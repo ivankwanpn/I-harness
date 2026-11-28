@@ -22,6 +22,12 @@ export function field(value: unknown, key: string): unknown {
   const result = direct ? value[key] : alternate ? value[alias] : undefined
   return result === null ? undefined : result
 }
+/** When a managed override removes a field, neither wire spelling survives. */
+export function removeField(body: Record<string, unknown>, key: string): void {
+  delete body[key]
+  const alias = aliases[key]
+  if (alias !== undefined) delete body[alias]
+}
 export function protocolKeys(value: Record<string, unknown>, names: readonly string[]): boolean {
   return Object.keys(value).every(key => names.some(name => key === name || key === aliases[name]))
 }

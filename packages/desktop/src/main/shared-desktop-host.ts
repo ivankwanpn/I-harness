@@ -37,7 +37,7 @@ function deadline<T>(work: Promise<T>, ms: number, message: string, expired?: ()
   })]).finally(() => clearTimeout(timer))
 }
 
-function connect(child: ChildProcessWithoutNullStreams) {
+function connect(child: ChildProcessWithoutNullStreams, onStopping: () => void) {
   const channels = new Map<string, Channel>()
   const ended = Promise.withResolvers<void>()
   let stopping = false
@@ -61,8 +61,11 @@ function connect(child: ChildProcessWithoutNullStreams) {
   }
   function terminate(error: Error) {
     if (!stopping) stderr = (stderr + "\n" + error.message).slice(-8192)
-    stopping = true
+    markStopping()
     child.kill("SIGKILL")
+  }
+  function markStopping() {
+    if (!stopping) { stopping = true; onStopping() }
   }
   child.on("error", error => { stderr = (stderr + "\n" + error.message).slice(-8192) })
   child.once("close", (code, signal) => {
@@ -230,7 +233,7 @@ function connect(child: ChildProcessWithoutNullStreams) {
       if (!stopping) {
         try {
           send({ type: "shutdown" })
-          stopping = true
+          markStopping()
           commands.end()
         } catch (error) { terminate(error as Error) }
       }
@@ -245,8 +248,11 @@ function connect(child: ChildProcessWithoutNullStreams) {
 }
 
 /** Electron owns one lazy child; each workspace gets its own SDK connection. */
-export function createSharedDesktopHost(sessionsRoot: string, resourcesPath?: string) {
+export function createSharedDesktopHost(sessionsRoot: string, resourcesPath?: string, onChanged?: () => void) {
   let host: ReturnType<typeof connect> | undefined
+  function notify() {
+    try { onChanged?.() } catch { /* An observation cannot block process lifecycle. */ }
+  }
   function start() {
     const repo = resolve(fileURLToPath(new URL("../../../../", import.meta.url)))
     const args = resourcesPath
@@ -258,8 +264,10 @@ export function createSharedDesktopHost(sessionsRoot: string, resourcesPath?: st
       },
       stdio: ["pipe", "pipe", "pipe"], windowsHide: true,
     })
-    const connection = connect(child)
-    void connection.exited.then(() => { if (host === connection) host = undefined })
+    const connection = connect(child, () => { if (host === connection) notify() })
+    void connection.exited.then(() => {
+      if (host === connection) { host = undefined; notify() }
+    })
     return connection
   }
   return {
@@ -274,7 +282,8 @@ export function createSharedDesktopHost(sessionsRoot: string, resourcesPath?: st
     },
     async launch(workspace: WorkspaceEntry) {
       if (host?.stopping) await deadline(host.exited, 7500, "Previous desktop host has not exited")
-      return (host ??= start()).open(workspace)
+      if (!host) { host = start(); notify() }
+      return host.open(workspace)
     },
     async retireIfEmpty() {
       const current = host

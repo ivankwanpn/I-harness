@@ -29,14 +29,14 @@ import { createFileBackedSessionQuery } from "@i-harness/session-query"
 import { openMemoryStore } from "@i-harness/memory"
 import { createDesktopMemory } from "./memory-wire.ts"
 import type { SessionService, SessionProjectContext, SessionAssembly } from "@i-harness/session-executor"
-import { createDurableSessionLoader, createSessionService, createInstructionEnvironment, readPendingRewindIntents, type SessionServiceOptions } from "@i-harness/session-executor"
+import { createDurableSessionLoader, createSessionService, createInstructionEnvironment, readPendingRewindIntents, readSessionQueueState, type SessionServiceOptions } from "@i-harness/session-executor"
 import { acquireChildManagedExecution } from '../../session-executor/src/host-managed-execution.ts'
 import { mountChildShellTools } from '@i-harness/session-executor'
 import { reportTaskProjectionIssues } from './task-projection-diagnostics.ts'
 import { createFsWatchService } from '@i-harness/fs-watch'
 import { createSdkServer } from "@i-harness/sdk/server"
 import { resolveSettingsPath, SettingsStore, PROVIDER_PROTOCOLS, type SettingsProviderProtocol, type SettingsContextSubsystems } from "@i-harness/settings"
-import { commitModelSwitch, switchJsonlModel } from "./model-switch.ts"
+import { commitModelSwitch, switchJsonlModel, withSessionModelTransition } from "./model-switch.ts"
 import { createSessionManagement } from "./session-management.ts"
 import { readListedSessions } from "./catalog-rows.ts"
 import { createCommitDashboardSummaryCache } from './commit-dashboard-summary.ts'
@@ -685,7 +685,7 @@ async function startDesktopHost(options: DesktopHostOptions, defer: (cleanup: St
     projectFor: projects.projectFor, onVisibilityWithdrawn: id => instructions.revokeSession(id), moveProject: projects.move, pendingInteractions: async id => interaction.pending(id),
     activeWork: async id => (await workflow.read(id)).goalRun?.running === true, drainSession })
   const schedules = createDesktopSchedules(coordinator, service)
-  const rewind = createDesktopRewind(options.sessionDir, options.workspace, coordinator, service)
+  const rewind = createDesktopRewind(options.sessionDir, options.workspace, coordinator, service, fence)
   const workState = createDesktopWorkState(coordinator, service, { managed:{current:id=>originalManagedExecutionFor(service,id),retain:(id,execution,close)=>retainManagedExecutionCleanup(service,id,execution,close)},sessionFor: async (id) => {
     const state = await service.modelState(id)
     return state.status === "ready" ? (await service.assemblyFor(id)).session : await createDurableSessionLoader(coordinator)(id)
@@ -752,23 +752,25 @@ async function startDesktopHost(options: DesktopHostOptions, defer: (cleanup: St
     terminal,
     schedules: { ...schedules, create: (id, command) => fence.run(id, () => schedules.create(id, command)), delete: (id, scheduleId) => fence.run(id, () => schedules.delete(id, scheduleId)) },
     workState: { ...workState, writeTodos: (id, command) => fence.run(id, () => workState.writeTodos(id, command)) },
-    plugins: { ...plugins, commands: async () => (await resources.effectiveInputs()).commandDescriptors.map(({ name, description, argumentHints }) => ({ name, description, argumentHints })) },
-    rewind: { ...rewind, execute: (id, target, mode, fingerprint) => fence.run(id, () => rewind.execute(id, target, mode, fingerprint)) },
+    plugins: { ...(options.profile?.pluginRoutes(plugins) ?? plugins), commands: async () => (await resources.effectiveInputs()).commandDescriptors.map(({ name, description, argumentHints }) => ({ name, description, argumentHints })) },
+    rewind,
     sessions: { ...management, batch: async command => { const result = await management.batch(command); if (command.action === "delete") for (const row of result.results) if (row.ok) approvalRules.removeSession(row.sessionId); return result },
       mutate: async (id, action, title) => { const result = await management.mutate(id, action, title); if (action === "delete") approvalRules.removeSession(id); return result } },
     provider: runtime,
     codingPlans,
     memory: workspaceMemory,
-    compact: (sessionId, instructions, signal) => fence.run(sessionId, async () => {
+    compact: (sessionId, instructions, signal) => fence.exclusive(sessionId, async () => {
       signal.throwIfAborted()
-      const state = service.queueState(sessionId)
-      if (state.running || state.queued > 0) throw new Error("session is busy")
       compactionSignals.set(sessionId, signal)
       try {
         const result = await service.compact(sessionId, instructions, signal)
         await coordinator.flush(sessionId)
         return result
       } finally { compactionSignals.delete(sessionId) }
+    }, async () => {
+      signal.throwIfAborted()
+      const state = await readSessionQueueState(service, sessionId)
+      if (state.running || state.queued > 0) throw new Error("session is busy")
     }),
     sessionQuery,
     sandboxState: (): SandboxState => ({ mode, source: "settings", wired: true }),
@@ -840,23 +842,25 @@ async function startDesktopHost(options: DesktopHostOptions, defer: (cleanup: St
       const durable = { provider: selection.provider, model: selection.model, ...(selection.reasoningEffort !== undefined ? { reasoningEffort: selection.reasoningEffort } : {}) }
       const transient = { ...durable, ...(selection.protocol !== undefined ? { protocol: selection.protocol as SettingsProviderProtocol } : {}) }
       const persist = () => coordinator.updateMeta(sessionId, { modelSelection: durable })
-      const rotation = await fence.run(sessionId, async () => {
+      await withSessionModelTransition(service, fence, sessionId, async (assertIdle) => {
         const { meta } = await coordinator.profile(sessionId)
         if (selection.protocol !== undefined && !(PROVIDER_PROTOCOLS as readonly string[]).includes(selection.protocol)) throw new Error("Invalid model protocol")
         const state = await modelBindingFor(sessionId, { ...meta, modelSelection: transient })
         if (state.status !== "ready") throw new Error(state.reason)
+        await assertIdle()
         const saved = meta.modelSelection
         if (saved?.provider === durable.provider && saved.model === durable.model && saved.reasoningEffort === durable.reasoningEffort && saved.protocol === undefined) {
           // A wire override is live-only and does not change the saved header.
           service.rebindModel(sessionId, state.binding)
         } else if (commitLogStore) {
           await commitModelSwitch(service, sessionId, state.binding, persist)
-        } else return state.binding
-      })
-      if (rotation) await switchJsonlModel(service, fence, sessionId, rotation, {
-        hasDocument: () => coordinator.hasManagedDocument?.(sessionId) ?? false,
-        hasActiveWorkflow: () => workflow.hasActiveWork(sessionId),
-        persist,
+        } else {
+          await switchJsonlModel(service, sessionId, state.binding, {
+            hasDocument: () => coordinator.hasManagedDocument?.(sessionId) ?? false,
+            hasActiveWorkflow: () => workflow.hasActiveWork(sessionId),
+            persist,
+          })
+        }
       })
     },
     createSession: async () => ({ sessionId: (await coordinator.create()).id }),
@@ -966,7 +970,7 @@ async function startDesktopHost(options: DesktopHostOptions, defer: (cleanup: St
     try { await plugins.refresh() } finally { applyingMcp = false }
   })
   defer(offMcpRefresh)
-  const offResourceChange = options.profile?.onResourceChange(() => plugins.refresh())
+  const offResourceChange = options.profile?.onResourceChange(() => plugins.refresh(), plugins)
   if (offResourceChange) defer(offResourceChange)
   return {
     hasActiveWork: () => shutdownRequested || router.hasActiveWork(),

@@ -229,13 +229,20 @@ export interface DesktopHostStatus {
   scopes: { workspaceId: string; connection: WorkspaceConnection }[]
 }
 
+export interface NotificationOpenTarget {
+  workspaceId: string
+  sessionId: string
+  id: string
+}
+
 export type DesktopEvent =
+  | { kind: "runtime/host-changed" }
   | {kind:"sdk/ready";workspaceId:string;runtimeGeneration:number;method:"sdk/ready";params?:never}
   | {kind:"sdk/idle";workspaceId:string;runtimeGeneration:number;method:"sdk/idle";params?:never}
   | { kind: "runtime/diagnostic"; entry: import("./runtime-diagnostics.ts").RuntimeDiagnosticEntry }
   | ({ kind: "runtime/activity" } & import("./runtime-diagnostics.ts").RuntimeActivity)
   | { kind: "window/state"; maximized: boolean; visible?: boolean }
-  | { kind: "notifications/open"; workspaceId: string; sessionId: string; id: string }
+  | ({ kind: "notifications/open" } & NotificationOpenTarget)
   | { kind: "notifications/changed" }
   | {
       kind: "sdk/notification"

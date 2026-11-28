@@ -1,7 +1,7 @@
 import { resolvePromptCacheMode, type LLMRequest } from "@i-harness/llm-seam"
 import type { GeminiConfig } from "../types.ts"
 import { translateReasoning } from "./reasoning.ts"
-import { field, record } from './protojson.ts'
+import { field, record, removeField } from './protojson.ts'
 
 export function createRequestBody(request: LLMRequest, config: GeminiConfig, contents: { role: "user" | "model"; parts: unknown[] }[]): Record<string, unknown> {
   const { thinkingConfig: legacyThinkingConfig, ...configuredOptions } = config.options ?? {}
@@ -49,6 +49,6 @@ export function createRequestBody(request: LLMRequest, config: GeminiConfig, con
     // The parent stays absent when neither the route nor the request needs
     // generation settings.
   }
-  if (resolvePromptCacheMode(config.promptCache, request.promptCache) === "off") delete body.cachedContent
+  if (resolvePromptCacheMode(config.promptCache, request.promptCache) === "off") removeField(body, "cachedContent")
   return body
 }

@@ -5,7 +5,7 @@ import { Button } from "../vendor/opencode/Button.tsx"
 import { useLocale, useText } from "../design/i18n.ts"
 import { usePreferences, type Appearance } from "../design/preferences.ts"
 import type { WorkspaceEntry } from "../../main/workspaces.ts"
-import type { DesktopBridge } from "../../shared/bridge.ts"
+import type { DesktopBridge, NotificationOpenTarget } from "../../shared/bridge.ts"
 import { ProjectSettings, WorkspaceSettings, type ProjectSettingsSelection } from "../projects/ProjectSettings.tsx"
 import type { ProjectCatalogProps } from "../projects/ProjectManager.tsx"
 import { ProjectExtensions } from "./ProjectExtensions.tsx"
@@ -46,13 +46,13 @@ export interface SettingsPaneProps {
   capabilitiesReady?: boolean
   active?: boolean
   onUseResource?(prefix: string): void
-  onOpenConversation?(target: { workspaceId: string; sessionId: string; projectId?: string }): Promise<void>
+  onOpenNotification?(target: NotificationOpenTarget, signal: AbortSignal): Promise<void>
 }
 
 interface RetainedPage { key: string; section: SettingsSection; workspace?: WorkspaceEntry; sessionId?: string; capabilities: Record<string, string[]>; extensionTab: SettingsLocation["extensionTab"] }
 const retainedSections = new Set<SettingsSection>(["general", "models", "execution", "subagents", "extensions", "hooks", "memory"])
 
-export function SettingsPane({ catalog, onOpenProject, workspace, sessionId, onClose, bridge, onSandboxChange, capabilities = {}, capabilitiesReady = Object.keys(capabilities).length > 0, onUseResource, onOpenConversation, active = true }: SettingsPaneProps) {
+export function SettingsPane({ catalog, onOpenProject, workspace, sessionId, onClose, bridge, onSandboxChange, capabilities = {}, capabilitiesReady = Object.keys(capabilities).length > 0, onUseResource, onOpenNotification, active = true }: SettingsPaneProps) {
   const t = useText()
   const authoringRequest = useCallback((request: import("../../shared/bridge.ts").DesktopRequest) => {
     if (!bridge) return Promise.reject(new Error("Desktop connection unavailable"))
@@ -63,10 +63,6 @@ export function SettingsPane({ catalog, onOpenProject, workspace, sessionId, onC
   const usageRequest = useCallback((request: UsageStatisticsRequest) => authoringRequest(request), [authoringRequest])
   const notificationRequest = useCallback((request: import("../../main/notification-history.ts").NotificationHistoryRequest) => authoringRequest(request) as Promise<import("../../main/notification-history.ts").NotificationHistoryView>, [authoringRequest])
   const notificationSubscribe = useCallback((listener: () => void) => bridge?.onEvent(event => { if (event.kind === "notifications/changed") listener() }) ?? (() => {}), [bridge])
-  const openNotification = useCallback(async (target: { workspaceId: string; sessionId: string }) => {
-    if (!onOpenConversation) throw new Error("Conversation navigation unavailable")
-    await onOpenConversation(target)
-  }, [onOpenConversation])
   const [location, setLocation] = useState(readSettingsLocation)
   const destination = useUiStore(state => state.settingsDestination)
   const [extensionScope, setExtensionScope] = useState<"shared" | "workspace">(() => {
@@ -150,7 +146,7 @@ export function SettingsPane({ catalog, onOpenProject, workspace, sessionId, onC
       {bridge ? <><h2>{t("視窗與輸入")}</h2><NativeSettings bridge={bridge} section="window" /><AutoTitleSettings bridge={bridge} /><RetrySettings bridge={bridge} /><ModelWaitSettings bridge={bridge} /></> : null}
     </>
     if (tab === "log" && bridge && pageActive) return <RuntimeLog bridge={bridge} />
-    if (tab === "notifications" && bridge && pageActive) return <><NativeSettings bridge={bridge} section="notifications" /><NotificationsPane request={notificationRequest} subscribe={notificationSubscribe} onOpenTarget={openNotification} /></>
+    if (tab === "notifications" && bridge && pageActive) return <><NativeSettings bridge={bridge} section="notifications" /><NotificationsPane request={notificationRequest} subscribe={notificationSubscribe} onOpenTarget={onOpenNotification} /></>
     if (tab === "models" && bridge) return <GlobalProviderDirectory bridge={bridge} request={globalProviderRequest} showHeading={false} active={pageActive} />
     if (tab === "coding-plans" && bridge) return <CodingPlans request={codingPlansRequest} active={pageActive} onManageModels={() => select("models")} />
     if (tab === "usage" && bridge) return <UsageStatistics request={usageRequest} active={pageActive} projectLabels={usageLabels.projects} workspaceLabels={usageLabels.workspaces} />

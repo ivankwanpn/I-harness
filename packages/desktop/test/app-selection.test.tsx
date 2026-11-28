@@ -49,6 +49,67 @@ it("validates native notification clicks, preserves later navigation and rejects
   expect(captured.props?.selectedSessionId).toBe("origin")
   expect(request).not.toHaveBeenCalledWith({ kind: "desktop/notifications/read", id: "gone" })
 })
+
+it("opens the owning conversation from notification history and marks only that entry read", async () => {
+  const request = fixture(input => {
+    if (input.kind === "projects/list") return Promise.resolve([{ id: "moved", name: "Destination", workspaceIds: ["w1"], primaryWorkspaceId: "w1" }])
+    if (input.kind === "desktop/capabilities") return Promise.resolve({ "desktop-project-scope": ["1"] })
+    if (input.kind === "desktop/session/project/state") return Promise.resolve({ sessionId: input.sessionId, projectId: "moved" })
+    if (input.kind === "desktop/notifications/target") {
+      if (input.sessionId === "archived") return Promise.reject(new Error("Archived conversation"))
+      return Promise.resolve({ workspaceId: input.workspaceId, sessionId: input.sessionId, projectId: "moved" })
+    }
+  })
+  await waitFor(() => expect(captured.props?.selectedWorkspaceId).toBe("w1"))
+  act(() => useUiStore.getState().setSurface("settings"))
+  const { signal } = new AbortController()
+  await act(async () => {
+    await expect(captured.props!.onOpenNotification!({ id: "archived-entry", workspaceId: "w1", sessionId: "archived" }, signal)).rejects.toThrow("Archived conversation")
+  })
+  expect(useUiStore.getState().surface).toBe("settings")
+  expect(request).not.toHaveBeenCalledWith({ kind: "desktop/notifications/read", id: "archived-entry" })
+  await act(() => captured.props!.onOpenNotification!({ id: "entry", workspaceId: "w1", sessionId: "origin" }, signal))
+  await waitFor(() => expect(captured.props).toMatchObject({ selectedProjectId: "moved", selectedWorkspaceId: "w1", selectedSessionId: "origin" }))
+  expect(useUiStore.getState().surface).toBe("conversation")
+  expect(request.mock.calls.map(([row]) => row).filter(row => row.kind === "desktop/notifications/read")).toEqual([{ kind: "desktop/notifications/read", id: "entry" }])
+})
+
+it("discards notification history opens superseded by another surface or a newer native click", async () => {
+  const listeners = new Set<Parameters<DesktopBridge["onEvent"]>[0]>()
+  const departed = defer(), removed = defer(), old = defer(), latest = defer()
+  const pending = { departed, removed, old, latest }
+  const request = fixture(input => {
+    if (input.kind === "desktop/notifications/target") return pending[input.sessionId as keyof typeof pending]?.promise
+  }, listener => { listeners.add(listener); return () => { listeners.delete(listener) } })
+  await waitFor(() => expect(captured.props?.selectedWorkspaceId).toBe("w1"))
+  function open(sessionId: string, signal = new AbortController().signal) {
+    let result: Promise<void>
+    act(() => { result = captured.props!.onOpenNotification!({ id: sessionId, workspaceId: "w1", sessionId }, signal) })
+    return result!
+  }
+  act(() => useUiStore.getState().setSurface("settings"))
+  const first = open("departed")
+  act(() => {
+    useUiStore.getState().setSurface("conversation")
+    useUiStore.getState().setSurface("settings")
+  })
+  await act(async () => { departed.resolve({ workspaceId: "w1", sessionId: "departed" }); await first })
+  expect(useUiStore.getState().surface).toBe("settings")
+  const subsection = new AbortController()
+  const fromRemovedSubsection = open("removed", subsection.signal)
+  subsection.abort()
+  await act(async () => { removed.resolve({ workspaceId: "w1", sessionId: "removed" }); await fromRemovedSubsection })
+  expect(useUiStore.getState().surface).toBe("settings")
+  const second = open("old")
+  act(() => {
+    for (const listener of listeners) listener({ kind: "notifications/open", id: "latest", workspaceId: "w1", sessionId: "latest" })
+  })
+  await act(async () => { old.resolve({ workspaceId: "w1", sessionId: "old" }); await second })
+  expect(useUiStore.getState().surface).toBe("settings")
+  await act(async () => { latest.resolve({ workspaceId: "w1", sessionId: "latest" }); await latest.promise })
+  expect(captured.props?.selectedSessionId).toBe("latest")
+  expect(request.mock.calls.map(([row]) => row).filter(row => row.kind === "desktop/notifications/read")).toEqual([{ kind: "desktop/notifications/read", id: "latest" }])
+})
 it.each(['sidebar', 'conversation'] as const)('only rereads dashboard data changed by the actual %s management callback', async entry => {
   useUiStore.setState({ selectedWorkspaceId: 'w1', selectedSessionId: 'a' })
   let title = 'Original conversation'
@@ -829,6 +890,43 @@ it("starts in the remembered project without opening the first folder's runtime"
   })
   await waitFor(() => expect(captured.props).toMatchObject({ selectedWorkspaceId: "w2", selectedProjectId: "p2", connection: "online" }))
   expect(request.mock.calls.map(([input]) => input).filter(input => input.kind === "desktop/capabilities")).toEqual([{ kind: "desktop/capabilities", workspaceId: "w2" }])
+})
+
+const sharedStartupProjects = [
+  { id: "A", name: "Project A", workspaceIds: ["w1"] },
+  { id: "B", name: "Project B", workspaceIds: ["w1"] },
+]
+
+it("restores the explicit project on retry after an unavailable projects catalog", async () => {
+  const saved = { workspaceId: "w1", projectId: "B" }
+  localStorage.setItem("ih:last-workspace", JSON.stringify(saved))
+  let attempts = 0
+  fixture(input => {
+    if (input.kind !== "projects/list") return
+    return ++attempts === 1 ? Promise.reject(new Error("Projects temporarily unavailable")) : Promise.resolve(sharedStartupProjects)
+  })
+  await waitFor(() => expect(captured.props?.error).toContain("Projects temporarily unavailable"))
+  act(() => captured.props!.onRetry!())
+  await waitFor(() => expect(captured.props).toMatchObject({ selectedWorkspaceId: "w1", selectedProjectId: "B" }))
+  expect(JSON.parse(localStorage.getItem("ih:last-workspace")!)).toEqual(saved)
+})
+
+it.each([false, true])("a newer catalog read can finish startup while the initial read is pending (manual selection=%s)", async manual => {
+  const initial = defer()
+  localStorage.setItem("ih:last-workspace", JSON.stringify({ workspaceId: "w1", projectId: "B" }))
+  let attempts = 0
+  const request = fixture(input => {
+    if (input.kind === "projects/list") return ++attempts === 1 ? initial.promise : Promise.resolve(sharedStartupProjects)
+  })
+  await waitFor(() => expect(captured.props?.workspaces).toMatchObject([{ id: "w1" }]))
+  if (manual) act(() => captured.props!.onSelectWorkspace("w1", "A"))
+  else expect(request).not.toHaveBeenCalledWith({ kind: "desktop/capabilities", workspaceId: "w1" })
+  await act(() => captured.props!.onProjectsChanged!())
+  const selectedProjectId = manual ? "A" : "B"
+  expect(captured.props).toMatchObject({ selectedWorkspaceId: "w1", selectedProjectId })
+  await act(async () => initial.resolve([]))
+  expect(captured.props).toMatchObject({ selectedWorkspaceId: "w1", selectedProjectId, projects: sharedStartupProjects })
+  expect(JSON.parse(localStorage.getItem("ih:last-workspace")!)).toEqual({ workspaceId: "w1", projectId: selectedProjectId })
 })
 
 it("keeps the first ready event in the original bootstrap and refreshes after a real disconnect", async () => {

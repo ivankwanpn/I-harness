@@ -27,7 +27,7 @@ import type { WorkspaceEntry } from "../../main/workspaces.ts"
 import type { ProjectEntry } from "../../main/projects.ts"
 import { ProjectSidebar, type ProjectSidebarProps } from "./ProjectSidebar.tsx"
 import { SettingsDialog } from "../settings/SettingsDialog.tsx"
-import type { DesktopBridge, WorkspaceConnection } from "../../shared/bridge.ts"
+import type { DesktopBridge, NotificationOpenTarget, WorkspaceConnection } from "../../shared/bridge.ts"
 import { Composer, NewTaskComposer, captureSessionSubmission, readDraft, writeDraft, boundedDraft, useComposerSending, type ComposerProps } from "../session/Composer.tsx"
 import { WorktreeIndicator } from "../session/WorktreePicker.tsx"
 import { ComposerProjectContext, type ComposerProjectState } from "../session/ComposerProjectContext.tsx"
@@ -133,6 +133,7 @@ export interface WorkbenchProps {
   onProjectsChanged?(): Promise<void>
   onSelectProject?(id: string): void
   onSelectSessionInWorkspace?(workspaceId: string, sessionId: string, projectId?: string): void
+  onOpenNotification?(target: NotificationOpenTarget, signal: AbortSignal): Promise<void>
   onManageSessionInWorkspace?(workspaceId: string, sessionId: string, action: Parameters<ManageSession>[1], title?: string): Promise<void>
   dashboard?: SessionDashboardResult
   readOpeningDashboard?: ProjectSidebarProps["readOpeningDashboard"]
@@ -164,6 +165,7 @@ export function Workbench({
   onProjectsChanged,
   onSelectProject,
   onSelectSessionInWorkspace,
+  onOpenNotification,
   onManageSessionInWorkspace,
   dashboard,
   readOpeningDashboard,
@@ -315,17 +317,6 @@ export function Workbench({
     if (result.results.some(row => row.ok)) refreshWorkspaceSessions(workspaceId)
     return result
   }, [onBatchSessions, refreshWorkspaceSessions])
-  const notificationNavigation = useRef(0)
-  const openNotification = useCallback(async (target: { workspaceId: string; sessionId: string }) => {
-    const scope = workspaceScope.current
-    const ticket = ++notificationNavigation.current
-    const validated = await bridge.request({ kind: "desktop/notifications/target", ...target }) as { workspaceId: string; sessionId: string; projectId?: string }
-    if (workspaceScope.current !== scope || notificationNavigation.current !== ticket || useUiStore.getState().surface !== "settings") return
-    if (validated.workspaceId !== target.workspaceId || validated.sessionId !== target.sessionId) throw new Error("Invalid notification target")
-    if (!onSelectSessionInWorkspace) throw new Error("Conversation navigation unavailable")
-    onSelectSessionInWorkspace(validated.workspaceId, validated.sessionId, validated.projectId)
-    useUiStore.getState().setSurface("conversation")
-  }, [bridge, onSelectSessionInWorkspace])
   const workPaneId = useId()
   const surface = useUiStore((state) => state.surface)
   const setSurface = useUiStore((state) => state.setSurface)
@@ -431,7 +422,7 @@ export function Workbench({
   const settingsVisited = useRef(surface === "settings")
   if (surface === "settings") settingsVisited.current = true
   const settingsPane = settingsVisited.current ? <SettingsPane catalog={projects && onProjectsChanged ? { projects, workspaces, onChanged: onProjectsChanged } : undefined}
-    onOpenProject={onSelectProject ? project => { onSelectProject(project.id); setSurface("conversation"); drawer.openProject() } : undefined} active={surface === "settings"} sessionId={selectedSessionId} onOpenConversation={openNotification} capabilitiesReady={capabilitiesReady} onSandboxChange={onSandboxChange} onUseResource={selectedWorkspaceId && selectedSessionId ? (prefix) => {
+    onOpenProject={onSelectProject ? project => { onSelectProject(project.id); setSurface("conversation"); drawer.openProject() } : undefined} active={surface === "settings"} sessionId={selectedSessionId} onOpenNotification={onOpenNotification} capabilitiesReady={capabilitiesReady} onSandboxChange={onSandboxChange} onUseResource={selectedWorkspaceId && selectedSessionId ? (prefix) => {
     const draft = readDraft(selectedWorkspaceId, selectedSessionId)
     const next = draft.startsWith(prefix) ? draft : prefix + draft
     if (boundedDraft(next) !== next) throw new Error(t("草稿已達上限，請先整理內容。"))
@@ -615,7 +606,7 @@ export function Workbench({
                   running={conversation.running}
                   stopTarget={conversation.stopTarget}
                   modelLabel={conversation.modelLabel}
-                  modelControl={bridge && conversation.onSetModel ? <SessionModelPicker key={`${selectedWorkspaceId}:${selectedSessionId}`} bridge={bridge} workspaceId={selectedWorkspaceId} current={conversation.modelState} disabled={conversation.running || conversation.operation?.busy === true} onSelect={async selection => { await conversation.onSetModel!(selection); if (contextModelOwner.current === currentContextModelOwner) setContextModelRevision(value => value + 1) }} /> : undefined}
+                  modelControl={bridge && conversation.onSetModel ? <SessionModelPicker key={`${selectedWorkspaceId}:${selectedSessionId}`} bridge={bridge} workspaceId={selectedWorkspaceId} current={conversation.modelState} disabled={conversation.running || Boolean(conversation.queue?.length) || conversation.operation?.busy === true} onSelect={async selection => { await conversation.onSetModel!(selection); if (contextModelOwner.current === currentContextModelOwner) setContextModelRevision(value => value + 1) }} /> : undefined}
                   captureSubmission={(text, _images, delivery) => captureSessionSubmission(selectedWorkspaceId, selectedSessionId, text, delivery)}
                   onPrompt={conversation.onPrompt}
                   steeringEnabled={capabilities["desktop-input"]?.includes("1")}

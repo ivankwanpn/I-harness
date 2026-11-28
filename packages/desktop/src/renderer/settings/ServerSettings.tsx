@@ -28,7 +28,7 @@ export function ServerSettings({ bridge, workspaces }: { bridge: DesktopBridge; 
       }
     }
     const unsubscribe = bridge.onEvent(event => {
-      if (event.kind === "sdk/ready" || event.kind === "sdk/idle" || event.kind === "sdk/disconnected") void read()
+      if (event.kind === "runtime/host-changed" || event.kind === "sdk/ready" || event.kind === "sdk/idle" || event.kind === "sdk/disconnected") void read()
     })
     void read()
     return () => { live = false; unsubscribe() }

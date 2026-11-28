@@ -35,6 +35,8 @@ it.each([
   { config: direct, url: 'https://api.openai.com/v1/responses' },
   { config: { ...direct, model: 'gpt-6.2-astra', baseUrl: 'https://api.openai.com' }, url: 'https://api.openai.com/v1/responses' },
   { config: { ...direct, baseUrl: 'https://api.openai.com/' }, url: 'https://api.openai.com/v1/responses' },
+  { config: { ...direct, baseUrl: 'https://api.openai.com/v1' }, url: 'https://api.openai.com/v1/responses' },
+  { config: { ...direct, baseUrl: 'https://api.openai.com/v1/' }, url: 'https://api.openai.com/v1/responses' },
   { config: codex, url: 'https://chatgpt.com/backend-api/codex/responses' },
 ])('places the original fixed prefix on $url and measures the emitted input', async ({ config, url }) => {
   const sent = capture(), client = createOpenAIClient(config)
@@ -109,10 +111,11 @@ it.each<{ config: OpenAIConfig; overrides?: Partial<LLMRequest> }>([
   expect(JSON.parse(sent[0]!.raw)).toMatchObject({ instructions: legacy, input: request.messages })
 })
 
-it('uses the captured destination even if the configuration object is later changed', async () => {
+it.each(['https://fixture.test/forwarded/openai', 'https://fixture.test/forwarded/openai/v1', 'https://fixture.test/forwarded/openai/v1/'])(
+  'uses the captured destination %s even if the configuration object is later changed', async baseUrl => {
   const sent = capture()
   let reads = 0
-  const config = { ...direct, get baseUrl() { return ++reads === 1 ? 'https://fixture.test/forwarded/openai' : 'https://api.openai.com' } }
+  const config = { ...direct, get baseUrl() { return ++reads === 1 ? baseUrl : 'https://api.openai.com' } }
   const client = createOpenAIClient(config)
   const prepared = await client.prepare!(request)
   await collect(prepared.stream())

@@ -2,6 +2,16 @@ import { readInbox } from "@i-harness/core-session"
 import type { PendingInputSummary, SessionCoordinator } from "@i-harness/session-persistence"
 import type { SessionService } from "../service.ts"
 
+type QueueReader = Pick<SessionService, "queueAsync" | "queueState">
+
+/** Public and maintenance operations use the same queue counts whether or not
+ * a runtime has been mounted. Older service implementations supply live counts. */
+export async function readSessionQueueState(service: QueueReader, id: string) {
+  if (!service.queueAsync) return service.queueState(id)
+  const items = await service.queueAsync(id)
+  return { running: items.some(item => item.state === "running"), queued: items.filter(item => item.state === "queued").length }
+}
+
 /** Passive queue projection. A newly published live session supersedes an
  * earlier disk observation, including cancellations made while it was read. */
 export async function observeSessionQueue(service: Pick<SessionService, "liveSession" | "queue">, coordinator: Pick<SessionCoordinator, "readPendingInputs" | "snapshot">, id: string) {

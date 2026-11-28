@@ -1,4 +1,4 @@
-import { bindVisibleToolIds, hasReorderedTools, reportStreamActivity, type LLMRequest, type LLMStreamEvent, type ProviderBlockOrderEntry } from "@i-harness/llm-seam"
+import { bindVisibleToolIds, hasReorderedTools, reportStreamActivity, streamEndedBeforeTerminal, type LLMRequest, type LLMStreamEvent, type ProviderBlockOrderEntry } from "@i-harness/llm-seam"
 import type { BedrockConfig } from "../types.ts"
 import { mapUsage } from "./usage.ts"
 import { completeConverseWitness, type ConverseInputWitness, type ConverseCall } from '../request/validate-native.ts'
@@ -151,7 +151,7 @@ export function createBedrockFold(config: BedrockConfig, request: LLMRequest, wi
     return []
   }
   const end = (): LLMStreamEvent => {
-    if (!receivedTerminal) return { type: "error", error: new Error("Bedrock stream ended without messageStop") }
+    if (!receivedTerminal) return streamEndedBeforeTerminal("Bedrock stream ended without messageStop")
     if (malformed) return { type: "error", error: new Error(`Bedrock stopped with ${malformed}`) }
     if (!truncated && !refused) {
       if (toolError) return { type: "error", error: new Error(toolError) }

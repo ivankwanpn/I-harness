@@ -101,14 +101,41 @@ it("prices projected image bytes separately and quarantines text-only input", as
   expect(textOnly.measurement.packet.inlineBinaryBytes).toBe(0)
   expect(textOnly.measurement.input.inputFingerprint).not.toBe(prepared.measurement.input.inputFingerprint)
 })
-it("marks cachedContent incomplete and counts the actual raw contents", async () => {
-  const prepared = await createGeminiClient({ apiKey: "test", model: "fixture", options: { cachedContent: "cachedContents/short", contents: [{ role: "user", parts: [{ text: "raw" }] }] } }).prepare!({ systemPrompt: "", tools: [], messages: [{ role: "user", content: "neutral" }] })
+it.each(["cachedContent", "cached_content"])("marks %s incomplete and counts the actual raw contents", async cacheKey => {
+  const prepared = await createGeminiClient({ apiKey: "test", model: "fixture", options: { [cacheKey]: "cachedContents/short", contents: [{ role: "user", parts: [{ text: "raw" }] }] } }).prepare!({ systemPrompt: "", tools: [], messages: [{ role: "user", content: "neutral" }] })
   expect(prepared.measurement.input.coverage).toBe("incomplete")
   expect(prepared.measurement.input.semanticIdentity).toMatchObject({ version: 2, schema: "projected-input-v2" })
   expect(prepared.measurement.input.units[0]!.semanticId).toMatch(/^[a-f0-9]{64}$/)
   expect(prepared.measurement.input.uncertainties).toContain("external-cached-content")
   expect(prepared.measurement.input.components.visibleText.textUtf8Bytes).toBe(3)
   expect(prepared.measurement.input.overriddenInputFields).toContain("messages")
+})
+it.each([
+  { cachedContent: "cachedContents/first" },
+  { cached_content: "cachedContents/first" },
+  { cachedContent: "cachedContents/first", cached_content: "cachedContents/second" },
+])("removes explicit cache aliases from off-mode measurements and requests: %j", async options => {
+  const sent: Record<string, unknown>[] = []
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    sent.push(JSON.parse(String(init.body)))
+    return new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n')
+  })
+  const config = { apiKey: "test", model: "fixture", options }
+  const request: LLMRequest = { systemPrompt: "", tools: [], messages: [{ role: "user", content: "neutral" }] }
+  for (const prepared of [
+    await createGeminiClient({ ...config, promptCache: { mode: "off" } }).prepare!(request),
+    await createGeminiClient(config).prepare!({ ...request, promptCache: { mode: "off" } }),
+  ]) {
+    expect(prepared.measurement.input.coverage).toBe("complete")
+    expect(prepared.measurement.input.uncertainties).not.toContain("external-cached-content")
+    for await (const _event of prepared.withOutputCap(64).stream()) {}
+  }
+  expect(sent).toHaveLength(2)
+  for (const body of sent) {
+    expect(body).not.toHaveProperty("cachedContent")
+    expect(body).not.toHaveProperty("cached_content")
+    expect(body).toMatchObject({ generationConfig: { maxOutputTokens: 64 } })
+  }
 })
 it("freezes input before the image projection await", async () => {
   let body: Record<string, unknown> = {}

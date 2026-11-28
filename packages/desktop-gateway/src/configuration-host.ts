@@ -27,20 +27,50 @@ export function createDesktopProfileServices(settingsPath = resolveSettingsPath(
   const mcp = createDesktopMcp(join(dirname(settingsPath), "mcp-servers.json"))
   const configDir = dirname(settingsPath)
   const plugins = createDesktopPlugins(join(configDir, "plugins"))
-  const resourceListeners = new Set<() => Promise<void>>()
-  const refreshResources = async () => {
-    const results = await Promise.allSettled(Array.from(resourceListeners, refresh => Promise.resolve().then(refresh)))
-    const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
-    if (errors.length) throw new AggregateError(errors, "Unable to refresh resources in active workspaces")
+  type PluginRegistry = typeof plugins
+  const extensionListeners = new Set<{ refresh: () => Promise<void>; registry?: PluginRegistry }>()
+  const refreshResources = async (alreadyApplied?: PluginRegistry) => {
+    const listeners = [...extensionListeners].filter(listener => !alreadyApplied || listener.registry !== alreadyApplied)
+    const results = await Promise.allSettled(listeners.map(async listener => {
+      if (extensionListeners.has(listener)) await listener.refresh()
+    }))
+    const errors = results.flatMap((result, index) =>
+      result.status === "rejected" && extensionListeners.has(listeners[index]!) ? [result.reason] : [])
+    if (errors.length) throw new AggregateError(errors, "Unable to refresh extensions in active workspaces")
   }
-  const resources = createDesktopResources(undefined, () => plugins.inputs(), { configDir, refresh: refreshResources })
+  let pluginOperations = Promise.resolve()
+  let closing = false
+  function queuePluginOperation<T>(operation: () => Promise<T>): Promise<T> {
+    if (closing) return Promise.reject(new Error("Profile services are closed"))
+    const next = pluginOperations.then(operation)
+    pluginOperations = next.then(() => {}, () => {})
+    return next
+  }
+  // Registry views resolve local sources in their own workspace. The profile
+  // serializes edits to their shared state and applies each result to live views.
+  function pluginRoutes(registry = plugins): PluginRegistry {
+    return {
+      ...registry,
+      refresh: () => queuePluginOperation(() => refreshResources()),
+      mutate: command => queuePluginOperation(async () => {
+        const result = await registry.mutate(command)
+        try { await refreshResources(registry) }
+        catch (cause) { throw new Error("Plugin settings were saved, but live update failed; retry the operation", { cause }) }
+        return result
+      }),
+    }
+  }
+  const resources = createDesktopResources(undefined, () => plugins.inputs(), { configDir, refresh: () => refreshResources() })
   return {
-    settingsPath, credentialsPath, accounts, provider, codingPlans, usageStore, mcp, plugins, resources, refreshResources,
-    onResourceChange(refresh: () => Promise<void>) {
-      resourceListeners.add(refresh)
-      return () => { resourceListeners.delete(refresh) }
+    settingsPath, credentialsPath, accounts, provider, codingPlans, usageStore, mcp, plugins, pluginRoutes, resources, refreshResources,
+    onResourceChange(refresh: () => Promise<void>, registry?: PluginRegistry) {
+      const listener = { refresh, registry }
+      extensionListeners.add(listener)
+      return () => { extensionListeners.delete(listener) }
     },
     async close() {
+      closing = true
+      await pluginOperations
       const results = await Promise.allSettled([plugins.close(), mcp.close(), codingPlans.close()])
       const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : [])
       if (errors.length) throw new AggregateError(errors, "Unable to close profile services")
@@ -57,7 +87,7 @@ export async function createConfigurationHost(profile: DesktopProfileServices, s
   const handlers: DesktopHandlers = {
     hasActiveWork: () => false,
     hasActiveProfileWork: () => profile.accounts.hasActiveLogin(),
-    provider: profile.provider, codingPlans: profile.codingPlans, mcp: profile.mcp, plugins: profile.plugins, resources: profile.resources,
+    provider: profile.provider, codingPlans: profile.codingPlans, mcp: profile.mcp, plugins: profile.pluginRoutes(), resources: profile.resources,
     autoTitle: createAutoTitleSettings(profile.settingsPath),
     modelRetry: createModelRetrySettings(profile.settingsPath),
     modelWait: createModelWaitSettings(profile.settingsPath),

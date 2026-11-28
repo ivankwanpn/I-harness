@@ -1,4 +1,4 @@
-import { bindVisibleToolIds, deepSeekCallFingerprint, hasTextAfterTool, hasReorderedTools, isOfficialDeepSeekApi, officialXaiRoute, type LLMStreamEvent, type ProviderBlockOrderEntry } from "@i-harness/llm-seam"
+import { bindVisibleToolIds, deepSeekCallFingerprint, hasTextAfterTool, hasReorderedTools, isOfficialDeepSeekApi, officialXaiRoute, streamEndedBeforeTerminal, type LLMStreamEvent, type ProviderBlockOrderEntry } from "@i-harness/llm-seam"
 import { projectionFingerprint } from "@i-harness/token-meter"
 import { isDeepStrictEqual } from "node:util"
 import type { OpenAIConfig } from "../types.ts"
@@ -318,15 +318,13 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
   const finish = (): LLMStreamEvent => {
     if (!truncated && !refused && text.error) return { type: "error", error: Object.assign(new Error(text.error), { code: "MALFORMED_RESPONSE" }) }
     if (!truncated && !refused && toolError) return { type: "error", error: new Error(toolError) }
+    // Some compatible endpoints terminate with [DONE]. Codex requires
+    // response.completed, so an explicit marker alone still fails there.
+    if (!terminal) {
+      return streamEndedBeforeTerminal(`${codexSubscription ? "Codex subscription" : "OpenAI"} stream ended without response.completed`)
+    }
     if (codexSubscription && terminal !== 'completed') {
       return { type: "error", error: new Error("Codex subscription stream ended without response.completed") }
-    }
-    // A-01: a normal Responses stream terminates with response.completed (some
-    // compatible endpoints use the Chat-Completions [DONE] sentinel instead).
-    // EOF without either is a dropped connection, not a completed turn; before
-    // this check it was reported as an empty success.
-    if (!terminal) {
-      return { type: "error", error: new Error("OpenAI stream ended without response.completed") }
     }
     if (!truncated && !refused && [...calls].some(call => call.finalArgs === undefined)) {
       return { type: "error", error: new Error("OpenAI response closed with an unfinished function_call") }

@@ -4,24 +4,29 @@ import { createAnthropicClient } from "@i-harness/llm-anthropic"
 import { createGeminiClient } from "@i-harness/llm-gemini"
 import { createOpenAIClient } from "@i-harness/llm-openai"
 import { createOpenAICompatibleClient } from "@i-harness/llm-openai-compatible"
+import { createRetryingClient, resolveRetryPolicy, type LLMStreamEvent } from "@i-harness/llm-seam"
 import { describe, expect, it, vi } from "vitest"
 
 const protocols = [
   { name: "Responses", create: createOpenAIClient,
     delta: { type: "response.output_text.delta", delta: "partial" },
+    completion: { type: "response.completed", response: { status: "completed" } },
     failure: { type: "response.failed", response: { error: { code: "server_error", message: "fixture" } } } },
   { name: "Chat", create: createOpenAICompatibleClient,
     delta: { choices: [{ delta: { content: "partial" } }] },
+    completion: { choices: [{ index: 0, finish_reason: "stop", delta: {} }] },
     failure: { error: { code: "server_error", message: "fixture" } } },
   { name: "Messages", create: createAnthropicClient,
     delta: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "partial" } },
+    completion: { type: "message_stop" },
     failure: { type: "error", error: { type: "overloaded_error", message: "fixture" } } },
   { name: "Gemini", create: createGeminiClient,
     delta: { candidates: [{ content: { role: "model", parts: [{ text: "partial" }] } }] },
+    completion: { candidates: [{ index: 0, finishReason: "STOP" }] },
     failure: { candidates: [{ finishReason: "MALFORMED_FUNCTION_CALL" }] } },
 ]
 
-describe.each(protocols)("$name SSE response lifetime", ({ create, delta, failure }) => {
+describe.each(protocols)("$name SSE response lifetime", ({ create, delta, failure, completion }) => {
   it.each(["consumer return", "terminal error"])("closes the transport on %s", async mode => {
     let disconnected = false
     const server = createServer((_request, response) => {
@@ -47,6 +52,45 @@ describe.each(protocols)("$name SSE response lifetime", ({ create, delta, failur
     } finally {
       server.closeAllConnections()
       await iterator.return?.()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it.each(["no output", "keep partial", "discard partial"] as const)("classifies a clean premature EOF with %s", async mode => {
+    let requests = 0
+    const server = createServer((_request, response) => {
+      const first = ++requests === 1
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      if (first && mode === "no output") response.end(": keep-alive\n\n")
+      else response.end("data: " + JSON.stringify(first ? delta : completion) + "\n\n")
+    })
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const address = server.address()
+    if (!address || typeof address === "string") throw new Error("No loopback port")
+    const route = create({ apiKey: "fixture", model: "fixture", baseUrl: `http://127.0.0.1:${address.port}` })
+    const client = createRetryingClient(route, resolveRetryPolicy({ mode: "normal", maxRetries: 1, backoff: { initialDelayMs: 1, maxDelayMs: 1 } }))
+    try {
+      const events: LLMStreamEvent[] = []
+      for await (const event of client.stream({
+        systemPrompt: "", tools: [], messages: [{ role: "user", content: "fixture" }],
+        signal: AbortSignal.timeout(5_000),
+        ...(mode === "discard partial" ? { retryOutput: "discard" as const } : {}),
+      })) events.push(event)
+      if (mode === "keep partial") {
+        expect(requests).toBe(1)
+        expect(events).toEqual([
+          { type: "text/chunk", text: "partial" },
+          { type: "error", error: expect.objectContaining({ code: "TRANSPORT" }) },
+        ])
+      } else {
+        expect(requests).toBe(2)
+        expect(events.filter(event => event.type === "retry").map(({ retry }) => [retry.phase, retry.code]))
+          .toEqual([["waiting", "TRANSPORT"], ["attempting", "TRANSPORT"], ["recovered", "TRANSPORT"]])
+        expect(events.at(-1)).toEqual({ type: "end" })
+      }
+    } finally {
+      server.closeAllConnections()
       await new Promise<void>(resolve => server.close(() => resolve()))
     }
   })

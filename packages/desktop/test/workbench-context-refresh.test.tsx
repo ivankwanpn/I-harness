@@ -97,15 +97,27 @@ it("refreshes capacity after successfully reapplying the same model without an o
     ? { kind: "ready", estimatedTokens: 2000, contextWindow }
     : input.kind === "desktop/provider/directory" ? [{ id: "fixture", displayName: "Fixture", configured: true, models: [{ id: "same-model" }] }] : undefined)
   const workspace = { id: "reapply-workspace", path: "D:/reapply-fixture", label: "Fixture" }
-  render(<Workbench bridge={{ request, onEvent: () => () => {} }} workspaces={[workspace]} projects={[]}
+  const bridge = { request, onEvent: () => () => {} }
+  const viewFor = (queued: boolean) => <Workbench bridge={bridge} workspaces={[workspace]} projects={[]}
     selectedWorkspaceId={workspace.id} selectedSessionId="reapply-session" capabilities={{ "session-context": ["1"] }}
     onSelectWorkspace={() => {}} onSelectSession={() => {}}
     conversation={{ rows: [], canSend: false, running: false, pending: [],
+      queue: queued ? [{ id: "saved-prompt", text: "Waiting", delivery: "queue", intent: "user", state: "queued", order: 1 }] : [],
       modelState: { status: "ready", providerId: "fixture", modelId: "same-model", label: "Preview Model" }, onSetModel,
-      onPrompt: async () => {}, onCancel() {}, onCancelTask() {}, onCancelQueue() {}, onReply: async () => {} }} />)
+      onPrompt: async () => {}, onCancel() {}, onCancelTask() {}, onCancelQueue() {}, onReply: async () => {} }} />
+  const view = render(viewFor(true))
   await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("10.0%"))
+  expect((screen.getByRole("button", { name: "same-model" }) as HTMLButtonElement).disabled).toBe(true)
+  view.rerender(viewFor(false))
   fireEvent.click(screen.getByRole("button", { name: "same-model" }))
-  fireEvent.click(await within(screen.getByRole("dialog", { name: "選擇模型" })).findByRole("button", { name: "same-model" }))
+  const dialog = within(screen.getByRole("dialog", { name: "選擇模型" }))
+  const option = await dialog.findByRole("button", { name: "same-model" })
+  view.rerender(viewFor(true))
+  expect((option as HTMLButtonElement).disabled).toBe(true)
+  fireEvent.click(option)
+  expect(onSetModel).not.toHaveBeenCalled()
+  view.rerender(viewFor(false))
+  fireEvent.click(option)
   await waitFor(() => expect(onSetModel).toHaveBeenCalledTimes(1))
   await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("2.0%"), { timeout: 2500 })
 })

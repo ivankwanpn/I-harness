@@ -128,7 +128,7 @@ export function createWorkspaceRuntimeManager(options: {
   projectContextsForWorkspace?: (workspaceId: string, contexts: DesktopProjectContext[]) => Promise<DesktopProjectContext[]>
   launch?: (workspace: WorkspaceEntry, sessionDir: string) => LaunchedRuntime
 }): WorkspaceRuntimeManager {
-  const shared = options.launch ? undefined : createSharedDesktopHost(options.sessionsRoot, options.resourcesPath)
+  const shared = options.launch ? undefined : createSharedDesktopHost(options.sessionsRoot, options.resourcesPath, () => emit({ kind: "runtime/host-changed" }))
   const needsProjectScope = (id: string) => !!options.projectContexts && (!shared || id !== DESKTOP_CONFIGURATION_ID)
   const listeners = new Set<(event: DesktopEvent) => void>()
   const runtimes = new Map<string, WorkspaceRuntime>()

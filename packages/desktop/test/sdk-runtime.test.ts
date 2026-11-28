@@ -97,6 +97,27 @@ it("uses SDK activity when an older shared host does not advertise process repor
   } finally { await manager.close() }
 })
 
+it("publishes process retirement after the last idle workspace is released", async () => {
+  const f = activityFixture()
+  const manager = createWorkspaceRuntimeManager({ sessionsRoot: f.sessionsRoot, resourcesPath: f.root })
+  const phases: string[] = []
+  const unsubscribe = manager.onEvent(event => {
+    const process = manager.hostStatus!().process
+    if (event.kind === "runtime/host-changed") phases.push(process)
+    if (event.kind === "sdk/idle") phases.push("idle scope, " + process)
+  })
+  try {
+    const runtime = await manager.get(f.workspace("first"))
+    await manager.get(f.workspace("second"))
+    expect(phases).toEqual(["running"])
+    await runtime.client.request("login", { active: false })
+    await new Promise(resolve => setTimeout(resolve, 5))
+    expect(await manager.evictIdle!(1)).toBe(2)
+    expect(phases).toEqual(["running", "idle scope, running", "idle scope, running", "stopping", "standby"])
+    expect(manager.hostStatus!()).toMatchObject({ process: "standby", pid: undefined, scopes: [] })
+  } finally { unsubscribe(); await manager.close() }
+})
+
 it("cannot apply a suspended activity result to a reopened channel of the same name", async () => {
   const f = activityFixture(), host = createSharedDesktopHost(f.sessionsRoot, f.root)
   const a = await host.launch(f.workspace("a")), b = await host.launch(f.workspace("b"))

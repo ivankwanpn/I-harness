@@ -80,7 +80,7 @@ import { SELECTED_RESULTS_FORK_CAPABILITY, SelectedResultsForkOperationError, re
 // Malformed lines are ignored; unknown methods get -32601; invalid params -32602;
 // a request sent before `initialize` gets -32600 (M68 batch B, v3).
 import { createNondurableFactOwner, isFactRecoveryRequired, isNondurableSession, subscribe, IMAGE_MEDIA_TYPES, SESSION_HISTORY_LIMIT, sessionHistoryRange, sessionHistoryTurns, validateImages, type ImageInput, type OwnedSessionHistoryPage, type SessionView as Session, type SessionEventView as SessionEvent, type SessionEvent as MutableSessionEvent } from "@i-harness/core-session"
-import { createRewindIntentLog, waitForStopSettlement, withRewindFacts } from '@i-harness/session-executor'
+import { createRewindIntentLog, readSessionQueueState, waitForStopSettlement, withRewindFacts } from '@i-harness/session-executor'
 import { transportHistoryPageEvents, transportSessionEvents } from "./image-transport.ts"
 import { dispatchResultPage, type ResultPageHost } from './result-page.ts'
 export { parseResultPageQuery } from './results.ts'
@@ -623,11 +623,11 @@ export function createSdkServer(service: SessionService, opts: SdkServerOptions 
         const parsed = parseModelSelection(p.selection)
         if (!parsed.ok) return makeFailure(id, INVALID_PARAMS, parsed.message)
         const selection = parsed.selection
-        const queue = service.queueState(p.sessionId)
-        if (queue.running || queue.queued > 0) {
-          return makeFailure(id, INTERNAL_ERROR, `session/model/set: session busy: ${p.sessionId}`)
-        }
         try {
+          const queue = await readSessionQueueState(service, p.sessionId)
+          if (queue.running || queue.queued > 0) {
+            return makeFailure(id, INTERNAL_ERROR, `session/model/set: session busy: ${p.sessionId}`)
+          }
           // Task 4 — DELIBERATE behavior change: the `closeSession` that used to
           // follow the host call is GONE. It existed only because the change
           // took effect on the NEXT assembly (tear the live one down, rebuild
@@ -649,9 +649,7 @@ export function createSdkServer(service: SessionService, opts: SdkServerOptions 
         if (typeof p?.sessionId !== "string" || p.sessionId === "") {
           return makeFailure(id, INVALID_PARAMS, "session/status requires a non-empty sessionId")
         }
-        if (!service.queueAsync) return makeSuccess(id, service.queueState(p.sessionId))
-        const items = await service.queueAsync(p.sessionId)
-        return makeSuccess(id, { running: items.some(item => item.state === "running"), queued: items.filter(item => item.state === "queued").length })
+        return makeSuccess(id, await readSessionQueueState(service, p.sessionId))
       }
       case "session/queue": {
         // M49 Task 11: the REAL projection — the running row is first, the

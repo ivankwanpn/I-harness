@@ -64,7 +64,7 @@ import { modelFailureFacts, type ModelClient } from "@i-harness/llm-seam"
 import { projectRecoveredTaskRows } from './task-fallback.ts'
 import { registerSubagent, projectWorkflowRows, ParentNotificationStoppedError, inspectTaskProjection, reconcileTaskProjection, inspectJobRecordProjection, inspectDocumentWriteIntents, readRecoveredTaskRows, type AgentTaskView, type ParentInputAdmission, type RegisterSubagentOptions, type RegisterSubagentResult, type TaskProjectionIssue } from "@i-harness/subagent"
 import { isSessionMissing, type SessionMeta } from "@i-harness/session-persistence"
-import { observeSessionQueue } from "./service/queue-observation.ts"
+import { observeSessionQueue, readSessionQueueState } from "./service/queue-observation.ts"
 import type { Telemetry } from "@i-harness/telemetry"
 import { diagnosticsFor } from "@i-harness/diagnostics"
 import { createContextStateReader } from "./service/context-state.ts"
@@ -2076,25 +2076,37 @@ export function createSessionService(opts: SessionServiceOptions): SessionServic
     },
     submit,
     compact(sessionId, instructions, signal = new AbortController().signal) {
+      const assertIdle = async () => {
+        signal.throwIfAborted()
+        const state = await readSessionQueueState(service, sessionId)
+        if (state.running || state.queued > 0) throw new Error('session is busy')
+        signal.throwIfAborted()
+      }
       if(managedCompatible(sessionId)){
         try{assertWritableOpen(sessionId);signal.throwIfAborted();const state=queueState(sessionId);if(state.running||state.queued>0||chains.has(sessionId))throw Error('session is busy')}catch(error){return Promise.reject(error)}
-        const work=(async()=>{const runtime=await getManagedRuntime(sessionId);assertWritableOpen(sessionId);signal.throwIfAborted();return runtime.agent.compact(instructions,{signal})})()
+        const work = (async () => {
+          await assertIdle()
+          const runtime = await getManagedRuntime(sessionId)
+          await assertIdle()
+          assertWritableOpen(sessionId)
+          return runtime.agent.compact(instructions, { signal })
+        })()
         const barrier=work.then(()=>{},()=>{});chains.set(sessionId,barrier);active.add(barrier)
         void barrier.then(()=>{if(chains.get(sessionId)===barrier)chains.delete(sessionId);active.delete(barrier)})
         return work
       }
       const run = async () => {
         assertWritableOpen(sessionId)
-        signal.throwIfAborted()
-        const state = queueState(sessionId)
-        if (state.running || state.queued > 0) throw new Error('session is busy')
+        await assertIdle()
         if (!opts.coordinator) return (await getOrCreate(sessionId)).compactNow(instructions)
         return runManualGeneration({ ownerSessionId: sessionId, signal, instructions, timeoutMs: opts.modelActionTimeoutMs,
           passiveGeneration:opts.passiveGeneration,
           localTestEnabled: opts.modelPolicy === 'test-mock',
           acquire: async () => {
             await opts.coordinator!.profile(sessionId)
-            return openExecutorDocument({ coordinator: opts.coordinator!, sessionId, session: await writableSessionFor(sessionId) })
+             const attachment = await openExecutorDocument({ coordinator: opts.coordinator!, sessionId, session: await writableSessionFor(sessionId) })
+             await assertIdle()
+             return attachment
           }, assemble: () => getOrCreate(sessionId),
         })
       }
@@ -2313,7 +2325,11 @@ export function createSessionService(opts: SessionServiceOptions): SessionServic
   associateOriginalManagedRewind(service,id=>{
     if(!privateEntries.has(id))return undefined
     const runtime=managedRuntimes.get(id),row=managedRewinds.get(id)
-    if(!runtime||closed||closing.has(id))throw Error('Original managed Rewind unavailable')
+    if(closed||closing.has(id)||failedClose.has(id))throw Error('Original managed Rewind unavailable')
+    // Admission and cancellation can open a writer without starting a model
+    // runtime. Its file journal remains readable and rewind can retire it
+    // under the structural operation fence before adopting a cold writer.
+    if(!runtime)return {kind:creating.has(id)?'unavailable':'writer-only'}
     if(!row||row.runtime!==runtime)return {kind:'unavailable'}
     const check=()=>{if(closed||closing.has(id)||managedRuntimes.get(id)!==runtime||managedRewinds.get(id)!==row)throw Error('Original managed Rewind retired');runtime.domain.assertCurrent()}
     return {kind:'ready',store:row.handle.store,assertCurrent:check,async drain(){check();await row.handle.drain();check()},async execute(work,intent){check();const value=await withManagedRewindFacts(runtime.execution,runtime.domain,work,intent);check();return value}}

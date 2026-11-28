@@ -164,6 +164,11 @@ export class HeadlessCleanupError extends Error {
   }
 }
 
+function runEndSavingFailure(primary: unknown, saving: unknown, phase: "mount" | "run"): AggregateError {
+  const reason = primary instanceof Error ? primary.message : String(primary)
+  return new AggregateError([primary, saving], `${reason}. Headless ${phase} run-end saving failed`, { cause: primary })
+}
+
 export interface HeadlessOptions {
   instructionSettingsPath?: string
   instructionEnvironment?: InstructionEnvironment
@@ -436,20 +441,50 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
   process.on("SIGINT", onSignal)
   process.on("SIGTERM", onSignal)
   const runSignal = opts.signal !== undefined ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal
+  const coordinator = opts.coordinator
+  let assembly: Awaited<ReturnType<typeof createSessionAssembly>> | undefined
+  let ownedInstructions: InstructionEnvironment | undefined
+  let initialInput: Awaited<ReturnType<typeof openCliInput>> | undefined
+  let prerequisitesClosed = false
+  let closeFlight: Promise<void> | undefined
+  const retireResources = (inputClose?: Promise<void>): Promise<void> => {
+    if (closeFlight) return closeFlight
+    const flight = (async () => {
+      if (!prerequisitesClosed) {
+        ownedInstructions?.dispose()
+        // Literal ingress was acquired first. The assembly borrows its
+        // document and must not close it before ingress finishes retiring.
+        await (inputClose ?? initialInput?.close())
+        await assembly?.dispose()
+        await ownedInstructions?.close()
+        prerequisitesClosed = true
+      }
+      // Producers can enqueue metadata on disposal. The final persistence
+      // barrier follows them and still belongs to the original coordinator.
+      await coordinator?.close()
+    })()
+    closeFlight = flight
+    void flight.catch(() => { if (closeFlight === flight) closeFlight = undefined })
+    return flight
+  }
+  const closeRunResources = async (primary?: unknown, inputClose?: Promise<void>): Promise<void> => {
+    try { await retireResources(inputClose) }
+    catch (cause) { throw new HeadlessCleanupError(cause, () => retireResources(), primary) }
+  }
   let attachment: Awaited<ReturnType<typeof openExecutorDocument>>
-  try { attachment = await openExecutorDocument({ coordinator: opts.coordinator, sessionId: activeId, session: opts.session }) }
+  try { attachment = await openExecutorDocument({ coordinator, sessionId: activeId, session: opts.session }) }
   catch (err) {
     process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal)
-    emitSessionEnd(1); telemetry?.close()
+    try { await closeRunResources(err) }
+    finally { emitSessionEnd(1); telemetry?.close() }
     return { finalText: '', exitCode: 1, error: err instanceof Error ? err.message : String(err), ...(activeId ? { sessionId: activeId } : {}) }
   }
   const { session, factOwner } = attachment
   const metadata = actionMetadataFacts(factOwner)
 
-  // M3 §3.4: the durable run-end record. Written while the coordinator is still
-  // open — the success path closes it before `emitSessionEnd` fires, which is
-  // why this is NOT part of `emitSessionEnd` (that funnel runs after the close,
-  // and a coordinator closed under it takes no further events).
+  // The durable record describes the mount/run phase. It must be written
+  // while its coordinator accepts writes. Session-end telemetry describes
+  // the caller's outcome after resource retirement, which can still fail.
   //
   // Appended through `append`, so it rides the same mirror as every other event
   // (the coordinator enqueue in the callback above) and the record's `seq` is
@@ -477,23 +512,7 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
   let restoredState: SubagentStateSnapshot | undefined
 
 
-  let assembly: Awaited<ReturnType<typeof createSessionAssembly>> | undefined
   const settingsPath = opts.instructionSettingsPath ?? resolveSettingsPath()
-  let ownedInstructions: InstructionEnvironment | undefined
-  let initialInput: Awaited<ReturnType<typeof openCliInput>> | undefined
-  const cleanup = async (inputClose?: Promise<void>) => {
-    ownedInstructions?.dispose()
-    // The literal ingress still owns cancellation of an unpromoted receipt.
-    // Its assembly only borrows that received source and must not close the
-    // document first. Unknown ingress cleanup retains those dependencies.
-    const input = await Promise.allSettled([Promise.resolve().then(() => inputClose ?? initialInput?.close())])
-    const failures = input.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
-    if (failures.length) throw new AggregateError(failures, 'Headless input owner prerequisites incomplete')
-    const assemblyClose = await Promise.allSettled([Promise.resolve().then(() => assembly?.dispose())])
-    for (const result of assemblyClose) if (result.status === 'rejected') failures.push(result.reason)
-    if (assemblyClose[0]!.status === 'fulfilled') try { await ownedInstructions?.close() } catch (error) { failures.push(error) }
-    if (failures.length) throw new AggregateError(failures, 'Headless instruction owner prerequisites incomplete')
-  }
   // M72 Ⅱ / M73: the session model's resolved pair, read where the binding
   // resolves (the mount try below) and consumed TWICE — the assembly build,
   // which fans them out to the agent, the compaction engine and every spawn
@@ -819,7 +838,6 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
     }
   } catch (err) {
     ownedInstructions?.dispose()
-    emitSessionEnd(1)
     // Site ①: the exit taken when the run died BEFORE the assembly was built
     // (the model resolution above is the shipped trigger). `mount` — no turn
     // ever ran. The append must precede the close below: a closed coordinator
@@ -829,14 +847,10 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
     try { await inputClose } catch { inputFailed = true }
     finally { process.off("SIGINT", onSignal); process.off("SIGTERM", onSignal) }
     if (!inputFailed) try { await appendRunEnd(1, "mount", err) } catch (error) { saving = { error } }
-    telemetry?.close()
-    const primary = saving ? new AggregateError([err, saving.error], 'Headless mount and run-end saving failed', { cause: err }) : err
-    try { await cleanup(inputClose) }
-    catch (cause) {
-      throw new HeadlessCleanupError(cause, async () => { await cleanup(); await opts.coordinator?.close() }, primary)
-    }
+    const primary = saving ? runEndSavingFailure(err, saving.error, "mount") : err
+    try { await closeRunResources(primary, inputClose) }
+    finally { crashSession = undefined; emitSessionEnd(1); telemetry?.close() }
     if (saving) throw primary
-    if (opts.coordinator) await opts.coordinator.close().catch(() => {})
     return { finalText: "", exitCode: 1, error: err instanceof Error ? err.message : String(err), ...(activeId !== undefined ? { sessionId: activeId } : {}) }
   }
   if (telemetry) {
@@ -933,6 +947,8 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
     if (empty) console.error("[empty] the provider returned no answer text and no tool call; a step in this turn was empty")
   }
   let primaryRunFailure: unknown
+  let processExitCode = 1
+  let endingForReport: ReturnType<typeof readEnding> | undefined
   try {
     // R-A7: the plan-mode proposal event must be on the log before the run
     // starts (the tool mount + prompt fragment are the assembly's do).
@@ -1019,11 +1035,7 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
     // between), so this append is what makes the record's own durability the
     // same event as every other event's: it rides the flush below.
     await appendRunEnd(0, "run")
-    if (opts.coordinator) {
-      // flush first: this is the durability-failure signal (rejects on a durable
-      // write failure → exitCode 1); close() then drains everything best-effort.
-      if (activeId) await opts.coordinator.flush(activeId)
-    }
+    if (coordinator && activeId) await coordinator.flush(activeId)
     // R-A6: first-prompt auto title after a successful run (fail-soft — LLM
     // failure degrades to the deterministic fallback; a coordinator document
     // mirror only when a session id is known).
@@ -1045,22 +1057,22 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
       })
     } finally { try { await titleGeneration.drain() } finally { titleAction.finish() } }
     if (opts.coordinator && activeId) await opts.coordinator.flush(activeId)
-    emitSessionEnd(0)
     const ending = readEnding()
-    reportOutcome(ending)
-    telemetry?.close()
+    endingForReport = ending
+    processExitCode = 0
     return { finalText, exitCode: 0, session, ...ending, ...(activeId !== undefined ? { sessionId: activeId } : {}) }
   } catch (err) {
     primaryRunFailure = err
-    emitSessionEnd(1)
     // Site ③: the run's own failure (a turn that threw, a durable flush that
     // rejected) — the assembly WAS built, so `run` and not `mount`. Before the
     // close below for the same reason as site ①.
-    await appendRunEnd(1, "run", err)
+    try { await appendRunEnd(1, "run", err) }
+    catch (saving) {
+      primaryRunFailure = runEndSavingFailure(err, saving, "run")
+      throw primaryRunFailure
+    }
     const ending = readEnding()
-    // A reporting failure cannot replace the authoritative turn/storage error.
-    try { reportOutcome(ending) } catch { /* reporting may already have begun */ }
-    telemetry?.close()
+    endingForReport = ending
     if (opts.coordinator && activeId) await opts.coordinator.flush(activeId).catch(() => {})
     return { finalText: "", exitCode: 1, session, ...ending, error: err instanceof Error ? err.message : String(err), ...(activeId !== undefined ? { sessionId: activeId } : {}) }
   } finally {
@@ -1083,16 +1095,13 @@ export async function runHeadless(task: string, opts: HeadlessOptions): Promise<
         })
       }
     }
-    // A process cleanup failure rejects shutdown and retains the coordinator;
-    // success is acknowledged only after the assembly's native owners drain.
-    try { await cleanup() }
-    catch (cause) {
-      throw new HeadlessCleanupError(cause, async () => { await cleanup(); await opts.coordinator?.close() }, primaryRunFailure)
+    try { await closeRunResources(primaryRunFailure) }
+    catch (error) { processExitCode = 1; throw error }
+    finally {
+      emitSessionEnd(processExitCode)
+      // An observer cannot replace the authoritative run or shutdown outcome.
+      if (endingForReport) try { reportOutcome(endingForReport) } catch {}
+      telemetry?.close()
     }
-    // Disposal joins task/notification save queues and may schedule registry
-    // metadata writes. The final store barrier must follow those producers.
-    if (opts.coordinator) await opts.coordinator.close().catch((error: unknown) => {
-      d.warn(`Persistence shutdown failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
   }
 }

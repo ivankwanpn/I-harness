@@ -1,4 +1,4 @@
-import { reportStreamActivity, stringifyJsonData, type LLMRequest, type LLMStreamEvent, type ProviderBlockOrderEntry } from "@i-harness/llm-seam"
+import { reportStreamActivity, streamEndedBeforeTerminal, stringifyJsonData, type LLMRequest, type LLMStreamEvent, type ProviderBlockOrderEntry } from "@i-harness/llm-seam"
 import type { GeminiConfig } from "../types.ts"
 import { createGeminiUsageMapper } from "./usage.ts"
 import { geminiStreamError } from './error.ts'
@@ -105,7 +105,7 @@ export function createGeminiFold(request: LLMRequest, config: GeminiConfig) {
   }
   const finalizeCalls = function* (): Generator<LLMStreamEvent, boolean, unknown> {
     if (!receivedTerminal) {
-      yield { type: "error", error: new Error("Gemini stream ended without a finishReason") }
+      yield streamEndedBeforeTerminal("Gemini stream ended without a finishReason")
       return true
     }
     for (const call of pendingCalls) {

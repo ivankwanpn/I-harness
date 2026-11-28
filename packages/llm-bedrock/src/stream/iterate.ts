@@ -27,5 +27,6 @@ export async function* iterateConverseStream(output: ConverseStreamCommandOutput
     yield { type: "error", error: await describeTransportError("bedrock", resolveBedrockRegion(config.region, process.env), err, { remediation: "none" }) }
     return
   }
+  request.signal?.throwIfAborted()
   yield fold.end()
 }

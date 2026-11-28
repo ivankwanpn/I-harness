@@ -17,7 +17,7 @@ import type {
 import type { SandboxState } from "../main/sdk-runtime.ts"
 import type { WorkspaceEntry } from "../main/workspaces.ts"
 import type { ProjectEntry } from "../main/projects.ts"
-import type { DesktopBridge, DesktopEvent, DesktopSessionDashboard } from "../shared/bridge.ts"
+import type { DesktopBridge, DesktopEvent, DesktopSessionDashboard, NotificationOpenTarget } from "../shared/bridge.ts"
 import type { DesktopWorkStateView } from "@i-harness/desktop-gateway/src/work-state.ts"
 import {
   applyHistory,
@@ -55,6 +55,9 @@ import { createForkOperationController, createForkCallbackAdapters } from './ses
 
 const HISTORY_MAX_PAGES = 40
 const LAST_WORKSPACE = "ih:last-workspace"
+const EMPTY_WORKSPACES: WorkspaceEntry[] = []
+
+interface CatalogSnapshot<T> { rows: T[]; version: number }
 
 function changesSessionDashboard(action: SessionAction): boolean {
   return action === "rename" || action === "archive" || action === "restore"
@@ -117,13 +120,16 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
   const textRef = useRef(t)
   textRef.current = t
   const workStateSupported = useRef(false)
-  const [workspaces, setWorkspaces] = useState<WorkspaceEntry[]>([])
+  const [workspaceCatalog, setWorkspaceCatalog] = useState<CatalogSnapshot<WorkspaceEntry>>()
+  const workspaces = workspaceCatalog?.rows ?? EMPTY_WORKSPACES
+  const [workspaceCatalogError, setWorkspaceCatalogError] = useState<string>()
   const selectedWorkspaceId = useUiStore((state) => state.selectedWorkspaceId)
   const selectedSessionId = useUiStore((state) => state.selectedSessionId)
   const setSelectedWorkspaceId = useUiStore((state) => state.setSelectedWorkspaceId)
   const setSelectedSessionId = useUiStore((state) => state.setSelectedSessionId)
   const [dashboard, setDashboard] = useState<SessionDashboardResult>()
-  const [projects, setProjects] = useState<ProjectEntry[]>()
+  const [projectCatalog, setProjectCatalog] = useState<CatalogSnapshot<ProjectEntry>>()
+  const projects = projectCatalog?.rows
   const [projectError, setProjectError] = useState<string>()
   const [selectedProjectId, setSelectedProjectId] = useState<string>()
   const [projectBinding, setProjectBinding] = useState<{ workspaceId: string; sessionId: string; projectId?: string; error?: string }>()
@@ -195,6 +201,7 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
   const queue = queueSnapshot?.scope === selection.current ? queueSnapshot.items : undefined
   const reviewRequest = useRef(0)
   const navigationVersion = useRef(0)
+  const startupNavigation = useRef<number | undefined>(navigationVersion.current)
   const historySurfaceRevision = useRef(0)
   useEffect(() => {
     const unsubscribe = useUiStore.subscribe((current, previous) => {
@@ -209,26 +216,31 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
     setSelectedProjectId(projectId)
     setSelectedWorkspaceId(workspaceId); setSelectedSessionId(sessionId)
   }, [setSelectedWorkspaceId, setSelectedSessionId])
-  useEffect(() => {
-    let mounted = true
-    const off = bridge.onEvent(event => {
-      if (event.kind !== "notifications/open") return
-      const { workspaceId, sessionId, id } = event
-      setNotificationUnavailable(false)
-      const version = ++navigationVersion.current
-      const surface = historySurfaceRevision.current
-      const current = () => mounted && version === navigationVersion.current && historySurfaceRevision.current === surface
-      void bridge.request({ kind: "desktop/notifications/target", workspaceId, sessionId }).then(value => {
-        if (!current()) return
-        const target = value as { workspaceId: string; sessionId: string; projectId?: string } | undefined
-        if (target?.workspaceId !== workspaceId || target.sessionId !== sessionId) throw new Error("Invalid notification target")
-        selectSessionInWorkspace(workspaceId, sessionId, target.projectId)
-        useUiStore.getState().setSurface("conversation")
-        void bridge.request({ kind: "desktop/notifications/read", id }).catch(() => {})
-      }).catch(() => { if (current()) setNotificationUnavailable(true) })
-    })
-    return () => { mounted = false; off() }
+  const openNotification = useCallback(async ({ workspaceId, sessionId, id }: NotificationOpenTarget, signal?: AbortSignal) => {
+    if (signal?.aborted) return
+    setNotificationUnavailable(false)
+    const version = ++navigationVersion.current
+    const surface = historySurfaceRevision.current
+    const current = () => !signal?.aborted && version === navigationVersion.current && historySurfaceRevision.current === surface
+    try {
+      const target = await bridge.request({ kind: "desktop/notifications/target", workspaceId, sessionId }) as { workspaceId: string; sessionId: string; projectId?: string } | undefined
+      if (!current()) return
+      if (target?.workspaceId !== workspaceId || target.sessionId !== sessionId) throw new Error("Invalid notification target")
+      selectSessionInWorkspace(workspaceId, sessionId, target.projectId)
+      useUiStore.getState().setSurface("conversation")
+      void bridge.request({ kind: "desktop/notifications/read", id }).catch(() => {})
+    } catch (error) {
+      if (!current()) return
+      if (signal) throw error
+      setNotificationUnavailable(true)
+    }
   }, [bridge, selectSessionInWorkspace])
+  useEffect(() => {
+    const off = bridge.onEvent(event => {
+      if (event.kind === "notifications/open") void openNotification(event)
+    })
+    return () => { historySurfaceRevision.current++; off() }
+  }, [bridge, openNotification])
   const modelRequest = useRef(0)
   const dashboardRequest = useRef(0)
   const dashboardApplied = useRef(0)
@@ -259,21 +271,40 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
     cursorRef.current = eventWindow.cursor
   }, [eventWindow.cursor])
 
-  const refreshWorkspaces = useCallback(async (): Promise<WorkspaceEntry[]> => {
-    const rows = await bridge.request({ kind: "workspace/list" })
-    const list = rows as WorkspaceEntry[]
-    setWorkspaces(list)
-    return list
+  const workspaceCatalogVersion = useRef(0)
+  const projectCatalogVersion = useRef(0)
+  const refreshWorkspaces = useCallback(async () => {
+    const version = ++workspaceCatalogVersion.current
+    try {
+      const value = await bridge.request({ kind: "workspace/list" })
+      if (!Array.isArray(value)) throw new Error("Invalid workspace catalog")
+      if (version === workspaceCatalogVersion.current) {
+        setWorkspaceCatalog({ rows: value as WorkspaceEntry[], version })
+        setWorkspaceCatalogError(undefined)
+      }
+    } catch (error) {
+      if (version === workspaceCatalogVersion.current) setWorkspaceCatalogError(error instanceof Error ? error.message : String(error))
+      throw error
+    }
   }, [bridge])
 
-  const refreshProjects = useCallback(async (): Promise<ProjectEntry[]> => {
+  const refreshProjects = useCallback(async () => {
+    const version = ++projectCatalogVersion.current
     try {
       const value = await bridge.request({ kind: "projects/list" })
-      const rows = Array.isArray(value) ? value as ProjectEntry[] : []
-      setProjects(rows); setProjectError(undefined)
-      return rows
-    } catch (error) { setProjectError(error instanceof Error ? error.message : String(error)); throw error }
+      if (!Array.isArray(value)) throw new Error("Invalid project catalog")
+      if (version === projectCatalogVersion.current) {
+        setProjectCatalog({ rows: value as ProjectEntry[], version })
+        setProjectError(undefined)
+      }
+    } catch (error) {
+      if (version === projectCatalogVersion.current) setProjectError(error instanceof Error ? error.message : String(error))
+      throw error
+    }
   }, [bridge])
+  const refreshCatalogs = useCallback(async () => {
+    await Promise.all([refreshWorkspaces(), refreshProjects()])
+  }, [refreshWorkspaces, refreshProjects])
 
   useEffect(() => {
     let active = true
@@ -447,22 +478,19 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
   }, [bridge, eventWindowCache])
 
   useEffect(() => {
-    let active = true
-    const navigation = navigationVersion.current
-    void Promise.allSettled([refreshWorkspaces(), refreshProjects()])
-      .then(([folders, catalog]) => {
-        if (!active) return
-        if (folders.status === "rejected") {
-          setError(folders.reason instanceof Error ? folders.reason.message : String(folders.reason))
-          return
-        }
-        if (navigationVersion.current !== navigation || useUiStore.getState().selectedWorkspaceId !== undefined) return
-        const selected = startupWorkspace(folders.value, catalog.status === "fulfilled" ? catalog.value : [])
-        setSelectedProjectId(selected.projectId)
-        setSelectedWorkspaceId(selected.workspaceId)
-      })
-    return () => { active = false }
-  }, [refreshWorkspaces, refreshProjects, retryNonce, setSelectedWorkspaceId])
+    void refreshCatalogs().catch(() => { /* The individual reads own their catalog errors. */ })
+  }, [refreshCatalogs, retryNonce])
+  useEffect(() => {
+    const navigation = startupNavigation.current
+    if (navigation === undefined || workspaceCatalog?.version !== workspaceCatalogVersion.current || projectCatalog?.version !== projectCatalogVersion.current) return
+    // An authoritative empty catalog also settles startup. Later settings
+    // edits should only update the list, leaving the user's selection alone.
+    startupNavigation.current = undefined
+    if (navigationVersion.current !== navigation || useUiStore.getState().selectedWorkspaceId !== undefined) return
+    const selected = startupWorkspace(workspaceCatalog.rows, projectCatalog.rows)
+    setSelectedProjectId(selected.projectId)
+    setSelectedWorkspaceId(selected.workspaceId)
+  }, [workspaceCatalog, projectCatalog, setSelectedWorkspaceId])
 
   useEffect(() => {
     if (selectedWorkspaceId === undefined) return
@@ -1082,7 +1110,7 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
           : { status: "ready", projectId: selectedBinding.projectId, projectName: projects.find(project => project.id === selectedBinding.projectId)?.name }
         : projects === undefined ? { status: projectError ? "unavailable" : "loading" }
           : { status: "ready", projectId: activeProjectId, projectName: projects.find(project => project.id === activeProjectId)?.name }}
-      onProjectsChanged={async () => { await Promise.all([refreshProjects(), refreshWorkspaces()]) }}
+      onProjectsChanged={refreshCatalogs}
       onSelectProject={(id) => {
         navigationVersion.current++
         setSelectedProjectId(id)
@@ -1093,6 +1121,7 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
         useUiStore.getState().setSurface(workspaceId ? "conversation" : "projects")
       }}
       onSelectSessionInWorkspace={selectSessionInWorkspace}
+      onOpenNotification={openNotification}
       onManageSessionInWorkspace={async (workspaceId, sessionId, action, title) => {
         if (action === 'fork' || action === 'fork-fresh') {
           await forkCallbacks.current!.inWorkspace(workspaceId, sessionId, action); return
@@ -1109,7 +1138,7 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
       capabilities={capabilities}
       capabilitiesReady={capabilitiesReady}
       sandbox={sandbox}
-      error={(connection === "online" || connection === "idle") && /SdkConnectionError|sdk subprocess exited|sdk-connection/i.test(error ?? projectError ?? "") ? undefined : error ?? projectError}
+      error={(connection === "online" || connection === "idle") && /SdkConnectionError|sdk subprocess exited|sdk-connection/i.test(error ?? workspaceCatalogError ?? projectError ?? "") ? undefined : error ?? workspaceCatalogError ?? projectError}
       selectedWorkspaceId={selectedWorkspaceId}
       selectedSessionId={selectedSessionId}
       connection={selectedWorkspaceId ? connection : undefined}

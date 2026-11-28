@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest"
 import { encodeFrame, isRpcSuccess, makeRequest, type RpcMessage } from "@i-harness/sdk"
 import { createDesktopHost } from "../src/host.ts"
 import { createDesktopProfileServices, createConfigurationHost } from "../src/configuration-host.ts"
+import { createDesktopPlugins } from "../src/plugins.ts"
 
 it("manages shared extensions without opening a workspace or exposing a workspace resource layer", async () => {
   const root = await mkdtemp(join(tmpdir(), "ih-profile-extensions-"))
@@ -52,6 +53,55 @@ it("manages shared extensions without opening a workspace or exposing a workspac
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it("publishes shared plugin changes through the configuration host before another workspace can write", async () => {
+  const root = await mkdtemp(join(tmpdir(), "ih-shared-plugin-refresh-"))
+  const profile = createDesktopProfileServices(join(root, "settings.json"))
+  const workspacePlugins = createDesktopPlugins(join(root, "plugins"))
+  const frames: RpcMessage[] = []
+  const settings = await createConfigurationHost(profile, frame => frames.push(frame))
+  const enabled = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const commands: string[][] = []
+  const applying = vi.fn(async () => {
+    const names = (await profile.plugins.commands()).map(command => command.name)
+    commands.push(names)
+    if (names.includes("hello")) {
+      enabled.resolve()
+      await release.promise
+    }
+  })
+  const detach = profile.onResourceChange(applying)
+  try {
+    await settings.handleLine(encodeFrame(makeRequest(1, "initialize", {})))
+    await settings.handleLine(encodeFrame(makeRequest(2, "desktop/plugins/refresh", {})))
+    expect(frames.at(-1)).toMatchObject({ id: 2, result: { ok: true } })
+    expect(applying).toHaveBeenCalledOnce()
+    const source = fileURLToPath(new URL("../../plugin-registry/test/fixtures/marketplace-a", import.meta.url))
+    const id = "Marketplace A__hello"
+    const firstRoute = profile.pluginRoutes()
+    const anotherRoute = profile.pluginRoutes(workspacePlugins)
+    await firstRoute.mutate({ action: "source/add", source })
+    await firstRoute.mutate({ action: "install", id })
+    const enabling = settings.handleLine(encodeFrame(makeRequest(3, "desktop/plugins/mutate", { action: "enable", id })))
+    await Promise.race([enabled.promise, enabling.then(() => { throw Error("Live plugin application was not observed") })])
+    const disabling = anotherRoute.mutate({ action: "disable", id })
+    expect(await profile.plugins.commands()).toMatchObject([{ name: "hello" }])
+    expect(frames.find(frame => "id" in frame && frame.id === 3)).toBeUndefined()
+    release.resolve()
+    await enabling
+    await disabling
+    expect(frames.at(-1)).toMatchObject({ id: 3, result: { ok: true } })
+    expect(commands.slice(-2)).toEqual([["hello"], []])
+  } finally {
+    release.resolve()
+    detach()
+    await settings.close()
+    await profile.close()
+    await workspacePlugins.close()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 30_000)
 
 it("retains process-owned account/login services across workspace and settings channel closure", async () => {
   const root = await mkdtemp(join(tmpdir(), "ih-host-profile-"))

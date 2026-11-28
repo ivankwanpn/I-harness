@@ -17,6 +17,11 @@ export interface ModelFailureFacts {
 export const terminalErrorCodes = new Set(["ABORTED", "AUTH", "INVALID_API_KEY", "QUOTA", "CONTEXT_WINDOW_EXCEEDED", "CONTEXT_INPUT_STALE", "EXECUTION_IDENTITY_CHANGED", "INVALID_ARGUMENT", "MALFORMED_RESPONSE", "TLS"])
 export const canonicalErrorCodes = new Set([...terminalErrorCodes, "RATE_LIMIT", "SERVER", "TIMEOUT", "TRANSPORT", "EMPTY_RESPONSE", "UNKNOWN"])
 
+/** A transport may close cleanly before its protocol confirms completion. */
+export function streamEndedBeforeTerminal(message: string) {
+  return { type: "error", error: Object.assign(new Error(message), { code: "TRANSPORT" }) } as const
+}
+
 export function errorRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" ? value as Record<string, unknown> : undefined
 }

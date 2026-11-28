@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { Workbench, type WorkbenchProps } from "../src/renderer/shell/Workbench.tsx"
 import { SettingsPane } from "../src/renderer/settings/SettingsPane.tsx"
@@ -37,34 +37,30 @@ it("mounts provider configuration without a folder, native auto-title and actual
   await waitFor(() => expect(bridge.request).toHaveBeenCalledWith({ kind: "desktop/about/copy" }))
 })
 
-it("validates notification navigation with the storage owner and destination project", async () => {
+it("forwards the notification and cancels its pending navigation when leaving the Settings subsection", async () => {
   useUiStore.setState({ surface: "settings" }); localStorage.setItem("ih:settings-section", "notifications")
-  const bridge = bridgeFor(request => request.kind === "desktop/notifications/list" ? notification
-    : request.kind === "desktop/notifications/target" ? { workspaceId: "source", sessionId: "moved", projectId: "destination" } : { notifications: true, notificationsSupported: true })
-  const navigate = vi.fn()
-  render(<Workbench {...base(bridge)} onSelectSessionInWorkspace={navigate} />)
+  const bridge = bridgeFor(request => request.kind === "desktop/notifications/list" ? notification : { notifications: true, notificationsSupported: true })
+  let scope: AbortSignal | undefined
+  const navigate = vi.fn(async (_target: unknown, signal: AbortSignal) => { scope = signal })
+  render(<Workbench {...base(bridge)} onOpenNotification={navigate} />)
   await screen.findByText("Pending request")
   fireEvent.click(screen.getByRole("button", { name: "開啟會話" }))
-  await waitFor(() => expect(navigate).toHaveBeenCalledWith("source", "moved", "destination"))
-  expect(bridge.request).toHaveBeenCalledWith({ kind: "desktop/notifications/target", workspaceId: "source", sessionId: "moved" })
+  expect(navigate).toHaveBeenCalledWith({ id: "n", workspaceId: "source", sessionId: "moved" }, scope)
+  expect(scope?.aborted).toBe(false)
+  fireEvent.click(screen.getByRole("button", { name: "關於" }))
+  expect(scope?.aborted).toBe(true)
+  expect(useUiStore.getState().surface).toBe("settings")
 })
 
-it("keeps failed notification targets and ignores a delayed target after selection changed", async () => {
+it("keeps the notification visible when opening it fails", async () => {
   useUiStore.setState({ surface: "settings" }); localStorage.setItem("ih:settings-section", "notifications")
-  let resolve!: (value: unknown) => void
-  let fail = true
-  const bridge = bridgeFor(request => request.kind === "desktop/notifications/list" ? notification : request.kind === "desktop/notifications/target" ? fail ? Promise.reject(Error("Archived conversation")) : new Promise(done => { resolve = done }) : { notifications: true, notificationsSupported: true })
-  const navigate = vi.fn()
-  const view = render(<Workbench {...base(bridge)} onSelectSessionInWorkspace={navigate} />)
+  const bridge = bridgeFor(request => request.kind === "desktop/notifications/list" ? notification : { notifications: true, notificationsSupported: true })
+  render(<Workbench {...base(bridge)} onOpenNotification={async () => { throw new Error("Archived conversation") }} />)
   await screen.findByText("Pending request")
   fireEvent.click(screen.getByRole("button", { name: "開啟會話" }))
   await screen.findByText("Archived conversation")
   expect(screen.getByText("Pending request")).toBeTruthy()
-  fail = false
-  fireEvent.click(screen.getByRole("button", { name: "開啟會話" }))
-  view.rerender(<Workbench {...base(bridge)} selectedSessionId="newer" onSelectSessionInWorkspace={navigate} />)
-  await act(async () => { resolve({ workspaceId: "source", sessionId: "moved" }); await Promise.resolve() })
-  expect(navigate).not.toHaveBeenCalled()
+  expect(useUiStore.getState().surface).toBe("settings")
 })
 
 it("mounts execution and process entry points against the selected owning session", async () => {

@@ -1,4 +1,4 @@
-import { bindVisibleToolIds, hasReorderedTools, stringifyJsonData, type LLMStreamEvent, type ProviderThinkingBlock, type ProviderBlockOrderEntry, type ProviderContinuation } from "@i-harness/llm-seam"
+import { bindVisibleToolIds, hasReorderedTools, streamEndedBeforeTerminal, stringifyJsonData, type LLMStreamEvent, type ProviderThinkingBlock, type ProviderBlockOrderEntry, type ProviderContinuation } from "@i-harness/llm-seam"
 import type { AnthropicConfig } from "../types.ts"
 import { mapUsage } from "./usage.ts"
 
@@ -126,7 +126,7 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
     return []
   }
   const finish = (): LLMStreamEvent => {
-    if (!receivedStop) return { type: "error", error: new Error("Anthropic stream ended without message_stop") }
+    if (!receivedStop) return streamEndedBeforeTerminal("Anthropic stream ended without message_stop")
     if (!truncated && !refused) {
       if (toolError) return { type: "error", error: new Error(toolError) }
       if (pendingToolUses.size) return { type: "error", error: new Error("Anthropic response closed with an unfinished tool_use block") }
