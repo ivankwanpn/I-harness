@@ -1,4 +1,5 @@
 import { readCatalogRows, type DisplayCatalogSource } from "./catalog-rows.ts"
+import { loadCatalogSession, sameCatalogHeader } from "./session-dashboard-summary.ts"
 import { isConversationMetadata } from "./session-visibility.ts"
 import { ForkAdmissionError, type SessionCoordinator, type SessionMeta } from "@i-harness/session-persistence"
 import type { SessionService } from "@i-harness/session-executor"
@@ -139,10 +140,20 @@ export function createSessionManagement(coordinator: SessionCoordinator, service
       const projectId = await options.projectFor?.(id)
       let title = profile.meta.title
       try {
-        const session = (await (coordinator.snapshot?.(id) ?? coordinator.load(id))).session
+        const session = await loadCatalogSession(coordinator, id, profile.meta)
+        if (!session) { markPartial(); return undefined }
         const committed = deriveSessionTitle(session)
         if (committed?.source === 'user' || title === undefined) title = committed?.title
       } catch { markPartial() }
+      const observedProject = await options.projectFor?.(id)
+      const observed = await coordinator.profile(id)
+      // The project binding is a separate document. Check both sides of the
+      // snapshot and verify the archive's revision after its owner lookup.
+      if (observed.meta.sessionId !== id || observed.updatedAt !== profile.updatedAt ||
+          !sameCatalogHeader(profile.meta, observed.meta) || observedProject !== projectId || !await visible(id, observed.meta)) {
+        markPartial()
+        return undefined
+      }
       return { id, title, updatedAt: profile.updatedAt, ...(projectId ? { projectId } : {}) }
     })
     return { sessions: rows, ...(partial ? { listingPartial: true } : {}) }

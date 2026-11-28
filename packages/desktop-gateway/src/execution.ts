@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import type { SessionEvent } from "@i-harness/core-session"
+import { resultIsError, type ResultOutcome, type SessionEvent } from "@i-harness/core-session"
 import type { SessionCoordinator } from "@i-harness/session-persistence"
 import type { SessionService } from "@i-harness/session-executor"
 import { normalizeCodeMode, type SettingsCodeMode } from "@i-harness/settings"
@@ -8,7 +8,7 @@ import { originalManagedCodeFor } from "../../session-executor/src/host-managed-
 
 export type CodeMode = "off" | "mixed" | "only"
 export interface CodeModeSettingsView { saved: SettingsCodeMode; effective?: CodeMode; live: boolean }
-export interface ExecutionCallView { id: string; parentCallId?: string; name: string; args: string; output?: string; isError?: boolean; dispatched: boolean; seq?: number }
+export interface ExecutionCallView { id: string; parentCallId?: string; name: string; args: string; output?: string; outcome?: ResultOutcome; isError?: boolean; dispatched: boolean; seq?: number }
 export interface ExecutionCellView {
   id: string; ownerSessionId: string; parentCallId?: string; status: string; source: string; error?: string
   live: boolean; canTerminate: boolean; truncated: boolean; seq?: number
@@ -139,7 +139,8 @@ export function createDesktopExecution(coordinator: SessionCoordinator, service:
             if (envelope) {
               const { preview, retention } = envelope
               call.output = clip(cell, retention.kind === "inline" ? retention.value : { preview, retention })
-              call.isError = envelope.execution.outcome === "failed"
+              call.outcome = envelope.execution.outcome
+              call.isError = resultIsError(envelope)
             } else {
               call.output = clip(cell, event.output)
               call.isError = event.isError === true

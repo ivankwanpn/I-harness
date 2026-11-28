@@ -27,13 +27,17 @@ function catalogIdentity(header: SessionCatalogHeader): string {
   return JSON.stringify([header.sessionId, header.createdAt, header.title, header.parentSession, header.origin, header.archived === true, header.forkPublication])
 }
 
+export function sameCatalogHeader(expected: SessionCatalogHeader, observed: SessionCatalogHeader): boolean {
+  return catalogIdentity(expected) === catalogIdentity(observed)
+}
+
 export async function loadCatalogSession(source: Pick<SessionCoordinator, 'snapshot' | 'profile'> & Partial<Pick<SessionCoordinator, 'load'>>, id: string, header: SessionCatalogHeader): Promise<SavedSession | undefined> {
   const snapshot = source.snapshot ? await source.snapshot(id, { includeCatalogHeader: true }) : undefined
   const session = snapshot?.session ?? (await source.load!(id)).session
   // A legacy coordinator or a resident document may only supply a detached
   // Session. Reconfirm the row after that read before using its summary.
   const observed = snapshot?.catalogHeader ?? (await source.profile(id)).meta
-  if (observed.sessionId !== id || catalogIdentity(observed) !== catalogIdentity(header)) return undefined
+  if (observed.sessionId !== id || !sameCatalogHeader(header, observed)) return undefined
   return session
 }
 

@@ -2,7 +2,7 @@ import {executionObservationFixture,publishExecutionChange} from './helpers/exec
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import type { DesktopExecutionView, ExecutionRequest } from "@i-harness/desktop-gateway/src/execution.ts"
+import type { DesktopExecutionView, ExecutionCallView, ExecutionRequest } from "@i-harness/desktop-gateway/src/execution.ts"
 import { ExecutionPane } from "../src/renderer/session/ExecutionPane.tsx"
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
@@ -57,6 +57,28 @@ it("shows projected media as escaped recorded text and nests the complete call a
   fireEvent.click(screen.getByText("呼叫參數"))
   expect(view.container.textContent!.length).toBeLessThan(7000)
   expect(screen.getByRole("region", { name: "呼叫參數" }).querySelector("pre")!.textContent).toContain('"argument"')
+})
+
+it("distinguishes saved cancellation and an unknown outcome from legacy successes and errors", async () => {
+  const calls: ExecutionCallView[] = [
+    { id: "canceled", name: "canceled-tool", args: "{}", output: "cancellation detail", dispatched: false, outcome: "canceled", isError: true },
+    { id: "unknown", name: "unknown-tool", args: "{}", output: "unconfirmed detail", dispatched: true, outcome: "unknown", isError: true },
+    { id: "legacy-success", name: "legacy-success-tool", args: "{}", output: "old saved result", dispatched: true },
+    { id: "legacy-failure", name: "legacy-failure-tool", args: "{}", output: "old saved error", dispatched: true, isError: true },
+    { id: "pending", name: "pending-tool", args: "{}", dispatched: true },
+  ]
+  const request = async (): Promise<DesktopExecutionView> => ({ ...base, live: false, cells: [{ ...cell, status: "terminated", live: false, canTerminate: false, calls }] })
+  render(<ExecutionPane bridge={executionObservationFixture(request)} workspaceId="w" sessionId="s" />)
+  fireEvent.click(await screen.findByRole("tab", { name: "巢狀呼叫" }))
+  for (const [name, status] of [
+    ["canceled-tool", "已停止"], ["unknown-tool", "狀態待確認"], ["legacy-success-tool", "已收到結果"],
+    ["legacy-failure-tool", "執行失敗"], ["pending-tool", "已派發，等待結果"],
+  ] as const) {
+    const card = screen.getByRole("heading", { name }).closest("article")
+    expect(card).not.toBeNull()
+    expect(within(card!).getByText(status)).toBeTruthy()
+  }
+  expect(screen.getByText("cancellation detail")).toBeTruthy()
 })
 
 it("keeps a cell stop confirmation open and rechecks termination eligibility after an original source notice", async () => {

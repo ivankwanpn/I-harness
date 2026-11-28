@@ -12,7 +12,7 @@ import { createSessionManagement } from "../src/session-management.ts"
 import { createConversationVisibility } from "../src/session-visibility.ts"
 import { createProjectScopeBroker } from "../src/project-scope.ts"
 import { mkdir } from "node:fs/promises"
-import { readFile, writeFile } from "node:fs/promises"
+import { readFile, utimes, writeFile } from "node:fs/promises"
 import { createFileBackedSessionQuery, closeSessionQueries } from "@i-harness/session-query"
 import { createDurableSessionLoader, createSessionAssembly } from "@i-harness/session-executor"
 import { RewindRecorder, RewindStore } from "@i-harness/rewind"
@@ -286,6 +286,53 @@ describe("session navigation metadata", () => {
       await manager.mutate("s1", "restore")
       expect(await manager.archived()).toEqual([])
     } finally { await coordinator.close() }
+  })
+
+  it.each(["restore", "rearchive", "project lookup"] as const)("omits a changed archived row observed across %s", async scenario => {
+    const { root, coordinator, service } = await setup()
+    const reading = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const snapshots = coordinator as typeof coordinator & { snapshot: NonNullable<typeof coordinator.snapshot> }
+    const snapshot = snapshots.snapshot.bind(snapshots)
+    let held = false
+    const manager = createSessionManagement(coordinator, service, undefined, {
+      async projectFor(id) {
+        if (scenario === "project lookup") await holdOnce(id)
+        return "p"
+      },
+    })
+    async function holdOnce(id: string) {
+      if (id !== "s1" || held) return
+      held = true
+      reading.resolve()
+      await release.promise
+    }
+    let listing: ReturnType<typeof manager.archivedSnapshot> | undefined
+    try {
+      await manager.mutate("s1", "archive")
+      await manager.mutate("s2", "archive")
+      // Ensure a rearchive changes the real JSONL profile's timestamp even
+      // on a filesystem or clock with coarse metadata precision.
+      if (scenario === "rearchive") await utimes(join(root, "s1.jsonl"), 1, 1)
+      vi.spyOn(snapshots, "snapshot").mockImplementation(async (id, options) => {
+        if (scenario !== "project lookup") await holdOnce(id)
+        return snapshot(id, options)
+      })
+      listing = manager.archivedSnapshot()
+      await reading.promise
+      await manager.mutate("s1", "restore")
+      await manager.mutate("s1", "rename", "Now active")
+      if (scenario === "rearchive") await manager.mutate("s1", "archive")
+      release.resolve()
+      expect(await listing).toMatchObject({ sessions: [{ id: "s2", title: "Second" }], listingPartial: true })
+      const fresh = await manager.archivedSnapshot()
+      expect(fresh.listingPartial).toBeUndefined()
+      expect(fresh.sessions.find(row => row.id === "s1")?.title).toBe(scenario === "rearchive" ? "Now active" : undefined)
+    } finally {
+      release.resolve()
+      await listing?.catch(() => {})
+      await coordinator.close()
+    }
   })
 })
 

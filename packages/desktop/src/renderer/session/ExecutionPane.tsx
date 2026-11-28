@@ -115,8 +115,15 @@ function ExecutionScope({ bridge, workspaceId, sessionId, tab, setTab }: Executi
 function ExecutionTrace({ calls }: { calls: ExecutionCallView[] }) {
   const t = useExecutionText(), tt = useToolText(), [page, setPage] = useState(0)
   const count = Math.ceil(calls.length / 20), current = Math.min(page, count - 1)
+  function status(call: ExecutionCallView) {
+    if (call.outcome === "canceled") return t("已停止")
+    if (call.outcome === "unknown") return t("狀態待確認")
+    if (call.outcome === "failed" || call.isError) return t("執行失敗")
+    if (call.output !== undefined) return tt("已收到結果", "Result received")
+    return call.dispatched ? tt("已派發，等待結果", "Dispatched, awaiting result") : t("未派送")
+  }
   return <div className="execution-record-content">{calls.slice(current * 20, (current + 1) * 20).map(call => <article key={call.id} className="execution-call-card">
-    <div className="execution-record-header"><h4><code>{call.name}</code></h4><span className="execution-record-status">{call.isError ? tt("執行失敗", "Failed") : call.output !== undefined ? tt("已收到結果", "Result received") : call.dispatched ? tt("已派發，等待結果", "Dispatched, awaiting result") : t("未派送")}</span></div>
+    <div className="execution-record-header"><h4><code>{call.name}</code></h4><span className="execution-record-status">{status(call)}</span></div>
     {call.output !== undefined ? <OutputBlock label={tt("呼叫結果", "Call result")} text={call.output} defaultWrap /> : <p className="execution-surface-note">{t("尚無結果")}</p>}
     <CallArguments value={call.args} /><RawRecordedRecord value={call} />
   </article>)}{count > 1 ? <div className="execution-pagination"><Button size="small" variant="ghost" disabled={current === 0} onClick={() => setPage(current - 1)}>{tt("上一頁", "Previous page")}</Button><span>{current + 1} / {count}</span><Button size="small" variant="ghost" disabled={current + 1 === count} onClick={() => setPage(current + 1)}>{tt("下一頁", "Next page")}</Button></div> : null}</div>
