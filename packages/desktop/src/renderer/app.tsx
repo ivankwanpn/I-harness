@@ -876,17 +876,6 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
   }, [capabilitiesReady, capabilities, refreshQueue, refreshTasks, selectedSessionId, selectedWorkspaceId])
 
   useEffect(() => {
-    if (!selectedWorkspaceId || !selectedSessionId || operation?.kind !== "model" || operation.busy) return
-    const scope = selection.current
-    const version = ++modelRequest.current
-    let active = true
-    void bridge.request({ kind: "session/model/state", workspaceId: selectedWorkspaceId, sessionId: selectedSessionId }).then((result) => {
-      if (active && selection.current === scope && version === modelRequest.current) setModel(result as SessionModelState)
-    }).catch((reason: unknown) => { if (active && selection.current === scope) setTaskError(String(reason)) })
-    return () => { active = false }
-  }, [bridge, operation, selectedSessionId, selectedWorkspaceId])
-
-  useEffect(() => {
     if (!providerRevision || !selectedWorkspaceId || !selectedSessionId || !model || model.status === "ready") return
     const scope = selection.current
     const version = ++modelRequest.current
@@ -980,9 +969,26 @@ export function App({ bridge }: { bridge: DesktopBridge }) {
         modelLabel: model?.status === "ready" ? model.label : undefined,
         modelState: model,
         onSetModel: async (selectionValue: SessionModelSelection) => {
-          const scope = selection.current
-          await operations.changeModel(selectedWorkspaceId, selectedSessionId, selectionValue)
-          if (selection.current !== scope) return
+          const transport = disconnectRevision.current
+          const current = () => selection.current.workspaceId === selectedWorkspaceId &&
+            selection.current.sessionId === selectedSessionId && disconnectRevision.current === transport
+          let result: SessionModelState
+          try { result = await operations.changeModel(selectedWorkspaceId, selectedSessionId, selectionValue) }
+          catch (reason) {
+            // A failed request may have crossed the persistence boundary.
+            if (current()) {
+              const version = ++modelRequest.current
+              void bridge.request({ kind: "session/model/state", workspaceId: selectedWorkspaceId, sessionId: selectedSessionId })
+                .then(value => { if (current() && version === modelRequest.current) setModel(value as SessionModelState) })
+                .catch(error => { if (current() && version === modelRequest.current) setTaskError(String(error)) })
+            }
+            throw reason
+          }
+          if (!current()) return
+          // The switch receipt already contains the new model. It supersedes
+          // any model read started before the write completed.
+          modelRequest.current++
+          setModel(result)
           void refreshDashboard(selectedWorkspaceId)
         },
         operation,

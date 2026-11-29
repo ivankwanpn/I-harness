@@ -7,6 +7,10 @@ import type { DesktopBridge } from "../src/shared/bridge.ts"
 
 afterEach(() => { cleanup(); useUiStore.setState({ surface: "conversation", reviewOpen: false, sidebarCollapsed: false }) })
 
+function expectContextReading(value: string) {
+  expect(screen.getByRole("button", { name: "上下文容量", description: reading => reading.includes(value) })).toBeTruthy()
+}
+
 it("opens full context from the single circle before the composer model selector, preserving the draft on return", async () => {
   const pending = Promise.withResolvers<unknown>()
   const request = vi.fn(async (input: { kind: string; sessionId?: string }) => input.kind === "session/context"
@@ -23,7 +27,7 @@ it("opens full context from the single circle before the composer model selector
   const view = render(renderSession("first"))
   const draft = screen.getByPlaceholderText("輸入提示…")
   fireEvent.change(draft, { target: { value: "keep this draft" } })
-  await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("3.4%"))
+  await waitFor(() => expectContextReading("3.4%"))
   const circle = screen.getByRole("button", { name: "上下文容量" })
   const toolbar = draft.closest(".zc-composer")?.querySelector("[data-composer-trailing-actions]")
   expect(toolbar?.contains(circle)).toBe(true)
@@ -75,18 +79,18 @@ it("refreshes the visible context percentage when the selected model changes wit
       modelState: { status: "ready", providerId: "fixture", modelId, label: "Preview Model" },
       onPrompt: async () => {}, onCancel() {}, onCancelTask() {}, onCancelQueue() {}, onReply: async () => {} }} />
   const view = render(viewFor("small-window"))
-  await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("10.0%"))
+  await waitFor(() => expectContextReading("10.0%"))
   vi.useFakeTimers()
   try {
     view.rerender(viewFor("small-window", true))
     await act(async () => { await vi.advanceTimersByTimeAsync(1500) })
-    expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("10.0%")
+    expectContextReading("10.0%")
     expect(request.mock.calls.filter(([input]) => input.kind === "session/context")).toHaveLength(1)
   } finally { vi.useRealTimers() }
   contextWindow = 100000
   view.rerender(viewFor("large-window"))
   // The meter intentionally bounds background reads to once per second.
-  await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("2.0%"), { timeout: 2500 })
+  await waitFor(() => expectContextReading("2.0%"), { timeout: 2500 })
   expect(request.mock.calls.filter(([input]) => input.kind === "session/context")).toHaveLength(2)
 })
 
@@ -106,7 +110,7 @@ it("refreshes capacity after successfully reapplying the same model without an o
       modelState: { status: "ready", providerId: "fixture", modelId: "same-model", label: "Preview Model" }, onSetModel,
       onPrompt: async () => {}, onCancel() {}, onCancelTask() {}, onCancelQueue() {}, onReply: async () => {} }} />
   const view = render(viewFor(true))
-  await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("10.0%"))
+  await waitFor(() => expectContextReading("10.0%"))
   expect((screen.getByRole("button", { name: "same-model" }) as HTMLButtonElement).disabled).toBe(true)
   view.rerender(viewFor(false))
   fireEvent.click(screen.getByRole("button", { name: "same-model" }))
@@ -119,7 +123,7 @@ it("refreshes capacity after successfully reapplying the same model without an o
   view.rerender(viewFor(false))
   fireEvent.click(option)
   await waitFor(() => expect(onSetModel).toHaveBeenCalledTimes(1))
-  await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("2.0%"), { timeout: 2500 })
+  await waitFor(() => expectContextReading("2.0%"), { timeout: 2500 })
 })
 
 it("does not refresh a new conversation when an old model apply completes late", async () => {
@@ -136,11 +140,11 @@ it("does not refresh a new conversation when an old model apply completes late",
       modelState: { status: "ready", providerId: "fixture", modelId: "same-model", label: "Preview Model" }, onSetModel: () => pending.promise,
       onPrompt: async () => {}, onCancel() {}, onCancelTask() {}, onCancelQueue() {}, onReply: async () => {} }} />
   const view = render(viewFor("first"))
-  await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("10.0%"))
+  await waitFor(() => expectContextReading("10.0%"))
   fireEvent.click(screen.getByRole("button", { name: "same-model" }))
   fireEvent.click(await within(screen.getByRole("dialog", { name: "選擇模型" })).findByRole("button", { name: "same-model" }))
   view.rerender(viewFor("second"))
-  await waitFor(() => expect(screen.getByRole("button", { name: "上下文容量" }).getAttribute("title")).toContain("20.0%"))
+  await waitFor(() => expectContextReading("20.0%"))
   await act(async () => { pending.resolve(); await pending.promise })
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 1150)) })
   expect(request.mock.calls.filter(([input]) => input.kind === "session/context" && input.sessionId === "second")).toHaveLength(1)

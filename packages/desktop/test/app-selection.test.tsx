@@ -652,10 +652,10 @@ it("removes a stale Goal when refreshing it fails after a Goal event", async () 
   await waitFor(() => expect(captured.props!.conversation?.workStateError).toContain("fresh goal unavailable"))
   expect(captured.props!.conversation?.workState).toBeUndefined()
 })
-it("refreshes the model after leaving and returning during a pending switch", async () => {
+it("uses the model switch receipt after leaving and returning without a second read", async () => {
   const pending = defer()
   let modelId = "old"
-  fixture((request) => request.kind === "session/model/set" ? pending.promise : request.kind === "session/model/state" ? Promise.resolve({ status: "ready", providerId: "p", modelId, label: modelId }) : undefined)
+  const request = fixture((request) => request.kind === "session/model/set" ? pending.promise : request.kind === "session/model/state" ? Promise.resolve({ status: "ready", providerId: "p", modelId, label: modelId }) : undefined)
   await waitFor(() => expect(captured.props?.selectedWorkspaceId).toBe("w1"))
   act(() => captured.props!.onSelectSession("a"))
   await waitFor(() => expect(captured.props!.conversation!.modelLabel).toBe("old"))
@@ -664,10 +664,33 @@ it("refreshes the model after leaving and returning during a pending switch", as
   act(() => captured.props!.onSelectSession("b"))
   act(() => captured.props!.onSelectSession("a"))
   await waitFor(() => expect(captured.props!.conversation!.modelLabel).toBe("old"))
+  request.mockClear()
   modelId = "new"
   await act(async () => { pending.resolve({ status: "ready", providerId: "p", modelId, label: modelId }); await switchJob })
   await waitFor(() => expect(captured.props!.conversation!.modelLabel).toBe("new"))
+  expect(request.mock.calls.some(([input]) => input.kind === "session/model/state")).toBe(false)
 })
+
+it("reconciles the persisted model when switching returns an error", async () => {
+  let modelId = "old"
+  const request = fixture(input => {
+    if (input.kind === "session/model/set") {
+      modelId = "persisted"
+      return Promise.reject(new Error("Model reply was lost after saving"))
+    }
+    if (input.kind === "session/model/state") return Promise.resolve({ status: "ready", providerId: "p", modelId, label: modelId })
+  })
+  await waitFor(() => expect(captured.props?.selectedWorkspaceId).toBe("w1"))
+  act(() => captured.props!.onSelectSession("a"))
+  await waitFor(() => expect(captured.props!.conversation!.modelLabel).toBe("old"))
+  request.mockClear()
+  await act(async () => {
+    await expect(captured.props!.conversation!.onSetModel!({ provider: "p", model: "persisted" })).rejects.toThrow("Model reply was lost")
+  })
+  await waitFor(() => expect(captured.props!.conversation!.modelLabel).toBe("persisted"))
+  expect(request.mock.calls.filter(([input]) => input.kind === "session/model/state")).toHaveLength(1)
+})
+
 function fixture(override: (request: DesktopRequest) => Promise<unknown> | undefined, onEvent: DesktopBridge["onEvent"] = () => () => {}, strict = false) {
   const request = vi.fn(async (request: DesktopRequest): Promise<unknown> => {
     const custom = override(request)

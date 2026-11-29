@@ -68,6 +68,12 @@ function isPrimaryPane(id: WorkPaneId): id is PrimaryPaneId {
   return primaryPaneIds.some(pane => pane === id)
 }
 
+function contextModelKey(model: SessionModelState | undefined, revision: number): string {
+  return JSON.stringify(model?.status === "ready"
+    ? [revision, model.providerId, model.modelId, model.protocol, model.reasoningEffort]
+    : [revision, model?.status])
+}
+
 export interface ConversationView {
   rows: TimelineRow[]
   recentEvents?: readonly WireEvent[]
@@ -465,7 +471,7 @@ export function Workbench({
 
   return (
     <SessionContextScope bridge={bridge} workspaceId={showContext ? selectedWorkspaceId : undefined} sessionId={showContext ? selectedSessionId : undefined}
-      refreshKey={JSON.stringify([conversation?.modelState, contextModelRevision])}>
+      refreshKey={contextModelKey(conversation?.modelState, contextModelRevision)}>
     <div className={workVisible ? "workbench review-open" : "workbench"} data-sidebar-collapsed={pageOpen || drawer.narrow || sidebarCollapsed} style={{ "--sidebar-width": `${sidebarWidth}px`, "--review-width": `${actualReviewWidth}px` } as CSSProperties}>
       <NavigationRail surface={surface} homeOpen={sidebarVisible} homeButtonRef={drawer.homeButton} onHome={drawer.homeClick} onHomePointerEnter={drawer.enterHome} onHomePointerLeave={drawer.leaveRegion}
         onCreate={() => createSession(newSessionWorkspaceId, selectedProject?.id)} canCreate={canCreate && newSessionWorkspaceId !== undefined}

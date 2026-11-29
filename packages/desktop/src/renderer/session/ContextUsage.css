@@ -17,7 +17,33 @@
   outline-offset: 2px;
 }
 
+.icon-button.context-composer-usage { width: 30px; padding: 0; }
 .context-composer-usage[aria-expanded="true"] { color: var(--ih-text); background: var(--ih-selected); }
+
+.context-composer-tooltip {
+  --context-tooltip-width: min(16rem, calc(100vw - 16px));
+  position: fixed;
+  z-index: 120;
+  left: clamp(8px, calc(var(--context-tooltip-edge) - var(--context-tooltip-width)), calc(100vw - var(--context-tooltip-width) - 8px));
+  display: grid;
+  gap: .4rem;
+  width: var(--context-tooltip-width);
+  padding: .75rem .9rem;
+  font-size: .84rem;
+  line-height: 1.45;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  --context-preview-ink: var(--ih-accent);
+}
+
+.context-composer-tooltip[hidden] { display: none; }
+.context-composer-tooltip-warning { --context-preview-ink: var(--ih-warning); }
+.context-composer-tooltip-heading { display: flex; justify-content: space-between; align-items: baseline; gap: .65rem; font-weight: 600; }
+.context-composer-tooltip-heading strong { color: var(--context-preview-ink); font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+.context-composer-tooltip-amount { font-weight: 600; font-variant-numeric: tabular-nums; }
+.context-composer-tooltip small { color: var(--ih-muted); }
+.context-composer-tooltip-track { height: 4px; overflow: hidden; border-radius: 999px; background: var(--ih-divider); }
+.context-composer-tooltip-track > span { display: block; height: 100%; border-radius: inherit; background: var(--context-preview-ink); }
 
 .context-usage-gauge {
   flex: none;
@@ -26,6 +52,9 @@
 }
 
 .context-usage-gauge-track { stroke: var(--ih-divider); }
+.context-composer-usage .context-usage-gauge-track {
+  stroke: color-mix(in srgb, var(--ih-muted) 58%, var(--ih-panel));
+}
 .context-usage-trigger-warning .context-usage-gauge,
 .context-usage-warning { color: var(--ih-warning); }
 .context-usage-popover { overflow-y: auto; overflow-wrap: anywhere; }

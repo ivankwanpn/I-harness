@@ -156,7 +156,6 @@
 
 @container session-composer (max-width: 22rem) {
   .session-composer [data-composer-trailing-actions] { grid-column: 1 / -1; }
-  .session-composer .context-usage-reading { display: none; }
   .session-composer .composer-model:not(.composer-effort) { padding-inline: 4px; }
   .session-model-picker > .composer-model:not(.composer-effort) > svg { display: none; }
   .composer-turn-actions :is(.composer-stop-note, .composer-force-stop) { max-width: 100%; white-space: normal; }

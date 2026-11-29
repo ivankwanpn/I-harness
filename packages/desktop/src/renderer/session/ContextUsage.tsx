@@ -79,7 +79,7 @@ function useContextReading({ usage, modelState }: ContextViews) {
   const basis = usesInputLimit ? t(measured !== undefined ? "上次實測輸入 / 模型輸入上限" : "估算輸入 / 模型輸入上限")
     : modelWindow !== undefined ? t(measured !== undefined ? "上次實測輸入 / 模型上下文視窗" : "估算輸入 / 模型上下文視窗")
     : inputBudget !== undefined ? t(measured !== undefined ? "上次實測輸入 / 可用輸入預算" : "估算輸入 / 可用輸入預算") : undefined
-  const sourceLabel = measured !== undefined ? t("上次請求輸入（供應商回報）") : stale ? t("上次請求估算") : t("本次請求估算")
+  const sourceLabel = measured !== undefined ? t("上次請求輸入（供應商回報）") : stale || current?.stale ? t("上次請求估算") : t("本次請求估算")
   const binding = observation ?? snapshot
   const model = binding?.providerId ? `${binding.providerId} / ${binding.modelId}` : binding?.modelId
   const reason = state?.kind === "unavailable" ? admissionReason(state) : undefined
@@ -90,7 +90,7 @@ function useContextReading({ usage, modelState }: ContextViews) {
     : reason === "capacity-unknown" && inputLimit !== undefined ? t("此請求仍有未確認的容量條件。")
     : historicalReading && reason === "Prepared admission is historical" ? undefined
     : reason && Object.hasOwn(unavailableMessages, reason) ? t(unavailableMessages[reason]) : reason
-  const readingDetail = [percent === undefined ? undefined : basis, !modelChanged && stale ? sourceLabel : undefined, warning || modelChanged ? status : undefined].filter(Boolean).join(" · ")
+  const readingDetail = [percent === undefined ? undefined : basis, !modelChanged && (stale || current?.stale) ? sourceLabel : undefined, warning || modelChanged ? status : undefined].filter(Boolean).join(" · ")
   const systemTokens = snapshot?.systemTokens ?? 0
   const toolTokens = snapshot?.schemaTokens ?? 0
   const messageTokens = snapshot ? snapshot.roleTokens.user + snapshot.roleTokens.assistant + snapshot.roleTokens.tool : 0
@@ -284,17 +284,73 @@ function ContextGauge({ percent }: { percent?: number }) {
 export function ContextComposerUsage(props: ContextViews & { expanded: boolean; onToggle(): void }) {
   const t = useText()
   const view = useContextReading(props)
-  const descriptionId = useId()
-  const detail = [view.capacity ? `${view.sourceLabel} · ${view.capacity}` : undefined, view.basis, view.error || view.status]
-    .filter(Boolean).join(" · ") || t("上下文容量")
+  const tooltipId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const pointed = useRef(false)
+  const focused = useRef(false)
+  const [placement, setPlacement] = useState<CSSProperties & { "--context-tooltip-edge": string }>()
+  const shown = placement !== undefined && !props.expanded
+  function positionPreview() {
+    const rect = trigger.current?.getBoundingClientRect()
+    if (!rect) return
+    const above = rect.top >= window.innerHeight - rect.bottom
+    const position = above ? { bottom: window.innerHeight - rect.top + 8, maxHeight: rect.top - 16 }
+      : { top: rect.bottom + 8, maxHeight: window.innerHeight - rect.bottom - 16 }
+    setPlacement({ ...position, "--context-tooltip-edge": `${rect.right}px` })
+  }
+  function showPreview() {
+    clearTimeout(closeTimer.current)
+    if (!props.expanded) positionPreview()
+  }
+  function hidePreview() {
+    clearTimeout(closeTimer.current)
+    setPlacement(undefined)
+  }
+  function leavePreview() {
+    clearTimeout(closeTimer.current)
+    if (!focused.current && !pointed.current) closeTimer.current = setTimeout(hidePreview, hoverCloseDelay)
+  }
+  useLayoutEffect(() => {
+    if (!shown) return
+    const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.isComposing) hidePreview() }
+    window.addEventListener("resize", positionPreview)
+    window.addEventListener("scroll", positionPreview, true)
+    document.addEventListener("keydown", dismiss)
+    return () => {
+      window.removeEventListener("resize", positionPreview)
+      window.removeEventListener("scroll", positionPreview, true)
+      document.removeEventListener("keydown", dismiss)
+    }
+  }, [shown])
+  useLayoutEffect(() => () => clearTimeout(closeTimer.current), [])
+  const amount = view.tokens === undefined ? undefined : view.denominator === undefined
+    ? view.capacity : t("{count} Token", { count: `${number(view.tokens)} / ${number(view.denominator)}` })
+  const status = view.error || view.status || (view.state ? undefined : t("讀取上下文容量中…"))
   return <>
-    <button type="button" className={`icon-button context-usage-trigger context-composer-usage${view.warning ? " context-usage-trigger-warning" : ""}`}
-      onClick={props.onToggle} aria-expanded={props.expanded} aria-label={t("上下文容量")}
-      aria-describedby={descriptionId} title={detail}>
+    <button ref={trigger} type="button" className={`icon-button context-usage-trigger context-composer-usage${view.warning ? " context-usage-trigger-warning" : ""}`}
+      onClick={() => { hidePreview(); props.onToggle() }} aria-expanded={props.expanded} aria-label={t("上下文容量")} aria-describedby={tooltipId}
+      onFocus={() => { focused.current = true; showPreview() }}
+      onBlur={() => { focused.current = false; leavePreview() }}
+      onPointerEnter={event => { if (event.pointerType !== "touch") { pointed.current = true; showPreview() } }}
+      onPointerLeave={event => { if (event.pointerType !== "touch") { pointed.current = false; leavePreview() } }}>
       <ContextGauge percent={view.percent} />
-      <span className="context-usage-reading">{view.reading}</span>
     </button>
-    <span id={descriptionId} hidden>{detail}</span>
+    {createPortal(<div id={tooltipId} role="tooltip" hidden={!shown} style={placement}
+      className={`context-composer-tooltip ih-menu-surface${view.warning ? " context-composer-tooltip-warning" : ""}`}
+      onPointerEnter={() => { pointed.current = true; showPreview() }}
+      onPointerLeave={() => { pointed.current = false; leavePreview() }}>
+      <div className="context-composer-tooltip-heading">
+        <span>{t("上下文容量")}</span>
+        {view.percent !== undefined ? <strong>{view.reading}</strong> : null}
+      </div>
+      {view.percent !== undefined ? <div className="context-composer-tooltip-track" aria-hidden="true">
+        <span style={{ width: `${Math.min(view.percent, 100)}%` }} />
+      </div> : null}
+      {amount ? <div className="context-composer-tooltip-amount">{amount}</div> : null}
+      {amount ? <small>{view.sourceLabel}{view.basis ? ` · ${view.basis}` : ""}</small> : null}
+      {status ? <small>{status}</small> : null}
+    </div>, document.body)}
   </>
 }
 

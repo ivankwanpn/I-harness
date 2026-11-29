@@ -5,7 +5,8 @@ import { contextStateFromObservation } from "../../core-session/src/context.ts"
 import type { RequestBudgetSnapshotV2 } from "@i-harness/sdk/context"
 import { afterEach, expect, it, vi } from "vitest"
 import type { DesktopBridge, DesktopEvent } from "../src/shared/bridge.ts"
-import { ContextUsage, ContextUsagePage, ContextUsageSidebar } from "../src/renderer/session/ContextUsage.tsx"
+import { ContextComposerUsage, ContextUsage, ContextUsagePage, ContextUsageSidebar } from "../src/renderer/session/ContextUsage.tsx"
+import { WindowVisibilityProvider } from "../src/renderer/window-visibility.tsx"
 
 function deferred() {
   let resolve!: (value: unknown) => void
@@ -47,6 +48,57 @@ function observation(overrides: Partial<RequestBudgetSnapshotV2> = {}): RequestB
   }
 }
 const trigger = () => screen.getByRole("button", { name: "上下文容量" })
+
+it("keeps the composer control ring-only and shows its current reading on hover or keyboard focus", () => {
+  vi.useFakeTimers()
+  const state = contextStateFromObservation(observation())
+  const usage = { current: { owner: {}, state, loading: false }, retry: vi.fn() }
+  const onToggle = vi.fn()
+  const { container, rerender } = render(<ContextComposerUsage usage={usage} expanded={false} onToggle={onToggle} />)
+  const button = trigger()
+  expect(button.textContent).toBe("")
+  expect(button.querySelector(".context-usage-gauge-fill")).toBeTruthy()
+  expect(screen.queryByRole("tooltip")).toBeNull()
+
+  fireEvent.pointerEnter(button, { pointerType: "mouse" })
+  const tooltip = screen.getByRole("tooltip")
+  expect(container.contains(tooltip)).toBe(false)
+  expect(button.getAttribute("aria-describedby")).toBe(tooltip.id)
+  expect(within(tooltip).getByText("4.9%")).toBeTruthy()
+  expect(within(tooltip).getByText("49,000 / 1,000,000 Token")).toBeTruthy()
+  expect(within(tooltip).getByText(/本次請求估算.*估算輸入/)).toBeTruthy()
+  expect(onToggle).not.toHaveBeenCalled()
+
+  fireEvent.pointerLeave(button, { pointerType: "mouse" })
+  fireEvent.pointerEnter(tooltip, { pointerType: "mouse" })
+  act(() => vi.advanceTimersByTime(200))
+  expect(screen.getByRole("tooltip")).toBe(tooltip)
+  fireEvent.pointerLeave(tooltip, { pointerType: "mouse" })
+  act(() => vi.advanceTimersByTime(200))
+  expect(screen.queryByRole("tooltip")).toBeNull()
+
+  act(() => button.focus())
+  expect(screen.getByRole("tooltip")).toBe(tooltip)
+  fireEvent.keyDown(button, { key: "Escape" })
+  expect(screen.queryByRole("tooltip")).toBeNull()
+  expect(document.activeElement).toBe(button)
+
+  fireEvent.click(button)
+  expect(onToggle).toHaveBeenCalledOnce()
+  rerender(<ContextComposerUsage usage={usage} expanded onToggle={onToggle} />)
+  fireEvent.pointerEnter(button, { pointerType: "mouse" })
+  expect(button.getAttribute("aria-expanded")).toBe("true")
+  expect(screen.queryByRole("tooltip")).toBeNull()
+  expect(usage.retry).not.toHaveBeenCalled()
+})
+
+it("shows the composer context state before a reading without inventing a percentage", () => {
+  render(<ContextComposerUsage usage={{ current: undefined, retry() {} }} expanded={false} onToggle={() => {}} />)
+  act(() => trigger().focus())
+  const tooltip = screen.getByRole("tooltip")
+  expect(within(tooltip).getByText("讀取上下文容量中…")).toBeTruthy()
+  expect(within(tooltip).queryByText(/%/)).toBeNull()
+})
 
 it.each([[undefined, "支援，未記錄上限數值"], [4096, "已套用 · 4,096"]] as const)("reports the output cap actually recorded for the request (%s)", (cap, label) => {
   const state = contextStateFromObservation(observation({
@@ -260,10 +312,12 @@ it("drops a pre-rewind read that returns after history was replaced", async () =
   act(() => emit(event({ type: "context/budget" })))
   await advance(1000)
   act(() => emit(event({ type: "rewind/point" })))
-  expect(trigger().textContent).toBe("—")
+  expect(trigger().textContent).toBe("12.0%")
+  expect(trigger().getAttribute("title")).toContain("上次請求估算")
   await act(async () => { old.resolve(ready(95)); await old.promise })
-  expect(trigger().textContent).toBe("—")
+  expect(trigger().textContent).toBe("12.0%")
   await advance(1000)
+  expect(trigger().textContent).toBe("—")
   fireEvent.click(trigger())
   expect(within(screen.getByRole("dialog")).getByText("會話內容已重整，等待下一次請求的容量估算。")).toBeTruthy()
 })
@@ -404,7 +458,7 @@ it("keeps an empty failure retryable rather than leaving the popup loading forev
   expect(trigger().textContent).toBe("23.0%")
 })
 
-it("clears a displayed estimate when a subsequent read fails", async () => {
+it("keeps the previous displayed estimate marked historical when revalidation fails", async () => {
   vi.useFakeTimers()
   const request = vi.fn().mockResolvedValueOnce(ready(50)).mockRejectedValueOnce(new Error("Meter unavailable"))
   const { bridge, emit } = connection(request)
@@ -413,7 +467,8 @@ it("clears a displayed estimate when a subsequent read fails", async () => {
   expect(trigger().textContent).toBe("50.0%")
   act(() => { emit(event({ type: "assistant/message", text: "completed" })) })
   await advance(2000)
-  expect(trigger().textContent).toBe("—")
+  expect(trigger().textContent).toBe("50.0%")
+  expect(trigger().getAttribute("title")).toContain("上次請求估算")
   fireEvent.click(trigger())
   expect(screen.getByRole("alert").textContent).toBe("Meter unavailable")
 })
@@ -461,6 +516,74 @@ it("coalesces activity received before the mount read into that initial read", a
   expect(trigger().textContent).toBe("20.0%")
   await advance(2000)
   expect(request).toHaveBeenCalledTimes(1)
+})
+
+it("keeps the last versioned estimate visible during tool traffic and refreshes on a new budget", async () => {
+  vi.useFakeTimers()
+  const pending = deferred()
+  const saved = contextStateFromObservation(observation())
+  const request = vi.fn().mockResolvedValueOnce(saved).mockReturnValueOnce(pending.promise)
+  const { bridge, emit } = connection(request)
+  render(<ContextUsage bridge={bridge} workspaceId="w" sessionId="s" />)
+  await flush()
+  expect(trigger().textContent).toBe("4.9%")
+  for (let index = 0; index < 4; index++) {
+    act(() => { emit(event({ type: "tool/result", callId: `call-${index}` })) })
+    await advance(1100)
+  }
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(trigger().textContent).toBe("4.9%")
+  fireEvent.click(trigger())
+  expect(within(screen.getByRole("dialog")).getByText("上次請求估算")).toBeTruthy()
+  act(() => { emit(event({ type: "context/budget" })) })
+  await advance(1100)
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(trigger().textContent).toBe("4.9%")
+  await act(async () => { pending.resolve(saved) })
+  expect(within(screen.getByRole("dialog")).getByText("本次請求估算")).toBeTruthy()
+})
+
+it("retains the previous reading until a changed history has been read", async () => {
+  vi.useFakeTimers()
+  const pending = deferred()
+  const saved = contextStateFromObservation(observation())
+  const request = vi.fn().mockResolvedValueOnce(saved).mockReturnValueOnce(pending.promise)
+  const { bridge, emit } = connection(request)
+  render(<ContextUsage bridge={bridge} workspaceId="w" sessionId="s" />)
+  await flush()
+  act(() => { emit(event({ type: "compaction/reset" })) })
+  expect(trigger().textContent).toBe("4.9%")
+  await advance(1100)
+  expect(trigger().textContent).toBe("4.9%")
+  await act(async () => { pending.resolve({ kind: "unavailable", reason: "No saved prepared budget is available" }) })
+  expect(trigger().textContent).toBe("—")
+})
+
+it("pauses while hidden and refreshes once after visibility returns or the Gateway recovers", async () => {
+  vi.useFakeTimers()
+  const read = vi.fn().mockResolvedValue(ready(12))
+  const { bridge, emit } = connection(input => input.kind === "window/state" ? Promise.resolve({ visible: true }) : read(input))
+  render(<WindowVisibilityProvider bridge={bridge}><ContextUsage bridge={bridge} workspaceId="w" sessionId="s" /></WindowVisibilityProvider>)
+  await flush()
+  act(() => { emit({ kind: "window/state", visible: false, maximized: false }); emit(event({ type: "context/budget" })) })
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(trigger().textContent).toBe("12.0%")
+  act(() => { emit({ kind: "window/state", visible: true, maximized: false }) })
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(2)
+  act(() => {
+    emit({ kind: "sdk/idle", method: "sdk/idle", workspaceId: "w", runtimeGeneration: 1 })
+    emit(event({ type: "context/usage" }))
+    emit({ kind: "sdk/ready", method: "sdk/ready", workspaceId: "w", runtimeGeneration: 1 })
+  })
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(2)
+  act(() => { emit({ kind: "sdk/ready", method: "sdk/ready", workspaceId: "w", runtimeGeneration: 2 }) })
+  await advance(3000)
+  expect(read).toHaveBeenCalledTimes(3)
+  await advance(5000)
+  expect(read).toHaveBeenCalledTimes(3)
 })
 
 it.each([
