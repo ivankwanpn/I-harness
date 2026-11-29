@@ -60,7 +60,7 @@ export function createListTool(deps: SubagentToolDeps): Tool {
 export function createJobOutputTool(deps: SubagentToolDeps): Tool {
   const jobOutputTool: Tool = {
     name: "job_output",
-    description: 'Read a background job. Native shell output uses bounded captured-byte text pages and raw frame references; continuations require the original job instance. wait:true can yield to user input. Legacy responses without report policy include a status footer.',
+    description: 'Read a background job. Native shell output uses bounded captured-byte text pages and raw frame references. Continuations require the original job instance. cleanup_pending means the native owner still needs cleanup, which job_kill can retry for the same instance. wait:true can yield to user input. Legacy responses without report policy include a status footer.',
     inputSchema: { type: 'object', properties: { ...reportPageSchema, job_id: { type: 'string' }, wait: { type: 'boolean' }, timeout_ms: { type: 'number' }, job_instance_id: { type: 'string' }, source_id: { type: 'string' } }, required: ['job_id'] },
     isReadOnly: true,
     execute: async (args, exec) => (await invoke(args as Record<string, unknown>, exec, deps.reportPolicy ?? SHIPPING_REPORT_POLICY)).value,

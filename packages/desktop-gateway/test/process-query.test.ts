@@ -43,20 +43,30 @@ it('reads a live native job by exact instance and source before its terminal is 
   const coordinator = createJsonlTaskTransitionCoordinator(root, undefined, taskDocumentStorageContract)
   const service = createSessionService({ workspace: root, coordinator })
   const nativeJob = { version: 1 as const, jobId: 'bash-1', instanceId: 'current', ownerSessionId: 's', sourceId: 'process:original' }
+  let ownerPresent = true
   const processes = createAgentProcesses(coordinator, service, { runRead: (_id, work) => work({
     index: buildSavedProcessIndex([], 's', 14),
-    session: { events: [], formatVersion: 14 }, document: undefined,
-    managedProcesses: () => ({ background: [
-      { id: 'bash-1', kind: 'shell', status: 'running', output: 'current output', outputTruncated: false, ownerSessionId: 's', nativeJob },
-    ], tasks: () => [] }),
+    session: { events: [], formatVersion: 14 },
+    document: { jobs: [{ id: 'bash-1', kind: 'shell', status: 'running', cleanupPending: true }] },
+    managedProcesses: () => ownerPresent ? { background: [
+      { id: 'bash-1', kind: 'shell', status: 'running', output: 'current output', outputTruncated: false,
+        ownerSessionId: 's', nativeJob, cleanupPending: true },
+    ], tasks: () => [], canCancelJobs: true } : undefined,
     selectJobs() {}, selectTerminals() {}, assertCurrent() {}, async checkpoint() {},
     async page() { throw new Error('An unsettled job has no retained page') },
   }) })
   try {
     const query = { backend: 'shell' as const, instanceId: nativeJob.instanceId, sourceId: nativeJob.sourceId }
+    expect((await processes.read('s')).jobs).toMatchObject([
+      { jobId: 'bash-1', status: 'running', ownerSessionId: 's', live: true, canCancel: true, nativeJob, cleanupPending: true },
+    ])
     expect(await processes.jobOutput('s', 'bash-1', query)).toMatchObject({ text: 'current output', live: true, ownerSessionId: 's' })
     await expect(processes.jobOutput('s', 'bash-1', { ...query, instanceId: 'previous' })).rejects.toMatchObject({ code: 'unavailable' })
     await expect(processes.jobOutput('s', 'bash-1', { ...query, sourceId: 'process:previous' })).rejects.toMatchObject({ code: 'stale-source' })
+    ownerPresent = false
+    const [saved] = (await processes.read('s')).jobs
+    expect(saved).toMatchObject({ jobId: 'bash-1', live: false, canCancel: false })
+    expect(saved).not.toHaveProperty('cleanupPending')
   } finally {
     await service.close()
     await coordinator.close()

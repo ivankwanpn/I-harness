@@ -18,6 +18,8 @@ export function view(job: Job): NativeBackgroundJobView {
     ...(job.settlement === undefined ? {} : { settlement: job.settlement.kind === "settled"
       ? { ...job.settlement, root: { ...job.settlement.root } } : { ...job.settlement } }),
     ...(job.cleanupDetail === undefined ? {} : { cleanupDetail: job.cleanupDetail }),
+    ...(job.status === "running" && (job.settlement?.kind === "incomplete" || job.cleanupDetail !== undefined)
+      ? { cleanupPending: true } : {}),
     ...(job.capture.diagnostics() === undefined ? {} : { outputDiagnostics: job.capture.diagnostics() }),
     ...(job.retained === undefined ? {} : { retained: job.retained }),
     ...(job.retentionFailure === undefined ? {} : { retentionFailure: job.retentionFailure }),

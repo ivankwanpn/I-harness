@@ -315,6 +315,33 @@ it.each(["signal", "job/cancel"] as const)("rechecks %s control when backend pol
   expect(commands).toEqual([action === "signal" ? { action: "signal", id: "t1", signal: "TERM" } : { action: "job/cancel", id: "j1" }])
 })
 
+it("shows unfinished cleanup on the affected live job and retries the exact owned native process", async () => {
+  const pending = { ...job, label: "Pending cleanup", cleanupPending: true as const, nativeJob: {
+    version: 1 as const, jobId: job.jobId, ownerSessionId: "s", instanceId: "job-instance", sourceId: "process:owned",
+  } }
+  const normal = { ...job, jobId: "normal", label: "Normal job" }
+  const saved = { ...job, jobId: "saved", label: "Saved job", live: false, canCancel: false }
+  const commands: unknown[] = []
+  const request = async (input: AgentProcessesRequest) => {
+    if (input.kind === "desktop/session/processes/control") { commands.push(input.command); return {} }
+    return { ...base, terminals: [], jobs: [pending, normal, saved] }
+  }
+  render(<AgentProcessesPane bridge={{ request }} workspaceId="w" sessionId="s" />)
+  const pendingRow = within((await screen.findByRole("heading", { name: pending.label })).closest("article")!)
+  const savedRow = within(screen.getByRole("heading", { name: saved.label }).closest("article")!)
+  expect(pendingRow.getByText("程序清理尚未完成。")).toBeTruthy()
+  expect(screen.getAllByText("程序清理尚未完成。")).toHaveLength(1)
+  expect(screen.getByRole("button", { name: "取消工作" })).toBeTruthy()
+  expect(savedRow.queryByRole("button", { name: "重試清理" })).toBeNull()
+  fireEvent.click(pendingRow.getByRole("button", { name: "重試清理" }))
+  const confirmation = within(screen.getByRole("dialog", { name: "確認程序操作" }))
+  expect(confirmation.getByText("重試清理此背景工作？")).toBeTruthy()
+  fireEvent.click(confirmation.getByRole("button", { name: "確認執行" }))
+  await waitFor(() => expect(commands).toEqual([
+    { action: "job/cancel", id: job.jobId, backend: "shell", instanceId: "job-instance", sourceId: "process:owned" },
+  ]))
+})
+
 it("keeps a pending destructive confirmation busy and preserves a backend refusal for retry", async () => {
   let refuse: (reason: unknown) => void = () => {}
   const commands: unknown[] = []

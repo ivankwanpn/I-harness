@@ -23,7 +23,7 @@ export type AgentProcessCommand =
 export interface AgentProcessesView {
   sessionId: string; live: boolean
   terminals: (Omit<TerminalView, "pid" | "command" | "cols" | "rows" | "beganAt"> & { pid?: number; command?: string; cols?: number; rows?: number; beganAt?: string; live: boolean; canControl: boolean; canClose?: true; outputAvailable?: boolean; outputReason?: string })[]
-  jobs: (JobView & { ownerSessionId: string; live: boolean; canCancel: boolean; backend?: "shell" | "child" | "workflow"; nativeJob?: NativeIdentity; declaration?: Pick<SavedCall, "surface" | "cellId" | "callId" | "callIndex" | "resultIndex" | "callSeq" | "resultSeq">; outputDisposition?: "saved-preview" | "retained-unverified" | "unavailable" | "conflict" })[]
+  jobs: (JobView & { ownerSessionId: string; live: boolean; canCancel: boolean; cleanupPending?: true; backend?: "shell" | "child" | "workflow"; nativeJob?: NativeIdentity; declaration?: Pick<SavedCall, "surface" | "cellId" | "callId" | "callIndex" | "resultIndex" | "callSeq" | "resultSeq">; outputDisposition?: "saved-preview" | "retained-unverified" | "unavailable" | "conflict" })[]
 }
 export type AgentProcessesRequest =
   | { kind: "desktop/session/processes/read"; workspaceId: string; sessionId: string }
@@ -205,6 +205,7 @@ export function createAgentProcesses(coordinator: SessionCoordinator, service: S
               || !!active.nativeJob && (!assembly || assembly.ctx.services.get<{ supportsNativeJobKill?: true }>("exec/service")?.supportsNativeJobKill === true))
             : task?.canCancel === true && (!!assembly || (managedControl && task.group === "job"))
           return { jobId: job.jobId, kind: job.kind, label: job.label, status: job.status, outputAvailable: job.outputAvailable, startedAt: job.startedAt, endedAt: job.endedAt,
+            ...(active?.cleanupPending ? { cleanupPending: true as const } : {}),
             ownerSessionId: sessionId, live: Boolean(task || active), canCancel, backend: job.kind === "shell" ? "shell" : job.kind === "workflow" ? "workflow" : "child", ...("nativeJob" in job ? { nativeJob: job.nativeJob } : {}), ...("outputDisposition" in job ? { outputDisposition: job.outputDisposition } : {}), ...(declaration ? { declaration: { surface: declaration.surface, cellId: declaration.cellId, callId: declaration.callId, callIndex: declaration.callIndex, resultIndex: declaration.resultIndex, callSeq: declaration.callSeq, resultSeq: declaration.resultSeq } } : {}) }
         }) }
       })

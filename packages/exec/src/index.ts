@@ -85,6 +85,8 @@ export interface BackgroundJobView {
   root?: Awaited<SupervisedExecution["handle"]["rootExited"]>
   settlement?: ExecutionSettlement
   cleanupDetail?: string
+  /** The live native owner still holds a job after an incomplete cleanup attempt. */
+  cleanupPending?: true
   outputDiagnostics?: { outputAbandoned: boolean; discardedOutputBytes: number }
   /** This job's exact settled native frame dependency; absent while unsettled.
    * A later query returns the same source/ref revision once committed. */

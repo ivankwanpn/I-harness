@@ -8,6 +8,7 @@ export interface SessionBackgroundJob {
   outputTruncated: boolean
   ownerSessionId?: string
   nativeJob?: NativeJobIdentity
+  cleanupPending?: true
 }
 
 function preview(stdout: string, stderr: string) {
@@ -30,6 +31,7 @@ export function projectSessionBackgroundJobs(
         id: job.id, kind: 'shell' as const, status: job.status, ...output,
         outputTruncated: output.outputTruncated || !!job.truncated?.stdout || !!job.truncated?.stderr,
         ownerSessionId: job.owner, nativeJob: job.nativeJob,
+        ...(job.cleanupPending ? { cleanupPending: true as const } : {}),
       }
     }),
     ...workflow.filter(job => job.owner === sessionId).map(job => ({

@@ -18,6 +18,7 @@ export type NativeOutputError = keyof typeof messages
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
 const knownReasons = new Set(['not-found', 'stale', 'unauthorized', 'corrupt', 'range', 'budget', 'unavailable', 'unsupported-owner', 'retention-unsupported', 'summary-unsupported', 'frame-read-unsupported', 'read-unavailable', 'output-pending', 'storage-unavailable', 'quota', 'source-limited', 'disabled', 'encoding', 'storage-refused', 'capture-canceled'])
 const sameIdentity = (a: NativeJobIdentity | undefined, b: NativeJobIdentity) => !!a && a.version === b.version && a.jobId === b.jobId && a.instanceId === b.instanceId && a.sourceId === b.sourceId && a.ownerSessionId === b.ownerSessionId
+const jobStatus = (job: BackgroundJobView) => ({ status: job.status, ...(job.cleanupPending ? { cleanup_pending: true } : {}) })
 
 /** Every refusal admits optional groups atomically; no caller strings enter messages. */
 export function nativeOutputRefusal(code: NativeOutputError, cap = 16384, groups: Record<string, unknown>[] = []): Record<string, unknown> {
@@ -31,7 +32,7 @@ export async function nativeJobOutput(service: ExecService, selected: Background
   const identity = selected?.nativeJob ? Object.freeze({ ...selected.nativeJob }) : undefined
   let cap = 16384, latest = selected!
   const groups: Record<string, unknown>[] = identity ? [{ job_id: identity.jobId, native_job: identity }] : []
-  const refuse = (code: NativeOutputError) => nativeOutputRefusal(code, cap, [...(latest ? [{ status: latest.status }] : []), ...groups])
+  const refuse = (code: NativeOutputError) => nativeOutputRefusal(code, cap, [...(latest ? [jobStatus(latest)] : []), ...groups])
   if (!Number.isSafeInteger(policy.maxReportBytes) || policy.maxReportBytes < 1024 || !Number.isSafeInteger(policy.childPreviewBytes) || policy.childPreviewBytes < 4
     || args.max_output_bytes !== undefined && (!Number.isSafeInteger(args.max_output_bytes) || (args.max_output_bytes as number) < 1024)) return refuse('budget')
   cap = Math.min(args.max_output_bytes as number ?? policy.maxReportBytes, policy.maxReportBytes)
@@ -60,7 +61,7 @@ export async function nativeJobOutput(service: ExecService, selected: Background
   current()
   if (!sameIdentity(observation.nativeJob, identity)) throw new Error('Native observation identity changed')
   const source = observation.source
-  const base: Record<string, unknown> = { job_id: identity.jobId, native_job: identity, status: latest.status,
+  const base: Record<string, unknown> = { job_id: identity.jobId, native_job: identity, ...jobStatus(latest),
     ...(latest.outputDiagnostics ? { output_diagnostics: { ...latest.outputDiagnostics } } : {}),
     source: source.kind === 'unavailable' ? { kind: source.kind, reason: knownReasons.has(source.reason) ? source.reason : 'unavailable' } : { kind: source.kind },
     ...((reason === 'user-steer' || reason === 'background-event') && latest.status === 'running' ? { yielded: true, yield_reason: reason } : {}) }

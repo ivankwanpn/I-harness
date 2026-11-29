@@ -5,6 +5,7 @@ import { readExecFramePage } from '../../context-output/src/artifact/exec-reader
 import { createJobOutputTool } from '../src/tools/status.ts'
 import { withReportPolicy, SHIPPING_REPORT_POLICY } from '../src/report-policy.ts'
 import type { SubagentToolDeps } from '../src/tools/types.ts'
+import type { BackgroundJobView } from '@i-harness/exec'
 
 // Isolated adapter fault controls; genuine lifecycle/ownership is qualified by gateway fixture.
 function fixture(raw = Buffer.from('\uFEFFabc😀\n'), completeness: ManagedArtifactRef['completeness'] = 'complete') {
@@ -12,8 +13,8 @@ function fixture(raw = Buffer.from('\uFEFFabc😀\n'), completeness: ManagedArti
   const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex')
   const ref: ManagedArtifactRef = { version: 1, id: 'ctxv1_' + 'a'.repeat(64), revision: 'b'.repeat(64), codec: 'exec-frames-v1', contentDigest: sha(body), encodedBytes: body.length, completeness }
   const dependency = { kind: 'exec-frames', sourceId: 'process:execution-1', retention: { kind: 'artifact', ref } }
-  const identity = { version: 1, instanceId: 'instance-A', jobId: 'bash-1', sourceId: dependency.sourceId, ownerSessionId: 'owner' }
-  const view = { nativeJob: identity, id: 'bash-1', status: 'completed', stdout: 'wrong preview', stderr: '' }
+  const identity = { version: 1 as const, instanceId: 'instance-A', jobId: 'bash-1', sourceId: dependency.sourceId, ownerSessionId: 'owner' }
+  const view: BackgroundJobView = { nativeJob: identity, id: 'bash-1', status: 'completed', stdout: 'wrong preview', stderr: '' }
   const service = {
     getJobView: vi.fn(() => view), getOutput: vi.fn(() => { throw new Error('legacy observing read forbidden') }),
     subscribeJob: vi.fn(() => () => {}),
@@ -97,6 +98,29 @@ it('pending digest remains unverified and raw paging errors never change command
   const failed = await f.call()
   expect(failed).toMatchObject({ error: { code: 'output-unavailable' }, status: 'completed' })
   expect(JSON.stringify(failed)).not.toContain('private attacker')
+})
+it('reports retryable native cleanup while preserving live output and keeping diagnostics private', async () => {
+  const f = fixture(), retainedObservation = f.service.observeJobOutput.getMockImplementation()!
+  const privateDetail = 'private native cleanup diagnostics'
+  f.view.status = 'running'
+  f.view.cleanupPending = true
+  f.view.cleanupDetail = privateDetail
+  f.service.observeJobOutput.mockImplementation(async () => ({ view: f.view, nativeJob: f.identity, source: { kind: 'pending' } }) as any)
+
+  const live = await f.call()
+  expect(live).toMatchObject({ status: 'running', cleanup_pending: true, native_job: f.identity, source: { kind: 'pending' }, text: f.view.stdout })
+  const pending = await f.call({ job_instance_id: f.identity.instanceId, offset_bytes: 0 })
+  expect(pending).toMatchObject({ status: 'running', cleanup_pending: true, error: { code: 'output-pending' } })
+  expect(JSON.stringify([live, pending])).not.toContain(privateDetail)
+  expect(f.service.readJobOutputFrames).not.toHaveBeenCalled()
+
+  f.view.status = 'killed'
+  delete f.view.cleanupPending
+  delete f.view.cleanupDetail
+  f.service.observeJobOutput.mockImplementation(retainedObservation)
+  const recovered = await f.call()
+  expect(recovered).toMatchObject({ status: 'killed', native_job: f.identity, text: f.raw.toString() })
+  expect(recovered).not.toHaveProperty('cleanup_pending')
 })
 it('rejects replacement or abort after awaited observation before publication', async () => {
   const f = fixture(), entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()

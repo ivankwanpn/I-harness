@@ -224,7 +224,13 @@ function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, s
   const draft = output?.kind === "terminal" ? drafts.get(output.id) ?? "" : ""
   const editable = !!(output?.kind === "terminal" && selected && canControl({ action: "send", id: output.id }))
   const eligible = !!confirm && canControl(confirm.command)
-  const actionDescription = confirm?.command.action === "job/cancel" ? tt("取消此背景工作？", "Cancel this background job?") : confirm?.command.action === "close" ? tt("關閉此程序？", "Close this process?") : confirm?.command.action === "signal" && confirm.command.signal === "INT" ? tt("傳送 Ctrl+C 到此程序？", "Send Ctrl+C to this process?") : confirm?.command.action === "signal" && confirm.command.signal === "KILL" ? tt("強制終止此程序？", "Force terminate this process?") : tt("終止此程序？", "Terminate this process?")
+  const confirmedJob = confirm?.command.action === "job/cancel" ? jobFor(confirm.command) : undefined
+  const actionDescription = confirmedJob?.live && confirmedJob.cleanupPending ? tt("重試清理此背景工作？", "Retry cleanup for this background job?")
+    : confirm?.command.action === "job/cancel" ? tt("取消此背景工作？", "Cancel this background job?")
+    : confirm?.command.action === "close" ? tt("關閉此程序？", "Close this process?")
+    : confirm?.command.action === "signal" && confirm.command.signal === "INT" ? tt("傳送 Ctrl+C 到此程序？", "Send Ctrl+C to this process?")
+    : confirm?.command.action === "signal" && confirm.command.signal === "KILL" ? tt("強制終止此程序？", "Force terminate this process?")
+    : tt("終止此程序？", "Terminate this process?")
   return <section className="workflow-section agent-processes-pane" aria-label={t("Agent 程序與背景工作")}>
     <header className="execution-surface-header"><div><Terminal size={18} aria-hidden="true" /><h2>{t("Agent 程序與背景工作")}</h2></div><Button variant="ghost" size="small" disabled={view.busy} icon={<RefreshCw size={14} />} onClick={() => { void view.refresh() }}>{t("重新整理")}</Button></header>
     {view.error && !confirm ? <p role="alert" className="error-text">{view.error}</p> : null}
@@ -245,10 +251,13 @@ function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, s
     {view.state?.jobs.length === 0 ? <p className="ih-empty-state">{t("尚無背景工作")}</p> : null}
     <div className="execution-record-list">{view.state?.jobs.map(job => {
       const address = jobAddress(job)
+      const owned = jobFor(address)
+      const cleanupPending = owned?.live && owned.cleanupPending
       return <article key={JSON.stringify([job.kind, address.id, address.instanceId ?? job.declaration?.callIndex, address.sourceId])} className="execution-record-card">
       <div className="execution-record-header"><h4>{job.label}</h4><span className="execution-record-status">{job.status} · {job.live ? t("活躍") : t("歷史")}</span></div>
       {!job.live && job.status === "running" ? <p className="execution-surface-note">{t("已儲存狀態，未確認仍在執行")}</p> : null}
-      <div className="execution-record-actions">{jobFor(address) && (job.outputAvailable || job.live) ? <Button size="small" disabled={view.busy} onClick={() => attach({ kind: "job", ...address })}>{t("查看輸出")}</Button> : null}{canControl({ action: "job/cancel", ...address }) ? <Button variant="danger" size="small" disabled={view.busy} onClick={() => openConfirmation({ action: "job/cancel", ...address }, job.label)}>{t("取消工作")}</Button> : null}</div><RawRecordedRecord value={job} />
+      {cleanupPending ? <p className="execution-surface-note">{tt("程序清理尚未完成。", "Process cleanup is still pending.")}</p> : null}
+      <div className="execution-record-actions">{owned && (job.outputAvailable || job.live) ? <Button size="small" disabled={view.busy} onClick={() => attach({ kind: "job", ...address })}>{t("查看輸出")}</Button> : null}{canControl({ action: "job/cancel", ...address }) ? <Button variant="danger" size="small" disabled={view.busy} onClick={() => openConfirmation({ action: "job/cancel", ...address }, job.label)}>{cleanupPending ? tt("重試清理", "Retry cleanup") : t("取消工作")}</Button> : null}</div><RawRecordedRecord value={job} />
     </article>})}</div>
     {output ? <section className="execution-record-card process-output-card" aria-label={t("程序輸出")}><div className="execution-record-header"><h3>{output.label}</h3><Button variant="ghost" size="small" disabled={view.busy} onClick={closeOutput}>{t("關閉輸出")}</Button></div>
       <OutputBlock label={t("程序輸出")} text={output.text} />
