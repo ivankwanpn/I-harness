@@ -559,6 +559,43 @@ it("retains the previous reading until a changed history has been read", async (
   expect(trigger().textContent).toBe("—")
 })
 
+it("retires superseded pressure and drops a historical placeholder if the rewrite read fails", async () => {
+  vi.useFakeTimers()
+  const original = contextStateFromObservation(observation({
+    freshness: "stale", recoveryRequired: true, fullByProvider: true, disposition: "reduce", reason: "input-overflow",
+    dimensions: [{ dimension: "input", state: "fail", actual: 49000, limit: 40000 }],
+    pressure: { kind: "known", basis: "input-only", input: 49000, inputBudget: 40000, trigger: 38000,
+      target: 36000, hardFits: false, softNeeded: true, targetReady: false },
+  }))
+  const pending = deferred()
+  const request = vi.fn().mockResolvedValueOnce(original).mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(contextStateFromObservation(observation()))
+  const { bridge, emit } = connection(request)
+  render(<ContextUsage bridge={bridge} workspaceId="w" sessionId="s" />)
+  await flush()
+  fireEvent.click(trigger())
+  const dialog = within(screen.getByRole("dialog"))
+  const warning = "供應商拒絕了目前上下文，需先壓縮或更換模型。"
+  expect(dialog.getByText(warning)).toBeTruthy()
+
+  act(() => { emit(event({ type: "rewind/point", version: 1, targetTurn: 1, anchorSeq: 0, mode: "conversation", fileOps: [] })) })
+  expect(trigger().textContent).toBe("122.5%")
+  expect(dialog.getByText("上次請求估算")).toBeTruthy()
+  expect(dialog.queryByText(warning)).toBeNull()
+  expect(dialog.queryByLabelText("已準備的上下文")).toBeNull()
+  expect(trigger().classList.contains("context-usage-trigger-warning")).toBe(false)
+  await advance(1100)
+  expect(request).toHaveBeenCalledTimes(2)
+
+  await act(async () => { pending.reject(new Error("Meter read failed")) })
+  expect(trigger().textContent).toBe("—")
+  expect(dialog.getByRole("alert").textContent).toBe("Meter read failed")
+  fireEvent.click(dialog.getByRole("button", { name: "刷新狀態" }))
+  await flush()
+  expect(trigger().textContent).toBe("4.9%")
+  expect(dialog.queryByText(warning)).toBeNull()
+})
+
 it("pauses while hidden and refreshes once after visibility returns or the Gateway recovers", async () => {
   vi.useFakeTimers()
   const read = vi.fn().mockResolvedValue(ready(12))

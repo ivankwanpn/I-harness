@@ -9,7 +9,7 @@ const contextEvents = new Set(["turn/end", "compaction/end", "context/budget", "
 const legacyEvents = new Set(["user/message", "assistant/message", "tool/call", "tool/result", "step/end"])
 const settledStatuses = new Set(["completed", "error", "cancelled", "idle", "failed", "canceled"])
 const historyRewrites = new Set(["compaction/summary", "compaction/replacement", "compaction/reset", "compaction/prune", "rewind/point"])
-type Estimate = { owner: object; refreshKey?: string; state?: SessionContextState; error?: string; loading: boolean; stale?: true }
+type Estimate = { owner: object; refreshKey?: string; state?: SessionContextState; error?: string; loading: boolean; stale?: true; previousProjection?: true }
 type RefreshControl = { key?: string; setKey(key: string | undefined): void; setVisible(visible: boolean): void; retry(): void }
 
 export function useSessionContext(bridge: DesktopBridge, workspaceId?: string, sessionId?: string, refreshKey?: string) {
@@ -30,6 +30,7 @@ export function useSessionContext(bridge: DesktopBridge, workspaceId?: string, s
     let immediate = false
     let revision = 0
     let historyVersion = 0
+    let rewritePending = false
     let lastStarted = 0
     let shown = latestVisibility.current
     let pause: { generation?: number; error?: string } | undefined
@@ -45,6 +46,7 @@ export function useSessionContext(bridge: DesktopBridge, workspaceId?: string, s
         control.key = key
         revision++
         accepted = undefined; fingerprint = undefined
+        rewritePending = false
         setEstimate({ owner, refreshKey: key, error: pause?.error, loading: !pause })
         schedule()
       },
@@ -79,12 +81,18 @@ export function useSessionContext(bridge: DesktopBridge, workspaceId?: string, s
         if (fingerprint !== next) { accepted = result; fingerprint = next }
         const state = accepted
         const stale = observedHistory !== historyVersion ? true : undefined
+        rewritePending = false
         setEstimate(previous => previous?.owner === owner && previous.refreshKey === key &&
-          previous.state === state && !previous.loading && !previous.error && previous.stale === stale
+          previous.state === state && !previous.loading && !previous.error && !previous.previousProjection && previous.stale === stale
             ? previous : { ...scope, state, stale, loading: false })
       } catch (reason) {
         if (!active || ticket !== revision) return
         const error = reason instanceof Error ? reason.message : String(reason)
+        if (rewritePending) {
+          accepted = undefined; fingerprint = undefined
+          setEstimate({ ...scope, error, loading: false })
+          return
+        }
         setEstimate(previous => previous?.owner === owner && previous.refreshKey === key
           ? previous.error === error && !previous.loading ? previous
             : { ...previous, error, stale: previous.state ? true : undefined, loading: false }
@@ -121,6 +129,7 @@ export function useSessionContext(bridge: DesktopBridge, workspaceId?: string, s
         cancelTimer()
         if (pause.error) {
           accepted = undefined; fingerprint = undefined
+          rewritePending = false
           setEstimate({ owner, refreshKey: control.key, error: pause.error, loading: false })
         }
         return
@@ -134,16 +143,20 @@ export function useSessionContext(bridge: DesktopBridge, workspaceId?: string, s
         const legacy = !accepted || accepted.kind === "ready" && !accepted.snapshot && !accepted.observation
         if (historyRewrites.has(type)) {
           revision++
-          markPrevious()
+          rewritePending = true
+          markPrevious(true)
           schedule()
         } else if (contextEvents.has(type) || legacy && legacyEvents.has(type)) schedule()
         else if (type === "user/message" || type === "assistant/message" || type === "tool/result") markPrevious()
       }
     })
-    function markPrevious() {
+    function markPrevious(rewrite = false) {
       historyVersion++
-      setEstimate(previous => previous?.owner === owner && previous.refreshKey === control.key && previous.state && !previous.stale
-        ? { ...previous, stale: true } : previous)
+      setEstimate(previous => {
+        if (previous?.owner !== owner || previous.refreshKey !== control.key || !previous.state) return previous
+        if (rewrite) return { ...previous, stale: true, previousProjection: true, error: undefined }
+        return previous.stale ? previous : { ...previous, stale: true }
+      })
     }
     // StrictMode tears down its first effect before this read; a disconnect or
     // model change can also invalidate the mount request before it starts.

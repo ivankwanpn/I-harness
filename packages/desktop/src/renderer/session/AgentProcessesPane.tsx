@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { RefreshCw, Terminal } from "lucide-react"
 import type { AgentProcessCommand, AgentProcessesRequest, AgentProcessesView } from "@i-harness/desktop-gateway/src/agent-processes.ts"
 import type { DesktopBridge, DesktopEvent } from "../../shared/bridge.ts"
@@ -9,12 +9,23 @@ import { OutputBlock } from "./OutputBlock.tsx"
 import { RawRecordedRecord } from "./RawRecordedData.tsx"
 import { Button } from "../vendor/opencode/Button.tsx"
 import { SettingsDialog } from "../settings/SettingsDialog.tsx"
+import { useWindowVisibility } from "../window-visibility.tsx"
 import "./execution-processes.css"
 
 type AgentProcessesPaneProps = { bridge: { request(request: AgentProcessesRequest): Promise<unknown> } & Partial<Pick<DesktopBridge, "onEvent">>; workspaceId: string; sessionId: string }
 type JobAddress = Omit<Extract<AgentProcessCommand, { action: "job/cancel" }>, "action">
 type OutputTarget = { kind: "terminal"; id: string } | ({ kind: "job" } & JobAddress)
 type Output = OutputTarget & { text: string; nextOffset?: number; mode: "offset" | "snapshot"; truncated: boolean; dropped: boolean; historical: boolean; reason?: string; label: string; record: unknown }
+type OutputResponse = { ownerSessionId?: string; text?: string; data?: string; nextOffset?: number; truncated?: boolean; dropped?: boolean; reason?: string; live?: boolean }
+type JobOutputAttachment = {
+  address: JobAddress
+  key: string
+  bridge: AgentProcessesPaneProps["bridge"]
+  follow: boolean
+  manual: boolean
+  inFlight: boolean
+  lastSnapshot?: AgentProcessesView
+}
 
 const ACTIVE_PROCESS_POLL_MS = 1500
 const IDLE_PROCESS_POLL_MS = 15000
@@ -52,6 +63,19 @@ function jobAddressKey(address: JobAddress) {
   return JSON.stringify([address.id, address.backend, address.instanceId, address.sourceId])
 }
 
+function formatOutput(address: OutputTarget, label: string, live: boolean, result: OutputResponse, liveOffset = false, before?: Output): Output {
+  const nextOffset = typeof result.nextOffset === "number" && Number.isSafeInteger(result.nextOffset) && result.nextOffset >= 0 ? result.nextOffset : undefined
+  const offsetData = liveOffset && typeof result.data === "string" && nextOffset !== undefined && result.live !== false
+  const previous = offsetData ? before : undefined
+  const text = (previous?.text ?? "") + (result.data ?? result.text ?? "")
+  const clipped = text.length > 131072
+  return {
+    ...address, text: text.slice(-131072), nextOffset, mode: offsetData ? "offset" : "snapshot",
+    truncated: result.truncated === true || previous?.truncated === true || clipped, dropped: result.dropped === true || previous?.dropped === true || clipped,
+    historical: typeof result.live === "boolean" ? !result.live : !live, reason: result.reason, label, record: result,
+  }
+}
+
 /** Size preferences persist; output, drafts and confirmations belong to scope. */
 export function AgentProcessesPane(props: AgentProcessesPaneProps) {
   const [cols, setCols] = useState(80), [rows, setRows] = useState(24)
@@ -60,6 +84,7 @@ export function AgentProcessesPane(props: AgentProcessesPaneProps) {
 
 function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, setRows }: AgentProcessesPaneProps & { cols: number; rows: number; setCols(value: number): void; setRows(value: number): void }) {
   const t = useExecutionText(), tt = useToolText()
+  const windowVisible = useWindowVisibility()
   const polling = useMemo(() => bridge.onEvent ? {
     interval(state: AgentProcessesView | undefined, error: string | undefined) {
       const active = !state || error || state.terminals.some(row => row.live && row.status === "running")
@@ -76,6 +101,9 @@ function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, s
   const [confirm, setConfirm] = useState<{ command: AgentProcessCommand; label: string }>()
   const [actionError, setActionError] = useState<string>()
   const outputTicket = useRef(0)
+  const jobAttachment = useRef<JobOutputAttachment>(undefined)
+  const [jobReadVersion, scheduleJobRead] = useReducer((version: number) => version + 1, 0)
+  const [jobOutputError, setJobOutputError] = useState<string>()
   const jobs = useMemo(() => {
     const rows = new Map<string, AgentProcessesView["jobs"][number] | undefined>()
     if (view.state?.sessionId === sessionId) for (const job of view.state.jobs) {
@@ -85,7 +113,7 @@ function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, s
     }
     return rows
   }, [view.state, sessionId])
-  const current = useRef({ state: view.state, busy: view.busy, confirm, jobs }); current.current = { state: view.state, busy: view.busy, confirm, jobs }
+  const current = useRef({ state: view.state, busy: view.busy, confirm, jobs, bridge }); current.current = { state: view.state, busy: view.busy, confirm, jobs, bridge }
   const control = (command: AgentProcessCommand) => bridge.request({ kind: "desktop/session/processes/control", workspaceId, sessionId, command })
   function terminalFor(id: string, state = current.current.state) { return state?.sessionId === sessionId ? state.terminals.find(row => row.id === id && row.ownerSessionId === sessionId) : undefined }
   function jobFor(target: JobAddress) { return current.current.jobs.get(jobAddressKey(target)) }
@@ -96,37 +124,81 @@ function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, s
     const terminal = terminalFor(command.id, state)
     return !!(terminal?.live && (terminal.canControl || command.action === "close" && terminal.canClose))
   }
+
+  // The process list already follows foreground visibility and owns the poll cadence.
+  // After a read settles, check the newest accepted list snapshot for progress or completion.
+  useEffect(() => {
+    const attachment = jobAttachment.current
+    if (!attachment || attachment.bridge !== bridge || attachment.inFlight) return
+    const job = jobs.get(attachment.key)
+    if (!job || !(job.live || job.outputAvailable)) return
+    const manual = attachment.manual
+    if (!manual && (!attachment.follow || !windowVisible || document.hidden || attachment.lastSnapshot === view.state)) return
+
+    attachment.manual = false
+    attachment.inFlight = true
+    attachment.lastSnapshot = view.state
+    const finalRead = !job.live || job.status !== "running"
+    const generation = view.generation.current
+    const ownsRead = () => jobAttachment.current === attachment && view.generation.current === generation && current.current.bridge === bridge
+    void (async () => {
+      try {
+        const result = await bridge.request({ kind: "desktop/session/processes/job-output", workspaceId, sessionId, ...attachment.address }) as OutputResponse
+        if (!ownsRead() || !current.current.jobs.get(attachment.key)) return
+        if (result?.ownerSessionId !== sessionId) throw new Error(tt("輸出不屬於目前會話。", "Output does not belong to this conversation."))
+        if (finalRead) attachment.follow = false
+        setOutput(formatOutput({ kind: "job", ...attachment.address }, job.label, job.live, result))
+        setJobOutputError(undefined)
+      } catch (error) {
+        if (manual && ownsRead() && current.current.jobs.get(attachment.key)) setJobOutputError(error instanceof Error ? error.message : String(error))
+      } finally {
+        attachment.inFlight = false
+        if (ownsRead()) scheduleJobRead()
+      }
+    })()
+  }, [bridge, jobs, jobReadVersion, sessionId, tt, view.generation, view.state, windowVisible, workspaceId])
+
+  function closeOutput() {
+    outputTicket.current++
+    jobAttachment.current = undefined
+    setJobOutputError(undefined)
+    setOutput(undefined)
+  }
   function attach(address: OutputTarget, more = false) {
-    const { id, kind } = address
-    const state = current.current.state, terminal = kind === "terminal" ? terminalFor(id, state) : undefined, job = address.kind === "job" ? jobFor(address) : undefined
-    const target = terminal ?? job
-    if (!target || current.current.busy || !(target.live || target.outputAvailable)) return
-    const liveOffset = !!(terminal?.live && state?.live)
-    const before = more && liveOffset && output?.id === id && output.kind === kind && output.mode === "offset" ? output : undefined
+    if (current.current.busy) return
+    const { id } = address
+    if (address.kind === "job") {
+      const job = jobFor(address)
+      if (!job || !(job.live || job.outputAvailable)) return
+      const key = jobAddressKey(address)
+      if (jobAttachment.current?.key === key && jobAttachment.current.bridge === bridge) {
+        jobAttachment.current.manual = true
+      } else {
+        closeOutput()
+        jobAttachment.current = { address: jobAddress(job), key, bridge, follow: job.live && job.status === "running", manual: true, inFlight: false }
+      }
+      scheduleJobRead()
+      return
+    }
+
+    const state = current.current.state, terminal = terminalFor(id, state)
+    if (!terminal || !(terminal.live || terminal.outputAvailable)) return
+    const liveOffset = !!(terminal.live && state?.live)
+    const before = more && liveOffset && output?.id === id && output.kind === "terminal" && output.mode === "offset" ? output : undefined
     let ticket = 0
     void view.act(async () => {
       // Allocate a read ticket only after the shared operation gate admits it.
+      if (jobAttachment.current) closeOutput()
       ticket = ++outputTicket.current
-      const value = job
-        ? await bridge.request({ kind: "desktop/session/processes/job-output", workspaceId, sessionId, ...jobAddress(job) })
-        : liveOffset
-          ? await control({ action: "read", id, offset: before?.nextOffset ?? 0 })
-          : await bridge.request({ kind: "desktop/session/processes/terminal-output", workspaceId, sessionId, id })
+      const value = liveOffset
+        ? await control({ action: "read", id, offset: before?.nextOffset ?? 0 })
+        : await bridge.request({ kind: "desktop/session/processes/terminal-output", workspaceId, sessionId, id })
       const result = value as { ownerSessionId?: string }
       if (result?.ownerSessionId !== undefined && result.ownerSessionId !== sessionId) throw new Error(tt("輸出不屬於目前會話。", "Output does not belong to this conversation."))
       return value
     }, value => {
-      if (ticket !== outputTicket.current) return
-      const result = value as { text?: string; data?: string; nextOffset?: number; truncated?: boolean; dropped?: boolean; reason?: string; live?: boolean }
-      const nextOffset = typeof result.nextOffset === "number" && Number.isSafeInteger(result.nextOffset) && result.nextOffset >= 0 ? result.nextOffset : undefined
-      const offsetData = liveOffset && typeof result.data === "string" && nextOffset !== undefined && result.live !== false
-      const previous = offsetData ? before : undefined
-      const text = (previous?.text ?? "") + (result.data ?? result.text ?? "")
-      const clipped = text.length > 131072
-      setOutput({ ...address, text: text.slice(-131072), nextOffset, mode: offsetData ? "offset" : "snapshot",
-        truncated: result.truncated === true || previous?.truncated === true || clipped, dropped: result.dropped === true || previous?.dropped === true || clipped,
-        historical: typeof result.live === "boolean" ? !result.live : !target.live, reason: result.reason,
-        label: terminal?.command || job?.label || (kind === "terminal" ? tt("PTY 程序", "PTY process") : t("背景工作")), record: value })
+      if (ticket !== outputTicket.current || current.current.bridge !== bridge) return
+      setOutput(formatOutput(address, terminal.command || tt("PTY 程序", "PTY process"), terminal.live, value as OutputResponse, liveOffset, before))
     }, false)
   }
   function setDraft(value: string) {
@@ -156,6 +228,7 @@ function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, s
   return <section className="workflow-section agent-processes-pane" aria-label={t("Agent 程序與背景工作")}>
     <header className="execution-surface-header"><div><Terminal size={18} aria-hidden="true" /><h2>{t("Agent 程序與背景工作")}</h2></div><Button variant="ghost" size="small" disabled={view.busy} icon={<RefreshCw size={14} />} onClick={() => { void view.refresh() }}>{t("重新整理")}</Button></header>
     {view.error && !confirm ? <p role="alert" className="error-text">{view.error}</p> : null}
+    {jobOutputError && !confirm ? <p role="alert" className="error-text">{jobOutputError}</p> : null}
     {!view.state && !view.error ? <p role="status">{t("正在讀取…")}</p> : null}
     <h3>{t("Agent PTY／程序")}</h3>
     {view.state?.terminals.length === 0 ? <p className="ih-empty-state">{t("目前沒有此會話擁有的 PTY 程序")}</p> : null}
@@ -177,7 +250,7 @@ function ProcessesScope({ bridge, workspaceId, sessionId, cols, rows, setCols, s
       {!job.live && job.status === "running" ? <p className="execution-surface-note">{t("已儲存狀態，未確認仍在執行")}</p> : null}
       <div className="execution-record-actions">{jobFor(address) && (job.outputAvailable || job.live) ? <Button size="small" disabled={view.busy} onClick={() => attach({ kind: "job", ...address })}>{t("查看輸出")}</Button> : null}{canControl({ action: "job/cancel", ...address }) ? <Button variant="danger" size="small" disabled={view.busy} onClick={() => openConfirmation({ action: "job/cancel", ...address }, job.label)}>{t("取消工作")}</Button> : null}</div><RawRecordedRecord value={job} />
     </article>})}</div>
-    {output ? <section className="execution-record-card process-output-card" aria-label={t("程序輸出")}><div className="execution-record-header"><h3>{output.label}</h3><Button variant="ghost" size="small" disabled={view.busy} onClick={() => { outputTicket.current++; setOutput(undefined) }}>{t("關閉輸出")}</Button></div>
+    {output ? <section className="execution-record-card process-output-card" aria-label={t("程序輸出")}><div className="execution-record-header"><h3>{output.label}</h3><Button variant="ghost" size="small" disabled={view.busy} onClick={closeOutput}>{t("關閉輸出")}</Button></div>
       <OutputBlock label={t("程序輸出")} text={output.text} />
       {output.mode === "snapshot" ? <p className="execution-surface-note">{tt("每次讀取會更新這份輸出快照。", "Each read replaces this output snapshot.")}</p> : null}
       {output.dropped ? <p className="execution-surface-note">{t("較早輸出已離開保留視窗")}</p> : null}{output.truncated ? <p className="execution-surface-note">{t("輸出已截斷")}</p> : null}

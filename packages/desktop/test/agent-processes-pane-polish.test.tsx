@@ -83,6 +83,92 @@ it("replaces full job snapshots when refreshing instead of duplicating the captu
   await waitFor(() => expect(view.container.querySelector("pre")?.textContent).toBe("first snapshot\nnew evidence"))
 })
 
+it("follows attached job output in the foreground and reads the final capture when completion arrives during a read", async () => {
+  vi.useFakeTimers()
+  const listeners = new Set<(event: DesktopEvent) => void>()
+  const inFlight = Promise.withResolvers<{ text: string; ownerSessionId: string; live: boolean }>()
+  const running = { ...base, terminals: [], jobs: [{ ...job, outputAvailable: false }] }
+  let snapshot: AgentProcessesView = running
+  const readOutput = vi.fn()
+    .mockResolvedValueOnce({ text: "", ownerSessionId: "s", live: true })
+    .mockReturnValueOnce(inFlight.promise)
+    .mockResolvedValueOnce({ text: "partial output\nfinal output", ownerSessionId: "s", live: false })
+  const bridge: DesktopBridge = {
+    async request(input) {
+      if (input.kind === "window/state") return { visible: true, maximized: false }
+      if (input.kind === "desktop/session/processes/job-output") return readOutput(input)
+      return structuredClone(snapshot)
+    },
+    onEvent(listener) { listeners.add(listener); return () => listeners.delete(listener) },
+  }
+  const emit = (event: DesktopEvent) => { for (const listener of listeners) listener(event) }
+  const setVisible = (visible: boolean) => emit({ kind: "window/state", maximized: false, visible })
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const { container } = render(<WindowVisibilityProvider bridge={bridge}><AgentProcessesPane bridge={bridge} workspaceId="w" sessionId="s" /></WindowVisibilityProvider>)
+  await act(async () => {})
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看輸出" })) })
+  expect(readOutput).toHaveBeenCalledTimes(1)
+  await act(async () => { setVisible(false) })
+  await advance(6000)
+  expect(readOutput).toHaveBeenCalledTimes(1)
+  await act(async () => { setVisible(true) })
+  await advance(100)
+  expect(readOutput).toHaveBeenCalledTimes(2)
+  snapshot = { ...running, jobs: [{ ...job, status: "completed", live: false, canCancel: false }] }
+  await advance(2000)
+  expect(readOutput).toHaveBeenCalledTimes(2)
+  await act(async () => { inFlight.resolve({ text: "partial output", ownerSessionId: "s", live: true }) })
+  expect(readOutput).toHaveBeenCalledTimes(3)
+  expect(container.querySelector("pre")?.textContent).toBe("partial output\nfinal output")
+  await advance(31000)
+  expect(readOutput).toHaveBeenCalledTimes(3)
+})
+
+it("keeps the last capture on a read failure and discards late data after closing or changing workspace", async () => {
+  vi.useFakeTimers()
+  const pendingClose = Promise.withResolvers<{ text: string; ownerSessionId: string; live: boolean }>()
+  const pendingWorkspace = Promise.withResolvers<{ text: string; ownerSessionId: string; live: boolean }>()
+  const saved = { ...job, jobId: "saved", label: "Saved job", status: "completed" as const, live: false, canCancel: false }
+  const readLive = vi.fn()
+    .mockResolvedValueOnce({ text: "last good capture", ownerSessionId: "s", live: true })
+    .mockRejectedValueOnce(new Error("temporary output refusal"))
+    .mockReturnValueOnce(pendingClose.promise)
+    .mockReturnValueOnce(pendingWorkspace.promise)
+  const readSaved = vi.fn().mockResolvedValue({ text: "archived capture", ownerSessionId: "s", live: false })
+  const bridge = {
+    async request(input: AgentProcessesRequest) {
+      if (input.kind === "desktop/session/processes/job-output") return input.id === saved.jobId ? readSaved(input) : readLive(input)
+      return structuredClone({ ...base, terminals: [], jobs: [job, saved] })
+    },
+  }
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  const chooseOutput = (label: string) => fireEvent.click(within(screen.getByRole("heading", { name: label }).closest("article")!).getByRole("button", { name: "查看輸出" }))
+  const { container, rerender } = render(<AgentProcessesPane bridge={bridge} workspaceId="w" sessionId="s" />)
+  await act(async () => {})
+  await act(async () => { chooseOutput(job.label) })
+  expect(container.querySelector("pre")?.textContent).toBe("last good capture")
+  await advance(1500)
+  expect(readLive).toHaveBeenCalledTimes(2)
+  expect(container.querySelector("pre")?.textContent).toBe("last good capture")
+  await advance(1500)
+  expect(readLive).toHaveBeenCalledTimes(3)
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "關閉輸出" })) })
+  expect(container.querySelector("pre")).toBeNull()
+  await act(async () => { chooseOutput(saved.label) })
+  await act(async () => { pendingClose.resolve({ text: "closed stale capture", ownerSessionId: "s", live: true }) })
+  expect(container.querySelector("pre")?.textContent).toBe("archived capture")
+  await act(async () => { chooseOutput(job.label) })
+  expect(readLive).toHaveBeenCalledTimes(4)
+  await act(async () => { rerender(<AgentProcessesPane bridge={bridge} workspaceId="other" sessionId="s" />) })
+  await act(async () => { chooseOutput(saved.label) })
+  await act(async () => { pendingWorkspace.resolve({ text: "previous workspace capture", ownerSessionId: "s", live: true }) })
+  expect(container.querySelector("pre")?.textContent).toBe("archived capture")
+  await advance(6000)
+  expect(readSaved).toHaveBeenCalledTimes(2)
+  expect(readSaved).toHaveBeenNthCalledWith(2, expect.objectContaining({ workspaceId: "other" }))
+  expect(readLive).toHaveBeenCalledTimes(4)
+})
+
 it("offers attached output and close for a managed terminal without advertising input or signals", async () => {
   const commands: unknown[] = []
   const request = async (input: AgentProcessesRequest) => {

@@ -24,13 +24,16 @@ const createCoordinator = (directory: string) => composeJsonlTaskTransitionCoord
 import { createAgentProcesses } from "../src/agent-processes.ts"
 import { createDesktopDiagnostics, probeExecutable } from "../src/environment-diagnostics.ts"
 
+import { backgroundJobShell, nodeJobCommand } from "./helpers/background-job-shell.ts"
+
 it.each(["tool", "code"] as const)("restores actual registered job_output snapshots from saved %s records without duplication or cold execution", async kind => {
   const root = await mkdtemp(join(tmpdir(), "ih-saved-job-dto-")), sessionDir = join(root, "sessions"), script = join(root, "output.cjs")
   let coordinator = createCoordinator(sessionDir)
   await coordinator.create({ sessionId: "s" }); await coordinator.create({ sessionId: "other" })
   await writeFile(script, 'process.stdout.write(process.argv[2] === "large" ? "QA_LIMIT_" + "x".repeat(150000) : "QA_JOB_OUTPUT\\n");process.stderr.write("QA_ERR\\n")')
-  const live = createSessionService({ workspace: root, modelPolicy: "test-mock", approveAll: true, sandbox: "danger-full-access", codeMode: { mode: "mixed" }, coordinator, sessionFor: createDurableSessionLoader(coordinator) })
-  const assembly = await live.assemblyFor("s"), shell = process.platform === "win32" ? "pwsh" : "bash"
+  const live = createSessionService({ workspace: root, modelPolicy: "test-mock", approveAll: true, sandbox: "danger-full-access", codeMode: { mode: "mixed" },
+    agentShell: backgroundJobShell, coordinator, sessionFor: createDurableSessionLoader(coordinator) })
+  const assembly = await live.assemblyFor("s")
   let callNumber = 0
   const envelopes = new Map<string, import('@i-harness/core-session').ResultEnvelope>()
   const direct = async (name: string, args: Record<string, unknown>, target = assembly, sessionId = "s") => {
@@ -71,16 +74,15 @@ it.each(["tool", "code"] as const)("restores actual registered job_output snapsh
     expect(JSON.parse(emitted)).toEqual(saved.envelope.retention.value)
     return saved.envelope.retention.value as Record<string, any>
   }
-  const command = (mode: string) => process.platform === "win32" ? `& '${process.execPath.replaceAll("'", "''")}' '${script.replaceAll("'", "''")}' '${mode}'` : `'${process.execPath.replaceAll("'", "'\\''")}' '${script.replaceAll("'", "'\\''")}' '${mode}'`
   let cold: ReturnType<typeof createSessionService> | undefined
   let coldBroker: ReturnType<typeof createProjectScopeBroker> | undefined
   try {
-    const small = await execute(shell, { command: command("small"), background: true }), smallId = String(small.job_id)
+    const small = await execute("shell", { command: nodeJobCommand(script, "small"), background: true }), smallId = String(small.job_id)
     const snapshot = await execute("job_output", { job_id: smallId, wait: true, timeout_ms: 5000 })
     expect(snapshot).toMatchObject({ text: "QA_JOB_OUTPUT\n", status: "completed", truncated: false, offset_bytes: 0, next_offset_bytes: 14, total_bytes: 14,
       digest: expect.stringMatching(/^[a-f0-9]{64}$/), full_result: { tool: "context_output_read", access: "catalog-required" }, text_result: { tool: "job_output", args: { job_id: smallId, job_instance_id: small.native_job.instanceId, offset_bytes: 14 } } })
     expect(await execute("job_output", { job_id: smallId })).toEqual(snapshot)
-    const large = await execute(shell, { command: command("large"), background: true }), largeId = String(large.job_id)
+    const large = await execute("shell", { command: nodeJobCommand(script, "large"), background: true }), largeId = String(large.job_id)
     const largeSnapshot = await execute("job_output", { job_id: largeId, wait: true, timeout_ms: 5000 })
     expect(largeSnapshot.status).toBe("completed"); expect(largeSnapshot.truncated).toBe(true)
     expect(Number(largeSnapshot.total_bytes)).toBe(150009)
@@ -149,7 +151,7 @@ it.each(["tool", "code"] as const)("restores actual registered job_output snapsh
       expect(Buffer.from(reconstructed)).toEqual(stdout)
     } finally { await store.release() }
     await recordFixture(assembly.factOwner, { type: "tool/call", callId: "wrong-launch", name: "list_dir", args: {} })
-    await recordFixture(assembly.factOwner, { type: "tool/result", callId: "wrong-launch", name: shell, output: { ...small, job_id: "unmatched-job" } })
+    await recordFixture(assembly.factOwner, { type: "tool/result", callId: "wrong-launch", name: "shell", output: { ...small, job_id: "unmatched-job" } })
     await recordFixture(assembly.factOwner, { type: "tool/call", callId: "wrong-output", name: "list_dir", args: { job_id: smallId } })
     await recordFixture(assembly.factOwner, { type: "tool/result", callId: "wrong-output", name: "job_output", output: { ...snapshot, text: "unmatched output" } })
     await recordFixture(assembly.factOwner, { type: "tool/call", callId: "failed-output", name: "job_output", args: { job_id: smallId } })
@@ -413,22 +415,20 @@ it("shows and cancels actual background shell jobs through the current execution
   const root = await mkdtemp(join(tmpdir(), "ih-process-jobs-"))
   const coordinator = createCoordinator(join(root, "sessions"))
   await coordinator.create({ sessionId: "s" }); await coordinator.create({ sessionId: "other" })
-  const service = createSessionService({ workspace: root, modelPolicy: "test-mock", approveAll: true, sandbox: "danger-full-access", coordinator, sessionFor: createDurableSessionLoader(coordinator) })
+  const service = createSessionService({ workspace: root, modelPolicy: "test-mock", approveAll: true, sandbox: "danger-full-access",
+    agentShell: backgroundJobShell, coordinator, sessionFor: createDurableSessionLoader(coordinator) })
   const processes = createAgentProcesses(coordinator, service)
   try {
     const assembly = await service.assemblyFor("s")
-    // Windows PowerShell strips nested quotes from native -e arguments. A
-    // source file keeps this an actual live-job test on both PS5 and PS7.
-    // Stay alive for owner cancellation, with a fail-safe if cleanup fails.
+    // Keep the child alive for owner cancellation, with a fail-safe.
     const script = join(root, "cancel-fixture.cjs")
     await writeFile(script, 'console.log("fixture-output");setInterval(()=>{},1000);setTimeout(()=>process.exit(99),30000)')
-    const quote = (value: string) => process.platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`
-    const command = `${process.platform === "win32" ? "& " : ""}${quote(process.execPath)} ${quote(script)}`
-    const result = await assembly.tools.execute({ name: process.platform === "win32" ? "pwsh" : "bash", args: { command, background: true } })
+    const command = nodeJobCommand(script)
+    const result = await assembly.tools.execute({ name: "shell", args: { command, background: true } })
     const id = (result.output as { job_id: string }).job_id
     expect(id).toBeTruthy()
-    await recordFixture(assembly.factOwner, { type: "tool/call", callId: "shell-fixture", name: process.platform === "win32" ? "pwsh" : "bash", args: { command, background: true } })
-    await recordFixture(assembly.factOwner, { type: "tool/result", callId: "shell-fixture", name: process.platform === "win32" ? "pwsh" : "bash", output: result.output })
+    await recordFixture(assembly.factOwner, { type: "tool/call", callId: "shell-fixture", name: "shell", args: { command, background: true } })
+    await recordFixture(assembly.factOwner, { type: "tool/result", callId: "shell-fixture", name: "shell", output: result.output })
     expect((await processes.read("s")).jobs).toContainEqual(expect.objectContaining({ jobId: id, ownerSessionId: "s", live: true, canCancel: true }))
     await vi.waitFor(async () => expect(await processes.jobOutput("s", id)).toMatchObject({ text: expect.stringContaining("fixture-output") }), { timeout: 5000, interval: 50 })
     const captured = await processes.jobOutput("s", id)

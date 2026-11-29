@@ -7,13 +7,15 @@ import { createSessionCoordinator } from '@i-harness/session-persistence'
 import { createJsonlBackend } from '@i-harness/session-persistence-jsonl'
 import { createDurableSessionLoader, createSessionService } from '@i-harness/session-executor'
 import { acquireAssemblyResultStore } from '../../session-executor/src/lifecycle/result-store.ts'
+import { backgroundJobShell, nodeJobCommand } from './helpers/background-job-shell.ts'
 
 it('binds native continuation to the original service instance even when ids, source and stdout bytes repeat', async () => {
   const root = await mkdtemp(join(tmpdir(), 'j3-reuse-')), coordinator = createSessionCoordinator(createJsonlBackend(join(root, 'sessions')), { lock: { enabled: true } })
   await coordinator.create({ sessionId: 's' })
   const script = join(root, 'small.cjs'), release = join(root, 'release')
   await writeFile(script, 'process.stdout.write("QA_JOB_OUTPUT\\n");const timer=setInterval(()=>{if(require("node:fs").existsSync(process.argv[2]))clearInterval(timer)},10)')
-  const make = () => createSessionService({ workspace: root, modelPolicy: 'test-mock', approveAll: true, sandbox: 'danger-full-access', coordinator, sessionFor: createDurableSessionLoader(coordinator) })
+  const make = () => createSessionService({ workspace: root, modelPolicy: 'test-mock', approveAll: true, sandbox: 'danger-full-access',
+    agentShell: backgroundJobShell, coordinator, sessionFor: createDurableSessionLoader(coordinator) })
   let live = make(), n = 0
   const run = async (name: string, args: Record<string, unknown>) => {
     const assembly = await live.assemblyFor('s'), callId = `reuse-${++n}`, action = assembly.factOwner.beginAction()
@@ -32,10 +34,9 @@ it('binds native continuation to the original service instance even when ids, so
       return { value: result.program.value as any, envelope: result.envelope }
     } finally { action.finish() }
   }
-  const shell = process.platform === 'win32' ? 'pwsh' : 'bash'
-  const command = process.platform === 'win32' ? `& '${process.execPath.replaceAll("'", "''")}' '${script.replaceAll("'", "''")}' '${release.replaceAll("'", "''")}'` : `'${process.execPath}' '${script}' '${release}'`
+  const command = nodeJobCommand(script, release)
   try {
-    const a = (await run(shell, { command, background: true })).value
+    const a = (await run('shell', { command, background: true })).value
     const pending = await run('job_output', { job_id: a.job_id })
     expect(pending.value).toMatchObject({ status: 'running', source: { kind: 'pending' }, display_only: true })
     expect(pending.value.total_bytes).toBeUndefined(); expect(pending.envelope.dependencies).toBeUndefined()
@@ -45,7 +46,7 @@ it('binds native continuation to the original service instance even when ids, so
     await coordinator.flush('s'); await live.close()
     await rm(release, { force: true })
     live = make()
-    const b = (await run(shell, { command, background: true })).value
+    const b = (await run('shell', { command, background: true })).value
     await writeFile(release, '')
     const current = await run('job_output', { job_id: b.job_id, wait: true, timeout_ms: 5000 })
     expect(a.job_id).toBe(b.job_id); expect(a.native_job.sourceId).toBe(b.native_job.sourceId)

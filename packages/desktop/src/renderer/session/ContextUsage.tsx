@@ -72,9 +72,11 @@ function useContextReading({ usage, modelState }: ContextViews) {
   const { current } = usage
   const state = current?.state
   const error = current?.error
+  const previousProjection = current?.previousProjection === true
   const observation = state?.observation
   const { estimate: preparedEstimate, legacyReady, historical: stale, modelChanged, modelWindow, inputBudget, inputLimit, outputLimit, usesInputLimit,
-    measured, tokens, denominator, percent, reading, warning } = contextOccupancy(state, modelState)
+    measured, tokens, denominator, percent, reading, warning: pressureWarning } = contextOccupancy(state, modelState)
+  const warning = !previousProjection && pressureWarning
   const snapshot = state?.snapshot
   const basis = usesInputLimit ? t(measured !== undefined ? "上次實測輸入 / 模型輸入上限" : "估算輸入 / 模型輸入上限")
     : modelWindow !== undefined ? t(measured !== undefined ? "上次實測輸入 / 模型上下文視窗" : "估算輸入 / 模型上下文視窗")
@@ -84,8 +86,9 @@ function useContextReading({ usage, modelState }: ContextViews) {
   const model = binding?.providerId ? `${binding.providerId} / ${binding.modelId}` : binding?.modelId
   const reason = state?.kind === "unavailable" ? admissionReason(state) : undefined
   const historicalReading = stale && tokens !== undefined && !warning
-  const canRetry = error !== undefined || state?.kind === "unavailable" && !historicalReading
-  const status = modelChanged ? t("模型設定已變更，等待下一次請求的容量估算。") : reason === "capacity-unknown" && modelWindow !== undefined && inputBudget === undefined
+  const canRetry = error !== undefined || !previousProjection && state?.kind === "unavailable" && !historicalReading
+  const status = previousProjection ? t("讀取上下文容量中…")
+    : modelChanged ? t("模型設定已變更，等待下一次請求的容量估算。") : reason === "capacity-unknown" && modelWindow !== undefined && inputBudget === undefined
     ? t("可用輸入預算尚未確認。")
     : reason === "capacity-unknown" && inputLimit !== undefined ? t("此請求仍有未確認的容量條件。")
     : historicalReading && reason === "Prepared admission is historical" ? undefined
@@ -98,7 +101,8 @@ function useContextReading({ usage, modelState }: ContextViews) {
   const capacity = tokens === undefined ? undefined : denominator === undefined
     ? t("{count} Token", { count: number(tokens) }) : `${number(tokens)} / ${number(denominator)} (${reading})`
 
-  return { state, error, observation, snapshot, preparedEstimate, legacyReady, modelChanged, modelWindow, inputBudget, inputLimit, outputLimit,
+  return { state, error, observation, snapshot, preparedEstimate, legacyReady, modelChanged, previousProjection, modelWindow,
+    inputBudget: previousProjection ? undefined : inputBudget, inputLimit, outputLimit,
     measured, tokens, denominator, percent, reading, warning, basis, sourceLabel, model, canRetry, status, readingDetail,
     systemTokens, toolTokens, messageTokens, breakdownTotal, capacity }
 }
@@ -112,7 +116,7 @@ function ContextFacts({ view, usage }: { view: Reading; usage: ContextViews["usa
     systemTokens, toolTokens, messageTokens, breakdownTotal, capacity } = view
   return <>
     {capacity !== undefined ? <>
-      {observation ? <small className="muted">{sourceLabel}</small> : null}
+      {observation || view.previousProjection ? <small className="muted">{sourceLabel}</small> : null}
       <p className="context-usage-capacity">{capacity}</p>
       {basis ? <small className="muted">{basis}</small> : null}
       {snapshot && legacyReady ? <div className="context-usage-breakdown" aria-label={t("訊息來源")}>
@@ -125,7 +129,7 @@ function ContextFacts({ view, usage }: { view: Reading; usage: ContextViews["usa
       {inputBudget !== undefined && inputBudget !== denominator ? <dl className="context-usage-remaining">
         <div className="context-usage-fact"><dt>{t("可用輸入預算")}</dt><dd>{t("{count} Token", { count: number(inputBudget) })}</dd></div>
       </dl> : null}
-      {legacyReady && snapshot?.remainingInputBudget !== undefined ? <dl className="context-usage-remaining">
+      {!view.previousProjection && legacyReady && snapshot?.remainingInputBudget !== undefined ? <dl className="context-usage-remaining">
         <div className="context-usage-fact"><dt>{t("剩餘輸入預算")}</dt><dd>{number(snapshot.remainingInputBudget)}</dd></div>
       </dl> : null}
       {legacyReady ? <small>{t(snapshot ? "根據已準備的供應商輸入估算，包含系統提示與工具定義；與帳單和快取計數分開。" : "根據目前可見的模型訊息估算；不是供應商帳單或快取命中率。")}</small> : null}
@@ -163,6 +167,7 @@ function ContextNotice({ view, usage }: { view: Reading; usage: ContextViews["us
 
 function ContextBreakdown({ view, expanded = false }: { view: Reading; expanded?: boolean }) {
   const t = useText()
+  if (view.previousProjection) return null
   const { observation, snapshot, preparedEstimate, measured, legacyReady, systemTokens, toolTokens, messageTokens } = view
   return <>
     {observation && preparedEstimate ? <div className="context-usage-facts" aria-label={t("已準備的上下文")}>
@@ -237,7 +242,7 @@ function SessionContextDetails(props: SessionDetailsProps) {
     {!view.state && view.error === undefined ? <p>{t("讀取上下文容量中…")}</p> : null}
     <ContextNotice view={view} usage={props.usage} />
     {view.modelChanged ? null : <ContextBreakdown view={view} expanded />}
-    {view.observation && !view.modelChanged ? <section className="session-context-section" aria-label={t("請求限制")}>
+    {view.observation && !view.modelChanged && !view.previousProjection ? <section className="session-context-section" aria-label={t("請求限制")}>
       <h2>{t("請求限制")}</h2>
       <dl className="context-usage-fact-group">
         {view.outputLimit !== undefined ? <Stat label={t("模型輸出上限")}>{number(view.outputLimit)}</Stat> : null}
