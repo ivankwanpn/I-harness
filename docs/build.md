@@ -45,7 +45,7 @@ pnpm check:boundaries
 pnpm typecheck
 $env:IH_AUDIT_GATEWAY = $env:IH_NEO_RUNTIME
 $env:IH_TEXT_MODEL_FIXTURE_GATEWAY = $env:IH_NEO_RUNTIME
-node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/ih-text-model/test/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
+node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/home-host.test.mjs apps/desktop/test/project-navigation.test.mjs packages/local-session/test/local-settings.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/ih-text-model/test/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
 ```
 
 這組定向測試涵蓋套件邊界、舊測試獨立性、可攜版、設定、工具參數回放和核准切換。模型回應由本機測試端點提供。完整回歸另需 [WSL2、Linux Node.js 及指定專案相依項目](project-tests.md)。獨立消費者驗收請使用 `pnpm check:packages`，若使用 `IH_NEO_TEST_ROOT`，請選擇倉庫、Gateway 和發行程式外的本機暫存目錄。
@@ -57,6 +57,9 @@ These focused checks use local fixtures. They cover package boundaries, independ
 ```powershell
 pnpm local:portable --runtime "$env:IH_NEO_RUNTIME" --out .tmp/desktop
 node scripts/test-env.mjs node audit/check-portable-editor.mjs .tmp/desktop
+$env:IH_NEO_PANE_PORTABLE = (Resolve-Path -LiteralPath .tmp/desktop).Path
+node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 apps/desktop/test/desktop-home.test.mjs
+Remove-Item Env:IH_NEO_PANE_PORTABLE
 ```
 
 輸出到全新目錄。檢查 `portable-receipt.json` 中的版本、來源提交、檔名與雜湊。開啟 `.tmp/desktop/I-Harness.exe` 即可測試。請區分檔案清單摘要與 ZIP 本身的雜湊。

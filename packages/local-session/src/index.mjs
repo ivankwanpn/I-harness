@@ -149,43 +149,64 @@ export { relocateNativeSession } from './relocation/transfer.mjs'
 export { readForkHistory } from './fork-history.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
+const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
 /** @typedef {import('./saved-outputs.mjs').SavedOutputReader} SavedOutputReader */
 /** @typedef {import('./runtime-modules.mjs').RuntimeServices} RuntimeServices */
 /** @typedef {NonNullable<import('@ih-neo/core').SessionOptions['requestApproval']>} CoreApproval */
 /** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal])=>ReturnType<CoreApproval>} LocalApproval */
 /** @typedef {import('./runtime-modules.mjs').RuntimeEntry} RuntimeEntry */
 /** @typedef {import('./tool-profile.mjs').ToolPackage} ToolPackage */
+
+function localState({ home = process.env.IH_NEO_HOME, runtime = process.env.IH_NEO_RUNTIME }) {
+  const stateRoot = path.resolve(home || path.join(os.homedir(), '.ih-neo'))
+  const sessionsRoot = path.join(stateRoot, 'sessions')
+  async function openSettings() {
+    runtime ||=
+      process.platform === 'win32' &&
+      path.join(process.env.ProgramFiles || 'C:/Program Files', 'I-harness Desktop', 'resources', 'gateway')
+    if (!runtime)
+      throw localFailure('RUNTIME_NOT_CONFIGURED', 'Set IH_NEO_RUNTIME to a shipped IH gateway directory.')
+    const load = await openRuntime(runtime)
+    return Object.freeze({
+      load,
+      storageId: hash(pathKey(sessionsRoot)),
+      providerSettings: providerSettings(load),
+      close: load.close,
+    })
+  }
+  return { stateRoot, sessionsRoot, openSettings }
+}
+
+/** Open provider settings without selecting a workspace or mounting session storage.
+ * @param {{home?: string, runtime?: string | RuntimeServices}} [options]
+ */
+export async function openLocalSettings(options = {}) {
+  return localState(options).openSettings()
+}
+
 /** Both hosts bind a journal to the same physical directory before requesting a writer.
  * @param {string} directory
  * @param {{home?: string, runtime?: string | RuntimeServices, toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
  */
-export async function localWorkspace(
-  directory,
-  {
-    home = process.env.IH_NEO_HOME,
-    runtime = process.env.IH_NEO_RUNTIME,
-    launchChoice,
-    toolPackages = [],
-    instructionBytes,
-  } = {},
-) {
+export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
     throw localFailure('INVALID_WORKSPACE', 'Choose a workspace directory.')
+  const { launchChoice, toolPackages = [], instructionBytes } = options
+  const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const searchService = searchProvider(process.env.IH_NEO_SEARCH_ENDPOINT)
   const guideLimit = configuredInstructionBytes(instructionBytes)
   const info = await stat(workspace, { bigint: true })
   if (!info.isDirectory()) throw localFailure('INVALID_WORKSPACE', 'Workspace must be a directory.')
   const directoryId = hash(info.dev + ':' + info.ino)
-  const workKey = process.platform === 'win32' ? workspace.toLowerCase() : workspace
-  const stateRoot = path.resolve(home || path.join(os.homedir(), '.ih-neo'))
+  const workKey = pathKey(workspace)
   const withUserInstructions = userInstructions(stateRoot, workspace)
   const workspaceKey = hash(workKey)
-  const pathRoot = path.join(stateRoot, 'sessions', workspaceKey)
+  const pathRoot = path.join(sessionsRoot, workspaceKey)
   const usageRoot = path.join(stateRoot, 'usage', workspaceKey, directoryId)
   const todoRoot = path.join(stateRoot, 'todos', workspaceKey, directoryId)
   const alternateRoot = path.join(pathRoot, '.workspaces', directoryId)
-  const statePath = process.platform === 'win32' ? pathRoot.toLowerCase() : pathRoot
+  const statePath = pathKey(pathRoot)
   const sessionScope = hash(JSON.stringify([workKey, directoryId, statePath]))
   const navigationBirth = (id) => hash(JSON.stringify(['workspace-navigation/v1', sessionScope, id]))
   async function assertWorkspace() {
@@ -200,17 +221,13 @@ export async function localWorkspace(
     )
       throw localFailure('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新開啟。')
   }
-  runtime ||=
-    process.platform === 'win32' &&
-    path.join(process.env.ProgramFiles || 'C:/Program Files', 'I-harness Desktop', 'resources', 'gateway')
-  if (!runtime)
-    throw localFailure('RUNTIME_NOT_CONFIGURED', 'Set IH_NEO_RUNTIME to a shipped IH gateway directory.')
-  const load = await openRuntime(runtime)
+  const settings = await openSettings()
+  const { load } = settings
   let storage
   try {
     storage = await load('session-commit-log')
   } catch (cause) {
-    return withResource(load, () => {
+    return withResource(settings, () => {
       throw cause
     })
   }
@@ -1712,7 +1729,7 @@ export async function localWorkspace(
       directoryId,
       assertWorkspace,
     ),
-    providerSettings: providerSettings(load),
+    providerSettings: settings.providerSettings,
     questionWait,
     modelWork,
     teams: modelWork.teams,
@@ -1919,7 +1936,7 @@ export async function localWorkspace(
     },
     directoryId,
     sessionScope,
-    storageId: hash(path.dirname(statePath)),
+    storageId: settings.storageId,
     cacheComparison: Object.freeze({
       status: comparisons.status,
       configure: (command, signal = load.signal) => comparisons.edit(command, signal),
@@ -1960,7 +1977,7 @@ export async function localWorkspace(
             await modelWork.auto.close()
             await ownedAutoJobs?.close()
             return withResource(inputMeter, () =>
-              withResource(load, () =>
+              withResource(settings, () =>
                 withResource(related, () =>
                   withResource(comparisons, () =>
                     withResource(goalRuns, () => withResource(services, () => forks.close())),

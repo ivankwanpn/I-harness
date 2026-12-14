@@ -20,6 +20,19 @@ await withResource(workspace, async ws => {
 
 已開啟的會話可用 `await location.usage(reader)` 離線查閱模型用量。附屬帳本位於狀態目錄的 `usage/`，其識別包含主要會話的出生紀錄。
 
+## 選取工作區前設定連線
+
+`openLocalSettings({ home, runtime })` 可在尚未選取專案時使用。它不會開啟工作區、掛載會話儲存或建立會話。
+
+```js
+import { openLocalSettings, withResource } from '@ih-neo/local-session'
+
+const settings = await openLocalSettings({ home, runtime })
+const directory = await withResource(settings, ({ providerSettings }) => providerSettings.list())
+```
+
+兩個入口都沿用 `IH_NEO_HOME` 和 `IH_NEO_RUNTIME` 的預設值。相同的狀態根目錄會得到相同的 `storageId`。連線設定檔的位置由 runtime 的 `settings` 服務決定，主機可透過 `providerSettings.list()`、`change()` 和 `discover()` 管理連線。每次開啟都有獨立的 `load`，用完請呼叫 `await settings.close()` 或如上使用 `withResource`。
+
 ## 角色與分工
 
 `workspace.teams` 組裝角色選擇、相依任務與獨立的模型工作。以 `models.read()` 取得工作區的 `revision`、`shared` 和 `byRole`。呼叫 `models.save(revision, { role, selection })` 只改一列。`role: null` 指共用預設，`selection: null` 移除該列的指定。新任務先看這次指定，再看角色、共用預設和主會話。明確指定的模型無法核對時，主機要求重新選擇。

@@ -21,7 +21,7 @@ Both editions include Node.js and the desktop runtime. A fresh profile starts in
 
 ### Open a project
 
-1. **Choose a local folder.** You can browse files before connecting a model.
+1. **Open a workspace.** I-Harness opens directly in the workbench. Select **Open workspace** in the left sidebar or click a saved workspace. Cancel keeps the workbench open. You can also open **Settings** in the bottom left to connect a model first.
 2. **Connect a model.** Under **Settings → Providers and models**, add an API connection, then enter a model ID or fetch the list and add your selection. For a subscription, open **Settings → Coding Plans**, continue with ChatGPT and add the available models to the picker. Choose a model beside the message box.
 3. **Choose your starting point.** Create a read-only conversation to explore the files on disk. To edit, start a Git proposal. Proposals require Git and start from the current `HEAD`, so uncommitted edits stay out of the snapshot.
 4. **Review the changes.** Open the changed files below a reply or inspect the diff in the review tab. Select files, preview the result and confirm before applying a proposal to the working tree.

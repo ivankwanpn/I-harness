@@ -165,6 +165,7 @@ export function FileComposer({
   bridge,
   sessionId,
   text,
+  placeholder,
   disabled,
   onChange,
   onPaste,
@@ -217,7 +218,7 @@ export function FileComposer({
         ref={editor}
         className="composer-input"
         aria-label="訊息"
-        placeholder="輸入提示…  / 命令，@ 檔案"
+        placeholder={placeholder ?? '輸入提示…  / 命令，@ 檔案'}
         value={text}
         disabled={disabled}
         aria-autocomplete="list"

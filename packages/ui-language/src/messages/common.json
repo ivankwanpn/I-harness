@@ -238,5 +238,12 @@
   "請在這個視窗重新確認完整存取權。": ["请在此窗口重新确认完整访问权限。","Confirm full access again in this window."],
   "這個會話無法啟用完整存取權。": ["此会话无法启用完整访问权限。","Full access is unavailable in this conversation."],
   "，已按模型容量擴至": ["，已按模型容量扩至",", expanded for this model to"],
-  "· 依模型容量擴大": ["· 按模型容量扩大","· Expanded for model capacity"]
+  "· 依模型容量擴大": ["· 按模型容量扩大","· Expanded for model capacity"],
+  "搜尋工作區": ["搜索工作区","Search workspaces"],
+  "正在開啟…": ["正在打开…","Opening…"],
+  "請先開啟工作區。": ["请先打开工作区。","Open a workspace first."],
+  "無法開啟這個資料夾，請確認位置及存取權限後再試。": ["无法打开此文件夹，请检查位置和访问权限后重试。","Unable to open this folder. Check its location and permissions and try again."],
+  "正在開啟工作區，請稍後再試。": ["正在打开工作区，请稍后再试。","A workspace is opening. Please try again in a moment."],
+  "無法載入工作區，請重新開啟或選擇其他資料夾。": ["无法加载工作区，请重新打开或选择其他文件夹。","Could not load the workspace. Try again or choose a different folder."],
+  "從左側欄開啟工作區後即可輸入訊息": ["从左侧栏打开工作区后即可输入消息","Open a workspace in the left sidebar to start chatting"]
 }

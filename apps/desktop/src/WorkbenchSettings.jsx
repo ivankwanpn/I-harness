@@ -38,6 +38,7 @@ const groups = [
   ['', ['about']],
 ]
 const normalize = (value) => value.normalize('NFKC').trim().toLowerCase()
+const homeSections = new Set(['appearance', 'providers', 'coding-plans', 'about'])
 export function WorkbenchSettings({
   bridge,
   section,
@@ -76,7 +77,8 @@ export function WorkbenchSettings({
   const term = normalize(search)
   const roleTerms = normalize([searchNames('子代理的模型偏好'), searchNames('角色 思考強度')].join(' '))
   const revealRoles = useRef(false)
-  const matches = sections.filter(([key, label, , terms]) => {
+  const available = info.mode === 'home' ? sections.filter(([key]) => homeSections.has(key)) : sections
+  const matches = available.filter(([key, label, , terms]) => {
     if (key === 'general' && roleTerms.includes(term) && !['模型', 'model'].includes(term)) return true
     const names =
       key === 'appearance' ? searchNames('介面語言') + ' ' + languages.map((v) => v.label).join(' ') : ''
@@ -113,7 +115,7 @@ export function WorkbenchSettings({
         <label className="neo-settings-mobile">
           設定分類
           <select aria-label="切換設定頁面" value={sectionKey} onChange={(e) => navigate(e.target.value)}>
-            {sections.map(([key, title]) => (
+            {available.map(([key, title]) => (
               <option key={key} value={key}>
                 {title}
               </option>
@@ -184,7 +186,7 @@ export function WorkbenchSettings({
         {section !== 'usage' && (
           <header className="neo-pref-heading">
             <h3>{sections.find((s) => s[0] === sectionKey)?.[1]}</h3>
-            {intros[sectionKey] && <p>{intros[sectionKey]}</p>}
+            {intros[sectionKey] && info.mode !== 'home' && <p>{intros[sectionKey]}</p>}
           </header>
         )}
         {section === 'appearance' && <Appearance />}

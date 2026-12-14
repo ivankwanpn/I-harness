@@ -30,6 +30,7 @@ import { verifyFork, readForkOperation } from '@ih-neo/session-fork'
 import { readForkHistory } from '@ih-neo/local-session'
 import { deliveryReview } from './delivery-review.mjs'
 import { projectNavigation } from './project-navigation.mjs'
+import { connectionRequests, createHomeHost } from './home-host.mjs'
 import { conversationFinder } from './conversation-search.mjs'
 import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
@@ -44,7 +45,6 @@ import {
   createOperatorQuestions,
   createGoalRunner,
   isGoalInput,
-  codingSubscriptions,
   automationRunner,
   occurrenceInput,
   checkInputSelection,
@@ -108,8 +108,9 @@ function parseChoice(choice) {
   return choiceOf(choice)
 }
 
-/** One desktop window, one explicitly selected workspace, and original core writers for active turns. */
+/** Only a workspace window can own core writers for active turns. */
 export async function createDesktopHost(config, emit, onProcessTransport) {
+  if (config.mode === 'home') return createHomeHost(config, emit, onProcessTransport)
   const historyBytes = config.historyBytes === undefined ? undefined : historyByteBudget(config.historyBytes)
   const model = config.model ?? process.env.IH_NEO_MODEL
   const launchChoice =
@@ -161,10 +162,8 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
   const permissions = new Map()
   const writesAllowed = (id) => permissions.get(id) ?? config.propose === true
   let directoryRequest
-  const subscriptions = codingSubscriptions(ws.load, () => {
+  const { subscriptions, routes: connections } = connectionRequests(ws, emit, () => {
     directoryRequest = undefined
-    emit({ type: 'coding-plans/changed' })
-    emit({ type: 'models/changed' })
   })
   // Queue shutdown must not reject an active reader ahead of its turn's
   // cancellation. The execution still owns the writer until release completes.
@@ -1678,8 +1677,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       emit({ type: 'reviewer/changed' })
       return { ...result, fullAccess: policies.available }
     }
-    if (kind === 'settings/providers') return ws.providerSettings.list()
-    if (kind === 'settings/discover-models') return ws.providerSettings.discover(p)
+    if (connections.has(kind)) return connections.get(kind)(p)
     if (kind === 'extensions/list') return ws.extensions.read()
     if (kind === 'extensions/scripts') return ws.commands.listPlugins()
     if (kind === 'extensions/revoke-script') {
@@ -1699,14 +1697,6 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       const state = await ws.extensions.change(p)
       emit({ type: 'extensions/changed' })
       return state
-    }
-    if (kind === 'coding-plans/read') return subscriptions.read()
-    if (kind === 'coding-plans/change') return subscriptions.action(p.action, p.account, p.context)
-    if (kind === 'settings/change-provider') {
-      const result = await ws.providerSettings.change(p)
-      directoryRequest = undefined
-      emit({ type: 'models/changed' })
-      return result
     }
     if (kind === 'diagnostics/read') {
       const selected = view,

@@ -388,17 +388,19 @@ export function AboutSettings({ build, showDiagnostics }) {
           </dl>
         </Group>
       )}
-      <Group title="疑難排解">
-        <div className="neo-setting-row">
-          <span>
-            會話診斷<small>檢查目前訊息、佇列和執行狀態。可先預覽報告，再選擇是否儲存。</small>
-          </span>
-          <button type="button" onClick={showDiagnostics}>
-            <Activity size={15} />
-            會話診斷
-          </button>
-        </div>
-      </Group>
+      {showDiagnostics && (
+        <Group title="疑難排解">
+          <div className="neo-setting-row">
+            <span>
+              會話診斷<small>檢查目前訊息、佇列和執行狀態。可先預覽報告，再選擇是否儲存。</small>
+            </span>
+            <button type="button" onClick={showDiagnostics}>
+              <Activity size={15} />
+              會話診斷
+            </button>
+          </div>
+        </Group>
+      )}
     </>
   )
 }

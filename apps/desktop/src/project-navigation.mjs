@@ -20,20 +20,38 @@ function projectName(value) {
   return name
 }
 
-/** Desktop-owned navigation. The only folder a worker can register is its own native selection. */
-export function projectNavigation(storage, profile, ws) {
-  const root = path.join(profile, 'navigation', ws.storageId)
+function navigationLog(storage, desktopHome, storageId) {
+  const root = path.join(desktopHome, 'navigation', storageId)
   const options = { root, sessionId: 'local-projects', lease: { deadlineMs: 3000 } }
-  const self = { id: ws.sessionScope, path: ws.workspace, directoryId: ws.directoryId, project: null }
-  async function read() {
+  async function list() {
+    let reader
     try {
-      return await withResource(await storage.openCommitLog(options, 'read'), readState)
+      reader = await storage.openCommitLog(options, 'read')
     } catch (error) {
       if (!(error instanceof storage.CommitLogNotFoundError)) throw error
+      return { projects: [], folders: [], revision: null }
     }
+    return withResource(reader, readState)
   }
+  async function resolve(folderId) {
+    const row = (await list()).folders.find((f) => f.id === folderId)
+    if (!row) throw localFailure('WORKSPACE_UNKNOWN', '這個工作區尚未加入導覽。')
+    return { path: row.path, directoryId: row.directoryId, id: row.id }
+  }
+  return { options, catalog: { list, resolve } }
+}
+
+/** Read saved bookmarks without opening or registering a workspace. */
+export function projectCatalog(storage, desktopHome, storageId) {
+  return navigationLog(storage, desktopHome, storageId).catalog
+}
+
+/** Desktop-owned navigation. The only folder a worker can register is its own native selection. */
+export function projectNavigation(storage, profile, ws) {
+  const { options, catalog } = navigationLog(storage, profile, ws.storageId)
+  const self = { id: ws.sessionScope, path: ws.workspace, directoryId: ws.directoryId, project: null }
   async function writer() {
-    await mkdir(root, { recursive: true })
+    await mkdir(options.root, { recursive: true })
     try {
       return await storage.openCommitLog(options, 'write')
     } catch (error) {
@@ -56,17 +74,13 @@ export function projectNavigation(storage, profile, ws) {
   }
   return {
     async list() {
-      const known = await read()
-      if (known?.folders.some((f) => f.id === self.id)) return known
+      const known = await catalog.list()
+      if (known.folders.some((f) => f.id === self.id)) return known
       return mutate(({ folders }) =>
         folders.some((f) => f.id === self.id) ? undefined : { folders: [...folders, self] },
       )
     },
-    async resolve(id) {
-      const row = (await read())?.folders.find((f) => f.id === id)
-      if (!row) throw localFailure('WORKSPACE_UNKNOWN', '這個工作區尚未加入導覽。')
-      return { path: row.path, directoryId: row.directoryId, id: row.id }
-    },
+    resolve: catalog.resolve,
     async edit(command) {
       return mutate((state) => {
         if (command.revision !== state.revision)

@@ -17,6 +17,8 @@ const basename = (value) => value.split(/[\\/]/).filter(Boolean).at(-1) || value
 export function useProjects(bridge, scope) {
   const [state, setState] = useState(null),
     [error, setError] = useState('')
+  const [opening, setOpening] = useState(false)
+  const [openError, setOpenError] = useState('')
   const generation = useRef(0)
   const refresh = useCallback(async () => {
     if (!scope) return
@@ -51,7 +53,22 @@ export function useProjects(bridge, scope) {
       await refresh()
     }
   }
-  return { state, refresh, edit, error }
+  async function open(folder) {
+    if (opening) return
+    setOpening(true)
+    setOpenError('')
+    try {
+      await bridge.request(
+        folder ? 'navigation/open' : 'navigation/choose',
+        folder ? { folderId: folder.id } : {},
+      )
+    } catch (e) {
+      setOpenError(e.message)
+    } finally {
+      setOpening(false)
+    }
+  }
+  return { state, refresh, edit, error, open, opening, openError, clearOpenError: () => setOpenError('') }
 }
 
 export function ProjectSidebar({
@@ -65,18 +82,18 @@ export function ProjectSidebar({
   disabled,
   close,
   sort,
-  bridge,
   needsApproval,
   attention,
   unavailableSessions,
 }) {
   const [collapsed, setCollapsed] = useState(new Set()),
-    [search, setSearch] = useState(''),
-    [error, setError] = useState('')
+    [search, setSearch] = useState('')
+  const { open, opening, openError: error } = navigation
+  const unbound = info?.mode === 'home'
   const query = search.trim().toLocaleLowerCase()
   const folders =
     navigation.state?.folders ??
-    (info ? [{ id: info.sessionScope, path: info.workspace, project: null }] : [])
+    (info?.workspace ? [{ id: info.sessionScope, path: info.workspace, project: null }] : [])
   const groups = [...(navigation.state?.projects || []), { id: null, name: '未分組工作區' }]
   const matches = (text) => text.toLocaleLowerCase().includes(query)
   const visibleSessions = sessions.filter((s) => matches(label(s.id)))
@@ -90,17 +107,6 @@ export function ProjectSidebar({
       else next.add(key)
       return next
     })
-  const open = async (folder) => {
-    setError('')
-    try {
-      await bridge.request(
-        folder ? 'navigation/open' : 'navigation/choose',
-        folder ? { folderId: folder.id } : {},
-      )
-    } catch (e) {
-      setError(e.message)
-    }
-  }
   function folderRow(folder, all) {
     const active = folder.id === info?.sessionScope
     const shown = all || matches(basename(folder.path))
@@ -111,6 +117,7 @@ export function ProjectSidebar({
         <div className={'neo-nav-folder-row' + (active ? ' current' : '')}>
           <button
             className="neo-nav-target"
+            disabled={!active && opening}
             title={folder.path}
             aria-label={
               active ? '目前工作區 ' + basename(folder.path) : '開啟工作區 ' + basename(folder.path)
@@ -178,30 +185,46 @@ export function ProjectSidebar({
   return (
     <aside className="neo-sidebar" aria-label="對話導覽">
       <SearchInput
-        placeholder="搜尋工作區或會話名稱"
-        aria-label="搜尋會話名稱"
+        placeholder={unbound ? '搜尋工作區' : '搜尋工作區或會話名稱'}
+        aria-label={unbound ? '搜尋工作區' : '搜尋會話名稱'}
         clearLabel="清除搜尋"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
         onClear={() => setSearch('')}
       />
-      <button className="neo-create-thread" onClick={create} disabled={disabled}>
-        <SquarePen size={15} aria-hidden="true" />
-        新對話
-      </button>
-      <header className="neo-nav-heading">
-        <span>專案</span>
+      {unbound ? (
         <button
           type="button"
-          className="neo-icon"
-          aria-label="開啟工作區"
-          title="開啟工作區"
-          disabled={!info}
+          className="neo-create-thread neo-open-workspace"
+          disabled={opening}
           onClick={() => open()}
         >
           <FolderPlus size={15} aria-hidden="true" />
+          {opening ? '正在開啟…' : '開啟工作區'}
         </button>
-      </header>
+      ) : (
+        <button className="neo-create-thread" onClick={create} disabled={disabled}>
+          <SquarePen size={15} aria-hidden="true" />
+          新對話
+        </button>
+      )}
+      {(!unbound || folders.length > 0) && (
+        <header className="neo-nav-heading">
+          <span>專案</span>
+          {!unbound && (
+            <button
+              type="button"
+              className="neo-icon"
+              aria-label="開啟工作區"
+              title="開啟工作區"
+              disabled={!info || opening}
+              onClick={() => open()}
+            >
+              <FolderPlus size={15} aria-hidden="true" />
+            </button>
+          )}
+        </header>
+      )}
       <div className="neo-nav-tree">
         {groups.map((group) => {
           const members = folders.filter((f) => f.project === group.id)
@@ -234,7 +257,7 @@ export function ProjectSidebar({
           {error || navigation.error}
           <button
             onClick={() => {
-              setError('')
+              navigation.clearOpenError()
               navigation.refresh()
             }}
           >
@@ -242,7 +265,7 @@ export function ProjectSidebar({
           </button>
         </div>
       )}
-      {info && (
+      {info?.workspace && (
         <div className="neo-workspace-location" title={info.workspace}>
           <Monitor size={14} aria-hidden="true" /> 本機工作區
         </div>

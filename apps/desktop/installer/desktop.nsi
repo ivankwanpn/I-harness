@@ -71,6 +71,10 @@ LangString WriteError ${LANG_SIMPCHINESE} "操作未完成。请检查可用空�
 
 Var SetupLock
 Var Prior
+Var NextMarker
+!ifdef PREVIOUS_LAYOUT
+Var Updating
+!endif
 !macro Fail label code
   IfSilent +2
     MessageBox MB_ICONSTOP|MB_OK "$(${label})"
@@ -135,14 +139,40 @@ Function un.ChooseLanguage
   !insertmacro ApplyLanguage
 FunctionEnd
 
-; Write Unicode on all Windows system locales, including non-ASCII profile paths.
-Function StartMarker
+; Build the complete Unicode marker beside its destination. A failed write must
+; not truncate the last usable ownership record or strand a partial upgrade.
+Function WriteMarker
   ClearErrors
-  FileOpen $0 "$INSTDIR\${MARK}" w
+  GetTempFileName $NextMarker "$INSTDIR"
+  !insertmacro CheckError
+  FileOpen $0 "$NextMarker" w
   !insertmacro CheckError
   FileWriteWord $0 0xfeff
   FileClose $0
   !insertmacro CheckError
+  WriteINIStr "$NextMarker" "Install" "Language" "$UIChoice"
+  WriteINIStr "$NextMarker" "Install" "Owner" "${OWNER}"
+  WriteINIStr "$NextMarker" "Install" "Location" "$INSTDIR"
+  WriteINIStr "$NextMarker" "Install" "Version" "${APP_VERSION}"
+  WriteINIStr "$NextMarker" "Install" "Layout" "${LAYOUT_ID}"
+  WriteINIStr "$NextMarker" "Install" "Payload" "${PAYLOAD_ID}"
+!ifdef PREVIOUS_LAYOUT
+  ${If} $Updating != 0
+    WriteINIStr "$NextMarker" "Install" "State" "Updating"
+  ${EndIf}
+!endif
+  !insertmacro CheckError
+  ; Verify the completed file before replacing the marker with write-through.
+  ReadINIStr $0 "$NextMarker" "Install" "Payload"
+  ${If} $0 != "${PAYLOAD_ID}"
+    Delete "$NextMarker"
+    !insertmacro Fail WriteError 5
+  ${EndIf}
+  System::Call 'kernel32::MoveFileExW(w "$NextMarker", w "$INSTDIR\${MARK}", i 9)i.r0'
+  ${If} $0 == 0
+    Delete "$NextMarker"
+    !insertmacro Fail WriteError 5
+  ${EndIf}
 FunctionEnd
 
 !macro Common prefix callback
@@ -290,8 +320,41 @@ Function ${prefix}CheckOwnership
   ${If} $3 == "Preserved"
     ; User-owned files remained after uninstall. Refuse all future payload collisions.
     StrCpy $Prior 0
+!ifdef PREVIOUS_LAYOUT
+!if "${prefix}" == ""
+  ${ElseIf} $2 == "${PREVIOUS_LAYOUT}"
+    ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
+    ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
+    ${If} $4 != "${PREVIOUS_PAYLOAD}"
+    ${OrIf} $5 != "${APP_VERSION}"
+    ${OrIf} $3 != ""
+      !insertmacro Fail OwnerError 3
+    ${EndIf}
+    StrCpy $Updating 1
+!endif
+!endif
   ${ElseIf} $2 != "${LAYOUT_ID}"
     !insertmacro Fail OwnerError 3
+!ifdef PREVIOUS_LAYOUT
+  ${Else}
+    ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
+    ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
+    ${If} $4 != "${PAYLOAD_ID}"
+    ${OrIf} $5 != "${APP_VERSION}"
+      !insertmacro Fail OwnerError 3
+    ${EndIf}
+!if "${prefix}" == ""
+    ${If} $3 == "Updating"
+      StrCpy $Updating 2
+    ${ElseIf} $3 != ""
+      !insertmacro Fail OwnerError 3
+    ${EndIf}
+!else
+    ${If} $3 != ""
+      !insertmacro Fail OwnerError 3
+    ${EndIf}
+!endif
+!endif
   ${EndIf}
 FunctionEnd
 !macroend
@@ -302,6 +365,9 @@ FunctionEnd
 Section "I-Harness" Main
   Call CheckLocation
   StrCpy $Prior 0
+!ifdef PREVIOUS_LAYOUT
+  StrCpy $Updating 0
+!endif
   ${DirState} "$INSTDIR" $0
   ${If} $0 == 1
     Call CheckOwnership
@@ -318,19 +384,49 @@ Section "I-Harness" Main
   Push "$INSTDIR\Uninstall.exe"
   Call CheckFile
   !include "${CHECK_INSTALL}"
+!ifdef PREVIOUS_LAYOUT
+  ${If} $Updating != 0
+    ; Both names share the already checked parent. The new name was not owned
+    ; by the original install. Never overwrite an unrelated file there.
+    Push "$INSTDIR\${PREVIOUS_FILE}"
+    Call CheckFile
+  ${EndIf}
+  ${If} $Updating == 1
+    StrCpy $Prior 0
+    Push "$INSTDIR\${NEW_FILE}"
+    Call CheckFile
+    StrCpy $Prior 1
+  ${ElseIf} $Updating == 2
+  ${AndIf} ${FileExists} "$INSTDIR\${NEW_FILE}"
+    ; An interrupted update might already have extracted the new module. Only
+    ; resume over that exact file. A different file placed there must survive.
+    InitPluginsDir
+    ClearErrors
+    File "/oname=$PLUGINSDIR\update-reference" "${NEW_SOURCE}"
+    !insertmacro CheckError
+    nsExec::Exec /TIMEOUT=30000 '"$SYSDIR\fc.exe" /B "$INSTDIR\${NEW_FILE}" "$PLUGINSDIR\update-reference"'
+    Pop $0
+    ${If} $0 != 0
+      !insertmacro Fail OwnerError 3
+    ${EndIf}
+  ${EndIf}
+!endif
   ClearErrors
   SetOutPath "$INSTDIR"
   !insertmacro CheckError
-  Call StartMarker
-  WriteINIStr "$INSTDIR\${MARK}" "Install" "Language" "$UIChoice"
-  WriteINIStr "$INSTDIR\${MARK}" "Install" "Owner" "${OWNER}"
-  WriteINIStr "$INSTDIR\${MARK}" "Install" "Location" "$INSTDIR"
-  WriteINIStr "$INSTDIR\${MARK}" "Install" "Version" "${APP_VERSION}"
-  WriteINIStr "$INSTDIR\${MARK}" "Install" "Layout" "${LAYOUT_ID}"
-  WriteINIStr "$INSTDIR\${MARK}" "Install" "Payload" "${PAYLOAD_ID}"
-  !insertmacro CheckError
+  Call WriteMarker
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   !insertmacro CheckError
+!ifdef TEST_ROOT
+  ; Test-only interruption point, never present in the shipped installer.
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/STOPBEFOREPAYLOAD" $1
+  ${IfNot} ${Errors}
+    !insertmacro Fail WriteError 5
+  ${EndIf}
+  ClearErrors
+!endif
   !include "${INSTALL_FILES}"
   SetOutPath "$INSTDIR"
   CreateDirectory "${MENU}"
@@ -349,6 +445,16 @@ Section "I-Harness" Main
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
 !endif
   !insertmacro CheckError
+!ifdef PREVIOUS_LAYOUT
+  ${If} $Updating != 0
+    ; Keep the old module until the new payload and shell integration succeed.
+    ClearErrors
+    Delete "$INSTDIR\${PREVIOUS_FILE}"
+    !insertmacro CheckError
+    StrCpy $Updating 0
+    Call WriteMarker
+  ${EndIf}
+!endif
   SetErrorLevel 0
 SectionEnd
 

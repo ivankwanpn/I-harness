@@ -19,6 +19,7 @@ export function WorkbenchNavigation({
   onHome,
   onHomePointerEnter,
   onHomePointerLeave,
+  onOpenWorkspace,
   onCreate,
   canCreate,
   openPage,
@@ -61,7 +62,13 @@ export function WorkbenchNavigation({
         onPointerLeave: onHomePointerLeave,
       })}
       {item('create', SquarePen, '新增會話', onCreate, { disabled: !canCreate })}
-      {item('projects', Folders, '專案', () => openPage('projects'), { disabled: !ready })}
+      {item(
+        'projects',
+        Folders,
+        onOpenWorkspace ? '開啟工作區' : '專案',
+        onOpenWorkspace ?? (() => openPage('projects')),
+        { disabled: !ready && !onOpenWorkspace },
+      )}
       {item('search', Search, '搜尋會話', () => openPage('search'), { disabled: !ready })}
       <span className="neo-rail-rule" />
       {item('extensions', Puzzle, '擴充管理', () => openPage('extensions'), { disabled: !ready })}
@@ -74,7 +81,7 @@ export function WorkbenchNavigation({
           report('無法儲存這台裝置的外觀偏好。')
         }
       })}
-      {item('settings', Settings, '設定', () => openPage('general'))}
+      {item('settings', Settings, '設定', () => openPage(onOpenWorkspace ? 'providers' : 'general'))}
     </nav>
   )
 }

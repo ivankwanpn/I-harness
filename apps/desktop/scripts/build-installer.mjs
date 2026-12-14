@@ -134,6 +134,29 @@ async function compiler(override) {
   throw Error('Install NSIS 3 or supply the full path with --nsis')
 }
 
+// The first published 0.2.0 and the home-screen fix differ by one content-named
+// bundle path. Derive the replacement from the validated build, never from a
+// filename in an on-disk install marker. Any other layout is still refused.
+export function sameVersionUpdate(app) {
+  const oldFile = 'resources/app/src/shared-QTCIZYZL.mjs'
+  const layout = 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417'
+  if (app.source.version !== '0.2.0' || app.payload.includes(oldFile)) return {}
+  for (const file of app.payload) {
+    if (!/^resources\/app\/src\/shared-[A-Z0-9]{8}\.mjs$/.test(file)) continue
+    const original = app.payload.map((p) => (p === file ? oldFile : p)).sort()
+    if (sha(JSON.stringify(original)) === layout) {
+      return {
+        PREVIOUS_LAYOUT: layout,
+        PREVIOUS_PAYLOAD: 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f',
+        PREVIOUS_FILE: path.win32.normalize(oldFile),
+        NEW_FILE: path.win32.normalize(file),
+        NEW_SOURCE: path.join(app.base, file),
+      }
+    }
+  }
+  return {}
+}
+
 function includeLists(app) {
   const runtime = (name) =>
     name
@@ -204,6 +227,7 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
     ...app.directories.map((p) => 247 - p.length),
   )
   const defs = {
+    ...sameVersionUpdate(app),
     APP_VERSION: version,
     PAYLOAD_ID: app.payloadId,
     LAYOUT_ID: app.layout,

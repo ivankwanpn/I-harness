@@ -15,6 +15,8 @@ function broadcast(_event, notice) {
 contextBridge.exposeInMainWorld(
   'neo',
   Object.freeze({
+    home: process.argv.includes('--ih-home'),
+    handoff: process.argv.includes('--ih-handoff'),
     setupLanguage: ['zh-Hant', 'zh-Hans', 'en'].includes(setupLanguage) ? setupLanguage : 'zh-Hant',
     // Account races need a stable error code across Electron's context boundary.
     changeSubscription: (params) => ipcRenderer.invoke('neo:request', 'coding-plans/change', params),

@@ -72,6 +72,7 @@ import './interaction-surfaces.css'
 import './turn-changes.css'
 
 const bridge = displayBridge(window.neo)
+const withoutWorkspace = window.neo.home
 const productName = 'I-Harness'
 const chromeBridge = {
   request: ({ kind, ...params }) => bridge.request(kind, params),
@@ -212,11 +213,12 @@ function Workbench() {
   const [checkingReceipt, checkReceipt] = useState(false)
   const [draftObservation, showObservation] = useState(null)
   const verifying = useRef()
-  const [info, setInfo] = useState(),
+  const [desktop, setInfo] = useState(),
     [catalog, setCatalog] = useState([]),
     [id, select] = useState(),
     [openedView, setView] = useState(),
     [names, setNames] = useState({})
+  const info = withoutWorkspace ? null : desktop
   const [nonce, reload] = useState(0),
     [issue, setIssue] = useState(''),
     [offline, setOffline] = useState(false),
@@ -254,7 +256,7 @@ function Workbench() {
   const [jump, setJump] = useState(null),
     lastReveal = useRef(0)
   const [unavailableSessions, setUnavailableSessions] = useState(0)
-  const navigation = useProjects(bridge, info?.sessionScope)
+  const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId)
   const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id)
   const approvalPolicy = view?.live?.approval ?? (view?.fullAccessActive ? 'full-access' : approvalPreference)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
@@ -280,6 +282,7 @@ function Workbench() {
     })
   }, [id])
   useEffect(() => {
+    if (withoutWorkspace) return
     let active = true,
       epoch = 0
     const off = bridge.onEvent((e) => {
@@ -425,6 +428,7 @@ function Workbench() {
   }
   const closeModelPicker = useCallback(() => setPanel(null), [])
   const loadModels = useCallback(async (refresh = false) => {
+    if (withoutWorkspace) return
     const tag = ++modelRequest.current
     setModelLoading(true)
     try {
@@ -517,9 +521,16 @@ function Workbench() {
   )
   useEffect(() => {
     let active = true
-    void Promise.all([bridge.request('bootstrap'), bridge.request('list', { withIssues: true })])
+    void Promise.all([
+      bridge.request('bootstrap'),
+      withoutWorkspace ? null : bridge.request('list', { withIssues: true }),
+    ])
       .then(([config, history]) => {
         if (!active) return
+        if (withoutWorkspace) {
+          setInfo(config)
+          return
+        }
         const sessions = history.sessions
         setUnavailableSessions(history.unavailable)
         bindPreferences(localStorage, config, sessions)
@@ -538,8 +549,10 @@ function Workbench() {
               ? config.initialSession
               : saved(preferenceKey(config.sessionScope, 'selected'), config.initialSession),
           )
+        if (window.neo.handoff) void bridge.request('window/workspace-ready', { ok: true }).catch(() => {})
       })
       .catch((e) => {
+        if (window.neo.handoff) void bridge.request('window/workspace-ready', { ok: false }).catch(() => {})
         if (active) setIssue(e.message)
       })
     const off = bridge.onEvent((event) => {
@@ -1284,7 +1297,7 @@ function Workbench() {
   const serviceStatus = useServiceStatus(bridge, view?.sessionId)
   const hasReadyDraft = Boolean(draft.text.trim() || attachments.length)
   const primaryStops = Boolean(active && !hasReadyDraft)
-  const emptyChat = view && !view.headRevision && !view.live && !view.branch
+  const emptyChat = withoutWorkspace || (view && !view.headRevision && !view.live && !view.branch)
   const preview = active?.text ? { stepStartSeq: active.step, text: active.text, offset: 0 } : undefined
   const status = view?.unconfirmed
     ? '回合結果待確認'
@@ -1295,7 +1308,7 @@ function Workbench() {
           (active.selection && !sameSelection(active.selection, selectedModel)
             ? ' · ' + modelText(active.selection)
             : '')
-        : !available
+        : !available && !withoutWorkspace
           ? modelLoading
             ? '正在讀取模型設定…'
             : selectedModel
@@ -1329,14 +1342,16 @@ function Workbench() {
         </button>
       }
     >
-      <LanguageStatus
-        key={id}
-        value={serviceStatus}
-        bridge={bridge}
-        id={id}
-        inspect={() => showTool('language')}
-        manage={() => openPage('language')}
-      />
+      {!withoutWorkspace && (
+        <LanguageStatus
+          key={id}
+          value={serviceStatus}
+          bridge={bridge}
+          id={id}
+          inspect={() => showTool('language')}
+          manage={() => openPage('language')}
+        />
+      )}
       <button
         ref={toolsTrigger}
         className="neo-action neo-tools-trigger"
@@ -1408,6 +1423,7 @@ function Workbench() {
         openPage={openPage}
         homeOpen={!page && navDrawer.visible}
         homeButtonRef={navDrawer.home}
+        onOpenWorkspace={withoutWorkspace ? () => void navigation.open() : undefined}
         onHome={page ? () => setPage(null) : navDrawer.toggle}
         onHomePointerEnter={navDrawer.enterHome}
         onHomePointerLeave={navDrawer.leave}
@@ -1435,7 +1451,7 @@ function Workbench() {
         onPointerLeave={navDrawer.leave}
       >
         <ProjectSidebar
-          info={info}
+          info={desktop}
           navigation={navigation}
           sessions={sessions}
           current={id}
@@ -1448,7 +1464,6 @@ function Workbench() {
           }}
           disabled={creating || !info || offline}
           sort={sort}
-          bridge={bridge}
           needsApproval={needsApproval}
           attention={attention}
           unavailableSessions={unavailableSessions}
@@ -1456,13 +1471,21 @@ function Workbench() {
       </div>
       <TurnReviews bridge={bridge} view={view} tabs={toolTabs}>
         <div className="neo-workspace">
+          {page && withoutWorkspace && navigation.openError && (
+            <div className="neo-nav-error" role="alert">
+              {navigation.openError}
+              <button type="button" onClick={navigation.clearOpenError} aria-label="關閉">
+                <X size={14} />
+              </button>
+            </div>
+          )}
           {page && (
             <main className="neo-navigation-page" aria-label={pageTitle}>
               {page === 'search' && info ? (
                 <ConversationSearch bridge={bridge} info={info} navigation={navigation} close={closePage} />
-              ) : info ? (
+              ) : desktop ? (
                 <WorkbenchSettings
-                  showDiagnostics={showDiagnostics}
+                  showDiagnostics={withoutWorkspace ? undefined : showDiagnostics}
                   useSkill={
                     view && !pendingAttempt && !sending
                       ? (s) => {
@@ -1492,10 +1515,10 @@ function Workbench() {
                   }
                   choice={selectedModel}
                   bridge={bridge}
-                  key={info.sessionScope}
+                  key={desktop.sessionScope ?? desktop.windowId}
                   section={page}
                   navigate={openPage}
-                  info={info}
+                  info={desktop}
                   nav={navigation}
                   view={view}
                   sort={sort}
@@ -1598,6 +1621,8 @@ function Workbench() {
                     initial={view.passage}
                     latest={() => setJump(null)}
                   />
+                ) : withoutWorkspace ? (
+                  <h1 className="neo-empty-title">新對話</h1>
                 ) : emptyChat ? (
                   <h1 className="neo-empty-title">在 {info.workspace.split(/[\\/]/).at(-1)} 開始對話</h1>
                 ) : view ? (
@@ -1622,22 +1647,28 @@ function Workbench() {
                 )}
               </div>
               <div className="neo-dock">
-                {view?.live?.changeRevision && !jump && <LiveChanges turn={view.live} />}
-                {(!info ||
-                  offline ||
-                  issue ||
-                  view?.issue ||
-                  view?.unconfirmed ||
-                  queued.length > 0 ||
-                  draft.inputId ||
-                  draft.steerId ||
-                  draft.asideId) && (
-                  <div className="neo-diagnostics-shortcuts">
-                    <button type="button" onClick={showDiagnostics}>
-                      查看會話診斷
-                    </button>
+                {withoutWorkspace && !navDrawer.visible && (navigation.openError || navigation.error) && (
+                  <div className="neo-delivery-hint" role="alert">
+                    {navigation.openError || navigation.error}
                   </div>
                 )}
+                {view?.live?.changeRevision && !jump && <LiveChanges turn={view.live} />}
+                {!withoutWorkspace &&
+                  (!info ||
+                    offline ||
+                    issue ||
+                    view?.issue ||
+                    view?.unconfirmed ||
+                    queued.length > 0 ||
+                    draft.inputId ||
+                    draft.steerId ||
+                    draft.asideId) && (
+                    <div className="neo-diagnostics-shortcuts">
+                      <button type="button" onClick={showDiagnostics}>
+                        查看會話診斷
+                      </button>
+                    </div>
+                  )}
                 {view?.goalRun && !['complete', 'paused'].includes(view.goalRun.phase) && (
                   <button type="button" className="neo-goal-badge" onClick={() => showTool('goal')}>
                     <span>{uiText('會話目標 · 第 {round} 輪', { round: view.goalRun.round })}</span>
@@ -1960,6 +1991,7 @@ function Workbench() {
                         bridge={bridge}
                         sessionId={id}
                         text={view ? draft.text : ''}
+                        placeholder={withoutWorkspace ? '從左側欄開啟工作區後即可輸入訊息' : undefined}
                         disabled={!view || offline || pendingAttempt || sending}
                         onChange={(text) => changeDraft(editDraft(draftRef.current, text))}
                         onPaste={pasteImages}
@@ -2036,7 +2068,9 @@ function Workbench() {
                             void loadModels(true)
                           }}
                         >
-                          <span>{view ? (selectedModel?.model ?? '選擇模型') : '載入中…'}</span>
+                          <span>
+                            {view || withoutWorkspace ? (selectedModel?.model ?? '選擇模型') : '載入中…'}
+                          </span>
                           <ChevronDown size={12} aria-hidden="true" />
                         </button>
                         <button

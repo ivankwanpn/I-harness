@@ -57,6 +57,24 @@ const failure = (code, message) => Object.assign(new Error(message), { code })
 const windows = new Map()
 const opening = new Map()
 const draining = new Set()
+const homeKey = Symbol('home')
+// Native dialogs, file operations and web views are handled before worker dispatch.
+// Gate both paths using the window's identity, never a mode supplied by the page.
+const homeRequests = new Set([
+  'bootstrap',
+  'window/state',
+  'window/control',
+  'window/language',
+  'navigation/list',
+  'navigation/open',
+  'navigation/choose',
+  'settings/providers',
+  'settings/discover-models',
+  'settings/change-provider',
+  'coding-plans/read',
+  'coding-plans/change',
+  'coding-plans/open-login',
+])
 let quitting = false
 let readyToQuit = false
 function budget(key) {
@@ -66,10 +84,10 @@ function budget(key) {
   return value
 }
 
-async function openWorkspace(requested, initial = false, bookmark) {
+async function openWorkspace(requested, initial = false, bookmark, fromHome) {
   const folder = await realpath(requested)
   const identity = await stat(folder, { bigint: true })
-  if (quitting) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
+  if (quitting || fromHome?.isDestroyed()) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
   const directoryId = createHash('sha256')
     .update(identity.dev + ':' + identity.ino)
     .digest('hex')
@@ -79,6 +97,7 @@ async function openWorkspace(requested, initial = false, bookmark) {
   )
     throw failure('WORKSPACE_CHANGED', '工作區資料夾已變更，請從「開啟工作區」重新選取。')
   const key = JSON.stringify([process.platform === 'win32' ? folder.toLowerCase() : folder, directoryId])
+  if (opening.has(key)) return opening.get(key)
   const existing = [...windows.values()].find((item) => item.key === key)
   if (existing) {
     if (existing.win.isMinimized()) existing.win.restore()
@@ -86,8 +105,7 @@ async function openWorkspace(requested, initial = false, bookmark) {
     existing.win.focus()
     return existing
   }
-  if (opening.has(key)) return opening.get(key)
-  const started = startWindow(key, folder, identity, directoryId, initial)
+  const started = startWindow(key, folder, identity, directoryId, initial, fromHome)
   opening.set(key, started)
   try {
     return await started
@@ -96,7 +114,12 @@ async function openWorkspace(requested, initial = false, bookmark) {
   }
 }
 
-async function startWindow(key, folder, folderIdentity, directoryId, initial) {
+async function startWindow(key, folder, folderIdentity, directoryId, initial, fromHome) {
+  const home = key === homeKey
+  const handoff = fromHome ? Promise.withResolvers() : null
+  const failHandoff = () =>
+    handoff?.reject(failure('WORKSPACE_UNAVAILABLE', '無法載入工作區，請重新開啟或選擇其他資料夾。'))
+  void handoff?.promise.catch(() => {})
   let language = setupLanguage
   const text = (key) => nativeLabels[language]?.[key] ?? key
   let revealSequence = 0,
@@ -150,6 +173,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
   }
   function stopHost(error) {
     if (stopped) return
+    failHandoff()
     stopped = true
     online = false
     for (const w of pending.values()) w.reject(error)
@@ -242,6 +266,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
         )
     })
     const initialising = rpc('init', {
+      ...(home && { mode: 'home' }),
       workspace: folder,
       desktopHome: app.getPath('userData'),
       expectedDirectoryId: directoryId,
@@ -261,10 +286,16 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
       if (!stopped) online = true
     })
     void ready.catch(() => {})
+    // A failed first workspace must leave a usable home window to retry from.
+    if (fromHome) {
+      await ready
+      if (!online || quitting || fromHome.isDestroyed()) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
+    }
     win = new BrowserWindow({
       title: productTitle,
       width: 1160,
       height: 790,
+      ...(fromHome && fromHome.getNormalBounds()),
       minWidth: 660,
       minHeight: 470,
       frame: false,
@@ -276,7 +307,11 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
         nodeIntegration: false,
         webviewTag: false,
         preload: path.join(__dirname, 'preload.cjs'),
-        additionalArguments: ['--ih-setup-language=' + setupLanguage],
+        additionalArguments: [
+          '--ih-setup-language=' + setupLanguage,
+          ...(home ? ['--ih-home'] : []),
+          ...(handoff ? ['--ih-handoff'] : []),
+        ],
       },
     })
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -286,10 +321,58 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
     })
     win.webContents.on('will-navigate', (event) => event.preventDefault())
     win.webContents.on('will-attach-webview', (event) => event.preventDefault())
-    const browsers = manualBrowser(win, output)
+    const browsers = home ? null : manualBrowser(win, output)
     let forkClient
     let viewRevision = 0
     let accessDialog = false
+    let selecting = false
+    let firstSelection = home
+    async function chooseWorkspace(kind, params) {
+      if (selecting || quitting || closing) return { opened: false }
+      selecting = true
+      try {
+        let requested, bookmark
+        if (kind === 'navigation/choose') {
+          if (Object.keys(params ?? {}).length)
+            throw failure('INVALID_WORKSPACE_ACTION', '請使用資料夾選擇器。')
+          const choice = await dialog.showOpenDialog(win, {
+            title: text('開啟工作區'),
+            buttonLabel: text('開啟工作區'),
+            properties: ['openDirectory'],
+          })
+          if (choice.canceled || !choice.filePaths[0]) return { opened: false }
+          requested = choice.filePaths[0]
+        } else {
+          bookmark = await rpc('navigation/resolve', { folderId: params?.folderId })
+          requested = bookmark.path
+        }
+        if (quitting || closing || win.isDestroyed()) return { opened: false }
+        const transfer = home && (await rpc('home/prepare', {}))
+        if (quitting || closing || win.isDestroyed()) return { opened: false }
+        try {
+          await openWorkspace(requested, firstSelection, bookmark, home ? win : undefined)
+        } catch (cause) {
+          if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(cause.code))
+            throw failure('WORKSPACE_UNAVAILABLE', '無法開啟這個資料夾，請確認位置及存取權限後再試。')
+          throw cause
+        }
+        firstSelection = false
+        // Sign-in can finish while the workspace is still loading. Only keep
+        // the originating worker if it still owns a pending device flow.
+        if (home && !win.isDestroyed()) {
+          const keepHome =
+            transfer.pendingLogin &&
+            (await rpc('home/prepare', {}).then(
+              (status) => status.pendingLogin,
+              () => true,
+            ))
+          if (!keepHome && !win.isDestroyed()) win.close()
+        }
+        return { opened: true }
+      } finally {
+        selecting = false
+      }
+    }
     async function handle(event, kind, params) {
       try {
         if (
@@ -298,6 +381,14 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
           event.senderFrame.url !== trustedUrl
         )
           throw failure('INVALID_SENDER', 'Request rejected')
+        if (home && !homeRequests.has(kind)) throw failure('WORKSPACE_REQUIRED', '請先開啟工作區。')
+        if (home && selecting && (kind === 'settings/change-provider' || kind === 'coding-plans/change'))
+          throw failure('WORKSPACE_OPENING', '正在開啟工作區，請稍後再試。')
+        if (handoff && kind === 'window/workspace-ready') {
+          if (params?.ok === true) handoff.resolve()
+          else failHandoff()
+          return { ok: true }
+        }
         if (kind === 'approval/enable-full') {
           if (
             !online ||
@@ -402,7 +493,13 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
         }
         // The renderer starts these passive requests together on a cold launch.
         // An early model directory miss would disable media and effort until the picker opened.
-        if (!online && !stopped && !quitting && ['bootstrap', 'list', 'models'].includes(kind)) await ready
+        if (
+          !online &&
+          !stopped &&
+          !quitting &&
+          ((home && kind !== 'window/control') || ['bootstrap', 'list', 'models'].includes(kind))
+        )
+          await ready
         if (
           ['tests/pick-runtime', 'tests/clear-runtime', 'tests/prepare', 'tests/prepare-other'].includes(kind)
         ) {
@@ -541,22 +638,8 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
           target.reveal(hit.sessionId, hit.anchor)
           return { ok: true, value: { accepted: true } }
         }
-        if (kind === 'navigation/choose' || kind === 'navigation/open') {
-          if (kind === 'navigation/choose') {
-            if (Object.keys(params ?? {}).length)
-              throw failure('INVALID_WORKSPACE_ACTION', '請使用資料夾選擇器。')
-            const choice = await dialog.showOpenDialog(win, {
-              title: text('開啟工作區'),
-              properties: ['openDirectory'],
-            })
-            if (choice.canceled || !choice.filePaths[0]) return { ok: true, value: { opened: false } }
-            await openWorkspace(choice.filePaths[0])
-          } else {
-            const bookmark = await rpc('navigation/resolve', { folderId: params.folderId })
-            await openWorkspace(bookmark.path, false, bookmark)
-          }
-          return { ok: true, value: { opened: true } }
-        }
+        if (kind === 'navigation/choose' || kind === 'navigation/open')
+          return { ok: true, value: await chooseWorkspace(kind, params) }
         if (kind === 'coding-plans/open-login') {
           const state = await rpc('coding-plans/read', {})
           if (state.status !== 'pending' || state.login?.url !== 'https://auth.openai.com/codex/device')
@@ -760,7 +843,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
         if (kind === 'open' && revision === viewRevision) {
           browsers.select(value.sessionId)
         }
-        if (kind === 'navigation/edit' || (kind === 'navigation/list' && !announced)) {
+        if (kind === 'navigation/edit' || (kind === 'navigation/list' && !home && !announced)) {
           announced = true
           for (const item of windows.values())
             if (item.win !== win) item.output({ type: 'navigation/changed' })
@@ -809,7 +892,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
     const clockResumed = () => {
       if (online && worker?.connected) void rpc('question/wake', {}).catch(() => {})
     }
-    powerMonitor.on('resume', clockResumed)
+    if (!home) powerMonitor.on('resume', clockResumed)
     win.once('closed', () => {
       powerMonitor.off('resume', clockResumed)
       windows.delete(webId)
@@ -817,8 +900,31 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial) {
     })
     for (const event of ['maximize', 'unmaximize'])
       win.on(event, () => output({ kind: 'window/state', maximized: win.isMaximized() }))
-    win.once('ready-to-show', () => win.show())
-    await win.loadFile(entry)
+    if (fromHome) {
+      // Loading index.html alone does not mean the workspace catalog opened.
+      const contents = win.webContents
+      const timeout = setTimeout(failHandoff, 60000)
+      fromHome.once('closed', failHandoff)
+      app.once('before-quit', failHandoff)
+      contents.once('render-process-gone', failHandoff)
+      contents.once('destroyed', failHandoff)
+      try {
+        await Promise.all([win.loadFile(entry), handoff.promise])
+      } finally {
+        clearTimeout(timeout)
+        fromHome.off('closed', failHandoff)
+        app.off('before-quit', failHandoff)
+        contents.off('render-process-gone', failHandoff)
+        contents.off('destroyed', failHandoff)
+      }
+      if (quitting || !online || fromHome.isDestroyed() || win.isDestroyed())
+        throw failure('HOST_CLOSING', '桌面程式正在關閉。')
+      if (fromHome.isMaximized()) win.maximize()
+      win.show()
+    } else {
+      win.once('ready-to-show', () => win.show())
+      await win.loadFile(entry)
+    }
     return instance
   } catch (error) {
     if (win && !win.isDestroyed()) win.destroy()
@@ -838,18 +944,8 @@ app
         ? target.handle(event, kind, params)
         : { ok: false, error: { code: 'INVALID_SENDER', message: 'Request rejected' } }
     })
-    let folder = values.workspace
-    if (!folder) {
-      const label = nativeLabels[setupLanguage]['開啟工作區']
-      const chosen = await dialog.showOpenDialog({
-        title: 'I-Harness · ' + label,
-        buttonLabel: label,
-        properties: ['openDirectory'],
-      })
-      folder = chosen.filePaths[0]
-      if (chosen.canceled || !folder) return app.quit()
-    }
-    await openWorkspace(folder, true)
+    if (values.workspace) await openWorkspace(values.workspace, true)
+    else await startWindow(homeKey)
   })
   .catch((cause) => {
     console.error(cause.code || cause.message)
