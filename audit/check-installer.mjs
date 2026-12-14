@@ -465,7 +465,9 @@ function checkUpgradeMarker(app, language = 'zh-Hans', updating = false) {
   const token = /^\[Test\]\r\nToken=([0-9a-f]{32})\r\n$/.exec(readFileSync(owner, 'utf8'))?.[1]
   assert(token, 'Missing isolated setup token')
   const text = readFileSync(path.join(dir, marker), 'utf16le')
-  const [section, ...fields] = text.split('\r\n')
+  // Windows may insert one line break after the UTF-16 BOM on the first INI
+  // write. Keep the original bytes when reconstructing an upgrade fixture.
+  const [section, ...fields] = text.replace(/^\ufeff\r\n/, '\ufeff').split('\r\n')
   assert.equal(section, '\ufeff[Install]')
   assert.deepEqual(
     fields.filter(Boolean).sort(),
