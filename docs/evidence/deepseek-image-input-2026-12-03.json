@@ -1,0 +1,273 @@
+{
+  "codeCommit": "802a9dc8ce4f75e251eb983f743be9f4fa11dcbe",
+  "dateLocal": "2026-12-03",
+  "platform": "Windows",
+  "product": "I-Harness (Neo)",
+  "runtime": {
+    "node": "24.22.3",
+    "electron": "44.11.5"
+  },
+  "package": {
+    "files": 2470,
+    "bytes": 513626973,
+    "payloadSha256": "0cfc80fe1918bee45393b593fd14dc0fd38946e9edbfd60eea3c7bc9e6215057",
+    "verifiedRendererAssets": 5
+  },
+  "officialSources": [
+    "https://api-docs.deepseek.com/guides/build_a_chatbot/",
+    "https://api-docs.deepseek.com/guides/responses_api/",
+    "https://api-docs.deepseek.com/guides/anthropic_api/"
+  ],
+  "realDeepSeek": [
+    {
+      "protocol": "chat",
+      "model": "deepseek-flash",
+      "configuredBase": "https://api.deepseek.com",
+      "documentedEndpoint": "https://api.deepseek.com/chat/completions",
+      "verifiedNeoEndpoint": "https://api.deepseek.com/v1/chat/completions",
+      "officialText": {
+        "http": 200,
+        "terminal": "stop",
+        "matched": true
+      },
+      "officialImage": {
+        "http": 200,
+        "terminal": "stop",
+        "sixCharacters": "8XYEMD",
+        "imageSha256": "6c48fede3df87477507ba9e39cd40ff80430cc896d9cad55d6e085ee47e5c557",
+        "answerExact": true
+      },
+      "neo": {
+        "sourceAndPortableNativeTerminals": [
+          "completed",
+          "completed"
+        ],
+        "http": 200,
+        "expected": "H8LMF4",
+        "sourceAnswer": "H8LMF4",
+        "portableAnswer": "H8LMF4",
+        "bodyBytes": 17677,
+        "imageSha256OnWire": "97aa8dd4f8ba74ffb6ff45e50ed8056e912f24ebae085bb7459e120182dda6d7"
+      }
+    },
+    {
+      "protocol": "responses",
+      "model": "deepseek-flash",
+      "configuredBase": "https://api.deepseek.com",
+      "documentedEndpoint": "https://api.deepseek.com/responses",
+      "verifiedNeoEndpoint": "https://api.deepseek.com/v1/responses",
+      "officialText": {
+        "http": 200,
+        "terminal": "completed",
+        "matched": true
+      },
+      "officialImage": {
+        "http": 200,
+        "terminal": "completed",
+        "sixCharacters": "65JYLF",
+        "imageSha256": "fa36da3c9f921941b71d7779b1f77bfcdb8252abf723acea0f8186fbb1b6c3c1",
+        "answerExact": true
+      },
+      "neo": {
+        "sourceAndPortableNativeTerminals": [
+          "completed",
+          "completed"
+        ],
+        "http": 200,
+        "expected": "54A2XX",
+        "sourceAnswer": "54A2XX",
+        "portableAnswer": "54A2XX",
+        "bodyBytes": 19135,
+        "imageSha256OnWire": "8b3dbbb9337d150515205080d091c61690099847b1e139b626c90fb5d4f1e1e7"
+      }
+    },
+    {
+      "protocol": "messages",
+      "model": "deepseek-flash",
+      "configuredBase": "https://api.deepseek.com/anthropic",
+      "documentedEndpoint": "https://api.deepseek.com/anthropic/v1/messages",
+      "verifiedNeoEndpoint": "https://api.deepseek.com/anthropic/v1/messages",
+      "officialText": {
+        "http": 200,
+        "terminal": "end_turn",
+        "matched": true
+      },
+      "officialImage": {
+        "http": 200,
+        "terminal": "end_turn",
+        "sixCharacters": "57T2MW",
+        "imageSha256": "be275a81204bfb672e64ad83bfe128413dfd6ee83256b3f5a15ffa6674a7abb9",
+        "answerExact": true
+      },
+      "neo": {
+        "sourceAndPortableNativeTerminals": [
+          "completed",
+          "completed"
+        ],
+        "http": 200,
+        "expected": "XY2F27",
+        "sourceAnswer": "XY2F27",
+        "portableAnswer": "XY2F27",
+        "bodyBytes": 17845,
+        "imageSha256OnWire": "19fa89cf50897b14b21822d4f23894438608217dcdc068d91646f3ba3ff7a695"
+      }
+    }
+  ],
+  "liveDesktop": {
+    "originalJournalAndPrefixPreserved": true,
+    "clipboardPhysicalBuild": "00192813328c9a2bf3d12bc8e668a11c8ac01661",
+    "finalBuildChangesAfterClipboard": "Sidecar mutation requires the original verified writer. Real endpoints were retested with the final portable binary.",
+    "observedPortableAnswerQuality": "The clipboard code was read correctly. The response also repeated two unrelated labels from older dialogue before answering the byte provenance question.",
+    "priorCompletedTurns": 14,
+    "devDraftRestoredAfterProcessExit": true,
+    "oldDevHistoryImageRenderedInFinalPortable": true,
+    "clipboardDraftRestoredAfterProcessReplacement": true,
+    "draftPreviewHash": "9f6bdf1ddcbdc5a5a5f45c604eff2df8daf208d82bc4b662fe71e6e864336e54",
+    "turns": [
+      {
+        "surface": "Dev file picker",
+        "admission": 183,
+        "terminal": 185,
+        "previousCompletedTurns": 14,
+        "expectedCardCode": "ANFASC",
+        "publicAnswerPrefix": "**A N F A S C**（六個字元：A、N、F、A、S、C）",
+        "charactersMatched": true,
+        "originalFileSha256": "5388736322ac2421c531b7deb92a4f58125a4ac6bc3644832062d3ddee823cc8",
+        "admittedImageSha256": "5388736322ac2421c531b7deb92a4f58125a4ac6bc3644832062d3ddee823cc8",
+        "originalFileBytes": 12683,
+        "admittedBytes": 12683,
+        "width": 680,
+        "height": 270,
+        "decodedRgbaIdenticalToSource": true,
+        "decodedRgbaSha256": "d0b02be3e72eef52e06fda525039f0797a0b0554020300918e01e9d6e0a96b9c",
+        "historyContainsBase64": false
+      },
+      {
+        "surface": "Portable, Windows Paint clipboard",
+        "admission": 186,
+        "terminal": 198,
+        "previousCompletedTurns": 15,
+        "expectedCardCode": "PRX4S8",
+        "publicAnswerPrefix": "**PRX4S8**",
+        "charactersMatched": true,
+        "originalFileSha256": "940ecff52c9dbc97139e82535156ad54982dd257c491ef2762a0d2ff316a91fe",
+        "admittedImageSha256": "9f6bdf1ddcbdc5a5a5f45c604eff2df8daf208d82bc4b662fe71e6e864336e54",
+        "originalFileBytes": 13291,
+        "admittedBytes": 13731,
+        "width": 680,
+        "height": 270,
+        "decodedRgbaIdenticalToSource": true,
+        "decodedRgbaSha256": "718849d7b78127b8c0f1045e029e98ddf4fbf48015a158f8ad35fef9927eaaac",
+        "historyContainsBase64": false
+      }
+    ],
+    "finalPortableColdReopen": {
+      "bothHistoricalImagesVisible": true,
+      "clipboardOriginalOpenedInRetainedViewer": true,
+      "matchingVisualAssetsAgainstClipboardBuild": [
+        "index.html",
+        "workbench.js",
+        "workbench.css",
+        "retained.css"
+      ]
+    }
+  },
+  "controlledUnsupportedRoute": {
+    "pressEnterOnUnsupported": true,
+    "imageAndDraftPreserved": true,
+    "sendDisabled": true,
+    "journalFiles": 0,
+    "emptyTextImageOnly": true,
+    "receiverCalls": [
+      {
+        "model": "vision",
+        "sha": "9f6bdf1ddcbdc5a5a5f45c604eff2df8daf208d82bc4b662fe71e6e864336e54"
+      }
+    ],
+    "exit": 0
+  },
+  "localNativeProtocolParity": [
+    {
+      "protocol": "chat",
+      "imageSha256": "174d0a1ff947aca96d35e4acf9c471a6b26fe1f631c27384613b824ecb94f11b",
+      "wireSha256": "57d920dc11f316082bb4977335f92aac84b296020b47244a09b4aa4898e09118",
+      "bodyBytes": 1689,
+      "historySha256": "ba50814867f32dcf66c805d9eba8d7203843ebc6c6975c4ab26fe28aae59b3d7"
+    },
+    {
+      "protocol": "responses",
+      "imageSha256": "174d0a1ff947aca96d35e4acf9c471a6b26fe1f631c27384613b824ecb94f11b",
+      "wireSha256": "f7bd4a342d8e4ff35e53de180c589fc0470da7db9910d9a6f8c8d4f4ad70e9b0",
+      "bodyBytes": 1607,
+      "historySha256": "437e09d2d3c8b8f8533982a3bb999d98b96a1022414eb03a7d77f0bbd0271037"
+    },
+    {
+      "protocol": "messages",
+      "imageSha256": "174d0a1ff947aca96d35e4acf9c471a6b26fe1f631c27384613b824ecb94f11b",
+      "wireSha256": "0ae2d9f0085340091898fc458ac863ac8a8fae96a377d04e50c56a986acb7001",
+      "bodyBytes": 1605,
+      "historySha256": "e6dc35a305b34bab9c0c8d10557274c2979298d1f755b7000a8351815aabe9ee"
+    }
+  ],
+  "checkedConditions": [
+    "Original image order through tool continuation and exact offline receipt recovery",
+    "Cold queue preserves the original route and image bytes",
+    "Missing current image fails before inference; unavailable older images explicitly described",
+    "Byte budget rejection preserves protected current pixels",
+    "Four real formats decoded, wrong media type and incomplete image rejected",
+    "Only the verified session writer reconciles unpublished objects",
+    "History windows can retain compact original attachment metadata",
+    "Readers, writers for different sessions, and same-named writers in a second state root cannot publish or reclaim another session’s original images."
+  ],
+  "suites": {
+    "owned-installed-full": {
+      "files": 28,
+      "tests": 189,
+      "exit": 0,
+      "logSha256": "bf85e8c96abf5bc43172fcc86329232e1ec8f004ecdc37e6b69c5dff116e754b"
+    },
+    "owned-public-016-full": {
+      "files": 28,
+      "tests": 189,
+      "exit": 0,
+      "logSha256": "c01b7c1bb6feffa9ecfb36f0024b054ab9c29dee8f8eaeddb9120dc7157026e2"
+    }
+  },
+  "upstream": [
+    {
+      "repo": "openai/codex",
+      "branch": "main",
+      "head": "081295be9d4f8733980d003ed84ec17b47834d8b"
+    },
+    {
+      "repo": "anomalyco/opencode",
+      "branch": "dev",
+      "head": "1a8580d778bd8ebadd12a66ee0c36790b87ebadb"
+    },
+    {
+      "repo": "earendil-works/pi",
+      "branch": "main",
+      "head": "4fcd17e92adaf1595e206768dbbd2904b1147595"
+    },
+    {
+      "repo": "deepseek-ai/deepseek-harness",
+      "branch": "master",
+      "head": "841f76d3c51966375ebed9b25512ebce4ac02079"
+    },
+    {
+      "repo": "deepseek-ai/dsh-superagent-prototype",
+      "branch": "main",
+      "head": "8c32a9dc5d72c033816c6a8110b37f40cf94fba4"
+    },
+    {
+      "repo": "farion1231/cc-switch",
+      "branch": "main",
+      "head": "f7e1274d28b4d9347b093f960a83b373e3a46df4"
+    },
+    {
+      "repo": "zai-org/ZCode",
+      "branch": "main",
+      "head": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    }
+  ]
+}

@@ -1,0 +1,601 @@
+{
+  "date": "2026-12-05",
+  "legacy": {
+    "repo": "https://github.com/ivankwanpn/I-harness",
+    "tag": "v0.1.18",
+    "commit": "e74619234fefd1af48e5943031042e8ce304f245",
+    "alsoChecked": {
+      "branch": "codex/input-lifecycle-fix-forward",
+      "commit": "6c627292e3abf483f19cec6d09e223ae7c1afaf9",
+      "samePackageDirectories": true
+    }
+  },
+  "neo": {
+    "commit": "53ff8b8e6524e9e83c1bc7fa4a03c6d3c2e5cb47",
+    "packageDirectories": 30
+  },
+  "basis": "各舊套件的主要公開責任是否有 Neo 產品入口。按 packages/<目錄>/package.json 取樣，不掃描安裝目錄。狀態由逐項原始碼比對判讀。",
+  "labels": {
+    "N": "Neo 已承接",
+    "D": "直接沿用舊公開元件",
+    "T": "間接沿用舊實作",
+    "P": "部分完成",
+    "M": "尚無對等入口",
+    "Q": "僅測試替身"
+  },
+  "indirectEvidence": {
+    "credentials": "packages/provider-runtime/src/file-runtime.ts",
+    "provider": "packages/provider-runtime/src/file-runtime.ts",
+    "fs-lock": "packages/session-commit-log/src/lease.ts",
+    "llm-seam": "packages/llm-openai/package.json"
+  },
+  "rows": [
+    {
+      "id": "acp",
+      "state": "M",
+      "oldFile": "packages/acp/src/index.ts",
+      "neoFile": "apps/cli/src/cli.mjs",
+      "note": "舊入口建立 ACP server。Neo 有 CLI 與桌面橋接，尚無對外 ACP server。"
+    },
+    {
+      "id": "attachment",
+      "state": "N",
+      "oldFile": "packages/attachment/src/index.ts",
+      "neoFile": "packages/local-session/src/images.mjs",
+      "note": "圖片附件的原始位元組、版本參照與草稿可儲存及核對。"
+    },
+    {
+      "id": "code-mode",
+      "state": "M",
+      "oldFile": "packages/code-mode/src/index.ts",
+      "neoFile": "packages/core/src/tools.ts",
+      "note": "尚無供模型使用的 Code Mode 執行器、broker 與工具呼叫介面。"
+    },
+    {
+      "id": "code-retrieval",
+      "state": "M",
+      "oldFile": "packages/code-retrieval/src/index.ts",
+      "neoFile": "packages/workspace-tools/src/content-search.ts",
+      "note": "尚無舊包的程式碼分塊索引與 embedding 檢索服務。文字搜尋另計。"
+    },
+    {
+      "id": "coding-plans",
+      "state": "D",
+      "oldFile": "packages/coding-plans/src/index.ts",
+      "neoFile": "packages/local-session/src/coding-subscriptions.mjs",
+      "note": "訂閱帳號管理沿用舊公開服務。Neo 的 Coding Plan 僅支援既有 OpenAI／Codex 入口。"
+    },
+    {
+      "id": "compaction",
+      "state": "P",
+      "oldFile": "packages/compaction/src/index.ts",
+      "neoFile": "packages/local-session/src/summary-window.mjs",
+      "note": "已有歷史預算與明確選取的模型摘要。尚未提供完整的自動摘要交易與策略。"
+    },
+    {
+      "id": "context-engine",
+      "state": "N",
+      "oldFile": "packages/context-engine/src/index.ts",
+      "neoFile": "packages/core/src/prepare-step.ts",
+      "note": "新核心按會話事實組裝輸入，在實際容量與請求大小限制下選擇歷史。"
+    },
+    {
+      "id": "context-output",
+      "state": "P",
+      "oldFile": "packages/context-output/src/index.ts",
+      "neoFile": "packages/history-context/src/result-pages.ts",
+      "note": "已能提取與分頁讀回工具輸出，尚非完整的通用輸出 artifact 發布、搜尋與回收服務。"
+    },
+    {
+      "id": "core-agent",
+      "state": "N",
+      "oldFile": "packages/core-agent/src/index.ts",
+      "neoFile": "packages/core/src/session.ts",
+      "note": "主回合、工具往返、取消與事件喚醒已由 Neo 核心負責。"
+    },
+    {
+      "id": "core-plugin",
+      "state": "P",
+      "oldFile": "packages/core-plugin/src/index.ts",
+      "neoFile": "packages/package-host/src/index.ts",
+      "note": "有套件作用域、依賴掛載與卸載。舊式外掛的可註冊事件鏈和 waterfall／cascade 不全。"
+    },
+    {
+      "id": "core-session",
+      "state": "N",
+      "oldFile": "packages/core-session/src/index.ts",
+      "neoFile": "packages/core/src/history.ts",
+      "note": "會話輸入、回合、工具和狀態重播已具 Neo 自身的事實契約。"
+    },
+    {
+      "id": "core-tools",
+      "state": "N",
+      "oldFile": "packages/core-tools/src/index.ts",
+      "neoFile": "packages/core/src/tools.ts",
+      "note": "具名工具、能力範圍、分派及結果契約均已接入。"
+    },
+    {
+      "id": "credentials",
+      "state": "T",
+      "oldFile": "packages/credentials/src/index.ts",
+      "neoFile": "packages/local-session/src/provider-settings.mjs",
+      "note": "具名連線的憑證儲存與解析仍由舊 provider-runtime/file 所使用的 credentials 元件支援。"
+    },
+    {
+      "id": "desktop",
+      "state": "N",
+      "oldFile": "packages/desktop/package.json",
+      "neoFile": "apps/desktop/src/renderer.jsx",
+      "note": "桌面產品在 Neo 位於 apps/desktop，有實際 Dev 和可攜版入口。"
+    },
+    {
+      "id": "desktop-gateway",
+      "state": "N",
+      "oldFile": "packages/desktop-gateway/src/index.ts",
+      "neoFile": "apps/desktop/src/host.mjs",
+      "note": "桌面到本地會話的 RPC 與通知由新 host 提供。各項工具功能另依所屬包計。"
+    },
+    {
+      "id": "diagnostics",
+      "state": "P",
+      "oldFile": "packages/diagnostics/src/index.ts",
+      "neoFile": "apps/desktop/src/host.mjs",
+      "note": "已有分層錯誤、工作與模型收據。尚未提供通用診斷記錄器和可配置的脫敏介面。"
+    },
+    {
+      "id": "exec",
+      "state": "P",
+      "oldFile": "packages/exec/src/index.ts",
+      "neoFile": "packages/local-session/src/jobs.mjs",
+      "note": "能管理指定的測試、型別檢查及模型背景工作。一般外部命令的執行與前景轉背景仍未齊。"
+    },
+    {
+      "id": "fs",
+      "state": "N",
+      "oldFile": "packages/fs/src/index.ts",
+      "neoFile": "packages/git-workspace/src/index.ts",
+      "note": "工作區讀取、Git 提案修改及核准交付都有實際路徑。"
+    },
+    {
+      "id": "fs-lock",
+      "state": "T",
+      "oldFile": "packages/fs-lock/src/index.ts",
+      "neoFile": "packages/commit-log-journal/src/index.ts",
+      "note": "Neo 的實際 writer 由舊 session-commit-log 使用的 fs-lock 提供獨占鎖。"
+    },
+    {
+      "id": "fs-search",
+      "state": "N",
+      "oldFile": "packages/fs-search/src/index.ts",
+      "neoFile": "packages/workspace-tools/src/content-search.ts",
+      "note": "檔名搜尋及檔案內容搜尋有 Neo 實作，公開工具可取得原檔位置及版本。"
+    },
+    {
+      "id": "fs-watch",
+      "state": "M",
+      "oldFile": "packages/fs-watch/src/index.ts",
+      "neoFile": "packages/local-session/src/index.mjs",
+      "note": "少數內部流程監聽自己的日誌。尚無工作區檔案監視、租約和游標服務可接入。"
+    },
+    {
+      "id": "goal",
+      "state": "N",
+      "oldFile": "packages/goal/src/index.ts",
+      "neoFile": "packages/local-session/src/goal-runner.mjs",
+      "note": "會話目標、持續工作、暫停、用量及完成依據已接入。"
+    },
+    {
+      "id": "guard-approval",
+      "state": "N",
+      "oldFile": "packages/guard-approval/src/index.ts",
+      "neoFile": "packages/approval-policy/src/index.ts",
+      "note": "有工具核準決策、人工批准與代審。核準狀態不代表已具備平台隔離。"
+    },
+    {
+      "id": "guard-repeat-tool",
+      "state": "M",
+      "oldFile": "packages/guard-repeat-tool/src/index.ts",
+      "neoFile": "packages/core/src/tools.ts",
+      "note": "目標可偵測沒有進展的回合，尚無通用的逐工具重複呼叫提醒與防護層。"
+    },
+    {
+      "id": "guard-retry",
+      "state": "M",
+      "oldFile": "packages/guard-retry/src/index.ts",
+      "neoFile": "packages/core/src/tools.ts",
+      "note": "模型傳輸重試可觀測。尚無依工具可重試性與失敗類型制定退避的通用工具中介層。"
+    },
+    {
+      "id": "guard-timeout",
+      "state": "M",
+      "oldFile": "packages/guard-timeout/src/index.ts",
+      "neoFile": "packages/core/src/tools.ts",
+      "note": "個別工作及服務能逾時或中止，尚無按工具宣告 timeoutMs 掛載的通用工具防護層。"
+    },
+    {
+      "id": "harness-home",
+      "state": "N",
+      "oldFile": "packages/harness-home/src/index.ts",
+      "neoFile": "packages/local-session/src/index.mjs",
+      "note": "Neo 有自己的資料根目錄與 IH_NEO_HOME 選擇方式。"
+    },
+    {
+      "id": "hooks",
+      "state": "M",
+      "oldFile": "packages/hooks/src/index.ts",
+      "neoFile": "packages/local-session/src/tool-profile.mjs",
+      "note": "主機有內部事件，尚無供使用者或外掛註冊與執行生命週期 hook 的產品入口。"
+    },
+    {
+      "id": "http-transport",
+      "state": "D",
+      "oldFile": "packages/http-transport/src/index.ts",
+      "neoFile": "packages/local-session/src/runtime-modules.mjs",
+      "note": "模型傳輸繼續選用舊 http-transport 公開入口。"
+    },
+    {
+      "id": "image-validation",
+      "state": "D",
+      "oldFile": "packages/image-validation/src/index.ts",
+      "neoFile": "packages/local-session/src/images.mjs",
+      "note": "圖片驗證沿用舊 image-validation 元件。"
+    },
+    {
+      "id": "instructions",
+      "state": "N",
+      "oldFile": "packages/instructions/src/index.ts",
+      "neoFile": "packages/project-instructions/src/index.ts",
+      "note": "根目錄與巢狀專案指引的發現、作用範圍和傳給模型的來源已重寫。"
+    },
+    {
+      "id": "interaction",
+      "state": "N",
+      "oldFile": "packages/interaction/src/index.ts",
+      "neoFile": "packages/local-session/src/operator-questions.mjs",
+      "note": "提問、回答、略過與等待處理已接入。核準卡由相鄰核準套件負責。"
+    },
+    {
+      "id": "jobs",
+      "state": "N",
+      "oldFile": "packages/jobs/src/index.ts",
+      "neoFile": "packages/local-session/src/jobs.mjs",
+      "note": "支援背景工作身分、狀態、停止及完成收據。跨主機任意收養不在此完成判定內。"
+    },
+    {
+      "id": "llm-anthropic",
+      "state": "D",
+      "oldFile": "packages/llm-anthropic/src/index.ts",
+      "neoFile": "packages/local-session/src/runtime-modules.mjs",
+      "note": "Anthropic Messages 的 wire 實作沿用舊公開工廠。"
+    },
+    {
+      "id": "llm-bedrock",
+      "state": "D",
+      "oldFile": "packages/llm-bedrock/src/index.ts",
+      "neoFile": "packages/local-session/src/runtime-modules.mjs",
+      "note": "Bedrock ConverseStream 的 wire 實作沿用舊公開工廠。"
+    },
+    {
+      "id": "llm-gemini",
+      "state": "D",
+      "oldFile": "packages/llm-gemini/src/index.ts",
+      "neoFile": "packages/local-session/src/model.mjs",
+      "note": "一般 Gemini API 的 wire 實作沿用舊公開工廠，Neo 在自身轉接層處理呼叫身分。沒有 Google 訂閱接入。"
+    },
+    {
+      "id": "llm-mock",
+      "state": "Q",
+      "oldFile": "packages/llm-mock/src/index.ts",
+      "neoFile": "audit/local-model-server.mjs",
+      "note": "Neo 有自行撰寫的模型 fixture 和本機協議對端，尚無對等的可獨立安裝 mock client。"
+    },
+    {
+      "id": "llm-openai",
+      "state": "D",
+      "oldFile": "packages/llm-openai/src/index.ts",
+      "neoFile": "packages/local-session/src/runtime-modules.mjs",
+      "note": "Responses 的 wire 實作沿用舊公開工廠。"
+    },
+    {
+      "id": "llm-openai-compatible",
+      "state": "D",
+      "oldFile": "packages/llm-openai-compatible/src/index.ts",
+      "neoFile": "packages/local-session/src/runtime-modules.mjs",
+      "note": "Chat Completions 的 wire 實作沿用舊公開工廠。"
+    },
+    {
+      "id": "llm-seam",
+      "state": "T",
+      "oldFile": "packages/llm-seam/src/index.ts",
+      "neoFile": "packages/ih-text-model/src/index.ts",
+      "note": "核心使用 Neo 中立契約，舊協議工廠內部仍使用舊 llm-seam 的串流與請求實作。"
+    },
+    {
+      "id": "lsp",
+      "state": "P",
+      "oldFile": "packages/lsp/src/index.ts",
+      "neoFile": "packages/local-session/src/workspace-language.mjs",
+      "note": "已接上本機語言服務、檔案同步、定義跳轉與診斷。舊包較廣的 LSP 工具面尚未齊備。"
+    },
+    {
+      "id": "mcp-client",
+      "state": "P",
+      "oldFile": "packages/mcp-client/src/index.ts",
+      "neoFile": "packages/mcp-client/src/index.ts",
+      "note": "有獨立的 Neo client 及本機 stdio 工具呼叫。未涵蓋舊包的 Streamable HTTP、OAuth 與資源服務全貌。"
+    },
+    {
+      "id": "media",
+      "state": "M",
+      "oldFile": "packages/media/src/index.ts",
+      "neoFile": "packages/local-session/src/images.mjs",
+      "note": "圖片附件已支援，舊 media 包的影片讀取與影音分析尚無對等工具。"
+    },
+    {
+      "id": "memory",
+      "state": "N",
+      "oldFile": "packages/memory/src/index.ts",
+      "neoFile": "packages/workspace-memory/src/index.ts",
+      "note": "明確建立的工作區筆記可儲存、查找及刪除，採用 Neo 儲存方式。"
+    },
+    {
+      "id": "output-retention",
+      "state": "P",
+      "oldFile": "packages/output-retention/src/index.ts",
+      "neoFile": "packages/history-context/src/result-pages.ts",
+      "note": "工具原文會保存與分頁，尚無可獨立接入的通用文字保留及 spill store。"
+    },
+    {
+      "id": "plan-mode",
+      "state": "N",
+      "oldFile": "packages/plan-mode/src/index.ts",
+      "neoFile": "packages/session-plan/src/index.ts",
+      "note": "有計畫模式、唯讀邊界、核準與交回執行的狀態契約。"
+    },
+    {
+      "id": "plugin-registry",
+      "state": "P",
+      "oldFile": "packages/plugin-registry/src/index.ts",
+      "neoFile": "packages/extension-catalog/src/index.ts",
+      "note": "擴充相依、啟停、目錄及受管技能已有入口。完整舊式可執行外掛註冊面尚未齊備。"
+    },
+    {
+      "id": "preset",
+      "state": "M",
+      "oldFile": "packages/preset/src/index.ts",
+      "neoFile": "packages/local-session/src/tool-profile.mjs",
+      "note": "有主機內建的工具組合，尚無解析及掛載使用者宣告式 agent preset 的入口。"
+    },
+    {
+      "id": "provider",
+      "state": "T",
+      "oldFile": "packages/provider/src/index.ts",
+      "neoFile": "packages/local-session/src/model.mjs",
+      "note": "具名連線透過舊 provider-runtime/file 使用 provider registry。Neo 另有自己的直接路由。"
+    },
+    {
+      "id": "provider-runtime",
+      "state": "D",
+      "oldFile": "packages/provider-runtime/src/file-runtime.ts",
+      "neoFile": "packages/local-session/src/model.mjs",
+      "note": "具名連線從舊 provider-runtime/file 讀取設定、核對模型並建立連線。"
+    },
+    {
+      "id": "rewind",
+      "state": "M",
+      "oldFile": "packages/rewind/src/index.ts",
+      "neoFile": "packages/session-fork/src/index.ts",
+      "note": "可由穩定切點分支。尚無把原會話及其工作區修改回復到指定檢查點的 rewind 服務。"
+    },
+    {
+      "id": "runtime-context",
+      "state": "P",
+      "oldFile": "packages/runtime-context/src/index.ts",
+      "neoFile": "packages/local-session/src/project-instructions.mjs",
+      "note": "有計畫與目錄指引等特定輸入區段。尚無供擴充動態註冊、替換和撤銷上下文區段的通用服務。"
+    },
+    {
+      "id": "sandbox",
+      "state": "P",
+      "oldFile": "packages/sandbox/src/index.ts",
+      "neoFile": "packages/proposal-verifier/src/index.mjs",
+      "note": "已隔離固定的 Node 驗證工作。通用跨平台沙箱契約與多後端選擇仍有缺口。"
+    },
+    {
+      "id": "sandbox-local",
+      "state": "M",
+      "oldFile": "packages/sandbox-local/src/index.ts",
+      "neoFile": "packages/proposal-verifier/src/index.mjs",
+      "note": "尚無通用本機執行後端選取與租約服務。固定提案驗證不能據此推定完整存取可用。"
+    },
+    {
+      "id": "sandbox-policy",
+      "state": "P",
+      "oldFile": "packages/sandbox-policy/src/index.ts",
+      "neoFile": "packages/proposal-verifier/src/index.mjs",
+      "note": "固定驗證器有明確工作區與執行範圍。通用執行後端的會話策略與不可變授權快照尚未齊備。"
+    },
+    {
+      "id": "sandbox-windows-acl",
+      "state": "M",
+      "oldFile": "packages/sandbox-windows-acl/src/index.ts",
+      "neoFile": "packages/proposal-verifier/src/index.mjs",
+      "note": "未接入舊包對應的 Windows ACL 限制程序後端。"
+    },
+    {
+      "id": "sandbox-windows-psec",
+      "state": "M",
+      "oldFile": "packages/sandbox-windows-psec/package.json",
+      "neoFile": "packages/proposal-verifier/src/index.mjs",
+      "note": "未接入舊包的 Windows PSEC 或可證明的全機執行後端。"
+    },
+    {
+      "id": "sandbox-wsl",
+      "state": "P",
+      "oldFile": "packages/sandbox-wsl/src/index.ts",
+      "neoFile": "packages/proposal-verifier/src/guest.py",
+      "note": "Windows 上的 WSL 隔離提案測試可以工作。通用 Bash 與外部命令執行後端尚未齊備。"
+    },
+    {
+      "id": "schedule",
+      "state": "N",
+      "oldFile": "packages/schedule/src/index.ts",
+      "neoFile": "packages/automation-schedule/src/index.ts",
+      "note": "有單次與固定間隔排程、提醒或送出工作，以及交付收據。"
+    },
+    {
+      "id": "sdk",
+      "state": "M",
+      "oldFile": "packages/sdk/src/index.ts",
+      "neoFile": "apps/cli/src/cli.mjs",
+      "note": "有內部主機及 CLI，尚無 Neo 對外發布的 agent client SDK 與相容服務。"
+    },
+    {
+      "id": "session-commit-log",
+      "state": "D",
+      "oldFile": "packages/session-commit-log/src/index.ts",
+      "neoFile": "packages/commit-log-journal/src/index.ts",
+      "note": "底層持久化 commit-log 沿用舊元件。Neo 在上層定義自己的會話事實格式。"
+    },
+    {
+      "id": "session-executor",
+      "state": "N",
+      "oldFile": "packages/session-executor/src/index.ts",
+      "neoFile": "packages/core/src/session.ts",
+      "note": "事件驅動的輸入受理、模型步驟與工具結果提交由 Neo 核心獨立實作。"
+    },
+    {
+      "id": "session-persistence",
+      "state": "P",
+      "oldFile": "packages/session-persistence/src/index.ts",
+      "neoFile": "packages/local-session/src/index.mjs",
+      "note": "已可建立、開啟及分支 Neo 會話。原套件更廣的協調器、可註冊事件與生命週期 API 未等量實作。"
+    },
+    {
+      "id": "session-persistence-jsonl",
+      "state": "N",
+      "oldFile": "packages/session-persistence-jsonl/src/index.ts",
+      "neoFile": "packages/commit-log-journal/src/index.ts",
+      "note": "Neo 有格式 0 的 JSONL 會話讀寫與重播，底層共用 commit-log。不要求讀入舊 IH 會話。"
+    },
+    {
+      "id": "session-query",
+      "state": "P",
+      "oldFile": "packages/session-query/src/index.ts",
+      "neoFile": "apps/desktop/src/conversation-search.mjs",
+      "note": "工作區內可查會話與內容。完整跨會話 lineage 查詢與通用會話查詢工具尚未齊備。"
+    },
+    {
+      "id": "session-title",
+      "state": "P",
+      "oldFile": "packages/session-title/src/index.ts",
+      "neoFile": "packages/commit-log-journal/src/index.ts",
+      "note": "有由原始提問推導的會話標題，尚無對等的模型建議標題及套用服務。"
+    },
+    {
+      "id": "settings",
+      "state": "D",
+      "oldFile": "packages/settings/src/index.ts",
+      "neoFile": "packages/local-session/src/runtime-modules.mjs",
+      "note": "模型與帳號設定沿用舊 settings 入口，Neo 工作台另管理自己的 UI 偏好。"
+    },
+    {
+      "id": "shell",
+      "state": "M",
+      "oldFile": "packages/shell/src/index.ts",
+      "neoFile": "packages/local-session/src/tool-profile.mjs",
+      "note": "沒有給模型執行通用 shell 命令的對等入口，人工終端與具名驗證工作另計。"
+    },
+    {
+      "id": "skills",
+      "state": "N",
+      "oldFile": "packages/skills/src/index.ts",
+      "neoFile": "packages/project-skills/src/index.ts",
+      "note": "具名技能可依專案目錄發現並按需取得內容。"
+    },
+    {
+      "id": "subagent",
+      "state": "P",
+      "oldFile": "packages/subagent/src/index.ts",
+      "neoFile": "packages/delegated-sessions/src/index.ts",
+      "note": "授權後可委派唯讀模型審閱。有寫入權及多工具步驟的子代理仍待接入。"
+    },
+    {
+      "id": "telemetry",
+      "state": "M",
+      "oldFile": "packages/telemetry/src/index.ts",
+      "neoFile": "packages/local-session/src/model-presentation.mjs",
+      "note": "有本機可觀測收據，未提供舊包的通用 telemetry sink 與 metrics 輸出。"
+    },
+    {
+      "id": "terminal",
+      "state": "P",
+      "oldFile": "packages/terminal/src/index.ts",
+      "neoFile": "apps/desktop/src/manual-terminals.mjs",
+      "note": "有可操作的人工終端。原包的模型端終端／程序工具尚未接入。"
+    },
+    {
+      "id": "text-diff",
+      "state": "P",
+      "oldFile": "packages/text-diff/src/index.ts",
+      "neoFile": "packages/git-workspace/src/index.ts",
+      "note": "Git 提案可顯示差異，尚無對等的任意兩段文字 diff／render 公開介面。"
+    },
+    {
+      "id": "todo",
+      "state": "N",
+      "oldFile": "packages/todo/src/index.ts",
+      "neoFile": "packages/session-todos/src/index.ts",
+      "note": "有會話待辦清單、模型更新及桌面顯示。"
+    },
+    {
+      "id": "token-meter",
+      "state": "P",
+      "oldFile": "packages/token-meter/src/index.ts",
+      "neoFile": "packages/ih-text-model/src/measurement.ts",
+      "note": "已有原生請求大小、容量與實際 token 計量。舊包的跨元件分解與校準能力未全部由 Neo 實作。"
+    },
+    {
+      "id": "tool-search",
+      "state": "N",
+      "oldFile": "packages/tool-search/src/index.ts",
+      "neoFile": "packages/tool-discovery/src/index.ts",
+      "note": "模型依當回合權限查找可用工具，選定後才掛載。"
+    },
+    {
+      "id": "usage-stats",
+      "state": "N",
+      "oldFile": "packages/usage-stats/src/index.ts",
+      "neoFile": "packages/model-usage/src/index.ts",
+      "note": "能按工作區、會話、模型、用途與請求核對 token 及回報覆蓋情況。"
+    },
+    {
+      "id": "web",
+      "state": "M",
+      "oldFile": "packages/web/src/index.ts",
+      "neoFile": "apps/desktop/src/manual-browser.cjs",
+      "note": "有人工瀏覽器，尚無提供給模型的 web search／fetch 工具。"
+    },
+    {
+      "id": "workflow",
+      "state": "M",
+      "oldFile": "packages/workflow/src/index.ts",
+      "neoFile": "packages/automation-schedule/src/index.ts",
+      "note": "排程已可用，尚無宣告、註冊與執行多步工作流的服務。"
+    },
+    {
+      "id": "workspace",
+      "state": "N",
+      "oldFile": "packages/workspace/src/index.ts",
+      "neoFile": "apps/desktop/src/project-navigation.mjs",
+      "note": "實體工作區、專案分組與會話歸屬已有 Neo 主機及桌面入口。"
+    },
+    {
+      "id": "workspace-runtime",
+      "state": "M",
+      "oldFile": "packages/workspace-runtime/src/index.ts",
+      "neoFile": "packages/local-session/src/typecheck.mjs",
+      "note": "驗證器可使用指定的 Linux Node，尚無替 WSL 工作區供應或修復 Node／npm 的服務。"
+    }
+  ]
+}

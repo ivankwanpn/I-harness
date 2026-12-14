@@ -1,0 +1,347 @@
+{
+  "schema": 1,
+  "verifiedOn": "2026-12-04",
+  "sourceCommit": "de56fdb84396b5913341c295d49e8e11b33b7173",
+  "references": {
+    "defaultBranchCommits": {
+      "codex": "8e5955ebab2f6a9d8a7d531cd2791d478d44b5ac",
+      "opencode": "56d76110561f60a4dc4e11fbdcf59fbe6ce85366",
+      "pi": "203feefb97725c489576acdab3669b173778442d",
+      "dsh": "841f76d3c51966375ebed9b25512ebce4ac02079"
+    },
+    "protocolGuides": [
+      "https://developers.openai.com/api/docs/guides/prompt-caching",
+      "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+      "https://ai.google.dev/gemini-api/docs/caching",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html",
+      "https://api-docs.deepseek.com/guides/kv_cache/"
+    ]
+  },
+  "live": {
+    "transport": "configured DeepSeek Responses service",
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "desktop": "actual isolated Windows Dev renderer",
+    "exchanges": [
+      {
+        "exchange": 1,
+        "rowsBefore": 276,
+        "rowsAfter": 284,
+        "attempts": [
+          {
+            "input": 32103,
+            "cacheRead": 0
+          },
+          {
+            "input": 33031,
+            "cacheRead": 32640
+          },
+          {
+            "input": 33508,
+            "cacheRead": 33280
+          }
+        ],
+        "confirmedOnReopen": true
+      },
+      {
+        "exchange": 2,
+        "rowsBefore": 284,
+        "rowsAfter": 287,
+        "attempts": [
+          {
+            "input": 31809,
+            "cacheRead": 0
+          }
+        ],
+        "confirmedOnReopen": true
+      },
+      {
+        "exchange": 3,
+        "rowsBefore": 287,
+        "rowsAfter": 290,
+        "attempts": [
+          {
+            "input": 31484,
+            "cacheRead": 0
+          }
+        ],
+        "confirmedOnReopen": true
+      },
+      {
+        "exchange": 4,
+        "rowsBefore": 290,
+        "rowsAfter": 293,
+        "attempts": [
+          {
+            "input": 31757,
+            "cacheRead": 31360
+          }
+        ],
+        "confirmedOnReopen": true
+      }
+    ],
+    "attempts": 6,
+    "comparable": 6,
+    "cacheRead": 97280,
+    "input": 193692,
+    "cacheHitRate": 0.5022406707556326,
+    "cacheWrite": null,
+    "output": 4517,
+    "protectedOriginalUnchanged": true,
+    "providerBillVerified": false
+  },
+  "offlineSameInputs": {
+    "before": {
+      "commonInstructionBytes": 488,
+      "instructionBytes": [
+        1037,
+        1037
+      ],
+      "sameInstructions": false,
+      "sameTools": true,
+      "sameMessageRows": 24,
+      "messageRows": [
+        106,
+        112
+      ],
+      "commonMessageBytes": 14992,
+      "messageBytes": [
+        98631,
+        98822
+      ]
+    },
+    "after": {
+      "commonInstructionBytes": 754,
+      "instructionBytes": [
+        754,
+        754
+      ],
+      "sameInstructions": true,
+      "sameTools": true,
+      "sameMessageRows": 94,
+      "messageRows": [
+        94,
+        102
+      ],
+      "commonMessageBytes": 89459,
+      "messageBytes": [
+        89554,
+        94230
+      ]
+    },
+    "unit": "serialized protocol message rows and bytes"
+  },
+  "legacyAudit": {
+    "release": {
+      "commit": "e74619234fefd1af48e5943031042e8ce304f245",
+      "chatAutomaticHasBodyKey": false,
+      "responsesAutomaticHasBodyKey": true,
+      "chatFirstSystemChanged": true,
+      "subscription": {
+        "sameBodyKey": true,
+        "rootAffinityMatchesKey": true,
+        "threadMatchesScope": true,
+        "sameTurnSticky": true,
+        "newTurnClear": true,
+        "developerPrefixStable": true,
+        "store": false
+      },
+      "explicitGeminiReferenceSentWithOff": {
+        "cachedContent": false,
+        "cached_content": true
+      },
+      "decreasingCumulativeReads": {
+        "adapterReports": [
+          800,
+          100
+        ],
+        "consideredInvalid": false,
+        "finalRead": 100,
+        "displayRate": 0.1,
+        "desktopRate": 0.1,
+        "desktopCoverage": "complete"
+      },
+      "mixedCoverage": {
+        "requests": 3,
+        "comparable": 2,
+        "weightedRate": 0.4,
+        "costForHitMissAndOutput": null
+      },
+      "network": "synthetic transport",
+      "personalCredentials": false
+    },
+    "installed": {
+      "packageVersion": "0.1.18-rc5",
+      "chatAutomaticHasBodyKey": false,
+      "responsesAutomaticHasBodyKey": true,
+      "chatFirstSystemChanged": true,
+      "subscription": {
+        "sameBodyKey": true,
+        "rootAffinityMatchesKey": true,
+        "threadMatchesScope": true,
+        "sameTurnSticky": true,
+        "newTurnClear": true,
+        "developerPrefixStable": true,
+        "store": false
+      },
+      "explicitGeminiReferenceSentWithOff": {
+        "cachedContent": false,
+        "cached_content": false
+      },
+      "decreasingCumulativeReads": {
+        "adapterReports": [
+          800,
+          100
+        ],
+        "consideredInvalid": false,
+        "finalRead": 100,
+        "displayRate": 0.1,
+        "desktopRate": 0.1,
+        "desktopCoverage": "complete"
+      },
+      "mixedCoverage": {
+        "requests": 3,
+        "comparable": 2,
+        "weightedRate": 0.4,
+        "costForHitMissAndOutput": null
+      },
+      "network": "synthetic transport",
+      "personalCredentials": false
+    }
+  },
+  "neoPolicy": {
+    "decreasingCumulativeReads": "invalid attempt excluded from denominator",
+    "missing": "unknown",
+    "explicitZero": "measured"
+  },
+  "syntheticProtocolChecks": {
+    "routes": [
+      "chat",
+      "responses",
+      "messages",
+      "gemini",
+      "bedrock"
+    ],
+    "attempts": 10,
+    "comparable": 9,
+    "cacheRead": 5200,
+    "cacheWrite": 600,
+    "input": 9000,
+    "matchingDevPortableReceiptSha256": "f54f7d2978741de31851f0ec9c36ae8f2e3752fd5a5c2f13d91bb632e9c1ed31",
+    "personalSubscriptionUsed": false
+  },
+  "tests": {
+    "usageHistorySubscription": {
+      "files": 9,
+      "passed": 47,
+      "exit": 0
+    },
+    "contextAndBudget": {
+      "files": 4,
+      "passed": 16,
+      "exit": 0
+    },
+    "devProtocols": {
+      "files": 1,
+      "passed": 1,
+      "exit": 0
+    },
+    "portableProtocols": {
+      "files": 1,
+      "passed": 1,
+      "exit": 0
+    },
+    "independentTests": {
+      "files": 1,
+      "passed": 2,
+      "exit": 0
+    }
+  },
+  "typecheckExit": 0,
+  "boundaryViolations": 0,
+  "packages": {
+    "separatelyInstalled": 11,
+    "node": "24.22.3",
+    "npm": "11.19.1",
+    "tarballs": [
+      {
+        "name": "@ih-neo/commit-log-journal",
+        "version": "0.1.0-dev.0",
+        "sha256": "a2ae1e00d84a6497cb30a48cf69de468fa7e8551659daea31dd4d460ec2cc999"
+      },
+      {
+        "name": "@ih-neo/contracts",
+        "version": "0.1.0-dev.0",
+        "sha256": "9c27f76022c5735bb9aa4baacc4715f71a5180ea40b21858c222014e82e13b8e"
+      },
+      {
+        "name": "@ih-neo/core",
+        "version": "0.1.0-dev.0",
+        "sha256": "3d5999a5e626851e03e99d33d16ff4322ee544405cd783db289a192075a337f7"
+      },
+      {
+        "name": "@ih-neo/git-workspace",
+        "version": "0.1.0-dev.0",
+        "sha256": "26e741e7d5a50aed275ec7e71d9f9b43d7be0d9692829a77ffb56a248c061109"
+      },
+      {
+        "name": "@ih-neo/history-context",
+        "version": "0.1.0-dev.0",
+        "sha256": "0f45c9666ce7b1667030b7fe913d360b142ff9c89f0108389371815c354b20ce"
+      },
+      {
+        "name": "@ih-neo/ih-text-model",
+        "version": "0.1.0-dev.0",
+        "sha256": "f958916bc3b4e6e57a297eec9a85b7190ceb43d44f62f79cb8f0dd7da78be90f"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "version": "0.1.0-dev.0",
+        "sha256": "e9618eff87408396ee2d81c86234f5649273d31cf76c7d48ea69c3d87a7f0b58"
+      },
+      {
+        "name": "@ih-neo/model-usage",
+        "version": "0.1.0-dev.0",
+        "sha256": "6964cae927077eb7f927684edf45eff99ce5bd8c0613266f338a46412836d46b"
+      },
+      {
+        "name": "@ih-neo/package-host",
+        "version": "0.1.0-dev.0",
+        "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+      },
+      {
+        "name": "@ih-neo/proposal-verifier",
+        "version": "0.1.0-dev.0",
+        "sha256": "9428acf41501112c272e18758cd3ef9da13cee193b6de8e37ccdc23b51618215"
+      },
+      {
+        "name": "@ih-neo/workspace-tools",
+        "version": "0.1.0-dev.0",
+        "sha256": "c7a30c2c2530feabcc1fbca098f4bcd08a7f77b5491a07c61e55eaa5b79530cd"
+      }
+    ]
+  },
+  "portable": {
+    "source": {
+      "commit": "de56fdb84396b5913341c295d49e8e11b33b7173",
+      "dirty": false
+    },
+    "payloadSha256": "974932f1688dd88a3fceedf1c6d1c0bc43ceb43b6d673ca636910a4715c5cb5c",
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "rendererAssetSha256": {
+      "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+      "workbench.js": "d1e8653fccd4f143fa6579f08dc437b591975ca889254837e97e5fc4c4a7eb0f",
+      "workbench.css": "fe221a638abf5014211949c33c7aa55f8ab2cb3447fe5d161daa3cf9663eb76a",
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+      "source.json": "d0bdfb101da4c760f3763197e9a7fc946f548e3d39514b78654b709a6542a0d6"
+    },
+    "cliReload": {
+      "attempts": 6,
+      "cacheRead": 97280,
+      "input": 193692,
+      "coverage": 6
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "openai-compatible": ["off","low","medium","high","xhigh","max"],
+  "openai-responses": ["off","low","medium","high","xhigh","max"],
+  "anthropic-messages": ["off","low","medium","high","xhigh","max"],
+  "gemini": ["off","low","medium","high","xhigh","max"],
+  "bedrock": ["off","low","medium","high","xhigh","max"]
+}

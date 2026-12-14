@@ -1,0 +1,945 @@
+lockfileVersion: "9.0"
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+patchedDependencies:
+  chokidar@5.0.0:
+    hash: e2afb9471a8a2ae78f929484a87567d98dc48d48d873caa329ffcf14c5dc12f0
+    path: ../../baseline/patches/chokidar@5.0.0.patch
+importers:
+  .:
+    dependencies:
+      "@aws-sdk/client-bedrock-runtime":
+        specifier: 3.1123.0
+        version: 3.1123.0
+      chokidar:
+        specifier: 5.0.0
+        version: 5.0.0(patch_hash=e2afb9471a8a2ae78f929484a87567d98dc48d48d873caa329ffcf14c5dc12f0)
+      diff:
+        specifier: 9.0.0
+        version: 9.0.0
+      jose:
+        specifier: 6.2.10
+        version: 6.2.10
+      koffi:
+        specifier: 3.1.6
+        version: 3.1.6
+      sharp:
+        specifier: 0.35.5
+        version: 0.35.5(@types/node@24.13.3)
+      undici:
+        specifier: 7.29.1
+        version: 7.29.1
+    devDependencies:
+      "@types/node":
+        specifier: 24.13.3
+        version: 24.13.3
+packages:
+  "@aws-sdk/client-bedrock-runtime@3.1123.0":
+    resolution:
+      integrity: sha512-eXRTxNIhgZ2js/1f0j29uu9v5H8DIAzg0acjBdbehK9vFIu9Vv1WPGYXLijz2auN9dzLvKMcpWmrBJJ1DFrGEw==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/core@3.977.9":
+    resolution:
+      integrity: sha512-reqPFEQrZxDZpeGj4PFMepBeR5LGYHRqq/L0motTzgFkCRBA4rFdaVXDSLYyGHhxVz7sT2PDnPN9CluGSfgyJA==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-env@3.972.70":
+    resolution:
+      integrity: sha512-H404B7dJl2mCrBqahDEYsanB0xhdDp6tXnXcTUnXmmpy2Q3J0Ho0bUajZ2jr/RdwzCyS59Gi8xXIFwPLGBl6Uw==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-http@3.972.72":
+    resolution:
+      integrity: sha512-X98zYOrVOeuosCX+6ktf29FC2N2GHPLia7qv6mzPzTc+RPAuHWCDS++Z6JK7eGYqb/v6uaW7bAXaOvDBfol+0w==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-ini@3.973.15":
+    resolution:
+      integrity: sha512-Rykg6s5ceBuynMOGWgoowO4N+27JfnqXAnVaSunZl0hOO1XodSrxGNz6sCEbnmS0lAfQZDKyb3fbr46gSuv6Sg==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-login@3.972.77":
+    resolution:
+      integrity: sha512-Jb59xfEISoN5mmbnA+HYqdtrSX3CgCtJoof+V5D8/TgUI56W63GEEd5Y58WijU3Ou6+WEgaLD1feVzaRXV5IDQ==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-node@3.972.82":
+    resolution:
+      integrity: sha512-znDkEOGXB8W3kG1LJUKP3foBZY/9qLM0eil/DxWXSp37XsdsRLQHE/d/OaCGGVgKpA6znR38h/+INk8do1FjiA==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-process@3.972.70":
+    resolution:
+      integrity: sha512-2ry03fGRJr4sV3jI+ocjj5JqALnFD6ymM5KiNCDZMvq8bX2GSbE0vji4aM43TVCl2nXqqLRZaUxdq/KeWRAY4Q==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-sso@3.973.14":
+    resolution:
+      integrity: sha512-jkhg/8ocAAoc0RFyLMhCw+/zZh7gystQgd4F4hznNa8P4Cc501PQmxd+jGLiMHodPJ+7Zv/3znM62gZojyasmA==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/credential-provider-web-identity@3.972.76":
+    resolution:
+      integrity: sha512-d3AGyVu759PGr35mEB2s22xxlNEA5rpdxtSPJthfPFJvoQ8dt357iVPECqWfUxXp1toJAvKmbtcIYVGigaGsCA==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/eventstream-handler-node@3.972.34":
+    resolution:
+      integrity: sha512-cTeVzpu1xEAkryTZBYhGwnQ6gOGyp8ZYZvmn0Sg/nI/ABmy/CRHHxPDJDUi9PxwxUtGGaatvfRUB3FCgT/rSWw==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/middleware-eventstream@3.972.29":
+    resolution:
+      integrity: sha512-dlRzHCgyB8W6hLuDC5pcT5q+ziPt00n4QGgGBE17ucLVU4zMa6lsbuUdQ2Pm75Z5VA8GF+R/+SgrRcaTdIzSIQ==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/middleware-websocket@3.972.52":
+    resolution:
+      integrity: sha512-vsPPM+nMbKJlUCFU+eoGZbdxdxDIAX9LbpjSXaR5Ufpmqgp8TdYQnoExhLu4T3umW/JIIPny1ydbhWidZZYokQ==
+    engines:
+      node: ">= 14.0.0"
+  "@aws-sdk/nested-clients@3.997.44":
+    resolution:
+      integrity: sha512-NhEgryjlBF9w38ZXqGymQV28IhkYa1mKhlbYnqIis57AYwWGVYfUPgg/qC2rLRqOUfblxx++irvju10kVTa8Vw==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/signature-v4-multi-region@3.996.46":
+    resolution:
+      integrity: sha512-L+2xZTye/2T96f3lwCws0Zw6GG2JHZW9e8FpVgGBeeExSKyeoZ6CWRpBml/7DNiK/O26jrgPM9F+Ay8VkgzUWQ==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/token-providers@3.1116.0":
+    resolution:
+      integrity: sha512-ygIivKqh8aHzNkucOCXHyIBgBpLPfrSI0mCqXF+vLBsPTUKqj0VSqAY0GFPe7lQl4HntjOcQ+KSyS7oUV2C54Q==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/token-providers@3.1123.0":
+    resolution:
+      integrity: sha512-Boa6K6YuxMcoIIW9HyPvPeMH/5A7VMNSEGk7d/iLYoyb8k0TtcTZ4jKdAJ3k5T9e5hjopmwtS6tbYQEOtc+VvA==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/types@3.974.5":
+    resolution:
+      integrity: sha512-LkwLL2BLbC6wNNm4JaH9mbEqBMdOZCct6VAYqhdN4U1xrWM+fUJQEfbHwQgDypapOWTRtlk25akb5afM0P8CIQ==
+    engines:
+      node: ">=20.0.0"
+  "@aws-sdk/xml-builder@3.972.40":
+    resolution:
+      integrity: sha512-wlFmCIGUlwF4zx/kncw+bmxTQh1HeSJq4mYV/V5cZUSJadDP3kXvGW8Rn21cimj/7y9ju+47oYWXi97vF7czaA==
+    engines:
+      node: ">=20.0.0"
+  "@aws/lambda-invoke-store@0.3.0":
+    resolution:
+      integrity: sha512-sl4Bm6yiMNYrZKkqqDFWN0UfnWhlS8ivKxrYl+6t0gCLrqr8y3B2IqZZbFRkfaVVp7C/baApyh71P+LeE1A2sQ==
+    engines:
+      node: ">=18.0.0"
+  "@emnapi/runtime@1.11.3":
+    resolution:
+      integrity: sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==
+  "@img/colour@1.1.0":
+    resolution:
+      integrity: sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==
+    engines:
+      node: ">=18"
+  "@img/sharp-darwin-arm64@0.35.5":
+    resolution:
+      integrity: sha512-QRUlFQ0WxvdWyqqG/WtI3iupfD5rBzmCHXSdPsY91sAtVtTo7Q4cb6zOccZ3gqEqkr0f1As1ehLqmEpDsRf+lg==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - arm64
+    os:
+      - darwin
+  "@img/sharp-darwin-x64@0.35.5":
+    resolution:
+      integrity: sha512-+BR255RhDlpygUpOc/Jdt1nT6DQ3XG/ERo5wbcdOf5Q320dKtPCKPLR1LJs9VGXRaMa8l1uUa0tkCNOXiAxZUw==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - x64
+    os:
+      - darwin
+  "@img/sharp-freebsd-wasm32@0.35.5":
+    resolution:
+      integrity: sha512-Y/z91nEZ4uIBX5X3nfTovjU9lHNKFYbL2lpHCLVNmXQK03VIZvXBBt0KxbPGp2SdGSF+2mQU4e+hQaWOt86iAw==
+    engines:
+      node: ">=20.9.0"
+    os:
+      - freebsd
+  "@img/sharp-libvips-darwin-arm64@1.3.4":
+    resolution:
+      integrity: sha512-5R89nBYiRdUlSWJxPhO+GVtaXzXSxKnRu/xqMn3KTA3L9EB9Oy/P+Nn2f2vlhPuUdy/Zusb2DarbyTpGCfEDuw==
+    cpu:
+      - arm64
+    os:
+      - darwin
+  "@img/sharp-libvips-darwin-x64@1.3.4":
+    resolution:
+      integrity: sha512-iR2OKH80yi0U+dUplyh3/xdpFvps6YkCwsXenIJxqxR1v9o+xtKTGbS9H7cps+2Vxjc8B1j96p75NmTGjIhtpQ==
+    cpu:
+      - x64
+    os:
+      - darwin
+  "@img/sharp-libvips-linux-arm64@1.3.4":
+    resolution:
+      integrity: sha512-Y3dgX/6lE2QhQb+Gxy0WZxfg9MEm/JBjamZpS2IklP7xIQoKN4hzAm7KcMVGtaVDt3neE9OKBC7vAfonA/Lr1A==
+    cpu:
+      - arm64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-libvips-linux-arm@1.3.4":
+    resolution:
+      integrity: sha512-LmRtTsOHuvM2+wlO2Db37dx5MiZhB0FvSunciw48YjdOkZz9KAiRbm8ujeMOA1INqmei5NapFxYEK1D1ZSidmw==
+    cpu:
+      - arm
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-libvips-linux-ppc64@1.3.4":
+    resolution:
+      integrity: sha512-Le6boB8Tai0Nis+gIxIpKx68UDVVIqdR8Tin5Yf1z2LJJQLDJvCDRqRu+jC2qCoD+eIomonmOwB4smBRxfVpYQ==
+    cpu:
+      - ppc64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-libvips-linux-riscv64@1.3.4":
+    resolution:
+      integrity: sha512-aHkkIEHPRdQEegJN20MLmGtxYD9R2wQr3Cwpddnu5+YKMt6Uzax7S9h5gpZTo8wyrGuZSlfQ63OevL5mTyOC7Q==
+    cpu:
+      - riscv64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-libvips-linux-s390x@1.3.4":
+    resolution:
+      integrity: sha512-ra/mB6MikESDUO7Yg+Mi95bFBb9GsObURuhnOv3OqknjGe9sZrG8tCe9q0xSIGrtLgvgw0gKnFWcK4blSgQOuQ==
+    cpu:
+      - s390x
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-libvips-linux-x64@1.3.4":
+    resolution:
+      integrity: sha512-GJ//SSXbnwSDes02umB3nDJLFcQzw8a18V8fyhqr6tV515tOEMdImjjxj1AoafMRz56F3PHgftnj1QEKSU1zkw==
+    cpu:
+      - x64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-libvips-linuxmusl-arm64@1.3.4":
+    resolution:
+      integrity: sha512-hvulFwtjUcagsis6BBxHwGFwWoNZjgYmULGVrZcyfNbjA8hKILbRxGg15/7w5HDyXHXUos/j6baAWqnCyQ2DWA==
+    cpu:
+      - arm64
+    os:
+      - linux
+    libc:
+      - musl
+  "@img/sharp-libvips-linuxmusl-x64@1.3.4":
+    resolution:
+      integrity: sha512-6zXKeE/p39I1AmA3cJG35eyBGNqNddLnUXjhwBnsGjFPWqf5VKkDBEqaEkPDoTEtkxwi2vv8Tcr2mDyP4So7Fg==
+    cpu:
+      - x64
+    os:
+      - linux
+    libc:
+      - musl
+  "@img/sharp-linux-arm64@0.35.5":
+    resolution:
+      integrity: sha512-LYVx5JTsOM2CBzmxreh+nl64/3H6Xb09iSLknqH47z2T2DFFxDeFLP5y4dJwe6H7uGQlHPyEEtIqyo3DYsRwdQ==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - arm64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-linux-arm@0.35.5":
+    resolution:
+      integrity: sha512-LEaXK2WdXVK5ykcw0buWyPMsmLLL2vpHLD6yrNSW+JGEL3BZPA4tpKN6iaMc4AxTTAoaX/sU1rOL51lcIz48ZQ==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - arm
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-linux-ppc64@0.35.5":
+    resolution:
+      integrity: sha512-QVxAAq8evVRI9ia2vqgwrmWucn5Dfv+JdWzj75pD8omHLPSP7f8p20O8jxzjCcuCEQEOtYOZUmX1hkiZ0kdevA==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - ppc64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-linux-riscv64@0.35.5":
+    resolution:
+      integrity: sha512-LtdreXguaavKODPIfzJ4kffx7UNt1omwtK0rch4EBbbSTXPnxWmYSayXdLJw0fJzQ97kHt1gL/yh4tvU+nCyRQ==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - riscv64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-linux-s390x@0.35.5":
+    resolution:
+      integrity: sha512-UZasTOFiYzotTsGOCu42BfUzP6Tu6Do/947iRm1RsLKvlllxwGcn4RN27LibGWceix4Y+Pmw3jsnTcCQIgWjqA==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - s390x
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-linux-x64@0.35.5":
+    resolution:
+      integrity: sha512-SxFtLTeJInhAA9Q836kux2vZNeOBQEx658qvbboZScr0wIARym3IcGmW7KpVD5sbVg0Ojy+udFQdayYIZyoNog==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - x64
+    os:
+      - linux
+    libc:
+      - glibc
+  "@img/sharp-linuxmusl-arm64@0.35.5":
+    resolution:
+      integrity: sha512-9HbMclmI1zlNkFRs3z9/eBtDjfD0sGlrX1z6b1qwmiFY5ElDLh4BC0LPBdVp7z1DXFiKlIcznf+ZlsuZzLxQqg==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - arm64
+    os:
+      - linux
+    libc:
+      - musl
+  "@img/sharp-linuxmusl-x64@0.35.5":
+    resolution:
+      integrity: sha512-4KOphqB035HrVdqLZfCgMzzERrQkkzOwRhl4OAkRO1YCldbaFjySXMaK534Mo0V+LndnlJk+sbUyLeU0ULyD1A==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - x64
+    os:
+      - linux
+    libc:
+      - musl
+  "@img/sharp-wasm32@0.35.5":
+    resolution:
+      integrity: sha512-Ptsga1su4tQx+LLF1ECS9U6nz5kmrXKo6XVbtR48Ke3ZRxxgaWBu7IDtEe1quo8hiupwm6WFqxVlXaSf7IINGQ==
+    engines:
+      node: ">=20.9.0"
+  "@img/sharp-webcontainers-wasm32@0.35.5":
+    resolution:
+      integrity: sha512-hfhF/FmoQyTUkA0bIKFOtw536BQSeBMe6BF6QyWlrPxT754+TFLaZ7sKKTfvvM0yJgKgaYTwnFCIZ/GuDw5SUA==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - wasm32
+  "@img/sharp-win32-arm64@0.35.5":
+    resolution:
+      integrity: sha512-X4t7g+7ZA5DKblCBEXGjUqqemj4vczING/5viFwAL8h4N3qYeyjwdCvRLHi4EdOUI+2Z7UFlp1VM+p/AuEtm6Q==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - arm64
+    os:
+      - win32
+  "@img/sharp-win32-ia32@0.35.5":
+    resolution:
+      integrity: sha512-5Zm82LoBc43nhwNybZlG7Y1KO//Zhsn306fQl29ZOuStHLGTo3BWL83q3cznX0poxSAMuYL1On/BHBxkBeKr6A==
+    engines:
+      node: ^20.9.0
+    cpu:
+      - ia32
+    os:
+      - win32
+  "@img/sharp-win32-x64@0.35.5":
+    resolution:
+      integrity: sha512-x76eH0vEiHlcMQu8Y8IenntaACtddpT6W0wmXtWrnKcnKI7ME5DdgqhAD6SEWOEl1v2zDvkZDhFA9KnURwpfqg==
+    engines:
+      node: ">=20.9.0"
+    cpu:
+      - x64
+    os:
+      - win32
+  "@koromix/koffi-darwin-arm64@3.1.6":
+    resolution:
+      integrity: sha512-8FHyXGCZN7/iQf4f7W5BRysmtdlAFvSx6FpmX4u6wmkZiX/2e9hIRdGLiZYlHGudlcA18UmXB/cMiyhJ7fJkzA==
+    cpu:
+      - arm64
+    os:
+      - darwin
+  "@koromix/koffi-darwin-x64@3.1.6":
+    resolution:
+      integrity: sha512-uzx/jqFQuSHqgg1zaRidTBTCfj8Y9M0SDTO8HeoI9s9fJhiJ1mbB9TTwJO5c2hiMnuWg2m1byczC8BaIH6cG/w==
+    cpu:
+      - x64
+    os:
+      - darwin
+  "@koromix/koffi-freebsd-arm64@3.1.6":
+    resolution:
+      integrity: sha512-PjpTVrsCK5YTtixOw7VsseYXJOyoY6k0qBt+bf0T9h3wyV06y73rALsorFDDEoYpLUBZO7R6EIMs6CpUrEkNTQ==
+    cpu:
+      - arm64
+    os:
+      - freebsd
+  "@koromix/koffi-freebsd-ia32@3.1.6":
+    resolution:
+      integrity: sha512-ETYwL820HtFwYoOVzgyvmFmzTHRo9DJtGYTxa5Nb7ajaa5ldCum0jbmUJ3PMECxFTLxD5Q6PYZ8Xbp101bGeSg==
+    cpu:
+      - ia32
+    os:
+      - freebsd
+  "@koromix/koffi-freebsd-x64@3.1.6":
+    resolution:
+      integrity: sha512-BkqxkNXhAAT9toU2stvLwx1iKHPDx7h08NCICyBbjYEXkCAEr84igTkpE5V3XJ9xZZ2gKll7VvdhxorHtHUqZw==
+    cpu:
+      - x64
+    os:
+      - freebsd
+  "@koromix/koffi-linux-arm64@3.1.6":
+    resolution:
+      integrity: sha512-cM4XPm9ljbCrcPgXjzFYjDNxDUvvuR7TCYaEoo1AKjwZT/vmWhu2xN3pomfbsHh6aVn80SFA3enufQnaETW1rQ==
+    cpu:
+      - arm64
+    os:
+      - linux
+  "@koromix/koffi-linux-ia32@3.1.6":
+    resolution:
+      integrity: sha512-l1SVTpO10iaQt8slbowJpzK4fbwQZ7ufj9tmCyAcIwWUpyAbPS83mJMctU72If6N9/gCS2wuRqwnYB2uPLLhLg==
+    cpu:
+      - ia32
+    os:
+      - linux
+  "@koromix/koffi-linux-loong64@3.1.6":
+    resolution:
+      integrity: sha512-KpTJpMSbIdCVFU26ynt0xy4x15h+y6AwPJxj2+iVxJhCzJf4oisCPc0YH2VnutuLV2nVzSrFm7sL/WSOqPgkXw==
+    cpu:
+      - loong64
+    os:
+      - linux
+  "@koromix/koffi-linux-riscv64@3.1.6":
+    resolution:
+      integrity: sha512-YdFNpsywnXiYOYQlDAatf7TJLnspbGXdmfwIZhf82kbKSflYUsq4tI6NmoUOzM89oIWDGpYqd4Hz3xL7tsyXsw==
+    cpu:
+      - riscv64
+    os:
+      - linux
+  "@koromix/koffi-linux-x64@3.1.6":
+    resolution:
+      integrity: sha512-Xx5mpr9VcaMCXfvbqIiLIWIL9Iuu6F4r3iMXg7+zZCqYUFZPFwJgiDQBLxctHv2OYgIfAoaaHMW0GC1cJkHfbA==
+    cpu:
+      - x64
+    os:
+      - linux
+  "@koromix/koffi-openbsd-ia32@3.1.6":
+    resolution:
+      integrity: sha512-39Np4QTxhTlTT6RRveIeP+TnbzrwuDJ0UMyHxEZ+oGtzmb9GqWhl9T1oyehG6v/O+c4BffafG2NwLkCZ7tDKWw==
+    cpu:
+      - ia32
+    os:
+      - openbsd
+  "@koromix/koffi-openbsd-x64@3.1.6":
+    resolution:
+      integrity: sha512-3EynGn3ycQRqaMWGmUJ0tdtuQdStByqSy/tJ0ZGKWizbMGdFAE73YpgLsyd8BDvwnKWytVG/OLNb5nDHpfd9Dg==
+    cpu:
+      - x64
+    os:
+      - openbsd
+  "@koromix/koffi-win32-arm64@3.1.6":
+    resolution:
+      integrity: sha512-27FdPPRtT4xbO9bsd2OZa95M5YQ7bcJ8QjCRO57UUMI21REfkDegjqKwqo/CFlugxXlJf5IYtG2rq4BEYIrvxg==
+    cpu:
+      - arm64
+    os:
+      - win32
+  "@koromix/koffi-win32-ia32@3.1.6":
+    resolution:
+      integrity: sha512-5mVelLKVDup4eoxZOpCzCyMPxoctsg+Qe4J9O5BP4KbBEdqoOEqaNEBBRgNzXcdr2g+GGfmIUo+oVR1NvIdiJw==
+    cpu:
+      - ia32
+    os:
+      - win32
+  "@koromix/koffi-win32-x64@3.1.6":
+    resolution:
+      integrity: sha512-lPKjAaHz0aoiZXT/wDVqH+joR5y3lCZj1s9Bk5qx/DGRq+0MK8Ib8VoqiBOrJ69NG5AsJSvn0tQDcSqfRgLmBQ==
+    cpu:
+      - x64
+    os:
+      - win32
+  "@smithy/core@3.33.3":
+    resolution:
+      integrity: sha512-CsOeKq/9kA3y6VJHt+/+VTCtBaxJ4OTFpgrjIUhPpDIKxBci1k2bJaQASF2h/ELWrulGp+t97DZ0mevfAD8idg==
+    engines:
+      node: ">=18.0.0"
+  "@smithy/credential-provider-imds@4.5.2":
+    resolution:
+      integrity: sha512-A9uSdn72ozbRUSit0eib0TW7nXuNPlaeM0zcGkJ+nE6tFcSDbnmtwoxbTCFBukVQcszDAyvsd7+rTduPTXpygg==
+    engines:
+      node: ">=18.0.0"
+  "@smithy/fetch-http-handler@5.7.2":
+    resolution:
+      integrity: sha512-nZyWTmSpJEXl6VtWVMBJve/7x12DZu6sIX1z1a+ZMaHlQQRs9Zpu6NbTe/gmxYXVRpkjxyDYpZ5gx2IM6f/Wkw==
+    engines:
+      node: ">=18.0.0"
+  "@smithy/node-http-handler@4.12.0":
+    resolution:
+      integrity: sha512-0mq1pHadfyXCYCqm2cNpbjNIT+fbaUpNxewZb/YNr2L0IrEVMOb8gM/Fl4K6XvHCW3uSNDFwPl/+iKm0bx9jYg==
+    engines:
+      node: ">=18.0.0"
+    deprecated: Depreacted due to a memory leak issue https://github.com/smithy-lang/smithy-typescript/issues/2258
+  "@smithy/signature-v4@5.7.3":
+    resolution:
+      integrity: sha512-7ImGm+FkHRLcBaRttIAMZ6bzJZWb2cJGoYjq46F2UjycujWzrL9GEN9h4w7eQyXJYnltrUhxbbieBAIRrdqpow==
+    engines:
+      node: ">=18.0.0"
+  "@smithy/types@4.17.2":
+    resolution:
+      integrity: sha512-FOKpVZob9MPTn2znRzGrnsMHv7BOsKVw3XiP/cOyYLDVZ9qKp4nifIiSCuUU/fIj5Vu0UOAxCFr+qRAtG0NUkA==
+    engines:
+      node: ">=18.0.0"
+  "@types/node@24.13.3":
+    resolution:
+      integrity: sha512-Dh8vAsV36ig5wa9OX4pXvMc9D3Veibfw2wix0CUwYODLD8nkj9UsLjASr49nPg+2eKzxhBV+v7L8pXvT4e639Q==
+  bowser@2.14.1:
+    resolution:
+      integrity: sha512-tzPjzCxygAKWFOJP011oxFHs57HzIhOEracIgAePE4pqB3LikALKnSzUyU4MGs9/iCEUuHlAJTjTc5M+u7YEGg==
+  chokidar@5.0.0:
+    resolution:
+      integrity: sha512-TQMmc3w+5AxjpL8iIiwebF73dRDF4fBIieAqGn9RGCWaEVwQ6Fb2cGe31Yns0RRIzii5goJ1Y7xbMwo1TxMplw==
+    engines:
+      node: ">= 20.19.0"
+  detect-libc@2.1.2:
+    resolution:
+      integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==
+    engines:
+      node: ">=8"
+  diff@9.0.0:
+    resolution:
+      integrity: sha512-svtcdpS8CgJyqAjEQIXdb3OjhFVVYjzGAPO8WGCmRbrml64SPw/jJD4GoE98aR7r25A0XcgrK3F02yw9R/vhQw==
+    engines:
+      node: ">=0.3.1"
+  jose@6.2.10:
+    resolution:
+      integrity: sha512-iiW7J9qRFlGxvCOIBDBDxFePQSn7ZMAnrYGhrrOo6siO/MIqwfyilLR27pkfDgUk+raLuzADS8A3S/KLBisc0g==
+  koffi@3.1.6:
+    resolution:
+      integrity: sha512-ln60chEb3o7Du1ayjwl6BFiNN1wZK+3cTM2wWGiHLEzCY/FdTIN1ER5VWDwHq7J/j4tSnnrHaH5ABS1EO6+6ag==
+  readdirp@5.1.1:
+    resolution:
+      integrity: sha512-Kko+Y5XQ6fM+Ce3dq3m9YGxnacYZYl9cA1wZjaF3Vbry2L3i1qVg8+CAgNPsXRArPMUMCaOR7oa9Nqntc43JKA==
+    engines:
+      node: ">= 20.19.0"
+  semver@7.8.5:
+    resolution:
+      integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==
+    engines:
+      node: ">=10"
+    hasBin: true
+  sharp@0.35.5:
+    resolution:
+      integrity: sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g==
+    engines:
+      node: ">=20.9.0"
+    peerDependencies:
+      "@types/node": "*"
+    peerDependenciesMeta:
+      "@types/node":
+        optional: true
+  tslib@2.8.1:
+    resolution:
+      integrity: sha512-oJFu94HQb+KVduSUQL7wnpmqnfmLsOA/nAh6b6EH0wCEoK0/mPeXU6c3wKDV83MkOuHPRHtSXKKU99IBazS/2w==
+  undici-types@7.18.2:
+    resolution:
+      integrity: sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w==
+  undici@7.29.1:
+    resolution:
+      integrity: sha512-RYONW2MeafgYlkVOKYKkA/Ag7BmXqgIWCa8t1m0JcxrQg9pI9lEqRhAOruOBCbAohOa/gkCF+iPi9hrgvTzu6Q==
+    engines:
+      node: ">=20.18.1"
+snapshots:
+  "@aws-sdk/client-bedrock-runtime@3.1123.0":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/credential-provider-node": 3.972.82
+      "@aws-sdk/eventstream-handler-node": 3.972.34
+      "@aws-sdk/middleware-eventstream": 3.972.29
+      "@aws-sdk/middleware-websocket": 3.972.52
+      "@aws-sdk/token-providers": 3.1123.0
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/fetch-http-handler": 5.7.2
+      "@smithy/node-http-handler": 4.12.0
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/core@3.977.9":
+    dependencies:
+      "@aws-sdk/types": 3.974.5
+      "@aws-sdk/xml-builder": 3.972.40
+      "@aws/lambda-invoke-store": 0.3.0
+      "@smithy/core": 3.33.3
+      "@smithy/signature-v4": 5.7.3
+      "@smithy/types": 4.17.2
+      bowser: 2.14.1
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-env@3.972.70":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-http@3.972.72":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/fetch-http-handler": 5.7.2
+      "@smithy/node-http-handler": 4.12.0
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-ini@3.973.15":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/credential-provider-env": 3.972.70
+      "@aws-sdk/credential-provider-http": 3.972.72
+      "@aws-sdk/credential-provider-login": 3.972.77
+      "@aws-sdk/credential-provider-process": 3.972.70
+      "@aws-sdk/credential-provider-sso": 3.973.14
+      "@aws-sdk/credential-provider-web-identity": 3.972.76
+      "@aws-sdk/nested-clients": 3.997.44
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/credential-provider-imds": 4.5.2
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-login@3.972.77":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/nested-clients": 3.997.44
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-node@3.972.82":
+    dependencies:
+      "@aws-sdk/credential-provider-env": 3.972.70
+      "@aws-sdk/credential-provider-http": 3.972.72
+      "@aws-sdk/credential-provider-ini": 3.973.15
+      "@aws-sdk/credential-provider-process": 3.972.70
+      "@aws-sdk/credential-provider-sso": 3.973.14
+      "@aws-sdk/credential-provider-web-identity": 3.972.76
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/credential-provider-imds": 4.5.2
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-process@3.972.70":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-sso@3.973.14":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/nested-clients": 3.997.44
+      "@aws-sdk/token-providers": 3.1116.0
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/credential-provider-web-identity@3.972.76":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/nested-clients": 3.997.44
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/eventstream-handler-node@3.972.34":
+    dependencies:
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/middleware-eventstream@3.972.29":
+    dependencies:
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/middleware-websocket@3.972.52":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/fetch-http-handler": 5.7.2
+      "@smithy/signature-v4": 5.7.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/nested-clients@3.997.44":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/signature-v4-multi-region": 3.996.46
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/fetch-http-handler": 5.7.2
+      "@smithy/node-http-handler": 4.12.0
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/signature-v4-multi-region@3.996.46":
+    dependencies:
+      "@aws-sdk/types": 3.974.5
+      "@smithy/signature-v4": 5.7.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/token-providers@3.1116.0":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/nested-clients": 3.997.44
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/token-providers@3.1123.0":
+    dependencies:
+      "@aws-sdk/core": 3.977.9
+      "@aws-sdk/nested-clients": 3.997.44
+      "@aws-sdk/types": 3.974.5
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/types@3.974.5":
+    dependencies:
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws-sdk/xml-builder@3.972.40":
+    dependencies:
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@aws/lambda-invoke-store@0.3.0": {}
+  "@emnapi/runtime@1.11.3":
+    dependencies:
+      tslib: 2.8.1
+    optional: true
+  "@img/colour@1.1.0": {}
+  "@img/sharp-darwin-arm64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-darwin-arm64": 1.3.4
+    optional: true
+  "@img/sharp-darwin-x64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-darwin-x64": 1.3.4
+    optional: true
+  "@img/sharp-freebsd-wasm32@0.35.5":
+    dependencies:
+      "@img/sharp-wasm32": 0.35.5
+    optional: true
+  "@img/sharp-libvips-darwin-arm64@1.3.4":
+    optional: true
+  "@img/sharp-libvips-darwin-x64@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linux-arm64@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linux-arm@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linux-ppc64@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linux-riscv64@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linux-s390x@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linux-x64@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linuxmusl-arm64@1.3.4":
+    optional: true
+  "@img/sharp-libvips-linuxmusl-x64@1.3.4":
+    optional: true
+  "@img/sharp-linux-arm64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linux-arm64": 1.3.4
+    optional: true
+  "@img/sharp-linux-arm@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linux-arm": 1.3.4
+    optional: true
+  "@img/sharp-linux-ppc64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linux-ppc64": 1.3.4
+    optional: true
+  "@img/sharp-linux-riscv64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linux-riscv64": 1.3.4
+    optional: true
+  "@img/sharp-linux-s390x@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linux-s390x": 1.3.4
+    optional: true
+  "@img/sharp-linux-x64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linux-x64": 1.3.4
+    optional: true
+  "@img/sharp-linuxmusl-arm64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linuxmusl-arm64": 1.3.4
+    optional: true
+  "@img/sharp-linuxmusl-x64@0.35.5":
+    optionalDependencies:
+      "@img/sharp-libvips-linuxmusl-x64": 1.3.4
+    optional: true
+  "@img/sharp-wasm32@0.35.5":
+    dependencies:
+      "@emnapi/runtime": 1.11.3
+    optional: true
+  "@img/sharp-webcontainers-wasm32@0.35.5":
+    dependencies:
+      "@img/sharp-wasm32": 0.35.5
+    optional: true
+  "@img/sharp-win32-arm64@0.35.5":
+    optional: true
+  "@img/sharp-win32-ia32@0.35.5":
+    optional: true
+  "@img/sharp-win32-x64@0.35.5":
+    optional: true
+  "@koromix/koffi-darwin-arm64@3.1.6":
+    optional: true
+  "@koromix/koffi-darwin-x64@3.1.6":
+    optional: true
+  "@koromix/koffi-freebsd-arm64@3.1.6":
+    optional: true
+  "@koromix/koffi-freebsd-ia32@3.1.6":
+    optional: true
+  "@koromix/koffi-freebsd-x64@3.1.6":
+    optional: true
+  "@koromix/koffi-linux-arm64@3.1.6":
+    optional: true
+  "@koromix/koffi-linux-ia32@3.1.6":
+    optional: true
+  "@koromix/koffi-linux-loong64@3.1.6":
+    optional: true
+  "@koromix/koffi-linux-riscv64@3.1.6":
+    optional: true
+  "@koromix/koffi-linux-x64@3.1.6":
+    optional: true
+  "@koromix/koffi-openbsd-ia32@3.1.6":
+    optional: true
+  "@koromix/koffi-openbsd-x64@3.1.6":
+    optional: true
+  "@koromix/koffi-win32-arm64@3.1.6":
+    optional: true
+  "@koromix/koffi-win32-ia32@3.1.6":
+    optional: true
+  "@koromix/koffi-win32-x64@3.1.6":
+    optional: true
+  "@smithy/core@3.33.3":
+    dependencies:
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@smithy/credential-provider-imds@4.5.2":
+    dependencies:
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@smithy/fetch-http-handler@5.7.2":
+    dependencies:
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@smithy/node-http-handler@4.12.0":
+    dependencies:
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@smithy/signature-v4@5.7.3":
+    dependencies:
+      "@smithy/core": 3.33.3
+      "@smithy/types": 4.17.2
+      tslib: 2.8.1
+  "@smithy/types@4.17.2":
+    dependencies:
+      tslib: 2.8.1
+  "@types/node@24.13.3":
+    dependencies:
+      undici-types: 7.18.2
+  bowser@2.14.1: {}
+  chokidar@5.0.0(patch_hash=e2afb9471a8a2ae78f929484a87567d98dc48d48d873caa329ffcf14c5dc12f0):
+    dependencies:
+      readdirp: 5.1.1
+  detect-libc@2.1.2: {}
+  diff@9.0.0: {}
+  jose@6.2.10: {}
+  koffi@3.1.6:
+    optionalDependencies:
+      "@koromix/koffi-darwin-arm64": 3.1.6
+      "@koromix/koffi-darwin-x64": 3.1.6
+      "@koromix/koffi-freebsd-arm64": 3.1.6
+      "@koromix/koffi-freebsd-ia32": 3.1.6
+      "@koromix/koffi-freebsd-x64": 3.1.6
+      "@koromix/koffi-linux-arm64": 3.1.6
+      "@koromix/koffi-linux-ia32": 3.1.6
+      "@koromix/koffi-linux-loong64": 3.1.6
+      "@koromix/koffi-linux-riscv64": 3.1.6
+      "@koromix/koffi-linux-x64": 3.1.6
+      "@koromix/koffi-openbsd-ia32": 3.1.6
+      "@koromix/koffi-openbsd-x64": 3.1.6
+      "@koromix/koffi-win32-arm64": 3.1.6
+      "@koromix/koffi-win32-ia32": 3.1.6
+      "@koromix/koffi-win32-x64": 3.1.6
+  readdirp@5.1.1: {}
+  semver@7.8.5: {}
+  sharp@0.35.5(@types/node@24.13.3):
+    dependencies:
+      "@img/colour": 1.1.0
+      detect-libc: 2.1.2
+      semver: 7.8.5
+    optionalDependencies:
+      "@img/sharp-darwin-arm64": 0.35.5
+      "@img/sharp-darwin-x64": 0.35.5
+      "@img/sharp-freebsd-wasm32": 0.35.5
+      "@img/sharp-libvips-darwin-arm64": 1.3.4
+      "@img/sharp-libvips-darwin-x64": 1.3.4
+      "@img/sharp-libvips-linux-arm": 1.3.4
+      "@img/sharp-libvips-linux-arm64": 1.3.4
+      "@img/sharp-libvips-linux-ppc64": 1.3.4
+      "@img/sharp-libvips-linux-riscv64": 1.3.4
+      "@img/sharp-libvips-linux-s390x": 1.3.4
+      "@img/sharp-libvips-linux-x64": 1.3.4
+      "@img/sharp-libvips-linuxmusl-arm64": 1.3.4
+      "@img/sharp-libvips-linuxmusl-x64": 1.3.4
+      "@img/sharp-linux-arm": 0.35.5
+      "@img/sharp-linux-arm64": 0.35.5
+      "@img/sharp-linux-ppc64": 0.35.5
+      "@img/sharp-linux-riscv64": 0.35.5
+      "@img/sharp-linux-s390x": 0.35.5
+      "@img/sharp-linux-x64": 0.35.5
+      "@img/sharp-linuxmusl-arm64": 0.35.5
+      "@img/sharp-linuxmusl-x64": 0.35.5
+      "@img/sharp-webcontainers-wasm32": 0.35.5
+      "@img/sharp-win32-arm64": 0.35.5
+      "@img/sharp-win32-ia32": 0.35.5
+      "@img/sharp-win32-x64": 0.35.5
+      "@types/node": 24.13.3
+  tslib@2.8.1: {}
+  undici-types@7.18.2: {}
+  undici@7.29.1: {}

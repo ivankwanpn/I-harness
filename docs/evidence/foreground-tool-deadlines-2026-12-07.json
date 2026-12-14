@@ -1,0 +1,127 @@
+{
+  "date": "2026-12-07",
+  "product": "f439b3144ad19a0792271e906309c47f860e6f6b",
+  "previous": "f860f86603ef57c5e939625273f6efc0316587d0",
+  "portable": {
+    "files": 3027,
+    "bytes": 545991987,
+    "sha256": "658df6f69487f1670121b61ae08cc30f095590b18cfefaaff10b628ce0553af3",
+    "electron": "44.11.5",
+    "node": "24.22.3",
+    "rendererMatchesDev": true
+  },
+  "references": [
+    {
+      "project": "dsh",
+      "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8"
+    },
+    {
+      "project": "zcode",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    },
+    {
+      "project": "pi",
+      "commit": "105d49e20c246d5d04ffd3ab823a35e3fe00a9eb"
+    },
+    {
+      "project": "opencode",
+      "commit": "fcafe023c487f63ea67985cdec09f52f4f766859"
+    }
+  ],
+  "languageService": {
+    "trustedSettingsScope": "workspace, definition requests only, default absent",
+    "configuredMs": 650,
+    "observedOverlappingRequestWaitMs": 660,
+    "onlyMatchingRequestCancelled": true,
+    "lateReplyIgnored": true,
+    "sameServerServedNextRequest": true,
+    "stopOutcome": "turn/stopped",
+    "cliExplicitMs": 400,
+    "cliObservedWaitMs": 417,
+    "cliStartupWaitMs": 914,
+    "oldPortableCouldListBothServiceProfiles": true,
+    "unconfiguredOrClearedWaitHasNoClock": true,
+    "manualLookupExternalProviderRequests": 0,
+    "nativeSettings": {
+      "dev": {
+        "timeoutCode": "TOOL_TIMEOUT",
+        "coldConfiguredMs": 350,
+        "observedMs": 357,
+        "cleared": true,
+        "sameServiceAfterQuery": true
+      },
+      "portable": {
+        "timeoutCode": "TOOL_TIMEOUT",
+        "coldConfiguredMs": 350,
+        "observedMs": 358,
+        "cleared": true,
+        "sameServiceAfterQuery": true
+      }
+    }
+  },
+  "recovery": {
+    "diagnosticCodes": [
+      "TOOL_TIMEOUT_OUTCOME_UNKNOWN",
+      "TOOL_CANCELLED_OUTCOME_UNKNOWN"
+    ],
+    "phaseAfterGoalWake": "blocked",
+    "goalCode": "GOAL_ORIGINAL_TURN_UNCONFIRMED",
+    "goalAutomaticResend": 0,
+    "lateProducerDoesNotAppend": true,
+    "devAndPortableCases": [
+      "recorded-version",
+      "no-version"
+    ],
+    "timelineState": "unknown",
+    "modal": false,
+    "mutationDispatchesPerCase": 1,
+    "acknowledgementAttemptsPerCase": 2,
+    "newJournalFactsAfterTwoAcknowledgements": [
+      "turn/interrupted"
+    ],
+    "queueActionsRequiredToResume": 1,
+    "coldModelRequests": 0
+  },
+  "actualDiscussion": {
+    "session": "live-review",
+    "recordsBefore": 383,
+    "recordsAfter": 386,
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "purpose": "UX feedback, no operational claims inferred from the answer",
+    "requests": 1,
+    "toolCalls": 0,
+    "originalPrefixUnchanged": true,
+    "devAndPortableOfflineReopen": true,
+    "offlineModelRequests": 0,
+    "reportedTokens": {
+      "input": 21866,
+      "cacheRead": 10368,
+      "cacheMiss": 11498,
+      "cacheWrite": null,
+      "output": 1217,
+      "total": 23083
+    }
+  },
+  "verification": {
+    "windowsFullRuntimeSource": "137f35f484fba201a9462a175f082cd62c12f4be",
+    "windowsPassed": 1717,
+    "windowsTestFiles": 212,
+    "windowsPlatformSkips": 3,
+    "lastRenderingChangeTargetedTests": 13,
+    "goalAndDeadlineCases": 23,
+    "unchangedOrdinaryProviderRequests": 15,
+    "standaloneConsumers": 40,
+    "linuxStandalone": [
+      "tool-deadline",
+      "core",
+      "local-session"
+    ],
+    "linuxPosix": {
+      "testArtifactCases": 13,
+      "cacheVaultCases": 17,
+      "ranAsRoot": false
+    },
+    "remainingDecisionRows": 31
+  }
+}

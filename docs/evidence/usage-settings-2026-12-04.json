@@ -1,0 +1,92 @@
+{
+  "verifiedOn": "2026-12-04",
+  "sourceCommit": "b32b74f61cae9613a7b7eafb89ff92079edb79cf",
+  "activeScope": "the current physical workspace, with per-session and per-model detail",
+  "sourceOfCounts": "previously committed provider receipts from six real DeepSeek Responses attempts; reopening performs no inference",
+  "sameOfflineReportInSourceAndPortable": true,
+  "usage": {
+    "model": "deepseek-flash",
+    "protocol": "openai-responses",
+    "requests": 6,
+    "total": 198209,
+    "input": 193692,
+    "output": 4517,
+    "cacheRead": 97280,
+    "cacheMiss": 96412,
+    "cacheWrite": null,
+    "cacheHitRate": 0.5022406707556326,
+    "comparable": 6
+  },
+  "windowTest": {
+    "runtime": "headless Chromium",
+    "bridge": "recorded read-only IPC replies, anonymized conversation title",
+    "navigation": "settings > usage > models > sessions > selected session models",
+    "dev": {
+      "input": 193692,
+      "cacheHit": 97280,
+      "cacheMiss": 96412,
+      "output": 4517,
+      "total": 198209,
+      "groups": [
+        "models",
+        "sessions",
+        "selected session models"
+      ],
+      "screenSha256": "1cbcc6e063b5b60fe11f18b334dd4fdc030fd4b9de4a7ce0a566b973a834a1f3"
+    },
+    "portable": {
+      "input": 193692,
+      "cacheHit": 97280,
+      "cacheMiss": 96412,
+      "output": 4517,
+      "total": 198209,
+      "groups": [
+        "models",
+        "sessions",
+        "selected session models"
+      ],
+      "screenSha256": "1cbcc6e063b5b60fe11f18b334dd4fdc030fd4b9de4a7ce0a566b973a834a1f3"
+    }
+  },
+  "nativeFiveProtocolFixture": {
+    "sameDevAndPortable": true,
+    "reportSha256": "a0a3c026cd15c470103a01dd907785d2a5f5dfb5e9e4ee5bb0425173bbcd5d3f",
+    "reports": 9
+  },
+  "gates": {
+    "focusedTests": 12,
+    "typecheckExit": 0,
+    "boundaries": 0,
+    "individuallyInstalledPackages": 11,
+    "individuallyInstalledPackageNames": [
+      "@ih-neo/commit-log-journal",
+      "@ih-neo/contracts",
+      "@ih-neo/core",
+      "@ih-neo/git-workspace",
+      "@ih-neo/history-context",
+      "@ih-neo/ih-text-model",
+      "@ih-neo/local-session",
+      "@ih-neo/model-usage",
+      "@ih-neo/package-host",
+      "@ih-neo/proposal-verifier",
+      "@ih-neo/workspace-tools"
+    ]
+  },
+  "portable": {
+    "payloadSha256": "4f35d9ce6565305da527b4a5f3c14bc00eb97872f676526ed33f3d20d2d4a155",
+    "node": {
+      "version": "24.22.3",
+      "platform": "win32",
+      "arch": "x64"
+    },
+    "electron": "44.11.5",
+    "matchingRendererAssets": {
+      "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+      "workbench.js": "1f7334ae509028edcd449392df92a009d2d2601b76891f4dd00ee4b19d92b6b6",
+      "workbench.css": "d2897e7ca46cb64c7d06991dd122aa37bf28e9e1a48248e5f037555313c47d98",
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+      "source.json": "266298b6a5cacb4d51cab5689e28a31f2f4df565bbdf23267208146768e3f6d0"
+    }
+  }
+}

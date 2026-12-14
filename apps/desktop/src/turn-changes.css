@@ -1,0 +1,88 @@
+.neo-live-changes,
+.neo-turn-changes,
+.neo-turn-review {
+  --change-surface:color-mix(in srgb, var(--ih-field) 67%, var(--ih-bg));
+  font-size:13px;
+  line-height:1.45;
+  color:var(--ih-text);
+}
+.neo-live-changes {
+  display:flex;
+  gap:6px;
+  align-items:center;
+  justify-content:center;
+  max-width:100%;
+  margin:3px auto 8px;
+  padding:6px 12px;
+  background:var(--ih-field);
+  color:var(--ih-muted);
+  border:1px solid var(--ih-divider);
+  border-radius:100px;
+  font:inherit;
+  font-size:13px;
+}
+.neo-diff-stat {white-space:nowrap;font-variant-numeric:tabular-nums;}
+.neo-turn-changes {
+  container-type:inline-size;
+  overflow:hidden;
+  border-radius:12px;
+  border:1px solid var(--ih-divider);
+  margin:14px 0 5px;
+  background:var(--ih-bg);
+}
+.neo-turn-changes header {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:10px 12px;
+  background:var(--change-surface);
+  border-bottom:1px solid var(--ih-divider);
+}
+.neo-turn-file-icon {width:38px;height:38px;display:grid;place-items:center;border-radius:9px;background:var(--ih-bg);color:var(--ih-muted);flex:none;}
+.neo-turn-changes header > div {display:flex;flex-direction:column;align-items:start;margin-inline-end:auto;min-width:0;}
+.neo-turn-changes header .neo-diff-stat {font-size:12px;}
+.neo-turn-changes button,
+.neo-turn-review .neo-change-file {
+  display:flex;
+  align-items:center;
+  gap:6px;
+  border:0;
+  color:inherit;
+  padding:5px 8px;
+  font:inherit;
+  background:transparent;
+  text-align:start;
+  min-width:0;
+  border-radius:7px;
+}
+.neo-turn-changes header button {flex:none;}
+.neo-turn-changes header .neo-change-detail {border:1px solid var(--ih-divider);background:var(--ih-field);border-radius:9px;}
+.neo-turn-files {overflow:auto;max-height:min(42vh,380px);padding:3px 6px;overscroll-behavior:contain;}
+.neo-turn-review .neo-turn-files {max-height:32%;flex:none;border-block-end:1px solid var(--ih-divider);}
+.neo-turn-changes .neo-change-file,.neo-turn-review .neo-change-file {
+  width:100%;
+  justify-content:space-between;
+  padding:7px 6px;
+}
+.neo-turn-changes .neo-change-more {padding:8px 12px;width:100%;border-radius:0;background:var(--change-surface);}
+.neo-change-file > span:first-child {display:flex;min-width:0;white-space:pre;direction:ltr;}
+.neo-change-file bdi {overflow:hidden;text-overflow:ellipsis;}
+.neo-change-file bdi:first-child,.neo-change-file small,.neo-turn-review code,.neo-diff-stat small {color:var(--ih-muted);}
+.neo-change-file bdi:last-child {flex-shrink:0;max-width:100%;}
+.neo-turn-changes .neo-change-file:is(:hover,:focus-visible),
+.neo-turn-review .neo-change-file:is(:hover,:focus-visible),
+.neo-turn-changes :is(header button,.neo-change-more):hover,
+.neo-live-changes:hover {background:var(--ih-hover);color:var(--ih-text);}
+.neo-turn-review .neo-change-file[aria-pressed="true"] {background:var(--ih-selected);}
+.neo-turn-review header > .neo-diff-stat {flex:none;max-width:55%;}
+.neo-turn-review .neo-reviewed-diff .zc-diff {max-height:none;}
+.neo-turn-review code {font-size:11px;}
+.neo-turn-review p {overflow-wrap:anywhere;}
+@container (max-width:410px) {
+  .neo-turn-file-icon {display:none;}
+  .neo-turn-changes header {gap:4px;padding:8px;flex-wrap:wrap;}
+  .neo-turn-changes header button {padding:5px 6px;}
+}
+@container (max-width:255px) {
+  .neo-turn-changes header>div {width:100%;}
+}

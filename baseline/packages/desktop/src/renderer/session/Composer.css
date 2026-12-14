@@ -1,0 +1,197 @@
+.session-composer {
+  width: 100%;
+  min-width: 0;
+  container: session-composer / inline-size;
+}
+
+/* Shared input-card layout: see COMPOSER_SOURCES.md. Text entry keeps the
+ * same neutral surface on focus; the caret shows the insertion point. */
+.session-composer .zc-composer { margin: 0; }
+.session-composer .composer-surface {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: .8rem;
+  overflow: hidden;
+  border: 1px solid var(--ih-divider);
+  border-radius: var(--ih-radius-overlay);
+  background: var(--ih-panel);
+  color: var(--ih-text);
+}
+.session-composer .composer-surface:focus-within { border-color: var(--ih-selected-border); }
+.session-composer .zc-composer .composer-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 3.75rem;
+  max-height: min(16rem, 35vh);
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  outline-offset: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.6;
+  field-sizing: content;
+  resize: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ih-divider) transparent;
+}
+.session-composer .zc-composer .composer-input:focus,
+.session-composer .zc-composer .composer-input:focus-visible { outline: none; box-shadow: none; }
+.session-composer .composer-input::placeholder { color: var(--ih-muted); opacity: .8; }
+.session-composer .composer-surface :is(.zc-composer-error, .composer-draft-error) { margin: 0; padding: .58rem .72rem; max-height: 6rem; overflow-y: auto; border-inline-start: 2px solid var(--ih-danger); background: var(--ih-field); color: var(--ih-danger); border-radius: var(--ih-radius-control); font-size: .86rem; overflow-wrap: anywhere; }
+.composer-draft-error > span { color: var(--ih-muted); }
+.composer-toolbar { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .35rem; min-width: 0; }
+.composer-toolbar:has(.composer-turn-actions) { grid-template-columns: auto minmax(0, auto) minmax(0, 1fr); }
+.session-composer [data-composer-leading-actions] { display: flex; min-width: 0; max-width: 100%; }
+.session-composer [data-composer-leading-content] { display: flex; align-items: center; gap: 4px; min-width: 0; }
+
+.session-composer [data-composer-trailing-actions] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  margin: 0;
+}
+
+.session-composer [data-composer-leading-actions] { flex: 0 1 auto; }
+.composer-turn-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 4px; min-width: 0; margin-inline-start: auto; }
+.session-composer .session-model-picker { flex: 0 1 auto; min-width: 0; }
+.session-composer .composer-effort { flex: none; }
+.session-composer .composer-add { display: grid; place-items: center; width: var(--ih-compact-height); height: var(--ih-compact-height); padding: 0; border-radius: var(--ih-radius-control); }
+.session-composer .composer-add:focus-visible { outline: 2px solid var(--ih-accent); outline-offset: 2px; }
+.composer-file-chip small { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ih-muted); }
+.composer-file-chip.composer-text-chip { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; }
+.composer-text-chip small { grid-column: 2 / -1; }
+.composer-draft-policy { color: var(--ih-muted); font-size: 11px; }
+
+.composer-delivery-control {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+  flex: 0 1 auto;
+  max-width: 160px;
+}
+
+.composer-delivery {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 25px 6px 8px;
+  border: 1px solid var(--ih-divider);
+  border-radius: 7px;
+  background: var(--ih-panel);
+  color: var(--ih-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.composer-delivery:hover { border-color: var(--ih-accent); color: var(--ih-text); }
+.composer-delivery option { background: var(--ih-panel); color: var(--ih-text); }
+.composer-delivery-control > svg { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: var(--ih-muted); pointer-events: none; }
+
+.session-composer .composer-send { flex: none; width: var(--ih-control-height); height: var(--ih-control-height); border-radius: var(--ih-radius-control); background: var(--ih-primary); color: var(--ih-primary-ink); }
+.session-composer .composer-send:hover:not(:disabled) { background: color-mix(in srgb, var(--ih-primary) 90%, var(--ih-primary-ink)); }
+.session-composer .composer-stop-note { flex: none; color: var(--ih-muted); font-size: 11px; white-space: nowrap; }
+.session-composer .composer-force-stop { flex: none; min-height: var(--ih-compact-height); padding: 0 .65rem; border: 1px solid color-mix(in srgb, var(--ih-danger) 45%, var(--ih-divider)); border-radius: var(--ih-radius-control); background: transparent; color: var(--ih-danger); font: inherit; font-size: .85rem; cursor: pointer; }
+.session-composer .composer-force-stop:hover { background: color-mix(in srgb, var(--ih-danger) 14%, transparent); }
+.session-composer .composer-send:disabled { opacity: 1; background: color-mix(in srgb, var(--ih-text) 12%, var(--ih-panel)); color: var(--ih-muted); }
+.session-composer .composer-send:focus-visible, .composer-delivery:focus-visible { outline: 2px solid var(--ih-accent); outline-offset: 2px; }
+.composer-spinner { animation: composer-spin 1s linear infinite; }
+@keyframes composer-spin { to { transform: rotate(360deg); } }
+
+.context-picker.ih-menu-surface { max-height: min(16rem, 30vh); padding: .45rem; overflow: auto; box-shadow: none; }
+.context-picker [role="listbox"] { display: grid; gap: .2rem; margin-top: .4rem; }
+.context-picker .ih-menu-item { width: 100%; overflow-wrap: anywhere; }
+.context-picker > p { margin: .55rem; color: var(--ih-muted); font-size: .86rem; }
+.context-picker > p[role="alert"] { color: var(--ih-danger); }
+.composer-approval-trigger { display: inline-flex; align-items: center; gap: 5px; min-height: var(--ih-compact-height); padding: 4px 6px; border: 0; border-radius: var(--ih-radius-control); background: transparent; color: var(--ih-muted); cursor: pointer; font: inherit; font-size: .86rem; white-space: nowrap; }
+.composer-approval-trigger:hover { background: var(--ih-hover); color: var(--ih-text); }
+.composer-approval-trigger[aria-expanded="true"] { background: var(--ih-selected); color: var(--ih-text); }
+.composer-approval-trigger[data-mode="full-access"] { color: var(--ih-warning); }
+.composer-approval-trigger:focus-visible, .composer-approval-option:focus-visible { outline: 2px solid var(--ih-accent); outline-offset: -2px; }
+.composer-approval-menu { position: fixed; z-index: 100; width: min(330px, calc(100vw - 24px)); overflow: auto; padding: .42rem; font-size: .86rem; }
+.composer-approval-heading { margin: 4px 8px 7px; color: var(--ih-muted); font-size: 11px; }
+.composer-approval-option.ih-menu-item { display: grid; grid-template-columns: 20px minmax(0, 1fr) 16px; width: 100%; padding: .6rem .55rem; }
+.composer-approval-option > svg { color: var(--ih-muted); }
+.composer-approval-option strong { display: block; font-size: 12px; font-weight: 500; }
+.composer-approval-option small { display: block; margin-top: 3px; color: var(--ih-muted); font-size: 11px; line-height: 1.5; }
+.composer-approval-option[aria-checked="true"] > svg:last-child { color: var(--ih-accent); }
+.composer-approval-note, .composer-approval-error { margin: 8px; font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.composer-approval-note { color: var(--ih-muted); }
+.composer-approval-error { color: var(--ih-danger); }
+
+@container session-composer (max-width: 620px) {
+  .composer-toolbar:has(.composer-turn-actions) { grid-template-columns: auto minmax(0, 1fr); }
+  .session-composer [data-composer-trailing-actions] { gap: 2px; }
+  .composer-turn-actions + [data-composer-trailing-actions] { grid-column: 1 / -1; }
+  .session-composer .composer-model { min-width: 0; max-width: 100%; }
+}
+
+@container session-composer (max-width: 36rem) {
+  .session-composer :is(.composer-approval-trigger, .composer-model.composer-effort, .composer-worktree > button) {
+    display: inline-grid; place-items: center; flex: none;
+    width: var(--ih-compact-height); height: var(--ih-compact-height); padding: 0;
+  }
+  .composer-approval-trigger > :is(span, svg:last-child),
+  .composer-effort > :is(span, svg:last-child),
+  .composer-worktree > button > span { display: none; }
+  .session-composer .composer-worktree { flex: none; }
+}
+
+@container session-composer (max-width: 22rem) {
+  .session-composer [data-composer-trailing-actions] { grid-column: 1 / -1; }
+  .session-composer .composer-model:not(.composer-effort) { padding-inline: 4px; }
+  .session-model-picker > .composer-model:not(.composer-effort) > svg { display: none; }
+  .composer-turn-actions :is(.composer-stop-note, .composer-force-stop) { max-width: 100%; white-space: normal; }
+}
+.composer-worktree {
+  position: relative;
+}
+
+.composer-worktree-choices {
+  background: var(--ih-panel);
+  border: 1px solid var(--ih-divider);
+  border-radius: 8px;
+  bottom: 100%;
+  display: grid;
+  gap: 0.5rem;
+  max-width: min(28rem, calc(100vw - 4rem));
+  padding: 0.75rem;
+  position: absolute;
+  z-index: 2;
+}
+
+.composer-worktree-choices small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The chooser is anchored to the card so it remains inside the conversation
+ * even when the worktree trigger shrinks to a single icon. */
+.session-composer .composer-surface:has(.composer-worktree-choices) { overflow: visible; }
+.session-composer .composer-worktree { position: static; }
+.session-composer .composer-worktree-choices {
+  inset-inline-end: 0;
+  bottom: calc(100% + .35rem);
+  width: min(28rem, 100%);
+  max-width: 100%;
+  max-height: min(20rem, 35vh);
+  overflow: auto;
+}

@@ -1,166 +1,201 @@
-import { SERVER_NAME_PATTERN } from "./naming.ts"
+export type JsonValue = null | string | number | boolean | JsonObject | readonly JsonValue[]
+export type JsonObject = { readonly [key: string]: JsonValue }
 
-// Reconnect supervisor options (dsh absorb). Absent or `enabled: false` → the
-// mount behaves exactly like the pre-supervisor one-shot connect.
-//
-// The serverName grammar every config here is validated against lives in ONE
-// place — naming.ts's SERVER_NAME_PATTERN (`[A-Za-z0-9_.:-]`, 1..64, the Task 8
-// ruling that plugin-registry's `mcpServerKey` composes against). It is shared
-// rather than re-declared on purpose; see the constant's comment for the
-// drift (D-MCP-1) a second copy caused.
-export interface McpReconnectConfig {
-  enabled?: boolean
-  initialDelayMs?: number
-  maxDelayMs?: number
-  maxRetries?: number
+export const MCP_PROTOCOL_VERSIONS = Object.freeze([
+  '2026-07-28',
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+] as const)
+export type McpProtocolVersion = (typeof MCP_PROTOCOL_VERSIONS)[number]
+export const currentVersion = MCP_PROTOCOL_VERSIONS[0]
+export type McpLegacyVersion = Exclude<McpProtocolVersion, typeof currentVersion>
+
+export type McpMessage = { readonly jsonrpc: '2.0' } & (
+  | { readonly method: string; readonly id?: string | number; readonly params?: JsonObject }
+  | { readonly id: string | number; readonly result: JsonObject }
+  | { readonly id: string | number; readonly error: { readonly code: number; readonly message: string } }
+)
+export type McpFrame = McpMessage | readonly McpMessage[]
+
+/** An already-open, exclusive connection. Deliver decoded JSON and terminal disconnects. */
+export interface McpTransport {
+  /** Modern HTTP cancels by aborting the response stream. Shared message transports send a notification. */
+  readonly cancellation?: 'notification' | 'stream'
+  /** Inspect the complete modern catalogue for transport-specific bindings before exposing tools. */
+  prepareTools?(tools: readonly McpTool[]): readonly McpTool[]
+  subscribe(listener: { message(frame: unknown): void; disconnect(cause?: unknown): void }): () => void
+  send(
+    frame: McpFrame,
+    negotiatedVersion: McpProtocolVersion | undefined,
+    signal: AbortSignal,
+  ): void | Promise<void>
+  close(): void | Promise<void>
 }
 
-/** M26-B1: OAuth 2.1 設定（streamable-http 變體專屬）。 */
-export interface McpOAuthConfig {
-  /** RFC 7591 client_id；缺省由 dynamic registration 決定（provider 不硬編碼）。 */
-  clientId?: string
-  /** 回調 URL；缺省 http://127.0.0.1:<callbackPort>/oauth/callback（callbackPort 缺省 0=系統分配）。 */
-  redirectUrl?: string
-  /** 本地回調端口；缺省 0（系統分配，redirectUrl 缺省值在 client.ts 組裝）。 */
-  callbackPort?: number
-  scopes?: string[]
-  /** 持久化 seam（CLI 用 coordinator 文件 + fs-lock 適配；缺省記憶體）。 */
-  store?: McpTokenStore
-  /** 等待使用者完成授權的總預算；缺省 300_000。 */
-  authTimeoutMs?: number
-  /** 授權 URL 就緒回調（宿主可自動開瀏覽器；headless 預設只 console.info）。 */
-  onRedirect?: (url: string) => void
-  /** M56 T1.5：主動刷新失敗（fail-soft——憑證保留、改走 401 路徑）的宿主通知。
-   *  host-injected 函數先例同 onRedirect；assembly 把它接到 mcp/server-status sink。 */
-  onAuthRefreshFailed?: (message: string) => void
+export interface McpRequestOptions {
+  readonly signal?: AbortSignal
+  readonly timeoutMs?: number
 }
-export interface McpTokenStore {
-  get(key: string): Promise<unknown | undefined>
-  put(key: string, data: unknown): Promise<void>
+export type McpClientOptions = McpRequestOptions & {
+  readonly clientInfo?: { readonly name: string; readonly version: string }
+} & (
+    | { readonly mode?: 'modern'; readonly protocolVersions?: never }
+    | { readonly mode: 'legacy'; readonly protocolVersions?: readonly McpLegacyVersion[] }
+  )
+export interface McpListOptions extends McpRequestOptions {
+  readonly maxPages?: number
 }
 
-// M6-D1: the catalogue drain's DEFENSIVE bounds. The drain follows cursors the
-// SERVER supplies, so without a bound a broken or hostile server spends
-// unbounded work. These are not policy numbers: each sits orders of magnitude
-// above a real catalogue, and sync.test.ts pins that (the stdio stub's 1 tool,
-// a synthetic 100 — both far below MAX_TOOL_ITEMS).
-export const MAX_TOOL_ITEMS = 10_000
-export const MAX_CURSOR_LENGTH = 4_096
-/** Extracted by name from bridge.ts's inline `100`; the value is unchanged. */
-export const MAX_TOOL_PAGES = 100
-
-export type McpServerConfig =
-  | {
-      transport: "stdio"
-      serverName: string
-      command: string
-      args: string[]
-      env?: Record<string, string>
-      cwd?: string
-      toolCallTimeoutMs?: number
-      /** M6-D1: cap on tools LISTED across the drain's pages (blocked ones included). Default MAX_TOOL_ITEMS. */
-      catalogMaxItems?: number
-      /** M6-D2: overall deadline for the catalogue drain (one budget for the whole cursor walk).
-       *  Each page is bounded by the REMAINING total; default 60_000. */
-      catalogTimeoutMs?: number
-      failOnStartupError?: boolean
-      reconnect?: McpReconnectConfig
-      /** M26-B1b: roots 設定——絕對路徑 → file://，http(s) URL 原樣，相對路徑對 cwd 解析。 */
-      roots?: string[]
-      /** M26-B1c: 禁止安裝的工具清單（raw server 名；命中 → 根本不註冊）。 */
-      blockedTools?: string[]
-      /** M26-B1c: 直接暴露清單（default：全部 direct）。 */
-      directTools?: string[]
-    }
-  | {
-      transport: "streamable-http"
-      serverName: string
-      url: string
-      headers?: Record<string, string>
-      toolCallTimeoutMs?: number
-      /** M6-D1: cap on tools LISTED across the drain's pages (blocked ones included). Default MAX_TOOL_ITEMS. */
-      catalogMaxItems?: number
-      /** M6-D2: overall deadline for the catalogue drain (one budget for the whole cursor walk).
-       *  Each page is bounded by the REMAINING total; default 60_000. */
-      catalogTimeoutMs?: number
-      failOnStartupError?: boolean
-      reconnect?: McpReconnectConfig
-      auth?: McpOAuthConfig
-      /** M26-B1b: roots 設定——絕對路徑 → file://，http(s) URL 原樣，相對路徑對 cwd 解析。 */
-      roots?: string[]
-      /** M26-B1c: 禁止安裝的工具清單（raw server 名；命中 → 根本不註冊）。 */
-      blockedTools?: string[]
-      /** M26-B1c: 直接暴露清單（default：全部 direct）。 */
-      directTools?: string[]
-    }
-
-function validateNameList(list: string[] | undefined, label: string): void {
-  if (list === undefined) return
-  if (!Array.isArray(list) || list.length > 200) throw new Error(`mcp-client: ${label} must be a string array with at most 200 entries`)
-  for (const n of list) {
-    if (typeof n !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(n)) {
-      throw new Error(`mcp-client: ${label} entries must match ^[A-Za-z0-9_-]{1,64}$ (got ${String(n)})`)
-    }
+type Implementation = JsonObject & { readonly name: string; readonly version: string }
+export type McpServer = JsonObject & {
+  readonly capabilities: JsonObject & {
+    readonly tools?: JsonObject & { readonly listChanged?: boolean }
+    readonly resources?: JsonObject & { readonly listChanged?: boolean; readonly subscribe?: boolean }
   }
-  if (new Set(list).size !== list.length) throw new Error(`mcp-client: ${label} must not contain duplicates`)
+  readonly instructions?: string
+} & (
+    | { readonly protocolVersion: McpLegacyVersion; readonly serverInfo: Implementation }
+    | {
+        readonly protocolVersion: typeof currentVersion
+        readonly serverInfo?: Implementation
+        readonly supportedVersions: readonly string[]
+        readonly cacheScope: 'public' | 'private'
+        readonly ttlMs: number
+      }
+  )
+export type McpSchema = JsonObject & { readonly type: 'object' }
+export type McpTool = JsonObject & {
+  readonly name: string
+  readonly title?: string
+  readonly description?: string
+  readonly inputSchema: McpSchema
+  readonly outputSchema?: JsonObject
+  readonly annotations?: JsonObject
+  readonly execution?: JsonObject & { readonly taskSupport?: 'forbidden' | 'optional' | 'required' }
 }
 
-export function validateMcpConfig(config: McpServerConfig): void {
-  const { serverName } = config
-  if (!SERVER_NAME_PATTERN.test(serverName)) {
-    throw new Error(`mcp-client: serverName must match ${SERVER_NAME_PATTERN.source} (got "${serverName}")`)
+export type McpContent = JsonObject &
+  (
+    | { readonly type: 'text'; readonly text: string }
+    | { readonly type: 'image' | 'audio'; readonly mimeType: string; readonly data: string }
+    | { readonly type: 'resource_link'; readonly uri: string; readonly name: string }
+    | {
+        readonly type: 'resource'
+        readonly resource: JsonObject & { readonly uri: string } & (
+            | { readonly text: string }
+            | { readonly blob: string }
+          )
+      }
+  )
+export type McpCompleteResult = JsonObject & {
+  readonly resultType: 'complete'
+  readonly isError: boolean
+  readonly content: readonly McpContent[]
+  readonly structuredContent?: JsonValue
+  readonly _meta?: JsonObject
+}
+export type McpInputRequiredResult = JsonObject & {
+  readonly resultType: 'input_required'
+  readonly requestState?: string
+  readonly inputRequests?: JsonObject
+}
+export type McpToolResult = McpCompleteResult | McpInputRequiredResult
+
+export type McpResource = JsonObject & {
+  readonly uri: string
+  readonly name: string
+  readonly title?: string
+  readonly description?: string
+  readonly mimeType?: string
+  readonly size?: number
+  readonly annotations?: JsonObject
+  readonly icons?: readonly (JsonObject & { readonly src: string })[]
+  readonly _meta?: JsonObject
+}
+export type McpResourceContents = JsonObject & {
+  readonly uri: string
+  readonly mimeType?: string
+  readonly _meta?: JsonObject
+} & ({ readonly text: string; readonly blob?: never } | { readonly blob: string; readonly text?: never })
+export type McpReadResourceResult =
+  | (JsonObject & {
+      readonly resultType: 'complete'
+      readonly contents: readonly McpResourceContents[]
+      readonly ttlMs?: number
+      readonly cacheScope?: 'public' | 'private'
+      readonly _meta?: JsonObject
+    })
+  | McpInputRequiredResult
+
+/** A host can expose just these operations without handing over tool calls or connection ownership. */
+export interface McpResourceClient {
+  listResources(options?: McpListOptions): Promise<readonly McpResource[]>
+  /** Send one read for an exact URI from the latest complete list on this connection. */
+  readResource(uri: string, options?: McpRequestOptions): Promise<McpReadResourceResult>
+}
+
+export interface McpSession {
+  readonly server: McpServer
+  readonly closed: boolean
+  listTools(options?: McpListOptions): Promise<readonly McpTool[]>
+  callTool(name: string, args?: JsonObject, options?: McpRequestOptions): Promise<McpToolResult>
+  close(): Promise<void>
+}
+
+export type McpClientErrorCode =
+  | 'invalid-argument'
+  | 'unsupported-version'
+  | 'unsupported-capability'
+  | 'protocol'
+  | 'pagination'
+  | 'cancelled'
+  | 'timeout'
+  | 'disconnected'
+  | 'closed'
+
+/** Local session failure. A dispatched call with no usable reply has an unknown outcome. */
+export class McpClientError extends Error {
+  readonly code: McpClientErrorCode
+  readonly outcomeUnknown: boolean
+
+  constructor(
+    code: McpClientErrorCode,
+    message: string,
+    options?: ErrorOptions & { outcomeUnknown?: boolean },
+  ) {
+    super(message, options)
+    this.name = 'McpClientError'
+    this.code = code
+    this.outcomeUnknown = options?.outcomeUnknown ?? false
   }
-  if (config.toolCallTimeoutMs !== undefined && (!Number.isInteger(config.toolCallTimeoutMs) || config.toolCallTimeoutMs <= 0)) {
-    throw new Error(`mcp-client: toolCallTimeoutMs must be a positive integer (got ${config.toolCallTimeoutMs})`)
+}
+
+/** Redacted HTTP failure. No endpoint, raw status text, response body or upstream cause. */
+export class McpHttpError extends McpClientError {
+  readonly status?: number
+
+  constructor(code: McpClientErrorCode, message: string, status?: number, outcomeUnknown = false) {
+    super(code, message, { outcomeUnknown })
+    this.name = 'McpHttpError'
+    this.status = status
   }
-  if (config.catalogMaxItems !== undefined && (!Number.isInteger(config.catalogMaxItems) || config.catalogMaxItems <= 0)) {
-    throw new Error(`mcp-client: catalogMaxItems must be a positive integer (got ${config.catalogMaxItems})`)
-  }
-  if (config.catalogTimeoutMs !== undefined && (!Number.isInteger(config.catalogTimeoutMs) || config.catalogTimeoutMs <= 0)) {
-    throw new Error(`mcp-client: catalogTimeoutMs must be a positive integer (got ${config.catalogTimeoutMs})`)
-  }
-  const rc = config.reconnect
-  if (rc !== undefined) {
-    if (typeof rc !== "object" || rc === null || Array.isArray(rc)) {
-      throw new Error("mcp-client: reconnect must be an object")
-    }
-    if (rc.enabled !== undefined && typeof rc.enabled !== "boolean") {
-      throw new Error(`mcp-client: reconnect.enabled must be a boolean (got ${String(rc.enabled)})`)
-    }
-    if (rc.initialDelayMs !== undefined && (!Number.isInteger(rc.initialDelayMs) || rc.initialDelayMs <= 0)) {
-      throw new Error(`mcp-client: reconnect.initialDelayMs must be a positive integer (got ${String(rc.initialDelayMs)})`)
-    }
-    if (rc.maxDelayMs !== undefined && (!Number.isInteger(rc.maxDelayMs) || rc.maxDelayMs <= 0)) {
-      throw new Error(`mcp-client: reconnect.maxDelayMs must be a positive integer (got ${String(rc.maxDelayMs)})`)
-    }
-    if (rc.maxRetries !== undefined && (!Number.isInteger(rc.maxRetries) || rc.maxRetries < 1)) {
-      throw new Error(`mcp-client: reconnect.maxRetries must be an integer >= 1 (got ${String(rc.maxRetries)})`)
-    }
-  }
-  if (config.transport === "streamable-http" && config.auth !== undefined) {
-    const a = config.auth
-    if (a.callbackPort !== undefined && (!Number.isInteger(a.callbackPort) || a.callbackPort < 0 || a.callbackPort > 65535)) {
-      throw new Error(`mcp-client: auth.callbackPort must be an integer in [0, 65535] (got ${String(a.callbackPort)})`)
-    }
-    if (a.authTimeoutMs !== undefined && (!Number.isInteger(a.authTimeoutMs) || a.authTimeoutMs <= 0)) {
-      throw new Error(`mcp-client: auth.authTimeoutMs must be a positive integer (got ${String(a.authTimeoutMs)})`)
-    }
-    if (a.scopes !== undefined && (!Array.isArray(a.scopes) || a.scopes.some((s) => typeof s !== "string"))) {
-      throw new Error("mcp-client: auth.scopes must be a string array")
-    }
-  }
-  if (config.roots !== undefined) {
-    if (!Array.isArray(config.roots) || config.roots.length > 200) throw new Error("mcp-client: roots must be a string array with at most 200 entries")
-    for (const r of config.roots) {
-      if (typeof r !== "string" || r.length === 0) throw new Error("mcp-client: roots entries must be non-empty strings")
-    }
-  }
-  validateNameList(config.blockedTools, "blockedTools")
-  validateNameList(config.directTools, "directTools")
-  if (config.transport === "stdio" && (!config.command || config.command.length === 0)) {
-    throw new Error("mcp-client: stdio config requires a non-empty command")
-  }
-  if (config.transport === "streamable-http" && (!config.url || config.url.length === 0)) {
-    throw new Error("mcp-client: streamable-http config requires a url")
+}
+
+/** A JSON-RPC error response from the peer. Preserve its code and optional error data. */
+export class McpRequestError extends Error {
+  readonly method: string
+  readonly requestId: string
+  readonly code: number
+  readonly data?: JsonValue
+
+  constructor(method: string, requestId: string, code: number, message: string, data?: JsonValue) {
+    super(message)
+    this.name = 'McpRequestError'
+    this.method = method
+    this.requestId = requestId
+    this.code = code
+    this.data = data
   }
 }

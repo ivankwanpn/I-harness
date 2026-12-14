@@ -1,0 +1,298 @@
+{
+  "dateLocal": "2026-12-03",
+  "source": {
+    "commit": "1a49f45f678a759645f2ae2685cec8761cd5a2f8",
+    "dirty": false
+  },
+  "platform": "Windows x64",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "payload": {
+    "files": 2470,
+    "bytes": 513454209,
+    "sha256": "c4ec0b567101263105708494470b300311084d341ab58f7c7041d85a65dff348"
+  },
+  "suites": {
+    "final-installed": {
+      "files": 22,
+      "passed": 148,
+      "workers": 2,
+      "exit": 0,
+      "logSha256": "30c3c80892543472db21b650cdaef5b3e60d7fa98c7b3d3fd35ccfdb70c05785"
+    },
+    "final-v016": {
+      "files": 22,
+      "passed": 148,
+      "workers": 2,
+      "exit": 0,
+      "logSha256": "8beb2caf6d3924e41a82e5d8cf1c80635b1ca7a8fd0c976330f040392e9defee"
+    }
+  },
+  "comparisons": [
+    {
+      "protocol": "chat",
+      "independent": {
+        "oneAtATime": 1524125,
+        "batched": 98244,
+        "requests": [
+          81,
+          8
+        ],
+        "contentSha256": "11e86f4ccca94a5711ecf211f9dae55fb444c11d06837b9cbb55974963260887"
+      },
+      "dependent": {
+        "full": 389408,
+        "paged": 38379,
+        "requests": [
+          8,
+          9
+        ],
+        "originalBytes": 53179,
+        "excerptBytes": 1281,
+        "rawReceiptSha256": "763c4a67a4ae8c854f740b74de7d204bf6cda060a7aaa7f3c96b26c82e095c13"
+      }
+    },
+    {
+      "protocol": "responses",
+      "independent": {
+        "oneAtATime": 1380350,
+        "batched": 96308,
+        "requests": [
+          81,
+          8
+        ],
+        "contentSha256": "11e86f4ccca94a5711ecf211f9dae55fb444c11d06837b9cbb55974963260887"
+      },
+      "dependent": {
+        "full": 387680,
+        "paged": 36142,
+        "requests": [
+          8,
+          9
+        ],
+        "originalBytes": 53179,
+        "excerptBytes": 1281,
+        "rawReceiptSha256": "763c4a67a4ae8c854f740b74de7d204bf6cda060a7aaa7f3c96b26c82e095c13"
+      }
+    },
+    {
+      "protocol": "messages",
+      "independent": {
+        "oneAtATime": 1497719,
+        "batched": 97096,
+        "requests": [
+          81,
+          8
+        ],
+        "contentSha256": "11e86f4ccca94a5711ecf211f9dae55fb444c11d06837b9cbb55974963260887"
+      },
+      "dependent": {
+        "full": 388710,
+        "paged": 37311,
+        "requests": [
+          8,
+          9
+        ],
+        "originalBytes": 53179,
+        "excerptBytes": 1281,
+        "rawReceiptSha256": "763c4a67a4ae8c854f740b74de7d204bf6cda060a7aaa7f3c96b26c82e095c13"
+      }
+    }
+  ],
+  "interpretation": {
+    "independent": "The same 80 random original strings from one 2048-turn synthetic journal. Actual request body bytes. Current source with individually requested vs batched records.",
+    "dependent": "Each next file name comes only from the preceding committed result. Old local 61137191 portable compared with the final current build, one source read each.",
+    "limits": "Amounts below are measured HTTP JSON bodies, not billed tokens or wall-clock speedups. A workflow requiring every byte may incur additional page reads."
+  },
+  "featureParity": [
+    {
+      "protocol": "chat",
+      "requests": 11,
+      "packetSha256": "dd37376db071d6251b8f2765599acebe1403713ca3df20100771d45f69f98b27",
+      "totalBytes": 179761,
+      "publicFactsSha256": "1cbc5bde7a3890de480ad66455e66c0f84daff0f0c504030a7e029dcf403396c",
+      "originalPrefixSha256": "4613630c0fcfe29733472c2f255c770319e9c650dbf4f38b4036f3127594061d",
+      "sourceReadCount": 1,
+      "finalModelExcerptCount": 1
+    },
+    {
+      "protocol": "responses",
+      "requests": 11,
+      "packetSha256": "d63564ce726c0c7296f8840803c58b6bcf89aff144dcc37b41242e7555c03e3b",
+      "totalBytes": 176367,
+      "publicFactsSha256": "1cbc5bde7a3890de480ad66455e66c0f84daff0f0c504030a7e029dcf403396c",
+      "originalPrefixSha256": "4613630c0fcfe29733472c2f255c770319e9c650dbf4f38b4036f3127594061d",
+      "sourceReadCount": 1,
+      "finalModelExcerptCount": 1
+    },
+    {
+      "protocol": "messages",
+      "requests": 11,
+      "packetSha256": "014e268d5f10b6b9b7ad1b346f5c214d2d5fd4f37cccfd8e10a3d5f3e4ddf678",
+      "totalBytes": 177999,
+      "publicFactsSha256": "1cbc5bde7a3890de480ad66455e66c0f84daff0f0c504030a7e029dcf403396c",
+      "originalPrefixSha256": "4613630c0fcfe29733472c2f255c770319e9c650dbf4f38b4036f3127594061d",
+      "sourceReadCount": 1,
+      "finalModelExcerptCount": 1
+    }
+  ],
+  "windows": {
+    "dev": {
+      "turns": [
+        {
+          "terminal": "turn/end",
+          "requests": 11,
+          "tools": [
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_file",
+            "read_tool_result",
+            "read_file"
+          ],
+          "wireSeriesSha256": "bccf76083b060f11a1258956e958581ab993b8f9dded88af7fa9f24e5ce48444",
+          "rawSourceSha256": "f775f68f59a63eda8339451db93a08309a7347c0860b9c087637f0d7d9b825d2"
+        },
+        {
+          "terminal": "turn/stopped",
+          "requests": 3,
+          "tools": [
+            "read_file",
+            "read_tool_result"
+          ],
+          "wireSeriesSha256": "b0a1a097ba42378b11c484125c848beb1e1f61e9322f467eab8bd2610be6b3d0",
+          "rawSourceSha256": "f775f68f59a63eda8339451db93a08309a7347c0860b9c087637f0d7d9b825d2"
+        }
+      ],
+      "prefixSha256": "4613630c0fcfe29733472c2f255c770319e9c650dbf4f38b4036f3127594061d",
+      "normalizedFacts": "e6d6d843877aeb8f590acae9818e19c8c03bbdb76446b89fa1f229a90856a10b"
+    },
+    "portable": {
+      "turns": [
+        {
+          "terminal": "turn/end",
+          "requests": 11,
+          "tools": [
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_history",
+            "read_file",
+            "read_tool_result",
+            "read_file"
+          ],
+          "wireSeriesSha256": "bccf76083b060f11a1258956e958581ab993b8f9dded88af7fa9f24e5ce48444",
+          "rawSourceSha256": "f775f68f59a63eda8339451db93a08309a7347c0860b9c087637f0d7d9b825d2"
+        },
+        {
+          "terminal": "turn/stopped",
+          "requests": 3,
+          "tools": [
+            "read_file",
+            "read_tool_result"
+          ],
+          "wireSeriesSha256": "b0a1a097ba42378b11c484125c848beb1e1f61e9322f467eab8bd2610be6b3d0",
+          "rawSourceSha256": "f775f68f59a63eda8339451db93a08309a7347c0860b9c087637f0d7d9b825d2"
+        }
+      ],
+      "prefixSha256": "4613630c0fcfe29733472c2f255c770319e9c650dbf4f38b4036f3127594061d",
+      "normalizedFacts": "e6d6d843877aeb8f590acae9818e19c8c03bbdb76446b89fa1f229a90856a10b"
+    }
+  },
+  "guiObservation": {
+    "source": "Two independent, visible Windows apps; operator inspected both to confirm",
+    "aboutCommit": "1a49f45f678a759645f2ae2685cec8761cd5a2f8",
+    "contextSizeShowedPersistedOriginal": true,
+    "firstPreviewCountBeforeAndAfterReload": [
+      1,
+      1
+    ],
+    "stoppedWhileOriginalSocketOutstanding": true
+  },
+  "portableIntegration": {
+    "source": {
+      "commit": "1a49f45f678a759645f2ae2685cec8761cd5a2f8",
+      "dirty": false
+    },
+    "payloadFiles": 2470,
+    "rendererFilesIdentical": 5,
+    "protocols": [
+      "chat",
+      "responses",
+      "messages"
+    ],
+    "sameGitTree": "796928c8313e303382b0635185d86499bc01f4be",
+    "sameVerifiedStdout": "1674ac4200dbc38ca2fc13979db564ca16ccee1925e857d88f96ade943da195c",
+    "isolatedTests": [
+      {
+        "revision": "b08599828196e8aa538491cb5faef2a9ab85634d",
+        "passed": 1,
+        "treeDrained": true,
+        "exitCode": 0
+      },
+      {
+        "revision": "02a3c2156b60f07212a2a529f29df182385d6ec6",
+        "passed": 1,
+        "treeDrained": true,
+        "exitCode": 0
+      }
+    ]
+  },
+  "realUse": {
+    "model": "deepseek-flash",
+    "profile": "deepseek-responses",
+    "dev": {
+      "originalPrefixSha256": "c8ba7c4a8e69935107ba1decd03b6e075f2312ea065da5fe803276e8b1e88288",
+      "initialRun": {
+        "outputTokenOption": 4096,
+        "terminal": "MODEL_TRUNCATED"
+      },
+      "followup": {
+        "explicitOutputOption": false,
+        "terminal": "turn/end",
+        "tools": [
+          "read_history",
+          "search_history"
+        ],
+        "originals": [
+          39,
+          49
+        ],
+        "testedCommits": [
+          "d23277be4ec035cb1d45de84d725ea30e07ee3f5",
+          "97c7932a2bf96c9711d6a0168d0bd03e25abe318"
+        ],
+        "passes": [
+          8,
+          10
+        ],
+        "answerSha256": "c359ea13726f6d3063bef5b56946573d5b8796484d5011f4ac788b0124ea3cb7"
+      },
+      "clarification": {
+        "historicalTurnEnd": 128,
+        "answerSha256": "494a4eba0f298ec5826bde2cbb9ad51628a2c24712a2a7a3942fe102edd8b3b9"
+      },
+      "observation": "The followup also changed the wording. Recovery alone does not establish a causal effect from the instruction edit."
+    },
+    "portable": {
+      "initialSyntheticTurns": 2048,
+      "realSourceFileBytes": 39123,
+      "toolCalls": [
+        "read_file",
+        "read_tool_result",
+        "read_file"
+      ],
+      "canonicalReceiptRevision": 6148,
+      "originalSourceReads": 1,
+      "reportedAllFourMeasuredByteCounts": true,
+      "answerSha256": "6b13368f4a94f9c46feefa7c53b79ca0c38faf7573827243ce0caca4e4cfe780"
+    }
+  }
+}

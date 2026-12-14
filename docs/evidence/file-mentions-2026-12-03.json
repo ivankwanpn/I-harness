@@ -1,0 +1,241 @@
+{
+  "dateLocal": "2026-12-03",
+  "codeCommit": "bf159f1a27a497427e109b863c848ebfe15065e1",
+  "platform": "Windows",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "package": {
+    "payloadSha256": "da6f4746b0904a93675b60c18896db31385a956e205b55090e8df247ba23be05",
+    "files": 2470,
+    "bytes": 513582870,
+    "identicalRendererAssets": 5
+  },
+  "userInteraction": {
+    "semantics": "Path mentions are editable text. Content and version come from a later read_file receipt.",
+    "dev": {
+      "devSelectedPath": "src/preview.mjs",
+      "displayedRevision": "97c7932a",
+      "journalIdenticalAfterTab": true
+    },
+    "portable": {
+      "directoryAcceptedWithEnter": "test/",
+      "fileAcceptedWithEnter": "test/preview.test.mjs",
+      "unsentDraftSurvivedRendererReload": true
+    }
+  },
+  "engineeringConversation": {
+    "isolatedCopy": true,
+    "originalPreserved": true,
+    "originalBytes": 223701,
+    "originalSha256": "f9e5c741cb55f30903b920651ab14889019029d8b21754ba9d32585f700934ba",
+    "previousCompletedTurns": 12,
+    "turns": [
+      {
+        "surface": "dev",
+        "selectedPath": "src/preview.mjs",
+        "admission": 167,
+        "terminal": 177,
+        "model": "deepseek-flash",
+        "profile": "deepseek-responses",
+        "effort": "low",
+        "tools": [
+          "find_files",
+          "read_file",
+          "find_files",
+          "read_file"
+        ],
+        "reads": [
+          {
+            "path": "src/preview.mjs",
+            "commit": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+            "blob": "208fccb46e433b2feeaf8f8e64b66e46efcb740c",
+            "offset": 0,
+            "readBytes": 753,
+            "totalBytes": 753,
+            "bytesMatchGit": true
+          },
+          {
+            "path": "test/preview.test.mjs",
+            "commit": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+            "blob": "a76da30ca4dfbe2df8843fc73e8c49c759291946",
+            "offset": 0,
+            "readBytes": 5163,
+            "totalBytes": 5163,
+            "bytesMatchGit": true
+          }
+        ],
+        "publicAnswerSha256": "da4483d6bcdfbd9d1d3db194e1a0b17b41c1ad4ea452952213855e31ddaa8538",
+        "answerMentionsReadCommit": true
+      },
+      {
+        "surface": "portable",
+        "selectedPath": "test/preview.test.mjs",
+        "admission": 178,
+        "terminal": 182,
+        "model": "deepseek-flash",
+        "profile": "deepseek-responses",
+        "effort": "low",
+        "tools": [
+          "read_file"
+        ],
+        "reads": [
+          {
+            "path": "test/preview.test.mjs",
+            "commit": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+            "blob": "a76da30ca4dfbe2df8843fc73e8c49c759291946",
+            "offset": 0,
+            "readBytes": 5163,
+            "totalBytes": 5163,
+            "bytesMatchGit": true
+          }
+        ],
+        "publicAnswerSha256": "c026d2de557aaff6757b0114c68155d68dfb55ab891c25e95816723f90ad513a",
+        "answerMentionsReadCommit": true
+      }
+    ]
+  },
+  "workingAndProposalFixture": {
+    "path": "src/稅 率.mjs",
+    "proposalValue": "COMMITTED_VERSION",
+    "workspaceValueAtSelection": "WORKING_AT_SELECTION",
+    "workspaceValueAtRead": "WORKING_AT_READ",
+    "controls": "Untracked, ignored, tracked-but-deleted, passive empty proposal preview, stale cursor, case-specific Git blob vs working-file version, offline duplicate with removed file and no additional model request."
+  },
+  "largeGitFixture": {
+    "regularFiles": 24000,
+    "nulDelimitedGitListing": "More than 4 MiB; no checkout required; last name present and HEAD unchanged."
+  },
+  "pathSearchTiming": {
+    "sample": "One local index build; median of five searches in that same index, measured after the source commit.",
+    "measurements": [
+      {
+        "workspace": "ih-neo",
+        "files": 6216,
+        "entries": 6844,
+        "skippedNames": 0,
+        "unreadableDirectories": 0,
+        "scanMs": 825,
+        "indexMs": 21,
+        "medianQueryMs": 2.38,
+        "responseBytes": 145,
+        "matches": 1
+      },
+      {
+        "workspace": "codex",
+        "files": 10694,
+        "entries": 11806,
+        "skippedNames": 0,
+        "unreadableDirectories": 0,
+        "scanMs": 864,
+        "indexMs": 35,
+        "medianQueryMs": 3.79,
+        "responseBytes": 209,
+        "matches": 2
+      }
+    ]
+  },
+  "wireParity": {
+    "protocols": [
+      {
+        "protocol": "chat",
+        "packetBytes": [
+          1478,
+          1798,
+          2215
+        ],
+        "wireSha256": [
+          "992f8f3aab369fc953c96de77455cfdef275f0d3a6a1ab40c199d35f2e2cc1a8",
+          "d96a944d26ad78bd1bff87da6df96453a6f8bcf45db80535ae068ae4e9438e7a",
+          "8dc8671a9a8cf289215f5b9ca8d16c4af4b18674f15d1b25cb3b8fc0adfcf475"
+        ],
+        "historySha256": "72de05380c507af85136422f8bbc3b1dea543db5c430ffe8fee0e10ddac4099f"
+      },
+      {
+        "protocol": "responses",
+        "packetBytes": [
+          1396,
+          1674,
+          2049
+        ],
+        "wireSha256": [
+          "02b56142bffaabd406831aae35e9f8023008372b5e44295cf1744173114f36d4",
+          "c723ce625c2c9ba32117487be27675e81293cd3034be20d165b9a08b6f06b8b7",
+          "6601e7c23568498e7ef53f3d9778bb92012b2f300349d77a671f8d71088142d0"
+        ],
+        "historySha256": "a0c26691454129666615fdb47e014693d0c7e8c739540fb2958c92e0778038aa"
+      },
+      {
+        "protocol": "messages",
+        "packetBytes": [
+          1381,
+          1696,
+          2108
+        ],
+        "wireSha256": [
+          "f7411e39c97553a47dd6b9bd95b4275a82e2604ab276bc49c63d582744866ffc",
+          "9f0252f0550895ba2e9b9072696f85e81ce43d0027bb0e3cfcb7c2a505341714",
+          "9c60eaa9d461aad471d0753834fc1fbb8b0fae88aa47314748753ff9f161a4be"
+        ],
+        "historySha256": "0ac3bb92d45a465c84b7e54f6ec79b7c91270f97d997ed6cd008ebd7c14cf435"
+      }
+    ],
+    "steps": [
+      "find_files",
+      "read_file",
+      "answer"
+    ],
+    "devAndPortableEqual": true,
+    "checkoutPreserved": true
+  },
+  "suites": {
+    "installed-full": {
+      "files": 27,
+      "tests": 179,
+      "nativeExit": 0,
+      "logSha256": "8d40cc63b3f11f50328c6d3db571e6b857c023af46d4fc94f1292cffd4d004ad"
+    },
+    "public-016-full": {
+      "files": 27,
+      "tests": 179,
+      "nativeExit": 0,
+      "logSha256": "ee02432e243b45cf2283e8fe6bd7b78eb8a332bd7ea319d10a336f94bd320c7b"
+    }
+  },
+  "upstream": [
+    {
+      "repo": "openai/codex",
+      "branch": "main",
+      "head": "c4c02a3b7aadb7e6ad5b2ad1f27c0851dc80943b"
+    },
+    {
+      "repo": "anomalyco/opencode",
+      "branch": "dev",
+      "head": "b6eedbdcc2cd30f4b528c0ba2e44aab7c246cb12"
+    },
+    {
+      "repo": "earendil-works/pi",
+      "branch": "main",
+      "head": "4fcd17e92adaf1595e206768dbbd2904b1147595"
+    },
+    {
+      "repo": "deepseek-ai/deepseek-harness",
+      "branch": "master",
+      "head": "841f76d3c51966375ebed9b25512ebce4ac02079"
+    },
+    {
+      "repo": "deepseek-ai/dsh-superagent-prototype",
+      "branch": "main",
+      "head": "8c32a9dc5d72c033816c6a8110b37f40cf94fba4"
+    },
+    {
+      "repo": "farion1231/cc-switch",
+      "branch": "main",
+      "head": "91b0e34b5fba914cc78867b7790b8257e3f52f86"
+    },
+    {
+      "repo": "zai-org/ZCode",
+      "branch": "main",
+      "head": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    }
+  ]
+}

@@ -1,0 +1,115 @@
+{
+  "date": "2026-12-04",
+  "product": "ee4284a620033adf1323c401b76c0d937f22f6b4",
+  "platform": "Windows x64",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "installedReference": {
+    "application": "I-harness Desktop",
+    "collapsedRail": [
+      "首頁",
+      "新增會話",
+      "專案",
+      "插件市場",
+      "搜尋會話",
+      "設定"
+    ],
+    "observed": "Expanded and collapsed the installed project tree, then visited Settings, the Plugins tab, Projects, Search and returned to the original conversation."
+  },
+  "baseline": {
+    "source": "7fc4809bb68ec95f52066ab965d670d165aae525",
+    "nativeObservation": "Opening Settings removed primary navigation from the accessible application.",
+    "regressionBeforeFix": "The native pointer hit test for Projects failed while Settings was open.",
+    "exit": 1
+  },
+  "neo": {
+    "collapsedRail": [
+      "首頁",
+      "新增會話",
+      "專案",
+      "搜尋會話",
+      "設定"
+    ],
+    "railWidthCssPixels": 48,
+    "marketplace": "The marketplace service is not connected in Neo.",
+    "behavior": "Settings, Projects and Search are primary destinations. Home restores the current conversation, draft, tool tabs and previous drawer preference. A new-conversation decision stays modal.",
+    "coveredTools": "The same browser guest and URL return after navigation. The terminal keeps the same PID and hiding the view sends no PTY resize."
+  },
+  "verification": [
+    {
+      "runtime": "0.1.18-rc5",
+      "scope": "complete suite",
+      "files": 38,
+      "tests": 225,
+      "exit": 0,
+      "pointerSwitch": true,
+      "searchFocusRestored": true,
+      "stream": {
+        "modelRequests": 1,
+        "terminalRecords": 1,
+        "draftPreserved": true
+      }
+    },
+    {
+      "runtime": "0.1.16",
+      "scope": "complete suite",
+      "files": 38,
+      "tests": 225,
+      "exit": 0,
+      "pointerSwitch": true,
+      "searchFocusRestored": true,
+      "stream": {
+        "modelRequests": 1,
+        "terminalRecords": 1,
+        "draftPreserved": true
+      }
+    },
+    {
+      "runtime": "packaged 0.1.18-rc5",
+      "scope": "packaged native navigation and manual panels",
+      "files": 2,
+      "tests": 2,
+      "exit": 0,
+      "pointerSwitch": true,
+      "searchFocusRestored": true,
+      "stream": {
+        "modelRequests": 1,
+        "terminalRecords": 1,
+        "draftPreserved": true
+      }
+    }
+  ],
+  "controlledStream": "The loopback peer withheld the terminal SSE event after sending text. Navigating through Settings, Projects, Search and Home, then reloading the renderer, preserved one visible partial answer and the unsent draft. After release, the same input had exactly one admission, one start and one completion.",
+  "liveDev": {
+    "originalRows": 214,
+    "originalBytes": 281311,
+    "copiedRows": 217,
+    "originalSha256": "7C4246C9BE73A3CC35EB0DF8281C198D9E5460094C66378ED4C3C8C245B3FF59",
+    "prefixVerified": true,
+    "events": [
+      "input/admitted",
+      "turn/start",
+      "turn/end"
+    ],
+    "completedAnswers": 1,
+    "answerCharacters": 1075,
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "observed": "Sent a design question through the designated engineering conversation, navigated from Settings to Projects and Search, then returned Home. Reopened the same profile in the standalone executable and observed the committed answer with the rail still collapsed."
+  },
+  "portable": {
+    "source": "ee4284a620033adf1323c401b76c0d937f22f6b4",
+    "payloadSha256": "06d253fbd650662c8adf3da4d99342248b128da51e2b6fc522a499afbccb2b07",
+    "verifiedFiles": 2505,
+    "identicalRendererAssets": 6,
+    "loopbackProtocols": [
+      "chat",
+      "responses",
+      "messages"
+    ],
+    "workingTreeAndIndexPreserved": true,
+    "standaloneAbout": "Portable at the product commit with Node 24.22.3 and Electron 44.11.5"
+  },
+  "typeScriptExit": 0,
+  "workspaceBoundaryViolations": 0
+}

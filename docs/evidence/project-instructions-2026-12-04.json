@@ -1,0 +1,238 @@
+{
+  "verifiedOn": "2026-12-04",
+  "sourceCommit": "9b4dee73314699dce13ace1083b4940e05b03bff",
+  "defaultBranchCommits": {
+    "codex": "586e656b493527bfa27338307f6fc96b1ff8af85",
+    "pi": "0ae0abb12b3859164f626510537d14c495b26763",
+    "opencode": "2ed060d64b55062e3a52c5dcbdcf619f49903871",
+    "dsh": "841f76d3c51966375ebed9b25512ebce4ac02079",
+    "zcode": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+  },
+  "upstreamSourcesRechecked": true,
+  "behavior": {
+    "rootAndNestedBefore": [
+      {
+        "root": false,
+        "local": false
+      },
+      {
+        "root": false,
+        "local": false
+      }
+    ],
+    "rootAndNestedAfter": [
+      {
+        "root": true,
+        "local": false
+      },
+      {
+        "root": true,
+        "local": true
+      }
+    ],
+    "defaultTextBudgetBytes": 32768,
+    "defaultSourceLimitBytes": 1048576,
+    "checked": [
+      "current user text remains verbatim as its own content block",
+      "no implicit source reads for ask-all or a read-only aside",
+      "proposal rules pinned to the true Git source and destination",
+      "one applied move and independently confirmed original Git receipt",
+      "one human approval and one successful create",
+      "same nested rule deduplicated in a tool batch",
+      "changed or removed scopes carried on the next naturally issued step",
+      "over-budget supplemental text drops only on exact packet measurement",
+      "schema 2 continues without new fact fields; schema 3 persists supplemental context independently of canonical operation content",
+      "root text changes only on the next input",
+      "live provider continuation stays bound to its original assistant block"
+    ]
+  },
+  "publicProtocolFixture": {
+    "routes": [
+      "chat",
+      "responses",
+      "messages",
+      "gemini",
+      "bedrock"
+    ],
+    "matchingDevPortableReceiptSha256": "a0a3c026cd15c470103a01dd907785d2a5f5dfb5e9e4ee5bb0425173bbcd5d3f",
+    "provider": "loopback native wire fixtures"
+  },
+  "nativeDesktop": {
+    "dev": {
+      "build": {
+        "commit": "9b4dee73314699dce13ace1083b4940e05b03bff",
+        "dirty": false
+      },
+      "packaged": false,
+      "source": "5ff1be13198e25b98fd931ac995681740cee0675",
+      "files": [
+        "AGENTS.md",
+        "src/AGENTS.override.md"
+      ],
+      "modelCalls": 2,
+      "packets": [
+        {
+          "root": true,
+          "sub": false,
+          "dirty": false
+        },
+        {
+          "root": true,
+          "sub": true,
+          "dirty": false
+        }
+      ],
+      "terminal": "turn/end",
+      "provider": "local deterministic Chat service",
+      "ui": "工具 → 指令來源",
+      "screenshotSha256": "3931b29f0dbaa1f7b3b3e627a03cbee9c35fa84e52994077520ab283001c94b1"
+    },
+    "portable": {
+      "build": {
+        "commit": "9b4dee73314699dce13ace1083b4940e05b03bff",
+        "dirty": false
+      },
+      "packaged": true,
+      "source": "5ff1be13198e25b98fd931ac995681740cee0675",
+      "files": [
+        "AGENTS.md",
+        "src/AGENTS.override.md"
+      ],
+      "modelCalls": 2,
+      "packets": [
+        {
+          "root": true,
+          "sub": false,
+          "dirty": false
+        },
+        {
+          "root": true,
+          "sub": true,
+          "dirty": false
+        }
+      ],
+      "terminal": "turn/end",
+      "provider": "local deterministic Chat service",
+      "ui": "工具 → 指令來源",
+      "screenshotSha256": "3931b29f0dbaa1f7b3b3e627a03cbee9c35fa84e52994077520ab283001c94b1"
+    },
+    "packagedInstrumentation": "isolated QA launcher required the unchanged shipped main module; model transport was local"
+  },
+  "realDevDiscussion": {
+    "runtime": "Windows Electron Dev, development working copy",
+    "providerProfile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "priorRecords": 293,
+    "afterRecords": 296,
+    "finalEvent": "turn/end",
+    "sourceProtected": true,
+    "autoRuleFiles": 0,
+    "toolCalls": 0,
+    "modelAttempts": 1,
+    "input": 32067,
+    "cachedInput": 896,
+    "output": 1566,
+    "offlineReloadConfirmed": true,
+    "topics": [
+      "distinguish original file/operation receipts from separately observed request context",
+      "guard against duplicate context in retries"
+    ],
+    "privateConversationContentIncluded": false
+  },
+  "gates": {
+    "project-guide-final-contracts": {
+      "exit": 0,
+      "passed": 30
+    },
+    "guides-approval-version": {
+      "exit": 0,
+      "passed": 15
+    },
+    "guides-signed": {
+      "exit": 0,
+      "passed": 5
+    },
+    "project-guides-packaged-flow": {
+      "exit": 0,
+      "passed": 3
+    },
+    "project-guide-build-types": {
+      "exit": 0
+    },
+    "project-guide-boundaries": {
+      "exit": 0
+    },
+    "project-guide-tarballs": {
+      "exit": 0
+    },
+    "project-guides-test-origin": {
+      "exit": 0,
+      "passed": 2
+    }
+  },
+  "packages": [
+    {
+      "name": "@ih-neo/commit-log-journal",
+      "sha256": "da3c8c00edb8de758de06b405189a9cbf49815459398cf31826390d994dcd2cd"
+    },
+    {
+      "name": "@ih-neo/contracts",
+      "sha256": "a1a2395cd492114e12027a6cbb70d58b77b4e031e60f462bc3e8b112f7427874"
+    },
+    {
+      "name": "@ih-neo/core",
+      "sha256": "5a79a057463bca9f0580c32024bc4698ea9eda36672bc538d88ebbe8699ee2d8"
+    },
+    {
+      "name": "@ih-neo/git-workspace",
+      "sha256": "6463c3973f931a2caae417b2009f04a27bf8dc7397e1a20899e7b54bba522404"
+    },
+    {
+      "name": "@ih-neo/history-context",
+      "sha256": "de5ecad59e7331456439c51275cd0fe712f08af794fa25e07c313a706f38e02e"
+    },
+    {
+      "name": "@ih-neo/ih-text-model",
+      "sha256": "241113ff017f989d96d23b0f008d7e0ade1a1aac711cd329a8ec106e6574c443"
+    },
+    {
+      "name": "@ih-neo/local-session",
+      "sha256": "526d1445c16fffd1dfec01d4702b339c96f80d3bb5289e192f4f7af95ee5e9c8"
+    },
+    {
+      "name": "@ih-neo/model-usage",
+      "sha256": "9b8f480ce587a0dd6076d0270926e59377d6f2ec15a8714d2e7ff44fd1741cb3"
+    },
+    {
+      "name": "@ih-neo/package-host",
+      "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+    },
+    {
+      "name": "@ih-neo/project-instructions",
+      "sha256": "059f07d84817ee2f1404547a01acfbb52d288baa00769f490b5f07c001029a64"
+    },
+    {
+      "name": "@ih-neo/proposal-verifier",
+      "sha256": "9428acf41501112c272e18758cd3ef9da13cee193b6de8e37ccdc23b51618215"
+    },
+    {
+      "name": "@ih-neo/session-fork",
+      "sha256": "3bdede4533e5d03016b83dffd982b8a2f6e3d1e0d1c16d6cb40f03a77f04829d"
+    },
+    {
+      "name": "@ih-neo/workspace-tools",
+      "sha256": "c7a30c2c2530feabcc1fbca098f4bcd08a7f77b5491a07c61e55eaa5b79530cd"
+    }
+  ],
+  "portable": {
+    "payloadSha256": "dc66dff10c6f5d25d30a5143fa6797ce441f4aa8dda852f26fd513e262632177",
+    "filesRehashed": 2510,
+    "rendererAssetsCompared": 6,
+    "matchingImages": true
+  },
+  "limits": [
+    "Scope is the opened workspace. Home and remote instruction sources are not automatically imported.",
+    "The pre-step input and scoped model updates are observable locally; per-turn host notices are live.",
+    "Cold reads of older schema 2 sessions retain the original tool receipt format. Older readers cannot open an entirely new schema 3 session."
+  ]
+}

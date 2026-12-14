@@ -1,0 +1,273 @@
+import { isApprovalPolicy, readToolContext } from '@ih-neo/contracts'
+import type {
+  ApprovalPolicy,
+  HistorySelector,
+  InputModelBinding,
+  ResultOwner,
+  SessionTool,
+  TextModel,
+  ToolCall,
+  ToolContext,
+  ToolDefinition,
+  ToolEffect,
+  ToolOutput,
+  ToolResultPages,
+} from '@ih-neo/contracts'
+export type {
+  ApprovalPolicy,
+  HistorySelection,
+  HistorySelector,
+  ResultOwner,
+  SessionTool,
+  ToolCall,
+  ToolContext,
+  ToolDefinition,
+  ToolEffect,
+  ToolOutput,
+  ToolResultPages,
+} from '@ih-neo/contracts'
+export { isApprovalPolicy }
+import type { ToolBatchPolicy, ToolPolicyOwner } from './tool-batch.ts'
+
+/** Stable outcome codes shared by restored views and the live operator controls. */
+export function isUnconfirmedToolCode(code: unknown): boolean {
+  return (
+    code === 'TOOL_TIMEOUT_OUTCOME_UNKNOWN' ||
+    code === 'TOOL_CANCELLED_OUTCOME_UNKNOWN' ||
+    code === 'TOOL_EXECUTION_OUTCOME_UNKNOWN' ||
+    code === 'PROCESS_INPUT_UNCONFIRMED'
+  )
+}
+export interface SessionOptions {
+  /** Render a transient input or steering notice for subsequent turns only.
+   * The active model and the original facts always retain the admitted text. */
+  readonly completedContext?: {
+    readonly inputText: (
+      source: Extract<import('./ports.ts').TurnFact, { type: 'input/admitted' | 'steer/admitted' }>,
+    ) => string | undefined
+    /** Exclude pairs together to preserve the original tool request/result order. */
+    readonly omitToolBatch?: (calls: readonly ToolCall[], afterNotice: boolean) => boolean
+  }
+  /** Abort to stop taking new turns while the owner drains work it already started.
+   * No queued input is discarded, and this signal does not cancel an active turn. */
+  readonly queueSignal?: AbortSignal
+  /** Previously completed dialogue only. These messages carry no queued inputs, bindings or tool permissions. */
+  readonly inheritedTurns?: readonly import('@ih-neo/contracts').CompletedTurn[]
+  /** Synchronous host decision after turn/start. Undefined keeps the admitted policy.
+   * Fresh means this writer admitted the input, independently of permission to use live tools. */
+  readonly claimApproval?: (input: {
+    readonly sessionId: string
+    readonly inputId: string
+    readonly start: number
+    readonly policy: ApprovalPolicy
+    readonly fresh: boolean
+  }) => ApprovalPolicy | undefined
+  /** Opt in when the responder observes the fifth requestApproval signal.
+   * Existing responders may still depend on revocation through context.signal. */
+  readonly separateApprovalSignal?: boolean
+  readonly requestApproval?: (
+    call: ToolCall,
+    context: ToolContext,
+    effect: ToolEffect,
+    info: {
+      readonly policy: ApprovalPolicy
+      readonly revision: number
+      readonly confirmEachCall: boolean
+      /** The previous question was revoked. Require a fresh human decision, even under scoped. */
+      readonly reevaluated: boolean
+    },
+    /** Abort pending UI and preparation on policy changes without cancelling the turn. */
+    approvalSignal: AbortSignal,
+  ) => Promise<'allow' | 'deny'>
+  readonly tools?: readonly SessionTool[]
+  /** Optional per-turn policy. It observes genuine tool results; it never executes or approves a tool. */
+  readonly openToolBatchPolicy?: (owner: ToolPolicyOwner) => ToolBatchPolicy | undefined
+  /** Trusted, input-specific tools. Loading another input never lends it this capability. */
+  readonly toolsForInput?: (sessionId: string, inputId: string, owner: ResultOwner) => readonly SessionTool[]
+  /** Optional tools are selected by the host and exposed only to the next model step of this turn. */
+  readonly openToolDiscovery?: (
+    liveAdmission: boolean,
+    approval?: ApprovalPolicy,
+  ) => { tool: SessionTool; takeSelected(): readonly SessionTool[] } | undefined
+  readonly maxToolCalls?: number
+  readonly maxRequestBytes?: number
+  /** Planned once per claimed turn, before its first provider request. Omission preserves the full prefix. */
+  readonly selectHistory?: HistorySelector
+  /** Use complete local measurements to expand only default, clipped history. */
+  readonly fitHistoryToModel?: boolean
+  readonly openToolResultPages?: (owner: ResultOwner) => ToolResultPages
+  readonly openActiveTurnWindow?: (owner: ResultOwner) => import('@ih-neo/contracts').ActiveTurnWindow
+  /** Reacquire the committed model binding for a never-started input on a different live writer. */
+  readonly restoreModel?: (binding: InputModelBinding, signal: AbortSignal) => Promise<TextModel>
+}
+
+export function validCode(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_.-]{0,95}$/.test(value)
+}
+
+export function toolArguments(json: string): Record<string, unknown> {
+  const value: unknown = JSON.parse(json)
+  if (value === null || typeof value !== 'object' || Array.isArray(value))
+    throw Error('Expected a tool argument object')
+  return value as Record<string, unknown>
+}
+
+export function copyCalls(value: unknown): readonly ToolCall[] {
+  if (!Array.isArray(value) || !value.length) throw Error('Expected at least one tool call')
+  const seen = new Set<string>()
+  const calls: ToolCall[] = []
+  for (const raw of value) {
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      Object.keys(raw).length !== 3 ||
+      !['id', 'name', 'argumentsJson'].every((key) => Object.hasOwn(raw, key)) ||
+      typeof raw.id !== 'string' ||
+      !raw.id.trim() ||
+      seen.has(raw.id) ||
+      typeof raw.name !== 'string' ||
+      !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(raw.name) ||
+      typeof raw.argumentsJson !== 'string'
+    ) {
+      throw Error('Invalid or duplicate tool call')
+    }
+    toolArguments(raw.argumentsJson)
+    seen.add(raw.id)
+    calls.push(Object.freeze({ id: raw.id, name: raw.name, argumentsJson: raw.argumentsJson }))
+  }
+  return Object.freeze(calls)
+}
+
+function freezeSchema(value: unknown): void {
+  if (value && typeof value === 'object') {
+    for (const child of Object.values(value)) freezeSchema(child)
+    Object.freeze(value)
+  }
+}
+
+function copyToolOutput(result: ToolOutput): ToolOutput {
+  const { content, modelContext, errorCode, inline, outcomeUnknown } = result ?? {}
+  if (
+    typeof content !== 'string' ||
+    (errorCode !== undefined && !validCode(errorCode)) ||
+    (inline !== undefined && inline !== true) ||
+    (outcomeUnknown !== undefined && (outcomeUnknown !== true || !errorCode))
+  ) {
+    throw Object.assign(Error('Invalid tool result'), { code: 'INVALID_TOOL_RESULT' })
+  }
+  return {
+    content,
+    ...(readToolContext(modelContext) && { modelContext }),
+    ...(errorCode !== undefined && { errorCode }),
+    ...(inline && { inline }),
+    ...(outcomeUnknown && { outcomeUnknown }),
+  }
+}
+
+export class SessionTools {
+  effectOf(name: string): ToolEffect {
+    return this.handlers.get(name)?.effect ?? 'unclassified'
+  }
+  readonly definitions: readonly ToolDefinition[]
+  private readonly coldDefinitions: readonly ToolDefinition[]
+  private readonly hasPolicyRequirements: boolean
+  readonly limit: number | undefined
+  private readonly handlers = new Map<
+    string,
+    {
+      run: SessionTool['execute']
+      liveOnly: boolean
+      effect?: ToolEffect
+      confirm: boolean
+      requiredApprovalPolicy?: ApprovalPolicy
+    }
+  >()
+
+  constructor(options: SessionOptions, base?: SessionTools) {
+    this.limit = base ? base.limit : options.maxToolCalls
+    if (this.limit !== undefined && (!Number.isSafeInteger(this.limit) || this.limit < 1))
+      throw Error('maxToolCalls must be a positive integer')
+    const definitions: ToolDefinition[] = [...(base?.definitions ?? [])]
+    this.hasPolicyRequirements = base?.hasPolicyRequirements ?? false
+    if (base) for (const [name, handler] of base.handlers) this.handlers.set(name, handler)
+    for (const tool of options.tools ?? []) {
+      const { name, description, inputSchema } = tool.definition
+      const { requiredApprovalPolicy } = tool
+      if (
+        !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name) ||
+        this.handlers.has(name) ||
+        (requiredApprovalPolicy !== undefined && !isApprovalPolicy(requiredApprovalPolicy)) ||
+        typeof description !== 'string' ||
+        !inputSchema ||
+        inputSchema.type !== 'object' ||
+        typeof tool.execute !== 'function'
+      ) {
+        throw Error('Invalid or duplicate tool definition')
+      }
+      const schema = JSON.parse(JSON.stringify(inputSchema))
+      freezeSchema(schema)
+      if (requiredApprovalPolicy !== undefined) this.hasPolicyRequirements = true
+      definitions.push(Object.freeze({ name, description, inputSchema: schema }))
+      this.handlers.set(name, {
+        run: tool.execute.bind(tool),
+        liveOnly: tool.requiresLiveAdmission !== false,
+        confirm: tool.confirmEachCall === true,
+        requiredApprovalPolicy,
+        effect: tool.effect,
+      })
+    }
+    this.definitions = Object.freeze(definitions)
+    this.coldDefinitions = Object.freeze(definitions.filter((d) => !this.handlers.get(d.name)!.liveOnly))
+  }
+
+  offered(
+    liveAdmission: boolean,
+    policy: ApprovalPolicy | undefined,
+    restrictConfirmed = false,
+  ): readonly ToolDefinition[] {
+    const available = liveAdmission ? this.definitions : this.coldDefinitions
+    if (!restrictConfirmed && !this.hasPolicyRequirements) return available
+    return Object.freeze(
+      available.filter((d) => {
+        const { confirm, requiredApprovalPolicy } = this.handlers.get(d.name)!
+        if (restrictConfirmed && confirm) return false
+        return requiredApprovalPolicy === undefined || requiredApprovalPolicy === policy
+      }),
+    )
+  }
+
+  /** Resolve only capabilities of this request. Execution starts synchronously when called by the owner. */
+  prepare(call: ToolCall, liveAdmission: boolean) {
+    const handler = this.handlers.get(call.name)
+    if (!handler || (handler.liveOnly && !liveAdmission)) return
+    const args = toolArguments(call.argumentsJson)
+    return {
+      effect: handler.effect ?? 'unclassified',
+      confirmEachCall: handler.confirm,
+      requiredApprovalPolicy: handler.requiredApprovalPolicy,
+      async execute(context: ToolContext): Promise<ToolOutput> {
+        const { signal } = context
+        signal.throwIfAborted()
+        // Even a malformed reply can follow an external effect. A handler that
+        // knows its own preparation failed can still return a normal refusal.
+        try {
+          return copyToolOutput(await handler.run(args, context))
+        } catch (cause) {
+          // Legacy tools without an effect declaration retain their original failure contract.
+          if (handler.effect === undefined || handler.effect === 'read') throw cause
+          const cancelled = signal.aborted && cause === signal.reason
+          return {
+            errorCode: cancelled ? 'TOOL_CANCELLED_OUTCOME_UNKNOWN' : 'TOOL_EXECUTION_OUTCOME_UNKNOWN',
+            outcomeUnknown: true,
+            content: JSON.stringify({
+              status: 'outcome-unknown',
+              reason: cancelled ? 'cancelled' : 'execution',
+              message:
+                'This operation was dispatched. Verify its external outcome before acknowledging or retrying.',
+            }),
+          }
+        }
+      },
+    }
+  }
+}

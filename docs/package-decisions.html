@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Neo 套件進度 | I-Harness</title>
+  <style>
+    :root {color-scheme:light dark;--page:#f5f6f7;--card:#fff;--ink:#1a2733;--muted:#526474;--line:#d5dfe4;--soft:#edf3f5;--control:#fff;--accent:#16586a;--active:#e4f2f4;--focus:#087792;--keepbg:#e0f1eb;--keep:#175941;--dropbg:#e9ebef;--drop:#43505f;--redobg:#fff1d8;--redo:#775111;--laterbg:#eeeafa;--later:#57447e;--shadow:0 1px 3px #132d4210}
+    @media(prefers-color-scheme:dark){:root{--page:#131719;--card:#1c2226;--ink:#edf2f3;--muted:#b4c2c9;--line:#39454c;--soft:#252e34;--control:#20292e;--accent:#8bd5df;--active:#203840;--focus:#80d5e4;--keepbg:#213d32;--keep:#a1e0c1;--dropbg:#343b43;--drop:#d3dbe2;--redobg:#413521;--redo:#f5cd84;--laterbg:#353044;--later:#d4c4fa;--shadow:none}}
+    *{box-sizing:border-box}html{scroll-behavior:auto}body{margin:0;background:var(--page);color:var(--ink);font:15px/1.55 system-ui,-apple-system,"Segoe UI","Microsoft JhengHei","PingFang TC",sans-serif}
+    main{max-width:1450px;margin:0 auto;padding:clamp(16px,3vw,48px)}h1{line-height:1.2;font-size:clamp(27px,3vw,39px);letter-spacing:-.035em;margin:4px 0 8px}
+    .top{display:flex;justify-content:space-between;gap:24px;align-items:flex-start;flex-wrap:wrap}.top p{margin:0;color:var(--muted)}.actions,.counts,.version,.filters,.meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.version{font-size:.85rem;color:var(--muted);margin:0}.actions{padding-top:12px}.actions button,.reset,dialog button{cursor:pointer;font:inherit;font-weight:600;border:1px solid var(--line);border-radius:8px;color:var(--ink);background:var(--control);padding:8px 13px;min-height:38px}.actions .primary{color:var(--card);border-color:var(--accent);background:var(--accent)}button:disabled{opacity:.46;cursor:default}a{color:var(--accent);text-underline-offset:3px}button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+    .panel{margin-top:20px;background:var(--card);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow)}
+    .progress-area{padding:16px 20px 11px;display:flex;align-items:center;justify-content:space-between;gap:10px 24px;flex-wrap:wrap}.progress-area strong,.num,.counts b{font-variant-numeric:tabular-nums}.meter{width:130px;max-width:30vw;height:5px;background:var(--line);border-radius:30px;display:inline-block;vertical-align:middle;overflow:hidden;margin-inline:8px}.meter span{display:block;height:100%;width:0;background:var(--accent)}.counts{font-size:.86rem;color:var(--muted);gap:4px 15px}.counts b{color:var(--ink)}
+    .filters{padding:10px 20px 16px;border-bottom:1px solid var(--line);gap:10px 16px}.filters label{display:grid;gap:3px;font-size:.83rem;color:var(--muted)}.filters .search{flex:1 1 240px;max-width:500px}.filters input,.filters select,.choice select{font:inherit;font-size:.95rem;background:var(--control);color:var(--ink);border:1px solid var(--line);border-radius:7px;min-height:37px;padding:5px 10px}.filters input{width:100%}.filters select{min-width:130px}.filters .reset{align-self:end;font-size:.86rem;min-height:37px}.filters .hits{margin-left:auto;align-self:end;color:var(--muted);padding-bottom:6px;white-space:nowrap}
+    .meta{margin-top:10px;gap:6px 18px;font-size:.88rem;color:var(--muted)}.meta details{max-width:720px}.meta details p{margin:5px 0}.meta summary,.about summary{cursor:pointer;color:var(--accent)}.save-state{font-size:.85rem;color:var(--muted)}
+    .table-area{max-height:71vh;max-height:71dvh;overflow:auto;border-radius:0 0 14px 14px;scroll-padding-top:42px;overscroll-behavior:contain}table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed}.no-col{width:4.6%}.name-col{width:20%}.about-col{width:37%}.state-col{width:13.5%}.advice-col{width:11%}.pick-col{width:13.9%}
+    thead th{position:sticky;top:0;z-index:2;text-align:left;font-weight:600;font-size:.84rem;color:var(--muted);background:var(--soft);border-bottom:1px solid var(--line);padding:10px 12px}
+    tbody th,tbody td{text-align:left;vertical-align:top;border-bottom:1px solid var(--line);padding:13px 12px}tbody tr:last-child>*{border-bottom:0}tbody tr[hidden]{display:none}tbody tr:focus-within{background:var(--active)}tbody .num{font-size:.85rem;color:var(--muted);padding-top:16px}.pkg a{color:var(--ink);font:600 .94rem/1.45 ui-monospace,"Cascadia Code",Consolas,monospace;text-decoration:none;overflow-wrap:anywhere}.pkg a:hover{text-decoration:underline;color:var(--accent)}
+    .about p{margin:0;overflow-wrap:anywhere}.about details{margin-top:3px;font-size:.86rem}.about summary{width:max-content;max-width:100%}.about details p{margin:6px 0 0;color:var(--muted)}.state{color:var(--muted);font-size:.88rem}.tag{display:inline-block;font-size:.84rem;font-weight:600;white-space:nowrap;padding:3px 9px;border-radius:6px}.keep{color:var(--keep);background:var(--keepbg)}.drop{color:var(--drop);background:var(--dropbg)}.redesign{color:var(--redo);background:var(--redobg)}.later{color:var(--later);background:var(--laterbg)}
+    .choice select{width:100%;border-color:var(--muted)}.choice select.chosen{border-color:var(--accent);color:var(--accent);font-weight:600}
+    .mobile-label,.paper-pick{display:none}.empty{text-align:center;color:var(--muted);padding:22px}.foot{margin:12px 1px 0;color:var(--muted);font-size:.85rem}.foot p{margin:4px 0}dialog{max-width:min(90vw,600px);width:95%;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:13px;padding:18px}dialog::backdrop{background:#0007}dialog h2{font-size:1.2rem;margin:0 0 8px}dialog textarea{width:100%;height:210px;resize:vertical;background:var(--control);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+    @media(max-width:780px){main{padding:14px}.top{gap:4px}.actions{padding-top:6px}.panel{margin-top:14px}.progress-area,.filters{padding-left:12px;padding-right:12px}.progress-area{align-items:flex-start}.counts{gap:3px 10px}.filters{gap:7px}.filters .search{max-width:none;flex-basis:100%}.filters select{min-width:105px}.filters .hits{font-size:.81rem}
+    .table-area{max-height:none;overflow:visible;overscroll-behavior:auto}table,tbody{display:block}colgroup,thead{display:none}tbody tr{display:grid;grid-template-columns:30px minmax(0,1fr) minmax(0,1fr);grid-template-areas:"num pkg pkg" ". about about" ". state state" ". advice choice";padding:12px;border-bottom:1px solid var(--line);gap:6px 8px}tbody tr:focus-within{background:transparent}tbody th,tbody td,tbody .num{padding:0;border:0}.num{grid-area:num}.pkg{grid-area:pkg}.about{grid-area:about}.state{grid-area:state}.advice{grid-area:advice}.choice{grid-area:choice}.mobile-label{display:block;color:var(--muted);font-size:.76rem;padding-bottom:2px}.state .mobile-label{display:inline;margin-right:6px}.choice select{min-height:40px}.foot{font-size:.8rem}}
+    @media print{body{background:#fff;color:#111;font-size:10pt}main{max-width:none;padding:0}.actions,.filters,.meta,.foot,.about details,.save-state,.meter,.choice select,dialog{display:none!important}.panel,.table-area{max-height:none;overflow:visible;box-shadow:none;border:0}.top h1{font-size:18pt}.progress-area{padding:6px 0}.table-area table{display:table}.table-area tbody{display:table-row-group}.table-area thead{display:table-header-group}.table-area colgroup{display:table-column-group}.table-area tbody tr,.table-area tbody tr[hidden]{display:table-row;break-inside:avoid}.table-area th,.table-area td{display:table-cell;padding:5px;border-bottom:1px solid #ccc}.paper-pick{display:inline}.mobile-label{display:none!important}thead th{position:static}.tag{padding:0}.pkg a{color:#111}.empty{display:none}}
+    .stages{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:9px;margin:24px 0 12px}
+    .stages button{text-align:left;color:var(--ink);font:inherit;background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:10px 15px;cursor:pointer}
+    .stages button:hover{background:var(--soft)}
+    .stages button[aria-pressed=true]{border-color:var(--accent);background:var(--active)}
+    .stages b{font-weight:500;font-size:13px;color:var(--muted)}
+    .stages strong{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums}
+    .stages [aria-pressed=true] :is(b,strong){color:var(--accent)}
+    .state .tag{margin-bottom:4px}
+    .state small{display:block;line-height:1.5;overflow-wrap:anywhere;font-size:13px}
+    .state-col{width:20%}.about-col{width:30.5%}
+    @media(max-width:1000px){.stages{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}.stages button{padding:7px 10px}.stages strong{font-size:19px}}
+    @media(max-width:530px){.stages{grid-template-columns:repeat(3,minmax(0,1fr))}.stages button{flex-direction:row;gap:4px;align-items:center;justify-content:space-between;padding:8px}.stages b{font-size:12px}.stages strong{font-size:16px}.filters input{min-width:0}}
+    @media(max-width:380px){.stages{grid-template-columns:repeat(2,minmax(0,1fr))}}
+    @media print{.stages{display:none}}
+  </style>
+</head>
+<body>
+  <main>
+    <header class="top">
+      <div><p class="version">I-Harness Neo　·　2026-12-14</p><h1>套件進度</h1><p>對照舊 IH 的 81 項功能，只列尚未交付與決定不做的項目。</p></div>
+      <div class="actions"><input type="file" id="import-file" accept=".html,.htm,text/html" hidden><button type="button" id="import">匯入已填 HTML</button><button type="button" id="copy" disabled>複製已裁定項目</button><button type="button" id="download" class="primary">下載已填 HTML</button></div>
+    </header>
+    <nav class="stages" aria-label="依開發進度篩選">
+      <button type="button" data-stage="active" aria-pressed="true"><b>未交付</b><strong>1</strong></button>
+      <button type="button" data-stage="next" aria-pressed="false"><b>待開發</b><strong>0</strong></button>
+      <button type="button" data-stage="building" aria-pressed="false"><b>開發中</b><strong>0</strong></button>
+      <button type="button" data-stage="ready" aria-pressed="false"><b>待接入</b><strong>0</strong></button>
+      <button type="button" data-stage="checking" aria-pressed="false"><b>驗收中</b><strong>1</strong></button>
+      <button type="button" data-stage="stop" aria-pressed="false"><b>不做</b><strong>3</strong></button>
+      <button type="button" data-stage="all" aria-pressed="false"><b>全部列項</b><strong>4</strong></button>
+    </nav>
+    <div class="meta">
+      <details><summary>四個選項怎麼分</summary><p><b>需要做</b>　保留已有能力，補齊缺口。<br><b>不做</b>　略過這一列界定的舊包範圍。<br><b>重做設計</b>　採用這項能力，先重新界定 Neo 的責任、資料或權限。<br><b>延後做</b>　等使用需求及依賴就緒再啟動。</p></details>
+      <span class="save-state" id="save-state" role="status">填完可下載保存</span>
+    </div>
+    <section class="panel" aria-label="套件清單">
+      <div class="progress-area"><div><strong id="progress">已裁定 0 / 4</strong><span class="meter" aria-hidden="true"><span id="bar"></span></span><span id="remaining">待裁定 4</span></div>
+        <div class="counts" aria-label="你的決定統計"><span>需要做 <b data-count="需要做">0</b></span><span>不做 <b data-count="不做">0</b></span><span>重做設計 <b data-count="重做設計">0</b></span><span>延後做 <b data-count="延後做">0</b></span></div>
+      </div>
+      <div class="filters">
+        <label class="search" for="search">搜尋套件<input id="search" type="search" placeholder="編號、包名、用途或理由" autocomplete="off"></label>
+        <label for="scope-filter">原始缺口<select id="scope-filter"><option value="">全部範圍</option><option value="missing">尚缺入口</option><option value="partial">部分已做</option></select></label>
+        <label for="my-filter">你的決定<select id="my-filter"><option value="all">全部狀態</option><option value="pending">待裁定</option><option value="需要做">需要做</option><option value="不做">不做</option><option value="重做設計">重做設計</option><option value="延後做">延後做</option></select></label>
+        <label for="advice-filter">原建議<select id="advice-filter"><option value="">全部建議</option><option value="需要做">需要做</option><option value="不做">不做</option><option value="重做設計">重做設計</option><option value="延後做">延後做</option></select></label>
+        <button type="button" class="reset" id="reset" disabled>清除篩選</button><span class="hits" id="hits" aria-live="polite">顯示 1 項</span>
+      </div>
+      <div class="table-area"><table aria-label="舊 IH 套件逐項裁定"><colgroup><col class="no-col"><col class="name-col"><col class="about-col"><col class="state-col"><col class="advice-col"><col class="pick-col"></colgroup>
+        <thead><tr><th scope="col">原編號</th><th scope="col">舊 IH 套件</th><th scope="col">待補功能</th><th scope="col">Neo 現況</th><th scope="col">原建議</th><th scope="col">你的決定</th></tr></thead>
+        <tbody id="rows">
+          <tr data-package="runtime-context" data-phase="stop" data-number="52" data-scope="partial" data-advice="不做">
+            <td class="num">52</td>
+            <th class="pkg" scope="row"><a href="https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/runtime-context/src/index.ts" target="_blank" rel="noopener noreferrer">runtime-context</a></th>
+            <td class="about"><p>決定是否提供擴充可動態註冊、替換或撤回上下文區段的通用介面。</p><details><summary>取捨理由</summary><p>現有指引、計畫和工具已各有來源。暫不提供可任意替換上下文的通用服務。</p></details></td>
+            <td class="state"><span class="mobile-label">Neo 現況</span><span class="tag drop">不做</span><small>保留目前的具名來源</small></td>
+            <td class="advice"><span class="mobile-label">原建議</span><span class="tag drop">不做</span></td>
+            <td class="choice"><span class="mobile-label">你的決定</span><select aria-label="52 runtime-context 的決定"><option value="">待裁定</option><option value="需要做">需要做</option><option value="不做">不做</option><option value="重做設計">重做設計</option><option value="延後做">延後做</option></select><span class="paper-pick">待裁定</span></td>
+          </tr>
+          <tr data-package="sandbox-windows-acl" data-phase="checking" data-number="56" data-scope="missing" data-advice="延後做">
+            <td class="num">56</td>
+            <th class="pkg" scope="row"><a href="https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/sandbox-windows-acl/src/index.ts" target="_blank" rel="noopener noreferrer">sandbox-windows-acl</a></th>
+            <td class="about"><p>以 Windows 原生權限及 ACL 約束子程序的存取範圍。</p><details><summary>取捨理由</summary><p>Windows 原生執行有價值。先比較候選後端在實際機器的邊界、清理與相容性，再選定方案。</p></details></td>
+            <td class="state"><span class="mobile-label">Neo 現況</span><span class="tag keep">驗收中</span><small>專案隔離走 Linux／WSL2。已確認完整存取權時可直接跑本機指令。原生隔離的 MXC 僅完成固定 Node 範例，Windows Sandbox 虛擬機另有獨立預檢。</small></td>
+            <td class="advice"><span class="mobile-label">原建議</span><span class="tag later">延後做</span></td>
+            <td class="choice"><span class="mobile-label">你的決定</span><select aria-label="56 sandbox-windows-acl 的決定"><option value="">待裁定</option><option value="需要做">需要做</option><option value="不做">不做</option><option value="重做設計">重做設計</option><option value="延後做">延後做</option></select><span class="paper-pick">待裁定</span></td>
+          </tr>
+          <tr data-package="sandbox-windows-psec" data-phase="stop" data-number="57" data-scope="missing" data-advice="不做">
+            <td class="num">57</td>
+            <th class="pkg" scope="row"><a href="https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/sandbox-windows-psec/package.json" target="_blank" rel="noopener noreferrer">sandbox-windows-psec</a></th>
+            <td class="about"><p>舊版實驗性的 Windows PSEC 後端及明確不受限執行入口。</p><details><summary>取捨理由</summary><p>不移植舊的實驗後端。Windows 原生隔離待候選方案通過實機驗證後再選。</p></details></td>
+            <td class="state"><span class="mobile-label">Neo 現況</span><span class="tag drop">不做</span><small>不移植實驗後端</small></td>
+            <td class="advice"><span class="mobile-label">原建議</span><span class="tag drop">不做</span></td>
+            <td class="choice"><span class="mobile-label">你的決定</span><select aria-label="57 sandbox-windows-psec 的決定"><option value="">待裁定</option><option value="需要做">需要做</option><option value="不做">不做</option><option value="重做設計">重做設計</option><option value="延後做">延後做</option></select><span class="paper-pick">待裁定</span></td>
+          </tr>
+          <tr data-package="text-diff" data-phase="stop" data-number="73" data-scope="partial" data-advice="不做">
+            <td class="num">73</td>
+            <th class="pkg" scope="row"><a href="https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/text-diff/src/index.ts" target="_blank" rel="noopener noreferrer">text-diff</a></th>
+            <td class="about"><p>決定是否另提供比較任意兩段文字、可供外部消費的 diff 函式庫。</p><details><summary>取捨理由</summary><p>Git 提案的差異檢閱繼續維護。暫不另做用來比較任意字串的獨立函式庫。</p></details></td>
+            <td class="state"><span class="mobile-label">Neo 現況</span><span class="tag drop">不做</span><small>使用 Git 提案檢閱</small></td>
+            <td class="advice"><span class="mobile-label">原建議</span><span class="tag drop">不做</span></td>
+            <td class="choice"><span class="mobile-label">你的決定</span><select aria-label="73 text-diff 的決定"><option value="">待裁定</option><option value="需要做">需要做</option><option value="不做">不做</option><option value="重做設計">重做設計</option><option value="延後做">延後做</option></select><span class="paper-pick">待裁定</span></td>
+          </tr>
+        </tbody>
+      </table><p id="empty" class="empty" hidden>沒有符合目前篩選條件的套件。</p></div>
+    </section>
+    <footer class="foot"><p>「未交付」包含待開發、開發中、待接入和驗收中。套件通過獨立測試後，還要接入 Neo 並完成驗收，才會移出本表。進度由開發者更新，與你的裁定分開保存。原建議保留最初的取捨。<a href="https://github.com/ivankwanpn/I-harness/tree/e74619234fefd1af48e5943031042e8ce304f245/packages" target="_blank" rel="noopener noreferrer">查看發布原始碼</a></p></footer>
+    <dialog id="copy-dialog"><h2>已裁定項目</h2><p>可複製下方內容回到對話。</p><textarea readonly id="copy-text" aria-label="裁定文字"></textarea><button type="button" id="close-dialog">關閉</button></dialog>
+    <noscript><p>啟用 JavaScript 後可篩選、統計及下載裁定。</p></noscript>
+  </main>
+  <script type="application/json" id="saved-decisions">{"format":"ih-package-review/v1","source":"e74619234fefd1af48e5943031042e8ce304f245","documentId":"remaining-focused-v1","migrateFrom":"remaining-v1","decisions":{}}</script>
+  <script>
+    (() => {
+      'use strict'
+      const pristine = document.documentElement.cloneNode(true)
+      const get = id => document.getElementById(id)
+      const options = ['需要做','不做','重做設計','延後做']
+      const form = JSON.parse(get('saved-decisions').textContent)
+      const valid = value => options.includes(value)
+      // 下載的 HTML 可離線使用。裁定範圍取自 docs/evidence/legacy-package-map-2026-12-05.json 的 rows[].id，與本表列數無關。
+      const packageIds = new Set([
+        'acp','attachment','code-mode','code-retrieval','coding-plans','compaction','context-engine',
+        'context-output','core-agent','core-plugin','core-session','core-tools','credentials',
+        'desktop','desktop-gateway','diagnostics','exec','fs','fs-lock','fs-search','fs-watch','goal',
+        'guard-approval','guard-repeat-tool','guard-retry','guard-timeout','harness-home','hooks',
+        'http-transport','image-validation','instructions','interaction','jobs','llm-anthropic',
+        'llm-bedrock','llm-gemini','llm-mock','llm-openai','llm-openai-compatible','llm-seam','lsp',
+        'mcp-client','media','memory','output-retention','plan-mode','plugin-registry','preset',
+        'provider','provider-runtime','rewind','runtime-context','sandbox','sandbox-local',
+        'sandbox-policy','sandbox-windows-acl','sandbox-windows-psec','sandbox-wsl','schedule','sdk',
+        'session-commit-log','session-executor','session-persistence','session-persistence-jsonl',
+        'session-query','session-title','settings','shell','skills','subagent','telemetry','terminal',
+        'text-diff','todo','token-meter','tool-search','usage-stats','web','workflow','workspace',
+        'workspace-runtime'
+      ])
+      const rows = [...get('rows').rows].map(element => ({
+        element, id:element.dataset.package, number:element.dataset.number.padStart(2,'0'),
+        advice:element.dataset.advice, select:element.querySelector('select'), paper:element.querySelector('.paper-pick'),
+        search:[element.dataset.package,element.querySelector('.about').textContent,element.querySelector('.state').textContent].join(' ').normalize('NFKC').toLowerCase()
+      }))
+      const byId = new Map(rows.map(row => [row.id,row]))
+      const keyFor = docId => ['ih-package-review-v1',form.source,docId,location.pathname].join('|')
+      const key=keyFor(form.documentId)
+      const list = get('my-filter'), advice = get('advice-filter'), scope = get('scope-filter'), search = get('search')
+      const stages=[...document.querySelectorAll('[data-stage]')]
+      let stage='active'
+      const includesStage=(row,filter)=>filter==='all'||(filter==='active'?row.element.dataset.phase!=='stop':row.element.dataset.phase===filter)
+      for(const control of stages){
+        control.querySelector('strong').textContent=rows.filter(row=>includesStage(row,control.dataset.stage)).length
+        control.addEventListener('click',()=>{stage=control.dataset.stage;draw();get('rows').closest('.table-area').scrollTop=0})
+      }
+      let storeAvailable = true
+      const isRecord = input => input && typeof input === 'object' && !Array.isArray(input)
+      function checked(input) {
+        if (!isRecord(input)) return {}
+        return Object.fromEntries(Object.entries(input).filter(([id,value]) => packageIds.has(id) && valid(value)))
+      }
+      function compatible(saved) {
+        return saved?.format === form.format && saved.source === form.source && isRecord(saved.decisions)
+      }
+      function read(documentId) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(keyFor(documentId)) || 'null')
+          if (compatible(saved) && saved.documentId === documentId) return saved.decisions
+        } catch (error) {
+          // 本頁暫存讀取失敗時避免寫回。舊表損壞不影響本頁暫存。
+          if (documentId === form.documentId) throw error
+        }
+      }
+      let decisions = checked(form.decisions)
+      function merge(input,historyOnly=false) {
+        let current=0,history=0,conflicts=0
+        for (const [id,value] of Object.entries(checked(input))) {
+          const listed=byId.has(id)
+          if (historyOnly && listed) continue
+          if (decisions[id]) {
+            if (decisions[id]!==value) conflicts++
+            continue
+          }
+          decisions[id]=value
+          if (listed) current++
+          else history++
+        }
+        return {current,history,conflicts}
+      }
+      function summary({current,history,conflicts}) {
+        return '本表 '+current+' 項裁定'+(history?'、歷史裁定 '+history+' 項':'')+(conflicts?'，保留 '+conflicts+' 項本頁已有的不同選擇':'')
+      }
+      try {
+        const previous = read(form.documentId)
+        if (previous) {
+          // 同一份文件的暫存包含手動清空的結果。只從舊資料補回已移出本表的裁定。
+          decisions = checked(previous)
+          merge(form.decisions,true)
+        }
+        const imported = form.migrateFrom && merge(read(form.migrateFrom),!!previous)
+        get('save-state').textContent = imported && (imported.current || imported.history) ? '已沿用舊表裁定，'+summary(imported) : '可在此瀏覽器暫存，下載後可帶走'
+      } catch { storeAvailable=false; get('save-state').textContent='請使用「下載已填 HTML」保存裁定' }
+      function stamp(documentId) { return {format:form.format,source:form.source,documentId,decisions:checked(decisions)} }
+      function save() {
+        if (storeAvailable) {
+          try { localStorage.setItem(key,JSON.stringify(stamp(form.documentId)));get('save-state').textContent='已暫存於此瀏覽器' }
+          catch { storeAvailable=false }
+        }
+        if (!storeAvailable) get('save-state').textContent='本次裁定已記錄在此頁，請下載保存'
+      }
+      function draw(focusFrom) {
+        const terms = search.value.trim().normalize('NFKC').toLowerCase().split(/\s+/).filter(Boolean)
+        const counts = Object.fromEntries(options.map(v=>[v,0]))
+        let done=0,visible=0
+        for (const row of rows) {
+          const pick=decisions[row.id]||''
+          if (pick) {counts[pick]++;done++}
+          row.select.value=pick
+          row.select.classList.toggle('chosen',!!pick)
+          row.paper.textContent=pick||'待裁定'
+          const accept=includesStage(row,stage)&&(list.value==='all'||(list.value==='pending'?!pick:list.value===pick))&&
+            (!scope.value||scope.value===row.element.dataset.scope)&&(!advice.value||advice.value===row.advice)&&terms.every(term=>/^#?\d{1,2}$/.test(term)?Number(term.replace('#',''))===Number(row.number):row.search.includes(term))
+          row.element.hidden=!accept
+          if(accept)visible++
+        }
+        stages.forEach(node=>node.setAttribute('aria-pressed',String(node.dataset.stage===stage)))
+        for(const node of document.querySelectorAll('[data-count]'))node.textContent=counts[node.dataset.count]
+        get('progress').textContent='已裁定 '+done+' / '+rows.length
+        get('remaining').textContent='待裁定 '+(rows.length-done)
+        get('bar').style.width=(rows.length?done/rows.length*100:0)+'%'
+        get('hits').textContent='顯示 '+visible+' 項'
+        get('empty').hidden=visible!==0
+        get('copy').disabled=done===0
+        get('reset').disabled=stage==='active'&&!search.value && !advice.value && !scope.value && list.value==='all'
+        if(focusFrom && focusFrom.element.hidden) {
+          const next=rows.find(r=>!r.element.hidden && Number(r.number)>Number(focusFrom.number))||rows.find(r=>!r.element.hidden)
+          ;(next?.select||list).focus()
+        }
+      }
+      get('rows').addEventListener('change',event=>{
+        if(!(event.target instanceof HTMLSelectElement))return
+        const row=byId.get(event.target.closest('tr')?.dataset.package)
+        if(!row)return
+        if(valid(row.select.value))decisions[row.id]=row.select.value
+        else delete decisions[row.id]
+        save();draw(row)
+      })
+      for(const control of [list,advice,scope])control.addEventListener('change',()=>draw())
+      search.addEventListener('input',()=>draw())
+      get('reset').addEventListener('click',()=>{stage='active';list.value='all';advice.value='';scope.value='';search.value='';draw();search.focus()})
+      get('import').addEventListener('click',()=>get('import-file').click())
+      get('import-file').addEventListener('change',async event=>{
+        const control=event.target,file=control.files?.[0]
+        if(!file)return
+        try {
+          const raw=await file.text()
+          const marker='<script type="application/json" id="saved-decisions">'
+          const begin=raw.indexOf(marker),end=begin<0?-1:raw.indexOf('</'+'script>',begin+marker.length)
+          if(begin<0||end<0)throw Error('無法找到已填裁定。')
+          const prior=JSON.parse(raw.slice(begin+marker.length,end))
+          if(!compatible(prior))throw Error('這份檔案沒有可核對的 v0.1.18 裁定。')
+          const imported=merge(prior.decisions)
+          if(imported.current||imported.history){save();draw()}
+          get('save-state').textContent='已帶入'+summary(imported)+(storeAvailable?'。':'。請下載保存。')
+        }catch(error){get('save-state').textContent=error instanceof SyntaxError?'無法讀取檔案中的裁定資料。':error.message}
+        finally{control.value=''}
+      })
+      get('copy').addEventListener('click',async()=>{
+        const picked=rows.filter(r=>valid(decisions[r.id]))
+        const text=['I-Harness v0.1.18 套件裁定（'+picked.length+'/'+rows.length+'）',...picked.map(r=>r.number+'  '+r.id+'  '+decisions[r.id])].join('\n')
+        try {await navigator.clipboard.writeText(text);get('save-state').textContent='已複製 '+picked.length+' 項裁定'}
+        catch {get('copy-text').value=text;const dlg=get('copy-dialog');if(typeof dlg.showModal==='function')dlg.showModal();else dlg.setAttribute('open','');get('copy-text').focus();get('copy-text').select()}
+      })
+      get('close-dialog').addEventListener('click',()=>{const dialog=get('copy-dialog');if(typeof dialog.close==='function')dialog.close();else dialog.removeAttribute('open')})
+      get('download').addEventListener('click',()=>{
+        const doc=pristine.cloneNode(true),newId=globalThis.crypto?.randomUUID?.()||('copy-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2))
+        doc.querySelector('#saved-decisions').textContent=JSON.stringify(stamp(newId)).replace(/</g,'\\u003c')
+        for(const row of doc.querySelectorAll('tbody tr[data-package]')){
+          const value=decisions[row.dataset.package]||''
+          for(const option of row.querySelectorAll('select option'))option.toggleAttribute('selected',option.value===value)
+          row.querySelector('.paper-pick').textContent=value||'待裁定'
+        }
+        for(const id of ['progress','remaining'])doc.querySelector('#'+id).textContent=get(id).textContent
+        doc.querySelector('#bar').style.width=get('bar').style.width
+        for(const node of doc.querySelectorAll('[data-count]'))node.textContent=document.querySelector('[data-count="'+node.dataset.count+'"]').textContent
+        const url=URL.createObjectURL(new Blob(['<!doctype html>\n',doc.outerHTML],{type:'text/html;charset=utf-8'}))
+        const a=document.createElement('a');a.href=url;a.download='I-Harness-待補套件裁定-'+new Date().toISOString().slice(0,10)+'.html';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000)
+        get('save-state').textContent='已產生含目前裁定的 HTML'
+      })
+      draw()
+    })()
+  </script>
+</body>
+</html>

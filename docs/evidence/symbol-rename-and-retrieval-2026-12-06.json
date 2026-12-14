@@ -1,0 +1,486 @@
+{
+  "date": "2026-12-06",
+  "product": "6d6620076c44bdbf807ad1ba5e0066aab0681c03",
+  "implementationBeforeHumanFeedback": "ddc757d42fe3f2ff79331c4e2308901f9822f126",
+  "previousPortable": "c1416dde6ae5159b050f6d193d3f493a5ef35c1b",
+  "branch": "codex/ih-neo",
+  "windows": {
+    "files": 156,
+    "passed": 1328,
+    "skipped": 3
+  },
+  "linux": {
+    "nativeSuites": {
+      "workspace-watch": 10,
+      "code-retrieval": 11,
+      "tool-retry": 18
+    },
+    "standaloneTarballs": [
+      "workspace-watch",
+      "code-retrieval",
+      "tool-retry"
+    ],
+    "testArtifactCases": 13,
+    "cacheVaultCases": 17,
+    "ranAsRoot": false
+  },
+  "independentPackages": {
+    "passed": 37,
+    "node": "24.22.3",
+    "npm": "11.19.1",
+    "sampledPublicContracts": {
+      "@ih-neo/code-retrieval": {
+        "path": "rates.mjs",
+        "snippets": [
+          {
+            "version": "203141d48d943c7034cf3352e97a7add1ff8d4d945e428aa0a8ed3caf66152ab",
+            "startByte": 34,
+            "endByte": 93,
+            "text": "export function estimateFreight() { return '運費🦊' }\r\n"
+          },
+          {
+            "version": "5c80fb71d6fc8ea496a18292564fef75d1a806e8f8727b83c6f769559f3f58a6",
+            "startByte": 34,
+            "endByte": 96,
+            "text": "export function estimateFreight() { return '新運費🚚' }\r\n"
+          }
+        ],
+        "staleSnapshotRejected": true
+      },
+      "@ih-neo/git-workspace": {
+        "base": "3bf0728f7ab1d735ae905eb00fa8f9ab93d69829",
+        "revision": "e4de83ede511b4f280841cb931c4d4b6f9c3da91",
+        "changes": [
+          {
+            "path": "price",
+            "before": "3e757656cf36eca53338e520d134963a44f793f8",
+            "after": "5b69858846f588e863c6d82fbcf630f2e0adb550",
+            "count": 1
+          },
+          {
+            "path": "caller",
+            "before": "8bd9a80d8e314ef28eea500f621eff17479b8952",
+            "after": "d3111eeecd64ce59781929ccc2e0eee47d60c67e",
+            "count": 1
+          }
+        ],
+        "receiptRecovered": true
+      },
+      "@ih-neo/tool-retry": {
+        "attempts": [
+          1,
+          2
+        ],
+        "transientCode": "EBUSY",
+        "readBytes": 26,
+        "version": "e66418dcd842be9f8428672888eda339d418e140e7b41872334cee8ebed897e1"
+      },
+      "@ih-neo/typescript-check": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "edits": [
+          {
+            "path": "invoice.ts",
+            "line": 1,
+            "column": 7,
+            "endLine": 1,
+            "endColumn": 11,
+            "oldText": "rate",
+            "newText": "unitPrice"
+          },
+          {
+            "path": "invoice.ts",
+            "line": 2,
+            "column": 22,
+            "endLine": 2,
+            "endColumn": 26,
+            "oldText": "rate",
+            "newText": "unitPrice"
+          }
+        ],
+        "worker": {
+          "threadId": 4,
+          "exitCode": 0
+        }
+      },
+      "@ih-neo/workspace-watch": {
+        "path": "view.txt",
+        "event": "change",
+        "revision": "1",
+        "closed": true
+      }
+    }
+  },
+  "boundaries": {
+    "workspaceManifests": 39,
+    "violations": 0
+  },
+  "warningsAndCompatibility": {
+    "upstream": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+    "project": "packages/util/atomic-write/tsconfig.json",
+    "scope": {
+      "config": "packages/util/atomic-write/tsconfig.json",
+      "digest": "e6dc200ca50338cabd58b2b9097e91af2dde54d5ae276f691a81f9003963ca32",
+      "files": 2,
+      "kind": "tsconfig",
+      "programs": 2,
+      "projects": 2
+    },
+    "files": 2,
+    "edits": 3,
+    "warningCodes": [
+      "exported-name",
+      "runtime-name"
+    ],
+    "originalTestBlobs": {
+      "packages/util/error/tests/error.spec.ts": "742546bc64620600b30cca58a12ced4d968202d7",
+      "packages/util/atomic-write/tests/atomic-write.spec.ts": "6a6c9295255bbe67fc6ab1d0479338951fd7deda"
+    },
+    "sameOriginalTestIdsAndStatuses": true,
+    "originalTestsUnmodified": true,
+    "sourceHeadIndexAndFilesUntouched": true,
+    "devAndPortableMatched": true,
+    "results": {
+      "baseline": {
+        "tsc": true,
+        "exitCode": 0,
+        "passed": 50,
+        "failed": 0,
+        "skipped": 1,
+        "failedLoads": [],
+        "failedCases": [],
+        "caseStatusSha256": "228b22e89504dae5a8db3509493250dcbfaa6b41598e57f9683cdb7bce1764b3",
+        "declarationBlob": "76927ead1950f4d4970cc631d8a531fda5ffeb36"
+      },
+      "renamed": {
+        "tsc": true,
+        "exitCode": 1,
+        "passed": 35,
+        "failed": 0,
+        "skipped": 1,
+        "failedLoads": [
+          "packages/util/error/tests/error.spec.ts"
+        ],
+        "failedCases": [],
+        "caseStatusSha256": "a0e9cec4010760951f788cb690a76a71f2df4d9fdffaefe2bfc58f6eaf6981e2",
+        "declarationBlob": "01da01d4ad6c6a6dc21858916d331e3a5c694aa1"
+      },
+      "compatible": {
+        "tsc": true,
+        "exitCode": 0,
+        "passed": 50,
+        "failed": 0,
+        "skipped": 1,
+        "failedLoads": [],
+        "failedCases": [],
+        "caseStatusSha256": "228b22e89504dae5a8db3509493250dcbfaa6b41598e57f9683cdb7bce1764b3",
+        "declarationBlob": "56b84f42ed611486a0b4c2b6fbe82c946199230b"
+      },
+      "compatibleWithoutAlias": {
+        "tsc": true,
+        "exitCode": 1,
+        "passed": 35,
+        "failed": 0,
+        "skipped": 1,
+        "failedLoads": [
+          "packages/util/error/tests/error.spec.ts"
+        ],
+        "failedCases": [],
+        "caseStatusSha256": "a0e9cec4010760951f788cb690a76a71f2df4d9fdffaefe2bfc58f6eaf6981e2",
+        "declarationBlob": "e5d20a11b6c0515a84f0998db403832923ed887c"
+      },
+      "compatibleWithoutRuntimeName": {
+        "tsc": true,
+        "exitCode": 1,
+        "passed": 49,
+        "failed": 1,
+        "skipped": 1,
+        "failedLoads": [],
+        "failedCases": [
+          [
+            "packages/util/error/tests/error.spec.ts",
+            "HarnessError",
+            "names a direct instance HarnessError"
+          ]
+        ],
+        "caseStatusSha256": "48ee3b61c4008fbc346e071a5f3ea3a002019c5a4d4063ef3d2fc34233549ed0",
+        "declarationBlob": "c52976f48654f7ed096f9b015f8674e8b3e27f8e"
+      }
+    }
+  },
+  "desktop": {
+    "dev": {
+      "packaged": false,
+      "modelRequests": 0,
+      "renameLocations": [
+        "src/invoice.ts:2:17",
+        "src/report.ts:1:10",
+        "src/report.ts:2:28"
+      ],
+      "confirmedWarnings": true,
+      "originalReceiptReopened": true,
+      "unchangedHeadIndexWorkingFiles": true,
+      "openedPublishedFile": true,
+      "locatedRemainingLiteralAtPublishedCommit": true,
+      "relatedExcerpt": {
+        "revision": "ac7b752b68adfb497a73f5f347757bda9cc33df8",
+        "path": "src/invoice.ts",
+        "version": "77ada3ed67b7008790580861cfffb0e33b4fb70a",
+        "lines": [
+          2,
+          4
+        ],
+        "bytes": [
+          24,
+          97
+        ],
+        "snippet": "export function invoiceNetAmount(amount: number) {\n  return amount * 2\n}\n",
+        "opened": true
+      },
+      "atomicSave": {
+        "observedMs": 14,
+        "manualRefresh": false,
+        "versionChanged": true
+      }
+    },
+    "portable": {
+      "packaged": true,
+      "modelRequests": 0,
+      "renameLocations": [
+        "src/invoice.ts:2:17",
+        "src/report.ts:1:10",
+        "src/report.ts:2:28"
+      ],
+      "confirmedWarnings": true,
+      "originalReceiptReopened": true,
+      "unchangedHeadIndexWorkingFiles": true,
+      "openedPublishedFile": true,
+      "locatedRemainingLiteralAtPublishedCommit": true,
+      "relatedExcerpt": {
+        "revision": "f0faded9af5c4dd4392c1629e3f804b9c8eafedb",
+        "path": "src/invoice.ts",
+        "version": "77ada3ed67b7008790580861cfffb0e33b4fb70a",
+        "lines": [
+          2,
+          4
+        ],
+        "bytes": [
+          24,
+          97
+        ],
+        "snippet": "export function invoiceNetAmount(amount: number) {\n  return amount * 2\n}\n",
+        "opened": true
+      },
+      "atomicSave": {
+        "observedMs": 12,
+        "manualRefresh": false,
+        "versionChanged": true
+      }
+    },
+    "sameRuntimeAssets": {
+      "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+      "workbench.js": "0bf7eb590b2eb954b87953980f6056ddb5c0bbf0ffde1abaa7c21a073e579a12",
+      "workbench.css": "712c86d60734b2588adb620c9416d7cb1aabc05702a50f5ecc07611c4c428732",
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+      "fork-client.cjs": "0bdb65bdaaa20e2ca5c3e658f26fc381c1575cb132846a5f84806a4f08bd60d6",
+      "source.json": "6cd8d120454e8046657f9039835fac5414d0d2825e6e24896a17baea77227464"
+    }
+  },
+  "localPortable": {
+    "files": 3027,
+    "bytes": 545523443,
+    "payloadSha256": "326ac3cb078dade57a909382215c8489520baad435fad329d87030c20dc897c4",
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "source": {
+      "commit": "6d6620076c44bdbf807ad1ba5e0066aab0681c03",
+      "dirty": false
+    },
+    "installed": false,
+    "published": false
+  },
+  "operatorDialogue": {
+    "actualDevSource": "ddc757d42fe3f2ff79331c4e2308901f9822f126",
+    "sourceRecords": 355,
+    "after": 358,
+    "model": "deepseek-flash",
+    "profile": "deepseek-responses",
+    "actualNativeComposer": true,
+    "oneRealModelRequest": true,
+    "sourcePrefixIntact": true,
+    "input": 27430,
+    "cacheRead": 26368,
+    "cacheMiss": 1062,
+    "output": 1424,
+    "tools": [],
+    "changePrompted": "Compare original tests by file, suite, case and status. Separate export compatibility from runtime name. Inspect surviving literal spellings at the exact published proposal revision.",
+    "offlineReopens": [
+      {
+        "mode": "dev",
+        "product": "6d6620076c44bdbf807ad1ba5e0066aab0681c03",
+        "readbackModelRequests": 0,
+        "visibleLastAnswer": true,
+        "allConversationBytesUnchanged": true
+      },
+      {
+        "mode": "portable",
+        "product": "6d6620076c44bdbf807ad1ba5e0066aab0681c03",
+        "readbackModelRequests": 0,
+        "visibleLastAnswer": true,
+        "allConversationBytesUnchanged": true
+      }
+    ]
+  },
+  "unchangedModelRequests": {
+    "previousBuild": "c1416dde6ae5159b050f6d193d3f493a5ef35c1b",
+    "matched": 15,
+    "chargedRequests": 0,
+    "perSessionTypeAndProtocol": {
+      "readonly": {
+        "chat": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 25372,
+          "currentBytes": 25372,
+          "previousSha256": "dceecbd7a9dff399581a62829ad6af93375615a5e46b49cda21fa3a20cb1f75e",
+          "currentSha256": "dceecbd7a9dff399581a62829ad6af93375615a5e46b49cda21fa3a20cb1f75e"
+        },
+        "responses": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 25264,
+          "currentBytes": 25264,
+          "previousSha256": "813859e0a98a9678f8fa643ee9323306dd345b8d9147e3ab19be73cc2d090448",
+          "currentSha256": "813859e0a98a9678f8fa643ee9323306dd345b8d9147e3ab19be73cc2d090448"
+        },
+        "messages": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 25217,
+          "currentBytes": 25217,
+          "previousSha256": "6a27c2195454e08eb59e901c78ae1e7bd59d42125b6a6b8b809e3e2d02b38b95",
+          "currentSha256": "6a27c2195454e08eb59e901c78ae1e7bd59d42125b6a6b8b809e3e2d02b38b95"
+        },
+        "gemini": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 25239,
+          "currentBytes": 25239,
+          "previousSha256": "a564660c858357ff167e43c48773cf2725e9b447d4d047b8da3115879289ab15",
+          "currentSha256": "a564660c858357ff167e43c48773cf2725e9b447d4d047b8da3115879289ab15"
+        },
+        "bedrock": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 25308,
+          "currentBytes": 25308,
+          "previousSha256": "cf3aa7284ab76755cd6512463798fd7616a1dfc8c4bc0ab1d7d6433edb9e30d1",
+          "currentSha256": "cf3aa7284ab76755cd6512463798fd7616a1dfc8c4bc0ab1d7d6433edb9e30d1"
+        }
+      },
+      "proposal-view": {
+        "chat": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 26256,
+          "currentBytes": 26256,
+          "previousSha256": "3f187e73a44d4bbd58317f5b32323dc721b785d1fedd4b00368cc60147167435",
+          "currentSha256": "3f187e73a44d4bbd58317f5b32323dc721b785d1fedd4b00368cc60147167435"
+        },
+        "responses": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 26122,
+          "currentBytes": 26122,
+          "previousSha256": "948f113fc7777baea25c8951273522c9be3219d23a35f83a5b72008792d4ef7d",
+          "currentSha256": "948f113fc7777baea25c8951273522c9be3219d23a35f83a5b72008792d4ef7d"
+        },
+        "messages": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 26043,
+          "currentBytes": 26043,
+          "previousSha256": "25cd651ed25040a57f91d7bcdb374953b117be19c8ef7d45c04f567f6a719d4e",
+          "currentSha256": "25cd651ed25040a57f91d7bcdb374953b117be19c8ef7d45c04f567f6a719d4e"
+        },
+        "gemini": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 26061,
+          "currentBytes": 26061,
+          "previousSha256": "243599c789784bda01254b871438635606a93bb3287370cdc5810a4380759014",
+          "currentSha256": "243599c789784bda01254b871438635606a93bb3287370cdc5810a4380759014"
+        },
+        "bedrock": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 26176,
+          "currentBytes": 26176,
+          "previousSha256": "279f623818dfeb8d407d18f129f6eeaeb408d95690ea6e5cca4315e9d137454d",
+          "currentSha256": "279f623818dfeb8d407d18f129f6eeaeb408d95690ea6e5cca4315e9d137454d"
+        }
+      },
+      "proposal-edit": {
+        "chat": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 27644,
+          "currentBytes": 27644,
+          "previousSha256": "08253340099d36eab09a316bf0f220bf6f30bcef7f6a6ae830dce2048321377b",
+          "currentSha256": "08253340099d36eab09a316bf0f220bf6f30bcef7f6a6ae830dce2048321377b"
+        },
+        "responses": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 27471,
+          "currentBytes": 27471,
+          "previousSha256": "59d1e13091f82391c88cef8891bf94bc9c174359888e7d4a9b6c786ece4aba23",
+          "currentSha256": "59d1e13091f82391c88cef8891bf94bc9c174359888e7d4a9b6c786ece4aba23"
+        },
+        "messages": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 27344,
+          "currentBytes": 27344,
+          "previousSha256": "fd2355f9caf07c58014f9ca985d71b359ed1e81b741b59c60004494007c18d42",
+          "currentSha256": "fd2355f9caf07c58014f9ca985d71b359ed1e81b741b59c60004494007c18d42"
+        },
+        "gemini": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 27356,
+          "currentBytes": 27356,
+          "previousSha256": "d4b3607f78a8d42e505dcb543388b418b0422dbfd0aaad61d66eb9b94212dd08",
+          "currentSha256": "d4b3607f78a8d42e505dcb543388b418b0422dbfd0aaad61d66eb9b94212dd08"
+        },
+        "bedrock": {
+          "same": true,
+          "changedFields": [],
+          "previousBytes": 27540,
+          "currentBytes": 27540,
+          "previousSha256": "23e2b5fc73bfe6a08e80954773528bd66cef442b1954cd5196bb1392220a0302",
+          "currentSha256": "23e2b5fc73bfe6a08e80954773528bd66cef442b1954cd5196bb1392220a0302"
+        }
+      }
+    }
+  },
+  "legacyPackageReview": {
+    "counts": {
+      "M": 16,
+      "N": 28,
+      "P": 21,
+      "D": 11,
+      "T": 4,
+      "Q": 1
+    },
+    "missing": 16,
+    "partial": 21,
+    "decisionRows": 36,
+    "originalDecisionRowIdsAndLogicUnchanged": true
+  },
+  "scope": [
+    "Compiler coverage is limited to the selected project graph. A literal search counts lines and includes comments. Neither establishes external compatibility.",
+    "Dev and Portable share the checked renderer assets and passed the same tested workflows. This does not exhaust all platform and model paths.",
+    "Three native packages were tested on Linux using a non-root user. POSIX ownership checks that require root were not run."
+  ]
+}

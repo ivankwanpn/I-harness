@@ -1,0 +1,211 @@
+{
+  "date": "2026-12-04",
+  "product": "8b8433b6cab67e23d07c24d46be1093a3aa2471a",
+  "dependency": "node-pty@1.1.0",
+  "platform": "Windows x64",
+  "enabledBackend": "bundled ConPTY DLL",
+  "initialFailure": {
+    "manualPanelAssertionsComplete": true,
+    "electronReportedQuit": true,
+    "externalSupervisor": "Reached 85 s and terminated the isolated test process. The earlier quit event alone did not establish native exit.",
+    "beforeQuitObservation": {
+      "workerAlive": true,
+      "workerCode": null,
+      "workerSignal": null,
+      "remainingWebContents": []
+    },
+    "workerProbe": "The host acknowledged shutdown and disconnected IPC. The observed process still had a referenced MessagePort 15 seconds later."
+  },
+  "isolatedComparison": {
+    "scope": "Same Node 24.22.3, upstream binaries and terminal program. Each host process was supervised independently. Natural completion prints 120 numbered rows and a final emoji. Quiet mode kills an idle terminal after its readiness marker.",
+    "stockDeadlineMs": 6500,
+    "variants": [
+      {
+        "implementation": "stock",
+        "case": "quiet",
+        "terminalExited": true,
+        "terminalCode": 1,
+        "completedRows": 0,
+        "forwardersStarted": [
+          "conoutSocketWorker.js"
+        ],
+        "forwardersExited": 0,
+        "observerTimedOut": true,
+        "nativeHostCode": null,
+        "signal": "SIGTERM"
+      },
+      {
+        "implementation": "stock",
+        "case": "natural",
+        "terminalExited": true,
+        "terminalCode": 0,
+        "completedRows": 120,
+        "tailPreserved": true,
+        "forwardersStarted": [
+          "conoutSocketWorker.js"
+        ],
+        "forwardersExited": 0,
+        "observerTimedOut": true,
+        "nativeHostCode": null,
+        "signal": "SIGTERM"
+      },
+      {
+        "implementation": "single",
+        "case": "quiet",
+        "terminalExited": true,
+        "terminalCode": 1,
+        "completedRows": 0,
+        "forwardersStarted": [
+          "conoutSocketWorker.js"
+        ],
+        "forwardersExited": 1,
+        "observerTimedOut": false,
+        "nativeHostCode": 0,
+        "signal": null
+      },
+      {
+        "implementation": "single",
+        "case": "natural",
+        "terminalExited": true,
+        "terminalCode": 0,
+        "completedRows": 120,
+        "tailPreserved": true,
+        "forwardersStarted": [
+          "conoutSocketWorker.js"
+        ],
+        "forwardersExited": 1,
+        "observerTimedOut": false,
+        "nativeHostCode": 0,
+        "signal": null
+      }
+    ]
+  },
+  "repair": {
+    "dependency": "Close the listener once its single output consumer connects. The established stream continues to drain through EOF; source and compiled JS receive the same two-line patch.",
+    "application": "Desktop waits for the spawned host to close after its shutdown reply. Reentrant quit requests share the in-flight cleanup.",
+    "patch": "patches/node-pty@1.1.0.patch",
+    "upstream": "https://github.com/microsoft/node-pty/blob/f5d790d3b2ef9d76d77015f41c97f1fbd5887ca2/src/worker/conoutSocketWorker.ts"
+  },
+  "independentNativeRuns": [
+    {
+      "mode": "hidden-1",
+      "hostExit": 0,
+      "workerAlive": false,
+      "remainingContents": 0,
+      "repeatedQuit": true,
+      "appExit": 0,
+      "nativeClose": 0
+    },
+    {
+      "mode": "hidden-2",
+      "hostExit": 0,
+      "workerAlive": false,
+      "remainingContents": 0,
+      "repeatedQuit": true,
+      "appExit": 0,
+      "nativeClose": 0
+    },
+    {
+      "mode": "hidden-3",
+      "hostExit": 0,
+      "workerAlive": false,
+      "remainingContents": 0,
+      "repeatedQuit": true,
+      "appExit": 0,
+      "nativeClose": 0
+    },
+    {
+      "mode": "visible-1",
+      "hostExit": 0,
+      "workerAlive": false,
+      "remainingContents": 0,
+      "repeatedQuit": true,
+      "appExit": 0,
+      "nativeClose": 0
+    },
+    {
+      "mode": "visible-2",
+      "hostExit": 0,
+      "workerAlive": false,
+      "remainingContents": 0,
+      "repeatedQuit": true,
+      "appExit": 0,
+      "nativeClose": 0
+    }
+  ],
+  "shippingChecks": [
+    {
+      "name": "suite-rc5",
+      "exit": 0,
+      "stdioClosed": 0,
+      "workerAlive": false,
+      "workerCode": 0,
+      "workerSignal": null,
+      "remainingWebContents": [],
+      "repeatedQuit": true
+    },
+    {
+      "name": "suite-v016",
+      "exit": 0,
+      "stdioClosed": 0,
+      "workerAlive": false,
+      "workerCode": 0,
+      "workerSignal": null,
+      "remainingWebContents": [],
+      "repeatedQuit": true
+    },
+    {
+      "name": "packaged-ui",
+      "exit": 0,
+      "stdioClosed": 0,
+      "workerAlive": false,
+      "workerCode": 0,
+      "workerSignal": null,
+      "remainingWebContents": [],
+      "repeatedQuit": true
+    }
+  ],
+  "manualDev": {
+    "electron": 0,
+    "host": 0,
+    "launcher": 0
+  },
+  "manualStandalone": {
+    "electron": 0,
+    "host": 0
+  },
+  "payload": [
+    {
+      "file": "package.json",
+      "sha256": "F8B6A14F7022C14F1CD5D109486F5DACD32BFFB63A9A63E38ECED37DACB47439"
+    },
+    {
+      "file": "LICENSE",
+      "sha256": "A3D60EAF32D2FB09C9D82EF39F14BD6E2C0F3CA7DE30DAA827486C0D6F8B6E9F"
+    },
+    {
+      "file": "lib/worker/conoutSocketWorker.js",
+      "sha256": "1A5031E2635B0885B91E8BE475AEFFB5D05775241B52B3FAC45D96EA66F86993"
+    },
+    {
+      "file": "prebuilds/win32-x64/conpty.node",
+      "sha256": "EE8F4E6F4DAD71939EECFDA11DE249400E34BFEFE4C8B48AF13F3B5476F4035B"
+    },
+    {
+      "file": "prebuilds/win32-x64/pty.node",
+      "sha256": "AE323EDD0835EE7B9E18CC96A7B2BB4B8173FF768317D178AF2788406FEB71FF"
+    },
+    {
+      "file": "prebuilds/win32-x64/conpty/conpty.dll",
+      "sha256": "7C7430632052FF703540B68371EC43821820AA1335D8E11DFBCD9FF00E9DAAED"
+    }
+  ],
+  "unchangedStockNativeBinaries": [
+    "conpty.node",
+    "pty.node",
+    "conpty/conpty.dll"
+  ],
+  "limits": [
+    "This establishes the observed output-worker leak and the process ownership ordering on this Windows machine. Older native shutdown timeouts without equivalent traces remain individually unattributed."
+  ]
+}

@@ -1,10 +1,28 @@
 {
-  "name": "@i-harness/code-retrieval",
-  "version": "0.1.0",
+  "name": "@ih-neo/code-retrieval",
+  "version": "0.1.0-dev.0",
   "private": true,
+  "description": "Index and rank versioned source snippets offline.",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" },
-  "dependencies": { "@i-harness/core-tools": "workspace:*", "typescript": "^5.9.0" },
-  "devDependencies": { "@i-harness/core-plugin": "workspace:*" }
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "types": "./src/index.d.mts",
+  "files": [
+    "src",
+    "bench.mjs"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "benchmark": "node bench.mjs"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7"
+  }
 }

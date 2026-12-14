@@ -1,115 +1,54 @@
 name: verify
 
-# The repo shipped v0.1.13 with `pnpm typecheck` and the reachability gate red
-# because nothing ever ran them. This workflow is the missing trigger.
 on:
   push:
-    branches: [main, "experiment/**", "codex/**"]
+    branches: [main, 'codex/**']
   pull_request:
   workflow_dispatch:
-  schedule:
-    - cron: "0 18 * * *"
+
+permissions:
+  contents: read
 
 concurrency:
-  group: verify-${{ github.ref }}
+  group: verify-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  typecheck:
-    name: typecheck (all packages)
+  source:
+    name: Build and test the desktop source
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 10.34.5
-      - uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm verify:test-runner
-      # --no-bail on purpose: the fail-fast prefix hides every package after the
-      # first failure, which is exactly how four broken packages shipped.
-      - run: pnpm typecheck
-      # 147 imports already reach into another package's src/ by relative path.
-      # They are baselined; this step fails only when the number grows.
-      - run: node scripts/audit/check-package-boundaries.mjs --gate
-
-  compiled-gateway:
-    name: compiled gateway and Windows ACL
-    runs-on: windows-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.34.5
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm verify:gateway
-
-  full-suite:
-    name: Windows suite (${{ matrix.suite }})
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    runs-on: windows-latest
-    timeout-minutes: 240
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [gateway, executor, context-output, workspace]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.34.5
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: node scripts/verify-all.mjs --suite "${{ matrix.suite }}"
-
-  full-integration:
-    name: Windows e2e and reachability
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    runs-on: windows-latest
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 10.34.5
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: node scripts/verify-all.mjs --integration
-
-  full:
-    name: verify:all
-    if: always() && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
-    needs: [typecheck, compiled-gateway, full-suite, full-integration]
-    runs-on: windows-latest
-    timeout-minutes: 5
-    steps:
-      - name: Check complete Windows verification
-        env:
-          TYPES: ${{ needs.typecheck.result }}
-          GATEWAY: ${{ needs['compiled-gateway'].result }}
-          SUITES: ${{ needs['full-suite'].result }}
-          INTEGRATION: ${{ needs['full-integration'].result }}
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install the locked workspace
+        run: pnpm install --frozen-lockfile
+      - name: Check package boundaries
+        run: pnpm check:boundaries
+      - name: Check TypeScript
+        run: pnpm typecheck
+      - name: Build the pinned gateway
+        run: pnpm build:gateway
+      - name: Run desktop, cache and session checks with local fixtures
+        shell: pwsh
         run: |
-          $results = @($env:TYPES, $env:GATEWAY, $env:SUITES, $env:INTEGRATION)
-          if ($results.Where({ $_ -ne 'success' }).Count -ne 0) {
-            throw "Verification incomplete for $env:GITHUB_SHA ($($results -join ', '))"
-          }
-          Write-Output "Verified $env:GITHUB_SHA"
+          $env:IH_AUDIT_GATEWAY = (Resolve-Path -LiteralPath .tmp/gateway).Path
+          $env:IH_TEXT_MODEL_FIXTURE_GATEWAY = $env:IH_AUDIT_GATEWAY
+          $env:IH_NEO_HOME = Join-Path $env:RUNNER_TEMP "ih-test-home"
+          node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/ih-text-model/test/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
+      - name: Assemble the portable desktop
+        run: pnpm local:portable --runtime .tmp/gateway --out .tmp/desktop
+      - name: Check the packaged editor against the desktop source
+        shell: pwsh
+        run: |
+          $env:IH_AUDIT_GATEWAY = (Resolve-Path -LiteralPath .tmp/gateway).Path
+          $env:IH_NEO_HOME = Join-Path $env:RUNNER_TEMP "ih-test-home"
+          node scripts/test-env.mjs node audit/check-portable-editor.mjs .tmp/desktop
+      - name: Confirm that the build left tracked files intact
+        run: git diff --exit-code HEAD

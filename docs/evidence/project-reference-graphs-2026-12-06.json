@@ -1,0 +1,378 @@
+{
+  "date": "2026-12-06",
+  "source": "3c9266bc45b1af0faf6e7144e6e0c6f982876f5e",
+  "featureSource": "645349b834fc518374fc33c372a9d61d1003a044",
+  "base": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+  "packages": 31,
+  "workspaceManifests": 33,
+  "packageWorkers": {
+    "count": 4,
+    "model": "gpt-6.2-sol"
+  },
+  "upstream": [
+    {
+      "project": "dsh",
+      "url": "https://github.com/deepseek-ai/deepseek-harness.git",
+      "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8"
+    },
+    {
+      "project": "opencode",
+      "url": "https://github.com/anomalyco/opencode.git",
+      "commit": "4ce9196f15320242a415fab27867698c687e9ec8"
+    },
+    {
+      "project": "zcode",
+      "url": "https://github.com/zai-org/ZCode.git",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    },
+    {
+      "project": "pi",
+      "url": "https://github.com/earendil-works/pi.git",
+      "commit": "0c09d43a7262fcf1142a0ec0ea54f36bf46cd934"
+    }
+  ],
+  "upstreamCompiler": "typescript@5.9.3",
+  "workflows": {
+    "existingRightSidebar": true,
+    "standaloneScreenAdded": false,
+    "scope": "selected tsconfig and its declared transitive project references",
+    "authority": "original session and original proposal job; reanalysis uses an explicit new or recovered operation ID",
+    "coverageFormat": "optional symbol-references schema 1, no inferred graph on earlier receipts"
+  },
+  "publicCode": {
+    "repository": "https://github.com/deepseek-ai/deepseek-harness",
+    "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+    "symbol": "HarnessError",
+    "previous": {
+      "source": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+      "publicRevision": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+      "status": "failed",
+      "code": "REFERENCE_UNSUPPORTED",
+      "modelCalls": 0
+    },
+    "leafScope": "packages/util/error/tsconfig.json",
+    "leaf": 1,
+    "consumerScope": "packages/util/atomic-write/tsconfig.json",
+    "consumer": 3,
+    "originalProjectFiles": [
+      "packages/util/atomic-write/src/index.ts",
+      "packages/util/error/src/index.ts"
+    ],
+    "officialTypeScriptLanguageServer": "6.1.0",
+    "configuredOriginalRanges": [
+      [
+        "packages/util/atomic-write/src/index.ts",
+        18,
+        10,
+        18,
+        22
+      ],
+      [
+        "packages/util/atomic-write/src/index.ts",
+        220,
+        36,
+        220,
+        48
+      ],
+      [
+        "packages/util/error/src/index.ts",
+        13,
+        14,
+        13,
+        26
+      ]
+    ],
+    "sparseWorkingTreeRanges": [
+      [
+        "packages/util/atomic-write/src/index.ts",
+        18,
+        10,
+        18,
+        22
+      ],
+      [
+        "packages/util/atomic-write/src/index.ts",
+        220,
+        36,
+        220,
+        48
+      ],
+      [
+        "packages/util/error/src/index.ts",
+        13,
+        14,
+        13,
+        26
+      ],
+      [
+        "packages/util/error/tests/error.spec.ts",
+        2,
+        10,
+        2,
+        22
+      ],
+      [
+        "packages/util/error/tests/error.spec.ts",
+        4,
+        27,
+        4,
+        39
+      ],
+      [
+        "packages/util/error/tests/error.spec.ts",
+        12,
+        34,
+        12,
+        46
+      ],
+      [
+        "packages/util/error/tests/error.spec.ts",
+        17,
+        16,
+        17,
+        28
+      ]
+    ],
+    "additionalTestRanges": [
+      [
+        "packages/util/error/tests/error.spec.ts",
+        2,
+        10,
+        2,
+        22
+      ],
+      [
+        "packages/util/error/tests/error.spec.ts",
+        4,
+        27,
+        4,
+        39
+      ],
+      [
+        "packages/util/error/tests/error.spec.ts",
+        12,
+        34,
+        12,
+        46
+      ],
+      [
+        "packages/util/error/tests/error.spec.ts",
+        17,
+        16,
+        17,
+        28
+      ]
+    ],
+    "comparisonNotes": "The unexpanded physical checkout contains the error and atomic-write packages. The extra hits belong to that checkout, not an all-DSH inventory. Native tsc independently listed both selected original source files. The comparator run containing only the configured source files returned the same three spans."
+  },
+  "cli": {
+    "candidates": 577,
+    "leaf": 1,
+    "dependent": 3,
+    "originalSpansSame": true,
+    "graph": {
+      "config": "packages/util/atomic-write/tsconfig.json",
+      "digest": "e6dc200ca50338cabd58b2b9097e91af2dde54d5ae276f691a81f9003963ca32",
+      "files": 2,
+      "kind": "tsconfig",
+      "programs": 2,
+      "projects": 2
+    },
+    "configs": [
+      {
+        "checked": true,
+        "checkedFiles": 2,
+        "config": "packages/util/atomic-write/tsconfig.json",
+        "referenceCount": 1,
+        "version": "cb38f1c792ddeab0cbb00f4bb127a4e801395eb1"
+      },
+      {
+        "checked": true,
+        "checkedFiles": 1,
+        "config": "packages/util/error/tsconfig.json",
+        "referenceCount": 0,
+        "version": "0b174e83f6efc5416b7058f4284262bbcba3f70f"
+      }
+    ],
+    "retryReusedOriginalId": true,
+    "priorJobLinked": true
+  },
+  "native": {
+    "source": "3c9266bc45b1af0faf6e7144e6e0c6f982876f5e",
+    "dev": "dev",
+    "portable": "portable",
+    "nativeUi": {
+      "publicRevision": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+      "configurationVersion": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+      "leaf": 1,
+      "dependent": [
+        "packages/util/atomic-write/src/index.ts:18:10",
+        "packages/util/atomic-write/src/index.ts:220:36",
+        "packages/util/error/src/index.ts:13:14"
+      ],
+      "disambiguatedTabs": true,
+      "originalReceiptReopened": true,
+      "originalHighlight": "HarnessError",
+      "browsingModelCalls": 0,
+      "scriptedModelSteps": 3,
+      "citationScope": "packages/util/atomic-write/tsconfig.json",
+      "citationHit": "HarnessError"
+    }
+  },
+  "compatibility": {
+    "oldSchema1PageIdentical": true,
+    "oldCoverageInvented": false,
+    "scopeError": "REFERENCE_SCOPE_UNRECORDED",
+    "realCopyOpenedOfflineInBoth": true,
+    "originalPrivateConversationUnchanged": true
+  },
+  "rendererAssets": {
+    "source.json": "67f32a528ed6c8f14811af1cf6515c1ff6486a753265296ef0ef012fdece559c",
+    "workbench.js": "3bd3482354a6b9e9a2c48c950b09e75f600831523aab1e605b08530af6913156",
+    "workbench.css": "fd915962d9d99e7e631b6acbe68adbabd8c95ed24f1bf4f6bedcf7a7dc57dbe4",
+    "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+    "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+    "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8"
+  },
+  "goalCitation": {
+    "graph": "tsconfig.json",
+    "programs": 3,
+    "files": 4,
+    "citation": "packages/orders/src/book.ts:2",
+    "previewMatches": true,
+    "afterRestart": true,
+    "modelSteps": 5,
+    "reopenModelSteps": 0
+  },
+  "throughput": {
+    "foregroundOnRealWorker": {
+      "configs": 34,
+      "programs": 33,
+      "trackedFiles": 33,
+      "calls": 256,
+      "locations": 289,
+      "originalWorker": "thread-1",
+      "ordinaryModelRequests": 1,
+      "statusAtAnswer": "running",
+      "foregroundMs": 354,
+      "throughLastPageMs": 3746,
+      "peakProcessRssIncreaseMiB": 113
+    },
+    "largeSyntheticGraph": {
+      "configs": 546,
+      "containers": 65,
+      "checkedFiles": 481,
+      "locations": 961,
+      "wallMilliseconds": 8621,
+      "peakRssBeforeKiB": 60724,
+      "peakRssAfterKiB": 662020
+    },
+    "blobPortComparison": {
+      "bytes": 1048633,
+      "sameRanges": true,
+      "previousSource": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+      "previous": {
+        "filePageReads": 17,
+        "streamVisits": 2,
+        "fullBlobStreams": 1,
+        "elapsedMs": 2686,
+        "locations": 2
+      },
+      "current": {
+        "filePageReads": 0,
+        "streamVisits": 4,
+        "fullBlobStreams": 2,
+        "elapsedMs": 617,
+        "locations": 2
+      }
+    },
+    "interpretation": "Local instrumented measurements. The large graph is synthetic. The 34-config native job used a loopback model for the concurrent human turn."
+  },
+  "productionChecks": {
+    "testFiles": 126,
+    "passed": 925,
+    "skipped": 0,
+    "logSha256": "b2c6560d017b47ca15d136aa200fa151289671273845a519ecc373432c37c802",
+    "workspaceBoundaryViolations": 0,
+    "independentPackages": 31,
+    "changedArchives": [
+      {
+        "name": "@ih-neo/history-context",
+        "sha256": "25d5aedf8d14f4a03069b5178a55d9528be597ba149d7e1238641818cb087c27"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "sha256": "388d7896ac550f2d486280311898bf02df2de7d273d3b7336d162041acf5cc02"
+      },
+      {
+        "name": "@ih-neo/typescript-check",
+        "sha256": "4120a5a0f14b8eeb35feecde104a0164ec6bcb743a1d17a47297d778f29f0ea3"
+      }
+    ],
+    "selfTypecheck": {
+      "sourceFiles": 85,
+      "dev": {
+        "exit": 0,
+        "revision": "3c9266bc45b1af0faf6e7144e6e0c6f982876f5e",
+        "verdict": "passed",
+        "files": 85,
+        "worker": {
+          "threadId": 1,
+          "exitCode": 0
+        },
+        "dependencies": {
+          "fileCount": 200,
+          "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+        },
+        "diagnostics": [],
+        "issues": []
+      },
+      "portable": {
+        "exit": 0,
+        "revision": "3c9266bc45b1af0faf6e7144e6e0c6f982876f5e",
+        "verdict": "passed",
+        "files": 85,
+        "worker": {
+          "threadId": 1,
+          "exitCode": 0
+        },
+        "dependencies": {
+          "fileCount": 200,
+          "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+        },
+        "diagnostics": [],
+        "issues": []
+      }
+    },
+    "portable": {
+      "files": 3015,
+      "bytes": 545074433,
+      "payloadSha256": "ec89caf8d5edb126d0e3d9d36d770b1a7fef02243d862cc6c68dfd58c99da703",
+      "installed": false,
+      "published": false
+    }
+  },
+  "approvedLongConversation": {
+    "source": "645349b834fc518374fc33c372a9d61d1003a044",
+    "sourceRecords": 343,
+    "after": 346,
+    "originalUnchanged": true,
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "nativeComposer": true,
+    "realModelSteps": 1,
+    "completedReplies": 1,
+    "toolNames": [],
+    "input": 24111,
+    "cacheRead": 23680,
+    "cacheMiss": 431,
+    "output": 1497,
+    "privateTranscriptInRepository": false,
+    "scope": "One real design exchange in a private copy of the selected long conversation. The final build reopened it offline in Dev and portable. Operator workflows and model tool receipts were separately exercised on public/synthetic code."
+  },
+  "limits": [
+    "Coverage is constrained to the selected config closure. Tests and other downstream packages outside the graph may have additional uses.",
+    "Ambiguous symbol ownership, cyclic or invalid configs, bundled output with no trustworthy original source, and disabled source redirects are blocked without partial source evidence.",
+    "A source reference is not a runtime execution or proof that a test passed."
+  ]
+}

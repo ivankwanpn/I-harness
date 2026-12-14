@@ -1,0 +1,604 @@
+[
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "53ff8b8e6524e9e83c1bc7fa4a03c6d3c2e5cb47",
+    "neoCommit": "20fd44047e99c90fb51410bf49f5f08ab68843a7",
+    "neoPackageDirectories": 31,
+    "changes": [
+      {
+        "id": "guard-repeat-tool",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/repeat-tool-guard/src/index.ts",
+        "note": "已接上獨立的重複工具結果防護。普通回合提醒，持續目標在已提醒仍連續取得相同唯讀結果時停止本回合，其他工作各自繼續。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "20fd44047e99c90fb51410bf49f5f08ab68843a7",
+    "neoCommit": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+    "neoPackageDirectories": 31,
+    "changes": [
+      {
+        "id": "lsp",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/local-session/src/workspace-language.mjs",
+        "note": "工作區語言服務與 Git 提案能查找符號引用，結果可分頁並回到原始版本。重新命名等其他 LSP 操作仍未接入。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+    "neoCommit": "3c9266bc45b1af0faf6e7144e6e0c6f982876f5e",
+    "neoPackageDirectories": 31,
+    "changes": [
+      {
+        "id": "lsp",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/local-session/src/reference-projects.mjs",
+        "note": "保留工作區語言服務，Git 提案可依 TypeScript 專案相依圖查引用、核對原設定與原始位置，並從同一提交另選範圍。重新命名等其他 LSP 操作仍未接入。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "3c9266bc45b1af0faf6e7144e6e0c6f982876f5e",
+    "neoCommit": "67e0bf0e296e0625fdd790ff073b28a9d5398084",
+    "neoPackageDirectories": 33,
+    "changes": [
+      {
+        "id": "exec",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/local-session/src/project-tests.mjs",
+        "note": "可管理指定提交的 Node、Vitest、型別及模型背景工作。Vitest 保留原指令、依賴與退出收據，支援獨立中止。一般外部命令仍不在這份配方內。"
+      },
+      {
+        "id": "sandbox",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/proposal-verifier/src/vitest-guest.py",
+        "note": "在斷網 Linux 私有副本執行指定的 Node 或 Vitest 驗證。封存與執行檔有雜湊，根據原生退出與範圍清理回報。通用跨平台沙箱仍未齊備。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "67e0bf0e296e0625fdd790ff073b28a9d5398084",
+    "neoCommit": "689d6218fc2efb9d168e3e27a51c1608bf9fc35e",
+    "neoPackageDirectories": 34,
+    "changes": [],
+    "note": "新增的本機快取比較儲存套件不改變舊 IH 功能分類。"
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "689d6218fc2efb9d168e3e27a51c1608bf9fc35e",
+    "neoCommit": "c1416dde6ae5159b050f6d193d3f493a5ef35c1b",
+    "neoPackageDirectories": 34,
+    "changes": [
+      {
+        "id": "usage-stats",
+        "from": "N",
+        "to": "N",
+        "neoFile": "packages/usage-pricing/src/index.ts",
+        "note": "可由工作區、會話與模型追到每次實際嘗試的用量和計價分項。區分訂閱路由、已知小計與公開 API 參考情境。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "c1416dde6ae5159b050f6d193d3f493a5ef35c1b",
+    "neoCommit": "6d6620076c44bdbf807ad1ba5e0066aab0681c03",
+    "neoPackageDirectories": 37,
+    "changes": [
+      {
+        "id": "fs-watch",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/workspace-watch/src/index.mjs",
+        "note": "已接右側目前開啟的實體工作區檔案與目錄。可依游標讀事件、釋放訂閱及處理原子存檔。固定 Git 原文不自動換版。"
+      },
+      {
+        "id": "guard-retry",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/tool-retry/src/index.mjs",
+        "note": "獨立退避與可重做性判定已接到讀檔開啟。只有原工作區、檔案及版本仍相同，才重試暫時性失敗。"
+      },
+      {
+        "id": "code-retrieval",
+        "from": "M",
+        "to": "P",
+        "neoFile": "packages/code-retrieval/src/index.mjs",
+        "note": "已可從桌面、CLI 和模型離線檢索版本化原文片段。主機使用詞彙索引，尚未接入持久化向量索引或外部 embedding 服務。"
+      },
+      {
+        "id": "lsp",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/local-session/src/rename-work.mjs",
+        "note": "已可查定義、診斷與引用，以及在固定 Git 提案上預覽並套用 TypeScript 符號改名。舊包可查的呼叫階層仍未接入。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "6d6620076c44bdbf807ad1ba5e0066aab0681c03",
+    "neoCommit": "5426e0717ef3722cb1babf202fda1de687704f70",
+    "neoPackageDirectories": 37,
+    "labels": {
+      "X": "依產品決定不提供"
+    },
+    "changes": [
+      {
+        "id": "plan-mode",
+        "from": "N",
+        "to": "X",
+        "neoFile": "packages/local-session/src/plan-mode.mjs",
+        "note": "獨立計畫模式已撤下。一般對話仍可規劃；舊計畫台帳只用於保存原有唯讀承諾。Coding Plan 訂閱、Goal 及待辦不受影響。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "5426e0717ef3722cb1babf202fda1de687704f70",
+    "neoCommit": "3ec01a2eb874fc4c7f48d069d333155a55b4a506",
+    "neoPackageDirectories": 38,
+    "changes": [
+      {
+        "id": "token-meter",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/token-meter/src/index.mjs",
+        "note": "上下文面板及 CLI 可核對協議分項估算、歷史與目前回合的大小，以及同一實際派送的估算誤差。只有來源連續且路由一致時才外推；費用與快取仍採用原生用量收據。"
+      },
+      {
+        "id": "compaction",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/local-session/src/auto-summary.mjs",
+        "note": "完成回合的背景摘要已可按會話啟用、增量更新、冷啟動核對、還原與避免重複派送。單一進行中回合本身超出供應商容量時，仍缺少跨步續接該回合的壓縮流程。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-06",
+    "previousNeoCommit": "3ec01a2eb874fc4c7f48d069d333155a55b4a506",
+    "neoCommit": "a8ce6a4e80a09383fac63028043ab3c53db66121",
+    "neoPackageDirectories": 38,
+    "changes": [
+      {
+        "id": "compaction",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/history-context/src/active-turn.ts",
+        "note": "已完成回合的背景摘要和單一進行中回合的工具縮減均已接入。只取已結算批次，保留當時結果與可查回原文的 SHA-256。協議證據、不重送條件與估算限制見 docs/active-turn-context.md。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-07",
+    "previousNeoCommit": "a8ce6a4e80a09383fac63028043ab3c53db66121",
+    "neoCommit": "cf34041f369569ec1386c91e49a3338a7cf72446",
+    "neoPackageDirectories": 39,
+    "changes": [
+      {
+        "id": "session-query",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/session-relations/src/index.ts",
+        "note": "目前工作區已可從來源查回直接分支及唯讀委派審閱，按原會話世代和提交切點導覽，並核對送審版本。操作入口、資料來源與未核對狀態見 docs/session-relations.md。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-07",
+    "previousNeoCommit": "cf34041f369569ec1386c91e49a3338a7cf72446",
+    "neoCommit": "264656d7fe19a652c1012319f82a81251b89a852",
+    "neoPackageDirectories": 39,
+    "changes": [
+      {
+        "id": "compaction",
+        "from": "N",
+        "to": "N",
+        "neoFile": "packages/history-context/src/stable-prefix.ts",
+        "note": "長歷史改為維持已提交的前綴與近期交接，空間允許時保留原任務。單一過大的工具回合仍沿用既有收據縮減。詳見 docs/history-prefix.md。"
+      },
+      {
+        "id": "token-meter",
+        "from": "N",
+        "to": "N",
+        "neoFile": "packages/local-session/src/input-meter.mjs",
+        "note": "在上下文面板分開顯示工作區指引、已選歷史與目前回合。已派送的請求可核對本機共同開頭，在使用者啟用跨重開證明後可讀取受保護的計數；費用與命中 token 維持由供應商實報。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-07",
+    "previousNeoCommit": "264656d7fe19a652c1012319f82a81251b89a852",
+    "neoCommit": "f860f86603ef57c5e939625273f6efc0316587d0",
+    "neoPackageDirectories": 39,
+    "changes": [
+      {
+        "id": "context-output",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/history-context/src/recorded-output.ts",
+        "note": "完成後可從工具卡、CLI 或經授權的模型讀取工具，查回日誌與分支快照已保存的來源文字。大型回傳在預設後續歷史只留摘錄及參照。舊分支只有模型可見文字時單獨標示，檢視釋放不刪原件。產生端從未保存的程序輸出仍在第 45 項範圍。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-07",
+    "previousNeoCommit": "f860f86603ef57c5e939625273f6efc0316587d0",
+    "neoCommit": "f439b3144ad19a0792271e906309c47f860e6f6b",
+    "neoPackageDirectories": 40,
+    "changes": [
+      {
+        "id": "guard-timeout",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/tool-deadline/src/index.mjs",
+        "note": "受信任工具套件可選用每次執行期限。讀取逾時結束本次等候。已送出的外部寫入、執行或未分類工具保留待核對收據，重開與目標模式均不重送。桌面可調整尋找定義的工作區等候時間，背景工作沒有新增上限。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-07",
+    "previousNeoCommit": "f439b3144ad19a0792271e906309c47f860e6f6b",
+    "neoCommit": "a4f74cbf66a94618c5caff44a8ee8e31da8bacd0",
+    "neoPackageDirectories": 41,
+    "changes": [
+      {
+        "id": "diagnostics",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/session-diagnostics/src/index.mjs",
+        "note": "桌面與 CLI 可產生同一個固定欄位的本機報告。可區別輸入框草稿、送出收據、排隊、工具結果待回報與已觀測等待。未核對的資料保持未知。報告不含會話正文、工具參數、路徑或識別碼，不會自動上傳。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-12",
+    "previousNeoCommit": "a4f74cbf66a94618c5caff44a8ee8e31da8bacd0",
+    "neoCommit": "a7efb5e13ee5cbe73e75f9a2399c4b4e9253fbec",
+    "neoPackageDirectories": 46,
+    "changes": [
+      {
+        "id": "core-plugin",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/tool-profile.mjs",
+        "note": "內建與受信任套件共用掛載、取消、逆序卸載及能力選擇。驗證工具提示會跟隨真正交給模型的工具。未引入任意覆寫回合的事件鏈。"
+      },
+      {
+        "id": "exec",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/project-commands.mjs",
+        "note": "獨立管理已核准的 Node 指令與隔離 Shell。連續輸出、單獨取消、退出碼、原生收據和冷重開都綁定原工作。"
+      },
+      {
+        "id": "lsp",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/workspace-calls.mjs",
+        "note": "工作區支援定義、診斷、引用和雙向呼叫階層。多載選擇綁定原連線物件，Git 提案另有 TypeScript 改名預覽。"
+      },
+      {
+        "id": "mcp-client",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/mcp-client/src/http.ts",
+        "note": "已提供本機 stdio、HTTPS Streamable HTTP、逐次核准、資源列舉與讀取和本次連線的 Bearer 權杖。沒有自動 OAuth 登入與更新。"
+      },
+      {
+        "id": "output-retention",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/output-retention/src/index.mjs",
+        "note": "獨立套件可串流接收位元組、落盤、核對、分頁與逐份移除。主機按工作區、會話世代和工作隔離輸出，封存份量與完整串流分別核對。"
+      },
+      {
+        "id": "plugin-registry",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/extension-market/src/skill-pin.ts",
+        "note": "可管理受信任功能，釘選、更新與撤銷外部技能文字，核對來源和能力宣告。市集外掛程式、掛鉤與 MCP 不會因匯入技能而啟動。"
+      },
+      {
+        "id": "rewind",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/git-workspace/src/rewind.ts",
+        "note": "能預覽提案退回任一合格祖先時的逐檔差異，核准後建立新的復原提交。保留原歷史和實體檔案。會話歷史由穩定切點另建分支。"
+      },
+      {
+        "id": "sandbox",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/proposal-verifier/src/shell-guest.py",
+        "note": "已隔離固定版本的測試與專案指令。Shell 的網路、唯讀工作目錄、標準輸入及資源上限在執行前核實，無法核對時拒絕。"
+      },
+      {
+        "id": "sandbox-local",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/local-session/src/isolated-shell.mjs",
+        "note": "本機依平台選用 Linux 或 WSL2，依主機及工作持有控制通道。執行前檢查隔離環境，缺少必要能力會拒絕執行。"
+      },
+      {
+        "id": "sandbox-policy",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/sandbox-policy/src/index.ts",
+        "note": "核准摘要綁定命令原文、發行版、會話世代、提交、Node 及標準輸入。執行後核對獨立回報的程序與沙箱限制。"
+      },
+      {
+        "id": "sandbox-wsl",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/proposal-verifier/src/vitest-platform.mjs",
+        "note": "Windows 主機已可在指定 WSL2 環境啟動、供應輸入、停止及核對離線 Shell 工作，也支援 Node 與 Vitest。"
+      },
+      {
+        "id": "session-persistence",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/fork-sessions.mjs",
+        "note": "單寫入者、冷復原及分支票據已接入。選取過期時釋放未承接的分支，關閉失敗可重試，已轉交的 writer 由原回合管理。"
+      },
+      {
+        "id": "shell",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/proposal-verifier/src/shell-command.mjs",
+        "note": "模型可逐次要求在唯讀、離線的 Git 快照執行 Linux sh，使用指定 Node 與基本命令。沒有任意宿主 Shell 或隱式網路後備。"
+      },
+      {
+        "id": "subagent",
+        "from": "P",
+        "to": "P",
+        "neoFile": "packages/local-session/src/coding-suggestions.mjs",
+        "note": "可啟動唯讀審閱和限選檔的編輯建議。主機驗證後寫入獨立提案，人工採納才變更父提案。子模型尚無多步工具執行權。"
+      },
+      {
+        "id": "terminal",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/shell-input.mjs",
+        "note": "人工終端保持獨立。模型可在原主機向已核准的互動式背景工作逐筆送入文字或 EOF，支援重送去重、取消及輸出分頁。"
+      },
+      {
+        "id": "web",
+        "from": "M",
+        "to": "P",
+        "neoFile": "packages/local-session/src/official-docs.mjs",
+        "note": "模型可在核准後讀取指定官方文件，逐頁核對來源與內容。尚未接入一般網路搜尋服務。"
+      },
+      {
+        "id": "workspace-runtime",
+        "from": "M",
+        "to": "P",
+        "neoFile": "packages/workspace-runtime/src/index.ts",
+        "note": "可釘選並重用 Linux Node，實測執行版本、架構、ABI 及 libc，對照依賴平台。沒有自動下載、安裝或修復 Node 與 npm。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-13",
+    "previousNeoCommit": "a7efb5e13ee5cbe73e75f9a2399c4b4e9253fbec",
+    "neoCommit": "df013b82312ca2ed2c006f37424ac8d45a522a8c",
+    "neoPackageDirectories": 46,
+    "changes": [
+      {
+        "id": "fs-lock",
+        "from": "T",
+        "to": "D",
+        "neoFile": "packages/local-session/src/provider-settings.mjs",
+        "note": "連線異動在同一設定目錄使用公開 OS 鎖，先核對連線 ID 歸屬及憑證檔世代，再透過既有檔案服務寫入。持久化日誌仍使用其各自的鎖。"
+      },
+      {
+        "id": "usage-stats",
+        "from": "N",
+        "to": "N",
+        "neoFile": "packages/local-session/src/usage-view.mjs",
+        "note": "同一模型按供應商連線和協議分開統計，依可核對輸入加權快取命中率。可從日期或會話查回逐筆用量，區分已知小計、訂閱及 API 參考價。"
+      }
+    ]
+  },
+  {
+    "date": "2026-12-14",
+    "previousNeoCommit": "df013b82312ca2ed2c006f37424ac8d45a522a8c",
+    "neoCommit": "3da5f3d8672b6872602eb4346a1c85e911127bf2",
+    "neoPackageDirectories": 66,
+    "changes": [
+      {
+        "id": "acp",
+        "from": "M",
+        "to": "N",
+        "neoFile": "apps/cli/src/editor.mjs",
+        "note": "CLI 的 acp 以標準輸入輸出服務編輯器，工作區和模型由啟動端選定。可在同一連線續聊和停止，重新連接不會恢復舊 ID。"
+      },
+      {
+        "id": "code-mode",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/local-session/src/read-plan.mjs",
+        "note": "會話與 CLI 可提交唯讀工具步驟，引用前步結果。執行時逐步核對授權。未開放任意腳本執行。"
+      },
+      {
+        "id": "coding-plans",
+        "from": "D",
+        "to": "D",
+        "note": "訂閱管理使用公開服務。每個提供商同時一個帳號，已接 OpenAI／Codex 的登入、額度、可用模型與上下文上限。沒有接入 Google 訂閱。",
+        "neoFile": "packages/local-session/src/coding-subscriptions.mjs"
+      },
+      {
+        "id": "context-output",
+        "from": "N",
+        "to": "N",
+        "neoFile": "packages/history-context/src/recorded-output.ts",
+        "note": "可從工具卡、CLI 或經授權的模型工具查回已保存的來源文字。大型結果在後續歷史保留摘錄及參照。舊分支若只保存當時模型看見的文字會單獨標示。程序原始串流另見 output-retention。"
+      },
+      {
+        "id": "credentials",
+        "from": "T",
+        "to": "D",
+        "neoFile": "packages/local-session/src/catalog-transport.mjs",
+        "note": "模型目錄透過公開的 credentials 入口解析已選連線。顯示的目錄資料不包含連線憑證。"
+      },
+      {
+        "id": "exec",
+        "from": "N",
+        "to": "N",
+        "note": "已確認完整存取權的會話可以使用目前系統帳號執行本機命令。提案的 Node 與隔離 Shell 另有背景工作、連續輸出及原提交的驗證收據。",
+        "neoFile": "apps/desktop/src/local-command.mjs"
+      },
+      {
+        "id": "guard-approval",
+        "from": "N",
+        "to": "N",
+        "neoFile": "packages/core/src/session.ts",
+        "note": "可在回合中切換核准模式。原生確認的完整存取權只限本視窗與會話。待核准、排隊與持續目標會核對更新後的模式，已進入執行的操作保留原收據。"
+      },
+      {
+        "id": "hooks",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/local-session/src/index.mjs",
+        "note": "嵌入主機可註冊經工作區授權的具名回呼。桌面在其他會話完成或待答時顯示提示。沒有任意專案腳本或修改核准的權限。"
+      },
+      {
+        "id": "llm-openai",
+        "from": "D",
+        "to": "D",
+        "note": "Responses 透過公開工廠送出。訂閱工具保留原始回覆中的可選空欄位，執行前才將它們省略。已驗證的快取使用量來自供應商回傳的 token 數。",
+        "neoFile": "packages/ih-text-model/src/subscription-tools.ts"
+      },
+      {
+        "id": "mcp-client",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/mcp-logins.mjs",
+        "note": "本機 stdio 和 HTTPS Streamable HTTP 支援逐次核准與資源讀取。已註冊的公開客戶端可經瀏覽器登入，自願選用本次連線內的按需續期。未取得續期授權時重新登入。"
+      },
+      {
+        "id": "media",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/local-session/src/video-model.mjs",
+        "note": "模型可按需接收影片片段的畫面和聲音。原片在回合結束後釋放，留存摘要、時間範圍和用量。以合成影片及本機協議對端驗證，實際可用性取決於模型和帳戶。"
+      },
+      {
+        "id": "plugin-registry",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/plugin-scripts.mjs",
+        "note": "外掛版本、內容摘要、提案來源和工作區授權都有紀錄，可撤銷。市集技能採文字匯入，執行腳本須另核准固定版本的離線提案。"
+      },
+      {
+        "id": "preset",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/local-session/src/session-presets.mjs",
+        "note": "CLI 可核對宣告式設定，將允許的模型、工具和指引套用到新會話。不能直接更改既有會話。"
+      },
+      {
+        "id": "runtime-context",
+        "from": "P",
+        "to": "X",
+        "neoFile": "packages/local-session/src/project-instructions.mjs",
+        "note": "已提供全域 AGENTS.md、專案目錄指引及來源檢視。維持不開放第三方任意改寫共同前綴的決定。"
+      },
+      {
+        "id": "sandbox-windows-acl",
+        "from": "M",
+        "to": "M",
+        "neoFile": "audit/check-mxc-host.mjs",
+        "note": "Linux／WSL2 仍是專案的隔離後端。另有獨立的 Windows Sandbox 虛擬機預檢與 MXC 合成程序驗收。原生 Windows 專案執行尚未接入。"
+      },
+      {
+        "id": "sandbox-windows-psec",
+        "from": "M",
+        "to": "X",
+        "neoFile": "packages/windows-sandbox/src/index.ts",
+        "note": "不移植舊版的實驗性 PSEC 執行後端。"
+      },
+      {
+        "id": "sdk",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/sdk/src/index.ts",
+        "note": "提供可單獨安裝的本機會話用戶端，編輯器橋接亦使用這個介面。未對外發布。"
+      },
+      {
+        "id": "session-title",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/session-titles.mjs",
+        "note": "從第一則可用的提問產生本機短標題，支援手動修改及按需取得模型建議。套用前核對原會話與標題版本。"
+      },
+      {
+        "id": "subagent",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/team-work.mjs",
+        "note": "按角色選擇模型、分派相依任務、複核和交接。普通聊天只啟動核准的唯讀任務，編輯建議另走提案。角色模型異動交由主代理判斷，不會為子工作授予本機指令權限。"
+      },
+      {
+        "id": "telemetry",
+        "from": "M",
+        "to": "N",
+        "neoFile": "apps/cli/src/telemetry.mjs",
+        "note": "可從 CLI 產生本機事件報表及摘要，無背景上傳。"
+      },
+      {
+        "id": "text-diff",
+        "from": "P",
+        "to": "X",
+        "neoFile": "packages/git-workspace/src/index.ts",
+        "note": "保留 Git 提案及每回合變更檢閱，暫不另提供任意文字比較函式庫。"
+      },
+      {
+        "id": "token-meter",
+        "from": "N",
+        "to": "N",
+        "neoFile": "packages/local-session/src/model-presentation.mjs",
+        "note": "分開呈現工作區指引、歷史和本回合輸入。相同前綴只表示可比較的內容。命中與未命中的 token 依供應商收據計算，金額依本機價目試算。"
+      },
+      {
+        "id": "usage-stats",
+        "from": "N",
+        "to": "N",
+        "neoFile": "apps/desktop/src/UsageStatistics.jsx",
+        "note": "依提供商、協議、模型及會話統計命中、未命中、未知與輸出 token。跨模型使用可核對輸入加權，訂閱與 API 參考價分列。"
+      },
+      {
+        "id": "web",
+        "from": "P",
+        "to": "N",
+        "neoFile": "packages/local-session/src/search-provider.mjs",
+        "note": "可在指定搜尋服務上預覽和確認搜尋，另保留指定官方文件讀取。未設定服務時不會自動代選。"
+      },
+      {
+        "id": "workflow",
+        "from": "M",
+        "to": "N",
+        "neoFile": "packages/local-session/src/workflows.mjs",
+        "note": "CLI 載入定義並開始執行，可繼續、核對、重試或取消。開始時會送出首步並可能產生模型費用。每次操作至多派送一個步驟，重開後核對已受理的輸入。"
+      },
+      {
+        "id": "workspace-runtime",
+        "from": "P",
+        "to": "N",
+        "neoFile": "apps/cli/src/runtime.mjs",
+        "note": "CLI 可預覽並確認安裝指定版本的 Linux Node 與 npm，核對發行資料及安裝收據。使用者明確選定目錄後才寫入。"
+      }
+    ]
+  }
+]

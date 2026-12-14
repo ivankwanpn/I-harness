@@ -1,0 +1,24 @@
+{
+  "name": "@ih-neo/tool-deadline",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Optional deadlines for admitted foreground tool calls.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7"
+  }
+}

@@ -1,0 +1,152 @@
+import { expect, it } from 'vitest'
+import { applyNotice, composerModel, earlierPage, initialView, timelineRows } from '../src/view.mjs'
+
+it('renders the composer before its session and model directory arrive, then scopes preferences to the chosen conversation', () => {
+  const north = { profile: 'north', model: 'cedar' }
+  const south = { profile: 'south', model: 'cedar' }
+  const initial = { sessionId: undefined, preference: null }
+  expect(composerModel(initial)).toBeNull()
+  expect(composerModel({ ...initial, preferred: north })).toEqual(north)
+  const opened = { sessionId: 's', preference: { sessionId: 's', choice: south }, preferred: north }
+  expect(composerModel(opened)).toEqual(south)
+  expect(composerModel({ ...opened, draftChoice: north })).toEqual(north)
+  expect(composerModel({ ...opened, sessionId: 'other' })).toEqual(north)
+  expect(
+    composerModel({ ...initial, preferred: north, lastChoice: south, incompleteLaunch: true }),
+  ).toBeNull()
+})
+
+const id = 's',
+  inputId = 'i',
+  start = 2,
+  step = 2
+const admitted = { revision: 1, fact: { type: 'input/admitted', inputId, text: 'ask' } }
+const started = { revision: 2, fact: { type: 'turn/start', inputId } }
+it('binds a launch-time proposal on first admission without granting edit permission', () => {
+  const empty = initialView({ sessionId: id, sequence: 0, events: [], pending: [], headRevision: 0, writable: true })
+  const notice = { type: 'committed', sessionId: id, sequence: 1, record: admitted,
+    birth: '8'.repeat(64), proposalRef: 'refs/neo/example' }
+  expect(applyNotice(empty, notice)).toMatchObject({ proposal: notice.proposalRef, writable: true, fileSourceKind: 'proposal' })
+  expect(applyNotice({ ...empty, writable: false }, notice)).toMatchObject({ proposal: notice.proposalRef, writable: false })
+  expect(applyNotice(empty, { ...notice, proposalRef: null })).toMatchObject({ proposal: null, writable: false, fileSourceKind: 'workspace' })
+})
+const end = { revision: 3, fact: { type: 'turn/end', inputId, start, answer: '真實😀answer' } }
+const active = (text = '', sequence = 3) =>
+  initialView({
+    sessionId: id,
+    sequence,
+    events: [admitted, started],
+    headRevision: 2,
+    pending: [{ inputId, status: 'started' }],
+    live: { inputId, start, step, phase: 'receiving', text },
+  })
+const chunk = (offset, text, sequence) => ({
+  type: 'assistant/chunk',
+  sessionId: id,
+  inputId,
+  start,
+  step,
+  offset,
+  text,
+  sequence,
+})
+it('keeps the active model and the independently queued selection across activity and a renderer snapshot', () => {
+  const north = { profile: 'north', model: 'cedar' },
+    south = { profile: 'south', model: 'cedar' }
+  let state = initialView({
+    sessionId: id,
+    sequence: 0,
+    events: [],
+    pending: [],
+    headRevision: 0,
+    live: null,
+  })
+  function commit(revision, fact) {
+    state = applyNotice(state, {
+      type: 'committed',
+      sessionId: id,
+      sequence: revision,
+      record: { revision, fact },
+    })
+  }
+  commit(1, { ...admitted.fact, binding: north })
+  commit(2, started.fact)
+  commit(3, { type: 'input/admitted', inputId: 'later', text: 'next', binding: south })
+  state = applyNotice(state, {
+    type: 'model/activity',
+    sessionId: id,
+    inputId,
+    start,
+    step,
+    sequence: 4,
+    phase: 'receiving',
+  })
+  expect(state.live.selection).toEqual(north)
+  expect(state.pending[1].selection).toEqual(south)
+  expect(state.lastSelection).toEqual(south)
+})
+it('shows a truncated reply as incomplete with the provider code after reloading the public timeline', () => {
+  const last = { revision: 3, fact: { type: 'turn/failed', inputId, start, code: 'MODEL_TRUNCATED' } }
+  const rows = timelineRows([admitted, started, last])
+  expect(rows.at(-1).title).toBe('模型輸出遭截斷，這次回答未完成 · MODEL_TRUNCATED')
+  expect(rows.some(row => row.kind === 'message' && row.role === 'assistant')).toBe(false)
+})
+it('merges snapshots and duplicated/overlapping deltas at every UTF-16 cut without creating a second answer', () => {
+  const answer = end.fact.answer
+  for (let cut = 0; cut <= answer.length; cut++)
+    for (let from = 0; from <= cut; from++) {
+      let state = active(answer.slice(0, cut))
+      state = applyNotice(state, chunk(from, answer.slice(from), 4))
+      state = applyNotice(state, chunk(from, answer.slice(from), 5))
+      expect(state.gap).not.toBe(true)
+      expect(state.live.text).toBe(answer)
+      state = applyNotice(state, { type: 'committed', sessionId: id, sequence: 6, record: end })
+      state = applyNotice(state, chunk(0, answer, 7))
+      expect(state.live).toBe(null)
+      expect(
+        timelineRows(state.records)
+          .filter((r) => r.role === 'assistant')
+          .map((r) => r.text),
+      ).toEqual([answer])
+    }
+})
+it('requires resynchronization for a missing or conflicting interval, and rejects a noncontiguous older page', () => {
+  expect(applyNotice(active('ab'), chunk(3, 'd', 4)).gap).toBe(true)
+  expect(applyNotice(active('ab'), chunk(1, 'Xc', 4)).gap).toBe(true)
+  expect(applyNotice(active('ab'), chunk(1, 'b', 2)).live.text).toBe('ab')
+  expect(() => earlierPage(active(), { events: [end], nextBefore: null })).toThrow()
+})
+it('keeps repeated provider call IDs in separate batches and shows their actual receipts', () => {
+  const records = [
+    admitted,
+    started,
+    ...['one', 'two'].flatMap((value, i) => [
+      {
+        revision: 3 + i * 2,
+        fact: {
+          type: 'tool/request',
+          inputId,
+          start,
+          text: '',
+          calls: [{ name: 'read_file', id: 'same', argumentsPreview: '{}' }],
+        },
+      },
+      {
+        revision: 4 + i * 2,
+        fact: {
+          type: 'tool/result',
+          inputId,
+          start,
+          request: 3 + i * 2,
+          callId: 'same',
+          outputPreview: value,
+        },
+      },
+    ]),
+  ]
+  const tools = timelineRows(records).filter((r) => r.kind === 'tool')
+  expect(tools.map((r) => [r.id, r.output])).toEqual([
+    ['tool:3:same', 'one'],
+    ['tool:5:same', 'two'],
+  ])
+})

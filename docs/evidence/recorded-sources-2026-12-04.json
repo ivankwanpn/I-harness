@@ -1,0 +1,170 @@
+{
+  "date": "2026-12-04",
+  "product": "8b8433b6cab67e23d07c24d46be1093a3aa2471a",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "platform": "Windows x64",
+  "baseline": {
+    "source": "652c505432b1ac492fe2847aa215b63c9e889308",
+    "publicRegression": "Successful search and read display records had no source reference. The result preview stopped at 4096 characters.",
+    "exit": 1
+  },
+  "contract": {
+    "identity": "The selected physical workspace, session, original result revision and commit-chain digest. Tool name and call ID are resolved from the original request even outside the visible page.",
+    "navigation": "Answer, individual search/read or a grouped set of reads. Restored tabs persist only a cursor, selected receipt/index and a descriptive local label. Those labels never authorize a file read.",
+    "workspace": "A successful version-pinned reread opens the actual bytes. If the file is unavailable or changed, the UI shows the original read text or captured search excerpt and the read error.",
+    "proposal": "A historical commit must belong to the bound proposal between its base and tip. The selected path must identify the recorded blob. An independent commit with identical bytes was refused.",
+    "currentFile": "A separate file tab opens the active proposal or working-tree file at its beginning. Source offsets stay in the receipt tab."
+  },
+  "verification": [
+    {
+      "runtime": "0.1.18-rc5",
+      "scope": "full Neo suite",
+      "files": 41,
+      "cases": 241,
+      "exit": 0,
+      "historicalCLIAnswer": true,
+      "groupedReadCalls": 2,
+      "reloadedLine": 42,
+      "originalReadPreserved": true,
+      "exactLocationRestored": true
+    },
+    {
+      "runtime": "0.1.16",
+      "scope": "full Neo suite",
+      "files": 41,
+      "cases": 241,
+      "exit": 0,
+      "historicalCLIAnswer": true,
+      "groupedReadCalls": 2,
+      "reloadedLine": 42,
+      "originalReadPreserved": true,
+      "exactLocationRestored": true
+    },
+    {
+      "runtime": "packed 0.1.18-rc5",
+      "scope": "native navigation and terminal suites using packaged components",
+      "files": 4,
+      "cases": 7,
+      "exit": 0,
+      "historicalCLIAnswer": true,
+      "groupedReadCalls": 2,
+      "reloadedLine": 42,
+      "originalReadPreserved": true,
+      "exactLocationRestored": true
+    }
+  ],
+  "additionalCases": [
+    "72 source lines beyond the chat preview with continuations",
+    "70 original calls in one batch with its request outside the latest 64-event window",
+    "a workspace change between successive file pages restores the captured original range",
+    "foreign view, changed digest, unrelated commit, unsupported result and out-of-turn selection",
+    "scope and version disambiguation for persisted human-readable source labels",
+    "a failed or denied call and a tool-free answer produce no verified source links"
+  ],
+  "longConversation": {
+    "originalRows": 243,
+    "originalBytes": 320731,
+    "originalSha256": "C49D82E74B78A1E5B40AAB7A59240DB71AD768346832C5411408E3034A9CA9D3",
+    "copyRows": 262,
+    "originalPrefixIdentical": true,
+    "passiveJournalIdentical": true,
+    "headIndexFilePreserved": true,
+    "sources": [
+      {
+        "revision": 242,
+        "anchor": "242.3a65a79aff2226700c9b559ce0ebeff7260e7573e3c4135ae081652ff275bebc",
+        "turn": "turn/end",
+        "offered": true,
+        "locations": 2,
+        "verifiedReads": 1,
+        "selected": {
+          "path": "test/preview.test.mjs",
+          "line": 29,
+          "column": 16,
+          "lineOffset": 1101,
+          "offset": 1116,
+          "version": "a76da30ca4dfbe2df8843fc73e8c49c759291946",
+          "commit": "97c7932a2bf96c9711d6a0168d0bd03e25abe318"
+        }
+      },
+      {
+        "revision": 250,
+        "anchor": "250.aba60aa8c6c22d78b98644dac4458234e46cee49d123bf94d2f41e04f80075b7",
+        "turn": "turn/end",
+        "offered": true,
+        "locations": 4,
+        "verifiedReads": 2,
+        "selected": {
+          "path": "test/preview.test.mjs",
+          "line": 34,
+          "column": 16,
+          "lineOffset": 1455,
+          "offset": 1470,
+          "version": "a76da30ca4dfbe2df8843fc73e8c49c759291946",
+          "commit": "97c7932a2bf96c9711d6a0168d0bd03e25abe318"
+        }
+      },
+      {
+        "revision": 253,
+        "anchor": "253.5546f31e79996d6be4b04ceb8d570a97a8dfdc62466d50dd25a3b36f8b8c62c0",
+        "turn": "turn/end",
+        "offered": false
+      },
+      {
+        "revision": 261,
+        "anchor": "261.bae77e190e8af683834582395bb2774447edc5a717f7e9becf1c12b2ef354927",
+        "turn": "turn/end",
+        "offered": true,
+        "locations": 3,
+        "verifiedReads": 2,
+        "selected": {
+          "path": "test/preview.test.mjs",
+          "line": 32,
+          "column": 25,
+          "lineOffset": 1329,
+          "offset": 1353,
+          "version": "a76da30ca4dfbe2df8843fc73e8c49c759291946",
+          "commit": "97c7932a2bf96c9711d6a0168d0bd03e25abe318"
+        }
+      }
+    ],
+    "context": "The designated engineering conversation, copied at 243 durable rows. The old answer at revision 242 was first opened without writing to the journal. Three subsequent turns used the existing DeepSeek Responses profile.",
+    "observed": "The 3-byte case reopened at line 29, the 7-byte surrogate-pair length assertion at line 34 and the 8-byte exact-fit assertion at line 32. The standalone executable restored all three source tabs after a native exit and restart.",
+    "designFeedback": "Two tabs labelled only by receipt number proved hard to distinguish. The final product shows file and location, distinguishes colliding versions and explicitly names the live working-tree or proposal destination."
+  },
+  "portable": {
+    "product": "8b8433b6cab67e23d07c24d46be1093a3aa2471a",
+    "payloadSha256": "a0d01376afbca66e5df334412ffab09b7b0f10a2476cc01ffb50bc09c0f4915b",
+    "verifiedFiles": 2508,
+    "identicalRendererAssets": 6,
+    "syntheticWireProtocols": [
+      "chat",
+      "responses",
+      "messages"
+    ],
+    "headAndIndexPreserved": true,
+    "nativeHighlightedFrameSha256": "3471f9d16f627ac82cf6a4aa04c98b665e12164c59ca3c144ed0fa1775f3fac7",
+    "manualDev": {
+      "electron": 0,
+      "host": 0,
+      "launcher": 0
+    },
+    "manualStandalone": {
+      "electron": 0,
+      "host": 0
+    }
+  },
+  "tooling": {
+    "typeScriptExit": 0,
+    "workspaceBoundaryViolations": 0,
+    "references": {
+      "opencode": "6e2ed79282809a266a5e6f2a80a6e1dde243a67c",
+      "dsh": "841f76d3c51966375ebed9b25512ebce4ac02079"
+    }
+  },
+  "limitations": [
+    "The original workspace file is not reconstructed from a search excerpt. Full historic Git access depends on the recorded commit and blob remaining available within that proposal.",
+    "The long conversation ran on DeepSeek Responses. Cross-protocol wire parity was measured against local fixture endpoints."
+  ]
+}

@@ -1,0 +1,299 @@
+{
+  "date": "2026-12-12",
+  "source": "a7efb5e13ee5cbe73e75f9a2399c4b4e9253fbec",
+  "platform": "Windows x64 + Ubuntu WSL2",
+  "node": "24.22.3",
+  "referenceCommits": {
+    "dsh": "741a7ae1a55f760398cf93ae3fd9dbd97cb07e90",
+    "pi": "8d3d0b452c1f4fabe4bdd277df1a5dc616523fc2",
+    "zcode": "82a618d43999f50b22115cfba5d602ec2c6b9e8b",
+    "opencode": "7dc1e4de4b8b99e6a12bfcaf43fca07f02c7f385",
+    "codex": "1df7f6d42bbd503a21da85e3af91d60e497921d3"
+  },
+  "tests": {
+    "atomicPatch": {
+      "files": 1,
+      "passed": 1,
+      "seconds": 81.04
+    },
+    "remainingWorkspace": {
+      "files": 242,
+      "passed": 2219,
+      "failed": 0,
+      "skipped": 4,
+      "seconds": 975.41
+    },
+    "windowsSkippedVerifiedInLinux": [
+      "cache vault file permissions",
+      "cache vault symbolic links",
+      "reject FIFO without opening",
+      "diagnostic reader on POSIX-only session names"
+    ],
+    "linux": {
+      "vitestGuest": 43,
+      "shellGuest": 25
+    },
+    "realWorkload": {
+      "repository": "pi",
+      "revision": "8d3d0b452c1f4fabe4bdd277df1a5dc616523fc2",
+      "entry": "scripts/check-pinned-deps.mjs",
+      "files": 7646,
+      "skipped": 0,
+      "sourceSha256": "f0a4a7863ab43053f203473bafa32c419ed1abd0ff09a7e17e310f7d975c42d5",
+      "exitCode": 0,
+      "treeDrained": true,
+      "runtime": "Node 24.22.3 / linux / x64 / glibc / ABI 137"
+    },
+    "desktopHost": {
+      "isolatedShell": "stdin, exact approval, cancellation, session separation and cold reopen",
+      "ui": "11 JSDOM cases, no native click claim"
+    },
+    "perf": {
+      "example": "child-proposal.test.mjs / isolates selected",
+      "gitLaunches": [
+        290,
+        191
+      ],
+      "singleRunSeconds": [
+        33.997,
+        25.785
+      ],
+      "concurrentRetestSeconds": [
+        29.229,
+        32.08
+      ],
+      "timeoutSeconds": 60
+    }
+  },
+  "live": {
+    "source": "Development desktop host in progress before package freeze",
+    "provider": "DeepSeek",
+    "model": "deepseek-flash",
+    "route": "responses",
+    "priorRecords": 389,
+    "afterRecords": 395,
+    "initialBytesUnchanged": true,
+    "turns": [
+      {
+        "inputTokens": 23580,
+        "cacheHit": 0,
+        "cacheMiss": 23580,
+        "outputTokens": 541,
+        "answerChunks": 305,
+        "reasoningEvents": 235,
+        "endEvents": 1
+      },
+      {
+        "inputTokens": 24006,
+        "cacheHit": 23552,
+        "cacheMiss": 454,
+        "outputTokens": 846,
+        "answerChunks": 411,
+        "reasoningEvents": 430,
+        "endEvents": 1
+      }
+    ]
+  },
+  "packedConsumers": {
+    "packages": [
+      {
+        "name": "@ih-neo/approval-policy",
+        "sha256": "6a82d7cbe05ee738b656779a9a94a27e394ce5fe038b8d4cf8289ff152294966"
+      },
+      {
+        "name": "@ih-neo/automation-schedule",
+        "sha256": "f6f05be0db46ebf6c6f7b5c3798981d636952de30279bade1a7b4e0429ead490"
+      },
+      {
+        "name": "@ih-neo/cache-checkpoints",
+        "sha256": "ee187689030b951ec612444ae03d6f087992c8d1682934007e44c5797601e751"
+      },
+      {
+        "name": "@ih-neo/code-retrieval",
+        "sha256": "bc52a51ea5d5b2798b0e75928877ed55aa7d67ecf36abef7f80aa2c7b884fe99"
+      },
+      {
+        "name": "@ih-neo/commit-log-journal",
+        "sha256": "c5483e4584577273511fff685cc4a8b2f75e8260cfb6958b22ff1cbad34275b5"
+      },
+      {
+        "name": "@ih-neo/contracts",
+        "sha256": "178f7a951d36b83d5450ce5e89278ffc089918e0b35ae9a75caacbc01ad956c8"
+      },
+      {
+        "name": "@ih-neo/core",
+        "sha256": "3f69032c1da48b9d82604644da1f82f871a10a2fbb0072ff49fbbb80a32cea79"
+      },
+      {
+        "name": "@ih-neo/delegated-sessions",
+        "sha256": "4bda132ed9f8163de85fc7afbed30ae2e5f593403b6ef3dea2ccd381046fbd2d"
+      },
+      {
+        "name": "@ih-neo/extension-catalog",
+        "sha256": "5c23481b1004a0b1926c21269a4608ef12621f01926b0803afb37e9bd727e77d"
+      },
+      {
+        "name": "@ih-neo/extension-market",
+        "sha256": "9806e87f77290b493dad1ebff7e1b4fb0ca5a0139ac90a4b99dc41c5c2ea8bab"
+      },
+      {
+        "name": "@ih-neo/git-workspace",
+        "sha256": "e71f708e5a0c41f3c2287575d7d2438a973066cd33b6651c8dfd8f2d5b494997"
+      },
+      {
+        "name": "@ih-neo/history-context",
+        "sha256": "04aa81c5362a28123ca49b085a9f6f1b74c6560564ad84217507128f609b2c83"
+      },
+      {
+        "name": "@ih-neo/history-summary",
+        "sha256": "1fb8af2da31c2444ad7b47383240b0367ee5ae06df5b9a6aa99908c254b23bc8"
+      },
+      {
+        "name": "@ih-neo/ih-text-model",
+        "sha256": "a6e94fc949b0a691d7704d85bb06bbfdd12a9f054e5d66c88b0035df7621fb65"
+      },
+      {
+        "name": "@ih-neo/language-service",
+        "sha256": "fa490d10bad1a39fb485b1a7e4ac135206ad9833db860b37829cd9d3506788a7"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "sha256": "c888b2793598843f8300710d0957177e357a41c3ad763dc38e85073c36aca364"
+      },
+      {
+        "name": "@ih-neo/mcp-client",
+        "sha256": "b2f0cc8cf5365e49c9769af3f5f5a776de775f80f16af601dad30e58be0ebc98"
+      },
+      {
+        "name": "@ih-neo/model-usage",
+        "sha256": "6830b49587fbb16e30100965a26599026adf812dd6985df3719946061b5c735c"
+      },
+      {
+        "name": "@ih-neo/output-retention",
+        "sha256": "99efdedbc47d64c303e0079be82cfbe5c70920fa022b35da062420c8f0893ec9"
+      },
+      {
+        "name": "@ih-neo/package-host",
+        "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+      },
+      {
+        "name": "@ih-neo/process-input",
+        "sha256": "97b4569be544ad56596c4a84da9fe1a69dd0d488a8743f431183706229a53dae"
+      },
+      {
+        "name": "@ih-neo/project-instructions",
+        "sha256": "059f07d84817ee2f1404547a01acfbb52d288baa00769f490b5f07c001029a64"
+      },
+      {
+        "name": "@ih-neo/project-skills",
+        "sha256": "0c3496fa8eec202d160ec0cac443b3af267567dbd6c40f2af351878eb3dca893"
+      },
+      {
+        "name": "@ih-neo/proposal-verifier",
+        "sha256": "0a21042c74572b018fe5c091e5e9a699d72461fc6f4315bd9ed8f63ab2c2c4b6"
+      },
+      {
+        "name": "@ih-neo/repeat-tool-guard",
+        "sha256": "a4cffe967eafdb07139aa6c79b2013e557723e008eeebd9b409f2673dc3a2f20"
+      },
+      {
+        "name": "@ih-neo/sandbox-policy",
+        "sha256": "fbacdbe213fd18d2cfeec3af922694c9797c5af9afde24e3043304c7492c9531"
+      },
+      {
+        "name": "@ih-neo/session-diagnostics",
+        "sha256": "a82a8c48548422b6c0606bc19ef77684f070a556f6140af1fb132c182abe1b7d"
+      },
+      {
+        "name": "@ih-neo/session-fork",
+        "sha256": "60ae1c9f384af05eb36de7211f715f9cc1fa924cd60f2f3a51eb3a38fadb1e36"
+      },
+      {
+        "name": "@ih-neo/session-goal",
+        "sha256": "1a4cf8ad46383f6c3339322bc8067d0f246a90fa3dea44c7c49728803c10d509"
+      },
+      {
+        "name": "@ih-neo/session-plan",
+        "sha256": "72d2951f7ec9c90c1ede4a4e05d9c220bbd585fbca06b57eb268b8ed5d8162f1"
+      },
+      {
+        "name": "@ih-neo/session-relations",
+        "sha256": "de83db8ae992ebcd7b5a1f26c8b72f05eebf8bcb98bbc2c3ca59fab5b7804f80"
+      },
+      {
+        "name": "@ih-neo/session-todos",
+        "sha256": "37f27db73ff0765458a7873ce9038bbec628c12fa3e8f8385e6ef97a422158b5"
+      },
+      {
+        "name": "@ih-neo/test-artifacts",
+        "sha256": "7a776c07ec0f09008090e0b861f6ae987967833bed83a781ba97956c9383dcec"
+      },
+      {
+        "name": "@ih-neo/test-catalog",
+        "sha256": "e9bce27969c71f3cef35bca2ffde8ed93c71e56f41a41d7a32d4aa85b3f77c48"
+      },
+      {
+        "name": "@ih-neo/token-meter",
+        "sha256": "e9dac2ea4509eee0a40f526b5517a4b85c75c02e33d91e98a8d75c528bcc16ac"
+      },
+      {
+        "name": "@ih-neo/tool-deadline",
+        "sha256": "0fe304a84568a0feeb43210f11b16885f808882c4a2bb1e56c64a75f1d36f938"
+      },
+      {
+        "name": "@ih-neo/tool-discovery",
+        "sha256": "38d15dc8077235e7ca1ba1cadc35afa1b4f7d81157a9b8d0a44a3462e37a5b4d"
+      },
+      {
+        "name": "@ih-neo/tool-retry",
+        "sha256": "9dfac13e6ef230cd095b5eaf9b0ca27c33bf22555cb9d9c708438c1b31301544"
+      },
+      {
+        "name": "@ih-neo/typescript-check",
+        "sha256": "24ad724c3d5579922ab567c087dc1406d30fe0e9365c292779a671e5f7b66300"
+      },
+      {
+        "name": "@ih-neo/usage-pricing",
+        "sha256": "96c05369306090271b96a9ee2f2669b66d9a29eb4de74c936fd9bc507e5801e8"
+      },
+      {
+        "name": "@ih-neo/user-questions",
+        "sha256": "31942bda02fc283e216a330f53a2996115bab449c1dd6a70410edf20d5c71376"
+      },
+      {
+        "name": "@ih-neo/web-documents",
+        "sha256": "b107b939d71ede76fc1853201065acfb2578fbc86314812c1e079494a4bceb29"
+      },
+      {
+        "name": "@ih-neo/workspace-memory",
+        "sha256": "31f4241b56621288107cb4f98a08e1958a300344e170624c6d5fabbd50afc5b6"
+      },
+      {
+        "name": "@ih-neo/workspace-runtime",
+        "sha256": "5ccd596affe468d10a53804696147c1f52e244ef351590f00efa4f678490e82c"
+      },
+      {
+        "name": "@ih-neo/workspace-tools",
+        "sha256": "f16f7052291a57e13cd57b5f923eea19114fcaef10e15b3bf2abb760e9a26ffd"
+      },
+      {
+        "name": "@ih-neo/workspace-watch",
+        "sha256": "2b35b0b24bdace27e2ae71c893387d14e34af694ec366ad843dd4987465dab4d"
+      }
+    ],
+    "npm": "11.19.1",
+    "node": "24.22.3",
+    "external": {
+      "@primno/dpapi": "2.0.1",
+      "vscode-languageserver-protocol": "3.18.7",
+      "yaml": "2.9.0",
+      "typescript": "5.9.3",
+      "parse5": "8.0.1",
+      "re2js": "2.10.0",
+      "node-gyp-build": "4.8.4",
+      "vscode-jsonrpc": "10.0.2",
+      "vscode-languageserver-types": "3.18.6",
+      "entities": "8.1.0"
+    }
+  }
+}

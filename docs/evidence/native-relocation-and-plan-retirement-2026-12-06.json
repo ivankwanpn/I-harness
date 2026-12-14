@@ -1,0 +1,148 @@
+{
+  "date": "2026-12-06",
+  "branch": "codex/ih-neo",
+  "product": "5426e0717ef3722cb1babf202fda1de687704f70",
+  "priorReleaseWithTransfer": "45655b8f643c2a594b68ef4fad3bdb74fc9dffda",
+  "previousProduct": "6d6620076c44bdbf807ad1ba5e0066aab0681c03",
+  "nativeRelocation": {
+    "originalRecords": 358,
+    "admittedInputs": 53,
+    "originalImages": 1,
+    "originalCompletedJobs": 3,
+    "originalCompletedGoalRunsKeptAsArchive": 1,
+    "verifiedOriginalFiles": 24,
+    "verifiedDestinationGenerations": 22,
+    "byteExactUserToolAndAssistantFactsAndTimestamps": true,
+    "recoveredOriginalImageByDigest": true,
+    "preservedSummary": true,
+    "usageAndPricingExactlyEqualBeforeNewTurn": true,
+    "sameGitHeadAndProposalObjects": true,
+    "independentGitStore": true
+  },
+  "realInstalledWorkflow": {
+    "nativePortable": true,
+    "shortcutStartsOneSession": true,
+    "neoOwnedProviderDirectory": true,
+    "subscriptionConfigurationCopied": false,
+    "singleSelectedApiConnection": true,
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "newRecords": 3,
+    "after": 361,
+    "firstColdReopenSawActualNewReply": true,
+    "newVersionOfflineReopen": true,
+    "noAdditionalCallsForColdReads": true,
+    "attempts": 1,
+    "input": 28340,
+    "cacheRead": 27264,
+    "cacheMiss": 1076,
+    "output": 381
+  },
+  "retiredPlan": {
+    "dev": {
+      "packaged": false,
+      "source": {
+        "commit": "5426e0717ef3722cb1babf202fda1de687704f70",
+        "dirty": false
+      },
+      "planQueryCount": 0,
+      "retiredControlPresent": false,
+      "commands": [
+        "/btw",
+        "/steer",
+        "/queue",
+        "/context",
+        "/model",
+        "/fork",
+        "/todo",
+        "/goal",
+        "/compact",
+        "/review",
+        "/skills",
+        "/usage",
+        "/settings"
+      ],
+      "normalPlanningQuestion": true,
+      "backwardTabRestoration": true,
+      "todosAndGoal": true,
+      "permissionPrompt": true,
+      "codingPlanSubscription": true,
+      "loopbackModelRequests": 4
+    },
+    "portable": {
+      "packaged": true,
+      "source": {
+        "commit": "5426e0717ef3722cb1babf202fda1de687704f70",
+        "dirty": false
+      },
+      "planQueryCount": 0,
+      "retiredControlPresent": false,
+      "commands": [
+        "/btw",
+        "/steer",
+        "/queue",
+        "/context",
+        "/model",
+        "/fork",
+        "/todo",
+        "/goal",
+        "/compact",
+        "/review",
+        "/skills",
+        "/usage",
+        "/settings"
+      ],
+      "normalPlanningQuestion": true,
+      "backwardTabRestoration": true,
+      "todosAndGoal": true,
+      "permissionPrompt": true,
+      "codingPlanSubscription": true,
+      "loopbackModelRequests": 4
+    },
+    "previousRootExplicitWriteReleaseTest": true,
+    "existingArchiveAndApprovalsNeverImplicitlyApproved": true
+  },
+  "unchangedNormalRequestMatrix": {
+    "count": 15,
+    "sessionTypes": [
+      "readonly",
+      "proposal-view",
+      "proposal-edit"
+    ],
+    "protocols": [
+      "chat",
+      "responses",
+      "messages",
+      "gemini",
+      "bedrock"
+    ],
+    "comparedTo": "45655b8f643c2a594b68ef4fad3bdb74fc9dffda",
+    "externalModelRequests": 0
+  },
+  "qualification": {
+    "testFiles": 162,
+    "passed": 1400,
+    "skipped": 3,
+    "externalStandalonePackages": 37,
+    "workspaceManifests": 39,
+    "boundaryViolations": 0,
+    "portableFiles": 3027,
+    "payloadSha256": "a006fe879a828bb757cfc9580a9e26ddf02340d01add2c6265fd2d3b169e30e3"
+  },
+  "settingsRedesign": {
+    "status": "scheduled after the accepted package work",
+    "references": [
+      "ZCode",
+      "OpenCode",
+      "DSH",
+      "previous I-Harness"
+    ],
+    "currentTopLevelPages": 10,
+    "allPagesAndSubpagesInScope": true
+  },
+  "limitations": [
+    "Relocation covers a settled native root proposal snapshot. No old IH import, live job adoption, subscription credential transfer or historical approval replay.",
+    "A completed goal execution is preserved as original read-only evidence. It is not rebound as a resumable run at the destination.",
+    "Windows suite includes three platform-specific skips. UI parity checks cover the reported workflows."
+  ]
+}

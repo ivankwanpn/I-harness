@@ -1,0 +1,257 @@
+{
+  "dateLocal": "2026-12-03",
+  "source": {
+    "commit": "6113719193055fae6e0b45d306e671141d61ba49",
+    "dirty": false
+  },
+  "displayName": "I-Harness",
+  "project": "ih-neo",
+  "package": {
+    "entry": "I-Harness.exe",
+    "files": 2470,
+    "bytes": 513446329,
+    "sha256": "20b8039670dc42e033552cb216bffeab942af4feea5e2e3a99b7f5e12c2a3627",
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "runtimePackages": 66,
+    "runtimeBytes": 31725667,
+    "rendererFilesIdentical": 5
+  },
+  "suites": {
+    "branded-full-installed": {
+      "files": 22,
+      "tests": 138,
+      "workers": 2,
+      "exit": 0,
+      "logSha256": "2c4cab93998a187b07c9df065b30b7c850abf9dab86d9bd30581af57a7253420"
+    },
+    "branded-full-016": {
+      "files": 22,
+      "tests": 138,
+      "workers": 2,
+      "exit": 0,
+      "logSha256": "66267eefa92411f4c7f3652496d6b96e1a3692ef9634f2589b2ef0233da8ea23"
+    }
+  },
+  "protocols": [
+    {
+      "protocol": "chat",
+      "namedProfile": false,
+      "packetBytes": [
+        774,
+        1185
+      ],
+      "wireSha256": [
+        "8f0bfd2c186ba0aab753bcff45471913d74afb4bf54b52947e534ee697adb10c",
+        "5b95e6562d9bf1682f1a63378ce53be24804f7638a68dfea1e90decfc3a0f877"
+      ],
+      "canonicalHistorySha256": "0b3949c5500aa7122cf4305caab7e7012f78fba7fba1a273a91a22950e750fbf",
+      "offlineRepeat": true
+    },
+    {
+      "protocol": "responses",
+      "namedProfile": true,
+      "packetBytes": [
+        705,
+        1074
+      ],
+      "wireSha256": [
+        "7c35451baa8e2e69c8b8bf63271ce7499037f09948afe081c812e9a022c94264",
+        "ff81da16997cb745b2f6efb61719d2509095222314eafd752e34a1f9bf58c604"
+      ],
+      "canonicalHistorySha256": "0b3949c5500aa7122cf4305caab7e7012f78fba7fba1a273a91a22950e750fbf",
+      "offlineRepeat": true
+    },
+    {
+      "protocol": "messages",
+      "namedProfile": false,
+      "packetBytes": [
+        706,
+        1112
+      ],
+      "wireSha256": [
+        "1ccce5cc03909a89c4464bf0a906dbfdf37bea9d77ed19cf3f7b7ee7b3be0003",
+        "c9d3a7b88ff05c326776908a692f92e57944e5f63763ae685d3dbbf6014aa1c9"
+      ],
+      "canonicalHistorySha256": "0b3949c5500aa7122cf4305caab7e7012f78fba7fba1a273a91a22950e750fbf",
+      "offlineRepeat": true
+    }
+  ],
+  "coding": {
+    "sameGitTree": "8aa4bb04e54069a370d495667a728462f7483df7",
+    "sameStdoutSha256": "1674ac4200dbc38ca2fc13979db564ca16ccee1925e857d88f96ade943da195c",
+    "tests": [
+      {
+        "revision": "8ead2ec10d417a0368e3083b927a1f79d61c3ef5",
+        "passed": 1,
+        "treeDrained": true,
+        "exitCode": 0
+      },
+      {
+        "revision": "cfb1d1063d979d97b7dfb0a61d2c6f20c0f91de0",
+        "passed": 1,
+        "treeDrained": true,
+        "exitCode": 0
+      }
+    ],
+    "workingTreeAndIndexPreserved": true
+  },
+  "windows": {
+    "dev": {
+      "initialCompletedTurns": 2048,
+      "originalPrefixBytes": 5011091,
+      "originalPrefixSha256": "beb79b15bd8ab5bc480cbb92a4264233d376529e9df36e04f8280261a2901ab0",
+      "toolAllowance": "omitted",
+      "turns": [
+        {
+          "toolResults": 80,
+          "providerRequests": 81,
+          "firstBodyBytes": 2557,
+          "lastBodyBytes": 37499,
+          "wireSequenceSha256": "508d36722cc2772550c7ede135c6b9086ebac702c1bd2d558fbd6f63a7b4eac6",
+          "terminal": "turn/end"
+        },
+        {
+          "toolResults": 64,
+          "providerRequests": 65,
+          "firstBodyBytes": 2722,
+          "lastBodyBytes": 30672,
+          "wireSequenceSha256": "0e5e5cccba81673907d86d5af575772846ca63b8a95bf0cf7ccd36460440afc7",
+          "terminal": "turn/stopped"
+        }
+      ],
+      "normalizedTailSha256": "f88f9a41396ba9b8c6a48472b2f5b052768be849bb9f5e811e9d5c821097de5a"
+    },
+    "portable": {
+      "initialCompletedTurns": 2048,
+      "originalPrefixBytes": 5011091,
+      "originalPrefixSha256": "beb79b15bd8ab5bc480cbb92a4264233d376529e9df36e04f8280261a2901ab0",
+      "toolAllowance": "omitted",
+      "turns": [
+        {
+          "toolResults": 80,
+          "providerRequests": 81,
+          "firstBodyBytes": 2557,
+          "lastBodyBytes": 37499,
+          "wireSequenceSha256": "508d36722cc2772550c7ede135c6b9086ebac702c1bd2d558fbd6f63a7b4eac6",
+          "terminal": "turn/end"
+        },
+        {
+          "toolResults": 64,
+          "providerRequests": 65,
+          "firstBodyBytes": 2722,
+          "lastBodyBytes": 30672,
+          "wireSequenceSha256": "0e5e5cccba81673907d86d5af575772846ca63b8a95bf0cf7ccd36460440afc7",
+          "terminal": "turn/stopped"
+        }
+      ],
+      "normalizedTailSha256": "f88f9a41396ba9b8c6a48472b2f5b052768be849bb9f5e811e9d5c821097de5a"
+    },
+    "observation": {
+      "method": "Visible Windows UI and per-step local HTTP / journal checks on both builds",
+      "titles": [
+        "I-Harness Dev",
+        "I-Harness"
+      ],
+      "sidebar": "I-Harness",
+      "about": "關於 I-Harness",
+      "packagedWorker": "resources/node/node.exe",
+      "originalInstalledWindowStillOpen": true,
+      "firstPartialCountBeforeReload": 1,
+      "firstPartialCountAfterReload": 1,
+      "firstCommittedAnswerCount": 1,
+      "secondVisibleStatus": "已停止本回合",
+      "secondOriginalConnectionAborted": true
+    }
+  },
+  "liveReview": {
+    "live-portable-review": {
+      "toolCalls": 8,
+      "invalidHistoryArguments": 5,
+      "readOriginalUserRevision41": false,
+      "status": "turn/failed",
+      "code": "TOOL_CALL_LIMIT"
+    },
+    "page-real-dev": {
+      "toolCalls": 8,
+      "invalidHistoryArguments": 0,
+      "readOriginalUserRevision41": true,
+      "status": "turn/end",
+      "answerSha256": "3276ce4be5dd025ab77f5187f4435f9687de5c99a957d763cddab1d0603528b7"
+    },
+    "page-real-portable": {
+      "toolCalls": 8,
+      "invalidHistoryArguments": 0,
+      "readOriginalUserRevision41": true,
+      "status": "turn/failed",
+      "code": "TOOL_CALL_LIMIT"
+    },
+    "branded-real-dev": {
+      "toolCalls": 12,
+      "invalidHistoryArguments": 0,
+      "readOriginalUserRevision41": true,
+      "status": "turn/end",
+      "answerSha256": "0071c39aec9a9c14cd099a49666bed7866a680890cf7766e9227c91233194ec3"
+    },
+    "branded-real-portable": {
+      "toolCalls": 11,
+      "invalidHistoryArguments": 0,
+      "readOriginalUserRevision41": true,
+      "status": "turn/end",
+      "answerSha256": "cd667a256ebffe7eb160613ce59a404c76cb90d992653cec52b4f9e6a7a6dd91"
+    },
+    "originalJournalSha256": "e278059b078929ac58cd113068a74f0697d81e212c4bf774cae150c95e8f4707",
+    "promptSha256": "6b7bc569005f5b01f6ec3bacb4477d247121404432e3536d09b680ca66cc187d",
+    "proposalRevision": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+    "comparisonSettings": {
+      "sameOriginalPublicPrompt": true,
+      "initialVisibleCompletedTurns": 0,
+      "totalEarlierCompletedTurns": 6,
+      "archivedHistoryByteBudget": 1200,
+      "before": {
+        "maxToolCalls": 8,
+        "maxRequestBytes": 24000
+      },
+      "branded": {
+        "maxToolCalls": "omitted",
+        "maxRequestBytes": "omitted"
+      },
+      "editsAndTestRunsDuringFinalReview": 0
+    }
+  },
+  "scopes": {
+    "windowPeer": "Loopback SSE with a deterministic archive request at every step; real journal, core, tool implementation, native adapters and Windows UI.",
+    "livePeer": "Existing authorized DeepSeek Responses profile; independent copies of the same Neo UTF-8 coding conversation. Only public receipt fields included."
+  },
+  "intermediateChecks": {
+    "gitProposalUnderDefaultParallelism": {
+      "codeRevision": "7c6fb16c",
+      "passed": 133,
+      "failed": 1,
+      "exit": 1,
+      "reason": "The first Git proposal integration case crossed its 5,000 ms deadline during the full run. Its cleanup reported EBUSY.",
+      "logSha256": "ce631c77784141ef2e80c7553ef1bd5e0db1ac899ab165049e730346738cab31",
+      "isolatedFile": {
+        "passed": 8,
+        "exit": 0,
+        "logSha256": "34c30b517a3a09aa4d48f342886da0854495abf6dc31dd59244eabf2c186d14e"
+      }
+    },
+    "realFollowupUnderExplicitByteLimit": {
+      "revision": 88,
+      "code": "REQUEST_BYTES_EXCEEDED",
+      "maxRequestBytes": 24000,
+      "acceptedToolResults": 5,
+      "subsequentSelfContainedInput": {
+        "endRevision": 91,
+        "outcome": "completed",
+        "newToolCalls": 0
+      },
+      "verifiedNode": "24.22.3",
+      "decodedLoneSurrogateAtByteBudgets2And3": [
+        "U+FFFD",
+        "U+FFFD"
+      ]
+    }
+  }
+}

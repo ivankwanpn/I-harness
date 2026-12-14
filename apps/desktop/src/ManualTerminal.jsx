@@ -1,0 +1,167 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { Terminal } from '@xterm/xterm'
+import { FitAddon } from '@xterm/addon-fit'
+import '@xterm/xterm/css/xterm.css'
+
+export function ManualTerminal({ bridge, sessionId, id, restart }) {
+  const mount = useRef(null),
+    [status, setStatus] = useState({}),
+    [retry, setRetry] = useState(0)
+  useEffect(() => {
+    const box = mount.current,
+      watch = crypto.randomUUID()
+    const css = getComputedStyle(box)
+    const terminal = new Terminal({
+      fontFamily: 'Consolas, monospace',
+      fontSize: 13,
+      scrollback: 4000,
+      allowProposedApi: false,
+      cursorBlink: true,
+      theme: {
+        background: css.getPropertyValue('--ih-bg').trim() || '#181818',
+        foreground: css.getPropertyValue('--ih-text').trim() || '#ededed',
+      },
+    })
+    const fit = new FitAddon()
+    terminal.loadAddon(fit)
+    terminal.open(box)
+    let alive = true,
+      ready = false,
+      ended = false,
+      offset = 0,
+      painted = 0,
+      buffer = [],
+      frame = 0
+    setStatus({})
+    const request = (kind, args = {}) => bridge.request('terminal/' + kind, { sessionId, id, watch, ...args })
+    const report = (err) => {
+      if (alive) setStatus((s) => ({ ...s, error: err.message }))
+    }
+    const acknowledge = (end) => {
+      if (alive) void request('ack', { end }).catch(report)
+    }
+    function accept(event) {
+      if (event.type === 'terminal/resync' || (event.type === 'terminal/data' && event.from > offset)) {
+        ready = false
+        setStatus((s) => ({ ...s, recovering: true }))
+        terminal.write('', () => {
+          if (alive) setRetry((n) => n + 1)
+        })
+        return
+      }
+      if (event.type === 'terminal/exit') {
+        ended = true
+        setStatus((s) => ({ ...s, exitCode: event.exitCode, exited: true }))
+        return
+      }
+      if (event.end <= offset) {
+        if (event.end <= painted) acknowledge(event.end)
+        return
+      }
+      terminal.write(event.data.slice(offset - event.from), () => {
+        if (!alive) return
+        painted = event.end
+        acknowledge(painted)
+      })
+      offset = event.end
+    }
+    const off = bridge.onEvent((event) => {
+      if (
+        !alive ||
+        event.sessionId !== sessionId ||
+        event.id !== id ||
+        event.watch !== watch ||
+        !['terminal/data', 'terminal/exit', 'terminal/resync'].includes(event.type)
+      )
+        return
+      if (ready) accept(event)
+      else buffer.push(event)
+    })
+    function resize() {
+      if (frame || !alive || !ready || ended) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        if (!box.clientWidth || !box.clientHeight) return
+        const size = fit.proposeDimensions()
+        if (
+          !alive ||
+          !size ||
+          !size.cols ||
+          !size.rows ||
+          (size.cols === terminal.cols && size.rows === terminal.rows)
+        )
+          return
+        terminal.resize(size.cols, size.rows)
+        void request('resize', size).catch(report)
+      })
+    }
+    const observer = new ResizeObserver(resize)
+    observer.observe(box)
+    const input = terminal.onData((data) => {
+      if (alive && ready && !ended) void request('input', { data }).catch(report)
+    })
+    void request('attach')
+      .then((snapshot) => {
+        if (!alive) return
+        terminal.resize(snapshot.cols, snapshot.rows)
+        terminal.write(snapshot.screen, () => {
+          if (!alive) return
+          ready = true
+          offset = snapshot.end
+          painted = offset
+          acknowledge(painted)
+          ended = snapshot.exited
+          setStatus({
+            pid: snapshot.pid,
+            cwd: snapshot.cwd,
+            exited: ended,
+            exitCode: snapshot.exitCode,
+            recovered: retry > 0,
+          })
+          for (const event of buffer) accept(event)
+          buffer = []
+          resize()
+          if (
+            document.activeElement?.closest('.neo-tool-sidebar') ||
+            document.activeElement === document.body
+          )
+            terminal.focus()
+        })
+      })
+      .catch(report)
+    return () => {
+      alive = false
+      off()
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+      input.dispose()
+      terminal.dispose()
+      void request('detach').catch(() => {})
+    }
+  }, [bridge, sessionId, id, retry])
+  return (
+    <div className="neo-manual-terminal">
+      {status.cwd && (
+        <div className="neo-terminal-location" title={status.cwd}>
+          本機終端機 · 實體工作區 · {status.cwd}
+        </div>
+      )}
+      <div className="neo-terminal-emulator" ref={mount} aria-label="互動式終端機" />
+      {status.exited && (
+        <p role="status">終端機已結束{Number.isInteger(status.exitCode) ? ' · ' + status.exitCode : ''}。</p>
+      )}
+      {status.error && <p role="alert">{status.error}</p>}
+      {status.recovering && <p role="status">正在從原終端機還原畫面…</p>}
+      {status.recovered && !status.recovering && (
+        <p role="status" className="neo-terminal-recovered">
+          已從同一個終端機的畫面快照恢復。
+        </p>
+      )}
+      {(status.exited || status.error) && (
+        <button type="button" className="neo-action" onClick={restart}>
+          開啟新終端機
+        </button>
+      )}
+    </div>
+  )
+}

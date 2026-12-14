@@ -1,0 +1,196 @@
+{
+  "qualifiedSource": "a8ce6a4e80a09383fac63028043ab3c53db66121",
+  "baselineSource": "3ec01a2eb874fc4c7f48d069d333155a55b4a506",
+  "date": "2026-12-06",
+  "referenceComparison": "../reference-active-turn-compaction.md",
+  "fixture": "audit/check-active-turn-context.mjs",
+  "scope": "The five protocol checks use released Gateway codecs and local test servers. Bedrock HTTP bytes were observed by the local server after serialization. These are not certifications of live provider service behavior.",
+  "protocols": {
+    "chat": {
+      "baselineNextBodyBytes": 62287,
+      "recoveredBodyBytes": 6888,
+      "transportCaptures": 13,
+      "committedOriginalResults": 8,
+      "privateGitWriteReceipts": 1,
+      "originalWorkingTreeUnchanged": true,
+      "coldSameInput": "same-receipt/no-wire/no-tool",
+      "modelReceipts": 13,
+      "modelAttempts": 13,
+      "localHttpByteLimit": 56699,
+      "firstRejectedWireBytes": 52626
+    },
+    "responses": {
+      "baselineNextBodyBytes": 61791,
+      "recoveredBodyBytes": 52117,
+      "transportCaptures": 12,
+      "committedOriginalResults": 8,
+      "privateGitWriteReceipts": 1,
+      "originalWorkingTreeUnchanged": true,
+      "coldSameInput": "same-receipt/no-wire/no-tool",
+      "modelReceipts": 12,
+      "modelAttempts": 12,
+      "localHttpByteLimit": 56224
+    },
+    "messages": {
+      "baselineNextBodyBytes": 61938,
+      "recoveredBodyBytes": 6588,
+      "transportCaptures": 12,
+      "committedOriginalResults": 8,
+      "privateGitWriteReceipts": 1,
+      "originalWorkingTreeUnchanged": true,
+      "coldSameInput": "same-receipt/no-wire/no-tool",
+      "modelReceipts": 12,
+      "modelAttempts": 12,
+      "localHttpByteLimit": 56353
+    },
+    "gemini": {
+      "baselineNextBodyBytes": 60725,
+      "recoveredBodyBytes": 6599,
+      "transportCaptures": 12,
+      "committedOriginalResults": 8,
+      "privateGitWriteReceipts": 1,
+      "originalWorkingTreeUnchanged": true,
+      "coldSameInput": "same-receipt/no-wire/no-tool",
+      "modelReceipts": 12,
+      "modelAttempts": 12,
+      "localHttpByteLimit": 55192
+    },
+    "bedrock": {
+      "baselineNextBodyBytes": 60903,
+      "recoveredBodyBytes": 6783,
+      "transportCaptures": 13,
+      "committedOriginalResults": 8,
+      "privateGitWriteReceipts": 1,
+      "originalWorkingTreeUnchanged": true,
+      "coldSameInput": "same-receipt/no-wire/no-tool",
+      "modelReceipts": 13,
+      "modelAttempts": 13,
+      "strictHttpBodySizeUnknown": {
+        "wire": 0,
+        "code": "REQUEST_SIZE_UNAVAILABLE"
+      },
+      "genericValidation": "INVALID_ARGUMENT",
+      "numericProviderRefusalRecovered": true,
+      "firstRejectedWireBytes": 60903
+    }
+  },
+  "ordinaryWirePrefix": {
+    "modes": 3,
+    "routes": 5,
+    "byteIdentical": 15
+  },
+  "suite": {
+    "windows": {
+      "testFiles": 187,
+      "passed": 1565,
+      "posixOnlySkipped": 3
+    },
+    "linuxNative": {
+      "testArtifactCases": 13,
+      "cacheVaultCases": 17,
+      "ranAsRoot": false
+    },
+    "linuxPackageConsumers": [
+      "history-context",
+      "ih-text-model",
+      "model-usage",
+      "core"
+    ],
+    "independentPackageConsumers": 38,
+    "workspaceManifests": 40,
+    "boundaryViolations": 0
+  },
+  "nativeDesktop": {
+    "rendererSha256": "8e80b864f6b3a1723f3eff32f44c0380476a54c661192569101cfea4ef41b55a",
+    "source": "a8ce6a4e80a09383fac63028043ab3c53db66121",
+    "modes": [
+      "dev",
+      "portable"
+    ],
+    "rows": 8,
+    "exactFieldChecks": [
+      {
+        "callId": "call_missing",
+        "field": "arguments",
+        "bytes": 32,
+        "fieldSha256": "ced337a86cfa32a5676988a4527faee1cbd1322926573d1de92b9127b82f9bd7"
+      },
+      {
+        "callId": "call_missing",
+        "field": "result",
+        "bytes": 32,
+        "fieldSha256": "c9ee5882c39b8ea724e1c7c67685e27e758cf092e082d9229945b958c33eeed2"
+      },
+      {
+        "callId": "call_price",
+        "field": "arguments",
+        "bytes": 20,
+        "fieldSha256": "02f634faedf6e9ed6462e2ce079f49e6d31eb48a3f0a754ae4e0212c04f94464"
+      },
+      {
+        "callId": "call_price",
+        "field": "result",
+        "bytes": 191,
+        "fieldSha256": "aecbef12ba40622b00a6d54f275957442681870cc093ac342d3a881f5d7d28a2"
+      },
+      {
+        "callId": "call_patch",
+        "field": "arguments",
+        "bytes": 246,
+        "fieldSha256": "95909a2a6e342e3be0c8ea3f6e7bc213239159c2e63b8c40b4ee7ae7ed260cc0"
+      },
+      {
+        "callId": "call_patch",
+        "field": "result",
+        "bytes": 481,
+        "fieldSha256": "42bfc51d5736e5f977e7bb6d691c5b3fe3099472b24e2f9d727eadb85c9f9572"
+      }
+    ],
+    "noProviderRequests": true,
+    "sourceJournalsUnchanged": true
+  },
+  "liveConversation": {
+    "discussionBuild": "f804791d80378bd6ef1aa67db36c7a2b9fa4488c",
+    "finalColdBuild": "a8ce6a4e80a09383fac63028043ab3c53db66121",
+    "before": 364,
+    "after": 367,
+    "requests": 1,
+    "tools": 0,
+    "model": "deepseek-flash",
+    "profile": "deepseek-responses",
+    "automaticSummary": false,
+    "usage": {
+      "input": 29002,
+      "cacheRead": 28544,
+      "cacheMiss": 458,
+      "cacheWrite": null,
+      "output": 857,
+      "total": 29859
+    },
+    "originalPrefixUnchanged": true,
+    "offlineReopen": {
+      "modes": [
+        "dev",
+        "portable"
+      ],
+      "visibleAnswer": true,
+      "sameMeter": true,
+      "newModelRequests": 0
+    },
+    "scope": "One human-authorized genuine engineering discussion on the existing Neo conversation. The pressure and refusal cases were exercised on local test servers."
+  },
+  "portable": {
+    "files": 3027,
+    "bytes": 545774457,
+    "payloadSha256": "d713c051a80e7f00a191963d4386e738f0c8d67385abc5f55d074e61f92b073a",
+    "node": "24.22.3",
+    "electron": "44.11.5"
+  },
+  "packageDecisionList": {
+    "totalReviewed": 81,
+    "visible": 34,
+    "missing": 16,
+    "partiallyImplementedShown": 18,
+    "priorChoicesPreserved": true
+  }
+}

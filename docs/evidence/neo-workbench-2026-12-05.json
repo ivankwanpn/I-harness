@@ -1,0 +1,347 @@
+{
+  "date": "2026-12-05",
+  "source": "52eba487fda6536718290d3b76bb28ffb184d8b6",
+  "platform": "Windows",
+  "build": {
+    "electron": "44.11.5",
+    "node": "24.22.3",
+    "payloadFiles": 3009,
+    "payloadSha256": "5bcb2af9a5fc595e3e63ee446640eacfcafe1e7805119cd6bf5eebc8eb0b6fbc",
+    "rendererAssets": {
+      "workbench.js": "cd18f0934a5f1a12fd1657d40661220e625b419b1faf8d9be0a980ae3d17ef37",
+      "workbench.css": "22901f6b5e584838f64cb77ee4b45baf7e8b9450c0a6a7b6ec84486d89f00924",
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+      "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8"
+    }
+  },
+  "native": {
+    "interactions": {
+      "initial": {
+        "noMic": true,
+        "disabled": true,
+        "above": true,
+        "options": 2
+      },
+      "primary": [
+        "停止回合",
+        "加入下一回合佇列",
+        "停止回合"
+      ],
+      "tooltip": "上下文用量 7%最近輸入 1,200 tokens可用輸入上限 16,384 tokens點擊開啟上下文",
+      "passiveReload": true,
+      "status": "上下文用量 7%",
+      "ends": 4,
+      "skippedWithoutAnswer": true,
+      "explicitResponse": true
+    },
+    "settings": {
+      "appearanceLight": "#f6f8fc",
+      "syntheticCredentialNotReturned": true,
+      "subscription": "disconnected; no login started",
+      "plan": "approved and ended",
+      "reminders": 1,
+      "passiveCatalog": true,
+      "questionTimeout": {
+        "devMs": 60393,
+        "portableMs": 60350,
+        "status": "dismissed",
+        "reason": "idle-timeout",
+        "answerCount": 0
+      }
+    },
+    "delivery": {
+      "sideAnswerBeforeMain": true,
+      "openingCommandMadeNoRequest": true,
+      "steer": 1,
+      "applied": 1,
+      "ordinary": 4,
+      "ended": 4,
+      "sideQuestions": 1,
+      "wire": 6
+    }
+  },
+  "market": {
+    "catalogs": [
+      {
+        "source": "claude",
+        "revision": "c80641376a68572b51532626e94bc895725495a3",
+        "entries": 316,
+        "rejected": 0
+      },
+      {
+        "source": "codex",
+        "revision": "981b02c0c44058b595f3b4180002c3ae3c806d40",
+        "entries": 65,
+        "rejected": 0
+      }
+    ],
+    "reviewed": {
+      "plugin": "build-web-apps",
+      "skill": "frontend-app-builder",
+      "digest": "9273de02827b29534be28fb2b37154c1571ac38b4e20d3ef5482b7e22af67394",
+      "bytes": 31802,
+      "uninstalled": true
+    }
+  },
+  "privateConversation": {
+    "route": "deepseek-responses",
+    "model": "deepseek-flash",
+    "recordsBefore": 308,
+    "recordsAfter": 315,
+    "originalPrefixUnchanged": true,
+    "terminal": "turn/end",
+    "questionCalls": 1,
+    "tools": [
+      "find_tools",
+      "ask_user_questions"
+    ],
+    "foregroundSteps": [
+      {
+        "model": "deepseek-flash",
+        "input": 26290,
+        "capacity": 1000000,
+        "quality": "reported",
+        "textCharacters": 393
+      },
+      {
+        "model": "deepseek-flash",
+        "input": 26849,
+        "capacity": 1000000,
+        "quality": "reported",
+        "textCharacters": 721
+      },
+      {
+        "model": "deepseek-flash",
+        "input": 27473,
+        "capacity": 1000000,
+        "quality": "reported",
+        "textCharacters": 2394
+      }
+    ],
+    "providerDisplayCharacters": 3508,
+    "answerCharacters": 884,
+    "usageDelta": {
+      "attempts": 3,
+      "inputReports": 3,
+      "knownInputTokens": 80612,
+      "cacheReadReports": 3,
+      "cacheReadTokens": 29312,
+      "outputReports": 3,
+      "outputTokens": 1877,
+      "comparableAttempts": 3,
+      "comparableInputTokens": 80612,
+      "comparableCacheReadTokens": 29312
+    },
+    "usageByStep": [
+      {
+        "step": 309,
+        "input": [
+          26290
+        ],
+        "cacheRead": [
+          768
+        ],
+        "output": [
+          134
+        ]
+      },
+      {
+        "step": 311,
+        "input": [
+          26849
+        ],
+        "cacheRead": [
+          1280
+        ],
+        "output": [
+          473
+        ]
+      },
+      {
+        "step": 313,
+        "input": [
+          27473
+        ],
+        "cacheRead": [
+          27264
+        ],
+        "output": [
+          1270
+        ]
+      }
+    ]
+  },
+  "verification": {
+    "fullTests": 507,
+    "testFiles": 92,
+    "boundaryViolations": 0,
+    "typecheck": "passed",
+    "independentOfflineArchives": 30,
+    "archivesWithFirstPartyQaPaths": 0,
+    "selfCheckProjectFiles": 74,
+    "selfCheckObservedDependencies": {
+      "fileCount": 200,
+      "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+    },
+    "packages": [
+      {
+        "name": "@ih-neo/approval-policy",
+        "sha256": "6a82d7cbe05ee738b656779a9a94a27e394ce5fe038b8d4cf8289ff152294966"
+      },
+      {
+        "name": "@ih-neo/automation-schedule",
+        "sha256": "f6f05be0db46ebf6c6f7b5c3798981d636952de30279bade1a7b4e0429ead490"
+      },
+      {
+        "name": "@ih-neo/commit-log-journal",
+        "sha256": "da3c8c00edb8de758de06b405189a9cbf49815459398cf31826390d994dcd2cd"
+      },
+      {
+        "name": "@ih-neo/contracts",
+        "sha256": "87be8946c9c9af5f369a189465d7ae483fbc54a5db9c400c1869c5f25e005291"
+      },
+      {
+        "name": "@ih-neo/core",
+        "sha256": "dd9f11cf6d0f5e3750a0162626b8938876117f6577842adb7d4f2d39de2a672b"
+      },
+      {
+        "name": "@ih-neo/delegated-sessions",
+        "sha256": "9c2d8bd192036342b2d985d62d11ba1682394576e1bc0511f76f3d03101dba27"
+      },
+      {
+        "name": "@ih-neo/extension-catalog",
+        "sha256": "5c23481b1004a0b1926c21269a4608ef12621f01926b0803afb37e9bd727e77d"
+      },
+      {
+        "name": "@ih-neo/extension-market",
+        "sha256": "eff6aa0dc90ef4e272f15130e77bb6b1cceae8f45d630fb67ad61066fa808773"
+      },
+      {
+        "name": "@ih-neo/git-workspace",
+        "sha256": "4a3c2b7fe27abf43d0e80f6221737b74369de777117b78eea0e32f7920dd0fc4"
+      },
+      {
+        "name": "@ih-neo/history-context",
+        "sha256": "3ac2cfca685b06cac0be814e8237a6ca6df22abf45f6bc88deea55923bc29a2c"
+      },
+      {
+        "name": "@ih-neo/history-summary",
+        "sha256": "4fa9932edc6e7c5912dae1d93d571b1f13d6065c4868d067eeb3f0552d79cc84"
+      },
+      {
+        "name": "@ih-neo/ih-text-model",
+        "sha256": "9803012cb5aba1097b874d3e529bb1e6abc07b9b4bd48d520307ed7e2795b36b"
+      },
+      {
+        "name": "@ih-neo/language-service",
+        "sha256": "5782499f3ff8dd12093c6d81747ae9634c87eae5e5f29003d14c15638e6a4720"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "sha256": "672c9da2a126d3f2800b78985549c78081416c4514ed1f6a27a0152e7c715c3b"
+      },
+      {
+        "name": "@ih-neo/mcp-client",
+        "sha256": "36dbe92eae9343629ae9d9c94a448f5d2c75c88453b84b8ffe6a1478c3b7d4e7"
+      },
+      {
+        "name": "@ih-neo/model-usage",
+        "sha256": "5744b0a51bc385cb08dbc910e727cf15e05721b39b0a212ef7932610b5862fae"
+      },
+      {
+        "name": "@ih-neo/package-host",
+        "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+      },
+      {
+        "name": "@ih-neo/project-instructions",
+        "sha256": "059f07d84817ee2f1404547a01acfbb52d288baa00769f490b5f07c001029a64"
+      },
+      {
+        "name": "@ih-neo/project-skills",
+        "sha256": "0c3496fa8eec202d160ec0cac443b3af267567dbd6c40f2af351878eb3dca893"
+      },
+      {
+        "name": "@ih-neo/proposal-verifier",
+        "sha256": "9428acf41501112c272e18758cd3ef9da13cee193b6de8e37ccdc23b51618215"
+      },
+      {
+        "name": "@ih-neo/session-fork",
+        "sha256": "3bdede4533e5d03016b83dffd982b8a2f6e3d1e0d1c16d6cb40f03a77f04829d"
+      },
+      {
+        "name": "@ih-neo/session-goal",
+        "sha256": "1e08b9c46c06a609e381be813b77e0650d0b7bc7604a5e338390954514fe9d93"
+      },
+      {
+        "name": "@ih-neo/session-plan",
+        "sha256": "72d2951f7ec9c90c1ede4a4e05d9c220bbd585fbca06b57eb268b8ed5d8162f1"
+      },
+      {
+        "name": "@ih-neo/session-todos",
+        "sha256": "37f27db73ff0765458a7873ce9038bbec628c12fa3e8f8385e6ef97a422158b5"
+      },
+      {
+        "name": "@ih-neo/tool-discovery",
+        "sha256": "38d15dc8077235e7ca1ba1cadc35afa1b4f7d81157a9b8d0a44a3462e37a5b4d"
+      },
+      {
+        "name": "@ih-neo/typescript-check",
+        "sha256": "1f045ed5d6950e2a4726159ddced373248d3531f9834800f4e35984664f70b91"
+      },
+      {
+        "name": "@ih-neo/usage-pricing",
+        "sha256": "36ef5c30cd486e1e544e9b4b2cbe689648b207a4fc3dc9ce35d899b4d324bdad"
+      },
+      {
+        "name": "@ih-neo/user-questions",
+        "sha256": "31942bda02fc283e216a330f53a2996115bab449c1dd6a70410edf20d5c71376"
+      },
+      {
+        "name": "@ih-neo/workspace-memory",
+        "sha256": "31f4241b56621288107cb4f98a08e1958a300344e170624c6d5fabbd50afc5b6"
+      },
+      {
+        "name": "@ih-neo/workspace-tools",
+        "sha256": "7ad9b7222b2da3d5e53b84144dbb212d8a9ea7d1e00cf9ea2b7f010f55fc11a3"
+      }
+    ],
+    "reproducibleNativeRunner": {
+      "cases": [
+        [
+          "dev",
+          "interaction-native.cjs"
+        ],
+        [
+          "dev",
+          "delivery-native.cjs"
+        ],
+        [
+          "dev",
+          "settings-native.cjs"
+        ],
+        [
+          "portable",
+          "interaction-native.cjs"
+        ],
+        [
+          "portable",
+          "delivery-native.cjs"
+        ],
+        [
+          "portable",
+          "settings-native.cjs"
+        ]
+      ],
+      "allMatchedSource": true
+    }
+  },
+  "limits": [
+    "Native UI smoke used local model peers and an isolated profile. Only the explicitly approved private conversation used DeepSeek.",
+    "Opening the Coding Plan page was checked while disconnected. No real subscription sign-in, spending change, or redemption was performed.",
+    "Standard Windows host does not offer a general machine-wide full-access sandbox. A forged full-access selection is rejected.",
+    "Scheduled model jobs currently support read-only work, one-shot dates and fixed UTC intervals while the desktop host runs.",
+    "The marketplace imports individually reviewed skill text. External executables, hooks and arbitrary plugin runtimes are not enabled.",
+    "Custom keyboard shortcuts are deferred by user request."
+  ]
+}

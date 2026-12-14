@@ -1,0 +1,432 @@
+{
+  "date": "2026-12-07",
+  "product": "264656d7fe19a652c1012319f82a81251b89a852",
+  "baseline": "cf34041f369569ec1386c91e49a3338a7cf72446",
+  "publicCodecs": [
+    "chat",
+    "responses",
+    "messages",
+    "gemini",
+    "bedrock"
+  ],
+  "wire": {
+    "scope": "Shipped codecs and local test providers. No provider token usage or prices were simulated. Changed suffix uses whole serialized message entries, excluding system/developer; actual envelope/route changes are checked separately.",
+    "journals": 10,
+    "baselineCaptures": 428,
+    "candidateCaptures": 428,
+    "totals": {
+      "totalBodyBytes": {
+        "baseline": 13523079,
+        "current": 12592706
+      },
+      "newMessageSuffixBytes": {
+        "baseline": 2887470,
+        "current": 2064283
+      },
+      "previousMessageSuffixBytes": {
+        "baseline": 2736172,
+        "current": 1924890
+      },
+      "normalizedPotentialReadBytes": {
+        "baseline": 8367463,
+        "current": 8262049
+      },
+      "normalizedFullMissBytes": {
+        "baseline": 13523079,
+        "current": 12592706
+      },
+      "normalizedReadAtOneTenth": {
+        "baseline": 5992362.3,
+        "current": 5156861.9
+      },
+      "normalizedReadAtQuarter": {
+        "baseline": 7247481.75,
+        "current": 6396169.25
+      }
+    },
+    "normalization": "The read-at-one-tenth / read-at-quarter figures are byte-weighted illustrative scenarios, not tokens, tariffs, cache probabilities or actual provider bills.",
+    "routes": {
+      "chat": {
+        "withoutSummary": {
+          "requests": 45,
+          "baselineRequests": 45,
+          "oldBodyBytes": 1410402,
+          "newBodyBytes": 1310706,
+          "oldChangedSuffixBytes": 313487,
+          "newChangedSuffixBytes": 225270,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 630765.3,
+            "current": 541234.8
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 760704.75,
+            "current": 669480
+          }
+        },
+        "pinned": {
+          "requests": 41,
+          "baselineRequests": 41,
+          "oldBodyBytes": 1312831,
+          "newBodyBytes": 1229585,
+          "oldChangedSuffixBytes": 266297,
+          "newChangedSuffixBytes": 190652,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 587942.2,
+            "current": 511382.3
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 708757,
+            "current": 631082.75
+          },
+          "selectedSummaryRemainedSaved": true
+        }
+      },
+      "responses": {
+        "withoutSummary": {
+          "requests": 45,
+          "baselineRequests": 45,
+          "oldBodyBytes": 1401233,
+          "newBodyBytes": 1300487,
+          "oldChangedSuffixBytes": 312773,
+          "newChangedSuffixBytes": 224598,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 622503.5,
+            "current": 532905.8
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 752291.75,
+            "current": 660836
+          }
+        },
+        "pinned": {
+          "requests": 41,
+          "baselineRequests": 41,
+          "oldBodyBytes": 1303863,
+          "newBodyBytes": 1219567,
+          "oldChangedSuffixBytes": 265625,
+          "newChangedSuffixBytes": 190022,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 579881.4,
+            "current": 503254.3
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 700545,
+            "current": 622639.75
+          },
+          "selectedSummaryRemainedSaved": true
+        }
+      },
+      "messages": {
+        "withoutSummary": {
+          "requests": 45,
+          "baselineRequests": 45,
+          "oldBodyBytes": 1397281,
+          "newBodyBytes": 1297294,
+          "oldChangedSuffixBytes": 313349,
+          "newChangedSuffixBytes": 225127,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 617857.6,
+            "current": 528293.5
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 747761.5,
+            "current": 656460.25
+          }
+        },
+        "pinned": {
+          "requests": 41,
+          "baselineRequests": 41,
+          "oldBodyBytes": 1299713,
+          "newBodyBytes": 1216176,
+          "oldChangedSuffixBytes": 266151,
+          "newChangedSuffixBytes": 190501,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 575037.5,
+            "current": 498444
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 695816.75,
+            "current": 618066
+          },
+          "selectedSummaryRemainedSaved": true
+        }
+      },
+      "gemini": {
+        "withoutSummary": {
+          "requests": 45,
+          "baselineRequests": 45,
+          "oldBodyBytes": 1398969,
+          "newBodyBytes": 1296618,
+          "oldChangedSuffixBytes": 313022,
+          "newChangedSuffixBytes": 224562,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 617313.6,
+            "current": 527298.9
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 747589.5,
+            "current": 655518.75
+          }
+        },
+        "pinned": {
+          "requests": 41,
+          "baselineRequests": 41,
+          "oldBodyBytes": 1300904,
+          "newBodyBytes": 1215091,
+          "oldChangedSuffixBytes": 265733,
+          "newChangedSuffixBytes": 189952,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 574276.4,
+            "current": 497337.4
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 695381,
+            "current": 616963
+          },
+          "selectedSummaryRemainedSaved": true
+        }
+      },
+      "bedrock": {
+        "withoutSummary": {
+          "requests": 44,
+          "baselineRequests": 44,
+          "oldBodyBytes": 1398221,
+          "newBodyBytes": 1293436,
+          "oldChangedSuffixBytes": 308721,
+          "newChangedSuffixBytes": 218267,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 614427.2,
+            "current": 522378.1
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 745059.5,
+            "current": 650887.75
+          }
+        },
+        "pinned": {
+          "requests": 40,
+          "baselineRequests": 40,
+          "oldBodyBytes": 1299662,
+          "newBodyBytes": 1213746,
+          "oldChangedSuffixBytes": 262312,
+          "newChangedSuffixBytes": 185332,
+          "latestDialogueRetained": true,
+          "originalWorkUnchanged": true,
+          "oneOriginalWrite": true,
+          "normalizedReadAtOneTenth": {
+            "baseline": 572357.6,
+            "current": 494332.8
+          },
+          "normalizedReadAtQuarter": {
+            "baseline": 693575,
+            "current": 614235
+          },
+          "selectedSummaryRemainedSaved": true
+        }
+      }
+    }
+  },
+  "protectedHandoff": {
+    "propertyCases": 180,
+    "passed": 180,
+    "sourceRouteTests": "apps/cli/test/context-window.test.mjs",
+    "activeTurnQualification": true
+  },
+  "realDiscussion": {
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "originalRows": 370,
+    "finalRows": 376,
+    "modelCalls": 2,
+    "toolCalls": 0,
+    "automaticSummary": false,
+    "discussionInDevelopmentBuild": true,
+    "turns": [
+      {
+        "input": 25597,
+        "cacheRead": 3072,
+        "cacheMiss": 22525,
+        "output": 1664,
+        "historyJsonBytes": 79720,
+        "historyMessages": 70,
+        "localComparison": "unknown"
+      },
+      {
+        "input": 26417,
+        "cacheRead": 25472,
+        "cacheMiss": 945,
+        "output": 923,
+        "historyJsonBytes": 82677,
+        "historyMessages": 72,
+        "localComparison": "compared",
+        "matchingMessages": 70,
+        "matchingJsonPrefixBytes": 79719
+      }
+    ],
+    "causalLimit": "Different real prompts, provider routing and elapsed time prevent a controlled billing attribution. Cache-read tokens above are from the provider."
+  },
+  "localReplay": {
+    "observations": [
+      {
+        "basis": "legacy-key-conditional",
+        "releasedSelectionMatchesStored": true,
+        "candidateSelectionMatchesStored": false,
+        "releasedBytes": 95410,
+        "candidateBytes": 73592
+      },
+      {
+        "basis": "legacy-key-conditional",
+        "releasedSelectionMatchesStored": true,
+        "candidateSelectionMatchesStored": false,
+        "releasedBytes": 74606,
+        "candidateBytes": 76486
+      },
+      {
+        "basis": "receipt-version-and-record-digest",
+        "releasedSelectionMatchesStored": false,
+        "candidateSelectionMatchesStored": true,
+        "releasedBytes": 77840,
+        "candidateBytes": 79720
+      },
+      {
+        "basis": "receipt-version-and-record-digest",
+        "releasedSelectionMatchesStored": false,
+        "candidateSelectionMatchesStored": true,
+        "releasedBytes": 80797,
+        "candidateBytes": 82677
+      }
+    ],
+    "pairs": [
+      {
+        "from": 1,
+        "to": 2,
+        "oldMatchedMessages": 11,
+        "newMatchedMessages": 66,
+        "firstUpgradeMatchedMessages": 2
+      },
+      {
+        "from": 2,
+        "to": 3,
+        "oldMatchedMessages": 72,
+        "newMatchedMessages": 68,
+        "firstUpgradeMatchedMessages": 2
+      },
+      {
+        "from": 3,
+        "to": 4,
+        "oldMatchedMessages": 74,
+        "newMatchedMessages": 70,
+        "firstUpgradeMatchedMessages": 2
+      }
+    ],
+    "providerCalls": 0,
+    "originalEvidenceUnchanged": true
+  },
+  "desktop": {
+    "devAndPortableMatch": true,
+    "restoredReadings": {
+      "核對相符的歷史開頭": "5 則",
+      "這些訊息在本筆的大小": "457 bytes"
+    },
+    "newProviderCallsWhenReopeningRealChat": 0,
+    "originalRealRows": 376,
+    "visibility": "The original answer, history comparison and provider totals were visible on both cold opens."
+  },
+  "quality": {
+    "windows": [
+      {
+        "files": 1,
+        "passed": 1,
+        "skipped": 0
+      },
+      {
+        "files": 200,
+        "passed": 1665,
+        "skipped": 3
+      }
+    ],
+    "linuxNative": {
+      "testArtifactCases": 13,
+      "cacheVaultCases": 17,
+      "ranAsRoot": false
+    },
+    "linuxIndependent": [
+      "history-context",
+      "model-usage",
+      "token-meter",
+      "history-summary"
+    ],
+    "independentConsumers": 39,
+    "workspaceManifests": 41,
+    "boundaryViolations": 0,
+    "unchangedOrdinaryPackets": 15,
+    "scale": [
+      {
+        "completedTurns": 8192,
+        "coldMs": 33.16,
+        "warmMs": 16.11,
+        "eventLoopYielded": true,
+        "selectedHistoryBytes": 84865,
+        "latestRetained": "full"
+      },
+      {
+        "completedTurns": 32768,
+        "coldMs": 89.57,
+        "warmMs": 20.44,
+        "eventLoopYielded": true,
+        "selectedHistoryBytes": 79665,
+        "latestRetained": "full"
+      },
+      {
+        "completedTurns": 65536,
+        "coldMs": 174.79,
+        "warmMs": 100.67,
+        "eventLoopYielded": true,
+        "selectedHistoryBytes": 81229,
+        "latestRetained": "full"
+      }
+    ],
+    "backendIdentity": {
+      "base": "2cf41831337f327700021350d2307c9c20194e4c",
+      "final": "264656d7fe19a652c1012319f82a81251b89a852",
+      "files": 3027,
+      "identical": 3025,
+      "changed": [
+        "resources/app/build/source.json",
+        "resources/app/build/workbench.js"
+      ]
+    }
+  },
+  "localPackage": {
+    "files": 3027,
+    "bytes": 545878742,
+    "payloadSha256": "37c19c8413eaa1efe654ad8a29638ff6312aaa79573922b3e6cb697d032981dc"
+  }
+}

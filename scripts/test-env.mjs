@@ -1,80 +1,56 @@
 #!/usr/bin/env node
-// scripts/test-env.mjs
-//
-// Makes the test suites self-sufficient: every suite that needs an isolated
-// evidence/config directory now gets one per run instead of depending on the
-// developer to export `IH_*_EVIDENCE_ROOT` by hand. Explicit values still win,
-// so qualification runs keep pointing at their retained evidence.
-//
-// Usage as an env wrapper:  node scripts/test-env.mjs pnpm -r --no-bail test
-// Usage as a module:        import { testEnvironment } from './test-env.mjs'
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import spawn from 'cross-spawn'
 
-import { mkdirSync, realpathSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-import spawn from "cross-spawn"
-import { pathToFileURL } from "node:url"
+const locations = {
+  IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT: 'evidence',
+  IH_LONG_GROWTH_EVIDENCE_DIR: 'history',
+  IH_CONFIG_DIR: 'settings',
+}
+export const EVIDENCE_DIRECTORY_VARS = Object.freeze(Object.keys(locations))
 
-/** Directory-valued variables: tests `mkdtemp(join(process.env.X, ...))`. */
-export const EVIDENCE_DIRECTORY_VARS = Object.freeze([
-  "IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT",
-  "IH_LEGACY_FORK_EVIDENCE_ROOT",
-  "IH_BRIDGE_EVIDENCE_ROOT",
-  "IH_CANCELLATION_EVIDENCE_ROOT",
-  "IH_DELIVERY_EVIDENCE_ROOT",
-  "IH_INSTRUCTION_EVIDENCE_ROOT",
-  "IH_OWNER_CONTROL_EVIDENCE_ROOT",
-  "IH_OWNER_LIFETIME_EVIDENCE_ROOT",
-  "IH_RESULT_INTEGRITY_EVIDENCE_ROOT",
-  "IH_STRUCTURE_EVIDENCE_ROOT",
-  "IH_LONG_GROWTH_EVIDENCE_DIR",
-  "IH_CONFIG_DIR",
-])
-
-/**
- * Explicit environment extended with a per-run isolated base directory for
- * every evidence directory that is not already set. Optional evidence-output
- * files (`IH_BASELINE_RECEIPTS`, `IH_CODE_CLOSE_EVIDENCE`, ...) are deliberately
- * NOT defaulted: they are opt-in diagnostics, and inventing paths for them
- * would turn "not recording evidence" into "recording it somewhere unexpected".
- */
+/** Prepare the directories used by Neo's integration tests. Explicit evidence and settings paths win. */
 export function testEnvironment(source = process.env, base) {
   const env = { ...source }
-  let temp = tmpdir()
-  if (process.platform === "win32") {
-    // Hosted Windows can expose TEMP through an 8.3 alias. Incidental fixture
-    // paths should match the canonical paths returned by the actual shell,
-    // filesystem and Gateway. Tests can still create their own alias roots.
-    temp = realpathSync.native(source.TEMP || source.TMP || temp)
-    for (const name of Object.keys(env)) {
-      if (name.toUpperCase() === "TEMP" || name.toUpperCase() === "TMP") delete env[name]
+  const systemTemp =
+    process.platform === 'win32' ? realpathSync.native(source.TEMP || source.TMP || tmpdir()) : tmpdir()
+  const missing = EVIDENCE_DIRECTORY_VARS.filter((key) => !source[key])
+  let scratch = systemTemp
+  if (base || missing.length || source.IH_NEO_TEST_ROOT) {
+    const parent = path.resolve(source.IH_NEO_TEST_ROOT || systemTemp)
+    if (!base) mkdirSync(parent, { recursive: true })
+    const run = base ?? mkdtempSync(path.join(parent, 'ih-neo-test-'))
+    for (const key of missing) {
+      const selected = path.join(run, locations[key])
+      mkdirSync(selected, { recursive: true })
+      env[key] = selected
     }
-    env.TEMP = temp
-    env.TMP = temp
+    if (source.IH_NEO_TEST_ROOT) {
+      scratch = path.join(run, 'tmp')
+      mkdirSync(scratch, { recursive: true })
+      scratch = realpathSync.native(scratch)
+    }
   }
-  const missing = EVIDENCE_DIRECTORY_VARS.filter((name) => !env[name])
-  if (missing.length === 0) return env
-  base ??= join(temp, `i-harness-tests-${process.pid}-${Date.now().toString(36)}`)
-  mkdirSync(base, { recursive: true })
-  for (const name of missing) {
-    const directory = join(base, name.toLowerCase())
-    mkdirSync(directory, { recursive: true })
-    env[name] = directory
+  if (process.platform === 'win32' || source.IH_NEO_TEST_ROOT) {
+    for (const key of Object.keys(env)) {
+      if (['TEMP', 'TMP', 'TMPDIR'].includes(key.toUpperCase())) delete env[key]
+    }
+    Object.assign(env, { TEMP: scratch, TMP: scratch, TMPDIR: scratch })
   }
   return env
 }
 
-function main(argv) {
-  if (argv.length === 0) {
-    console.error("usage: node scripts/test-env.mjs <command> [args...]")
-    return 1
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const [command, ...args] = process.argv.slice(2)
+  if (command) {
+    const child = spawn.sync(command, args, { env: testEnvironment(), stdio: 'inherit', windowsHide: true })
+    if (child.error) console.error(child.error.message)
+    process.exitCode = child.status ?? 1
+  } else {
+    console.error('Usage: node scripts/test-env.mjs <command> [arguments]')
+    process.exitCode = 1
   }
-  const [command, ...args] = argv
-  const result = spawn.sync(command, args, { env: testEnvironment(), stdio: "inherit", windowsHide: true })
-  if (result.error) console.error(result.error.message)
-  return result.status ?? 1
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exit(main(process.argv.slice(2)))
 }

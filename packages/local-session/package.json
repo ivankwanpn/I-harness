@@ -1,0 +1,95 @@
+{
+  "name": "@ih-neo/local-session",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Compose persistent coding sessions in an explicitly selected workspace.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "src",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "dependencies": {
+    "@ih-neo/hooks": "workspace:*",
+    "@ih-neo/code-mode": "workspace:*",
+    "@ih-neo/agent-roles": "workspace:*",
+    "@ih-neo/agent-team": "workspace:*",
+    "@aws-sdk/client-bedrock": "3.1123.0",
+    "@ih-neo/model-catalog": "workspace:*",
+    "@ih-neo/responses-video": "workspace:*",
+    "@ih-neo/mcp-authorization": "workspace:*",
+    "@ih-neo/web-search": "workspace:*",
+    "@ih-neo/agent-preset": "workspace:*",
+    "@ih-neo/session-title": "workspace:*",
+    "@ih-neo/automation-schedule": "workspace:*",
+    "@ih-neo/cache-checkpoints": "workspace:*",
+    "@ih-neo/code-retrieval": "workspace:*",
+    "@ih-neo/commit-log-journal": "workspace:*",
+    "@ih-neo/contracts": "workspace:*",
+    "@ih-neo/core": "workspace:*",
+    "@ih-neo/delegated-sessions": "workspace:*",
+    "@ih-neo/extension-catalog": "workspace:*",
+    "@ih-neo/extension-market": "workspace:*",
+    "@ih-neo/git-workspace": "workspace:*",
+    "@ih-neo/history-context": "workspace:*",
+    "@ih-neo/history-summary": "workspace:*",
+    "@ih-neo/ih-text-model": "workspace:*",
+    "@ih-neo/language-service": "workspace:*",
+    "@ih-neo/mcp-client": "workspace:*",
+    "@ih-neo/model-usage": "workspace:*",
+    "@ih-neo/output-retention": "workspace:*",
+    "@ih-neo/package-host": "workspace:*",
+    "@ih-neo/plugin-registry": "workspace:*",
+    "@ih-neo/process-input": "workspace:*",
+    "@ih-neo/project-instructions": "workspace:*",
+    "@ih-neo/project-skills": "workspace:*",
+    "@ih-neo/proposal-verifier": "workspace:*",
+    "@ih-neo/repeat-tool-guard": "workspace:*",
+    "@ih-neo/review-evidence": "workspace:*",
+    "@ih-neo/sandbox-policy": "workspace:*",
+    "@ih-neo/session-diagnostics": "workspace:*",
+    "@ih-neo/session-fork": "workspace:*",
+    "@ih-neo/session-relations": "workspace:*",
+    "@ih-neo/session-goal": "workspace:*",
+    "@ih-neo/session-plan": "workspace:*",
+    "@ih-neo/session-todos": "workspace:*",
+    "@ih-neo/test-artifacts": "workspace:*",
+    "@ih-neo/test-catalog": "workspace:*",
+    "@ih-neo/token-meter": "workspace:*",
+    "@ih-neo/tool-deadline": "workspace:*",
+    "@ih-neo/tool-discovery": "workspace:*",
+    "@ih-neo/typescript-check": "workspace:*",
+    "@ih-neo/usage-pricing": "workspace:*",
+    "@ih-neo/user-questions": "workspace:*",
+    "@ih-neo/web-documents": "workspace:*",
+    "@ih-neo/workflow": "workspace:*",
+    "@ih-neo/workspace-memory": "workspace:*",
+    "@ih-neo/workspace-runtime": "workspace:*",
+    "@ih-neo/workspace-tools": "workspace:*",
+    "vscode-languageserver-protocol": "3.18.7"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7",
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./src/index.mjs"
+      }
+    },
+    "types": "./dist/index.d.mts"
+  }
+}

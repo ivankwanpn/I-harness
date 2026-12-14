@@ -1,0 +1,113 @@
+{
+  "dateLocal": "2026-12-03",
+  "cli": "Node 24.22.3; SQLite disabled",
+  "profile": "deepseek-responses",
+  "model": "deepseek-flash",
+  "sameSessionAs": "live-provider-2026-12-03.json",
+  "requests": "Two explicitly submitted read-only inputs, distinct IDs. Same synthetic UTF-8 repository and locally committed proposal. Times measured by an independent CLI pipe reader.",
+  "runs": [
+    {
+      "outputCap": 1536,
+      "exit": 1,
+      "status": "failed",
+      "code": "MODEL_TRUNCATED",
+      "elapsedMs": 10675,
+      "firstSeenMs": {
+        "input/admitted": 626,
+        "turn/start": 629,
+        "requesting": 629,
+        "receiving": 971,
+        "reasoning": 1034,
+        "fault": 10560,
+        "turn/failed": 10565,
+        "result": 10659
+      },
+      "tools": [],
+      "headPreserved": true,
+      "clean": true,
+      "proposalPreserved": true,
+      "answerSha256": null
+    },
+    {
+      "outputCap": 4096,
+      "exit": 0,
+      "status": "completed",
+      "code": null,
+      "elapsedMs": 12090,
+      "firstSeenMs": {
+        "input/admitted": 634,
+        "turn/start": 637,
+        "requesting": 637,
+        "receiving": 952,
+        "reasoning": 1124,
+        "tool-arguments": 1363,
+        "tool/request": 1556,
+        "tool/result": 1717,
+        "assistant/chunk": 8970,
+        "turn/end": 11977,
+        "result": 12073
+      },
+      "tools": [
+        "read_file"
+      ],
+      "headPreserved": true,
+      "clean": true,
+      "proposalPreserved": true,
+      "answerSha256": "bba19789cbaad4896ebfd875e4c7fa1437e129914603b171be4e3366c5f5ac43"
+    }
+  ],
+  "offlineRecovery": {
+    "sameInputColdReplay": {
+      "before": "a0a10fa23a50ca84636aa7c666f33258fb65fca58aac6aa8d3ad69e7c160f571",
+      "after": "a0a10fa23a50ca84636aa7c666f33258fb65fca58aac6aa8d3ad69e7c160f571",
+      "configuredProfile": "missing-on-purpose",
+      "modelConfigured": false,
+      "receipts": [
+        {
+          "id": "utf8-issue",
+          "status": "completed",
+          "exit": 0
+        },
+        {
+          "id": "utf8-boundary-review",
+          "status": "failed",
+          "code": "MODEL_TRUNCATED",
+          "exit": 1
+        },
+        {
+          "id": "utf8-boundary-review-4096",
+          "status": "completed",
+          "exit": 0
+        }
+      ],
+      "proposal": "d23277be4ec035cb1d45de84d725ea30e07ee3f5"
+    },
+    "installedRuntime": {
+      "neoPass": 91,
+      "failed": 0
+    },
+    "v016": {
+      "cliPass": 12,
+      "storePass": 4
+    },
+    "physicalWriterAndQueuedInput": "A concurrent owner retained its writer. Both an offline duplicate and a configured duplicate returned only the settled receipt. The unrelated input stayed queued. A separate torn suffix remained byte-for-byte intact."
+  },
+  "physicalGates": {
+    "protocols": [
+      "OpenAI Chat Completions",
+      "OpenAI Responses",
+      "Anthropic Messages"
+    ],
+    "heldBeforeToolRequest": true,
+    "heldAfterFirstPublicTextBeforeProviderTerminal": true,
+    "coldReaderDuringRequestSawOnlyDurableFacts": true,
+    "repeatedSettledInputMadeNoRequests": true
+  },
+  "suite": {
+    "neo": "89/89",
+    "cliOnV016": "11/11",
+    "typecheck": 0,
+    "boundaryViolations": 0,
+    "physicalRecoveryProbe": 0
+  }
+}

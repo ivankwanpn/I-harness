@@ -1,27 +1,31 @@
 {
-  "name": "@i-harness/hooks",
-  "version": "0.1.0",
+  "name": "@ih-neo/hooks",
+  "version": "0.1.0-dev.0",
   "private": true,
+  "description": "Dispatch workspace-authorized local callbacks for one session's lifecycle notifications.",
   "type": "module",
+  "engines": { "node": ">=24" },
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+  "files": ["dist"],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
   },
-  "dependencies": {
-    "@i-harness/core-plugin": "workspace:*",
-    "@i-harness/core-session": "workspace:*",
-    "@i-harness/core-tools": "workspace:*",
-    "@i-harness/diagnostics": "workspace:*",
-    "@i-harness/harness-home": "workspace:*",
-    "@i-harness/sandbox-windows-psec": "workspace:*"
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
   },
   "devDependencies": {
-    "@i-harness/core-agent": "workspace:*",
-    "@i-harness/guard-retry": "workspace:*",
-    "@i-harness/guard-timeout": "workspace:*",
-    "@i-harness/llm-mock": "workspace:*"
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
   }
 }

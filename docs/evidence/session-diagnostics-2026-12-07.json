@@ -1,0 +1,161 @@
+{
+  "date": "2026-12-07",
+  "product": "a4f74cbf66a94618c5caff44a8ee8e31da8bacd0",
+  "previous": "f439b3144ad19a0792271e906309c47f860e6f6b",
+  "scope": "Explicitly requested local foreground diagnostic, finite fields, no upload or work-verification claim.",
+  "portable": {
+    "files": 3028,
+    "bytes": 546051984,
+    "payloadSha256": "94414d9f421d2bf28319dbe182ac76f0af3556aaaf1d522db2c2b422e987a010",
+    "rendererMatchesDev": true,
+    "node": "24.22.3",
+    "electron": "44.11.5"
+  },
+  "cli": {
+    "comparedSourceAndPortable": true,
+    "goldenCases": [
+      "queued-only",
+      "started",
+      "approved-tool-without-result",
+      "pending-tool-zero-queued",
+      "pending-tool-seven-queued",
+      "confirmed-read-timeout",
+      "unconfirmed-write-timeout",
+      "unconfirmed-cancel",
+      "interrupted-after-unconfirmed",
+      "ordinary-tool-result-error",
+      "ordinary-tool-failure",
+      "unknown-tool-error",
+      "unknown-terminal-error",
+      "completed-turn",
+      "same-id-other-workspace",
+      "foreign-journal-copied-under-selected-path",
+      "workspace-replaced-at-same-path",
+      "replacement-generation-current-only",
+      "corrupt-journal",
+      "torn-journal",
+      "missing-session",
+      "missing-home"
+    ],
+    "reportsMatch": true,
+    "nativeDataUnchanged": true,
+    "externalModelConnections": 0,
+    "toolDispatches": 0,
+    "sample": {
+      "schema": 1,
+      "observer": "journal-only",
+      "queuedCount": 7,
+      "active": "tool-result-pending",
+      "queueDormant": null,
+      "hold": "unknown",
+      "composer": "unknown",
+      "draftReceipt": "unknown",
+      "modelStage": "unknown",
+      "fault": "unknown",
+      "completedWork": "not-checked"
+    }
+  },
+  "desktop": {
+    "observations": {
+      "dev": {
+        "renderer": "20bfa775370f802f7bbe2f9352629ee4987576fba547d846cb496c1243dfe70c",
+        "copyAndSaveEqual": true,
+        "existingFileIntact": true,
+        "saveCancelled": true,
+        "draftAndJournalUnchanged": true,
+        "separateCommittedQueues": [
+          0,
+          7
+        ],
+        "workerDisconnected": "unavailable",
+        "unresponsiveObserverMs": 4009
+      },
+      "portable": {
+        "renderer": "20bfa775370f802f7bbe2f9352629ee4987576fba547d846cb496c1243dfe70c",
+        "copyAndSaveEqual": true,
+        "existingFileIntact": true,
+        "saveCancelled": true,
+        "draftAndJournalUnchanged": true,
+        "separateCommittedQueues": [
+          0,
+          7
+        ],
+        "workerDisconnected": "unavailable",
+        "unresponsiveObserverMs": 4005
+      }
+    },
+    "automatedPackagedProbe": "Shipped program files with a private instrumented test entry, original inventory verified unchanged.",
+    "directStockOperatorCheck": {
+      "unmodifiedExecutable": true,
+      "ordinaryLaunchWithoutDebugger": true,
+      "selectedSyntheticQueue": 7,
+      "openedViaWindowsUI": true,
+      "renderedJSON": {
+        "observer": "journal-only",
+        "queuedCount": 7,
+        "completedWork": "not-checked"
+      },
+      "afterClosingDiagnosticStillQueued": 7,
+      "testWindowClosed": true
+    },
+    "offeredOnlyLocalCopyOrSave": true,
+    "providerConnectionsDuringTest": 0
+  },
+  "actualDiscussion": {
+    "session": "live-review",
+    "before": 386,
+    "after": 389,
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "ordinaryModelRequests": 1,
+    "toolCalls": 0,
+    "purpose": "Operator explicitly requested feedback about wording after reading the live conversation diagnostic.",
+    "nativeJournalUnchangedDuringInspection": true,
+    "feedbackApplied": "The report explicitly says already-completed work was not checked; an empty queue is not a pass certificate.",
+    "offlineReopen": {
+      "dev": true,
+      "portable": true,
+      "sameReport": true,
+      "unchangedNativeJournal": true,
+      "modelRequests": 0
+    }
+  },
+  "checks": {
+    "windowsFiles": 217,
+    "windowsPassed": 1749,
+    "windowsPlatformSkipped": 4,
+    "linuxPosix": {
+      "testArtifactCases": 13,
+      "cacheVaultCases": 17,
+      "ranAsRoot": false
+    },
+    "linuxNativeIdentifierCases": 3,
+    "linuxNativeFixture": "Synthetic Linux generations were created with the Linux x64 Koffi 3.1.6 dependency checked against the pinned lockfile integrity. Its Windows build is not a Linux fixture writer.",
+    "linuxPackageConsumers": [
+      "session-diagnostics",
+      "commit-log-journal",
+      "local-session"
+    ],
+    "standaloneNpmConsumers": 41,
+    "ordinaryModelRequestsUnchanged": 15,
+    "remainingDecisionRows": 30
+  },
+  "references": [
+    {
+      "project": "dsh",
+      "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8"
+    },
+    {
+      "project": "zcode",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    },
+    {
+      "project": "pi",
+      "commit": "105d49e20c246d5d04ffd3ab823a35e3fe00a9eb"
+    },
+    {
+      "project": "opencode",
+      "commit": "fcafe023c487f63ea67985cdec09f52f4f766859"
+    }
+  ]
+}

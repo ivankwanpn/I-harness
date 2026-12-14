@@ -1,0 +1,207 @@
+{
+  "verifiedProduct": "4876ca05e77688acceed38be1b62aaddcda7772f",
+  "designRecord": "420788a94adc4457095a29c4779b8c86a545c290",
+  "sourceImplementation": "a58f4d1840ba9ed51fa555ee30f58d5cc98cf0a3",
+  "legacyLiveProjection": "6ee502fc92873fa0b2eaee50e266a4f7cc26d78e",
+  "format": {
+    "publicName": "格式 0（開發草案）",
+    "nativeSessionSchema": 2,
+    "verifiedProperties": [
+      "preserve pre-release revision markers",
+      "never rewrite the source to open citations",
+      "keep fork authority independent of read access"
+    ]
+  },
+  "platform": "Windows x64",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "validation": {
+    "vitest": {
+      "files": 101,
+      "passed": 619
+    },
+    "typecheck": {
+      "exit": 0,
+      "independentlyVerifiedTypescriptFiles": 77,
+      "devAndPortableCheckedSameProject": "420788a94adc4457095a29c4779b8c86a545c290",
+      "onlyDocsDifferFromProductCommit": true,
+      "dependencyFiles": 200,
+      "dependencyDigest": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+    },
+    "packageBoundaries": {
+      "projects": 32,
+      "violations": 0
+    },
+    "standalone": {
+      "offlinePackages": 30,
+      "independentConsumers": true
+    },
+    "portable": {
+      "source": {
+        "commit": "4876ca05e77688acceed38be1b62aaddcda7772f",
+        "dirty": false
+      },
+      "files": 3009,
+      "bytes": 544893244,
+      "payloadSha256": "45a464dae4d1162c0a32ea42e23961f6c79e253dd64217bf2f7267da1ff64d09",
+      "identicalShippedRendererFiles": {
+        "fork-client.cjs": "0bdb65bdaaa20e2ca5c3e658f26fc381c1575cb132846a5f84806a4f08bd60d6",
+        "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+        "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+        "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+        "source.json": "1c6877ac25fd6f3425672b72559cd9ba597e1e9dc6e82af0454d7cf878afab32",
+        "workbench.css": "bb9dc6ab52741ecd5e825fa95905ba55d5dc5060b01291439fa1165cc1b0141c",
+        "workbench.js": "1b8fb905d0b83f8e6107195f6feda438f29bb5b80d61fa4a48250e10e3bbb5e6"
+      }
+    },
+    "nativeWindows": {
+      "goalRounds": 2,
+      "automatedInputsAfterReopen": 2,
+      "ordinaryInputPrioritized": true,
+      "exactAndSurroundingSourceOpenedSeparately": true,
+      "sourceRestored": true,
+      "extraEvidenceLookups": 0,
+      "goalCalls": 6,
+      "syntheticGoalTokens": 1572,
+      "loopback": true,
+      "identicalObservedWireSequence": true
+    },
+    "fiveProtocolGoals": {
+      "transport": "synthetic local HTTP and HTTP/2",
+      "sameDevAndPortable": true,
+      "perProtocol": {
+        "chat": {
+          "rounds": 1,
+          "knownTokens": 440,
+          "attempts": 4,
+          "phases": [
+            "read",
+            "report",
+            "answer",
+            "verify"
+          ],
+          "verifiedBytes": 34,
+          "offlineReplay": true
+        },
+        "responses": {
+          "rounds": 1,
+          "knownTokens": 440,
+          "attempts": 4,
+          "phases": [
+            "read",
+            "report",
+            "answer",
+            "verify"
+          ],
+          "verifiedBytes": 34,
+          "offlineReplay": true
+        },
+        "messages": {
+          "rounds": 1,
+          "knownTokens": 440,
+          "attempts": 4,
+          "phases": [
+            "read",
+            "report",
+            "answer",
+            "verify"
+          ],
+          "verifiedBytes": 34,
+          "offlineReplay": true
+        },
+        "gemini": {
+          "rounds": 1,
+          "knownTokens": 440,
+          "attempts": 4,
+          "phases": [
+            "read",
+            "report",
+            "answer",
+            "verify"
+          ],
+          "verifiedBytes": 34,
+          "offlineReplay": true
+        },
+        "bedrock": {
+          "rounds": 1,
+          "knownTokens": 440,
+          "attempts": 4,
+          "phases": [
+            "read",
+            "report",
+            "answer",
+            "verify"
+          ],
+          "verifiedBytes": 34,
+          "offlineReplay": true
+        }
+      },
+      "executor": "shipped Node and CLI for portable, offline operation recovery"
+    }
+  },
+  "privateLongConversation": {
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "realProvider": true,
+    "initialRecords": 315,
+    "previousCompletedTurns": 38,
+    "recordsAfterGoal": 322,
+    "recordsAfterDialogue": 325,
+    "originalUnchanged": true,
+    "legacyToolResultsRetainedTheirOriginalShape": true,
+    "sourceCopyPrefixUnchanged": true,
+    "missingForkContractRefusedWithoutChangingSource": true,
+    "goal": {
+      "runOnSource": "6ee502fc92873fa0b2eaee50e266a4f7cc26d78e",
+      "hostVerified": true,
+      "rounds": 1,
+      "citedExactQuotes": 1,
+      "optionalQaBudget": 120000,
+      "usage": {
+        "attempts": 4,
+        "input": 89924,
+        "cacheHit": 60288,
+        "cacheMiss": 29636,
+        "output": 2910,
+        "total": 92834
+      },
+      "toolCalls": [
+        "read_file",
+        "report_goal_round"
+      ]
+    },
+    "ordinaryFollowup": {
+      "runOnSource": "4876ca05e77688acceed38be1b62aaddcda7772f",
+      "answerCharacters": 375,
+      "toolBatches": 0,
+      "usage": {
+        "attempts": 1,
+        "input": 29407,
+        "cacheHit": 27264,
+        "cacheMiss": 2143,
+        "output": 443,
+        "total": 29850
+      },
+      "goalMeterUnchanged": true
+    },
+    "verifiedOnCurrentDev": {
+      "openedSurroundingRead": true,
+      "selectedBytes": 76,
+      "exactBytes": true,
+      "reopened": true,
+      "browsingModelCalls": 0
+    },
+    "verifiedOnCurrentPortable": {
+      "noModelConfigured": true,
+      "selectedBytes": 76,
+      "reopened": true,
+      "journalUnchanged": true
+    }
+  },
+  "limits": [
+    "The genuine goal ran on 6ee502fc. Its original evidence and one new ordinary reply were exercised on the indicated Dev build. The portable reopened those same private receipts without a configured model. No priced goal was resent for display verification.",
+    "Five protocol comparisons used local synthetic providers. The real long conversation only used the operator-selected DeepSeek profile.",
+    "A pre-correction interface gave a complete read and its quote the same button title. That first probe opened the complete read, so its failed click is excluded from the success figures.",
+    "Native Windows UI probes used isolated profiles and an instrumentation entry in a QA-only copy of the portable. The shipped renderer assets and separate unmodified portable CLI were independently checked. No installer was run and no remote material was published."
+  ]
+}

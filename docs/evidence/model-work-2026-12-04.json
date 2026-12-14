@@ -1,0 +1,291 @@
+{
+  "date": "2026-12-04",
+  "source": "605813c152186bdb0cdaadaa407c832833e417db",
+  "build": {
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "files": 3009,
+    "payloadSha256": "98301ae8f714f3c5233b2ca954526c7c22e129ea48cc78c228f57d121ed1b807",
+    "rendererAssets": {
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "workbench.css": "7bdf07db1417a49d0f343a3295245685f6380fabb1862e95a7b5a51f384e59b1",
+      "workbench.js": "058ecf729aac008f0121d49f6b08b37c1d3c64b9d87d44690666dfe1f8145119"
+    }
+  },
+  "native": {
+    "dev": {
+      "mode": "dev",
+      "packaged": false,
+      "electron": "44.11.5",
+      "node": "24.22.3",
+      "source": {
+        "commit": "605813c152186bdb0cdaadaa407c832833e417db",
+        "dirty": false
+      }
+    },
+    "portable": {
+      "mode": "portable",
+      "packaged": true,
+      "electron": "44.11.5",
+      "node": "24.22.3",
+      "source": {
+        "commit": "605813c152186bdb0cdaadaa407c832833e417db",
+        "dirty": false
+      }
+    },
+    "wire": [
+      {
+        "kind": "review",
+        "model": "economy",
+        "hasBrief": true,
+        "hasFile": true,
+        "hasOther": false,
+        "hasAnchor": false,
+        "hasSuffix": false,
+        "usesSummary": false,
+        "toolCount": 0
+      },
+      {
+        "kind": "foreground",
+        "model": "primary",
+        "hasBrief": false,
+        "hasFile": false,
+        "hasOther": false,
+        "hasAnchor": true,
+        "hasSuffix": true,
+        "usesSummary": false,
+        "toolCount": 5
+      },
+      {
+        "kind": "summary",
+        "model": "economy",
+        "hasBrief": false,
+        "hasFile": false,
+        "hasOther": false,
+        "hasAnchor": true,
+        "hasSuffix": false,
+        "usesSummary": false,
+        "toolCount": 0
+      },
+      {
+        "kind": "foreground",
+        "model": "primary",
+        "hasBrief": false,
+        "hasFile": false,
+        "hasOther": false,
+        "hasAnchor": false,
+        "hasSuffix": true,
+        "usesSummary": true,
+        "toolCount": 7
+      }
+    ],
+    "usage": {
+      "work": {
+        "receipts": 2,
+        "unconfirmed": 0
+      },
+      "rows": [
+        {
+          "model": "primary",
+          "attempts": 2,
+          "input": 1000,
+          "out": 40,
+          "hit": 640
+        },
+        {
+          "model": "economy",
+          "attempts": 2,
+          "input": 1000,
+          "out": 40,
+          "hit": 640
+        }
+      ]
+    },
+    "menu": {
+      "groups": [
+        "專案",
+        "會話",
+        "工作與協作",
+        "專案工具"
+      ],
+      "cols": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "initial": "開啟檔案",
+      "duplicates": false,
+      "instructions": false
+    },
+    "settings": {
+      "profiles": 1,
+      "instances": 0,
+      "calls": 0
+    },
+    "whileForegroundReplied": "running",
+    "summarySubmissions": 2,
+    "summaryCalls": 1
+  },
+  "privateConversation": {
+    "build": "605813c152186bdb0cdaadaa407c832833e417db",
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "sourceBefore": 305,
+    "sourceAfter": 308,
+    "prefixUnchanged": true,
+    "cutTurns": 3,
+    "summaryBytes": 5022,
+    "summaryAttempts": [
+      {
+        "input": 7945,
+        "hit": 0,
+        "output": 2572
+      }
+    ],
+    "cachedDispatch": false,
+    "callback": 1,
+    "foregroundUsageUpdates": 1,
+    "selectedSummaryInNewTurn": true,
+    "responseChars": 624,
+    "auxiliaryUsage": {
+      "receipts": 1,
+      "unconfirmed": 0
+    }
+  },
+  "cli": {
+    "dev": {
+      "review": "completed",
+      "sameReview": true,
+      "receiptRestored": true,
+      "summary": "published",
+      "second": "cached",
+      "changedSelection": 2,
+      "reviewUse": 110
+    },
+    "portable": {
+      "review": "completed",
+      "sameReview": true,
+      "receiptRestored": true,
+      "summary": "published",
+      "second": "cached",
+      "changedSelection": 2,
+      "reviewUse": 110
+    }
+  },
+  "selfCheck": {
+    "checkedFiles": 61,
+    "dev": "passed",
+    "portable": "passed",
+    "dependencies": {
+      "fileCount": 200,
+      "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+    }
+  },
+  "qualification": {
+    "fullTests": 418,
+    "files": 80,
+    "typescript": "passed",
+    "workspaceBoundaryViolations": 0,
+    "packages": 24,
+    "packageQAPaths": 0,
+    "archives": [
+      {
+        "name": "@ih-neo/commit-log-journal",
+        "sha256": "da3c8c00edb8de758de06b405189a9cbf49815459398cf31826390d994dcd2cd"
+      },
+      {
+        "name": "@ih-neo/contracts",
+        "sha256": "328700a7f014eab7022e54f06c70054ef0dda91c47da56b62f64945ebe4fbebc"
+      },
+      {
+        "name": "@ih-neo/core",
+        "sha256": "dd9f11cf6d0f5e3750a0162626b8938876117f6577842adb7d4f2d39de2a672b"
+      },
+      {
+        "name": "@ih-neo/delegated-sessions",
+        "sha256": "9c2d8bd192036342b2d985d62d11ba1682394576e1bc0511f76f3d03101dba27"
+      },
+      {
+        "name": "@ih-neo/git-workspace",
+        "sha256": "4a3c2b7fe27abf43d0e80f6221737b74369de777117b78eea0e32f7920dd0fc4"
+      },
+      {
+        "name": "@ih-neo/history-context",
+        "sha256": "3ac2cfca685b06cac0be814e8237a6ca6df22abf45f6bc88deea55923bc29a2c"
+      },
+      {
+        "name": "@ih-neo/history-summary",
+        "sha256": "4fa9932edc6e7c5912dae1d93d571b1f13d6065c4868d067eeb3f0552d79cc84"
+      },
+      {
+        "name": "@ih-neo/ih-text-model",
+        "sha256": "241113ff017f989d96d23b0f008d7e0ade1a1aac711cd329a8ec106e6574c443"
+      },
+      {
+        "name": "@ih-neo/language-service",
+        "sha256": "5782499f3ff8dd12093c6d81747ae9634c87eae5e5f29003d14c15638e6a4720"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "sha256": "7bfa9896737d1d431f8ea44f4a61caf062b8c8a132d72768386c65aade534866"
+      },
+      {
+        "name": "@ih-neo/mcp-client",
+        "sha256": "36dbe92eae9343629ae9d9c94a448f5d2c75c88453b84b8ffe6a1478c3b7d4e7"
+      },
+      {
+        "name": "@ih-neo/model-usage",
+        "sha256": "31da24d7a4fd2238b343bc71eb1e145c96454aa634d082e64c5c84591e32f9c9"
+      },
+      {
+        "name": "@ih-neo/package-host",
+        "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+      },
+      {
+        "name": "@ih-neo/project-instructions",
+        "sha256": "059f07d84817ee2f1404547a01acfbb52d288baa00769f490b5f07c001029a64"
+      },
+      {
+        "name": "@ih-neo/project-skills",
+        "sha256": "0c3496fa8eec202d160ec0cac443b3af267567dbd6c40f2af351878eb3dca893"
+      },
+      {
+        "name": "@ih-neo/proposal-verifier",
+        "sha256": "9428acf41501112c272e18758cd3ef9da13cee193b6de8e37ccdc23b51618215"
+      },
+      {
+        "name": "@ih-neo/session-fork",
+        "sha256": "3bdede4533e5d03016b83dffd982b8a2f6e3d1e0d1c16d6cb40f03a77f04829d"
+      },
+      {
+        "name": "@ih-neo/session-goal",
+        "sha256": "1e08b9c46c06a609e381be813b77e0650d0b7bc7604a5e338390954514fe9d93"
+      },
+      {
+        "name": "@ih-neo/session-todos",
+        "sha256": "37f27db73ff0765458a7873ce9038bbec628c12fa3e8f8385e6ef97a422158b5"
+      },
+      {
+        "name": "@ih-neo/tool-discovery",
+        "sha256": "38d15dc8077235e7ca1ba1cadc35afa1b4f7d81157a9b8d0a44a3462e37a5b4d"
+      },
+      {
+        "name": "@ih-neo/typescript-check",
+        "sha256": "1f045ed5d6950e2a4726159ddced373248d3531f9834800f4e35984664f70b91"
+      },
+      {
+        "name": "@ih-neo/usage-pricing",
+        "sha256": "36ef5c30cd486e1e544e9b4b2cbe689648b207a4fc3dc9ce35d899b4d324bdad"
+      },
+      {
+        "name": "@ih-neo/workspace-memory",
+        "sha256": "31f4241b56621288107cb4f98a08e1958a300344e170624c6d5fabbd50afc5b6"
+      },
+      {
+        "name": "@ih-neo/workspace-tools",
+        "sha256": "7ad9b7222b2da3d5e53b84144dbb212d8a9ea7d1e00cf9ea2b7f010f55fc11a3"
+      }
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+# @ih-neo/core
+
+事件驅動的會話引擎。呼叫端提供 `TurnJournal` 和 `TextModel`。輸入、工具請求、工具結果及回答由同一份追加式日誌連起來。
+
+主機可透過 `openTextSession(journal, model, { queueSignal })` 指定停止領取新回合的訊號。關閉主機時先中止此訊號，再等正在處理的取消與寫入請求完成，最後呼叫 `session.close()`。訊號不會中止現有回合，也不會取消尚未開始的排隊訊息。若訊號在 `turn/start` 寫入期間抵達，而寫入者仍可確認沒有派送，會補記 `turn/stopped`。已開始且結果未知的歷史仍須由操作者核對。
+
+```js
+import { openTextSession } from '@ih-neo/core'
+
+const session = await openTextSession(journal, model)
+try {
+  await session.submit('question-1', '整理目前的變更')
+  const result = await session.settled('question-1')
+  console.log(result.status)
+} finally {
+  await session.close()
+}
+```
+
+`journal` 的 writer 由建立它的呼叫端釋放。模型和工具的共用型別在 `@ih-neo/contracts`。
+
+## 僅供當前回合使用的通知
+
+主機可以透過 `completedContext.inputText(source)` 同步辨認暫時通知。回合完成時，核心依每筆訊息的原始修訂號，將輸入或已套用的引導交給這個函式。回傳非空文字會替換後續回合看見的內容，回傳 `undefined` 則保留原文。請用主機分配的輸入或引導 ID 辨認通知，避免比對使用者撰寫的文字。函式應保持純粹，同一份日誌重開時要得到相同的結果。
+
+當前回合、輸入收據、原始事件與 `replayTextHistory` 仍保留原文。需要同樣視圖的摘要與分支，可在 `completedTextTurns(records, completedContext)` 傳入同一組規則。選用的 `completedContext.omitToolBatch(calls, afterNotice)` 在回傳真值時會一併略去該批工具參數與結果，保留一般回答及其來源修訂號。已繼承的回合使用分支建立時的視圖。
+
+## 回合執行中切換核准模式
+
+只有領取本回合且仍在執行的 `TextSession` 能從 `approvalState()` 取得目前的核准模式。初始 `revision` 等於 `turn/start` 的修訂號，`policy` 為入列時的 `approval`，省略時為 `scoped`。主機應保留使用者看到的版本，切換時連同回合身分一起提交。
+
+```js
+const current = session.approvalState()
+if (current) {
+  const { inputId, start, revision } = current
+  const updated = await session.setApproval(inputId, start, revision, 'ask-changes')
+  // 下次切換使用 updated.revision
+}
+```
+
+切換需要 `supportsToolFacts`。同版本重選目前模式會回傳現狀。遇到 `APPROVAL_REVISION_CONFLICT` 請重讀狀態，讓使用者核對新模式。沒有本地執行者、停止中或已結束時，`approvalState()` 回傳 `undefined`。對已失效的回合呼叫 `setApproval` 會收到 `APPROVAL_TARGET_CLOSED`。
+
+唯讀工具回合的執行者也可以切換。`allowLiveTools: false`、工具探索範圍與本次模型請求的能力限制持續有效。曾受 `scoped` 限制的 `confirmEachCall` 工具在該回合仍不可執行。
+
+切換從下一個尚未派送的工具生效，包括同批後續呼叫。模型和已啟動的工具繼續執行。主機的 `requestApproval(call, ctx, effect, info, approvalSignal)` 會收到 `{ policy, revision, confirmEachCall, reevaluated }`。等候核准、準備預覽及顯示卡片時要監聽 `approvalSignal`。當政策變更或回合停止，這個訊號會中止。切換時會重評尚未決定的呼叫。`reevaluated` 為真時主機必須重新取得人工決定，即使新模式原可免問。
+
+直接使用核心的四參數核准端仍可在等候時監聽 `ctx.signal`，工具派送時才取得原回合訊號。新接入的主機應在 `SessionOptions` 設定 `separateApprovalSignal: true` 並使用第五個參數取消詢問。這樣從核准到執行都能保留原回合訊號及 `ctx` 身分。Neo 的 `local-session` 採用此設定，將詢問訊號放在本機回呼最後一個參數。
+
+`turn/approval-policy` 記錄 `inputId`、`start`、`previousRevision` 和 `policy`，該筆提交的修訂號就是新版本。必要時 `call: { request, callId, phase }` 標示被撤銷的待決詢問（`pending`）或切換前已免問派送的呼叫（`dispatched`）。標記只適用到該次結果。
+
+切換後的 `tool/approval` 記錄實際 `policy` 與 `source`。`responder` 表示主機回答，`policy` 表示核心按模式免問放行。未切換的回合沿用舊格式。這些控制紀錄不改寫入列內容、模型步驟或完成回合的訊息。
+
+啟用 `openActiveTurnWindow` 時，核心可為已結算的工具批次準備較短的模型輸入。[單一回合的工具上下文](../../docs/active-turn-context.md)說明預算、恢復及原始證據。

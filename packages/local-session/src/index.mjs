@@ -1,0 +1,2142 @@
+import {
+  savedOutputTool,
+  workspaceOutputs,
+  publishedOutputRef,
+  withRecordedOutputViews,
+} from './saved-outputs.mjs'
+import { createWorkspaceRelations } from './session-relations.mjs'
+import { jobParentInput } from './job-origin.mjs'
+import { createHash } from 'node:crypto'
+import { lstat, mkdir, opendir, realpath, stat } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { openRuntime } from './runtime-modules.mjs'
+import { mountSessionTools } from './tool-profile.mjs'
+import { modelUsageStore } from './usage-store.mjs'
+import { localPrices, usageExpense } from './prices.mjs'
+import { visitUsage } from './usage-rows.mjs'
+import { readUsageSource, createUsageView } from './usage-view.mjs'
+import { usageTimeZone } from './usage-scope.mjs'
+import { sessionTodoList, todoTools } from './session-todos.mjs'
+import { skillBrowser, projectSkillTool } from './session-skills.mjs'
+import { projectNotes, readNotesTool } from './workspace-notes.mjs'
+import { sessionGoal } from './session-goal.mjs'
+import { watch as watchGoalSession } from 'node:fs'
+import {
+  goalRunStorage,
+  isGoalInput,
+  hasOriginalJobDispatch,
+  observeCommittedJobCharges,
+} from './goal-run-store.mjs'
+import { goalSources } from './goal-sources.mjs'
+import {
+  guardGoalModel,
+  sameGoalRound,
+  saveGoalCost,
+  syncGoalUsage,
+  protectGoalTools,
+  checkGoalStep,
+  reserveGoalJob,
+  allowGoalRetry,
+} from './goal-run-model.mjs'
+import { goalRoundTools, verifiedGoalObservation } from './goal-round-evidence.mjs'
+import { localToolBatchPolicy } from './tool-repetition.mjs'
+export { readRepeatNotice, committedRepeatNotice } from './tool-repetition.mjs'
+export { isGoalInput } from './goal-run-store.mjs'
+export { createGoalRunner } from './goal-runner.mjs'
+import { sessionToolCatalog } from './deferred-tools.mjs'
+import { readPlanTool } from './read-plan.mjs'
+import { chatDelegation } from './chat-delegation.mjs'
+import { createSessionHooks } from '@ih-neo/hooks'
+import { completedContext } from './completed-inputs.mjs'
+import { connectedServices } from './connected-services.mjs'
+import { officialDocsTool } from './official-docs.mjs'
+import { workspaceForks } from './fork-sessions.mjs'
+import { configuredInstructionBytes, guidanceSource, projectGuidance } from './project-instructions.mjs'
+import { userInstructions } from './user-instructions.mjs'
+import { discoverGuides, guideDirectories } from '@ih-neo/project-instructions'
+import { ownerChanged } from '@ih-neo/session-fork'
+import { readForkHistory } from './fork-history.mjs'
+import { createUsageSummary, meteredModel } from '@ih-neo/model-usage'
+import { jobMeasurements } from './model-job-usage.mjs'
+import { usageReporter } from './usage-reporter.mjs'
+import { createUsageRequestReader } from './usage-requests.mjs'
+import { openTextSession, sameImages } from '@ih-neo/core'
+import {
+  assertTextJournalHeader,
+  readTextJournal,
+  readDiagnosticTextGeneration,
+  conversationTitle,
+  commitLogJournal,
+  findTextJournalInput,
+  toolContextJournalHeader,
+} from '@ih-neo/commit-log-journal'
+import {
+  newProposalBinding,
+  initialProposalFileNames,
+  initialProposalFilePage,
+  stagedWorkspaceDiff,
+  openGitProposal,
+  proposalBinding,
+  trackedAndUnignoredFiles,
+} from '@ih-neo/git-workspace'
+import { effectiveInstructions, ihTextModel } from '@ih-neo/ih-text-model'
+import { foregroundPrompt, promptVersion } from './prompts.mjs'
+import {
+  workspaceFileReader,
+  workspaceReadTool,
+  workingFileNames,
+  indexFileNames,
+  findFilesTool,
+  searchTextTool,
+} from '@ih-neo/workspace-tools'
+export { searchFileIndex } from '@ih-neo/workspace-tools'
+import { nodeTestTool } from '@ih-neo/proposal-verifier'
+import { historyByteBudget, openToolResultPages, openActiveTurnWindow } from '@ih-neo/history-context'
+import { openRecordedEvidence, missingTurnEvidence } from './recorded-evidence.mjs'
+import { localFailure, withResource } from './resource.mjs'
+import { takeSessionDiagnostics } from './session-diagnostics.mjs'
+import { workspaceDeliveries } from './deliveries.mjs'
+import { operatorProposal, proposalRewind } from './proposal-rewind.mjs'
+import { turnChanges } from './turn-changes.mjs'
+import { workflows } from './workflows.mjs'
+import { sessionPresets, presetTools } from './session-presets.mjs'
+import { parseAgentPreset } from '@ih-neo/agent-preset'
+import { searchProvider } from './search-provider.mjs'
+import { sessionTitles } from './session-titles.mjs'
+import { videoModel, videoTransport, isVideoInput } from './video-model.mjs'
+import { codingReview } from './coding-suggestions.mjs'
+import { relatedWork } from './related-code.mjs'
+import { runSourceSearch } from './source-search.mjs'
+export { localFailure, withResource }
+export { createOperatorQuestions } from './operator-questions.mjs'
+export { codingSubscriptions } from './coding-subscriptions.mjs'
+export { patchStatus } from './patch-status.mjs'
+import { restoreInputModel, selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
+import { cacheContinuity, comparisonReceiptHash } from './cache-continuity.mjs'
+import { subscriptionHistory } from './subscription-history.mjs'
+import { createModelWork } from './model-work.mjs'
+import { turnPresentations, presentModel } from './model-presentation.mjs'
+import { questionWaitPreferences } from './question-wait.mjs'
+import { featureJournal } from './feature-journal.mjs'
+import { renameWork } from './rename-work.mjs'
+import { renameTools } from './rename-tools.mjs'
+import { providerSettings } from './provider-settings.mjs'
+import { reviewerSettings } from './reviewer-settings.mjs'
+import { workspaceExtensions } from './workspace-extensions.mjs'
+import { extensionMarket } from './extension-market.mjs'
+import { automationStore } from './automations.mjs'
+export { automationRunner, occurrenceInput } from './automations.mjs'
+import { observeForegroundInput } from './meter-checkpoint-link.mjs'
+import { workspaceInputMeter, turnInputDetails } from './input-meter.mjs'
+import { legacyPlanAccess } from './plan-mode.mjs'
+import { historyWithSummary } from './summary-window.mjs'
+import { createWorkspaceJobs, jobStatusTool, startVerification } from './jobs.mjs'
+export { publicJobReceipt } from './jobs.mjs'
+import { referenceWork } from './reference-work.mjs'
+import { projectTestRuntime } from './project-test-runtime.mjs'
+import { projectTests } from './project-tests.mjs'
+import { projectCommands } from './project-commands.mjs'
+import { projectConfigBrowser } from './reference-projects.mjs'
+import { typeCheckTool } from './typecheck.mjs'
+import { sessionImageStore, inspectInputImages } from './images.mjs'
+export { readImageFiles, checkImagePayloads } from './images.mjs'
+export { historyByteBudget }
+export { selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
+export { runtimeEntries } from './runtime-modules.mjs'
+export { verifyNativeRelocation } from './relocation/verify.mjs'
+export { relocateNativeSession } from './relocation/transfer.mjs'
+export { readForkHistory } from './fork-history.mjs'
+
+const hash = (value) => createHash('sha256').update(value).digest('hex')
+/** @typedef {import('./saved-outputs.mjs').SavedOutputReader} SavedOutputReader */
+/** @typedef {import('./runtime-modules.mjs').RuntimeServices} RuntimeServices */
+/** @typedef {NonNullable<import('@ih-neo/core').SessionOptions['requestApproval']>} CoreApproval */
+/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal])=>ReturnType<CoreApproval>} LocalApproval */
+/** @typedef {import('./runtime-modules.mjs').RuntimeEntry} RuntimeEntry */
+/** @typedef {import('./tool-profile.mjs').ToolPackage} ToolPackage */
+/** Both hosts bind a journal to the same physical directory before requesting a writer.
+ * @param {string} directory
+ * @param {{home?: string, runtime?: string | RuntimeServices, toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
+ */
+export async function localWorkspace(
+  directory,
+  {
+    home = process.env.IH_NEO_HOME,
+    runtime = process.env.IH_NEO_RUNTIME,
+    launchChoice,
+    toolPackages = [],
+    instructionBytes,
+  } = {},
+) {
+  if (typeof directory !== 'string' || !directory.trim())
+    throw localFailure('INVALID_WORKSPACE', 'Choose a workspace directory.')
+  const workspace = await realpath(path.resolve(directory))
+  const searchService = searchProvider(process.env.IH_NEO_SEARCH_ENDPOINT)
+  const guideLimit = configuredInstructionBytes(instructionBytes)
+  const info = await stat(workspace, { bigint: true })
+  if (!info.isDirectory()) throw localFailure('INVALID_WORKSPACE', 'Workspace must be a directory.')
+  const directoryId = hash(info.dev + ':' + info.ino)
+  const workKey = process.platform === 'win32' ? workspace.toLowerCase() : workspace
+  const stateRoot = path.resolve(home || path.join(os.homedir(), '.ih-neo'))
+  const withUserInstructions = userInstructions(stateRoot, workspace)
+  const workspaceKey = hash(workKey)
+  const pathRoot = path.join(stateRoot, 'sessions', workspaceKey)
+  const usageRoot = path.join(stateRoot, 'usage', workspaceKey, directoryId)
+  const todoRoot = path.join(stateRoot, 'todos', workspaceKey, directoryId)
+  const alternateRoot = path.join(pathRoot, '.workspaces', directoryId)
+  const statePath = process.platform === 'win32' ? pathRoot.toLowerCase() : pathRoot
+  const sessionScope = hash(JSON.stringify([workKey, directoryId, statePath]))
+  const navigationBirth = (id) => hash(JSON.stringify(['workspace-navigation/v1', sessionScope, id]))
+  async function assertWorkspace() {
+    const current = await stat(workspace, { bigint: true }).catch((error) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+    })
+    if (
+      !current?.isDirectory() ||
+      info.dev !== current.dev ||
+      info.ino !== current.ino ||
+      path.relative(workspace, await realpath(workspace)) !== ''
+    )
+      throw localFailure('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新開啟。')
+  }
+  runtime ||=
+    process.platform === 'win32' &&
+    path.join(process.env.ProgramFiles || 'C:/Program Files', 'I-harness Desktop', 'resources', 'gateway')
+  if (!runtime)
+    throw localFailure('RUNTIME_NOT_CONFIGURED', 'Set IH_NEO_RUNTIME to a shipped IH gateway directory.')
+  const load = await openRuntime(runtime)
+  let storage
+  try {
+    storage = await load('session-commit-log')
+  } catch (cause) {
+    return withResource(load, () => {
+      throw cause
+    })
+  }
+  const generation = 'session.v' + storage.COMMIT_LOG_GENERATION + '.jsonl'
+  const workspaceJobReaders = new WeakSet()
+  /** @param {((job:any)=>void)} [onEvent] @param {((issue:{sessionId:string,jobId:string,code:string})=>void)} [onAccountingIssue] */
+  const backgroundJobs = (onEvent, onAccountingIssue) => {
+    const reader = createWorkspaceJobs({
+      beforeDispatch: (job, signal) =>
+        reserveGoalJob(goalRuns, (id, birth, fn) => withResourceFromGoal(id, birth, fn), job, signal),
+      afterRetry: async (job, pending) => {
+        if (!isGoalInput(jobParentInput(job))) return
+        const current = await withResourceFromGoal(job.sessionId, job.birth, (domain) => domain.state())
+        if (!allowGoalRetry(goalRuns.local(job.sessionId, job.birth), current, pending, job)) return false
+      },
+      afterUsage: async (job, receipt) => {
+        if (!isGoalInput(jobParentInput(job))) return
+        try {
+          const owner = goalRuns.local(job.sessionId, job.birth)
+          if (owner && !owner.closed) {
+            try {
+              await saveGoalCost(owner, jobParentInput(job), receipt)
+              return
+            } catch (e) {
+              if (!owner.closed) throw e
+            }
+          }
+          const floor = await goalRuns.read(job.sessionId, job.birth, async (d) => {
+            if (!hasOriginalJobDispatch(d, job, receipt)) return
+            // Only settled costs can advance the durable watermark. Retry
+            // prefixes are visible lower bounds and may not complete a dispatch.
+            const { usage } = await detachedUsage(job.sessionId, job.birth, d, false)
+            return { goalId: d.state.goalId, known: usage.knownTokens }
+          })
+          if (floor)
+            await withResourceFromGoal(job.sessionId, job.birth, (domain) =>
+              domain.account(floor.goalId, floor.known, true),
+            )
+        } catch (e) {
+          // The job-native usage append has already succeeded. A secondary accounting failure never
+          // changes a real model outcome or causes a retry. Status can recover from the original receipts.
+          try {
+            onAccountingIssue?.({
+              sessionId: job.sessionId,
+              jobId: job.id,
+              code: e.code ?? 'GOAL_USAGE_RECONCILE_PENDING',
+            })
+          } catch {}
+        }
+      },
+      root: path.join(pathRoot, '.jobs', directoryId),
+      navigationBirth,
+      storage,
+      onEvent,
+      async sessionBirth(id) {
+        const reader = await location(id).read(true)
+        return reader && withResource(reader, (log) => log.records()[0].digest)
+      },
+    })
+    workspaceJobReaders.add(reader)
+    return reader
+  }
+  const presentationStore = (id, log) =>
+    turnPresentations(
+      storage,
+      path.join(stateRoot, 'model-presentation', workspaceKey, directoryId),
+      id,
+      log.records()[0].digest,
+      assertWorkspace,
+    )
+  const jobReader = backgroundJobs()
+  const outputs = workspaceOutputs({ location, signal: load.signal })
+  const relations = createWorkspaceRelations({
+    location,
+    candidates,
+    assertWorkspace,
+    jobs: jobReader,
+    ownsJobs: (reader) => workspaceJobReaders.has(reader),
+    signal: load.signal,
+    proposalSnapshot: async (binding, signal) =>
+      (await openGitProposal(workspace, binding)).fileSnapshot(signal),
+  })
+  const extensions = workspaceExtensions(
+    storage,
+    path.join(stateRoot, 'extension-preferences', workspaceKey),
+    directoryId,
+    assertWorkspace,
+    toolPackages,
+  )
+  const questionWait = questionWaitPreferences(
+    storage,
+    path.join(stateRoot, 'question-wait'),
+    workspaceKey,
+    assertWorkspace,
+  )
+  async function sessionUsage(ledger, id, birth, visitor) {
+    const totals = createUsageSummary()
+    const modelWork = await visitUsage({ ledger, jobs: jobReader, id, birth }, (receipt) => {
+      totals.add(receipt)
+      visitor?.(receipt)
+    })
+    return { usage: totals.snapshot(), modelWork }
+  }
+  const sessionUsagePage = createUsageRequestReader()
+  const inputMeter = workspaceInputMeter()
+  // One verified checkpoint, bound to the immutable native birth and cut. No history witness is persisted.
+  let recentVerifiedSummary
+  const comparisons = cacheContinuity({
+    storage,
+    scope: sessionScope,
+    assertWorkspace,
+    root: path.join(stateRoot, 'input-comparisons', workspaceKey, directoryId),
+    async verifyReceipt({ sessionId, birth, purpose, previous, current, proof, observeVerifiedPrior }) {
+      const order = (a, b) => a.step - b.step || (a.contextRetry ?? 0) - (b.contextRetry ?? 0)
+      const same = (a, b) => a.inputId === b.inputId && a.start === b.start && order(a, b) === 0
+      const match = (r) =>
+        r &&
+        r.sessionId === sessionId &&
+        r.purpose === purpose &&
+        same(r, previous) &&
+        comparisonReceiptHash(r) === proof
+      if (purpose === 'summary' || purpose === 'review') {
+        const job = await jobReader.get(sessionId, previous.inputId, false, birth)
+        return Boolean(
+          job &&
+            jobMeasurements(job).some(({ receipt }) => receipt.outcome !== 'retry-pending' && match(receipt)),
+        )
+      }
+      let matched = false,
+        gap = false,
+        ahead = false
+      await modelUsageStore(storage, usageRoot, sessionId, birth).read((r) => {
+        if (r.purpose !== purpose) return
+        if (match(r)) matched = r
+        else if (purpose === 'turn' || previous.inputId === r.inputId) {
+          if (same(r, current)) return
+          if (order(r, current) >= 0 && (purpose === 'turn' || current.inputId === r.inputId)) ahead = true
+          else if (order(r, previous) > 0) gap = true
+        }
+      })
+      if (ahead) return 'out-of-order'
+      if (!matched || gap) return false
+      if (purpose === 'turn') observeVerifiedPrior?.(matched)
+      return true
+    },
+  })
+  let ownedAutoJobs
+  const autoJobs = () => (ownedAutoJobs ??= backgroundJobs())
+  const modelWork = createModelWork({
+    teamRoot: path.join(stateRoot, 'agent-teams', workspaceKey, directoryId),
+    teamLocks: () => load('fs-lock'),
+    async teamChoices() {
+      const direct = hasDirectModelRoute() && process.env.IH_NEO_MODEL
+      const launch = launchChoice ?? (direct ? { profile: null, model: direct } : undefined)
+      return (await modelDirectory(load, launch)).choices
+    },
+    ownsJobs: (jobs) => workspaceJobReaders.has(jobs),
+    inspectJob: (id, jobId, birth) => jobReader.get(id, jobId, true, birth),
+    compareInput: (birth, route, request, measurement) =>
+      inputMeter.tap(comparisons.begin(birth, route, request), { birth, route, request, measurement }),
+    workspace,
+    identity: info,
+    scope: sessionScope,
+    root: path.join(stateRoot, 'history-summaries', workspaceKey, directoryId),
+    storage,
+    location,
+    authorize: assertWorkspace,
+    resolveModel: async (selection, maxOutputTokens, signal) => {
+      await comparisons.prime()
+      signal.throwIfAborted()
+      return selectModel(load, {
+        profile: selection.profile ?? undefined,
+        model: selection.model,
+        reasoningEffort: selection.reasoningEffort,
+        maxOutputTokens,
+      })
+    },
+  })
+  const prices = localPrices(storage, path.join(stateRoot, 'settings'))
+  const services = connectedServices({
+    storage,
+    stateRoot,
+    scope: sessionScope,
+    workspace,
+    identity: info,
+    assertWorkspace,
+  })
+  const notes = projectNotes(storage, path.join(stateRoot, 'notes'), sessionScope, assertWorkspace)
+  const goalRuns = goalRunStorage(
+    storage,
+    path.join(stateRoot, 'goal-runs', workspaceKey, directoryId),
+    sessionScope,
+    assertWorkspace,
+    detachedUsage,
+  )
+  async function detachedUsage(id, birth, data, displayPending = true) {
+    const rows = await jobReader.forGoal(id, birth, data.roundsByGoal.get(data.state.goalId))
+    if (!displayPending)
+      return observeCommittedJobCharges(
+        data,
+        rows.filter((job) => job.usageReceipt),
+      )
+    // A foreground terminal measurement may already have replaced the retry
+    // prefix when the host died before committing the goal cost. Keep that
+    // observation visible without treating it as a reconciled goal charge.
+    const observed = []
+    if (data.dispatches.size !== data.costs.size) {
+      await modelUsageStore(storage, usageRoot, id, birth).visit((receipt) => {
+        if (receipt.purpose === 'turn' && isGoalInput(receipt.inputId)) observed.push(receipt)
+      })
+    }
+    return observeCommittedJobCharges(data, rows, observed)
+  }
+  const goalFor = (id, log) =>
+    sessionGoal(
+      storage,
+      path.join(stateRoot, 'goals', workspaceKey, directoryId),
+      id,
+      log.records()[0].digest,
+      assertWorkspace,
+    )
+  async function withResourceFromGoal(id, birth, fn) {
+    return withResource(await location(id).read(), (log) => {
+      if (log.records()[0].digest !== birth)
+        throw localFailure('GOAL_SOURCE_CHANGED', '模型工作的原會話已變更。')
+      return fn(goalFor(id, log))
+    })
+  }
+  const legacyOwners = new Map()
+  function safeSessionId(sessionId) {
+    if (
+      !sessionId ||
+      typeof sessionId !== 'string' ||
+      sessionId === '.' ||
+      sessionId === '..' ||
+      /[/\\]/.test(sessionId) ||
+      path.win32.parse(sessionId).root
+    )
+      throw localFailure('INVALID_SESSION_ID', 'Invalid session ID.')
+  }
+  async function legacySession(sessionId) {
+    safeSessionId(sessionId)
+    let file
+    try {
+      file = await lstat(path.join(pathRoot, sessionId, generation), { bigint: true })
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return
+      throw error
+    }
+    if (!file.isFile()) throw localFailure('SESSION_LOCATION_INVALID', '會話的位置不是一般檔案。')
+    const previous = legacyOwners.get(sessionId)
+    if (
+      previous &&
+      previous.dev === file.dev &&
+      previous.ino === file.ino &&
+      previous.ctimeNs === file.ctimeNs
+    )
+      return previous
+    const reader = await storage.openCommitLog({ root: pathRoot, sessionId }, 'read')
+    const owner = await withResource(reader, (log) => {
+      const header = log.header()
+      assertTextJournalHeader(sessionId, header)
+      const belongs = header.workspace === workKey && header.directoryId === directoryId
+      return {
+        belongs,
+        title: belongs ? conversationTitle(log) : undefined,
+        birth: belongs ? log.records()[0]?.digest : undefined,
+        oldPreferences: header.workspaceLayout === undefined,
+        dev: file.dev,
+        ino: file.ino,
+        ctimeNs: file.ctimeNs,
+      }
+    })
+    legacyOwners.set(sessionId, owner)
+    return owner
+  }
+  // Retain the original public location. Only a colliding birth needs a separate physical directory.
+  async function storageRoot(sessionId, creating = false) {
+    safeSessionId(sessionId)
+    const alternate = await lstat(path.join(alternateRoot, sessionId, generation)).catch((error) => {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error
+    })
+    // The common passive read can check the actual opened header without first scanning the same log.
+    if (!alternate && !creating) return pathRoot
+    const owner = await legacySession(sessionId)
+    if (owner && !owner.belongs) return alternateRoot
+    if (alternate && owner)
+      throw localFailure('SESSION_LOCATION_CONFLICT', '同一會話有兩份已綁定的紀錄，請先核對來源。')
+    return alternate ? alternateRoot : pathRoot
+  }
+  // The ordinary storage API takes an OS snapshot lease. Diagnostics must also work with a read-only state directory.
+  async function diagnosticGeneration(id, signal, expectedBirth) {
+    safeSessionId(id)
+    const belongs = (header) => header.workspace === workKey && header.directoryId === directoryId
+    const matches = (header, digest) =>
+      belongs(header) && (expectedBirth === undefined || digest === expectedBirth)
+    const read = (root, acceptBirth) =>
+      readDiagnosticTextGeneration(root, id, storage.COMMIT_LOG_GENERATION, { signal, acceptBirth })
+    const alternate = await lstat(path.join(alternateRoot, id, generation)).catch((e) => {
+      if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e
+    })
+    if (!alternate) return read(pathRoot, matches)
+    let conflict = false
+    await read(pathRoot, (header) => {
+      conflict = belongs(header)
+      return false
+    })
+    if (conflict) throw localFailure('SESSION_LOCATION_CONFLICT', '無法核對會話位置。')
+    return read(alternateRoot, matches)
+  }
+  const writers = new WeakMap()
+  const search = (source, args, signal, progress) =>
+    runSourceSearch({ workspace, dev: info.dev, ino: info.ino, ...source }, args, signal, progress)
+  const images = (sessionId) =>
+    sessionImageStore(
+      path.join(pathRoot, '.images', directoryId, hash(sessionId)),
+      (log) => writers.get(log) === sessionId,
+    )
+  async function files(proposal, signal, prior) {
+    const names = proposal
+      ? await proposal.fileNames(signal, prior?.revision)
+      : await workingFileNames(workspace, trackedAndUnignoredFiles, signal, info)
+    return names ? indexFileNames(names, signal) : prior
+  }
+  /** @param {string} sessionId @param {{propose?:boolean,verifyNode?:string,preset?:import('@ih-neo/agent-preset').AgentPreset}} [options] */
+  function location(sessionId, { propose = false, verifyNode, preset: initialPreset } = {}) {
+    if (verifyNode !== undefined && (typeof verifyNode !== 'string' || !path.isAbsolute(verifyNode)))
+      throw localFailure(
+        'VERIFY_RUNTIME_REQUIRED',
+        'Select an absolute Linux Node executable outside the workspace.',
+      )
+    let preflightChecked = false
+    let observedFork = false
+    function check(header) {
+      assertTextJournalHeader(sessionId, header)
+      if (
+        (header.schema !== 2 && header.schema !== 3) ||
+        header.workspace !== workKey ||
+        header.directoryId !== directoryId
+      )
+        throw localFailure('WORKSPACE_MISMATCH', 'The session does not belong to this workspace.')
+      if (propose && !header.proposal)
+        throw localFailure(
+          'SESSION_NOT_PROPOSAL',
+          'Select a new session ID with --propose to work on an isolated Git ref.',
+        )
+      if (header.proposal !== undefined) proposalBinding(header.proposal)
+      if (verifyNode && !header.proposal)
+        throw localFailure(
+          'VERIFY_PROPOSAL_REQUIRED',
+          'Verification requires an explicitly selected Git proposal.',
+        )
+    }
+    let options = {
+      root: pathRoot,
+      sessionId,
+      lease: { deadlineMs: 0 },
+      preflightWrite: (view) => check(view.header),
+    }
+    async function read(optional = false) {
+      await assertWorkspace()
+      options = { ...options, root: await storageRoot(sessionId) }
+      preflightChecked = false
+      let reader
+      try {
+        reader = await storage.openCommitLog(options, 'read')
+      } catch (cause) {
+        if (optional && cause instanceof storage.CommitLogNotFoundError) return
+        throw cause
+      }
+      try {
+        const header = reader.header()
+        assertTextJournalHeader(sessionId, header)
+        if (
+          options.root === pathRoot &&
+          (header.workspace !== workKey || header.directoryId !== directoryId)
+        ) {
+          if (!optional) throw new storage.CommitLogNotFoundError(sessionId)
+          await reader.close()
+          return
+        }
+        check(header)
+        observedFork = header.fork !== undefined
+        preflightChecked = true
+        return reader
+      } catch (cause) {
+        return withResource(reader, () => {
+          throw cause
+        })
+      }
+    }
+    async function writer(existing) {
+      await assertWorkspace()
+      if (existing) {
+        // A released legacy writer may repair a torn tail on open. Perform a passive check
+        // even for a host that asks for the writer directly, then recheck its actual header.
+        if (!preflightChecked) await withResource(await read(), () => {})
+        preflightChecked = false
+        let log
+        try {
+          log = await storage.openCommitLog(options, 'write')
+        } catch (cause) {
+          if (observedFork && cause?.name === 'SessionLockConflictError') throw ownerChanged()
+          throw cause
+        }
+        try {
+          check(log.header())
+          writers.set(log, sessionId)
+          return log
+        } catch (cause) {
+          return withResource(log, () => {
+            throw cause
+          })
+        }
+      }
+      if (verifyNode && !propose)
+        throw localFailure(
+          'VERIFY_PROPOSAL_REQUIRED',
+          'Create a new Git proposal with --propose before enabling its verifier.',
+        )
+      options = { ...options, root: await storageRoot(sessionId, true) }
+      const binding = propose ? await newProposalBinding(workspace) : undefined
+      await assertWorkspace()
+      await mkdir(options.root, { recursive: true })
+      const log = await storage.createCommitLog(options, {
+        header: {
+          ...toolContextJournalHeader(sessionId),
+          workspace: workKey,
+          directoryId,
+          workspaceLayout: 'physical-directory',
+          historyFork: 'independent-v1',
+          promptVersion,
+          ...(initialPreset && { preset: parseAgentPreset(initialPreset) }),
+          ...(binding && { proposal: binding }),
+        },
+      })
+      writers.set(log, sessionId)
+      return log
+    }
+    const permissionAudit = (log) =>
+      featureJournal(
+        storage,
+        path.join(stateRoot, 'permission-audit', workspaceKey, directoryId, log.records()[0].digest),
+        'decisions',
+        { kind: 'ih-neo/permission-audit', schema: 1, sessionId, birth: log.records()[0].digest },
+      )
+    const priorReadOnly = (log, approveRelease) =>
+      legacyPlanAccess(
+        storage,
+        path.join(stateRoot, 'plans', workspaceKey, directoryId),
+        sessionId,
+        log.records()[0].digest,
+        async () => {
+          await assertWorkspace()
+          return !!log.open && !!log.header().proposal && (await approveRelease?.()) === true
+        },
+      )
+    function usageStore(log) {
+      check(log.header())
+      return modelUsageStore(storage, usageRoot, sessionId, log.records()[0]?.digest, async () => {
+        await assertWorkspace()
+        if (!log.open || log.mode !== 'write' || writers.get(log) !== sessionId)
+          throw localFailure(
+            'MODEL_USAGE_WRITER_REQUIRED',
+            'The original session writer is required to record usage.',
+          )
+      })
+    }
+    function tasks(log, signal) {
+      check(log.header())
+      const authorize =
+        signal &&
+        (async () => {
+          signal.throwIfAborted()
+          await assertWorkspace()
+          signal.throwIfAborted()
+          if (!log.open || log.mode !== 'write' || writers.get(log) !== sessionId)
+            throw localFailure('TODO_WRITER_REQUIRED', '更新待辦清單需要原會話的執行權。')
+        })
+      return sessionTodoList(storage, todoRoot, sessionId, log.records()[0].digest, authorize)
+    }
+    /**
+     * @param {Parameters<typeof commitLogJournal>[0]} log
+     * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
+     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot)=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     */
+    async function execute(
+      log,
+      client,
+      {
+        maxToolCalls,
+        onVerificationStage,
+        historyBytes,
+        maxRequestBytes,
+        offerProposalTools = propose,
+        backgroundJobs,
+        requestApproval,
+        claimApproval,
+        operatorTools,
+        onPackageState,
+        onModelUsage,
+        onPresentation,
+        operatorQuestions,
+        onTeamReport,
+        onTeamIssue,
+        notificationHooks,
+        onProjectGuidance,
+        onTodos,
+        queueSignal,
+        signal,
+      } = {},
+    ) {
+      await assertWorkspace()
+      check(log.header())
+      await comparisons.prime()
+      const binding = log.header().proposal
+      const preset = log.header().preset === undefined ? undefined : parseAgentPreset(log.header().preset)
+      const proposal = binding && (await openGitProposal(workspace, binding))
+      const guides = projectGuidance({
+        workspace,
+        withUserInstructions,
+        openSource: guidanceSource(workspace, info, proposal, guideLimit),
+        kind: proposal ? 'proposal' : 'workspace',
+        limit: guideLimit,
+        maxRequestBytes,
+        onNotice: onProjectGuidance,
+        approvalState: () => session?.approvalState(),
+      })
+      const retainReadOnly = await priorReadOnly(log).restricted()
+      let nativeVerificationName
+      let session, hooks
+      const savedOutputs = savedOutputTool(log, (id) => session?.input(id), load.signal)
+      // An interactive delegation grant is independent of write permission.
+      // It is kept only for this input on this original actor.
+      const delegation =
+        onTeamReport && backgroundJobs && requestApproval && !preset && !retainReadOnly
+          ? chatDelegation({
+              id: sessionId,
+              birth: log.records()[0].digest,
+              teams: modelWork.teams,
+              jobs: backgroundJobs,
+              location,
+              limits: { maxRequestBytes, maxOutputTokens: client.binding?.maxOutputTokens },
+              onReport: onTeamReport,
+            })
+          : undefined
+      const planPorts = []
+      const builtins = [
+        ...(operatorQuestions ? [{ id: 'user-questions', mount: () => [operatorQuestions.tool] }] : []),
+        {
+          id: 'model-work',
+          mount: () => [
+            ...(delegation ? [delegation.tool] : []),
+            ...modelWork.tools(sessionId, backgroundJobs, {
+              maxRequestBytes,
+              maxOutputTokens: client.binding?.maxOutputTokens,
+            }),
+          ],
+        },
+        {
+          id: 'connected-services',
+          mount: () => [
+            officialDocsTool(),
+            ...(searchService ? [searchService.tool] : []),
+            ...services.tools(sessionId, proposal, backgroundJobs),
+            ...(!proposal
+              ? references.tools({
+                  sessionId,
+                  birth: log.records()[0].digest,
+                  proposal,
+                  jobs: backgroundJobs,
+                })
+              : []),
+          ],
+        },
+        {
+          id: 'workspace-context',
+          mount: () => [
+            readNotesTool(notes),
+            savedOutputs.tool,
+            {
+              deferred: true,
+              effect: 'read',
+              requiresLiveAdmission: false,
+              definition: {
+                name: 'read_session_goal',
+                description:
+                  'Read the user-set objective, status and completion evidence of this conversation.',
+                inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+              },
+              async execute(args, ctx) {
+                ctx.signal.throwIfAborted()
+                if (Object.keys(args).length)
+                  return { errorCode: 'INVALID_GOAL_QUERY', content: 'Read takes no arguments.' }
+                return { content: JSON.stringify(await goalFor(sessionId, log).read()) }
+              },
+            },
+          ],
+        },
+        {
+          id: 'project-skills',
+          mount: () => [
+            projectSkillTool(
+              skillBrowser({ workspace, identity: info, root: sessionScope, proposal, assertWorkspace }),
+            ),
+          ],
+        },
+        { id: 'todos', mount: () => todoTools((signal) => tasks(log, signal), sessionId, onTodos) },
+        {
+          id: 'files',
+          async mount() {
+            const files = proposal
+              ? proposal.tools(offerProposalTools)
+              : [await workspaceReadTool(workspace, info)]
+            planPorts.push(...files)
+            return files.map(guides.afterTool)
+          },
+        },
+        {
+          id: 'search',
+          mount() {
+            let proposalIndex
+            const readers = [
+              findFilesTool(async (signal) => {
+                const index = await files(proposal, signal, proposalIndex)
+                if (proposal) proposalIndex = index
+                return index
+              }),
+              searchTextTool((args, signal) => search({ binding }, args, signal)),
+            ]
+            planPorts.push(...readers)
+            return [...readers, ...related.tools({ sessionId, jobs: backgroundJobs, proposal })]
+          },
+        },
+        {
+          id: 'verification',
+          async mount() {
+            const selected = []
+            if (proposal) {
+              if (backgroundJobs) selected.push(...commands.tools(sessionId, backgroundJobs, verifyNode))
+              selected.push(
+                ...testWorkflow.tools({
+                  id: sessionId,
+                  original: { birth: log.records()[0].digest, proposal },
+                  jobs: backgroundJobs,
+                  node: verifyNode,
+                  distribution: process.env.IH_NEO_WSL_DISTRO || 'Ubuntu',
+                }),
+              )
+              selected.push(
+                ...references.tools({
+                  sessionId,
+                  birth: log.records()[0].digest,
+                  proposal,
+                  jobs: backgroundJobs,
+                }),
+              )
+              selected.push(
+                ...renameTools(renames, { sessionId, jobs: backgroundJobs, writable: offerProposalTools }),
+              )
+              const types = (onStage) => typeCheckTool(proposal, workspace, onStage)
+              selected.push(
+                backgroundJobs
+                  ? startVerification(
+                      backgroundJobs,
+                      types,
+                      'start_typecheck',
+                      'Start a background TypeScript check at an observed Git commit. The job receipt records diagnostics and completion.',
+                    )
+                  : types(),
+              )
+            }
+            if (verifyNode) {
+              nativeVerificationName = backgroundJobs ? 'start_tests' : 'verify_tests'
+              const verifier = (onStage) =>
+                nodeTestTool(proposal, {
+                  workspace,
+                  node: verifyNode,
+                  distribution: process.env.IH_NEO_WSL_DISTRO || 'Ubuntu',
+                  onStage,
+                })
+              selected.push(
+                backgroundJobs
+                  ? startVerification(
+                      backgroundJobs,
+                      verifier,
+                      'start_tests',
+                      'Start isolated Node tests for the exact Git proposal commit as a background job. The initial receipt acknowledges submission. Completion is reported separately; the conversation stays available.',
+                    )
+                  : verifier(onVerificationStage),
+              )
+            }
+            if (backgroundJobs && (selected.length || (await backgroundJobs.list(sessionId)).length))
+              selected.push(jobStatusTool(backgroundJobs, commands.present))
+            return selected
+          },
+        },
+      ]
+      // New deferred tools document their use at discovery; keep the shared prompt prefix stable.
+      const systemPrompt = (available) =>
+        foregroundPrompt(
+          { version: log.header().promptVersion, nativeVerificationName, proposal, preset },
+          available,
+        )
+      const imageStore = images(sessionId)
+      await imageStore.reconcile(log)
+      const ledger = usageStore(log)
+      const goalBirth = log.records()[0].digest,
+        goalDomain = goalFor(sessionId, log)
+      const recordUsage = usageReporter({
+        ledger,
+        readJobs: jobReader.observeUsage(sessionId, goalBirth),
+        notify: onModelUsage,
+        async permitRetry(pending) {
+          if (!pending || pending.outcome !== 'retry-pending') return false
+          if (pending.purpose !== 'turn' || !isGoalInput(pending.inputId)) return true
+          const current = await goalDomain.state()
+          return allowGoalRetry(goalRuns.local(sessionId, goalBirth), current, pending)
+        },
+        account(receipt) {
+          if (isGoalInput(receipt.inputId) && receipt.purpose === 'turn')
+            return saveGoalCost(goalRuns.local(sessionId, goalBirth), receipt.inputId, receipt)
+        },
+      })
+      const cacheDisabled = process.env.IH_NEO_PROMPT_CACHE === 'off'
+      const argumentHistory = subscriptionHistory({
+        directory: path.join(stateRoot, 'subscription-shapes'),
+        scope: sessionScope,
+        log,
+        sessionId,
+        binding: (inputId) => session?.input(inputId)?.binding,
+        assertWorkspace,
+        disabled: cacheDisabled,
+      })
+      const adapter = (selected) => {
+        const inputDetails = turnInputDetails(onPresentation, selected.binding)
+        const meterRoute = { ...selected.binding, protocol: selected.protocol }
+        const model =
+          typeof selected.generate === 'function'
+            ? selected
+            : ihTextModel(selected, '', imageStore.load, {
+                namespace: sessionScope,
+                disabled: cacheDisabled,
+                subscriptionHistory: argumentHistory.bind(selected),
+                maxRequestBytes,
+              })
+        const presented = presentModel(
+          guides.wrap(
+            meteredModel(model, {
+              model: selected.binding?.model,
+              profile: selected.binding?.profile,
+              ...(selected.billingKind === 'subscription' && { billingKind: 'subscription' }),
+              protocol: selected.protocol,
+              beginPreparedInput: (request, measurement) =>
+                observeForegroundInput({
+                  comparisons,
+                  inputMeter,
+                  birth: goalBirth,
+                  route: meterRoute,
+                  request: {
+                    ...request,
+                    instructions: selected.displayInstructions
+                      ? selected.displayInstructions(request)
+                      : typeof selected.generate === 'function'
+                        ? request.instructions
+                        : effectiveInstructions('', request),
+                  },
+                  measurement,
+                  deliver: inputDetails.deliver,
+                  async readPresentation(previous, signal) {
+                    if (!log.open) return
+                    const rows = await presentationStore(sessionId, log).read([previous.inputId])
+                    signal.throwIfAborted()
+                    return rows.find(
+                      (x) =>
+                        x.inputId === previous.inputId &&
+                        x.start === previous.start &&
+                        x.step === previous.step &&
+                        x.contextRetry === previous.contextRetry,
+                    )
+                  },
+                }),
+              ...recordUsage,
+            }),
+            systemPrompt,
+          ),
+          presentationStore(sessionId, log),
+          selected.binding,
+          onPresentation,
+          inputDetails.take,
+        )
+        return guardGoalModel(presented, {
+          store: goalRuns,
+          sessionId,
+          birth: goalBirth,
+          binding: selected.binding,
+          domain: goalDomain,
+          jobs: backgroundJobs,
+          ledger,
+        })
+      }
+      const fallback = adapter(client)
+      const videos = new Map()
+      const enabled = new Set((await extensions.read()).snapshot.bundleIds)
+      const included = (p) => !extensions.known.has(p.id) || enabled.has(p.id)
+      const { tools: mounted, host: packages } = await mountSessionTools(
+        builtins.filter(included),
+        toolPackages.filter(included),
+        {
+          onChange: onPackageState,
+          signal,
+        },
+      )
+      try {
+        const tools = presetTools(preset, mounted)
+        const planTool =
+          !preset &&
+          log.header().promptVersion === promptVersion &&
+          readPlanTool(
+            planPorts,
+            () => session.approvalState(),
+            (ctx) => checkGoalStep(goalRuns, sessionId, goalBirth, goalDomain, ctx),
+          )
+        const savedOutputMounted =
+          mounted.includes(savedOutputs.tool) &&
+          (!preset || preset.tools.includes(savedOutputs.tool.definition.name))
+        const canReadSavedOutputs = savedOutputMounted && (maxToolCalls === undefined || maxToolCalls >= 2)
+        const selectSavedOutputs = (selector) => {
+          const choose = canReadSavedOutputs ? withRecordedOutputViews(log, historyBytes, selector) : selector
+          return async (turns, current) => {
+            await argumentHistory.prepare(turns, current)
+            return choose(turns, current)
+          }
+        }
+        const catalog = sessionToolCatalog(
+          protectGoalTools(
+            retainReadOnly
+              ? tools.filter((t) => t.effect === 'read' && !t.confirmEachCall)
+              : planTool
+                ? [...tools, guides.afterTool(planTool)]
+                : tools,
+            goalRuns,
+            sessionId,
+            goalBirth,
+            goalDomain,
+          ),
+          log.header().promptVersion ?? 1,
+          () => !!delegation?.eligible(session?.approvalState()?.inputId),
+        )
+        // Only the embedding host can register handlers. A repository file,
+        // model call, or history replay cannot subscribe or extend this grant.
+        if (notificationHooks) {
+          hooks = createSessionHooks({
+            workspaceId: sessionScope,
+            afterRevision: log.records().length - 1,
+            handlers: notificationHooks.handlers,
+            grants: notificationHooks.grants,
+            ...(notificationHooks.timeoutMs !== undefined && { timeoutMs: notificationHooks.timeoutMs }),
+            signal: signal ? AbortSignal.any([load.signal, signal]) : load.signal,
+          })
+        }
+        session = await openTextSession(commitLogJournal(log), fallback, {
+          completedContext,
+          separateApprovalSignal: true,
+          claimApproval,
+          queueSignal,
+          openToolBatchPolicy: ({ inputId }) =>
+            localToolBatchPolicy(sameGoalRound(goalRuns.local(sessionId, goalBirth), inputId)),
+          toolsForInput: (id, inputId, grant) => {
+            if (isVideoInput(inputId)) {
+              const entry = videos.get(inputId)
+              if (!entry) throw localFailure('VIDEO_SOURCE_MISSING', '本機影片不再可用，請重新選取。')
+              return entry.tools
+            }
+            if (savedOutputMounted) savedOutputs.begin(grant)
+            const granted = !preset && !retainReadOnly && operatorTools ? operatorTools(inputId) : []
+            if (preset || !isGoalInput(inputId)) return granted
+            const owner = goalRuns.local(id, goalBirth)
+            return [
+              ...protectGoalTools(granted, goalRuns, id, goalBirth, goalDomain),
+              ...goalRoundTools({
+                workspace,
+                sessionId: id,
+                inputId,
+                log,
+                owner,
+                jobs: backgroundJobs,
+                ensure: () => sameGoalRound(owner, inputId),
+              }),
+            ]
+          },
+          inheritedTurns: readForkHistory(log.header())?.turns,
+          fitHistoryToModel: historyBytes === undefined,
+          selectHistory: selectSavedOutputs(
+            historyWithSummary(
+              historyBytes,
+              modelWork.vault(sessionId, log.records()[0].digest),
+              sessionId,
+              log.records()[0].digest,
+              {
+                anchor: (cut) =>
+                  cut.sourceSessionId === sessionId ? log.records()[cut.end]?.digest : undefined,
+                previous: () => recentVerifiedSummary,
+                remember: (entry) => {
+                  recentVerifiedSummary = entry
+                },
+              },
+            ),
+          ),
+          requestApproval:
+            requestApproval &&
+            (async (call, ctx, effect, policyInfo, approvalSignal) => {
+              const preview =
+                call.name === 'start_team' && delegation
+                  ? await delegation.approval(call, ctx, approvalSignal)
+                  : await modelWork.approval(call, ctx, {
+                      approvalSignal,
+                      maxRequestBytes,
+                      maxOutputTokens: client.binding?.maxOutputTokens,
+                    })
+              // An expired route has no recipient the operator could approve.
+              if (call.name === 'start_team' && preview?.kind !== 'team') return 'deny'
+              return requestApproval(
+                call,
+                ctx,
+                effect,
+                preview,
+                call.name === 'start_project_tests'
+                  ? await testWorkflow.approval(ctx, verifyNode, approvalSignal)
+                  : undefined,
+                ['start_project_command', 'start_project_shell'].includes(call.name)
+                  ? await commands.approval(ctx, call, verifyNode, approvalSignal)
+                  : undefined,
+                policyInfo,
+                approvalSignal,
+              )
+            }),
+          openToolResultPages: (owner) =>
+            openToolResultPages(
+              owner,
+              canReadSavedOutputs
+                ? {
+                    recordedRef: (revision, name, result) =>
+                      publishedOutputRef(log, revision, name, result.content),
+                  }
+                : undefined,
+            ),
+          openActiveTurnWindow,
+          restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
+          maxRequestBytes,
+          tools: catalog.initial,
+          openToolDiscovery: catalog.open,
+          maxToolCalls,
+        })
+      } catch (cause) {
+        hooks?.dispose()
+        await argumentHistory.close()
+        return withResource(ledger, () =>
+          withResource(packages, () => {
+            throw cause
+          }),
+        )
+      }
+      const detachCheckpoint = session.subscribe((notice) => {
+        if (notice.type === 'committed') argumentHistory.committed(notice.record)
+        if (notice.type === 'committed' && hooks) void hooks.committed(notice.record)
+        if (
+          notice.type === 'committed' &&
+          ['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted', 'input/cancelled'].includes(
+            notice.record.fact.type,
+          )
+        ) {
+          videos.delete(notice.record.fact.inputId)
+          delegation?.retire(notice.record.fact.inputId)
+          modelWork.teams.endModelReview(sessionId, notice.record.fact.inputId)
+        }
+        if (
+          notice.type === 'committed' &&
+          ['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted'].includes(notice.record.fact.type)
+        )
+          savedOutputs.retire(notice.record.fact.inputId, notice.record.fact.start)
+        if (notice.type === 'committed' && notice.record.fact.type === 'turn/end') {
+          void modelWork.auto.afterTurn(
+            sessionId,
+            { birth: goalBirth, inputId: notice.record.fact.inputId, end: notice.record.revision },
+            backgroundJobs ?? autoJobs,
+            { historyBytes, maxRequestBytes, maxOutputTokens: client.binding?.maxOutputTokens },
+          )
+        }
+      })
+      async function submit(
+        id,
+        text,
+        selected = client,
+        allowLiveTools = true,
+        checked,
+        refs = checked?.map((item) => item.ref),
+        approval,
+        goalTicket,
+        video,
+        interactive = false,
+      ) {
+        if (isGoalInput(id)) {
+          const owner = goalRuns.local(sessionId, goalBirth)
+          if (
+            !sameGoalRound(owner, id) ||
+            !goalTicket ||
+            goalTicket !== owner.permit ||
+            owner.data.rounds.get(id)?.text !== text
+          )
+            throw localFailure('GOAL_AUTHORITY_REQUIRED', '此輸入身分保留給已受理的目標回合。')
+        }
+        if (refs?.length && !selected.imageInput)
+          throw localFailure('IMAGE_INPUT_UNSUPPORTED', '此模型未宣告圖片輸入。請更換模型或移除圖片。')
+        if (video) {
+          if (
+            preset ||
+            !isVideoInput(id) ||
+            !selected.binding ||
+            refs?.length ||
+            typeof video.read !== 'function'
+          )
+            throw localFailure('VIDEO_ROUTE_UNAVAILABLE', '這次輸入無法讀取錄影。')
+          const send = await videoTransport(load, selected, video.subscriptions)
+          const clip = videoModel({
+            client: selected,
+            sessionId,
+            inputId: id,
+            scope: sessionScope,
+            prompt: text,
+            read: video.read,
+            send,
+          })
+          videos.set(id, clip)
+          // Side questions use the same ordinary text model and do not receive live video bytes.
+          const plain = ihTextModel(selected, '', imageStore.load, {
+            namespace: sessionScope,
+            disabled: process.env.IH_NEO_PROMPT_CACHE === 'off',
+          })
+          selected = {
+            ...selected,
+            generate: (r, emit) => (r.purpose === 'aside' ? plain : clip).generate(r, emit),
+            displayInstructions: (r) =>
+              r.purpose === 'aside' ? effectiveInstructions('', r) : clip.instructions(r),
+            prepare: (r) => (r.purpose === 'aside' ? plain : clip).prepare(r),
+          }
+        } else if (isVideoInput(id)) throw localFailure('VIDEO_SOURCE_MISSING', '請先重新選擇原影片。')
+        await comparisons.prime()
+        if (checked?.length) await imageStore.publish(log, checked)
+        if (interactive && !goalTicket && !video && !session.input(id))
+          delegation?.admit(id, selected.binding, onTeamIssue)
+        return session.submit(id, text, {
+          allowLiveTools,
+          approval,
+          ...(refs?.length && { images: refs }),
+          ...(selected.binding && {
+            selected: {
+              binding: selected.binding,
+              model: selected === client ? fallback : adapter(selected),
+            },
+          }),
+        })
+      }
+      let closing
+      const close = () =>
+        (closing ??= (async () => {
+          try {
+            detachCheckpoint()
+            hooks?.dispose()
+            videos.clear()
+            delegation?.close()
+            savedOutputs.close()
+            await withResource(argumentHistory, () =>
+              withResource(ledger, () => withResource(packages, () => session.close())),
+            )
+          } catch (cause) {
+            closing = undefined
+            throw cause
+          }
+        })())
+      return {
+        session,
+        submit,
+        proposal,
+        packages,
+        ...(hooks && { hooks: { pending: hooks.pending } }),
+        close,
+      }
+    }
+    async function pricedUsage(log) {
+      const receipts = []
+      const { usage, modelWork } = await sessionUsage(
+        usageStore(log),
+        sessionId,
+        log.records()[0].digest,
+        (r) => receipts.push(r),
+      )
+      const list = await prices.read().catch(() => null)
+      return {
+        usage,
+        modelWork,
+        ...(list
+          ? usageExpense(receipts, list.catalog)
+          : { pricing: null, pricingIssue: 'PRICE_CATALOG_UNAVAILABLE' }),
+      }
+    }
+    return {
+      check,
+      read,
+      writer,
+      execute,
+      usage: async (log) => (await sessionUsage(usageStore(log), sessionId, log.records()[0].digest)).usage,
+      pricedUsage,
+      goalPort: (log) => goalFor(sessionId, log),
+      goalSources(log, runId, before) {
+        return goalRuns.read(sessionId, log.records()[0].digest, (d) => {
+          if (!d.state || d.state.runId !== runId) throw localFailure('GOAL_CHANGED', '請重新開啟目標來源。')
+          return goalSources(log, d).page({ before })
+        })
+      },
+      watchGoalActivity(notice, failed) {
+        const watcher = watchGoalSession(
+          path.join(options.root, sessionId),
+          { persistent: false },
+          (_e, name) => {
+            if (name === null || String(name).endsWith('.jsonl')) notice()
+          },
+        )
+        watcher.on('error', failed)
+        return () => watcher.close()
+      },
+      goalObservation: (log, inputId, data, goalJobs) =>
+        verifiedGoalObservation(workspace, log, inputId, data, goalJobs),
+      goalCharges: (log, owner, jobs) =>
+        syncGoalUsage({
+          owner,
+          jobs,
+          domain: goalFor(sessionId, log),
+          ledger: usageStore(log),
+          refreshLedger: true,
+        }),
+      priorReadOnly,
+      recordPermission: (log, value) => permissionAudit(log).change(() => value, assertWorkspace),
+      permissionHistory: (log) =>
+        permissionAudit(log).read((rows, decode) =>
+          rows.map((row) => {
+            const { inputId, start, request, callId, kind, repeat, policyRevision } = decode(row)
+            return { inputId, start, request, callId, kind, repeat, policyRevision }
+          }),
+        ),
+      display: (log, ids) => presentationStore(sessionId, log).read(ids),
+      todos: (log) => tasks(log).read(sessionId),
+    }
+  }
+  async function catalogEntry(directory, slot, id) {
+    let file
+    try {
+      file = await lstat(path.join(directory, id, generation), { bigint: true })
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return
+      throw error
+    }
+    if (!file.isFile()) throw localFailure('SESSION_LOCATION_INVALID', '會話的位置不是一般檔案。')
+    return {
+      id,
+      slot,
+      updatedAt: Number(file.mtimeMs),
+      version: [slot, file.dev, file.ino, file.size, file.ctimeNs, file.mtimeNs].join(':'),
+    }
+  }
+  async function sourceVersion(id) {
+    safeSessionId(id)
+    await assertWorkspace()
+    const pair = await Promise.all([
+      catalogEntry(alternateRoot, 'physical', id),
+      catalogEntry(pathRoot, 'path', id),
+    ])
+    return pair
+      .filter(Boolean)
+      .map((x) => x.version)
+      .join('|')
+  }
+  async function scanDirectory(directory, slot, signal, onIssue, include) {
+    let dir
+    try {
+      dir = await opendir(directory)
+    } catch (error) {
+      if (error.code !== 'ENOENT') onIssue(error)
+      return []
+    }
+    const rows = []
+    for await (const entry of dir) {
+      signal?.throwIfAborted()
+      if (!entry.isDirectory() || (include && !include(entry.name))) continue
+      try {
+        const file = await catalogEntry(directory, slot, entry.name)
+        if (file) rows.push(file)
+      } catch (error) {
+        if (error.code !== 'ENOENT') onIssue(error)
+      }
+    }
+    return rows
+  }
+  async function candidates(
+    signal,
+    onIssue = (error) => {
+      throw error
+    },
+    include,
+  ) {
+    await assertWorkspace()
+    const [current, old] = await Promise.all([
+      scanDirectory(alternateRoot, 'physical', signal, onIssue, include),
+      scanDirectory(pathRoot, 'path', signal, onIssue, include),
+    ])
+    const rows = new Map()
+    for (const file of [...current, ...old]) {
+      const other = rows.get(file.id)
+      rows.set(
+        file.id,
+        other
+          ? {
+              ...other,
+              version: other.version + '|' + file.version,
+              updatedAt: Math.max(other.updatedAt, file.updatedAt),
+            }
+          : file,
+      )
+    }
+    await assertWorkspace()
+    return [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+  }
+  const titles = sessionTitles({
+    storage,
+    root: path.join(stateRoot, 'session-titles'),
+    scope: sessionScope,
+    location,
+    assertWorkspace,
+    modelWork,
+  })
+  async function list(
+    onIssue = (error) => {
+      throw error
+    },
+  ) {
+    const result = []
+    const labels = await titles.snapshot().catch((error) => {
+      onIssue(error)
+      return new Map()
+    })
+    for (const { id, slot, updatedAt } of await candidates(undefined, onIssue)) {
+      try {
+        let title, legacyLocation
+        if (slot === 'path') {
+          const owner = await legacySession(id)
+          if (!owner?.belongs) continue
+          title = titles.label(labels, owner.birth, owner.title)
+          legacyLocation = owner.oldPreferences
+        } else {
+          const reader = await location(id).read(true)
+          if (!reader) continue
+          title = await withResource(reader, (log) =>
+            titles.label(labels, log.records()[0].digest, conversationTitle(log)),
+          )
+        }
+        result.push({
+          id,
+          updatedAt,
+          ...(title && { title }),
+          ...(legacyLocation && { legacyLocation: true }),
+        })
+      } catch (error) {
+        onIssue(error)
+      }
+    }
+    await assertWorkspace()
+    return result
+  }
+  async function diff(binding) {
+    return (await openGitProposal(workspace, binding)).diff()
+  }
+  /** Inspect the current workspace or proposal using the same rules as the live model, without acquiring a writer.
+   * @param {string} id @param {readonly string[]} [paths] @param {AbortSignal} [signal]
+   * @returns {Promise<import('@ih-neo/project-instructions').GuideChain & {limit:number}>} */
+  async function instructions(id, paths = [], signal = load.signal) {
+    await assertWorkspace()
+    if (
+      !Array.isArray(paths) ||
+      paths.some((p) => typeof p !== 'string' || !p || path.win32.isAbsolute(p) || path.posix.isAbsolute(p))
+    )
+      throw localFailure('INVALID_INSTRUCTION_PATH', '請指定工作區內的相對路徑。')
+    const targets = paths.map((p) => ({
+      path: p === '.' ? '.' : p.replace(/[\\/]$/, ''),
+      directory: p === '.' || /[\\/]$/.test(p),
+    }))
+    try {
+      guideDirectories(targets)
+    } catch {
+      throw localFailure('INVALID_INSTRUCTION_PATH', '請指定工作區內的相對路徑。')
+    }
+    const log = await location(id).read(true)
+    const binding = log && (await withResource(log, (r) => r.header().proposal))
+    const kind = binding ? 'proposal' : 'workspace'
+    if (!guideLimit) return { kind, limit: 0, directories: [], files: [] }
+    const proposal = binding && (await openGitProposal(workspace, binding))
+    const source = await guidanceSource(workspace, info, proposal, guideLimit)(signal)
+    const project = await discoverGuides(source, targets, { signal, maxBytes: guideLimit })
+    const chain = await withUserInstructions(project, guideLimit, signal)
+    await assertWorkspace()
+    return { ...chain, limit: guideLimit }
+  }
+  async function openUsageOverview(signal = load.signal) {
+    const labels = await titles.snapshot().catch(() => new Map())
+    const sources = [],
+      at = new Date().toISOString(),
+      zone = usageTimeZone()
+    let issues = 0
+    for (const { id, slot } of await candidates(signal, () => {
+      issues++
+    })) {
+      signal.throwIfAborted()
+      let identity
+      try {
+        if (slot === 'path') {
+          identity = await legacySession(id)
+          if (!identity?.belongs) continue
+          identity = { ...identity, title: titles.label(labels, identity.birth, identity.title) }
+        } else {
+          const log = await location(id).read(true)
+          if (!log) continue
+          identity = await withResource(log, (reader) => ({
+            birth: reader.records()[0]?.digest,
+            title: titles.label(labels, reader.records()[0].digest, conversationTitle(reader)),
+          }))
+        }
+        const ledger = modelUsageStore(storage, usageRoot, id, identity.birth)
+        sources.push(
+          await readUsageSource({
+            ledger,
+            jobs: jobReader,
+            id,
+            birth: identity.birth,
+            title: identity.title,
+            signal,
+          }),
+        )
+      } catch {
+        signal.throwIfAborted()
+        issues++
+        if (identity)
+          sources.push({ sessionId: id, title: identity.title, rows: [], issue: 'MODEL_USAGE_UNAVAILABLE' })
+      }
+    }
+    signal.throwIfAborted()
+    const priceList = await prices.read().catch(() => null)
+    const view = await createUsageView({ sources, issues, priceList, at, signal, zone })
+    return async (query) => {
+      signal.throwIfAborted()
+      await assertWorkspace()
+      signal.throwIfAborted()
+      return query === undefined ? view.statistics(signal) : view.select(query, signal)
+    }
+  }
+  async function usageStatistics(signal = load.signal) {
+    const read = await openUsageOverview(signal)
+    return read()
+  }
+  async function fileSource(sessionId, propose, observed) {
+    await assertWorkspace()
+    const reader = !observed && (await location(sessionId).read(true))
+    const header = observed || (reader && (await withResource(reader, (log) => log.header())))
+    if (header || !propose) return { binding: header?.proposal }
+    const current = await stat(workspace, { bigint: true })
+    if (current.ino !== info.ino || current.dev !== info.dev)
+      throw localFailure('WORKSPACE_CHANGED', 'The workspace directory changed before file discovery.')
+    return { initial: true }
+  }
+  async function projectOwner(id) {
+    const reader = await location(id).read(true)
+    if (!reader) return
+    return withResource(reader, async (log) => {
+      const binding = log.header().proposal
+      return (
+        binding && { birth: log.records()[0].digest, proposal: await openGitProposal(workspace, binding) }
+      )
+    })
+  }
+  const withProposal = operatorProposal(workspace, location, assertWorkspace)
+  const runtimeSelection = projectTestRuntime(
+    storage,
+    path.join(stateRoot, 'test-runtime'),
+    workspace,
+    sessionScope,
+    assertWorkspace,
+  )
+  const commands = projectCommands({
+    storage,
+    workspace,
+    scope: sessionScope,
+    root: path.join(stateRoot, 'project-commands', sessionScope),
+    runtime: runtimeSelection,
+    owner: projectOwner,
+    assertWorkspace,
+  })
+  const testWorkflow = projectTests({
+    storage,
+    workspace,
+    scope: sessionScope,
+    assertWorkspace,
+    root: path.join(stateRoot, 'project-tests', workspaceKey, directoryId),
+    cacheRoot: process.env.IH_NEO_TEST_CACHE_DIR,
+    runtime: runtimeSelection,
+    owner: projectOwner,
+  })
+  const renames = renameWork({
+    storage,
+    workspace,
+    root: path.join(stateRoot, 'rename-previews', workspaceKey, directoryId),
+    assertWorkspace,
+    async withOwner(id, signal, task) {
+      signal.throwIfAborted()
+      await assertWorkspace()
+      const reader = await location(id).read(true)
+      if (!reader) throw localFailure('RENAME_PROPOSAL_REQUIRED', '請先開啟已有 Git 提案的會話。')
+      return withResource(reader, async (log) => {
+        const binding = log.header().proposal
+        if (!binding)
+          throw localFailure('RENAME_PROPOSAL_REQUIRED', '本操作需要 Git 提案。實體工作區檔案會保留原狀。')
+        const birth = log.records()[0].digest
+        const tag = hash(JSON.stringify([sessionScope, birth, binding.ref, binding.base]))
+        return task({ birth, tag, proposal: await openGitProposal(workspace, binding) })
+      })
+    },
+  })
+  const related = relatedWork({
+    storage,
+    root: path.join(stateRoot, 'related-code', workspaceKey, directoryId),
+    identity: { workspace, dev: info.dev, ino: info.ino },
+    assertWorkspace,
+    async owner(id, q, signal, initialProposal) {
+      signal.throwIfAborted()
+      await assertWorkspace()
+      const log = await location(id).read(true)
+      const own = log
+        ? await withResource(log, (r) => ({ birth: r.records()[0].digest, binding: r.header().proposal }))
+        : { birth: navigationBirth(id) }
+      if (own.binding) {
+        const p = await openGitProposal(workspace, own.binding)
+        return { ...own, revision: q.revision ?? (await p.status()).revision }
+      }
+      if (!log && (q.revision || initialProposal))
+        return { ...own, initial: true, revision: q.revision ?? (await newProposalBinding(workspace)).base }
+      return own
+    },
+  })
+  const listReferenceProjects = projectConfigBrowser()
+  const references = referenceWork({
+    storage,
+    root: path.join(stateRoot, 'reference-pages', workspaceKey, directoryId),
+    workspace,
+    services,
+    assertWorkspace,
+  })
+  const forks = workspaceForks({
+    storage,
+    storageRoot,
+    location,
+    images,
+    assertWorkspace,
+    writers,
+    scope: sessionScope,
+    workspace: workKey,
+    directoryId,
+  })
+  return Object.freeze({
+    workspace,
+    webSearchEndpoint: searchService?.endpoint,
+    titles,
+    forks,
+    goalRuns,
+    prices,
+    reviewerSettings: reviewerSettings(
+      storage,
+      path.join(stateRoot, 'approval-reviewers', workspaceKey),
+      directoryId,
+      assertWorkspace,
+    ),
+    extensions,
+    market: extensionMarket(
+      storage,
+      path.join(stateRoot, 'extension-market', workspaceKey, directoryId),
+      directoryId,
+      assertWorkspace,
+      load.signal,
+    ),
+    automations: automationStore(
+      storage,
+      path.join(stateRoot, 'automations', workspaceKey),
+      directoryId,
+      assertWorkspace,
+    ),
+    providerSettings: providerSettings(load),
+    questionWait,
+    modelWork,
+    teams: modelWork.teams,
+    services,
+    notes,
+    commands: Object.freeze({
+      present: commands.present,
+      listPlugins: commands.listPlugins,
+      revokePlugin: commands.revokePlugin,
+      /** @param {string} id @param {{revision:string,entry:string,timeoutMs?:number}} query @param {string} digest @param {AbortSignal} [signal] @param {string} [node] */
+      approvePlugin: (id, query, digest, signal = load.signal, node) =>
+        commands.approvePlugin(id, query, digest, signal, node),
+      /** @param {string} id @param {{revision:string,timeoutMs?:number}&({entry:string}|{command:string,interactive?:boolean})} query @param {AbortSignal} [signal] @param {string} [node] */
+      preview: (id, query, signal = load.signal, node) => commands.preview(id, query, signal, node),
+      /** @param {string} id @param {{revision:string,timeoutMs?:number,operationId:string,digest:string}&({entry:string}|{command:string,interactive?:boolean})} request @param {ReturnType<typeof backgroundJobs>} jobs @param {AbortSignal} [signal] @param {string} [node] */
+      start: (id, request, jobs, signal = load.signal, node) =>
+        commands.start(id, request, jobs, signal, node),
+      /** @param {string} id @param {{jobId:string,runId:string,requestId:string,text:string,eof:boolean}} input @param {ReturnType<typeof backgroundJobs>} jobs @param {AbortSignal} [signal] */
+      write: (id, input, jobs, signal = load.signal) => commands.write(id, input, jobs, signal),
+      /** @param {string} id @param {{id:string,stream:'stdout'|'stderr',offset?:number,limitBytes?:number}} args @param {ReturnType<typeof backgroundJobs>} jobs @param {AbortSignal} [signal] */
+      page: (id, args, jobs, signal = load.signal) => commands.page(id, args, jobs, signal),
+    }),
+    projectTests: Object.freeze({
+      /** @param {string} id @param {{revision?:string,packageDir?:string,search?:string,cursor?:string,view?:'packages'}} [args] @param {AbortSignal} [signal] @param {string} [node] */
+      list: (id, args = {}, signal = load.signal, node) => testWorkflow.list(id, args, signal, node),
+      /**
+       * @param {string} id
+       * @param {{operationId:string,revision:string,packageDir:string,installRoot?:string,script?:string,dependencyId?:string,timeoutMs?:number,runtimeKey?:string}} intent
+       * @param {ReturnType<typeof createWorkspaceJobs>} jobs
+       * @param {AbortSignal} [signal]
+       * @param {{node?:string,prepare?:boolean,distribution?:string}} [options]
+       */
+      start(id, intent, jobs, signal = load.signal, options = {}) {
+        if (Object.keys(options).some((k) => !['node', 'prepare', 'distribution'].includes(k)))
+          throw localFailure('INVALID_PROJECT_TEST', '人員啟動的測試不可指定模型回合。')
+        return testWorkflow.start(id, intent, jobs, signal, {
+          node: options.node,
+          prepare: options.prepare,
+          distribution: options.distribution,
+        })
+      },
+      /** @param {string} id @param {{revision:string,packageDir:string,dependencyId:string}} query @param {AbortSignal} [signal] */
+      evict: (id, query, signal = load.signal) => testWorkflow.evict(id, query, signal),
+      runtime: Object.freeze({
+        status: testWorkflow.runtime.status,
+        /** @param {{revision:number,node?:string,distribution?:string}} options @param {AbortSignal} [signal] */
+        check: (options, signal = load.signal) =>
+          testWorkflow.runtime.check(signal, {
+            revision: options.revision,
+            node: options.node,
+            distribution: options.distribution ?? (process.env.IH_NEO_WSL_DISTRO || 'Ubuntu'),
+          }),
+        /** @param {string|null} file @param {number} revision @param {AbortSignal} [signal] */
+        set: (file, revision, signal = load.signal) => testWorkflow.runtime.set(file, revision, signal),
+      }),
+    }),
+    relatedCode: Object.freeze({
+      start: (id, op, q, jobs, signal = load.signal, initialProposal = false) =>
+        related.start(id, op, q, jobs, signal, undefined, initialProposal),
+      page: (id, q, jobs, signal = load.signal) => related.page(id, q, jobs, signal),
+    }),
+    renames: Object.freeze({
+      start: (id, op, q, jobs, signal = load.signal) => renames.start(id, op, q, jobs, signal),
+      page: (id, q, jobs, signal = load.signal) => renames.page(id, q, jobs, signal),
+      approval: (id, q, jobs, signal = load.signal) => renames.approval(id, q, jobs, signal),
+      apply: (id, q, jobs, signal = load.signal) => renames.apply(id, q, jobs, signal),
+      observe: (id, q, jobs, signal = load.signal) => renames.observe(id, q, jobs, signal),
+    }),
+    references: {
+      async rescope(id, intent, jobs, signal = load.signal) {
+        await assertWorkspace()
+        signal.throwIfAborted()
+        if (
+          !intent ||
+          Object.keys(intent).some((k) => !['id', 'project', 'operationId'].includes(k)) ||
+          typeof intent.project !== 'string' ||
+          !intent.project
+        )
+          throw localFailure('INVALID_REFERENCE_QUERY', '請選擇原查詢與新的專案設定。')
+        const previous = await jobs.get(id, intent.id)
+        const l = await location(id).read(true),
+          owner =
+            l &&
+            (await withResource(l, (log) => ({
+              birth: log.records()[0].digest,
+              binding: log.header().proposal,
+            })))
+        if (
+          previous?.kind !== 'find_references' ||
+          previous.status !== 'completed' ||
+          previous.sourceKind !== 'proposal' ||
+          !owner?.binding ||
+          owner.birth !== previous.birth
+        )
+          throw localFailure('REFERENCE_JOB_UNAVAILABLE', '無法在目前會話重開這份查詢。')
+        const { query, revision } = previous.result
+        return references.start(
+          {
+            sessionId: id,
+            birth: owner.birth,
+            proposal: await openGitProposal(workspace, owner.binding),
+            jobs,
+            operationId: intent.operationId,
+            previousReference: previous.id,
+          },
+          {
+            path: query.path,
+            version: query.version,
+            offset: query.offset,
+            includeDeclaration: query.includeDeclaration,
+            revision,
+            project: intent.project,
+          },
+          signal,
+        )
+      },
+      async projects(id, args, signal = load.signal) {
+        await assertWorkspace()
+        const reader = await location(id).read(true)
+        const owner =
+          reader &&
+          (await withResource(reader, (log) => ({
+            binding: log.header().proposal,
+            birth: log.records()[0].digest,
+          })))
+        if (!owner?.binding) throw localFailure('NO_PROPOSAL', '請選擇已建立的 Git 提案會話。')
+        const result = await listReferenceProjects(
+          await openGitProposal(workspace, owner.binding),
+          owner.birth,
+          args,
+          signal,
+        )
+        await assertWorkspace()
+        const again = await location(id).read(true)
+        if (!again || !(await withResource(again, (log) => log.records()[0].digest === owner.birth)))
+          throw localFailure('REFERENCE_JOB_UNAVAILABLE', '原會話已變更。')
+        signal.throwIfAborted()
+        return result
+      },
+      async start(id, operationId, query, jobs, signal = load.signal) {
+        const reader = await location(id).read(true)
+        const owner =
+          reader &&
+          (await withResource(reader, (log) => ({
+            binding: log.header().proposal,
+            birth: log.records()[0].digest,
+          })))
+        if (query?.revision !== undefined && !owner?.binding)
+          throw localFailure('NO_PROPOSAL', '這個會話尚未建立 Git 提案。')
+        const proposal = query?.revision !== undefined && (await openGitProposal(workspace, owner.binding))
+        return references.start(
+          { sessionId: id, birth: owner?.birth ?? navigationBirth(id), operationId, proposal, jobs },
+          query,
+          signal,
+        )
+      },
+      page: (id, query, jobs, signal = load.signal) =>
+        references.page({ sessionId: id, jobs }, query, signal),
+    },
+    async goal(id, command, createOptions) {
+      const loc = location(id, createOptions)
+      let reader = await loc.read(!command || command?.type === 'create')
+      if (!reader && command?.type === 'create') {
+        if (
+          command.actor !== 'user' ||
+          command.expected !== null ||
+          !command.objective?.trim() ||
+          !command.commandId
+        )
+          throw localFailure('INVALID_GOAL_COMMAND', '請明確建立會話目標。')
+        try {
+          await withResource(await loc.writer(false), (l) => loc.check(l.header()))
+        } catch (e) {
+          if (!(e instanceof storage.CommitLogConflictError)) throw e
+        }
+        reader = await loc.read()
+      }
+      if (!reader) return null
+      return withResource(reader, (log) =>
+        command ? goalFor(id, log).edit(command) : goalFor(id, log).read(),
+      )
+    },
+    async typecheck(id, options = {}, signal = load.signal) {
+      const reader = await location(id).read()
+      const binding = await withResource(reader, (r) => r.header().proposal)
+      if (!binding) throw localFailure('NO_PROPOSAL', '這個會話沒有 Git 提案。')
+      const proposal = await openGitProposal(workspace, binding)
+      const revision = options.revision ?? (await proposal.status()).revision
+      const result = await typeCheckTool(proposal, workspace).execute(
+        { revision, ...(options.project !== undefined && { project: options.project }) },
+        { signal },
+      )
+      try {
+        return JSON.parse(result.content)
+      } catch {
+        throw localFailure(result.errorCode ?? 'TYPECHECK_UNCONFIRMED', result.content)
+      }
+    },
+    async skills(id) {
+      const log = await location(id).read(true)
+      const binding = log && (await withResource(log, (r) => r.header().proposal))
+      const proposal = binding && (await openGitProposal(workspace, binding))
+      return skillBrowser({ workspace, identity: info, root: sessionScope, proposal, assertWorkspace })
+    },
+    directoryId,
+    sessionScope,
+    storageId: hash(path.dirname(statePath)),
+    cacheComparison: Object.freeze({
+      status: comparisons.status,
+      configure: (command, signal = load.signal) => comparisons.edit(command, signal),
+    }),
+    autoSummary: modelWork.auto,
+    openRecordedTurnEvidence: (id, receipt, signal = load.signal) =>
+      openRecordedEvidence(location(id), receipt, signal),
+    async recordedTurnEvidence(id, receipt, query, signal = load.signal) {
+      const page = await openRecordedEvidence(location(id), receipt, signal)
+      return page ? page(query, signal) : missingTurnEvidence
+    },
+    async inputMeterReading(id, args = {}) {
+      const reader = await location(id).read(true)
+      if (!reader) return null
+      return withResource(reader, async (log) => {
+        const records = readTextJournal(log),
+          inputId = args.inputId ?? records.findLast((x) => x.fact.type === 'turn/start')?.fact.inputId
+        if (
+          typeof inputId !== 'string' ||
+          !records.some((x) => x.fact.type === 'input/admitted' && x.fact.inputId === inputId)
+        )
+          return null
+        const rows = await location(id).display(log, [inputId]),
+          last = rows
+            .filter((r) => args.step === undefined || r.step === args.step)
+            .filter((r) => args.contextRetry === undefined || (r.contextRetry ?? 0) === args.contextRetry)
+            .at(-1)
+        if (!last) return null
+        const { text, ...numbers } = last
+        return numbers
+      })
+    },
+    close: async () =>
+      withResource(
+        {
+          close: async () => {
+            relations.dispose()
+            await modelWork.auto.close()
+            await ownedAutoJobs?.close()
+            return withResource(inputMeter, () =>
+              withResource(load, () =>
+                withResource(related, () =>
+                  withResource(comparisons, () =>
+                    withResource(goalRuns, () => withResource(services, () => forks.close())),
+                  ),
+                ),
+              ),
+            )
+          },
+        },
+        () => modelWork.teams.close(),
+      ),
+    root: pathRoot,
+    load,
+    images,
+    inspectImages: (payloads, signal) => inspectInputImages(load, payloads, signal),
+    /** @param {string} id @param {import('./session-diagnostics.mjs').DiagnosticOptions} [options] @param {()=>import('./session-diagnostics.mjs').DiagnosticOwner|undefined} [observeLocalOwner] @returns {Promise<import('@ih-neo/session-diagnostics').SessionDiagnosticsReport>} */
+    diagnostics(id, options = {}, observeLocalOwner) {
+      return takeSessionDiagnostics(
+        id,
+        options,
+        {
+          authorize: async () => {
+            safeSessionId(id)
+            await assertWorkspace()
+          },
+          read: (signal) => diagnosticGeneration(id, signal, options.birth),
+          check: (header) => location(id).check(header),
+        },
+        observeLocalOwner,
+      )
+    },
+    location,
+    candidates,
+    usageStatistics,
+    openUsageOverview,
+    async usageRequests(id, query = {}, signal = load.signal) {
+      await assertWorkspace()
+      const loc = location(id)
+      return withResource(await loc.read(), async (log) => {
+        const birth = log.records()[0].digest
+        const page = await sessionUsagePage(
+          {
+            ledger: modelUsageStore(storage, usageRoot, id, birth),
+            readPrices: prices.read,
+            jobs: jobReader,
+            scope: sessionScope,
+            id,
+            birth,
+            signal,
+          },
+          query,
+        )
+        await assertWorkspace()
+        signal.throwIfAborted()
+        return page
+      })
+    },
+    instructions,
+    sourceVersion,
+    relations,
+    outputs,
+    list,
+    diff,
+    async review(binding, request, signal) {
+      await assertWorkspace()
+      if (binding) return (await openGitProposal(workspace, binding)).review(request, signal)
+      try {
+        return await stagedWorkspaceDiff(workspace, request, signal)
+      } catch (e) {
+        if (e.code === 'GIT_REPOSITORY_REQUIRED') return { source: 'index', files: [], noRepository: true }
+        throw e
+      }
+    },
+    async fileViewSourceKind(sessionId, propose, observed) {
+      const { binding, initial } = await fileSource(sessionId, propose, observed)
+      return binding || initial ? 'proposal' : 'workspace'
+    },
+    async previewFile(sessionId, propose, observed, args, signal) {
+      signal.throwIfAborted()
+      const { binding, initial } = await fileSource(sessionId, propose, observed)
+      signal.throwIfAborted()
+      if (initial) return { source: 'proposal', ...(await initialProposalFilePage(workspace, args, signal)) }
+      if (binding) {
+        const proposal = await openGitProposal(workspace, binding)
+        if (args.version && args.revision)
+          return { source: 'proposal', ...(await proposal.readRecordedFilePage(args, signal)) }
+        return { source: 'proposal', ...(await proposal.readFilePage(args, signal)) }
+      }
+      const readPage = await workspaceFileReader(workspace, info)
+      return { source: 'workspace', ...(await readPage(args, signal)) }
+    },
+    async previewRecordedFile(binding, args, signal) {
+      await assertWorkspace()
+      signal.throwIfAborted()
+      if (binding) {
+        const proposal = await openGitProposal(workspace, binding)
+        return { source: 'proposal', ...(await proposal.readRecordedFilePage(args, signal)) }
+      }
+      const read = await workspaceFileReader(workspace, info)
+      return { source: 'workspace', ...(await read(args, signal)) }
+    },
+    async filePickerIndex(sessionId, propose, signal, observed) {
+      signal.throwIfAborted()
+      const { binding, initial } = await fileSource(sessionId, propose, observed)
+      if (initial) return indexFileNames(await initialProposalFileNames(workspace, signal), signal)
+      signal.throwIfAborted()
+      return files(binding && (await openGitProposal(workspace, binding)), signal)
+    },
+    async searchText(sessionId, propose, observed, args, signal, progress, revision) {
+      const source = await fileSource(sessionId, propose, observed)
+      if (
+        revision !== undefined &&
+        (!source.binding || typeof revision !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(revision))
+      )
+        throw localFailure('SEARCH_REVISION_UNAVAILABLE', '搜尋指定提交需要同一份已建立的 Git 提案。')
+      return search({ ...source, ...(revision && { revision }) }, args, signal, progress)
+    },
+    rewind: proposalRewind(withProposal),
+    turnChanges: turnChanges(withProposal),
+    presets: sessionPresets({ location, extensions, load, sessionScope }),
+    workflow: workflows({
+      location,
+      root: path.join(stateRoot, 'workflows', workspaceKey, directoryId),
+      storage,
+      load,
+      assertWorkspace,
+    }),
+    coding: codingReview(
+      workspace,
+      withProposal,
+      (jobs) => workspaceJobReaders.has(jobs),
+      modelWork.teams.mayApply,
+    ),
+    deliveries: workspaceDeliveries({
+      storage,
+      root: path.join(pathRoot, '.deliveries', directoryId),
+      directoryId,
+      async source(sessionId) {
+        const loc = location(sessionId)
+        const binding = await withResource(await loc.read(), (log) => log.header().proposal)
+        if (!binding) throw localFailure('NO_PROPOSAL', '請選擇已建立的 Git 提案會話。')
+        return openGitProposal(workspace, binding)
+      },
+    }),
+    backgroundJobs,
+  })
+}
+
+export function checkInputSelection(input, text, selection, images, approval) {
+  if (
+    input &&
+    (input.text !== text ||
+      !sameImages(input.images, images) ||
+      (approval !== undefined && (input.approval ?? 'scoped') !== approval) ||
+      (input.binding &&
+        selection &&
+        (input.binding.profile !== selection.profile ||
+          (selection.model !== undefined && input.binding.model !== selection.model) ||
+          input.binding.reasoningEffort !== selection.reasoningEffort)))
+  )
+    throw localFailure(
+      'INPUT_ID_CONFLICT',
+      'INPUT_ID_CONFLICT: this input ID already belongs to another prompt or model selection.',
+    )
+  return input
+}
+
+export function submittedInput(log, inputId, text, selection, images, approval) {
+  return checkInputSelection(findTextJournalInput(log, inputId), text, selection, images, approval)
+}
+
+export async function proposalStatus(workspace, binding, proposal) {
+  if (!binding) return
+  try {
+    return await (proposal ?? (await openGitProposal(workspace, binding))).status()
+  } catch (cause) {
+    return { base: binding.base, ref: binding.ref, code: cause?.code ?? 'PROPOSAL_STATUS_UNAVAILABLE' }
+  }
+}

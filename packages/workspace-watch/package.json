@@ -1,0 +1,26 @@
+{
+  "name": "@ih-neo/workspace-watch",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Scoped, event-driven invalidation for explicitly watched workspace paths.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "types": "./src/index.d.mts",
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7"
+  }
+}

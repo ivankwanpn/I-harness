@@ -1,0 +1,41 @@
+{
+  "name": "@ih-neo/proposal-verifier",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Run isolated Node tests against a captured Git proposal.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "src/*.mjs",
+    "src/*.py",
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "devDependencies": {
+    "@ih-neo/git-workspace": "workspace:*",
+    "vitest": "3.2.7",
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.mts",
+        "default": "./src/index.mjs"
+      }
+    },
+    "types": "./dist/index.d.mts"
+  },
+  "dependencies": {
+    "@ih-neo/contracts": "workspace:*"
+  }
+}

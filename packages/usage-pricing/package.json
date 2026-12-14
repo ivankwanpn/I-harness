@@ -1,0 +1,44 @@
+{
+  "name": "@ih-neo/usage-pricing",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Estimate token costs from recorded provider attempts and an explicit price catalog.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./public-tariffs": "./src/public-tariffs.ts"
+  },
+  "files": [
+    "dist",
+    "PUBLIC-TARIFFS.md"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "./public-tariffs": {
+        "types": "./dist/public-tariffs.d.ts",
+        "default": "./dist/public-tariffs.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "dependencies": {
+    "@ih-neo/model-usage": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

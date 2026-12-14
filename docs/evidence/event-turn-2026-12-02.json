@@ -1,0 +1,153 @@
+{
+  "date": "2026-12-02",
+  "node": "24.22.3",
+  "coreRuntimeDependencies": [],
+  "coldReplayTest": {
+    "turns": 10000,
+    "records": 30000,
+    "initialJournalReads": 1,
+    "historicalModelCalls": 0
+  },
+  "idleClockTest": {
+    "virtualMinutes": 60,
+    "additionalJournalReads": 0,
+    "additionalModelCalls": 0,
+    "schedulerTimers": 0
+  },
+  "receipts": [
+    {
+      "run": "qualified-neo",
+      "exit": 0,
+      "passed": 46,
+      "sha256": "815f05cfbe03aca8fa0f477a90bb01e96d61ad41631fcf4383911203e07f5983"
+    },
+    {
+      "run": "qualified-core",
+      "exit": 0,
+      "passed": 19,
+      "sha256": "b3e97481d4bdb515fed243045776dd1c8d971d9b60e3541c5043db435563205a"
+    },
+    {
+      "run": "qualified-model",
+      "exit": 0,
+      "passed": 11,
+      "sha256": "e995de23631f35624245fb4899282648fc14530965064975be4d0d5e20128c35"
+    },
+    {
+      "run": "qualified-jsonl-v016",
+      "exit": 0,
+      "passed": 1,
+      "sha256": "0937b0a3c5b16b0d65a9c1e25b53813b34f4d605b01d6984cb550432913cc5e9"
+    },
+    {
+      "run": "qualified-typecheck",
+      "exit": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "run": "qualified-boundaries",
+      "exit": 0,
+      "sha256": "af4bc6d0609045ac509487881ad823c39d0e2e8d776451fbd8c15609cb1664b4"
+    },
+    {
+      "run": "ih-commit-log",
+      "exit": 0,
+      "passed": 74,
+      "sha256": "ae074eb8c9fd7ec34b21f6c6195890fef3eeebded8a87d06c888c4e1d8edbd43"
+    }
+  ],
+  "physicalRuns": [
+    {
+      "subject": "installed-0.1.18-rc5",
+      "sqliteDisabled": true,
+      "providerCalls": [
+        "chat",
+        "messages"
+      ],
+      "recoveryCalls": [
+        "chat"
+      ],
+      "liveOrder": [
+        [
+          "input/admitted",
+          "turn/start",
+          "assistant/chunk",
+          "turn/end"
+        ],
+        [
+          "input/admitted",
+          "turn/start",
+          "assistant/chunk",
+          "turn/end"
+        ]
+      ],
+      "journalCalls": [
+        {
+          "reads": 1,
+          "appends": 3
+        },
+        {
+          "reads": 1,
+          "appends": 3
+        }
+      ],
+      "committedTurns": 2,
+      "coldProcessReplay": true,
+      "tornTailReadPreserved": true,
+      "writerRecoveredPrefix": true,
+      "completeCorruptionRejected": true,
+      "partialEndWasNotCommitted": true,
+      "secondWriterRefused": true,
+      "abruptChildExit": 23,
+      "interruptedTurn": "started",
+      "sampleBytes": 2239,
+      "sampleSha256": "3edc0388522d47d2b0355a1d7cbaf9b4433465d96bfa16db139c544424a222d5"
+    },
+    {
+      "subject": "github-v0.1.16",
+      "sqliteDisabled": true,
+      "providerCalls": [
+        "chat",
+        "messages"
+      ],
+      "recoveryCalls": [
+        "chat"
+      ],
+      "liveOrder": [
+        [
+          "input/admitted",
+          "turn/start",
+          "assistant/chunk",
+          "turn/end"
+        ],
+        [
+          "input/admitted",
+          "turn/start",
+          "assistant/chunk",
+          "turn/end"
+        ]
+      ],
+      "journalCalls": [
+        {
+          "reads": 1,
+          "appends": 3
+        },
+        {
+          "reads": 1,
+          "appends": 3
+        }
+      ],
+      "committedTurns": 2,
+      "coldProcessReplay": true,
+      "tornTailReadPreserved": true,
+      "writerRecoveredPrefix": true,
+      "completeCorruptionRejected": true,
+      "partialEndWasNotCommitted": true,
+      "secondWriterRefused": true,
+      "abruptChildExit": 23,
+      "interruptedTurn": "started",
+      "sampleBytes": 2239,
+      "sampleSha256": "b98e24fe0f493622ee87d70698a83346ba80a4adf927634ca9808cda02025d8b"
+    }
+  ]
+}

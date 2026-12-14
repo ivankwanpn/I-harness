@@ -1,23 +1,31 @@
 {
-  "name": "@i-harness/code-mode",
-  "version": "0.1.0",
+  "name": "@ih-neo/code-mode",
+  "version": "0.1.0-dev.0",
   "private": true,
+  "description": "Plan and run named, individually authorized read-only tool calls with JSON result references.",
   "type": "module",
+  "engines": { "node": ">=24" },
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+  "files": ["dist"],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
   },
-  "dependencies": {
-    "@i-harness/image-validation": "workspace:*",
-    "@i-harness/core-plugin": "workspace:*",
-    "@i-harness/core-session": "workspace:*",
-    "@i-harness/core-tools": "workspace:*",
-    "@i-harness/llm-seam": "workspace:*",
-    "@i-harness/output-retention": "workspace:*",
-    "quickjs-emscripten": "0.32.0",
-    "@i-harness/context-output": "workspace:*"
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
   }
 }

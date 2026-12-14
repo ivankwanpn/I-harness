@@ -1,9 +1,0 @@
-{
-  "name": "@i-harness/context-output",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "exports": { ".": "./src/index.ts", "./result-page": "./src/result-page.ts" },
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit", "qualify:index-native": "node scripts/qualify-index-native.mjs" },
-  "dependencies": { "@i-harness/core-tools": "workspace:*", "@i-harness/core-session": "workspace:*", "@i-harness/fs-lock": "workspace:*", "@i-harness/settings": "workspace:*" }
-}

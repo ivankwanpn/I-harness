@@ -1,0 +1,201 @@
+// Run the real renderer in a new sandboxed application profile using synthetic loopback models.
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import assert from 'node:assert/strict'
+import { preparePortableProbe } from './portable-probe.mjs'
+import { buildDesktop } from '../apps/desktop/scripts/build.mjs'
+const exec = promisify(execFile),
+  repo = fileURLToPath(new URL('../', import.meta.url))
+const args = process.argv.slice(2)
+const requested = args.at(-1)?.startsWith('--only=') ? args.pop().slice(7) : undefined
+const [output, runtime, portable] = args
+if (!output || !runtime)
+  throw Error(
+    'Usage: node audit/check-workbench-ui.mjs QA_OUTPUT INSTALLED_GATEWAY [PORTABLE_FOLDER] [--only=CASE]',
+  )
+const stage = await fs.mkdtemp(path.join(await fs.realpath(output), 'neo-workbench-ui-')),
+  project = path.join(stage, 'books')
+await fs.mkdir(project)
+const git = (...args) => exec('git', args, { cwd: project, windowsHide: true })
+await git('init', '-q')
+await fs.writeFile(
+  path.join(project, 'README.md'),
+  'Monthly ledger\nApril closes on day 30.\nEnd of the recorded note.\n',
+)
+const testPlugins = !!process.env.IH_NEO_QUALIFY_NODE && (!requested || requested === 'settings')
+if (testPlugins) {
+  const root = path.join(project, 'tools/ledger')
+  await fs.mkdir(path.join(root, '.claude-plugin'), { recursive: true })
+  await fs.mkdir(path.join(root, 'skills/audit/scripts'), { recursive: true })
+  await fs.writeFile(
+    path.join(root, '.claude-plugin/plugin.json'),
+    JSON.stringify({ name: 'ledger-check', version: '1.4.0', skills: './skills' }),
+  )
+  await fs.writeFile(
+    path.join(root, 'skills/audit/SKILL.md'),
+    '---\nname: audit\ndescription: Check dates\n---\nVerify dates.',
+  )
+  await fs.writeFile(path.join(root, 'skills/audit/scripts/check.mjs'), 'console.log("Report complete.")\n')
+}
+await git('add', '.')
+await git(
+  '-c',
+  'user.name=I-Harness QA',
+  '-c',
+  'user.email=qa@invalid.test',
+  'commit',
+  '-qm',
+  'Synthetic monthly ledger',
+)
+const available = [
+    'interaction-native.cjs',
+    'access-native.cjs',
+    'delivery-native.cjs',
+    'draft-recovery-native.cjs',
+    'video-native.cjs',
+    'team-native.cjs',
+    'proposal-team-native.cjs',
+    'role-native.cjs',
+    'delegate-native.cjs',
+    'locale-native.cjs',
+    'settings-native.cjs',
+    'goal-native.cjs',
+    'usage-native.cjs',
+    'usage-profiles-native.cjs',
+    'retry-usage-native.cjs',
+    'request-prices-native.cjs',
+    'cache-continuity-native.cjs',
+    'repeat-native.cjs',
+  ],
+  scripts = path.join(repo, 'audit/workbench-ui')
+const names =
+  requested === undefined ? available : available.filter((name) => name === requested + '-native.cjs')
+if (!names.length) throw Error('Unknown workbench test')
+let clone
+if (portable) {
+  const probe = await preparePortableProbe(portable, stage, 'neo-ui-probe.cjs')
+  clone = probe.root
+  const { app } = probe
+  console.error('Portable test payloads: ' + probe.linked + ' linked, ' + probe.copied + ' copied')
+  await fs.writeFile(
+    path.join(app, 'neo-ui-probe.cjs'),
+    'const kind=process.env.IH_NEO_UI_PROBE; if(!' +
+      JSON.stringify(names) +
+      ".includes(kind))throw Error('Unknown probe');require('./'+kind)",
+    { flag: 'wx' },
+  )
+  for (const f of names)
+    await fs.copyFile(path.join(scripts, f), path.join(app, f), fs.constants.COPYFILE_EXCL)
+}
+await buildDesktop()
+const electron = createRequire(path.join(repo, 'apps/desktop/package.json'))('electron'),
+  report = []
+for (const mode of portable ? ['dev', 'portable'] : ['dev'])
+  for (const file of names) {
+    const folder = await fs.mkdtemp(path.join(stage, mode + '-' + file.split('-')[0] + '-')),
+      cfg = path.join(folder, 'settings'),
+      mixed = file === 'usage-profiles-native.cjs',
+      pricing = file === 'request-prices-native.cjs',
+      continuity = file === 'cache-continuity-native.cjs',
+      delivery = file === 'delivery-native.cjs',
+      conversation = file === 'interaction-native.cjs',
+      sid = {
+        'request-prices-native.cjs': 'price-book',
+        'cache-continuity-native.cjs': 'cache-book',
+        'settings-native.cjs': 'settings-ui',
+        'goal-native.cjs': 'goal-ui',
+        'usage-native.cjs': 'usage-ui',
+        'usage-profiles-native.cjs': 'routes-ui',
+        'retry-usage-native.cjs': 'retry-ui',
+        'repeat-native.cjs': 'repeat-ui',
+        'delivery-native.cjs': 'delivery',
+        'draft-recovery-native.cjs': 'draft-ui',
+        'video-native.cjs': 'movie-ui',
+        'team-native.cjs': 'team-ui',
+        'proposal-team-native.cjs': 'proposal-team-ui',
+        'role-native.cjs': 'role-ui',
+        'delegate-native.cjs': 'delegate-ui',
+        'locale-native.cjs': 'locale-ui',
+        'interaction-native.cjs': 'cards',
+        'access-native.cjs': 'access-ui',
+      }[file]
+    const env = {
+      ...process.env,
+      IH_NEO_QA_MODE: mode,
+      IH_NEO_UI_PROBE: file,
+      IH_NEO_QA_FOLDER: folder,
+      IH_NEO_QA_SOURCE: repo,
+      IH_NEO_HOME: path.join(folder, 'state'),
+      IH_NEO_DESKTOP_HOME: path.join(folder, 'profile'),
+      IH_CONFIG_DIR: cfg,
+      IH_NEO_RUNTIME: mode === 'dev' ? runtime : path.join(folder, 'no-external-runtime'),
+      IH_NEO_NODE: mode === 'dev' ? process.execPath : path.join(folder, 'no-external-node.exe'),
+      IH_NEO_MODEL: '',
+      IH_NEO_PROTOCOL: '',
+      IH_NEO_BASE_URL: '',
+    }
+    delete env.ELECTRON_RUN_AS_NODE
+    const args = [
+      '--workspace',
+      project,
+      '--session',
+      sid,
+      '--ih-profile',
+      mixed ? 'local-a' : delivery ? 'main' : conversation ? 'ledger' : 'control',
+      '--model',
+      file === 'video-native.cjs' ? 'gpt-6.3-astra' : mixed ? 'cedar' : pricing ? 'deepseek-flash' : delivery ? 'qa' : conversation ? 'fixture' : 'book',
+      ...(conversation || delivery || file === 'settings-native.cjs' || file === 'proposal-team-native.cjs' ? ['--propose'] : []),
+      ...(file === 'settings-native.cjs' && testPlugins
+        ? ['--verify-node', process.env.IH_NEO_QUALIFY_NODE]
+        : []),
+    ]
+    const phases = continuity ? ['seed', 'restore', 'inspect'] : ['verified']
+    for (const phase of phases) {
+      if (continuity) env.IH_NEO_QA_PHASE = phase
+      await exec(
+        mode === 'dev' ? electron : path.join(clone, 'I-Harness.exe'),
+        mode === 'dev' ? [path.join(scripts, file), ...args] : args,
+        { env, cwd: folder, windowsHide: true, timeout: 150000, maxBuffer: 8000000 },
+      )
+      const errorFile = path.join(folder, continuity ? phase + '-error.txt' : 'error.txt')
+      const error = await fs.readFile(errorFile, 'utf8').catch((e) => {
+        if (e.code !== 'ENOENT') throw e
+      })
+      assert(!error, errorFile + '\n' + error)
+      const proof = JSON.parse(await fs.readFile(path.join(folder, phase + '.json'), 'utf8'))
+      report.push({ mode, file, folder, phase, proof })
+    }
+  }
+await fs.writeFile(path.join(stage, 'report.json'), JSON.stringify(report, null, 2) + '\n')
+if (portable) {
+  for (const file of names) {
+    const rows = (mode) => report.filter((entry) => entry.mode === mode && entry.file === file)
+    const dev = rows('dev')
+    const packaged = rows('portable')
+    assert(dev.length > 0)
+    assert.deepEqual(dev.map((x) => x.phase), packaged.map((x) => x.phase))
+    if (file === 'delegate-native.cjs') {
+      const { mode: a, packaged: b, ...before } = dev[0].proof.build
+      const { mode: c, packaged: d, ...after } = packaged[0].proof.build
+      assert.deepEqual([a, b, c, d], ['dev', false, 'portable', true])
+      assert(before.source?.commit && before.source.dirty === false)
+      assert.deepEqual(before, after)
+    }
+    if (file === 'settings-native.cjs' && testPlugins) {
+      for (const { proof } of [...dev, ...packaged]) assert(proof.plugin?.removed)
+    }
+    if (['team-native.cjs', 'proposal-team-native.cjs', 'role-native.cjs', 'delegate-native.cjs'].includes(file)) {
+      // The individual probes check the dependency order. Two independent
+      // readers and the parent acknowledgement can race in either build.
+      assert.deepEqual(dev[0].proof.order.toSorted(), packaged[0].proof.order.toSorted(), file + ' operations')
+      for (const field of ['requests', 'sameOriginalJobs', 'revoked', 'integrations', 'preferences']) {
+        if (field in dev[0].proof) assert.deepEqual(dev[0].proof[field], packaged[0].proof[field], file + ' ' + field)
+      }
+    }
+  }
+}
+console.log(stage)

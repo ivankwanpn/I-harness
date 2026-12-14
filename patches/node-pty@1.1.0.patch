@@ -1,0 +1,26 @@
+diff --git a/lib/worker/conoutSocketWorker.js b/lib/worker/conoutSocketWorker.js
+index 0451e2c6b36df6c94a474efdce7d42c2ef2c9388..f3ea37bf1893bdf95f4549a1e2f18787d166de31 100644
+--- a/lib/worker/conoutSocketWorker.js
++++ b/lib/worker/conoutSocketWorker.js
+@@ -11,6 +11,8 @@ var conoutSocket = new net_1.Socket();
+ conoutSocket.setEncoding('utf8');
+ conoutSocket.connect(conoutPipeName, function () {
+     var server = net_1.createServer(function (workerSocket) {
++        // This pipe has one consumer. The connected socket drains normally after the listener closes.
++        server.close();
+         conoutSocket.pipe(workerSocket);
+     });
+     server.listen(conout_1.getWorkerPipeName(conoutPipeName));
+diff --git a/src/worker/conoutSocketWorker.ts b/src/worker/conoutSocketWorker.ts
+index 79a4148dd6a18727c725b4980655643a04981177..5e9d89d76e70f36bea11f3007a761b7ed8e6bdef 100644
+--- a/src/worker/conoutSocketWorker.ts
++++ b/src/worker/conoutSocketWorker.ts
+@@ -12,6 +12,8 @@ const conoutSocket = new Socket();
+ conoutSocket.setEncoding('utf8');
+ conoutSocket.connect(conoutPipeName, () => {
+   const server = createServer(workerSocket => {
++    // This pipe has one consumer. The connected socket drains normally after the listener closes.
++    server.close();
+     conoutSocket.pipe(workerSocket);
+   });
+   server.listen(getWorkerPipeName(conoutPipeName));

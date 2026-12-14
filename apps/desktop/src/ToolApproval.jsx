@@ -1,0 +1,665 @@
+import { uiText } from './ui-language.mjs'
+import { roles } from './team-labels.mjs'
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { RenameWarnings } from './RenameWarnings.jsx'
+import { createPortal } from 'react-dom'
+import { Check, ChevronDown, FileText, Shield, ShieldAlert, ShieldCheck, MessagesSquare } from 'lucide-react'
+import { isApprovalPolicy } from '@ih-neo/core'
+import { listenForegroundEscape } from '../build/retained.mjs'
+import { preferenceKey } from './workspace-preferences.mjs'
+
+const choices = {
+  'ask-changes': {
+    label: '寫入或執行前詢問',
+    description: '可直接讀取，寫入或執行工具前會先詢問你。',
+    Icon: ShieldAlert,
+  },
+  'ask-all': { label: '要求核准', description: '每次工具操作都先請你核准。', Icon: Shield },
+  delegate: {
+    label: '代我核准',
+    description: '由你選定的模型審查工作區操作。需要人工決定時仍會詢問你。',
+    Icon: ShieldCheck,
+  },
+  'full-access': {
+    label: '完整存取權',
+    description: '以目前使用者身分執行本機指令，可直接改動檔案、使用網路，無須逐次確認。',
+    Icon: ShieldAlert,
+  },
+  scoped: {
+    label: '依已授權範圍執行',
+    description: '允許代理直接使用這個會話已授權的工具。',
+    Icon: ShieldCheck,
+  },
+}
+export function useApprovalPolicy(info, id) {
+  const key = info && id && preferenceKey(info.sessionScope, 'approval', id)
+  const [, render] = useState(0)
+  useEffect(() => {
+    const change = (e) => {
+      if (e.key === key || e.key === null) render((n) => n + 1)
+    }
+    window.addEventListener('storage', change)
+    return () => window.removeEventListener('storage', change)
+  }, [key])
+  let policy = 'scoped'
+  if (key) {
+    try {
+      const raw = localStorage.getItem(key)
+      if (raw !== null) policy = isApprovalPolicy(raw) && raw !== 'full-access' ? raw : 'ask-all'
+    } catch {
+      policy = 'ask-all'
+    }
+  }
+  return [
+    policy,
+    (value) => {
+      if (!key || !isApprovalPolicy(value)) throw Error('請選擇有效的核準方式。')
+      // Only the current worker can remember native consent. The last
+      // ordinary preference survives a window close or an offline restart.
+      if (value !== 'full-access') localStorage.setItem(key, value)
+      render((n) => n + 1)
+    },
+  ]
+}
+
+export function ApprovalSelect({ value, choose, disabled, compact = false, fullAccess = false }) {
+  const id = useId()
+  const trigger = useRef(null)
+  const panel = useRef(null)
+  const [initialFocus, open] = useState(null)
+  const visible = Boolean(initialFocus && !disabled)
+  const label = choices[value].label
+  useLayoutEffect(() => {
+    if (!visible) {
+      if (disabled) open(null)
+      return
+    }
+    const anchor = trigger.current
+    const menu = panel.current
+    function position() {
+      const rect = anchor.getBoundingClientRect()
+      if (!rect.width || !rect.height) {
+        open(null)
+        return
+      }
+      const above = rect.top - 20
+      const below = window.innerHeight - rect.bottom - 20
+      const upwards = compact || above >= menu.scrollHeight || above > below
+      menu.style.left = Math.max(12, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 12)) + 'px'
+      menu.style.bottom = upwards ? window.innerHeight - rect.top + 8 + 'px' : 'auto'
+      menu.style.top = upwards ? 'auto' : rect.bottom + 8 + 'px'
+      menu.style.maxHeight = Math.max(0, upwards ? above : below) + 'px'
+    }
+    position()
+    const options = menu.querySelectorAll('[role="menuitemradio"]:not(:disabled)')
+    const selected = menu.querySelector('[aria-checked="true"]')
+    const focused =
+      initialFocus === 'first' ? options[0] : initialFocus === 'last' ? options[options.length - 1] : selected
+    focused?.focus({ preventScroll: true })
+    focused?.scrollIntoView({ block: 'nearest' })
+    const outside = (e) => {
+      if (!anchor.contains(e.target) && !menu.contains(e.target)) open(null)
+    }
+    const closeToAnchor = () => {
+      open(null)
+      anchor.focus({ preventScroll: true })
+    }
+    const escape = listenForegroundEscape(menu, closeToAnchor, undefined, closeToAnchor)
+    const resize = new ResizeObserver(position)
+    resize.observe(anchor)
+    resize.observe(anchor.parentElement)
+    window.addEventListener('resize', position)
+    window.addEventListener('scroll', position, true)
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    return () => {
+      escape()
+      resize.disconnect()
+      window.removeEventListener('resize', position)
+      window.removeEventListener('scroll', position, true)
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+    }
+  }, [visible, initialFocus, compact, disabled])
+  const control = (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        className="composer-approval-trigger"
+        data-full-access={value === 'full-access' || undefined}
+        title={'核準模式 · ' + label}
+        aria-label={'核準模式 · ' + label}
+        aria-haspopup="menu"
+        aria-expanded={visible}
+        aria-controls={visible ? id : undefined}
+        disabled={disabled}
+        onClick={() => open(visible ? null : 'selected')}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+          e.preventDefault()
+          open(e.key === 'ArrowDown' ? 'first' : 'last')
+        }}
+      >
+        <Shield size={15} aria-hidden="true" />
+        <span>{label}</span>
+        <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {visible &&
+        createPortal(
+          <div
+            id={id}
+            ref={panel}
+            role="menu"
+            aria-label="核準模式"
+            className="composer-approval-menu ih-menu-surface"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key))
+                return
+              e.preventDefault()
+              const items = [...e.currentTarget.querySelectorAll('[role="menuitemradio"]:not(:disabled)')]
+              const i = items.indexOf(document.activeElement)
+              const next = { Home: 0, End: items.length - 1, ArrowDown: i + 1, ArrowUp: i - 1 }[e.key]
+              items[(next + items.length) % items.length].focus()
+            }}
+          >
+            <p className="composer-approval-heading">核準模式</p>
+            {Object.entries(choices).map(([mode, { label: name, description, Icon }]) => (
+              <button
+                type="button"
+                key={mode}
+                role="menuitemradio"
+                tabIndex={-1}
+                aria-checked={mode === value}
+                disabled={mode === 'full-access' && !fullAccess}
+                aria-label={name}
+                aria-describedby={id + '-' + mode}
+                className="ih-menu-item composer-approval-option"
+                onClick={() => {
+                  choose(mode)
+                  open(null)
+                  trigger.current?.focus({ preventScroll: true })
+                }}
+              >
+                <Icon size={18} aria-hidden="true" />
+                <span>
+                  <strong>{name}</strong>
+                  <small id={id + '-' + mode}>
+                    {mode === 'full-access' && !fullAccess
+                      ? '此執行主機未提供可驗證的全機存取。'
+                      : description}
+                  </small>
+                </span>
+                {mode === value && <Check size={16} aria-hidden="true" />}
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </>
+  )
+  return compact ? (
+    control
+  ) : (
+    <div className="neo-setting-row">
+      <span>後續訊息的核準模式</span>
+      {control}
+    </div>
+  )
+}
+function RepeatApproval({ busy, choose }) {
+  const [open, set] = useState(false),
+    anchor = useRef(null),
+    panel = useRef(null),
+    id = useId()
+  useLayoutEffect(() => {
+    if (!open) return
+    const a = anchor.current,
+      p = panel.current
+    const position = () => {
+      const r = a.getBoundingClientRect()
+      p.style.left = Math.max(8, Math.min(innerWidth - p.offsetWidth - 8, r.right - p.offsetWidth)) + 'px'
+      const up = r.top >= innerHeight - r.bottom
+      p.style.maxHeight = Math.max(0, (up ? r.top : innerHeight - r.bottom) - 14) + 'px'
+      p.style.top = (up ? r.top - p.offsetHeight - 6 : r.bottom + 6) + 'px'
+    }
+    position()
+    p.querySelector('button')?.focus()
+    const away = (e) => {
+      if (!p.contains(e.target) && !a.contains(e.target)) set(false)
+    }
+    document.addEventListener('pointerdown', away)
+    window.addEventListener('resize', position)
+    window.addEventListener('scroll', position, true)
+    return () => {
+      document.removeEventListener('pointerdown', away)
+      window.removeEventListener('resize', position)
+      window.removeEventListener('scroll', position, true)
+    }
+  }, [open])
+  return (
+    <>
+      <button
+        ref={anchor}
+        type="button"
+        className="neo-repeat-trigger"
+        aria-label="更多允許選項"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-controls={open ? id : undefined}
+        disabled={busy}
+        onClick={() => set((v) => !v)}
+      >
+        <ChevronDown size={14} />
+      </button>
+      {open &&
+        createPortal(
+          <div
+            role="menu"
+            aria-label="允許範圍"
+            ref={panel}
+            id={id}
+            className="ih-menu-surface neo-permission-options"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                set(false)
+                aFocus()
+              } else if (e.key === 'Tab') {
+                set(false)
+                aFocus()
+              } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) {
+                e.preventDefault()
+                const items = [...panel.current.querySelectorAll('button')],
+                  i = items.indexOf(document.activeElement)
+                items[
+                  e.key === 'Home'
+                    ? 0
+                    : e.key === 'End'
+                      ? items.length - 1
+                      : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+                ]?.focus()
+              }
+            }}
+          >
+            <small>限本視窗、同一會話與相同請求</small>
+            <button
+              type="button"
+              role="menuitem"
+              className="ih-menu-item"
+              onClick={() => {
+                set(false)
+                choose('session')
+              }}
+            >
+              <MessagesSquare size={15} aria-hidden="true" />
+              此會話持續允許相同操作
+            </button>
+            <small>可在「設定 → 執行權限」撤回。</small>
+          </div>,
+          document.body,
+        )}
+    </>
+  )
+  function aFocus() {
+    anchor.current?.focus()
+  }
+}
+export function ApprovalRequest({ item, project, decide, openPreview }) {
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState('')
+  const inFlight = useRef(false)
+  const respond = async (decision, repeat = 'once') => {
+    if (inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await decide(item.token, decision, repeat)
+    } catch (e) {
+      inFlight.current = false
+      setError(e.message)
+      setBusy(false)
+    }
+  }
+  let args = {}
+  try {
+    args = JSON.parse(item.argumentsJson)
+  } catch {}
+  const work = item.source.modelWork,
+    service = item.source.service,
+    files = work?.files?.map((f) => f.path) ?? []
+  const changed =
+    typeof args.input === 'string'
+      ? [...args.input.matchAll(/^\*\*\* (?:Add|Update|Delete|Move to) File: (.+)$/gm)].map((m) => m[1])
+      : []
+  const targets = files.length
+    ? files
+    : changed.length
+      ? changed
+      : typeof args.path === 'string'
+        ? [args.path]
+        : []
+  const known = {
+    decide_role_model:
+      args.decision === 'keep' ? '允許主代理保留目前工作嗎？' : '允許主代理在確認停止後改派這項工作嗎？',
+    apply_patch: '允許修改這份 Git 提案嗎？',
+    apply_symbol_rename: '允許套用這份符號重新命名預覽嗎？',
+    start_tests: '允許執行提案的測試嗎？',
+    start_project_tests: '允許以選定依賴執行專案測試嗎？',
+    start_project_command: '允許執行隔離的專案指令嗎？',
+    start_project_shell: '允許執行這條隔離指令嗎？',
+    write_project_input: '允許把這筆輸入送進原程序嗎？',
+    read_official_docs: '允許讀取這篇公開文件嗎？',
+    list_mcp_resources: '允許列出這個服務的資源嗎？',
+    read_mcp_resource: '允許把所選資源交給模型嗎？',
+    start_typecheck: '允許執行型別檢查嗎？',
+  }
+  const brief = work?.kind === 'review' && typeof args.brief === 'string' ? args.brief : null
+  const heading =
+    work?.kind === 'team'
+      ? '允許這次唯讀分工嗎？'
+      : work?.kind === 'review'
+        ? '允許把所選內容交給模型審閱嗎？'
+        : work?.kind === 'summary'
+          ? '允許把這段對話交給模型摘要嗎？'
+          : service && item.tool === 'start_mcp_call'
+            ? '允許呼叫 ' + service.label + ' 的工具嗎？'
+            : (known[item.tool] ??
+              { read: '允許這次讀取嗎？', write: '允許這次寫入嗎？', execute: '允許執行這項操作嗎？' }[
+                item.effect
+              ] ??
+              '允許這次工具操作嗎？')
+  const title = useId()
+  return (
+    <section className="neo-approval-request" aria-label="待核準操作" aria-describedby={title}>
+      <header className="neo-permission-heading">
+        <span className="neo-permission-icon">
+          <ShieldAlert size={18} aria-hidden="true" />
+        </span>
+        <div>
+          <small>需要你的核准{project ? ' · ' + project : ''}</small>
+          <h3 id={title}>{heading}</h3>
+        </div>
+      </header>
+      <div className="neo-permission-body">
+        {item.source.reevaluated && <p role="status">核准模式已變更，請重新核對這筆操作。</p>}
+        {work?.kind === 'team' ? (
+          <div className="neo-team-approval">
+            <p>各角色只會收到指定的任務、檔案及相依結果。每次模型請求可能計費。</p>
+            <ol>
+              {work.tasks.map((task) => (
+                <li key={task.id}>
+                  <b>{roles[task.role] ?? task.role}</b>
+                  <small>
+                    {[
+                      task.selection.profile,
+                      task.selection.model,
+                      task.protocol,
+                      task.selection.reasoningEffort,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </small>
+                  <div>{task.brief}</div>
+                  {task.files.map((f) => (
+                    <small key={f.path} title={f.version}>
+                      {f.path} · {f.bytes.toLocaleString()} B · <code>{f.version?.slice(0, 12)}</code>
+                    </small>
+                  ))}
+                  {task.dependsOn.length > 0 && (
+                    <small>{uiText('接收 {names} 的結果', { names: task.dependsOn.join(' · ') })}</small>
+                  )}
+                </li>
+              ))}
+            </ol>
+            <small>
+              {uiText('完成後交回 {model} 整理，可能增加一次主會話請求。', {
+                model: [work.profile, work.model].filter(Boolean).join(' · '),
+              })}
+            </small>
+          </div>
+        ) : work ? (
+          <p>
+            接收模型 <strong>{work.model}</strong>
+            {work.profile && <span className="neo-permission-profile"> · {work.profile}</span>}
+            {work.kind === 'summary' && (
+              <>
+                ，將傳送到指定切點的 <strong>{work.turnCount}</strong> 個完整回合。
+              </>
+            )}
+            {work.kind === 'review' && (
+              <>，將收到審閱說明{files.length ? '及以下 ' + files.length + ' 個檔案' : '，未附上檔案'}。</>
+            )}
+          </p>
+        ) : item.tool === 'start_project_shell' ? (
+          item.source.command?.digest ? (
+            <div>
+              <pre className="neo-permission-command">{item.source.command.command}</pre>
+              <p>
+                唯讀提案 {item.source.command.revision.slice(0, 10)} ·{' '}
+                {item.source.command.target.distribution ?? 'Linux'} · 網路隔離 ·{' '}
+                {item.source.command.interactive ? '允許後續逐筆核准輸入' : '標準輸入關閉'}
+              </p>
+              <small>
+                Node {item.source.command.runtimeSha256.slice(0, 10)} ·{' '}
+                {item.source.command.timeoutMs ? item.source.command.timeoutMs + ' 毫秒' : '無執行期限'}
+              </small>
+            </div>
+          ) : (
+            <p>{item.source.command?.issue ?? '無法核對執行範圍。'}</p>
+          )
+        ) : item.tool === 'write_project_input' ? (
+          <div>
+            <p>
+              背景工作 {String(args.jobId ?? '').slice(0, 10)} · 程序 {String(args.runId ?? '').slice(0, 10)}
+            </p>
+            <pre className="neo-permission-command">{JSON.stringify(args.text)}</pre>
+            {args.eof && <strong>送出後關閉標準輸入。</strong>}
+          </div>
+        ) : item.tool === 'start_project_command' ? (
+          item.source.command?.digest ? (
+            <p>
+              在唯讀、離線的 Linux 副本執行 <code>node {item.source.command.entry}</code>。 Git{' '}
+              {item.source.command.revision.slice(0, 10)} · Node{' '}
+              {item.source.command.runtimeSha256.slice(0, 10)}
+              {' · '}
+              {item.source.command.timeoutMs
+                ? item.source.command.timeoutMs + ' 毫秒'
+                : '無執行期限，可從背景工作停止'}
+            </p>
+          ) : (
+            <p>{item.source.command?.issue ?? '無法核對這次指令。'}</p>
+          )
+        ) : item.tool === 'web_search' ? (
+          <>
+            <p>
+              將查詢傳送到 <code>{item.source.searchEndpoint}</code>{' '}
+              和它使用的搜尋引擎。回傳的摘要與網址會交給模型。
+            </p>
+            <code className="neo-permission-command">{String(args.query ?? '')}</code>
+            <p>{uiText('第 {page} 頁 · 僅限本次查詢', { page: args.page ?? 1 })}</p>
+          </>
+        ) : item.tool === 'read_official_docs' ? (
+          <p>
+            只會連線到 <code>{String(args.url ?? '')}</code>。頁面文字會交給模型，查找字詞留在本機。
+          </p>
+        ) : item.tool === 'start_project_tests' ? (
+          <p>
+            在隔離副本執行 <strong>{args.packageDir}</strong> 的 <code>{args.script}</code>。Git{' '}
+            <code>{String(args.revision ?? '').slice(0, 10)}</code> · 依賴{' '}
+            <code>{String(args.dependencyId ?? '').slice(0, 12)}</code>。
+            {item.source.testRuntime?.sha256 && (
+              <>
+                {' '}
+                Linux {item.source.testRuntime.arch} · Node{' '}
+                <code>{item.source.testRuntime.sha256.slice(0, 12)}</code>
+              </>
+            )}
+            {item.source.testRuntime?.issue && (
+              <span>尚未核對執行環境 · {item.source.testRuntime.issue}</span>
+            )}
+          </p>
+        ) : service && ['read_mcp_resource', 'list_mcp_resources'].includes(item.tool) ? (
+          <p>
+            將由 <strong>{service.label}</strong> {service.tool}。
+            {item.tool === 'read_mcp_resource'
+              ? '文字內容會傳給這次對話的模型。二進位檔只提供大小與摘要。'
+              : '資源名稱和描述資料會傳給這次對話的模型，這次不會讀取原文。'}
+          </p>
+        ) : service ? (
+          <p>
+            將由 <strong>{service.label}</strong> 執行 <code>{service.tool}</code>。
+          </p>
+        ) : (
+          <p>
+            工具 <code>{item.tool}</code>
+            {typeof args.command === 'string' && (
+              <code className="neo-permission-command">{args.command}</code>
+            )}
+          </p>
+        )}
+        {item.source.rename && (
+          <div className="neo-rename-approval">
+            {item.source.rename.unconfirmed ? (
+              <p>這筆請求無法對上原預覽，請先重新核對。</p>
+            ) : (
+              <>
+                <p>
+                  <code>{item.source.rename.oldName}</code> → <code>{item.source.rename.newName}</code> ·{' '}
+                  {item.source.rename.fileCount} 個提案檔案，共 {item.source.rename.total} 處。
+                </p>
+                <RenameWarnings receipt={item.source.rename} />
+                {openPreview && (
+                  <button
+                    type="button"
+                    className="neo-action"
+                    onClick={() => openPreview(item.source.rename.id)}
+                  >
+                    查看原預覽
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        {item.source.review?.code ? (
+          <p>
+            {uiText('無法核對 {model} 的代審結果，請你決定。', { model: item.source.review.model })}{' '}
+            <code>{item.source.review.code}</code>
+          </p>
+        ) : (
+          item.source.review && (
+            <p>
+              代審模型 {item.source.review.model} 請你決定 · {item.source.review.reason}
+            </p>
+          )
+        )}
+        {brief && <p className="neo-permission-brief">{brief}</p>}
+        {targets.length > 0 && (
+          <ul className="neo-permission-files" aria-label="操作涉及的檔案">
+            {targets.map((name, i) => (
+              <li key={i}>
+                <FileText size={13} aria-hidden="true" />
+                <span>{name}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        {work?.kind === 'summary' && (
+          <p>
+            切點 <code>{work.through.inputId}</code>
+          </p>
+        )}
+        <details className="neo-permission-detail">
+          <summary>查看完整請求</summary>
+          <dl className="neo-approval-source">
+            <dt>工具</dt>
+            <dd>{item.tool}</dd>
+            {project && (
+              <>
+                <dt>專案</dt>
+                <dd>{project}</dd>
+              </>
+            )}
+            <dt>工作區</dt>
+            <dd>{item.source.workspace}</dd>
+            {work && (
+              <>
+                <dt>模型路由</dt>
+                <dd>
+                  {work.model} · {work.profile ?? '直接連線'} · {work.protocol}
+                </dd>
+              </>
+            )}
+            {files.length > 0 && (
+              <>
+                <dt>檔案版本</dt>
+                <dd>
+                  {work.files.map((f, i) => (
+                    <div key={i}>
+                      {f.path} · {f.bytes} bytes · {f.version}
+                    </div>
+                  ))}
+                </dd>
+              </>
+            )}
+            {work?.kind === 'team' && work.tasks.some((task) => task.files.length) && (
+              <>
+                <dt>檔案版本</dt>
+                <dd>
+                  {work.tasks.map((task) =>
+                    task.files.map((f) => (
+                      <div key={task.id + ':' + f.path}>
+                        {task.id} · {f.path} · {f.bytes} B · <code>{f.version}</code>
+                      </div>
+                    )),
+                  )}
+                </dd>
+              </>
+            )}
+            {service && (
+              <>
+                <dt>{service.endpoint ? '連線端點' : '執行程式'}</dt>
+                <dd>{service.endpoint ?? service.executable}</dd>
+              </>
+            )}
+            {item.source.proposalRef && (
+              <>
+                <dt>會話提案</dt>
+                <dd>{item.source.proposalRef}</dd>
+              </>
+            )}
+          </dl>
+          <pre aria-label="完整工具參數">{item.argumentsJson}</pre>
+        </details>
+      </div>
+      <footer>
+        <small>
+          {work
+            ? '每次請求都可能產生模型費用。'
+            : item.repeatable
+              ? '展開可允許此會話持續使用相同操作。'
+              : '只限本次操作。'}
+        </small>
+        <div>
+          <button type="button" disabled={busy} onClick={() => respond('deny')}>
+            拒絕
+          </button>
+          <span className="neo-split-allow">
+            <button
+              type="button"
+              className="neo-permission-allow"
+              disabled={busy}
+              onClick={() => respond('allow')}
+            >
+              允許一次
+            </button>
+            {item.repeatable && <RepeatApproval busy={busy} choose={(n) => respond('allow', n)} />}
+          </span>
+        </div>
+      </footer>
+      {error && <small role="alert">{error}</small>}
+    </section>
+  )
+}

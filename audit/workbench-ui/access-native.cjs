@@ -1,0 +1,250 @@
+// This probe uses a fresh QA profile, a loopback model and synthetic answers
+// to the native dialog. The renderer, main IPC, worker and tool run unchanged.
+const { app, dialog } = require('electron')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const assert = require('node:assert/strict')
+const { pathToFileURL } = require('node:url')
+const { setTimeout: delay } = require('node:timers/promises')
+const folder = process.env.IH_NEO_QA_FOLDER
+const source = process.env.IH_NEO_QA_SOURCE
+const mode = process.env.IH_NEO_QA_MODE
+const config = process.env.IH_CONFIG_DIR
+assert.equal(config, path.join(folder, 'settings'))
+assert.equal(process.env.IH_NEO_HOME, path.join(folder, 'state'))
+assert.equal(process.env.IH_NEO_DESKTOP_HOME, path.join(folder, 'profile'))
+assert.equal(path.resolve(process.cwd()), path.resolve(folder))
+const sessionId = 'access-ui'
+const release = Promise.withResolvers()
+const labels = []
+const calls = []
+const failures = []
+async function wait(fn, label) {
+  const end = Date.now() + 20000
+  do {
+    if (failures.length) throw failures[0]
+    const result = await fn()
+    if (result) return result
+    await delay(50)
+  } while (Date.now() < end)
+  throw Error('Timed out waiting for ' + label)
+}
+async function start() {
+  const { startLocalModels } = await import(pathToFileURL(path.join(source, 'audit/local-model-server.mjs')))
+  const model = await startLocalModels({
+    async handleTool({ offered, result }) {
+      const local = offered.includes('run_local_command')
+      calls.push({ local, after: result?.id })
+      if (!result) return { id: 'read-initial', tool: 'read_file', args: { path: 'README.md' } }
+      if (result.id === 'read-initial') {
+        if (!local || !result.content.includes('Monthly ledger')) throw Error('Missing read or local command')
+        return {
+          id: 'host',
+          tool: 'run_local_command',
+          args: {
+            command: process.platform === 'win32' ? 'Write-Output "April ledger"' : 'echo "April ledger"',
+          },
+        }
+      }
+      if (result.id === 'host') {
+        if (!JSON.parse(result.content).stdout.includes('April ledger'))
+          throw Error('Unexpected command receipt')
+        await release.promise
+        return { id: 'read-final', tool: 'read_file', args: { path: 'README.md' } }
+      }
+      return { text: '已核對四月帳本。' }
+    },
+  })
+  await fs.mkdir(config, { recursive: true })
+  await fs.writeFile(
+    path.join(config, 'settings.json'),
+    JSON.stringify({
+      llm: {
+        providers: {
+          control: {
+            displayName: '本機測試',
+            protocol: 'openai-completions',
+            baseURL: model.baseUrl,
+            apiKeyEnv: 'SAMPLE_ACCESS',
+            models: [{ id: 'book', contextWindow: 32000 }],
+          },
+        },
+        defaultProvider: 'control',
+        defaultModel: 'book',
+      },
+    }),
+    { flag: 'wx' },
+  )
+  await fs.writeFile(
+    path.join(config, 'credentials.json'),
+    JSON.stringify({ refs: { SAMPLE_ACCESS: 'fixture' } }),
+    { flag: 'wx' },
+  )
+  app.once('browser-window-created', (_, win) => {
+    // Leave the user's foreground and taskbar alone while keeping the
+    // compositor active for the live screenshot.
+    win.setSkipTaskbar(true)
+    win.setIgnoreMouseEvents(true)
+    win.setOpacity(0)
+    win.show = () => win.showInactive()
+    win.webContents.setBackgroundThrottling(false)
+    dialog.showMessageBox = async (parent, options) => {
+      try {
+        assert.equal(parent, win)
+        assert.equal(options.type, 'warning')
+        assert.equal(options.defaultId, options.cancelId)
+        assert.equal(options.cancelId, 0)
+        assert.equal(options.checkboxChecked, false)
+        assert(options.checkboxLabel && options.detail.includes('網路') && options.detail.includes('books'))
+        labels.push(options.message)
+        // Cancel, positive action without acknowledging, then explicit consent.
+        return { response: labels.length === 1 ? 0 : 1, checkboxChecked: labels.length !== 2 }
+      } catch (e) {
+        failures.push(e)
+        throw e
+      }
+    }
+    win.webContents.once('did-finish-load', () =>
+      setImmediate(async () => {
+        const ui = (fn, ...args) =>
+          win.webContents.executeJavaScript('(' + fn + ')(...' + JSON.stringify(args) + ')')
+        const trigger = '.session-composer .composer-approval-trigger'
+        const visible = (label) =>
+          wait(
+            () =>
+              ui(
+                (sel, name) => {
+                  const el = document.querySelector(sel)
+                  return el && !el.disabled && el.textContent.includes(name)
+                },
+                trigger,
+                label,
+              ),
+            label,
+          )
+        const click = (sel) =>
+          wait(
+            () =>
+              ui((selector) => {
+                const el = document.querySelector(selector)
+                if (!el || el.disabled) return false
+                el.click()
+                return true
+              }, sel),
+            sel,
+          )
+        const pick = async (name) => {
+          await click(trigger)
+          await click('.composer-approval-menu button[aria-label="' + name + '"]')
+        }
+        try {
+          await visible('依已授權範圍執行')
+          const identity = await ui(() => window.neo.request('bootstrap'))
+          assert.equal(identity.fullAccessAvailable, true)
+          const blocked = await ui(async (sessionId) => {
+            try {
+              await window.neo.request('approval/native-full', { sessionId, policy: 'full-access' })
+              return false
+            } catch (e) {
+              return e.message.includes('UNKNOWN_DESKTOP_REQUEST')
+            }
+          }, sessionId)
+          assert(blocked)
+          await pick('要求核准')
+          await visible('要求核准')
+          await ui(() => {
+            const field = document.querySelector('.session-composer .composer-input')
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(
+              field,
+              '請核對四月帳本。',
+            )
+            field.dispatchEvent(new Event('input', { bubbles: true }))
+            return true
+          })
+          await click('.session-composer [aria-label="送出訊息"]')
+          const card = () =>
+            wait(() => ui(() => !!document.querySelector('.neo-approval-request')), 'approval card')
+          await card()
+          for (let n = 1; n <= 2; n++) {
+            await pick('完整存取權')
+            await wait(() => labels.length === n, 'native dialog')
+            await visible('要求核准')
+            await card()
+            assert.equal(calls.length, 1)
+          }
+          await pick('完整存取權')
+          await visible('完整存取權')
+          await wait(() => calls.length === 3, 'the approved local command')
+          assert.equal(await ui(() => !!document.querySelector('.neo-approval-request')), false)
+          assert.equal(await ui(() => Object.values(localStorage).includes('full-access')), false)
+          await ui(
+            () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))),
+          )
+          await delay(220)
+          await fs.writeFile(
+            path.join(folder, 'full-access.png'),
+            (await win.webContents.capturePage()).toPNG(),
+          )
+          await pick('要求核准')
+          await visible('要求核准')
+          release.resolve()
+          await card()
+          const last = await ui(() => document.querySelector('.neo-approval-request').innerText)
+          assert(last.includes('README.md'))
+          const clickOnce = await ui(() => {
+            const found = [...document.querySelectorAll('.neo-approval-request button')].find(
+              (el) => el.textContent.trim() === '允許一次',
+            )
+            found?.click()
+            return !!found
+          })
+          assert(clickOnce)
+          await wait(() => ui(() => document.body.innerText.includes('已核對四月帳本。')), 'completed reply')
+          const view = await ui((sessionId) => window.neo.request('open', { sessionId }), sessionId)
+          const facts = view.events.map((row) => row.fact)
+          assert.deepEqual(
+            calls.map((v) => v.local),
+            [false, true, true, false],
+          )
+          assert.deepEqual(
+            facts.filter((f) => f.type === 'turn/approval-policy').map((f) => f.policy),
+            ['full-access', 'ask-all'],
+          )
+          assert.equal(facts.filter((f) => f.type === 'turn/start').length, 1)
+          assert.equal(facts.filter((f) => f.type === 'tool/result').length, 3)
+          assert.equal(view.fullAccessActive, false)
+          assert.equal(labels.length, 3)
+          await fs.writeFile(
+            path.join(folder, 'verified.json'),
+            JSON.stringify({
+              build: identity.build,
+              labels,
+              calls,
+              retired: true,
+              privateRouteBlocked: blocked,
+              turns: 1,
+            }),
+          )
+        } catch (e) {
+          await fs.writeFile(
+            path.join(folder, 'error.txt'),
+            String(e.stack) +
+              '\n' +
+              JSON.stringify({ calls, labels }) +
+              '\n' +
+              (await ui(() => document.body.innerText.slice(-1250)).catch(() => '')),
+          )
+        } finally {
+          release.resolve()
+          await model.close()
+          app.quit()
+        }
+      }),
+    )
+  })
+  require(mode === 'portable' ? './src/main.cjs' : path.join(source, 'apps/desktop/src/main.cjs'))
+}
+start().catch(async (e) => {
+  await fs.writeFile(path.join(folder, 'error.txt'), String(e.stack))
+  app.quit()
+})

@@ -1,14 +1,24 @@
 {
-  "name": "@i-harness/output-retention",
-  "version": "0.1.0",
+  "name": "@ih-neo/output-retention",
+  "version": "0.1.0-dev.0",
   "private": true,
+  "description": "Scoped byte retention and bounded UTF-8 pages for jobs and tool results.",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" },
-  "dependencies": {
-    "@i-harness/core-session": "workspace:*",
-    "@i-harness/context-output": "workspace:*",
-    "@i-harness/exec": "workspace:*",
-    "@i-harness/core-tools": "workspace:*"
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "vitest run test"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7"
   }
 }

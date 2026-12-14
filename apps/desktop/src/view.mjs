@@ -1,0 +1,627 @@
+import { uiText } from './ui-language.mjs'
+import { asidesAfter, steerLabels, steeringAfter, verificationPhase } from './records.mjs'
+import { choiceOf } from './model-choice.mjs'
+import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
+export const phaseText = {
+  requesting: '等待模型回應',
+  receiving: '模型已開始回應',
+  reasoning: '模型正在推理',
+  answering: '正在輸出回覆',
+  'tool-arguments': '正在接收工具參數',
+  quiet: '等待供應商傳回進度',
+  'retry-wait': '等待模型服務重試',
+  retrying: '模型服務重試中',
+  tool: '正在執行工具',
+  verifying: '正在隔離環境執行測試',
+  'verify-output': '正在接收測試輸出',
+  'verify-drain': '正在核對測試輸出與結束狀態',
+}
+
+export function composerModel({
+  draftChoice,
+  sessionId,
+  preference,
+  launchChoice,
+  incompleteLaunch,
+  lastChoice,
+  preferred,
+}) {
+  const chosenHere = preference && preference.sessionId === sessionId ? preference.choice : null
+  return (
+    draftChoice ?? chosenHere ?? launchChoice ?? (incompleteLaunch ? null : (lastChoice ?? preferred ?? null))
+  )
+}
+
+export function initialView(data) {
+  return { ...data, records: data.events, issue: null }
+}
+export function applyNotice(view, notice) {
+  if (
+    notice.sessionId !== view.sessionId ||
+    !Number.isSafeInteger(notice.sequence) ||
+    notice.sequence <= view.sequence
+  )
+    return view
+  const next = { ...view, sequence: notice.sequence }
+  if (
+    notice.type === 'committed' &&
+    !next.birth &&
+    typeof notice.birth === 'string' &&
+    /^[0-9a-f]{64}$/.test(notice.birth)
+  )
+    next.birth = notice.birth
+  if (notice.type === 'proposal/rename-applied') return { ...next, lastRenameRevision: notice.revision }
+  if (notice.type === 'proposal/rewound' || notice.type === 'proposal/suggestion-applied')
+    return { ...next, lastProposalRevision: notice.revision }
+  if (notice.type === 'goal-run/changed') return { ...next, goalRun: notice.run }
+  if (notice.type === 'team/report-held' && notice.birth === next.birth)
+    return { ...next, heldReports: [...new Set([...(next.heldReports ?? []), notice.teamId])] }
+  if (notice.type === 'project/instructions') {
+    next.projectGuidance = notice.report
+    return next
+  }
+  // This expected stop is shown from the committed turn outcome. A separate journal error remains visible.
+  if (notice.type === 'fault' && notice.component === 'session' && notice.code === 'TOOL_REPEAT_NO_PROGRESS')
+    return next
+  if (notice.type === 'fault')
+    return {
+      ...next,
+      issue: notice.code === notice.message ? notice.code : notice.code + ' · ' + notice.message,
+    }
+  if (notice.type === 'invalidated') return { ...next, gap: true }
+  if (notice.type === 'tool/repetition')
+    return {
+      ...next,
+      records: (view.records ?? []).map((r) =>
+        r.revision === notice.revision &&
+        r.fact.type === 'tool/result' &&
+        r.fact.inputId === notice.inputId &&
+        r.fact.start === notice.start &&
+        r.fact.request === notice.request
+          ? { ...r, repeat: notice.repeat }
+          : r,
+      ),
+    }
+  if (notice.type === 'approval/pending') return { ...next, approval: notice.item }
+  if (notice.type === 'question/pending') return { ...next, question: notice.item }
+  if (notice.type === 'relations/changed')
+    return { ...next, relationsRevision: (next.relationsRevision ?? 0) + 1 }
+  if (notice.type === 'job') {
+    const jobs = new Map((view.jobs ?? []).map((job) => [job.id, job])),
+      prior = jobs.get(notice.job.id)
+    if (!prior || notice.job.seq >= prior.seq) jobs.set(notice.job.id, notice.job)
+    return {
+      ...next,
+      jobs: [...jobs.values()],
+      ...(notice.job.kind === 'review' &&
+        (!prior || (notice.job.seq >= prior.seq && notice.job.status !== prior.status)) && {
+          relationsRevision: (next.relationsRevision ?? 0) + 1,
+        }),
+    }
+  }
+  if (notice.type === 'aside/preview') {
+    const q = next.asides?.find((q) => q.asideId === notice.asideId)
+    if (!q || q.status !== 'asking') return next
+    const text = q.preview ?? '',
+      offset = notice.offset,
+      overlap = Math.min(text.length - offset, notice.text.length)
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset > text.length ||
+      text.slice(offset, offset + overlap) !== notice.text.slice(0, overlap)
+    )
+      return { ...next, gap: true }
+    next.asides = next.asides.map((item) =>
+      item === q
+        ? { ...q, listening: true, phase: notice.phase, preview: text + notice.text.slice(overlap) }
+        : item,
+    )
+    return next
+  }
+  if (notice.type === 'model/input-meter') {
+    if (next.live?.inputId === notice.inputId && next.live.start === notice.start) next.inputMeter = notice
+    return next
+  }
+  if (notice.type === 'model/size') {
+    if (next.live?.inputId === notice.inputId && next.live.start === notice.start) next.modelSize = notice
+    return next
+  }
+  if (notice.type === 'model/presentation') {
+    next.lastReading = notice.reading
+    return next
+  }
+  if (notice.type === 'model/presentation-unconfirmed')
+    return { ...next, presentationIssue: '本步顯示資料沒有可核對的保存收據。' }
+  if (notice.type === 'model/usage') {
+    next.usage = notice.summary
+    next.usageIssue = null
+    return next
+  }
+  if (notice.type === 'model/usage-unconfirmed') {
+    next.usageIssue = notice.code
+    return next
+  }
+  if (notice.type === 'context/window') {
+    if (next.live?.inputId === notice.inputId && next.live.start === notice.start)
+      next.historyWindow = notice.window
+    return next
+  }
+  if (notice.type === 'verification/activity') {
+    if (next.live?.inputId === notice.inputId && next.live.start === notice.start)
+      next.live = { ...next.live, phase: verificationPhase[notice.stage] }
+    return next
+  }
+  if (notice.type === 'committed') {
+    const r = notice.record,
+      f = r.fact
+    if (r.revision <= view.headRevision) return next
+    if (r.revision !== view.headRevision + 1) return { ...next, gap: true }
+    next.records = [...view.records, r]
+    next.headRevision = r.revision
+    const steering = steeringAfter(view.steering ?? [], r)
+    if (steering.length) next.steering = steering
+    const asides = asidesAfter(view.asides ?? [], r)
+    if (asides.length) next.asides = asides
+    if (f.type === 'input/admitted') {
+      // The first admission creates the proposal for a launch-time conversation.
+      // Keep its read source independent of permission to make further edits.
+      if (notice.birth && notice.birth === next.birth && Object.hasOwn(notice, 'proposalRef')) {
+        next.proposal = notice.proposalRef
+        next.fileSourceKind = next.proposal ? 'proposal' : 'workspace'
+        if (!next.proposal) next.writable = false
+      }
+      if (Number.isSafeInteger(view.inputCount)) next.inputCount = view.inputCount + 1
+      next.issue = null
+      const selection = choiceOf(f.binding)
+      if (selection) next.lastSelection = selection
+      next.pending = [
+        ...view.pending,
+        {
+          inputId: f.inputId,
+          text: f.text,
+          status: 'queued',
+          ...(f.images && { images: f.images }),
+          admitted: r.revision,
+          ...(f.approval && { approval: f.approval }),
+          ...(selection && { selection }),
+        },
+      ]
+    }
+    if (f.type === 'turn/start') {
+      next.dormantQueue = false
+      next.historyWindow = null
+      next.modelSize = null
+      next.inputMeter = null
+      next.pending = view.pending.map((i) =>
+        i.inputId === f.inputId ? { ...i, status: 'started', start: r.revision } : i,
+      )
+      next.live = { inputId: f.inputId, start: r.revision, step: r.revision, text: '', phase: 'requesting' }
+      const original = next.pending.find((i) => i.inputId === f.inputId)
+      if (original?.selection) next.live.selection = original.selection
+      next.live.approval = original?.approval ?? 'scoped'
+      next.live.approvalRevision = r.revision
+    }
+    if (f.type === 'turn/approval-policy') {
+      if (view.live?.inputId === f.inputId && view.live.start === f.start)
+        next.live = { ...view.live, approval: f.policy, approvalRevision: r.revision }
+    }
+    if (f.type === 'tool/request' && view.live) next.live = { ...view.live, text: '', phase: 'tool' }
+    if (f.type === 'tool/result' && r.changeRevision && view.live?.start === f.start)
+      next.live = { ...view.live, changeRevision: r.changeRevision }
+    if (f.type === 'steer/applied' && view.live)
+      next.live = { ...view.live, step: r.revision, text: '', phase: 'requesting' }
+    if (['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted', 'input/cancelled'].includes(f.type)) {
+      next.pending = view.pending.filter((i) => i.inputId !== f.inputId)
+      if (f.type === 'turn/end' && Number.isSafeInteger(view.completedCount))
+        next.completedCount = view.completedCount + 1
+      if (view.live?.inputId === f.inputId) next.live = null
+      if (view.unconfirmed?.inputId === f.inputId) next.unconfirmed = null
+    }
+    return next
+  }
+  if (!view.pending.some((i) => i.inputId === notice.inputId && i.status === 'started')) return next
+  if (
+    next.live?.inputId === notice.inputId &&
+    (notice.step < next.live.step ||
+      (notice.step === next.live.step &&
+        (next.live.phase === 'tool' ||
+          next.live.phase === 'verifying' ||
+          next.live.phase?.startsWith('verify-'))))
+  )
+    return next
+  if (notice.type === 'model/activity') {
+    const text = next.live?.inputId === notice.inputId && next.live.step === notice.step ? next.live.text : ''
+    const original = view.pending.find((i) => i.inputId === notice.inputId)
+    const same = next.live?.inputId === notice.inputId && next.live.start === notice.start
+    next.live = {
+      inputId: notice.inputId,
+      start: notice.start,
+      step: notice.step,
+      phase: notice.phase,
+      text,
+      ...(same && view.live.changeRevision && { changeRevision: view.live.changeRevision }),
+      approval: (same ? view.live.approval : undefined) ?? original?.approval ?? 'scoped',
+      approvalRevision: (same ? view.live.approvalRevision : undefined) ?? notice.start,
+    }
+    const selection = original?.selection
+    if (selection) next.live.selection = selection
+  } else if (notice.type === 'assistant/chunk') {
+    const live = next.live
+    if (
+      !live ||
+      live.step !== notice.step ||
+      live.inputId !== notice.inputId ||
+      !Number.isSafeInteger(notice.offset) ||
+      notice.offset < 0 ||
+      notice.offset > live.text.length
+    )
+      return { ...next, gap: true }
+    const overlap = Math.min(live.text.length - notice.offset, notice.text.length)
+    if (live.text.slice(notice.offset, notice.offset + overlap) !== notice.text.slice(0, overlap))
+      return { ...next, gap: true }
+    if (overlap < notice.text.length)
+      next.live = { ...live, phase: 'answering', text: live.text + notice.text.slice(overlap) }
+  }
+  return next
+}
+export function earlierPage(view, page) {
+  if (!page.events.length) return { ...view, nextBefore: page.nextBefore }
+  if (page.events.at(-1).revision + 1 !== view.records[0]?.revision)
+    throw Error('歷史紀錄的邊界已變更，請重新開啟。')
+  const steering = new Map([...(page.steering ?? []), ...(view.steering ?? [])].map((s) => [s.steerId, s]))
+  const asides = new Map([...(page.asides ?? []), ...(view.asides ?? [])].map((q) => [q.asideId, q]))
+  return {
+    ...view,
+    records: [...page.events, ...view.records],
+    nextBefore: page.nextBefore,
+    ...(steering.size && { steering: [...steering.values()] }),
+    ...(asides.size && { asides: [...asides.values()] }),
+  }
+}
+
+export function timelineRows(records, steering = [], historical = false, pendingQuestion) {
+  const rows = [],
+    calls = new Map(),
+    steps = new Map()
+  const terminal = new Set(
+    records
+      .filter((r) =>
+        ['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted', 'input/cancelled'].includes(
+          r.fact.type,
+        ),
+      )
+      .map((r) => r.fact.inputId),
+  )
+  const statuses = new Map(steering.map((s) => [s.steerId, s.status]))
+  const inputs = new Map(
+    records.filter((r) => r.fact.type === 'input/admitted').map((r) => [r.fact.inputId, r]),
+  )
+  const batches = new Map()
+  const asking =
+    !historical &&
+    pendingQuestion?.sessionId &&
+    !records.some(
+      ({ fact }) =>
+        fact.type === 'tool/result' &&
+        fact.inputId === pendingQuestion.inputId &&
+        fact.callId === pendingQuestion.callId &&
+        pendingQuestion.startId === fact.start + '.' + fact.request,
+    )
+  for (const {
+    revision,
+    fact: f,
+    source,
+    origin,
+    repeat,
+    outputRef,
+    changeRevision,
+    approvalOrigin,
+  } of records) {
+    const turn = { id: f.inputId, complete: terminal.has(f.inputId) }
+    const message = (role, text) => ({
+      kind: 'message',
+      id: 'message:' + revision,
+      role,
+      text,
+      seqs: [revision],
+      turn,
+      ...(role === 'assistant' && { stepStartSeq: steps.get(f.inputId) ?? revision }),
+    })
+    const controlId = f.type === 'input/admitted' ? f.inputId : f.type === 'steer/admitted' ? f.steerId : null
+    if (/^team-(?:review|report):/.test(controlId ?? '')) {
+      const change = controlId.startsWith('team-review:')
+      rows.push({
+        id: 'team-notice:' + revision,
+        kind: 'other',
+        label: 'team',
+        title: change ? '已請主代理評估角色的模型變更' : '團隊結果已交回主代理',
+        detail: f.text,
+        seqs: [revision],
+        turn,
+      })
+      continue
+    }
+    if (f.type === 'input/admitted' && origin?.kind === 'goal') {
+      rows.push({
+        id: 'goal-input:' + revision,
+        kind: 'other',
+        label: 'goal',
+        title: uiText('目標工作 · 第 {round} 輪', { round: origin.round }),
+        detail: origin.description,
+        seqs: [revision],
+        turn,
+      })
+    } else if (f.type === 'input/admitted')
+      rows.push({
+        ...message('user', f.inputId?.startsWith('video:') ? '[影片附件] ' + f.text : f.text),
+        ...(f.images && { imageRefs: f.images, imageInputId: f.inputId }),
+      })
+    if (historical && (f.type === 'aside/admitted' || f.type === 'aside/end')) {
+      rows.push({
+        id: 'aside:' + revision,
+        kind: 'other',
+        label: 'aside',
+        title: f.type === 'aside/admitted' ? '旁問' : '旁問回覆',
+        detail: f.text ?? f.answer,
+        seqs: [revision],
+        turn,
+      })
+    }
+    if (f.type === 'steer/admitted') {
+      rows.push({
+        id: 'steer:' + revision,
+        kind: 'other',
+        label: 'steer',
+        title: steerLabels[statuses.get(f.steerId)] ?? '回合引導',
+      })
+      rows.push(message('user', f.text))
+    }
+    if (f.type === 'steer/applied') {
+      if (f.priorAnswer) rows.push(message('assistant', f.priorAnswer))
+      steps.set(f.inputId, revision)
+    }
+    if (f.type === 'turn/start') steps.set(f.inputId, revision)
+    if (f.type === 'tool/request') {
+      if (f.text) rows.push(message('assistant', f.text))
+      batches.set(revision, f.calls)
+      for (const call of f.calls) {
+        const id = 'tool:' + revision + ':' + call.id
+        if (call.name === 'ask_user_questions' && call.questions?.every((q) => typeof q.title === 'string')) {
+          calls.set(id, { kind: 'user-questions', questions: call.questions })
+          if (
+            asking &&
+            pendingQuestion.inputId === f.inputId &&
+            pendingQuestion.callId === call.id &&
+            pendingQuestion.startId === f.start + '.' + revision
+          )
+            continue
+          rows.push({
+            ...message('assistant', call.questions.map((q) => q.title).join('\n\n')),
+            id: 'question:' + revision + ':' + call.id,
+          })
+          continue
+        }
+        let args = call.argumentsPreview
+        try {
+          args = JSON.parse(args)
+        } catch {
+          /* A long argument can be a bounded preview. */
+        }
+        const row = { id, kind: 'tool', name: call.name, args, turn, groupScope: f.inputId }
+        rows.push(row)
+        calls.set(id, row)
+      }
+    }
+    if (f.type === 'turn/approval-policy') {
+      const name = {
+        'ask-all': '要求核准',
+        'ask-changes': '寫入或執行前詢問',
+        scoped: '依已授權範圍執行',
+        delegate: '代我核准',
+        'full-access': '完整存取權',
+      }[f.policy]
+      rows.push({
+        id: 'approval-policy:' + revision,
+        kind: 'other',
+        label: 'approval-policy',
+        title: '核准模式已切換 · ' + name,
+        seqs: [revision],
+      })
+    }
+    if (f.type === 'tool/approval' && f.decision === 'allow' && f.source !== 'policy')
+      rows.push({
+        id: 'approval:' + revision,
+        kind: 'other',
+        label: '核準',
+        title:
+          ({
+            session: '已允許此視窗內的相同操作',
+            remembered: '沿用先前核准',
+            delegate: '代審已允許',
+            host: '依授權範圍允許',
+          }[approvalOrigin] ?? '已核准') +
+          ' · ' +
+          (calls.get('tool:' + f.request + ':' + f.callId)?.name ?? f.callId),
+      })
+    if (f.type === 'tool/approval' && f.decision === 'deny') {
+      const id = 'tool:' + f.request + ':' + f.callId
+      let row = calls.get(id)
+      if (!row) {
+        row = { id, name: f.callId, turn }
+        calls.set(id, row)
+        rows.push(row)
+      }
+      Object.assign(row, {
+        kind: 'other',
+        label: '核準',
+        title: '已拒絕 · ' + row.name,
+        detail: row.args === undefined ? 'TOOL_APPROVAL_DENIED' : JSON.stringify(row.args, null, 2),
+      })
+    }
+    if (f.type === 'tool/result') {
+      if (repeat)
+        rows.push({
+          id: 'tool-repeat:' + revision,
+          kind: 'other',
+          label: '工具提醒',
+          seqs: [revision],
+          turn,
+          title: '連續 ' + repeat.count + ' 次取得相同工具結果',
+          detail:
+            repeat.tools.join('、') +
+            ' · 首筆請求 #' +
+            repeat.firstRequest +
+            '，本筆 #' +
+            repeat.request +
+            '。' +
+            (repeat.level === 'pause'
+              ? '持續目標已達停止本回合的條件。'
+              : repeat.readOnly
+                ? '已提醒模型查看前次結果或改用其他做法。'
+                : '已提醒模型核對操作效果。相同輸出不能證明重做沒有影響。'),
+        })
+      const id = 'tool:' + f.request + ':' + f.callId
+      let row = calls.get(id)
+      if (row?.kind === 'user-questions' && f.questionReply) {
+        steps.set(f.inputId, revision)
+        const response = f.questionReply
+        if (response.status === 'answered' && Array.isArray(response.answers)) {
+          const lines = response.answers
+            .map((a) => {
+              const q = row.questions.find((q) => q.id === a.questionId)
+              return a.kind === 'text' ? a.text : q?.options.find((o) => o.id === a.optionId)?.label
+            })
+            .filter((v) => typeof v === 'string')
+          if (lines.length)
+            rows.push({ ...message('user', lines.join('\n\n')), id: 'question-answer:' + revision })
+        }
+        continue
+      }
+      if (!row) {
+        row = {
+          id,
+          kind: 'tool',
+          name:
+            source?.kind === 'read'
+              ? 'read_file'
+              : source?.kind === 'search'
+                ? 'search_text'
+                : source?.kind === 'references' &&
+                    ['read_references', 'find_references'].includes(source.tool)
+                  ? source.tool
+                  : f.callId,
+          turn,
+          groupScope: f.inputId,
+        }
+        rows.push(row)
+      }
+      if (outputRef) row.outputLink = { ref: outputRef, inputId: f.inputId, revision }
+      if (f.errorCode === 'TOOL_APPROVAL_DENIED' || f.errorCode === 'TOOL_APPROVAL_UNAVAILABLE') {
+        Object.assign(row, {
+          kind: 'other',
+          label: '核準',
+          title: (f.errorCode === 'TOOL_APPROVAL_DENIED' ? '已拒絕' : '無法取得核準') + ' · ' + row.name,
+          detail: [row.args === undefined ? undefined : JSON.stringify(row.args, null, 2), f.errorCode]
+            .filter(Boolean)
+            .join('\n'),
+        })
+        steps.set(f.inputId, revision)
+        continue
+      }
+      const waitState = isUnconfirmedToolCode(f.errorCode)
+        ? 'unknown'
+        : f.errorCode === 'TOOL_TIMEOUT'
+          ? 'timed-out'
+          : undefined
+      // The core fences the turn on an unknown side effect, so only later
+      // siblings of this exact request are known not to have been issued.
+      if (waitState === 'unknown') {
+        const batch = batches.get(f.request) ?? []
+        const pos = batch.findIndex((c) => c.id === f.callId)
+        if (pos >= 0)
+          for (const other of batch.slice(pos + 1)) {
+            const sibling = calls.get('tool:' + f.request + ':' + other.id)
+            if (sibling?.kind === 'tool' && sibling.turn?.id === f.inputId && !sibling.resultReceived) {
+              sibling.notDispatched = true
+              sibling.groupScope = sibling.id
+            }
+          }
+        row.groupScope = id
+      }
+      Object.assign(row, {
+        resultReceived: true,
+        ...(f.errorCode && { errorCode: f.errorCode }),
+        ...(f.truncated && { truncated: true }),
+        ...(source && { source }),
+        output: f.errorCode ? f.errorCode + ' · ' + f.outputPreview : f.outputPreview,
+        ...(waitState ? { waitState } : f.errorCode ? { isError: true } : {}),
+      })
+      steps.set(f.inputId, revision)
+    }
+    const edits = changeRevision && { changes: { start: f.start, inputId: f.inputId, changeRevision } }
+    if (f.type === 'turn/end' && (f.answer || edits))
+      rows.push({
+        ...(f.answer
+          ? message('assistant', f.answer)
+          : { id: 'change:' + revision, kind: 'other', title: '已完成編輯', seqs: [revision] }),
+        ...edits,
+        ...(source && { source }),
+      })
+    const outcome = {
+      'turn/stopped': '已停止本回合',
+      'turn/interrupted': '已確認回合中斷',
+      'input/cancelled': '已取消排隊訊息',
+      'turn/failed':
+        {
+          MODEL_TRUNCATED: '模型輸出遭截斷，這次回答未完成',
+          VIDEO_ROUTE_UNAVAILABLE: '供應商未接受原生影片讀取。未改用其他連線',
+          VIDEO_PROVIDER_FAILED: '影片請求未完成，請核對原回合及用量',
+          VIDEO_CONTEXT_LIMIT: '影片與歷史內容超出模型容量',
+          VIDEO_MEDIA_LIMIT: '影音片段超出供應商的大小限制',
+          VIDEO_AUTH_REQUIRED: '請核對目前連線的存取權',
+          VIDEO_ROUTE_CHANGED: '影片連線已變更，本回合已停止',
+          VIDEO_SOURCE_MISSING: '原影片已關閉，請重新選取',
+          TOOL_REPEAT_NO_PROGRESS:
+            f.component === 'session' ? '本回合因連續相同的唯讀結果停止。這不會取消背景工作。' : '回合失敗',
+          TOOL_BATCH_POLICY_FAILED:
+            f.component === 'session' ? '工具結果已保留，無法核對後續執行條件' : '回合失敗',
+          MODEL_BINDING_CHANGED: '排隊時的模型設定已變更，這筆訊息未送至模型',
+          MODEL_BINDING_UNVERIFIABLE: '重開後無法核對原模型設定，這筆訊息未送至模型',
+        }[f.code] ?? '回合失敗',
+    }
+    if (outcome[f.type])
+      rows.push({
+        id: 'outcome:' + revision,
+        ...edits,
+        kind: 'other',
+        label: f.type,
+        ...(f.type === 'turn/failed' && {
+          inputId: f.inputId,
+          seqs: [revision],
+          code: f.code,
+          inputRevision: inputs.get(f.inputId)?.revision,
+          inputLabel: inputs.get(f.inputId)?.fact.text?.trim().slice(0, 90),
+          blockedBeforeModel:
+            f.component !== 'tool' &&
+            [
+              'REQUEST_BYTES_EXCEEDED',
+              'MODEL_BINDING_CHANGED',
+              'MODEL_BINDING_UNVERIFIABLE',
+              'MODEL_BINDING_UNAVAILABLE',
+              'MODEL_BINDING_REQUIRED',
+              'INPUT_ESTIMATE_EXCEEDED',
+            ].includes(f.code),
+        }),
+        title:
+          outcome[f.type] +
+          (f.code && !(f.code === 'TOOL_REPEAT_NO_PROGRESS' && f.component === 'session')
+            ? ' · ' + f.code
+            : ''),
+        ...(f.code === 'TOOL_REPEAT_NO_PROGRESS' &&
+          f.component === 'session' && { detail: '識別碼 ' + f.code + '。已提交的工具操作和結果均保留。' }),
+        ...(source && { source }),
+      })
+  }
+  return rows
+}

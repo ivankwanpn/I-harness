@@ -1,0 +1,24 @@
+{
+  "name": "@ih-neo/session-diagnostics",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Project coarse session evidence into a bounded local diagnostic report.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7"
+  }
+}

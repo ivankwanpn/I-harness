@@ -1,0 +1,119 @@
+{
+  "date": "2026-12-03",
+  "node": "24.22.3",
+  "modelEndpoint": "loopback fixture using the released protocol adapters",
+  "schema": {
+    "text": 1,
+    "tools": 2
+  },
+  "runs": [
+    {
+      "name": "read-milestone-full",
+      "exit": 0,
+      "passed": 72,
+      "sha256": "ba681b4d1ce7f1eafffc7c702c2a6dca6f0366be7f52b995d67914cf16e38574"
+    },
+    {
+      "name": "core-milestone",
+      "exit": 0,
+      "passed": 28,
+      "sha256": "41788b0688e9e90efe8609959e6cf1930b70a7d0a0768555e49cca2f081ef225"
+    },
+    {
+      "name": "model-milestone",
+      "exit": 0,
+      "passed": 17,
+      "sha256": "b2aa649377465c82df82b3188c03690b49711805244793cf29067e986ee8390d"
+    },
+    {
+      "name": "store-milestone",
+      "exit": 0,
+      "passed": 3,
+      "sha256": "4732d9c877d81021180fa0f61415d5288ebf98d1e3a79e5170d5dd7c36f22a9c"
+    },
+    {
+      "name": "workspace-milestone",
+      "exit": 0,
+      "passed": 4,
+      "sha256": "39d917bf31b48471450993f8bcf7217da34b1f7bde7a0d5db4b1f1db74af8238"
+    },
+    {
+      "name": "cli-milestone-v016",
+      "exit": 0,
+      "passed": 5,
+      "sha256": "e99d4058ba695aef5b76254d20fea30f2d073c31b7445f75074bb5659e26bb10"
+    },
+    {
+      "name": "tsc-milestone",
+      "exit": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "boundary-milestone",
+      "exit": 0,
+      "sha256": "d8f92293d549ec666cc469e58f4a9d7d0e71acc0c5b7a5de2e8008978fbf3e83"
+    }
+  ],
+  "cli": [
+    {
+      "build": "installed-0.1.18-rc5",
+      "protocol": "chat",
+      "modelRequests": 2,
+      "toolResults": 1,
+      "events": 5,
+      "coldReplay": true,
+      "duplicateDispatched": false,
+      "journalSha256": "769fdffaf22ca955a11bd06afeb05529e69d926e129007365903b64cd774455e"
+    },
+    {
+      "build": "installed-0.1.18-rc5",
+      "protocol": "responses",
+      "modelRequests": 2,
+      "toolResults": 1,
+      "events": 5,
+      "coldReplay": true,
+      "duplicateDispatched": false,
+      "journalSha256": "6e0f71f652b915024f2978e68c8168e83be9bb454122a7b200912b0b2a21b258"
+    },
+    {
+      "build": "installed-0.1.18-rc5",
+      "protocol": "messages",
+      "modelRequests": 2,
+      "toolResults": 1,
+      "events": 5,
+      "coldReplay": true,
+      "duplicateDispatched": false,
+      "journalSha256": "cbecbd56ec95ff22da0ec0342582fda3bf289e85e3025e868df58aa872483f6e"
+    },
+    {
+      "build": "release-v0.1.16",
+      "protocol": "chat",
+      "modelRequests": 2,
+      "toolResults": 1,
+      "events": 5,
+      "coldReplay": true,
+      "duplicateDispatched": false,
+      "journalSha256": "bfdf538f6a35502237dfcdeac86839c4bf0edcaeb4c33c77993af397d4259366"
+    },
+    {
+      "build": "release-v0.1.16",
+      "protocol": "responses",
+      "modelRequests": 2,
+      "toolResults": 1,
+      "events": 5,
+      "coldReplay": true,
+      "duplicateDispatched": false,
+      "journalSha256": "17936fb03c95f95423d033da7ebe1105501cd7f69d429c5da1584166cb0c16fa"
+    },
+    {
+      "build": "release-v0.1.16",
+      "protocol": "messages",
+      "modelRequests": 2,
+      "toolResults": 1,
+      "events": 5,
+      "coldReplay": true,
+      "duplicateDispatched": false,
+      "journalSha256": "c9b8dd635f436e1cac753ca3c5e95819d9b0c6c8c7eaf3b81788ab20efda48d8"
+    }
+  ]
+}

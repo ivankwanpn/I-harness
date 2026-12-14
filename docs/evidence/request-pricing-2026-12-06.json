@@ -1,0 +1,372 @@
+{
+  "date": "2026-12-06",
+  "product": "c1416dde6ae5159b050f6d193d3f493a5ef35c1b",
+  "branch": "codex/ih-neo",
+  "goalSlice": "Request-level cost, separate API and subscription tariffs, and an explicitly requested public-price comparison on the existing usage page.",
+  "coverage": {
+    "windows": {
+      "files": 145,
+      "passed": 1211,
+      "skipped": 3,
+      "total": 1214
+    },
+    "linux": {
+      "installedTarballs": [
+        "model-usage",
+        "usage-pricing"
+      ],
+      "vaultTests": 17,
+      "archiveTests": 13,
+      "privilegedOwnershipSubcase": "not run as root"
+    },
+    "outsideInstalled": 34,
+    "strictTypes": true,
+    "workspaceManifests": 36,
+    "boundaryViolations": 0,
+    "independentCostVectors": 384
+  },
+  "billing": {
+    "basis": "Confirmed subscription kind is carried on the chosen host route. Older records keep their existing shape. A named model alone does not identify a bill.",
+    "perAttempt": "Known subtotals retain coverage, measured zero and unreported values separately. Equivalent-rate input buckets can be combined explicitly. A mixed-TTL write total and a missing flat write rate leave its charge unknown.",
+    "priceDifference": "Measured cache reads × (ordinary input rate − read rate). It is a signed input-only hypothetical, with unchanged quantities and remaining charges. It cannot establish actual account spend or task-level savings.",
+    "catalog": "Local flat tariff and revision apply at viewing time. Priced pages also pin tariff content and native usage points. Public scenarios are dated independent estimates and do not enter local totals.",
+    "official": {
+      "url": "https://api-docs.deepseek.com/quick_start/pricing/",
+      "checkedOn": "2026-12-06",
+      "chosenWindow": false
+    },
+    "subscriptionValidation": {
+      "purposes": [
+        "aside",
+        "review",
+        "summary",
+        "turn"
+      ],
+      "hinted": 4,
+      "calls": 4,
+      "realSubscriptionCalls": 0,
+      "appliedApiTariffs": 0,
+      "knownApiCharges": 0,
+      "storage": "native"
+    }
+  },
+  "synthetic": {
+    "nativeDesktop": {
+      "Dev": {
+        "modelRequests": 1,
+        "configuredCurrency": "HKD",
+        "requestCost": 0.0025,
+        "readPriceDifference": 0.0032,
+        "publicScenarios": [
+          {
+            "id": "off-peak",
+            "cost": 0.0000924,
+            "delta": 0.0001176
+          },
+          {
+            "id": "peak",
+            "cost": 0.0001848,
+            "delta": 0.0002352
+          }
+        ],
+        "independentBillingEntries": true,
+        "publicCalculationsDisplayed": true
+      },
+      "Portable": {
+        "modelRequests": 1,
+        "configuredCurrency": "HKD",
+        "requestCost": 0.0025,
+        "readPriceDifference": 0.0032,
+        "publicScenarios": [
+          {
+            "id": "off-peak",
+            "cost": 0.0000924,
+            "delta": 0.0001176
+          },
+          {
+            "id": "peak",
+            "cost": 0.0001848,
+            "delta": 0.0002352
+          }
+        ],
+        "independentBillingEntries": true,
+        "publicCalculationsDisplayed": true
+      }
+    },
+    "nativeWireProtocols": {
+      "chat": {
+        "reported": {
+          "input": 1000,
+          "cacheRead": 800,
+          "cacheMiss": 200,
+          "cacheWrite": null,
+          "output": 100,
+          "total": 1100
+        },
+        "state": "complete",
+        "currency": "HKD",
+        "cost": 0.0025,
+        "cacheReadDifference": 0.0032,
+        "publicScenarios": [
+          0.0000924,
+          0.0001848
+        ]
+      },
+      "responses": {
+        "reported": {
+          "input": 1000,
+          "cacheRead": 800,
+          "cacheMiss": 200,
+          "cacheWrite": 40,
+          "output": 100,
+          "total": 1100
+        },
+        "state": "partial",
+        "currency": "HKD",
+        "cost": 0.0023,
+        "cacheReadDifference": 0.0032,
+        "publicScenarios": [
+          0.0000924,
+          0.0001848
+        ]
+      },
+      "messages": {
+        "reported": {
+          "input": 1000,
+          "cacheRead": 800,
+          "cacheMiss": 200,
+          "cacheWrite": 40,
+          "output": 100,
+          "total": 1100
+        },
+        "state": "complete",
+        "currency": "HKD",
+        "cost": 0.00266,
+        "cacheReadDifference": 0.0032,
+        "publicScenarios": [
+          0.0000924,
+          0.0001848
+        ]
+      },
+      "gemini": {
+        "reported": {
+          "input": 1000,
+          "cacheRead": 800,
+          "cacheMiss": 200,
+          "cacheWrite": null,
+          "output": 100,
+          "total": 1100
+        },
+        "state": "complete",
+        "currency": "HKD",
+        "cost": 0.0025,
+        "cacheReadDifference": 0.0032,
+        "publicScenarios": null
+      },
+      "bedrock": {
+        "reported": {
+          "input": 1000,
+          "cacheRead": 800,
+          "cacheMiss": 200,
+          "cacheWrite": 40,
+          "output": 100,
+          "total": 1100
+        },
+        "state": "complete",
+        "currency": "HKD",
+        "cost": 0.00266,
+        "cacheReadDifference": 0.0032,
+        "publicScenarios": null
+      }
+    },
+    "postRepricing": {
+      "state": "partial",
+      "known": 0.0023
+    },
+    "newEmptyReaderLeaseFiles": {
+      "dev": 10,
+      "portable": 10
+    },
+    "originalModelAndUsageFilesUnchanged": true,
+    "httpRetry": {
+      "dev": {
+        "mode": "dev",
+        "httpCalls": 2,
+        "originalReceipts": 1,
+        "physicalAttempts": 2,
+        "firstCharge": null,
+        "secondKnown": 0.0025,
+        "state": "partial",
+        "knownSubtotal": 0.0025,
+        "readDifference": null
+      },
+      "portable": {
+        "mode": "portable",
+        "httpCalls": 2,
+        "originalReceipts": 1,
+        "physicalAttempts": 2,
+        "firstCharge": null,
+        "secondKnown": 0.0025,
+        "state": "partial",
+        "knownSubtotal": 0.0025,
+        "readDifference": null
+      }
+    },
+    "sameWireAfterUpgrade": {
+      "baseline": "689d6218fc2efb9d168e3e27a51c1608bf9fc35e",
+      "all15HashesAndLengthsEqual": true,
+      "bodyBytes": {
+        "readonly": {
+          "chat": 25372,
+          "responses": 25264,
+          "messages": 25217,
+          "gemini": 25239,
+          "bedrock": 25308
+        },
+        "proposal-view": {
+          "chat": 26256,
+          "responses": 26122,
+          "messages": 26043,
+          "gemini": 26061,
+          "bedrock": 26176
+        },
+        "proposal-edit": {
+          "chat": 27644,
+          "responses": 27471,
+          "messages": 27344,
+          "gemini": 27356,
+          "bedrock": 27540
+        }
+      }
+    }
+  },
+  "longConversation": {
+    "paidDiscussionBuild": "c2541db20a9d9f35e1c8dc3b00719ee7b692f618",
+    "realPaidModel": "deepseek-flash",
+    "realPaidProfile": "deepseek-responses",
+    "sourceRecords": 352,
+    "continuedRecords": 355,
+    "paidModelRequests": 1,
+    "originalUnchanged": true,
+    "protectedComparisonKeysNotCopied": true,
+    "observed": {
+      "input": 26572,
+      "hit": 25728,
+      "miss": 844,
+      "output": 4268
+    },
+    "finalOffline": {
+      "modes": [
+        "Dev",
+        "Portable"
+      ],
+      "actualReceiptAndFormulaOpened": true,
+      "extraModelRequests": 0,
+      "catalogRevision": 0,
+      "receipts": {
+        "newDiscussion": {
+          "input": 26572,
+          "hit": 25728,
+          "miss": 844,
+          "output": 4268,
+          "configuredCost": null,
+          "publicUsDollars": [
+            0.002764584,
+            0.005529168
+          ],
+          "estimatedInputReadDifference": [
+            0.003782016,
+            0.007564032
+          ],
+          "localComparisonRecorded": false
+        },
+        "priorDiscussion": {
+          "input": 25835,
+          "hit": 23936,
+          "miss": 1899,
+          "output": 1216,
+          "configuredCost": null,
+          "publicUsDollars": [
+            0.001086258,
+            0.002172516
+          ],
+          "estimatedInputReadDifference": [
+            0.003518592,
+            0.007037184
+          ],
+          "localComparisonRecorded": false
+        },
+        "earlierZero": {
+          "input": 24945,
+          "hit": 0,
+          "miss": 24945,
+          "output": 1795,
+          "configuredCost": null,
+          "publicUsDollars": [
+            0.00481875,
+            0.0096375
+          ],
+          "estimatedInputReadDifference": [
+            0,
+            0
+          ],
+          "localComparisonRecorded": false
+        }
+      }
+    },
+    "feedback": "The read price difference refers to the hit input on this request, not savings for the entire job. The visible formulas retain their original quantities and per-million rates. A past zero hit with known rates gives zero read difference even when an old prefix cannot be reconstructed."
+  },
+  "timings": {
+    "duringOtherVerification": {
+      "receiptCount": 12000,
+      "cost": 30,
+      "currency": "USD",
+      "runsPerVersion": 10,
+      "msMedian": {
+        "previous": 100,
+        "itemized": 157,
+        "optimized": 104
+      },
+      "firstPageMs": 2.19
+    },
+    "separateRun": {
+      "receiptCount": 12000,
+      "cost": 30,
+      "currency": "USD",
+      "runsPerVersion": 10,
+      "msMedian": {
+        "previous": 36,
+        "itemized": 71,
+        "optimized": 38
+      },
+      "firstPageMs": 0.81
+    },
+    "scope": "Synthetic local calculation on 12,000 receipts. Ten measured runs per version after warm-up. No disk scans or provider latency included."
+  },
+  "references": {
+    "dsh": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+    "zcode": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+    "opencode": "7a7e07d172233c31e3c000020a8bbf8af34097d9",
+    "pi": "ab8525f0c68f195091be45f8e624b457627b7f12"
+  },
+  "delivery": {
+    "files": 3016,
+    "bytes": 545327549,
+    "payloadSha256": "a6376cbe1c7986d2783d89fbe845e7c4477c62de7223da82768169f5a43da871",
+    "shippingManifestUnchanged": true,
+    "uiHarness": "Separate launch manifest; shipped worker and renderer verified unchanged. No system installation or release.",
+    "installed": false,
+    "published": false
+  },
+  "inventory": {
+    "old": 81,
+    "neo": 34,
+    "missing": 19,
+    "partial": 20
+  },
+  "limits": [
+    "The approved DeepSeek Responses discussion is the only paid call in this verification. The five protocol comparisons and the simulated subscription route used local fixtures.",
+    "The public tariff supports the listed DeepSeek API model IDs and explicit aliases. Delegated billing, taxes, negotiated discounts, historical contract rates and separate reservation fees are not inferred.",
+    "Original receipt writes are unchanged by viewing. The legacy native store can create empty lease files on first cold reads."
+  ]
+}

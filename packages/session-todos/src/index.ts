@@ -1,0 +1,291 @@
+export type TodoStatus = 'pending' | 'in_progress' | 'completed'
+
+export interface TodoItem {
+  readonly id: string
+  readonly content: string
+  readonly status: TodoStatus
+}
+
+export type TodoChange =
+  | { readonly type: 'add'; readonly id: string; readonly content: string; readonly status?: TodoStatus }
+  | { readonly type: 'edit'; readonly id: string; readonly content?: string; readonly status?: TodoStatus }
+  | { readonly type: 'remove'; readonly id: string }
+  | { readonly type: 'clear' }
+
+export interface TodoUpdateRequest {
+  readonly operationId: string
+  readonly expectedRevision: number
+  readonly changes: readonly TodoChange[]
+}
+
+export interface TodoSnapshot {
+  readonly sessionId: string
+  readonly revision: number
+  readonly items: readonly TodoItem[]
+}
+
+export interface TodoReceipt {
+  readonly sessionId: string
+  readonly request: TodoUpdateRequest
+}
+
+export interface TodoLoad {
+  readonly snapshot?: TodoSnapshot
+  readonly receipt?: TodoReceipt
+}
+
+export interface TodoCommit {
+  readonly expectedRevision: number
+  readonly snapshot: TodoSnapshot
+  readonly receipt: TodoReceipt
+}
+
+export interface TodoStore {
+  /** Load the current snapshot and, when requested, the receipt from the same committed view. */
+  load(sessionId: string, operationId?: string): Promise<TodoLoad>
+  /** Atomically persist both values at the expected revision. False means the revision changed. */
+  commit(write: TodoCommit): Promise<boolean>
+}
+
+export type TodoUpdateResult =
+  | {
+      readonly status: 'applied' | 'replayed'
+      readonly snapshot: TodoSnapshot
+      readonly committedRevision: number
+    }
+  | { readonly status: 'conflict' | 'operation-id-reused'; readonly snapshot: TodoSnapshot }
+
+export interface SessionTodos {
+  read(sessionId: string): Promise<TodoSnapshot>
+  update(sessionId: string, request: TodoUpdateRequest): Promise<TodoUpdateResult>
+}
+
+function record(value: unknown, label: string, fields?: readonly string[]): Record<string, unknown> {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    ![Object.prototype, null].includes(Object.getPrototypeOf(value))
+  ) {
+    throw new TypeError(`${label} must be an object`)
+  }
+  const data = value as Record<string, unknown>
+  if (fields) {
+    const extra = Object.keys(data).find((key) => !fields.includes(key))
+    if (extra !== undefined) throw new TypeError(`Unknown ${label} field: ${extra}`)
+  }
+  return data
+}
+
+function identifier(value: unknown, label: string): string {
+  if (typeof value !== 'string' || value.length === 0 || value.trim() !== value) {
+    throw new TypeError(`${label} must be a non-empty string without surrounding whitespace`)
+  }
+  return value
+}
+
+function content(value: unknown): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new TypeError('Todo content must be a non-blank string')
+  }
+  return value.trim()
+}
+
+function status(value: unknown): TodoStatus {
+  if (value === 'pending' || value === 'in_progress' || value === 'completed') return value
+  throw new TypeError('Todo status must be pending, in_progress, or completed')
+}
+
+function revision(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError('Todo revision must be a non-negative safe integer')
+  }
+  return value
+}
+
+function normalizeChange(value: unknown): TodoChange {
+  const change = record(value, 'todo change')
+  switch (change.type) {
+    case 'add': {
+      record(value, 'add', ['type', 'id', 'content', 'status'])
+      return {
+        type: 'add',
+        id: identifier(change.id, 'Todo ID'),
+        content: content(change.content),
+        status: change.status === undefined ? 'pending' : status(change.status),
+      }
+    }
+    case 'edit': {
+      record(value, 'edit', ['type', 'id', 'content', 'status'])
+      const id = identifier(change.id, 'Todo ID')
+      const edit = {
+        ...(change.content === undefined ? {} : { content: content(change.content) }),
+        ...(change.status === undefined ? {} : { status: status(change.status) }),
+      }
+      if (edit.content === undefined && edit.status === undefined) {
+        throw new TypeError('Todo edit requires content or status')
+      }
+      return { type: 'edit', id, ...edit }
+    }
+    case 'remove':
+      record(value, 'remove', ['type', 'id'])
+      return { type: 'remove', id: identifier(change.id, 'Todo ID') }
+    case 'clear':
+      record(value, 'clear', ['type'])
+      return { type: 'clear' }
+    default:
+      throw new TypeError('Todo change type must be add, edit, remove, or clear')
+  }
+}
+
+function normalizeChanges(value: unknown): TodoChange[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new TypeError('Todo changes must be a non-empty array')
+  }
+  return Array.from(value, normalizeChange)
+}
+
+function normalizeRequest(value: unknown): TodoUpdateRequest {
+  const data = record(value, 'todo request', ['operationId', 'expectedRevision', 'changes'])
+  return {
+    operationId: identifier(data.operationId, 'Operation ID'),
+    expectedRevision: revision(data.expectedRevision),
+    changes: normalizeChanges(data.changes),
+  }
+}
+
+function indexItems(value: unknown): Map<string, TodoItem> {
+  if (!Array.isArray(value)) throw new TypeError('Todo items must be an array')
+  const items = new Map<string, TodoItem>()
+  for (const entry of value) {
+    const item = record(entry, 'todo item', ['id', 'content', 'status'])
+    const id = identifier(item.id, 'Todo ID')
+    if (items.has(id)) throw new TypeError(`Duplicate todo ID: ${id}`)
+    items.set(id, { id, content: content(item.content), status: status(item.status) })
+  }
+  return items
+}
+
+function applyChanges(items: Map<string, TodoItem>, changes: readonly TodoChange[]): TodoItem[] {
+  for (const change of changes) {
+    switch (change.type) {
+      case 'add':
+        if (items.has(change.id)) throw new TypeError(`Duplicate todo ID: ${change.id}`)
+        items.set(change.id, { id: change.id, content: change.content, status: change.status ?? 'pending' })
+        break
+      case 'edit': {
+        const previous = items.get(change.id)
+        if (!previous) throw new TypeError(`Unknown todo ID: ${change.id}`)
+        items.set(change.id, {
+          id: previous.id,
+          content: change.content ?? previous.content,
+          status: change.status ?? previous.status,
+        })
+        break
+      }
+      case 'remove':
+        if (!items.delete(change.id)) throw new TypeError(`Unknown todo ID: ${change.id}`)
+        break
+      case 'clear':
+        items.clear()
+        break
+    }
+  }
+  return [...items.values()]
+}
+
+/** Apply one atomic batch to an ordered list without mutating the input. */
+export function applyTodoChanges(items: readonly TodoItem[], changes: readonly TodoChange[]): TodoItem[] {
+  return applyChanges(indexItems(items), normalizeChanges(changes))
+}
+
+function decodeSnapshot(value: unknown, sessionId: string): TodoSnapshot {
+  if (value === undefined) return { sessionId, revision: 0, items: [] }
+  const data = record(value, 'stored todo snapshot')
+  if (data.sessionId !== sessionId) throw new Error('Todo store returned a snapshot for another session')
+  const version = revision(data.revision)
+  const items = [...indexItems(data.items).values()]
+  if (version === 0 && items.length > 0) throw new Error('Todo store returned items at revision zero')
+  return { sessionId, revision: version, items }
+}
+
+function decodeReceipt(
+  value: unknown,
+  snapshot: TodoSnapshot,
+  operationId?: string,
+): TodoReceipt | undefined {
+  if (value === undefined) return undefined
+  const data = record(value, 'stored todo receipt')
+  const request = normalizeRequest(data.request)
+  if (data.sessionId !== snapshot.sessionId || request.operationId !== operationId) {
+    throw new Error('Todo store returned a receipt for another session or operation')
+  }
+  if (request.expectedRevision >= snapshot.revision) {
+    throw new Error('Todo store returned a receipt ahead of the snapshot')
+  }
+  return { sessionId: snapshot.sessionId, request }
+}
+
+function sameRequest(left: TodoUpdateRequest, right: TodoUpdateRequest): boolean {
+  // Normalization gives these JSON values one field order and resolves defaults.
+  return JSON.stringify(left) === JSON.stringify(right)
+}
+
+export function createSessionTodos(store: TodoStore): SessionTodos {
+  async function load(sessionId: string, operationId?: string) {
+    const view =
+      operationId === undefined ? await store.load(sessionId) : await store.load(sessionId, operationId)
+    const data = record(view, 'todo store view')
+    const snapshot = decodeSnapshot(data.snapshot, sessionId)
+    return { snapshot, receipt: decodeReceipt(data.receipt, snapshot, operationId) }
+  }
+
+  return {
+    async read(sessionId) {
+      return (await load(identifier(sessionId, 'Session ID'))).snapshot
+    },
+    async update(sessionId, input) {
+      identifier(sessionId, 'Session ID')
+      const request = normalizeRequest(input)
+      const { operationId, expectedRevision, changes } = request
+      const current = await load(sessionId, operationId)
+      if (current.receipt) {
+        return sameRequest(current.receipt.request, request)
+          ? { status: 'replayed', snapshot: current.snapshot, committedRevision: expectedRevision + 1 }
+          : { status: 'operation-id-reused', snapshot: current.snapshot }
+      }
+      if (current.snapshot.revision !== expectedRevision) {
+        return { status: 'conflict', snapshot: current.snapshot }
+      }
+
+      const snapshot = {
+        sessionId,
+        revision: revision(expectedRevision + 1),
+        items: applyChanges(indexItems(current.snapshot.items), changes),
+      }
+      const committed = await store.commit({ expectedRevision, snapshot, receipt: { sessionId, request } })
+      if (typeof committed !== 'boolean') throw new Error('Todo store returned an invalid commit result')
+      const after = await load(sessionId, operationId)
+      if (committed) {
+        if (!after.receipt || !sameRequest(after.receipt.request, request)) {
+          throw new Error('Todo store acknowledged a write without its matching receipt')
+        }
+        if (
+          after.snapshot.revision === snapshot.revision &&
+          JSON.stringify(after.snapshot.items) !== JSON.stringify(snapshot.items)
+        ) {
+          throw new Error('Todo store acknowledged a write with different items')
+        }
+        return { status: 'applied', snapshot: after.snapshot, committedRevision: snapshot.revision }
+      }
+      if (after.snapshot.revision <= expectedRevision) {
+        throw new Error('Todo store rejected the write without a newer revision')
+      }
+      if (after.receipt) {
+        return sameRequest(after.receipt.request, request)
+          ? { status: 'replayed', snapshot: after.snapshot, committedRevision: snapshot.revision }
+          : { status: 'operation-id-reused', snapshot: after.snapshot }
+      }
+      return { status: 'conflict', snapshot: after.snapshot }
+    },
+  }
+}

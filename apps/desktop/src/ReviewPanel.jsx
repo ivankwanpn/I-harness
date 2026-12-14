@@ -1,0 +1,346 @@
+import React, { useEffect, useState } from 'react'
+import {
+  ArrowDownToLine,
+  ChevronDown,
+  FileDiff,
+  FolderOpen,
+  ListTree,
+  RefreshCw,
+  Search,
+  Undo2,
+} from 'lucide-react'
+import { ProposalDelivery } from './ProposalDelivery.jsx'
+import { ProposalDecision } from './ProposalDecision.jsx'
+import { useReviewRefresh } from './TurnChanges.jsx'
+import { jobName, jobStatus } from './BackgroundJobs.jsx'
+import { LightweightDiffPreview } from '../build/retained.mjs'
+
+function WorkspaceFolder({ bridge }) {
+  const [open, setOpen] = useState(false),
+    [error, setError] = useState('')
+  const perform = async (action) => {
+    setOpen(false)
+    setError('')
+    try {
+      await bridge.request('workspace/' + action)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+  return (
+    <div
+      className="neo-folder-actions"
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) setOpen(false)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') setOpen(false)
+      }}
+    >
+      <button
+        type="button"
+        className="neo-icon"
+        title="在檔案總管中開啟工作區"
+        aria-label="在檔案總管中開啟工作區"
+        onClick={() => perform('reveal')}
+      >
+        <FolderOpen size={14} />
+      </button>
+      <button
+        type="button"
+        className="neo-icon"
+        aria-label="開啟選項"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        <ChevronDown size={12} />
+      </button>
+      {open && (
+        <div role="menu" className="neo-folder-menu ih-menu-surface">
+          <button className="ih-menu-item" type="button" role="menuitem" onClick={() => perform('reveal')}>
+            檔案總管
+          </button>
+          <button className="ih-menu-item" type="button" role="menuitem" onClick={() => perform('copy')}>
+            複製工作區路徑
+          </button>
+        </div>
+      )}
+      {error && <span role="alert">{error}</span>}
+    </div>
+  )
+}
+const statusNames = { A: '新增', D: '刪除', M: '修改', T: '類型變更', U: '未合併' }
+export function ReviewPanel({ bridge, view, setMode, modeBusy, inspectJob }) {
+  const { epoch, refresh: refreshOverview } = useReviewRefresh()
+  const [rewind, setRewind] = useState(null)
+  useEffect(() => {
+    setRewind(null)
+  }, [view.sessionId, view.proposal])
+  const [delivery, setDelivery] = useState(null),
+    [lastReceipt, setLastReceipt] = useState(null)
+  const [refresh, setRefresh] = useState(0),
+    [receiptIssue, setReceiptIssue] = useState('')
+  useEffect(() => {
+    let active = true
+    setDelivery(null)
+    setLastReceipt(null)
+    setReceiptIssue('')
+    if (view.proposal)
+      void bridge.request('delivery/receipt', { sessionId: view.sessionId }).then(
+        (r) => {
+          if (active) setLastReceipt(r)
+        },
+        (e) => {
+          if (active) setReceiptIssue(e.message)
+        },
+      )
+    return () => {
+      active = false
+    }
+  }, [bridge, view.sessionId, view.proposal, view.lastRenameRevision, view.lastProposalRevision, refresh])
+  const [reply, setReply] = useState(null),
+    [picked, choose] = useState(null)
+  const [query, filter] = useState(''),
+    [tree, showTree] = useState(true),
+    [file, setFile] = useState(null)
+  const end = view.records.findLast((r) =>
+    ['turn/end', 'turn/failed', 'turn/stopped'].includes(r.fact.type),
+  )?.revision
+  useEffect(() => {
+    let current = true
+    setReply(null)
+    void bridge
+      .request('review', { sessionId: view.sessionId })
+      .then((value) => {
+        if (current) setReply(value)
+      })
+      .catch((e) => {
+        if (current) setReply({ error: e.message })
+      })
+    return () => {
+      current = false
+    }
+  }, [
+    bridge,
+    view.sessionId,
+    view.proposal,
+    view.lastRenameRevision,
+    view.lastProposalRevision,
+    view.live?.changeRevision,
+    epoch,
+    end,
+    refresh,
+  ])
+  const rows = (reply?.files ?? []).filter((row) =>
+    row.path.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+  )
+  const selected = rows.find((row) => row.path === picked)?.path ?? rows[0]?.path
+  const version = reply?.version
+  const checks = (view.jobs ?? []).filter(
+    (job) =>
+      ['verify_types', 'verify_tests', 'verify_project_tests'].includes(job.kind) &&
+      job.revision === reply?.revision,
+  )
+  useEffect(() => {
+    let active = true
+    setFile(null)
+    if (selected && version)
+      void bridge
+        .request('review', { sessionId: view.sessionId, path: selected, version })
+        .then((data) => {
+          if (active) setFile(data)
+        })
+        .catch((e) => {
+          if (active) setFile({ path: selected, version, error: e.message })
+        })
+    return () => {
+      active = false
+    }
+  }, [bridge, view.sessionId, selected, version])
+  const page = file?.path === selected && file?.version === version ? file : null
+  const isProposal = view.fileSourceKind === 'proposal'
+  const source = isProposal ? 'Git 提案變更' : '已暫存變更'
+  const toggle = (
+    <button
+      className="neo-icon"
+      aria-label="切換檢閱檔案樹"
+      title="切換檔案樹"
+      aria-pressed={tree}
+      onClick={() => showTree(!tree)}
+    >
+      <ListTree size={15} />
+    </button>
+  )
+  return (
+    <div className="neo-review neo-file-workbench">
+      {tree && (
+        <section className="neo-file-navigator" aria-label="變更檔案">
+          <header>
+            {toggle}
+            <strong>{source}</strong>
+            <WorkspaceFolder bridge={bridge} />
+          </header>
+          <label className="neo-tree-search">
+            <Search size={14} />
+            <input
+              type="search"
+              aria-label="篩選變更檔案"
+              placeholder="篩選檔案"
+              value={query}
+              onChange={(e) => filter(e.target.value)}
+            />
+          </label>
+          <div className="neo-file-tree">
+            {rows.map((row) => (
+              <button
+                type="button"
+                key={row.path}
+                className="neo-file-row"
+                aria-pressed={selected === row.path}
+                title={row.path}
+                onClick={() => choose(row.path)}
+              >
+                <span>{row.path}</span>
+                <small title={statusNames[row.status] ?? row.status}>{row.status}</small>
+              </button>
+            ))}
+            {reply && !reply.error && !rows.length && (
+              <p>
+                {reply.noRepository
+                  ? '工作區沒有 Git 儲存庫。'
+                  : query
+                    ? '沒有符合的檔案。'
+                    : !isProposal
+                      ? '目前沒有已暫存的檔案。'
+                      : '提案尚無變更。'}
+              </p>
+            )}
+            {Boolean(reply?.skippedNames) && <p>部分 Git 檔名無法顯示。</p>}
+          </div>
+        </section>
+      )}
+      <section className="neo-reviewed-file">
+        <header>
+          {!tree && toggle}
+          <span title={selected ?? source}>{selected ?? source}</span>
+          {view.priorReadOnly && <small>這段舊會話保持唯讀。需要修改時，可明確啟用提案編輯。</small>}
+          {view.proposal && (
+            <button
+              className="neo-action"
+              disabled={modeBusy}
+              aria-pressed={view.writable}
+              onClick={() => setMode(view.writable ? 'read' : 'proposal')}
+            >
+              {view.writable ? '停止編輯提案' : '啟用提案編輯'}
+            </button>
+          )}
+          <button
+            className="neo-icon"
+            aria-label="重新整理檢閱"
+            title="重新整理檢閱"
+            onClick={() => {
+              setRefresh((n) => n + 1)
+              refreshOverview()
+            }}
+          >
+            <RefreshCw size={14} />
+          </button>
+        </header>
+        {reply?.source === 'proposal' && (
+          <div className="neo-proposal-checks" aria-label="檢閱版本的背景驗證">
+            <code title={reply.revision}>{reply.revision.slice(0, 10)}</code>
+            {checks.length ? (
+              checks.map((job) => (
+                <button
+                  className="neo-action"
+                  type="button"
+                  key={job.id}
+                  title={job.project ?? job.revision}
+                  onClick={() => inspectJob(job.id)}
+                >
+                  {jobName(job)} · {jobStatus(job)}
+                </button>
+              ))
+            ) : (
+              <span>此版本尚無背景驗證收據</span>
+            )}
+          </div>
+        )}
+        {reply?.error || page?.error ? (
+          <p role="alert">{reply?.error || page.error}</p>
+        ) : !reply || (selected && !page) ? (
+          <p role="status">正在讀取變更…</p>
+        ) : page ? (
+          <div className="neo-reviewed-diff">
+            <small title={page.revision}>
+              {source}
+              {page.revision ? ' · ' + page.revision.slice(0, 12) : ''}
+            </small>
+            <LightweightDiffPreview text={page.diff} />
+          </div>
+        ) : (
+          <div className="neo-file-empty">
+            <FileDiff size={20} />
+            <strong>尚無檔案變更</strong>
+            <span>{isProposal ? '提案變更會顯示在這裡' : '已暫存的變更會顯示在這裡'}</span>
+          </div>
+        )}
+        {view.proposal && (
+          <footer className="neo-delivery-actions">
+            {receiptIssue && <span role="alert">無法讀取套用收據 · {receiptIssue}</span>}
+            {view.writable && (
+              <button
+                type="button"
+                className="neo-action"
+                disabled={!reply?.revision || modeBusy || !!view.pending?.length}
+                onClick={() => setRewind({ revision: reply.revision, sessionId: view.sessionId })}
+              >
+                <Undo2 size={14} />
+                復原上次編輯…
+              </button>
+            )}
+            {lastReceipt && (
+              <button className="neo-action" onClick={() => setDelivery({ receipt: lastReceipt })}>
+                套用收據
+              </button>
+            )}
+            <button
+              className="neo-action"
+              disabled={!reply?.files?.length || !page || Boolean(page.error)}
+              onClick={() => setDelivery({ review: reply, first: selected })}
+            >
+              <ArrowDownToLine size={14} />
+              套用到工作區…
+            </button>
+          </footer>
+        )}
+      </section>
+      {rewind?.sessionId === view.sessionId && rewind && (
+        <ProposalDecision
+          bridge={bridge}
+          sessionId={rewind.sessionId}
+          revision={rewind.revision}
+          writable={view.writable}
+          close={() => setRewind(null)}
+          refresh={() => setRefresh((n) => n + 1)}
+        />
+      )}
+      {delivery && (
+        <ProposalDelivery
+          bridge={bridge}
+          sessionId={view.sessionId}
+          review={delivery.review}
+          first={delivery.first}
+          initialReceipt={delivery.receipt}
+          close={() => setDelivery(null)}
+          onSettled={setLastReceipt}
+          refreshSource={() => {
+            setDelivery(null)
+            setRefresh((n) => n + 1)
+          }}
+        />
+      )}
+    </div>
+  )
+}

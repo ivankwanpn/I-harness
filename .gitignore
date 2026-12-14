@@ -1,69 +1,24 @@
-# Node
 node_modules/
-# Local pnpm store (the repo point a checkout's pnpm at D:\.pnpm-store\v11).
-# Build cache, never content — it kept showing up as the only untracked entry.
-.pnpm-store/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-*.tsbuildinfo
-
-# pnpm 已 commit pnpm-lock.yaml（不 ignore）
-
-# 建置 / 測試 artifacts
-dist/
-build/
-coverage/
 .tmp/
-*.log
-*.tmp
-
-# Electron build output（packages/desktop，D0）
-packages/desktop/out/
-# Electron packaging output（packages/desktop，D4）
-packages/desktop/release/
-packages/desktop/release-*/
-packages/desktop/.gateway-dist/
-
-# NSIS installer staging（build-installer.mjs 產出的可重造 artifact）
-installer/staging/
-
-# e2e 臨時工作區（e2e 測試建立的 tmp）
-e2e/.tmp/
-*.workspace.tmp
-
-# SDK / 環境
+coverage/
+apps/desktop/build/
+packages/*/dist/
+*.tgz
+# Local builds, release payloads and machine settings
+/desktop-portable/
+/I-Harness-*-portable/
+/I-Harness-*.zip
+/SHA256SUMS.txt
+/release-manifest.json
 .env
-.env.*
-!.env.example
-*.local
-
-# Editor / IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
-desktop.ini
-
-# SDD / 治理 scratch（gitignored workspace）
-.superpowers/
-
-# Windows
-*~
-
-# git worktrees（區域隔離工作區）
-.worktrees/
-
-# Machine-local audit source roots (see scripts/audit/lib-union.mjs).
-# The committed defaults describe the original workstation; every other
-# machine names its own trees here instead of editing tracked files.
-scripts/audit/source-paths.local.json
-
-# Machine-local benchmark baselines (see scripts/bench/run-bench.mts).
-# The committed bench-baseline.json is the reference workstation; other
-# machines seed their own keyed file instead of editing it.
-scripts/bench/bench-baseline.*.json
+.env.local
+.ih-neo/
+.i-harness/
+# Only the production runtime and retained UI belong to the source distribution.
+/baseline/**/test/
+/baseline/**/tests/
+/baseline/**/__tests__/
+/baseline/**/fixtures/
+/baseline/docs/
+/baseline/e2e/
+/baseline/.superpowers/

@@ -1,0 +1,330 @@
+{
+  "productSource": "53ff8b8e6524e9e83c1bc7fa4a03c6d3c2e5cb47",
+  "toolIdentityChange": "e8e00ea25a2c4705896c31b46130caaa11c04338",
+  "sourceInventory": {
+    "release": "e74619234fefd1af48e5943031042e8ce304f245",
+    "neo": "53ff8b8e6524e9e83c1bc7fa4a03c6d3c2e5cb47",
+    "releaseManifests": 81,
+    "neoManifests": 30,
+    "legacyComparisonTreeChecked": true,
+    "reviewedCoverage": {
+      "M": 20,
+      "N": 25,
+      "D": 11,
+      "P": 20,
+      "T": 4,
+      "Q": 1
+    }
+  },
+  "referenceSources": [
+    {
+      "name": "dsh",
+      "repo": "https://github.com/deepseek-ai/deepseek-harness.git",
+      "commit": "841f76d3c51966375ebed9b25512ebce4ac02079",
+      "remoteHeadChecked": true
+    },
+    {
+      "name": "pi",
+      "repo": "https://github.com/earendil-works/pi.git",
+      "commit": "6dbe47746159f9f46519b48c62e49adcc3b3be89",
+      "remoteHeadChecked": true
+    },
+    {
+      "name": "opencode",
+      "repo": "https://github.com/anomalyco/opencode.git",
+      "commit": "5b2875caf8c39163786e06fdcbad434b052fed55",
+      "remoteHeadChecked": true
+    },
+    {
+      "name": "zcode",
+      "repo": "https://github.com/zai-org/ZCode.git",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+      "remoteHeadChecked": true
+    },
+    {
+      "name": "codex",
+      "repo": "https://github.com/openai/codex.git",
+      "commit": "b787c57d574c8883788c3b72be7dc5850ad4352c",
+      "remoteHeadChecked": true
+    }
+  ],
+  "piRelease": {
+    "version": "1.8.0",
+    "tag": "v1.8.0",
+    "commit": "867444aa64f64a5dd69efe74a620530fa5fd37ea",
+    "generalGeminiImplementationMatchesInspectedHead": true,
+    "usedOrImplementedGoogleSubscription": false
+  },
+  "validation": {
+    "platform": "Windows x64",
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "allTests": 654,
+    "testFiles": 108,
+    "workspaceProjects": 32,
+    "dependencyBoundaryViolations": 0,
+    "standalonePackages": 30,
+    "workspaceTypecheck": true,
+    "devAndPackagedSelfTypecheck": {
+      "commit": "53ff8b8e6524e9e83c1bc7fa4a03c6d3c2e5cb47",
+      "files": 79,
+      "dependencyFiles": 200,
+      "dependencySha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+    },
+    "packaged": {
+      "payloadSha256": "9cd0b73feb69fe140de5836b008df48b34577b1523d9972263328e6aaacf1c7e",
+      "files": 3009,
+      "rendererAssetsIdentical": {
+        "fork-client.cjs": "0bdb65bdaaa20e2ca5c3e658f26fc381c1575cb132846a5f84806a4f08bd60d6",
+        "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+        "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+        "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+        "source.json": "21d013a3d87548f438e32bac1324d62289fff65e4ad1c6979efeddce4febcfc3",
+        "workbench.css": "45418aa9321df3553c81a8bf6c4437809b60d5e39198a1d7d9cf9e964bfb1d36",
+        "workbench.js": "dff37cdcb98bb9a286324d2f5ac59d5fa024fd186a9bc1a6a668c8530df337fc"
+      },
+      "identicalShippedBuildFiles": {
+        "fork-client.cjs": "0bdb65bdaaa20e2ca5c3e658f26fc381c1575cb132846a5f84806a4f08bd60d6",
+        "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+        "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+        "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+        "source.json": "21d013a3d87548f438e32bac1324d62289fff65e4ad1c6979efeddce4febcfc3",
+        "workbench.css": "45418aa9321df3553c81a8bf6c4437809b60d5e39198a1d7d9cf9e964bfb1d36",
+        "workbench.js": "dff37cdcb98bb9a286324d2f5ac59d5fa024fd186a9bc1a6a668c8530df337fc"
+      }
+    }
+  },
+  "nativeUsageUI": {
+    "devAndPortable": true,
+    "receipts": 3,
+    "zeroCacheRead": 0,
+    "noUsageReceiptMetrics": null,
+    "visibleMeasuredStepTotal": 212,
+    "comparisonReadFromOriginalReceipt": true,
+    "filter": true,
+    "navigationRemainedVisible": true,
+    "openingSettingsMadeNoModelRequests": true
+  },
+  "gemini": {
+    "proof": "Standard GenerateContent SSE over loopback via the actual adapter; wholly synthetic credentials and source files",
+    "oldPortable": "4876ca05",
+    "withoutIDBefore": {
+      "status": "failed",
+      "code": "MODEL_INVALID_TOOL_CALL",
+      "wire": [
+        "gemini"
+      ],
+      "toolResultsReturned": 0
+    },
+    "verifiedOnDevAndPackagedCli": [
+      "two parallel missing IDs get unique persisted identities",
+      "one supplied and one absent ID preserve both original pairings",
+      "original signature survives the live exchange, absent IDs survive restart",
+      "ambiguous supplied duplicate in the same batch fails before executing either proposed tool"
+    ]
+  },
+  "wireIdentity": {
+    "previous": {
+      "chat": {
+        "previousMessages": 6,
+        "sharedMessages": 2,
+        "sharedSerializedBytes": 369,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "responses": {
+        "previousMessages": 5,
+        "sharedMessages": 1,
+        "sharedSerializedBytes": 50,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "messages": {
+        "previousMessages": 5,
+        "sharedMessages": 1,
+        "sharedSerializedBytes": 50,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "gemini": {
+        "previousMessages": 5,
+        "sharedMessages": 1,
+        "sharedSerializedBytes": 59,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "bedrock": {
+        "previousMessages": 5,
+        "sharedMessages": 1,
+        "sharedSerializedBytes": 61,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      }
+    },
+    "currentDevAndPortable": {
+      "chat": {
+        "previousMessages": 6,
+        "sharedMessages": 6,
+        "sharedSerializedBytes": 830,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "responses": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 469,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "messages": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 506,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "gemini": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 512,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      },
+      "bedrock": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 525,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true
+      }
+    },
+    "basis": "Full public history on a fresh process, not equivalent to provider cache hits. Actual live results always returned their original issued ID in these cases."
+  },
+  "offlineCostParity": {
+    "sameDevAndPortable": true,
+    "localProtocols": {
+      "chat": {
+        "rounds": 1,
+        "knownTokens": 440,
+        "attempts": 4,
+        "phases": [
+          "read",
+          "report",
+          "answer",
+          "verify"
+        ],
+        "verifiedBytes": 34,
+        "offlineReplay": true,
+        "detailedRequests": 4,
+        "observedAttempts": 4
+      },
+      "responses": {
+        "rounds": 1,
+        "knownTokens": 440,
+        "attempts": 4,
+        "phases": [
+          "read",
+          "report",
+          "answer",
+          "verify"
+        ],
+        "verifiedBytes": 34,
+        "offlineReplay": true,
+        "detailedRequests": 4,
+        "observedAttempts": 4
+      },
+      "messages": {
+        "rounds": 1,
+        "knownTokens": 440,
+        "attempts": 4,
+        "phases": [
+          "read",
+          "report",
+          "answer",
+          "verify"
+        ],
+        "verifiedBytes": 34,
+        "offlineReplay": true,
+        "detailedRequests": 4,
+        "observedAttempts": 4
+      },
+      "gemini": {
+        "rounds": 1,
+        "knownTokens": 440,
+        "attempts": 4,
+        "phases": [
+          "read",
+          "report",
+          "answer",
+          "verify"
+        ],
+        "verifiedBytes": 34,
+        "offlineReplay": true,
+        "detailedRequests": 4,
+        "observedAttempts": 4
+      },
+      "bedrock": {
+        "rounds": 1,
+        "knownTokens": 440,
+        "attempts": 4,
+        "phases": [
+          "read",
+          "report",
+          "answer",
+          "verify"
+        ],
+        "verifiedBytes": 34,
+        "offlineReplay": true,
+        "detailedRequests": 4,
+        "observedAttempts": 4
+      }
+    }
+  },
+  "authorizedLongConversation": {
+    "model": "deepseek-flash",
+    "profile": "deepseek-responses",
+    "sourceRecords": 325,
+    "finalRecords": 331,
+    "realDiscussionTurns": 2,
+    "realToolCalls": 0,
+    "confirmedSourcePrefixUnchanged": true,
+    "realTokenReceipts": {
+      "input": 59732,
+      "cacheRead": 58880,
+      "cacheMiss": 852,
+      "output": 332,
+      "total": 60064,
+      "attempts": 2
+    },
+    "comparison": {
+      "messages": 95,
+      "previousMessages": 93,
+      "commonMessages": 93,
+      "toolsChanged": false,
+      "instructionsChanged": false,
+      "route": "same"
+    },
+    "oldRowsNotInferred": 10,
+    "devSettingsObservedSamePaidReceipt": true,
+    "unmodifiedPortableCliOfflinePageEqualsDev": true,
+    "historicalToolIDsChecked": 121,
+    "historicalIDCollisions": 0
+  },
+  "limits": [
+    "The Google integration was a general API compatibility exercise against a local service. There was no Google login, subscription, subscription quota or cloud Gemini measurement.",
+    "The DeepSeek cache counters are provider reports for two real discussion turns; those counts do not prove why any other request hit or missed.",
+    "The local input comparison excludes provider-native private data and is not an HTTP-tokenization receipt. Prior baseline fingerprints are private to the process. Old journals are not backfilled.",
+    "A live outstanding call or a protected native continuation can require preserving an exact provider ID, even when a public prefix then changes.",
+    "UI automation ran in isolated profiles and a QA-only copy with an instrumentation entry. The production renderer files, CLI, packaged runtime and artifact were verified separately. No installer or remote publication was run."
+  ]
+}

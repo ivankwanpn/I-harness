@@ -1,0 +1,477 @@
+{
+  "date": "2026-12-06",
+  "source": "67e0bf0e296e0625fdd790ff073b28a9d5398084",
+  "firstFeature": "2815bfc9ed1b71abded092c999f782b9d918ea79",
+  "previousSource": "3c9266bc45b1af0faf6e7144e6e0c6f982876f5e",
+  "packages": 33,
+  "workspaceManifests": 35,
+  "workers": {
+    "count": 4,
+    "model": "gpt-6.2-sol",
+    "responsibilities": [
+      "Test script and input catalog",
+      "Independent dependency and Git source archives",
+      "Linux guest supervision and framework report",
+      "Native host transport and verdict"
+    ]
+  },
+  "referenceHeads": [
+    {
+      "k": "dsh",
+      "url": "https://github.com/deepseek-ai/deepseek-harness.git",
+      "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8"
+    },
+    {
+      "k": "opencode",
+      "url": "https://github.com/anomalyco/opencode.git",
+      "commit": "3bf3459ead5c920ab039b94d9a2447c678c4ba54"
+    },
+    {
+      "k": "zcode",
+      "url": "https://github.com/zai-org/ZCode.git",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    },
+    {
+      "k": "pi",
+      "url": "https://github.com/earendil-works/pi.git",
+      "commit": "0c09d43a7262fcf1142a0ec0ea54f36bf46cd934"
+    }
+  ],
+  "scope": "Direct Vitest project scripts in an offline private Linux worktree, with explicit prepared dependencies, original job identities and no default wall-time deadline.",
+  "productionChecks": {
+    "testFiles": 133,
+    "passed": 1097,
+    "skipped": 1,
+    "skip": "Windows cannot create the POSIX FIFO fixture; the full 13-case Node archive suite passed on native Linux /tmp.",
+    "fullLogSha256": "67b4c9c662739934ba07545ffd8145fa768454b0cdcea4df0fab2a8d69f13208",
+    "typecheckSourceFiles": 89,
+    "devTypecheck": "passed",
+    "portableTypecheck": "passed",
+    "boundaryViolations": 0,
+    "independentPackages": 33,
+    "changedArchives": [
+      {
+        "name": "@ih-neo/git-workspace",
+        "sha256": "33bea6d7845085b8e916128cfe6c901462723fe008c0dbf8d553c355e811c557"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "sha256": "b37f9ee4d6174393e835efe760b2127f721668f72575d19e5158e2a8e85df1f2"
+      },
+      {
+        "name": "@ih-neo/proposal-verifier",
+        "sha256": "d0ddf2fcb73cede987cde2b5a055834ec42ff0e65bf29543d257fc3d366a185c"
+      },
+      {
+        "name": "@ih-neo/test-artifacts",
+        "sha256": "e9a0eeacf07ea2c6dfa301242702a435f35d08e7633daac51fcdec89fcbf53eb"
+      },
+      {
+        "name": "@ih-neo/test-catalog",
+        "sha256": "346e8373bed310b70075856efc84f87d058f5932305f0de29320389eaa32f147"
+      }
+    ],
+    "guest": {
+      "3.2.7": {
+        "passed": 27,
+        "logSha256": "ad3a27edc135338b32a32252570fc4ba2da82b92f6916f12c9136968712396dd"
+      },
+      "4.0.18": {
+        "passed": 27,
+        "logSha256": "4dbf9ef466df107d7f5d9f0c294ef5427ae9847ea8380f9727911a88a2900da7"
+      },
+      "5.1.2": {
+        "passed": 27,
+        "logSha256": "1024abef6f6142277b6203527307cdbb95427dc35daa2440507f12afd78a8d81"
+      }
+    },
+    "portable": {
+      "files": 3016,
+      "bytes": 545236298,
+      "payloadSha256": "b9557852b8d5c852e691dc5f9a854640dbf81ff86a97ca94743772149d816e93",
+      "installed": false,
+      "published": false
+    }
+  },
+  "actualProjectRuns": {
+    "neo": {
+      "job": "68afaa21ac06c3e3aa124ce3fed9b6ac9c9f19ce03cf4149954e72f2c6e0e1b0",
+      "packageDir": "packages/repeat-tool-guard",
+      "revision": "b68f7429b35308df8b98a709ae14c79d9ae20b65",
+      "version": "3.2.7",
+      "script": "vitest run test",
+      "verdict": "passed",
+      "counts": {
+        "cancelled": 0,
+        "failed": 0,
+        "passed": 58,
+        "skipped": 0,
+        "tests": 58,
+        "todo": 0
+      },
+      "registered": {
+        "files": 1,
+        "passed": 58,
+        "tests": 58
+      },
+      "runtime": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "dependency": "33d4c3317de3787384009315d9b7bdda177d6a699f7ad7eda46c2463ceb3b5f5",
+      "source": "211e8624711072676a60ac242ff71dd200e1487b2ee779ffacd99eee56003b47",
+      "exit": 0,
+      "fullyDrained": true,
+      "levels": [],
+      "sourceFiles": [],
+      "noAmbientProjectModules": false,
+      "elapsedMs": 8089
+    },
+    "zcode": {
+      "job": "eafc5af66efe965fc0fe98d718f83500d2503c7dbcfb6587284630d9fbbc3ad8",
+      "packageDir": "apps/zcode-cli/packages/design-plugin",
+      "revision": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+      "version": "4.1.7",
+      "script": "vitest run test",
+      "verdict": "failed",
+      "counts": {
+        "cancelled": 0,
+        "failed": 4,
+        "passed": 54,
+        "skipped": 0,
+        "tests": 58,
+        "todo": 0
+      },
+      "registered": {
+        "files": 4,
+        "passed": 54,
+        "tests": 58
+      },
+      "runtime": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+      "dependency": "efef4a1c40adc6d0072dbd3a4c588306696835146644a64e9418fa0356bc9e28",
+      "source": "43648a60648f8359d06f46ffe6f693bd8fb8a72ff38a2108d1bc469a871083b6",
+      "exit": 1,
+      "fullyDrained": true,
+      "levels": [
+        "suite",
+        "test",
+        "test",
+        "test",
+        "test"
+      ],
+      "sourceFiles": [
+        "apps/zcode-cli/packages/design-plugin/test/audit.test.ts",
+        "apps/zcode-cli/packages/design-plugin/test/design-plugin.test.ts"
+      ],
+      "noAmbientProjectModules": true,
+      "elapsedMs": 28226
+    }
+  },
+  "zcodeConditions": {
+    "source": "https://github.com/zai-org/ZCode/tree/a4b4445141eb7d3b3e99eada9292775383bfc44e/apps/zcode-cli/packages/design-plugin",
+    "ownerPreparedLinuxDeps": true,
+    "leafOnly": {
+      "exit": 1,
+      "report": "missing",
+      "counts": null,
+      "diagnosticPreserved": true
+    },
+    "parentConfigUsesOwnVitest": true,
+    "parentAndLeafHaveDifferentPeerResolution": true,
+    "finalSetup": "The original package uses its pnpm dedicated deployment. The ancestor config uses the exact Vitest importer and snapshots from the original repository lockfile. Package scripts and original test assertions were unchanged. This is a focused install, not qualification of the entire ZCode workspace.",
+    "testEnvironment": "CI=1; no host browser, shell, home or network; missing browser diagnostics and shell-dependent cases were kept in the real failing report.",
+    "historicPartialReceiptAfterCacheRemoval": true
+  },
+  "desktop": {
+    "source": "67e0bf0e296e0625fdd790ff073b28a9d5398084",
+    "packaged": true,
+    "devMode": "dev",
+    "portableMode": "portable",
+    "script": "test",
+    "packageDir": ".",
+    "green": {
+      "cancelled": 0,
+      "failed": 0,
+      "passed": 2,
+      "skipped": 1,
+      "tests": 4,
+      "todo": 1
+    },
+    "red": {
+      "cancelled": 0,
+      "failed": 1,
+      "passed": 1,
+      "skipped": 1,
+      "tests": 4,
+      "todo": 1
+    },
+    "greenCommit": "5c3c778b52ace4cbac79af2381441777dc2a8396",
+    "sharedImage": "ba6fd618411728210882b8c8330aa9239c8bc9deaf2e746b3fdf89bd71e2afab",
+    "pinnedFailure": {
+      "file": "test/fees.test.ts",
+      "version": "34f4e78fae506be79f1454e4c4c5a12da0e7b69c"
+    },
+    "reportedFramework": "3.2.7",
+    "modelSteps": 4,
+    "gitEditOnlyInProposal": true,
+    "changedProposalTree": "d209293e7a82c1d15633050607690dbe72988857",
+    "twoIndependentOperations": true,
+    "originalTestOpenedInBoth": true
+  },
+  "cli": {
+    "tests": {
+      "dev-green": {
+        "revision": "5c3c778b52ace4cbac79af2381441777dc2a8396",
+        "source": "155fae01c50711ce857241df404e9910e9372634bc171fb6598703bb7f0eea4b",
+        "dependency": "ba6fd618411728210882b8c8330aa9239c8bc9deaf2e746b3fdf89bd71e2afab",
+        "runtime": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+        "counts": {
+          "cancelled": 0,
+          "failed": 0,
+          "passed": 2,
+          "skipped": 1,
+          "tests": 4,
+          "todo": 1
+        },
+        "exit": 0,
+        "file": null,
+        "pathVersion": null
+      },
+      "portable-green": {
+        "revision": "5c3c778b52ace4cbac79af2381441777dc2a8396",
+        "source": "155fae01c50711ce857241df404e9910e9372634bc171fb6598703bb7f0eea4b",
+        "dependency": "ba6fd618411728210882b8c8330aa9239c8bc9deaf2e746b3fdf89bd71e2afab",
+        "runtime": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+        "counts": {
+          "cancelled": 0,
+          "failed": 0,
+          "passed": 2,
+          "skipped": 1,
+          "tests": 4,
+          "todo": 1
+        },
+        "exit": 0,
+        "file": null,
+        "pathVersion": null
+      },
+      "dev-red": {
+        "revision": "fc562fae456f5b9786508e62f1a9e05d83c48d0d",
+        "source": "03c448e96c9fdcac7fb8fcf1da65c20f85e9b123a01171afdb7a41f1170914e4",
+        "dependency": "ba6fd618411728210882b8c8330aa9239c8bc9deaf2e746b3fdf89bd71e2afab",
+        "runtime": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+        "counts": {
+          "cancelled": 0,
+          "failed": 1,
+          "passed": 1,
+          "skipped": 1,
+          "tests": 4,
+          "todo": 1
+        },
+        "exit": 1,
+        "file": "test/fees.test.ts",
+        "pathVersion": "34f4e78fae506be79f1454e4c4c5a12da0e7b69c"
+      },
+      "portable-red": {
+        "revision": "fc562fae456f5b9786508e62f1a9e05d83c48d0d",
+        "source": "03c448e96c9fdcac7fb8fcf1da65c20f85e9b123a01171afdb7a41f1170914e4",
+        "dependency": "ba6fd618411728210882b8c8330aa9239c8bc9deaf2e746b3fdf89bd71e2afab",
+        "runtime": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+        "counts": {
+          "cancelled": 0,
+          "failed": 1,
+          "passed": 1,
+          "skipped": 1,
+          "tests": 4,
+          "todo": 1
+        },
+        "exit": 1,
+        "file": "test/fees.test.ts",
+        "pathVersion": "34f4e78fae506be79f1454e4c4c5a12da0e7b69c"
+      }
+    },
+    "inputsAndOutcomesMatched": true,
+    "missingFrameworkReport": {
+      "exit": 1,
+      "reported": "missing",
+      "counted": false,
+      "diagnosticAvailable": true
+    },
+    "lockChange": {
+      "code": "TEST_DEPENDENCIES_REQUIRED",
+      "launched": false
+    },
+    "oldFailedJobAfterEviction": true,
+    "rendererAssets": {
+      "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+      "workbench.js": "e31d1c4bc7d1dd968a4dba024fdc2aabe17f007759bdefbd0cd08fa417c92142",
+      "workbench.css": "77abf75c5bb873d8630499b58ada5c2fafd1bd2b79c48b7fc708324b8e964b47",
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "source.json": "516aa0147543a28b7b87db19947a8dbbaa1bd8f4d98035dda20d5c72f2c26ad4",
+      "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8"
+    }
+  },
+  "background": {
+    "defaultTimeout": null,
+    "elapsedMs": 67704,
+    "passed": 1,
+    "ownStop": "stopped",
+    "stoppedScopeDrained": true,
+    "originalStillRunningAfterOtherStopped": true,
+    "originalCompletionEvents": 1
+  },
+  "goal": {
+    "waitedForOriginalJob": true,
+    "verified": "passed",
+    "recipe": "vitest:run-v1",
+    "pinnedRevision": "5c3c778b52ace4cbac79af2381441777dc2a8396",
+    "dependencySha256": "ba6fd618411728210882b8c8330aa9239c8bc9deaf2e746b3fdf89bd71e2afab",
+    "nativeExit": 0,
+    "countedTests": 1,
+    "independentChecks": 1,
+    "reopenModelSteps": 0
+  },
+  "oldReceipts": {
+    "previousJobPageUnchanged": true,
+    "previousReferences": 3,
+    "priorPassedTestRejectedAsCurrentGoalProof": true,
+    "sessionsChecked": 3
+  },
+  "prefixAnalysis": {
+    "before": {
+      "readonly": {
+        "same": 5,
+        "total": 5,
+        "changedFields": [],
+        "bytesAdded": [
+          0
+        ]
+      },
+      "proposal-view": {
+        "same": 0,
+        "total": 5,
+        "changedFields": [
+          "messages",
+          "instructions",
+          "system",
+          "systemInstruction"
+        ],
+        "bytesAdded": [
+          168
+        ]
+      },
+      "proposal-edit": {
+        "same": 0,
+        "total": 5,
+        "changedFields": [
+          "messages",
+          "instructions",
+          "system",
+          "systemInstruction"
+        ],
+        "bytesAdded": [
+          168
+        ]
+      }
+    },
+    "after": {
+      "readonly": {
+        "same": 5,
+        "total": 5,
+        "changedFields": [],
+        "bytesAdded": [
+          0
+        ]
+      },
+      "proposal-view": {
+        "same": 5,
+        "total": 5,
+        "changedFields": [],
+        "bytesAdded": [
+          0
+        ]
+      },
+      "proposal-edit": {
+        "same": 5,
+        "total": 5,
+        "changedFields": [],
+        "bytesAdded": [
+          0
+        ]
+      }
+    },
+    "rawBytesCompared": true,
+    "syntheticOnly": true,
+    "live": {
+      "isProposal": true,
+      "isFork": false,
+      "sameModelAndRoute": true,
+      "gapMinutes": 91.46876666666667,
+      "previous": {
+        "input": 24111,
+        "cacheRead": 23680
+      },
+      "current": {
+        "input": 24945,
+        "cacheRead": 0,
+        "output": 1795
+      },
+      "crossRunPrefixEvidence": false
+    }
+  },
+  "longConversation": {
+    "source": "2815bfc9ed1b71abded092c999f782b9d918ea79",
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "rowsBefore": 346,
+    "rowsAfter": 349,
+    "modelRequests": 1,
+    "toolNames": [],
+    "nativeComposer": true,
+    "originalUnchanged": true,
+    "offlineReopenBothBuilds": true,
+    "truePaidRepetitionAfterFix": false,
+    "transcriptStoredInRepo": false
+  },
+  "disk": {
+    "ntfsBuilds": [
+      {
+        "savedBytes": 180430190,
+        "hashesUnchanged": true,
+        "beforeBytes": 518996462,
+        "portable": "652c5054",
+        "afterBytes": 338566272,
+        "files": 2509,
+        "exit": 0
+      },
+      {
+        "savedBytes": 180467873,
+        "hashesUnchanged": true,
+        "beforeBytes": 519099808,
+        "portable": "67f5e84b",
+        "afterBytes": 338631935,
+        "files": 2510,
+        "exit": 0
+      },
+      {
+        "savedBytes": 180447719,
+        "hashesUnchanged": true,
+        "beforeBytes": 519038694,
+        "portable": "8b8433b6",
+        "afterBytes": 338590975,
+        "files": 2509,
+        "exit": 0
+      }
+    ],
+    "compressionSavedBytes": 541345782,
+    "observedSystemVolumeFreeDelta": 551882752,
+    "disposableInstallCleanup": {
+      "removedGeneratedRoots": 32,
+      "removedPrivateDownloadStore": true,
+      "publicCheckoutAndGitObjectsKept": true,
+      "observedFreeDelta": 6750113792
+    }
+  },
+  "limits": [
+    "The real provider reported zero cache-read tokens in one earlier feature-build conversation. A 91-minute interval and a confirmed proposal system-prompt delta were observed. Provider causality cannot be established, and the private prompt was not resent for a cache experiment.",
+    "An imported image attests the supplied install bytes alongside matching Git metadata, not independent registry provenance or the presence of every possible external tool.",
+    "System browsers, POSIX shell scripts, pre/post lifecycle composites, arbitrary commands and automatic online dependency installation are not provided.",
+    "A framework report is distinct from native process exit, complete stream EOFs and scope drainage. A missing report never attests passing cases."
+  ]
+}

@@ -1,0 +1,190 @@
+{
+  "date": "2026-12-06",
+  "source": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+  "featureCommit": "5daed79f243e221d8954acfdf6db0ad9ddc62e23",
+  "packages": 31,
+  "workspaceManifests": 33,
+  "workers": {
+    "model": "gpt-6.2-sol",
+    "count": 4,
+    "scopes": [
+      "language-service",
+      "workspace-tools",
+      "typescript-check",
+      "history-context"
+    ]
+  },
+  "designReference": {
+    "project": "DSH",
+    "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+    "specification": "LSP 3.17 textDocument/references",
+    "windowsProvider": "typescript-language-server 6.1.0",
+    "typescript": "5.9.3"
+  },
+  "scope": "Symbol references in existing file, language-service and background receipt views. No standalone settings or tool panel.",
+  "suite": {
+    "files": 119,
+    "passed": 854,
+    "skipped": 0,
+    "workers": 4,
+    "testTimeoutMs": 20000,
+    "logSha256": "8b9f9d5017d7b099e822729e6a57488bae07c998cac2546b4d8ef64a3e5d695c"
+  },
+  "independent": {
+    "packages": 31,
+    "changedArchives": [
+      {
+        "name": "@ih-neo/history-context",
+        "sha256": "e886caa4889fe40cf74dcd88dda02becfa872dfe7515fc9ae6b0d6241a182033"
+      },
+      {
+        "name": "@ih-neo/language-service",
+        "sha256": "600f1923cc9dcf9849db64567d37f5c0c8231b853a4bafaa8bf21ad3bcd21995"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "sha256": "e3d4c95f93cf80cda41872c22edf8a9841a7999e9ddd290cea180392d2f95ec7"
+      },
+      {
+        "name": "@ih-neo/typescript-check",
+        "sha256": "05d748d63ce7bb9ce6248c770486133e8f0c83e5d1f746dcff23143b41689618"
+      },
+      {
+        "name": "@ih-neo/workspace-tools",
+        "sha256": "d282e2083fd12c49f9b9133d5d374b6375544c2aa692a52694148ce0fa9f5e90"
+      }
+    ],
+    "boundaryViolations": 0
+  },
+  "workingTree": {
+    "coldWithUpstreamAutomaticSyntaxRouting": {
+      "queryOnExport": true,
+      "callsActuallyInScope": 55,
+      "firstQueryCallsObserved": 0
+    },
+    "semanticServer": {
+      "nativeServer": true,
+      "workingCalls": 55,
+      "exclude": 57,
+      "include": 58,
+      "pages": 4,
+      "originalBytesChecked": true,
+      "offlineIdentical": true,
+      "createdConversation": false
+    },
+    "inFlight": {
+      "changedDuringLookup": {
+        "status": "failed",
+        "code": "FILE_CHANGED",
+        "exposedMatches": false
+      },
+      "cancel": {
+        "status": "stopped",
+        "code": "REFERENCE_CANCELLED",
+        "exposedMatches": false
+      }
+    }
+  },
+  "proposal": {
+    "matchingCalls": 54,
+    "totalWithoutDeclarations": 55,
+    "workingCopyDisagreed": true,
+    "localShadowAndCommentsExcluded": true,
+    "originalReadAfterRestart": true,
+    "independentOfModelUsage": true,
+    "tests": "packages/local-session/test/reference-work.test.mjs"
+  },
+  "foreground": {
+    "test": "apps/desktop/test/reference-interaction.test.mjs",
+    "ordinaryTurnAnsweredWhileServerBlocked": true,
+    "serverPidAlive": true,
+    "originalCompletionEvents": 1,
+    "readAfterStopAndFileEdit": true
+  },
+  "artifacts": {
+    "packagedSource": {
+      "commit": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+      "dirty": false
+    },
+    "payloadSha256": "2d2bf9ee8d9c837a45018c7f2ff282e3053c364c6f99da8f436c7f74ebd0b905",
+    "portableBytes": 545017313,
+    "source": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+    "devAndPortableSameRevision": "88a8f73c4e3476afa30f35beacafa43f37c52d6d",
+    "selected": "quote",
+    "total": 55,
+    "secondPage": true,
+    "opened": "uses.ts:17:32",
+    "highlight": "shipping",
+    "cliLocationsCompared": 55,
+    "identicalUiAssets": {
+      "workbench.js": "b7f599d4cd2a889666bf5e56cd254201e400225c349a12b41ca0c67b858011d7",
+      "workbench.css": "b885301584634854b4f72cdb09ee76662ba6c86ccbaa29e2f1658e87247a1d65",
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+      "source.json": "af6c05cbed211dfea0238d2cd9fa04987c986efe00f20194bb6c8758b9f8950c",
+      "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8"
+    },
+    "privateHistoryReopenedOffline": true,
+    "privateSourceUnchanged": true
+  },
+  "selfCheck": {
+    "git": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+    "compilerSourceFiles": 83,
+    "dev": {
+      "exit": 0,
+      "revision": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+      "verdict": "passed",
+      "files": 83,
+      "worker": {
+        "threadId": 1,
+        "exitCode": 0
+      },
+      "dependencies": {
+        "fileCount": 200,
+        "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+      },
+      "diagnostics": [],
+      "issues": []
+    },
+    "portable": {
+      "exit": 0,
+      "revision": "b22132d77475aaffe03fb30c97dc0a02c2521489",
+      "verdict": "passed",
+      "files": 83,
+      "worker": {
+        "threadId": 1,
+        "exitCode": 0
+      },
+      "dependencies": {
+        "fileCount": 200,
+        "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+      },
+      "diagnostics": [],
+      "issues": []
+    }
+  },
+  "longConversation": {
+    "source": "5daed79f243e221d8954acfdf6db0ad9ddc62e23",
+    "unchangedOriginal": true,
+    "privateSessionCopied": true,
+    "recordsBefore": 337,
+    "recordsAfter": 343,
+    "usedNativeComposer": true,
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "completedReplies": 2,
+    "modelSteps": 2,
+    "referenceToolCalled": false,
+    "input": 54463,
+    "cacheRead": 36224,
+    "cacheMiss": 18239,
+    "output": 1935,
+    "transcriptStoredInRepo": false
+  },
+  "limitations": [
+    "Workspace results depend on what the selected language server reports. A local alias can have a narrower scope than its exported declaration.",
+    "Query source and target snapshots are validated individually in a live working tree. Git provides a single immutable project version.",
+    "TypeScript project references and semantic rename are outside this slice.",
+    "The real private dialogue used the feature commit. The later standalone declaration fix was checked with offline reopen in the two shipping builds; no paid message was repeated."
+  ]
+}

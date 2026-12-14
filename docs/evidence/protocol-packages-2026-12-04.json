@@ -1,0 +1,71 @@
+{
+  "date": "2026-12-04",
+  "sourceCommit": "bf98b14a4fe025822d9565a575631fa0b3b6e958",
+  "lastIntegratedDesktopCommit": "c30595aa8c76deaa118342ada08c0fbc017af5df",
+  "independentPackages": 24,
+  "newPackages": {
+    "delegated-sessions": 8,
+    "history-summary": 9,
+    "language-service": 8,
+    "mcp-client": 23
+  },
+  "additionalTestIndependenceCases": 2,
+  "independentConsumer": {
+    "node": "24.22.3",
+    "npm": "11.19.1",
+    "external": {
+      "vscode-languageserver-protocol": "3.18.7",
+      "yaml": "2.9.0",
+      "typescript": "5.9.3",
+      "re2js": "2.10.0",
+      "vscode-jsonrpc": "10.0.2",
+      "vscode-languageserver-types": "3.18.6"
+    },
+    "strictDeclarations": true,
+    "packageTestPathsInProductionTarballs": 0,
+    "archiveDigests": {
+      "@ih-neo/commit-log-journal": "da3c8c00edb8de758de06b405189a9cbf49815459398cf31826390d994dcd2cd",
+      "@ih-neo/contracts": "f7481747e3e5ef0975dc348ff81ac753260096b788c39e3c2bd57562319bed58",
+      "@ih-neo/core": "68cea509ddc4182000a9f3d50ebd7fdd71d4446f9b6c07b1768e58bfe4e200e4",
+      "@ih-neo/delegated-sessions": "9c2d8bd192036342b2d985d62d11ba1682394576e1bc0511f76f3d03101dba27",
+      "@ih-neo/git-workspace": "4a3c2b7fe27abf43d0e80f6221737b74369de777117b78eea0e32f7920dd0fc4",
+      "@ih-neo/history-context": "2daf50c9f740b5df53be71ae43e600f6d1a09ae0b52c6fd5778588a94c4b70bd",
+      "@ih-neo/history-summary": "2a26da891dca7d884bdf876731dc2bd78269225fb7a3265b9624be8ad56786c7",
+      "@ih-neo/ih-text-model": "241113ff017f989d96d23b0f008d7e0ade1a1aac711cd329a8ec106e6574c443",
+      "@ih-neo/language-service": "79c172809fea8297683afe2b3ca275e26029aa979f80da8d4bb55e067c7bf8b4",
+      "@ih-neo/local-session": "4ad7d392c23246dfda8998e8d80efd5be57587b3292f4864139b366234ee9894",
+      "@ih-neo/mcp-client": "36dbe92eae9343629ae9d9c94a448f5d2c75c88453b84b8ffe6a1478c3b7d4e7",
+      "@ih-neo/model-usage": "9b8f480ce587a0dd6076d0270926e59377d6f2ec15a8714d2e7ff44fd1741cb3",
+      "@ih-neo/package-host": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7",
+      "@ih-neo/project-instructions": "059f07d84817ee2f1404547a01acfbb52d288baa00769f490b5f07c001029a64",
+      "@ih-neo/project-skills": "0c3496fa8eec202d160ec0cac443b3af267567dbd6c40f2af351878eb3dca893",
+      "@ih-neo/proposal-verifier": "9428acf41501112c272e18758cd3ef9da13cee193b6de8e37ccdc23b51618215",
+      "@ih-neo/session-fork": "3bdede4533e5d03016b83dffd982b8a2f6e3d1e0d1c16d6cb40f03a77f04829d",
+      "@ih-neo/session-goal": "1e08b9c46c06a609e381be813b77e0650d0b7bc7604a5e338390954514fe9d93",
+      "@ih-neo/session-todos": "37f27db73ff0765458a7873ce9038bbec628c12fa3e8f8385e6ef97a422158b5",
+      "@ih-neo/tool-discovery": "38d15dc8077235e7ca1ba1cadc35afa1b4f7d81157a9b8d0a44a3462e37a5b4d",
+      "@ih-neo/typescript-check": "1f045ed5d6950e2a4726159ddced373248d3531f9834800f4e35984664f70b91",
+      "@ih-neo/usage-pricing": "36ef5c30cd486e1e544e9b4b2cbe689648b207a4fc3dc9ce35d899b4d324bdad",
+      "@ih-neo/workspace-memory": "31f4241b56621288107cb4f98a08e1958a300344e170624c6d5fabbd50afc5b6",
+      "@ih-neo/workspace-tools": "7ad9b7222b2da3d5e53b84144dbb212d8a9ea7d1e00cf9ea2b7f010f55fc11a3"
+    }
+  },
+  "scope": "These four packages are independently callable. Their Desktop, process, persistence, metering and UI integration is pending. Earlier 20-package Desktop qualification is in independent-features-2026-12-04.json.",
+  "developmentModels": {
+    "requested": "gpt-6.2-sol",
+    "firstSevenInitialImplementations": "gpt-6.2-sol",
+    "afterReopeningClosedSubagents": "gpt-6.2-astra",
+    "affected": "Final TypeScript parity work; initial MCP client, language service and delegated-sessions; initial history summary. A fresh gpt-6.2-sol agent finished history-summary.",
+    "unexpectedResumedTurns": 6,
+    "localCounters": {
+      "input_tokens": 29395526,
+      "cached_input_tokens": 28753664,
+      "cache_write_input_tokens": 0,
+      "output_tokens": 234336,
+      "reasoning_output_tokens": 146339,
+      "total_tokens": 29629862
+    },
+    "confirmedFreshReplacement": "gpt-6.2-sol",
+    "counterCheck": "154 distinct usage updates across the six Astra turns. Cumulative counters stayed monotonic and every delta matched the corresponding last usage. These are local usage observations, not a monetary invoice."
+  }
+}

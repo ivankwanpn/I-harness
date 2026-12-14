@@ -1,0 +1,88 @@
+# 從原始碼建置 I-Harness · Build from source
+
+一般使用者可直接[下載安裝程式或免安裝版](https://github.com/ivankwanpn/I-harness/releases/latest)。在 Git 簽出的倉庫根目錄，以 Windows x64 PowerShell 執行以下指令。部分檢查需要 `.git`。
+
+For the desktop download, use [Releases](https://github.com/ivankwanpn/I-harness/releases/latest). Use Windows x64 PowerShell at the root of a Git checkout. The independence and source metadata checks need the Git index.
+
+## 開發環境 · Prerequisites
+
+- Git、[Node.js 24.22.3](https://nodejs.org/dist/v24.22.3/) 和 [pnpm 10.34.5](https://pnpm.io/10.x/installation)。
+- 組裝 ZIP 內容需要完整的 Windows x64 Node.js 套件，`node.exe` 旁須有 `LICENSE`。首次安裝會下載 Electron 和依賴。
+- Use a Windows x64 Node.js distribution with its original `LICENSE` beside `node.exe`. The first install downloads Electron and the locked dependencies.
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm build:gateway
+$env:IH_NEO_RUNTIME = (Resolve-Path -LiteralPath .tmp/gateway).Path
+pnpm neo:desktop
+```
+
+桌面和 CLI 都使用上面指定的 Gateway。開新終端機時需再設定環境變數。`pnpm build:gateway` 會建立 `.tmp/gateway`。如果該目錄已存在，可以直接重用。需要重建時，請給建置器一個尚不存在的目錄，例如 `pnpm build:gateway .tmp/next-gateway`，並更新環境變數。
+
+The desktop and CLI use the same gateway. Set `IH_NEO_RUNTIME` again in a new terminal. Reuse the generated directory on subsequent launches. When rebuilding, supply an unused path, for example `pnpm build:gateway .tmp/next-gateway`, and point the variable at it. An existing directory is never replaced.
+
+## CLI 與設定 · CLI and configuration
+
+```powershell
+pnpm neo help
+pnpm neo history --workspace . --session review --json
+```
+
+第二行只適用於已有 `review` 會話的工作區。模型請求需要自己的連線。可在桌面「設定 → 供應商與模型」或「Coding Plan 訂閱」配置。會話目錄、桌面偏好和供應商設定可以分開指定。
+
+The second command reads an existing session called `review`. To send requests, configure a connection in the desktop under **Providers and models** or **Coding Plans**. The three locations below can be configured independently.
+
+| 環境變數 · Variable | 預設目錄 · Default | 用途 · Contents |
+| --- | --- | --- |
+| `IH_NEO_HOME` | `~/.ih-neo` | 會話、工作區狀態和全域指引 · Sessions, workspace state and user instructions |
+| `IH_NEO_DESKTOP_HOME` | `~/.ih-neo/desktop` | 視窗資料、桌面偏好和草稿 · Desktop preferences and drafts |
+| `IH_CONFIG_DIR` | `~/.i-harness` | 供應商和登入設定 · Provider connections and sign-in settings |
+
+## 驗證 · Verification
+
+```powershell
+pnpm check:boundaries
+pnpm typecheck
+$env:IH_AUDIT_GATEWAY = $env:IH_NEO_RUNTIME
+$env:IH_TEXT_MODEL_FIXTURE_GATEWAY = $env:IH_NEO_RUNTIME
+node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/ih-text-model/test/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
+```
+
+這組定向測試涵蓋套件邊界、舊測試獨立性、可攜版、設定、工具參數回放和核准切換。模型回應由本機測試端點提供。完整回歸另需 [WSL2、Linux Node.js 及指定專案相依項目](project-tests.md)。獨立消費者驗收請使用 `pnpm check:packages`，若使用 `IH_NEO_TEST_ROOT`，請選擇倉庫、Gateway 和發行程式外的本機暫存目錄。
+
+These focused checks use local fixtures. They cover package boundaries, independent tests, portable packaging, settings, tool replay and approval changes. The full verification suite additionally needs [WSL2, a Linux Node.js binary and the selected project dependencies](project-tests.md). Use `pnpm check:packages` for separate npm consumer checks. If setting `IH_NEO_TEST_ROOT`, keep it outside the checkout, gateway and packaged app.
+
+## 組裝可攜版 · Assemble the desktop
+
+```powershell
+pnpm local:portable --runtime "$env:IH_NEO_RUNTIME" --out .tmp/desktop
+node scripts/test-env.mjs node audit/check-portable-editor.mjs .tmp/desktop
+```
+
+輸出到全新目錄。檢查 `portable-receipt.json` 中的版本、來源提交、檔名與雜湊。開啟 `.tmp/desktop/I-Harness.exe` 即可測試。請區分檔案清單摘要與 ZIP 本身的雜湊。
+
+Use a fresh output directory. Inspect `portable-receipt.json` for the version, source commit and per-file hashes. Run `.tmp/desktop/I-Harness.exe` to try the packaged app. The payload digest and the SHA-256 of the downloadable ZIP refer to different bytes.
+
+## 安裝程式 · Windows Setup
+
+如需額外的使用者安裝程式，請在 Windows x64 安裝 NSIS 3，並使用乾淨 Git 提交建置的可攜版。驗收使用 NSIS 3.12。以 `--nsis` 指定其他位置的 `makensis.exe`。
+
+To also build Setup, install NSIS 3 on Windows x64 and use a portable build from a clean commit. The release was tested with NSIS 3.12. Pass `--nsis` to select another path to `makensis.exe`.
+
+```powershell
+pnpm local:installer --app-dir .tmp/desktop --out-dir .tmp/release
+```
+
+[安裝行為和隔離驗收 · Installation and verification](../apps/desktop/installer/README.md)
+
+## 建置輸入 · Build inputs
+
+[Gateway 建置器](../scripts/gateway/build.mjs)從[主機列出的公開入口](../packages/local-session/src/runtime-modules.mjs)找出需要的元件。v0.2.0 使用 13 個直接入口，連同相依項目共 27 個 IH 元件。它們和桌面仍使用的呈現元件位於 `baseline/packages`。Gateway 自己的[鎖定檔](../scripts/gateway/pnpm-lock.yaml)固定第三方套件及 Chokidar 修補，保留需要不同版本的巢狀依賴。建置無須安裝舊版。
+
+The [gateway builder](../scripts/gateway/build.mjs) follows 13 public entries to 27 IH components in `baseline/packages`. That directory also contains retained desktop presentation code and attribution. A separate [lockfile](../scripts/gateway/pnpm-lock.yaml) pins the gateway's dependencies and the Chokidar patch. No earlier I-Harness installation is required.
+
+公開樹只含上述所需的保留來源。過往開發文件裡的完整舊版盤點以當時的快照為準。舊版的測試和研究存檔保留在既有版本歷史。新測試使用自己建立的資料，另以[正規化模組摘要](../test/test-independence.test.mjs)檢查重複。
+
+Some historical documents describe a larger development snapshot. The current source tree contains the selected components. The [test independence check](../test/test-independence.test.mjs) compares normalized digests without shipping the legacy tests.
+
+[套件與公開入口](neo-package-roles.md) · [核准與隔離](sandbox-and-approval.md) · [Git 提案](git-proposals.md) · [第三方聲明](../THIRD_PARTY_NOTICES)

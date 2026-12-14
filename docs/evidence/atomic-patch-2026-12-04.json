@@ -1,0 +1,391 @@
+{
+  "date": "2026-12-04",
+  "source": "874ffb1a50bf19b350d928abe0d87b561136f33d",
+  "previousProduct": "67f5e84bafbb373142d641d5a022d98e42bbedd6",
+  "scope": "Neo desktop approval selector, atomic Git proposal edits, Windows path handling, independent test setup and fixtures",
+  "fullRuns": [
+    {
+      "name": "suite-rc5",
+      "nativeExit": 0,
+      "files": 46,
+      "tests": 254,
+      "logSha256": "c1f8d4a015070d9fbd90afaf7903427be7da996250a8063ca0314c9f20a43923"
+    },
+    {
+      "name": "suite-v016",
+      "nativeExit": 0,
+      "files": 46,
+      "tests": 254,
+      "logSha256": "a908f50d748b1746255c622bebffbe88abddb72e4fb3162c0c28d0e3dc2ed8aa"
+    },
+    {
+      "name": "packaged-ui",
+      "nativeExit": 0,
+      "files": 5,
+      "tests": 8,
+      "logSha256": "d8140c84021111bf129de8b2047c8825748077fac5514d1db1ce2f128132520f"
+    },
+    {
+      "name": "menu-dev",
+      "nativeExit": 0,
+      "files": 1,
+      "tests": 1,
+      "logSha256": "47ef3c93bb87ea6e3e522bc4906e91e7aefed18905695657df79bb50b80c41c5"
+    },
+    {
+      "name": "menu-portable",
+      "nativeExit": 0,
+      "files": 1,
+      "tests": 1,
+      "logSha256": "32d1a4c55fef183bd2f71c4266de246ef30709f8820a305616ee0c1bc6deaf63"
+    },
+    {
+      "name": "parity",
+      "nativeExit": 0,
+      "logSha256": "7615d0a03f5ffcaa2c00fe3e5d228706cdac508c0d59e4805066edeeaa7d9682"
+    },
+    {
+      "name": "patch-parity",
+      "nativeExit": 0,
+      "logSha256": "1b867cc9d7bd9afde70e8bd9288377ababb3a0748c1ef103697890aea52b5fa5"
+    },
+    {
+      "name": "package",
+      "nativeExit": 0,
+      "logSha256": "552978802890b0e9ecc29855545b812a6d7d4031d4720b4950e391def11e0da5"
+    }
+  ],
+  "portable": {
+    "files": 2509,
+    "bytes": 518560721,
+    "payloadSha256": "7112b2fa9d6c2f41a68c5b102d22e167379406b4d976770c0f491ce833e3cf79",
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "rendererAssetsIdentical": 6,
+    "shippedRuntimePackages": 66,
+    "nativeLaunch": {
+      "title": "I-Harness",
+      "nativeExit": 0,
+      "rendererRequestedWorkspaceNavigation": true,
+      "rowsOnReopen": 19,
+      "journalUnchanged": true,
+      "isolatedDesktop": true,
+      "missingAmbientGateway": true,
+      "source": {
+        "commit": "874ffb1a50bf19b350d928abe0d87b561136f33d",
+        "dirty": false
+      }
+    }
+  },
+  "patch": {
+    "authorApproval": "One entire apply_patch is one write. The controlled desktop provider reads first, receives one refusal, then one approval for a fresh input. The approved move/edit/create/delete advance the proposal by one commit.",
+    "replay": "The tool call has a durable operation identity and payload digest. The observer compares the proposed delta and objects to the recorded request. The synthetic peer is offline during status queries and original-input retries.",
+    "cases": [
+      {
+        "mode": "dev",
+        "protocol": "chat",
+        "cut": null,
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      },
+      {
+        "mode": "dev",
+        "protocol": "responses",
+        "cut": null,
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      },
+      {
+        "mode": "dev",
+        "protocol": "messages",
+        "cut": null,
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      },
+      {
+        "mode": "dev",
+        "protocol": "chat",
+        "cut": "before",
+        "publication": "unconfirmed",
+        "turnStatus": "started",
+        "resultRecorded": false,
+        "requests": 3
+      },
+      {
+        "mode": "dev",
+        "protocol": "chat",
+        "cut": "after",
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "started",
+        "resultRecorded": false,
+        "requests": 3
+      },
+      {
+        "mode": "dev",
+        "protocol": "chat",
+        "cut": "lost-ack",
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      },
+      {
+        "mode": "portable",
+        "protocol": "chat",
+        "cut": null,
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      },
+      {
+        "mode": "portable",
+        "protocol": "responses",
+        "cut": null,
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      },
+      {
+        "mode": "portable",
+        "protocol": "messages",
+        "cut": null,
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      },
+      {
+        "mode": "portable",
+        "protocol": "chat",
+        "cut": "before",
+        "publication": "unconfirmed",
+        "turnStatus": "started",
+        "resultRecorded": false,
+        "requests": 3
+      },
+      {
+        "mode": "portable",
+        "protocol": "chat",
+        "cut": "after",
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "started",
+        "resultRecorded": false,
+        "requests": 3
+      },
+      {
+        "mode": "portable",
+        "protocol": "chat",
+        "cut": "lost-ack",
+        "tree": "01aacfd508d775a1dd9eee6ddaa53c5c834a4944",
+        "publication": "confirmed",
+        "turnStatus": "completed",
+        "resultRecorded": true,
+        "requests": 5
+      }
+    ],
+    "currentWorkspaceAndIndexPreserved": true
+  },
+  "menu": {
+    "widthCssPx": 330,
+    "gapAboveTriggerCssPx": 8,
+    "sameGeometry": true,
+    "sameNarrowAndDecisions": true,
+    "comparison": {
+      "sizes": [
+        [
+          1438,
+          975
+        ],
+        [
+          1438,
+          975
+        ]
+      ],
+      "allDifferenceBox": [
+        365,
+        573,
+        383,
+        593
+      ],
+      "menuInteriorDifferenceBox": null,
+      "menuRect": [
+        397,
+        302,
+        809,
+        558
+      ]
+    },
+    "screenshots": [
+      "menu-dev.png",
+      "menu-portable.png"
+    ]
+  },
+  "longPaths": {
+    "rc5": {
+      "git": "git version 2.54.0.windows.1",
+      "workspaceChars": 329,
+      "fileChars": 351,
+      "lockChars": 464,
+      "baselineExit": 128,
+      "verifiedCommit": "fb714dbbb0ae1122bd80cb34875b9b6718b4bed4",
+      "linkedCommit": "bb01cfe5d85d17e50e86a521282c2d1b24e950e4",
+      "changes": 2,
+      "localConfigAndIndexPreserved": true
+    },
+    "v016": {
+      "git": "git version 2.54.0.windows.1",
+      "workspaceChars": 330,
+      "fileChars": 352,
+      "lockChars": 465,
+      "baselineExit": 128,
+      "verifiedCommit": "6a868c8b08acf96bc3ace84412fac41505342ad4",
+      "linkedCommit": "96a442f9fceabd384ec400da6838d35aac4b7331",
+      "changes": 2,
+      "localConfigAndIndexPreserved": true
+    },
+    "storage": "Local Windows filesystem and a relative-linked Git worktree. UNC shares were outside the observed runtime."
+  },
+  "realModel": {
+    "profile": "deepseek-responses",
+    "providerModel": "deepseek-flash",
+    "terminal": "completed",
+    "tools": [
+      "list_directory",
+      "find_files",
+      "read_file",
+      "read_file",
+      "read_file",
+      "read_file",
+      "apply_patch",
+      "verify_tests",
+      "read_file",
+      "read_file"
+    ],
+    "commit": "822f3f07ca876e7b892ee6b9c96750477d9bb2cd",
+    "changedFiles": [
+      [
+        "move",
+        "rate.mjs",
+        "price.mjs"
+      ],
+      [
+        "edit",
+        "caller.mjs",
+        null
+      ],
+      [
+        "delete",
+        "obsolete.txt",
+        null
+      ],
+      [
+        "create",
+        "caller.test.mjs",
+        null
+      ]
+    ],
+    "verification": {
+      "revision": "822f3f07ca876e7b892ee6b9c96750477d9bb2cd",
+      "exitCode": 0,
+      "summary": {
+        "kind": "summary",
+        "version": "v24.22.3",
+        "success": true,
+        "counts": {
+          "tests": 1,
+          "failed": 0,
+          "passed": 1,
+          "cancelled": 0,
+          "skipped": 0,
+          "todo": 0,
+          "topLevel": 1,
+          "suites": 0
+        },
+        "registered": {
+          "files": 1,
+          "tests": 1,
+          "passed": 1
+        }
+      }
+    },
+    "checkoutPreserved": true,
+    "conversation": {
+      "route": "Dev desktop host, authorized conversation copy",
+      "rounds": [
+        {
+          "beforeRows": 262,
+          "afterRows": 271,
+          "tools": [
+            "read_file",
+            "read_file",
+            "read_file",
+            "read_file"
+          ],
+          "chunks": 1594,
+          "sourceJournalRepositoryRefsAndCheckoutPreserved": true,
+          "terminal": "turn/end"
+        },
+        {
+          "beforeRows": 271,
+          "afterRows": 276,
+          "tools": [
+            "read_file"
+          ],
+          "chunks": 1236,
+          "sourceJournalRepositoryRefsAndCheckoutPreserved": true,
+          "terminal": "turn/end"
+        }
+      ]
+    }
+  },
+  "testOwnership": {
+    "legacyDirectories": 81,
+    "neoDirectories": 8,
+    "legacyTestsAndTestSupportCompared": 2317,
+    "neoTestFiles": 46,
+    "identicalLegacyModules": 0,
+    "legacyFixtureImports": 0,
+    "independentSamples": [
+      "5x3 PNG",
+      "3x5 GIF",
+      "4x3 JPEG",
+      "6x2 WebP"
+    ]
+  },
+  "forkStoragePrerequisite": {
+    "coverage": "Storage birth and independent reader observation. Public Neo fork admission, ready, takeover and migration remain pending.",
+    "rc5": {
+      "writerExitBeforeReply": 77,
+      "firstRecordCount": 1,
+      "readerMatchedOriginalProof": true,
+      "readerMatchedOtherProof": false,
+      "competingBirth": "COMMIT_LOG_EXISTS",
+      "bytesPreserved": true
+    },
+    "v016": {
+      "writerExitBeforeReply": 77,
+      "firstRecordCount": 1,
+      "readerMatchedOriginalProof": true,
+      "readerMatchedOtherProof": false,
+      "competingBirth": "COMMIT_LOG_EXISTS",
+      "bytesPreserved": true
+    }
+  }
+}

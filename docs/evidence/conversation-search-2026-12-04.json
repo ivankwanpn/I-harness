@@ -1,0 +1,175 @@
+{
+  "date": "2026-12-04",
+  "source": "36d01ff2c055947b8ffee5b6aa501e14a2f096c1",
+  "platform": "Windows x64",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "suites": [
+    {
+      "gateway": "0.1.18-rc5",
+      "files": 36,
+      "passed": 216,
+      "exit": 0
+    },
+    {
+      "gateway": "0.1.16",
+      "files": 36,
+      "passed": 216,
+      "exit": 0
+    }
+  ],
+  "typeScriptExit": 0,
+  "boundaryViolations": 0,
+  "portable": {
+    "sha": "8d3f0f4fe4bf04b44f2099341c820588907a3908d66a166642af8b2352b9e824",
+    "files": 2505,
+    "renderer": 6,
+    "protocols": [
+      "chat",
+      "responses",
+      "messages"
+    ],
+    "tree": "1262371cbdf45189fc9fcf670086b58d7aecef56",
+    "gitPreserved": true,
+    "nativeSearch": "Opened the standalone I-Harness.exe, found the first user message of the designated long conversation, observed a highlighted literal, physical path and directory ID before selecting, and returned to the live tail."
+  },
+  "sameNameNavigation": {
+    "createdBy": "Two real CLI processes using a controlled local SSE peer, with session ID reference in two different folders.",
+    "laterTurnsInForeignConversation": 38,
+    "openedBySearchBeforeSelection": 0,
+    "foreignWindowOpenedAfterSelection": true,
+    "markedRevision": 3,
+    "olderThanDefaultViewport": true,
+    "originalDraftPreserved": true,
+    "rawJournalHashPreserved": true
+  },
+  "liveConversation": {
+    "sourceRecords": 206,
+    "sourceSha256": "69b27fc534ea64444f3459685fbbaf6411b5cd1ebb479a40df3cb0b667efeb54",
+    "afterPassiveSearchSha256": "69b27fc534ea64444f3459685fbbaf6411b5cd1ebb479a40df3cb0b667efeb54",
+    "firstUserRevision": 1,
+    "sourcePrefixPreserved": true,
+    "copyRecordsAfterIntentionalFollowup": 211,
+    "route": "deepseek-responses / deepseek-flash",
+    "newTurnEvents": [
+      "input/admitted",
+      "turn/start",
+      "tool/request",
+      "tool/result",
+      "turn/end"
+    ],
+    "modelToolsInFollowup": [
+      "search_history"
+    ]
+  },
+  "heldApproval": {
+    "samePendingApproval": true,
+    "originalTurn": "completed",
+    "journalUnchangedWhileSearching": true,
+    "providerRequestsBeforeSearch": 1,
+    "providerRequestsAtSelection": 1,
+    "providerRequestsAfterDecision": 2,
+    "locatedRevision": 1
+  },
+  "benchmark": {
+    "turns": 2048,
+    "facts": 6144,
+    "bytes": 5011131,
+    "sha256": "96f84f37eada2ffbd773d888c752929f01530c4cda1843a898302369534b3a8f",
+    "bytesPreserved": true,
+    "finder": {
+      "firstMs": 815.59,
+      "warmMs": 7.75,
+      "foregroundMs": 0.06,
+      "foregroundAnsweredDuringRead": true,
+      "firstRevision": 3,
+      "lastRevision": 6144,
+      "warmJournalsRead": 0,
+      "warmJournalsReused": 1,
+      "pagesRead": 69,
+      "hits": 2048,
+      "locatedWindowEvents": 64
+    },
+    "repeats": [
+      {
+        "coldMs": 554.68,
+        "warmMs": 5.43,
+        "foregroundMs": 0.13
+      },
+      {
+        "coldMs": 509.77,
+        "warmMs": 12.64,
+        "foregroundMs": 0.03
+      },
+      {
+        "coldMs": 603.77,
+        "warmMs": 9.02,
+        "foregroundMs": 0.05
+      }
+    ],
+    "medianOfThree": {
+      "coldReaderMs": 554.68,
+      "warmReaderMs": 9.02
+    },
+    "method": "A fresh search worker per trial over the same synthetic JSONL generation, without flushing the OS file cache. The foreground measurement is one open host bootstrap request between the background read notice and query completion. Timings are local samples."
+  },
+  "supplementalBrowserTerminal": {
+    "initialCombinedRun": {
+      "finder": "passed",
+      "browserTerminal": "85 s child-process timeout after the UI receipts, will-quit and quit events",
+      "nativeExitOfTimedOutRun": "unavailable",
+      "cause": "unconfirmed"
+    },
+    "isolatedOriginalHarness": {
+      "files": 1,
+      "passed": 1,
+      "exit": 0
+    },
+    "nativeExitTrials": [
+      {
+        "code": 0,
+        "signal": null,
+        "deadline": false,
+        "ms": 7398,
+        "quitEvent": true,
+        "nodeExitEvent": true,
+        "samePid": true,
+        "restoredPage": true,
+        "recoveredDisplay": true
+      },
+      {
+        "code": 0,
+        "signal": null,
+        "deadline": false,
+        "ms": 7586,
+        "quitEvent": true,
+        "nodeExitEvent": true,
+        "samePid": true,
+        "restoredPage": true,
+        "recoveredDisplay": true
+      },
+      {
+        "code": 0,
+        "signal": null,
+        "deadline": false,
+        "ms": 7605,
+        "quitEvent": true,
+        "nodeExitEvent": true,
+        "samePid": true,
+        "restoredPage": true,
+        "recoveredDisplay": true
+      }
+    ],
+    "finalCombinedRun": {
+      "files": 2,
+      "passed": 2,
+      "exit": 0
+    }
+  },
+  "references": {
+    "ocHead": "7e34fdc47cdad3213c47bf69b89e15b77345c859",
+    "pi": "5b9dd6c955b9b2d49e2884aa6cdebc44a42b16e2",
+    "zc": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+    "ds": "841f76d3c51966375ebed9b25512ebce4ac02079"
+  }
+}

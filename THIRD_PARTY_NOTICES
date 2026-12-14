@@ -1,123 +1,133 @@
 # Third-Party Notices
 
-## Coding Plans protocol and UI references
+I-Harness v0.2.0 | Windows x64 installer and portable edition
 
-The Coding Plans account lifecycle, reset-credit wire contract and Responses
-subscription mode were independently implemented with reference to OpenAI Codex
-Rust v0.160.0 (Apache-2.0) and cc-switch3.20.1 (MIT, Copyright (c) 2025 Jason Young).
-The dedicated settings layout references cc-switch's AuthCenterPanel and account
-quota presentation, using IH's existing controls. Source license texts are retained
-in `packages/coding-plans/licenses/`. Reference use does not imply endorsement or
-an IH-specific OAuth client registration from either project.
+Paths below start at the directory containing `I-Harness.exe`.
+The application license is in `resources/app/LICENSE`. This notice is in
+`resources/app/THIRD_PARTY_NOTICES`. For the file list, SHA-256 hashes,
+runtime versions and gateway dependencies, see `portable-receipt.json`.
 
-- https://github.com/openai/codex
-- https://github.com/farion1231/cc-switch
+## Desktop controls, icons and font
 
-I-harness 吸收 dsh（deepseek-harness-master）與 OpenAI codex（codex-rust-v0.149.1）之設計/代碼片段。
-來源包含 MIT 與 Apache-2.0 License；各吸收片段保留原版權聲明與來源。
+The desktop uses selected IH components and styles from the source directory
+`baseline/packages/desktop/src/renderer/`. The source tree keeps the related
+notices in `baseline/packages/desktop/licenses/` and the panel icon and font
+licenses in `apps/desktop/assets/reference/`.
 
-## Desktop UI
+- IH adapted button and dialog controls, output presentation and copy
+  feedback from OpenCode 1.18.30 (MIT, Copyright (c) 2025 opencode) and
+  DeepSeek Harness 0.2.0-rc.2 (MIT, Copyright (c) 2026 DeepSeek).
+  See `resources/app/licenses/ui-controls/LICENSE.txt`,
+  `resources/app/licenses/opencode/LICENSE` and
+  `resources/app/licenses/opencode/README.md`.
+- IH adapted the composer surface, search field, window controls, tool
+  summaries and diff preview from ZCode 3.14.0 (Apache-2.0). These
+  components use IH state, native controls and the desktop bridge. See
+  `resources/app/licenses/zcode/LICENSE`,
+  `resources/app/licenses/zcode/UPSTREAM-NOTICE.md` and
+  `resources/app/licenses/zcode/README.md`.
+- The four panel icons in `apps/desktop/src/PanelGlyphs.jsx` come from
+  OpenCode v2.4.2, `packages/ui/src/icons/catalog.ts` (MIT).
+  See `resources/app/licenses/OpenCode-MIT.txt`.
+- Inter, Copyright 2020 The Inter Project Authors, is distributed as
+  `resources/app/build/Inter.ttf` under the SIL Open Font License 1.1.
+  See `resources/app/licenses/Inter-OFL.txt`.
 
-I-harness 的桌面按鈕、表單、對話框及記錄輸出介面改編自以下來源：
+The following records identify upstream files, design references and source
+hashes for the desktop UI. Some also describe earlier IH implementations.
 
-- OpenCode 1.18.30（MIT），`packages/ui/src/v2` 與實際會話 renderer
-  `packages/session-ui/src/components/message-part.tsx`。
-- DeepSeek Harness 0.2.0-rc.2（MIT），`packages/client/ui-primitives` 的
-  按鈕、表單、對話框、文字輸出及複製回饋，以及 `ui-tool` 的工具卡片。
-- ZCode 3.14.0（Apache-2.0），既有設定列、工具摘要、差異預覽、視窗控制及
-  Desktop 的先訂閱再讀取狀態設計。Apache 改編檔案保留各自的授權標頭。
+- `resources/app/licenses/ui-controls/CONTROL_SOURCES.md`
+- `resources/app/licenses/ui-controls/SETTINGS_DRAFT_SOURCES.md`
+- `resources/app/licenses/ui-controls/TOOL_OUTPUT_SOURCES.md`
+- `resources/app/licenses/ui-controls/WINDOW_CONTROLS_SOURCES.md`
+- `resources/app/licenses/ui-controls/SLASH_SOURCES.md`
+- `resources/app/licenses/ui-controls/COMPOSER_SOURCES.md`
 
-完整授權與來源檔案 SHA-256 記錄隨桌面版本保存在
-`licenses/opencode`、`licenses/zcode` 及 `licenses/ui-controls`。開發來源清單為
-`packages/desktop/src/renderer/design/CONTROL_SOURCES.md`、
-`packages/desktop/src/renderer/session/TOOL_OUTPUT_SOURCES.md` 與
-`packages/desktop/src/renderer/vendor/zcode/WINDOW_CONTROLS_SOURCES.md`。
+## Patch parser
 
-輸入框技能與命令選單採用 ZCode 的分組與原生呼叫前綴、DSH 的浮層和鍵盤
-操作，以及 OpenCode 的名稱與描述層次。對照來源及 SHA-256 記錄於
-`packages/desktop/src/renderer/session/SLASH_SOURCES.md`，桌面安裝包亦保留於
-`licenses/ui-controls/SLASH_SOURCES.md`。
+Neo adapts the parser and types from DeepSeek Harness `packages/fs/fs-patch`
+at `841f76d3c51966375ebed9b25512ebce4ac02079` (MIT, Copyright (c) 2026
+DeepSeek). The parser includes portions derived from OpenAI Codex
+`rust-v0.158.0`, `codex-rs/apply-patch` (Apache-2.0, Copyright 2025 OpenAI).
+Neo preserves each line's operation prefix, supports moves without content
+changes and uses TypeScript declarations compatible with Node.js type stripping.
 
-提示詞輸入卡片的主題、文字區高度與工具列排列亦對照 ZCode、DSH 及
-OpenCode；來源與 SHA-256 記錄於
-`packages/desktop/src/renderer/session/COMPOSER_SOURCES.md`，安裝包保留於
-`licenses/ui-controls/COMPOSER_SOURCES.md`。既有 ZCode 改編的來源標頭保留。
+The source record is `packages/git-workspace/src/patch/SOURCES.md`. Both
+licenses and the upstream modification notice are in the adjacent `LICENSE`
+and in `resources/app/licenses/DSH-FS-PATCH-LICENSE.txt`.
 
-## OpenAI codex-rs (MIT)
-- 來源：https://github.com/openai/codex (codex-rs/windows-sandbox-rs, sandboxing, shell-command)
-- 吸收：
-  - `packages/sandbox-windows-acl/src/audit.ts` — 世界可寫掃描（audit.rs 之限時限量 gather/cwd 先行構想）
-  - `packages/guard-approval/src/danger-class.ts` — 危險命令分類器（is_dangerous_command.rs + windows_dangerous_commands.rs 語義）
-  - `packages/guard-approval/src/remember.ts` — prefix rules 與 BANNED_PREFIX_SUGGESTIONS（exec_policy.rs）
-  - `packages/sandbox/src/index.ts` — enforcement gate refuse-to-run 形狀（sandboxing/windows.rs）
-  - `packages/fs-lock/src/win32.ts` — 所有權租約 fail-closed 衝突語意（thread-store/src/local/writer_lock.rs 之 try_lock + WouldBlock→Conflict）
-  - `packages/session-persistence-sqlite/src/schema.ts` — sqlite 事務紀律（state/sqlite.rs:248-251 之 busy_timeout + BEGIN IMMEDIATE；跨進程寫競爭等待而非立即 SQLITE_BUSY）
-  - `packages/skills/src/{frontmatter,registry}.ts` — SKILL.md 解析/掃描 root 模型（codex-rs/skills parser.rs + model.rs：front-matter 必填 name/description、name≤64 缺省取目錄名、description 單行化、掃描 hidden-skip/深度上限/entry cap/per-skill 錯誤收錯；M24b 簡化為 depth≤4 + rescan-per-access，front-matter 改用通用 `yaml` 包）
-- License: MIT
+## Windows Setup
 
-## deepseek-harness (dsh) (MIT)
-- 來源：https://github.com/deepseek-ai/deepseek-harness (packages/sandbox/sandbox-windows-acl, interaction/user-approval)
-- 吸收：
-  - `packages/sandbox-windows-acl/` — 同源移植（M16w；機制同 huoyaoyuan/windows-acl-restrict-poc@10e4dfb）
-  - `packages/fs-lock/src/win32.ts` — LockFileEx 非阻塞綁定形狀（同源之 sandbox-windows-acl ffi.ts win32Bindings + acl.ts:75-110 withPathLock，含 zeroed OVERLAPPED gotcha；機制同 huoyaoyuan/windows-acl-restrict-poc@10e4dfb）
-  - `packages/guard-approval/` 與 `packages/interaction/` — user-approval one-shot 語義（allowed-once/rejected/cancelled/unavailable）
-  - `packages/mcp-client/src/supervisor.ts` — generation-based reconnect supervisor（packages/mcp/mcp-client/src/connection.ts absorb：generation 重建 + onclose→generationDown isCurrent 冪等、退避 min(maxDelayMs, initialDelayMs*2^(n-1))、stability window 重置 attempt budget、逾 maxRetries → unregister+lost、5s overlap guard 防 stdio 子進程重疊）
-  - `packages/skills/src/{registry,tool}.ts` — skill name kebab 文法 `/^[a-z0-9]+(?:-[a-z0-9]+)*$/`（≤64）+ `<skill_content>` render 語彙（packages/skill/{skill,tool-skill}/src/index.ts）
-  - `packages/workflow/src/{definition,runner,tool}.ts` — workflow meta 語彙（name/description/whenToUse，phases v0 省）、step 進度行 `[step i/N <name>] started/ok/failed(exit=N)/skipped` 進 headless 文本輸出流、失敗紀律（任何 step 失敗 → 非 completed/error，絕不 partial-as-success）、背景優先 + 可選 wait、per-step timeout/retry backoff caps 語彙（packages/workflow/{workflow,tool-workflow}/src/*；靜態 YAML registry + single-job 執行為 I-harness 新空間，僅吸收設計形狀）
-- License: MIT
+The optional Windows setup executable is built with NSIS 3.12 from the NSIS
+Project. See https://nsis.sourceforge.io/License.
 
-## opencode (MIT)
-- 來源：https://github.com/sst/opencode (packages/core/src/skill.ts, packages/core/src/tool/skill.ts)
-- 吸收：
-  - `packages/skills/src/{tool,search}.ts` — skill 工具形（skill_search/skill_get deferred 檢索入口 + base-directory 提示）+ 目錄檔案清單取樣（MODEL_FILE_LIMIT=10 + "sampled" 註記、SKILL.md 排除）
-- License: MIT
+## Runtimes and JavaScript packages
 
-## node-pty (MIT)
-- 來源：https://github.com/microsoft/node-pty
-- 吸收：`packages/terminal/src/service.ts` — ConPTY/Winpty 後端選擇、onData/onExit 生命週期與
-  CRLF 歸一（dsh packages/tool-terminal 同源機制；M26-B2 唯一新外部依賴，pnpm-workspace.yaml
-  allowBuilds 對照 koffi 先例）
-- License: MIT
+- Electron's license is in `LICENSE` at the portable root. Chromium notices
+  are in `LICENSES.chromium.html`. The separate Node.js runtime ships with
+  `resources/node/LICENSE`.
+- `resources/app/licenses/renderer-packages/index.json` identifies bundled
+  renderer dependencies including React, TanStack Virtual, Lucide, xterm.js
+  and the Markdown packages.
+- `resources/app/licenses/worker-packages/index.json` identifies bundled
+  worker and CLI dependencies including AWS SDK for JavaScript, Smithy,
+  xterm.js, parse5, re2js and tar.
 
-## Media and image decoding
-- Sharp 0.35.5: https://github.com/lovell/sharp (Apache-2.0); libvips and codec
-  dependencies retain their own notices in the shipped `@img` packages.
-- ffmpeg-static 5.3.0: https://github.com/eugeneware/ffmpeg-static (GPL-3.0-or-later).
-  Windows binary: FFmpeg 6.1.1 essentials build from https://www.gyan.dev/ffmpeg/builds/,
-  GPL v3; source revision https://github.com/FFmpeg/FFmpeg/commit/e38092ef93.
-  The binary's license and full build information are distributed alongside it
-  as `ffmpeg.exe.LICENSE` and `ffmpeg.exe.README`, and in Desktop `licenses/media`.
-- @ffprobe-installer/ffprobe 2.1.2: https://github.com/SavageCore/node-ffprobe-installer
-  (MIT wrapper); Windows x64 binary package 5.1.0 identifies FFprobe build
-  20230213-2296078 from https://www.gyan.dev/ffmpeg/builds/ under GPL-3.0.
-  Binary version: 2023-02-13-git-2296078397-essentials_build-www.gyan.dev;
-  source revision https://github.com/FFmpeg/FFmpeg/commit/2296078397.
-  FFmpeg/FFprobe run as separate local processes; the package metadata and build
-  source references remain in the shipped gateway dependencies.
+Each index lists package names, versions, licenses and document names.
+The corresponding package directories beside each index contain the texts.
+Where a package uses a shared license, `sharedFrom` identifies its source.
 
-## Official Claude plugin regression fixtures (Apache-2.0)
+## Separately packaged application modules
 
-- Source: https://github.com/anthropics/claude-plugins-official at
-  b8e53f1c05dff3b6d751297f6527990ffc81c2f4.
-- Unmodified runtime files from explanatory-output-style, feature-dev, hookify
-  and ralph-loop are retained as regression fixtures in
-  `packages/desktop-gateway/test/fixtures/official-plugins` and
-  `packages/hooks/test/fixtures/claude-official`.
-- Each fixture retains its upstream license and source record. Runtime copying
-  excludes package test directories.
+- node-pty 1.1.0 (MIT) includes Windows ConPTY and WinPTY components. Neo's
+  patch closes the console output listener after its first connection.
+  See `resources/app/node_modules/node-pty/LICENSE`. The source tree records
+  the change in `patches/node-pty@1.1.0.patch`.
+- TypeScript 5.9.3 (Apache-2.0) includes
+  `resources/app/node_modules/typescript/LICENSE.txt` and
+  `resources/app/node_modules/typescript/ThirdPartyNoticeText.txt`.
+- The DPAPI binding and its loader (MIT) include
+  `resources/app/node_modules/@primno/dpapi/LICENSE` and
+  `resources/app/node_modules/@primno/dpapi/node_modules/node-gyp-build/LICENSE`.
+- The yaml package (ISC) includes `resources/app/node_modules/yaml/LICENSE`.
+- The VS Code language server protocol package (MIT) provides `License.txt`
+  and `thirdpartynotices.txt` in
+  `resources/app/node_modules/vscode-languageserver-protocol/`. Its nested
+  `node_modules/vscode-jsonrpc/` and `node_modules/vscode-languageserver-types/`
+  directories each contain both files.
 
-## MSYS PTY adapter library startup components
+## Gateway runtime
 
-- MSYS2 runtime-devel 3.6.10-6, source package:
-  https://repo.msys2.org/msys/sources/msys2-runtime-3.6.10-6.src.tar.zst.
-- Upstream cygwin-3.6.10 commit b11613e477c006b2ce0332463ed07f1118260e79.
-  `winsup/CYGWIN_LICENSE` identifies the library sources as LGPL-3.0-or-later
-  and provides the linking exception for libcygwin.a, crt0.o and gcrt0.o with
-  independent modules. Individual source notices also apply; the complete
-  MSYS2 package is labelled GPL-3.0-or-later.
-- Exact license texts, package/source digests and provenance are retained in
-  Desktop `licenses/msys-pty`. IH's adapter source and native build manifest
-  identify its compiled artifacts and build inputs. The selected installed
-  runtime DLL is pinned for execution.
-- MSYS2 binutils 2.47-1 is a build-only tool under GPL-3.0-or-later. Its linker
-  and development SDK are excluded from the Desktop runtime.
+The gateway loads selected IH packages and their dependencies from
+`resources/gateway/node_modules/`. The receipt lists the public entry points
+in `runtimeEntries` and the resolved packages in `dependencies`.
+
+- The IH Coding Plans implementation references OpenAI Codex Rust v0.160.0
+  (Apache-2.0) and cc-switch 3.20.1 (MIT, Copyright (c) 2025 Jason Young).
+  See `resources/gateway/node_modules/@i-harness/coding-plans/licenses/codex-LICENSE`
+  and `resources/gateway/node_modules/@i-harness/coding-plans/licenses/cc-switch-LICENSE`.
+- Image processing uses sharp 0.35.5 (Apache-2.0). The Windows package
+  includes libvips and declares Apache-2.0 AND LGPL-3.0-or-later. See
+  `resources/gateway/node_modules/sharp/LICENSE`,
+  `resources/gateway/node_modules/@img/sharp-win32-x64/LICENSE`,
+  `resources/gateway/node_modules/@img/sharp-win32-x64/versions.json` and
+  `resources/gateway/node_modules/@img/colour/LICENSE.md`.
+- Koffi and its Windows binary package `@koromix/koffi-win32-x64` declare
+  MIT. See `resources/gateway/node_modules/koffi/LICENSE.txt`.
+- The AWS SDK packages `@aws-sdk/credential-provider-http`,
+  `@aws-sdk/credential-provider-login` and `@aws-sdk/nested-clients` declare
+  Apache-2.0. The SDK license text is in
+  `resources/gateway/node_modules/@aws-sdk/client-bedrock-runtime/LICENSE`.
+  For other dependencies, see the manifests and notices in the package
+  directories listed in the receipt.
+
+## Earlier IH notices
+
+The original `baseline/THIRD_PARTY_NOTICES` is preserved in
+`resources/app/licenses/legacy-THIRD_PARTY_NOTICES`. It also covers earlier
+components, design references and test fixtures outside this release.
+The media and MSYS PTY records in `resources/app/licenses/media/` and
+`resources/app/licenses/msys-pty/` document earlier builds. This release
+uses Chromium for local video and node-pty for the terminal. Electron ships
+`ffmpeg.dll`. The standalone FFmpeg and FFprobe executables, the earlier
+MSYS PTY adapter and the legacy test fixtures are excluded.

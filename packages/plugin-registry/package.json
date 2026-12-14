@@ -1,16 +1,29 @@
 {
-  "name": "@i-harness/plugin-registry",
-  "version": "0.1.0",
+  "name": "@ih-neo/plugin-registry",
+  "version": "0.1.0-dev.0",
   "private": true,
+  "description": "Track workspace approvals for explicit capabilities of pinned third-party plugin releases.",
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./managed": "./src/managed.ts" },
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" },
-  "dependencies": {
-    "@i-harness/fs-lock": "workspace:*",
-    "@i-harness/diagnostics": "workspace:*",
-    "@i-harness/fs": "workspace:*"
+  "engines": { "node": ">=24" },
+  "exports": { ".": "./src/index.ts" },
+  "files": ["dist"],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
   },
   "devDependencies": {
-    "@i-harness/mcp-client": "workspace:*"
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
   }
 }

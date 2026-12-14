@@ -1,0 +1,245 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { Copy, Download, RefreshCw, X } from 'lucide-react'
+import {
+  projectSessionDiagnostics,
+  serializeSessionDiagnostics,
+  SESSION_DIAGNOSTICS_QUEUE_CAP,
+} from '@ih-neo/session-diagnostics'
+
+const sources = {
+  live: '目前視窗與會話紀錄',
+  'journal-only': '已提交的會話紀錄，無即時主機觀測',
+  unavailable: '這次未取得會話紀錄',
+}
+const active = {
+  idle: '未觀測到進行中的前景回合',
+  started: '已記錄回合開始',
+  'tool-result-pending': '已記錄工具請求，仍缺結果',
+  'outcome-unconfirmed': '原回合的結果待核對',
+  unknown: '未能確認',
+}
+const hold = {
+  held: '等候核對原操作結果',
+  approval: '等候核准工具操作',
+  question: '等候回答問題',
+  none: '此視窗未觀測到等候核准或回答',
+  unknown: '未能確認',
+}
+const composer = {
+  empty: '沒有待送草稿',
+  editing: '有本機草稿，未標記送出',
+  attempted: '本機有一筆送出嘗試',
+  unknown: '未檢查輸入框',
+}
+const receipt = {
+  matched: '找到與草稿相符的收據',
+  mismatch: '同一筆身分的收據與草稿不符',
+  'no-admission-observed': '此會話的已提交紀錄中未找到這筆嘗試',
+  unknown: '未能核對送出收據',
+}
+const stages = {
+  requesting: '正在請求模型',
+  receiving: '收到模型回應',
+  reasoning: '收到推理階段事件',
+  'tool-arguments': '收到工具參數',
+  quiet: '本機觀測到串流暫無新事件',
+  'retry-wait': '等候模型服務重試',
+  retrying: '正在重試模型服務',
+  answering: '收到回答文字',
+  unknown: '沒有本回合的即時階段證據',
+}
+const faults = {
+  admission: '訊息入列',
+  session: '會話處理',
+  journal: '紀錄讀取或核對',
+  observer: '本次觀察未能完成',
+  host: '主機未就緒或無法連接',
+  model: '模型呼叫',
+  tool: '工具呼叫',
+  'tool-timeout': '工具等候逾時',
+  'tool-outcome-unconfirmed': '外部操作結果待確認',
+  unclassified: '未分類故障',
+  unknown: '未觀測到可核對的故障類別',
+}
+
+export function rendererDiagnosticInput(draft, birth, attachmentCount = 0) {
+  if (!draft) return { composer: 'unknown' }
+  const ids = ['inputId', 'steerId', 'asideId'].filter(
+    (k) => typeof draft[k] === 'string' && draft[k].length > 0,
+  )
+  if (!ids.length)
+    return { composer: draft.text?.length || attachmentCount || draft.images?.length ? 'editing' : 'empty' }
+  if (ids.length !== 1 || !birth || draft.attemptBirth !== birth) return { composer: 'attempted' }
+  // Only the selected local worker may compare these values. The serializer never receives these fields.
+  const key = ids[0]
+  return {
+    composer: 'attempted',
+    draft: {
+      [key]: draft[key],
+      text: draft.text,
+      attemptBirth: birth,
+      ...(key !== 'inputId' && draft.ifStartedAt !== undefined && { ifStartedAt: draft.ifStartedAt }),
+      ...(key === 'inputId' && {
+        images: draft.images,
+        selection: draft.selection,
+        approval: draft.approval,
+      }),
+    },
+  }
+}
+
+export function SessionDiagnostics({ bridge, capture, close }) {
+  const dialog = useRef(null),
+    get = useRef(capture),
+    generation = useRef(0)
+  get.current = capture
+  const [report, show] = useState(null),
+    [busy, work] = useState(false),
+    [exporting, send] = useState(false),
+    [note, tell] = useState('')
+  async function refresh() {
+    const turn = ++generation.current,
+      selected = get.current()
+    work(true)
+    tell('')
+    show(null)
+    let value
+    try {
+      value = selected.sessionId
+        ? await bridge.request('diagnostics/read', selected)
+        : projectSessionDiagnostics({ observer: 'unavailable', fault: 'host', composer: selected.composer })
+    } catch {
+      value = { observer: 'unavailable', fault: 'host', composer: selected.composer }
+    }
+    if (turn !== generation.current) return
+    show(projectSessionDiagnostics(value))
+    work(false)
+  }
+  useEffect(() => {
+    const el = dialog.current
+    el.showModal()
+    void refresh()
+    return () => {
+      generation.current++
+      if (el.open) el.close()
+    }
+  }, [])
+  async function exportReport(kind) {
+    if (!report || exporting) return
+    const turn = generation.current
+    send(true)
+    tell('')
+    try {
+      const ack = await bridge.request('diagnostics/' + kind, { report })
+      if (turn === generation.current)
+        tell(
+          kind === 'copy' && ack?.copied
+            ? '已複製這份報告。'
+            : ack?.saved
+              ? '已將這份報告儲存至本機。'
+              : '未儲存報告。',
+        )
+    } catch {
+      if (turn === generation.current)
+        tell(
+          kind === 'copy' ? '未能複製，可展開 JSON 選取文字。' : '未能儲存，請選擇可寫入的位置與新的檔名。',
+        )
+    } finally {
+      if (turn === generation.current) send(false)
+    }
+  }
+  const count = report?.queuedCount
+  return (
+    <dialog
+      ref={dialog}
+      className="neo-session-diagnostics"
+      aria-label="會話診斷"
+      onCancel={(e) => {
+        e.preventDefault()
+        close()
+      }}
+    >
+      <header>
+        <h2>會話診斷</h2>
+        <button className="neo-icon" type="button" aria-label="關閉會話診斷" onClick={close}>
+          <X size={16} />
+        </button>
+      </header>
+      <div className="neo-diagnostics-body">
+        <p>只在本機核對目前會話。可分享的報告省略對話正文、檔案路徑、工具參數和帳戶資料。</p>
+        {busy && <p role="status">正在核對可用紀錄…</p>}
+        {report && (
+          <>
+            <p className="neo-diagnostics-source">觀察來源 · {sources[report.observer]}</p>
+            <dl>
+              <dt>輸入框</dt>
+              <dd>{composer[report.composer]}</dd>
+              <dt>送出收據</dt>
+              <dd>
+                {report.draftReceipt === 'unknown' && report.composer === 'empty'
+                  ? '目前沒有待核對的草稿'
+                  : report.draftReceipt === 'unknown' && report.composer === 'editing'
+                    ? '尚無可比對的送出嘗試'
+                    : receipt[report.draftReceipt]}
+              </dd>
+              <dt>已入列、尚未開始</dt>
+              <dd>
+                {count === null
+                  ? '未能確認'
+                  : count >= SESSION_DIAGNOSTICS_QUEUE_CAP
+                    ? count + ' 筆或以上'
+                    : count + ' 筆'}
+                {report.queueDormant === true ? ' · 此視窗可手動繼續處理' : ''}
+              </dd>
+              <dt>前景回合</dt>
+              <dd>{active[report.active]}</dd>
+              <dt>需要介入</dt>
+              <dd>{hold[report.hold]}</dd>
+              <dt>最後觀測的模型階段</dt>
+              <dd>{stages[report.modelStage]}</dd>
+              <dt>本回合或最近回合的故障</dt>
+              <dd>{faults[report.fault]}</dd>
+            </dl>
+            {report.active === 'tool-result-pending' && <p>僅從請求紀錄，無法得知工具是否仍在執行。</p>}
+            {report.observer === 'unavailable' && (
+              <p>無法判定訊息是否已送達。重新核對不會重送草稿或啟動佇列。</p>
+            )}
+            <p>
+              {report.active === 'idle' && count === 0 ? '目前沒有排隊或執行中的前景回合。' : ''}
+              已完成工作的結果不在本報告核對範圍。
+            </p>
+            <details>
+              <summary>可分享的 JSON 內容</summary>
+              <pre aria-label="可分享的診斷 JSON">{serializeSessionDiagnostics(report)}</pre>
+            </details>
+          </>
+        )}
+      </div>
+      <footer>
+        <button className="neo-action" type="button" disabled={busy || exporting} onClick={refresh}>
+          <RefreshCw size={14} />
+          重新核對
+        </button>
+        <button
+          className="neo-action"
+          type="button"
+          disabled={!report || busy || exporting}
+          onClick={() => exportReport('copy')}
+        >
+          <Copy size={14} />
+          複製報告
+        </button>
+        <button
+          className="neo-action"
+          type="button"
+          disabled={!report || busy || exporting}
+          onClick={() => exportReport('save')}
+        >
+          <Download size={14} />
+          儲存 JSON
+        </button>
+      </footer>
+      {note && <p role="status">{note}</p>}
+    </dialog>
+  )
+}

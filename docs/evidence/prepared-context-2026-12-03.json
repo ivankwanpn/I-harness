@@ -1,0 +1,272 @@
+{
+  "date": "2026-12-03",
+  "node": "24.22.3",
+  "wire": {
+    "turns": 2048,
+    "seedBytes": 5206944,
+    "seedSha256": "3d5ea8a588cef9f288d46356907f1ae913cae5a6e8de095c46caa5211f304d38",
+    "budgetBytes": 98304,
+    "results": [
+      {
+        "protocol": "chat",
+        "bounded": false,
+        "packetBytes": [
+          3378476
+        ],
+        "preparedBytes": [
+          3378476
+        ],
+        "localPreparations": [
+          1
+        ],
+        "estimatedInputTokens": [
+          1170267
+        ],
+        "totalBytes": 3378476,
+        "toolResults": [],
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "chat",
+        "bounded": true,
+        "packetBytes": [
+          99873,
+          100571,
+          102065
+        ],
+        "preparedBytes": [
+          99873,
+          100571,
+          102065
+        ],
+        "localPreparations": [
+          1,
+          1,
+          1
+        ],
+        "estimatedInputTokens": [
+          34665,
+          34905,
+          35405
+        ],
+        "totalBytes": 302509,
+        "toolResults": [
+          "find",
+          "read"
+        ],
+        "window": {
+          "completedTurns": 2048,
+          "includedTurns": 64,
+          "dialogueOnlyTurns": 1,
+          "fullBytes": 3377626,
+          "selectedBytes": 97396,
+          "budgetBytes": 98304,
+          "configuredBytes": 98304,
+          "reason": "history-budget",
+          "firstTurnEnd": 3,
+          "throughRevision": 6146
+        },
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "responses",
+        "bounded": false,
+        "packetBytes": [
+          3378365
+        ],
+        "preparedBytes": [
+          3378365
+        ],
+        "localPreparations": [
+          1
+        ],
+        "estimatedInputTokens": [
+          1149738
+        ],
+        "totalBytes": 3378365,
+        "toolResults": [],
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "responses",
+        "bounded": true,
+        "packetBytes": [
+          99778,
+          100434,
+          101886
+        ],
+        "preparedBytes": [
+          99778,
+          100434,
+          101886
+        ],
+        "localPreparations": [
+          1,
+          1,
+          1
+        ],
+        "estimatedInputTokens": [
+          34002,
+          34211,
+          34681
+        ],
+        "totalBytes": 302098,
+        "toolResults": [
+          "find",
+          "read"
+        ],
+        "window": {
+          "completedTurns": 2048,
+          "includedTurns": 64,
+          "dialogueOnlyTurns": 1,
+          "fullBytes": 3377626,
+          "selectedBytes": 97396,
+          "budgetBytes": 98304,
+          "configuredBytes": 98304,
+          "reason": "history-budget",
+          "firstTurnEnd": 3,
+          "throughRevision": 6146
+        },
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "messages",
+        "bounded": false,
+        "packetBytes": [
+          3378407
+        ],
+        "preparedBytes": [
+          3378407
+        ],
+        "localPreparations": [
+          1
+        ],
+        "estimatedInputTokens": [
+          1149746
+        ],
+        "totalBytes": 3378407,
+        "toolResults": [],
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "messages",
+        "bounded": true,
+        "packetBytes": [
+          99747,
+          100438,
+          101927
+        ],
+        "preparedBytes": [
+          99747,
+          100438,
+          101927
+        ],
+        "localPreparations": [
+          1,
+          1,
+          1
+        ],
+        "estimatedInputTokens": [
+          33986,
+          34202,
+          34679
+        ],
+        "totalBytes": 302112,
+        "toolResults": [
+          "find",
+          "read"
+        ],
+        "window": {
+          "completedTurns": 2048,
+          "includedTurns": 64,
+          "dialogueOnlyTurns": 1,
+          "fullBytes": 3377626,
+          "selectedBytes": 97396,
+          "budgetBytes": 98304,
+          "configuredBytes": 98304,
+          "reason": "history-budget",
+          "firstTurnEnd": 3,
+          "throughRevision": 6146
+        },
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      }
+    ]
+  },
+  "hardLimitExample": {
+    "protocol": "chat",
+    "bounded": true,
+    "packetBytes": [
+      6563,
+      7256,
+      8745
+    ],
+    "preparedBytes": [
+      6563,
+      7256,
+      8745
+    ],
+    "localPreparations": [
+      3,
+      1,
+      1
+    ],
+    "estimatedInputTokens": [
+      2263,
+      2502,
+      3001
+    ],
+    "totalBytes": 22564,
+    "toolResults": [
+      "find",
+      "read"
+    ],
+    "window": {
+      "completedTurns": 80,
+      "includedTurns": 4,
+      "dialogueOnlyTurns": 1,
+      "fullBytes": 319266,
+      "selectedBytes": 4090,
+      "budgetBytes": 4776,
+      "configuredBytes": 98304,
+      "reason": "request-bytes",
+      "firstTurnEnd": 3,
+      "throughRevision": 242
+    },
+    "seedPrefixPreserved": true,
+    "offlineDuplicateRequests": 0
+  },
+  "previousHardLimitCut": [
+    {
+      "bytes": 9519,
+      "decision": "selected",
+      "preparations": 3
+    },
+    {
+      "bytes": 10212,
+      "decision": "blocked",
+      "preparations": 1
+    }
+  ],
+  "tests": [
+    {
+      "run": "preflight-full-installed",
+      "exit": 0,
+      "files": 21,
+      "passed": 129,
+      "logSha256": "beda61f94ce6aa7dcd0958363b892eee8f87d8a15a4c2c027643b83d67e1504e"
+    },
+    {
+      "run": "preflight-full-016",
+      "exit": 0,
+      "files": 21,
+      "passed": 129,
+      "logSha256": "6cd21cd9f8a1013c81ffdd1c8d1cdf6a638ee0bd178f0d84c6ce12bb1be05702"
+    }
+  ]
+}

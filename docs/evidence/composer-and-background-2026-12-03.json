@@ -1,0 +1,422 @@
+{
+  "source": "feff59f8e835446390e9b4a69af07713de06e3d2",
+  "product": "I-Harness (Neo)",
+  "dateLocal": "2026-12-03",
+  "runtime": {
+    "node": "24.22.3",
+    "electron": "44.11.5"
+  },
+  "package": {
+    "payloadSha256": "af077827a86ddcf2f87cd63c9f2a0e8f0cd018bd6f30b11f91fcb3068565aff6",
+    "files": 2470,
+    "bytes": 513555877,
+    "identicalRendererAssets": 5,
+    "portableUsesOwnNativeRuntime": true
+  },
+  "suites": {
+    "installed": {
+      "files": 25,
+      "tests": 174,
+      "exit": 0,
+      "workers": 1
+    },
+    "public016": {
+      "files": 25,
+      "tests": 174,
+      "exit": 0,
+      "workers": 1
+    }
+  },
+  "portableParity": {
+    "protocols": [
+      {
+        "protocol": "chat",
+        "namedProfile": false,
+        "packetBytes": [
+          971,
+          1382
+        ],
+        "wireSha256": [
+          "ab8cd91614441105c8872361d0dfc8043798f1ffab8d60e4ab1778806c7dc318",
+          "f7645c092d0dd09fb5ae640e228e58b0b64e6156c86f171dafece88acdd480ea"
+        ],
+        "canonicalHistorySha256": "2179f00b8a767b77fe07cd4fd7bb307bccb4573d6e0091d4191382cb7ef7471b",
+        "offlineRepeat": true
+      },
+      {
+        "protocol": "responses",
+        "namedProfile": true,
+        "packetBytes": [
+          902,
+          1271
+        ],
+        "wireSha256": [
+          "7946142e5ab0930ce41b3aa01b257fe7798f5967cdb814dfe512a1333b01da91",
+          "06d4aaff85d10f68738d7e160fcaa8fd5d9dbd3a21e3233a0ea6239818a8733e"
+        ],
+        "canonicalHistorySha256": "beb7f8e66ab54afe2648021bf5d3554a2b8a33379b77607783acc6d5489218d8",
+        "offlineRepeat": true
+      },
+      {
+        "protocol": "messages",
+        "namedProfile": false,
+        "packetBytes": [
+          903,
+          1309
+        ],
+        "wireSha256": [
+          "bf6062cc2c914b1d1bb5b0b54513971ba6d3662af63be16a47894ae8b00cdac9",
+          "e9b4314a81e0e7c15514c434342e426482a822ea13c9d10a872fe3a7a796ce82"
+        ],
+        "canonicalHistorySha256": "39c62840080d2d0dd9f175d467d32e8ab632d54f493edc5ae7cf9ea7d19b0ca4",
+        "offlineRepeat": true
+      }
+    ],
+    "coding": {
+      "sameGitTree": "2af63298fe53c560cb4dbbf2fb606f00a8c4a105",
+      "sameStdoutSha256": "1674ac4200dbc38ca2fc13979db564ca16ccee1925e857d88f96ade943da195c",
+      "tests": [
+        {
+          "revision": "5ed1a0ac07762c7949b7960bf4740af94bd141a0",
+          "passed": 1,
+          "treeDrained": true,
+          "exitCode": 0
+        },
+        {
+          "revision": "d0d962d600b0e6d1453758173fd436ab21f9ea52",
+          "passed": 1,
+          "treeDrained": true,
+          "exitCode": 0
+        }
+      ],
+      "workingTreeAndIndexPreserved": true
+    }
+  },
+  "composer": {
+    "styleSource": "Retained IH composer-model, model-picker-panel, ih-menu-surface and ih-menu-item; control, panel and overlay radius tokens.",
+    "selector": "Model short name, anchored searchable provider groups, keyboard selection and Escape. Independent compact reasoning menu beside it.",
+    "reasoningLevelsFromNativePublicBindings": {
+      "openai-compatible": [
+        "off",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "openai-responses": [
+        "off",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "anthropic-messages": [
+        "off",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "gemini": [
+        "off",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "bedrock": [
+        "off",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    "rawPeerChecks": [
+      "Chat reasoning_effort",
+      "Responses reasoning.effort",
+      "Anthropic thinking and output_config"
+    ],
+    "qualifiedRuntimes": [
+      "installed",
+      "public v0.1.16"
+    ],
+    "nativeCatalogIncludesModelRowProtocolOverride": true
+  },
+  "realEngineeringConversation": {
+    "dedicatedCopy": true,
+    "sourceOriginalAndPrefixIdentical": true,
+    "unchangedConfig": {
+      "settings.json": true,
+      "credentials.json": true
+    },
+    "priorEvents": 128,
+    "priorCompletedTurns": 9,
+    "priorVerificationReceipts": [
+      {
+        "event": 39,
+        "revision": "d23277be4ec035cb1d45de84d725ea30e07ee3f5",
+        "reportedPassed": 8,
+        "hasProposalRef": false
+      },
+      {
+        "event": 49,
+        "revision": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+        "reportedPassed": 10,
+        "hasProposalRef": true
+      }
+    ],
+    "turns": [
+      {
+        "admission": 129,
+        "end": 152,
+        "bindingVersion": 1,
+        "effort": null,
+        "route": [
+          "deepseek-responses",
+          "deepseek-flash"
+        ],
+        "inspectionTools": [
+          "read_history",
+          "list_directory",
+          "search_history",
+          "read_file"
+        ],
+        "toolCalls": 15,
+        "publicAnswerSha256": "cb78257c3c77bad3b5f7c0bb3c19d55ad0ec9b0382b05f5019f2cd7b0ec7975d",
+        "answerCharacters": 1502
+      },
+      {
+        "admission": 153,
+        "end": 163,
+        "bindingVersion": 2,
+        "effort": "high",
+        "route": [
+          "deepseek-responses",
+          "deepseek-flash"
+        ],
+        "inspectionTools": [
+          "search_history",
+          "read_history"
+        ],
+        "toolCalls": 6,
+        "publicAnswerSha256": "7ce35050097d8b6eb03f9c270fa5d6fcb8c0043f3ab0a5655350675179f28ab6",
+        "answerCharacters": 480
+      },
+      {
+        "admission": 164,
+        "end": 166,
+        "bindingVersion": 2,
+        "effort": "low",
+        "route": [
+          "deepseek-responses",
+          "deepseek-flash"
+        ],
+        "inspectionTools": [],
+        "toolCalls": 0,
+        "publicAnswerSha256": "4995516ae9c8ed0ea4a0361130901144564a5f06f0957ba68c9356293a2601d0",
+        "answerCharacters": 12
+      }
+    ],
+    "freshPortableSelection": {
+      "portableFreshProfileRecoveredHigh": true,
+      "selectionChangedToLowWithoutJournalWrite": true
+    },
+    "scope": "Continuation of an existing Neo engineering conversation on its original DeepSeek route. The real provider accepted both requests; controlled local peers verified wire fields."
+  },
+  "normalGuiFlow": {
+    "qualificationBuild": "da4c2d350c3301bcebac57c51205f1162d63cd03",
+    "scope": "Earlier physical model-selection, steering, side-question, Git edit and background verification cycle. The Dev renderer was reloaded during this run. The extra first North request in Dev occurred after the local peer was held over five minutes. Only one read_file call executed in that turn.",
+    "dev": {
+      "normalModelRoutes": [
+        "north",
+        "north",
+        "south"
+      ],
+      "primaryReadCalls": 1,
+      "originalProviderAttempts": 2,
+      "sideToolCount": 0,
+      "sideAnswer": 1,
+      "steerApplied": 1,
+      "selectedWire": [
+        {
+          "input": "aside",
+          "route": "north",
+          "protocol": "chat",
+          "sha256": "4f1aa62747a6fc919ce8c88d664539468558b7c3d2344a5203e076e6abfefef2"
+        },
+        {
+          "input": "steer",
+          "route": "north",
+          "protocol": "chat",
+          "sha256": "4b5b7ef9f3d232fd2e36788eee454e874d72efff52930688f3b4546f15d0c9af"
+        },
+        {
+          "input": 1,
+          "route": "north",
+          "protocol": "chat",
+          "sha256": "7b3a989acd531bcb2eb2e02adc5d6b98dd325a8ad1e75eec714e9659f4c05b7e"
+        },
+        {
+          "input": 2,
+          "route": "south",
+          "protocol": "responses",
+          "sha256": "4a69be0dd7f478dc5837907ea37c5ffc4cb0ab9fc482535fbd42854d34235862"
+        }
+      ],
+      "testedGitTree": "787e8f5ac7c28cc87b9e222f62ec9850967da360",
+      "jobId": "132188ce5a335db00df7e9e607457342ee866745f7351d995fe9b2a03fbad789",
+      "revision": "546589c97a4d2cef24e3a6017c50f67c2708bc8d",
+      "nativeRunId": "387bffe98cce176390e6a039b14fa6c9c0c544f53a3cdd19f312c28433430b08",
+      "ordinaryQuestionObserved": "passed",
+      "terminalStatus": "passed",
+      "treeDrained": true,
+      "registeredPassed": 1
+    },
+    "portable": {
+      "normalModelRoutes": [
+        "north",
+        "north",
+        "south"
+      ],
+      "primaryReadCalls": 1,
+      "originalProviderAttempts": 1,
+      "sideToolCount": 0,
+      "sideAnswer": 1,
+      "steerApplied": 1,
+      "selectedWire": [
+        {
+          "input": "aside",
+          "route": "north",
+          "protocol": "chat",
+          "sha256": "4f1aa62747a6fc919ce8c88d664539468558b7c3d2344a5203e076e6abfefef2"
+        },
+        {
+          "input": "steer",
+          "route": "north",
+          "protocol": "chat",
+          "sha256": "4b5b7ef9f3d232fd2e36788eee454e874d72efff52930688f3b4546f15d0c9af"
+        },
+        {
+          "input": 1,
+          "route": "north",
+          "protocol": "chat",
+          "sha256": "7b3a989acd531bcb2eb2e02adc5d6b98dd325a8ad1e75eec714e9659f4c05b7e"
+        },
+        {
+          "input": 2,
+          "route": "south",
+          "protocol": "responses",
+          "sha256": "4a69be0dd7f478dc5837907ea37c5ffc4cb0ab9fc482535fbd42854d34235862"
+        }
+      ],
+      "testedGitTree": "787e8f5ac7c28cc87b9e222f62ec9850967da360",
+      "jobId": "984ecd168789b54e01bc286699ef405206e26112d1eab2713dfd0620a835717c",
+      "revision": "c0dea9c426fbaa41b1c6fabdd6cd3e1e8bfde7f4",
+      "nativeRunId": "5cde5e7083688ef3cb2cae0208456306c33046e5e6e06057af3d3dcf343fc615",
+      "ordinaryQuestionObserved": "output",
+      "terminalStatus": "passed",
+      "treeDrained": true,
+      "registeredPassed": 1
+    }
+  },
+  "background": {
+    "shell": {
+      "platform": "win32",
+      "shell": "cmd.exe",
+      "primaryJob": "0418c650ee51ac08339346e4fe8bea2b3213eff3f6f0cdd3251f2f6466081cf8",
+      "pid": 38048,
+      "foregroundWasOrdinaryInput": true,
+      "primaryStarts": 1,
+      "terminalEvents": 1,
+      "exitCode": 0,
+      "stdoutSha256": "6bef943fde4a42e6a66c174d051c01715b29bb6ba54cdde4fcdf0361c2022464",
+      "explicitSecondJobStop": "stopped",
+      "events": [
+        {
+          "event": "shell-ready",
+          "pid": 38048
+        },
+        {
+          "event": "ordinary-turn-completed",
+          "pid": 38048
+        },
+        {
+          "event": "foreground-stopped-job-alive",
+          "pid": 38048
+        },
+        {
+          "event": "shell-exit",
+          "pid": 38048,
+          "exitCode": 0
+        },
+        {
+          "event": "shell-ready",
+          "pid": 30952
+        },
+        {
+          "event": "shell-exit",
+          "pid": 30952,
+          "exitCode": null
+        }
+      ],
+      "modelRequests": [
+        "chat",
+        "chat",
+        "chat",
+        "chat",
+        "chat"
+      ]
+    },
+    "verification": {
+      "installed": {
+        "revision": "4d9f76a4ce992449d038d37892c13ed5692521a6",
+        "jobId": "5ffef219d634ea324da5eb18cbf8d186af78e8d37d55027f4370cb08faa11468",
+        "runId": "2574b73efaa67532056e5098bc6488dad82b8a62eba63883a235df61d52502ba",
+        "foregroundCompletedWhileJobWasRunning": true,
+        "physicalExitCode": 0,
+        "treeDrained": true,
+        "passed": 1,
+        "stdoutSha256": "038c0c50b5be97cf9694e20056ae958d65407369ab07f92f4b017942ec681728",
+        "jobStageOrder": [
+          "accepted",
+          "running",
+          "output",
+          "draining",
+          "passed"
+        ],
+        "msFromLaunchToOrdinaryAnswer": 449,
+        "msFromOrdinaryAnswerToTerminal": 7824,
+        "offlineReceiptIdentical": true,
+        "sourceTreePreserved": true
+      },
+      "public016": {
+        "revision": "a074acc3767ad1732361faf4e80a4afa3bcb0f3b",
+        "jobId": "ffcad74690927b492f7d9fbf1715a8ec0b025ce88910f8e478f1ac98baf35e42",
+        "runId": "39d09a6cff37570a17a85b5dde6f23093b9e6cc60a3beb15b78828bf0918a936",
+        "foregroundCompletedWhileJobWasRunning": true,
+        "physicalExitCode": 0,
+        "treeDrained": true,
+        "passed": 1,
+        "stdoutSha256": "038c0c50b5be97cf9694e20056ae958d65407369ab07f92f4b017942ec681728",
+        "jobStageOrder": [
+          "accepted",
+          "running",
+          "output",
+          "draining",
+          "passed"
+        ],
+        "msFromLaunchToOrdinaryAnswer": 462,
+        "msFromOrdinaryAnswerToTerminal": 7807,
+        "offlineReceiptIdentical": true,
+        "sourceTreePreserved": true
+      }
+    }
+  },
+  "priorQualificationObservation": "During earlier two-worker qualification of the compact model menu, one Git integration case crossed its 5 s deadline and its temporary directory cleanup reported EBUSY. The same source passed the full installed-runtime suite serially at the original deadline. Both full suites above are from the final source."
+}

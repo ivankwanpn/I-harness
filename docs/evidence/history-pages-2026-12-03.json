@@ -1,0 +1,50 @@
+{
+  "observedOn": "2026-12-03",
+  "system": "Windows; Node SQLite disabled; installed IH commit-log runtime",
+  "workload": "2048 deterministic synthetic coding turns written through Neo core with one native fsync per committed fact. A fresh Node CLI process for each timing sample; OS disk cache was not flushed.",
+  "node": "24.22.3",
+  "turns": 2048,
+  "revisions": 6144,
+  "pageSize": 24,
+  "journalBytes": 5011130,
+  "journalSha256": "3524326c4aa67282550d5f243886f58e1cba2d9a519a653f9d7599ee048e962e",
+  "writeMs": 19077.51,
+  "samples": [
+    {
+      "fullMs": 467.15,
+      "fullBytes": 3548355,
+      "pageMs": 424.3,
+      "pageBytes": 14031
+    },
+    {
+      "fullMs": 446.39,
+      "fullBytes": 3548355,
+      "pageMs": 435.88,
+      "pageBytes": 14031
+    },
+    {
+      "fullMs": 436.85,
+      "fullBytes": 3548355,
+      "pageMs": 435.76,
+      "pageBytes": 14031
+    }
+  ],
+  "snapshotOpenMs": 170.63,
+  "pages": 256,
+  "scrollMs": 0.78,
+  "nativeRecordReads": 1,
+  "bytesPreserved": true,
+  "medians": {
+    "fullMs": 446.39,
+    "pageMs": 435.76,
+    "percentFewerOutputBytes": 99.6
+  },
+  "scrollMeasurement": "One in-process verified snapshot, native read handle already closed. Measures slicing and checking all revision identities, excludes DOM, IPC and rendering.",
+  "verification": {
+    "root": "93/93",
+    "cliAgainstV016": "13/13",
+    "journalAgainstV016": "5/5",
+    "typecheck": 0,
+    "boundaryViolations": 0
+  }
+}

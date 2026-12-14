@@ -1,0 +1,76 @@
+{
+  "node": "24.22.3",
+  "desktopElectron": "44.11.5",
+  "platform": "Windows",
+  "ui": "Visible Electron Dev windows; Windows accessibility and screen observations",
+  "neoRealConversation": {
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "previousDigest": "a0a10fa23a50ca84636aa7c666f33258fb65fca58aac6aa8d3ad69e7c160f571",
+    "priorPrefixPreserved": true,
+    "newInputCount": 1,
+    "newTurnEnds": 1,
+    "publicAnswerSha256": "eb0b9a31f5b77ff22d8275181b53ae22f3f7cab046d2bdd0943524adfd1ddd50",
+    "reasoningPhaseAndStopButtonSeenBeforeEnd": true,
+    "peerDiscussion": "Reload overlap and already admitted drafts",
+    "sourceCheckoutUnchanged": true
+  },
+  "longWindow": {
+    "fixture": "Synthetic history written by the real Neo core",
+    "priorTurns": 2048,
+    "priorFacts": 6144,
+    "sourceSha256": "beb79b15bd8ab5bc480cbb92a4264233d376529e9df36e04f8280261a2901ab0",
+    "prefixPreserved": true,
+    "visibleAtTail": "turn-2048",
+    "paintedBeforeTerminal": true,
+    "previewCountBeforeReload": 1,
+    "previewCountAfterRendererReload": 1,
+    "stoppedOutcome": "turn/stopped",
+    "successfulOutcome": "turn/end",
+    "modelRequests": 2,
+    "nativeResponsesEndedCleanly": [
+      false,
+      true
+    ],
+    "requestBytes": [
+      3183249,
+      3183222
+    ]
+  },
+  "priorProjectConversation": {
+    "environment": "Isolated copy opened in the original IH Dev workbench; independent of Neo session storage",
+    "sourceSha256": "e909236276663dd6028887140ae4f474d24b1aa1f4d586f81a11821f0d41175e",
+    "sameBytes": true,
+    "sameEvents": true,
+    "previousTurns": 96,
+    "finalTurns": 97,
+    "oldCancelled": 7,
+    "nowCancelled": 7,
+    "types": {
+      "agent/input/admitted": 1,
+      "user/message": 1,
+      "turn/start": 1,
+      "tool/call": 0,
+      "assistant/message": 1,
+      "turn/end": 1,
+      "step/failed": 0,
+      "agent/input/cancelled": 0
+    },
+    "answerChars": 2083,
+    "answerSha256": "7753b5ed61ce1214509914a3ea17f37e78d5b8bf18a7bc9a37c14a45255fe6d4",
+    "devDiagnostics": [
+      "Owned dependency archive changed",
+      "Owned dependency prefix mismatch"
+    ]
+  },
+  "suites": {
+    "neo": "102/102",
+    "v016Desktop": "7/7",
+    "v016Cli": "13/13",
+    "v016Journal": "5/5",
+    "v016LocalSession": "2/2",
+    "typecheck": 0,
+    "boundaryViolations": 0,
+    "frozenInstall": 0
+  }
+}

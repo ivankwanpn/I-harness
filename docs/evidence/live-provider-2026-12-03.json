@@ -1,0 +1,59 @@
+{
+  "dateLocal": "2026-12-03",
+  "node": "24.22.3",
+  "profile": "deepseek-responses",
+  "model": "deepseek-flash",
+  "protocol": "openai-responses",
+  "task": "Fix UTF-8 byte-aware preview and test it in an isolated synthetic repository",
+  "promptSha256": "6b8d80e5c00ccd33698d055aa718fa780a0b2b2e5558020680b856ba7f48412c",
+  "stableInput": "utf8-issue",
+  "modelStepsWithToolRequests": 6,
+  "finalAnswers": 1,
+  "toolResults": 10,
+  "toolErrors": {
+    "FILE_NOT_FOUND": 1
+  },
+  "journalRecords": 19,
+  "journalSha256": "c50b7232c26c9544df7eb1e94c5635bb5cb0e3d8f09cf46dac1e42f692b803c3",
+  "cli": {
+    "status": "completed",
+    "exit": 0,
+    "elapsedMs": 26873
+  },
+  "git": {
+    "base": "4189bd283e53d80e8307bad5d774905f843f65fa",
+    "proposal": "d23277be4ec035cb1d45de84d725ea30e07ee3f5",
+    "changes": 2,
+    "sourceHeadPreserved": true,
+    "sourceWorktreeClean": true
+  },
+  "independentVerification": {
+    "base": {
+      "nodeExit": 1,
+      "tests": 8,
+      "pass": 4,
+      "fail": 4,
+      "comparisons": 861,
+      "mismatches": 555,
+      "sourceSha256": "c5adc6f908686946fc17c8385b010f99dbe70cc5c13fb41b4941c4159d171458",
+      "testsSha256": "1c277d3c4dfb049a9569bba2da33fd07af8131cd99f8c231a3c4082fb425c0d2"
+    },
+    "proposal": {
+      "nodeExit": 0,
+      "tests": 8,
+      "pass": 8,
+      "fail": 0,
+      "comparisons": 861,
+      "mismatches": 0,
+      "sourceSha256": "ddeccb4ca49ecd6c7bd8804b9f1e5bf8314105ce313bb818c68135ff3e2ff9da",
+      "testsSha256": "1c277d3c4dfb049a9569bba2da33fd07af8131cd99f8c231a3c4082fb425c0d2"
+    }
+  },
+  "testExecutor": "Separate local verifier ran reviewed Git blobs under Node. The agent had no project command tool.",
+  "suite": {
+    "neo": "82/82",
+    "cliWithPublishedV016Runtime": "8/8",
+    "typecheck": 0,
+    "boundaryViolations": 0
+  }
+}

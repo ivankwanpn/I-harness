@@ -1,0 +1,261 @@
+{
+  "date": "2026-12-07",
+  "product": "f860f86603ef57c5e939625273f6efc0316587d0",
+  "releasedComparison": "264656d7fe19a652c1012319f82a81251b89a852",
+  "portable": {
+    "files": 3027,
+    "bytes": 545969901,
+    "payloadSha256": "ce4ee20eb0e414a6454be7b32ff722bdb1a4f56333d865c7f1745d0be82836b1",
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "rendererMatchesDev": true
+  },
+  "defaultHistoryBudgetBytes": 98304,
+  "scope": "Tool/result strings durably committed by the producer. No reconstruction of unrecorded stdout or stderr.",
+  "previousReleaseNativeHistory": [
+    {
+      "nominalKiB": 4,
+      "liveModelContentBytes": 4096,
+      "originalNextHistoryBytes": 4407,
+      "forkNextHistoryBytes": 4407,
+      "originalExecutions": 1
+    },
+    {
+      "nominalKiB": 40,
+      "liveModelContentBytes": 1278,
+      "originalNextHistoryBytes": 41272,
+      "forkNextHistoryBytes": 41272,
+      "originalExecutions": 1
+    },
+    {
+      "nominalKiB": 64,
+      "liveModelContentBytes": 1278,
+      "originalNextHistoryBytes": 65848,
+      "forkNextHistoryBytes": 65848,
+      "originalExecutions": 1
+    },
+    {
+      "nominalKiB": 80,
+      "liveModelContentBytes": 1278,
+      "originalNextHistoryBytes": 82232,
+      "forkNextHistoryBytes": 82232,
+      "originalExecutions": 1
+    }
+  ],
+  "loopbackWire": {
+    "unit": "UTF-8 request-body bytes captured at the provider boundary, not tokens or a billing estimate",
+    "procedure": "Search a synthetic repository once. The next turn must find and return a diagnostic from the middle. A paged run may discover, find and read in separate steps. Explicit means the user requested a larger complete history. Each case starts from its own data.",
+    "sameDevAndPortable": true,
+    "cases": [
+      {
+        "targetKiB": 4,
+        "originalBytes": 4085,
+        "root": {
+          "baselineFirstBytes": 9324,
+          "candidateFirstBytes": 9324,
+          "baselineTotalBytes": 9324,
+          "candidateTotalBytes": 9324,
+          "baselineRequests": 1,
+          "candidateRequests": 1,
+          "firstBodyIdentical": true
+        },
+        "fork": {
+          "baselineFirstBytes": 7396,
+          "candidateFirstBytes": 7396,
+          "baselineTotalBytes": 7396,
+          "candidateTotalBytes": 7396,
+          "baselineRequests": 1,
+          "candidateRequests": 1,
+          "firstBodyIdentical": true
+        },
+        "explicit": {
+          "baselineFirstBytes": 7405,
+          "candidateFirstBytes": 7405,
+          "baselineTotalBytes": 7405,
+          "candidateTotalBytes": 7405,
+          "baselineRequests": 1,
+          "candidateRequests": 1,
+          "firstBodyIdentical": true
+        },
+        "originalExecutions": 1
+      },
+      {
+        "targetKiB": 40,
+        "originalBytes": 39817,
+        "root": {
+          "baselineFirstBytes": 46996,
+          "candidateFirstBytes": 6982,
+          "baselineTotalBytes": 46996,
+          "candidateTotalBytes": 36336,
+          "baselineRequests": 1,
+          "candidateRequests": 4,
+          "firstBodyIdentical": false
+        },
+        "fork": {
+          "baselineFirstBytes": 45068,
+          "candidateFirstBytes": 5054,
+          "baselineTotalBytes": 45068,
+          "candidateTotalBytes": 28732,
+          "baselineRequests": 1,
+          "candidateRequests": 4,
+          "firstBodyIdentical": false
+        },
+        "explicit": {
+          "baselineFirstBytes": 45077,
+          "candidateFirstBytes": 45077,
+          "baselineTotalBytes": 45077,
+          "candidateTotalBytes": 45077,
+          "baselineRequests": 1,
+          "candidateRequests": 1,
+          "firstBodyIdentical": true
+        },
+        "originalExecutions": 1
+      },
+      {
+        "targetKiB": 64,
+        "originalBytes": 64766,
+        "root": {
+          "baselineFirstBytes": 71945,
+          "candidateFirstBytes": 7426,
+          "baselineTotalBytes": 71945,
+          "candidateTotalBytes": 38322,
+          "baselineRequests": 1,
+          "candidateRequests": 4,
+          "firstBodyIdentical": false
+        },
+        "fork": {
+          "baselineFirstBytes": 70017,
+          "candidateFirstBytes": 5498,
+          "baselineTotalBytes": 70017,
+          "candidateTotalBytes": 30718,
+          "baselineRequests": 1,
+          "candidateRequests": 4,
+          "firstBodyIdentical": false
+        },
+        "explicit": {
+          "baselineFirstBytes": 70026,
+          "candidateFirstBytes": 70026,
+          "baselineTotalBytes": 70026,
+          "candidateTotalBytes": 70026,
+          "baselineRequests": 1,
+          "candidateRequests": 1,
+          "firstBodyIdentical": true
+        },
+        "originalExecutions": 1
+      },
+      {
+        "targetKiB": 80,
+        "originalBytes": 81578,
+        "root": {
+          "baselineFirstBytes": 88757,
+          "candidateFirstBytes": 7762,
+          "baselineTotalBytes": 88757,
+          "candidateTotalBytes": 39666,
+          "baselineRequests": 1,
+          "candidateRequests": 4,
+          "firstBodyIdentical": false
+        },
+        "fork": {
+          "baselineFirstBytes": 86829,
+          "candidateFirstBytes": 5834,
+          "baselineTotalBytes": 86829,
+          "candidateTotalBytes": 32062,
+          "baselineRequests": 1,
+          "candidateRequests": 4,
+          "firstBodyIdentical": false
+        },
+        "explicit": {
+          "baselineFirstBytes": 86838,
+          "candidateFirstBytes": 86838,
+          "baselineTotalBytes": 86838,
+          "candidateTotalBytes": 86838,
+          "baselineRequests": 1,
+          "candidateRequests": 1,
+          "firstBodyIdentical": true
+        },
+        "originalExecutions": 1
+      }
+    ]
+  },
+  "operator": {
+    "devAndPortable": true,
+    "originalAndNestedWithoutSource": true,
+    "olderInheritedViewLabeled": true,
+    "preservedOriginalJournals": true,
+    "lookupProviderRequests": 0,
+    "syntheticFieldBytes": 55171,
+    "syntheticRootPages": 14,
+    "cliRawAllVerified": true,
+    "completedBeforeCancellationReadable": true,
+    "currentInputExcludedFromModelReader": true
+  },
+  "actualDiscussion": {
+    "nativeRecordsBefore": 376,
+    "nativeRecordsAfter": 383,
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "modelRequests": 3,
+    "tools": [
+      "find_tools",
+      "read_saved_output"
+    ],
+    "sourceRevision": 46,
+    "originalBytes": 5474,
+    "sameSourceForOperatorAndModel": true,
+    "providerReportedTokensAcrossRequests": {
+      "input": 82782,
+      "cacheRead": 55040,
+      "cacheMiss": 27742,
+      "output": 2200,
+      "total": 84982
+    },
+    "offlineReopen": {
+      "dev": true,
+      "portable": true,
+      "previousAnswerVisible": true,
+      "savedOutputDigestMatched": true,
+      "nativeJournalByteIdentical": true,
+      "modelRequests": 0
+    }
+  },
+  "compatibility": {
+    "unchangedInitialRequests": 15,
+    "protocols": [
+      "chat",
+      "responses",
+      "messages",
+      "gemini",
+      "bedrock"
+    ],
+    "activeTurnRegressionRoutes": [
+      "chat",
+      "responses",
+      "messages",
+      "gemini",
+      "bedrock"
+    ],
+    "activeTurnPassed": true
+  },
+  "checks": {
+    "windowsRuntimeSource": "8fc26fd78819c915c11d5475ddf192767d1f6dc1",
+    "finalProductTypeDeclarationOnlyChange": true,
+    "windowsTestFiles": 208,
+    "windowsPassed": 1694,
+    "windowsSkippedOnPlatform": 3,
+    "linuxPosix": {
+      "testArtifactCases": 13,
+      "cacheVaultCases": 17,
+      "ranAsRoot": false
+    },
+    "standaloneNpmConsumers": 39,
+    "standaloneLinuxConsumers": [
+      "history-context",
+      "commit-log-journal",
+      "core",
+      "session-fork"
+    ],
+    "workspacePackageBoundaries": 41,
+    "remainingDecisionRows": 32,
+    "choicesPreservedOffline": true
+  }
+}

@@ -1,0 +1,256 @@
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Script } from 'node:vm'
+import { build, transform } from 'esbuild'
+import { JSDOM } from 'jsdom'
+import React, { act } from 'react'
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
+import { localizeSource, rendererLanguage } from '../scripts/renderer-language.mjs'
+
+const app = fileURLToPath(new URL('../', import.meta.url))
+const src = path.join(app, 'src')
+const languages = ['zh-Hant', 'zh-Hans', 'en', 'zh-Hant']
+const sideNames = { 'zh-Hant': '旁問', 'zh-Hans': '旁问', en: 'Side question' }
+
+// The inline entry exercises localizeSource directly. Its imports go through the desktop plugin.
+const fixture = `
+  import { uiText, searchNames, useLanguage } from './ui-language.mjs'
+  export { initializeLanguage, setLanguage, locale, preferenceKey } from './ui-language.mjs'
+  export { Appearance } from './Appearance.jsx'
+  export { UsageHighlights } from './UsageRequests.jsx'
+  export { matchingSlash, slashCommands } from './SlashMenu.jsx'
+  export { fields, amount, coverage } from './usage-display.mjs'
+  export { usageCsv } from './usage-export.mjs'
+
+  export const titles = Object.freeze({ '設定': '介面語言' })
+  export const nouns = new Map([['file', '檔案'], ['session', '會話']])
+  export const calendar = new Intl.DateTimeFormat('zh-Hant', { dateStyle: 'full', timeZone: 'UTC' })
+  export function lookup(key) {
+    switch (key) {
+      case '設定': return titles['設定']
+      default: return key === '檔案' ? nouns.get('file') : key
+    }
+  }
+  export const names = () => searchNames('介面語言')
+  export const edited = count => uiText('已編輯 {count} 個檔案', { count })
+  export const caption = (file, status) => \`檔名 \${file} 訊息 \${status} 已完成\`
+  export const skillDraft = file => '參考已審閱的技能文件 ' + file
+  export const unknown = () => '  測試專用   未登錄詞條  '
+
+  export function Preview({ value, file, draft, reply }) {
+    useLanguage()
+    return <section id="preview">
+      <input aria-label="介面語言" readOnly value={value} />
+      <code title="檔名">{file}</code>
+      <textarea aria-label="草稿" readOnly value={draft} />
+      <output>{reply}</output>
+    </section>
+  }
+`
+
+const missing = new Set()
+let script, dom, ui, stop, root
+beforeAll(async () => {
+  const js = await transform(fixture, { loader: 'jsx', jsx: 'automatic', target: 'chrome130', charset: 'utf8' })
+  const contents = localizeSource(js.code, 'fixture.mjs', missing)
+  const { outputFiles } = await build({
+    absWorkingDir: app,
+    stdin: { contents, resolveDir: src },
+    plugins: [rendererLanguage(app, missing)],
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'browser',
+    external: ['react', 'react-dom', 'lucide-react'],
+  })
+  script = new Script(outputFiles[0].text)
+})
+
+beforeEach(() => {
+  dom = new JSDOM('<main></main>', { url: 'http://127.0.0.1/' })
+  const { window } = dom
+  const module = {}
+  // Reuse the compilation, with fresh language state, listeners and storage for each test.
+  script.runInNewContext({
+    module,
+    require: createRequire(import.meta.url),
+    window,
+    document: window.document,
+    localStorage: window.localStorage,
+  })
+  ui = module.exports
+  stop = ui.initializeLanguage()
+})
+
+afterEach(async () => {
+  try {
+    if (root) await act(async () => root.unmount())
+  } finally {
+    root = undefined
+    stop()
+    dom.window.close()
+    vi.unstubAllGlobals()
+  }
+})
+
+test('refreshes display tables, templates and counts without translating keys or substitutions', () => {
+  const file = '設定 {count} $&.md'
+  const cases = {
+    'zh-Hant': ['介面語言', '檔案', '會話', `檔名 ${file} 訊息 設定 已完成`, '已編輯 1 個檔案'],
+    'zh-Hans': ['界面语言', '文件', '会话', `文件名 ${file} 消息 設定 已完成`, '已编辑 1 个文件'],
+    en: ['Interface language', 'Files', 'Session', `File name ${file} Message 設定 Completed`, 'Edited 1 file'],
+  }
+  for (const lang of languages) {
+    ui.setLanguage(lang)
+    const [title, files, session, caption, edited] = cases[lang]
+    expect(ui.titles).toEqual({ 設定: title })
+    expect(ui.lookup('設定')).toBe(title)
+    expect(ui.lookup('檔案')).toBe(files)
+    expect(ui.nouns.get('session')).toBe(session)
+    expect(ui.names()).toBe('介面語言 界面语言 Interface language')
+    expect(ui.caption(file, '設定')).toBe(caption)
+    expect(ui.skillDraft(file)).toBe(`參考已審閱的技能文件 ${file}`)
+    expect(ui.edited(1)).toBe(edited)
+  }
+  ui.setLanguage('en')
+  expect([0, '1', 2].map(ui.edited)).toEqual(['Edited 0 files', 'Edited 1 file', 'Edited 2 files'])
+})
+
+test('refreshes a module-level date formatter on storage changes and falls back for an unknown locale', () => {
+  const { window } = dom
+  const date = new Date('2026-03-07T12:34:56Z')
+  const key = ui.preferenceKey
+  const preferences = [
+    ['en-GB', 'en'],
+    ['zh-CN', 'zh-Hans'],
+    ['unknown', 'zh-Hant'],
+  ]
+  for (const [value, lang] of preferences) {
+    window.localStorage.setItem(key, value)
+    window.dispatchEvent(new window.StorageEvent('storage', { key, newValue: value }))
+    expect(ui.locale()).toBe(lang)
+    expect(ui.calendar.resolvedOptions().locale).toBe(lang)
+    expect(ui.calendar.format(date)).toBe(date.toLocaleDateString(lang, { dateStyle: 'full', timeZone: 'UTC' }))
+  }
+})
+
+test('reports a missing label in normalized form but renders the original spacing', () => {
+  expect(missing).toEqual(new Set(['測試專用 未登錄詞條']))
+  ui.setLanguage('en')
+  expect(ui.unknown()).toBe('  測試專用   未登錄詞條  ')
+})
+
+test('prioritizes command IDs over matches inside translated names', () => {
+  const ids = () => ui.slashCommands.map(([id]) => id)
+  const original = ids()
+  const first = (text) => ui.matchingSlash(text, text.length, text.length)[0]
+  const prefixes = [
+    ['/que', 'queue'],
+    ['/st', 'steer'],
+    ['/u', 'usage'],
+  ]
+  for (const lang of languages) {
+    ui.setLanguage(lang)
+    expect(ids()).toEqual(original)
+    for (const [query, id] of prefixes) {
+      expect(first(query)?.[0], lang + ' ' + query).toBe(id)
+    }
+    const query = lang === 'en' ? '/side' : '/' + sideNames[lang]
+    expect(first(query)?.slice(0, 2)).toEqual(['btw', sideNames[lang]])
+    if (lang === 'en') expect(first('/Side')?.[0]).toBe('btw')
+  }
+})
+
+test('localizes usage labels and coverage while the entire CSV stays identical', () => {
+  const usage = { attempts: 2, knownInputTokens: 8, inputReports: 1, comparableAttempts: 1, cacheHitRate: 0.25 }
+  const rows = [{ source: { profile: '設定', protocol: '測試', model: '會話' }, usage, prices: [] }]
+  const csv = () => ui.usageCsv(rows, 'models', { filter: {} })
+  const original = csv()
+  expect(original).toContain('\ufeff"分組","供應商設定","協議","模型"')
+  expect(original).toContain('\r\n"模型","設定","測試","會話"')
+  const inputs = { 'zh-Hant': '輸入', 'zh-Hans': '输入', en: 'Input' }
+  for (const lang of languages) {
+    ui.setLanguage(lang)
+    expect(ui.fields.input).toEqual([inputs[lang], 'knownInputTokens', 'inputReports'])
+    expect(ui.amount(usage, 'input')).toBe('8')
+    expect(ui.coverage(usage, 'input')).toBe(lang === 'en' ? '1 of 2 attempts' : '1／2 次')
+    expect(csv()).toBe(original)
+  }
+})
+
+test('changes the mounted settings and receipt date while keeping user and model text verbatim', async () => {
+  const { window } = dom
+  const { document, localStorage } = window
+  vi.stubGlobal('window', window)
+  vi.stubGlobal('document', document)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const { createRoot } = await import('react-dom/client')
+  root = createRoot(document.querySelector('main'))
+  const data = { value: '設定', file: '檔案', draft: '會話', reply: '介面語言' }
+  const at = '2026-03-07T20:34:56Z'
+  const row = {
+    digest: 'fixture',
+    sessionId: 's',
+    at,
+    model: '設定',
+    profile: '會話',
+    protocol: '測試',
+    purpose: 'aside',
+    attempts: 1,
+    cacheMissReports: 1,
+    cacheMissTokens: 20,
+  }
+  const report = {
+    timeZone: 'Asia/Hong_Kong',
+    sessionOptions: [{ sessionId: 's', title: '工作區' }],
+    highestMisses: [row],
+  }
+  const clock = {
+    timeZone: report.timeZone,
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }
+  await act(async () => {
+    root.render(
+      React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(ui.Appearance),
+        React.createElement(ui.Preview, data),
+        React.createElement(ui.UsageHighlights, { report }),
+      ),
+    )
+  })
+
+  const find = (selector) => document.querySelector(selector)
+  const preview = (selector) => find('#preview ' + selector)
+  const input = preview('input')
+  const titles = { 'zh-Hant': '介面語言', 'zh-Hans': '界面语言', en: 'Interface language' }
+  const fileNames = { 'zh-Hant': '檔名', 'zh-Hans': '文件名', en: 'File name' }
+  for (const lang of languages) {
+    const button = find(`button[lang="${lang}"]`)
+    await act(async () => button.click())
+    expect(document.documentElement.lang).toBe(lang)
+    expect(localStorage.getItem(ui.preferenceKey)).toBe(lang)
+    expect(button.getAttribute('aria-pressed')).toBe('true')
+    expect(find('h4').textContent).toBe(titles[lang])
+    expect(preview('input')).toBe(input)
+    expect(input.getAttribute('aria-label')).toBe(titles[lang])
+    expect(input.value).toBe(data.value)
+    expect(preview('code').title).toBe(fileNames[lang])
+    expect(preview('code').textContent).toBe(data.file)
+    expect(preview('textarea').value).toBe(data.draft)
+    expect(preview('output').textContent).toBe(data.reply)
+    const time = find('time')
+    const receipt = time.closest('button')
+    expect(receipt.querySelector('strong').textContent).toBe('設定 · 會話')
+    expect(receipt.querySelector('small').textContent).toBe(`測試 · ${sideNames[lang]} · 工作區`)
+    expect(time.dateTime).toBe(at)
+    expect(time.textContent).toBe(new Date(at).toLocaleString(lang, clock))
+  }
+})

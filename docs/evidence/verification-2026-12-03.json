@@ -1,0 +1,187 @@
+{
+  "date": "2026-12-03",
+  "host": "Windows; WSL2 Ubuntu; bubblewrap 0.9.0; user systemd cgroup v2",
+  "node": "v24.22.3 linux-x64",
+  "officialArchiveSha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
+  "guestExecutableSha256": "a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01",
+  "actualDesktop": {
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "readOnlyVerification": {
+      "tools": [
+        "read_file",
+        "list_directory",
+        "read_file",
+        "verify_tests"
+      ],
+      "runId": "6189d54b6eaf3a7a327ffb0b2efbead0181c888bb8e485192d745850d600555a",
+      "revision": "d23277be4ec035cb1d45de84d725ea30e07ee3f5",
+      "verdict": "passed",
+      "nativeExit": 0,
+      "terminalReason": "natural-exit",
+      "stopRequested": false,
+      "treeDrained": true,
+      "counts": {
+        "tests": 8,
+        "failed": 0,
+        "passed": 8,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0,
+        "topLevel": 8,
+        "suites": 0
+      },
+      "stdout": {
+        "bytes": 157,
+        "sha256": "afc4cea9ef2ac2f60f5dc75ca40bfaa31182c23d9469387f1463ace16a7f7bde",
+        "eof": true
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "eof": true
+      }
+    },
+    "editAndVerify": {
+      "tools": [
+        "edit_file",
+        "read_file",
+        "read_file",
+        "verify_tests"
+      ],
+      "runId": "056c67e0af66f069fc8f2a058f33fdb920695c00a4102782a92c5bc94bc8d5a9",
+      "revision": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+      "verdict": "passed",
+      "nativeExit": 0,
+      "terminalReason": "natural-exit",
+      "stopRequested": false,
+      "treeDrained": true,
+      "counts": {
+        "tests": 10,
+        "failed": 0,
+        "passed": 10,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0,
+        "topLevel": 10,
+        "suites": 0
+      },
+      "stdout": {
+        "bytes": 160,
+        "sha256": "374a3c9bafc3d49825f6f00740ba6efd338ccc9e1257a6a45bf7b737be9a6390",
+        "eof": true
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "eof": true
+      },
+      "answerSha256": "6d31586550dacbb025df825520c10cdb0d3dc3599421cdfb12536c9ccfe119ec",
+      "originalProgramBlob": "208fccb46e433b2feeaf8f8e64b66e46efcb740c",
+      "testFileOnly": {
+        "addedLines": 51,
+        "removedLines": 0
+      },
+      "sourceHead": "4189bd283e53d80e8307bad5d774905f843f65fa",
+      "sourceWorktreeClean": true
+    },
+    "offlineWindowReopenedFinalAnswerAndDiff": true
+  },
+  "requalification": {
+    "sameFinalRevision": {
+      "runId": "fb49642fd885e8faa9ac6e08d7d301328bf98653e6cef57167f7a4a512179191",
+      "revision": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+      "verdict": "passed",
+      "nativeExit": 0,
+      "terminalReason": "natural-exit",
+      "stopRequested": false,
+      "treeDrained": true,
+      "counts": {
+        "tests": 10,
+        "failed": 0,
+        "passed": 10,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0,
+        "topLevel": 10,
+        "suites": 0
+      },
+      "registered": {
+        "files": 1,
+        "tests": 10,
+        "passed": 10
+      },
+      "stdout": {
+        "bytes": 208,
+        "sha256": "f0e233ca439f4dba7ec4368e1159215de285eb5ac0404a3e7b9a44a6d974b10d",
+        "eof": true
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "eof": true
+      }
+    },
+    "originalImplementationWithIdenticalTenTests": {
+      "runId": "b77461dafcbd7630761cc93db00eaf389506454015fbdd4d7dd7d0cf8daf2dbe",
+      "revision": "947787e5f742e6d2cba96a39c12223bcfdf70e8a",
+      "verdict": "failed",
+      "nativeExit": 1,
+      "terminalReason": "natural-exit",
+      "stopRequested": false,
+      "treeDrained": true,
+      "counts": {
+        "tests": 10,
+        "failed": 6,
+        "passed": 4,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0,
+        "topLevel": 10,
+        "suites": 0
+      },
+      "registered": {
+        "files": 1,
+        "tests": 10,
+        "passed": 4
+      },
+      "stdout": {
+        "bytes": 1105,
+        "sha256": "ac2895308fe577cee2d49851ab9aa97ef521b4f5c7d2d4d10604a5656811709e",
+        "eof": true
+      },
+      "stderr": {
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "eof": true
+      }
+    },
+    "reason": "Final coordinator reporter also distinguishes registered tests from an empty file counted as passing by Node."
+  },
+  "physicalBoundaries": {
+    "stoppedAtNativeExitZero": "stopped, no certification",
+    "stoppedWithRunningDescendant": "both EOFs and empty scope",
+    "lostOwnerDuringTest": "known cgroup populated before killing CLI, empty or removed afterwards; tool/request only; no second model request",
+    "lostReplyAfterTest": "same tool/result and run ID recovered; duplicate input made no second verification",
+    "emptyTestFile": "native exit 0, one file counted as passed, zero registered tests, VERIFY_NO_TESTS",
+    "excessOutput": "VERIFY_INCOMPLETE"
+  },
+  "suites": {
+    "final-neo-on-installed": {
+      "files": 17,
+      "passed": 113,
+      "exit": 0,
+      "logSha256": "2c48b5168c8977c508d3ba836b544555821d86ad99e6f53a4113f28a67a1d148"
+    },
+    "final-neo-on-v016": {
+      "files": 17,
+      "passed": 113,
+      "exit": 0,
+      "logSha256": "2fa6537c6e158bf1eac371d72e00c1b214d47567e55e03a332619829f48504fd"
+    }
+  },
+  "typecheckExit": 0,
+  "dependencyBoundaryViolations": 0,
+  "devRendererBuildExit": 0,
+  "frozenOfflineInstallExit": 0
+}

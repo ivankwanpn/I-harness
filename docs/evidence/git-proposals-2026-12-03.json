@@ -1,0 +1,68 @@
+{
+  "date": "2026-12-03",
+  "node": "24.22.3",
+  "git": "2.54.0.windows.1",
+  "provider": "loopback fixture with shipped adapters",
+  "runs": [
+    {
+      "proposal": {
+        "commits": 2,
+        "modelRequestsForChange": 4,
+        "verifiedTestExit": 0,
+        "workingFilePreserved": true,
+        "headPreserved": true,
+        "duplicateReissued": false,
+        "readonlyFollowup": true,
+        "publishedBeforeJournalResultRecovered": true
+      },
+      "run": "proposal-neo",
+      "exit": 0,
+      "sha256": "e7071c9641dbfca96241528d8315a7a2debfe7a499c7a4d0c68067939c0f8915",
+      "passed": 80
+    },
+    {
+      "run": "proposal-core",
+      "exit": 0,
+      "sha256": "0dddbcd9e45d3110253c16c487b1d05c939757fea8ed5adff57f01f387b447ac",
+      "passed": 29
+    },
+    {
+      "run": "proposal-git",
+      "exit": 0,
+      "sha256": "83e808977b92fffb1ae342ec8a19cf86e15ed8e136355422564e09d9a9d19aee",
+      "passed": 6
+    },
+    {
+      "run": "proposal-files",
+      "exit": 0,
+      "sha256": "abb7c14ecf230428a0d28af04866f0068dc60e51cedbc14d3d7a879a986f2a6f",
+      "passed": 4
+    },
+    {
+      "proposal": {
+        "commits": 2,
+        "modelRequestsForChange": 4,
+        "verifiedTestExit": 0,
+        "workingFilePreserved": true,
+        "headPreserved": true,
+        "duplicateReissued": false,
+        "readonlyFollowup": true,
+        "publishedBeforeJournalResultRecovered": true
+      },
+      "run": "proposal-cli-v016",
+      "exit": 0,
+      "sha256": "9272335b043c528ab8c5dddd4ffb610d363b1710714f10449238835c41eca5bd",
+      "passed": 6
+    },
+    {
+      "run": "proposal-tsc",
+      "exit": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "run": "proposal-boundaries",
+      "exit": 0,
+      "sha256": "78a9d803abba00aafd51e15f824706b99f08c89a1ab011f0f4a7145064326cec"
+    }
+  ]
+}

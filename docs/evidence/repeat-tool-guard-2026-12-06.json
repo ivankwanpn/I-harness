@@ -1,0 +1,308 @@
+{
+  "source": "20fd44047e99c90fb51410bf49f5f08ab68843a7",
+  "coreFeatureSource": "21ef93f3378a3f656da88a302f0f2d4141305fb8",
+  "scope": "Bounded tool evidence in the original turn. No new standalone UI surface or lifetime limit.",
+  "references": [
+    {
+      "project": "dsh",
+      "repository": "https://github.com/deepseek-ai/deepseek-harness.git",
+      "commit": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+      "verifiedRemoteHead": true
+    },
+    {
+      "project": "opencode",
+      "repository": "https://github.com/anomalyco/opencode.git",
+      "commit": "67e59247f17f44bf631a58db8896f6b590834169",
+      "verifiedRemoteHead": true
+    },
+    {
+      "project": "zcode",
+      "repository": "https://github.com/zai-org/ZCode.git",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+      "verifiedRemoteHead": true
+    }
+  ],
+  "implementation": {
+    "package": "@ih-neo/repeat-tool-guard",
+    "sha256": "a4cffe967eafdb07139aa6c79b2013e557723e008eeebd9b409f2673dc3a2f20",
+    "runtimeDependencies": [],
+    "standaloneWorker": "gpt-6.2-sol",
+    "externalConsumerExercised": true
+  },
+  "qualification": {
+    "testFiles": 112,
+    "passed": 725,
+    "workspaceBoundaries": {
+      "projects": 33,
+      "violations": 0
+    },
+    "standalonePackages": 31,
+    "sourceTypecheck": true,
+    "devAndPortableSelfTypecheck": {
+      "revision": "20fd44047e99c90fb51410bf49f5f08ab68843a7",
+      "projectFiles": 81,
+      "dependencyFiles": 200,
+      "dependencyHash": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+    },
+    "portable": {
+      "node": "24.22.3",
+      "electron": "44.11.5",
+      "payloadSha256": "d41916392ecd8846e0d67adc7b4e02f37230ea747b898c9ecd46b4ebd919a6bc",
+      "bytes": 544950104,
+      "identicalRuntimeAssets": {
+        "fork-client.cjs": "0bdb65bdaaa20e2ca5c3e658f26fc381c1575cb132846a5f84806a4f08bd60d6",
+        "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+        "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+        "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+        "source.json": "0066557f0a4b99ff7ee843754ad6ba298178fc104c7efd9102753c555a9ff148",
+        "workbench.css": "45418aa9321df3553c81a8bf6c4437809b60d5e39198a1d7d9cf9e964bfb1d36",
+        "workbench.js": "fc33c6cad28a53b6ca335e5d8180f8fd089b855bd910ab4fba24c24e345a88fc"
+      }
+    },
+    "sameSourceNativeDesktop": {
+      "manualCalls": 4,
+      "goalCalls": 5,
+      "automaticGoalTokens": 645,
+      "code": "TOOL_REPEAT_NO_PROGRESS",
+      "coldMarks": [
+        [
+          3,
+          "remind"
+        ],
+        [
+          3,
+          "remind"
+        ],
+        [
+          5,
+          "pause"
+        ]
+      ],
+      "visibleInsideOriginalActivity": true,
+      "sourceAndNoticeCombined": true,
+      "normalInputAfterStop": true,
+      "coldReloadNoFurtherSpend": true
+    },
+    "fiveLoopbackProtocols": {
+      "chat": {
+        "ordinaryCalls": 4,
+        "automaticCalls": 5,
+        "goalTokens": 535,
+        "marks": [
+          [
+            3,
+            "remind"
+          ],
+          [
+            3,
+            "remind"
+          ],
+          [
+            5,
+            "pause"
+          ]
+        ],
+        "coldReplayFree": true,
+        "ordinaryAfterStop": 1
+      },
+      "responses": {
+        "ordinaryCalls": 4,
+        "automaticCalls": 5,
+        "goalTokens": 535,
+        "marks": [
+          [
+            3,
+            "remind"
+          ],
+          [
+            3,
+            "remind"
+          ],
+          [
+            5,
+            "pause"
+          ]
+        ],
+        "coldReplayFree": true,
+        "ordinaryAfterStop": 1
+      },
+      "messages": {
+        "ordinaryCalls": 4,
+        "automaticCalls": 5,
+        "goalTokens": 535,
+        "marks": [
+          [
+            3,
+            "remind"
+          ],
+          [
+            3,
+            "remind"
+          ],
+          [
+            5,
+            "pause"
+          ]
+        ],
+        "coldReplayFree": true,
+        "ordinaryAfterStop": 1
+      },
+      "gemini": {
+        "ordinaryCalls": 4,
+        "automaticCalls": 5,
+        "goalTokens": 535,
+        "marks": [
+          [
+            3,
+            "remind"
+          ],
+          [
+            3,
+            "remind"
+          ],
+          [
+            5,
+            "pause"
+          ]
+        ],
+        "coldReplayFree": true,
+        "ordinaryAfterStop": 1
+      },
+      "bedrock": {
+        "ordinaryCalls": 4,
+        "automaticCalls": 5,
+        "goalTokens": 535,
+        "marks": [
+          [
+            3,
+            "remind"
+          ],
+          [
+            3,
+            "remind"
+          ],
+          [
+            5,
+            "pause"
+          ]
+        ],
+        "coldReplayFree": true,
+        "ordinaryAfterStop": 1
+      }
+    },
+    "controlledBeforeAfter": {
+      "earlier": {
+        "source": "53ff8b8e6524e9e83c1bc7fa4a03c6d3c2e5cb47",
+        "requests": 10,
+        "code": "GOAL_STEP_BLOCKED",
+        "usage": {
+          "knownTokens": 1070,
+          "attempts": 10,
+          "partial": 0,
+          "missing": 0,
+          "complete": true
+        }
+      },
+      "current": {
+        "source": "20fd44047e99c90fb51410bf49f5f08ab68843a7",
+        "requests": 5,
+        "code": "TOOL_REPEAT_NO_PROGRESS",
+        "usage": {
+          "knownTokens": 535,
+          "attempts": 5,
+          "partial": 0,
+          "missing": 0,
+          "complete": true
+        }
+      }
+    },
+    "lateChild": {
+      "before": {
+        "status": "unconfirmed",
+        "code": "QUIESCENCE_UNCONFIRMED",
+        "durableChildUsage": true,
+        "childTokens": 105,
+        "domainKnown": 735
+      },
+      "after": {
+        "status": "completed",
+        "code": null,
+        "durableChildUsage": true,
+        "childTokens": 105,
+        "domainKnown": 840
+      },
+      "unrelatedHumanMessageBilledToGoal": false,
+      "originalChildReceiptDisplayedAfterRestart": true,
+      "noRedispatch": true
+    },
+    "commitBoundaryCases": [
+      "An unacknowledged tool-result append produces neither a policy confirmation nor a retry",
+      "steering already admitted wins over pending stop",
+      "required approvals still needed for every identical operation",
+      "100+ productive batches covered without a total tool limit",
+      "successful background observation / user interaction clears streak",
+      "legacy format 0 revision 2 receives advisory live without modifying its historical schema",
+      "only original goal, session birth, input, job identity and actual dispatch can attribute a late cost"
+    ]
+  },
+  "actualLongDialogue": {
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "goalEngineSource": "21ef93f3378a3f656da88a302f0f2d4141305fb8",
+    "composedInNativeDev": true,
+    "sourceRecords": 331,
+    "finalRecords": 337,
+    "confirmedSourcePrefix": true,
+    "realReplies": 2,
+    "replyCharacters": [
+      473,
+      105
+    ],
+    "tools": [],
+    "actualProviderAttempts": 2,
+    "input": 60593,
+    "cacheRead": 59904,
+    "cacheMiss": 689,
+    "output": 681,
+    "total": 61274,
+    "discussedReadEvidence": true,
+    "discussedEffectOrCompletion": true,
+    "correctedPortableOffline": {
+      "source": {
+        "commit": "20fd44047e99c90fb51410bf49f5f08ab68843a7",
+        "dirty": false
+      },
+      "modelConfigured": false,
+      "restoredActualLatestDialogue": true,
+      "sourceRecords": 337,
+      "receiptCount": 2,
+      "tokenTotal": 61274,
+      "unchanged": true
+    }
+  },
+  "sourceInventory": {
+    "oldManifests": 81,
+    "neoPackages": 31,
+    "reviewed": 81,
+    "previousMissing": 20,
+    "counts": {
+      "M": 19,
+      "N": 26,
+      "D": 11,
+      "P": 20,
+      "T": 4,
+      "Q": 1
+    },
+    "remainingMissing": 19,
+    "partial": 20,
+    "comparisonIsNotACommitmentToPortEveryPackage": true
+  },
+  "limits": [
+    "Detection covers consecutive identical complete batches. Different operations alternating across batches and variable output are not classified without matching evidence.",
+    "The standard foreground behavior is advisory. Only owned goal turns can stop automatically, and only for repeated fully read-only batches. Output equality does not establish that repeated writes have no side effects.",
+    "The controlled old client reached its fixture stop after ten calls. Five versus ten calls is an example, not a universal cost reduction.",
+    "The real operator-selected conversation was used for a substantive two-turn design discussion, without asking the model to incur repeated reads. Deliberate loops were exercised with local synthetic providers. The newest portable reopened the genuine discussion offline.",
+    "An initial full suite exposed an overly restrictive standalone JSON-input check. Only the complete rerun on the corrected product contributes the reported 725 passed tests.",
+    "The physical UI probes used isolated desktop profiles and a QA-only portable entry point. Shipped build assets and the unmodified portable CLI were checked independently. No application installation, remote publication or Google subscription access occurred."
+  ]
+}

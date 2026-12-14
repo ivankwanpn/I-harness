@@ -1,0 +1,114 @@
+{
+  "date": "2026-12-03",
+  "source": "1b47954201105cf64b3e59755780d2343f22aa84",
+  "platform": "Windows x64",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "completeSuite": [
+    {
+      "gateway": "0.1.18-rc5",
+      "filesPassed": 35,
+      "testsPassed": 213,
+      "exit": 0
+    },
+    {
+      "gateway": "0.1.16",
+      "filesPassed": 35,
+      "testsPassed": 213,
+      "exit": 0
+    }
+  ],
+  "typeScriptExit": 0,
+  "workspaceBoundaryViolations": 0,
+  "portable": {
+    "payloadSha256": "ea6dacc760b262ceabe62dcd979b96125a77b7b6fd01001aed8f62f7258f0f27",
+    "verifiedFiles": 2504,
+    "rendererAssetsIdentical": 6,
+    "protocols": [
+      "chat",
+      "responses",
+      "messages"
+    ],
+    "sameGitTree": "8301b974211d5c3932de465a65b825dab8d2c261",
+    "workingTreeAndIndexPreserved": true,
+    "uiTestsPassed": 2,
+    "uiTestScope": "Electron running the packaged renderer, preload, main and worker assets",
+    "standaloneExecutableAbout": {
+      "mode": "Portable",
+      "source": "1b47954201105cf64b3e59755780d2343f22aa84"
+    }
+  },
+  "desktopNavigation": {
+    "installedIH": [
+      "首頁",
+      "新增會話",
+      "專案",
+      "插件市場",
+      "搜尋會話",
+      "設定"
+    ],
+    "neo": {
+      "keys": [
+        "首頁",
+        "新增會話",
+        "專案",
+        "搜尋會話",
+        "設定"
+      ],
+      "railWidth": 48,
+      "groupedFolders": 2,
+      "draftPreserved": true,
+      "focusReused": true,
+      "foregroundGranted": true,
+      "narrow": {
+        "rail": 48,
+        "drawer": 52,
+        "main": 54
+      }
+    },
+    "manualStandalone": "Collapsed sidebar and opened Settings from its fixed rail. Reopened the same profile in final Dev, then the standalone executable; both restored the collapsed navigation and ask-all selection."
+  },
+  "workspaceCompatibility": {
+    "baselineFailure": "Replacement directory listed the original main conversation.",
+    "verified": "The same path with a different physical directory can have its own main. Restoring the original directory reopens its original journal with identical bytes. Unrelated CLI readers retain the standard on-disk location."
+  },
+  "liveConversation": {
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "sourceRecords": 192,
+    "sourceBytes": 259023,
+    "sourcePrefixSha256": "53a705805e1bb85b5fb134cf5829ef1e7dff3aee378b65ca42c1755871c268f9",
+    "sourcePrefixPreserved": true,
+    "copyRecordsAfter": 206,
+    "newCompletedTurns": 2,
+    "rounds": [
+      {
+        "surface": "development build before final UI refinement",
+        "sameBatch": [
+          "read_file allowed once, 120 bytes from offset 0",
+          "find_files refused with TOOL_APPROVAL_DENIED"
+        ],
+        "answerCommitted": true
+      },
+      {
+        "surface": "Dev at final product commit, in the profile reopened from the standalone executable",
+        "tool": "read_file",
+        "offset": 120,
+        "bytes": 96,
+        "approvalCardShowed": [
+          "workspace",
+          "proposal ref",
+          "tool effect",
+          "complete arguments"
+        ],
+        "answerCommitted": true
+      }
+    ]
+  },
+  "limits": [
+    "The archived gateway run exercises Neo against the 0.1.16 component runtime.",
+    "The three-protocol wire comparison used a controlled local model peer. Live long-conversation interaction used the selected DeepSeek Responses route.",
+    "The folder-picker answer in the multiwindow regression is supplied by the fixture. The renderer, native windows, session store and workers are real.",
+    "The Neo launcher exposes the five implemented rail actions. Plugin marketplace and delegated approval require separate backend integrations."
+  ]
+}

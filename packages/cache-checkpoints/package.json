@@ -1,0 +1,26 @@
+{
+  "name": "@ih-neo/cache-checkpoints",
+  "version": "0.1.0-dev.0",
+  "description": "Encrypted local checkpoint storage for Neo cache continuity.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": ["src"],
+  "scripts": {
+    "test": "vitest run test"
+  },
+  "dependencies": {
+    "@primno/dpapi": "2.0.1"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7"
+  }
+}

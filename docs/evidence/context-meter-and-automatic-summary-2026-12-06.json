@@ -1,0 +1,506 @@
+{
+  "date": "2026-12-06",
+  "branch": "codex/ih-neo",
+  "product": "3ec01a2eb874fc4c7f48d069d333155a55b4a506",
+  "previousProduct": "5426e0717ef3722cb1babf202fda1de687704f70",
+  "beforeLiveReviewFeedback": "69d023a070f30d09c7a6910a09c24106ae23a3c9",
+  "release": {
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "payloadSha256": "ed60cd874555887164a9256e355a8e67a9b7e9dbc1437055eeab0240b3e4e1b9",
+    "files": 3027,
+    "bytes": 545685117,
+    "published": false,
+    "createdNewInstaller": false
+  },
+  "windows": {
+    "testFiles": 174,
+    "passed": 1475,
+    "skipped": 3
+  },
+  "linux": {
+    "tarballs": [
+      "token-meter",
+      "history-summary",
+      "history-context"
+    ],
+    "tokenMeterTests": 13,
+    "testArtifactCases": 13,
+    "cacheVaultCases": 17,
+    "ranAsRoot": false
+  },
+  "standalonePackages": 38,
+  "workspaceManifests": 40,
+  "boundaryViolations": 0,
+  "neutralRequestPrefixes": {
+    "unchanged": 15,
+    "testedAgainst": "5426e0717ef3722cb1babf202fda1de687704f70",
+    "providerCalls": 0,
+    "sessionTypes": [
+      "readonly",
+      "proposal-view",
+      "proposal-edit"
+    ],
+    "protocols": [
+      "chat",
+      "responses",
+      "messages",
+      "gemini",
+      "bedrock"
+    ]
+  },
+  "protocolExamples": {
+    "chat": {
+      "provider": {
+        "input": 1000,
+        "cacheRead": 800,
+        "cacheMiss": 200,
+        "cacheWrite": null,
+        "output": 100,
+        "total": 1100
+      },
+      "adapterInputEstimate": 1088,
+      "coverage": "complete",
+      "body": {
+        "capturedBytes": 3143,
+        "meterBytes": 3143,
+        "status": "matched"
+      },
+      "readbackExtraRequests": 0
+    },
+    "responses": {
+      "provider": {
+        "input": 1000,
+        "cacheRead": 800,
+        "cacheMiss": 200,
+        "cacheWrite": null,
+        "output": 100,
+        "total": 1100
+      },
+      "adapterInputEstimate": 1017,
+      "coverage": "complete",
+      "body": {
+        "capturedBytes": 2993,
+        "meterBytes": 2993,
+        "status": "matched"
+      },
+      "readbackExtraRequests": 0
+    },
+    "messages": {
+      "provider": {
+        "input": 1000,
+        "cacheRead": 800,
+        "cacheMiss": 200,
+        "cacheWrite": 40,
+        "output": 100,
+        "total": 1100
+      },
+      "adapterInputEstimate": 1005,
+      "coverage": "complete",
+      "body": {
+        "capturedBytes": 2983,
+        "meterBytes": 2983,
+        "status": "matched"
+      },
+      "readbackExtraRequests": 0
+    },
+    "gemini": {
+      "provider": {
+        "input": 1000,
+        "cacheRead": 800,
+        "cacheMiss": 200,
+        "cacheWrite": null,
+        "output": 100,
+        "total": 1100
+      },
+      "adapterInputEstimate": 1020,
+      "coverage": "complete",
+      "body": {
+        "capturedBytes": 2987,
+        "meterBytes": 2987,
+        "status": "matched"
+      },
+      "readbackExtraRequests": 0
+    },
+    "bedrock": {
+      "provider": {
+        "input": 1000,
+        "cacheRead": 800,
+        "cacheMiss": 200,
+        "cacheWrite": 40,
+        "output": 100,
+        "total": 1100
+      },
+      "adapterInputEstimate": 1045,
+      "coverage": "complete",
+      "body": {
+        "capturedBytes": 3059,
+        "meterBytes": null,
+        "status": "sdk-unreported"
+      },
+      "readbackExtraRequests": 0
+    }
+  },
+  "desktopAndCLI": {
+    "dev": {
+      "meter": {
+        "draft": {
+          "bytes": 66,
+          "attachments": 1,
+          "attachmentBytes": 81,
+          "physicalRequests": 0
+        },
+        "wire": {
+          "protocol": "chat",
+          "bytes": 2964,
+          "historyMessages": 2,
+          "currentMessages": 1,
+          "imageParts": 1
+        },
+        "network": {
+          "physicalRequests": 1,
+          "provider": "loopback",
+          "blockedExternalRequests": 0,
+          "coldRelaunchRequests": 0
+        },
+        "preReply": {
+          "sources": {
+            "history": {
+              "messages": 2,
+              "bytes": 157
+            },
+            "current": {
+              "messages": 1,
+              "bytes": 324
+            }
+          },
+          "bodyBytes": 2964,
+          "components": {
+            "system": 101,
+            "toolSchemas": 704,
+            "visibleText": 82,
+            "toolArguments": 0,
+            "toolResults": 0,
+            "replayedReasoning": 0,
+            "opaqueContinuation": 0,
+            "images": 2048,
+            "otherInput": 5,
+            "framing": 56
+          },
+          "tokens": 2996,
+          "reported": null,
+          "comparison": null
+        },
+        "confirmed": {
+          "sources": {
+            "history": {
+              "messages": 2,
+              "bytes": 157
+            },
+            "current": {
+              "messages": 1,
+              "bytes": 324
+            }
+          },
+          "bodyBytes": 2964,
+          "components": {
+            "system": 101,
+            "toolSchemas": 704,
+            "visibleText": 82,
+            "toolArguments": 0,
+            "toolResults": 0,
+            "replayedReasoning": 0,
+            "opaqueContinuation": 0,
+            "images": 2048,
+            "otherInput": 5,
+            "framing": 56
+          },
+          "tokens": 2996,
+          "reported": {
+            "input": 23457,
+            "cacheRead": 8192,
+            "cacheMiss": 15265,
+            "output": 37
+          },
+          "comparison": {
+            "direction": "low",
+            "errorTokens": -20461
+          }
+        },
+        "rendererSha256": "e41f062b5152add8047389c9d48ca911e1aa8859373bda129735af5710f7ed82"
+      },
+      "automatic": {
+        "scenarios": {
+          "defaultOff": {
+            "foreground": 1,
+            "summary": 0,
+            "physical": 1
+          },
+          "appliedAndRestored": {
+            "foreground": 4,
+            "summary": 1,
+            "physical": 5
+          },
+          "selectionConflict": {
+            "foreground": 1,
+            "summary": 1,
+            "physical": 2
+          },
+          "selectionConflictCold": {
+            "foreground": 0,
+            "summary": 0,
+            "physical": 0
+          }
+        },
+        "foregroundFinishedWhileSummaryHeld": {
+          "releasedAfterForegroundCompletion": true
+        },
+        "selectionConflictJobAndSuccessorVerifiedAfterColdOpen": true,
+        "versions": [
+          0,
+          1
+        ],
+        "realRequestsForColdConflict": 0
+      },
+      "cli": {
+        "mode": "dev",
+        "physical": [
+          "turn",
+          "summary"
+        ],
+        "emittedExactlyOnce": true,
+        "backgroundDrainedBeforeExit": true,
+        "readbackReusedOriginalReceipt": true,
+        "restored": true,
+        "reported": {
+          "cacheMiss": 400,
+          "cacheRead": 1000,
+          "cacheWrite": null,
+          "input": 1400,
+          "output": 27,
+          "total": 1427
+        },
+        "historyTurns": 13
+      }
+    },
+    "pack": {
+      "meter": {
+        "draft": {
+          "bytes": 66,
+          "attachments": 1,
+          "attachmentBytes": 81,
+          "physicalRequests": 0
+        },
+        "wire": {
+          "protocol": "chat",
+          "bytes": 2964,
+          "historyMessages": 2,
+          "currentMessages": 1,
+          "imageParts": 1
+        },
+        "network": {
+          "physicalRequests": 1,
+          "provider": "loopback",
+          "blockedExternalRequests": 0,
+          "coldRelaunchRequests": 0
+        },
+        "preReply": {
+          "sources": {
+            "history": {
+              "messages": 2,
+              "bytes": 157
+            },
+            "current": {
+              "messages": 1,
+              "bytes": 324
+            }
+          },
+          "bodyBytes": 2964,
+          "components": {
+            "system": 101,
+            "toolSchemas": 704,
+            "visibleText": 82,
+            "toolArguments": 0,
+            "toolResults": 0,
+            "replayedReasoning": 0,
+            "opaqueContinuation": 0,
+            "images": 2048,
+            "otherInput": 5,
+            "framing": 56
+          },
+          "tokens": 2996,
+          "reported": null,
+          "comparison": null
+        },
+        "confirmed": {
+          "sources": {
+            "history": {
+              "messages": 2,
+              "bytes": 157
+            },
+            "current": {
+              "messages": 1,
+              "bytes": 324
+            }
+          },
+          "bodyBytes": 2964,
+          "components": {
+            "system": 101,
+            "toolSchemas": 704,
+            "visibleText": 82,
+            "toolArguments": 0,
+            "toolResults": 0,
+            "replayedReasoning": 0,
+            "opaqueContinuation": 0,
+            "images": 2048,
+            "otherInput": 5,
+            "framing": 56
+          },
+          "tokens": 2996,
+          "reported": {
+            "input": 23457,
+            "cacheRead": 8192,
+            "cacheMiss": 15265,
+            "output": 37
+          },
+          "comparison": {
+            "direction": "low",
+            "errorTokens": -20461
+          }
+        },
+        "rendererSha256": "e41f062b5152add8047389c9d48ca911e1aa8859373bda129735af5710f7ed82"
+      },
+      "automatic": {
+        "scenarios": {
+          "defaultOff": {
+            "foreground": 1,
+            "summary": 0,
+            "physical": 1
+          },
+          "appliedAndRestored": {
+            "foreground": 4,
+            "summary": 1,
+            "physical": 5
+          },
+          "selectionConflict": {
+            "foreground": 1,
+            "summary": 1,
+            "physical": 2
+          },
+          "selectionConflictCold": {
+            "foreground": 0,
+            "summary": 0,
+            "physical": 0
+          }
+        },
+        "foregroundFinishedWhileSummaryHeld": {
+          "releasedAfterForegroundCompletion": true
+        },
+        "selectionConflictJobAndSuccessorVerifiedAfterColdOpen": true,
+        "versions": [
+          0,
+          1
+        ],
+        "realRequestsForColdConflict": 0
+      },
+      "cli": {
+        "mode": "portable",
+        "physical": [
+          "turn",
+          "summary"
+        ],
+        "emittedExactlyOnce": true,
+        "backgroundDrainedBeforeExit": true,
+        "readbackReusedOriginalReceipt": true,
+        "restored": true,
+        "reported": {
+          "cacheMiss": 400,
+          "cacheRead": 1000,
+          "cacheWrite": null,
+          "input": 1400,
+          "output": 27,
+          "total": 1427
+        },
+        "historyTurns": 13
+      }
+    }
+  },
+  "localMeasurement": {
+    "synthetic": true,
+    "oldTurns": 256,
+    "appendedTurns": 2,
+    "fullTranscriptBytes": 6730798,
+    "incrementalTranscriptBytes": 1787,
+    "directProviderCalls": 0,
+    "selectedMessagesUnchanged": true,
+    "sourceWindowBytes": 6697209,
+    "medianMs": {
+      "unanchored": 71.3,
+      "verifiedAnchor": 0.25
+    },
+    "runsPerVariant": 9,
+    "scope": "Local summary input and history projection only. No HTTP, model latency or billed tokens."
+  },
+  "authorizedLiveConversation": {
+    "sessionId": "live-review",
+    "newRecords": 3,
+    "from": 361,
+    "after": 364,
+    "route": "deepseek-responses",
+    "model": "deepseek-flash",
+    "genuineModelRequests": 1,
+    "backgroundModelRequests": 0,
+    "originalPrefixIntact": true,
+    "estimatedInput": 36480,
+    "knownErrorTokens": 7803,
+    "usage": {
+      "input": 28677,
+      "cacheRead": 28160,
+      "cacheMiss": 517,
+      "cacheWrite": null,
+      "output": 628,
+      "total": 29305
+    },
+    "originalResponseVisibleInBothFinalBuilds": true,
+    "coldReopenAdditionalRequests": 0,
+    "userFacingImprovement": "Tie the completed job and reported usage to the first successor of the original selection version before claiming that an automatic application lost to a manual choice."
+  },
+  "recovery": {
+    "originalJobAndColdReconciliation": true,
+    "neverRedispatchUnconfirmedClaim": true,
+    "unclaimedWorkHonorsTighterOfOldAndCurrentBudgets": true,
+    "pendingWorkDoesNotBlockForeground": true,
+    "goalBudgetStillRequired": true,
+    "olderSummaryRestoreVersionChecked": true,
+    "lostAcknowledgementFollowedByManualSelectionShowsFormerSelection": true
+  },
+  "disk": {
+    "qaCopiesMoved": 7,
+    "files": 20684,
+    "bytes": 3796898941,
+    "allSha256ReadBack": true,
+    "freeCBytesBefore": 13140992000,
+    "freeCBytesAfter": 16966373376,
+    "sourceReceiptsAndScreenshotsKept": true
+  },
+  "legacyInventory": {
+    "old": 81,
+    "counts": {
+      "M": 16,
+      "N": 28,
+      "P": 20,
+      "D": 11,
+      "T": 4,
+      "Q": 1,
+      "X": 1
+    },
+    "missingOrPartial": 36,
+    "decisionRows": 35
+  },
+  "limitations": [
+    "Automatic summaries are opt-in and only compact whole completed exchanges. An already oversized active tool exchange is preserved and not summarized by this feature.",
+    "Component counts are adapter estimates. Account charges and cache hits per component cannot be inferred from them. Bedrock SDK HTTP body length is unknown to the adapter.",
+    "Local size and time measurements are synthetic; they do not measure billed tokens or provider latency. The one genuine foreground response is separate from the loopback compaction tests.",
+    "The published outcome for a known job can be reconciled without resending. A previously claimed handoff with unknown dispatch is not treated as safe to repeat."
+  ]
+}

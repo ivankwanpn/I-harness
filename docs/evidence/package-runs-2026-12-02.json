@@ -1,0 +1,2650 @@
+{
+  "date": "2026-12-02",
+  "source": "1b9c86fef727e1570e282247274de9538487c8a5",
+  "baseline": "5d2a55a6b406371c2ab0c1a4965e33444bb5276d",
+  "localInput": {
+    "path": "packages/desktop-gateway/src/saved-process-index.ts",
+    "sha256": "bdc2b32eb3b89dfe13baaa19c74e20a4175e5482f0495d26c99dfb4181501441"
+  },
+  "node": "24.22.3",
+  "testEnvironment": "scripts/test-env.mjs",
+  "summary": {
+    "packages": 82,
+    "green": 68,
+    "red": 14,
+    "files": 2081,
+    "tests": {
+      "passed": 17371,
+      "failed": 454,
+      "skipped": 69,
+      "todo": 0
+    },
+    "unhandled": 1
+  },
+  "packages": [
+    {
+      "name": "@i-harness/cli",
+      "path": "apps/cli",
+      "category": "介面與協定",
+      "green": false,
+      "files": {
+        "passed": 43,
+        "failed": 3,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 397,
+        "failed": 6,
+        "skipped": 4,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 29,
+      "directTypes": 17,
+      "relativeOrSrcRuntime": 1,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "delivered-cli-1.log",
+          "exit": 1,
+          "sha256": "3701508955df89f5a265a96b5cac9307aadcb9747f17cb69feb14f36285853a3"
+        },
+        {
+          "log": "delivered-cli-2.log",
+          "exit": 1,
+          "sha256": "ec49729afba60f3692096e5b8712ef5ebe9f2877ad123638fd8c6cafcb278bdc"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/acp",
+      "path": "packages/acp",
+      "category": "介面與協定",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 17,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "acp.log",
+          "exit": 0,
+          "sha256": "7942dc591c073aa66de3a2bdf70ec8d3eb872480da1cc09b902f552859520a48"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/attachment",
+      "path": "packages/attachment",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 12,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "attachment.log",
+          "exit": 0,
+          "sha256": "1c7c0a4299f0e373e17fae2f324d257b007cd5e573e124d65e250b7eb32893f3"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/code-mode",
+      "path": "packages/code-mode",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 31,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 391,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 6,
+      "directTypes": 5,
+      "relativeOrSrcRuntime": 4,
+      "missingDeclared": [
+        "packages/session-persistence"
+      ],
+      "shards": [
+        {
+          "log": "code-mode.log",
+          "exit": 0,
+          "sha256": "9bb1c9db3ba83418d9d02c29768ee5eeccae306064a75ea560a9cf681809f93e"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/code-retrieval",
+      "path": "packages/code-retrieval",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 55,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "code-retrieval.log",
+          "exit": 0,
+          "sha256": "69f0d016cbab9cc4b04b904a5335d22c661ef1544f488e385623baffd47ab6d6"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/coding-plans",
+      "path": "packages/coding-plans",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 31,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "coding-plans.log",
+          "exit": 0,
+          "sha256": "799e6ed5c04fd2082c988f1aa4a8577788ee276c7e30d417f0c701a284cf70c5"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/compaction",
+      "path": "packages/compaction",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 34,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 258,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 5,
+      "directTypes": 4,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "compaction.log",
+          "exit": 0,
+          "sha256": "831f41a6ab7799a5cd2452374630e2568310e15a88e9666c0272865fc254b9dd"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/context-engine",
+      "path": "packages/context-engine",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 119,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "context-engine.log",
+          "exit": 0,
+          "sha256": "ae3ce88b07835332411fce64401a0674535f6ba92d510c6b6198c058c917e9b6"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/context-output",
+      "path": "packages/context-output",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 64,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 708,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 4,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 14,
+      "missingDeclared": [
+        "packages/session-persistence"
+      ],
+      "shards": [
+        {
+          "log": "delivered-context-1.log",
+          "exit": 0,
+          "sha256": "3e6c1b2f3acefcdd6e96a78f898dee6185e50acafb154ad3f640d5b0cc073707"
+        },
+        {
+          "log": "delivered-context-2.log",
+          "exit": 0,
+          "sha256": "517b997d634ce13793fb380351241fde1b0b1ef6a692465aa70b88a656fcf799"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/core-agent",
+      "path": "packages/core-agent",
+      "category": "核心規則",
+      "green": false,
+      "files": {
+        "passed": 72,
+        "failed": 5,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 664,
+        "failed": 9,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 9,
+      "directTypes": 9,
+      "relativeOrSrcRuntime": 7,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "delivered-core-agent-1.log",
+          "exit": 1,
+          "sha256": "387041636ab876f82ae859707c8748c6ac30ee4dedff86320e61f5b20cc57452"
+        },
+        {
+          "log": "delivered-core-agent-2.log",
+          "exit": 1,
+          "sha256": "27c1be6b26f9307bfeb6effca66d99d10abcfcd3020dfe8c7f1324f2acda0bb7"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/core-plugin",
+      "path": "packages/core-plugin",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 58,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "core-plugin.log",
+          "exit": 0,
+          "sha256": "e092a8b7dce146c09719a6cd9e43ba03a736b66c0d20f167f82ce2247e6501ba"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/core-session",
+      "path": "packages/core-session",
+      "category": "核心規則",
+      "green": false,
+      "files": {
+        "passed": 93,
+        "failed": 3,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 1071,
+        "failed": 5,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "delivered-core-session-1.log",
+          "exit": 1,
+          "sha256": "bf9db75de62cdce6b62f362045d286249f92c83cbdbe4da10d69dc40d2ab5e4d"
+        },
+        {
+          "log": "delivered-core-session-2.log",
+          "exit": 1,
+          "sha256": "7497f0d8a8dc7b483f3114a109576569077837d93608ad4d00b43249c1d58b78"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/core-tools",
+      "path": "packages/core-tools",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 25,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 196,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 1,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "core-tools.log",
+          "exit": 0,
+          "sha256": "97261e589c435c3112fc63983128a1c8d3e34a136f303b2c58213223c1b31302"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/credentials",
+      "path": "packages/credentials",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 23,
+        "failed": 0,
+        "skipped": 1,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "credentials.log",
+          "exit": 0,
+          "sha256": "8b9d5b54345c9b7d26d5cc0b246812c7185375bebf04f419bc9b85aee411614e"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/desktop-gateway",
+      "path": "packages/desktop-gateway",
+      "category": "介面與協定",
+      "green": false,
+      "files": {
+        "passed": 273,
+        "failed": 48,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 1367,
+        "failed": 137,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 50,
+      "directTypes": 28,
+      "relativeOrSrcRuntime": 69,
+      "missingDeclared": [
+        "packages/attachment",
+        "packages/code-mode",
+        "packages/compaction",
+        "packages/media",
+        "packages/preset",
+        "packages/sandbox-policy",
+        "packages/tool-search",
+        "packages/web"
+      ],
+      "shards": [
+        {
+          "log": "delivered-gateway-1.log",
+          "exit": 1,
+          "sha256": "c7f8e410c9f93f33a857035f5c6504514855db1009e76a21e5e892215e99476a"
+        },
+        {
+          "log": "delivered-gateway-2.log",
+          "exit": 1,
+          "sha256": "446ffee397335581a2abd5a2b8cad30eecef0a8aea6e8c6a320062f8839c831d"
+        },
+        {
+          "log": "delivered-gateway-3.log",
+          "exit": 1,
+          "sha256": "6f348d36e0a462d4ddd72bde4883f123a988062bef46d37aab0321e1620097fb"
+        },
+        {
+          "log": "delivered-gateway-4.log",
+          "exit": 1,
+          "sha256": "b2c18f79bb0aa54e30bcf9cb7c5746059908ac77d5ea6227e2daf7e33a9fc76a"
+        },
+        {
+          "log": "delivered-gateway-5.log",
+          "exit": 1,
+          "sha256": "22fc0bf0858e2a295730cbab1eef5c6dd798dd2b68a34c983d0ae8713ea72ef2"
+        },
+        {
+          "log": "delivered-gateway-6.log",
+          "exit": 1,
+          "sha256": "9c01d806e0c7b8f98d1d7e08e8999ee739abd47f8b2232f4c605ec1ac39b0a03"
+        },
+        {
+          "log": "delivered-gateway-7.log",
+          "exit": 1,
+          "sha256": "bd7ac2866d51a3f7635217647b026cdf50bf5738b3ffd47009e336699c609863"
+        },
+        {
+          "log": "delivered-gateway-8.log",
+          "exit": 1,
+          "sha256": "ed78e3c935c15f3bd4063de9bb656f7fc820f4db8856971cd8d97d215943c91c"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/desktop",
+      "path": "packages/desktop",
+      "category": "介面與協定",
+      "green": false,
+      "files": {
+        "passed": 213,
+        "failed": 9,
+        "skipped": 3,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 1856,
+        "failed": 13,
+        "skipped": 7,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 6,
+      "directTypes": 6,
+      "relativeOrSrcRuntime": 18,
+      "missingDeclared": [
+        "packages/core-session",
+        "packages/diagnostics"
+      ],
+      "shards": [
+        {
+          "log": "clear-history-desktop-1.log",
+          "exit": 1,
+          "sha256": "f96e66bc3efd7d6cacb50694a603672d2fc359a82ea4e1c2adb4e8ce68999f2a"
+        },
+        {
+          "log": "clear-history-desktop-2.log",
+          "exit": 1,
+          "sha256": "bfc862873a31872266e2b74368a28c9b16920cad6e3be076955a3ce39ebe41cd"
+        },
+        {
+          "log": "clear-history-desktop-3.log",
+          "exit": 1,
+          "sha256": "61d6390b840a86a8138325f82ea140e86f17d309d02d4687c9fa739531d8b632"
+        },
+        {
+          "log": "clear-history-desktop-4.log",
+          "exit": 1,
+          "sha256": "c37f6392e9e42c0c3ebd329c93e231dd9d5d19ceea3e9a99e5d73d2d490bcf80"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/diagnostics",
+      "path": "packages/diagnostics",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 49,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "diagnostics.log",
+          "exit": 0,
+          "sha256": "3cea68368c0e029b272d4ea17746a6dc1733a629a65b82c79bf19085960f1d13"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/exec",
+      "path": "packages/exec",
+      "category": "工具與檔案",
+      "green": false,
+      "files": {
+        "passed": 29,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 368,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "exec.log",
+          "exit": 1,
+          "sha256": "eb74d7f92c7749f5d2e10394527a217561f8ed80c50a76184d743ccd97174abb"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/fs-lock",
+      "path": "packages/fs-lock",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 9,
+        "failed": 0,
+        "skipped": 1,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 145,
+        "failed": 0,
+        "skipped": 6,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "fs-lock.log",
+          "exit": 0,
+          "sha256": "70b6c184e5871213436ec916ccea10d7b792722a0cf16b251193fa28328f3bae"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/fs-search",
+      "path": "packages/fs-search",
+      "category": "工具與檔案",
+      "green": false,
+      "files": {
+        "passed": 4,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 49,
+        "failed": 2,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "fs-search.log",
+          "exit": 1,
+          "sha256": "2f19f0bf759f6bd0b570793f38fc16fc5beef7d24937ba64f725c46cf0902def"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/fs-watch",
+      "path": "packages/fs-watch",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 70,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "fs-watch.log",
+          "exit": 0,
+          "sha256": "605b107cf334b9298ab335036b13bddb78fa4f45f514f8eae89600c0f4f75ac1"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/fs",
+      "path": "packages/fs",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 119,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "fs.log",
+          "exit": 0,
+          "sha256": "40058a58a1bdcb9c79d7d5f32a84720efa607126ddb8adee73c1d25d2adbeebe"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/goal",
+      "path": "packages/goal",
+      "category": "任務與協作",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "goal.log",
+          "exit": 0,
+          "sha256": "173ffcc9409cb44fb6df110ad0619d0e4e72cba8debd5c167543f8d28f7d25ee"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/guard-approval",
+      "path": "packages/guard-approval",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 107,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 7,
+      "directTypes": 7,
+      "relativeOrSrcRuntime": 1,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "guard-approval.log",
+          "exit": 0,
+          "sha256": "f650d0a015adf6c876c44d13de71b04c774d903b5b39ee12ad5916995d173458"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/guard-repeat-tool",
+      "path": "packages/guard-repeat-tool",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "guard-repeat-tool.log",
+          "exit": 0,
+          "sha256": "87657f5cbf552db602fdd3acc72a586966daebae96af492b380a2201799e5ea4"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/guard-retry",
+      "path": "packages/guard-retry",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 20,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "guard-retry.log",
+          "exit": 0,
+          "sha256": "790443319d6d86cddc37294f89b305c55e8aa7baf92903bbb9cf00eb2563da17"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/guard-timeout",
+      "path": "packages/guard-timeout",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "guard-timeout.log",
+          "exit": 0,
+          "sha256": "3ff273415e930c514eb621b521e147a62c0d09a29b08b1ae436cbbb51fd77393"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/harness-home",
+      "path": "packages/harness-home",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "harness-home.log",
+          "exit": 0,
+          "sha256": "3158b9930b7dec3094e88d4df7b290ea77526961b340c41abaab9af54929c552"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/hooks",
+      "path": "packages/hooks",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 168,
+        "failed": 0,
+        "skipped": 1,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 6,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "hooks.log",
+          "exit": 0,
+          "sha256": "c4d838df934f6675cbe70fc1c6a93559ca0c08dbac989e4b4260a12d118afa2d"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/http-transport",
+      "path": "packages/http-transport",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 14,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "http-transport.log",
+          "exit": 0,
+          "sha256": "9b22a1be94cadfec9734cac7fc000ba7aece3697c0a42dc7c4a36591773fd769"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/image-validation",
+      "path": "packages/image-validation",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "image-validation.log",
+          "exit": 0,
+          "sha256": "197440cc5daa87243c8939cb6904d3d0085da212456ce12901286517c05f107b"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/instructions",
+      "path": "packages/instructions",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 14,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 145,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "instructions.log",
+          "exit": 0,
+          "sha256": "47f9683d30c7f5ccc808c43c4f171120ff5e875893088f3e8e54d0a0739332eb"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/interaction",
+      "path": "packages/interaction",
+      "category": "任務與協作",
+      "green": true,
+      "files": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 29,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "interaction.log",
+          "exit": 0,
+          "sha256": "59cd4924489b80304812f4ef5c8743e0fccfed1f69df8aae995dcb14bd1670b5"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/jobs",
+      "path": "packages/jobs",
+      "category": "任務與協作",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "jobs.log",
+          "exit": 0,
+          "sha256": "a4bd05a6ce5a3e9d5c1d70afd0d97aeace16e657732834a42a33329316015359"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/llm-anthropic",
+      "path": "packages/llm-anthropic",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 17,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 191,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "llm-anthropic.log",
+          "exit": 0,
+          "sha256": "36032934c6aba589687ac7eef541bffd1d47b8d3a0a900493e4f3cb98ffd3720"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/llm-bedrock",
+      "path": "packages/llm-bedrock",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 12,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 144,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "llm-bedrock.log",
+          "exit": 0,
+          "sha256": "4dbe25dd2a6b1924c16ffa454548628cdc89cb8f2648c2e4e5ca6924d6cb849a"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/llm-gemini",
+      "path": "packages/llm-gemini",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 14,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 226,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "llm-gemini.log",
+          "exit": 0,
+          "sha256": "db0aba502300e9d350227e4a77ce7f10dfaf2b5aacba16b3e84e3b8c3bd9edcd"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/llm-mock",
+      "path": "packages/llm-mock",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "llm-mock.log",
+          "exit": 0,
+          "sha256": "77811d91fea5761403d47938917c9725a3209b121bbe3075f2b8e36e3a23d735"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/llm-openai-compatible",
+      "path": "packages/llm-openai-compatible",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 218,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "llm-openai-compatible.log",
+          "exit": 0,
+          "sha256": "603b3e21a619db6dad22ffdec45d6ecee05079a48bcb5d0a420d9d31a05f6fbc"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/llm-openai",
+      "path": "packages/llm-openai",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 327,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "llm-openai.log",
+          "exit": 0,
+          "sha256": "bb39dc8de5f9d1bbd90a5ff6e572c0dc00b13b5fed2e29e7ebf61fe39f53e2c6"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/llm-seam",
+      "path": "packages/llm-seam",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 22,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 199,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 4,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "llm-seam.log",
+          "exit": 0,
+          "sha256": "3e87ea0dda6dafa76cfdfd2e1374cc3aa9abb886fb87f277f9121097508a9eba"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/lsp",
+      "path": "packages/lsp",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 95,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "lsp.log",
+          "exit": 0,
+          "sha256": "7aa6b5f8c97959e8578eb4cacb1d87470af3d56479e246ab8489591cba187c90"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/mcp-client",
+      "path": "packages/mcp-client",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 20,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 130,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "mcp-client.log",
+          "exit": 0,
+          "sha256": "69820f8c74a07fde9d72ec7adcea9ec4e3fd4613cc1df30a196121d5eedc54ac"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/media",
+      "path": "packages/media",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 15,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "media.log",
+          "exit": 0,
+          "sha256": "640780986e4260525c5329bd7ae94ec7805fdaa7e6d4ab4a59c4be649b9d0dbb"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/memory",
+      "path": "packages/memory",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "memory.log",
+          "exit": 0,
+          "sha256": "3d4ce8d91eac5bfeec7e0977a916101c80e07edca9ef69aeb21487ca8afadc27"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/output-retention",
+      "path": "packages/output-retention",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 45,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 1,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "output-retention.log",
+          "exit": 0,
+          "sha256": "ee434a8b5ca434ac20484d15506626a0886ddcf1779c57107d214c978dbdded4"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/plan-mode",
+      "path": "packages/plan-mode",
+      "category": "任務與協作",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 5,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "plan-mode.log",
+          "exit": 0,
+          "sha256": "0fa5e85fe1f698f4d4ebe7e369c49fd294bb8472a41b1456461d34401bfd4d7c"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/plugin-registry",
+      "path": "packages/plugin-registry",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 12,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 246,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "plugin-registry.log",
+          "exit": 0,
+          "sha256": "043918d7cbdf92cd2b83db83d754fc0aa07c1470d586240ccfa967cca6a132c3"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/preset",
+      "path": "packages/preset",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 9,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "preset.log",
+          "exit": 0,
+          "sha256": "e066eeb43a62f54374db446d97e4504a55b80b338ab22f9376dba020e755457b"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/provider-runtime",
+      "path": "packages/provider-runtime",
+      "category": "模型、認證與傳輸",
+      "green": false,
+      "files": {
+        "passed": 6,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 93,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 7,
+      "directTypes": 5,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "provider-runtime.log",
+          "exit": 1,
+          "sha256": "18e014c40e9a0e46c2567cfd5264efc8eb144a3e88676ac8ae44374c29330006"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/provider",
+      "path": "packages/provider",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 17,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 235,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 6,
+      "directTypes": 4,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "provider.log",
+          "exit": 0,
+          "sha256": "b1fe84e6556b521d40dfbc9ac0d712e7aadd02f12a2e79e51d6a191201b776ae"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/rewind",
+      "path": "packages/rewind",
+      "category": "會話儲存與查詢",
+      "green": true,
+      "files": {
+        "passed": 7,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 72,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "rewind.log",
+          "exit": 0,
+          "sha256": "722cb1a43f8407ffab5376fb5eb60619c052fa6decf8166a4ce6bf8fddf7f935"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/runtime-context",
+      "path": "packages/runtime-context",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 23,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "runtime-context.log",
+          "exit": 0,
+          "sha256": "155f6d33cda00af0a9d72695ac72cd7c4f5bec07fe51795fe9a869d39e66ea1b"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/sandbox-local",
+      "path": "packages/sandbox-local",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 4,
+        "failed": 0,
+        "skipped": 2,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 22,
+        "failed": 0,
+        "skipped": 6,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 5,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "sandbox-local.log",
+          "exit": 0,
+          "sha256": "f64f657c7735708b67a1de15961fff93f5362fb53354aadda2fba7ccf96771b8"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/sandbox-policy",
+      "path": "packages/sandbox-policy",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 67,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "sandbox-policy.log",
+          "exit": 0,
+          "sha256": "ee8479ef58b276cb32b05319d515464e80d19f6aa6b4bc5c947b6bc988565408"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/sandbox-windows-acl",
+      "path": "packages/sandbox-windows-acl",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 40,
+        "failed": 0,
+        "skipped": 5,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 383,
+        "failed": 0,
+        "skipped": 5,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "sandbox-windows-acl.log",
+          "exit": 0,
+          "sha256": "3dd4a15ae2bf67d7cd108913fea607642dd45d7db8fe16570d459e3cc0afd2e4"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/sandbox-windows-psec",
+      "path": "packages/sandbox-windows-psec",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 120,
+        "failed": 0,
+        "skipped": 1,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "sandbox-windows-psec.log",
+          "exit": 0,
+          "sha256": "bc4450136378df7d4f0a2db740472922e2e72d0236bef6ad80e29aa868567a2e"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/sandbox-wsl",
+      "path": "packages/sandbox-wsl",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 8,
+        "failed": 0,
+        "skipped": 4,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 66,
+        "failed": 0,
+        "skipped": 20,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "sandbox-wsl.log",
+          "exit": 0,
+          "sha256": "ad0dfbf7a02f5d0f666ffff9f397268dd81f59d729dbc104aca0a0af35b31702"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/sandbox",
+      "path": "packages/sandbox",
+      "category": "權限與隔離",
+      "green": true,
+      "files": {
+        "passed": 9,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 142,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "sandbox.log",
+          "exit": 0,
+          "sha256": "c7f55424e5cf1956921733d62898ae5da849ed2dd4b386d704615470eb0b53a6"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/schedule",
+      "path": "packages/schedule",
+      "category": "任務與協作",
+      "green": true,
+      "files": {
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 100,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "schedule.log",
+          "exit": 0,
+          "sha256": "c8b2782176eea1823101e9b23822279a350a9f254d3c833f5d0df37f70395e7f"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/sdk",
+      "path": "packages/sdk",
+      "category": "介面與協定",
+      "green": true,
+      "files": {
+        "passed": 27,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 170,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 6,
+      "directTypes": 5,
+      "relativeOrSrcRuntime": 5,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "delivered-sdk.log",
+          "exit": 0,
+          "sha256": "5f5d2b99e3fae0c910cc0779903ef9bc7207f4ddfd991959cb5376c6c48c8ae0"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/session-commit-log",
+      "path": "packages/session-commit-log",
+      "category": "會話儲存與查詢",
+      "green": true,
+      "files": {
+        "passed": 15,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 74,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "delivered-commit.log",
+          "exit": 0,
+          "sha256": "e00d1e4f680f92ac611bfe9991d444e145b9b9c497b0c9ca0a342ea66ea87403"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/session-executor",
+      "path": "packages/session-executor",
+      "category": "拆開組裝與執行",
+      "green": false,
+      "files": {
+        "passed": 206,
+        "failed": 31,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 1369,
+        "failed": 80,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 1,
+      "directRuntime": 48,
+      "directTypes": 23,
+      "relativeOrSrcRuntime": 38,
+      "missingDeclared": [
+        "packages/goal",
+        "packages/session-title"
+      ],
+      "shards": [
+        {
+          "log": "delivered-executor-1.log",
+          "exit": 1,
+          "sha256": "10a189463f5faa502df7633fed3a23a2ab9db82f32b127e95c37d8ef04e61e9b"
+        },
+        {
+          "log": "delivered-executor-2.log",
+          "exit": 1,
+          "sha256": "dddbc08e4079f3fe1db5b158b79b7db5cede4974d3a1de5c2ffb68648e3e28e2"
+        },
+        {
+          "log": "delivered-executor-3.log",
+          "exit": 1,
+          "sha256": "cf8cb67333f74f06565cb1abe5dfcd47404b4cdbe268c98c583b40782cd07e1e"
+        },
+        {
+          "log": "delivered-executor-4.log",
+          "exit": 1,
+          "sha256": "b8f7b7418588d45ea329ffe72fd2b71eb787df3e88c5871a9e44941f95854083"
+        },
+        {
+          "log": "delivered-executor-5.log",
+          "exit": 1,
+          "sha256": "4f72d847910e3be93c90d57ec2ef1184c19591206f6da9ef0d907caf189455a5"
+        },
+        {
+          "log": "delivered-executor-6.log",
+          "exit": 1,
+          "sha256": "d11b35285d12489924f542c4599655b033b66e7e5a407737191c9f38e49fbeb3"
+        },
+        {
+          "log": "delivered-executor-7.log",
+          "exit": 1,
+          "sha256": "b126d3df4ca233c5e161da9cda4833b3b383b16b4d21bbf75bacd6e12bf48488"
+        },
+        {
+          "log": "delivered-executor-8.log",
+          "exit": 1,
+          "sha256": "c043315b66f310ae9089cf4e5d88e887d4474c86fdf831edbd745833d7ab32c4"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/session-persistence-jsonl",
+      "path": "packages/session-persistence-jsonl",
+      "category": "會話儲存與查詢",
+      "green": false,
+      "files": {
+        "passed": 92,
+        "failed": 21,
+        "skipped": 3,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 964,
+        "failed": 111,
+        "skipped": 17,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 8,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "delivered-jsonl-1.log",
+          "exit": 1,
+          "sha256": "c0acdd3dd4415c38e1474c124830e2f32f421d83736832ea207f44fc8a495cbd"
+        },
+        {
+          "log": "delivered-jsonl-2.log",
+          "exit": 1,
+          "sha256": "aa52ec5fa16c2957ab2cbf922bfa14474db3897b4de165d761ec1af3b1b0c30b"
+        },
+        {
+          "log": "delivered-jsonl-3.log",
+          "exit": 1,
+          "sha256": "fd8dcb1fda1c1ae7c2e43a82389e10c6e48ee06eb5ca8668c009b1b88914fee3"
+        },
+        {
+          "log": "delivered-jsonl-4.log",
+          "exit": 1,
+          "sha256": "11542f36cf569dd31e431f19fc856c13a4cc8a96bba968b3c752c6d898b3b5d9"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/session-persistence",
+      "path": "packages/session-persistence",
+      "category": "會話儲存與查詢",
+      "green": false,
+      "files": {
+        "passed": 137,
+        "failed": 14,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 1254,
+        "failed": 79,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 5,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 5,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "delivered-persistence-1.log",
+          "exit": 1,
+          "sha256": "a0573e6508d1802088955fc609bbae476486c66962bec398df21c59dea48b779"
+        },
+        {
+          "log": "delivered-persistence-2.log",
+          "exit": 1,
+          "sha256": "98757bdeea53ad03718e711f9d0ac335e85f349b8b25055c3351fc8da2908828"
+        },
+        {
+          "log": "delivered-persistence-3.log",
+          "exit": 1,
+          "sha256": "8320683a1247d2126ae351c314984e6cbd23bd703830d504bdee2fe66dabef89"
+        },
+        {
+          "log": "delivered-persistence-4.log",
+          "exit": 1,
+          "sha256": "20b72ddcfa5cd2e331334166a00d263a8bd83ea570450d4e25b7cd95ab91379b"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/session-query",
+      "path": "packages/session-query",
+      "category": "會話儲存與查詢",
+      "green": false,
+      "files": {
+        "passed": 6,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 81,
+        "failed": 6,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "session-query.log",
+          "exit": 1,
+          "sha256": "9a7e4bd2a657a125a7d44e3d7244313f6e49af3402b929a11e128581f4fcef59"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/session-title",
+      "path": "packages/session-title",
+      "category": "會話儲存與查詢",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 3,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "session-title.log",
+          "exit": 0,
+          "sha256": "53e1e859d7ee83174ac2f332517bb72a2412347fbde3991552fa0adb7dc0b35e"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/settings",
+      "path": "packages/settings",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 20,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 248,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "settings.log",
+          "exit": 0,
+          "sha256": "93268830e84ffeb1ce23f77c5898b469f138ceda3aab542722ae8394012ef56e"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/shell",
+      "path": "packages/shell",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 11,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 93,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 4,
+      "directTypes": 5,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "shell.log",
+          "exit": 0,
+          "sha256": "5a8a05b6f951899bacf502e4da3b3f80550586d7e7a0895810de0856af8cf011"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/skills",
+      "path": "packages/skills",
+      "category": "上下文與擴充",
+      "green": true,
+      "files": {
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 61,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 3,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "skills.log",
+          "exit": 0,
+          "sha256": "7c331b32bb550e37296438158f96bc307c5edcd2b60e11060afbb06c48bcdf3c"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/subagent",
+      "path": "packages/subagent",
+      "category": "任務與協作",
+      "green": false,
+      "files": {
+        "passed": 87,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 877,
+        "failed": 3,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 8,
+      "directTypes": 10,
+      "relativeOrSrcRuntime": 10,
+      "missingDeclared": [
+        "packages/context-output"
+      ],
+      "shards": [
+        {
+          "log": "delivered-subagent-1.log",
+          "exit": 0,
+          "sha256": "f4b3a4cfbe79fc45897ae7adf1a9665a0545cc0ea34c32e4f58e11e89af2bf9e"
+        },
+        {
+          "log": "delivered-subagent-2.log",
+          "exit": 1,
+          "sha256": "0204a91fa87797e2024142702ae659247dab9e80ad9af0e5c31adbcee92fea6c"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/telemetry",
+      "path": "packages/telemetry",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 20,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "telemetry.log",
+          "exit": 0,
+          "sha256": "86872c89785bd99b6e6a02f7257fdf0e9382ab2912102e8eadaef2f26e35b374"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/terminal",
+      "path": "packages/terminal",
+      "category": "工具與檔案",
+      "green": false,
+      "files": {
+        "passed": 7,
+        "failed": 1,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 60,
+        "failed": 1,
+        "skipped": 1,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 4,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "terminal.log",
+          "exit": 1,
+          "sha256": "fe33a88347ef5eac1be4d55c0ceaa9063f3a3fe9d96f6a72e9aa0557b1b8e512"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/text-diff",
+      "path": "packages/text-diff",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "text-diff.log",
+          "exit": 0,
+          "sha256": "f6aacaacd62dcad3040185035ba9c0e0758d80caf35a688883036b8cb796cc7a"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/todo",
+      "path": "packages/todo",
+      "category": "任務與協作",
+      "green": true,
+      "files": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 14,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "todo.log",
+          "exit": 0,
+          "sha256": "e18e6bbc074eaac9546c9a8a0237636e58dd5b746dad7c0a294a1d2fa2816953"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/token-meter",
+      "path": "packages/token-meter",
+      "category": "模型、認證與傳輸",
+      "green": true,
+      "files": {
+        "passed": 8,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 65,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 1,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "token-meter.log",
+          "exit": 0,
+          "sha256": "3c2850770b4ec02128db24445519987122c9c3e0c8296ce602850c5ec9607b72"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/tool-search",
+      "path": "packages/tool-search",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 19,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "tool-search.log",
+          "exit": 0,
+          "sha256": "5305c51460afb8d200eab4056783e66471dbd95a897c06d091bdf17b65e3eaf1"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/usage-stats",
+      "path": "packages/usage-stats",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 10,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 88,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "usage-stats.log",
+          "exit": 0,
+          "sha256": "f6d9c8970ad8cf2a6c5cd48ce040ce17020d3fe6c8e2ea576c9d255746bcee58"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/web",
+      "path": "packages/web",
+      "category": "工具與檔案",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 16,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 2,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "web.log",
+          "exit": 0,
+          "sha256": "ef1fab436f06c9dd426ade7aa99c5504d4206b4217428b4c8f016adf00717581"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/workflow",
+      "path": "packages/workflow",
+      "category": "任務與協作",
+      "green": true,
+      "files": {
+        "passed": 6,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 66,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 6,
+      "directTypes": 4,
+      "relativeOrSrcRuntime": 3,
+      "missingDeclared": [
+        "packages/core-session",
+        "packages/session-persistence"
+      ],
+      "shards": [
+        {
+          "log": "workflow.log",
+          "exit": 0,
+          "sha256": "f4c55e937b057c3bca5fa12ab1ba3af53c276a149a4f4db0f051e768f6f4c5b0"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/workspace-runtime",
+      "path": "packages/workspace-runtime",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 3,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 23,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 2,
+      "directTypes": 0,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "workspace-runtime.log",
+          "exit": 0,
+          "sha256": "fdf84c426e8180f13b1058027464b2587469ba1bbf77e63598d623b208b44ded"
+        }
+      ]
+    },
+    {
+      "name": "@i-harness/workspace",
+      "path": "packages/workspace",
+      "category": "工作區與診斷",
+      "green": true,
+      "files": {
+        "passed": 2,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "tests": {
+        "passed": 24,
+        "failed": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "unhandled": 0,
+      "directRuntime": 0,
+      "directTypes": 1,
+      "relativeOrSrcRuntime": 0,
+      "missingDeclared": [],
+      "shards": [
+        {
+          "log": "workspace.log",
+          "exit": 0,
+          "sha256": "99875b9aa32466356c884ea8b53e7f9a42f4b4586b45fa4ff0eb5a172356929a"
+        }
+      ]
+    }
+  ]
+}

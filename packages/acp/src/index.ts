@@ -1,253 +1,178 @@
-// R-C7: ACP (Agent Client Protocol v1) server — automation subset.
-//
-// createAcpServer({ service, coordinator?, version?, autoApprove? }) builds an
-// official-@agentclientprotocol/sdk agent app (AgentApp) and wires:
-//   initialize              → protocolVersion + agentInfo + capabilities
-//   session/new             → fresh session id (coordinator-backed when given, else in-memory)
-//   session/list            → sessions (coordinator's list ∪ session/new-created)
-//   session/resume          → {} (unknown ids fail closed)
-//   session/close           → abort + dispose + flush + lease release
-//   session/prompt          → await service.submit (turn drains), stopReason
-//                             "end_turn"; "cancelled" on abort
-//   session/cancel (notif)  → aborts all in-flight submits of that session (no-op idle)
-//
-// v0 permission face (decided):
-//   autoApprove (default true) = "allow-once" — prompts are admitted without a
-//   client round-trip; the session/request_permission flow is NOT called.
-//   autoApprove false = prompts REFUSED (fail-closed), since there is no
-//   request/approval round-trip in v0. v1 hook point: guardian/approval wiring
-//   + client-side session/request_permission (AgentContext.request).
-//
-// v0 drop-set (documented omissions): MCP servers on session/new, per-session
-// cwd (session service is created with the CLI workspace), session/update
-// notification mirroring (session events), session/delete, session/fork,
-// session/set_mode, session/set_config_option, terminal/fs/elicitation
-// client-method calling, authentication methods.
+import { randomUUID } from 'node:crypto'
+import type { Readable, Writable } from 'node:stream'
+import { check, dispatcher, object, promptText, RpcError, validateInitialize, type Send } from './protocol.ts'
+import { serve } from './stdio.ts'
+import { workspaces } from './workspace.ts'
 
-import { agent, PROTOCOL_VERSION, type AgentApp } from "@agentclientprotocol/sdk"
-import { randomUUID } from "node:crypto"
-import type { SessionService } from "@i-harness/session-executor"
-import type { SessionCoordinator } from "@i-harness/session-persistence"
+const stopReasons = ['end_turn', 'max_tokens', 'max_turn_requests', 'refusal', 'cancelled'] as const
+export type AcpStopReason = (typeof stopReasons)[number]
 
-export const ACP_SERVER_NAME = "i-harness"
-/** ACP v1 wire protocol version (the SDK's negotiated version). */
-export const ACP_PROTOCOL_VERSION: number = PROTOCOL_VERSION
-
-export interface AcpServerOptions {
-  /** C-region session service; session/prompt submits here. */
-  service: SessionService
-  /** Session persistence — when given, session/new/list/resume are coordinator-backed. */
-  coordinator?: SessionCoordinator
-  /** Server info version (defaults to "0.1.0"). */
-  version?: string
-  /** v0 permission face: true = allow-once admission (default), false = refuse prompts. */
-  autoApprove?: boolean
+export interface AcpSessionOptions {
+  readonly sessionId: string
+  readonly workspace: string
+  readonly additionalWorkspaces: readonly string[]
+  /** Aborted on cancellation of this open or shutdown of the connection. */
+  readonly signal: AbortSignal
 }
 
-/** The SDK agent app (official ACP v1 implementation). Wire it to stdio with
- * `server.connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)))`
- * or compose in-process with `client({ ... }).connectWith(server, op)` (tests). */
-export type AcpServer = AgentApp
+export interface AcpPrompt {
+  readonly text: string
+  readonly signal: AbortSignal
+  /** Await each write to respect stdout backpressure. */
+  readonly emit: (text: string) => Promise<void>
+}
 
-export function createAcpServer(opts: AcpServerOptions): AcpServer {
-  const version = opts.version ?? "0.1.0"
-  const autoApprove = opts.autoApprove ?? true
-  /** sessionId → cwd, sessions created through session/new (v0 keeps cwd for
-   * list; the service itself always runs on the CLI workspace). */
-  const known = new Map<string, string>()
-  /** sessionId → all in-flight session/prompt abort controllers. */
-  const inflight = new Map<string, Set<AbortController>>()
-  /** Existing-session ownership preparation, shared by concurrent requests. */
-  const preparingOwnership = new Map<string, Promise<void>>()
-  /** Sessions whose close lifecycle has begun; retained after failure to block reopening. */
-  const closingSessions = new Set<string>()
-  /** Current per-session close attempt, shared by concurrent requests. */
-  const closeFlights = new Map<string, Promise<void>>()
-  /** Monotonic lifecycle generation; close invalidates suspended resumes. */
-  const lifecycleGeneration = new Map<string, number>()
+export interface AcpSession {
+  prompt(turn: AcpPrompt): AcpStopReason | Promise<AcpStopReason>
+  dispose(): void | Promise<void>
+}
 
-  const generationOf = (sessionId: string): number => lifecycleGeneration.get(sessionId) ?? 0
+export interface AcpStdioOptions {
+  readonly workspace: string
+  /** Other existing roots explicitly approved by the host for session/new. */
+  readonly additionalWorkspaces?: readonly string[]
+  readonly openSession: (options: AcpSessionOptions) => AcpSession | Promise<AcpSession>
+  readonly input?: Readable
+  readonly output?: Writable
+}
 
-  async function sessionExists(sessionId: string): Promise<boolean> {
-    if (known.has(sessionId)) return true
-    if (opts.coordinator === undefined) return false
-    try {
-      await opts.coordinator.profile(sessionId)
-      return true
-    } catch {
-      return false
-    }
-  }
+export interface AcpConnection {
+  readonly done: Promise<void>
+  dispose(): Promise<void>
+}
 
-  async function ensureOwnership(sessionId: string): Promise<void> {
-    if (opts.coordinator === undefined || known.has(sessionId)) return
-    const pending = preparingOwnership.get(sessionId)
-    if (pending !== undefined) return pending
-    const preparation = (async () => {
-      if (!(await sessionExists(sessionId))) throw new Error("unknown session: " + sessionId)
-      await opts.coordinator!.adoptOwnership(sessionId)
-    })()
-    preparingOwnership.set(sessionId, preparation)
-    try {
-      await preparation
-    } finally {
-      if (preparingOwnership.get(sessionId) === preparation) preparingOwnership.delete(sessionId)
-    }
-  }
+interface Session {
+  driver: AcpSession
+  active?: AbortController
+}
 
-  function abortInflight(sessionId: string): void {
-    const controllers = inflight.get(sessionId)
-    if (controllers === undefined) return
-    for (const controller of [...controllers]) controller.abort()
-  }
-
-  const app = agent({ name: ACP_SERVER_NAME })
-
-  app.onRequest("initialize", (ctx) => {
-    // ACP: echo the client's version when supported, else advertise ours.
-    // v1 only: PROTOCOL_VERSION regardless of what the client asked.
-    void ctx.params // client may request anything; we support exactly v1
-    return {
-      protocolVersion: ACP_PROTOCOL_VERSION,
-      agentInfo: { name: ACP_SERVER_NAME, version },
-      agentCapabilities: {
-        sessionCapabilities: { list: {}, close: {}, resume: {} },
-      },
-    }
-  })
-
-  app.onRequest("session/new", async (ctx) => {
-    const { cwd } = ctx.params
-    const sessionId =
-      opts.coordinator !== undefined
-        ? (await opts.coordinator.create()).id
-        : randomUUID()
-    known.set(sessionId, cwd)
-    return { sessionId }
-  })
-
-  app.onRequest("session/list", async () => {
-    const persisted = opts.coordinator !== undefined ? await opts.coordinator.list() : []
-    const ids = [...new Set([...known.keys(), ...persisted])]
-    return {
-      sessions: ids.map((sessionId) => ({
-        sessionId,
-        // v0: cwd tracked for sessions created here; coordinator-adopted
-        // sessions report the harness workspace (the service never moves cwd).
-        cwd: known.get(sessionId) ?? process.cwd(),
-      })),
-    }
-  })
-
-  app.onRequest("session/resume", async (ctx) => {
-    const { sessionId, cwd } = ctx.params
-    const generation = generationOf(sessionId)
-    if (closingSessions.has(sessionId)) throw new Error(`session closing: ${sessionId}`)
-    if (!(await sessionExists(sessionId))) {
-      throw new Error(`unknown session: ${sessionId}`)
-    }
-    if (closingSessions.has(sessionId) || generationOf(sessionId) !== generation) {
-      throw new Error(`session close superseded resume: ${sessionId}`)
-    }
-    const ownedBefore = opts.coordinator?.ownerOf?.(sessionId) ?? false
-    await ensureOwnership(sessionId)
-    if (closingSessions.has(sessionId) || generationOf(sessionId) !== generation) {
-      if (!ownedBefore && opts.coordinator?.ownerOf?.(sessionId) === true) {
-        await opts.coordinator.releaseOwnership(sessionId).catch(() => {})
-      }
-      throw new Error(`session close superseded resume: ${sessionId}`)
-    }
-    known.set(sessionId, cwd)
-    return {}
-  })
-
-  app.onRequest("session/close", async (ctx) => {
-    const { sessionId } = ctx.params
-    const existing = closeFlights.get(sessionId)
-    if (existing !== undefined) {
-      await existing
-      return {}
-    }
-    lifecycleGeneration.set(sessionId, generationOf(sessionId) + 1)
-    closingSessions.add(sessionId)
-    let closing!: Promise<void>
-    closing = (async () => {
-      if (!(await sessionExists(sessionId))) {
-        closingSessions.delete(sessionId)
-        throw new Error(`unknown session: ${sessionId}`)
-      }
-      abortInflight(sessionId)
-      const preparing = preparingOwnership.get(sessionId)
-      if (preparing !== undefined) await preparing
-      await opts.service.closeSession(sessionId)
-      if (opts.coordinator !== undefined) {
-        await opts.coordinator.flush(sessionId)
-        await opts.coordinator.releaseOwnership(sessionId)
-      }
-      known.delete(sessionId)
-      closingSessions.delete(sessionId)
-    })().finally(() => {
-      if (closeFlights.get(sessionId) === closing) closeFlights.delete(sessionId)
-    })
-    closeFlights.set(sessionId, closing)
-    await closing
-    return {}
-  })
-
-  app.onRequest("session/prompt", async (ctx) => {
-    const { sessionId, prompt } = ctx.params
-    if (!autoApprove) {
-      throw new Error(
-        "ACP v0 permission face: autoApprove is false — prompt refused before admission (no request_permission round-trip in v0)",
+async function prompt(sessionId: string, session: Session, text: string, send: Send, turn: AbortController) {
+  check(!session.active, 'A prompt is already running for this session')
+  session.active = turn
+  let accepting = true
+  let delivery = Promise.resolve()
+  function emit(chunk: string) {
+    if (!accepting || turn.signal.aborted) return Promise.resolve()
+    if (typeof chunk !== 'string') throw new TypeError('Expected text from the driver')
+    if (chunk.length) {
+      delivery = send(
+        {
+          method: 'session/update',
+          params: {
+            sessionId,
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } },
+          },
+        },
+        turn.signal,
       )
     }
-    if (!known.has(sessionId)) {
-      throw new Error(`unknown session: ${sessionId}`)
-    }
-    if (closingSessions.has(sessionId)) throw new Error(`session closing: ${sessionId}`)
-    const text = extractPromptText(prompt)
-    if (text === "") {
-      throw new Error("session/prompt requires at least one text content block (v0)")
-    }
-    const controller = new AbortController()
-    const onRequestAbort = (): void => controller.abort()
-    ctx.signal.addEventListener("abort", onRequestAbort)
-    let controllers = inflight.get(sessionId)
-    if (controllers === undefined) {
-      controllers = new Set<AbortController>()
-      inflight.set(sessionId, controllers)
-    }
-    controllers.add(controller)
+    return delivery
+  }
+
+  try {
+    let reason: AcpStopReason
     try {
-      await opts.service.submit(sessionId, text, controller.signal)
-      return { stopReason: "end_turn" as const }
-    } catch (error) {
-      if (controller.signal.aborted || ctx.signal.aborted) {
-        // session/cancel (or connection drop) aborted the turn — ACP stop reason
-        return { stopReason: "cancelled" as const }
-      }
-      throw error
+      reason = await session.driver.prompt({ text, signal: turn.signal, emit })
     } finally {
-      const activeControllers = inflight.get(sessionId)
-      activeControllers?.delete(controller)
-      if (activeControllers?.size === 0) inflight.delete(sessionId)
-      ctx.signal.removeEventListener("abort", onRequestAbort)
+      accepting = false
+      // Delivery is ordered. On abort the queue owns any unfinished writes.
+      await delivery
     }
-  })
-
-  app.onNotification("session/cancel", (ctx) => {
-    // v0: cancel is a no-op when idle; active submits answer "cancelled".
-    abortInflight(ctx.params.sessionId)
-  })
-
-  return app
+    if (!stopReasons.includes(reason)) throw new TypeError('Invalid driver stop reason')
+    return { stopReason: turn.signal.aborted ? 'cancelled' : reason }
+  } catch (error) {
+    if (turn.signal.aborted) return { stopReason: 'cancelled' }
+    throw error
+  } finally {
+    delete session.active
+  }
 }
 
-/** v0 prompt text: concatenated text content blocks; everything else
- * (resource links, images, tool calls…) is not admitted in v0 (documented). */
-function extractPromptText(prompt: Array<{ type?: string; text?: string }>): string {
-  return prompt
-    .filter((block) => block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text as string)
-    .join("")
+/** Start one ACP v1 connection. The caller retains ownership of both streams. */
+export function startAcpStdio(options: AcpStdioOptions): AcpConnection {
+  const { input = process.stdin, output = process.stdout, openSession } = options
+  if (typeof openSession !== 'function') throw new TypeError('Expected a session factory')
+  const roots = workspaces(options.workspace, options.additionalWorkspaces)
+  const connection = new AbortController()
+  const sessions = new Map<string, Session>()
+  const releaseErrors: unknown[] = []
+  let initialized = false
+
+  async function dispose(driver: AcpSession) {
+    try {
+      await driver.dispose()
+    } catch (error) {
+      releaseErrors.push(error)
+    }
+  }
+
+  const dispatch = dispatcher(
+    async (method, params, send, controller) => {
+      if (method === 'initialize') {
+        if (initialized) throw new RpcError(-32600, 'Already initialized')
+        check(object(params))
+        validateInitialize(params)
+        initialized = true
+        return {
+          protocolVersion: 1,
+          agentInfo: { name: 'ih-neo-acp', version: '0.1.0-dev.0' },
+          agentCapabilities: {
+            loadSession: false,
+            promptCapabilities: { image: false, audio: false, embeddedContext: false },
+            mcpCapabilities: { http: false, sse: false },
+            sessionCapabilities: roots.capabilities,
+          },
+          authMethods: [],
+        }
+      }
+      if (!initialized) throw new RpcError(-32600, 'Initialize first')
+      if (method === 'session/new') {
+        check(object(params))
+        const selected = roots.select(params)
+        const sessionId = randomUUID()
+        const signal = AbortSignal.any([connection.signal, controller.signal])
+        let driver: AcpSession
+        try {
+          driver = await openSession({ sessionId, ...selected, signal })
+        } catch (error) {
+          if (signal.aborted) throw new RpcError(-32800, 'Request cancelled')
+          throw error
+        }
+        if (signal.aborted) {
+          if (typeof driver?.dispose === 'function') await dispose(driver)
+          throw new RpcError(-32800, 'Request cancelled')
+        }
+        if (typeof driver?.prompt !== 'function' || typeof driver.dispose !== 'function') {
+          if (typeof driver?.dispose === 'function') await dispose(driver)
+          throw new TypeError('Invalid ACP session driver')
+        }
+        sessions.set(sessionId, { driver })
+        return { sessionId }
+      }
+      if (method === 'session/prompt') {
+        check(object(params) && typeof params.sessionId === 'string')
+        const { sessionId } = params
+        const session = sessions.get(sessionId)
+        if (!session) throw new RpcError(-32002, 'Resource not found', { sessionId })
+        return prompt(sessionId, session, promptText(params.prompt), send, controller)
+      }
+      throw new RpcError(-32601, 'Method not found')
+    },
+    (sessionId) => sessions.get(sessionId)?.active?.abort(),
+  )
+
+  return serve(
+    input,
+    output,
+    dispatch,
+    () => {
+      connection.abort()
+      for (const session of sessions.values()) session.active?.abort()
+    },
+    async () => {
+      await Promise.all(Array.from(sessions.values(), (session) => dispose(session.driver)))
+      sessions.clear()
+      if (releaseErrors.length) throw new AggregateError(releaseErrors, 'ACP session disposal failed')
+    },
+  )
 }

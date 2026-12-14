@@ -1,0 +1,351 @@
+import { uiText } from './ui-language.mjs'
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronUp, FileDiff, Undo2, RefreshCw } from 'lucide-react'
+import { LightweightDiffPreview } from '../build/retained.mjs'
+import { ProposalDecision } from './ProposalDecision.jsx'
+import { turnAnchor, turnTab } from './turn-locator.mjs'
+
+const Reviews = createContext(null)
+const noRefresh = { epoch: 0, refresh() {} }
+export function useReviewRefresh() {
+  return useContext(Reviews)?.reviewRefresh ?? noRefresh
+}
+const format = (n) => n.toLocaleString()
+
+// The chip, a mounted historical row and its open sidebar share one in-flight proof.
+// Drop obsolete work when a long virtual list is scrolled or a new write arrives.
+function reviewReads(bridge, sessionId) {
+  const pending = new Map()
+  let active = 0
+  function run() {
+    for (const [key, item] of pending) {
+      if (active >= 2) break
+      if (item.running) continue
+      if (!item.listeners.size) {
+        pending.delete(key)
+        continue
+      }
+      active++
+      item.running = true
+      void bridge
+        .request(item.method, { sessionId, ...item.anchor })
+        .then(
+          (data) => {
+            for (const notify of item.listeners) notify({ data, key })
+          },
+          (error) => {
+            for (const notify of item.listeners) notify({ error: error.message, key })
+          },
+        )
+        .finally(() => {
+          active--
+          pending.delete(key)
+          run()
+        })
+    }
+  }
+  return (key, method, anchor, notify) => {
+    if (!pending.has(key)) pending.set(key, { method, anchor, listeners: new Set() })
+    const item = pending.get(key)
+    item.listeners.add(notify)
+    run()
+    return () => item.listeners.delete(notify)
+  }
+}
+
+export function TurnReviews({ bridge, view, tabs, children }) {
+  const [epoch, changeEpoch] = useState(0)
+  const reviewRefresh = useMemo(() => ({ epoch, refresh: () => changeEpoch((n) => n + 1) }), [epoch])
+  const [focus, setFocus] = useState(null)
+  const [undo, setUndo] = useState(null)
+  const sessionId = view?.sessionId,
+    birth = view?.birth
+  const reads = useMemo(
+    () => reviewReads(bridge, sessionId),
+    [bridge, sessionId, birth, view?.selectionVersion],
+  )
+  const expanded = useMemo(() => new Set(), [sessionId, birth])
+  const busy = Boolean(view?.live || view?.unconfirmed || view?.pending?.length)
+  const lastChange =
+    view?.live?.changeRevision ?? view?.records?.findLast((r) => r.changeRevision)?.changeRevision
+  const tip = view?.lastProposalRevision ?? view?.lastRenameRevision
+  const current =
+    undo?.birth === birth && undo?.sessionId === sessionId && undo?.reads === reads ? undo : null
+  const writable = view?.writable === true && !busy
+  const value = useMemo(
+    () => ({
+      bridge,
+      sessionId,
+      birth,
+      reads,
+      focus,
+      liveStart: view?.live?.start,
+      lastChange,
+      writable,
+      expanded,
+      reviewRefresh,
+      allChanges: () => tabs.show('changes'),
+      remembered: (tab) => tabs.turnPath?.(tab),
+      remember: (tab, path) => tabs.rememberTurn?.(tab, path),
+      proposalVersion: JSON.stringify([view?.lastProposalRevision, view?.lastRenameRevision]),
+      open(anchor, path) {
+        const tab = turnTab(anchor)
+        setFocus({ tab, path })
+        tabs.show(tab)
+        if (path) tabs.rememberTurn?.(tab, path)
+      },
+      rewind(data) {
+        setUndo({ sessionId, birth, reads, revision: data.revision, target: data.parent, tip, lastChange })
+      },
+    }),
+    [
+      bridge,
+      sessionId,
+      birth,
+      reads,
+      focus,
+      view?.live?.start,
+      lastChange,
+      writable,
+      view?.lastProposalRevision,
+      view?.lastRenameRevision,
+      tabs,
+      tip,
+      expanded,
+      reviewRefresh,
+    ],
+  )
+  return (
+    <Reviews.Provider value={value}>
+      {children}
+      {current && (
+        <ProposalDecision
+          bridge={bridge}
+          sessionId={sessionId}
+          revision={current.revision}
+          target={current.target}
+          writable={writable && current.tip === tip && current.lastChange === lastChange}
+          close={() => setUndo(null)}
+        />
+      )}
+    </Reviews.Provider>
+  )
+}
+
+function useSummary(turn) {
+  const ctx = useContext(Reviews)
+  const { birth, reads, lastChange, proposalVersion } = ctx
+  const { start, inputId } = turn
+  const live = ctx.liveStart === start
+  const anchor = useMemo(() => ({ birth, start, inputId }), [birth, start, inputId])
+  const method = live ? 'turn/changes-live' : 'turn/changes'
+  const [revision, reload] = useState(0)
+  const retry = () => reload((n) => n + 1)
+  const [result, set] = useState()
+  const write = live ? lastChange : turn.changeRevision
+  const key = JSON.stringify([anchor, method, write, proposalVersion, revision])
+  const checkUndo =
+    !live && turn.changeRevision != null && ctx.writable && (!lastChange || lastChange === write)
+  useEffect(() => reads(key, method, anchor, set), [reads, key, method, anchor, checkUndo])
+  const current = result?.key === key ? result : undefined
+  const data = current?.data
+  const canRewind = Boolean(data?.canRewind && !data.partial && checkUndo)
+  return { ctx, anchor, live, method, data, error: current?.error, retry, canRewind }
+}
+
+function Counts({ value }) {
+  const { insertions, deletions, binary } = value
+  if (insertions === null || deletions === null) return <small>二進位</small>
+  return (
+    <span className="neo-diff-stat" title={binary ? '另含 ' + format(binary) + ' 個二進位檔案' : undefined}>
+      <b>+{format(insertions)}</b> <em>−{format(deletions)}</em>
+      {binary > 0 && <small>　{format(binary)} 個二進位檔</small>}
+    </span>
+  )
+}
+function ChangeFile({ file, choose, selected }) {
+  const split = file.path.lastIndexOf('/') + 1
+  const label = { A: '新增', D: '刪除', M: '修改', T: '類型變更' }[file.status]
+  return (
+    <button
+      type="button"
+      className="neo-change-file"
+      title={label + ' · ' + file.path}
+      aria-pressed={selected}
+      onClick={() => choose(file.path)}
+    >
+      <span>
+        <bdi>{file.path.slice(0, split)}</bdi>
+        <bdi>{file.path.slice(split)}</bdi>
+      </span>
+      <Counts value={file} />
+    </button>
+  )
+}
+
+export function LiveChanges({ turn }) {
+  const { ctx, live, data, anchor, error, retry } = useSummary(turn)
+  if (error)
+    return (
+      <button type="button" className="neo-live-changes" title={error} onClick={retry}>
+        <RefreshCw size={13} />
+        重新核對本回合變更
+      </button>
+    )
+  if (!live || !data?.statistics) return null
+  return (
+    <button type="button" className="neo-live-changes" onClick={() => ctx.open(anchor)}>
+      <span>{uiText('已變更 {count} 個檔案', { count: format(data.statistics.files) })}</span>
+      <Counts value={data.statistics} />
+    </button>
+  )
+}
+
+export function TurnChangeCard({ turn }) {
+  const { ctx, anchor, data, canRewind, error, retry } = useSummary(turn)
+  const [expanded, expand] = useState(() => ctx.expanded.has(turn.start))
+  const toggle = () => {
+    if (expanded) ctx.expanded.delete(turn.start)
+    else ctx.expanded.add(turn.start)
+    expand(!expanded)
+  }
+  if (error)
+    return (
+      <button type="button" className="neo-timeline-source" onClick={retry} title={error}>
+        <RefreshCw size={14} />
+        無法核對回合變更，重試
+      </button>
+    )
+  if (!data) return null
+  const note = data.partial && (
+    <button type="button" className="neo-timeline-source" onClick={ctx.allChanges}>
+      舊改名紀錄無法確認所屬回合，檢閱完整提案
+    </button>
+  )
+  if (!data.statistics) return note
+  const files = data.files
+  return (
+    <section className="neo-turn-changes" aria-label="本回合編輯">
+      <header>
+        <span className="neo-turn-file-icon">
+          <FileDiff size={20} />
+        </span>
+        <div>
+          <strong>{uiText('已編輯 {count} 個檔案', { count: format(data.statistics.files) })}</strong>
+          <Counts value={data.statistics} />
+        </div>
+        {canRewind && (
+          <button type="button" title="預覽復原本回合編輯" onClick={() => ctx.rewind(data)}>
+            復原 <Undo2 size={14} />
+          </button>
+        )}
+        <button type="button" className="neo-change-detail" onClick={() => ctx.open(anchor)}>
+          查看變更
+        </button>
+      </header>
+      <div className="neo-turn-files">
+        {files.slice(0, expanded ? undefined : 3).map((file) => (
+          <ChangeFile file={file} key={file.path} choose={(path) => ctx.open(anchor, path)} />
+        ))}
+      </div>
+      {files.length > 3 && (
+        <button type="button" aria-expanded={expanded} className="neo-change-more" onClick={toggle}>
+          {expanded ? '收合清單' : uiText('顯示另外 {count} 個檔案', { count: format(files.length - 3) })}
+          {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+        </button>
+      )}
+      {note}
+    </section>
+  )
+}
+
+export function TurnReviewPanel({ tab }) {
+  const ctx = useContext(Reviews),
+    turn = turnAnchor(tab)
+  if (!turn || turn.birth !== ctx.birth) return <p role="status">原回合不屬於目前會話。</p>
+  return <TurnReview key={tab} turn={turn} focus={ctx.focus?.tab === tab ? ctx.focus : undefined} />
+}
+function TurnReview({ turn, focus }) {
+  const { ctx, anchor, method, live, data, error, retry } = useSummary(turn)
+  const tab = turnTab(turn)
+  const [selected, choose] = useState(() => ctx.remembered(tab) ?? focus?.path)
+  const previousFocus = useRef(focus)
+  const [detail, read] = useState()
+  const tree = useRef()
+  const { bridge, sessionId } = ctx
+  const path = data?.files?.find((file) => file.path === selected)?.path ?? data?.files?.[0]?.path
+  const version = data?.version
+  useEffect(() => {
+    if (focus?.path && previousFocus.current !== focus) choose(focus.path)
+    previousFocus.current = focus
+  }, [focus])
+  useEffect(() => {
+    if (!path || !version) return
+    let current = true
+    tree.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
+    void bridge.request(method, { sessionId, ...anchor, version, path }).then(
+      (r) => {
+        if (current && r.version === version && r.path === path) read(r)
+      },
+      (e) => {
+        if (current) read({ version, path, error: e.message })
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [bridge, method, sessionId, anchor, path, version, data])
+  const file = detail && detail.version === version && detail.path === path ? detail : null
+  if (data?.partial && !data.statistics)
+    return <p role="status">舊改名紀錄無法確認所屬回合，請從「檢閱」查看完整提案。</p>
+  return (
+    <section className="neo-reviewed-file neo-turn-review" aria-label="本回合變更">
+      <header>
+        <span>
+          {live ? '進行中' : '本回合'}
+          {data && ' · ' + uiText('{count} 個檔案', { count: format(data.statistics.files) })}
+        </span>
+        {data && <Counts value={data.statistics} />}
+        <button type="button" className="neo-icon" aria-label="重新整理本回合變更" onClick={retry}>
+          <RefreshCw size={14} />
+        </button>
+      </header>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : !data ? (
+        <p role="status">{data === null ? '這個回合沒有檔案差異。' : '正在核對提案…'}</p>
+      ) : (
+        <>
+          <div ref={tree} className="neo-turn-files">
+            {data.files.map((f) => (
+              <ChangeFile
+                key={f.path}
+                file={f}
+                selected={path === f.path}
+                choose={(path) => {
+                  choose(path)
+                  ctx.remember(tab, path)
+                }}
+              />
+            ))}
+          </div>
+          <header>
+            <span title={path}>{path}</span>
+            <code title={data.parent + ' → ' + data.revision}>
+              {data.parent.slice(0, 7)} → {data.revision.slice(0, 7)}
+            </code>
+          </header>
+          <div className="neo-reviewed-diff" key={version + path}>
+            {file?.error ? (
+              <p role="alert">{file.error}</p>
+            ) : file ? (
+              <LightweightDiffPreview text={file.diff} />
+            ) : (
+              <p role="status">讀取差異中…</p>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}

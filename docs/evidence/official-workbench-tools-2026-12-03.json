@@ -1,0 +1,292 @@
+{
+  "format": 1,
+  "source": "4cd91d2a45a9395248b4e409e01a1612258f1078",
+  "referenceCheckouts": {
+    "openCode": {
+      "tag": "v2.4.2",
+      "commit": "fc31a485317970bcf6be7b431a9830aaef875731",
+      "source": "anomalyco/opencode",
+      "privateForkExcluded": "999.0.19"
+    },
+    "zcode": {
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+      "source": "zai-org/ZCode",
+      "applied": "Defer the native guest until confirmed navigation; visibility does not own navigation events."
+    },
+    "dsh": {
+      "commit": "841f76d3c51966375ebed9b25512ebce4ac02079",
+      "source": "deepseek-ai/deepseek-harness",
+      "applied": "Bound each follower independently, then recover a stalled display from the original PTY screen."
+    }
+  },
+  "beforeChanges": {
+    "scope": "intermediate Neo implementation before the ZCode and DSH refinements",
+    "failedCases": 2,
+    "observed": [
+      "An empty browser tab had already allocated a native guest.",
+      "A stalled terminal attachment received over 2 MiB and multiple unacknowledged frames without recovery."
+    ]
+  },
+  "nativeRuntimes": {
+    "installed": {
+      "files": 32,
+      "tests": 201,
+      "elapsedSeconds": 207.7,
+      "electron": {
+        "geometry": {
+          "gap": 8,
+          "bar": 48,
+          "tab": 28,
+          "row": 41,
+          "rowGap": 12,
+          "innerTop": 48,
+          "items": [
+            "檢閱",
+            "瀏覽器",
+            "終端機",
+            "開啟檔案"
+          ]
+        },
+        "pid": 50016,
+        "sameTerminalPid": true,
+        "guestHadNoWorkbenchBridge": true,
+        "backForward": true,
+        "retainedBrowser": true,
+        "restoredPage": true,
+        "displayRecoveredWithoutInputReplay": true,
+        "guestsBeforeNavigation": 0,
+        "hiddenNavigationCompleted": true,
+        "filesFromWorkspace": true,
+        "requests": [
+          "/one",
+          "/two",
+          "/two"
+        ]
+      },
+      "stalledDisplay": {
+        "pid": 41356,
+        "frames": 1,
+        "bytes": 6,
+        "resync": 1,
+        "samePid": true,
+        "oneInput": true
+      }
+    },
+    "shippedV016": {
+      "files": 32,
+      "tests": 201,
+      "elapsedSeconds": 183.41,
+      "electron": {
+        "geometry": {
+          "gap": 8,
+          "bar": 48,
+          "tab": 28,
+          "row": 41,
+          "rowGap": 12,
+          "innerTop": 48,
+          "items": [
+            "檢閱",
+            "瀏覽器",
+            "終端機",
+            "開啟檔案"
+          ]
+        },
+        "pid": 21152,
+        "sameTerminalPid": true,
+        "guestHadNoWorkbenchBridge": true,
+        "backForward": true,
+        "retainedBrowser": true,
+        "restoredPage": true,
+        "displayRecoveredWithoutInputReplay": true,
+        "guestsBeforeNavigation": 0,
+        "hiddenNavigationCompleted": true,
+        "filesFromWorkspace": true,
+        "requests": [
+          "/one",
+          "/two",
+          "/two"
+        ]
+      },
+      "stalledDisplay": {
+        "pid": 31504,
+        "frames": 1,
+        "bytes": 6,
+        "resync": 1,
+        "samePid": true,
+        "oneInput": true
+      }
+    }
+  },
+  "packagedElectronFlow": {
+    "files": 1,
+    "tests": 1,
+    "elapsedSeconds": 11.37,
+    "electron": {
+      "geometry": {
+        "gap": 8,
+        "bar": 48,
+        "tab": 28,
+        "row": 41,
+        "rowGap": 12,
+        "innerTop": 48,
+        "items": [
+          "檢閱",
+          "瀏覽器",
+          "終端機",
+          "開啟檔案"
+        ]
+      },
+      "pid": 39468,
+      "sameTerminalPid": true,
+      "guestHadNoWorkbenchBridge": true,
+      "backForward": true,
+      "retainedBrowser": true,
+      "restoredPage": true,
+      "displayRecoveredWithoutInputReplay": true,
+      "guestsBeforeNavigation": 0,
+      "hiddenNavigationCompleted": true,
+      "filesFromWorkspace": true,
+      "requests": [
+        "/one",
+        "/two",
+        "/two"
+      ]
+    }
+  },
+  "realEngineeringConversation": {
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "effort": "low",
+    "inputRevision": 189,
+    "endRevision": 191,
+    "answerSha256": "cd551e641847e7149911342a984e41f32e432eaf29b8564a98cf275363c99ec6",
+    "appliedFeedback": "Display the recorded job timestamp, source revision and receipt digest separately from live terminal state."
+  },
+  "portable": {
+    "source": {
+      "commit": "4cd91d2a45a9395248b4e409e01a1612258f1078",
+      "dirty": false
+    },
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "payloadBytes": 517952057,
+    "payloadSha256": "a07e3ae47b0ae1ac35f8a029998f93abdb21495a5b29ae6ebefe7813614927d8",
+    "rendererSha256": {
+      "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+      "workbench.js": "a7694f883651967de494a01834cbd9e9f85ab5055d5eaf94960e29cbd9f78e65",
+      "workbench.css": "9488d1f8b3b386611d48bd76129a37f2c6cdb367b766b8845d4e29e24202e5ae",
+      "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+      "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+      "source.json": "f55aae4f7c7b074fb10a02f3e13d714f346f351a6d555e42e3f73493a5db8f8c"
+    },
+    "protocols": [
+      {
+        "protocol": "chat",
+        "offlineRepeat": true
+      },
+      {
+        "protocol": "responses",
+        "offlineRepeat": true
+      },
+      {
+        "protocol": "messages",
+        "offlineRepeat": true
+      }
+    ],
+    "coding": {
+      "sameGitTree": "e4c077b38c3361dd2068f6aadea94db6b81280ba",
+      "sameStdoutSha256": "1674ac4200dbc38ca2fc13979db564ca16ccee1925e857d88f96ade943da195c",
+      "tests": [
+        {
+          "revision": "9a0b6b61e4c7712b25f65e71f4cab2934f4c77af",
+          "passed": 1,
+          "treeDrained": true,
+          "exitCode": 0
+        },
+        {
+          "revision": "2f48a1ea7d8d69013766e1c6a23325f6a25fd4cf",
+          "passed": 1,
+          "treeDrained": true,
+          "exitCode": 0
+        }
+      ],
+      "workingTreeAndIndexPreserved": true
+    }
+  },
+  "screenshots": {
+    "official": "official-opencode-2.4.2-right-panel.jpg",
+    "packagedLauncher": "4cd91d2a-workbench.jpg",
+    "packagedBrowser": "d8b1dd43-browser.jpg",
+    "devAtReferenceSize": "4cd91d2a-1280.jpg"
+  },
+  "sameSizeComparison": {
+    "viewport": [
+      1280,
+      800
+    ],
+    "sidebar": {
+      "x": 476,
+      "y": 67,
+      "width": 796,
+      "height": 725
+    },
+    "bar": {
+      "x": 476,
+      "y": 67,
+      "width": 796,
+      "height": 48
+    },
+    "tab": {
+      "x": 488,
+      "y": 76.5999984741211,
+      "width": 88.8499984741211,
+      "height": 28
+    },
+    "rows": [
+      {
+        "text": "檢閱",
+        "x": 594,
+        "y": 163,
+        "width": 560,
+        "height": 41
+      },
+      {
+        "text": "瀏覽器",
+        "x": 594,
+        "y": 216,
+        "width": 560,
+        "height": 41
+      },
+      {
+        "text": "終端機",
+        "x": 594,
+        "y": 269,
+        "width": 560,
+        "height": 41
+      },
+      {
+        "text": "開啟檔案",
+        "x": 594,
+        "y": 322,
+        "width": 560,
+        "height": 41
+      }
+    ],
+    "font": true
+  },
+  "screenshotProvenance": {
+    "launcher": {
+      "file": "4cd91d2a-workbench.jpg",
+      "source": "4cd91d2a45a9395248b4e409e01a1612258f1078"
+    },
+    "measuredDev": {
+      "file": "4cd91d2a-1280.jpg",
+      "source": "4cd91d2a45a9395248b4e409e01a1612258f1078"
+    },
+    "nativeBrowserClip": {
+      "file": "d8b1dd43-browser.jpg",
+      "source": "d8b1dd433644d2d8d317a49ae9c901b2e700cfff",
+      "moduleSha256": "0cdcb3443574d8c265ff27837c58fcc44e04f02ffbefbe216aa6cbf0b33e5609"
+    }
+  }
+}

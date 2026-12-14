@@ -1,0 +1,188 @@
+{
+  "verifiedOn": "2026-12-04",
+  "sourceCommit": "95f7dd82c9f157051670ef92859a1cf11730a483",
+  "referenceCommits": {
+    "codex": "8e5955ebab2f6a9d8a7d531cd2791d478d44b5ac",
+    "pi": "203feefb97725c489576acdab3669b173778442d",
+    "opencode": "c19affec88e088670dfcb60da01168a28ca16ca7",
+    "dsh": "841f76d3c51966375ebed9b25512ebce4ac02079",
+    "zcode": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+  },
+  "scope": "Independent conversation forks from an authorized stable source within the selected physical workspace",
+  "gates": {
+    "neo-fork-final": {
+      "exit": 0,
+      "passed": 27
+    },
+    "fork-query-history-regression": {
+      "exit": 0,
+      "passed": 22
+    },
+    "neo-fork-test-origin": {
+      "exit": 0,
+      "passed": 2
+    },
+    "neo-fork-schema-boundaries": {
+      "exit": 0
+    },
+    "neo-fork-types-final": {
+      "exit": 0
+    },
+    "neo-fork-packages-final": {
+      "exit": 0
+    },
+    "neo-fork-portable-build": {
+      "exit": 0
+    }
+  },
+  "issuedPackages": [
+    {
+      "name": "@ih-neo/commit-log-journal",
+      "sha256": "b4ba0115a85a474773f54d4359dd38181dcb3ee62fb5019d42026079683718d3"
+    },
+    {
+      "name": "@ih-neo/contracts",
+      "sha256": "4582bc9fe72eb3a36c80df1c7457c4b69c8edc128561bb765bb32311543fefc6"
+    },
+    {
+      "name": "@ih-neo/core",
+      "sha256": "15ce5096032c3f8acaa8a8612dfb637d167bd1bdf6de6926b05e82fe395a4061"
+    },
+    {
+      "name": "@ih-neo/git-workspace",
+      "sha256": "26e741e7d5a50aed275ec7e71d9f9b43d7be0d9692829a77ffb56a248c061109"
+    },
+    {
+      "name": "@ih-neo/history-context",
+      "sha256": "de5ecad59e7331456439c51275cd0fe712f08af794fa25e07c313a706f38e02e"
+    },
+    {
+      "name": "@ih-neo/ih-text-model",
+      "sha256": "f958916bc3b4e6e57a297eec9a85b7190ceb43d44f62f79cb8f0dd7da78be90f"
+    },
+    {
+      "name": "@ih-neo/local-session",
+      "sha256": "db0a3382ae65ce831b1b5a4f887889bfb391e55013faeef3daa422758fd4469c"
+    },
+    {
+      "name": "@ih-neo/model-usage",
+      "sha256": "9b8f480ce587a0dd6076d0270926e59377d6f2ec15a8714d2e7ff44fd1741cb3"
+    },
+    {
+      "name": "@ih-neo/package-host",
+      "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+    },
+    {
+      "name": "@ih-neo/proposal-verifier",
+      "sha256": "9428acf41501112c272e18758cd3ef9da13cee193b6de8e37ccdc23b51618215"
+    },
+    {
+      "name": "@ih-neo/session-fork",
+      "sha256": "3bdede4533e5d03016b83dffd982b8a2f6e3d1e0d1c16d6cb40f03a77f04829d"
+    },
+    {
+      "name": "@ih-neo/workspace-tools",
+      "sha256": "c7a30c2c2530feabcc1fbca098f4bcd08a7f77b5491a07c61e55eaa5b79530cd"
+    }
+  ],
+  "verifiedCases": [
+    "before a user input restores an unsent draft",
+    "through a completed turn includes its answer",
+    "parent remains live and its journal bytes are identical until its original turn finishes",
+    "loss of first reply recovers same durable child",
+    "caller process exits 77 immediately after publication and recovery uses original private ticket",
+    "wrong proof and missing target have identical public denial",
+    "busy new child rejects same-step fork and prompt",
+    "unmarked previous Neo root still prompts without acquiring fork authority",
+    "original selected image bytes recover as draft",
+    "same-numbered native and inherited message revisions remain scoped by source",
+    "nested branch only with original source proof",
+    "one local provider call after first explicit child submit"
+  ],
+  "nativeWindowsDev": {
+    "osProtectedTicket": true,
+    "usableAfterOpen": true,
+    "distinctChild": true,
+    "requestsOnFork": 0,
+    "requestsAfterExplicitSend": 1,
+    "context": [
+      "第一個問題",
+      "source reply 第一個問題",
+      "改寫後的第二個問題"
+    ],
+    "backend": "local deterministic Chat service",
+    "parentBytesUnchanged": true
+  },
+  "nativeWindowsPackaged": {
+    "verifiedCommit": "95f7dd82c9f157051670ef92859a1cf11730a483",
+    "packaged": true,
+    "osProtectedTicket": true,
+    "usableAfterOpen": true,
+    "distinctChild": true,
+    "requestsOnFork": 0,
+    "requestsAfterExplicitSend": 1,
+    "context": [
+      "第一個問題",
+      "source reply 第一個問題",
+      "改寫後的第二個問題"
+    ],
+    "backend": "local deterministic Chat service",
+    "parentBytesUnchanged": true,
+    "instrumentation": {
+      "source": "95f7dd82c9f157051670ef92859a1cf11730a483",
+      "productionFilesLinked": 2509,
+      "qaOnly": [
+        "resources/app/package.json main",
+        "resources/app/qa.cjs"
+      ]
+    }
+  },
+  "deliveredApplicationChecks": {
+    "productionPayloadFilesRehashed": 2510,
+    "payloadSha256": "ec7a2d1fadfd713680d1aca5c27e3267daa4247779dc5008b41f2be7cc21d1f5",
+    "matchingDevAssets": 6,
+    "matchingMainProcessForkClient": true,
+    "dev": {
+      "mode": "dev",
+      "commit": "95f7dd82c9f157051670ef92859a1cf11730a483",
+      "dirty": false,
+      "sourceJournalPreserved": true,
+      "modelCallsAtBranch": 0,
+      "modelCallsAfterSending": 1,
+      "context": [
+        "第一個問題",
+        "reply 第一個問題",
+        "改寫後的第二個問題"
+      ],
+      "sessionCount": 2,
+      "restoredDraft": true,
+      "localRows": 1,
+      "inheritedTurns": 1,
+      "screenshotSha256": "256be1c4a9e1528ac8e9a7ac56f20bc60720c82d43d4fb6229f42e1964195651"
+    },
+    "portable": {
+      "mode": "portable",
+      "commit": "95f7dd82c9f157051670ef92859a1cf11730a483",
+      "dirty": false,
+      "sourceJournalPreserved": true,
+      "modelCallsAtBranch": 0,
+      "modelCallsAfterSending": 1,
+      "context": [
+        "第一個問題",
+        "reply 第一個問題",
+        "改寫後的第二個問題"
+      ],
+      "sessionCount": 2,
+      "restoredDraft": true,
+      "localRows": 1,
+      "inheritedTurns": 1,
+      "screenshotSha256": "256be1c4a9e1528ac8e9a7ac56f20bc60720c82d43d4fb6229f42e1964195651"
+    }
+  },
+  "testModel": "isolated local deterministic Chat service",
+  "liveCommercialProviderUsed": false,
+  "limits": [
+    "Stable user/answer cut points only. Historical images are references. The selected draft retains its image bytes.",
+    "Plain packaged executable attachment with the debugger timed out. The native packaged check used an isolated QA entry pointing at the same production main module. The delivered renderer, worker and CLI were also exercised independently."
+  ]
+}

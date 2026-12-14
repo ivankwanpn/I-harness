@@ -1,19 +1,9 @@
-# Native source/protocol digests must survive Windows checkout conversion.
-/packages/sandbox-windows-psec/native/** text=auto eol=lf
-/packages/sandbox-windows-psec/protocol.md text eol=lf
-
-# pnpm parses and hashes these exact patch bytes on every platform.
-/patches/chokidar@5.0.0.patch text eol=lf
-
-# Reviewed native-qualification proof/checksum fixtures are raw hash inputs.
-/packages/context-output/test/qualification/fixtures/** -text
-
-# Keep shipped executable and exact upstream license/source-notice bytes.
-/packages/sandbox-windows-psec/artifacts/** -text
-/packages/sandbox-windows-psec/native/msys/notices/** -text
-/packages/desktop/licenses/msys-pty/** -text
-
-# Preserve upstream license whitespace as part of its verified exact bytes.
-/packages/desktop/licenses/msys-pty/CYGWIN_LICENSE whitespace=-blank-at-eol,-blank-at-eof
-/packages/sandbox-windows-psec/native/msys/notices/CYGWIN_LICENSE whitespace=-blank-at-eol,-blank-at-eof
-/packages/sandbox-windows-psec/artifacts/win32-x64/msys-notices/CYGWIN_LICENSE whitespace=-blank-at-eol,-blank-at-eof
+# Match the pinned patches and cross-platform source snapshots.
+* text=auto eol=lf
+*.png binary
+*.ttf binary
+*.ico binary
+*.woff2 binary
+*.gz binary
+*.patch text eol=lf
+baseline/packages/desktop/licenses/msys-pty/CYGWIN_LICENSE -text whitespace=-blank-at-eol,-blank-at-eof

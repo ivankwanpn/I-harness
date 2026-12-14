@@ -1,0 +1,229 @@
+{
+  "date": "2026-12-04",
+  "product": "652c505432b1ac492fe2847aa215b63c9e889308",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "platform": "Windows x64",
+  "initialObservation": {
+    "source": "ee4284a620033adf1323c401b76c0d937f22f6b4",
+    "offered": [
+      "read_file",
+      "find_files"
+    ],
+    "unknownFilenameRegressionExit": 1
+  },
+  "completeSuites": [
+    {
+      "gateway": "0.1.18-rc5",
+      "files": 39,
+      "passed": 232,
+      "exit": 0
+    },
+    {
+      "gateway": "0.1.16",
+      "files": 39,
+      "passed": 232,
+      "exit": 0
+    }
+  ],
+  "typeScriptExit": 0,
+  "workspaceBoundaryViolations": 0,
+  "portable": {
+    "source": "652c505432b1ac492fe2847aa215b63c9e889308",
+    "payloadSha256": "763954305224782c58120d998db2a38168ed4cda9583821342a6184f77d94264",
+    "verifiedFiles": 2508,
+    "identicalRendererAssets": 6,
+    "sourceSearch": [
+      {
+        "protocol": "chat",
+        "requestsPerSourcePerHost": 3,
+        "matchingWorkspaceHistory": "5214c04c9eff90ab7431aa0f4f02d807c444390153884cf4289b2ec2c41e8ca6",
+        "matchingProposalHistory": "bf403e6844f0b6195d22234e13bd7c4fb5630e468714f44a8b67d1a619a4a43c",
+        "identicalRequestBodies": true
+      },
+      {
+        "protocol": "responses",
+        "requestsPerSourcePerHost": 3,
+        "matchingWorkspaceHistory": "2d1070e428a4bcab3eda29bd2259a548ae6898d55d9f1566e4abb6b44d02467f",
+        "matchingProposalHistory": "dfc75763b610a9626f9637db4c4457c79d5445c96daecae9fb06646dbe1b3d5d",
+        "identicalRequestBodies": true
+      },
+      {
+        "protocol": "messages",
+        "requestsPerSourcePerHost": 3,
+        "matchingWorkspaceHistory": "03095a020a139bbf9574bae008d2c61d918e51550bfc2feaddd3ed3a523262c6",
+        "matchingProposalHistory": "179653f86c760c4a4152ade685bfd312fc6eec8406663cea476dae3841f6311e",
+        "identicalRequestBodies": true
+      }
+    ],
+    "workingTreeAndIndexPreserved": true,
+    "nativePanels": {
+      "name": "packaged-ui",
+      "files": 2,
+      "cases": 2,
+      "exit": 0
+    },
+    "dedicatedVisualReruns": {
+      "dev": 0,
+      "portable": 0,
+      "verifiedHighlightScreenshotSha256": "3a0ab6129bac98b7e02387ab256d931d8203d28f4f34eae1212031ce48354077"
+    },
+    "standalone": "The actual executable reported Portable at the product commit and reopened the designated engineering conversation. Its Files panel independently opened test/preview.test.mjs:29:16 on the same proposal and blob."
+  },
+  "coverage": {
+    "tools": [
+      "search_text",
+      "read_file"
+    ],
+    "scopes": [
+      "physical workspace",
+      "initial proposal at HEAD",
+      "bound proposal commit"
+    ],
+    "gitObjectFormats": [
+      "sha1",
+      "sha256"
+    ],
+    "approval": "Denied under ask-all without exposing text, read successfully under ask-changes.",
+    "cases": [
+      "Unicode scalar columns and UTF-8 offsets including BOM, emoji and CRLF",
+      "literal and RE2, invalid patterns, case folding and relative globs",
+      "ignored and untracked files, external directory link, binary files and invalid UTF-8",
+      "sparse continuation, changed query, changed file and changed proposal",
+      "reread a multi-megabyte Git blob, match a literal across buffers, abort an active Git scan",
+      "both a different stale result and the current selected result are checked on click, explicit refresh reads the newest file"
+    ]
+  },
+  "longConversation": {
+    "provider": "deepseek-responses",
+    "model": "deepseek-flash",
+    "sourceRows": 217,
+    "afterRows": 243,
+    "sourcePrefixSha256": "53F25AD22B62A786778581FA488386D7A1E7F3424E6FA4C8F62A853DECE482A3",
+    "identicalOriginal": true,
+    "headIndexWorkingFilePreserved": true,
+    "rounds": [
+      {
+        "surface": "initial Dev",
+        "verifiedMatches": 40,
+        "versionedReads": 4,
+        "readsAlsoPinningRevision": 0,
+        "end": 1
+      },
+      {
+        "surface": "final Dev",
+        "verifiedMatches": 1,
+        "versionedReads": 2,
+        "readsAlsoPinningRevision": 2,
+        "end": 1
+      },
+      {
+        "surface": "final standalone",
+        "verifiedMatches": 1,
+        "versionedReads": 1,
+        "readsAlsoPinningRevision": 1,
+        "end": 1
+      }
+    ],
+    "definition": {
+      "path": "src/preview.mjs",
+      "line": 10,
+      "column": 17,
+      "lineOffset": 296,
+      "offset": 312
+    },
+    "caller": {
+      "path": "test/preview.test.mjs",
+      "line": 29,
+      "column": 16,
+      "lineOffset": 1101,
+      "offset": 1116
+    },
+    "revision": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+    "callerBlob": "a76da30ca4dfbe2df8843fc73e8c49c759291946",
+    "reportedCorrection": "The assistant first mixed the line start with the match offset, then miscounted the column when reasoning by hand. The final standalone queried the full literal, reported column 16 and reread the exact bytes at offset 1116 with both the blob and commit pinned."
+  },
+  "scale": {
+    "fixture": "2,560 synthetic TypeScript files. Only the last two contain the symbol. Local development measurement before the final wording refinement.",
+    "runs": [
+      {
+        "label": "workspace",
+        "pages": [
+          {
+            "files": 2048,
+            "bytes": 526336,
+            "ms": 1996,
+            "hits": 0
+          },
+          {
+            "files": 512,
+            "bytes": 131598,
+            "ms": 746,
+            "hits": 2
+          }
+        ],
+        "hits": [
+          [
+            "part31/code78.ts",
+            11
+          ],
+          [
+            "part31/code79.ts",
+            11
+          ]
+        ],
+        "hostHeartbeatSamples": 87,
+        "maxIntervalMs": 36
+      },
+      {
+        "label": "proposal",
+        "pages": [
+          {
+            "files": 2048,
+            "bytes": 526336,
+            "ms": 1633,
+            "hits": 0
+          },
+          {
+            "files": 512,
+            "bytes": 131598,
+            "ms": 718,
+            "hits": 2
+          }
+        ],
+        "hits": [
+          [
+            "part31/code78.ts",
+            11
+          ],
+          [
+            "part31/code79.ts",
+            11
+          ]
+        ],
+        "hostHeartbeatSamples": 75,
+        "maxIntervalMs": 35
+      }
+    ]
+  },
+  "qualificationNotes": [
+    "The 10,000-byte request regression initially dropped the original task after the tool schema was added. The selected history now tries the original dialogue against the remaining space after the latest handoff. The original budget assertion passes.",
+    "An early hidden-window screenshot timed out. A later capture held the previous composited page. The visual probe now observes an actual frame containing the expected highlighted pixels. The dedicated Dev and portable captures passed.",
+    "The first parity probe incorrectly expected a committed definition in a working file that the fixture had overwritten. The corrected probe explicitly verifies that only the caller remains in the working tree and that the immutable proposal still contains the definition and the caller. It compares both cases over each adapter.",
+    "Regular expressions skip individual lines larger than 2 MiB with an explicit count. Literal searches can span those lines. Working-tree results are observations of individual versions across the scan."
+  ],
+  "references": {
+    "pi": {
+      "head": "4d05188c914807810c2126cd58a78ddb654245db",
+      "grepBlob": "defc63b1eef77e991d9592bfe789f5e3037ce324"
+    },
+    "opencode": {
+      "head": "8c7e44fa7dc6fccac26990e585127377c47393e9",
+      "grepBlob": "520acb5395d3e47225d218fd3462528cab528631"
+    },
+    "dsh": {
+      "head": "841f76d3c51966375ebed9b25512ebce4ac02079"
+    },
+    "engine": "re2js@2.10.0 (MIT)"
+  }
+}

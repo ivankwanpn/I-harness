@@ -1,0 +1,245 @@
+{
+  "date": "2026-12-06",
+  "product": "689d6218fc2efb9d168e3e27a51c1608bf9fc35e",
+  "line": "codex/ih-neo",
+  "scope": "Optional local input comparisons across restarts. No provider settings, subscription credentials, cache writes, or warmup calls were added.",
+  "default": "Memory only. Operators can opt in to retain protected keyed evidence for the last dispatch in each physical workspace/session birth/purpose.",
+  "behavior": {
+    "privacy": "No prompt text, tool descriptions, or images in the private slot. Reads and preference changes do not generate model calls. Clear or disable preserves original receipts.",
+    "authority": "Atomic consent record invalidates previous writers before key erasure. Retry is explicit if key retirement is unverifiable. No assumption of protection against the same system account or backups.",
+    "timing": "Local key unwrapping is off the dispatch path. The meter allows 300 ms after the model settles, then records the original counters with unavailable comparison. A late confirmed baseline can serve the next request.",
+    "rateMeaning": "Provider hit/miss comes from the original receipt. Changes to instructions, ordered tools, public messages and route are separate observations. A route-only change preserves the observed local input prefix."
+  },
+  "windows": {
+    "suite": {
+      "files": 139,
+      "passed": 1153,
+      "skipped": 3,
+      "total": 1156
+    },
+    "packageNative": {
+      "passed": 15,
+      "skippedOnWindows": 2
+    },
+    "typecheck": true,
+    "boundaries": {
+      "workspaceManifests": 36,
+      "violations": 0
+    },
+    "independentlyInstalled": 34
+  },
+  "linux": {
+    "nativeCacheVault": {
+      "passed": 17,
+      "failed": 0,
+      "runAs": "non-root; privileged owner-substitution subcase not exercised"
+    },
+    "nativeArchive": {
+      "passed": 13,
+      "failed": 0,
+      "includesPosixFifo": true
+    }
+  },
+  "protectedStoreTiming": {
+    "messages": 4096,
+    "iterations": 12,
+    "slots": 1,
+    "first": {
+      "captureMs": 14,
+      "keyAndWitnessMs": 366,
+      "replaceAndCompareMs": 19,
+      "witnessBytes": 175347
+    },
+    "last": {
+      "captureMs": 8,
+      "keyAndWitnessMs": 27,
+      "replaceAndCompareMs": 14,
+      "witnessBytes": 175818
+    },
+    "medianCaptureMs": 8
+  },
+  "desktopSynthetic": {
+    "Dev": {
+      "differentProcesses": true,
+      "first": "first",
+      "restored": "restored",
+      "baselineMessages": 1,
+      "localPrefix": "append",
+      "localRoute": "same",
+      "input": 220,
+      "hit": 0,
+      "miss": 220,
+      "requests": 2,
+      "oneRequestPerSend": true,
+      "clearAndDisablePreservedReceipts": true,
+      "source": "689d6218fc2efb9d168e3e27a51c1608bf9fc35e",
+      "offlineReceiptInspectionCalls": 0
+    },
+    "Portable": {
+      "differentProcesses": true,
+      "first": "first",
+      "restored": "restored",
+      "baselineMessages": 1,
+      "localPrefix": "append",
+      "localRoute": "same",
+      "input": 220,
+      "hit": 0,
+      "miss": 220,
+      "requests": 2,
+      "oneRequestPerSend": true,
+      "clearAndDisablePreservedReceipts": true,
+      "source": "689d6218fc2efb9d168e3e27a51c1608bf9fc35e",
+      "offlineReceiptInspectionCalls": 0
+    }
+  },
+  "detachedReview": {
+    "calls": 4,
+    "result": {
+      "dev": {
+        "first": "first",
+        "second": "restored",
+        "count": 2,
+        "input": 130,
+        "cacheRead": 16
+      },
+      "portable": {
+        "first": "first",
+        "second": "restored",
+        "count": 2,
+        "input": 130,
+        "cacheRead": 16
+      }
+    }
+  },
+  "cliCold": {
+    "requests": 6,
+    "sourceConfirmedOnRestore": true,
+    "oneSlot": 1,
+    "filesAfterDeactivation": 0,
+    "changedRouteWithUnknownProvider": {
+      "provider": {
+        "input": null,
+        "cacheRead": null,
+        "cacheMiss": null,
+        "hitRate": null,
+        "status": "unknown"
+      },
+      "local": {
+        "prefix": "append",
+        "changed": [
+          "route"
+        ],
+        "route": "changed",
+        "stableEqualParts": 5,
+        "previousMessages": 5,
+        "checkpoint": {
+          "state": "restored",
+          "elapsedMs": 4351
+        }
+      }
+    },
+    "afterClear": {
+      "provider": {
+        "input": 160,
+        "cacheRead": 0,
+        "cacheMiss": 160,
+        "hitRate": 0,
+        "status": "no-hit"
+      },
+      "local": {
+        "prefix": "unknown",
+        "changed": [],
+        "route": "unknown",
+        "checkpoint": {
+          "state": "first"
+        }
+      }
+    },
+    "verifiedAlsoWithShippedCliNodeAndRuntime": true
+  },
+  "loopbackWire": {
+    "comparedTo": "67e0bf0e296e0625fdd790ff073b28a9d5398084",
+    "optIn": true,
+    "cases": 15,
+    "allRawCarrierHashesEqual": true,
+    "bodyBytes": {
+      "readonly": {
+        "chat": 25372,
+        "responses": 25264,
+        "messages": 25217,
+        "gemini": 25239,
+        "bedrock": 25308
+      },
+      "proposal-view": {
+        "chat": 26256,
+        "responses": 26122,
+        "messages": 26043,
+        "gemini": 26061,
+        "bedrock": 26176
+      },
+      "proposal-edit": {
+        "chat": 27644,
+        "responses": 27471,
+        "messages": 27344,
+        "gemini": 27356,
+        "bedrock": 27540
+      }
+    }
+  },
+  "authorizedLongConversation": {
+    "discussionSource": "e7c66776336e9d847d51fbfb8f2543d81ecee5e4",
+    "profile": "deepseek-responses",
+    "model": "deepseek-flash",
+    "originalRecords": 349,
+    "continuedRecords": 352,
+    "originalFileUnchanged": true,
+    "additionalPaidSteps": 1,
+    "toolCalls": 0,
+    "input": 25835,
+    "hit": 23936,
+    "miss": 1899,
+    "output": 1216,
+    "newFirstBaseline": "first",
+    "feedbackApplied": "The zero-hit detail explains that a resend creates a new request and cannot establish past provider state. The operator can inspect the current and comparison receipt coordinates.",
+    "offlineReopen": {
+      "Dev": {
+        "rows": 352,
+        "additionalModelCalls": 0,
+        "enabled": true,
+        "originalUsageIntact": true
+      },
+      "Portable": {
+        "rows": 352,
+        "additionalModelCalls": 0,
+        "enabled": true,
+        "originalUsageIntact": true
+      }
+    }
+  },
+  "references": {
+    "dsh": "da0d9842537f4ce472691d53ad9467eaa5a0b0a8",
+    "zcode": "a4b4445141eb7d3b3e99eada9292775383bfc44e",
+    "opencode": "7a7e07d172233c31e3c000020a8bbf8af34097d9",
+    "pi": "ab8525f0c68f195091be45f8e624b457627b7f12"
+  },
+  "delivery": {
+    "bytes": 545293674,
+    "filesRehashed": 3016,
+    "payloadSha256": "ea29769ff0d985a667d2b817d0ddb01b9667d6862e5a6825b39f42cc174fea10",
+    "privateUiHarness": "Separate QA launch manifest. Dev and portable used matching renderer assets and the unmodified bundled worker. Production manifest verified unchanged.",
+    "installed": false,
+    "published": false
+  },
+  "inventory": {
+    "legacyPackages": 81,
+    "neoPackages": 34,
+    "missingLegacyEquivalents": 19,
+    "partialLegacyEquivalents": 20
+  },
+  "limits": [
+    "No retrospective reconstruction of the earlier unmeasured prefix or its cache eviction cause.",
+    "The five-protocol wire comparison is loopback only. Only DeepSeek Responses was used for the actual billed discussion.",
+    "The actual discussion established its first opt-in baseline. Cold comparison was exercised in separate synthetic native processes and the real receipt was reopened offline.",
+    "A deliberately fast local provider finished before Windows cold key access in one run. Original token accounting remained available; tests independently exercise the late-baseline behavior."
+  ]
+}

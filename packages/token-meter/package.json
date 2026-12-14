@@ -1,11 +1,28 @@
 {
-  "name": "@i-harness/token-meter",
-  "version": "0.1.0",
+  "name": "@ih-neo/token-meter",
+  "version": "0.1.0-dev.0",
   "private": true,
+  "description": "Sanitize native input token estimates and project the next request from matched provider usage.",
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" },
-  "dependencies": {
-    "@i-harness/core-session": "workspace:*"
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test test/token-meter.test.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
   }
 }

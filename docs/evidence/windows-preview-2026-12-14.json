@@ -1,0 +1,1217 @@
+{
+  "date": "2026-12-14",
+  "source": "3da5f3d8672b6872602eb4346a1c85e911127bf2",
+  "platform": "Windows x64 + Ubuntu WSL2",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "scope": "Local unpacked preview. All provider test data in this receipt is synthetic. Interactive account details, real prompts, real usage, private paths and credentials are excluded.",
+  "tests": {
+    "windows": {
+      "vitest": "3.2.7",
+      "flags": [
+        "--no-cache",
+        "--minWorkers=1",
+        "--maxWorkers=1"
+      ],
+      "files": 385,
+      "passed": 4475,
+      "failed": 0,
+      "skippedForLinux": 4,
+      "seconds": 1991.53
+    },
+    "platformSupplement": {
+      "passed": 4,
+      "failed": 0,
+      "files": 3,
+      "selected": "POSIX native file checks, FIFO without reading and genuine POSIX native sessions",
+      "runtime": "Ubuntu WSL2 x64, Node 24.22.3"
+    },
+    "build": {
+      "tsc": true,
+      "workspaceProjects": 68,
+      "boundaryViolations": 0,
+      "independentPackages": 66,
+      "applicationCount": 2,
+      "missingDesktopLabels": 0
+    },
+    "commands": [
+      "scripts/check-boundaries.mjs",
+      "audit/probe-independent-packages.mjs",
+      "audit/check-workbench-ui.mjs",
+      "audit/check-auto-summary-ui.mjs",
+      "audit/check-context-meter-protocols.mjs",
+      "audit/check-receipt-prices.mjs",
+      "audit/check-request-price-retry.mjs",
+      "audit/check-tool-wire-prefix.mjs",
+      "audit/check-subscription-prices.mjs",
+      "audit/check-bedrock-bundle.mjs",
+      "audit/check-portable-editor.mjs",
+      "audit/probe-portable.mjs",
+      "audit/check-cache-continuity.mjs",
+      "audit/check-history-cache-window.mjs --batch-only"
+    ]
+  },
+  "legacy": {
+    "release": "e74619234fefd1af48e5943031042e8ce304f245",
+    "neo": "3da5f3d8672b6872602eb4346a1c85e911127bf2",
+    "oldPackages": 81,
+    "neoPackages": 66,
+    "reviewed": 81,
+    "direct": [
+      "coding-plans",
+      "credentials",
+      "fs-lock",
+      "http-transport",
+      "image-validation",
+      "llm-anthropic",
+      "llm-bedrock",
+      "llm-gemini",
+      "llm-openai",
+      "llm-openai-compatible",
+      "provider-runtime",
+      "session-commit-log",
+      "settings"
+    ],
+    "counts": {
+      "N": 59,
+      "P": 1,
+      "D": 13,
+      "Q": 1,
+      "T": 2,
+      "X": 4,
+      "M": 1
+    },
+    "missing": 1,
+    "missingOrPartial": 2,
+    "secondTreeChecked": true
+  },
+  "desktop": {
+    "modes": [
+      "dev",
+      "portable"
+    ],
+    "scenarios": [
+      "interaction-native.cjs",
+      "access-native.cjs",
+      "delivery-native.cjs",
+      "draft-recovery-native.cjs",
+      "video-native.cjs",
+      "team-native.cjs",
+      "proposal-team-native.cjs",
+      "role-native.cjs",
+      "delegate-native.cjs",
+      "locale-native.cjs",
+      "settings-native.cjs",
+      "goal-native.cjs",
+      "usage-native.cjs",
+      "usage-profiles-native.cjs",
+      "retry-usage-native.cjs",
+      "request-prices-native.cjs",
+      "cache-continuity-native.cjs",
+      "repeat-native.cjs"
+    ],
+    "observations": 40,
+    "approval": {
+      "nativeResponse": "simulated in a disposable workspace",
+      "inOneTurn": 1,
+      "hostCommandOffered": [
+        false,
+        true,
+        true,
+        false
+      ],
+      "retired": true,
+      "privateRouteBlocked": true
+    },
+    "stableConversationWidths": [
+      "question",
+      "permission",
+      "allowMenu",
+      "slashOpen",
+      "slashClosed",
+      "expandedCard",
+      "todo"
+    ],
+    "completedListRetained": true,
+    "languages": [
+      "zh-Hans",
+      "en",
+      "zh-Hant"
+    ],
+    "automaticSummary": {
+      "defaultOff": {
+        "foreground": 1,
+        "summary": 0,
+        "physical": 1
+      },
+      "appliedAndRestored": {
+        "foreground": 4,
+        "summary": 1,
+        "physical": 5
+      },
+      "selectionConflict": {
+        "foreground": 1,
+        "summary": 1,
+        "physical": 2
+      },
+      "selectionConflictCold": {
+        "foreground": 0,
+        "summary": 0,
+        "physical": 0
+      },
+      "visibleUsage": {
+        "input": 2048,
+        "cacheRead": 1536,
+        "cacheMiss": 512,
+        "output": 25
+      },
+      "bothUseLoopback": true
+    }
+  },
+  "protocolChecks": {
+    "sameDevAndPortable": {
+      "contextMeter": {
+        "chat": {
+          "status": "passed",
+          "requests": {
+            "beforeContextShow": 3,
+            "afterContextShow": 3
+          },
+          "wireBytes": [
+            2647,
+            3051,
+            3203
+          ],
+          "provider": {
+            "input": 1000,
+            "cacheRead": 800,
+            "cacheMiss": 200,
+            "cacheWrite": null,
+            "output": 100,
+            "total": 1100
+          }
+        },
+        "responses": {
+          "status": "passed",
+          "requests": {
+            "beforeContextShow": 3,
+            "afterContextShow": 3
+          },
+          "wireBytes": [
+            2539,
+            2901,
+            3053
+          ],
+          "provider": {
+            "input": 1000,
+            "cacheRead": 800,
+            "cacheMiss": 200,
+            "cacheWrite": null,
+            "output": 100,
+            "total": 1100
+          }
+        },
+        "messages": {
+          "status": "passed",
+          "requests": {
+            "beforeContextShow": 3,
+            "afterContextShow": 3
+          },
+          "wireBytes": [
+            2492,
+            2891,
+            3043
+          ],
+          "provider": {
+            "input": 1000,
+            "cacheRead": 800,
+            "cacheMiss": 200,
+            "cacheWrite": 40,
+            "output": 100,
+            "total": 1100
+          }
+        },
+        "gemini": {
+          "status": "passed",
+          "requests": {
+            "beforeContextShow": 3,
+            "afterContextShow": 3
+          },
+          "wireBytes": [
+            2500,
+            2881,
+            3047
+          ],
+          "provider": {
+            "input": 1000,
+            "cacheRead": 800,
+            "cacheMiss": 200,
+            "cacheWrite": null,
+            "output": 100,
+            "total": 1100
+          }
+        },
+        "bedrock": {
+          "status": "passed",
+          "requests": {
+            "beforeContextShow": 3,
+            "afterContextShow": 3
+          },
+          "wireBytes": [
+            2561,
+            2945,
+            3119
+          ],
+          "provider": {
+            "input": 1000,
+            "cacheRead": 800,
+            "cacheMiss": 200,
+            "cacheWrite": 40,
+            "output": 100,
+            "total": 1100
+          }
+        }
+      },
+      "pricing": {
+        "modelCalls": {
+          "chat": 1,
+          "responses": 1,
+          "messages": 1,
+          "gemini": 1,
+          "bedrock": 1
+        },
+        "receiptsUnchanged": true,
+        "newEmptyNativeReaderLocks": 10,
+        "flatRatesAreSynthetic": true,
+        "afterRemovingWriteRate": {
+          "state": "partial",
+          "known": 0.0023
+        },
+        "routes": {
+          "chat": {
+            "reported": {
+              "input": 1000,
+              "cacheRead": 800,
+              "cacheMiss": 200,
+              "cacheWrite": null,
+              "output": 100,
+              "total": 1100
+            },
+            "state": "complete",
+            "currency": "HKD",
+            "cost": 0.0025,
+            "cacheReadDifference": 0.0032,
+            "publicScenarios": [
+              0.0000924,
+              0.0001848
+            ]
+          },
+          "responses": {
+            "reported": {
+              "input": 1000,
+              "cacheRead": 800,
+              "cacheMiss": 200,
+              "cacheWrite": 40,
+              "output": 100,
+              "total": 1100
+            },
+            "state": "partial",
+            "currency": "HKD",
+            "cost": 0.0023,
+            "cacheReadDifference": 0.0032,
+            "publicScenarios": [
+              0.0000924,
+              0.0001848
+            ]
+          },
+          "messages": {
+            "reported": {
+              "input": 1000,
+              "cacheRead": 800,
+              "cacheMiss": 200,
+              "cacheWrite": 40,
+              "output": 100,
+              "total": 1100
+            },
+            "state": "complete",
+            "currency": "HKD",
+            "cost": 0.00266,
+            "cacheReadDifference": 0.0032,
+            "publicScenarios": [
+              0.0000924,
+              0.0001848
+            ]
+          },
+          "gemini": {
+            "reported": {
+              "input": 1000,
+              "cacheRead": 800,
+              "cacheMiss": 200,
+              "cacheWrite": null,
+              "output": 100,
+              "total": 1100
+            },
+            "state": "complete",
+            "currency": "HKD",
+            "cost": 0.0025,
+            "cacheReadDifference": 0.0032,
+            "publicScenarios": null
+          },
+          "bedrock": {
+            "reported": {
+              "input": 1000,
+              "cacheRead": 800,
+              "cacheMiss": 200,
+              "cacheWrite": 40,
+              "output": 100,
+              "total": 1100
+            },
+            "state": "complete",
+            "currency": "HKD",
+            "cost": 0.00266,
+            "cacheReadDifference": 0.0032,
+            "publicScenarios": null
+          }
+        }
+      },
+      "retry": {
+        "httpCalls": 2,
+        "originalReceipts": 1,
+        "physicalAttempts": 2,
+        "firstCharge": null,
+        "secondKnown": 0.0025,
+        "state": "partial",
+        "knownSubtotal": 0.0025,
+        "readDifference": null
+      }
+    },
+    "syntheticSubscription": {
+      "purposes": [
+        "aside",
+        "review",
+        "summary",
+        "turn"
+      ],
+      "hinted": 4,
+      "calls": 4,
+      "realSubscriptionCalls": 0,
+      "appliedApiTariffs": 0,
+      "knownApiCharges": 0,
+      "storage": "native"
+    },
+    "toolPrefix": {
+      "chat": {
+        "previousMessages": 6,
+        "sharedMessages": 6,
+        "sharedSerializedBytes": 794,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true,
+        "scopedReview": {
+          "requests": 3,
+          "tools": [
+            "review_search",
+            "review_read"
+          ],
+          "replayRequests": 0
+        }
+      },
+      "responses": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 469,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true,
+        "scopedReview": {
+          "requests": 3,
+          "tools": [
+            "review_search",
+            "review_read"
+          ],
+          "replayRequests": 0
+        }
+      },
+      "messages": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 506,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true,
+        "scopedReview": {
+          "requests": 3,
+          "tools": [
+            "review_search",
+            "review_read"
+          ],
+          "replayRequests": 0
+        }
+      },
+      "gemini": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 512,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true,
+        "scopedReview": {
+          "requests": 3,
+          "tools": [
+            "review_search",
+            "review_read"
+          ],
+          "replayRequests": 0
+        }
+      },
+      "bedrock": {
+        "previousMessages": 5,
+        "sharedMessages": 5,
+        "sharedSerializedBytes": 525,
+        "wireRequests": 5,
+        "originalIdsKeptInJournal": true,
+        "liveRepliesMatched": true,
+        "scopedReview": {
+          "requests": 3,
+          "tools": [
+            "review_search",
+            "review_read"
+          ],
+          "replayRequests": 0
+        }
+      }
+    },
+    "portableEditor": {
+      "ok": true,
+      "dev": {
+        "protocol": 1,
+        "requestsAtOpen": 0,
+        "stops": [
+          "end_turn",
+          "end_turn",
+          "cancelled"
+        ],
+        "askExited": 3,
+        "sameSession": true,
+        "writerExited": true,
+        "history": [
+          "turn/end",
+          "turn/end",
+          "turn/stopped"
+        ],
+        "noResend": true,
+        "exitCode": 0,
+        "requests": 3
+      },
+      "portable": {
+        "protocol": 1,
+        "requestsAtOpen": 0,
+        "stops": [
+          "end_turn",
+          "end_turn",
+          "cancelled"
+        ],
+        "askExited": 3,
+        "sameSession": true,
+        "writerExited": true,
+        "history": [
+          "turn/end",
+          "turn/end",
+          "turn/stopped"
+        ],
+        "noResend": true,
+        "exitCode": 0,
+        "requests": 3
+      },
+      "match": true,
+      "cleaned": true
+    },
+    "bedrockBundle": {
+      "mode": "portable",
+      "sdk": "shared-BGDZPUXW.mjs",
+      "namedExports": [
+        "BedrockClient",
+        "ListFoundationModelsCommand"
+      ],
+      "success": {
+        "result": [
+          {
+            "id": "fixture.sample:0",
+            "name": "Sample",
+            "inputModalities": [
+              "text",
+              "image"
+            ]
+          }
+        ],
+        "aborted": false,
+        "destroy": 1
+      },
+      "denied": {
+        "result": "CATALOG_UNAVAILABLE",
+        "aborted": false,
+        "destroy": 1
+      },
+      "cancelled": {
+        "result": "CATALOG_CANCELLED",
+        "aborted": true,
+        "destroy": 1
+      },
+      "connections": 0
+    },
+    "coldCli": {
+      "requests": 6,
+      "readsAddRequests": false,
+      "retainedSlots": 1,
+      "erasedPrivateFiles": true,
+      "ordinaryInput": true,
+      "prior": {
+        "inputId": "first",
+        "start": 5,
+        "step": 5
+      },
+      "restored": {
+        "provider": {
+          "input": 160,
+          "cacheRead": 96,
+          "cacheMiss": 64,
+          "hitRate": 0.6,
+          "status": "partial-hit"
+        },
+        "local": {
+          "prefix": "append",
+          "changed": [],
+          "route": "same",
+          "stableEqualParts": 3,
+          "previousMessages": 3,
+          "checkpoint": {
+            "state": "restored",
+            "elapsedMs": 3503
+          }
+        }
+      },
+      "changedModel": {
+        "provider": {
+          "input": null,
+          "cacheRead": null,
+          "cacheMiss": null,
+          "hitRate": null,
+          "status": "unknown"
+        },
+        "local": {
+          "prefix": "append",
+          "changed": [
+            "route"
+          ],
+          "route": "changed",
+          "stableEqualParts": 5,
+          "previousMessages": 5,
+          "checkpoint": {
+            "state": "restored",
+            "elapsedMs": 3469
+          }
+        }
+      },
+      "afterClear": {
+        "provider": {
+          "input": 160,
+          "cacheRead": 0,
+          "cacheMiss": 160,
+          "hitRate": 0,
+          "status": "no-hit"
+        },
+        "local": {
+          "prefix": "unknown",
+          "changed": [],
+          "route": "unknown",
+          "checkpoint": {
+            "state": "first"
+          }
+        }
+      },
+      "disabled": {
+        "revision": 3,
+        "enabled": false,
+        "protection": "windows-current-user"
+      }
+    },
+    "coldBatch": {
+      "matchingHistoricalMessages": 4,
+      "historicalBytes": 24966,
+      "previousMessageSuffixBytes": 0,
+      "providerReports": false
+    }
+  },
+  "packaged": {
+    "source": {
+      "commit": "3da5f3d8672b6872602eb4346a1c85e911127bf2",
+      "dirty": false
+    },
+    "payloadSha256": "47d18898042b0e9ccccea7841486efea713dd1144d0ee066109eda82bc62f502",
+    "payloadFiles": 3112,
+    "payloadBytes": 549671783,
+    "runtimePackages": 66,
+    "runtimeBytes": 31725667,
+    "rendererFilesIdentical": 7,
+    "node": "24.22.3",
+    "electron": "44.11.5",
+    "protocols": [
+      {
+        "protocol": "chat",
+        "namedProfile": false,
+        "packetBytes": [
+          2625,
+          3036
+        ],
+        "wireSha256": [
+          "1195ede8fde95f0c7992cc7dc634951cbbcb9dcad3d9db6fa48f9914f03843b2",
+          "f6a6d513760baa23cbaafb697850cd01614b6db15a79d407d8fce510f241d185"
+        ],
+        "canonicalHistorySha256": "c2722477e3dcf7b361f41251bc95680566fce682b13ac9b5d4de21d187f0cbf6",
+        "offlineRepeat": true,
+        "fileMention": {
+          "packetBytes": [
+            2628,
+            2948,
+            3365
+          ],
+          "wireSha256": [
+            "784242bc32faca802b7510b6623c02ee9da0f0773c7f9531e8b7393c9bf07ced",
+            "7c52fd028b056cb3e78df8f536bbb2c3c26b039b877dd15da0def9c9fff658a3",
+            "091aa17eaa0e6af654e2666cb184fae8d2040b902dbabcdb23c8dfeb602fb97d"
+          ],
+          "historySha256": "b811d2060f1aaa3699c9ca58ecf15a05dceede7acd11f467c3241e98ec41ab87"
+        },
+        "sourceSearch": {
+          "workspace": {
+            "wireSha256": [
+              "42a012057cc0358dbb791bbfef90391da4d6f20fa54d9aea91ce7cf1279991ce",
+              "96a60629885342083783e97662b584d6eda3f86c56ef21eda2d475602dcee42b",
+              "d2081e06f9485c7ae3a416e82b97f86cfdb1bafb6f1c0d6f6de6f68315083f35"
+            ],
+            "historySha256": "e7ef02b61600ff8cf7103286966d80438bbdac542ded5e5bc5a9daee6f7e4958"
+          },
+          "proposal": {
+            "wireSha256": [
+              "6b64d7c901babbd7d1a5f7653e40a98946ff972c0ab6feb624cec17b00863469",
+              "c1094cb9be2c84dfd4e257f7c591b3033ff0811f066ecbd0f06394e1b77be6d1",
+              "47f706796c709fc6e01b6bc29c4176c4358109acba3f7e98445d0a07ae313bf5"
+            ],
+            "historySha256": "c950c2521bcb1bf5bc03a1b0a350fe66c83c7004f352dabf23adc0271c6a9858"
+          }
+        },
+        "image": {
+          "imageSha256": "e8a1af3c4b56ba2469255d3a88b91456cb66b08cdc8be3f2457cf5b595d4ae5a",
+          "wireSha256": "f79d3b5dfd1d73a2fa99e3bd0a3fe9df244d956980fa1cd93cc3c497e4e35634",
+          "bodyBytes": 2819,
+          "historySha256": "0902172b69e0b6f4949c9fbd495b09ac5f1befcc2d8ea4085a34bcabc2231fdf"
+        }
+      },
+      {
+        "protocol": "responses",
+        "namedProfile": true,
+        "packetBytes": [
+          2517,
+          2886
+        ],
+        "wireSha256": [
+          "219ff78db2ddeaa58daacce6419aff9678fc1e323ed2704c54b40fcbc7d715b0",
+          "a54f953e69826523df678c120c2c4aab8859f5a229bb1e628c4b306b3f2b10e7"
+        ],
+        "canonicalHistorySha256": "e9c223830d8425a14c6ad033d3ae570325f3070f8526a59d82458ce9df96ae03",
+        "offlineRepeat": true,
+        "fileMention": {
+          "packetBytes": [
+            2520,
+            2798,
+            3173
+          ],
+          "wireSha256": [
+            "e0b14d0ea1af6d46864643ccadeb0fc2f4df3242d62438bf9ce089c54e141d80",
+            "23849775be1d35bc945fff27dde6ce50a601b56e59ec7cd7f581a92734b61f40",
+            "0bde14b7b385066149c3f3be69fb07b44470d87b8e952b9db9f04c9dca6b49b3"
+          ],
+          "historySha256": "ab9f8897d5e913d7f0e04cf6bb43bbf0103f76ce87f93b034a0ff2a9df5144bc"
+        },
+        "sourceSearch": {
+          "workspace": {
+            "wireSha256": [
+              "45573b9450c8ad76f9756077b7e8bdb767f2fbd1e4e26d3ac8b9b08a99a05000",
+              "51f60599443f4692708520f484ef9f2aebf1b103ef01cd736c08c7551cdf53b3",
+              "1d8d8f90ee38eb9aae24709471c59c7e88c713c4edfeeff0c7588e60aac4b2d3"
+            ],
+            "historySha256": "9f667ee174bd14e802ff9e9b436812cc6cbf83ed6954cf1aeafc151c35e7d051"
+          },
+          "proposal": {
+            "wireSha256": [
+              "dc742251031d2101e364948306a6a1c9d37faf1089f729451ad4cf617eb844ca",
+              "6e1640bb79c100e46bdb1fe43863d046ef50ed79ecd7d13393d40c412d7d0aaa",
+              "faa80f371a80d7836e68578c270984be6e70986e6f126dfb1f3a76a14a9752a8"
+            ],
+            "historySha256": "bcd83372a7b153cc91a2a00d2aa0b98554ad431e56ee701e34424f740dff845c"
+          }
+        },
+        "image": {
+          "imageSha256": "e8a1af3c4b56ba2469255d3a88b91456cb66b08cdc8be3f2457cf5b595d4ae5a",
+          "wireSha256": "8218f7a5a3f9b4f48bd1c19b9492a344489c21b5b93ba510bf1f5e998302afd0",
+          "bodyBytes": 2711,
+          "historySha256": "7cd5b4e1397bdf415cf63094c51deef7b8c544295a5cd7b17cf0a0f76d38242a"
+        }
+      },
+      {
+        "protocol": "messages",
+        "namedProfile": false,
+        "packetBytes": [
+          2470,
+          2876
+        ],
+        "wireSha256": [
+          "7ab0ceef28fa72f95630b113cdd71119a51fd6bbcfce9604475e121d3a967943",
+          "e2b6b79dc26bd7548f132523e05092fcdf0aca7f21743e1dee9a0ee7da1eeb44"
+        ],
+        "canonicalHistorySha256": "b14fce357fc3a038143d20acbdbea5a599a20c4d3f827b4e8570579b0f35373f",
+        "offlineRepeat": true,
+        "fileMention": {
+          "packetBytes": [
+            2473,
+            2788,
+            3200
+          ],
+          "wireSha256": [
+            "8cde918f704d149217e55f5c3e9ba0447879d41d2812bd4dc401f4a025570609",
+            "66c2a0d4ac9f6edb8758a3e5358f67222c1e74c271c67564a222d2f04ff8f087",
+            "9e1c6bcbb9757ebd84bb2ef947b98aa70ac83aafc639042a16b440607a28ec0d"
+          ],
+          "historySha256": "3e515da9796d836ff790749beddeb4c4ff4e5a724692a2a2a82b5410e3beee07"
+        },
+        "sourceSearch": {
+          "workspace": {
+            "wireSha256": [
+              "cdaa89fe6c198c07511b6419a905a89c666f7b043faf652f77c91a7648641f69",
+              "08f7b9ec32a338faff0799b7d9236bcaece3b39c82b6072fe7a5246ca0b34f04",
+              "d79010f3b60eb450195fbe9e2d1ccbacf5ca95d18ed942e641d7d1641ea933b3"
+            ],
+            "historySha256": "39b9fc3855eb016d9a7bba74c5fbcb515967de552f8f41a33a858b69b73a0294"
+          },
+          "proposal": {
+            "wireSha256": [
+              "a7e11154fe27b2d2ce67b05c611542eaa70ba4de9aca278d2859c9c1d76c5b47",
+              "fecbaf8cf6b1c05ad5a0582dbb2e6da076871cc13cd9460f22e893e421c718e7",
+              "fdf99a4a830a3262d026ce9b3f086ccf5a442c2929b73c6cf8e588bcb0190c62"
+            ],
+            "historySha256": "4250fcddf7d48f77a3021d402d59615f2e76462f69ba2ffdbeff149955edfd22"
+          }
+        },
+        "image": {
+          "imageSha256": "e8a1af3c4b56ba2469255d3a88b91456cb66b08cdc8be3f2457cf5b595d4ae5a",
+          "wireSha256": "af69e640470514603d31455cd8987c599d263be955967673f797184109596450",
+          "bodyBytes": 2677,
+          "historySha256": "2b6a954646638841889bc52fb39a2ff8cb598fea745dd7a7a6d0510feac7b344"
+        }
+      }
+    ],
+    "coding": {
+      "sameGitTree": "cc210c880c350aabf56fad0e8e9f175b0fc411b1",
+      "sameStdoutSha256": "1674ac4200dbc38ca2fc13979db564ca16ccee1925e857d88f96ade943da195c",
+      "tests": [
+        {
+          "revision": "92d798e2351d2fda86f5431c0d5bd6e74df4343c",
+          "passed": 1,
+          "treeDrained": true,
+          "exitCode": 0
+        },
+        {
+          "revision": "20743082925850046507dd83242ba7c58fcaa88e",
+          "passed": 1,
+          "treeDrained": true,
+          "exitCode": 0
+        }
+      ],
+      "workingTreeAndIndexPreserved": true
+    },
+    "ambientPortableRuntime": "missing path",
+    "nativeRequestsPerRead": 2,
+    "receiptSha256": "7a470510c6f1e87b312db9170bcb77684423e2f736c123f6c2d14a4378e8f37a",
+    "assetsVerified": [
+      "Inter.ttf",
+      "diagnostics-main.cjs",
+      "fork-client.cjs",
+      "index.html",
+      "native-labels.json",
+      "retained.css",
+      "source.json",
+      "workbench.css",
+      "workbench.js"
+    ],
+    "gateway": {
+      "declaredEntries": 13,
+      "entries": [
+        {
+          "entry": "session-commit-log",
+          "sha256": "e9317c4e9d1541db4a2eeb21f9e45ae272701959f92b579d9c75e5e1b5c1102f"
+        },
+        {
+          "entry": "fs-lock",
+          "sha256": "45331dc3c134406f6ddfb5037df949876c86c341868964ccd89c0163814e0f77"
+        },
+        {
+          "entry": "image-validation",
+          "sha256": "70dd3046595a89a931bbe59cdbb30314c7070ccc5c2a568662ab64e37fec46e6"
+        },
+        {
+          "entry": "settings",
+          "sha256": "f50d76c5b7e2e1d4f28143b12cf83d016c0a2dea4af9da931932688381206c84"
+        },
+        {
+          "entry": "credentials",
+          "sha256": "5738cb038fb401f73a98e1abd8c583f9a31152fc8ecdd1886c4fdc4c0409cd80"
+        },
+        {
+          "entry": "coding-plans",
+          "sha256": "affccb59a1d06b91af77905b1b1fd2b46b2d23a394ac013a76f6602c38d7b0b9"
+        },
+        {
+          "entry": "provider-runtime/file",
+          "sha256": "3f2c7f1a2a67d43744106a111791c685fd61e1e0aabff376a314d3e1bf391697"
+        },
+        {
+          "entry": "http-transport",
+          "sha256": "a141888fabd020db8923cebd42496fe2302d0bee86c6acc8737bb01540ca48d1"
+        },
+        {
+          "entry": "llm-openai-compatible",
+          "sha256": "6f0d56169e2b585f2c05a7aa700d96f5c6aaef9ce4fce82f83ab7a95e9e6cf1d"
+        },
+        {
+          "entry": "llm-openai",
+          "sha256": "a6b31347639afbaf68c52b83001e8a8bb57e7c1f0b7af197be3564d6997c44b6"
+        },
+        {
+          "entry": "llm-anthropic",
+          "sha256": "1b1322bf868cf487b93d177034e929252cd1c4f7e283bd37351528d2be079bb3"
+        },
+        {
+          "entry": "llm-gemini",
+          "sha256": "5ed4f5ac909c8ed0714cd5b6db027b27e10825aafb8c6c1718e3c6aade63757a"
+        },
+        {
+          "entry": "llm-bedrock",
+          "sha256": "fb7d587cfaf04b9882d51a676af81d8d82a7d81d07094e0c7e59db04e99a1d6c"
+        }
+      ],
+      "files": 2282,
+      "bytes": 31725667,
+      "legacyTestFiles": 0,
+      "digest": "ad72e6f0032b32f3f4d33cd4defc889c00eb1d68c8abfd602a760a69f027753b",
+      "digestMethod": "SHA-256 over each JSON.stringify([path relative to resources/gateway,bytes,sha256]) followed by LF, in portable-receipt.json files order."
+    }
+  },
+  "packedConsumers": {
+    "packages": [
+      {
+        "name": "@ih-neo/acp",
+        "sha256": "09fb9905691f418c88fefa62c19ff9a0844d18a59eafb3f4843b769fc77b1f8f"
+      },
+      {
+        "name": "@ih-neo/agent-preset",
+        "sha256": "eaafb609151f7c3e8f59ea2b38dc604f3e4ed251852489b9573e0376c0e8bce7"
+      },
+      {
+        "name": "@ih-neo/agent-roles",
+        "sha256": "3dbf01f2e67740cb2ba6ad7ad677b86f50ba0d93ad6f4c903803650f36dd08f7"
+      },
+      {
+        "name": "@ih-neo/agent-team",
+        "sha256": "0856ef700e15f9f9999a9edac29e581dedd1c374ecca256282bcf3860cb096a9"
+      },
+      {
+        "name": "@ih-neo/approval-policy",
+        "sha256": "6a82d7cbe05ee738b656779a9a94a27e394ce5fe038b8d4cf8289ff152294966"
+      },
+      {
+        "name": "@ih-neo/automation-schedule",
+        "sha256": "f6f05be0db46ebf6c6f7b5c3798981d636952de30279bade1a7b4e0429ead490"
+      },
+      {
+        "name": "@ih-neo/cache-checkpoints",
+        "sha256": "ee187689030b951ec612444ae03d6f087992c8d1682934007e44c5797601e751"
+      },
+      {
+        "name": "@ih-neo/code-mode",
+        "sha256": "c88e011d03b8118cf2e7813ed6ea1eb6a88dbbe8a52e583cfe18ba84e1fb0ea6"
+      },
+      {
+        "name": "@ih-neo/code-retrieval",
+        "sha256": "bc52a51ea5d5b2798b0e75928877ed55aa7d67ecf36abef7f80aa2c7b884fe99"
+      },
+      {
+        "name": "@ih-neo/commit-log-journal",
+        "sha256": "afdf6f1dee09611b0b409152067e94bba7535cb8eef8fe42007dfd8a866187f4"
+      },
+      {
+        "name": "@ih-neo/contracts",
+        "sha256": "5fb485e9a0e6ad9922215177d0d633943e6fced63d09ebe9ebf4f41966a8decb"
+      },
+      {
+        "name": "@ih-neo/core",
+        "sha256": "95a58aeac47c867d79863f3aae2695c81fa3768ecc376b9bc4b2d8bcd3c26086"
+      },
+      {
+        "name": "@ih-neo/delegated-sessions",
+        "sha256": "16116c6649b3626506c45da276efad1318e1e9bac6e64d7fca08104ca6b09e0e"
+      },
+      {
+        "name": "@ih-neo/extension-catalog",
+        "sha256": "5c23481b1004a0b1926c21269a4608ef12621f01926b0803afb37e9bd727e77d"
+      },
+      {
+        "name": "@ih-neo/extension-market",
+        "sha256": "c7dfbab1598b6f87f5179f9da7b6b570ef9b3b64edde404f5ac76320f7dc9c10"
+      },
+      {
+        "name": "@ih-neo/git-workspace",
+        "sha256": "e6aff6be05d9566118222c0f326f8b62475ec3a6b587ce8952289603f82d9915"
+      },
+      {
+        "name": "@ih-neo/history-context",
+        "sha256": "0900c8b99671711526009cbc8e7da68e273c0323fd6cc3763c31cd77dfc9b2ee"
+      },
+      {
+        "name": "@ih-neo/history-summary",
+        "sha256": "7d506f451efd23c1bbf40e08976f7b7eb1bb3956cd41cacfa7adf13b23e88008"
+      },
+      {
+        "name": "@ih-neo/hooks",
+        "sha256": "dae0b1105689c1343eb5a46e9093a86d67c0507e62dfee5e6521edbcfeb64799"
+      },
+      {
+        "name": "@ih-neo/ih-text-model",
+        "sha256": "5a3974c4e48e21280b54a1b63ee25186cb64cea1265a9288225a5e04c98fa74b"
+      },
+      {
+        "name": "@ih-neo/language-service",
+        "sha256": "fa490d10bad1a39fb485b1a7e4ac135206ad9833db860b37829cd9d3506788a7"
+      },
+      {
+        "name": "@ih-neo/local-session",
+        "sha256": "44c561a95345d5650b0a5b4980ade669470e22617e9daec89c5b7cfa7e537897"
+      },
+      {
+        "name": "@ih-neo/mcp-authorization",
+        "sha256": "1f52aef23c989a65fec0ae7dd2b341951d0019b765bb56cdb5493d9e9c7bc8dc"
+      },
+      {
+        "name": "@ih-neo/mcp-client",
+        "sha256": "b2f0cc8cf5365e49c9769af3f5f5a776de775f80f16af601dad30e58be0ebc98"
+      },
+      {
+        "name": "@ih-neo/media",
+        "sha256": "18ed3c580fc832325dc2517147d5add4524e91f8e5a9a383531c9b5d3ab4e8c9"
+      },
+      {
+        "name": "@ih-neo/model-catalog",
+        "sha256": "48aea6788961617d43420ec17b9b883bcd2ab82e96ab66a13fc66c2b5dda3ce8"
+      },
+      {
+        "name": "@ih-neo/model-usage",
+        "sha256": "5fb1346b3cf7a2f086780a384b9555f240ac095fed72aa164648e10bf2af28d9"
+      },
+      {
+        "name": "@ih-neo/output-retention",
+        "sha256": "99efdedbc47d64c303e0079be82cfbe5c70920fa022b35da062420c8f0893ec9"
+      },
+      {
+        "name": "@ih-neo/package-host",
+        "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+      },
+      {
+        "name": "@ih-neo/plugin-registry",
+        "sha256": "d73b07ad849c6b5550e472cfb1b54bb1cf191ec6fed41a77fb49bc8ede3c58e6"
+      },
+      {
+        "name": "@ih-neo/process-input",
+        "sha256": "97b4569be544ad56596c4a84da9fe1a69dd0d488a8743f431183706229a53dae"
+      },
+      {
+        "name": "@ih-neo/project-instructions",
+        "sha256": "059f07d84817ee2f1404547a01acfbb52d288baa00769f490b5f07c001029a64"
+      },
+      {
+        "name": "@ih-neo/project-skills",
+        "sha256": "0c3496fa8eec202d160ec0cac443b3af267567dbd6c40f2af351878eb3dca893"
+      },
+      {
+        "name": "@ih-neo/proposal-verifier",
+        "sha256": "5756edd3e93f2261cd5087c4b77f077eabd1e1dbb546391f5ec602ceea1f8f6d"
+      },
+      {
+        "name": "@ih-neo/repeat-tool-guard",
+        "sha256": "a4cffe967eafdb07139aa6c79b2013e557723e008eeebd9b409f2673dc3a2f20"
+      },
+      {
+        "name": "@ih-neo/responses-video",
+        "sha256": "4d7eb784dfee747bbf9c57065b7d87526cc0c1f4543d36951bd5a3a001ef4290"
+      },
+      {
+        "name": "@ih-neo/review-evidence",
+        "sha256": "1327920f76fb632de49a6a843916adee9f6ce0fbefd1ae70c714b07a93b2df16"
+      },
+      {
+        "name": "@ih-neo/runtime-install",
+        "sha256": "708007b9dcd597a28cbe42a0d2167209639cee624e0b0e87dd987e9d077da3ae"
+      },
+      {
+        "name": "@ih-neo/sandbox-policy",
+        "sha256": "fbacdbe213fd18d2cfeec3af922694c9797c5af9afde24e3043304c7492c9531"
+      },
+      {
+        "name": "@ih-neo/sdk",
+        "sha256": "78d2f4f7b65c53ea24dced10ed1bb7c192a5d9a8b0ca7a97c44587577c9772dd"
+      },
+      {
+        "name": "@ih-neo/session-diagnostics",
+        "sha256": "a82a8c48548422b6c0606bc19ef77684f070a556f6140af1fb132c182abe1b7d"
+      },
+      {
+        "name": "@ih-neo/session-fork",
+        "sha256": "60ae1c9f384af05eb36de7211f715f9cc1fa924cd60f2f3a51eb3a38fadb1e36"
+      },
+      {
+        "name": "@ih-neo/session-goal",
+        "sha256": "1a4cf8ad46383f6c3339322bc8067d0f246a90fa3dea44c7c49728803c10d509"
+      },
+      {
+        "name": "@ih-neo/session-plan",
+        "sha256": "72d2951f7ec9c90c1ede4a4e05d9c220bbd585fbca06b57eb268b8ed5d8162f1"
+      },
+      {
+        "name": "@ih-neo/session-relations",
+        "sha256": "de83db8ae992ebcd7b5a1f26c8b72f05eebf8bcb98bbc2c3ca59fab5b7804f80"
+      },
+      {
+        "name": "@ih-neo/session-title",
+        "sha256": "cf094964c6cbe1333998b8bb1ab36f958831427dfa02ab16afebfe163ea41721"
+      },
+      {
+        "name": "@ih-neo/session-todos",
+        "sha256": "37f27db73ff0765458a7873ce9038bbec628c12fa3e8f8385e6ef97a422158b5"
+      },
+      {
+        "name": "@ih-neo/telemetry",
+        "sha256": "f21d139cda0a0c823920e52302b733fe366e75cf6c36a7d0512ff70ce8934f0f"
+      },
+      {
+        "name": "@ih-neo/test-artifacts",
+        "sha256": "7a776c07ec0f09008090e0b861f6ae987967833bed83a781ba97956c9383dcec"
+      },
+      {
+        "name": "@ih-neo/test-catalog",
+        "sha256": "e9bce27969c71f3cef35bca2ffde8ed93c71e56f41a41d7a32d4aa85b3f77c48"
+      },
+      {
+        "name": "@ih-neo/token-meter",
+        "sha256": "e9dac2ea4509eee0a40f526b5517a4b85c75c02e33d91e98a8d75c528bcc16ac"
+      },
+      {
+        "name": "@ih-neo/tool-deadline",
+        "sha256": "0fe304a84568a0feeb43210f11b16885f808882c4a2bb1e56c64a75f1d36f938"
+      },
+      {
+        "name": "@ih-neo/tool-discovery",
+        "sha256": "38d15dc8077235e7ca1ba1cadc35afa1b4f7d81157a9b8d0a44a3462e37a5b4d"
+      },
+      {
+        "name": "@ih-neo/tool-retry",
+        "sha256": "9dfac13e6ef230cd095b5eaf9b0ca27c33bf22555cb9d9c708438c1b31301544"
+      },
+      {
+        "name": "@ih-neo/typescript-check",
+        "sha256": "24ad724c3d5579922ab567c087dc1406d30fe0e9365c292779a671e5f7b66300"
+      },
+      {
+        "name": "@ih-neo/ui-language",
+        "sha256": "a28ba0bb6856c153e4628b19e035e3a7e3225a7c4b2f4368fd095041c5c46b4f"
+      },
+      {
+        "name": "@ih-neo/usage-pricing",
+        "sha256": "067864974022137cd5f2bcfeee9b204f4ea7dcd404e04de0df6e8ec723e0cdc3"
+      },
+      {
+        "name": "@ih-neo/user-questions",
+        "sha256": "31942bda02fc283e216a330f53a2996115bab449c1dd6a70410edf20d5c71376"
+      },
+      {
+        "name": "@ih-neo/web-documents",
+        "sha256": "b107b939d71ede76fc1853201065acfb2578fbc86314812c1e079494a4bceb29"
+      },
+      {
+        "name": "@ih-neo/web-search",
+        "sha256": "255d64772cce1490df743751430a49c2854ed20d7f51db7e280003ac1f8b9854"
+      },
+      {
+        "name": "@ih-neo/windows-sandbox",
+        "sha256": "826ffd201a46510c79a3ab30fcc540a765afd1305c2f446234b4c005de53e058"
+      },
+      {
+        "name": "@ih-neo/workflow",
+        "sha256": "26170d86915fa24068bffcf01ec4aa1e8a67c6ce1e887cd866f59bc548b5a9b2"
+      },
+      {
+        "name": "@ih-neo/workspace-memory",
+        "sha256": "31f4241b56621288107cb4f98a08e1958a300344e170624c6d5fabbd50afc5b6"
+      },
+      {
+        "name": "@ih-neo/workspace-runtime",
+        "sha256": "5ccd596affe468d10a53804696147c1f52e244ef351590f00efa4f678490e82c"
+      },
+      {
+        "name": "@ih-neo/workspace-tools",
+        "sha256": "023a3c7bde9360b8e122e77a4a4ebc57b6eef8b8f7cb5fc1809ab8494a9553bb"
+      },
+      {
+        "name": "@ih-neo/workspace-watch",
+        "sha256": "2b35b0b24bdace27e2ae71c893387d14e34af694ec366ad843dd4987465dab4d"
+      }
+    ],
+    "npm": "11.19.1",
+    "node": "24.22.3",
+    "external": {
+      "@primno/dpapi": "2.0.1",
+      "vscode-languageserver-protocol": "3.18.7",
+      "@aws-sdk/client-bedrock": "3.1123.0",
+      "yaml": "2.9.0",
+      "tar": "8.1.8",
+      "typescript": "5.9.3",
+      "parse5": "8.0.1",
+      "re2js": "2.10.0",
+      "node-gyp-build": "4.8.4",
+      "vscode-jsonrpc": "10.0.2",
+      "vscode-languageserver-types": "3.18.6",
+      "@aws-sdk/core": "3.981.4",
+      "@aws-sdk/credential-provider-node": "3.972.102",
+      "@aws-sdk/token-providers": "3.1123.0",
+      "@aws-sdk/types": "3.975.2",
+      "@smithy/core": "3.42.1",
+      "@smithy/fetch-http-handler": "5.8.1",
+      "@smithy/node-http-handler": "4.14.2",
+      "@smithy/types": "4.21.0",
+      "tslib": "2.9.1",
+      "entities": "8.1.0",
+      "@aws-sdk/xml-builder": "3.972.45",
+      "@aws/lambda-invoke-store": "0.3.0",
+      "@smithy/signature-v4": "5.7.6",
+      "bowser": "2.15.1",
+      "@aws-sdk/credential-provider-env": "3.972.88",
+      "@aws-sdk/credential-provider-http": "3.972.91",
+      "@aws-sdk/credential-provider-ini": "3.973.35",
+      "@aws-sdk/credential-provider-process": "3.972.88",
+      "@aws-sdk/credential-provider-sso": "3.973.32",
+      "@aws-sdk/credential-provider-web-identity": "3.972.94",
+      "@smithy/credential-provider-imds": "4.6.0",
+      "@aws-sdk/nested-clients": "3.998.7",
+      "@aws-sdk/credential-provider-login": "3.972.96",
+      "@aws-sdk/token-providers@3.1188.0": "3.1188.0",
+      "@aws-sdk/signature-v4-multi-region": "3.996.53"
+    }
+  }
+}

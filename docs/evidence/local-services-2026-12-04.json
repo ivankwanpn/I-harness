@@ -1,0 +1,79 @@
+{
+  "date": "2026-12-04",
+  "source": "41a3fcafabac2ab7f70b2794cca17576afeb5702",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "portable": {
+    "payloadSha256": "95384ebc4b5a86805e84019fa440132db90913d9a49cc393cd363ffce8412977",
+    "filesRehashed": 3009,
+    "matchingAssets": [
+      "workbench.js",
+      "workbench.css",
+      "index.html",
+      "source.json",
+      "fork-client.cjs",
+      "Inter.ttf",
+      "retained.css"
+    ],
+    "firstPartyIhRuntimeQaFiles": 0
+  },
+  "native": {
+    "mcpServer": "@modelcontextprotocol/server-filesystem@2.4.1",
+    "protocol": "2026-07-28",
+    "tools": 16,
+    "callCount": 1,
+    "status": "completed",
+    "languageServer": "typescript-language-server@6.1.0",
+    "source": "calc.ts:2:22",
+    "target": "tax.ts:2:14",
+    "highlight": "net",
+    "ownedServersClosedPerRun": 2,
+    "mode": "Dev and an instrumented hardlink copy of the clean local portable, using the normal workbench controls and a synthetic accounting project."
+  },
+  "features": [
+    "explicit workspace-scoped local program configuration",
+    "one operator consent for exact model-requested MCP arguments",
+    "request and tool result persisted separately, unknown responses never replayed",
+    "version-scoped UTF-16 LSP navigation into the original working-tree bytes"
+  ],
+  "cli": {
+    "sameRealServiceResults": true,
+    "definition": "tax.ts:2:14",
+    "tools": 16
+  },
+  "projectSelfCheck": {
+    "tracked": 6492,
+    "projectFiles": 61,
+    "devExit": 0,
+    "portableExit": 0,
+    "devDependencies": {
+      "fileCount": 200,
+      "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+    },
+    "portableDependencies": {
+      "fileCount": 200,
+      "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+    }
+  },
+  "qualification": {
+    "completedFiles": 77,
+    "completedTests": 411,
+    "testLogSha256": "a13bb0234e33dec48e8e3b6bdfef03df9ef19d7f902ef9bc74a81273d8f5e087",
+    "publicPackages": 24,
+    "mountedPackages": 22,
+    "pendingHost": [
+      "delegated-sessions",
+      "history-summary"
+    ],
+    "typecheckExit": 0,
+    "boundaryViolations": 0,
+    "nativeQaTestsFromLegacy": 0,
+    "qaPathsInProductionArchives": 0,
+    "selectedIntegrationChecks": [
+      "one approval receipt per allow/deny, external operation issued once",
+      "lost reply stays unconfirmed after restart",
+      "shutdown during outstanding discovery waits for original process",
+      "navigation rejects a changed target byte version"
+    ]
+  }
+}

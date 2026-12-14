@@ -1,0 +1,164 @@
+{
+  "date": "2026-12-03",
+  "runtime": "Node 24.22.3 on Windows with SQLite disabled; actual shipped HTTP adapters; loopback peer controls replies for the long comparison",
+  "comparison": {
+    "turns": 2048,
+    "seedBytes": 5206943,
+    "seedSha256": "f32191e1da77fbc21d8fc725fd1ef8629ed2baf140b41c40c729ced633f4d7e6",
+    "budgetBytes": 98304,
+    "results": [
+      {
+        "protocol": "chat",
+        "bounded": false,
+        "packetBytes": [
+          3378476
+        ],
+        "totalBytes": 3378476,
+        "toolResults": [],
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "chat",
+        "bounded": true,
+        "packetBytes": [
+          99873,
+          100571,
+          102065
+        ],
+        "totalBytes": 302509,
+        "toolResults": [
+          "find",
+          "read"
+        ],
+        "window": {
+          "completedTurns": 2048,
+          "includedTurns": 64,
+          "dialogueOnlyTurns": 1,
+          "fullBytes": 3377626,
+          "selectedBytes": 97396,
+          "budgetBytes": 98304,
+          "firstTurnEnd": 3,
+          "throughRevision": 6146
+        },
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "responses",
+        "bounded": false,
+        "packetBytes": [
+          3378365
+        ],
+        "totalBytes": 3378365,
+        "toolResults": [],
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "responses",
+        "bounded": true,
+        "packetBytes": [
+          99778,
+          100434,
+          101886
+        ],
+        "totalBytes": 302098,
+        "toolResults": [
+          "find",
+          "read"
+        ],
+        "window": {
+          "completedTurns": 2048,
+          "includedTurns": 64,
+          "dialogueOnlyTurns": 1,
+          "fullBytes": 3377626,
+          "selectedBytes": 97396,
+          "budgetBytes": 98304,
+          "firstTurnEnd": 3,
+          "throughRevision": 6146
+        },
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "messages",
+        "bounded": false,
+        "packetBytes": [
+          3378407
+        ],
+        "totalBytes": 3378407,
+        "toolResults": [],
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      },
+      {
+        "protocol": "messages",
+        "bounded": true,
+        "packetBytes": [
+          99747,
+          100438,
+          101927
+        ],
+        "totalBytes": 302112,
+        "toolResults": [
+          "find",
+          "read"
+        ],
+        "window": {
+          "completedTurns": 2048,
+          "includedTurns": 64,
+          "dialogueOnlyTurns": 1,
+          "fullBytes": 3377626,
+          "selectedBytes": 97396,
+          "budgetBytes": 98304,
+          "firstTurnEnd": 3,
+          "throughRevision": 6146
+        },
+        "seedPrefixPreserved": true,
+        "offlineDuplicateRequests": 0
+      }
+    ]
+  },
+  "realDesktop": {
+    "model": "deepseek-flash",
+    "profile": "deepseek-responses",
+    "surface": "Visible IH Neo Dev, existing independent coding conversation",
+    "historyBytesLimit": 1200,
+    "initialVisibleCompletedTurns": 0,
+    "priorCompletedTurns": 5,
+    "previousPrefixSha256": "b1f1b3051da5435aeb288849b7bf5edb007e638eb85c02d69ddf396350969784",
+    "prefixPreserved": true,
+    "tools": [
+      "search_history",
+      "search_history",
+      "read_history",
+      "read_history",
+      "read_history",
+      "read_history"
+    ],
+    "originalReceipts": [
+      {
+        "record": 39,
+        "commit": "d23277be4ec035cb1d45de84d725ea30e07ee3f5",
+        "tests": 8,
+        "stdoutSha256": "afc4cea9ef2ac2f60f5dc75ca40bfaa31182c23d9469387f1463ace16a7f7bde"
+      },
+      {
+        "record": 49,
+        "commit": "97c7932a2bf96c9711d6a0168d0bd03e25abe318",
+        "tests": 10,
+        "stdoutSha256": "374a3c9bafc3d49825f6f00740ba6efd338ccc9e1257a6a45bf7b737be9a6390"
+      }
+    ],
+    "toolReadRevisions": [
+      39,
+      49,
+      50,
+      40
+    ],
+    "modelAnswerSha256": "373930350985be5c706ef213fe4fdf6d529c8ed85748de753c508403eeea94f8",
+    "newVerificationRuns": 0,
+    "proposal": "97c7932a2bf96c9711d6a0168d0bd03e25abe318"
+  }
+}

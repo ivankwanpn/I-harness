@@ -1,0 +1,494 @@
+import { createHash } from 'node:crypto'
+import { createReadStream } from 'node:fs'
+import {
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { parseArgs, promisify } from 'node:util'
+import { build } from 'esbuild'
+import { runtimeEntries } from '@ih-neo/local-session'
+import { buildDesktop } from './build.mjs'
+import { copyRuntime } from './portable-runtime.mjs'
+
+// Prefer the SDK's ESM entry when bundling for the Node ESM worker. Keep
+// the CLI and worker on the same resolution order, including lazy modules.
+export const workerMainFields = ['module', 'main']
+
+const exec = promisify(execFile),
+  app = fileURLToPath(new URL('../', import.meta.url)),
+  repo = path.resolve(app, '../..')
+const appRequire = createRequire(path.join(app, 'package.json'))
+const hash = (data) => createHash('sha256').update(data).digest('hex')
+function inside(root, target) {
+  const rel = path.relative(root, target)
+  return !rel || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep))
+}
+async function exists(file) {
+  try {
+    await lstat(file)
+    return true
+  } catch (e) {
+    if (e.code === 'ENOENT') return false
+    throw e
+  }
+}
+async function physicalDestination(requested) {
+  const absolute = path.resolve(requested),
+    rest = [path.basename(absolute)]
+  let parent = path.dirname(absolute)
+  while (!(await exists(parent))) {
+    rest.unshift(path.basename(parent))
+    const next = path.dirname(parent)
+    if (next === parent) throw Error('Output volume is unavailable.')
+    parent = next
+  }
+  return path.join(await realpath(parent), ...rest)
+}
+async function fileHash(file) {
+  const h = createHash('sha256')
+  for await (const part of createReadStream(file)) h.update(part)
+  return h.digest('hex')
+}
+async function inventory(root) {
+  const rows = []
+  async function visit(dir) {
+    const entries = await readdir(dir, { withFileTypes: true })
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      const file = path.join(dir, entry.name)
+      if (entry.isDirectory()) await visit(file)
+      else if (entry.isFile())
+        rows.push({
+          path: path.relative(root, file).split(path.sep).join('/'),
+          bytes: (await stat(file)).size,
+          sha256: await fileHash(file),
+        })
+      else throw Error('Unexpected linked entry in the portable: ' + path.relative(root, file))
+    }
+  }
+  await visit(root)
+  return rows
+}
+
+async function rendererLicenses(inputs, target) {
+  await mkdir(target, { recursive: true })
+  const folders = new Set(),
+    entries = []
+  for (const input of inputs) {
+    const marker = path.sep + 'node_modules' + path.sep,
+      index = input.lastIndexOf(marker)
+    if (index < 0) continue
+    const prefix = input.slice(0, index + marker.length),
+      tail = input.slice(prefix.length).split(path.sep)
+    const name = tail[0].startsWith('@') ? tail.slice(0, 2).join(path.sep) : tail[0]
+    folders.add(path.join(prefix, name))
+  }
+  for (const folder of [...folders].sort()) {
+    const m = JSON.parse(await readFile(path.join(folder, 'package.json'), 'utf8'))
+    const files = (await readdir(folder, { withFileTypes: true })).filter((f) => f.isFile())
+    const notices = files.filter((f) => /^(?:licen[sc]e|copying|notice|unlicense)(?:$|[.-])/i.test(f.name))
+    if (!notices.length) {
+      const readme = files.find((f) => /^readme(?:$|\.)/i.test(f.name))
+      if (readme) notices.push(readme)
+    }
+    const key = m.name + '@' + m.version,
+      to = path.join(target, key.replace(/[^\w.-]/g, '_') + '-' + hash(key).slice(0, 8))
+    await mkdir(to, { recursive: true })
+    for (const f of notices) await copyFile(path.join(folder, f.name), path.join(to, f.name))
+    const documents = notices.map((f) => f.name)
+    // Some distributions omit their monorepo's license file. Keep both
+    // their original notice and the shared package license with the entry.
+    let sharedFrom
+    if (!notices.some((f) => /^(?:licen[sc]e|copying|unlicense)(?:$|[.-])/i.test(f.name))) {
+      const family =
+        m.name.startsWith('@aws-sdk/') && m.license === 'Apache-2.0'
+          ? path.join(repo, 'packages/local-session/node_modules/@aws-sdk/client-bedrock')
+          : m.name.startsWith('@xterm/') && m.license === 'MIT'
+            ? path.join(app, 'node_modules/@xterm/xterm')
+            : null
+      if (family) {
+        const source = JSON.parse(await readFile(path.join(family, 'package.json'), 'utf8'))
+        if (source.license !== m.license) throw Error('Mismatched shared license ' + key)
+        const name = 'LICENSE.' + m.license + '.txt'
+        await copyFile(path.join(family, 'LICENSE'), path.join(to, name))
+        documents.push(name)
+        sharedFrom = source.name + '@' + source.version
+      }
+    }
+    entries.push({
+      name: m.name,
+      version: m.version,
+      license: m.license ?? null,
+      documents,
+      ...(sharedFrom && { sharedFrom }),
+    })
+  }
+  await writeFile(path.join(target, 'index.json'), JSON.stringify(entries, null, 2) + '\n')
+  return entries.length
+}
+
+async function verifyEntries(node, resources) {
+  const gateway = path.join(resources, 'gateway')
+  const source = `import {createRequire} from 'node:module';import path from 'node:path';import {pathToFileURL} from 'node:url';import {realpathSync} from 'node:fs';
+const [root,entries]=process.argv.slice(1),from=createRequire(path.join(root,'cli','package.json'));
+for(const name of JSON.parse(entries)){const entry=realpathSync(from.resolve('@i-harness/'+name));const relative=path.relative(root,entry);if(relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('External module '+name);await import(pathToFileURL(entry).href)}
+console.log(JSON.stringify({version:process.versions.node,platform:process.platform,arch:process.arch}));`
+  const { stdout } = await exec(
+    node,
+    [
+      '--no-experimental-sqlite',
+      '--input-type=module',
+      '-e',
+      source,
+      gateway,
+      JSON.stringify(runtimeEntries),
+    ],
+    {
+      cwd: resources,
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        PATH: path.dirname(node),
+        IH_CONFIG_DIR: path.join(resources, 'unconfigured-profile'),
+      },
+      windowsHide: true,
+      timeout: 30000,
+      maxBuffer: 256 * 1024,
+    },
+  )
+  return JSON.parse(stdout.trim())
+}
+
+export function includeModuleFile(name, relative) {
+  const parts = relative.split(path.sep)
+  // pnpm's local launchers embed absolute paths. The compiler ships its own bin/ and lib/.
+  if (name === 'typescript') return !(parts[0] === 'node_modules' && parts[1] === '.bin')
+  if (name === '@primno/dpapi' && parts[0] === 'test') return false
+  return !parts.includes('node_modules')
+}
+
+/** Keep Node's original exports and dependency resolution for CommonJS protocol libraries. */
+async function stageNodeModule(fromDirectory, name, modules, ancestry = new Set()) {
+  const from = createRequire(path.join(fromDirectory, 'package.json'))
+  let source
+  for (const parent of from.resolve.paths(name) ?? []) {
+    const candidate = path.join(parent, ...name.split('/'))
+    if (await exists(path.join(candidate, 'package.json'))) {
+      source = await realpath(candidate)
+      break
+    }
+  }
+  if (!source) throw Error('Cannot resolve required portable module ' + name)
+  if (ancestry.has(source)) return
+  const dest = path.join(modules, ...name.split('/'))
+  await mkdir(path.dirname(dest), { recursive: true })
+  await cp(source, dest, {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+    async filter(f) {
+      if (!includeModuleFile(name, path.relative(source, f))) return false
+      if ((await lstat(f)).isSymbolicLink()) throw Error('Unexpected link within ' + name)
+      return true
+    },
+  })
+  const manifest = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'))
+  for (const dep of Object.keys(manifest.dependencies ?? {}))
+    await stageNodeModule(source, dep, path.join(dest, 'node_modules'), new Set(ancestry).add(source))
+}
+
+// The compiler worker loads sibling modules and TypeScript's declaration files by relative path.
+async function stageTypeChecker(application) {
+  const source = path.join(repo, 'packages', 'typescript-check')
+  const manifest = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'))
+  const modules = path.join(application, 'node_modules')
+  const checker = path.join(modules, manifest.name)
+  const compiler = path.dirname(
+    createRequire(path.join(source, 'package.json')).resolve('typescript/package.json'),
+  )
+  await mkdir(checker, { recursive: true })
+  await exec(
+    process.execPath,
+    [
+      path.join(compiler, 'bin', 'tsc'),
+      '-p',
+      path.join(source, 'tsconfig.build.json'),
+      '--outDir',
+      path.join(checker, 'dist'),
+    ],
+    { cwd: repo, windowsHide: true },
+  )
+  await writeFile(
+    path.join(checker, 'package.json'),
+    JSON.stringify({
+      name: manifest.name,
+      version: manifest.version,
+      type: 'module',
+      dependencies: manifest.dependencies,
+      ...manifest.publishConfig,
+    }),
+  )
+  await cp(compiler, path.join(modules, 'typescript'), {
+    recursive: true,
+    force: false,
+    errorOnExist: true,
+    filter: (file) => includeModuleFile('typescript', path.relative(compiler, file)),
+  })
+}
+
+export async function makePortable({ out, runtime, node = process.execPath }) {
+  if (process.platform !== 'win32' || process.arch !== 'x64')
+    throw Error('This portable build targets Windows x64.')
+  if (typeof out !== 'string' || !out.trim())
+    throw Error('Supply --out with a new directory for the portable.')
+  const destination = await physicalDestination(out),
+    gateway = await realpath(
+      runtime ||
+        process.env.IH_NEO_RUNTIME ||
+        path.join(
+          process.env.ProgramFiles || 'C:/Program Files',
+          'I-harness Desktop',
+          'resources',
+          'gateway',
+        ),
+    )
+  const executable = await realpath(node)
+  const electron = await realpath(appRequire('electron')),
+    electronDir = path.dirname(electron)
+  const protectedTrees = [
+    gateway,
+    electronDir,
+    path.dirname(executable),
+    await realpath(path.join(repo, 'baseline/packages/desktop/licenses')),
+  ]
+  if (protectedTrees.some((dir) => inside(dir, destination)))
+    throw Error('Choose an output outside the input runtimes and notices.')
+  if (await exists(destination)) throw Error('Portable destination already exists: ' + destination)
+  await mkdir(path.dirname(destination), { recursive: true })
+  const parent = await realpath(path.dirname(destination)),
+    target = path.join(parent, path.basename(destination))
+  if (protectedTrees.some((dir) => inside(dir, target)))
+    throw Error('Output resolves into an input runtime or notices.')
+  const stage = await mkdtemp(path.join(parent, '.ih-neo-portable-')),
+    ownership = await stat(stage, { bigint: true })
+  let published = false
+  try {
+    const renderer = await buildDesktop()
+    const { version } = renderer.source
+    for (const entry of await readdir(electronDir)) {
+      if (entry.toLowerCase() === path.basename(electron).toLowerCase()) continue
+      await cp(path.join(electronDir, entry), path.join(stage, entry), {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+      })
+    }
+    const resources = path.join(stage, 'resources'),
+      application = path.join(resources, 'app'),
+      src = path.join(application, 'src'),
+      ui = path.join(application, 'build'),
+      bin = path.join(resources, 'node')
+    for (const dir of [src, ui, bin]) await mkdir(dir, { recursive: true })
+    for (const file of renderer.assets) await copyFile(path.join(renderer.out, file), path.join(ui, file))
+    for (const file of ['fork-client.cjs', 'diagnostics-main.cjs'])
+      await copyFile(path.join(renderer.out, file), path.join(ui, file))
+    for (const file of ['main.cjs', 'preload.cjs', 'manual-browser.cjs', 'setup-language.cjs'])
+      await copyFile(path.join(app, 'src', file), path.join(src, file))
+    // node-pty's ConPTY helper and its worker resolve next to the original JS module.
+    const ptyRoot = path.dirname(appRequire.resolve('node-pty/package.json'))
+    const ptyDest = path.join(application, 'node_modules', 'node-pty')
+    for (const relative of ['lib', 'prebuilds/win32-x64', 'package.json', 'LICENSE', 'deps/winpty/LICENSE']) {
+      const dest = path.join(ptyDest, relative)
+      await mkdir(path.dirname(dest), { recursive: true })
+      await cp(path.join(ptyRoot, relative), dest, {
+        recursive: true,
+        force: false,
+        errorOnExist: true,
+        filter: (file) => !/(?:\.pdb|\.map|\.test\.js)$/i.test(file),
+      })
+    }
+    await stageTypeChecker(application)
+    // Keep the signed-in user's DPAPI bridge and its native prebuilds next to the worker.
+    await stageNodeModule(
+      path.join(repo, 'packages/cache-checkpoints'),
+      '@primno/dpapi',
+      path.join(application, 'node_modules'),
+    )
+    // YAML ships a conditional Node entry with its own CommonJS loading semantics.
+    await stageNodeModule(
+      path.join(repo, 'packages/project-skills'),
+      'yaml',
+      path.join(application, 'node_modules'),
+    )
+    await stageNodeModule(
+      path.join(repo, 'packages/local-session'),
+      'vscode-languageserver-protocol',
+      path.join(application, 'node_modules'),
+    )
+    const workerBuild = await build({
+      absWorkingDir: repo,
+      entryPoints: {
+        worker: 'apps/desktop/src/worker.mjs',
+        'cli-engine': 'apps/cli/src/cli.mjs',
+        'stdio-writer': 'packages/acp/src/stdio-writer.ts',
+        'conversation-search-worker': 'apps/desktop/src/conversation-search-worker.mjs',
+        'source-search-worker': 'packages/local-session/src/source-search-worker.mjs',
+        'related-worker': 'packages/local-session/src/related-worker.mjs',
+      },
+      outdir: src,
+      outExtension: { '.js': '.mjs' },
+      chunkNames: 'shared-[hash]',
+      mainFields: workerMainFields,
+      external: [
+        'node-pty',
+        '@primno/dpapi',
+        '@ih-neo/typescript-check',
+        'yaml',
+        'vscode-languageserver-protocol',
+      ],
+      format: 'esm',
+      platform: 'node',
+      target: 'node24',
+      bundle: true,
+      splitting: true,
+      legalComments: 'eof',
+      metafile: true,
+      logLevel: 'warning',
+    })
+    for (const file of ['guest.py', 'reporter.mjs', 'vitest-guest.py', 'shell-guest.py'])
+      await copyFile(path.join(repo, 'packages/proposal-verifier/src', file), path.join(src, file))
+    await writeFile(
+      path.join(application, 'cli.mjs'),
+      "import {fileURLToPath} from 'node:url'\nprocess.env.IH_NEO_RUNTIME=fileURLToPath(new URL('../gateway/',import.meta.url))\nawait import('./src/cli-engine.mjs')\n",
+    )
+    await writeFile(
+      path.join(application, 'package.json'),
+      JSON.stringify(
+        { name: 'ih-neo', version, productName: 'I-Harness', private: true, type: 'module', main: 'src/main.cjs' },
+        null,
+        2,
+      ) + '\n',
+    )
+    for (const name of ['LICENSE', 'THIRD_PARTY_NOTICES'])
+      await copyFile(path.join(repo, name), path.join(application, name))
+    const notices = path.join(application, 'licenses')
+    await cp(path.join(repo, 'baseline/packages/desktop/licenses'), notices, { recursive: true })
+    await copyFile(
+      path.join(repo, 'baseline/THIRD_PARTY_NOTICES'),
+      path.join(notices, 'legacy-THIRD_PARTY_NOTICES'),
+    )
+    for (const name of ['SLASH_SOURCES.md', 'COMPOSER_SOURCES.md'])
+      await copyFile(
+        path.join(repo, 'baseline/packages/desktop/src/renderer/session', name),
+        path.join(notices, 'ui-controls', name),
+      )
+    await copyFile(
+      path.join(repo, 'packages/git-workspace/src/patch/LICENSE'),
+      path.join(notices, 'DSH-FS-PATCH-LICENSE.txt'),
+    )
+    for (const name of ['OpenCode-MIT.txt', 'Inter-OFL.txt'])
+      await copyFile(path.join(app, 'assets', 'reference', name), path.join(notices, name))
+    const rendererPackages = await rendererLicenses(
+      renderer.rendererInputs,
+      path.join(notices, 'renderer-packages'),
+    )
+    const workerPackages = await rendererLicenses(
+      Object.keys(workerBuild.metafile.inputs).map((entry) => path.resolve(repo, entry)),
+      path.join(notices, 'worker-packages'),
+    )
+    await copyFile(executable, path.join(bin, 'node.exe'))
+    await copyFile(path.join(path.dirname(executable), 'LICENSE'), path.join(bin, 'LICENSE'))
+    const dependencies = await copyRuntime(gateway, path.join(resources, 'gateway'))
+    const nodeInfo = await verifyEntries(path.join(bin, 'node.exe'), resources)
+    const vaultHelper = path.join(src, 'dpapi-worker.mjs')
+    await copyFile(path.join(repo, 'packages/cache-checkpoints/src/dpapi-worker.mjs'), vaultHelper)
+    await exec(path.join(bin, 'node.exe'), [vaultHelper, '--self-check'], {
+      cwd: src,
+      windowsHide: true,
+      timeout: 10000,
+      env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.SystemRoot },
+    })
+    const cli = await exec(
+      path.join(bin, 'node.exe'),
+      ['--no-experimental-sqlite', path.join(application, 'cli.mjs'), 'help'],
+      {
+        cwd: resources,
+        windowsHide: true,
+        env: { SystemRoot: process.env.SystemRoot, PATH: bin },
+      },
+    )
+    if (!cli.stdout.includes('ih-neo typecheck')) throw Error('The packaged CLI entry did not start.')
+    if (nodeInfo.platform !== 'win32' || nodeInfo.arch !== 'x64')
+      throw Error('The selected worker is not Windows x64 Node.')
+    await copyFile(electron, path.join(stage, 'I-Harness.exe'))
+    const files = await inventory(stage),
+      payloadSha256 = hash(JSON.stringify(files))
+    const runtimeFiles = files.filter((f) => f.path.startsWith('resources/gateway/'))
+    const manifest = {
+      format: 1,
+      version,
+      source: renderer.source,
+      node: nodeInfo,
+      electron: JSON.parse(await readFile(path.join(electronDir, '..', 'package.json'), 'utf8')).version,
+      runtimeEntries,
+      dependencies,
+      rendererPackages,
+      workerPackages,
+      payloadSha256,
+      bytes: files.reduce((s, f) => s + f.bytes, 0),
+      runtimeBytes: runtimeFiles.reduce((s, f) => s + f.bytes, 0),
+      files,
+    }
+    await writeFile(path.join(stage, 'portable-receipt.json'), JSON.stringify(manifest, null, 2) + '\n', {
+      flag: 'wx',
+    })
+    if (await exists(target)) throw Error('Portable destination was created by another process.')
+    await rename(stage, target)
+    published = true
+    return {
+      destination: target,
+      source: renderer.source,
+      files: files.length,
+      bytes: manifest.bytes,
+      runtimePackages: dependencies.length,
+      runtimeBytes: manifest.runtimeBytes,
+      payloadSha256,
+      node: nodeInfo.version,
+      electron: manifest.electron,
+    }
+  } finally {
+    if (!published) {
+      const current = await lstat(stage, { bigint: true })
+      if (
+        path.dirname(stage) !== parent ||
+        !path.basename(stage).startsWith('.ih-neo-portable-') ||
+        !current.isDirectory() ||
+        current.isSymbolicLink() ||
+        current.ino !== ownership.ino ||
+        current.dev !== ownership.dev ||
+        path.relative(await realpath(stage), stage) !== ''
+      )
+        throw Error('Cannot establish ownership of the temporary portable directory.')
+      await rm(stage, { recursive: true, force: false })
+    }
+  }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { values } = parseArgs({
+    options: { out: { type: 'string' }, runtime: { type: 'string' }, node: { type: 'string' } },
+  })
+  console.log(JSON.stringify(await makePortable(values)))
+}

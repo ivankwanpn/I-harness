@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "echo": {
-      "command": "node",
-      "args": ["echo-server.mjs"]
-    }
-  }
-}

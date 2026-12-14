@@ -1,0 +1,37 @@
+.neo-team, .neo-team-roles, .neo-team-history, .neo-team-preview, .neo-team-result { display:grid; gap:12px; min-width:0; font-size:13px; }
+.neo-team header,.neo-team footer,.neo-team-actions,.neo-team-actions button { display:flex; gap:7px; align-items:center; flex-wrap:wrap; min-width:0; }
+.neo-team header b,.neo-team-result header strong { flex:1; min-width:0; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
+.neo-team footer,.neo-team-actions { justify-content:space-between; }
+.neo-team p,.neo-team h3,.neo-team ol,.neo-team ul { margin:0; padding:0; }
+.neo-team p,.neo-team small,.neo-team footer { color:var(--ih-muted); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+.neo-team li,.neo-team ul { list-style:none; min-width:0; }
+.neo-team .neo-team-roles,.neo-team-preview,.neo-team-result { gap:0; border-radius:14px; border:1px solid var(--ih-divider); background:var(--ih-field); }
+.neo-team-roles > li,.neo-team-preview,.neo-team-result { display:grid; gap:7px; padding:12px; overflow-wrap:anywhere; }
+.neo-team-roles > li + li,.neo-team-preview li + li { border-top:1px solid var(--ih-divider); }
+.neo-team-roles li > header > span { font-size:11px; display:grid; place-items:center; border-radius:50%; height:19px; width:19px; background:var(--ih-hover); color:var(--ih-muted); }
+.neo-team .neo-team-roles button,.neo-team .neo-team-evidence { border-color:transparent; background:transparent; }
+.neo-team .neo-team-roles header button { min-height:22px; font-size:11px; color:var(--ih-muted); padding-inline:4px; }
+.neo-team .neo-team-roles .neo-work-route { display:flex; gap:4px; flex-wrap:wrap; width:100%; min-width:0; }
+.neo-team .neo-work-route > button { background:var(--ih-hover); max-width:100%; overflow:hidden; white-space:nowrap; min-height:28px; text-overflow:ellipsis; }
+.neo-team .neo-team-primary { background:var(--ih-text); color:var(--ih-bg); padding:6px 12px; font-weight:600; border-radius:9px; }
+.neo-team-preview li { display:grid; gap:5px; padding:9px 0; }
+.neo-team-preview p { white-space:pre-wrap; }
+.neo-team-history h3 { padding-top:6px; font-weight:600; font-size:13px; }
+.neo-team .neo-team-evidence { display:grid; grid-template-columns:16px 1fr auto; justify-content:start; align-items:center; gap:6px; width:100%; text-align:left; padding:8px 5px; white-space:normal; }
+.neo-team .neo-team-evidence span { overflow:hidden; text-overflow:ellipsis; }
+.neo-team .neo-team-evidence small { display:block; margin-top:2px; }
+.neo-team .neo-team-evidence:hover:enabled, .neo-team .neo-team-roles button:hover:enabled { background:var(--ih-hover); }
+.neo-team footer,.neo-team-retry { padding-top:7px; border-top:1px solid var(--ih-divider); }
+.neo-team-retry { display:flex; gap:5px; align-items:center; }
+.neo-team p[role=alert] {color:var(--ih-danger,#e36648);}
+.neo-team-approval {font-size:13px;line-height:1.5;overflow-wrap:anywhere;}
+.neo-team-approval ol {list-style:none;padding:0;margin:8px 0;}
+.neo-team-approval li {padding:8px 0;border-top:1px solid var(--ih-divider);}
+.neo-team-approval small {display:block;color:var(--ih-muted);}
+.neo-manual-team>summary{display:flex;gap:7px;align-items:center;list-style:none;cursor:pointer;color:var(--ih-muted);padding:9px 4px;font-weight:500;}
+.neo-manual-team>summary:hover{color:var(--ih-text);}
+.neo-manual-team>summary::after{content:"+";margin-inline-start:auto;font-size:16px;}
+.neo-manual-team[open]>summary::after{content:"−";}
+.neo-manual-team-body{display:grid;gap:12px;min-width:0;padding-top:6px;}
+@media (prefers-reduced-motion:no-preference){.neo-team-spinner { animation:neo-team-rotation 1s linear infinite; }}
+@keyframes neo-team-rotation { to {transform:rotate(1turn);} }

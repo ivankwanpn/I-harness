@@ -1,35 +1,35 @@
 {
-  "name": "@i-harness/root",
+  "name": "ih-neo",
   "private": true,
-  "version": "0.1.0",
-  "description": "I-harness agent runtime monorepo",
-  "type": "module",
+  "description": "I-Harness desktop and CLI for local projects, Git proposals and coding agents.",
   "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://github.com/ivankwanpn/I-harness.git" },
+  "type": "module",
   "packageManager": "pnpm@10.34.5",
-  "engines": {
-    "node": "^24.22.3 || >=26.13.1",
-    "pnpm": ">=10"
-  },
   "scripts": {
-    "test": "node scripts/test-env.mjs pnpm -r --no-bail test",
-    "test:default": "node scripts/test-env.mjs pnpm -r --no-bail test",
-    "typecheck": "pnpm -r --no-bail --no-sort typecheck",
-    "e2e": "vitest run e2e/ --config e2e/vitest.config.ts",
-    "verify:reachability": "node scripts/audit/check-reachability.mjs --gate",
-    "verify:boundaries": "node scripts/audit/check-package-boundaries.mjs --gate",
-    "verify:gateway": "node packages/desktop/scripts/smoke-compiled-gateway.mjs",
-    "verify:test-runner": "node --test scripts/test-env.test.mjs",
-    "verify:all": "node scripts/verify-all.mjs",
-    "bench": "tsx scripts/bench/run-bench.mts",
-    "verify:bench": "tsx scripts/bench/run-bench.mts --gate",
-    "verify:store": "bash scripts/check-store.sh"
+    "neo": "node --no-experimental-sqlite apps/cli/src/cli.mjs",
+    "neo:desktop": "node apps/desktop/scripts/dev.mjs",
+    "build:gateway": "pnpm --dir scripts/gateway install --frozen-lockfile --ignore-scripts --node-linker=hoisted && node scripts/gateway/build.mjs",
+    "local:portable": "node apps/desktop/scripts/portable.mjs",
+    "local:installer": "node apps/desktop/scripts/build-installer.mjs",
+    "audit:imports": "node scripts/audit-imports.mjs",
+    "check:packages": "node audit/probe-independent-packages.mjs",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "typecheck": "tsc -p tsconfig.json",
+    "probe:event-turn": "node --no-experimental-sqlite audit/probe-event-turn.mjs",
+    "test": "node scripts/test-env.mjs npx vitest run"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
+    "@ih-neo/contracts": "workspace:*",
+    "@ih-neo/local-session": "workspace:*",
+    "@ih-neo/core": "workspace:*",
+    "@ih-neo/git-workspace": "workspace:*",
+    "@ih-neo/commit-log-journal": "workspace:*",
+    "@ih-neo/ih-text-model": "workspace:*",
+    "@ih-neo/workspace-tools": "workspace:*",
+    "@types/node": "24.13.3",
     "cross-spawn": "7.0.6",
-    "esbuild": "^0.28.2",
-    "tsx": "^4.19.0",
-    "typescript": "^5.9.0",
-    "vitest": "^3.2.0"
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
   }
 }

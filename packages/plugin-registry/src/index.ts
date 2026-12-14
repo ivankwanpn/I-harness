@@ -1,616 +1,363 @@
-/**
- * PluginRegistry — the host-facing plugin lifecycle: sources (add/refresh/
- * remove), install/uninstall, enable/disable, catalog, and the synchronous
- * runtime inputs the host reads on every agent build (Task 8's web.ts).
- *
- * Root layout (all under `root`):
- *   state.json                    durable state (version 1, atomic writes)
- *   cache/<cacheNameForSource>/   fetched/cloned marketplace copies
- *   <mkt>__<name>/                installed plugin copy (never executed)
- *   skills/<mkt>__<name>/         materialized on enable (read-only overlay)
- *   commands/<mkt>__<name>/       materialized on enable (markdown commands)
- *
- * Conventions (spec D2/D5/D6):
- *   - Plugin code is never executed anywhere here: manifests, package.json and
- *     .mcp.json are only parsed; commands are only read as markdown.
- *   - enable() validates BEFORE any state write (installed? install dir present?
- *     any usable capability?). A broken enable throws PluginArtifactError and
- *     leaves state untouched — no partial enable.
- *   - D5 naming conflicts are NOT a failure: enable succeeds, the conflicting
- *     commands are not registered and are recorded on the plugin record
- *     (`conflicts: [{name, reason}]`) for the UI's failed(部分) badge. The host
- *     never renames; blocked commands reactivate on the next re-enable.
- *   - Running live agents are never touched; the next agent build picks up
- *     runtimeInputs(). catalog() serves cached manifests (offline-friendly);
- *     refreshSource() re-pulls.
- */
+import { Buffer } from 'node:buffer'
+import { createHash } from 'node:crypto'
+import { isProxy, isUint8Array } from 'node:util/types'
 
-import { existsSync } from "node:fs"
-import { rm } from "node:fs/promises"
-import { join, resolve } from "node:path"
-import { inspectCapabilities } from "./capability.ts"
-import { describeAgents } from "./agents.ts"
-import { describeCommands } from "./commands.ts"
-import {
-  InstallError,
-  installPlugin,
-  pluginId,
-  readMcpServersSync,
-  resolveInstallSource,
-  uninstallPlugin,
-} from "./install.ts"
-import { materializePlugin } from "./materialize.ts"
-import {
-  cacheNameForSource,
-  localMarketplaceDirectory,
-  fetchSource,
-  MarketplaceFetchError,
-  parseManifest,
-  type MarketplaceEntry,
-  type MarketplaceManifest,
-} from "./marketplaces.ts"
-import { loadState, loadStateSync, saveState } from "./state.ts"
-import type {
-  AgentDescriptor,
-  CatalogPlugin,
-  CommandConflict,
-  CommandDescriptor,
-  MCP_CONFIG_SHAPE,
-  PluginRecord,
-  PluginSourceInfo,
-  PluginState,
-  RegistryOptions,
-  RuntimeInputs,
-} from "./types.ts"
-import { diagnosticsFor } from "@i-harness/diagnostics"
-import {
-  PluginArtifactError,
-  PluginNotFoundError,
-  SourceConflictError,
-  SourceNotFoundError,
-} from "./types.ts"
-
-// W6 T6: one module-scope handle for this file's reports; the phase is
-// `mount` because every one of them is the plugins seam's own report —
-// plugin scanning/mounting/install is where a host builds its plugin world.
-// With nothing installed the handle delegates to console.warn verbatim (one
-// argument), so unset mode is the pre-migration bytes.
-const d = diagnosticsFor("mount")
-
-export {
-  SourceConflictError,
-  SourceNotFoundError,
-  PluginArtifactError,
-  PluginConflictError,
-  PluginNotFoundError,
-  type MCP_CONFIG_SHAPE,
-  type CatalogPlugin,
-  type CommandConflict,
-  type CommandDescriptor,
-  type PluginRecord,
-  type PluginSourceInfo,
-  type PluginState,
-  type RegistryOptions,
-  type RuntimeInputs,
-} from "./types.ts"
-export { inspectCapabilities, type Capabilities, type Capability } from "./capability.ts"
-export {
-  InstallError,
-  installPlugin,
-  mcpServerKeyPrefix,
-  pluginId,
-  readMcpServers,
-  readMcpServersSync,
-  resolveEntrySource,
-  resolveInstallSource,
-  uninstallPlugin,
-  type InstalledPlugin,
-} from "./install.ts"
-export { loadState, loadStateSync, saveState } from "./state.ts"
-export {
-  MarketplaceFetchError,
-  cacheNameForSource,
-  fetchSource,
-  githubGitUrl,
-  parseManifest,
-  type MarketplaceEntry,
-  type MarketplaceManifest,
-  type PluginSource,
-  type PluginSourceDirectory,
-  type PluginSourceFile,
-  type PluginSourceGit,
-  type PluginSourceGitSubdir,
-  type PluginSourceGithub,
-  type PluginSourceUrl,
-} from "./marketplaces.ts"
-export { describeCommands, parseCommandMarkdown } from "./commands.ts"
-export { evaluatePlugin, type EvaluateResult, type Observations } from "./evaluate.ts"
-export { materializePlugin, type MaterializedPlugin } from "./materialize.ts"
-export { toMcpServerConfigs, type MountedMcpServer, type SkippedMcpServer } from "./mount.ts"
-// `toSubagentRoles` alone: its two result types are not named by any consumer —
-// they are read structurally (`pluginAgents.roles`, `.unresolved`). Re-exporting
-// them anyway put two rows on the reachability gate the moment this landed, which
-// is the instrument doing its job: an exported name nothing references IS an
-// orphan, however small. They stay exported from mount.ts, where the signature
-// that produces them lives.
-export { toSubagentRoles } from "./mount.ts"
-
-function byIdCompare(a: { id: string }, b: { id: string }): number {
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
+/** Host-verified identity, snapshot and complete plugin content. */
+export interface PluginRelease {
+  readonly pluginId: string
+  readonly sourceId: string
+  readonly sourceRevision: string
+  readonly version: string
+  readonly contentSha256: string
+  readonly capabilities: readonly string[]
 }
 
-function byNameCompare(a: { name: string }, b: { name: string }): number {
-  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+export interface PluginGrant {
+  readonly workspaceId: string
+  readonly release: PluginRelease
+  readonly capabilities: readonly string[]
 }
 
-/**
- * Pure conflict check: command names a plugin provides vs names already owned
- * (the host's interaction catalog, other enabled plugins). Returns the
- * conflicting names. Per D5 the registry does NOT reject on these — enable()
- * records each blocked command on the plugin record (conflicts: [{name,
- * reason}]) and runtimeInputs() excludes it.
- */
-export function validateCompatibility(
-  commands: CommandDescriptor[],
-  existing: { name: string }[],
-): { conflicts: string[] } {
-  const existingNames = new Set(existing.map((e) => e.name))
-  const conflicts = [...new Set(commands.map((c) => c.name).filter((n) => existingNames.has(n)))].sort()
-  return { conflicts }
+export type PluginEntry =
+  | { readonly release: PluginRelease; readonly status: 'pending' | 'disabled'; readonly grant: null }
+  | { readonly release: PluginRelease; readonly status: 'approved'; readonly grant: PluginGrant }
+
+export interface PluginRegistry {
+  readonly version: 1
+  readonly workspaceId: string
+  readonly revision: number
+  readonly entries: readonly PluginEntry[]
 }
 
-export class PluginRegistry {
-  private readonly root: string
-  private readonly cacheDir: string
-  private readonly workspace?: string
-  private readonly existingCommandNames: () => string[]
+export type PluginOperation = {
+  readonly workspaceId: string
+  readonly expectedRevision: number
+} & (
+  | { readonly action: 'add'; readonly release: PluginRelease }
+  | { readonly action: 'approve'; readonly expected: PluginRelease; readonly capabilities: readonly string[] }
+  | { readonly action: 'update'; readonly expected: PluginRelease; readonly release: PluginRelease }
+  | { readonly action: 'disable' | 'remove'; readonly expected: PluginRelease }
+)
 
-  constructor(opts: RegistryOptions) {
-    this.root = resolve(opts.root)
-    this.workspace = opts.workspace === undefined ? undefined : resolve(opts.workspace)
-    this.cacheDir = join(this.root, "cache")
-    const existing = opts.existingCommandNames ?? []
-    this.existingCommandNames = typeof existing === "function" ? existing : () => existing
+export interface PluginChange {
+  readonly state: PluginRegistry
+  readonly diff: {
+    readonly previous: PluginEntry | null
+    readonly current: PluginEntry | null
+    readonly sourceRevisionChanged: boolean
+    readonly versionChanged: boolean
+    readonly contentChanged: boolean
+    readonly addedCapabilities: readonly string[]
+    readonly removedCapabilities: readonly string[]
+    readonly revokedCapabilities: readonly string[]
   }
+}
 
-  /** Registered sources with their collect status (error = manifest unreadable). */
-  async listSources(options?: { fetchMissing?: boolean }): Promise<{ name: string; source: string; lastUpdated: number; error?: string }[]> {
-    const state = await loadState(this.root)
-    const out: { name: string; source: string; lastUpdated: number; error?: string }[] = []
-    for (const src of state.sources) {
-      const entry = { name: src.name, source: src.source, lastUpdated: src.lastUpdated }
-      try {
-        await this.collectSource(src.source, options?.fetchMissing !== false)
-      } catch (e) {
-        out.push({ ...entry, error: e instanceof Error ? e.message : String(e) })
-        continue
-      }
-      out.push(entry)
-    }
-    return out
+type ErrorCode =
+  | 'invalid-workspace'
+  | 'invalid-registry'
+  | 'invalid-release'
+  | 'invalid-content'
+  | 'invalid-scope'
+  | 'invalid-operation'
+  | 'workspace-mismatch'
+  | 'stale-revision'
+  | 'stale-release'
+  | 'duplicate-plugin'
+  | 'unknown-plugin'
+  | 'identity-mismatch'
+  | 'revision-overflow'
+
+export class PluginRegistryError extends Error {
+  readonly code: ErrorCode
+
+  constructor(code: ErrorCode) {
+    super(code)
+    this.name = 'PluginRegistryError'
+    this.code = code
   }
+}
 
-  /**
-   * Register a marketplace source (4 forms: local dir, http(s) marketplace.json
-   * URL, `owner/repo`, git URL). The manifest is fetched first, so an
-   * unreachable/invalid source is rejected before any state write. Re-adding
-   * the same source string refreshes it; a DIFFERENT source string claiming the
-   * same marketplace name is rejected (SourceConflictError).
-   */
-  async addSource(source: string): Promise<{ source: PluginSourceInfo; plugins: MarketplaceEntry[] }> {
-    const trimmed = source.trim()
-    if (trimmed === "") {
-      throw new MarketplaceFetchError("marketplace source is empty", "manifest-invalid")
-    }
-    const address = this.workspace === undefined ? trimmed : localMarketplaceDirectory(trimmed, this.workspace) ?? trimmed
-    const { manifest } = await fetchSource(address, this.cacheDir, this.workspace)
-    const state = await loadState(this.root)
-    const exact = state.sources.find((s) => s.source === address || (s.source === trimmed && s.name === manifest.name))
-    if (exact !== undefined) {
-      exact.source = address
-      exact.lastUpdated = Date.now()
-      await saveState(this.root, state)
-      return { source: { ...exact }, plugins: manifest.plugins }
-    }
-    const sameName = state.sources.find((s) => s.name === manifest.name)
-    if (sameName !== undefined) {
-      throw new SourceConflictError(
-        `a marketplace named "${manifest.name}" is already registered from ${sameName.source}`,
-      )
-    }
-    const info: PluginSourceInfo = { name: manifest.name, source: address, lastUpdated: Date.now() }
-    state.sources.push(info)
-    await saveState(this.root, state)
-    return { source: info, plugins: manifest.plugins }
-  }
+function fail(code: ErrorCode): never {
+  throw new PluginRegistryError(code)
+}
 
-  /** Re-pull a registered source's manifest and bump its lastUpdated. */
-  async refreshSource(name: string): Promise<void> {
-    const state = await loadState(this.root)
-    const src = state.sources.find((s) => s.name === name)
-    if (src === undefined) throw new SourceNotFoundError(`source not found: ${name}`)
-    await fetchSource(src.source, this.cacheDir, this.workspace) // throws on failure; state untouched
-    src.lastUpdated = Date.now()
-    await saveState(this.root, state)
-  }
+function hasFields(value: unknown, ...keys: string[]): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  return Reflect.ownKeys(value).length === keys.length && keys.every(key => {
+    const field = Object.getOwnPropertyDescriptor(value, key)
+    return field?.enumerable && Object.hasOwn(field, 'value')
+  })
+}
 
-  /** Drop a source and its cache copy; installed plugins and their state stay. */
-  async removeSource(name: string): Promise<void> {
-    const state = await loadState(this.root)
-    const idx = state.sources.findIndex((s) => s.name === name)
-    if (idx === -1) throw new SourceNotFoundError(`source not found: ${name}`)
-    const [removed] = state.sources.splice(idx, 1)
-    await rm(join(this.cacheDir, cacheNameForSource(removed!.source)), { recursive: true, force: true })
-    await saveState(this.root, state)
-  }
+// A file occupies its name permanently. Directories may recur only with the same spelling.
+type Directory = Map<string, { name: string; children: Directory } | null>
+const windowsDevice = /^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i
 
-  /**
-   * The merged discovery: every registered source's manifest entries overlaid
-   * with registry state (installed/enabled/capabilities), plus records whose
-   * marketplace no longer yields an entry (source removed or renamed — their
-   * `source` falls back to ""). Sorted by id.
-   */
-  async catalog(options?: { fetchMissing?: boolean }): Promise<{ plugins: CatalogPlugin[] }> {
-    const state = await loadState(this.root)
-    const byId = new Map<string, CatalogPlugin>()
-    for (const src of state.sources) {
-      let collected: { manifest: MarketplaceManifest }
-      try {
-        collected = await this.collectSource(src.source, options?.fetchMissing !== false)
-      } catch (e) {
-        const reason = e instanceof Error ? e.message : String(e)
-        d.warn(`[plugin-registry] catalog: source ${src.name} (${src.source}) unreadable: ${reason}`)
-        continue
-      }
-      for (const entry of collected.manifest.plugins) {
-        const id = pluginId(collected.manifest.name, entry.name)
-        const existing = byId.get(id)
-        if (existing !== undefined) {
-          // id normalization ambiguity (e.g. "a:b" and "a/b" both → "a-b").
-          // Documented v1 behavior: the first registered source wins, the host
-          // is warned, install() resolves the same way (findEntry order).
-          if (existing.source !== src.source || existing.name !== entry.name) {
-            d.warn(
-              `[plugin-registry] catalog: duplicate plugin id ${id} (${existing.marketplace}/${existing.name} vs ${collected.manifest.name}/${entry.name}); keeping the first`,
-            )
-          }
-          continue
-        }
-        const rec = state.plugins.find((p) => p.id === id)
-        const installed = rec !== undefined && rec.installed
-        byId.set(id, {
-          id,
-          marketplace: collected.manifest.name,
-          name: entry.name,
-          description: entry.description,
-          category: entry.category,
-          tags: entry.tags !== undefined ? [...entry.tags] : undefined,
-          source: src.source,
-          installed,
-          enabled: installed && rec!.enabled,
-          ...(installed ? { capabilities: inspectCapabilities(join(this.root, id)) } : {}),
-          ...(rec !== undefined && rec.conflicts !== undefined ? { conflicts: [...rec.conflicts] } : {}),
-        })
-      }
-    }
-    // records not covered by any current source (its source was removed / the
-    // marketplace entry vanished) still appear, with the installed & enabled flags
-    for (const rec of state.plugins) {
-      if (byId.has(rec.id)) continue
-      byId.set(rec.id, {
-        id: rec.id,
-        marketplace: rec.marketplace,
-        name: rec.name,
-        source: state.sources.find((s) => s.name === rec.marketplace)?.source ?? "",
-        installed: rec.installed,
-        enabled: rec.enabled,
-        ...(rec.installed ? { capabilities: inspectCapabilities(join(this.root, rec.id)) } : {}),
-        ...(rec.conflicts !== undefined ? { conflicts: [...rec.conflicts] } : {}),
-      })
-    }
-    return { plugins: [...byId.values()].sort(byIdCompare) }
-  }
-
-  /**
-   * Install a catalog-discovered plugin: the marketplace entry identified by
-   * `id` (the first registered source listing it wins) is resolved against its
-   * marketplace dir, copied into `<root>/<id>` atomically and recorded in state
-   * (installed=true, enabled kept). Reinstalling an enabled plugin re-runs the
-   * materialization so the runtime copy stays fresh. If that materialization
-   * fails, the plugin is atomically DISABLED (complete consistent state:
-   * enabled=false, conflicts cleared, half-copied overlays dropped) before the
-   * error surfaces — the new install copy stays and a later enable()
-   * re-materializes it; a mixed surface (new MCP, old/missing overlays, stale
-   * enabled+conflicts) is never persisted.
-   */
-  async install(id: string): Promise<void> {
-    const state = await loadState(this.root)
-    const found = await this.findEntry(state, id)
-    if (found === undefined) {
-      throw new PluginNotFoundError(
-        `plugin ${JSON.stringify(id)} is not listed by any registered marketplace`,
-      )
-    }
-    // Bug fix 1: object sources (git-subdir/url/github/git/directory/file) are
-    // materialized here — a string source resolves inside the marketplace dir
-    // (string behavior kept), an object source is cloned into a per-plugin
-    // cache dir (<cache>/plugins/<id>) with its pins honored, then the subdir
-    // (or clone root) sourced. The clone lives OUTSIDE the marketplace cache
-    // dir — re-cloned per install, never serving stale content.
-    const sourceDir = await resolveInstallSource({
-      source: found.entry.source,
-      manifestDir: found.manifestDir,
-      pluginCacheDir: join(this.cacheDir, "plugins", id),
-    })
-    const result = await installPlugin(sourceDir, found.manifest.name, found.entry.name, this.root)
-    const rec = state.plugins.find((p) => p.id === id)
-    if (rec === undefined) {
-      state.plugins.push({
-        id,
-        marketplace: found.manifest.name,
-        name: found.entry.name,
-        installPath: result.installPath,
-        installed: true,
-        enabled: false,
-      })
-    } else {
-      rec.installPath = result.installPath
-      rec.installed = true
-      if (rec.enabled) {
-        // Re-materialize and refresh the recorded D5 limitation (the refreshed
-        // command set may have gained/lost conflicts vs the host catalog).
-        const installPath = join(this.root, id)
-        try {
-          await this.materialize(installPath, id)
-          this.applyConflicts(rec, this.computeConflicts(state, rec, installPath))
-        } catch (e) {
-          // The new install copy is already live (the two-phase swap completed)
-          // but the overlays were dropped/copied mid-failure. A mixed runtime
-          // surface must not persist: atomically write a COMPLETE consistent
-          // state — the plugin becomes disabled with its limitation cleared —
-          // drop any half-copied overlay, then let the error surface. A
-          // subsequent enable() re-materializes from the new copy.
-          rec.enabled = false
-          delete rec.conflicts
-          await rm(join(this.root, "skills", id), { recursive: true, force: true }).catch(() => {})
-          await rm(join(this.root, "commands", id), { recursive: true, force: true }).catch(() => {})
-          try {
-            await saveState(this.root, state)
-          } catch {
-            // already surfacing the materialize error; state stays stale on a
-            // disk fault that no recovery can fix here
-          }
-          throw e
-        }
-      }
-    }
-    await saveState(this.root, state)
-  }
-
-  /**
-   * Remove a plugin (idempotent): install dir + materialized dirs + state
-   * record. Unknown ids are a validated no-op, so a repeated uninstall of an
-   * already-gone plugin succeeds; malformed ids (traversal, single-component)
-   * are rejected as InstallError plugin-invalid before anything is touched.
-   */
-  async uninstall(id: string): Promise<void> {
-    const state = await loadState(this.root)
-    try {
-      await uninstallPlugin(id, this.root)
-    } catch (e) {
-      if (e instanceof InstallError) throw e
-      const reason = e instanceof Error ? e.message : String(e)
-      throw new InstallError(`uninstall failed: ${reason}`, "install-failed")
-    }
-    const idx = state.plugins.findIndex((p) => p.id === id)
-    if (idx !== -1) state.plugins.splice(idx, 1)
-    await saveState(this.root, state)
-  }
-
-  /**
-   * Enable a plugin: validate (installed? install dir present? any usable
-   * capability?) → evaluate command-name conflicts → materialize → write state
-   * → new runtime inputs. A broken enable (artifact class) throws and writes
-   * NOTHING (no partial enable). Naming conflicts per D5 are recorded, not a
-   * rejection: the plugin enables and the blocked commands stay unregistered.
-   * Enabling an already-enabled id is an idempotent no-op.
-   */
-  async enable(id: string): Promise<RuntimeInputs> {
-    const state = await loadState(this.root)
-    const rec = state.plugins.find((p) => p.id === id)
-    if (rec === undefined) throw new PluginNotFoundError(`plugin ${JSON.stringify(id)} is not installed`)
-    if (rec.enabled) return this.runtimeInputs() // idempotent
-    if (!rec.installed) {
-      throw new PluginArtifactError(`plugin ${JSON.stringify(id)} is not installed (run install first)`)
-    }
-    const installPath = join(this.root, rec.id)
-    if (!existsSync(installPath)) {
-      throw new PluginArtifactError(`install directory is missing for ${JSON.stringify(id)} (${installPath})`)
-    }
-    const capabilities = inspectCapabilities(installPath)
+function registerPath(directory: Directory, path: string) {
+  const parts = path.split('/')
+  for (const [i, name] of parts.entries()) {
+    const normalized = name.normalize('NFKC')
     if (
-      !capabilities.skills && !capabilities.commands && !capabilities.mcp &&
-      !capabilities.agents && !capabilities.hooks
-    ) {
-      throw new PluginArtifactError(
-        `plugin ${JSON.stringify(id)} has no usable capabilities (no skills/, commands/, agents/, hooks/hooks.json or .mcp.json)`,
-      )
-    }
-    const conflicts = this.computeConflicts(state, rec, installPath)
-    await this.materialize(installPath, id)
-    rec.enabled = true
-    this.applyConflicts(rec, conflicts)
-    await saveState(this.root, state)
-    return this.runtimeInputs()
-  }
+      !normalized || normalized.trim() !== normalized || normalized.endsWith('.') ||
+      /[<>:"/\\|?*\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(normalized) || windowsDevice.test(normalized)
+    ) fail('invalid-content')
 
-  /**
-   * Disable a plugin (idempotent): remove the materialized dirs + state flag,
-   * and clear the recorded D5 limitation (it only applies while enabled).
-   * The installed copy is kept (re-enable re-materializes it).
-   */
-  async disable(id: string): Promise<RuntimeInputs> {
-    const state = await loadState(this.root)
-    const rec = state.plugins.find((p) => p.id === id)
-    if (rec === undefined) throw new PluginNotFoundError(`plugin ${JSON.stringify(id)} is not installed`)
+    // Fold only for collision detection. The digest binds the original UTF-8 spelling.
+    const key = normalized.toLowerCase().toUpperCase().normalize('NFKC')
+    const prior = directory.get(key)
+    if (i === parts.length - 1) {
+      if (prior !== undefined) fail('invalid-content')
+      directory.set(key, null)
+    } else {
+      if (prior === null || (prior && prior.name !== name)) fail('invalid-content')
+      const child = prior ?? { name, children: new Map() }
+      directory.set(key, child)
+      directory = child.children
+    }
+  }
+}
+
+/** Hash the host's complete, verified set of regular files without resolving or loading anything. */
+export function pluginContentSha256(files: readonly { path: string; bytes: Uint8Array }[]): string {
+  if (isProxy(files) || !Array.isArray(files) || !files.length) fail('invalid-content')
+  const root: Directory = new Map()
+  const entries: { path: Buffer; bytes: Uint8Array }[] = []
+  for (let i = 0; i < files.length; i++) {
+    const slot = Object.getOwnPropertyDescriptor(files, i)
+    if (!slot || !Object.hasOwn(slot, 'value') || isProxy(slot.value) || !hasFields(slot.value, 'path', 'bytes')) {
+      fail('invalid-content')
+    }
+    const { path, bytes } = slot.value
+    if (typeof path !== 'string' || !isUint8Array(bytes)) fail('invalid-content')
+    registerPath(root, path)
+    entries.push({ path: Buffer.from(path, 'utf8'), bytes })
+  }
+  entries.sort((a, b) => Buffer.compare(a.path, b.path))
+
+  const hash = createHash('sha256').update('ih-neo/plugin-content/v1\0')
+  const size = Buffer.alloc(8)
+  function writeSize(value: number) {
+    size.writeBigUInt64BE(BigInt(value))
+    hash.update(size)
+  }
+  writeSize(entries.length)
+  for (const { path, bytes } of entries) {
+    writeSize(path.length)
+    hash.update(path)
+    // Take only the supplied view, including its intrinsic length even on a subclass.
+    let content: Uint8Array
     try {
-      await rm(join(this.root, "skills", id), { recursive: true, force: true })
-      await rm(join(this.root, "commands", id), { recursive: true, force: true })
-    } catch (e) {
-      const reason = e instanceof Error ? e.message : String(e)
-      throw new PluginArtifactError(
-        `removing materialized files of plugin ${JSON.stringify(id)} failed: ${reason}`,
-      )
+      content = new Uint8Array(bytes)
+    } catch {
+      fail('invalid-content')
     }
-    if (rec.enabled) rec.enabled = false
-    delete rec.conflicts
-    await saveState(this.root, state)
-    return this.runtimeInputs()
+    writeSize(content.byteLength)
+    hash.update(content)
   }
+  return hash.digest('hex')
+}
 
-  /**
-   * Current enabled set, rebuilt synchronously from state + disk on every call
-   * (web.ts reads this per agent build). Skill dirs and command descriptors
-   * come from the materialized copies (minus each record's D5-blocked
-   * commands); MCP config from the re-keyed installed copies; a plugin whose
-   * install dir vanished is skipped with a warning.
-   */
-  runtimeInputs(): RuntimeInputs {
-    const state = loadStateSync(this.root)
-    const enabled = state.plugins.filter((p) => p.enabled).sort(byIdCompare)
-    const skillDirs: string[] = []
-    const mcpServerConfigs: Record<string, MCP_CONFIG_SHAPE> = {}
-    const commandDescriptors: CommandDescriptor[] = []
-    const agentDescriptors: AgentDescriptor[] = []
-    const hookConfigs: string[] = []
-    for (const rec of enabled) {
-      const skillDir = join(this.root, "skills", rec.id)
-      if (existsSync(skillDir)) skillDirs.push(skillDir)
-      try {
-        Object.assign(mcpServerConfigs, readMcpServersSync(join(this.root, rec.id)))
-      } catch (e) {
-        const reason = e instanceof Error ? e.message : String(e)
-        d.warn(`[plugin-registry] runtime: skipping MCP config of ${rec.id}: ${reason}`)
+function checkWorkspace(workspaceId: string) {
+  if (
+    typeof workspaceId !== 'string' || !workspaceId || workspaceId.trim() !== workspaceId ||
+    /[\u0000-\u001f\u007f]/u.test(workspaceId)
+  ) fail('invalid-workspace')
+}
+
+function scope(input: readonly string[]): readonly string[] {
+  if (!Array.isArray(input)) fail('invalid-scope')
+  const ids = [...input]
+  if (
+    ids.some(id => typeof id !== 'string' || !/^[a-zA-Z][a-zA-Z0-9._:/-]*$/.test(id)) ||
+    new Set(ids).size !== ids.length
+  ) fail('invalid-scope')
+  return Object.freeze(ids.sort())
+}
+
+function readRelease(input: PluginRelease): PluginRelease {
+  if (!hasFields(input, 'pluginId', 'sourceId', 'sourceRevision', 'version', 'contentSha256', 'capabilities')) {
+    fail('invalid-release')
+  }
+  const { pluginId, sourceId, sourceRevision, version, contentSha256 } = input
+  if (
+    typeof pluginId !== 'string' || !/^@?[a-z0-9][a-z0-9._:/-]{0,255}$/i.test(pluginId) ||
+    typeof sourceId !== 'string' || !/^[a-z0-9][a-z0-9._:/-]{0,255}$/i.test(sourceId) ||
+    typeof sourceRevision !== 'string' || !/^(git:[a-f0-9]{40}|(git|sha256):[a-f0-9]{64})$/i.test(sourceRevision) ||
+    typeof version !== 'string' || !/^[a-z0-9][a-z0-9._+-]*$/i.test(version) ||
+    typeof contentSha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(contentSha256)
+  ) fail('invalid-release')
+  return Object.freeze({
+    pluginId,
+    sourceId,
+    sourceRevision: sourceRevision.toLowerCase(),
+    version,
+    contentSha256: contentSha256.toLowerCase(),
+    capabilities: scope(input.capabilities),
+  })
+}
+
+function samePlugin(left: PluginRelease, right: PluginRelease): boolean {
+  return left.pluginId === right.pluginId && left.sourceId === right.sourceId
+}
+
+function sameRelease(left: PluginRelease, right: PluginRelease): boolean {
+  return samePlugin(left, right) &&
+    left.sourceRevision === right.sourceRevision &&
+    left.version === right.version &&
+    left.contentSha256 === right.contentSha256 &&
+    left.capabilities.length === right.capabilities.length &&
+    left.capabilities.every((id, i) => id === right.capabilities[i])
+}
+
+function approve(workspaceId: string, release: PluginRelease, selected: readonly string[]): PluginEntry {
+  const capabilities = scope(selected)
+  const available = new Set(release.capabilities)
+  if (!capabilities.length || capabilities.some(id => !available.has(id))) fail('invalid-scope')
+  const grant = Object.freeze({ workspaceId, release, capabilities })
+  return Object.freeze({ status: 'approved', release, grant })
+}
+
+function readEntry(workspaceId: string, entry: PluginEntry): PluginEntry {
+  if (!hasFields(entry, 'release', 'status', 'grant')) fail('invalid-registry')
+  const { status, grant } = entry
+  const release = readRelease(entry.release)
+  if (status === 'approved') {
+    // Check the recorded decision against the current release before reconstructing it.
+    if (
+      !hasFields(grant, 'workspaceId', 'release', 'capabilities') ||
+      grant.workspaceId !== workspaceId ||
+      !sameRelease(release, readRelease(grant.release))
+    ) fail('invalid-registry')
+    return approve(workspaceId, release, grant.capabilities)
+  }
+  if ((status !== 'pending' && status !== 'disabled') || grant !== null) fail('invalid-registry')
+  return Object.freeze({ status, release, grant: null })
+}
+
+function snapshot(workspaceId: string, revision: number, entries: PluginEntry[]): PluginRegistry {
+  return Object.freeze({ version: 1, workspaceId, revision, entries: Object.freeze(entries) })
+}
+
+export function createPluginRegistry(workspaceId: string): PluginRegistry {
+  checkWorkspace(workspaceId)
+  return snapshot(workspaceId, 0, [])
+}
+
+/** Validate a host-owned JSON snapshot and return an immutable workspace view. */
+export function inspectPluginRegistry(state: PluginRegistry, workspaceId: string): PluginRegistry {
+  checkWorkspace(workspaceId)
+  if (
+    !hasFields(state, 'version', 'workspaceId', 'revision', 'entries') ||
+    state.version !== 1 || !Number.isSafeInteger(state.revision) ||
+    !Array.isArray(state.entries) || state.revision < state.entries.length
+  ) fail('invalid-registry')
+  if (state.workspaceId !== workspaceId) fail('workspace-mismatch')
+
+  // The first change can only add a pending entry. Emptying the registry takes a removal too.
+  if (state.revision === 1 && state.entries.length === 0) fail('invalid-registry')
+  let minimumRevision = state.entries.length
+  const entries: PluginEntry[] = []
+  const seen = new Set<string>()
+  for (const item of state.entries) {
+    const entry = readEntry(workspaceId, item)
+    // Each approval or disable requires its own action after that entry's add.
+    if (entry.status !== 'pending') minimumRevision += 1
+    const key = entry.release.sourceId + '\0' + entry.release.pluginId
+    if (seen.has(key)) fail('invalid-registry')
+    seen.add(key)
+    entries.push(entry)
+  }
+  if (state.revision < minimumRevision) fail('invalid-registry')
+  return snapshot(workspaceId, state.revision, entries)
+}
+
+/** Look up an exact release freshly resolved by the host. A grant carries no executable binding. */
+export function getPluginGrant(
+  state: PluginRegistry,
+  workspaceId: string,
+  release: PluginRelease,
+): PluginGrant | null {
+  const { entries } = inspectPluginRegistry(state, workspaceId)
+  const current = readRelease(release)
+  return entries.find(entry => sameRelease(entry.release, current))?.grant ?? null
+}
+
+function difference(before: readonly string[], after: readonly string[]) {
+  const excluded = new Set(after)
+  return Object.freeze(before.filter(id => !excluded.has(id)))
+}
+
+function diff(previous: PluginEntry | null, current: PluginEntry | null): PluginChange['diff'] {
+  const before = previous?.release
+  const after = current?.release
+  return Object.freeze({
+    previous,
+    current,
+    sourceRevisionChanged: !!before && !!after && before.sourceRevision !== after.sourceRevision,
+    versionChanged: !!before && !!after && before.version !== after.version,
+    contentChanged: !!before && !!after && before.contentSha256 !== after.contentSha256,
+    addedCapabilities: difference(after?.capabilities ?? [], before?.capabilities ?? []),
+    removedCapabilities: difference(before?.capabilities ?? [], after?.capabilities ?? []),
+    revokedCapabilities: difference(previous?.grant?.capabilities ?? [], current?.grant?.capabilities ?? []),
+  })
+}
+
+const operationFields = {
+  add: ['release'],
+  approve: ['expected', 'capabilities'],
+  update: ['expected', 'release'],
+  disable: ['expected'],
+  remove: ['expected'],
+} as const
+
+/** Propose one change. The host commits only while the stored revision still matches. */
+export function changePluginRegistry(input: PluginRegistry, operation: PluginOperation): PluginChange {
+  if (
+    typeof operation?.action !== 'string' || !Object.hasOwn(operationFields, operation.action) ||
+    !hasFields(operation, 'action', 'workspaceId', 'expectedRevision', ...operationFields[operation.action]) ||
+    !Number.isSafeInteger(operation.expectedRevision) || operation.expectedRevision < 0
+  ) fail('invalid-operation')
+  const state = inspectPluginRegistry(input, operation.workspaceId)
+  if (state.revision !== operation.expectedRevision) fail('stale-revision')
+
+  const { action } = operation
+  const target = readRelease(action === 'add' ? operation.release : operation.expected)
+  const previous = state.entries.find(entry => samePlugin(entry.release, target)) ?? null
+  let current: PluginEntry | null
+  if (action === 'add') {
+    if (previous) fail('duplicate-plugin')
+    current = Object.freeze({ status: 'pending', release: target, grant: null })
+  } else {
+    if (!previous) fail('unknown-plugin')
+    const { release } = previous
+    if (!sameRelease(release, target)) fail('stale-release')
+    switch (action) {
+      case 'approve':
+        current = approve(state.workspaceId, release, operation.capabilities)
+        break
+      case 'update': {
+        const next = readRelease(operation.release)
+        if (!samePlugin(release, next)) fail('identity-mismatch')
+        if (sameRelease(release, next)) return { state, diff: diff(previous, previous) }
+        current = Object.freeze({ status: 'pending', release: next, grant: null })
+        break
       }
-      commandDescriptors.push(...this.effectiveDescriptors(rec))
-      // Agents are read from the INSTALLED copy, not a materialized overlay —
-      // unlike skills/ and commands/, which the host reads back by path. An
-      // agent becomes DATA at mount (a SubagentRole), so copying it into
-      // <root>/agents/<id> would create a tree nothing ever reads.
-      agentDescriptors.push(...describeAgents(join(this.root, rec.id, "agents")))
-      // Hooks: the PATH only. Same reasoning as agents (read from the installed
-      // copy, no materialized overlay) plus one of its own — the hooks registry
-      // owns the config's load and its fail-closed semantics, so parsing here
-      // would be a second reader of the same file.
-      const hookConfig = join(this.root, rec.id, "hooks", "hooks.json")
-      if (existsSync(hookConfig)) hookConfigs.push(hookConfig)
-    }
-    commandDescriptors.sort(byNameCompare)
-    agentDescriptors.sort(byNameCompare)
-    hookConfigs.sort()
-    return { skillDirs, mcpServerConfigs, commandDescriptors, agentDescriptors, hookConfigs }
-  }
-
-  /**
-   * Read a source's manifest: a local directory is always read in place; a
-   * cache-backed source is served from its deterministic cache dir when that
-   * copy is usable (catalog is offline-friendly), otherwise re-pulled.
-   */
-  private async collectSource(source: string, fetchMissing = true): Promise<{ manifest: MarketplaceManifest; manifestDir: string }> {
-    try {
-      const manifestDir = localMarketplaceDirectory(source, this.workspace ?? process.cwd())
-      if (manifestDir) {
-        return { manifestDir, manifest: parseManifest("", manifestDir) }
-      }
-      const cached = join(this.cacheDir, cacheNameForSource(source))
-      if (existsSync(cached)) {
-        try {
-          return { manifestDir: cached, manifest: parseManifest("", cached) }
-        } catch {
-          // cached copy unusable → fall through to a fresh pull
-        }
-      }
-      if (!fetchMissing) throw new Error("Marketplace cache unavailable; refresh this source explicitly")
-      return await fetchSource(source, this.cacheDir, this.workspace)
-    } catch (e) {
-      if (e instanceof MarketplaceFetchError) throw e
-      const reason = e instanceof Error ? e.message : String(e)
-      throw new MarketplaceFetchError(`cannot read marketplace source: ${reason}`, "source-unreachable")
+      case 'disable':
+        current = Object.freeze({ status: 'disabled', release, grant: null })
+        break
+      case 'remove':
+        current = null
+        break
     }
   }
 
-  /** Find the marketplace entry that produced `id` (first registered source wins). */
-  private async findEntry(
-    state: PluginState,
-    id: string,
-  ): Promise<{ manifest: MarketplaceManifest; manifestDir: string; entry: MarketplaceEntry } | undefined> {
-    for (const src of state.sources) {
-      let collected: { manifest: MarketplaceManifest; manifestDir: string }
-      try {
-        collected = await this.collectSource(src.source)
-      } catch {
-        continue // an unreadable source contributes no entries
-      }
-      const entry = collected.manifest.plugins.find(
-        (e) => pluginId(collected.manifest.name, e.name) === id,
-      )
-      if (entry !== undefined) return { manifest: collected.manifest, manifestDir: collected.manifestDir, entry }
-    }
-    return undefined
-  }
-
-  /**
-   * D5 conflict evaluation for one enable: own commands vs the host catalog
-   * plus the commands ACTUALLY registered by other enabled plugins (their own
-   * recorded conflicts are themselves excluded — a blocked command does not
-   * claim a name). Returns the blocked commands with a reason each.
-   */
-  private computeConflicts(
-    state: PluginState,
-    rec: PluginRecord,
-    installPath: string,
-  ): CommandConflict[] {
-    const claimed = new Map<string, string>() // command name → claim reason
-    for (const name of this.existingCommandNames()) {
-      claimed.set(name, "already registered by the host")
-    }
-    for (const other of state.plugins) {
-      if (!other.enabled || other.id === rec.id) continue
-      for (const desc of this.effectiveDescriptors(other)) {
-        if (!claimed.has(desc.name)) {
-          claimed.set(desc.name, `already provided by enabled plugin ${other.id}`)
-        }
-      }
-    }
-    const conflicts: CommandConflict[] = []
-    for (const desc of describeCommands(join(installPath, "commands"))) {
-      const reason = claimed.get(desc.name)
-      if (reason !== undefined) conflicts.push({ name: desc.name, reason })
-    }
-    return conflicts.sort(byNameCompare)
-  }
-
-  /** A record's actually-registered descriptors: materialized copy minus its
-   * D5-blocked commands (used by runtimeInputs and by conflict evaluation of
-   * LATER enables). */
-  private effectiveDescriptors(rec: PluginRecord): CommandDescriptor[] {
-    const blocked = new Set((rec.conflicts ?? []).map((c) => c.name))
-    return describeCommands(join(this.root, "commands", rec.id)).filter((d) => !blocked.has(d.name)).map((descriptor) => ({ ...descriptor, pluginId: rec.id }))
-  }
-
-  /** Write the D5 limitation onto a record (empty → field removed, kept clean). */
-  private applyConflicts(rec: PluginRecord, conflicts: CommandConflict[]): void {
-    if (conflicts.length > 0) rec.conflicts = conflicts
-    else delete rec.conflicts
-  }
-
-  /** Materialize wrapper: an I/O failure of the copy surfaces as PluginArtifactError. */
-  private async materialize(installPath: string, id: string): Promise<void> {
-    try {
-      await materializePlugin(installPath, id, this.root)
-    } catch (e) {
-      const reason = e instanceof Error ? e.message : String(e)
-      throw new PluginArtifactError(`materializing plugin ${JSON.stringify(id)} failed: ${reason}`)
-    }
+  if (state.revision === Number.MAX_SAFE_INTEGER) fail('revision-overflow')
+  const entries = [...state.entries]
+  if (previous) entries.splice(entries.indexOf(previous), 1, ...(current ? [current] : []))
+  else if (current) entries.push(current)
+  return {
+    state: snapshot(state.workspaceId, state.revision + 1, entries),
+    diff: diff(previous, current),
   }
 }

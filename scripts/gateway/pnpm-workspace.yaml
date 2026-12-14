@@ -1,0 +1,4 @@
+packages:
+  - .
+patchedDependencies:
+  chokidar@5.0.0: ../../baseline/patches/chokidar@5.0.0.patch

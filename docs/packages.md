@@ -1,0 +1,113 @@
+# 獨立套件與掛載
+
+Neo 在同一個倉庫開發各套件。每個 `packages/*` 目錄都有自己的公開入口、版本、依賴、測試與使用說明。源碼開發沿用本機 TypeScript；`pnpm pack` 會產生可由 Node 直接執行的 ESM 及 TypeScript 宣告，並把 `workspace:*` 轉為可安裝的版本。這批私有開發包使用 `0.1.0-dev.0`。[pnpm 的打包欄位](https://pnpm.io/10.x/package_json#publishconfig)
+
+| 套件 | 提供的能力 |
+|---|---|
+| [workspace-runtime](../packages/workspace-runtime/README.md) | 工作區外 Linux 執行檔的內容釘選、ELF 身分及必要依賴的相容性判斷 |
+| [web-documents](../packages/web-documents/README.md) | 從已授權的 UTF-8 回應擷取外部資料，保留原始與文字位置 |
+| [output-retention](../packages/output-retention/README.md) | 以工作區及會話世代隔離輸出，提供雜湊、串流保存及 UTF-8 分頁 |
+| [sandbox-policy](../packages/sandbox-policy/README.md) | 將核准的命令、工作區、執行環境及隔離限制與實際收據核對 |
+| [process-input](../packages/process-input/README.md) | 綁定原工作輸入，處理逐筆確認、取消、EOF、重送及失效 |
+| [code-retrieval](../packages/code-retrieval/README.md) | 離線索引與排序原始碼片段，保留檔案版本與位元組範圍 |
+| [workspace-watch](../packages/workspace-watch/README.md) | 提供可釋放的檔案或目錄監看，偵測原子替換及通知遺失 |
+| [session-diagnostics](../packages/session-diagnostics/README.md) | 以固定欄位產生可分享的本機會話狀態，不接觸檔案、憑證或網路。[使用方式](./session-diagnostics.md) |
+| [tool-deadline](../packages/tool-deadline/README.md) | 個別已獲准的前景工具可宣告期限，觀察取消與 producer 返回。[桌面與接入契約](./foreground-tool-deadlines.md) |
+| [tool-retry](../packages/tool-retry/README.md) | 對可重做且版本已核對的操作提供可取消的退避重試 |
+| [token-meter](../packages/token-meter/README.md) | 核對協議提供的數值分項，依有來源的實報比較本筆偏差與可用的後續估算 |
+| [contracts](../packages/contracts/README.md) | Neo 模型輸入、訊息角色、工具呼叫、圖片參照和公開結果 |
+| [project-instructions](../packages/project-instructions/README.md) | 依目錄範圍和預算從注入的來源讀取工作區指引 |
+| [session-relations](../packages/session-relations/README.md) | 將已驗證的來源、直接分支與唯讀審閱整理成可分頁的清單，不取得會話持有人權限 |
+| [session-fork](../packages/session-fork/README.md) | 綁定已選歷史、原子出生、核對 writer 與遺失回覆後的承接 |
+| [model-usage](../packages/model-usage/README.md) | 合併每次嘗試的用量、核對分母與快取命中率 |
+| [package-host](../packages/package-host/README.md) | 相依服務掛載、取消、釋放及狀態事件 |
+| [core](../packages/core/README.md) | 輸入入列、提交驅動的回合、取消與重播 |
+| [commit-log-journal](../packages/commit-log-journal/README.md) | 將既有 commit-log 的讀取與寫入介面接到會話引擎 |
+| [git-workspace](../packages/git-workspace/README.md) | Git 快照、提案與交付 |
+| [history-context](../packages/history-context/README.md) | 上下文選取、歷史找回與[已保存工具結果的分頁和搜尋](./recorded-outputs.md) |
+| [ih-text-model](../packages/ih-text-model/README.md) | 在 IH 協定 client 與 Neo 模型輸入之間轉換 |
+| [workspace-tools](../packages/workspace-tools/README.md) | 工作區檔案讀取與搜尋 |
+| [proposal-verifier](../packages/proposal-verifier/README.md) | 在 Linux 或 WSL2 隔離提交內的測試、Node 指令與 sh 命令，核對環境、程序和輸出收據 |
+| [test-catalog](../packages/test-catalog/README.md) | 從提交中的套件清單辨識可執行的測試指令與依賴輸入 |
+| [test-artifacts](../packages/test-artifacts/README.md) | 將原始 Git 內容與已準備的依賴分別封存，保存版本和雜湊 |
+| [local-session](../packages/local-session/README.md) | 組裝本機會話、所選模型和工具套件 |
+| [usage-pricing](../packages/usage-pricing/README.md) | 按明確價目、模型、會話和幣別核對可估算金額 |
+| [session-todos](../packages/session-todos/README.md) | 有順序、版本及重送收據的會話待辦 |
+| [project-skills](../packages/project-skills/README.md) | 從工作區或 Git 提案列出專案技能並開啟所選版本 |
+| [typescript-check](../packages/typescript-check/README.md) | 檢查選定提交的型別、查找引用與預覽符號重新命名 |
+| [workspace-memory](../packages/workspace-memory/README.md) | 明確新增、搜尋和條件更新工作區筆記 |
+| [session-goal](../packages/session-goal/README.md) | 使用者設定的會話目標、狀態轉移及完成依據 |
+| [tool-discovery](../packages/tool-discovery/README.md) | 在該回合可用的工具中查詢，於下一個模型步驟提供所選工具描述 |
+
+## 新功能的使用入口
+
+在同一份 141 檔案的測試提案上，Windows Dev 和同源可攜版都定位到相同的 TS2322。一般提問在型別檢查結束前得到回答，檢閱新提交時會重新比對收據。另用 Neo 自己的提交核對兩個發行形態，皆檢查 47 個專案檔案，156 個實際讀入的相依檔案摘要一致。[實機、獨立安裝及測試來源紀錄](evidence/independent-features-2026-12-04.json)
+
+設定的「用量統計」在每個模型及會話旁顯示可估算的費用。「編輯模型價目」可選擇供應商設定、協議、模型及幣別，填寫每百萬 token 的單價。歷史按目前價目回算。訂閱費與缺少費率的嘗試各有自己的狀態。CLI 的 `usage --json` 與 `usage --all-sessions --json` 讀取同一份價目和用量收據。[用量統計](prompt-cache.md)
+
+從「工具」開啟待辦清單、專案技能、工作區筆記或會話目標。技能可指定專案相對目錄，本文依選定的來源版本讀取。筆記由使用者新增、修改與刪除。使用者可先儲存目標，再明確開始、暫停與恢復持續工作。重新開啟只顯示原狀態。[工作順序、核準及用量](goal-continuation.md)
+
+模型以 `find_tools` 查找按需載入的功能。原回合的權限決定可見工具，所選工具從下一個模型步驟起提供。每筆工具操作仍使用原始名稱、參數、核準與結果收據。唯讀輸入可查工作區筆記、目標、技能和待辦。具有即時執行授權的提案另可更新待辦、啟動型別檢查。
+
+```sh
+pnpm neo todos --workspace . --session example --json
+pnpm neo skills --workspace . --session example --directory src --json
+pnpm neo typecheck --workspace . --session example --tsconfig tsconfig.json --json
+```
+
+型別檢查需要已有 Git 提案的會話。CLI 可用 `--revision` 選擇該提案已觀測的提交。Desktop 的 `start_typecheck` 回傳背景工作 ID，完成後可查看 TS 診斷、檔案行列、編譯器版本、實際執行緒退出碼及相依檔案摘要。「檢閱」把工作狀態及收據按鈕放在對應的 Git commit 旁。編譯器發現型別錯誤時，執行緒仍可能正常退出，工作狀態依據診斷判定。
+
+## 已獨立驗收的協議與會話套件
+
+下列四個套件有可直接安裝的 ESM、公開型別和 48 個新測試。MCP 和 LSP 現由「工具 → 本機服務」及 CLI 接入。子會話與歷史摘要已接到桌面的同名面板及 CLI 的 `model-work`。呼叫者選定模型，主機在派送前持久保存工作身分、資料範圍和路由。主會話可以繼續對話。[子會話與歷史摘要](desktop.md#子會話與歷史摘要)`c30595aa` 是先前 20 個已接入套件的驗收基線。[本機服務](desktop.md#本機服務)
+
+| 套件 | 公開能力 | 主機負責 |
+|---|---|---|
+| [mcp-client](../packages/mcp-client/README.md) | MCP 服務發現、工具、資源分頁及 Streamable HTTP。遺失已派送的呼叫回覆會標示結果未知 | 選擇服務、傳輸、憑證、工具授權及關閉 |
+| [language-service](../packages/language-service/README.md) | 初始化 LSP、版本化文件、定義、診斷、引用與呼叫階層 | 選擇受信任程序、授權實體路徑、接回編輯器 |
+| [delegated-sessions](../packages/delegated-sessions/README.md) | 父會話下的唯讀任務、相同請求重送、單一子任務停止、等候資源釋放與事件重播 | 執行前持久保留任務身分、限制檔案範圍、執行模型及記錄費用 |
+| [history-summary](../packages/history-summary/README.md) | 從已完成回合建立可核對的摘要來源、保留完整工具交換、驗證快取及條件發布 | 選擇摘要模型、核准費用、原子寫入與決定何時使用摘要 |
+
+四個套件的案例與測試資料依各自的 Neo 公開介面編寫。獨立安裝驗收從每個套件自己的相依圖裝入本機 tarball，再以倉庫外的 Node 消費端執行及檢查宣告。[公開入口範例](../audit/standalone-consumer.mjs) · [獨立安裝程式](../audit/probe-independent-packages.mjs) · [24 個正式套件收據及來源檢查](evidence/protocol-packages-2026-12-04.json)
+
+## 如何掛載
+
+DSH 的 profile 列出功能套件與依賴項。原生工具註冊套件宣告需要 `tools`，agent loop 將註冊與清理綁在該次掛載的作用域。Neo 採用這兩個原則，由主機傳入選定的本機 factory。[DSH 最小 profile](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/bundle/sdk-minimal/cordis.patch.yml) · [DSH 工具依賴](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/core/tool-registry-native/src/index.ts#L11) · [DSH 清理作用域](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/core/agent-loop/src/index.ts#L331)
+
+工具套件可提供 `id`、`requires`、公開工具描述與 `mount(scope)`。在 `localWorkspace(project, { home, runtime, toolPackages: [...] })` 選取它。核心依工具描述執行核準，真正用到該工具時才掛載服務。服務以 `scope.get(id)` 借用已宣告的依賴，以 `scope.onDispose(fn)` 登記自己建立的資源。每個執行中的會話有自己的掛載實體。關閉 execution 會排空該會話及套件。行程級別的共用 HTTP 傳輸由 worker 或 CLI 在行程收尾時釋放。[主機](../packages/package-host/src/index.ts) · [工具組裝](../packages/local-session/src/tool-profile.mjs)
+
+## 協定與 Neo 格式
+
+`@ih-neo/contracts` 定義 `ih-neo/model` v1。模型資料包括指令、依序排列的訊息與工具描述。視窗的 revision、大小及 checkpoint 留在本機診斷。取消訊號、用量通知及供應商續接物件各有自己的生命週期。傳輸層以 `modelInput(request)` 取得協定中立的資料。原本沒有版本標記的本機呼叫沿用 v1，明確提供未知版本時回 `MODEL_FORMAT_UNSUPPORTED`。
+
+| 直接路由 | 公開協定套件 | 供應商的工具結果表示 |
+|---|---|---|
+| `chat` | `@i-harness/llm-openai-compatible` | 帶 `tool_call_id` 的 tool 訊息 |
+| `responses` | `@i-harness/llm-openai` | `function_call_output` |
+| `messages` | `@i-harness/llm-anthropic` | `tool_result` |
+| `gemini` | `@i-harness/llm-gemini` | `functionResponse` |
+| `bedrock` | `@i-harness/llm-bedrock` | ConverseStream 的 `toolResult` |
+
+五條路由都從 Neo 的 `{role:'tool', callId, content}` 建立各自的表示。落盤使用 Neo 的 `tool/request`、`tool/result`、`turn/end` 等事實。新模型套件也可直接實作 `TextModel.generate` 與選用的 `prepare`，交給本機會話。既有 IH 的 SDK、ACP 屬於應用對外通訊，保留各自的接入審查。[共用格式](../packages/contracts/src/index.ts) · [直接路由選擇](../packages/local-session/src/model.mjs) · [換協定續聊](../apps/cli/test/protocol-interchange.test.mjs)
+
+Gemini 可使用已設定的 profile，或指定 `IH_NEO_PROTOCOL=gemini`、模型及 API key。直接路由預設使用 Google Developer API，亦可指定 `IH_NEO_BASE_URL`。Bedrock 直接路由使用 AWS SDK 的區域與憑證鏈，`IH_NEO_BASE_URL` 可選擇明確的自訂端點。由 SDK 動態決定端點的直接路由對冷啟動的待送輸入回報原綁定無法核實。一般新輸入照常使用當前路由。Bedrock 的 SDK 命令大小屬於估計值。[Google generateContent](https://ai.google.dev/api/generate-content) · [AWS ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)
+
+## 開發驗收
+
+日常修改跑受影響套件的 `build`、`test` 及對應介面的代表案例。改到封裝或公開 API 時，用 `pnpm check:packages` 產生本機 tarball，以 npm 在倉庫外逐包安裝並執行。測試只讓消費端宣告受測套件，所需的本機 tarball 以 npm overrides 指定，Node 關閉 TypeScript stripping。發行前再核對實際安裝版和 Dev。[獨立安裝驗收](../audit/probe-independent-packages.mjs)
+
+
+## 2026-12-05 的六個套件
+
+| 套件 | 對接責任 |
+|---|---|
+| [session-plan](../packages/session-plan/README.md) | 保留讀取舊計畫台帳的相容能力。內建計畫模式已退役。 |
+| [automation-schedule](../packages/automation-schedule/README.md) | 單次與固定間隔時間、確定的發生身分及待核對交付。主機用一個可重設計時器及正常會話收據派送。 |
+| [extension-catalog](../packages/extension-catalog/README.md) | 工作區可切換預裝的選用工具，新 execution 使用新的掛載快照。 |
+| [extension-market](../packages/extension-market/README.md) | 讀取已固定版本的 Claude、Codex 與 DSH 目錄資料。桌面提供 Claude 與 Codex 官方來源及經逐份檢閱的技能文字匯入。 |
+| [user-questions](../packages/user-questions/README.md) | 精確問題與答覆契約。主機處理明確送出、略過、取消和可設定的無人回應計時。 |
+| [approval-policy](../packages/approval-policy/README.md) | 綁定工具範圍、審查者及核準證據。OS 實際授權仍由主機提供。 |
+
+[`@ih-neo/repeat-tool-guard`](../packages/repeat-tool-guard/README.md) 是獨立的工具結果比較套件。主機將提醒附在既有工具活動，持續目標的停止條件另由執行脈絡決定。[行為與範圍](repeated-tool-results.md)
+
+[`@ih-neo/cache-checkpoints`](../packages/cache-checkpoints/README.md) 為主機提供受保護的本機比對資料。套件沒有介面或執行期相依套件。模型用量套件負責比對選用的輸入，會話主機負責使用者選擇與原收據核對。需要跨程序比較時使用既有的[用量統計](prompt-cache.md#重開後比較輸入)。

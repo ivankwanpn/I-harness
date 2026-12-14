@@ -1,0 +1,179 @@
+{
+  "date": "2026-12-02",
+  "node": "24.22.3",
+  "checks": [
+    {
+      "run": "both-releases-fork-acceptance",
+      "exit": 0,
+      "passed": 33,
+      "sha256": "246fdce7aa4e7515b9d09dca93c95b7178c57715643a78ad7763fdefb2e58f25"
+    },
+    {
+      "run": "neo-final",
+      "exit": 0,
+      "passed": 15,
+      "sha256": "95c3d549c518e6ad5c24c3b208096439aea434f11b47e779cc93b2731df265b7"
+    },
+    {
+      "run": "neo-ports-v016",
+      "exit": 0,
+      "passed": 1,
+      "sha256": "eb7fb5b7c4ea39ef3e8e75d0d1508e3ba12b18575a4a0c7b165adf99bf7802bc"
+    },
+    {
+      "run": "published-payload",
+      "exit": 0,
+      "passed": 2,
+      "sha256": "156c1134c135235d359bf0ce02a9c576882b5dd6f9fcd6096d36edcdd87ef9ff"
+    }
+  ],
+  "release016": {
+    "commit": "000e266d05cc92cd40a2f82ff87726219732254e",
+    "zipSha256": "4fcf8db5d948085707dbe296daa89aa686ba9432b1ff829b4d0e5c300e3bf871",
+    "reopen": [
+      {
+        "phase": "control",
+        "store": "jsonl",
+        "kind": "root",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      },
+      {
+        "phase": "control",
+        "store": "jsonl",
+        "kind": "fork",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      },
+      {
+        "phase": "control",
+        "store": "commit-log",
+        "kind": "root",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      },
+      {
+        "phase": "control",
+        "store": "commit-log",
+        "kind": "fork",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      },
+      {
+        "phase": "candidate",
+        "store": "jsonl",
+        "kind": "root",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      },
+      {
+        "phase": "candidate",
+        "store": "jsonl",
+        "kind": "fork",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      },
+      {
+        "phase": "candidate",
+        "store": "commit-log",
+        "kind": "root",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      },
+      {
+        "phase": "candidate",
+        "store": "commit-log",
+        "kind": "fork",
+        "history": true,
+        "prompt": true,
+        "modelCalls": 1,
+        "persisted": true
+      }
+    ]
+  },
+  "shippedGatewayStreaming": [
+    {
+      "version": "0.1.16",
+      "calls": 1,
+      "promptOk": true,
+      "historyOk": true,
+      "ended": 1,
+      "sawBeforeFinish": true,
+      "firstWireMs": 7,
+      "finalSentMs": 7
+    },
+    {
+      "version": "0.1.18-rc5",
+      "calls": 1,
+      "promptOk": true,
+      "historyOk": true,
+      "ended": 1,
+      "sawBeforeFinish": true,
+      "firstWireMs": 11,
+      "finalSentMs": 11
+    }
+  ],
+  "installed": {
+    "version": "0.1.18-rc5",
+    "setupSha256": "425a7968b12162ed73ac5280350767bb91a1df9e01087559e5461eaa9533c57e",
+    "payloadId": "a5c040d84f1df52f34e0a1c4ce519d7801e52f7ff5ed3182a75471f1d2a93dbb",
+    "verifiedFiles": 7974,
+    "bytes": 762142982
+  },
+  "originalClear": {
+    "completedTurns": 94,
+    "visibleBefore": 6,
+    "visibleAfter": 0,
+    "visibleAfterProcessRestart": 0,
+    "cancellationReceiptsAfter": 6,
+    "journalEqualBeforeAfterAndRestart": true,
+    "bytes": 34316492
+  },
+  "longConversation": [
+    {
+      "implementation": "dev",
+      "initial": 96,
+      "completed": 97,
+      "newHuman": 1,
+      "newAssistant": 1,
+      "turnEnds": 1,
+      "historyPrefixEqual": true,
+      "cancelledBefore": 7,
+      "cancelledAfter": 7
+    },
+    {
+      "implementation": "package",
+      "initial": 96,
+      "completed": 97,
+      "newHuman": 1,
+      "newAssistant": 1,
+      "turnEnds": 1,
+      "historyPrefixEqual": true,
+      "cancelledBefore": 7,
+      "cancelledAfter": 7
+    }
+  ],
+  "afterClearFollowup": {
+    "initial": 98,
+    "completed": 99,
+    "admissions": 1,
+    "human": 1,
+    "assistant": 1,
+    "turnEnds": 1,
+    "cancellations": 7
+  }
+}

@@ -1,0 +1,138 @@
+{
+  "date": "2026-12-07",
+  "qualifiedSource": "cf34041f369569ec1386c91e49a3338a7cf72446",
+  "baselineSource": "a8ce6a4e80a09383fac63028043ab3c53db66121",
+  "references": "../reference-session-relations.md",
+  "independentPackages": 39,
+  "workspaceManifests": 41,
+  "violations": 0,
+  "windowsSuite": {
+    "testFiles": 195,
+    "passed": 1615,
+    "skippedPosixOnly": 3
+  },
+  "linux": {
+    "native": {
+      "testArtifactCases": 13,
+      "cacheVaultCases": 17,
+      "ranAsRoot": false
+    },
+    "installedConsumers": [
+      "session-relations",
+      "session-fork",
+      "commit-log-journal",
+      "git-workspace"
+    ]
+  },
+  "cli": {
+    "publishedBranches": 3,
+    "rootRows": 4,
+    "childRows": 2,
+    "pagedAcrossProcesses": 4,
+    "unrelatedWorkspaceFiltered": true,
+    "existingOwnerPreserved": true,
+    "originalSessionJobsTicketsAndWorktreeUnchanged": true,
+    "queryModelRequests": 0
+  },
+  "reviewOrigin": {
+    "verified": true,
+    "inspectionModelRequests": 0,
+    "rejectedCaseLabels": [
+      "wrong-result-id",
+      "wrong-tool",
+      "goal-evaluation",
+      "approval-evaluation"
+    ],
+    "manualReviewHasNoToolOrigin": true,
+    "reusedSessionIdHasNoOldReviewOrigin": true
+  },
+  "desktop": {
+    "source": "cf34041f369569ec1386c91e49a3338a7cf72446",
+    "devAndPortableEquivalent": true,
+    "rendererSha256": "8debf9a8d9c6087abaf9dfd2f8d9fb11839669d992a64e34707b4bce16206ae7",
+    "coldRequests": 0,
+    "originalsUnchanged": true,
+    "staleTargetCode": "RELATION_UNAVAILABLE",
+    "gitReview": {
+      "capturedRevision": "c20eddd760463f1e946a24fbc52e33629a7e7849",
+      "comparison": "different",
+      "currentRevision": "e686efdf89a4e1c047c4666c44aee3ee242ef4ff",
+      "field": {
+        "path": "review.txt",
+        "offset": 6,
+        "bytes": 4,
+        "totalBytes": 19,
+        "blob": "a83c7fa895d8652c747656ab4e345268b87c841e",
+        "excerptSha256": "f0443a342c5ef54783a111b51ba56c938e474c32324d90c3a60c9c8e3a37e2d9",
+        "comparison": "different"
+      }
+    }
+  },
+  "nativeReadSemantics": "No writer, prompts, new review, journal repair or ownership acquisition. The public storage reader may create a shared snapshot coordination file.",
+  "normalRequestParity": {
+    "routes": 5,
+    "modes": 3,
+    "byteIdentical": 15
+  },
+  "longConversation": {
+    "before": 367,
+    "after": 370,
+    "requests": 1,
+    "tools": 0,
+    "model": "deepseek-flash",
+    "protocolProfile": "deepseek-responses",
+    "automaticSummary": false,
+    "changedWhileDiscussing": true,
+    "usage": {
+      "input": 23174,
+      "cacheRead": 6016,
+      "cacheMiss": 17158,
+      "cacheWrite": null,
+      "output": 2004,
+      "total": 25178
+    },
+    "finalBuildOfflineReopen": {
+      "originalUnchanged": true,
+      "matchedAnswerAndMeter": true,
+      "requests": 0,
+      "modes": [
+        "dev",
+        "portable"
+      ]
+    }
+  },
+  "cacheObservation": {
+    "ordinaryRequestShapeParity": 15,
+    "selectedHistoryBytes": [
+      95410,
+      74606
+    ],
+    "selectedMessages": [
+      95,
+      72
+    ],
+    "sameSelectedSummary": true,
+    "budgetBytes": 98304,
+    "previousProviderCounters": {
+      "input": 29002,
+      "read": 28544
+    },
+    "currentProviderCounters": {
+      "input": 23174,
+      "read": 6016
+    },
+    "scope": "Synthetic whole-turn history reproduced the local boundary. Remote cache expiry, tokenization, routing and the cause of the reported hit count were not directly observed."
+  },
+  "portable": {
+    "files": 3027,
+    "bytes": 545836196,
+    "sha256": "8b28bf545f977369f78d2e0c636aa87967cf22d8bc036d262f1b3e4848431679"
+  },
+  "packageDecisionList": {
+    "originalReviewed": 81,
+    "visible": 33,
+    "missing": 16,
+    "partiallyImplementedShown": 17,
+    "priorChoicesPreserved": true
+  }
+}

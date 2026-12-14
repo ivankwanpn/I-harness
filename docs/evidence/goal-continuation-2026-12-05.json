@@ -1,0 +1,258 @@
+{
+  "source": "279b96c36ddd855bf88d09bb6c125e7ebc02efb2",
+  "platform": "Windows x64",
+  "packageManager": "pnpm 10.34.5",
+  "node": "24.22.3",
+  "electron": "44.11.5",
+  "scope": "Explicit event-driven same-session goals with host-observed progress, cost and completion evidence",
+  "acceptance": {
+    "vitest": {
+      "passed": 577,
+      "files": 97,
+      "durationSeconds": 426.52,
+      "skipped": 0
+    },
+    "workspaceBoundaries": {
+      "projects": 32,
+      "violations": 0
+    },
+    "standalone": {
+      "count": 30,
+      "node": "24.22.3",
+      "npm": "11.19.1",
+      "independentOfflineInstallAndApiProbe": true,
+      "archives": [
+        {
+          "name": "@ih-neo/approval-policy",
+          "sha256": "6a82d7cbe05ee738b656779a9a94a27e394ce5fe038b8d4cf8289ff152294966"
+        },
+        {
+          "name": "@ih-neo/automation-schedule",
+          "sha256": "f6f05be0db46ebf6c6f7b5c3798981d636952de30279bade1a7b4e0429ead490"
+        },
+        {
+          "name": "@ih-neo/commit-log-journal",
+          "sha256": "da3c8c00edb8de758de06b405189a9cbf49815459398cf31826390d994dcd2cd"
+        },
+        {
+          "name": "@ih-neo/contracts",
+          "sha256": "87be8946c9c9af5f369a189465d7ae483fbc54a5db9c400c1869c5f25e005291"
+        },
+        {
+          "name": "@ih-neo/core",
+          "sha256": "bec9609e7d2bb01b6ba5d2599460797967eb8b2853874dddda852514537dec2a"
+        },
+        {
+          "name": "@ih-neo/delegated-sessions",
+          "sha256": "9c2d8bd192036342b2d985d62d11ba1682394576e1bc0511f76f3d03101dba27"
+        },
+        {
+          "name": "@ih-neo/extension-catalog",
+          "sha256": "5c23481b1004a0b1926c21269a4608ef12621f01926b0803afb37e9bd727e77d"
+        },
+        {
+          "name": "@ih-neo/extension-market",
+          "sha256": "eff6aa0dc90ef4e272f15130e77bb6b1cceae8f45d630fb67ad61066fa808773"
+        },
+        {
+          "name": "@ih-neo/git-workspace",
+          "sha256": "4a3c2b7fe27abf43d0e80f6221737b74369de777117b78eea0e32f7920dd0fc4"
+        },
+        {
+          "name": "@ih-neo/history-context",
+          "sha256": "3ac2cfca685b06cac0be814e8237a6ca6df22abf45f6bc88deea55923bc29a2c"
+        },
+        {
+          "name": "@ih-neo/history-summary",
+          "sha256": "4fa9932edc6e7c5912dae1d93d571b1f13d6065c4868d067eeb3f0552d79cc84"
+        },
+        {
+          "name": "@ih-neo/ih-text-model",
+          "sha256": "9803012cb5aba1097b874d3e529bb1e6abc07b9b4bd48d520307ed7e2795b36b"
+        },
+        {
+          "name": "@ih-neo/language-service",
+          "sha256": "5782499f3ff8dd12093c6d81747ae9634c87eae5e5f29003d14c15638e6a4720"
+        },
+        {
+          "name": "@ih-neo/local-session",
+          "sha256": "d97f9c559bdfd4355107ff445c40bd65db365496b67a3f8fe5b5adeda65d8d74"
+        },
+        {
+          "name": "@ih-neo/mcp-client",
+          "sha256": "36dbe92eae9343629ae9d9c94a448f5d2c75c88453b84b8ffe6a1478c3b7d4e7"
+        },
+        {
+          "name": "@ih-neo/model-usage",
+          "sha256": "f5fcf7f54717c5d7af8a59bd501815d480b1cbea64a4df12c3530d20f59eb3b8"
+        },
+        {
+          "name": "@ih-neo/package-host",
+          "sha256": "34ce76c15034babc480a8cfd5fabed7046d7a1195d68168390c5735b1e12c2f7"
+        },
+        {
+          "name": "@ih-neo/project-instructions",
+          "sha256": "059f07d84817ee2f1404547a01acfbb52d288baa00769f490b5f07c001029a64"
+        },
+        {
+          "name": "@ih-neo/project-skills",
+          "sha256": "0c3496fa8eec202d160ec0cac443b3af267567dbd6c40f2af351878eb3dca893"
+        },
+        {
+          "name": "@ih-neo/proposal-verifier",
+          "sha256": "9428acf41501112c272e18758cd3ef9da13cee193b6de8e37ccdc23b51618215"
+        },
+        {
+          "name": "@ih-neo/session-fork",
+          "sha256": "3bdede4533e5d03016b83dffd982b8a2f6e3d1e0d1c16d6cb40f03a77f04829d"
+        },
+        {
+          "name": "@ih-neo/session-goal",
+          "sha256": "1a4cf8ad46383f6c3339322bc8067d0f246a90fa3dea44c7c49728803c10d509"
+        },
+        {
+          "name": "@ih-neo/session-plan",
+          "sha256": "72d2951f7ec9c90c1ede4a4e05d9c220bbd585fbca06b57eb268b8ed5d8162f1"
+        },
+        {
+          "name": "@ih-neo/session-todos",
+          "sha256": "37f27db73ff0765458a7873ce9038bbec628c12fa3e8f8385e6ef97a422158b5"
+        },
+        {
+          "name": "@ih-neo/tool-discovery",
+          "sha256": "38d15dc8077235e7ca1ba1cadc35afa1b4f7d81157a9b8d0a44a3462e37a5b4d"
+        },
+        {
+          "name": "@ih-neo/typescript-check",
+          "sha256": "1f045ed5d6950e2a4726159ddced373248d3531f9834800f4e35984664f70b91"
+        },
+        {
+          "name": "@ih-neo/usage-pricing",
+          "sha256": "36ef5c30cd486e1e544e9b4b2cbe689648b207a4fc3dc9ce35d899b4d324bdad"
+        },
+        {
+          "name": "@ih-neo/user-questions",
+          "sha256": "31942bda02fc283e216a330f53a2996115bab449c1dd6a70410edf20d5c71376"
+        },
+        {
+          "name": "@ih-neo/workspace-memory",
+          "sha256": "31f4241b56621288107cb4f98a08e1958a300344e170624c6d5fabbd50afc5b6"
+        },
+        {
+          "name": "@ih-neo/workspace-tools",
+          "sha256": "7ad9b7222b2da3d5e53b84144dbb212d8a9ea7d1e00cf9ea2b7f010f55fc11a3"
+        }
+      ]
+    },
+    "typecheck": {
+      "nativeTsc": true,
+      "projectFiles": 76,
+      "devVerdict": "passed",
+      "portableVerdict": "passed",
+      "typesAndDependencies": {
+        "fileCount": 200,
+        "sha256": "19bcc46d3230ea992ea632fbccce6f147f85294f916e50122f06e14fc9bb6575"
+      }
+    },
+    "desktop": {
+      "sameSource": {
+        "commit": "279b96c36ddd855bf88d09bb6c125e7ebc02efb2",
+        "dirty": false
+      },
+      "productBytes": 544859833,
+      "productFiles": 3009,
+      "payloadSha256": "76f3346638cdd1a1872cd234a541c4eeec4cadf0f637e6e10a10da1865681dc8",
+      "identicalRendererFiles": {
+        "index.html": "dccc45ae74e8780164b1d0903823265791803a2fc3c31bc69932eb5025d94c68",
+        "workbench.js": "72ca36d9f772e75d36a4010ff9af3d770dc35ff20441c7f46a9ad3fe43ffc5d0",
+        "workbench.css": "d6f965f2352919e2b55269a94d6009679f36082e7666d8db040d35ed1e5d24e2",
+        "retained.css": "c90ccf87dd09088f1e26a808641cf29637da3e9bc9b53a7dc0ba30056d3d705c",
+        "Inter.ttf": "0be2399ea925f1f83ff974764761da9860ec50742ed29a5d4c1ffd0c5c7ac3a8",
+        "source.json": "9d8e0648f014f810b93d80c246e05711d7f76d7b8cc656aa1c83a23fb94bf75c"
+      },
+      "goalRounds": 2,
+      "ordinaryInputBeforeSecondGoal": true,
+      "wireCalls": 8,
+      "goalOnlyAttempts": 7,
+      "goalTokens": 1834,
+      "originLabelsAfterReload": 2,
+      "secondVerifierCalls": 1,
+      "noColdReloadDispatch": true
+    },
+    "cli": {
+      "phase": "complete",
+      "rounds": 1,
+      "usage": {
+        "knownTokens": 190,
+        "attempts": 2,
+        "partial": 0,
+        "missing": 0,
+        "complete": true
+      },
+      "nativeCalls": 2,
+      "replayedCreate": true,
+      "replayedRunOffline": true,
+      "proofActor": "host"
+    },
+    "regressions": {
+      "productiveRounds": 12,
+      "noNewEvidenceRoundsBeforeHold": 3,
+      "childSpendingStoppedBeforeDispatch": true,
+      "lateCompletionCannotOverridePause": true,
+      "olderGitRevisionReceiptsRejected": true,
+      "duplicateCliOwnerFenced": true,
+      "crossProcessPause": true,
+      "abruptOwnerDeathDoesNotResend": true,
+      "committedDomainProofRecoveredWithLastRunRecordMissing": true,
+      "delegatedChildDataSharingKeepsExplicitToolApproval": true
+    },
+    "privateConversation": {
+      "provider": "deepseek-responses",
+      "model": "deepseek-flash",
+      "synthetic": false,
+      "sourceRecords": 315,
+      "afterGoal": 333,
+      "afterDiscussion": 336,
+      "sourceBytesUnchanged": true,
+      "ordinaryMessageAnsweredAfterBudgetStop": true,
+      "ordinaryReplyUsedTools": 0,
+      "goalMeterUnchangedByOrdinaryMessage": true,
+      "openedSourceFile": true,
+      "completedUserFacingGoalAnswers": 1,
+      "finalGoalState": "budget-exhausted",
+      "independentVerifierRequestedMoreEvidence": true,
+      "automaticRounds": 2,
+      "paidAttempts": 7,
+      "explicitQaBudget": 180000,
+      "input": 184731,
+      "cacheRead": 149504,
+      "cacheMiss": 35227,
+      "output": 5339,
+      "total": 190070,
+      "cacheHitShareOfObservedInput": 0.8093065051344929,
+      "usageMissing": 0,
+      "reloadDidNotRestart": true
+    }
+  },
+  "references": [
+    {
+      "repo": "zai-org/ZCode",
+      "commit": "a4b4445141eb7d3b3e99eada9292775383bfc44e"
+    },
+    {
+      "repo": "anomalyco/opencode",
+      "commit": "6428330d6a7a39a992c96de325d4fde98adb9329"
+    },
+    {
+      "repo": "deepseek-ai/deepseek-harness",
+      "commit": "841f76d3c51966375ebed9b25512ebce4ac02079"
+    }
+  ],
+  "limits": [
+    "No unrestricted machine-wide executor is enabled by these goal controls.",
+    "The verifier is a model. Operators can inspect the cited original evidence.",
+    "An input already on the wire can overshoot an explicitly supplied token budget. Unknown observations prevent another metered dispatch.",
+    "The private long-session goal did not complete. Its verifier requested further source evidence and it stopped at the trial budget. The subsequent human discussion kept the same route and did not reactivate the goal.",
+    "No installer was run and no remote release was created."
+  ]
+}
