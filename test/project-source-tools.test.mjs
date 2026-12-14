@@ -10,10 +10,11 @@ import {
   findFilesTool,
   searchContent,
   searchTextTool,
+  workspaceEditTools,
   workspaceReadTool,
   workspaceSearchSource,
 } from '@ih-neo/workspace-tools'
-import { projectSourceTools } from '../packages/local-session/src/project-source-tools.mjs'
+import { projectSourceTools, sourceApproval } from '../packages/local-session/src/project-source-tools.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const owner = hash('primary')
@@ -88,10 +89,11 @@ async function repository(key) {
   }
 }
 
-async function session(sources) {
+async function session(sources, main) {
   const live = new Map(sources.map((r) => [r.id, r]))
   const template = sources.find((r) => r.proposal)
   const header = {
+    ...(main && { workspaceEdits: true, directoryId: main.directoryId }),
     projectSources: {
       version: 1,
       owner,
@@ -137,9 +139,10 @@ async function session(sources) {
     ),
   )
   const primary = [
-    ...(template ? template.proposal.tools(true) : [await workspaceReadTool(sources[0].workspace)]),
+    ...(template ? template.proposal.tools(true) : [await workspaceReadTool((main ?? sources[0]).workspace)]),
     findFilesTool(vi.fn()),
     searchTextTool(vi.fn()),
+    ...(main ? workspaceEditTools(main.workspace, main.identity) : []),
   ]
   const primaryCall = vi.fn(() => {
     throw Error('Called the primary executor')
@@ -154,7 +157,9 @@ async function session(sources) {
       expect(result.errorCode, result.content).toBeUndefined()
       return JSON.parse(result.content)
     }
-    return { tools, get, run, read }
+    const approval = (name, args, effect = 'write') =>
+      sourceApproval(tools, roots, header, { name, argumentsJson: JSON.stringify(args) }, effect)
+    return { tools, get, run, read, approval }
   }
   return { live, header, roots, search, primary, primaryCall, mount }
 }
@@ -243,6 +248,171 @@ it('checks membership and directory identity at dispatch and hides private resol
   expect((await read('read_source_file', { ...args, sourceId: b.id })).content).toBe(text)
   const signal = AbortSignal.abort(Error('cancelled'))
   await expect(run('read_source_file', args, { ...context(), signal })).rejects.toBe(signal.reason)
+})
+
+const createWorkspace = 'create_source_workspace_file'
+const editWorkspace = 'edit_source_workspace_file'
+
+it('creates and edits only in the selected source workspace and returns reusable version pins', async () => {
+  const main = await folder('primary'),
+    a = await folder('left'),
+    b = await folder('right')
+  const { mount, primaryCall } = await session([a, b], main)
+  const { tools, read, run, approval } = await mount(true)
+  const writes = tools.filter((t) => t.effect === 'write')
+  expect(writes.map((t) => t.definition.name)).toEqual([createWorkspace, editWorkspace])
+  for (const tool of writes) {
+    expect(tool).toMatchObject({ confirmEachCall: true, requiresLiveAdmission: true })
+    expect(tool.definition.inputSchema.required).toContain('sourceId')
+  }
+  const ctx = { ...context(), liveAdmission: true }
+  const list = await read('list_project_sources', {}, ctx)
+  expect(list.sources).toEqual(
+    [a, b].map(({ id, name }) => ({ id, name, source: 'workspace', writable: true })),
+  )
+  const source = { id: a.id, name: a.name, workspace: a.workspace, proposalRef: null }
+  const file = { sourceId: a.id, path: 'same.txt' }
+  expect(await approval('read_source_file', file, 'read')).toEqual(source)
+  const first = await read('read_source_file', file)
+  const other = await read('read_source_file', { ...file, sourceId: b.id })
+  const change = { ...file, version: first.version, oldText: 'shared line', newText: 'edited' }
+  for (const wrong of [
+    { ...change, version: other.version },
+    { ...change, version: hash('unscoped') },
+    { ...change, path: 'other.txt' },
+  ]) {
+    expect(await approval(editWorkspace, wrong)).toBeNull()
+    expect((await run(editWorkspace, wrong, ctx)).errorCode).toBe('STALE_PROJECT_SOURCE')
+  }
+  expect(await approval(editWorkspace, change)).toEqual({ ...source, workspaceEdits: true })
+  const edited = await read(editWorkspace, change, ctx)
+  expect(edited).toMatchObject({ ...file, source: 'workspace', sourceName: a.name })
+  expect((await read('read_source_file', { ...file, version: edited.version })).content).toBe(
+    'edited\nshared again\n',
+  )
+  expect((await run(editWorkspace, change, ctx)).errorCode).toBe('FILE_CHANGED')
+
+  const create = { sourceId: a.id, path: 'new.txt', content: 'created' }
+  expect(await approval(createWorkspace, create)).toEqual({ ...source, workspaceEdits: true })
+  const created = await read(createWorkspace, create, ctx)
+  expect(created).toMatchObject({ source: 'workspace', sourceId: a.id, path: create.path })
+  const reopened = await mount(true)
+  const page = await reopened.read('read_source_file', {
+    sourceId: a.id,
+    path: create.path,
+    version: created.version,
+  })
+  expect(page.content).toBe(create.content)
+  for (const root of [main, b]) {
+    expect(await readFile(join(root.workspace, file.path), 'utf8')).toBe(text)
+    await expect(stat(join(root.workspace, create.path))).rejects.toMatchObject({ code: 'ENOENT' })
+  }
+  expect(primaryCall).not.toHaveBeenCalled()
+})
+
+it('limits source workspace writes to live, confirmed native tools of new ordinary sessions', async () => {
+  const main = await folder('primary'),
+    a = await folder('source')
+  const { header, primary, mount } = await session([a], main)
+  const args = { sourceId: a.id, path: 'blocked.txt', content: 'denied' }
+  const active = await mount(true)
+  for (const cold of [context(), { ...context(), liveAdmission: false }]) {
+    expect((await active.read('list_project_sources', {}, cold)).sources[0].writable).toBe(false)
+    expect((await active.run(createWorkspace, args, cold)).errorCode).toBe('PROJECT_SOURCE_READ_ONLY')
+  }
+  expect(await active.approval('create_workspace_file', args)).toBeUndefined()
+  expect(await active.approval('custom_' + createWorkspace, args)).toBeUndefined()
+  expect(await active.approval(createWorkspace, args, 'read')).toBeUndefined()
+  async function restricted(writable) {
+    const { tools, read } = await mount(writable)
+    expect(tools.every((tool) => tool.effect === 'read')).toBe(true)
+    const list = await read('list_project_sources', {}, { ...context(), liveAdmission: true })
+    expect(list.sources[0].writable).toBe(false)
+  }
+  for (const writable of [false, 'true']) await restricted(writable)
+  for (const patch of [
+    { workspaceEdits: undefined },
+    { workspaceEdits: 'true' },
+    { proposal: {} },
+    { preset: {} },
+  ]) {
+    Object.assign(header, patch)
+    await restricted(true)
+    expect(await active.approval(createWorkspace, args)).toBeNull()
+    Object.assign(header, { workspaceEdits: true, proposal: undefined, preset: undefined })
+  }
+  const [create, edit] = primary.splice(-2)
+  primary.push(
+    { ...create, definition: { ...create.definition, name: 'custom_create_workspace_file' } },
+    { ...create, confirmEachCall: false },
+    { ...edit, requiresLiveAdmission: false },
+    { ...edit, effect: 'read' },
+  )
+  await restricted(true)
+  await expect(stat(join(a.workspace, args.path))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('rejects source workspace substitutions at approval and again at dispatch', async () => {
+  const a = await folder('granted'),
+    b = await folder('unrelated')
+  const { live, mount } = await session([a], await folder('primary'))
+  const { approval, run } = await mount(true)
+  const args = { sourceId: a.id, path: 'new.txt', content: 'blocked' }
+  const ctx = { ...context(), liveAdmission: true }
+  expect(await approval(createWorkspace, args)).toMatchObject({ workspaceEdits: true })
+  live.set(b.id, b)
+  expect(await approval(createWorkspace, { ...args, sourceId: b.id })).toBeNull()
+  for (const replacement of [
+    b,
+    { ...b, id: a.id },
+    { ...b, id: a.id, directoryId: a.directoryId },
+    { ...a, workspace: '.' },
+    { ...a, proposal: {} },
+  ]) {
+    live.set(a.id, replacement)
+    expect(await approval(createWorkspace, args)).toBeNull()
+    expect((await run(createWorkspace, args, ctx)).errorCode).toBe('PROJECT_SOURCE_UNAVAILABLE')
+  }
+  live.set(a.id, a)
+  for (const path of ['../new.txt', join(b.workspace, args.path)]) {
+    const outside = { ...args, path }
+    expect(await approval(createWorkspace, outside)).toBeNull()
+    expect((await run(createWorkspace, outside, ctx)).errorCode).toBe('WORKSPACE_PATH_DENIED')
+  }
+  for (const root of [a, b])
+    await expect(stat(join(root.workspace, args.path))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('keeps proposal approvals distinct from source workspace permissions', async () => {
+  const bound = await folder('proposal'),
+    plain = await folder('plain')
+  bound.binding = {
+    kind: 'git-proposal-v1',
+    base: 'a'.repeat(40),
+    repositoryId: hash('repository'),
+    ref: 'refs/ih-neo/proposals/' + randomUUID(),
+  }
+  bound.proposal = {
+    tools: () => [
+      { effect: 'write', definition: { name: 'create_file', inputSchema: { type: 'object', properties: {} } } },
+    ],
+  }
+  const { mount } = await session([bound, plain], await folder('primary'))
+  const { get, read, approval } = await mount(true)
+  expect(get(createWorkspace)).toBeUndefined()
+  expect(get(editWorkspace)).toBeUndefined()
+  const list = await read('list_project_sources', {}, { ...context(), liveAdmission: true })
+  expect(list.sources.map((s) => [s.source, s.writable])).toEqual([
+    ['proposal', true],
+    ['workspace', false],
+  ])
+  expect(await approval('create_source_file', { sourceId: plain.id })).toBeNull()
+  expect(await approval('create_source_file', { sourceId: bound.id })).toEqual({
+    id: bound.id,
+    name: bound.name,
+    workspace: bound.workspace,
+    proposalRef: bound.binding.ref,
+  })
 })
 
 it('isolates identical commits and writes only through the selected proposal', async () => {
@@ -344,18 +514,7 @@ it('isolates identical commits and writes only through the selected proposal', a
   expect(primaryCall).not.toHaveBeenCalled()
 }, 60000)
 
-it('asks for the exact source write and rechecks a grant removed during approval', async () => {
-  const a = await repository('approval')
-  const { live, roots, mount } = await session([a])
-  const { tools, read } = await mount(true)
-  const { revision } = await read('list_source_directory', { sourceId: a.id })
-  roots.resolve.mockClear()
-  const args = { sourceId: a.id, revision, path: 'new.txt', content: 'proposal' }
-  const calls = ['denied', 'revoked'].map((id) => ({
-    id,
-    name: 'create_source_file',
-    argumentsJson: JSON.stringify(args),
-  }))
+async function approvalResults(tools, calls, requestApproval) {
   const facts = []
   const journal = {
     sessionId: 'approval',
@@ -371,25 +530,62 @@ it('asks for the exact source write and rechecks a grant removed during approval
   const model = {
     generate: async ({ step, start }) => (step === start ? { type: 'tools', calls } : { type: 'end' }),
   }
-  const decisions = []
-  const chat = await openTextSession(journal, model, {
-    tools,
-    async requestApproval(call, _ctx, effect) {
-      decisions.push({ call, effect })
-      if (call.id === 'denied') return 'deny'
-      live.delete(a.id)
-      return 'allow'
-    },
-  })
+  const chat = await openTextSession(journal, model, { tools, requestApproval })
   onTestFinished(() => chat.close())
-  await chat.submit('request', 'Create a proposal file.', { approval: 'ask-changes' })
+  await chat.submit('request', 'Create a file.', { approval: 'ask-changes' })
   expect((await chat.settled('request')).status).toBe('completed')
+  return facts.filter((f) => f.type === 'tool/result').map((f) => f.errorCode)
+}
+
+it('confirms each source workspace write and rechecks a revocation during approval', async () => {
+  const a = await folder('approval')
+  const { live, roots, header, mount } = await session([a], await folder('primary'))
+  const { tools, read } = await mount(true)
+  const args = { sourceId: a.id, path: 'new.txt', content: 'blocked' }
+  const calls = ['denied', 'revoked', 'retry'].map((id) => ({
+    id,
+    name: createWorkspace,
+    argumentsJson: JSON.stringify(args),
+  }))
+  const decisions = []
+  const results = await approvalResults(tools, calls, async (call, ctx, effect, info) => {
+    const source = await sourceApproval(tools, roots, header, call, effect)
+    if (!source) return 'deny'
+    decisions.push({ id: call.id, source: source.id, live: ctx.liveAdmission, confirm: info.confirmEachCall })
+    if (call.id === 'denied') return 'deny'
+    live.delete(a.id)
+    return 'allow'
+  })
+  expect(decisions).toEqual(
+    ['denied', 'revoked'].map((id) => ({ id, source: a.id, live: true, confirm: true })),
+  )
+  expect(results).toEqual(['TOOL_APPROVAL_DENIED', 'PROJECT_SOURCE_UNAVAILABLE', 'TOOL_APPROVAL_DENIED'])
+  expect(await read('list_project_sources', {})).toEqual({ sources: [] })
+  await expect(stat(join(a.workspace, args.path))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('asks for the exact source write and rechecks a grant removed during approval', async () => {
+  const a = await repository('approval')
+  const { live, roots, mount } = await session([a])
+  const { tools, read } = await mount(true)
+  const { revision } = await read('list_source_directory', { sourceId: a.id })
+  roots.resolve.mockClear()
+  const args = { sourceId: a.id, revision, path: 'new.txt', content: 'proposal' }
+  const calls = ['denied', 'revoked'].map((id) => ({
+    id,
+    name: 'create_source_file',
+    argumentsJson: JSON.stringify(args),
+  }))
+  const decisions = []
+  const results = await approvalResults(tools, calls, async (call, _ctx, effect) => {
+    decisions.push({ call, effect })
+    if (call.id === 'denied') return 'deny'
+    live.delete(a.id)
+    return 'allow'
+  })
   expect(decisions).toEqual(calls.map((call) => ({ call, effect: 'write' })))
   expect(roots.resolve).toHaveBeenCalledTimes(1)
-  expect(facts.filter((f) => f.type === 'tool/result').map((f) => f.errorCode)).toEqual([
-    'TOOL_APPROVAL_DENIED',
-    'PROJECT_SOURCE_UNAVAILABLE',
-  ])
+  expect(results).toEqual(['TOOL_APPROVAL_DENIED', 'PROJECT_SOURCE_UNAVAILABLE'])
   expect((await a.proposal.status()).revision).toBe(a.binding.base)
   await a.unchanged()
 }, 30000)

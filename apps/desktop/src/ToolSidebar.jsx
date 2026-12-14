@@ -933,6 +933,7 @@ export function ToolSidebar({
           {current === 'changes' && (
             <ReviewPanel
               bridge={bridge}
+              openTerminal={() => launch('terminal', current)}
               workspace={workspace}
               view={view}
               modeBusy={modeBusy}

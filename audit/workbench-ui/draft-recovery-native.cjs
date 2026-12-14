@@ -116,12 +116,27 @@ async function verify(win) {
   await reload()
   await expected(aside, '送出旁問')
   assert.equal(packets.length, 1)
+  const sessionId = 'draft-ui'
+  const selected = 'document.querySelector(".neo-nav-sessions [aria-current=page]")?.dataset.sessionId'
+  await poll(async () => (await ui(selected)) === sessionId, 'original session after reload')
   await click('document.querySelector(".neo-nav-new")')
-  await click('document.querySelector(".neo-picker-option")')
   await poll(
-    () => ui(input + '?.value===""&&' + primary + '?.ariaLabel==="送出訊息"'),
-    'blank second session',
+    () => ui(`(() => {
+      const id = ${selected}
+      const editor = ${input}
+      return id && id !== ${JSON.stringify(sessionId)} && !!document.querySelector('.neo-empty-title')
+        && !document.querySelector('.neo-picker, [aria-modal=true]')
+        && editor?.offsetWidth && !editor.disabled && editor === document.activeElement
+        && editor.value === '' && ${primary}?.ariaLabel === '送出訊息'
+    })()`),
+    'focused blank second session',
   )
+  assert.equal(
+    await ui(`window.neo.request('review', {sessionId: ${selected}, statistics: true}).then(r => r.source)`),
+    'index',
+    'New chat uses the workspace index',
+  )
+  assert.equal(packets.length, 1)
   const b = await sendAndHold(second)
   await command('steer')
   await fill(steer)
@@ -290,7 +305,6 @@ async function verify(win) {
   assert.equal(packets.length, 7)
   // Exercise the native persistence boundary with a synthetic, isolated session.
   await click('document.querySelector("[aria-label=收合右側欄]")')
-  const sessionId = 'draft-ui'
   const { sessionScope } = await ui('window.neo.request("bootstrap")')
   const draftKey = JSON.stringify(['neo-workspace', sessionScope, 'draft', sessionId])
   const saved = () => ui('JSON.parse(localStorage.getItem(' + JSON.stringify(draftKey) + '))')

@@ -280,9 +280,9 @@
   "所選路由未宣告可用的思考強度": ["所选路由未声明可用的推理强度", "The selected route doesn’t list any supported reasoning effort levels"],
   "目前沒有進行中的回合": ["目前没有进行中的回合", "No active turn"],
   "收合工具面板": ["收起工具面板", "Collapse tools panel"],
-  "關閉新增對話": ["关闭新建对话窗口", "Close the new conversation dialog"],
-  "唯讀對話": ["只读对话", "Read-only conversation"],
-  "閱讀和討論工作區中的檔案。": ["阅读和讨论工作区中的文件。", "Read and discuss files in the workspace."],
-  "建立 Git 提案對話": ["创建 Git 提案对话", "Start a Git proposal conversation"],
-  "從目前 Git HEAD 建立獨立提案，修改會保留在提案中。": ["基于当前 Git HEAD 创建独立提案，更改将保留在提案中。", "Create a separate proposal from the current Git HEAD. Changes stay in the proposal."]
+  "允許在工作區建立檔案嗎？": ["允许在工作区创建文件吗？", "Allow creating a file in the workspace?"],
+  "允許直接修改工作區檔案嗎？": ["允许直接修改工作区文件吗？", "Allow editing a file in the workspace?"],
+  "這次操作會直接寫入工作區。既有檔案的內容如有變動，修改將會停止。": ["这次操作会直接写入工作区。如果已有文件的内容发生变化，修改将会停止。", "This writes directly to the workspace. If the file has changed since it was read, the edit will stop."],
+  "寫入前詢問": ["写入前询问", "Ask before writing"],
+  "核准後直接寫入工作區": ["批准后直接写入工作区", "Write directly to the workspace after approval"]
 }

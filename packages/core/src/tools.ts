@@ -206,7 +206,7 @@ export class SessionTools {
       }
       const schema = JSON.parse(JSON.stringify(inputSchema))
       freezeSchema(schema)
-      if (requiredApprovalPolicy !== undefined) this.hasPolicyRequirements = true
+      if (requiredApprovalPolicy !== undefined || tool.confirmEachCall) this.hasPolicyRequirements = true
       definitions.push(Object.freeze({ name, description, inputSchema: schema }))
       this.handlers.set(name, {
         run: tool.execute.bind(tool),
@@ -226,11 +226,13 @@ export class SessionTools {
     restrictConfirmed = false,
   ): readonly ToolDefinition[] {
     const available = liveAdmission ? this.definitions : this.coldDefinitions
-    if (!restrictConfirmed && !this.hasPolicyRequirements) return available
+    if (!this.hasPolicyRequirements) return available
+    // Match the dispatch check on a fresh scoped turn as well as after a policy change.
+    const excludeConfirmed = restrictConfirmed || policy === 'scoped'
     return Object.freeze(
       available.filter((d) => {
         const { confirm, requiredApprovalPolicy } = this.handlers.get(d.name)!
-        if (restrictConfirmed && confirm) return false
+        if (excludeConfirmed && confirm) return false
         return requiredApprovalPolicy === undefined || requiredApprovalPolicy === policy
       }),
     )

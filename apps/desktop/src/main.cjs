@@ -211,6 +211,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
   const home = key === homeKey
   const channel = randomUUID()
   let instance, browsers
+  const unwritten = new Set()
   const send = (msg, callback) => worker.send({ ...msg, channel }, callback)
   const text = (key) => nativeLabels[language]?.[key] ?? key
   let revealSequence = 0,
@@ -1017,6 +1018,8 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         if (kind === 'open' && revision === viewRevision) {
           if (router.isActive(instance)) {
             instance.selectedId = value.sessionId
+            if (value.birth) unwritten.delete(value.sessionId)
+            else unwritten.add(value.sessionId)
             browsers?.select(value.sessionId)
           }
         }
@@ -1068,7 +1071,9 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         if (!home) await verifiedFolder(folder, { directoryId, path: folder })
       },
       online: () => online && !stopped && !closing && !quitting,
-      enter() {
+      hasDraftOrigin: (id) => unwritten.has(id),
+      enter(create) {
+        if (create) pendingReveal = undefined
         void rpc('workspace/activated', {}).catch(() => {})
       },
       settingsChanged(type) {

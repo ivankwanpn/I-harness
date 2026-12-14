@@ -142,6 +142,30 @@ const diff = () => find('pre')?.textContent
 const button = (label) =>
   [...document.querySelectorAll('button')].find((el) => (el.ariaLabel ?? el.textContent.trim()) === label)
 const apply = '套用到工作區…'
+it('inspects live Git status and unstaged content without opening a proposal or changing the index', async () => {
+  const current = { sessionId, workspaceEdits: true, records: [], fileSourceKind: 'workspace' }
+  const f = await mount(
+    {
+      review: ({ gitView }) =>
+        gitView
+          ? { text: gitView === 'status' ? '## main\n M live.txt' : '+live work' }
+          : { source: 'index', files: [] },
+    },
+    current,
+  )
+  expect(diff()).toContain(' M live.txt')
+  await click('未暫存')
+  expect(diff()).toBe('+live work')
+  await click('已暫存')
+  expect(document.body.textContent).toContain('目前沒有已暫存的檔案')
+  expect(f.sent('review')).toEqual([
+    { sessionId, gitView: 'status' },
+    { sessionId, gitView: 'unstaged' },
+    { sessionId },
+  ])
+  expect(f.sent('delivery/receipt')).toEqual([])
+})
+
 async function click(target) {
   const el = typeof target === 'string' ? button(target) : target
   expect(el?.disabled, typeof target === 'string' ? target : 'Clickable file').toBe(false)

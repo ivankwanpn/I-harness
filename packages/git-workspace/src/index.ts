@@ -477,6 +477,79 @@ async function repository(workspace: string) {
 }
 type Repository = Awaited<ReturnType<typeof repository>>
 export type ProposalCommand = Repository['command']
+
+/** Queries shared by the workspace review panel and the optional model tool. */
+export async function readGitChanges(
+  workspace: string,
+  assertWorkspace: () => Promise<void>,
+  args: Args,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  const view = args.view
+  if (view !== 'status' && view !== 'unstaged' && view !== 'staged') return invalid()
+  const target = args.path === undefined ? [] : [gitPath(args.path)]
+  await assertWorkspace()
+  const repo = await repository(workspace)
+  const options =
+    view === 'status'
+      ? ['status', '--porcelain=v1', '--branch', '--untracked-files=normal']
+      : [
+          'diff',
+          '--no-ext-diff',
+          '--no-textconv',
+          '--no-color',
+          '--no-renames',
+          ...(view === 'staged' ? ['--cached'] : []),
+        ]
+  const output = await repo.command([...options, '--ignore-submodules=all', '--', ...target], {
+    signal,
+    maximum: 64 * 1024,
+  })
+  await assertWorkspace()
+  return { view, text: output.toString('utf8') }
+}
+
+/** Read the selected directory on demand. No repository is opened when the tool is registered. */
+export function gitChangesTool(workspace: string, assertWorkspace: () => Promise<void>): SessionTool {
+  return {
+    effect: 'read',
+    requiresLiveAdmission: true,
+    definition: {
+      name: 'read_git_changes',
+      description:
+        'Optionally inspect Git status (short format with branch), unstaged diff or staged diff. Limit output to one workspace-relative path if needed. Untracked files appear in status, not in diffs.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['view'],
+        properties: {
+          view: { type: 'string', enum: ['status', 'unstaged', 'staged'] },
+          path: { type: 'string' },
+        },
+      },
+    },
+    async execute(args, { signal }) {
+      signal.throwIfAborted()
+      try {
+        keys(args, ['view', 'path'])
+        return result(await readGitChanges(workspace, assertWorkspace, args, signal))
+      } catch (error) {
+        signal.throwIfAborted()
+        if (error instanceof Refusal) {
+          if (['GIT_UNAVAILABLE', 'GIT_ROOT_REQUIRED', 'GIT_REPOSITORY_REQUIRED'].includes(error.code))
+            return result({ available: false, reason: error.code })
+          return { errorCode: error.code, content: error.publicMessage }
+        }
+        return {
+          errorCode: 'GIT_READ_FAILED',
+          content: 'Could not read Git changes in the selected workspace.',
+        }
+      }
+    },
+  }
+}
+
 async function baseCommit(repo: Repository, signal?: AbortSignal) {
   try {
     return line(await repo.command(['rev-parse', '--quiet', '--verify', 'HEAD^{commit}'], { signal }))
@@ -608,7 +681,8 @@ async function reviewChanges(
 
 const reviewMode = /^(?:000000|100644|100755|120000|160000)$/
 const invalidHeader = () => new Refusal('REVIEW_INVALID', '無法核對 Git 檔案模式、物件與狀態。')
-const reviewPathTooLong = () => new Refusal('REVIEW_PATH_TOO_LONG', '檔案路徑超出 Git 單檔檢閱的參數長度限制。')
+const reviewPathTooLong = () =>
+  new Refusal('REVIEW_PATH_TOO_LONG', '檔案路徑超出 Git 單檔檢閱的參數長度限制。')
 
 // With --no-renames, each side is a full object ID or an absent entry (zero mode and zero ID).
 function reviewHeader(header: string, source: 'index' | 'proposal', width: number) {

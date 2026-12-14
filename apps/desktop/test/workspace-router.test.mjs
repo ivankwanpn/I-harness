@@ -68,6 +68,20 @@ async function desktop(start = 'A') {
   return { router, a, b, neo, ipc, initial, port: neo.forWorkspace(initial.visit), changes }
 }
 
+it.each([0, 1])('checks a known custom draft against a catalog with %i unavailable entries', async (count) => {
+  const { port, b, changes } = await desktop()
+  const draft = { folderId: 'B', sessionId: 'review', draft: true }
+  b.hasDraftOrigin = (id) => id === 'review'
+  b.catalog = ok({ sessions: [], unavailable: count })
+  if (count) {
+    await expect(port.request('navigation/open', draft)).rejects.toMatchObject(unavailable)
+    expect(changes).toEqual([])
+  } else {
+    await expect(port.request('navigation/open', draft)).resolves.toEqual({ opened: true })
+    expect(changes[0].sessionId).toBe('review')
+  }
+})
+
 it('only restores an unwritten starting chat when chosen explicitly as a draft', async () => {
   const { port, b, changes } = await desktop()
   b.catalog = ok({ sessions: [], unavailable: 0 })

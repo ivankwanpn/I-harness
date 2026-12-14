@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict')
 const { execFile } = require('node:child_process')
 const { hash } = require('node:crypto')
+const { once } = require('node:events')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { setTimeout: pause } = require('node:timers/promises')
@@ -117,22 +118,32 @@ async function acceptance(win, f, gitRaw, before, phase) {
     await fill('input[aria-label="篩選檔案"]', file)
     await tap('[role="treeitem"][data-path=' + JSON.stringify(file) + ']')
   }
-  const createConversation = async (label) => {
-    await tap('button[aria-label="新增會話"]')
+  const selectProposalFixture = async () => {
+    // A legacy proposal is created outside the UI. Reload the catalog, then select its exact row.
+    const { sessionId } = await ui(() => window.neo.request('create', { mode: 'proposal' }))
+    assert.notEqual(sessionId, f.sessionId)
+    const loaded = once(win.webContents, 'did-finish-load', { signal: AbortSignal.timeout(25000) })
+    win.webContents.reload()
+    await loaded
+    await ready()
+    if (await ui(() => !!document.querySelector('.navigation-home[aria-expanded=false]')))
+      await tap('.navigation-home')
+    const row = '.neo-sidebar .neo-nav-sessions button[data-session-id=' + JSON.stringify(sessionId) + ']'
+    await tap(row)
     await seen(
       () =>
-        ui((label) => {
-          const button = [...document.querySelectorAll('button.neo-picker-option')].find(
-            (button) => !button.disabled && button.querySelector('strong')?.textContent === label,
-          )
-          if (!button) return false
-          button.click()
-          return true
-        }, label),
-      label,
+        ui(
+          (row) =>
+            !!document.querySelector(row + '[aria-current=page]') &&
+            !!document.querySelector('.neo-empty-title') &&
+            !document.querySelector('.neo-picker, [aria-modal=true]') &&
+            document.querySelector('.session-composer textarea:enabled')?.value === '',
+          row,
+        ),
+      'selected legacy proposal',
     )
-    await seen(() => ui(() => !document.querySelector('button.neo-picker-option')), 'conversation created')
     await ready()
+    return sessionId
   }
   const confirm = rename + ' .neo-rename-confirm'
   const observe = () => tap(confirm + ' button', '核對套用結果')
@@ -153,7 +164,7 @@ async function acceptance(win, f, gitRaw, before, phase) {
   assert.match(win.webContents.getURL(), /^file:.*\/build\/index\.html$/)
 
   phase('select and preview rename')
-  await createConversation('建立 Git 提案對話')
+  const proposalSession = await selectProposalFixture()
   await openFile(f.declaration)
   await contains(code, f.oldName)
   const declaration = await file()
@@ -337,7 +348,29 @@ async function acceptance(win, f, gitRaw, before, phase) {
   assert.deepEqual(await snapshot(f, git), before)
 
   phase('read-only session reflects an external atomic save')
-  await createConversation('唯讀對話')
+  await tap('button[aria-label="新增會話"]')
+  await seen(
+    () =>
+      ui((initial, proposal) => {
+        const id = document.querySelector('.neo-nav-sessions [aria-current=page]')?.dataset.sessionId
+        const editor = document.querySelector('.session-composer textarea:enabled')
+        return (
+          id && id !== initial && id !== proposal &&
+          !!document.querySelector('.neo-empty-title') &&
+          !document.querySelector('.neo-picker, [aria-modal=true]') &&
+          editor?.offsetWidth && editor === document.activeElement && editor.value === ''
+        )
+      }, f.sessionId, proposalSession),
+    'focused new workspace conversation',
+  )
+  await ready()
+  await tap('button[aria-label="工作台工具"]')
+  await tap('.neo-tools-menu [role="menuitem"]', '檢閱')
+  await contains('.neo-git-status', 'staged-note.txt')
+  await tap('.neo-git-views button', '已暫存')
+  await contains('.neo-review .neo-file-tree', 'staged-note.txt')
+  assert.equal(await ui(() => !!document.querySelector('.neo-new-proposal')), false)
+  assert.ok(!(await text('.neo-review')).includes('建立 Git 提案對話'))
   await openFile(f.live)
   await contains(code, f.liveBefore)
   const liveBefore = await file()

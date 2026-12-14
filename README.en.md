@@ -2,7 +2,11 @@
 
 [繁體中文](README.md) · [Download for Windows x64](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-Setup-0.2.0.exe) · [Release notes](https://github.com/ivankwanpn/I-harness/releases/tag/v0.2.0) · [Build from source](docs/build.md)
 
-I-Harness is an open-source desktop coding agent. Start with a question about a local project, ask the agent to make a change in a separate Git proposal, and review the diff alongside the conversation. You choose which files to apply to your working tree.
+I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
+
+> **In development**
+>
+> Every new chat in the desktop development build is a regular chat. The approval mode controls how the agent reads and writes files in your local workspace. The [v0.2.0 release](docs/releases/v0.2.0.md#projects-and-chats) still offers read-only chats and Git proposal chats.
 
 ![I-Harness showing the project sidebar, files edited in a turn and a proposed Git diff.](docs/images/workbench.png)
 
@@ -21,28 +25,32 @@ Both editions include Node.js and the desktop runtime. A fresh profile starts in
 
 **Already using 0.2.0?** This update keeps the version number and filenames. Download a fresh copy and verify the checksum. Close I-Harness before running the new installer. For the portable edition, extract the ZIP into a new folder. [Release notes and upgrade instructions](docs/releases/v0.2.0.md#english)
 
-### Open a project
+> **Coming from 0.1.x?** Keep the two versions in separate directories. The new installer leaves the old app in place. This release does not import legacy conversations. Keep [v0.1.18](https://github.com/ivankwanpn/I-harness/releases/tag/v0.1.18) for those sessions. The Windows build is unsigned.
+
+### Open a project in the development build
 
 1. **Open a project.** Launch I-Harness and choose **Projects → Create** to name a project and add its source folders. You can also select **Open workspace** in the sidebar to add a single folder. All settings are available before you choose a folder.
 2. **Connect a model.** Under **Settings → Providers and models**, add an API connection, then enter a model ID or fetch the list and add your selection. Use **Edit** beside an API model to change its ID, name, context window, or output limit. For a subscription, open **Settings → Coding Plans**, continue with ChatGPT and add the available models to the picker. Choose a model beside the message box.
-3. **Choose your starting point.** Create a read-only conversation to explore the files on disk. To edit, start a Git proposal. Proposals require Git and start from the current `HEAD`, so uncommitted edits stay out of the snapshot.
-4. **Review the changes.** Open the changed files below a reply or inspect the diff in the review tab. Select files, preview the result and confirm before applying a proposal to the working tree.
+3. **Start a chat.** Click **New chat** in the sidebar or **Start a new chat** beside a project. Either opens a regular chat immediately. The agent starts in the primary folder and reads the files on disk, including uncommitted changes.
+4. **Review writes.** New chats default to **Ask before writing or executing**. The agent can read and search the primary folder and any other source folders still linked to this chat and available. The same approval rules apply to all of them.
 
-A project can have multiple source folders. New chats start in the primary folder and can use other sources according to the chat’s permissions. Git proposals are separate for each repository. Choose the source in the review tab before applying changes. You can switch projects in the same window and manage the same list under **Settings → Projects and workspaces**.
+With approval, the agent can create files in existing directories or replace an exact, unique match in a file. Files must be UTF-8 and no larger than 2 MiB. Before editing, the tool checks that the file still matches the version it read. **Changes go straight to disk. There’s no separate step to apply them.**
 
-> **Coming from 0.1.x?** Keep the two versions in separate directories. The new installer leaves the old app in place. This release does not import legacy conversations. Keep [v0.1.18](https://github.com/ivankwanpn/I-harness/releases/tag/v0.1.18) for those sessions. The Windows build is unsigned.
+**Git is an optional external tool.** You can read and edit files without it. If Git is available and the primary folder is a repository root, the model can use `read_git_changes` to check Git status or inspect staged or unstaged diffs. In Review, switch between Status, Unstaged and Staged. The Git menu in the terminal inserts common commands for you to check before pressing Enter. Regular chats do not automatically initialize a repository, stage changes, create branches or Git proposals, or make commits.
+
+You can still review and apply existing Git proposals. Older read-only chats stay read-only. To start an isolated proposal, use `ih-neo ask --propose` with a new session ID in the CLI. You can switch projects in the same window and manage sources or archive chats under **Settings → Projects and workspaces**.
 
 ### Try a task with a measurable result
 
-> Find where this project calculates cache hit rate. Write a test that distinguishes zero reported hits from a missing cache count, then make the smallest fix. Tell me which commit was tested and what remains unverified.
+> Find where this project calculates cache hit rate. Check whether it distinguishes zero reported hits from a missing cache count. If it treats them the same, make the smallest fix and add a test. Tell me which files changed and what remains unverified.
 
-You can keep talking while tests run in the background. The job receipt records the tested revision and result. Isolated project tests on Windows require WSL2 and a Linux Node.js executable. See the [build and test guide](docs/build.md).
+Expand the activity in a reply to see which files the agent read and which tools it used. If you run background tests on a Git proposal, you can keep chatting while they run. The job receipt records the tested revision and result. Isolated project tests on Windows require WSL2 and a Linux Node.js executable. See the [build and test guide](docs/build.md).
 
 ## Working with the agent
 
 - **Long conversations.** Steer the current turn, queue another request or branch from a message. Goals track progress and budgets across turns.
 - **Side-by-side review.** Keep files, diffs, tasks and sources in tabs alongside your conversation. Hover over the ring next to the model for context usage or click for a detailed view.
-- **Team roles.** Pick a model and reasoning effort independently for architecture, editing suggestions, tests, review and diagnosis. To delegate read-only work, choose the mode that asks before writes and execution, then start a new turn. Approval covers all tasks in the request. Check the models and possible charges before accepting.
+- **Optional collaboration.** You can work with one agent, ask it to review the system architecture and any applicable `AGENTS.md` instructions, or delegate read-only tasks to multiple agents. Under **Settings → General**, choose a model and reasoning effort for each role. Approval covers all tasks in a delegation request. Check the models and possible charges before accepting.
 - **Tools and extensions.** Type `/` for commands or `@` to reference a file. Manage skills, plugins, MCP servers and language services in Settings. The desktop supports English, Traditional Chinese, Simplified Chinese, and light and dark themes.
 
 ## Models and usage
@@ -60,7 +68,7 @@ Choose from OpenAI Responses, OpenAI-compatible Chat Completions, Anthropic Mess
 
 ## Permissions and data
 
-Change the approval mode from the shield beside the message box while a turn is running. The host rechecks pending operations and checks queued requests and the next Goal round before they start. Revoking access may leave processes that have already started running. Open **Chat permissions** from this menu to inspect sandbox and proposal scope or revoke remembered approvals. Select the model for delegated approval separately under **Settings → General**.
+Change the approval mode from the shield beside the message box while a turn is running. The host rechecks pending operations and checks queued requests and the next Goal round before they start. Revoking access may leave processes that have already started running. Open **Chat permissions** from this menu to see which files the agent can read and write, inspect the sandbox or revoke remembered approvals. Select the model for delegated approval separately under **Settings → General**.
 
 **Full Access allows local commands to use your operating system account, change files inside or outside the workspace and access the network.** Confirm it in the desktop prompt for the current conversation and window. Reverting a proposal cannot undo direct command effects.
 

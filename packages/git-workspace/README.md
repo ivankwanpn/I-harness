@@ -1,6 +1,14 @@
 # @ih-neo/git-workspace
 
-在有初始提交的本機 Git 工作樹中建立獨立提案。提供版本化讀取、搜尋來源、跨檔編輯、差異檢閱與經確認的交付。執行環境需要 Git。
+提供按需查詢 Git 變更、版本化讀取、差異檢閱與獨立提案功能。一般桌面對話可直接使用工作區檔案工具，無須先建立提案。
+
+## 查詢工作區
+
+`gitChangesTool(workspace, assertWorkspace)` 建立唯讀工具 `read_git_changes`。主機提供實體目錄及重新核對其身分的非同步函式。只有模型呼叫工具時才查詢 Git。`view` 可選 `status`、`staged` 或 `unstaged`，可另傳相對路徑 `path`。未追蹤檔案可在狀態清單中看到。這個工具不建立儲存庫、不執行暫存或提交。Git 不可用或所選目錄不是儲存庫根目錄時，回傳 `available: false`。
+
+## 獨立提案
+
+明確指定提案的主機可在有初始提交的本機 Git 工作樹中建立獨立提案。
 
 ```js
 import { newProposalBinding, openGitProposal } from '@ih-neo/git-workspace'

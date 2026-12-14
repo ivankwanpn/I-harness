@@ -31,7 +31,7 @@ const choices = {
     Icon: ShieldCheck,
   },
 }
-export function useApprovalPolicy(info, id) {
+export function useApprovalPolicy(info, id, workspaceEdits = false) {
   const key = info && id && preferenceKey(info.sessionScope, 'approval', id)
   const [, render] = useState(0)
   useEffect(() => {
@@ -41,7 +41,7 @@ export function useApprovalPolicy(info, id) {
     window.addEventListener('storage', change)
     return () => window.removeEventListener('storage', change)
   }, [key])
-  let policy = 'scoped'
+  let policy = workspaceEdits ? 'ask-changes' : 'scoped'
   if (key) {
     try {
       const raw = localStorage.getItem(key)
@@ -360,6 +360,10 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
         ? [args.path]
         : []
   const known = {
+    create_workspace_file: '允許在工作區建立檔案嗎？',
+    edit_workspace_file: '允許直接修改工作區檔案嗎？',
+    create_source_workspace_file: '允許在工作區建立檔案嗎？',
+    edit_source_workspace_file: '允許直接修改工作區檔案嗎？',
     decide_role_model:
       args.decision === 'keep' ? '允許主代理保留目前工作嗎？' : '允許主代理在確認停止後改派這項工作嗎？',
     apply_patch: '允許修改這份 Git 提案嗎？',
@@ -577,6 +581,11 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
         {item.source.projectSource?.id && (
           <p className="neo-permission-brief">
             來源資料夾 · <bdi>{item.source.workspace}</bdi>
+          </p>
+        )}
+        {item.source.workspaceEdits && (
+          <p className="neo-permission-brief">
+            這次操作會直接寫入工作區。既有檔案的內容如有變動，修改將會停止。
           </p>
         )}
         {brief && <p className="neo-permission-brief">{brief}</p>}

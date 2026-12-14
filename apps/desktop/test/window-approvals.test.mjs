@@ -40,6 +40,39 @@ it('requires a one-use decision matching the actual argument object and current 
   expect(JSON.stringify(f.audit.mock.calls)).not.toContain(f.args.command)
 })
 
+it('keeps full access bound to the admitted workspace action and exact project source', async () => {
+  const f = setup()
+  const source = { ...f.source, workspaceEdits: true, confirmEachCall: true }
+  const request = {
+    effect: 'write',
+    call: {
+      ...f.call,
+      name: 'create_workspace_file',
+      argumentsJson: JSON.stringify({ path: 'a.txt', content: 'a' }),
+    },
+  }
+  expect(await f.decide(request)).toBe('deny')
+  expect(await f.decide({ ...request, source })).toBe('allow')
+  expect(await f.decide({ ...request, source: { ...source, proposalRef: 'legacy' } })).toBe('deny')
+  const id = 'b'.repeat(64)
+  const other = { ...source, projectSource: { id, workspaceEdits: true } }
+  const secondary = {
+    ...request.call,
+    name: 'create_source_workspace_file',
+    argumentsJson: JSON.stringify({ sourceId: id, path: 'a.txt', content: 'a' }),
+  }
+  expect(await f.decide({ ...request, call: secondary, source: other })).toBe('allow')
+  expect(
+    await f.decide({
+      ...request,
+      call: secondary,
+      source: { ...source, projectSource: { id: 'wrong', workspaceEdits: true } },
+    }),
+  ).toBe('deny')
+  f.owner.select(f.id, { policy: 'ask-changes', birth: f.birth })
+  expect(await f.decide({ ...request, source })).toBe('deny')
+})
+
 it('checks the one-use local decision after the audit and core receipts finish', async () => {
   vi.useFakeTimers()
   onTestFinished(() => vi.useRealTimers())

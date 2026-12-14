@@ -64,8 +64,10 @@ function workspaceRouter() {
         if (pending !== proposal) return replaced()
         if (result?.ok) {
           if (kind === 'bootstrap') proposal.info = result.value
-          if (kind === 'list' && Array.isArray(result.value?.sessions))
+          if (kind === 'list' && Array.isArray(result.value?.sessions)) {
             proposal.sessions = result.value.sessions
+            proposal.incomplete = !!result.value.unavailable
+          }
         }
         return result
       }
@@ -80,9 +82,12 @@ function workspaceRouter() {
           !proposal.sessions.some((s) => s.id === intent.sessionId) &&
           !(
             intent.draft === true &&
+            !proposal.incomplete &&
             !intent.anchor &&
             !intent.create &&
-            (intent.sessionId === 'main' || intent.sessionId === proposal.info.initialSession)
+            (intent.sessionId === 'main' ||
+              intent.sessionId === proposal.info.initialSession ||
+              target.hasDraftOrigin?.(intent.sessionId) === true)
           ))
       ) {
         await cancel(proposal)
@@ -108,7 +113,7 @@ function workspaceRouter() {
       active = target
       const firstVisit = !target.visit
       target.visit = visit
-      target.enter?.()
+      target.enter?.(intent.create === true)
       const destination = {
         visit,
         home: false,

@@ -458,7 +458,7 @@ export function createModelWork({
       requested === undefined ? host : host === undefined ? requested : Math.min(requested, host)
     const outputLimit = cap(input.maxOutputTokens, defaults.maxOutputTokens)
     let chosen
-    const loc = location(id)
+    const loc = location(id, { workspaceEdits: defaults.workspaceEdits === true })
     let reader = await loc.read(true)
     if (!reader) {
       if (team) throw teamChanged()

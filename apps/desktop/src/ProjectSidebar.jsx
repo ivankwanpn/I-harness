@@ -87,6 +87,7 @@ export function useProjects(bridge, scope, tree, sessions) {
   return {
     tree,
     bridge,
+    recordedSessions: sessions,
     state,
     refresh,
     edit,
@@ -128,6 +129,12 @@ export function ProjectSidebar({
   const scope = info?.sessionScope
   const rows = projectRows(nav.state, tree)
   const containing = scope && rows.find((p) => p.folders.some((f) => f.id === scope))
+  // The displayed list also includes the current conversation before its first
+  // journal entry. Only the host catalog can tell us which IDs are recorded.
+  const recorded = nav.recordedSessions ?? sessions
+  useEffect(() => {
+    if (scope && current && !unavailableSessions) tree.drafts?.rememberSession(scope, current, recorded)
+  }, [scope, current, unavailableSessions, tree, recorded])
   useEffect(() => {
     if (!scope || !containing) return
     tree.expanded.add(containing.id)
@@ -172,7 +179,7 @@ export function ProjectSidebar({
     let expanded = project.folders.length > 0 && isExpanded(project)
     const list =
       query || expanded
-        ? sessionRows(project, data, { scope, local: sessions, label, order: sort, query })
+        ? sessionRows(project, data, { scope, local: sessions, unavailableSessions, label, order: sort, query })
         : null
     if (query) {
       if (list.loading) loading = true

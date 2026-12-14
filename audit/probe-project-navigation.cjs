@@ -74,32 +74,71 @@ async function openSidebar(win) {
     await click(win, by('切換側欄'))
   await until(() => ui(win, elementVisible('#navigation-sidebar')), 'project tree visible')
 }
-async function selectConversation(win, name) {
-  await openSidebar(win)
-  const folder = '.neo-nav-target[aria-label="專案 共同專案"]'
-  const folderId = await ui(
+function folderIdFor(win, name) {
+  return ui(
     win,
     'window.neo.request("navigation/list").then(list=>list.folders.find(row=>row.path.endsWith(' +
       JSON.stringify(name) +
       ')).id)',
   )
+}
+async function selectConversation(win, name) {
+  await openSidebar(win)
+  const folder = '.neo-nav-target[aria-label="專案 共同專案"]'
+  const folderId = await folderIdFor(win, name)
   await until(() => ui(win, elementVisible(folder)), 'listed ' + name)
   if (!(await ui(win, 'document.querySelector(' + JSON.stringify(folder) + ').ariaExpanded==="true"')))
     await click(win, folder)
-  await click(
-    win,
-    '.neo-nav-folder:has(' + folder + ') [data-folder-id="' + folderId + '"][data-session-id="reference"]',
-  )
+  const row = `.neo-nav-folder:has(${folder}) [data-folder-id="${folderId}"][data-session-id="reference"]`
+  await click(win, row)
   await until(
     () =>
       ui(
         win,
-        'document.querySelector(".neo-session-folder")?.textContent.includes(' +
-          JSON.stringify(name) +
-          ') && !!document.querySelector(".neo-conversation textarea:enabled")',
+        `document.querySelector(${JSON.stringify(row)})?.getAttribute('aria-current') === 'page'
+          && document.querySelector('.neo-session-folder')?.textContent.includes(${JSON.stringify(name)})
+          && !!document.querySelector('.neo-conversation textarea:enabled')`,
       ),
     'same page switched to ' + name,
   )
+}
+async function newChatAtPrimary(win, peer, start) {
+  const count = peer.calls.length
+  const folderId = await folderIdFor(win, 'folder-a')
+  const before = await ui(
+    win,
+    `window.neo.request('navigation/sessions', {folderId: ${JSON.stringify(folderId)}}).then(r => r.sessions.map(s => s.id))`,
+  )
+  await start()
+  const id = await until(async () => {
+    const state = await ui(
+      win,
+      `(() => {
+        const row = document.querySelector('.neo-sidebar .neo-nav-sessions [aria-current=page]')
+        const editor = document.querySelector('.session-composer textarea:enabled')
+        const title = document.querySelector('.neo-empty-title')?.textContent
+        return {
+          dialog: !!document.querySelector('.neo-picker, dialog[open], [aria-modal=true]'),
+          error: !!document.querySelector('.neo-conversation [role=alert]') || /GIT_[A-Z_]+/.test(document.body.innerText),
+          id: row?.dataset.sessionId,
+          folderId: row?.dataset.folderId,
+          blank: row?.textContent.includes('新對話') && title?.includes('folder-a')
+            && editor?.offsetWidth && editor === document.activeElement && editor.value === ''
+        }
+      })()`,
+    )
+    assert.equal(state.dialog, false, 'New chat must not open a dialog')
+    assert.equal(state.error, false, 'New chat must not show a Git or composer error')
+    if (!state.blank || !state.id || before.includes(state.id)) return
+    assert.equal(state.folderId, folderId)
+    assert.notEqual(state.id, 'main')
+    return state.id
+  }, 'new blank chat with a focused composer at the project primary')
+  const folder = await ui(win, "window.neo.request('bootstrap').then(r=>r.workspace)")
+  assert.equal(path.basename(folder), 'folder-a')
+  const after = await ui(win, "window.neo.request('list').then(rows => rows.map(s => s.id))")
+  assert.deepEqual(after.sort(), [...before, id].sort(), 'one new conversation per click')
+  assert.equal(peer.calls.length, count)
 }
 function elementVisible(selector) {
   return '!!document.querySelector(' + JSON.stringify(selector) + ')?.getBoundingClientRect().width'
@@ -253,22 +292,12 @@ async function verifyPendingNavigation(win, peer) {
     () => ui(win, "document.querySelector('.timeline')?.textContent.includes('待審驗收完成')"),
     'denied once',
   )
-  assert.equal(peer.calls.length, awaiting + 1)
+  const count = peer.calls.length
+  assert.equal(count, awaiting + 1)
   await selectConversation(win, 'folder-b')
   await openSidebar(win)
-  await click(win, '.neo-nav-folder [aria-label="新增對話 共同專案"]')
-  await until(() => ui(win, elementVisible('.neo-picker-option')), 'new chat at project primary')
-  const folder = await ui(win, "window.neo.request('bootstrap').then(r=>r.workspace)")
-  assert.equal(path.basename(folder), 'folder-a')
-  await click(win, '.neo-picker-option')
-  await until(
-    () =>
-      ui(
-        win,
-        "document.querySelector('.neo-empty-title')?.textContent.includes('folder-a') && document.querySelector('.neo-nav-sessions [aria-current=page]')?.textContent.includes('新對話') && !!document.querySelector('.session-composer textarea:enabled')",
-      ),
-    'new blank chat',
-  )
+  const startAtPrimary = () => click(win, '.neo-nav-folder [aria-label="新增對話 共同專案"]')
+  await newChatAtPrimary(win, peer, startAtPrimary)
   await click(win, '.session-composer .composer-approval-trigger')
   await click(win, '.composer-approval-manage')
   await until(
@@ -281,6 +310,7 @@ async function verifyPendingNavigation(win, peer) {
   )
   await captureNavigation(win, 'multiple-sources')
   await click(win, '.neo-chat-permissions [aria-label=關閉]')
+  assert.equal(peer.calls.length, count)
   // An unsent main draft has no journal yet. It still needs a way back
   // after switching to a different project in the same window.
   const folderC = path.join(path.dirname(folderB), 'folder-c')
@@ -297,17 +327,24 @@ async function verifyPendingNavigation(win, peer) {
     'empty project C',
   )
   const draft = '這是尚未送出的第三個專案草稿'
-  const count = peer.calls.length
+  assert.deepEqual(await ui(win, "window.neo.request('list')"), [])
   await input(win, '.session-composer textarea', draft)
-  await selectConversation(win, 'folder-a')
+  await openSidebar(win)
+  await newChatAtPrimary(win, peer, startAtPrimary)
   await openSidebar(win)
   const c = '.neo-nav-target[title$="folder-c"]'
   if (!(await ui(win, 'document.querySelector(' + JSON.stringify(c) + ')?.ariaExpanded==="true"')))
     await click(win, c)
   assert.equal(await ui(win, 'document.body.innerText.includes(' + JSON.stringify(draft) + ')'), false)
-  await click(win, '.neo-nav-folder:has(' + c + ') [data-session-id=main]', '主對話 · 草稿')
+  const main = '.neo-nav-folder:has(' + c + ') [data-session-id=main]'
+  await click(win, main, '主對話 · 草稿')
   await until(
-    () => ui(win, 'document.querySelector(".session-composer textarea")?.value===' + JSON.stringify(draft)),
+    () =>
+      ui(
+        win,
+        `document.querySelector(${JSON.stringify(main)})?.getAttribute('aria-current') === 'page'
+          && document.querySelector('.session-composer textarea:enabled')?.value === ${JSON.stringify(draft)}`,
+      ),
     'returned to unsent draft',
   )
   assert.equal(peer.calls.length, count)
@@ -421,12 +458,6 @@ async function run(a, peer) {
     'direct switch to projects',
   )
   await captureNavigation(a, 'navigation-projects')
-  await pressRail(a, '新增會話')
-  await until(
-    () => ui(a, '!!document.querySelector(".neo-picker[aria-modal=true]")'),
-    'new conversation dialog',
-  )
-  await click(a, by('關閉新增對話'))
   assert.equal(
     await ui(a, "document.querySelector('.navigation-rail [aria-current=page]')?.ariaLabel"),
     '專案',
@@ -459,17 +490,25 @@ async function run(a, peer) {
     'Escape returned focus to the rail search button',
   )
   assert.equal(await opened(a), false)
-  await click(a, btn('新增會話'))
-  await click(a, by('關閉新增對話'))
   await click(a, btn('設定'))
   await click(a, '.neo-settings nav button', '關於 I-Harness')
   assert(await ui(a, "document.querySelector('.neo-settings').textContent.includes('Electron')"))
   await click(a, by('返回會話'))
   await click(a, btn('專案'))
   await manageProjects(a)
-  await click(a, by('返回會話'))
+  // Keep the archive check above scoped to the two seeded sessions.
+  await newChatAtPrimary(a, peer, () => pressRail(a, '新增會話'))
+  assert.equal(
+    await ui(a, "document.querySelector('.navigation-rail [aria-current=page]')?.ariaLabel"),
+    '首頁',
+  )
+  assert.equal(await opened(a), false)
+  await newChatAtPrimary(a, peer, () => click(a, btn('新增會話')))
   await click(a, btn('首頁'))
   await until(() => opened(a), 'pinned workspace')
+  await selectConversation(a, 'folder-a')
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  assert.equal(peer.calls.length, 0)
   await pressRail(a, '設定')
   await until(async () => !(await opened(a)), 'settings temporarily covers pinned project tree')
   await pressRail(a, '首頁')

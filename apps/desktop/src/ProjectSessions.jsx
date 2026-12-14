@@ -3,6 +3,7 @@ import { MessageSquare, ShieldAlert, X, SquarePen } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { folderLabel } from './project-rows.mjs'
 import { preferenceKey } from './workspace-preferences.mjs'
+import { usePendingDrafts } from './use-pending-drafts.mjs'
 import { uiText } from './ui-language.mjs'
 
 const identity = (f, s) => JSON.stringify([f.id, s.id, s.birth])
@@ -103,7 +104,7 @@ export function useSessionLists(bridge, folders, omit) {
   return { data, retry: reader.retry }
 }
 
-export function sessionRows(project, data, { scope, local, label, order, query = '' }) {
+export function sessionRows(project, data, { scope, local, unavailableSessions, label, order, query = '' }) {
   const rows = [],
     draftSources = [],
     issues = []
@@ -129,7 +130,7 @@ export function sessionRows(project, data, { scope, local, label, order, query =
         folder,
         message: uiText('有 {count} 份會話紀錄暫時無法讀取。', { count: catalog.unavailable }),
       })
-    else if (!active && !query) draftSources.push({ folder, sessions: catalog.sessions })
+    else if (!query && (!active || !unavailableSessions)) draftSources.push({ folder, sessions: catalog.sessions })
     for (const s of catalog.sessions) {
       if (hidden(folder, s)) continue
       const name = active ? label(s.id) : s.title || titleFor(catalog.names, s.id)
@@ -140,22 +141,6 @@ export function sessionRows(project, data, { scope, local, label, order, query =
   if (order === 'name') rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   else rows.sort((a, b) => (b.s.updatedAt ?? 0) - (a.s.updatedAt ?? 0))
   return { rows, draftSources, issues, loading, matched: matched || rows.length > 0 }
-}
-
-function pendingDrafts(sources, drafts) {
-  const rows = []
-  if (!drafts) return rows
-  for (const { folder, sessions } of sources) {
-    let id = 'main'
-    try {
-      const selected = JSON.parse(localStorage.getItem(preferenceKey(folder.id, 'selected')))
-      if (typeof selected === 'string' && selected.trim()) id = selected
-    } catch {}
-    // Even a journal hidden by the archive filter owns its conversation ID.
-    if (sessions.some((s) => s.id === id)) continue
-    if (drafts.hasUnsentText(preferenceKey(folder.id, 'draft', id))) rows.push({ folder, id })
-  }
-  return rows
 }
 
 export function ProjectSessions(props) {
@@ -179,13 +164,13 @@ export function SessionList({
   retry,
 }) {
   const { rows, draftSources, issues, loading } = list
-  const pending = pendingDrafts(draftSources, nav.tree.drafts)
+  const pending = usePendingDrafts(draftSources, nav.tree, current)
   return (
     <nav className="neo-nav-sessions" aria-label="會話">
       {pending.map(({ folder, id }) => (
         <button
           type="button"
-          key={folder.id}
+          key={JSON.stringify([folder.id, id])}
           disabled={nav.opening}
           data-folder-id={folder.id}
           data-session-id={id}

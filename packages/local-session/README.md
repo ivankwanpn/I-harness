@@ -48,12 +48,16 @@ await withResource(await openLocalSettings({ home, runtime }), async ({ prices }
 
 讀寫特定工作區的設定前，主機可用 `await workspace.assertWorkspace()` 確認原目錄身分。目錄已移除或遭替換時會回報 `WORKSPACE_CHANGED`，請重新選取工作區。裝置共用的價目不需要這項檢查。
 
+## 工作區對話
+
+主機以 `ws.location(id, { workspaceEdits: true })` 建立一般工作區會話。這項紀錄只標示會話類型。主機仍須在使用者發起的回合核對輸入和授權，透過 `operatorTools` 提供 `ws.workspaceChatTools()`。查詢 Git 為選用操作。寫入工具會依核准模式直接建立或編輯文字檔。重新開啟既有唯讀或提案會話會保留原有範圍。
+
 ## 多來源專案
 
 主機可在 `localWorkspace` 注入 `lookupProject(owner)`，回傳同一儲存分區中已明確選取的專案 ID、主要資料夾 ID 與成員清單。新會話的 journal 固定當時核對到的來源，後續工具呼叫重新查詢有效的成員與目錄身分。未提供查詢函式、舊會話及受限預設角色沿用原本的單一來源行為。
 
 - `ws.sources.list(header)` 回傳額外來源的可用狀態。模型使用 `list_project_sources` 取得可用 ID，實際寫入仍受當回合工具與核准模式限制。
-- `ws.sources.resolve(header, sourceId)` 核對已選來源，供主機讀取該來源的獨立 Git 提案。移除後重新加入的資料夾具有新的成員身分。
+- `ws.sources.resolve(header, sourceId)` 核對已選來源。一般工作區會話會在要求核准和實際寫入時分別確認來源。移除後重新加入的資料夾具有新的成員身分。
 - `ws.projectDeliveries.forSource(sessionId, sourceId, expectedBirth)` 建立該來源的交付服務。以同一服務準備和確認預覽。收據與備份用來源及會話識別，真正寫入工作目錄時與該目錄的其他交付共用寫入鎖。
 
 ## 角色與分工

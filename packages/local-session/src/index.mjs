@@ -77,6 +77,8 @@ import {
   initialProposalFileNames,
   initialProposalFilePage,
   stagedWorkspaceDiff,
+  gitChangesTool,
+  readGitChanges,
   openGitProposal,
   proposalBinding,
   trackedAndUnignoredFiles,
@@ -84,6 +86,7 @@ import {
 import { effectiveInstructions, ihTextModel } from '@ih-neo/ih-text-model'
 import { foregroundPrompt, promptVersion } from './prompts.mjs'
 import {
+  workspaceEditTools,
   workspaceFileReader,
   workspaceReadTool,
   workingFileNames,
@@ -574,8 +577,11 @@ export async function localWorkspace(directory, options = {}) {
       : await workingFileNames(workspace, trackedAndUnignoredFiles, signal, info)
     return names ? indexFileNames(names, signal) : prior
   }
-  /** @param {string} sessionId @param {{propose?:boolean,verifyNode?:string,preset?:import('@ih-neo/agent-preset').AgentPreset}} [options] */
-  function location(sessionId, { propose = false, verifyNode, preset: initialPreset } = {}) {
+  /** @param {string} sessionId @param {{propose?:boolean,workspaceEdits?:boolean,verifyNode?:string,preset?:import('@ih-neo/agent-preset').AgentPreset}} [options] */
+  function location(
+    sessionId,
+    { propose = false, workspaceEdits = false, verifyNode, preset: initialPreset } = {},
+  ) {
     if (verifyNode !== undefined && (typeof verifyNode !== 'string' || !path.isAbsolute(verifyNode)))
       throw localFailure(
         'VERIFY_RUNTIME_REQUIRED',
@@ -684,6 +690,9 @@ export async function localWorkspace(directory, options = {}) {
           workspaceLayout: 'physical-directory',
           historyFork: 'independent-v1',
           promptVersion,
+          // Records the file source of a new desktop chat. Actual edit tools
+          // still require a live operator admission and an approval decision.
+          ...(workspaceEdits && !binding && !initialPreset && { workspaceEdits: true }),
           ...(initialPreset && { preset: parseAgentPreset(initialPreset) }),
           ...(authorized && { projectSources: authorized }),
           ...(binding && { proposal: binding }),
@@ -1067,13 +1076,15 @@ export async function localWorkspace(directory, options = {}) {
         },
       )
       try {
+        const workspaceWrites =
+          operatorTools && !preset && !retainReadOnly && !proposal && log.header().workspaceEdits === true
         const extraSources =
           log.header().projectSources && lookupProject && !preset
             ? await projectSourceTools({
                 roots: sources,
                 header: log.header(),
-                primary: planPorts,
-                writable: offerProposalTools,
+                primary: workspaceWrites ? [...planPorts, ...workspaceEditTools(workspace, info)] : planPorts,
+                writable: workspaceWrites || offerProposalTools,
                 search: (root, args, signal) =>
                   runSourceSearch(
                     {
@@ -1757,6 +1768,10 @@ export async function localWorkspace(directory, options = {}) {
   return Object.freeze({
     workspace,
     assertWorkspace,
+    workspaceChatTools: () => [
+      gitChangesTool(workspace, assertWorkspace),
+      ...workspaceEditTools(workspace, info),
+    ],
     webSearchEndpoint: searchService?.endpoint,
     titles,
     forks,
@@ -2098,9 +2113,12 @@ export async function localWorkspace(directory, options = {}) {
       await assertWorkspace()
       if (binding) return (await openGitProposal(workspace, binding)).review(request, signal)
       try {
+        if (request?.gitView)
+          return await readGitChanges(workspace, assertWorkspace, { view: request.gitView }, signal)
         return await stagedWorkspaceDiff(workspace, request, signal)
       } catch (e) {
-        if (e.code === 'GIT_REPOSITORY_REQUIRED') return { source: 'index', files: [], noRepository: true }
+        if (['GIT_REPOSITORY_REQUIRED', 'GIT_UNAVAILABLE', 'GIT_ROOT_REQUIRED'].includes(e.code))
+          return { source: 'index', files: [], noRepository: true, reason: e.code }
         throw e
       }
     },

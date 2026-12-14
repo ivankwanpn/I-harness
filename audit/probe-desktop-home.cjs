@@ -11,9 +11,11 @@ app.setPath('userData', root)
 const windows = () => BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed())
 let choice, owner, release
 let interruptList = false
+let deliveries = 0
 const handle = ipcMain.handle.bind(ipcMain)
 ipcMain.handle = (channel, listener) =>
   handle(channel, (event, ...args) => {
+    if (channel === 'neo:request' && ['submit', 'steer', 'aside'].includes(args[0])) deliveries++
     if (interruptList && channel === 'neo:request' && args[0] === 'list') {
       interruptList = false
       return { ok: false, error: { code: 'WORKSPACE_CHANGED', message: 'Interrupted session catalog' } }
@@ -48,6 +50,43 @@ async function click(win, selector) {
 }
 function request(win, name, params = {}) {
   return run(win, 'window.neo.request(' + JSON.stringify(name) + ',' + JSON.stringify(params) + ')')
+}
+async function blankChat(win) {
+  const state = await run(
+    win,
+    `(() => {
+      const row = document.querySelector('.neo-sidebar .neo-nav-sessions [aria-current=page]')
+      const editor = document.querySelector('.session-composer textarea:enabled')
+      const title = document.querySelector('.neo-empty-title')?.textContent
+      return {
+        dialog: !!document.querySelector('.neo-picker, dialog[open], [aria-modal=true]'),
+        error: !!document.querySelector('.neo-conversation [role=alert]') || /GIT_[A-Z_]+/.test(document.body.innerText),
+        id: row?.dataset.sessionId,
+        folderId: row?.dataset.folderId,
+        blank: !!editor?.offsetWidth && editor.value === '' && title?.includes(${JSON.stringify(path.basename(fixture.workspace))}),
+        focused: editor === document.activeElement
+      }
+    })()`,
+  )
+  assert.equal(state.dialog, false, 'Opening a conversation must not show a dialog')
+  assert.equal(state.error, false, 'Opening a conversation must not show a Git or composer error')
+  return state
+}
+async function startSavedConversation(win) {
+  const count = deliveries
+  const git = path.join(fixture.workspace, '.git')
+  assert.equal(fs.existsSync(git), false)
+  await click(win, '.neo-sidebar .neo-nav-sessions > button:not([data-session-id])')
+  const session = await until(async () => {
+    const state = await blankChat(win)
+    return state.blank && state.focused && state.id && state
+  }, 'focused blank chat for the empty bookmark')
+  const info = await request(win, 'bootstrap')
+  assert.equal(session.folderId, info.sessionScope)
+  assert.notEqual(session.id, info.initialSession)
+  assert.deepEqual((await request(win, 'list')).map((s) => s.id), [session.id])
+  assert.equal(fs.existsSync(git), false)
+  assert.equal(deliveries, count)
 }
 async function exerciseModelEditor(win) {
   const id = 'demo-responses',
@@ -214,12 +253,7 @@ async function check(win) {
         report.changed = true
         return
       }
-      await click(win, '.neo-sidebar .neo-nav-sessions button')
-      await until(
-        () => run(win, "!!document.querySelector('.neo-picker[aria-modal=true]')"),
-        'new chat for empty project',
-      )
-      await click(win, '.neo-picker [aria-label=關閉新增對話]')
+      await startSavedConversation(win)
     } else {
       assert.equal(fs.existsSync(path.join(process.env.IH_NEO_HOME, 'sessions')), false)
       assert.equal(fs.existsSync(path.join(root, 'navigation')), false)
@@ -329,6 +363,10 @@ async function check(win) {
     assert.equal(info.initialSession, fixture.session)
     assert.equal(info.explicitSession, true)
     assert.equal(info.propose, true)
+  } else if (!fixture.saved) {
+    // Choosing an empty folder opens a composer without creating a journal.
+    assert.equal((await blankChat(win)).blank, true)
+    assert.deepEqual(await request(win, 'list'), [])
   }
   assert.equal(windows().length, 1)
   assert.equal(report.picks, fixture.saved || fixture.direct ? 0 : 6)

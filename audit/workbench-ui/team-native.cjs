@@ -402,9 +402,16 @@ async function verify(win, test, bytes) {
   check(await completed(page, test) === identity, 'History changed after viewing receipt')
 
   await tap('button[aria-label="新增會話"]')
-  await tap('button.neo-picker-option', '唯讀對話')
-  await wait(() => ui(() => !document.querySelector('.neo-picker-option, .timeline-assistant, .neo-team') &&
-    !!document.querySelector('.session-composer .composer-input:not(:disabled)')), 'empty conversation')
+  const fresh = await wait(() => ui((original) => {
+    const id = document.querySelector('.neo-nav-sessions [aria-current=page]')?.dataset.sessionId
+    const editor = document.querySelector('.session-composer .composer-input:enabled')
+    return id !== original && !!document.querySelector('.neo-empty-title') &&
+      !document.querySelector('.neo-picker, [aria-modal=true], .timeline-assistant, .neo-team') &&
+      editor?.offsetWidth && editor === document.activeElement && editor.value === '' && id
+  }, sessionId), 'focused empty conversation')
+  const review = await ui((sessionId) => window.neo.request('review', { sessionId, statistics: true }), fresh)
+  check(review.source === 'index', 'New chat must use the workspace index')
+  test.count(5)
   if (await ui(() => !!document.querySelector('button[aria-label="首頁"][aria-expanded="false"]')))
     await tap('button[aria-label="首頁"]')
   const previous = '.neo-nav-sessions button:not([aria-current])'

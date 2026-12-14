@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { SessionTool } from '@ih-neo/contracts'
 import { runWithToolRetry } from '@ih-neo/tool-retry'
 import { workingFileNames } from './file-search.ts'
+import { changeWorkspaceFile, identity, nativeCode, version } from './workspace-file.ts'
 import type { ContentSink } from './content-search.ts'
 export { searchContent, searchTextTool } from './content-search.ts'
 export { workingFileNames, indexFileNames, searchFileIndex, findFilesTool } from './file-search.ts'
@@ -37,15 +37,6 @@ function inside(root: string, candidate: string): boolean {
   return (
     !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)
   )
-}
-function identity(a: Pick<BigIntStats, 'dev' | 'ino'>, b: Pick<BigIntStats, 'dev' | 'ino'>): boolean {
-  return a.dev === b.dev && a.ino === b.ino
-}
-function version(s: BigIntStats): string {
-  return createHash('sha256').update([s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(':')).digest('hex')
-}
-function nativeCode(e: unknown): unknown {
-  return e && typeof e === 'object' && 'code' in e ? e.code : undefined
 }
 
 async function readPage(
@@ -348,4 +339,44 @@ export async function workspaceReadTool(
       }
     },
   }
+}
+
+export function workspaceEditTools(
+  workspace: string,
+  original: Pick<BigIntStats, 'dev' | 'ino'>,
+): SessionTool[] {
+  const root = path.resolve(workspace),
+    bound = { dev: original.dev, ino: original.ino }
+  function tool(name: string, description: string, fields: string[]): SessionTool {
+    return {
+      effect: 'write',
+      confirmEachCall: true,
+      requiresLiveAdmission: true,
+      definition: {
+        name,
+        description,
+        inputSchema: {
+          type: 'object',
+          properties: Object.fromEntries(fields.map((key) => [key, { type: 'string' }])),
+          required: fields,
+          additionalProperties: false,
+        },
+      },
+      execute(args, { signal }) {
+        return changeWorkspaceFile(root, bound, name === 'create_workspace_file', args, signal)
+      },
+    }
+  }
+  return [
+    tool(
+      'create_workspace_file',
+      'Create a new UTF-8 file (up to 2 MiB). Use a workspace-relative path with / and an existing parent directory.',
+      ['path', 'content'],
+    ),
+    tool(
+      'edit_workspace_file',
+      'Replace one unique, nonempty exact oldText in a workspace UTF-8 file (up to 2 MiB). Use a relative path with / and the version from read_file. An empty newText deletes the match.',
+      ['path', 'version', 'oldText', 'newText'],
+    ),
+  ]
 }

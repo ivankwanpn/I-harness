@@ -6,6 +6,7 @@ const fs = require('node:fs/promises')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { execFile } = require('node:child_process')
+const { once } = require('node:events')
 const { promisify } = require('node:util')
 const { setTimeout: delay } = require('node:timers/promises')
 const qa = process.env.IH_NEO_QA_FOLDER
@@ -152,11 +153,13 @@ async function start() {
           )
           await fs.writeFile(path.join(qa, name + '.png'), (await win.webContents.capturePage()).toPNG())
         }
-        try {
-          await wait(
+        const workbench = () =>
+          wait(
             () => ui(() => !!document.querySelector('.session-composer textarea:enabled')),
             'workbench',
           )
+        try {
+          await workbench()
           await click('.navigation-projects')
           await click('.project-library .project-primary')
           await click('.project-add-source')
@@ -176,15 +179,42 @@ async function start() {
               ),
             'saved project',
           )
-          await click('.project-action[aria-label="新增對話 四月帳冊"]')
-          await click('.neo-picker-option:nth-of-type(2)')
+          // Bind both folders when the legacy proposal is created, after saving the project.
+          const info = await ui(() => window.neo.request('bootstrap'))
+          assert.equal(path.relative(books, info.workspace), '')
+          const { sessionId } = await ui(() => window.neo.request('create', { mode: 'proposal' }))
+          assert.notEqual(sessionId, info.initialSession)
+          const loaded = once(win.webContents, 'did-finish-load', { signal: AbortSignal.timeout(22000) })
+          win.webContents.reload()
+          await loaded
+          await workbench()
+          if (await ui(() => !!document.querySelector('.navigation-home[aria-expanded=false]')))
+            await click('.navigation-home')
+          const row =
+            '.neo-sidebar .neo-nav-folder:has(.neo-nav-target[aria-label="專案 四月帳冊"]) ' +
+            `.neo-nav-sessions button[data-folder-id="${info.sessionScope}"][data-session-id="${sessionId}"]`
+          await click(row)
           await wait(
             () =>
               ui(
-                () => !!document.querySelector('.neo-empty-title') && !document.querySelector('.neo-picker'),
+                (row) =>
+                  !!document.querySelector(row + '[aria-current=page]') &&
+                  document.querySelector('.neo-empty-title')?.textContent.includes('books') &&
+                  document.querySelector('.session-composer textarea:enabled')?.value === '' &&
+                  !document.querySelector('.neo-picker, [aria-modal=true]'),
+                row,
               ),
-            'proposal chat',
+            'selected project proposal in books',
           )
+          const sources = await ui(
+            (sessionId) => window.neo.request('project/sources', { sessionId }),
+            sessionId,
+          )
+          assert.equal(sources.length, 1)
+          assert.equal(sources[0].available, true)
+          assert.equal(sources[0].writable, true)
+          assert.equal(path.relative(notes, sources[0].workspace), '')
+          assert.equal(calls.length, 0)
           await click('.session-composer .composer-approval-trigger')
           await click('.composer-approval-menu [aria-label="寫入或執行前詢問"]')
           await wait(
@@ -224,6 +254,7 @@ async function start() {
             () => ui(() => document.querySelectorAll('.neo-turn-changes .neo-change-file').length === 2),
             'two distinct changed files',
           )
+          assert.equal(sourceId, sources[0].id)
           const files = await ui(() =>
             [...document.querySelectorAll('.neo-turn-changes .neo-change-file>span:first-of-type')].map(
               (s) => s.textContent,

@@ -28,6 +28,8 @@ export function foregroundPrompt({ version, proposal, preset, nativeVerification
   return (
     [
       main,
+      available?.some((tool) => tool.name === 'edit_workspace_file') &&
+        'Work on the current files, including uncommitted edits. Choose tools and delegation according to the task and applicable instructions. Git is optional. Follow the user’s workflow for repository operations.',
       proposal &&
         'Edits affect a separate Git proposal. Keep its revision distinct from the user’s worktree.',
       verification === 'start_tests' &&

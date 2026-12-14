@@ -6,6 +6,7 @@ import { bindApprovalRequest, evaluateApproval } from '@ih-neo/approval-policy'
 // model destinations, MCP calls and plug-in grants are separate decisions.
 const reads = new Set([
   'read_file',
+  'read_git_changes',
   'list_directory',
   'find_files',
   'search_text',
@@ -39,6 +40,19 @@ const verification = new Set(['start_tests', 'verify_tests', 'start_typecheck', 
 function permitted(tool, effect, args, source) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return false
   if (tool === 'run_local_command') return effect === 'execute'
+  if (tool === 'edit_workspace_file' || tool === 'create_workspace_file')
+    return (
+      effect === 'write' && source.workspaceEdits === true && !source.proposalRef && !source.projectSource
+    )
+  if (tool === 'edit_source_workspace_file' || tool === 'create_source_workspace_file')
+    return (
+      effect === 'write' &&
+      source.workspaceEdits === true &&
+      !source.proposalRef &&
+      source.projectSource?.workspaceEdits === true &&
+      !!args.sourceId &&
+      args.sourceId === source.projectSource.id
+    )
   if (tool === 'report_goal_round' || tool === 'read_goal_evidence')
     return effect === 'read' && source.liveGoalControl === true
   if (tool === 'start_project_command' || tool === 'start_project_shell')

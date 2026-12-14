@@ -598,6 +598,10 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       }
       const actorBirth = log.records()[0].digest
       const operatorInputs = new Map()
+      const workspaceTools =
+        log.header().workspaceEdits === true && !log.header().proposal && !log.header().preset
+          ? ws.workspaceChatTools()
+          : []
       execution = await location.execute(log, client, {
         claimApproval: ({ inputId, fresh, policy }) => {
           const input = fresh && operatorInputs.get(inputId)
@@ -612,9 +616,10 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           if (policy === 'full-access' && choice?.policy !== policy) return 'ask-all'
         },
         operatorTools: (inputId) => {
-          if (!operatorInputs.has(inputId)) return []
+          const input = operatorInputs.get(inputId)
+          if (!input) return []
           const tool = policies.localTool(id, actorBirth)
-          return tool ? [tool] : []
+          return [...(input.workspaceEdits ? workspaceTools : []), ...(tool ? [tool] : [])]
         },
         operatorQuestions: questions,
         notificationHooks: {
@@ -703,6 +708,12 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             birth: log.records()[0].digest,
             policy: policyInfo?.policy ?? 'ask-all',
             ...(policyInfo?.confirmEachCall && { confirmEachCall: true }),
+            ...(operatorInputs.get(context.inputId)?.workspaceEdits &&
+              effect === 'write' &&
+              (projectSource?.workspaceEdits === true ||
+                workspaceTools.some((tool) => tool.definition.name === call.name)) && {
+                workspaceEdits: true,
+              }),
             ...(policyInfo?.reevaluated && { reevaluated: true }),
             liveGoalControl:
               goalDriver?.permitsControl(id, context.inputId, log.records()[0].digest) === true,
@@ -1003,7 +1014,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         if (!previous) checkDraftBirth(null, attemptBirth)
         if (scheduled && !previous) reject('SCHEDULE_SESSION_CHANGED', '原排程會話已不存在。')
       }
-      if (mode !== undefined && mode !== 'read' && mode !== 'proposal')
+      if (mode !== undefined && !['workspace', 'read', 'proposal'].includes(mode))
         reject('INVALID_SESSION_MODE', '請選擇對話模式。')
       if (videoId !== undefined) {
         if (
@@ -1027,8 +1038,8 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         (!controlled || !currentPolicy || (!goalTicket && currentPolicy.policy !== approval))
       )
         reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
-      const allowWrites = mode === 'read' ? false : writesAllowed(id)
-      if (mode === 'proposal' && !allowWrites)
+      const proposalWrites = (mode === undefined || mode === 'proposal') && writesAllowed(id)
+      if (mode === 'proposal' && !proposalWrites)
         reject('PROPOSAL_PERMISSION_REQUIRED', '請先在這個視窗啟用提案編輯。')
       const client = await selectedClient(
         selection ?? choiceOf(previous?.input?.binding),
@@ -1054,8 +1065,9 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       }
       if (!actor) {
         const location = ws.location(id, {
-          propose: allowWrites,
-          verifyNode: previous?.proposal || allowWrites ? config.verifyNode : undefined,
+          propose: proposalWrites,
+          workspaceEdits: interactive && mode === 'workspace',
+          verifyNode: previous?.proposal || proposalWrites ? config.verifyNode : undefined,
         })
         const attached = await openActor(id, location, Boolean(previous), client, (log) => {
           assertBirth(log)
@@ -1074,10 +1086,21 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       try {
         if (videoId !== undefined && actor.session.snapshot().inputs.some(unfinished))
           reject('VIDEO_TURN_BUSY', '請等目前回合結束後再送出影片。')
+        const header = actor.log.header()
+        const workspaceEdits =
+          interactive &&
+          mode === 'workspace' &&
+          header.workspaceEdits === true &&
+          !header.proposal &&
+          !header.preset
         if (controlled) {
           if (approval === 'full-access' && actor.log.records()[0].digest !== inputBirth)
             reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
-          actor.operatorInputs.set(inputId, { goal: !!goalTicket, selection: currentPolicy })
+          actor.operatorInputs.set(inputId, {
+            goal: !!goalTicket,
+            selection: currentPolicy,
+            workspaceEdits,
+          })
         }
         if (approval === 'delegate') reviewer.admit(id, inputId, actor.log.records()[0].digest)
         goalTicket?.check()
@@ -1085,7 +1108,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           inputId,
           text,
           client,
-          allowWrites,
+          proposalWrites || workspaceEdits,
           checked,
           refs,
           approval,
@@ -1290,6 +1313,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           ),
           preset: log.header().preset?.model,
           restrictedTools: !!log.header().preset,
+          workspaceEdits: log.header().workspaceEdits === true && !log.header().proposal,
           priorReadOnly: await location.priorReadOnly(log).restricted(),
           lastReading: readings.filter((r) => r.start === last?.start).at(-1),
           goalRun: await goalDriver.inspect(id, log.records()[0].digest).catch((e) => ({
@@ -1323,7 +1347,9 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       reads.delete(capture)
     }
     if (closed || version !== selectionVersion) reject('VIEW_REPLACED', 'The selected conversation changed.')
-    if (opened?.priorReadOnly) permissions.set(id, false)
+    // Launch options describe a fresh chat. A persisted workspace session
+    // cannot become a Git proposal when reopened with --propose.
+    if (opened && (!opened.proposal || opened.priorReadOnly)) permissions.set(id, false)
     const located = anchor === undefined ? undefined : passage(opened?.snapshot, anchor, 'around')
     view = {
       id,
@@ -1491,6 +1517,8 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       lastSelection:
         choiceOf(liveInputs?.findLast((i) => i.binding)?.binding) ?? lastSelection ?? opened?.preset,
       writable: writesAllowed(id) && (!opened || Boolean(opened.proposal)),
+      ...(!view.restrictedTools &&
+        (opened ? opened.workspaceEdits : !writesAllowed(id)) && { workspaceEdits: true }),
       ...(opened?.priorReadOnly && { priorReadOnly: true }),
       pending: inputs.filter(unfinished).map(summary),
       dormantQueue:
@@ -1751,10 +1779,12 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
     }
     if (kind === 'create') {
       const mode = p.mode ?? (config.propose ? 'proposal' : 'read')
-      if (mode !== 'read' && mode !== 'proposal') reject('INVALID_SESSION_MODE', '請選擇對話模式。')
+      if (!['workspace', 'read', 'proposal'].includes(mode))
+        reject('INVALID_SESSION_MODE', '請選擇對話模式。')
       const id = randomUUID(),
         location = ws.location(id, {
           propose: mode === 'proposal',
+          workspaceEdits: mode === 'workspace',
           verifyNode: mode === 'proposal' ? config.verifyNode : undefined,
         })
       await withResource(await location.writer(false), (log) => location.check(log.header()))
@@ -2284,6 +2314,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         if (p.request?.purpose === 'coding' && !writesAllowed(id))
           reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
         return ws.modelWork.start(id, p.request, jobs, current.fileReads.signal, {
+          workspaceEdits: !writesAllowed(id),
           maxRequestBytes: config.maxRequestBytes,
           maxOutputTokens: config.maxOutputTokens,
         })
@@ -2499,7 +2530,9 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
                 ws.goal(
                   id,
                   p.command,
-                  p.command.type === 'create' ? { propose: writesAllowed(id) } : undefined,
+                  p.command.type === 'create'
+                    ? { propose: writesAllowed(id), workspaceEdits: !writesAllowed(id) }
+                    : undefined,
                 ),
               )
             : await ws.goal(id)
@@ -2582,7 +2615,10 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             let owner = birth
             let created
             if (native) {
-              const location = ws.location(id, { propose: writesAllowed(id) })
+              const location = ws.location(id, {
+                propose: writesAllowed(id),
+                workspaceEdits: !writesAllowed(id),
+              })
               const seen = await location.read(true)
               if (seen && !birth) {
                 await seen.close()
@@ -2967,7 +3003,12 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         if (
           (includeSources !== undefined &&
             (includeSources !== true || query.statistics !== true || sourceId !== undefined)) ||
-          Object.keys(query).some((k) => !['path', 'version', 'statistics'].includes(k)) ||
+          Object.keys(query).some((k) => !['path', 'version', 'statistics', 'gitView'].includes(k)) ||
+          (Object.hasOwn(query, 'gitView') &&
+            (binding ||
+              sourceId !== undefined ||
+              Object.keys(query).length !== 1 ||
+              !['status', 'unstaged'].includes(query.gitView))) ||
           (query.statistics !== undefined &&
             (query.statistics !== true || query.path !== undefined || query.version !== undefined)) ||
           (query.path !== undefined && typeof query.path !== 'string')

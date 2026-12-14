@@ -8,6 +8,7 @@ import {
   ListTree,
   RefreshCw,
   Search,
+  Terminal,
   Undo2,
 } from 'lucide-react'
 import { ProposalDelivery } from './ProposalDelivery.jsx'
@@ -73,8 +74,96 @@ function WorkspaceFolder({ bridge }) {
 }
 const statusNames = { A: '新增', D: '刪除', M: '修改', T: '類型變更', U: '未合併' }
 export function ReviewPanel(props) {
+  if (props.view.workspaceEdits && !props.view.proposal)
+    return <WorkspaceReview key={props.view.sessionId} {...props} />
   if (!props.view.hasProjectSources || !props.view.proposal) return <SourceReview {...props} />
   return <ProjectReview key={JSON.stringify([props.view.sessionId, props.view.birth])} {...props} />
+}
+
+function WorkspaceReview(props) {
+  const [tab, select] = useState('status')
+  return (
+    <div className="neo-project-review">
+      <div className="neo-git-views" role="group" aria-label="Git 檢閱">
+        <button type="button" aria-pressed={tab === 'status'} onClick={() => select('status')}>
+          狀態
+        </button>
+        <button type="button" aria-pressed={tab === 'unstaged'} onClick={() => select('unstaged')}>
+          未暫存
+        </button>
+        <button type="button" aria-pressed={tab === 'staged'} onClick={() => select('staged')}>
+          已暫存
+        </button>
+      </div>
+      {tab === 'staged' ? <SourceReview {...props} /> : <WorkingChanges key={tab} {...props} tab={tab} />}
+    </div>
+  )
+}
+
+function WorkingChanges({ bridge, view, tab, openTerminal }) {
+  const [data, setData] = useState(null)
+  const [refresh, reload] = useState(0)
+  const { epoch } = useReviewRefresh()
+  useEffect(() => {
+    let active = true
+    setData(null)
+    void bridge.request('review', { sessionId: view.sessionId, gitView: tab }).then(
+      (reply) => {
+        if (active) setData(reply)
+      },
+      (error) => {
+        if (active)
+          setData({
+            error: error.code === 'GIT_OUTPUT_TOO_LARGE' ? '差異過大，請在終端機中檢閱。' : error.message,
+          })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [bridge, view.sessionId, view.completedCount, epoch, tab, refresh])
+  return (
+    <section className="neo-reviewed-file neo-review">
+      <header>
+        <span>{tab === 'status' ? 'Git 狀態' : '未暫存變更'}</span>
+        <WorkspaceFolder bridge={bridge} />
+        {openTerminal && (
+          <button
+            type="button"
+            className="neo-icon"
+            onClick={openTerminal}
+            aria-label="開啟 Git 終端機"
+            title="開啟 Git 終端機"
+          >
+            <Terminal size={14} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="neo-icon"
+          aria-label="重新整理檢閱"
+          onClick={() => reload((n) => n + 1)}
+        >
+          <RefreshCw size={14} />
+        </button>
+      </header>
+      {!data ? (
+        <p role="status">正在讀取變更…</p>
+      ) : data.error ? (
+        <p role="alert">{data.error}</p>
+      ) : data.noRepository ? (
+        <p>這個資料夾目前無法使用 Git 檢閱。</p>
+      ) : !data.text ? (
+        <p>目前沒有未暫存的變更。</p>
+      ) : tab === 'status' ? (
+        <pre className="neo-git-status">{data.text}</pre>
+      ) : (
+        <div className="neo-reviewed-diff">
+          <LightweightDiffPreview text={data.text} />
+        </div>
+      )}
+    </section>
+  )
 }
 
 // Windows roots often share a long parent path. Keep the distinguishing name
@@ -142,7 +231,7 @@ function ProjectReview({ bridge, view, workspace, ...props }) {
   )
 }
 
-function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary }) {
+function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, openTerminal }) {
   const { epoch, refresh: refreshOverview } = useReviewRefresh()
   const [rewind, setRewind] = useState(null)
   useEffect(() => {
@@ -295,6 +384,17 @@ function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary }
         <header>
           {!tree && toggle}
           <span title={selected ?? source}>{selected ?? source}</span>
+          {!isProposal && openTerminal && (
+            <button
+              type="button"
+              className="neo-icon"
+              onClick={openTerminal}
+              aria-label="開啟 Git 終端機"
+              title="開啟 Git 終端機"
+            >
+              <Terminal size={14} />
+            </button>
+          )}
           {view.priorReadOnly && <small>這段舊會話保持唯讀。需要修改時，可明確啟用提案編輯。</small>}
           {view.proposal && (
             <button

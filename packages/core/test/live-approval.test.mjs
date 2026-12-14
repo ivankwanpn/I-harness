@@ -461,6 +461,7 @@ it('keeps scoped per-call tools closed even under a later permissive policy or d
   await session.submit('a', 'task')
   expect((await session.settled('a')).status).toBe('completed')
   expect(discover.mock.calls).toEqual([[true, 'scoped']])
+  expect(generate.mock.calls[0][0].tools.map((t) => t.name)).toEqual(['discover'])
   expect(requestApproval.mock.calls.map(([c]) => c.id)).toEqual(['pick'])
   expect(blocked).not.toHaveBeenCalled()
   expect(generate.mock.calls.slice(1).map(([r]) => r.tools.map((t) => t.name))).toEqual([
@@ -524,10 +525,15 @@ it('rejects another batch from a model step offered no tools after switching to 
   old.resolve('allow')
   expect(await session.settled('a')).toMatchObject({ status: 'failed', code: 'TEXT_TURN_REQUIRES_TOOL' })
   expect((await session.settled('b')).status).toBe('completed')
+  // b starts scoped and cannot use this tool either. An independently
+  // admitted turn with per-call approvals can offer it again.
+  await session.submit('c', 'fresh with approval', { approval: 'ask-all' })
+  expect((await session.settled('c')).status).toBe('completed')
   expect(generate.mock.calls.map(([r]) => [r.inputId, r.tools.length])).toEqual([
     ['a', 1],
     ['a', 0],
-    ['b', 1],
+    ['b', 0],
+    ['c', 1],
   ])
   expect(write).not.toHaveBeenCalled()
   expect(events(records, 'tool/request')).toHaveLength(1)

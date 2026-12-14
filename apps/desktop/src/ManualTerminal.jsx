@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { GitCommands } from './GitCommands.jsx'
 import '@xterm/xterm/css/xterm.css'
 
 export function ManualTerminal({ bridge, sessionId, id, restart }) {
   const mount = useRef(null),
+    paste = useRef(null),
     [status, setStatus] = useState({}),
     [retry, setRetry] = useState(0)
   useEffect(() => {
@@ -100,6 +102,11 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
     const input = terminal.onData((data) => {
       if (alive && ready && !ended) void request('input', { data }).catch(report)
     })
+    paste.current = (command) => {
+      if (!alive || !ready || ended || /[\r\n]/.test(command)) return
+      terminal.paste(command)
+      terminal.focus()
+    }
     void request('attach')
       .then((snapshot) => {
         if (!alive) return
@@ -131,6 +138,7 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
       .catch(report)
     return () => {
       alive = false
+      paste.current = null
       off()
       observer.disconnect()
       cancelAnimationFrame(frame)
@@ -142,8 +150,13 @@ export function ManualTerminal({ bridge, sessionId, id, restart }) {
   return (
     <div className="neo-manual-terminal">
       {status.cwd && (
-        <div className="neo-terminal-location" title={status.cwd}>
-          本機終端機 · 實體工作區 · {status.cwd}
+        <div className="neo-terminal-bar">
+          <div className="neo-terminal-location" title={status.cwd}>
+            本機終端機 · 實體工作區 · {status.cwd}
+          </div>
+          {!status.exited && !status.error && !status.recovering && (
+            <GitCommands insert={(command) => paste.current?.(command)} />
+          )}
         </div>
       )}
       <div className="neo-terminal-emulator" ref={mount} aria-label="互動式終端機" />

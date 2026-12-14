@@ -536,6 +536,7 @@ textarea:focus-visible {
 .neo-usage-table-scroll tbody th, .neo-usage-table-scroll thead th { font-weight: 500; }
 .neo-usage-table-scroll th button { background: none; border: none; padding: 0; color: var(--ih-text); text-align: start; font: inherit; overflow-wrap: anywhere; }
 .neo-usage-table-scroll th button:hover { text-decoration: underline; }
+.settings-dialog.neo-branch-dialog { width: min(440px, 92vw); }
 .neo-branch-dialog .settings-dialog-content { display:grid; gap:12px; padding:18px; }
 .neo-branch-dialog label { display:grid; gap:5px; color:var(--ih-muted); font-size:12px; }
 .neo-branch-dialog select, .neo-branch-dialog button.neo-branch-submit, .neo-branch-history button {
@@ -856,11 +857,10 @@ textarea:focus-visible {
   padding: 3px 5px;
   cursor: pointer;
 }
-.neo-compose-choice:hover:not(:disabled), .neo-picker-option:hover:not(:disabled) {
+.neo-compose-choice:hover:not(:disabled) {
   background: var(--ih-raised);
   color: var(--ih-text);
 }
-.settings-dialog.neo-picker { width: min(440px, 92vw); }
 .neo-model { min-width: 0; max-width: min(12rem, 22vw); }
 .neo-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .neo-model svg { flex: none; }
@@ -890,22 +890,6 @@ textarea:focus-visible {
 .neo-file-menu p, .neo-file-menu footer { margin: .35rem .55rem; color: var(--ih-muted); }
 .neo-file-menu footer { display: flex; justify-content: space-between; }
 .neo-file-menu footer button { background: transparent; color: inherit; border: 0; border-radius: var(--ih-radius-control); }
-.neo-picker-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: var(--ih-radius-control);
-  background: transparent;
-  color: var(--ih-text);
-  text-align: left;
-  cursor: pointer;
-}
-.neo-picker-option small { display: block; margin-top: 3px; color: var(--ih-muted); overflow-wrap: anywhere; }
-.neo-picker-option strong { font-size: 14px; overflow-wrap: anywhere; }
 .neo-side-question { margin-bottom: 7px; border: 1px solid var(--ih-divider); border-radius: var(--ih-radius-panel); background: var(--ih-field); }
 .neo-side-question header { display:flex; align-items:center; gap:8px; padding:5px 8px; }
 .neo-side-question header button,.neo-side-question header select { color:var(--ih-text); background:var(--ih-field); border:0; font:inherit; font-size:12px; cursor:pointer; }

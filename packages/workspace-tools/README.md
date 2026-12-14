@@ -1,6 +1,6 @@
 # @ih-neo/workspace-tools
 
-對指定工作區內的 UTF-8 檔案做版本化讀取、檔名搜尋及內容搜尋。可以單獨使用檔案讀取器，也可以將工具掛入 coding agent。
+對指定工作區內的 UTF-8 檔案做版本化讀取、檔名搜尋及內容搜尋。主機也可以為已核准的操作掛載建立及編輯工具。
 
 ```js
 import { workspaceFileReader } from '@ih-neo/workspace-tools'
@@ -11,6 +11,34 @@ console.log(page.content)
 ```
 
 下一頁可帶回 `nextOffset` 與 `version` 核對同一份來源。搜尋使用套件宣告的 RE2JS。
+
+## 工作區文字寫入
+
+`workspaceEditTools(workspace, original)` 回傳兩個 `SessionTool`。主機傳入工作區的實體絕對路徑，以及**綁定時**由 `stat(workspace, { bigint: true })` 取得的 `{ dev, ino }`。兩個工具都宣告 `effect: 'write'`、`requiresLiveAdmission: true` 和 `confirmEachCall: true`，由主機與核心處理掛載及核准。工具直接操作工作區檔案，無需 Git。
+
+```js
+import { workspaceEditTools, workspaceReadTool } from '@ih-neo/workspace-tools'
+
+const files = [
+  await workspaceReadTool(workspace, original),
+  ...workspaceEditTools(workspace, original),
+]
+```
+
+- `create_workspace_file({ path, content })` 只在既有目錄建立新檔，允許空內容。使用同目錄的獨佔暫存檔，透過檔案系統的硬連結操作建立新名稱，再移除自己的暫存名稱。若已有同名項目，保留原項目。
+- `edit_workspace_file({ path, version, oldText, newText })` 使用 `read_file` 的版本。非空的 `oldText` 必須逐字匹配且只出現一次，重疊也計數。`newText` 可為空。替換範圍以外的 BOM、換行及其他位元組保持原樣，保留一般權限位元。
+- 路徑以 `/` 分隔，限工作區內的實體目錄和一般檔案。拒絕連結、junction、多重硬連結、VCS 中繼資料、裝置名稱與路徑別名。輸入和結果上限均為 2 MiB，須為不含 NUL 的有效 UTF-8。唯讀檔及帶特殊權限位元的檔案不可編輯。
+- 成功後實際讀回核對，`content` 是含 `path`、`version`、`totalBytes` 的 JSON。發佈前取消會清理可確認身分的暫存檔。若無法確認發佈或清理結果，回傳 `outcomeUnknown: true` 與錯誤碼，請先檢查工作區再決定後續操作。
+
+### 競寫與復原
+
+編輯前先確認檔案系統支援硬連結。工具在同一父目錄建立獨佔的 `.ih-edit-XXXXXX` 復原目錄，將目標按原檔名移入，再核對移出的檔案身分、大小、修改時間、權限、擁有者及完整位元組。核對相符才用硬連結發佈新版，目標位置若被搶先佔用，連結操作會失敗。讀回新版並再次核對移出的檔案後，才移除舊檔。清理只移除已核對的項目及空目錄。
+
+- 若其他程序在移出前更換了目標，工具只在原位置空缺時將移出的安全一般檔案連結回去，回報 `FILE_CHANGED`。移動及連結可能改變 `ctime`，請重新讀取版本。移出後、發佈前收到取消也會嘗試復原。
+- 若第三方已佔用目標或無法安全清理，工具會保留衝突項目，回傳 `outcomeUnknown: true`。解析 `content` 的 `recoveryPath` 可取得相對於工作區的復原檔或目錄位置。請核對兩邊內容後再處理，避免直接覆蓋任一版本。
+- 移出與發佈之間，其他程序可能短暫看不到目標。若程序中斷，請到原檔的父目錄檢查 `.ih-edit-XXXXXX/<原檔名>` 與目標。若目標仍空缺，核對復原檔後再放回。工具不會自動清除先前中斷留下的目錄。
+
+同一個工具模組會拒絕同一路徑的並行寫入。這套流程無法鎖住其他程序持有的檔案控制代碼，也無法在單次系統呼叫中完成整個替換。它不保證斷電後的目錄持久性，或保留自訂 ACL、延伸屬性及額外資料流。
 
 ## 來源文字座標
 

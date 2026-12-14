@@ -3,6 +3,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { proposalBinding, trackedAndUnignoredFiles } from '@ih-neo/git-workspace'
 import {
+  workspaceEditTools,
   workspaceReadTool,
   workingFileNames,
   indexFileNames,
@@ -24,8 +25,25 @@ const actions = new Map([
     'apply_patch',
     ['apply_source_patch', 'Apply a *** Begin Patch / *** End Patch block at this source proposal revision.'],
   ],
+  [
+    'create_workspace_file',
+    ['create_source_workspace_file', 'Create a new UTF-8 file in an existing source workspace directory.'],
+  ],
+  [
+    'edit_workspace_file',
+    [
+      'edit_source_workspace_file',
+      'Replace one exact match using the version from read_source_file for this source and path.',
+    ],
+  ],
 ])
-const writes = new Set(['create_file', 'edit_file', 'apply_patch'])
+const proposalWrites = new Set(['create_file', 'edit_file', 'apply_patch'])
+const workspaceWrites = new Set(['create_workspace_file', 'edit_workspace_file'])
+const sourceWorkspaceWrites = new Set([...workspaceWrites].map((name) => actions.get(name)[0]))
+const workspaceSession = (header) =>
+  header.workspaceEdits === true && header.proposal === undefined && header.preset === undefined
+const confirmedWrite = (tool) =>
+  tool.effect === 'write' && tool.confirmEachCall === true && tool.requiresLiveAdmission === true
 const isId = (id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id)
 const unavailable = () => ({
   errorCode: 'PROJECT_SOURCE_UNAVAILABLE',
@@ -91,6 +109,8 @@ async function sourceTool(root, name, writable, search) {
   if (name === 'search_text') return searchTextTool((args, signal) => search(root, args, signal))
   if (root.proposal) return root.proposal.tools(writable).find((t) => t.definition.name === name)
   if (name === 'read_file') return workspaceReadTool(root.workspace, root.identity)
+  if (writable && workspaceWrites.has(name))
+    return workspaceEditTools(root.workspace, root.identity).find((t) => t.definition.name === name)
 }
 
 function label(name) {
@@ -99,8 +119,11 @@ function label(name) {
 
 // The journal bounds membership. The live resolver can narrow it but never add a folder
 // or replace a missing proposal with access to the same path's working tree.
-function admittedSources(project, header) {
+function admittedSources(header) {
   const admitted = new Map()
+  const project = header?.projectSources
+  if (project?.version !== 1 || !isId(project.owner) || !project.projectId || !Array.isArray(project.roots))
+    return admitted
   for (const row of project.roots) {
     if (
       !isId(row?.id) ||
@@ -124,20 +147,53 @@ function admittedSources(project, header) {
   return admitted
 }
 
+async function resolveSource(roots, header, admitted, sourceId) {
+  const saved = admitted.get(sourceId)
+  if (!saved) return
+  const root = await roots.resolve(header, sourceId)
+  const { identity } = root
+  if (
+    root.id !== sourceId ||
+    root.directoryId !== saved.directoryId ||
+    !path.isAbsolute(root.workspace) ||
+    typeof identity?.dev !== 'bigint' ||
+    typeof identity?.ino !== 'bigint' ||
+    createHash('sha256').update(identity.dev + ':' + identity.ino).digest('hex') !== saved.directoryId ||
+    !isDeepStrictEqual(saved.binding, root.binding) ||
+    !!root.proposal !== !!saved.binding
+  )
+    return
+  return root
+}
+
 // Only tools actually mounted by this module may name a different workspace
 // on an approval. Tool execution checks membership again after the decision.
 export async function sourceApproval(mounted, roots, header, call, effect) {
-  if (!mounted.some((t) => t.definition.name === call.name && t.effect === effect)) return
+  const tool = mounted.find((t) => t.definition.name === call.name && t.effect === effect)
+  if (!tool) return
   if (call.name === 'list_project_sources') return { listing: true }
   try {
-    const { sourceId } = JSON.parse(call.argumentsJson)
-    const root = await roots.resolve(header, sourceId)
-    if (effect === 'write' && !root.binding) return null
+    const { sourceId, ...args } = JSON.parse(call.argumentsJson)
+    const root = await resolveSource(roots, header, admittedSources(header), sourceId)
+    if (!root) return null
+    const workspaceEdits = sourceWorkspaceWrites.has(call.name)
+    if (workspaceEdits) {
+      if (!confirmedWrite(tool) || !workspaceSession(header) || root.proposal) return null
+      // The native writer checks the physical path again before publishing.
+      if (
+        typeof args.path !== 'string' ||
+        /[\\:]/.test(args.path) ||
+        args.path.split('/').some((p) => !p || p === '.' || p === '..')
+      )
+        return null
+      sourcePins(header.projectSources, root).decode(args)
+    } else if (effect === 'write' && !root.binding) return null
     return {
       id: root.id,
       name: root.name,
       workspace: root.workspace,
       proposalRef: root.binding?.ref ?? null,
+      ...(workspaceEdits && { workspaceEdits: true }),
     }
   } catch {
     return null
@@ -146,16 +202,19 @@ export async function sourceApproval(mounted, roots, header, call, effect) {
 
 /** @returns {Promise<import('@ih-neo/contracts').SessionTool[]>} */
 export async function projectSourceTools({ roots, header, primary, writable, search }) {
-  const project = header?.projectSources
-  if (project?.version !== 1 || !isId(project.owner) || !project.projectId || !Array.isArray(project.roots))
-    return []
-  const admitted = admittedSources(project, header)
+  const admitted = admittedSources(header)
   if (!admitted.size) return []
+  const project = header.projectSources
   const hasProposal = [...admitted.values()].some((s) => s.binding)
-  const canWrite =
+  const canPropose =
     writable === true &&
     hasProposal &&
-    primary.some((t) => writes.has(t.definition.name) && t.effect === 'write')
+    primary.some((t) => proposalWrites.has(t.definition.name) && t.effect === 'write')
+  const canEditWorkspace =
+    writable === true &&
+    workspaceSession(header) &&
+    [...admitted.values()].some((s) => !s.binding) &&
+    primary.some((t) => workspaceWrites.has(t.definition.name) && confirmedWrite(t))
 
   async function available(liveAdmission) {
     const sources = []
@@ -166,7 +225,10 @@ export async function projectSourceTools({ roots, header, primary, writable, sea
         id: row.id,
         name: label(row.name),
         source: saved.binding ? 'proposal' : 'workspace',
-        writable: liveAdmission && canWrite && !!saved.binding && row.writable === true,
+        // The catalog's writable flag only describes a bound proposal.
+        writable: saved.binding
+          ? (liveAdmission ?? true) && canPropose && row.writable === true
+          : liveAdmission === true && canEditWorkspace,
       })
     }
     return sources
@@ -181,7 +243,7 @@ export async function projectSourceTools({ roots, header, primary, writable, sea
         'List available additional project sources. Pass an id as sourceId and use relative paths.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
-    async execute(args, { signal, liveAdmission = true }) {
+    async execute(args, { signal, liveAdmission }) {
       signal.throwIfAborted()
       if (Object.keys(args).length)
         return { errorCode: 'INVALID_PROJECT_SOURCE_QUERY', content: 'This tool takes no arguments.' }
@@ -200,9 +262,11 @@ export async function projectSourceTools({ roots, header, primary, writable, sea
   for (const native of primary) {
     const { name, inputSchema } = native.definition
     const action = actions.get(name)
-    const write = writes.has(name)
+    const workspaceWrite = workspaceWrites.has(name)
+    const write = workspaceWrite || proposalWrites.has(name)
     if (!action || native.effect !== (write ? 'write' : 'read')) continue
-    if ((write && !canWrite) || (name === 'list_directory' && !hasProposal)) continue
+    if (workspaceWrite && (!canEditWorkspace || !confirmedWrite(native))) continue
+    if ((proposalWrites.has(name) && !canPropose) || (name === 'list_directory' && !hasProposal)) continue
     tools.push({
       ...native,
       definition: {
@@ -216,23 +280,15 @@ export async function projectSourceTools({ roots, header, primary, writable, sea
       },
       async execute({ sourceId, ...args }, ctx) {
         ctx.signal.throwIfAborted()
-        const saved = admitted.get(sourceId)
-        if (!saved) return unavailable()
         let root, tool
         try {
-          root = await roots.resolve(header, sourceId)
+          root = await resolveSource(roots, header, admitted, sourceId)
           ctx.signal.throwIfAborted()
-          if (
-            root.id !== sourceId ||
-            root.directoryId !== saved.directoryId ||
-            !path.isAbsolute(root.workspace) ||
-            typeof root.identity?.dev !== 'bigint' ||
-            typeof root.identity?.ino !== 'bigint' ||
-            !isDeepStrictEqual(saved.binding, root.binding) ||
-            !!root.proposal !== !!saved.binding
-          )
-            return unavailable()
-          if (write && (!canWrite || !root.proposal))
+          if (!root) return unavailable()
+          if (workspaceWrite) {
+            if (ctx.liveAdmission !== true || !workspaceSession(header) || root.proposal)
+              return { errorCode: 'PROJECT_SOURCE_READ_ONLY', content: 'No workspace edits for this source.' }
+          } else if (write && !root.proposal)
             return { errorCode: 'PROJECT_SOURCE_READ_ONLY', content: 'No writable proposal for this source.' }
           tool = await sourceTool(root, name, write, search)
           if (!tool || tool.effect !== native.effect) return unavailable()

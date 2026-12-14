@@ -17,7 +17,7 @@ import {
   Square,
   X,
 } from 'lucide-react'
-import { ComposerSurface, TitleBar, SettingsDialog } from '../build/retained.mjs'
+import { ComposerSurface, TitleBar } from '../build/retained.mjs'
 import { WorkbenchNavigation } from './WorkbenchNavigation.jsx'
 import { applyNotice, composerModel, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
 import { ModelPicker } from './ModelPicker.jsx'
@@ -260,7 +260,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     lastReveal = useRef(0)
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
-  const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id)
+  const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, view?.workspaceEdits)
   const approvalPolicy = view?.live?.approval ?? (view?.fullAccessActive ? 'full-access' : approvalPreference)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
   const [applyingPolicy, applyPolicy] = useState(false)
@@ -448,15 +448,13 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     )
     if (project?.primary && project.primary.id !== info?.sessionScope)
       return navigation.compose(project.primary)
-    navDrawer.close()
-    setPanel('create')
+    void create()
   }
   navigation.compose = (folder) => {
+    if (creationLock.current || navigation.opening) return
+    if (folder.id === info?.sessionScope) return void create()
     navDrawer.close()
-    if (folder.id === info?.sessionScope) {
-      setPage(null)
-      setPanel('create')
-    } else void navigation.open(folder, { create: true })
+    void navigation.open(folder, { create: true })
   }
   navigation.pickConversation = (folder, sessionId, options) => {
     if (folder.id === info?.sessionScope) chooseSession(sessionId)
@@ -509,6 +507,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
   )
   const scope = useRef(null),
     creationLock = useRef(false),
+    focusCreated = useRef(null),
     sendingLock = useRef(),
     pageLock = useRef(),
     draftRef = useRef({ text: '' }),
@@ -593,6 +592,10 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
         setNames(labels)
         setInfo(config)
         setCatalog(sessions)
+        tree.initialSessions.set(config.sessionScope, config.initialSession)
+        // A project’s New chat action must never open its previous selection,
+        // which may be archived or unavailable. Create once the host is ready.
+        if (location.create) return
         showReveal(location.reveal ?? config.reveal)
         if (!lastReveal.current)
           select(
@@ -968,7 +971,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
         ...(recording && { videoId: recording.id }),
         selection: choiceOf(selectedModel),
         ...(refs.length && { images: refs, imageIds: attachments.map((i) => i.id) }),
-        mode: view.writable ? 'proposal' : 'read',
+        mode: view.workspaceEdits ? 'workspace' : view.writable ? 'proposal' : 'read',
         approval: approvalPolicy,
         ...(view.birth && { attemptBirth: view.birth }),
       },
@@ -1070,23 +1073,29 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       if (scope.current === here) setModeBusy(false)
     }
   }
-  const create = async (mode) => {
-    if (creationLock.current || offline) return
+  const create = async () => {
+    if (!info || creationLock.current || navigation.opening || offline || modeBusy) return
+    const origin = scope.current
     creationLock.current = true
     setCreating(true)
+    setPanel(null)
+    setPage(null)
+    navDrawer.close()
+    setIssue('')
     try {
-      const { sessionId } = await bridge.request('create', { mode })
+      const { sessionId } = await bridge.request('create', { mode: 'workspace' })
       if (selectedModel)
         save(modelKey(info.sessionScope, sessionId), {
           choice: choiceOf(selectedModel),
           windowId: info.windowId,
         })
       setCatalog((items) => [{ id: sessionId, updatedAt: Date.now() }, ...items])
-      setPanel(null)
-      navDrawer.close()
-      chooseSession(sessionId)
+      if (scope.current !== origin) return
+      focusCreated.current = sessionId
+      setJump(null)
+      select(sessionId)
     } catch (e) {
-      setIssue(e.message)
+      if (scope.current === origin) setIssue(e.message)
     } finally {
       creationLock.current = false
       setCreating(false)
@@ -1253,11 +1262,16 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     queued = view?.pending?.filter((i) => i.status === 'queued') ?? []
   const requestedNew = useRef(location.create)
   useEffect(() => {
-    if (requestedNew.current && view) {
+    if (requestedNew.current && info) {
       requestedNew.current = false
-      setPanel('create')
+      void create()
     }
-  }, [view])
+  }, [info])
+  useEffect(() => {
+    if (!view || focusCreated.current !== view.sessionId) return
+    focusCreated.current = null
+    if (!page && !panel) editor.current?.focus({ preventScroll: true })
+  }, [view?.sessionId, page, panel])
   const sessions = catalog.some((item) => item.id === id) || !id ? catalog : [{ id }, ...catalog]
   const routing = resolveDelivery(draft, Boolean(active), followUp)
   const delivery = routing.hint
@@ -1500,7 +1514,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
         onHome={page ? () => setPage(null) : navDrawer.toggle}
         onHomePointerEnter={navDrawer.enterHome}
         onHomePointerLeave={navDrawer.leave}
-        canCreate={Boolean(info) && !creating && !offline}
+        canCreate={Boolean(info) && !creating && !navigation.opening && !modeBusy && !offline}
         onCreate={newConversation}
       />
       {header}
@@ -1530,7 +1544,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
           close={navDrawer.close}
           create={newConversation}
           manage={manageProjects}
-          disabled={creating || !info || offline}
+          disabled={creating || navigation.opening || modeBusy || !info || offline}
           sort={sort}
           needsApproval={needsApproval}
           attention={new Map([...(tree.activity.get(info?.sessionScope) ?? []), ...attention])}
@@ -2287,6 +2301,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
           info={info}
           view={view}
           setMode={setMode}
+          approvalPolicy={approvalPolicy}
           modeBusy={modeBusy || offline || sending}
           close={closeModelPicker}
           openSandbox={() => {
@@ -2362,39 +2377,6 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
           })}
         />
       )}
-      {panel === 'create' && (
-        <SettingsDialog
-          title="新增對話"
-          closeLabel="關閉新增對話"
-          className="neo-picker"
-          initialFocusSelector=".neo-picker-option"
-          onClose={() => setPanel(null)}
-        >
-          <button
-            className="neo-picker-option"
-            type="button"
-            disabled={creating || modeBusy}
-            onClick={() => create('read')}
-          >
-            <span>
-              <strong>唯讀對話</strong>
-              <small>閱讀和討論工作區中的檔案。</small>
-            </span>
-          </button>
-          <button
-            className="neo-picker-option"
-            type="button"
-            disabled={creating || modeBusy}
-            onClick={() => create('proposal')}
-          >
-            <span>
-              <strong>建立 Git 提案對話</strong>
-              <small>從目前 Git HEAD 建立獨立提案，修改會保留在提案中。</small>
-            </span>
-          </button>
-          {issue && <p role="alert">{issue}</p>}
-        </SettingsDialog>
-      )}
     </div>
   )
 }
@@ -2410,6 +2392,7 @@ function Desktop() {
   const tree = useMemo(
     () => ({
       expanded: new Set(),
+      initialSessions: new Map(),
       collapsed: new Set(),
       activity: new Map(),
       waiting: new Map(),

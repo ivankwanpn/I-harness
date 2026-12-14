@@ -203,7 +203,10 @@ async function fixture(mode = 'proposal') {
           workspace,
           proposalRef: card.proposalRef,
         })
-        expect(card.proposalRef).not.toBe(opened.proposal)
+        if (mode === 'workspace') {
+          expect(card.proposalRef).toBeNull()
+          expect(card.workspaceEdits).toBe(true)
+        } else expect(card.proposalRef).not.toBe(opened.proposal)
       } else expect(card.proposalRef).toBe(opened.proposal)
       expect(JSON.parse(item.argumentsJson)).toEqual(args)
       await beforeDecision?.()
@@ -216,7 +219,7 @@ async function fixture(mode = 'proposal') {
     expect(model.result.id).toBe(id)
     if (errorCode) return
     const result = JSON.parse(model.result.content)
-    if (card) expect(result.ref).toBe(card.proposalRef)
+    if (card && mode !== 'workspace') expect(result.ref).toBe(card.proposalRef)
     return result
   }
   async function finish() {
@@ -241,6 +244,40 @@ async function fixture(mode = 'proposal') {
 function edit({ path, revision, version, sourceId }, oldText, newText) {
   return { path, revision, version, oldText, newText, ...(sourceId && { sourceId }) }
 }
+
+it('edits only the approved live source and honors removal while approval is pending', async () => {
+  const { main, other, remove, start, discover, tool, finish } = await fixture('workspace')
+  await writeFile(other.target, 'unsaved in git\n')
+  const offered = await start('workspace')
+  expect(offered).toContain('edit_source_workspace_file')
+  expect(offered).not.toContain('edit_source_file')
+  const { id: sourceId, writable } = await discover()
+  expect(writable).toBe(true)
+  const read = () => tool('read_source_file', { sourceId, path: file })
+  const page = await read()
+  expect(page.content).toBe('unsaved in git\n')
+  const args = { sourceId, path: file, version: page.version, oldText: 'unsaved', newText: 'updated' }
+  await tool('edit_source_workspace_file', args, {
+    decision: 'allow',
+    beforeDecision: () => other.checkCheckout('unsaved in git\n'),
+  })
+  const updated = await read()
+  expect(updated.content).toBe('updated in git\n')
+  await tool(
+    'edit_source_workspace_file',
+    { ...args, oldText: 'updated', newText: 'revoked', version: updated.version },
+    {
+      decision: 'allow',
+      beforeDecision: remove,
+      errorCode: unavailable,
+    },
+  )
+  await finish()
+  await other.checkCheckout('updated in git\n')
+  await main.checkCheckout()
+  expect(other.proposals()).toBe('')
+  expect(main.proposals()).toBe('')
+}, 30000)
 
 it('asks once per source edit and keeps an approved change on the selected Git ref only', async () => {
   const { main, other, request, start, discover, tool, finish } = await fixture()

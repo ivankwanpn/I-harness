@@ -20,7 +20,7 @@ function WorkspaceLabel({ folder }) {
   )
 }
 
-function AdditionalSources({ bridge, view }) {
+function AdditionalSources({ bridge, view, workspaceEdits }) {
   const { sources, loading, issue, retry } = useProjectSources(bridge, view)
   return (
     <div className="neo-permission-sources">
@@ -42,11 +42,13 @@ function AdditionalSources({ bridge, view }) {
               <small>
                 {!root.available
                   ? '無法存取'
-                  : root.writable && view.writable
-                    ? '可編輯提案'
-                    : root.writable
-                      ? '唯讀提案'
-                      : '工作區唯讀'}
+                  : workspaceEdits
+                    ? '核准後直接寫入工作區'
+                    : root.writable && view.writable
+                      ? '可編輯提案'
+                      : root.writable
+                        ? '唯讀提案'
+                        : '工作區唯讀'}
               </small>
             </li>
           ))}
@@ -56,7 +58,16 @@ function AdditionalSources({ bridge, view }) {
   )
 }
 
-export function ConversationPermissions({ bridge, info, view, modeBusy, setMode, close, openSandbox }) {
+export function ConversationPermissions({
+  bridge,
+  info,
+  view,
+  approvalPolicy,
+  modeBusy,
+  setMode,
+  close,
+  openSandbox,
+}) {
   const ref = useRef(null)
   useLayoutEffect(() => {
     const dialog = ref.current
@@ -69,6 +80,7 @@ export function ConversationPermissions({ bridge, info, view, modeBusy, setMode,
     }
   }, [])
   const local = view?.live ? view.live.approval === 'full-access' : view?.fullAccessActive
+  const workspaceEdits = view?.workspaceEdits && approvalPolicy !== 'scoped'
   const [runtime, observed] = useState(null)
   useEffect(() => {
     let active = true,
@@ -122,7 +134,13 @@ export function ConversationPermissions({ bridge, info, view, modeBusy, setMode,
             action={
               view && (
                 <span className="neo-pref-tag">
-                  {local ? '完整存取權' : view.writable ? '可編輯提案' : '唯讀'}
+                  {local
+                    ? '完整存取權'
+                    : workspaceEdits
+                      ? '寫入前詢問'
+                      : view.writable
+                        ? '可編輯提案'
+                        : '唯讀'}
                 </span>
               )
             }
@@ -141,7 +159,13 @@ export function ConversationPermissions({ bridge, info, view, modeBusy, setMode,
                 模型寫入範圍
               </dt>
               <dd>
-                {local ? '目前使用者可存取的本機檔案' : view?.writable ? '本會話的 Git 提案' : '唯讀'}
+                {local
+                  ? '目前使用者可存取的本機檔案'
+                  : workspaceEdits
+                    ? '核准後直接寫入工作區'
+                    : view?.writable
+                      ? '本會話的 Git 提案'
+                      : '唯讀'}
                 {local && <small>本機指令直接作用於工作區，可使用網路。切換核准模式即可撤回。</small>}
               </dd>
             </dl>
@@ -150,6 +174,7 @@ export function ConversationPermissions({ bridge, info, view, modeBusy, setMode,
                 key={JSON.stringify([view.sessionId, view.birth])}
                 bridge={bridge}
                 view={view}
+                workspaceEdits={workspaceEdits}
               />
             )}
             {view?.proposal && (
