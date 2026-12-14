@@ -35,6 +35,8 @@ jobs:
         run: pnpm typecheck
       - name: Build the pinned gateway
         run: pnpm build:gateway
+      - name: Check Windows PowerShell cold start with the desktop runner
+        run: node audit/check-windows-shell.mjs
       - name: Run desktop, cache and session checks with local fixtures
         shell: pwsh
         run: |
