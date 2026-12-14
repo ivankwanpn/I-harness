@@ -66,11 +66,20 @@ function inputs() {
   return { root, portable }
 }
 
-const { root, portable } = inputs()
+const { root: container, portable } = inputs()
+// PowerShell initializes AppData even with -NoProfile. Its user profile must
+// be a sibling of the empty test directory that the compiler will claim.
+assert.equal(path.relative(path.dirname(container), realpathSync.native(path.dirname(container))), '')
+if (!exists(container)) mkdirSync(container)
+const identityOfContainer = lstatSync(container)
+assert(identityOfContainer.isDirectory() && !identityOfContainer.isSymbolicLink())
+assert.equal(readdirSync(container).length, 0, 'Test container must be empty')
+const root = path.join(container, 'setup')
 const dir = path.join(root, 'I-Harness')
 const shortcut = path.join(root, 'shortcuts', 'I-Harness.lnk')
 const owner = path.join(root, '.ih-setup-test-owner.ini')
-const home = path.join(root, 'h')
+const home = path.join(container, 'h')
+mkdirSync(home)
 const temp = path.join(root, 't')
 const windows = process.env.SystemRoot
 const system = path.join(windows, 'System32')
@@ -89,8 +98,8 @@ const env = {
   IH_NEO_HOME: path.join(home, 'neo'),
   IH_NEO_DESKTOP_HOME: path.join(home, 'desktop'),
   IH_CONFIG_DIR: path.join(home, 'config'),
-  TEMP: root,
-  TMP: root,
+  TEMP: home,
+  TMP: home,
 }
 
 function run(exe, args, cwd, environment, timeout = 60_000) {
@@ -276,7 +285,7 @@ function build() {
 }
 
 const { output, proof, setup } = build()
-for (const folder of [temp, home]) mkdirSync(folder)
+mkdirSync(temp)
 env.TEMP = env.TMP = temp
 
 // Use the raw NSIS command line. _?= consumes the entire unquoted suffix,
