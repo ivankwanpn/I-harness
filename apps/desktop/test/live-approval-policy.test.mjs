@@ -172,7 +172,10 @@ it.skipIf(!runtime)(
     const after = await f.next('model')
     expect(after.offered).toContain('run_local_command')
     expect(JSON.parse(after.result.content)).toMatchObject({ content: 'first page' })
-    const command = process.platform === 'win32' ? 'Write-Output "desktop-fixture"' : 'echo desktop-fixture'
+    // Exercise a real shell and both native pipes without implicitly loading a
+    // cmdlet module. The separate Windows startup check also runs Write-Output.
+    const command =
+      process.platform === 'win32' ? '[Console]::WriteLine("desktop-fixture")' : 'echo desktop-fixture'
     after.reply({ tool: 'run_local_command', id: 'local', args: { command } })
     const shell = await f.next('model')
     expect(JSON.parse(shell.result.content)).toMatchObject({
