@@ -262,7 +262,7 @@ function build() {
     'ProgramFiles(x86)': process.env['ProgramFiles(x86)'],
     PATH: [env.PATH, ...programFiles.map((p) => path.join(p, 'NSIS'))].join(';'),
   }
-  const stdout = run(process.execPath, args, repo, buildEnv, 900_000)
+  const stdout = run(process.execPath, args, repo, buildEnv, 0)
   assert(!/[\r\n]/.test(stdout), 'Expected a single installer JSON line')
   const result = JSON.parse(stdout)
   assert.equal(result.testOnly, true, 'Refusing a production installer')

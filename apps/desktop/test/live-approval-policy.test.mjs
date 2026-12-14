@@ -29,10 +29,17 @@ async function startTurn(approval, native = false) {
   // Keep cards and model requests in one ordered queue. An unexpected automatic
   // read or an extra prompt then fails at the very next step without polling.
   const bus = new EventEmitter()
+  const began = performance.now()
+  const trace = []
+  const note = (name) => trace.push(name + '@' + Math.round(performance.now() - began) + 'ms')
   const steps = on(bus, 'step', { signal: AbortSignal.timeout(20000) })
   async function next(type) {
-    const [event] = (await steps.next()).value
+    const { value } = await steps.next().catch((cause) => {
+      throw new Error('Waiting for ' + type + ' after ' + trace.join(' → '), { cause })
+    })
+    const [event] = value
     expect(event.type, event.code).toBe(type)
+    note(event.type)
     return event
   }
   let releaseModel
@@ -54,7 +61,23 @@ async function startTurn(approval, native = false) {
     runtime,
     workspace,
     home: path.join(root.path, 'state'),
-    ...(native && { openLocalRunner }),
+    ...(native && {
+      async openLocalRunner(options) {
+        const runner = await openLocalRunner(options)
+        if (!runner) return
+        return {
+          ...runner,
+          async run(...args) {
+            note('native command started')
+            try {
+              return await runner.run(...args)
+            } finally {
+              note('native command returned')
+            }
+          },
+        }
+      },
+    }),
   }
   async function openWindow(emit = () => {}) {
     const host = await createDesktopHost(config, emit)
@@ -65,6 +88,7 @@ async function startTurn(approval, native = false) {
     if (e.type === 'fault' || (e.type === 'approval/pending' && e.item)) bus.emit('step', e)
     if (e.type !== 'committed') return
     const { fact } = e.record
+    note(fact.type + (fact.errorCode ? '/' + fact.errorCode : ''))
     if (['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type))
       bus.emit('step', fact)
   })

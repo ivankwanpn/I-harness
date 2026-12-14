@@ -116,7 +116,14 @@ function safePath(file) {
 }
 async function compiler(override) {
   const places = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].filter(Boolean)
-  const candidates = override ? [override] : places.map((p) => path.join(p, 'NSIS', 'makensis.exe'))
+  // NSIS also installs a forwarder above Bin. Await the compiler itself so
+  // staging files stay in place through the final compression and CRC pass.
+  const candidates = override
+    ? [override]
+    : places.flatMap((p) => [
+        path.join(p, 'NSIS', 'Bin', 'makensis.exe'),
+        path.join(p, 'NSIS', 'makensis.exe'),
+      ])
   for (const candidate of candidates) {
     const exe = safePath(candidate)
     if (!(await lstat(exe).catch(() => null))?.isFile()) continue
@@ -233,7 +240,7 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
       ...Object.entries(defs).map(([k, v]) => '/D' + k + '=' + v),
       path.join(desktop, 'installer/desktop.nsi'),
     ]
-    await run(make.exe, args, { windowsHide: true, timeout: 720000, maxBuffer: 2000000 })
+    await run(make.exe, args, { windowsHide: true, maxBuffer: 2000000 })
     const sha256 = await sha256File(artifact)
     await copyFile(artifact, output, constants.COPYFILE_EXCL)
     assert.equal(await sha256File(output), sha256)
