@@ -97,6 +97,7 @@ export async function inspectApplication(appDir, version) {
   return {
     base,
     payload,
+    files,
     directories: [...directories].sort(),
     total: total + (await lstat(receipt)).size,
     layout: sha(JSON.stringify(payload)),
@@ -201,7 +202,9 @@ function includeLists(app, update) {
     const leaf = runtime(path.posix.basename(file))
     const source = path.join(app.base, file)
     if (update?.added.includes(file)) {
-      install.push('!insertmacro InstallAddition "' + leaf + '" "' + source + '"')
+      const { bytes, sha256 } = app.files.get(file)
+      assert(bytes <= 2 * 1024 * 1024, 'Review the installer hash limit for ' + file)
+      install.push(`!insertmacro InstallAddition "${leaf}" "${source}" "${sha256}"`)
     } else {
       install.push('File "/oname=' + leaf + '" "' + source + '"', '!insertmacro CheckError')
     }
@@ -213,7 +216,7 @@ function includeLists(app, update) {
       CHECK_ADDITIONS: update.added
         .map(
           (file) =>
-            `!insertmacro CheckAddition "${runtime(file)}" "${path.posix.basename(file)}" "${path.join(app.base, file)}"`,
+            `!insertmacro CheckAddition "${runtime(file)}" "${path.posix.basename(file)}" "${path.join(app.base, file)}" "${app.files.get(file).sha256}"`,
         )
         .join('\n'),
     }),

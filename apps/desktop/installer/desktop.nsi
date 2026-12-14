@@ -388,19 +388,23 @@ FunctionEnd
 ; Hash and optionally retire through the same open file. Deny writers and
 ; replacement until CloseHandle. No later lookup by filename can delete a
 ; different file if the old module was absent or the upgrade was interrupted.
-!macro CheckRetired file hash remove
-  Push "${remove}"
+!macro CheckBundle file hash action
+  Push "${action}"
   Push "${hash}"
-  Push "$INSTDIR\${file}"
-  Call CheckRetired
+  Push "${file}"
+  Call CheckBundle
 !macroend
 
-Function CheckRetired
+Function CheckBundle
   ; CheckFile checks the path type and lock state and leaves the path in $5.
   Call CheckFile
   Pop $7
   Pop $8
   ${IfNot} ${FileExists} "$5"
+    ; Only retired paths are optional. A module we chose to keep must exist.
+    ${If} $8 == "require"
+      !insertmacro Fail WriteError 5
+    ${EndIf}
     Return
   ${EndIf}
 
@@ -409,7 +413,7 @@ Function CheckRetired
   ${If} $6 == -1
     !insertmacro Fail BusyError 4
   ${EndIf}
-  ; All three pinned bundles are smaller than 2 MiB. Read one extra byte
+  ; Pinned and newly added modules are at most 2 MiB. Read one extra byte
   ; to reject overlong files without allocating based on untrusted input.
   System::Alloc 2097153
   Pop $1
@@ -437,7 +441,7 @@ Function CheckRetired
     System::Call 'kernel32::CloseHandle(p r6)'
     !insertmacro Fail OwnerError 3
   ${EndIf}
-  ${If} $8 == 1
+  ${If} $8 == "retire"
     ; FileDispositionInfo marks this handle for removal on close.
     System::Call 'kernel32::SetFileInformationByHandle(p r6, i 4, *i 1, i 1)i.r0'
     ${If} $0 == 0
@@ -448,17 +452,9 @@ Function CheckRetired
   System::Call 'kernel32::CloseHandle(p r6)'
 FunctionEnd
 
-!macro SameAddition target leaf
-  nsExec::Exec /TIMEOUT=30000 '"$SYSDIR\fc.exe" /B "${target}" "$PLUGINSDIR\update-${leaf}"'
-  Pop $0
-  ${If} $0 != 0
-    !insertmacro Fail OwnerError 3
-  ${EndIf}
-!macroend
-
 ; None of these paths belonged to either earlier release. On retry, an
 ; already extracted file must match the exact bytes from this installer.
-!macro CheckAddition localFile leaf sourceFile
+!macro CheckAddition localFile leaf sourceFile hash
   ${If} $Updating == 1
     StrCpy $Prior 0
     Push "$INSTDIR\${localFile}"
@@ -471,13 +467,13 @@ FunctionEnd
   !insertmacro CheckError
   ${If} $Updating == 2
   ${AndIf} ${FileExists} "$INSTDIR\${localFile}"
-    !insertmacro SameAddition "$INSTDIR\${localFile}" "${leaf}"
+    !insertmacro CheckBundle "$INSTDIR\${localFile}" "${hash}" "require"
   ${EndIf}
 !macroend
 
 ; Publish new paths with a same-directory move without replacement. A failed
 ; copy cannot leave a partial module, or overwrite a file added after preflight.
-!macro InstallAddition leaf sourceFile
+!macro InstallAddition leaf sourceFile hash
   ${If} $Updating == 0
     File "/oname=${leaf}" "${sourceFile}"
     !insertmacro CheckError
@@ -485,7 +481,7 @@ FunctionEnd
     ${If} $Updating != 2
       !insertmacro Fail OwnerError 3
     ${EndIf}
-    !insertmacro SameAddition "$OUTDIR\${leaf}" "${leaf}"
+    !insertmacro CheckBundle "$OUTDIR\${leaf}" "${hash}" "require"
   ${Else}
     ClearErrors
     GetTempFileName $StagedFile "$OUTDIR"
@@ -538,8 +534,8 @@ Section "I-Harness" Main
     ${Else}
       !insertmacro Fail OwnerError 3
     ${EndIf}
-    !insertmacro CheckRetired "$RetiredFile" "$RetiredHash" 0
-    !insertmacro CheckRetired "${COMMON_RETIRED}" "${COMMON_SHA256}" 0
+    !insertmacro CheckBundle "$INSTDIR\$RetiredFile" "$RetiredHash" "inspect"
+    !insertmacro CheckBundle "$INSTDIR\${COMMON_RETIRED}" "${COMMON_SHA256}" "inspect"
     !include "${CHECK_ADDITIONS}"
   ${EndIf}
 !endif
@@ -581,8 +577,8 @@ Section "I-Harness" Main
   ${If} $Updating != 0
     ; Retire only the original layout's bundles after the new files and
     ; shortcuts are in place. Either deletion may have finished on a retry.
-    !insertmacro CheckRetired "$RetiredFile" "$RetiredHash" 1
-    !insertmacro CheckRetired "${COMMON_RETIRED}" "${COMMON_SHA256}" 1
+    !insertmacro CheckBundle "$INSTDIR\$RetiredFile" "$RetiredHash" "retire"
+    !insertmacro CheckBundle "$INSTDIR\${COMMON_RETIRED}" "${COMMON_SHA256}" "retire"
     StrCpy $Updating 0
     Call WriteMarker
   ${EndIf}
