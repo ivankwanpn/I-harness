@@ -72,12 +72,10 @@ LangString WriteError ${LANG_SIMPCHINESE} "操作未完成。请检查可用空�
 Var SetupLock
 Var Prior
 Var NextMarker
-!ifdef PREVIOUS_LAYOUT
+!ifdef CHECK_RETIRED
 Var Updating
 Var FromLayout
 Var FromPayload
-Var RetiredFile
-Var RetiredHash
 Var StagedFile
 !endif
 !macro Fail label code
@@ -161,7 +159,7 @@ Function WriteMarker
   WriteINIStr "$NextMarker" "Install" "Version" "${APP_VERSION}"
   WriteINIStr "$NextMarker" "Install" "Layout" "${LAYOUT_ID}"
   WriteINIStr "$NextMarker" "Install" "Payload" "${PAYLOAD_ID}"
-!ifdef PREVIOUS_LAYOUT
+!ifdef CHECK_RETIRED
   ${If} $Updating != 0
     WriteINIStr "$NextMarker" "Install" "State" "Updating"
     WriteINIStr "$NextMarker" "Install" "FromLayout" "$FromLayout"
@@ -324,7 +322,7 @@ Function ${prefix}CheckOwnership
     !insertmacro Fail OwnerError 3
   ${EndIf}
   ReadINIStr $3 "$INSTDIR\${MARK}" "Install" "State"
-!ifdef PREVIOUS_LAYOUT
+!ifdef CHECK_RETIRED
   ; Never interpret an incomplete upgrade marker as a clean reinstall.
   ${If} $3 != "Updating"
     ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "FromLayout"
@@ -338,10 +336,10 @@ Function ${prefix}CheckOwnership
   ${If} $3 == "Preserved"
     ; User-owned files remained after uninstall. Refuse all future payload collisions.
     StrCpy $Prior 0
-!ifdef PREVIOUS_LAYOUT
+  ${ElseIf} $2 != "${LAYOUT_ID}"
+!ifdef CHECK_RETIRED
 !if "${prefix}" == ""
-  ${ElseIf} $2 == "${PREVIOUS_LAYOUT}"
-  ${OrIf} $2 == "${PATCHED_LAYOUT}"
+    ; The generated preflight accepts only published layout and payload pairs.
     ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
     ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
     ${If} $5 != "${APP_VERSION}"
@@ -351,11 +349,13 @@ Function ${prefix}CheckOwnership
     StrCpy $FromLayout $2
     StrCpy $FromPayload $4
     StrCpy $Updating 1
-!endif
-!endif
-  ${ElseIf} $2 != "${LAYOUT_ID}"
+!else
     !insertmacro Fail OwnerError 3
-!ifdef PREVIOUS_LAYOUT
+!endif
+!else
+    !insertmacro Fail OwnerError 3
+!endif
+!ifdef CHECK_RETIRED
   ${Else}
     ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
     ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
@@ -384,7 +384,7 @@ FunctionEnd
 !insertmacro Common "" ".onInit"
 !insertmacro Common "un." "un.onInit"
 
-!ifdef PREVIOUS_LAYOUT
+!ifdef CHECK_RETIRED
 ; Hash and optionally retire through the same open file. Deny writers and
 ; replacement until CloseHandle. No later lookup by filename can delete a
 ; different file if the old module was absent or the upgrade was interrupted.
@@ -452,7 +452,7 @@ Function CheckBundle
   System::Call 'kernel32::CloseHandle(p r6)'
 FunctionEnd
 
-; None of these paths belonged to either earlier release. On retry, an
+; For a path not owned by the source installation, on retry an
 ; already extracted file must match the exact bytes from this installer.
 !macro CheckAddition localFile leaf sourceFile hash
   ${If} $Updating == 1
@@ -473,11 +473,8 @@ FunctionEnd
 
 ; Publish new paths with a same-directory move without replacement. A failed
 ; copy cannot leave a partial module, or overwrite a file added after preflight.
-!macro InstallAddition leaf sourceFile hash
-  ${If} $Updating == 0
-    File "/oname=${leaf}" "${sourceFile}"
-    !insertmacro CheckError
-  ${ElseIf} ${FileExists} "$OUTDIR\${leaf}"
+!macro InstallAddition leaf hash
+  ${If} ${FileExists} "$OUTDIR\${leaf}"
     ${If} $Updating != 2
       !insertmacro Fail OwnerError 3
     ${EndIf}
@@ -501,8 +498,9 @@ FunctionEnd
 Section "I-Harness" Main
   Call CheckLocation
   StrCpy $Prior 0
-!ifdef PREVIOUS_LAYOUT
+!ifdef CHECK_RETIRED
   StrCpy $Updating 0
+  StrCpy $FromLayout ""
 !endif
   ${DirState} "$INSTDIR" $0
   ${If} $0 == 1
@@ -520,22 +518,9 @@ Section "I-Harness" Main
   Push "$INSTDIR\Uninstall.exe"
   Call CheckFile
   !include "${CHECK_INSTALL}"
-!ifdef PREVIOUS_LAYOUT
+!ifdef CHECK_RETIRED
   ${If} $Updating != 0
-    ; The two retired bundles share an already checked parent directory.
-    ${If} $FromLayout == "${PREVIOUS_LAYOUT}"
-    ${AndIf} $FromPayload == "${PREVIOUS_PAYLOAD}"
-      StrCpy $RetiredFile "${PREVIOUS_FILE}"
-      StrCpy $RetiredHash "${PREVIOUS_SHA256}"
-    ${ElseIf} $FromLayout == "${PATCHED_LAYOUT}"
-    ${AndIf} $FromPayload == "${PATCHED_PAYLOAD}"
-      StrCpy $RetiredFile "${PATCHED_FILE}"
-      StrCpy $RetiredHash "${PATCHED_SHA256}"
-    ${Else}
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
-    !insertmacro CheckBundle "$INSTDIR\$RetiredFile" "$RetiredHash" "inspect"
-    !insertmacro CheckBundle "$INSTDIR\${COMMON_RETIRED}" "${COMMON_SHA256}" "inspect"
+    !include "${CHECK_RETIRED}"
     !include "${CHECK_ADDITIONS}"
   ${EndIf}
 !endif
@@ -573,12 +558,10 @@ Section "I-Harness" Main
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
 !endif
   !insertmacro CheckError
-!ifdef PREVIOUS_LAYOUT
+!ifdef CHECK_RETIRED
   ${If} $Updating != 0
-    ; Retire only the original layout's bundles after the new files and
-    ; shortcuts are in place. Either deletion may have finished on a retry.
-    !insertmacro CheckBundle "$INSTDIR\$RetiredFile" "$RetiredHash" "retire"
-    !insertmacro CheckBundle "$INSTDIR\${COMMON_RETIRED}" "${COMMON_SHA256}" "retire"
+    ; Retire only the matched layout's files after the new installation succeeds.
+    !include "${DELETE_RETIRED}"
     StrCpy $Updating 0
     Call WriteMarker
   ${EndIf}

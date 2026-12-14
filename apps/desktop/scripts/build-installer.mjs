@@ -135,45 +135,61 @@ async function compiler(override) {
   throw Error('Install NSIS 3 or supply the full path with --nsis')
 }
 
-// Only the two published 0.2.0 layouts can be upgraded in place. Reconstruct
-// both file lists from this verified build before embedding migration rules.
-// No path used by Setup comes from the installed marker.
+// Reconstruct the published inventories from this build before allowing any
+// migration. Setup never uses an on-disk marker as a source of file paths.
+const retiredHashes = {
+  'shared-IP6B6MWQ.mjs': 'f2483b5cd80a9b4288e6c1efbdf218eafe673c52dec09f329eb22ddad5396c4d',
+  'shared-LACX25Q5.mjs': '1db8bd5e808ac878a38d3cb965e7688628bcddb3004e4d6dbd3be12d1115c59a',
+  'shared-QTCIZYZL.mjs': '6de943ce29b17e3bed8bda6b2c10d6e5cf383a875f1fbbb1e5e2c02b6e6e0155',
+  'shared-UKZBWDVI.mjs': '97040e90d16cd501a718d52dba7807934786ab512cf6938476f80d9b7c80230b',
+  'shared-YHDJGDBY.mjs': '456826388de2b9750470dac48ee075c7ec3fc2154d41a0919b2a9d276bd162d7',
+  'shared-NNKKNOKH.mjs': '7bcc2dc1b0e1e4df9543a189a1dfc8a534a49fdb1ea35c6b1edc4a674b233da2',
+  'shared-GJJ3GSE4.mjs': '6bd77afd14b8c5419c91e9ff1527e08b77d3ce689a20ee9578d0107646abb3f0',
+  'shared-XDTILVK4.mjs': '2f5434a4e47258777b68201615f3471afddaffbfd67269e83f4443452a23d7a1',
+}
+const addedBundles = [
+  'shared-4W4CRSNW.mjs',
+  'shared-7MDOCIKR.mjs',
+  'shared-JQ5FEV2N.mjs',
+  'shared-KN4S2XFC.mjs',
+  'shared-WZ5AJLZV.mjs',
+]
+const addedRouter = ['access-dialog.cjs', 'access-dialog.html', 'access-preload.cjs', 'workspace-router.cjs']
+const sharedRetired = ['shared-IP6B6MWQ.mjs', 'shared-LACX25Q5.mjs', 'shared-UKZBWDVI.mjs']
+const published = [
+  {
+    layout: 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417',
+    payload: 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f',
+    retired: [...sharedRetired, 'shared-QTCIZYZL.mjs', 'shared-YHDJGDBY.mjs'],
+    added: [...addedBundles, ...addedRouter],
+  },
+  {
+    layout: 'a466674355213f23b393a0dd63f4fe93be42637cdc577aaf131613e8a6a28d49',
+    payload: '9c50d47b7736f2797c3d6679f4202aa0169a284a458ffbaf32f526d8a2f31212',
+    retired: [...sharedRetired, 'shared-NNKKNOKH.mjs', 'shared-YHDJGDBY.mjs'],
+    added: [...addedBundles, ...addedRouter],
+  },
+  {
+    layout: 'a52bdbdbeb07731bb9556ecc428aec60621a1d555758d8ea28b51bbc76e5d3b9',
+    payload: '7eee87a9f34a26ec9d2d50e5d0207c1226fd5ad8b9d54f7d87b3799f634ced08',
+    retired: [...sharedRetired, 'shared-GJJ3GSE4.mjs', 'shared-XDTILVK4.mjs'],
+    added: addedBundles,
+  },
+]
+
 export function sameVersionUpdate(app) {
   if (app.source.version !== '0.2.0') return
-  const src = 'resources/app/src/'
-  const added = [
-    'access-dialog.cjs',
-    'access-dialog.html',
-    'access-preload.cjs',
-    'shared-GJJ3GSE4.mjs',
-    'shared-XDTILVK4.mjs',
-    'workspace-router.cjs',
-  ].map((name) => src + name)
-  const common = src + 'shared-YHDJGDBY.mjs'
-  const first = src + 'shared-QTCIZYZL.mjs'
-  const second = src + 'shared-NNKKNOKH.mjs'
-  const layout = 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417'
-  const patched = 'a466674355213f23b393a0dd63f4fe93be42637cdc577aaf131613e8a6a28d49'
-  if (!added.every((p) => app.payload.includes(p))) return
-  if ([common, first, second].some((p) => app.payload.includes(p))) return
-  const retained = app.payload.filter((p) => !added.includes(p))
-  const previous = (bundle) => sha(JSON.stringify([...retained, common, bundle].sort()))
-  if (previous(first) !== layout || previous(second) !== patched) return
-  return {
-    added,
-    defines: {
-      PREVIOUS_LAYOUT: layout,
-      PREVIOUS_PAYLOAD: 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f',
-      PREVIOUS_FILE: path.win32.normalize(first),
-      PREVIOUS_SHA256: '6de943ce29b17e3bed8bda6b2c10d6e5cf383a875f1fbbb1e5e2c02b6e6e0155',
-      PATCHED_LAYOUT: patched,
-      PATCHED_PAYLOAD: '9c50d47b7736f2797c3d6679f4202aa0169a284a458ffbaf32f526d8a2f31212',
-      PATCHED_FILE: path.win32.normalize(second),
-      PATCHED_SHA256: '7bcc2dc1b0e1e4df9543a189a1dfc8a534a49fdb1ea35c6b1edc4a674b233da2',
-      COMMON_RETIRED: path.win32.normalize(common),
-      COMMON_SHA256: '456826388de2b9750470dac48ee075c7ec3fc2154d41a0919b2a9d276bd162d7',
-    },
+  const src = (name) => 'resources/app/src/' + name
+  const upgrades = []
+  for (const old of published) {
+    const added = old.added.map(src)
+    const retired = old.retired.map(src)
+    if (!added.every((p) => app.payload.includes(p)) || retired.some((p) => app.payload.includes(p))) return
+    const prior = [...app.payload.filter((p) => !added.includes(p)), ...retired].sort()
+    if (sha(JSON.stringify(prior)) !== old.layout) return
+    upgrades.push({ ...old, added, retired })
   }
+  return upgrades
 }
 
 function includeLists(app, update) {
@@ -188,6 +204,24 @@ function includeLists(app, update) {
       ...app.payload.map((p) => 'Push "$INSTDIR\\' + runtime(p) + '"\nCall ' + prefix + 'CheckFile'),
     ].join('\n')
   // The receipt already covers the complete input tree. Never use wildcards.
+  // Each profile has its own list of new paths. For example the last
+  // release already owned the access dialog and the workspace router.
+  const additions = []
+  const retire = (action) =>
+    [
+      ...update.flatMap(({ layout, payload, retired }, index) => [
+        (index ? '${ElseIf}' : '${If}') + ' $FromLayout == "' + layout + '"',
+        '${AndIf} $FromPayload == "' + payload + '"',
+        ...retired.map((file) => {
+          const hash = retiredHashes[path.posix.basename(file)]
+          assert.match(hash, /^[a-f0-9]{64}$/)
+          return '!insertmacro CheckBundle "$INSTDIR\\' + runtime(file) + '" "' + hash + '" "' + action + '"'
+        }),
+      ]),
+      '${Else}',
+      '!insertmacro Fail OwnerError 3',
+      '${EndIf}',
+    ].join('\n')
   const install = []
   let output
   for (const file of app.payload) {
@@ -201,24 +235,30 @@ function includeLists(app, update) {
     }
     const leaf = runtime(path.posix.basename(file))
     const source = path.join(app.base, file)
-    if (update?.added.includes(file)) {
+    const upgrades = update?.filter((old) => old.added.includes(file))
+    if (upgrades?.length) {
       const { bytes, sha256 } = app.files.get(file)
       assert(bytes <= 2 * 1024 * 1024, 'Review the installer hash limit for ' + file)
-      install.push(`!insertmacro InstallAddition "${leaf}" "${source}" "${sha256}"`)
-    } else {
-      install.push('File "/oname=' + leaf + '" "' + source + '"', '!insertmacro CheckError')
+      const condition = upgrades.map(
+        ({ layout }, i) => (i ? '${OrIf}' : '${If}') + ' $FromLayout == "' + layout + '"',
+      )
+      additions.push(
+        ...condition,
+        '!insertmacro CheckAddition "' + runtime(file) + '" "' + leaf + '" "' + source + '" "' + sha256 + '"',
+        '${EndIf}',
+      )
+      install.push(...condition, '!insertmacro InstallAddition "' + leaf + '" "' + sha256 + '"', '${Else}')
     }
+    install.push('File "/oname=' + leaf + '" "' + source + '"', '!insertmacro CheckError')
+    if (upgrades?.length) install.push('${EndIf}')
   }
   const remove = app.payload.map((p) => 'Delete "$INSTDIR\\' + runtime(p) + '"\n!insertmacro CheckError')
   const folders = app.directories.toReversed().map((p) => 'RMDir "$INSTDIR\\' + runtime(p) + '"')
   return {
     ...(update && {
-      CHECK_ADDITIONS: update.added
-        .map(
-          (file) =>
-            `!insertmacro CheckAddition "${runtime(file)}" "${path.posix.basename(file)}" "${path.join(app.base, file)}" "${app.files.get(file).sha256}"`,
-        )
-        .join('\n'),
+      CHECK_RETIRED: retire('inspect'),
+      DELETE_RETIRED: retire('retire'),
+      CHECK_ADDITIONS: additions.join('\n'),
     }),
     CHECK_INSTALL: checks(''),
     CHECK_UNINSTALL: checks('un.'),
@@ -260,7 +300,6 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
   )
   const update = sameVersionUpdate(app)
   const defs = {
-    ...update?.defines,
     APP_VERSION: version,
     PAYLOAD_ID: app.payloadId,
     LAYOUT_ID: app.layout,

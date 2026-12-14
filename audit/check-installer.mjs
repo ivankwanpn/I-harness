@@ -1,4 +1,4 @@
-// Repeat --previous once to check both releases with the same test installer.
+// Repeat --previous to exercise all published layouts with the same test installer.
 // Build a test-only installer here. Never accept an existing installer as input.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -58,7 +58,7 @@ function inputs() {
   const [app, ...outputs] = [...positionals, ...(values.out ?? [])]
   assert(positionals.length && app && outputs.length === 1, usage)
   const sources = values.previous ?? []
-  assert(sources.length <= 2 && sources.every(Boolean), usage)
+  assert(sources.length <= 3 && sources.every(Boolean), usage)
   const root = absolute(outputs[0])
   assert(
     path.dirname(root) !== path.parse(root).root,
@@ -263,11 +263,19 @@ const releases = [
     layout: 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417',
     payloadSha256: 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f',
     bundle: 'resources/app/src/shared-QTCIZYZL.mjs',
+    files: 3081,
   },
   {
     layout: 'a466674355213f23b393a0dd63f4fe93be42637cdc577aaf131613e8a6a28d49',
     payloadSha256: '9c50d47b7736f2797c3d6679f4202aa0169a284a458ffbaf32f526d8a2f31212',
     bundle: 'resources/app/src/shared-NNKKNOKH.mjs',
+    files: 3081,
+  },
+  {
+    layout: 'a52bdbdbeb07731bb9556ecc428aec60621a1d555758d8ea28b51bbc76e5d3b9',
+    payloadSha256: '7eee87a9f34a26ec9d2d50e5d0207c1226fd5ad8b9d54f7d87b3799f634ced08',
+    bundle: 'resources/app/src/shared-GJJ3GSE4.mjs',
+    files: 3085,
   },
 ]
 
@@ -280,18 +288,31 @@ function planUpgrade(base) {
     const release = releases.find((item) => item.layout === prior.layout)
     assert(release, 'Expected a published 0.2.0 layout')
     assert.equal(prior.payloadSha256, release.payloadSha256, 'Wrong payload for the published layout')
-    assert.equal(prior.files.size, 3081, 'Expected the published 0.2.0 payload and receipt')
-    assert.deepEqual(retired, [release.bundle, 'resources/app/src/shared-YHDJGDBY.mjs'].sort())
-    otherRelease = releases.find((item) => item !== release)
-    assert(!payload.has(otherRelease.bundle), 'Expected both earlier shared bundles to be obsolete')
-    assert.deepEqual(added, [
-      'resources/app/src/access-dialog.cjs',
-      'resources/app/src/access-dialog.html',
-      'resources/app/src/access-preload.cjs',
-      'resources/app/src/shared-GJJ3GSE4.mjs',
-      'resources/app/src/shared-XDTILVK4.mjs',
-      'resources/app/src/workspace-router.cjs',
-    ])
+    assert.equal(prior.files.size, release.files, 'Expected the published 0.2.0 payload and receipt')
+    const hasRouter = prior.files.has('resources/app/src/workspace-router.cjs')
+    const src = 'resources/app/src/'
+    assert.deepEqual(
+      retired,
+      [
+        release.bundle,
+        src + (hasRouter ? 'shared-XDTILVK4.mjs' : 'shared-YHDJGDBY.mjs'),
+        src + 'shared-IP6B6MWQ.mjs',
+        src + 'shared-LACX25Q5.mjs',
+        src + 'shared-UKZBWDVI.mjs',
+      ].sort(),
+    )
+    otherRelease = releases[(releases.indexOf(release) + 1) % releases.length]
+    assert(!payload.has(otherRelease.bundle))
+    const newNames = [
+      'shared-4W4CRSNW.mjs',
+      'shared-7MDOCIKR.mjs',
+      'shared-JQ5FEV2N.mjs',
+      'shared-KN4S2XFC.mjs',
+      'shared-WZ5AJLZV.mjs',
+    ]
+    if (!hasRouter)
+      newNames.push('access-dialog.cjs', 'access-dialog.html', 'access-preload.cjs', 'workspace-router.cjs')
+    assert.deepEqual(added, newNames.map((name) => src + name).sort())
   } else if (prior.layout !== layout) {
     assert(retired.length === 1 && added.length === 1, 'Review unexpected installer layout changes')
     assert.equal(path.posix.dirname(retired[0]), path.posix.dirname(added[0]), 'Expected a rename in place')
@@ -399,7 +420,10 @@ function invoke(stage, { uninstall, lock, language, refuse = false, stopBeforePa
   assert.deepEqual(fingerprint(output), setup, 'Test installer changed')
   if (stopBeforePayload) {
     assert(version === '0.2.0' && !uninstall && refuse, 'Expected an isolated upgrade')
-    assert(plans.some((plan) => plan.prior === prior), 'Expected a verified previous portable')
+    assert(
+      plans.some((plan) => plan.prior === prior),
+      'Expected a verified previous portable',
+    )
     checkUpgradeMarker(prior)
   }
   const installArgs =
@@ -653,7 +677,7 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
       renameSync(verifiedTarget(name, foreign), saved)
       assert.deepEqual(fingerprint(saved), foreign)
 
-      // Leave a different addition missing on each run. Across the two
+      // Leave a different addition missing on each run. Across the
       // successful retries every addition must be accepted at its exact hash.
       if (resume && name !== added.at(-1 - index)) {
         copyMissing(current, name)
@@ -728,8 +752,9 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
   })
   rejectRetiredLocks('rejectLockedResumeRetired', stopped)
 
-  // Exercise both the release-specific and common retired paths across the two runs.
-  const [replaced, removed] = index === 0 ? retired : retired.toReversed()
+  // Verify the distinct retired path of each release and a missing common file.
+  const replaced = releases.find((item) => item.layout === prior.layout).bundle
+  const removed = retired.find((name) => name !== replaced)
   withFileAside(stopped, replaced, (fixture, target) => {
     const expected = prior.files.get(replaced)
     writeFileSync(target, Buffer.alloc(expected.bytes, 0x51), { flag: 'wx' })
@@ -788,7 +813,10 @@ const extras = new Set(['qa-keep.txt', 'resources/app/qa-keep.txt'])
 for (const { retired } of plans)
   for (const name of retired) extras.add(path.posix.join(path.posix.dirname(name), 'shared-QAKEEPAA.mjs'))
 for (const name of extras) {
-  assert(plans.every(({ prior }) => !prior.files.has(name)), 'QA fixture conflicts with old payload: ' + name)
+  assert(
+    plans.every(({ prior }) => !prior.files.has(name)),
+    'QA fixture conflicts with old payload: ' + name,
+  )
   keepFile(name)
 }
 if (plans.length) seedSettings()

@@ -4,9 +4,7 @@
 
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 
-> **In development**
->
-> Every new chat in the desktop development build is a regular chat. The approval mode controls how the agent reads and writes files in your local workspace. The [v0.2.0 release](docs/releases/v0.2.0.md#projects-and-chats) still offers read-only chats and Git proposal chats.
+> **v0.2.0 update** · New chats use your working files and ask before writes or commands by default. If you already have 0.2.0, download a fresh copy. [What changed](docs/releases/v0.2.0.md#english)
 
 ![I-Harness showing the project sidebar, files edited in a turn and a proposed Git diff.](docs/images/workbench.png)
 
@@ -27,7 +25,7 @@ Both editions include Node.js and the desktop runtime. A fresh profile starts in
 
 > **Coming from 0.1.x?** Keep the two versions in separate directories. The new installer leaves the old app in place. This release does not import legacy conversations. Keep [v0.1.18](https://github.com/ivankwanpn/I-harness/releases/tag/v0.1.18) for those sessions. The Windows build is unsigned.
 
-### Open a project in the development build
+### Open a project
 
 1. **Open a project.** Launch I-Harness and choose **Projects → Create** to name a project and add its source folders. You can also select **Open workspace** in the sidebar to add a single folder. All settings are available before you choose a folder.
 2. **Connect a model.** Under **Settings → Providers and models**, add an API connection, then enter a model ID or fetch the list and add your selection. Use **Edit** beside an API model to change its ID, name, context window, or output limit. For a subscription, open **Settings → Coding Plans**, continue with ChatGPT and add the available models to the picker. Choose a model beside the message box.
