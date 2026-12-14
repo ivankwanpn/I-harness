@@ -274,6 +274,41 @@ it('offers rename only for writable names, independently of API key ownership', 
   expect(provider('分析工具')).toBeDefined()
 })
 
+it('confirms the exact API connection, describes the affected key and default, and permits cancellation', async () => {
+  const target = { ...a, credential: true, defaultModel: 'base', removal: 'with-key' }
+  const { send } = await mount(ConnectionsSettings, providers(target, b))
+  await click(provider(a.name))
+  await click('移除供應商')
+  const dialog = document.querySelector('dialog[open]')
+  expect(dialog.textContent).toContain(a.name)
+  expect(dialog.textContent).toContain(a.id)
+  expect(dialog.textContent).toContain('預設模型將清空')
+  expect(dialog.textContent).toContain('專用的本機 API 金鑰')
+  await click(button('取消', dialog))
+  expect(document.querySelector('dialog[open]')).toBeNull()
+  expect(provider(a.name)).toBeDefined()
+  await click('移除供應商')
+  const pending = Promise.withResolvers()
+  await send('確認移除', { action: 'remove', id: a.id, revision: a.revision }, pending.promise)
+  expect(button('確認移除').disabled).toBe(true)
+  await act(async () => pending.resolve(providers(b)))
+  expect(provider(a.name)).toBeUndefined()
+  expect(provider(b.name)).toBeDefined()
+  expect(document.querySelector('dialog[open]')).toBeNull()
+})
+
+it('never carries a removal confirmation into a new provider revision or an unconfigured template', async () => {
+  const target = { ...a, credential: true, credentialWritable: false, removal: 'connection' }
+  const { changed } = await mount(ConnectionsSettings, providers(target))
+  await click(provider(a.name))
+  await click('移除供應商')
+  expect(document.querySelector('dialog').textContent).toContain('共用或外部管理的金鑰會保留')
+  await changed(providers({ ...target, revision: 'rev-a2' }))
+  expect(button('確認移除')).toBeUndefined()
+  await changed(providers({ ...a, configured: false, renameWritable: false, revision: 'builtin' }))
+  expect(button('移除供應商')).toBeUndefined()
+})
+
 it('keeps subscription credentials out of the API list and routes management to Coding Plan', async () => {
   const subscription = { ...b, subscription: true, credential: true }
   const { navigate } = await mount(ConnectionsSettings, providers(a, subscription))

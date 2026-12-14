@@ -184,6 +184,15 @@
 .neo-provider-settings .neo-setting-row button {font-size:12px;min-height:30px;}
 .neo-provider-controls {margin-top:8px;padding-top:10px;border-top:1px solid var(--pref-rule);}
 .neo-provider-controls button {margin-block:3px;}
+.neo-remove-provider {
+  margin:auto;box-sizing:border-box;width:min(420px,calc(100vw - 40px));max-height:calc(100vh - 40px);
+  padding:20px;border:1px solid var(--ih-divider);border-radius:16px;
+  color:var(--ih-text);background:var(--ih-panel);box-shadow:var(--ih-overlay-shadow);overflow-wrap:anywhere;
+}
+.neo-remove-provider::backdrop {background:rgb(0 0 0 / 35%)}
+.neo-remove-provider code {display:block;color:var(--ih-muted);margin:4px 0 12px}
+.neo-remove-provider p+p {margin-top:4px}
+.neo-remove-provider .neo-pref-actions {margin-top:18px}
 .neo-preferences .neo-provider-settings .neo-pref-form {margin-top:9px;padding:13px 16px;background:var(--ih-bg);border-radius:11px;}
 .neo-preferences .neo-feature-form .neo-key-form {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end;gap:7px 10px;}
 .neo-key-form small {grid-column:1/-1;}

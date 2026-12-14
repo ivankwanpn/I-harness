@@ -21,9 +21,15 @@ export function connectionRequests(local, emit, invalidate = () => {}) {
     [
       'settings/change-provider',
       async (p) => {
-        const result = await local.providerSettings.change(p)
-        modelsChanged()
-        return result
+        try {
+          const result = await local.providerSettings.change(p)
+          modelsChanged()
+          return result
+        } catch (error) {
+          // Removing local credentials can fail after the route was removed.
+          if (error.code === 'PROVIDER_REMOVE_UNCONFIRMED') modelsChanged()
+          throw error
+        }
       },
     ],
     ['coding-plans/read', () => subscriptions.read()],

@@ -218,6 +218,16 @@ integration('reuses the home connection in a new workspace', { timeout: 15000 },
   expect(directory.preferred).toEqual({ profile: id, model })
   expect(directory.choices).toContainEqual(expect.objectContaining({ profile: id, model }))
   expect(JSON.stringify([keyed, saved, providers, directory, events])).not.toContain(value)
+  const removed = await workbench.request('settings/change-provider', {
+    action: 'remove',
+    id,
+    revision: row(providers).revision,
+  })
+  expect(row(removed)).toBeUndefined()
+  expect(events.at(-1)?.type).toBe('models/changed')
+  const refreshed = await workbench.request('models')
+  expect(refreshed.preferred).toBeNull()
+  expect(refreshed.choices.some((choice) => choice.profile === id)).toBe(false)
   expect(await workbench.request('list')).toEqual([])
   expect(await workbench.request('automations/list')).toEqual([])
 })

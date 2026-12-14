@@ -1,5 +1,5 @@
-import { ui } from './ui-language.mjs'
-import React, { useEffect, useRef, useState } from 'react'
+import { ui, uiText } from './ui-language.mjs'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { CatalogPicker } from './CatalogPicker.jsx'
 import { ModelEditor } from './ModelEditor.jsx'
 import {
@@ -13,6 +13,7 @@ import {
   Check,
   Pencil,
   Server,
+  Trash2,
   UserRound,
   ArrowRight,
 } from 'lucide-react'
@@ -161,11 +162,66 @@ const readModels = (text) => [
   ),
 ]
 
+function RemoveProvider({ row, busy, change, close }) {
+  const dialog = useRef(null)
+  useLayoutEffect(() => {
+    const node = dialog.current
+    if (node.showModal) node.showModal()
+    else node.setAttribute('open', '')
+    return () => node.close?.()
+  }, [])
+  return (
+    <dialog
+      className="neo-remove-provider"
+      ref={dialog}
+      aria-labelledby="remove-provider-title"
+      aria-describedby="remove-provider-impact"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') event.stopPropagation()
+      }}
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!busy) close()
+      }}
+    >
+      <h4 id="remove-provider-title">{uiText('移除供應商「{name}」？', { name: row.name })}</h4>
+      <div id="remove-provider-impact">
+        <code>{row.id}</code>
+        <p>將移除這台裝置上的連線和模型設定，保留既有對話。</p>
+        {row.removal === 'with-key' ? (
+          <p>這條連線專用的本機 API 金鑰也會一併清除。</p>
+        ) : (
+          row.credential && <p>共用或外部管理的金鑰會保留。</p>
+        )}
+        {row.defaultModel && <p>預設模型將清空，請重新選擇。</p>}
+      </div>
+      <div className="neo-pref-actions">
+        <button type="button" disabled={busy} onClick={close}>
+          取消
+        </button>
+        <button
+          type="button"
+          className="neo-pref-danger"
+          disabled={busy}
+          onClick={async () => {
+            await change('remove', {}, row)
+            close()
+          }}
+        >
+          <Trash2 size={14} />
+          確認移除
+        </button>
+      </div>
+    </dialog>
+  )
+}
+
 function ProviderDetails({ row, busy, change, bridge }) {
   const [manage, show] = useState(false),
     [rename, edit] = useState(false),
     [name, update] = useState(row.name)
   const [editing, editModel] = useState(null)
+  const [removing, askRemove] = useState(false)
   const locked = busy || editing !== null
   const input = useRef(null)
   const canEnterKey = !row.readOnlyReason && !row.credentialIssue && row.credentialWritable !== false
@@ -206,8 +262,21 @@ function ProviderDetails({ row, busy, change, bridge }) {
               管理金鑰
             </button>
           )}
+          {row.removal && !row.subscription && !row.readOnlyReason && (
+            <button
+              type="button"
+              className="neo-pref-danger"
+              disabled={locked}
+              aria-haspopup="dialog"
+              onClick={() => askRemove(true)}
+            >
+              <Trash2 size={14} />
+              移除供應商
+            </button>
+          )}
         </div>
       </div>
+      {removing && <RemoveProvider row={row} busy={busy} change={change} close={() => askRemove(false)} />}
       {rename && (
         <form onSubmit={label} className="neo-pref-form">
           <label>
@@ -397,10 +466,11 @@ export function ConnectionsSettings({ bridge, navigate }) {
       })
       if (serial === generation.current) set(next)
       if (action === 'create') pick(args.id)
+      if (action === 'remove') pick(null)
       return true
     } catch (e) {
       issue(e.message)
-      if (e.code === 'PROVIDER_CHANGED') refresh((v) => v + 1)
+      if (e.code === 'PROVIDER_CHANGED' || e.code === 'PROVIDER_REMOVE_UNCONFIRMED') refresh((v) => v + 1)
       return false
     } finally {
       lock(false)

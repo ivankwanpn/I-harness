@@ -100,6 +100,41 @@ async function exerciseModelEditor(win) {
   assert.equal(fields.contextWindow, 131072)
   assert.equal(fields.maxTokens, 8192)
   assert.equal(fields.name, 'Demo Chat')
+  const keyed = await request(win, 'settings/change-provider', {
+    action: 'credential',
+    id,
+    revision: saved.revision,
+    value: 'demo-synthetic-only',
+  })
+  const selected = await request(win, 'settings/change-provider', {
+    action: 'default',
+    id,
+    revision: keyed.rows.find((r) => r.id === id).revision,
+    model,
+  })
+  const remove = '.neo-provider-controls .neo-pref-danger'
+  await until(() => run(win, "!!document.querySelector('.neo-model-actions .neo-pref-tag')"), 'default model')
+  await run(win, "document.querySelector('.neo-navigation-page').scrollTop=0")
+  await capture(win, 'remove-provider-' + fixture.language)
+  await click(win, remove)
+  await until(
+    () => run(win, "document.activeElement===document.querySelector('.neo-remove-provider[open] button')"),
+    'cancel focused',
+  )
+  await capture(win, 'confirm-provider-' + fixture.language)
+  await click(win, '.neo-remove-provider button')
+  assert.deepEqual(await request(win, 'settings/providers'), selected)
+  await click(win, remove)
+  await click(win, '.neo-remove-provider .neo-pref-danger')
+  await until(
+    () =>
+      run(
+        win,
+        "!document.querySelector('.neo-remove-provider, .neo-provider-settings') && !!document.querySelector('.neo-connections .neo-pref-empty')",
+      ),
+    'removed connection',
+  )
+  assert(!(await request(win, 'settings/providers')).rows.some((r) => r.id === id))
 }
 async function capture(win, name) {
   if (!fixture.capture) return
