@@ -1,4 +1,4 @@
-// node audit/check-installer.mjs <portable> [--previous <same-version portable>] [--out] <fresh local path>
+// Repeat --previous once to check both releases with the same test installer.
 // Build a test-only installer here. Never accept an existing installer as input.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
@@ -15,6 +15,7 @@ import {
   readdirSync,
   realpathSync,
   renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
@@ -30,7 +31,7 @@ const node = 'resources/node/node.exe'
 const cli = 'resources/app/cli.mjs'
 const digest = /^[\da-f]{64}$/i
 const usage =
-  'Usage: node audit/check-installer.mjs <portable> [--previous <portable>] [--out] <fresh local directory>'
+  'Usage: node audit/check-installer.mjs <portable> [--previous <portable>]... [--out] <fresh local directory>'
 
 function absolute(value) {
   assert.match(value, /^[a-z]:[\\/]/i, 'Expected a local absolute path')
@@ -56,17 +57,21 @@ function inputs() {
   })
   const [app, ...outputs] = [...positionals, ...(values.out ?? [])]
   assert(positionals.length && app && outputs.length === 1, usage)
-  assert(!values.previous || (values.previous.length === 1 && values.previous[0]), usage)
+  const sources = values.previous ?? []
+  assert(sources.length <= 2 && sources.every(Boolean), usage)
   const root = absolute(outputs[0])
   assert(
     path.dirname(root) !== path.parse(root).root,
     'Choose a test folder below an existing local directory',
   )
   const portable = absolute(path.resolve(app))
-  const previous = values.previous && absolute(path.resolve(values.previous[0]))
-  if (previous)
-    assert(!contains(portable, previous) && !contains(previous, portable), 'Use two separate portables')
-  for (const input of [portable, previous, repo].filter(Boolean)) {
+  const previous = sources.map((value) => absolute(path.resolve(value)))
+  const portables = [portable, ...previous]
+  for (const [i, input] of portables.entries()) {
+    for (const other of portables.slice(0, i))
+      assert(!contains(input, other) && !contains(other, input), 'Use separate portables')
+  }
+  for (const input of [...portables, repo]) {
     assert(!contains(input, root) && !contains(root, input), 'Keep the QA root separate from the inputs')
   }
   return { root, portable, previous }
@@ -242,7 +247,7 @@ function verifyPortable(base) {
   for (const name of files.keys())
     assert(path.join(dir, name).length < 260, 'Choose a shorter QA directory for ' + name)
   // NSIS Layout includes the receipt. Payload is the digest of its file list only.
-  return { files, payloadSha256, layout: digestList([...files.keys()].sort()) }
+  return { base, files, payloadSha256, layout: digestList([...files.keys()].sort()) }
 }
 
 checkDirectory(path.dirname(root))
@@ -252,35 +257,58 @@ if (exists(root)) {
 }
 const current = verifyPortable(portable)
 const { files: payload, payloadSha256, layout } = current
-const prior = previous && verifyPortable(previous)
-const changed = []
-let retired, added
-if (prior) {
-  // Verify the published release independently of the installer's migration table.
-  const oldOnly = [...prior.files.keys()].filter((name) => !payload.has(name))
-  const newOnly = [...payload.keys()].filter((name) => !prior.files.has(name))
+// Identify each published 0.2.0 independently of the builder's migration table.
+const releases = [
+  {
+    layout: 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417',
+    payloadSha256: 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f',
+    bundle: 'resources/app/src/shared-QTCIZYZL.mjs',
+  },
+  {
+    layout: 'a466674355213f23b393a0dd63f4fe93be42637cdc577aaf131613e8a6a28d49',
+    payloadSha256: '9c50d47b7736f2797c3d6679f4202aa0169a284a458ffbaf32f526d8a2f31212',
+    bundle: 'resources/app/src/shared-NNKKNOKH.mjs',
+  },
+]
+
+function planUpgrade(base) {
+  const prior = verifyPortable(base)
+  const retired = [...prior.files.keys()].filter((name) => !payload.has(name)).sort()
+  const added = [...payload.keys()].filter((name) => !prior.files.has(name)).sort()
+  let otherRelease
   if (version === '0.2.0') {
-    assert.equal(prior.layout, 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417')
-    assert.equal(prior.payloadSha256, 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f')
-    assert.equal(prior.files.size, 3081, 'Expected the original 0.2.0 payload and receipt')
-    assert.deepEqual(oldOnly, ['resources/app/src/shared-QTCIZYZL.mjs'])
-    assert.equal(newOnly.length, 1, 'Expected a single new shared bundle')
-    assert.match(newOnly[0], /^resources\/app\/src\/shared-[A-Z0-9]{8}\.mjs$/)
+    const release = releases.find((item) => item.layout === prior.layout)
+    assert(release, 'Expected a published 0.2.0 layout')
+    assert.equal(prior.payloadSha256, release.payloadSha256, 'Wrong payload for the published layout')
+    assert.equal(prior.files.size, 3081, 'Expected the published 0.2.0 payload and receipt')
+    assert.deepEqual(retired, [release.bundle, 'resources/app/src/shared-YHDJGDBY.mjs'].sort())
+    otherRelease = releases.find((item) => item !== release)
+    assert(!payload.has(otherRelease.bundle), 'Expected both earlier shared bundles to be obsolete')
+    assert.deepEqual(added, [
+      'resources/app/src/access-dialog.cjs',
+      'resources/app/src/access-dialog.html',
+      'resources/app/src/access-preload.cjs',
+      'resources/app/src/shared-GJJ3GSE4.mjs',
+      'resources/app/src/shared-XDTILVK4.mjs',
+      'resources/app/src/workspace-router.cjs',
+    ])
+  } else if (prior.layout !== layout) {
+    assert(retired.length === 1 && added.length === 1, 'Review unexpected installer layout changes')
+    assert.equal(path.posix.dirname(retired[0]), path.posix.dirname(added[0]), 'Expected a rename in place')
   }
-  if (prior.layout !== layout) {
-    assert(oldOnly.length === 1 && newOnly.length === 1, 'Review unexpected installer layout changes')
-    retired = oldOnly[0]
-    added = newOnly[0]
-    assert.equal(path.posix.dirname(retired), path.posix.dirname(added), 'Expected a rename in place')
-    assert.notEqual(retired.toLowerCase(), added.toLowerCase(), 'Expected distinct Windows paths')
-  }
+  const distinct = new Set([...retired, ...added].map((name) => name.toLowerCase()))
+  assert.equal(distinct.size, retired.length + added.length, 'Expected distinct Windows paths')
+  const changed = []
   for (const [name, file] of prior.files) {
-    if (name !== receiptName && name !== retired && file.sha256 !== payload.get(name).sha256)
+    if (name !== receiptName && payload.has(name) && file.sha256 !== payload.get(name).sha256)
       changed.push(name)
   }
-  assert(changed.length || retired, 'Expected a payload change besides the receipt')
+  assert(changed.length || retired.length, 'Expected a payload change besides the receipt')
   assert.notEqual(prior.payloadSha256, payloadSha256)
+  return { prior, retired, added, changed, otherRelease }
 }
+const plans = previous.map(planUpgrade)
+assert.equal(new Set(plans.map(({ prior }) => prior.layout)).size, plans.length, 'Duplicate previous layout')
 if (!exists(root)) mkdirSync(root)
 const identity = checkDirectory(root)
 assert.equal(readdirSync(root).length, 0, 'QA directory must be empty')
@@ -356,7 +384,7 @@ function seedSettings() {
 }
 
 function checkLanguage(tag) {
-  const contents = readFileSync(path.join(dir, marker)).toString('utf16le')
+  const contents = checkUpgradeMarker(current, tag)
   assert(contents.includes('Language=' + tag + '\r\n'))
   languages.push(tag)
 }
@@ -364,12 +392,14 @@ function checkLanguage(tag) {
 // Use the raw NSIS command line. _?= consumes the entire unquoted suffix,
 // including spaces. Launch directly and read the actual NSIS exit code.
 // The read handle denies writes and deletes until that same process exits.
-function invoke(stage, { uninstall, lock, language, refuse = false, stopBeforePayload = false } = {}) {
+function invoke(stage, { uninstall, lock, language, refuse = false, stopBeforePayload, prior } = {}) {
+  assert(!Object.hasOwn(results, stage), 'Duplicate installer stage: ' + stage)
   checkRoot()
   assert.deepEqual(fingerprint(owner), proof, 'Test owner marker changed')
   assert.deepEqual(fingerprint(output), setup, 'Test installer changed')
   if (stopBeforePayload) {
-    assert(prior && version === '0.2.0' && !uninstall && refuse, 'Expected an isolated upgrade')
+    assert(version === '0.2.0' && !uninstall && refuse, 'Expected an isolated upgrade')
+    assert(plans.some((plan) => plan.prior === prior), 'Expected a verified previous portable')
     checkUpgradeMarker(prior)
   }
   const installArgs =
@@ -426,17 +456,19 @@ function invoke(stage, { uninstall, lock, language, refuse = false, stopBeforePa
     for (const [file, expected] of settings)
       assert.deepEqual(fingerprint(file), expected, stage + ' changed user settings: ' + path.basename(file))
   }
+  return code
 }
 
 const keep = new Map()
-function installed(stage, expectedPayload = payload) {
+function keepFile(name) {
+  const file = path.join(dir, name)
+  assert(contains(dir, file) && !payload.has(name), 'QA fixture conflicts with payload: ' + name)
+  writeFileSync(file, 'Synthetic user file ' + name + '\r\n', { flag: 'wx' })
+  keep.set(name, fingerprint(file))
+}
+
+function installedFiles() {
   const files = inventory(dir)
-  const expected = new Map([...expectedPayload, ...keep])
-  for (const name of [marker, uninstaller]) {
-    assert(files.get(name)?.bytes, stage + ' missing ' + name)
-    expected.set(name, files.get(name))
-  }
-  compare(files, expected, stage)
   const link = fingerprint(shortcut)
   assert(link.bytes, 'Missing shortcut')
   // Read the existing .lnk without saving it or launching the target.
@@ -452,6 +484,17 @@ function installed(stage, expectedPayload = payload) {
   return files
 }
 
+function installed(stage, expectedPayload = payload) {
+  const files = installedFiles()
+  const expected = new Map([...expectedPayload, ...keep])
+  for (const name of [marker, uninstaller, shortcutEntry]) {
+    assert(files.get(name)?.bytes, stage + ' missing ' + name)
+    expected.set(name, files.get(name))
+  }
+  compare(files, expected, stage)
+  return files
+}
+
 function checkCli() {
   const runtime = path.join(dir, node)
   const args = ['--no-experimental-sqlite', path.join(dir, cli), 'help']
@@ -460,7 +503,7 @@ function checkCli() {
   assert.match(help, /^ih-neo typecheck\b/m)
 }
 
-function checkUpgradeMarker(app, language = 'zh-Hans', updating = false) {
+function checkUpgradeMarker(app, language = 'zh-Hans', from) {
   assert.deepEqual(fingerprint(owner), proof, 'Test owner marker changed')
   const token = /^\[Test\]\r\nToken=([0-9a-f]{32})\r\n$/.exec(readFileSync(owner, 'utf8'))?.[1]
   assert(token, 'Missing isolated setup token')
@@ -478,51 +521,59 @@ function checkUpgradeMarker(app, language = 'zh-Hans', updating = false) {
       'Version=' + version,
       'Layout=' + app.layout,
       'Payload=' + app.payloadSha256,
-      ...(updating ? ['State=Updating'] : []),
+      ...(from ? ['State=Updating', 'FromLayout=' + from.layout, 'FromPayload=' + from.payloadSha256] : []),
     ].sort(),
     'Incorrect installed marker',
   )
   return text
 }
 
-function checkUpgrade(fresh) {
-  seedSettings()
-  checkRoot()
-  // Only replace verified QA files. Always create a new file first so that no
-  // in-place write can propagate through a hard link to either portable.
-  function replace(name, create, expected = fresh.get(name)) {
+function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
+  const prefix = plans.length > 1 ? 'previous' + (index + 1) + '.' : ''
+  const step = (stage, options) => invoke(prefix + stage, options)
+  const report = {
+    previousPayloadSha256: prior.payloadSha256,
+    previousReceiptSha256: prior.files.get(receiptName).sha256,
+    previousLayout: prior.layout,
+    layout,
+    changedFiles: changed.length,
+    retired,
+    added,
+    preservedSettings: settings.size,
+    ...(prefix && { resultPrefix: prefix }),
+  }
+
+  function verifiedTarget(name, expected) {
     const target = path.join(dir, name)
-    assert(contains(dir, target) && fresh.has(name))
+    assert(contains(dir, target) && expected, 'Unexpected fixture path: ' + name)
     assert.deepEqual(fingerprint(target), expected, 'Unexpected upgrade target: ' + name)
+    return target
+  }
+  // Stage replacements so no in-place write can propagate to either portable.
+  function replace(name, create, expected = fresh.get(name)) {
+    assert(fresh.has(name))
+    const target = verifiedTarget(name, expected)
     const staged = path.join(temp, 'previous.tmp')
     create(staged)
     renameSync(staged, target)
   }
+  function copyMissing(app, name) {
+    const target = path.join(dir, name)
+    assert(contains(dir, target) && app.files.has(name) && !exists(target), 'Unexpected file: ' + name)
+    copyFileSync(path.join(app.base, name), target, constants.COPYFILE_EXCL)
+    verifiedTarget(name, app.files.get(name))
+  }
   function putMarker(text, expected) {
     replace(marker, (file) => writeFileSync(file, text, { encoding: 'utf16le', flag: 'wx' }), expected)
   }
-  function rejectMixed(stage, app, wrongPayload) {
-    // Leave the complete matching layout in place and vary only its payload ID.
-    const text = checkUpgradeMarker(app)
-    const original = fingerprint(path.join(dir, marker))
-    putMarker(text.replace('\r\nPayload=' + app.payloadSha256, '\r\nPayload=' + wrongPayload), original)
-    checkUpgradeMarker({ ...app, payloadSha256: wrongPayload })
-    const mixed = installed(stage + ' fixture', app.files)
-    // The file inventory covers contents. Include empty directories in this check too.
-    const entries = digestList(readdirSync(dir, { recursive: true }).sort())
-    invoke(stage, { refuse: true })
-    assert.equal(results[stage], 3, 'Expected rejection of mixed marker: ' + stage)
-    compare(installed(stage, app.files), mixed, stage)
-    assert.equal(digestList(readdirSync(dir, { recursive: true }).sort()), entries, stage + ' changed paths')
-    putMarker(text, mixed.get(marker))
-    assert.deepEqual(fingerprint(path.join(dir, marker)), original)
-  }
   function restorePrevious() {
-    checkDirectory(previous, true)
+    checkDirectory(prior.base, true)
     checkRoot()
     const ini = checkUpgradeMarker(current)
+    for (const name of added) unlinkSync(verifiedTarget(name, fresh.get(name)))
+    for (const name of retired) copyMissing(prior, name)
     for (const name of [...changed, receiptName]) {
-      replace(name, (file) => copyFileSync(path.join(previous, name), file, constants.COPYFILE_EXCL))
+      replace(name, (file) => copyFileSync(path.join(prior.base, name), file, constants.COPYFILE_EXCL))
     }
     putMarker(
       ini
@@ -532,70 +583,118 @@ function checkUpgrade(fresh) {
     // A portable has no uninstaller. Use inert bytes so a skipped WriteUninstaller is detectable.
     replace(uninstaller, (file) => writeFileSync(file, 'Previous test uninstaller\r\n', { flag: 'wx' }))
     checkUpgradeMarker(prior)
+    const restored = installed(prefix + 'previous', prior.files)
+    assert.notDeepEqual(restored.get(uninstaller), fresh.get(uninstaller))
+    return restored
   }
 
-  if (version === '0.2.0') rejectMixed('rejectNewLayoutOldPayload', current, prior.payloadSha256)
-  restorePrevious()
-  if (retired) {
-    const oldFile = path.join(dir, retired)
-    assert(contains(dir, oldFile) && !exists(oldFile), 'Unexpected old bundle destination')
-    copyFileSync(path.join(previous, retired), oldFile, constants.COPYFILE_EXCL)
-
-    // In the old layout the new bundle path belongs to the user. Check the
-    // entire installation before moving only our synthetic collision aside.
-    replace(added, (file) => writeFileSync(file, '// Unrelated user module\r\n', { flag: 'wx' }))
-    const collision = path.join(dir, added)
-    const foreignFile = fingerprint(collision)
-    assert.notDeepEqual(foreignFile, payload.get(added))
-    const occupied = new Map(prior.files).set(added, foreignFile)
-    const original = installed('previous with collision', occupied)
-    invoke('rejectUpgradeCollision', { refuse: true })
-    assert.equal(results.rejectUpgradeCollision, 3, 'Expected an unowned destination to block the upgrade')
-    compare(installed('rejectUpgradeCollision', occupied), original, 'Upgrade collision')
-    const saved = path.join(retained, 'collision.mjs')
+  // All rejected calls must leave the complete fixture intact, including the
+  // old receipt, marker, shortcut, synthetic files and any empty directories.
+  function reject(stage, before, { lock, uninstall } = {}) {
+    const entries = digestList(readdirSync(dir, { recursive: true }).sort())
+    const code = step(stage, { lock, uninstall, refuse: true })
+    assert.equal(code, lock ? 4 : 3, prefix + stage + ' unexpected refusal code')
+    compare(installedFiles(), before, prefix + stage)
+    assert.equal(digestList(readdirSync(dir, { recursive: true }).sort()), entries, stage + ' changed paths')
+  }
+  function rejectMarker(stage, before, text, invalid, { alsoUninstall = false } = {}) {
+    assert.notEqual(invalid, text)
+    putMarker(invalid, before.get(marker))
+    assert.equal(readFileSync(path.join(dir, marker), 'utf16le'), invalid)
+    const mixed = new Map(before).set(marker, fingerprint(path.join(dir, marker)))
+    reject(stage, mixed)
+    if (alsoUninstall) {
+      // Only run the uninstaller written by this setup, never the inert old fixture.
+      const expected = fresh.get(uninstaller)
+      assert(expected?.bytes, 'Missing fresh uninstaller fingerprint')
+      assert.deepEqual(mixed.get(uninstaller), expected, 'Unexpected fixture uninstaller')
+      reject(stage + 'Uninstall', mixed, { uninstall: expected })
+    }
+    putMarker(text, mixed.get(marker))
+    verifiedTarget(marker, before.get(marker))
+  }
+  function rejectMixed(stage, app, before, wrongPayload) {
+    // Vary only the payload ID, leaving the complete matching layout in place.
+    const text = checkUpgradeMarker(app)
+    const invalid = text.replace('\r\nPayload=' + app.payloadSha256, '\r\nPayload=' + wrongPayload)
+    rejectMarker(stage, before, text, invalid)
+  }
+  function rejectRetiredLocks(stage, before) {
+    for (const [i, name] of retired.entries()) reject(stage + (i ? i + 1 : ''), before, { lock: name })
+  }
+  function withFileAside(before, name, check) {
+    const original = before.get(name)
+    const target = verifiedTarget(name, original)
+    const saved = path.join(temp, 'held-fixture.tmp')
     assert(!exists(saved))
-    renameSync(collision, saved)
-    assert.deepEqual(fingerprint(saved), foreignFile)
+    renameSync(target, saved)
+    const remaining = new Map(before)
+    remaining.delete(name)
+    check(remaining, target)
+    assert(!exists(target), 'Unexpected file before fixture restoration: ' + name)
+    assert.deepEqual(fingerprint(saved), original, 'Held fixture changed: ' + name)
+    renameSync(saved, target)
+    verifiedTarget(name, original)
+  }
+  function rejectCollisions(before, resume = false) {
+    const snapshot = new Map(before)
+    if (resume) checkDirectory(portable, true)
+    for (const [i, name] of added.entries()) {
+      const stage = (resume ? 'rejectResumeCollision' : 'rejectUpgradeCollision') + (i ? i + 1 : '')
+      const target = path.join(dir, name)
+      assert(contains(dir, target) && !exists(target), 'Unexpected addition: ' + name)
+      // Equal size is insufficient evidence that Setup previously extracted this file.
+      writeFileSync(target, Buffer.alloc(payload.get(name).bytes, 0x51), { flag: 'wx' })
+      const foreign = fingerprint(target)
+      assert.notDeepEqual(foreign, payload.get(name))
+      reject(stage, new Map(snapshot).set(name, foreign))
+      const saved = path.join(retained, prefix + stage + '.bin')
+      assert(!exists(saved))
+      renameSync(verifiedTarget(name, foreign), saved)
+      assert.deepEqual(fingerprint(saved), foreign)
+
+      // Leave a different addition missing on each run. Across the two
+      // successful retries every addition must be accepted at its exact hash.
+      if (resume && name !== added.at(-1 - index)) {
+        copyMissing(current, name)
+        snapshot.set(name, payload.get(name))
+      }
+    }
   }
 
-  if (version === '0.2.0') rejectMixed('rejectOldLayoutWrongPayload', prior, payloadSha256)
-  const before = installed('previous', prior.files)
-  assert.notDeepEqual(before.get(uninstaller), fresh.get(uninstaller))
-
-  function rejectLocked(stage, lock) {
-    invoke(stage, { lock, refuse: true })
-    assert.equal(results[stage], 4, 'Expected the locked payload to block the upgrade: ' + lock)
-    compare(installed(stage, prior.files), before, stage)
+  checkRoot()
+  const initialMarker = checkUpgradeMarker(current)
+  if (otherRelease) {
+    // The other release's unique bundle name is unowned in this installation.
+    assert(!prior.files.has(otherRelease.bundle))
+    keepFile(otherRelease.bundle)
+    rejectMixed('rejectNewLayoutOldPayload', current, installed(prefix + 'current'), prior.payloadSha256)
   }
-  // A lock on a file being replaced must also prevent early deletion of the retired bundle.
-  rejectLocked('rejectLockedUpgrade', changed.at(-1) ?? receiptName)
-  if (retired) rejectLocked('rejectLockedRetired', retired)
+  const before = restorePrevious()
+  if (otherRelease) {
+    rejectMixed('rejectOldLayoutWrongPayload', prior, before, payloadSha256)
+    rejectMixed('rejectOtherReleasePayload', prior, before, otherRelease.payloadSha256)
+  }
+  rejectCollisions(before)
+  reject('rejectLockedUpgrade', before, { lock: changed.at(-1) ?? receiptName })
+  rejectRetiredLocks('rejectLockedRetired', before)
 
   // No /LANG override. Reinstall must carry the old language into the new marker.
-  invoke('upgrade')
-  if (retired) assert(!exists(path.join(dir, retired)), 'Upgrade left the old bundle: ' + retired)
-  const after = installed('upgrade')
+  step('upgrade')
+  const after = installed(prefix + 'upgrade')
+  for (const name of retired) assert(!exists(path.join(dir, name)), 'Upgrade left the old bundle: ' + name)
   for (const name of [marker, uninstaller])
     assert.deepEqual(after.get(name), fresh.get(name), 'Upgrade did not restore ' + name)
   checkCli()
 
-  if (version !== '0.2.0') return
-  // Recreate the old tree in the same token-bound installation for a separate recovery run.
-  restorePrevious()
-  const oldFile = path.join(dir, retired)
-  assert(contains(dir, oldFile) && !exists(oldFile), 'Expected the retired bundle to be absent')
-  replace(added, (file) => copyFileSync(path.join(previous, retired), file, constants.COPYFILE_EXCL))
-  renameSync(path.join(dir, added), oldFile)
-  const ready = installed('previous before interruption', prior.files)
-  assert.notDeepEqual(ready.get(uninstaller), fresh.get(uninstaller))
-
+  if (version !== '0.2.0') return report
+  const ready = restorePrevious()
   const language = 'zh-Hant'
-  invoke('stopBeforePayload', { stopBeforePayload: true, language, refuse: true })
-  assert.equal(results.stopBeforePayload, 5, 'Expected simulated setup write failure')
-  const stopped = installed('interrupted upgrade', prior.files)
-  checkUpgradeMarker(current, language, true)
-  assert(!exists(path.join(dir, added)), 'Setup wrote the new bundle before the interruption')
-  // Only the marker and uninstaller may have changed. Include the old receipt and shortcut.
+  const code = step('stopBeforePayload', { stopBeforePayload: true, prior, language, refuse: true })
+  assert.equal(code, 5, 'Expected simulated setup write failure')
+  const stopped = installed(prefix + 'interrupted upgrade', prior.files)
+  const updating = checkUpgradeMarker(current, language, prior)
+  for (const name of added) assert(!exists(path.join(dir, name)), 'Setup wrote an addition early: ' + name)
   assert.deepEqual(
     stopped.get(uninstaller),
     fresh.get(uninstaller),
@@ -607,29 +706,62 @@ function checkUpgrade(fresh) {
     'Interrupted upgrade changed the shortcut',
   )
 
-  const destination = path.join(dir, added)
-  const occupied = path.join(retained, 'interrupted-collision.mjs')
-  assert(!exists(occupied) && !exists(destination))
-  writeFileSync(destination, '// Created after setup stopped\r\n', { flag: 'wx' })
-  const foreign = fingerprint(destination)
-  const conflict = new Map(prior.files).set(added, foreign)
-  const afterStop = installed('interrupted with collision', conflict)
-  invoke('rejectResumeCollision', { refuse: true })
-  assert.equal(results.rejectResumeCollision, 3)
-  compare(installed('rejectResumeCollision', conflict), afterStop, 'Interrupted upgrade collision')
-  renameSync(destination, occupied)
-  assert.deepEqual(fingerprint(occupied), foreign)
-  // A later interruption can also leave the correct new bundle in place.
-  copyFileSync(path.join(portable, added), destination, constants.COPYFILE_EXCL)
-  assert.deepEqual(fingerprint(destination), payload.get(added))
+  const fromLayout = '\r\nFromLayout=' + prior.layout
+  const fromPayload = '\r\nFromPayload=' + prior.payloadSha256
+  // Keep both valid origin fields. Neither operation may treat this as a completed install.
+  const state = '\r\nState=Updating'
+  const missingState = updating.replace(state, '')
+  const emptyState = updating.replace(state, '\r\nState=')
+  rejectMarker('rejectMissingState', stopped, updating, missingState, { alsoUninstall: true })
+  rejectMarker('rejectEmptyState', stopped, updating, emptyState, { alsoUninstall: true })
+  rejectMarker('rejectMissingFromLayout', stopped, updating, updating.replace(fromLayout, ''))
+  const invalidOrigin = updating.replace(fromLayout, '\r\nFromLayout=' + layout)
+  rejectMarker('rejectInvalidFromLayout', stopped, updating, invalidOrigin)
+  rejectMarker('rejectMissingFromPayload', stopped, updating, updating.replace(fromPayload, ''))
+  // The synthetic file at the other release's path would fail its hash check
+  // and could mask an installer that accepts mismatched origin fields.
+  withFileAside(stopped, otherRelease.bundle, (fixture) => {
+    const wrongLayout = updating.replace(fromLayout, '\r\nFromLayout=' + otherRelease.layout)
+    const wrongPayload = updating.replace(fromPayload, '\r\nFromPayload=' + otherRelease.payloadSha256)
+    rejectMarker('rejectOtherFromLayout', fixture, updating, wrongLayout)
+    rejectMarker('rejectOtherFromPayload', fixture, updating, wrongPayload)
+  })
+  rejectRetiredLocks('rejectLockedResumeRetired', stopped)
 
-  // Retry without overriding the saved language.
-  invoke('resumeUpgrade')
-  const recovered = installed('resumeUpgrade')
+  // Exercise both the release-specific and common retired paths across the two runs.
+  const [replaced, removed] = index === 0 ? retired : retired.toReversed()
+  withFileAside(stopped, replaced, (fixture, target) => {
+    const expected = prior.files.get(replaced)
+    writeFileSync(target, Buffer.alloc(expected.bytes, 0x51), { flag: 'wx' })
+    const foreign = fingerprint(target)
+    assert.equal(foreign.bytes, expected.bytes)
+    assert.notEqual(foreign.sha256, expected.sha256)
+    reject('rejectResumeRetiredCollision', fixture.set(replaced, foreign))
+    unlinkSync(verifiedTarget(replaced, foreign))
+  })
+  rejectCollisions(stopped, true)
+
+  // Cleanup may already have removed the other old file before a later interruption.
+  unlinkSync(verifiedTarget(removed, prior.files.get(removed)))
+  assert(!exists(path.join(dir, removed)))
+  verifiedTarget(replaced, prior.files.get(replaced))
+  // Retry without overriding the language recorded at the point of interruption.
+  step('resumeUpgrade')
+  const recovered = installed(prefix + 'resumeUpgrade')
   checkUpgradeMarker(current, language)
-  assert(!exists(oldFile), 'Recovery left the old bundle: ' + retired)
+  for (const name of retired) assert(!exists(path.join(dir, name)), 'Recovery left the old bundle: ' + name)
   assert.deepEqual(recovered.get(uninstaller), fresh.get(uninstaller), 'Recovery changed the uninstaller')
   checkCli()
+
+  if (index + 1 < plans.length) {
+    // Reset just the fixture-specific state for the next run under the same test token.
+    checkRoot()
+    putMarker(initialMarker, recovered.get(marker))
+    verifiedTarget(marker, fresh.get(marker))
+    unlinkSync(verifiedTarget(otherRelease.bundle, keep.get(otherRelease.bundle)))
+    keep.delete(otherRelease.bundle)
+  }
+  return report
 }
 
 // Retain the unowned directory as evidence and provide a new empty one.
@@ -652,15 +784,15 @@ checkLanguage('zh-Hans')
 checkCli()
 
 checkRoot()
-const extras = ['qa-keep.txt', 'resources/app/qa-keep.txt']
-if (retired) extras.push(path.posix.join(path.posix.dirname(retired), 'shared-QAKEEPAA.mjs'))
+const extras = new Set(['qa-keep.txt', 'resources/app/qa-keep.txt'])
+for (const { retired } of plans)
+  for (const name of retired) extras.add(path.posix.join(path.posix.dirname(name), 'shared-QAKEEPAA.mjs'))
 for (const name of extras) {
-  assert(!prior?.files.has(name) && !payload.has(name), 'QA fixture conflicts with payload: ' + name)
-  const file = path.join(dir, name)
-  writeFileSync(file, 'Synthetic user file ' + name + '\r\n', { flag: 'wx' })
-  keep.set(name, fingerprint(file))
+  assert(plans.every(({ prior }) => !prior.files.has(name)), 'QA fixture conflicts with old payload: ' + name)
+  keepFile(name)
 }
-if (prior) checkUpgrade(fresh)
+if (plans.length) seedSettings()
+const upgrades = plans.map(checkUpgrade)
 invoke('reinstall', { language: 'en' })
 checkLanguage('en')
 const baseline = installed('reinstall')
@@ -697,7 +829,10 @@ assert(!exists(shortcut), 'Uninstall left the shortcut')
 function checkPreserved() {
   const kept = new Map(keep)
   kept.set(marker, fingerprint(path.join(dir, marker)))
-  assert(readFileSync(path.join(dir, marker)).toString('utf16le').includes('State=Preserved'))
+  const preserved = readFileSync(path.join(dir, marker), 'utf16le')
+  assert(preserved.includes('State=Preserved'))
+  assert(!preserved.includes('\r\nFromLayout='), 'Uninstall retained an upgrade origin')
+  assert(!preserved.includes('\r\nFromPayload='), 'Uninstall retained an upgrade payload')
   compare(inventory(dir), kept, 'Preserve unrelated files')
   assert(!exists(shortcut))
 }
@@ -708,10 +843,9 @@ const again = installed('install after removal')
 invoke('removeAgain', { uninstall: again.get(uninstaller) })
 checkPreserved()
 const remaining = inventory(dir)
-if (prior) {
-  compare(verifyPortable(previous).files, prior.files, 'Previous portable source')
-  compare(verifyPortable(portable).files, payload, 'New portable source')
-}
+for (const { prior } of plans)
+  compare(verifyPortable(prior.base).files, prior.files, 'Previous portable source ' + prior.layout)
+if (plans.length) compare(verifyPortable(portable).files, payload, 'New portable source')
 assert.equal(readFileSync(path.join(retained, path.basename(foreign)), 'utf8'), original)
 assert.deepEqual(fingerprint(output), setup, 'Compiled test installer changed')
 console.log(
@@ -721,21 +855,12 @@ console.log(
     output,
     sha256: setup.sha256,
     payloadSha256,
+    receiptSha256: payload.get(receiptName).sha256,
     files: payload.size - 1,
     results,
     languages,
-    ...(prior && {
-      upgrade: {
-        previousPayloadSha256: prior.payloadSha256,
-        previousReceiptSha256: prior.files.get(receiptName).sha256,
-        previousLayout: prior.layout,
-        layout,
-        changedFiles: changed.length,
-        retired,
-        added,
-        preservedSettings: settings.size,
-      },
-    }),
+    ...(upgrades.length === 1 && { upgrade: upgrades[0] }),
+    ...(upgrades.length > 1 && { upgrades }),
     uninstallerRetained: remaining.has(uninstaller),
   }),
 )

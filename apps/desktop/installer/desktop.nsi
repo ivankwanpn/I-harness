@@ -74,6 +74,11 @@ Var Prior
 Var NextMarker
 !ifdef PREVIOUS_LAYOUT
 Var Updating
+Var FromLayout
+Var FromPayload
+Var RetiredFile
+Var RetiredHash
+Var StagedFile
 !endif
 !macro Fail label code
   IfSilent +2
@@ -159,6 +164,8 @@ Function WriteMarker
 !ifdef PREVIOUS_LAYOUT
   ${If} $Updating != 0
     WriteINIStr "$NextMarker" "Install" "State" "Updating"
+    WriteINIStr "$NextMarker" "Install" "FromLayout" "$FromLayout"
+    WriteINIStr "$NextMarker" "Install" "FromPayload" "$FromPayload"
   ${EndIf}
 !endif
   !insertmacro CheckError
@@ -317,19 +324,32 @@ Function ${prefix}CheckOwnership
     !insertmacro Fail OwnerError 3
   ${EndIf}
   ReadINIStr $3 "$INSTDIR\${MARK}" "Install" "State"
+!ifdef PREVIOUS_LAYOUT
+  ; Never interpret an incomplete upgrade marker as a clean reinstall.
+  ${If} $3 != "Updating"
+    ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "FromLayout"
+    ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "FromPayload"
+    ${If} $4 != ""
+    ${OrIf} $5 != ""
+      !insertmacro Fail OwnerError 3
+    ${EndIf}
+  ${EndIf}
+!endif
   ${If} $3 == "Preserved"
     ; User-owned files remained after uninstall. Refuse all future payload collisions.
     StrCpy $Prior 0
 !ifdef PREVIOUS_LAYOUT
 !if "${prefix}" == ""
   ${ElseIf} $2 == "${PREVIOUS_LAYOUT}"
+  ${OrIf} $2 == "${PATCHED_LAYOUT}"
     ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
     ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
-    ${If} $4 != "${PREVIOUS_PAYLOAD}"
-    ${OrIf} $5 != "${APP_VERSION}"
+    ${If} $5 != "${APP_VERSION}"
     ${OrIf} $3 != ""
       !insertmacro Fail OwnerError 3
     ${EndIf}
+    StrCpy $FromLayout $2
+    StrCpy $FromPayload $4
     StrCpy $Updating 1
 !endif
 !endif
@@ -345,6 +365,8 @@ Function ${prefix}CheckOwnership
     ${EndIf}
 !if "${prefix}" == ""
     ${If} $3 == "Updating"
+      ReadINIStr $FromLayout "$INSTDIR\${MARK}" "Install" "FromLayout"
+      ReadINIStr $FromPayload "$INSTDIR\${MARK}" "Install" "FromPayload"
       StrCpy $Updating 2
     ${ElseIf} $3 != ""
       !insertmacro Fail OwnerError 3
@@ -361,6 +383,124 @@ FunctionEnd
 
 !insertmacro Common "" ".onInit"
 !insertmacro Common "un." "un.onInit"
+
+!ifdef PREVIOUS_LAYOUT
+; Hash and optionally retire through the same open file. Deny writers and
+; replacement until CloseHandle. No later lookup by filename can delete a
+; different file if the old module was absent or the upgrade was interrupted.
+!macro CheckRetired file hash remove
+  Push "${remove}"
+  Push "${hash}"
+  Push "$INSTDIR\${file}"
+  Call CheckRetired
+!macroend
+
+Function CheckRetired
+  ; CheckFile checks the path type and lock state and leaves the path in $5.
+  Call CheckFile
+  Pop $7
+  Pop $8
+  ${IfNot} ${FileExists} "$5"
+    Return
+  ${EndIf}
+
+  ; GENERIC_READ | DELETE, FILE_SHARE_READ, OPEN_EXISTING, OPEN_REPARSE_POINT.
+  System::Call 'kernel32::CreateFileW(w r5, i 0x80010000, i 1, p 0, i 3, i 0x200080, p 0)p.r6'
+  ${If} $6 == -1
+    !insertmacro Fail BusyError 4
+  ${EndIf}
+  ; All three pinned bundles are smaller than 2 MiB. Read one extra byte
+  ; to reject overlong files without allocating based on untrusted input.
+  System::Alloc 2097153
+  Pop $1
+  System::Alloc 32
+  Pop $2
+  StrCpy $9 ""
+  ${If} $1 != 0
+  ${AndIf} $2 != 0
+    System::Call 'kernel32::ReadFile(p r6, p r1, i 2097153, *i .r3, p 0)i.r0'
+    ${If} $0 != 0
+    ${AndIf} $3 <= 2097152
+      System::Call 'bcrypt::BCryptOpenAlgorithmProvider(*p .r4, w "SHA256", p 0, i 0)i.r0'
+      ${If} $0 == 0
+        System::Call 'bcrypt::BCryptHash(p r4, p 0, i 0, p r1, i r3, p r2, i 32)i.r0'
+        System::Call 'bcrypt::BCryptCloseAlgorithmProvider(p r4, i 0)'
+        ${If} $0 == 0
+          System::Call 'crypt32::CryptBinaryToStringW(p r2, i 32, i 0x4000000c, w .r9, *i 65)i.r0'
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  System::Free $2
+  System::Free $1
+  ${If} $9 != $7
+    System::Call 'kernel32::CloseHandle(p r6)'
+    !insertmacro Fail OwnerError 3
+  ${EndIf}
+  ${If} $8 == 1
+    ; FileDispositionInfo marks this handle for removal on close.
+    System::Call 'kernel32::SetFileInformationByHandle(p r6, i 4, *i 1, i 1)i.r0'
+    ${If} $0 == 0
+      System::Call 'kernel32::CloseHandle(p r6)'
+      !insertmacro Fail WriteError 5
+    ${EndIf}
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r6)'
+FunctionEnd
+
+!macro SameAddition target leaf
+  nsExec::Exec /TIMEOUT=30000 '"$SYSDIR\fc.exe" /B "${target}" "$PLUGINSDIR\update-${leaf}"'
+  Pop $0
+  ${If} $0 != 0
+    !insertmacro Fail OwnerError 3
+  ${EndIf}
+!macroend
+
+; None of these paths belonged to either earlier release. On retry, an
+; already extracted file must match the exact bytes from this installer.
+!macro CheckAddition localFile leaf sourceFile
+  ${If} $Updating == 1
+    StrCpy $Prior 0
+    Push "$INSTDIR\${localFile}"
+    Call CheckFile
+    StrCpy $Prior 1
+  ${EndIf}
+  InitPluginsDir
+  ClearErrors
+  File "/oname=$PLUGINSDIR\update-${leaf}" "${sourceFile}"
+  !insertmacro CheckError
+  ${If} $Updating == 2
+  ${AndIf} ${FileExists} "$INSTDIR\${localFile}"
+    !insertmacro SameAddition "$INSTDIR\${localFile}" "${leaf}"
+  ${EndIf}
+!macroend
+
+; Publish new paths with a same-directory move without replacement. A failed
+; copy cannot leave a partial module, or overwrite a file added after preflight.
+!macro InstallAddition leaf sourceFile
+  ${If} $Updating == 0
+    File "/oname=${leaf}" "${sourceFile}"
+    !insertmacro CheckError
+  ${ElseIf} ${FileExists} "$OUTDIR\${leaf}"
+    ${If} $Updating != 2
+      !insertmacro Fail OwnerError 3
+    ${EndIf}
+    !insertmacro SameAddition "$OUTDIR\${leaf}" "${leaf}"
+  ${Else}
+    ClearErrors
+    GetTempFileName $StagedFile "$OUTDIR"
+    !insertmacro CheckError
+    System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\update-${leaf}", w "$StagedFile", i 0)i.r0'
+    ${If} $0 != 0
+      System::Call 'kernel32::MoveFileExW(w "$StagedFile", w "$OUTDIR\${leaf}", i 8)i.r0'
+    ${EndIf}
+    ${If} $0 == 0
+      Delete "$StagedFile"
+      !insertmacro Fail WriteError 5
+    ${EndIf}
+  ${EndIf}
+!macroend
+!endif
 
 Section "I-Harness" Main
   Call CheckLocation
@@ -386,29 +526,21 @@ Section "I-Harness" Main
   !include "${CHECK_INSTALL}"
 !ifdef PREVIOUS_LAYOUT
   ${If} $Updating != 0
-    ; Both names share the already checked parent. The new name was not owned
-    ; by the original install. Never overwrite an unrelated file there.
-    Push "$INSTDIR\${PREVIOUS_FILE}"
-    Call CheckFile
-  ${EndIf}
-  ${If} $Updating == 1
-    StrCpy $Prior 0
-    Push "$INSTDIR\${NEW_FILE}"
-    Call CheckFile
-    StrCpy $Prior 1
-  ${ElseIf} $Updating == 2
-  ${AndIf} ${FileExists} "$INSTDIR\${NEW_FILE}"
-    ; An interrupted update might already have extracted the new module. Only
-    ; resume over that exact file. A different file placed there must survive.
-    InitPluginsDir
-    ClearErrors
-    File "/oname=$PLUGINSDIR\update-reference" "${NEW_SOURCE}"
-    !insertmacro CheckError
-    nsExec::Exec /TIMEOUT=30000 '"$SYSDIR\fc.exe" /B "$INSTDIR\${NEW_FILE}" "$PLUGINSDIR\update-reference"'
-    Pop $0
-    ${If} $0 != 0
+    ; The two retired bundles share an already checked parent directory.
+    ${If} $FromLayout == "${PREVIOUS_LAYOUT}"
+    ${AndIf} $FromPayload == "${PREVIOUS_PAYLOAD}"
+      StrCpy $RetiredFile "${PREVIOUS_FILE}"
+      StrCpy $RetiredHash "${PREVIOUS_SHA256}"
+    ${ElseIf} $FromLayout == "${PATCHED_LAYOUT}"
+    ${AndIf} $FromPayload == "${PATCHED_PAYLOAD}"
+      StrCpy $RetiredFile "${PATCHED_FILE}"
+      StrCpy $RetiredHash "${PATCHED_SHA256}"
+    ${Else}
       !insertmacro Fail OwnerError 3
     ${EndIf}
+    !insertmacro CheckRetired "$RetiredFile" "$RetiredHash" 0
+    !insertmacro CheckRetired "${COMMON_RETIRED}" "${COMMON_SHA256}" 0
+    !include "${CHECK_ADDITIONS}"
   ${EndIf}
 !endif
   ClearErrors
@@ -447,10 +579,10 @@ Section "I-Harness" Main
   !insertmacro CheckError
 !ifdef PREVIOUS_LAYOUT
   ${If} $Updating != 0
-    ; Keep the old module until the new payload and shell integration succeed.
-    ClearErrors
-    Delete "$INSTDIR\${PREVIOUS_FILE}"
-    !insertmacro CheckError
+    ; Retire only the original layout's bundles after the new files and
+    ; shortcuts are in place. Either deletion may have finished on a retry.
+    !insertmacro CheckRetired "$RetiredFile" "$RetiredHash" 1
+    !insertmacro CheckRetired "${COMMON_RETIRED}" "${COMMON_SHA256}" 1
     StrCpy $Updating 0
     Call WriteMarker
   ${EndIf}

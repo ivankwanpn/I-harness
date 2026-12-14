@@ -19,6 +19,8 @@ I-Harness is an open-source desktop coding agent. Start with a question about a 
 
 Both editions include Node.js and the desktop runtime. A fresh profile starts in the language you chose during setup. Change it under **Settings → Appearance and theme**. Your explicit choice takes precedence, including after a reinstall. A fresh portable profile defaults to Traditional Chinese.
 
+**Already using 0.2.0?** This update keeps the version number and filenames. Download a fresh copy and verify the checksum. Close I-Harness before running the new installer. For the portable edition, extract the ZIP into a new folder. [Release notes and upgrade instructions](docs/releases/v0.2.0.md#english)
+
 ### Open a project
 
 1. **Open a project.** Launch I-Harness and choose **Projects → Create** to name a project and add its source folders. You can also select **Open workspace** in the sidebar to add a single folder. All settings are available before you choose a folder.

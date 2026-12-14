@@ -134,30 +134,48 @@ async function compiler(override) {
   throw Error('Install NSIS 3 or supply the full path with --nsis')
 }
 
-// The first published 0.2.0 and the home-screen fix differ by one content-named
-// bundle path. Derive the replacement from the validated build, never from a
-// filename in an on-disk install marker. Any other layout is still refused.
+// Only the two published 0.2.0 layouts can be upgraded in place. Reconstruct
+// both file lists from this verified build before embedding migration rules.
+// No path used by Setup comes from the installed marker.
 export function sameVersionUpdate(app) {
-  const oldFile = 'resources/app/src/shared-QTCIZYZL.mjs'
+  if (app.source.version !== '0.2.0') return
+  const src = 'resources/app/src/'
+  const added = [
+    'access-dialog.cjs',
+    'access-dialog.html',
+    'access-preload.cjs',
+    'shared-GJJ3GSE4.mjs',
+    'shared-XDTILVK4.mjs',
+    'workspace-router.cjs',
+  ].map((name) => src + name)
+  const common = src + 'shared-YHDJGDBY.mjs'
+  const first = src + 'shared-QTCIZYZL.mjs'
+  const second = src + 'shared-NNKKNOKH.mjs'
   const layout = 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417'
-  if (app.source.version !== '0.2.0' || app.payload.includes(oldFile)) return {}
-  for (const file of app.payload) {
-    if (!/^resources\/app\/src\/shared-[A-Z0-9]{8}\.mjs$/.test(file)) continue
-    const original = app.payload.map((p) => (p === file ? oldFile : p)).sort()
-    if (sha(JSON.stringify(original)) === layout) {
-      return {
-        PREVIOUS_LAYOUT: layout,
-        PREVIOUS_PAYLOAD: 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f',
-        PREVIOUS_FILE: path.win32.normalize(oldFile),
-        NEW_FILE: path.win32.normalize(file),
-        NEW_SOURCE: path.join(app.base, file),
-      }
-    }
+  const patched = 'a466674355213f23b393a0dd63f4fe93be42637cdc577aaf131613e8a6a28d49'
+  if (!added.every((p) => app.payload.includes(p))) return
+  if ([common, first, second].some((p) => app.payload.includes(p))) return
+  const retained = app.payload.filter((p) => !added.includes(p))
+  const previous = (bundle) => sha(JSON.stringify([...retained, common, bundle].sort()))
+  if (previous(first) !== layout || previous(second) !== patched) return
+  return {
+    added,
+    defines: {
+      PREVIOUS_LAYOUT: layout,
+      PREVIOUS_PAYLOAD: 'f0b09e6db91a88323968fd93f40176783d0cb282311ecdc5d256f92a0eef258f',
+      PREVIOUS_FILE: path.win32.normalize(first),
+      PREVIOUS_SHA256: '6de943ce29b17e3bed8bda6b2c10d6e5cf383a875f1fbbb1e5e2c02b6e6e0155',
+      PATCHED_LAYOUT: patched,
+      PATCHED_PAYLOAD: '9c50d47b7736f2797c3d6679f4202aa0169a284a458ffbaf32f526d8a2f31212',
+      PATCHED_FILE: path.win32.normalize(second),
+      PATCHED_SHA256: '7bcc2dc1b0e1e4df9543a189a1dfc8a534a49fdb1ea35c6b1edc4a674b233da2',
+      COMMON_RETIRED: path.win32.normalize(common),
+      COMMON_SHA256: '456826388de2b9750470dac48ee075c7ec3fc2154d41a0919b2a9d276bd162d7',
+    },
   }
-  return {}
 }
 
-function includeLists(app) {
+function includeLists(app, update) {
   const runtime = (name) =>
     name
       .split('/')
@@ -180,14 +198,25 @@ function includeLists(app) {
         '!insertmacro CheckError',
       )
     }
-    install.push(
-      'File "/oname=' + runtime(path.posix.basename(file)) + '" "' + path.join(app.base, file) + '"',
-      '!insertmacro CheckError',
-    )
+    const leaf = runtime(path.posix.basename(file))
+    const source = path.join(app.base, file)
+    if (update?.added.includes(file)) {
+      install.push('!insertmacro InstallAddition "' + leaf + '" "' + source + '"')
+    } else {
+      install.push('File "/oname=' + leaf + '" "' + source + '"', '!insertmacro CheckError')
+    }
   }
   const remove = app.payload.map((p) => 'Delete "$INSTDIR\\' + runtime(p) + '"\n!insertmacro CheckError')
   const folders = app.directories.toReversed().map((p) => 'RMDir "$INSTDIR\\' + runtime(p) + '"')
   return {
+    ...(update && {
+      CHECK_ADDITIONS: update.added
+        .map(
+          (file) =>
+            `!insertmacro CheckAddition "${runtime(file)}" "${path.posix.basename(file)}" "${path.join(app.base, file)}"`,
+        )
+        .join('\n'),
+    }),
     CHECK_INSTALL: checks(''),
     CHECK_UNINSTALL: checks('un.'),
     INSTALL_FILES: install.join('\n'),
@@ -226,8 +255,9 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
     ...app.payload.map((p) => 258 - p.length),
     ...app.directories.map((p) => 247 - p.length),
   )
+  const update = sameVersionUpdate(app)
   const defs = {
-    ...sameVersionUpdate(app),
+    ...update?.defines,
     APP_VERSION: version,
     PAYLOAD_ID: app.payloadId,
     LAYOUT_ID: app.layout,
@@ -249,7 +279,7 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
   const stage = await mkdtempDisposable(path.join(out, '.nsis-'))
   const identity = await lstat(stage.path, { bigint: true })
   try {
-    for (const [key, body] of Object.entries(includeLists(app))) {
+    for (const [key, body] of Object.entries(includeLists(app, update))) {
       defs[key] = path.join(stage.path, key + '.nsh')
       await writeFile(defs[key], body + '\n', { flag: 'wx' })
     }
