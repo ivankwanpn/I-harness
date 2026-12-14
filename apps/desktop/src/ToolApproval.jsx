@@ -62,7 +62,7 @@ export function useApprovalPolicy(info, id) {
   ]
 }
 
-export function ApprovalSelect({ value, choose, disabled, compact = false, fullAccess = false }) {
+export function ApprovalSelect({ value, choose, disabled, compact = false, fullAccess = false, manage }) {
   const id = useId()
   const trigger = useRef(null)
   const panel = useRef(null)
@@ -157,7 +157,11 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
               if (e.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key))
                 return
               e.preventDefault()
-              const items = [...e.currentTarget.querySelectorAll('[role="menuitemradio"]:not(:disabled)')]
+              const items = [
+                ...e.currentTarget.querySelectorAll(
+                  '[role="menuitemradio"]:not(:disabled), [role="menuitem"]:not(:disabled)',
+                ),
+              ]
               const i = items.indexOf(document.activeElement)
               const next = { Home: 0, End: items.length - 1, ArrowDown: i + 1, ArrowUp: i - 1 }[e.key]
               items[(next + items.length) % items.length].focus()
@@ -193,6 +197,21 @@ export function ApprovalSelect({ value, choose, disabled, compact = false, fullA
                 {mode === value && <Check size={16} aria-hidden="true" />}
               </button>
             ))}
+            {manage && (
+              <button
+                className="ih-menu-item composer-approval-manage"
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                onClick={() => {
+                  open(null)
+                  trigger.current?.focus({ preventScroll: true })
+                  manage()
+                }}
+              >
+                <Shield size={15} /> 會話權限
+              </button>
+            )}
           </div>,
           document.body,
         )}
@@ -295,7 +314,7 @@ function RepeatApproval({ busy, choose }) {
               <MessagesSquare size={15} aria-hidden="true" />
               此會話持續允許相同操作
             </button>
-            <small>可在「設定 → 執行權限」撤回。</small>
+            <small>可從輸入框的核准選單進入「會話權限」撤回。</small>
           </div>,
           document.body,
         )}
@@ -554,6 +573,11 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
               代審模型 {item.source.review.model} 請你決定 · {item.source.review.reason}
             </p>
           )
+        )}
+        {item.source.projectSource?.id && (
+          <p className="neo-permission-brief">
+            來源資料夾 · <bdi>{item.source.workspace}</bdi>
+          </p>
         )}
         {brief && <p className="neo-permission-brief">{brief}</p>}
         {targets.length > 0 && (

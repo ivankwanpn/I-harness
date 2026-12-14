@@ -22,7 +22,6 @@ const pages = {
   providers: ['供應商與模型', '提供商和模型', 'Providers and models'],
   'coding-plans': ['Coding Plan 訂閱', 'Coding Plan 订阅', 'Coding Plans'],
   usage: ['用量統計', '用量统计', 'Usage statistics'],
-  access: ['執行權限', '执行权限', 'Execution permissions'],
   extensions: ['擴充管理', '扩展管理', 'Manage extensions'],
   automations: ['排程與自動化', '定时任务和自动化', 'Automations'],
   about: ['關於 I-Harness', '关于 I-Harness', 'About I-Harness'],
@@ -30,11 +29,10 @@ const pages = {
 const controls = {
   general: ['option[value="steer"]', '引導目前回合', '引导当前回合', 'Steer the current turn'],
   appearance: ['.neo-pref-group h4', '介面語言', '界面语言', 'Interface language'],
-  projects: ['.neo-setting-actions button', '建立專案並加入', '创建项目并添加当前工作区', 'Create project and add this workspace'],
+  projects: ['.project-library header .project-primary', '建立', '创建', 'Create'],
   providers: ['.neo-pref-toolbar button', '新增 API 連線', '添加 API 连接', 'Add API connection'],
   'coding-plans': ['.neo-plan-login button', '使用 ChatGPT 繼續', '使用 ChatGPT 继续', 'Continue with ChatGPT'],
   usage: ['.neo-usage-filter option[value="7"]', '最近 7 天', '最近 7 天', 'Last 7 days'],
-  access: ['.neo-pref-review button.neo-pref-primary', '儲存代審模型', '保存代审模型', 'Save review model'],
   extensions: ['[role="tab"][aria-selected="true"]', '已安裝', '已安装', 'Installed'],
   automations: ['.neo-pref-toolbar button', '新增排程', '添加定时任务', 'Add schedule'],
   about: ['.neo-setting-row button', '會話診斷', '会话诊断', 'Session diagnostics'],
@@ -42,11 +40,10 @@ const controls = {
 const ready = {
   general: '.neo-setting-row select:enabled option[value="60"]',
   appearance: '.neo-interface-language button[aria-pressed="true"]',
-  projects: '.neo-setting-path',
+  projects: '.project-library .project-row',
   providers: '.neo-provider-summary:enabled',
   'coding-plans': '.neo-plan-login button',
   usage: '.neo-usage-statistics[aria-busy="false"] .neo-usage-breakdown tbody tr',
-  access: '.neo-pref-review .neo-pref-note',
   extensions: '.neo-installed-settings input[type="checkbox"]',
   automations: '.neo-automations .neo-pref-empty',
   about: '.neo-pref-facts',
@@ -100,7 +97,10 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
     if (el.matches(choice) && ['title', 'aria-label'].includes(kind) && text === pickerLabel) return true
     if ((kind === 'text' || kind === 'title') && el.closest(title + ', ' + current) && text === fixture.question)
       return true
-    return ((kind === 'title' && el.matches('.neo-settings-folder, .neo-workspace-location, .neo-nav-target')) ||
+    const folder=fixture.workspace.split(/[\\/]/).at(-1)
+    if(kind==='text' && el.matches('.neo-settings-target select option') && text===folder+' · '+fixture.workspace) return true
+    if(kind==='text' && el.matches('.neo-session-folder, .project-title>span, .neo-nav-target>span') && text===folder) return true
+    return ((kind === 'title' && el.matches('.neo-session-folder, .neo-settings-target select, .project-title, .neo-nav-target')) ||
       (kind === 'text' && el.matches('.neo-setting-path small'))) && text === fixture.workspace
   }
 
@@ -185,13 +185,14 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
     const heading = pages[page][index]
     requireMatch(section?.dataset.settingsPage === page, 'wrong settings page')
     expect(section, 'section', heading, 'aria-label')
-    expect(section?.querySelector('h3'), 'heading', heading)
+    if (page === 'projects') expect(section?.querySelector('.project-library h1'), 'heading', ['專案', '项目', 'Projects'][index])
+    else expect(section?.querySelector('h3'), 'heading', heading)
     const [selector, ...values] = controls[page]
     expect(section?.querySelector(selector), selector, values[index])
     const mobile = one('.neo-settings-mobile select')
     const buttons = all('.neo-settings-group button')
     const keys = Object.keys(pages)
-    requireMatch(buttons.length === keys.length && mobile?.options.length === keys.length, 'expected ten pages')
+    requireMatch(keys.length === 9 && buttons.length === keys.length && mobile?.options.length === keys.length, 'expected nine pages')
     requireMatch(mobile?.value === page && visible(mobile) === narrow, 'responsive navigation')
     for (const [i, key] of keys.entries()) {
       const item = narrow ? mobile?.options[i] : buttons[i]
@@ -208,12 +209,11 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
         row.scrollWidth <= row.clientWidth + 1), 'all role preferences visible and aligned')
       expect(one('.neo-role-settings [data-role-key="architect"] .neo-role-title'), 'architect label',
         ['架構分析', '架构分析', 'Architecture'][index])
+    if (page === 'general') {
+      expect(one('.neo-pref-review button.neo-pref-primary'), 'review preference', ['儲存代審模型','保存代审模型','Save review model'][index])
+      requireMatch(!!one('.neo-pref-review')?.previousElementSibling?.querySelector('.neo-role-settings') &&
+        !!one('.neo-pref-review')?.nextElementSibling?.querySelector('.neo-legacy-drafts'), 'independent reviewer section between roles and drafts')
     }
-    if (page === 'access') {
-      expect(one('.composer-approval-menu'), 'approval menu', ['核準模式', '批准模式', 'Approval mode'][index], 'aria-label')
-      const options = all('.composer-approval-menu [role=menuitemradio]').filter(visible)
-      requireMatch(options.some((el) => el.getAttribute('aria-label') ===
-        ['要求核准', '要求批准', 'Require approval'][index]), 'require approval option')
     }
     if (page === 'appearance') {
       measure('language', one('.neo-interface-language'))
@@ -336,10 +336,7 @@ async function verify(win, fixture, folder, audit) {
     if (page === 'general') {
       await wait(() => shown('.neo-role-settings .neo-role-add'), 'expanded role preferences')
     }
-    if (page === 'access') {
-      await tap('.neo-settings .composer-approval-trigger')
-      await wait(() => shown('.composer-approval-menu [role=menuitemradio]'), 'approval options')
-    }
+    if(page==='general')await wait(()=>shown('.neo-pref-review .neo-pref-note'),'reviewer ready')
     if (page === 'providers') {
       await tap('.neo-connections .neo-provider-summary')
       await wait(() => shown('.neo-provider-settings .neo-connections-list'), 'custom model list')
@@ -406,6 +403,14 @@ async function verify(win, fixture, folder, audit) {
     const result = await observe('workbench', tag, narrow, reopened)
     await tap('.session-composer .neo-model')
     await wait(async () => !(await shown('#neo-model-menu')), 'closed model picker')
+    await tap('.session-composer .composer-approval-trigger')
+    await wait(() => shown('.composer-approval-menu [role=menuitemradio]'), 'approval options')
+    const index=languages.indexOf(tag)
+    check(await ui((name,option)=>{
+      const menu=document.querySelector('.composer-approval-menu')
+      return menu?.ariaLabel===name && [...menu.querySelectorAll('[role=menuitemradio]')].some(el=>el.ariaLabel===option)
+    },['核準模式','批准模式','Approval mode'][index],['要求核准','要求批准','Require approval'][index]), 'approval menu in composer')
+    await tap('.session-composer .composer-approval-trigger')
     return result
   }
 
@@ -434,7 +439,6 @@ async function verify(win, fixture, folder, audit) {
           await ui(() => document.querySelector('.neo-role-settings').scrollIntoView({ block: 'center' }))
           await capture('role-list-' + tag)
         }
-        if (page === 'access') await tap('.neo-settings .composer-approval-trigger')
         if (!narrow && page === 'appearance') await capture('appearance-' + tag)
       }
     }

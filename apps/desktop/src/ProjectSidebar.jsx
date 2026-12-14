@@ -1,31 +1,34 @@
-import { uiText } from './ui-language.mjs'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import {
-  ChevronDown,
-  ChevronRight,
-  Folder,
-  FolderOpen,
-  FolderPlus,
-  MessageSquare,
-  Monitor,
-  ShieldAlert,
-  SquarePen,
-} from 'lucide-react'
+import { Folder, FolderOpen, FolderPlus, SquarePen, Pin, Plus } from 'lucide-react'
 import { SearchInput } from '../build/retained.mjs'
+import { uiText } from './ui-language.mjs'
+import { projectRows } from './project-rows.mjs'
+import { SessionList, sessionRows, useSessionLists } from './ProjectSessions.jsx'
+import { lastActivity, recordActivity } from './project-activity.mjs'
 
-const basename = (value) => value.split(/[\\/]/).filter(Boolean).at(-1) || value
-export function useProjects(bridge, scope) {
-  const [state, setState] = useState(null),
+export function useProjects(bridge, scope, tree, sessions) {
+  const [state, setState] = useState(tree.catalog ?? null),
     [error, setError] = useState('')
   const [opening, setOpening] = useState(false)
   const [openError, setOpenError] = useState('')
   const generation = useRef(0)
+  const [, render] = useState(0)
+  useEffect(() => {
+    if (!scope || !sessions?.length || !tree.dates) return
+    const newest = sessions.reduce((latest, item) => Math.max(latest, item.updatedAt ?? 0), 0)
+    if (newest && newest > (lastActivity(tree, scope) ?? 0)) {
+      lastActivity(tree, scope, newest)
+      render((n) => n + 1)
+    }
+  }, [sessions, tree, scope])
   const refresh = useCallback(async () => {
     if (!scope) return
     const ticket = ++generation.current
     try {
       const result = await bridge.request('navigation/list')
       if (ticket === generation.current) {
+        for (const folder of result.folders) lastActivity(tree, folder.id)
+        tree.catalog = result
         setState(result)
         setError('')
       }
@@ -37,6 +40,7 @@ export function useProjects(bridge, scope) {
     void refresh()
     const off = bridge.onEvent((n) => {
       if (n.type === 'navigation/changed') void refresh()
+      if (recordActivity(tree, scope, n)) render((n) => n + 1)
     })
     window.addEventListener('focus', refresh)
     return () => {
@@ -48,19 +52,19 @@ export function useProjects(bridge, scope) {
   const edit = async (command) => {
     if (!state) throw Error('請先重新讀取專案清單。')
     try {
-      await bridge.request('navigation/edit', { ...command, revision: state.revision })
+      await bridge.request('settings/projects-edit', { ...command, revision: state.revision })
     } finally {
       await refresh()
     }
   }
-  async function open(folder) {
+  async function open(folder, selection = {}) {
     if (opening) return
     setOpening(true)
     setOpenError('')
     try {
       await bridge.request(
         folder ? 'navigation/open' : 'navigation/choose',
-        folder ? { folderId: folder.id } : {},
+        folder ? { folderId: folder.id, ...selection } : {},
       )
     } catch (e) {
       setOpenError(e.message)
@@ -68,12 +72,39 @@ export function useProjects(bridge, scope) {
       setOpening(false)
     }
   }
-  return { state, refresh, edit, error, open, opening, openError, clearOpenError: () => setOpenError('') }
+  async function register() {
+    const result = await bridge.request('navigation/register')
+    if (result?.opened) await refresh()
+    return result
+  }
+  async function saveProject(draft, command) {
+    try {
+      return await bridge.request('projects/save', { draft, command: { ...command, action: 'save' } })
+    } finally {
+      await refresh()
+    }
+  }
+  return {
+    tree,
+    bridge,
+    state,
+    refresh,
+    edit,
+    register,
+    saveProject,
+    pickSources: (draft) => bridge.request('projects/pick-sources', { draft }),
+    discard: (draft) => bridge.request('projects/discard', { draft }).catch(() => {}),
+    error,
+    open,
+    opening,
+    openError,
+    clearOpenError: () => setOpenError(''),
+  }
 }
 
 export function ProjectSidebar({
   info,
-  navigation,
+  navigation: nav,
   sessions,
   current,
   label,
@@ -85,112 +116,83 @@ export function ProjectSidebar({
   needsApproval,
   attention,
   unavailableSessions,
+  manage,
 }) {
-  const [collapsed, setCollapsed] = useState(new Set()),
-    [search, setSearch] = useState('')
-  const { open, opening, openError: error } = navigation
-  const unbound = info?.mode === 'home'
+  const { open, opening, openError: error, tree } = nav
+  const [collapsed, setCollapsed] = useState(() => new Set(tree.collapsed))
+  const [search, setSearch] = useState('')
+  const [searchReady, setSearchReady] = useState(false)
+  const [searchCollapsed, setSearchCollapsed] = useState(new Set())
   const query = search.trim().toLocaleLowerCase()
-  const folders =
-    navigation.state?.folders ??
-    (info?.workspace ? [{ id: info.sessionScope, path: info.workspace, project: null }] : [])
-  const groups = [...(navigation.state?.projects || []), { id: null, name: '未分組工作區' }]
-  const matches = (text) => text.toLocaleLowerCase().includes(query)
-  const visibleSessions = sessions.filter((s) => matches(label(s.id)))
-  if (sort === 'name')
-    visibleSessions.sort((a, b) => label(a.id).localeCompare(label(b.id), 'zh-Hant', { numeric: true }))
-  else visibleSessions.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-  const toggle = (key) =>
-    setCollapsed((old) => {
-      const next = new Set(old)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  function folderRow(folder, all) {
-    const active = folder.id === info?.sessionScope
-    const shown = all || matches(basename(folder.path))
-    if (!shown && !(active && visibleSessions.length)) return null
-    const expanded = active && (query || !collapsed.has(folder.id))
-    return (
-      <div className="neo-nav-folder" key={folder.id}>
-        <div className={'neo-nav-folder-row' + (active ? ' current' : '')}>
-          <button
-            className="neo-nav-target"
-            disabled={!active && opening}
-            title={folder.path}
-            aria-label={
-              active ? '目前工作區 ' + basename(folder.path) : '開啟工作區 ' + basename(folder.path)
-            }
-            aria-expanded={active ? Boolean(expanded) : undefined}
-            onClick={() => (active ? toggle(folder.id) : open(folder))}
-          >
-            {active ? <FolderOpen size={15} /> : <Folder size={15} />}
-            <span>
-              {basename(folder.path)}
-              {!active && folder.path === info?.workspace ? '（原目錄）' : ''}
-            </span>
-          </button>
-          {active && (
-            <button
-              className="neo-icon neo-nav-new"
-              aria-label="新增對話"
-              title="新增對話"
-              disabled={disabled}
-              onClick={create}
-            >
-              <SquarePen size={14} />
-            </button>
-          )}
-        </div>
-        {expanded && (
-          <nav aria-label="會話" className="neo-nav-sessions">
-            {(query && shown ? sessions : visibleSessions).map((s) => (
-              <button
-                key={s.id}
-                aria-current={s.id === current ? 'page' : undefined}
-                onClick={() => {
-                  close()
-                  choose(s.id)
-                }}
-                title={label(s.id)}
-              >
-                <MessageSquare size={13} />
-                <span>{label(s.id)}</span>
-                {s.id !== current && attention?.has(s.id) && !needsApproval.includes(s.id) && (
-                  <i
-                    className="neo-session-attention"
-                    data-state={attention.get(s.id)}
-                    role="img"
-                    aria-label={
-                      {
-                        'turn/end': '新回覆',
-                        'turn/failed': '回合失敗',
-                        'turn/stopped': '已停止',
-                        'turn/interrupted': '已中斷',
-                        'question/pending': '等待回答',
-                      }[attention.get(s.id)]
-                    }
-                  />
-                )}
-                {needsApproval.includes(s.id) && <ShieldAlert size={14} aria-label="待核準" />}
-              </button>
-            ))}
-          </nav>
-        )}
-      </div>
-    )
+  const unbound = info?.mode === 'home'
+  const scope = info?.sessionScope
+  const rows = projectRows(nav.state, tree)
+  const containing = scope && rows.find((p) => p.folders.some((f) => f.id === scope))
+  useEffect(() => {
+    if (!scope || !containing) return
+    tree.expanded.add(containing.id)
+    tree.activity.get(scope)?.delete(current)
+  }, [tree, scope, containing?.id, current])
+  // Only the first nonempty query needs a scan. Edits filter the same lists,
+  // including any folders that arrive after the text has changed.
+  useEffect(() => {
+    if (!query || searchReady) return
+    const timer = setTimeout(() => setSearchReady(true), 150)
+    return () => clearTimeout(timer)
+  }, [query, searchReady])
+  function filter(value) {
+    setSearch(value)
+    setSearchCollapsed(new Set())
+    if (!value.trim()) setSearchReady(false)
   }
-  let rowCount = 0
+  function toggle(project, expanded) {
+    const key = project.id
+    if (query) {
+      const next = new Set(searchCollapsed)
+      if (expanded) next.add(key)
+      else next.delete(key)
+      setSearchCollapsed(next)
+      return
+    }
+    const next = new Set(collapsed)
+    if (containing?.id !== key && !tree.expanded.has(key)) {
+      tree.expanded.add(key)
+      next.delete(key)
+    } else if (!next.delete(key)) next.add(key)
+    tree.collapsed = next
+    setCollapsed(next)
+  }
+  const isExpanded = (p) => (p === containing || tree.expanded.has(p.id)) && !collapsed.has(p.id)
+  const folders = rows.filter((p) => (query && searchReady) || isExpanded(p)).flatMap((p) => p.folders)
+  const { data, retry } = useSessionLists(nav.bridge, folders, scope)
+  const visible = [],
+    issues = []
+  let loading = !nav.state && !nav.error
+  for (const project of rows) {
+    let expanded = project.folders.length > 0 && isExpanded(project)
+    const list =
+      query || expanded
+        ? sessionRows(project, data, { scope, local: sessions, label, order: sort, query })
+        : null
+    if (query) {
+      if (list.loading) loading = true
+      issues.push(...list.issues)
+      if (!list.matched) continue
+      expanded = list.rows.length > 0 && !searchCollapsed.has(project.id)
+    }
+    visible.push({ project, expanded, list })
+  }
+  const noMatches =
+    query && !loading && !issues.length && !nav.error && !unavailableSessions && !visible.length
   return (
     <aside className="neo-sidebar" aria-label="對話導覽">
       <SearchInput
-        placeholder={unbound ? '搜尋工作區' : '搜尋工作區或會話名稱'}
-        aria-label={unbound ? '搜尋工作區' : '搜尋會話名稱'}
+        placeholder="搜尋專案或對話"
+        aria-label="搜尋會話名稱"
         clearLabel="清除搜尋"
         value={search}
-        onChange={(e) => setSearch(e.target.value)}
-        onClear={() => setSearch('')}
+        onChange={(e) => filter(e.target.value)}
+        onClear={() => filter('')}
       />
       {unbound ? (
         <button
@@ -204,13 +206,15 @@ export function ProjectSidebar({
         </button>
       ) : (
         <button className="neo-create-thread" onClick={create} disabled={disabled}>
-          <SquarePen size={15} aria-hidden="true" />
+          <SquarePen size={15} />
           新對話
         </button>
       )}
-      {(!unbound || folders.length > 0) && (
-        <header className="neo-nav-heading">
-          <span>專案</span>
+      <header className="neo-nav-heading">
+        <button className="neo-nav-projects" onClick={() => manage()}>
+          專案
+        </button>
+        <span>
           {!unbound && (
             <button
               type="button"
@@ -220,54 +224,104 @@ export function ProjectSidebar({
               disabled={!info || opening}
               onClick={() => open()}
             >
-              <FolderPlus size={15} aria-hidden="true" />
+              <FolderPlus size={15} />
             </button>
           )}
-        </header>
-      )}
+          <button
+            type="button"
+            className="neo-icon"
+            aria-label="建立專案"
+            title="建立專案"
+            onClick={() => manage(true)}
+          >
+            <Plus size={15} />
+          </button>
+        </span>
+      </header>
       <div className="neo-nav-tree">
-        {groups.map((group) => {
-          const members = folders.filter((f) => f.project === group.id)
-          if (!members.length && group.id === null) return null
-          const key = 'group:' + group.id
-          const all = !query || matches(group.name)
-          const rows = members.map((f) => folderRow(f, all)).filter(Boolean)
-          if (query && !rows.length && !matches(group.name)) return null
-          rowCount++
-          const expanded = Boolean(query || !collapsed.has(key))
+        {visible.map(({ project, expanded, list }) => {
           return (
-            <section className="neo-nav-group" key={key}>
-              <button className="neo-nav-group-name" aria-expanded={expanded} onClick={() => toggle(key)}>
-                {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                <span>{group.name}</span>
-              </button>
-              {expanded && rows}
-            </section>
+            <div key={project.id} className="neo-nav-folder" data-project-id={project.id}>
+              <div className="neo-nav-folder-row">
+                <button
+                  type="button"
+                  className="neo-nav-target"
+                  aria-expanded={expanded}
+                  aria-label={'專案 ' + project.name}
+                  title={project.folders.map((f) => f.path).join('\n') || project.name}
+                  onClick={() => (project.primary ? toggle(project, expanded) : manage(false, project.id))}
+                >
+                  {expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
+                  <span>{project.name}</span>
+                  {project.pinned && <Pin size={11} aria-label="已釘選" />}
+                  {!expanded &&
+                    project.folders.some(
+                      (f) => tree.activity.get(f.id)?.size || tree.waiting?.get(f.id)?.size,
+                    ) && <i className="neo-session-attention" aria-label="會話有更新" />}
+                </button>
+                <button
+                  type="button"
+                  className="neo-icon neo-nav-new"
+                  aria-label={'新增對話 ' + project.name}
+                  title="新增對話"
+                  disabled={opening}
+                  onClick={() => (project.primary ? nav.compose(project.primary) : manage(false, project.id))}
+                >
+                  <SquarePen size={14} />
+                </button>
+              </div>
+              {expanded && (
+                <SessionList
+                  nav={nav}
+                  project={project}
+                  current={current}
+                  list={list}
+                  choose={choose}
+                  attention={attention}
+                  approvals={needsApproval}
+                  close={close}
+                  query={query}
+                  retry={() => retry(project.folders)}
+                />
+              )}
+            </div>
           )
         })}
-        {query && !rowCount && <p className="neo-no-matches">找不到符合的工作區或會話。</p>}
+        {query && loading && (
+          <p className="neo-nav-group-name" role="status">
+            搜尋中…
+          </p>
+        )}
+        {!!issues.length && (
+          <div role="alert" className="neo-nav-error">
+            {issues[0].message}
+            <button type="button" onClick={() => retry(issues.map((issue) => issue.folder))}>
+              重新讀取
+            </button>
+          </div>
+        )}
+        {noMatches && (
+          <p className="neo-no-matches" role="status">
+            找不到符合的工作區或會話。
+          </p>
+        )}
       </div>
       {unavailableSessions > 0 && (
         <p className="neo-nav-error" role="status">
           {uiText('有 {count} 份會話紀錄暫時無法讀取。', { count: unavailableSessions })}
         </p>
       )}
-      {(error || navigation.error) && (
+      {(error || nav.error) && (
         <div className="neo-nav-error" role="alert">
-          {error || navigation.error}
+          {error || nav.error}
           <button
             onClick={() => {
-              navigation.clearOpenError()
-              navigation.refresh()
+              nav.clearOpenError()
+              nav.refresh()
             }}
           >
             重新讀取
           </button>
-        </div>
-      )}
-      {info?.workspace && (
-        <div className="neo-workspace-location" title={info.workspace}>
-          <Monitor size={14} aria-hidden="true" /> 本機工作區
         </div>
       )}
     </aside>

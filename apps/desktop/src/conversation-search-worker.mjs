@@ -195,13 +195,14 @@ function readPage(search, cursor) {
 }
 async function command(kind, p) {
   if (kind === 'catalog') {
-    const ws = await localWorkspace(p.folder.path, workerData)
-    if (ws.sessionScope !== p.folder.id || ws.directoryId !== p.folder.directoryId)
-      throw Object.assign(Error('Workspace changed'), { code: 'WORKSPACE_CHANGED' })
-    if (!p.withIssues) return ws.list()
-    let unavailable = 0
-    const sessions = await ws.list(() => unavailable++)
-    return { sessions, unavailable }
+    return withResource(await localWorkspace(p.folder.path, workerData), async (ws) => {
+      if (ws.sessionScope !== p.folder.id || ws.directoryId !== p.folder.directoryId)
+        throw Object.assign(Error('Workspace changed'), { code: 'WORKSPACE_CHANGED' })
+      if (!p.withIssues) return ws.list()
+      let unavailable = 0
+      const sessions = await ws.list(() => unavailable++, p.withBirth === true)
+      return { sessions, unavailable }
+    })
   }
   if (kind === 'start') {
     const prior = current

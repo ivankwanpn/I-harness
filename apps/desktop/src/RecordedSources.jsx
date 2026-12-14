@@ -5,10 +5,14 @@ import { MatchedText } from './SidebarFiles.jsx'
 import { sourceScope } from './source-tab.mjs'
 
 const chooseKey = (item) => item.receipt + ':' + item.index
-const where = (item) => item.path + (item.line ? ':' + item.line + ':' + item.column : '')
+const where = (item) =>
+  (item.sourceName ? item.sourceName + ' / ' : '') +
+  item.path +
+  (item.line ? ':' + item.line + ':' + item.column : '')
 function sourceNote(note) {
   if (note.unavailable) return '這筆工具紀錄未包含可定位的版本。'
   return [
+    note.sourceName,
     '「' + note.pattern + '」',
     note.project && '分析範圍 · ' + note.project,
     note.empty && '這一頁沒有命中',
@@ -59,6 +63,7 @@ export function RecordedSources({ bridge, sessionId, tab, store, openCurrent }) 
         index: selected.index,
         cursor,
         label:
+          (selected.sourceName ? selected.sourceName + ' / ' : '') +
           basename +
           (selected.line
             ? ':' + selected.line
@@ -233,16 +238,18 @@ function RecordedFile({ bridge, sessionId, scope, item, openCurrent }) {
     <article className="neo-recorded-file" aria-label="已記錄的檔案" data-source-state={file?.state}>
       <header>
         <strong title={item.path}>{where(item)}</strong>
-        <button
-          type="button"
-          className="neo-action"
-          disabled={item.currentPath === null}
-          onClick={() => openCurrent(item.currentPath ?? item.path)}
-          title={item.source === 'proposal' ? '另開此檔目前的提案版本' : '另開此檔目前的工作區內容'}
-        >
-          <ExternalLink size={13} />
-          {item.source === 'proposal' ? '開啟目前提案' : '開啟工作區現況'}
-        </button>
+        {!item.sourceId && (
+          <button
+            type="button"
+            className="neo-action"
+            disabled={item.currentPath === null}
+            onClick={() => openCurrent(item.currentPath ?? item.path)}
+            title={item.source === 'proposal' ? '另開此檔目前的提案版本' : '另開此檔目前的工作區內容'}
+          >
+            <ExternalLink size={13} />
+            {item.source === 'proposal' ? '開啟目前提案' : '開啟工作區現況'}
+          </button>
+        )}
       </header>
       <div className="neo-source-detail">
         <span>{item.source === 'proposal' ? 'Git 提案' : '工作區'}</span>

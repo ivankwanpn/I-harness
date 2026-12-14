@@ -1,6 +1,14 @@
 // The timeline may start in the middle of a tool batch. This is a hint to load a card,
 // never evidence of ownership. The workspace separately verifies the original receipts.
-const writes = new Set(['edit_file', 'create_file', 'apply_patch', 'apply_symbol_rename'])
+const writes = new Set([
+  'edit_file',
+  'create_file',
+  'apply_patch',
+  'apply_symbol_rename',
+  'edit_source_file',
+  'create_source_file',
+  'apply_source_patch',
+])
 const terminal = new Set(['turn/end', 'turn/stopped', 'turn/interrupted', 'turn/failed'])
 
 function wrote(record, lookup) {

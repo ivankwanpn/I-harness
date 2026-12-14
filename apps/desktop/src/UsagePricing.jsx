@@ -1,5 +1,5 @@
 import { uiText } from './ui-language.mjs'
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 
 import { routeKey } from './usage-display.mjs'
 const number = new Intl.NumberFormat('zh-Hant', { maximumSignificantDigits: 9 })
@@ -219,6 +219,47 @@ function PriceEditor({ bridge, report, refresh, close }) {
   )
 }
 
+export function DevicePrices({ bridge }) {
+  const [report, setReport] = useState(null)
+  const [error, issue] = useState('')
+  const [revision, refresh] = useState(0)
+  useEffect(() => {
+    let live = true
+    const off = bridge.onEvent((e) => {
+      if (e.type === 'usage/prices-changed') refresh((n) => n + 1)
+    })
+    bridge.request('settings/prices').then(
+      (data) => {
+        if (live) {
+          setReport(data)
+          issue('')
+        }
+      },
+      (e) => {
+        if (live) issue(e.message)
+      },
+    )
+    return () => {
+      live = false
+      off()
+    }
+  }, [bridge, revision])
+  return (
+    <div className="neo-device-pricing">
+      <p>模型價目由這台裝置上的工作區共用。選取工作區後可查看用量和快取命中。</p>
+      {error && (
+        <div role="alert">
+          {error}{' '}
+          <button type="button" onClick={() => refresh((n) => n + 1)}>
+            重新讀取
+          </button>
+        </div>
+      )}
+      {report && <UsagePricing bridge={bridge} report={report} refresh={() => refresh((n) => n + 1)} />}
+    </div>
+  )
+}
+
 export function UsagePricing({ bridge, report, sessionId, refresh }) {
   const [editing, edit] = useState(false)
   const summary = sessionId ? report.pricing?.sessions.find((s) => s.sessionId === sessionId) : report.pricing
@@ -237,6 +278,7 @@ export function UsagePricing({ bridge, report, sessionId, refresh }) {
       ) : (
         <>
           <p>{costText(summary)}</p>
+          <small>模型價目由這台裝置上的工作區共用。</small>
           {summary?.attempts > 0 && (
             <small>
               依目前價目回算 · {report.usage?.pendingRetrySteps ? '已知小計，已計價' : '完整'}{' '}

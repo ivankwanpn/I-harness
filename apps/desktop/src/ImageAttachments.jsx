@@ -1,41 +1,78 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { SettingsDialog } from '../build/retained.mjs'
-import { readImageDraft, watchImageDrafts } from './image-drafts.mjs'
+import { inspectFiles, readImageDraft, watchImageDrafts } from './image-drafts.mjs'
 
-// The editor is shared by multiple open conversations. Keep pending operations
-// and late validation errors with the attachment store key that started them.
-export function useImageActivity(key) {
-  const active = useRef(new Map())
-  const [states, show] = useState(() => new Map())
-  const state = states.get(key)
-  function update(value) {
-    if (value) active.current.set(key, value)
-    else active.current.delete(key)
-    show(new Map(active.current))
+// Desktop owns one of these across workspace visits. Only pending work and
+// notices live here. IndexedDB still owns the verified images.
+export function createImageActivity() {
+  const states = new Map(),
+    listeners = new Set()
+  let current
+  return {
+    subscribe(listener) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    get: (key) => states.get(key),
+    update(key, value) {
+      if (value) states.set(key, value)
+      else if (!states.delete(key)) return
+      for (const notify of listeners) notify()
+    },
+    bind(key, bridge) {
+      const target = { key, bridge }
+      current = target
+      return () => {
+        if (current === target) current = null
+      }
+    },
+    // FileReader can finish after a round trip. Resolve the port only when
+    // inspectFiles actually requests validation, and only for the same draft.
+    inspect(key, sessionId, files) {
+      const port = {
+        request(kind, params) {
+          if (!key || current?.key !== key)
+            throw Object.assign(Error('已切換會話。'), { code: 'VIEW_REPLACED' })
+          return current.bridge.request(kind, params)
+        },
+      }
+      return inspectFiles(port, sessionId, files)
+    },
   }
+}
+
+export function useImageActivity(key, images, bridge) {
+  const store = useMemo(() => images ?? createImageActivity(), [images])
+  const state = useSyncExternalStore(store.subscribe, () => store.get(key))
+  useLayoutEffect(() => {
+    if (key && bridge) return store.bind(key, bridge)
+  }, [store, key, bridge])
   function busy() {
-    return active.current.get(key)?.busy === true
+    return store.get(key)?.busy === true
   }
   async function run(work) {
     if (!key || busy()) return
-    update({ busy: true })
+    store.update(key, { busy: true })
     try {
       await work()
-      update(null)
+      store.update(key, null)
       return true
     } catch (error) {
-      update({ error: error?.message || '圖片草稿無法更新，請重新選取圖片。' })
+      const retry = '圖片草稿無法更新，請重新選取圖片。'
+      const replaced = error?.code === 'VIEW_REPLACED' || /^VIEW_REPLACED(?: · |$)/.test(error?.message)
+      store.update(key, { error: replaced ? ['已切換會話。', retry].join(' ') : error?.message || retry })
       return false
     }
   }
   return {
     run,
     busy,
+    inspect: (sessionId, files) => store.inspect(key, sessionId, files),
     pending: state?.busy === true,
     error: state?.error,
     dismiss: () => {
-      if (!busy()) update(null)
+      if (!busy()) store.update(key, null)
     },
   }
 }

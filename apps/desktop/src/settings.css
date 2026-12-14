@@ -1,6 +1,6 @@
 /* Preferences share the settings navigation and tokens. Keep all panel rules
    under the preferences root so an embedded tool or chat keeps its own layout. */
-.neo-settings-layout > .neo-preferences {
+.neo-settings-layout > .neo-preferences, .neo-chat-permissions > .neo-preferences {
   --pref-card: color-mix(in srgb,var(--ih-bg) 62%,var(--ih-panel));
   --pref-rule: color-mix(in srgb,var(--ih-text) 10%,var(--ih-bg));
   --pref-control: color-mix(in srgb,var(--ih-text) 5%,var(--ih-bg));
@@ -106,9 +106,30 @@
 .neo-preferences .neo-pref-facts code {user-select:text;}
 .neo-preferences .neo-permission-grants {padding:0;margin-top:24px;max-width:none;}
 .neo-preferences .neo-permission-grants h4 {padding:16px 20px 0;}
-.neo-preferences .neo-pref-review {border-top:1px solid var(--pref-rule);padding:16px 20px;gap:12px;}
+.neo-preferences .neo-pref-review > .neo-pref-card {padding:16px 20px;gap:12px;}
 .neo-preferences .neo-pref-review .neo-pref-subhead {margin:0;}
-.neo-preferences .neo-pref-review .neo-pref-subhead h4 {font-size:14px;}
+.neo-chat-permissions > .neo-preferences {padding:0 18px 18px;width:100%}
+.neo-chat-permissions .neo-pref-group {margin-top:8px}
+.neo-chat-permissions .neo-pref-group + .neo-pref-group {margin-top:18px}
+.neo-chat-permissions .neo-pref-facts dd small {display:block;margin-top:4px}
+.neo-chat-permissions .neo-preferences .neo-setting-row,
+.neo-chat-permissions .neo-preferences .neo-pref-place {padding:12px 14px}
+.neo-chat-permissions .neo-pref-place small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.neo-chat-permissions .neo-pref-facts dd {line-height:1.5}
+.neo-chat-permissions .neo-preferences .neo-pref-facts {grid-template-columns:max-content 1fr;padding-inline:14px}
+.neo-chat-permissions .neo-preferences .neo-pref-facts dt {padding-block:10px;align-items:baseline}
+.neo-chat-permissions .neo-preferences .neo-pref-facts dd {padding:10px 0 10px 18px;text-align:right}
+.neo-chat-permissions .neo-preferences .neo-pref-facts dd:nth-child(n+3) {border-top:1px solid var(--pref-rule)}
+.neo-chat-permissions .neo-sandbox-note {padding:10px 14px;border-top:1px solid var(--pref-rule);font-size:12.5px}
+.neo-permission-sources {padding:10px 14px;border-block:1px solid var(--pref-rule);font-size:13px}
+.neo-permission-sources ul {display:grid;gap:6px;list-style:none;padding:6px 0 0}
+.neo-permission-sources li {display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.neo-permission-sources li span {overflow-wrap:anywhere;user-select:text}
+.neo-permission-sources small {flex:none;color:var(--ih-muted)}
+.neo-preferences .neo-pref-review .neo-price-actions {justify-content:flex-end}
+.neo-preferences .neo-reviewer-controls {display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.neo-reviewer-controls>div {max-width:100%;min-width:0}
+.composer-approval-menu .composer-approval-manage {display:flex;align-items:center;gap:10px;margin-top:4px;width:100%;border-top:1px solid var(--ih-divider);padding:9px 11px;color:var(--ih-muted);font-size:13px;}
 .neo-preferences .neo-pref-review p {font-size:13px;}
 .neo-preferences .neo-work-route button {max-width:100%;}
 .neo-preferences .neo-work-route {min-width:0;max-width:100%;}
@@ -222,7 +243,7 @@
   .neo-preferences .neo-theme-options button>span:last-child {font-size:12px;gap:4px;padding:6px 2px 2px;}
   .neo-preferences .neo-theme-options button>span:last-child svg:first-child {display:none;}
   .neo-preferences .neo-settings-help,.neo-preferences p {font-size:13px;}
-  .neo-preferences .neo-setting-row,.neo-preferences .neo-pref-place,.neo-preferences .neo-plan-account header,.neo-preferences .neo-pref-review,.neo-preferences .neo-feature-form form,.neo-preferences .neo-pref-form,.neo-preferences .neo-schedule-item,.neo-preferences .neo-legacy-drafts,.neo-preferences .neo-definition-wait {padding:14px 15px;gap:10px;}
+  .neo-preferences .neo-setting-row,.neo-preferences .neo-pref-place,.neo-preferences .neo-plan-account header,.neo-preferences .neo-pref-review > .neo-pref-card,.neo-preferences .neo-feature-form form,.neo-preferences .neo-pref-form,.neo-preferences .neo-schedule-item,.neo-preferences .neo-legacy-drafts,.neo-preferences .neo-definition-wait {padding:14px 15px;gap:10px;}
   .neo-preferences .neo-work-pref {justify-content:flex-start;}
   .neo-preferences .neo-field-pair,.neo-preferences .neo-market-entries {grid-template-columns:minmax(0,1fr);}
   .neo-preferences .neo-pref-facts {padding-inline:14px;grid-template-columns:minmax(0,1fr);}

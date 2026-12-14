@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Bot, ChevronDown, Files, GitCompare, FileSearch, ListChecks, ArrowUpRight } from 'lucide-react'
 import { SessionTodos } from './SessionTodos.jsx'
 import { useReviewRefresh } from './TurnChanges.jsx'
+import { projectChangeCounts } from './project-activity.mjs'
 import { jobName, jobStatus, jobSummary } from './BackgroundJobs.jsx'
 import { roleName } from './team-labels.mjs'
 
@@ -18,8 +19,12 @@ export function progressSources(rows) {
         : (row.args?.path ?? (s.kind === 'read' ? '讀取來源' : '符號引用'))
     // Repeated reads can be different revisions. Keep the most recent
     // anchor for each display path. The receipt still has the earlier ones.
-    const k = typeof title === 'string' && row.args?.path ? s.kind + ':' + title : s.anchor
-    if (!unique.has(k)) unique.set(k, { key: k, label: String(title), source: s })
+    const k =
+      typeof title === 'string' && row.args?.path
+        ? s.kind + ':' + (s.sourceId ? s.sourceId + ':' : '') + title
+        : s.anchor
+    const label = s.sourceName ? s.sourceName + ' / ' + title : String(title)
+    if (!unique.has(k)) unique.set(k, { key: k, label, source: s })
   }
   return [...unique.values()]
 }
@@ -58,18 +63,25 @@ function useChanges(bridge, view) {
     view.lastProposalRevision,
     lastWrite,
     epoch,
+    view.hasProjectSources,
   ])
   useEffect(() => {
     let current = true
     if (!view.birth) return
-    void bridge.request('review', { sessionId: view.sessionId, statistics: true }).then(
-      (value) => {
-        if (current) set({ key, source: value.source, statistics: value.statistics })
-      },
-      () => {
-        if (current) set(undefined)
-      },
-    )
+    void bridge
+      .request('review', {
+        sessionId: view.sessionId,
+        statistics: true,
+        ...(view.hasProjectSources && view.proposal && { includeSources: true }),
+      })
+      .then(
+        (value) => {
+          if (current) set({ key, ...projectChangeCounts(value) })
+        },
+        () => {
+          if (current) set(undefined)
+        },
+      )
     return () => {
       current = false
     }
@@ -121,6 +133,7 @@ function useTeamNames(bridge, view) {
 
 export function SessionProgress({ bridge, view, rows, selected, showTool, showTeam, openSource, visible }) {
   const childName = useTeamNames(bridge, view)
+  const { openRoot } = useReviewRefresh()
   const changes = useChanges(bridge, view)
   const stats = changes?.statistics
   const sources = useMemo(() => progressSources(rows), [rows])
@@ -153,7 +166,10 @@ export function SessionProgress({ bridge, view, rows, selected, showTool, showTe
           <h3>變更</h3>
           <button
             type="button"
-            onClick={() => showTool('changes')}
+            onClick={() => {
+              if (changes.sourceId !== undefined) openRoot?.(changes.sourceId)
+              showTool('changes')
+            }}
             title={
               (changes.source === 'proposal' ? 'Git 提案' : 'Git 暫存區') +
               ' · ' +

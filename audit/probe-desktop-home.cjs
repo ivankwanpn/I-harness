@@ -49,6 +49,58 @@ async function click(win, selector) {
 function request(win, name, params = {}) {
   return run(win, 'window.neo.request(' + JSON.stringify(name) + ',' + JSON.stringify(params) + ')')
 }
+async function exerciseModelEditor(win) {
+  const id = 'demo-responses',
+    model = 'demo-v1'
+  const providers = await request(win, 'settings/change-provider', {
+    action: 'create',
+    id,
+    name: 'Demo',
+    protocol: 'openai-responses',
+    url: 'https://example.invalid/v1',
+    models: [model],
+  })
+  const original = providers.rows.find((r) => r.id === id)
+  await click(win, '.navigation-settings')
+  await click(win, '.neo-provider-summary')
+  await click(win, '.neo-model-actions button[aria-expanded]')
+  await until(
+    () => run(win, "!!document.querySelector('.neo-model-editor input[name=contextWindow]')"),
+    'editable model',
+  )
+  for (const [key, value] of Object.entries({
+    name: 'Demo Chat',
+    contextWindow: '131072',
+    maxTokens: '8192',
+  })) {
+    await run(
+      win,
+      `{
+      const field=document.querySelector('.neo-model-editor input[name=${key}]')
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,${JSON.stringify(value)})
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+    }`,
+    )
+  }
+  await click(win, '.neo-model-editor details summary')
+  await run(win, "document.querySelector('.neo-model-editor').scrollIntoView({block:'center'})")
+  await capture(win, 'model-editor-' + fixture.language)
+  await click(win, '.neo-model-editor button[type=submit]')
+  await until(
+    () =>
+      run(
+        win,
+        "!document.querySelector('.neo-model-editor') && document.querySelector('.neo-connections-list')?.textContent.includes('Demo Chat')",
+      ),
+    'model saved',
+  )
+  const saved = (await request(win, 'settings/providers')).rows.find((r) => r.id === id)
+  assert.notEqual(original.revision, saved.revision)
+  const { fields } = await request(win, 'settings/model', { id, revision: saved.revision, model })
+  assert.equal(fields.contextWindow, 131072)
+  assert.equal(fields.maxTokens, 8192)
+  assert.equal(fields.name, 'Demo Chat')
+}
 async function capture(win, name) {
   if (!fixture.capture) return
   await run(win, 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
@@ -56,6 +108,13 @@ async function capture(win, name) {
   fs.writeFileSync(path.join(fixture.capture, name + '.png'), shot.toPNG())
 }
 async function check(win) {
+  const nativeId = win.id,
+    pageId = win.webContents.id
+  const stamp = await run(win, 'window.__ihInitialPage = crypto.randomUUID()')
+  let reloads = 0
+  win.webContents.on('did-start-loading', () => {
+    reloads++
+  })
   if (!fixture.direct) {
     owner = win
     await until(
@@ -120,6 +179,12 @@ async function check(win) {
         report.changed = true
         return
       }
+      await click(win, '.neo-sidebar .neo-nav-sessions button')
+      await until(
+        () => run(win, "!!document.querySelector('.neo-picker[aria-modal=true]')"),
+        'new chat for empty project',
+      )
+      await click(win, '.neo-picker [aria-label=關閉新增對話]')
     } else {
       assert.equal(fs.existsSync(path.join(process.env.IH_NEO_HOME, 'sessions')), false)
       assert.equal(fs.existsSync(path.join(root, 'navigation')), false)
@@ -133,7 +198,8 @@ async function check(win) {
           ),
         'provider settings',
       )
-      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-mobile option').length"), 4)
+      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-mobile option').length"), 9)
+      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-menu button').length"), 9)
       await capture(win, 'workbench-settings-' + fixture.language)
       await click(win, '.neo-connections .neo-pref-toolbar .neo-pref-primary')
       await until(
@@ -148,7 +214,7 @@ async function check(win) {
         element.dispatchEvent(new Event('input', { bubbles: true }))
       }`,
       )
-      await click(win, '.navigation-projects')
+      await click(win, '.navigation-open-folder')
       await until(
         () =>
           report.picks === 1 &&
@@ -165,10 +231,11 @@ async function check(win) {
         () => run(win, "document.querySelector('.neo-coding-plan .neo-plan-account button')?.offsetWidth"),
         'subscription settings',
       )
+      await exerciseModelEditor(win)
       await click(win, '.navigation-home')
       await click(win, '.navigation-home')
       await until(() => run(win, "document.querySelector('#navigation-sidebar').hidden"), 'collapsed sidebar')
-      await click(win, '.navigation-projects')
+      await click(win, '.navigation-open-folder')
       await until(
         () =>
           report.picks === 2 &&
@@ -215,10 +282,7 @@ async function check(win) {
       assert.deepEqual(await request(win, 'navigation/choose'), { opened: false })
       finish()
     }
-    win = await until(
-      () => windows().find((w) => w !== owner && !w.webContents.isLoading() && owner.isDestroyed()),
-      'one workspace window',
-    )
+    await until(async () => !!(await request(win, 'bootstrap')).workspace, 'workspace bound to the open page')
   }
   await until(
     () => run(win, "document.querySelector('.session-composer textarea:enabled')?.placeholder"),
@@ -233,7 +297,12 @@ async function check(win) {
   }
   assert.equal(windows().length, 1)
   assert.equal(report.picks, fixture.saved || fixture.direct ? 0 : 6)
-  assert.equal(report.windows, fixture.direct ? 1 : fixture.saved ? 2 : 3)
+  assert.equal(report.windows, 1)
+  assert.equal(reloads, 0)
+  assert.equal(win.id, nativeId)
+  assert.equal(win.webContents.id, pageId)
+  assert.equal(await run(win, 'window.__ihInitialPage'), stamp)
+  report.samePage = true
   await until(async () => (await request(win, 'navigation/list')).folders.length > 0, 'bookmark')
   report.workspace = true
 }

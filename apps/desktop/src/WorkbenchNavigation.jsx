@@ -2,6 +2,7 @@ import React from 'react'
 import {
   ChartNoAxesColumn,
   Folders,
+  FolderPlus,
   MessagesSquare,
   Puzzle,
   Search,
@@ -27,13 +28,15 @@ export function WorkbenchNavigation({
   report,
 }) {
   const main =
-    page === 'projects' || page === 'search' || page === 'usage'
-      ? page
-      : ['extensions', 'mcp', 'language', 'market'].includes(page)
-        ? 'extensions'
-        : page
-          ? 'settings'
-          : 'home'
+    page === 'library'
+      ? 'projects'
+      : page === 'search' || page === 'usage'
+        ? page
+        : ['extensions', 'mcp', 'language', 'market'].includes(page)
+          ? 'extensions'
+          : page
+            ? 'settings'
+            : 'home'
   function item(id, Icon, label, open, attrs = {}) {
     return (
       <button
@@ -62,17 +65,12 @@ export function WorkbenchNavigation({
         onPointerLeave: onHomePointerLeave,
       })}
       {item('create', SquarePen, '新增會話', onCreate, { disabled: !canCreate })}
-      {item(
-        'projects',
-        Folders,
-        onOpenWorkspace ? '開啟工作區' : '專案',
-        onOpenWorkspace ?? (() => openPage('projects')),
-        { disabled: !ready && !onOpenWorkspace },
-      )}
-      {item('search', Search, '搜尋會話', () => openPage('search'), { disabled: !ready })}
+      {item('projects', Folders, '專案', () => openPage('library'))}
+      {onOpenWorkspace && !homeOpen && item('open-folder', FolderPlus, '開啟工作區', onOpenWorkspace)}
+      {item('search', Search, '搜尋會話', () => openPage('search'))}
       <span className="neo-rail-rule" />
-      {item('extensions', Puzzle, '擴充管理', () => openPage('extensions'), { disabled: !ready })}
-      {item('usage', ChartNoAxesColumn, '用量統計', () => openPage('usage'), { disabled: !ready })}
+      {item('extensions', Puzzle, '擴充管理', () => openPage('extensions'))}
+      {item('usage', ChartNoAxesColumn, '用量統計', () => openPage('usage'))}
       <span className="neo-rail-space" />
       {item('theme', SunMoon, '切換深淺色', () => {
         try {

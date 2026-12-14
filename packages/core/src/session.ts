@@ -1486,7 +1486,7 @@ class Session implements TextSession {
   private async dispatchTool(flight: Flight, request: number, call: ToolCall): Promise<ToolOutput> {
     const { id: inputId, start, controller } = flight
     const identity = { inputId, start, request, callId: call.id }
-    const base = { sessionId: this.journal.sessionId, ...identity }
+    const base = { sessionId: this.journal.sessionId, ...identity, liveAdmission: flight.liveAdmission }
     const tool = flight.tools.prepare(call, flight.liveAdmission)
     let reply: ApprovalReply | undefined
     const checkPending = () => {

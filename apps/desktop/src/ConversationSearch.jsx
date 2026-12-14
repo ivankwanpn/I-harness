@@ -13,7 +13,7 @@ const roles = {
 export function ConversationSearch({ bridge, info, navigation, close }) {
   const [dialog] = useState(() => crypto.randomUUID())
   const [query, setQuery] = useState(''),
-    [scope, setScope] = useState('workspace')
+    [scope, setScope] = useState(info.sessionScope ? 'workspace' : 'all')
   const [page, setPage] = useState(null),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
@@ -152,8 +152,18 @@ export function ConversationSearch({ bridge, info, navigation, close }) {
           maxLength={512}
         />
         <select aria-label="搜尋範圍" value={effectiveScope} onChange={(e) => setScope(e.target.value)}>
-          <option value="workspace">目前工作區</option>
-          {currentProject && <option value="project">所屬專案</option>}
+          {info.sessionScope && (
+            <option value="workspace">
+              {folders.find((f) => f.id === info.sessionScope)?.name ||
+                info.workspace?.split(/[\\/]/).filter(Boolean).at(-1) ||
+                info.workspace}
+            </option>
+          )}
+          {currentProject && (
+            <option value="project">
+              {navigation.state?.projects?.find((p) => p.id === currentProject)?.name || '所屬專案'}
+            </option>
+          )}
           <option value="all">所有已加入的工作區</option>
         </select>
       </div>

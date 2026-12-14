@@ -14,6 +14,7 @@ import { openRuntime } from './runtime-modules.mjs'
 import { mountSessionTools } from './tool-profile.mjs'
 import { modelUsageStore } from './usage-store.mjs'
 import { localPrices, usageExpense } from './prices.mjs'
+import { catalogStamp } from './receipt-prices.mjs'
 import { visitUsage } from './usage-rows.mjs'
 import { readUsageSource, createUsageView } from './usage-view.mjs'
 import { usageTimeZone } from './usage-scope.mjs'
@@ -97,6 +98,10 @@ import { openRecordedEvidence, missingTurnEvidence } from './recorded-evidence.m
 import { localFailure, withResource } from './resource.mjs'
 import { takeSessionDiagnostics } from './session-diagnostics.mjs'
 import { workspaceDeliveries } from './deliveries.mjs'
+import { projectSources } from './project-sources.mjs'
+import { projectSourceTools, sourceApproval } from './project-source-tools.mjs'
+import { projectSourceHistory } from './project-source-history.mjs'
+import { projectDeliveries } from './project-delivery.mjs'
 import { operatorProposal, proposalRewind } from './proposal-rewind.mjs'
 import { turnChanges } from './turn-changes.mjs'
 import { workflows } from './workflows.mjs'
@@ -152,8 +157,10 @@ const hash = (value) => createHash('sha256').update(value).digest('hex')
 const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
 /** @typedef {import('./saved-outputs.mjs').SavedOutputReader} SavedOutputReader */
 /** @typedef {import('./runtime-modules.mjs').RuntimeServices} RuntimeServices */
+/** @typedef {import('./project-sources.mjs').ResolvedProjectSource} ResolvedProjectSource */
+/** @typedef {{id:string,primaryFolderId:string,folders:readonly {id:string,project:string,directoryId:string,path:string,name?:string,membership?:string}[]}} ProjectSelection */
 /** @typedef {NonNullable<import('@ih-neo/core').SessionOptions['requestApproval']>} CoreApproval */
-/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal])=>ReturnType<CoreApproval>} LocalApproval */
+/** @typedef {(...args:[call:Parameters<CoreApproval>[0],ctx:Parameters<CoreApproval>[1],effect:Parameters<CoreApproval>[2], modelWork?:Awaited<ReturnType<ReturnType<typeof createModelWork>['approval']>>, testRuntime?:Awaited<ReturnType<ReturnType<typeof projectTests>['approval']>>,command?:Awaited<ReturnType<ReturnType<typeof projectCommands>['approval']>>, policyInfo?:Parameters<CoreApproval>[3], approvalSignal?:AbortSignal, projectSource?:NonNullable<Awaited<ReturnType<typeof sourceApproval>>>])=>ReturnType<CoreApproval>} LocalApproval */
 /** @typedef {import('./runtime-modules.mjs').RuntimeEntry} RuntimeEntry */
 /** @typedef {import('./tool-profile.mjs').ToolPackage} ToolPackage */
 
@@ -167,17 +174,26 @@ function localState({ home = process.env.IH_NEO_HOME, runtime = process.env.IH_N
     if (!runtime)
       throw localFailure('RUNTIME_NOT_CONFIGURED', 'Set IH_NEO_RUNTIME to a shipped IH gateway directory.')
     const load = await openRuntime(runtime)
+    async function openPrices() {
+      return localPrices(await load('session-commit-log'), path.join(stateRoot, 'settings'))
+    }
     return Object.freeze({
       load,
       storageId: hash(pathKey(sessionsRoot)),
       providerSettings: providerSettings(load),
+      prices: Object.freeze({
+        read: async () => (await openPrices()).read(),
+        stamp: catalogStamp,
+        save: async (revision, catalog, priceStamp) =>
+          (await openPrices()).save(revision, catalog, priceStamp),
+      }),
       close: load.close,
     })
   }
   return { stateRoot, sessionsRoot, openSettings }
 }
 
-/** Open provider settings without selecting a workspace or mounting session storage.
+/** Open device settings without selecting a workspace. Price storage loads on first read or save.
  * @param {{home?: string, runtime?: string | RuntimeServices}} [options]
  */
 export async function openLocalSettings(options = {}) {
@@ -186,12 +202,12 @@ export async function openLocalSettings(options = {}) {
 
 /** Both hosts bind a journal to the same physical directory before requesting a writer.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
     throw localFailure('INVALID_WORKSPACE', 'Choose a workspace directory.')
-  const { launchChoice, toolPackages = [], instructionBytes } = options
+  const { launchChoice, toolPackages = [], instructionBytes, lookupProject } = options
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const searchService = searchProvider(process.env.IH_NEO_SEARCH_ENDPOINT)
@@ -222,7 +238,14 @@ export async function localWorkspace(directory, options = {}) {
       throw localFailure('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新開啟。')
   }
   const settings = await openSettings()
-  const { load } = settings
+  const sources = projectSources({
+    owner: sessionScope,
+    directoryId,
+    workspace,
+    lookup: lookupProject,
+    assertWorkspace,
+  })
+  const { load, prices } = settings
   let storage
   try {
     storage = await load('session-commit-log')
@@ -406,7 +429,6 @@ export async function localWorkspace(directory, options = {}) {
       })
     },
   })
-  const prices = localPrices(storage, path.join(stateRoot, 'settings'))
   const services = connectedServices({
     storage,
     stateRoot,
@@ -650,6 +672,8 @@ export async function localWorkspace(directory, options = {}) {
         )
       options = { ...options, root: await storageRoot(sessionId, true) }
       const binding = propose ? await newProposalBinding(workspace) : undefined
+      const authorized =
+        !initialPreset && lookupProject ? await sources.capture({ proposal: !!binding }) : undefined
       await assertWorkspace()
       await mkdir(options.root, { recursive: true })
       const log = await storage.createCommitLog(options, {
@@ -661,6 +685,7 @@ export async function localWorkspace(directory, options = {}) {
           historyFork: 'independent-v1',
           promptVersion,
           ...(initialPreset && { preset: parseAgentPreset(initialPreset) }),
+          ...(authorized && { projectSources: authorized }),
           ...(binding && { proposal: binding }),
         },
       })
@@ -1042,7 +1067,27 @@ export async function localWorkspace(directory, options = {}) {
         },
       )
       try {
-        const tools = presetTools(preset, mounted)
+        const extraSources =
+          log.header().projectSources && lookupProject && !preset
+            ? await projectSourceTools({
+                roots: sources,
+                header: log.header(),
+                primary: planPorts,
+                writable: offerProposalTools,
+                search: (root, args, signal) =>
+                  runSourceSearch(
+                    {
+                      workspace: root.workspace,
+                      dev: root.identity.dev,
+                      ino: root.identity.ino,
+                      binding: root.binding,
+                    },
+                    args,
+                    signal,
+                  ),
+              })
+            : []
+        const tools = presetTools(preset, extraSources.length ? [...mounted, ...extraSources] : mounted)
         const planTool =
           !preset &&
           log.header().promptVersion === promptVersion &&
@@ -1140,6 +1185,8 @@ export async function localWorkspace(directory, options = {}) {
           requestApproval:
             requestApproval &&
             (async (call, ctx, effect, policyInfo, approvalSignal) => {
+              const projectSource = await sourceApproval(extraSources, sources, log.header(), call, effect)
+              if (projectSource === null) return 'deny'
               const preview =
                 call.name === 'start_team' && delegation
                   ? await delegation.approval(call, ctx, approvalSignal)
@@ -1163,6 +1210,7 @@ export async function localWorkspace(directory, options = {}) {
                   : undefined,
                 policyInfo,
                 approvalSignal,
+                projectSource,
               )
             }),
           openToolResultPages: (owner) =>
@@ -1472,6 +1520,7 @@ export async function localWorkspace(directory, options = {}) {
     onIssue = (error) => {
       throw error
     },
+    withBirth = false,
   ) {
     const result = []
     const labels = await titles.snapshot().catch((error) => {
@@ -1480,24 +1529,27 @@ export async function localWorkspace(directory, options = {}) {
     })
     for (const { id, slot, updatedAt } of await candidates(undefined, onIssue)) {
       try {
-        let title, legacyLocation
+        let title, legacyLocation, birth
         if (slot === 'path') {
           const owner = await legacySession(id)
           if (!owner?.belongs) continue
           title = titles.label(labels, owner.birth, owner.title)
+          birth = owner.birth
           legacyLocation = owner.oldPreferences
         } else {
           const reader = await location(id).read(true)
           if (!reader) continue
-          title = await withResource(reader, (log) =>
-            titles.label(labels, log.records()[0].digest, conversationTitle(log)),
-          )
+          title = await withResource(reader, (log) => {
+            birth = log.records()[0].digest
+            return titles.label(labels, birth, conversationTitle(log))
+          })
         }
         result.push({
           id,
           updatedAt,
           ...(title && { title }),
           ...(legacyLocation && { legacyLocation: true }),
+          ...(withBirth && birth && { birth }),
         })
       } catch (error) {
         onIssue(error)
@@ -1704,6 +1756,7 @@ export async function localWorkspace(directory, options = {}) {
   })
   return Object.freeze({
     workspace,
+    assertWorkspace,
     webSearchEndpoint: searchService?.endpoint,
     titles,
     forks,
@@ -2096,7 +2149,7 @@ export async function localWorkspace(directory, options = {}) {
       return search({ ...source, ...(revision && { revision }) }, args, signal, progress)
     },
     rewind: proposalRewind(withProposal),
-    turnChanges: turnChanges(withProposal),
+    turnChanges: turnChanges(withProposal, sources),
     presets: sessionPresets({ location, extensions, load, sessionScope }),
     workflow: workflows({
       location,
@@ -2121,6 +2174,15 @@ export async function localWorkspace(directory, options = {}) {
         if (!binding) throw localFailure('NO_PROPOSAL', '請選擇已建立的 Git 提案會話。')
         return openGitProposal(workspace, binding)
       },
+    }),
+    sources,
+    sourceHistory: (header) => projectSourceHistory(header, sources),
+    projectDeliveries: projectDeliveries({
+      storage,
+      sessionsRoot,
+      location,
+      roots: sources,
+      owner: sessionScope,
     }),
     backgroundJobs,
   })

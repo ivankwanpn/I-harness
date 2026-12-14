@@ -21,10 +21,12 @@ Both editions include Node.js and the desktop runtime. A fresh profile starts in
 
 ### Open a project
 
-1. **Open a workspace.** I-Harness opens directly in the workbench. Select **Open workspace** in the left sidebar or click a saved workspace. Cancel keeps the workbench open. You can also open **Settings** in the bottom left to connect a model first.
-2. **Connect a model.** Under **Settings → Providers and models**, add an API connection, then enter a model ID or fetch the list and add your selection. For a subscription, open **Settings → Coding Plans**, continue with ChatGPT and add the available models to the picker. Choose a model beside the message box.
+1. **Open a project.** Launch I-Harness and choose **Projects → Create** to name a project and add its source folders. You can also select **Open workspace** in the sidebar to add a single folder. All settings are available before you choose a folder.
+2. **Connect a model.** Under **Settings → Providers and models**, add an API connection, then enter a model ID or fetch the list and add your selection. Use **Edit** beside an API model to change its ID, name, context window, or output limit. For a subscription, open **Settings → Coding Plans**, continue with ChatGPT and add the available models to the picker. Choose a model beside the message box.
 3. **Choose your starting point.** Create a read-only conversation to explore the files on disk. To edit, start a Git proposal. Proposals require Git and start from the current `HEAD`, so uncommitted edits stay out of the snapshot.
 4. **Review the changes.** Open the changed files below a reply or inspect the diff in the review tab. Select files, preview the result and confirm before applying a proposal to the working tree.
+
+A project can have multiple source folders. New chats start in the primary folder and can use other sources according to the chat’s permissions. Git proposals are separate for each repository. Choose the source in the review tab before applying changes. You can switch projects in the same window and manage the same list under **Settings → Projects and workspaces**.
 
 > **Coming from 0.1.x?** Keep the two versions in separate directories. The new installer leaves the old app in place. This release does not import legacy conversations. Keep [v0.1.18](https://github.com/ivankwanpn/I-harness/releases/tag/v0.1.18) for those sessions. The Windows build is unsigned.
 
@@ -56,9 +58,9 @@ Choose from OpenAI Responses, OpenAI-compatible Chat Completions, Anthropic Mess
 
 ## Permissions and data
 
-Change the approval mode from the shield beside the message box while a turn is running. The host rechecks pending operations and checks queued requests and the next Goal round before they start. Revoking access may leave processes that have already started running.
+Change the approval mode from the shield beside the message box while a turn is running. The host rechecks pending operations and checks queued requests and the next Goal round before they start. Revoking access may leave processes that have already started running. Open **Chat permissions** from this menu to inspect sandbox and proposal scope or revoke remembered approvals. Select the model for delegated approval separately under **Settings → General**.
 
-**Full Access allows local commands to use your operating system account, change files inside or outside the workspace and access the network.** Confirm it in the native dialog for the current conversation and window. Reverting a proposal cannot undo direct command effects.
+**Full Access allows local commands to use your operating system account, change files inside or outside the workspace and access the network.** Confirm it in the desktop prompt for the current conversation and window. Reverting a proposal cannot undo direct command effects.
 
 Sessions and desktop preferences default to `~/.ih-neo`. Provider settings default to `~/.i-harness`, so existing connections on this machine may be reused. Set `IH_CONFIG_DIR` before launch for a separate provider configuration. Remote models may receive your messages, applicable `AGENTS.md` instructions, attachments and code returned by tools.
 

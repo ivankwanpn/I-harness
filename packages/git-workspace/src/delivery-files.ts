@@ -45,7 +45,8 @@ const winMetadata = [
   "$ErrorActionPreference='Stop'",
   '[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)',
   '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
-  '$names=@(ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()))',
+  // Windows PowerShell 5.1 emits a JSON array as one pipeline item. Enumerate its paths before indexing.
+  '$names=@((ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())))',
   '$owner=[Security.Principal.WindowsIdentity]::GetCurrent().Owner.Value',
   '$bad=@(for($i=0; $i -lt $names.Count; $i++){',
   '$f=Get-Item -LiteralPath $names[$i] -Force',

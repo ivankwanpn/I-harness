@@ -98,12 +98,12 @@ async function mount(Component, props) {
   return main
 }
 
-const reviewer = '請先在執行權限設定選擇代審模型。'
+const reviewer = '請先在「設定 → 一般」選擇代審模型。'
 const unavailable = '原本選擇的模型已無法使用，請重新選擇。'
 
 test('localizes native request and delivery failures without changing codes or retry text', async () => {
   const code = 'REVIEWER_NOT_CONFIGURED'
-  const failure = Object.assign(new Error('REVIEWER_NOT_CONFIGURED · 請先在執行權限設定選擇代審模型。'), { code })
+  const failure = Object.assign(new Error(code + ' · ' + reviewer), { code })
   const primary = Object.assign(new Error('private-route'), {
     code: 'MODEL_CHOICE_UNAVAILABLE',
     publicMessage: unavailable,
@@ -131,10 +131,10 @@ test('localizes native request and delivery failures without changing codes or r
   for (const [lang, hint, message] of [
     [
       'en',
-      'First select a review model under Execution permissions in Settings.',
+      'Choose a review model in Settings → General first.',
       'The selected model is no longer available. Choose another model.',
     ],
-    ['zh-Hans', '请先在执行权限设置中选择代审模型。', '原先选择的模型已不可用，请重新选择。'],
+    ['zh-Hans', '请先在“设置 → 常规”选择代审模型。', '原先选择的模型已不可用，请重新选择。'],
     ['zh-Hant', reviewer, unavailable],
   ]) {
     ui.setLanguage(lang)
@@ -220,33 +220,36 @@ test.each([
     en: 'Could not verify the review from 設定. Your decision is needed. REVIEW_UNAVAILABLE',
     hans: '无法确认 設定 的审核结果，请你决定。 REVIEW_UNAVAILABLE',
   },
-])('shows the $origin review message on a pending approval across languages', async ({ review, en, hans }) => {
-  const decide = vi.fn()
-  const item = {
-    token: 'private-token',
-    tool: 'read_file',
-    effect: 'read',
-    argumentsJson: '{"path":"檔案"}',
-    source: { policy: 'delegate', workspace: '/fixture', review },
-  }
-  const main = await mount(ui.ApprovalRequest, { item, decide })
-  const details = main.querySelector('details')
-  details.open = true
-  for (const [lang, expected, allow] of [
-    ['en', en, 'Allow once'],
-    ['zh-Hans', hans, '允许一次'],
-  ]) {
-    await act(async () => ui.setLanguage(lang))
-    expect(main.querySelector('.neo-permission-body > p:last-of-type').textContent).toBe(expected)
-    expect(main.querySelector('.neo-permission-allow').textContent).toBe(allow)
-    expect(main.querySelector('details[open] pre').textContent).toBe(item.argumentsJson)
-    expect(main.innerHTML).not.toContain('private-')
-    expect(JSON.stringify(dom.window.localStorage)).not.toContain('private-')
-  }
-  expect(decide).not.toHaveBeenCalled()
-  await act(async () => main.querySelector('.neo-permission-allow').click())
-  expect(decide.mock.calls).toEqual([['private-token', 'allow', 'once']])
-})
+])(
+  'shows the $origin review message on a pending approval across languages',
+  async ({ review, en, hans }) => {
+    const decide = vi.fn()
+    const item = {
+      token: 'private-token',
+      tool: 'read_file',
+      effect: 'read',
+      argumentsJson: '{"path":"檔案"}',
+      source: { policy: 'delegate', workspace: '/fixture', review },
+    }
+    const main = await mount(ui.ApprovalRequest, { item, decide })
+    const details = main.querySelector('details')
+    details.open = true
+    for (const [lang, expected, allow] of [
+      ['en', en, 'Allow once'],
+      ['zh-Hans', hans, '允许一次'],
+    ]) {
+      await act(async () => ui.setLanguage(lang))
+      expect(main.querySelector('.neo-permission-body > p:last-of-type').textContent).toBe(expected)
+      expect(main.querySelector('.neo-permission-allow').textContent).toBe(allow)
+      expect(main.querySelector('details[open] pre').textContent).toBe(item.argumentsJson)
+      expect(main.innerHTML).not.toContain('private-')
+      expect(JSON.stringify(dom.window.localStorage)).not.toContain('private-')
+    }
+    expect(decide).not.toHaveBeenCalled()
+    await act(async () => main.querySelector('.neo-permission-allow').click())
+    expect(decide.mock.calls).toEqual([['private-token', 'allow', 'once']])
+  },
+)
 
 test('projects localized approval origins without exposing grant or reviewer metadata', () => {
   const history = approvalHistory()
@@ -358,14 +361,54 @@ test('localizes recorded tools and states while preserving identifiers, argument
       '执行失败',
       ['查阅官方文档', '读取此前的输出', '运行隔离命令', '执行项目指令', '读取指令输出'],
     ],
-    [
-      'zh-Hant',
-      '執行失敗',
-      ['查閱官方文件', '讀取先前輸出', '執行隔離指令', '執行專案指令', '讀取指令輸出'],
-    ],
+    ['zh-Hant', '執行失敗', ['查閱官方文件', '讀取先前輸出', '執行隔離指令', '執行專案指令', '讀取指令輸出']],
   ]) {
     await act(async () => ui.setLanguage(lang))
     expect(names.map(ui.toolLabel)).toEqual(labels)
+    const sources = [
+      'list_project_sources',
+      'read_source_file',
+      'find_source_files',
+      'search_source_text',
+      'list_source_directory',
+      'create_source_file',
+      'edit_source_file',
+      'apply_source_patch',
+    ]
+    expect(sources.map(ui.toolLabel)).toEqual(
+      {
+        en: [
+          'List project sources',
+          'Read source file',
+          'Find source files',
+          'Search source text',
+          'List source directory',
+          'Create source file',
+          'Edit source file',
+          'Apply source changes',
+        ],
+        'zh-Hans': [
+          '列出项目来源',
+          '读取源文件',
+          '查找源文件',
+          '搜索源文件内容',
+          '列出来源目录',
+          '新建源文件',
+          '编辑源文件',
+          '应用来源更改',
+        ],
+        'zh-Hant': [
+          '列出專案來源',
+          '讀取來源檔案',
+          '尋找來源檔案',
+          '搜尋來源文字',
+          '列出來源目錄',
+          '新增來源檔案',
+          '編輯來源檔案',
+          '套用來源變更',
+        ],
+      }[lang],
+    )
     expect(ui.toolLabel('設定')).toBe('設定')
     expect(main.querySelector('.neo-recorded-name').textContent).toBe(labels[0])
     expect(main.querySelector('[data-tool-state="failed"] .neo-recorded-status').textContent).toBe(status)

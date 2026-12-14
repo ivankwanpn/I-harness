@@ -13,7 +13,8 @@ function RuntimeInfo({ profile }) {
     </small>
   )
 }
-export function ProjectTests({ bridge, view, openJob }) {
+export function ProjectTests({ bridge, view, openJob, sandboxFocus }) {
+  const details = useRef(null)
   const id = view.sessionId,
     listId = useId()
   const [open, setOpen] = useState(false),
@@ -37,6 +38,20 @@ export function ProjectTests({ bridge, view, openJob }) {
   const report = (e) => {
     if (alive.current) setError(e.message)
   }
+  useEffect(() => {
+    if (!sandboxFocus || !details.current) return
+    if (!details.current.open) {
+      details.current.open = true
+      setOpen(true)
+      return
+    }
+    const section = details.current.querySelector('.neo-test-runtime')
+    if (section) {
+      section.querySelector('button:enabled')?.focus({ preventScroll: true })
+      section.scrollIntoView?.({ block: 'nearest' })
+      sandboxFocus()
+    }
+  }, [sandboxFocus, open, runtime])
   const depChange = view.jobs
     .filter((j) => j.kind === 'prepare_test_dependencies' && j.status === 'completed')
     .map((j) => j.id)
@@ -181,7 +196,11 @@ export function ProjectTests({ bridge, view, openJob }) {
     }
   }
   return (
-    <details className="neo-project-tests neo-feature-form" onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      ref={details}
+      className="neo-project-tests neo-feature-form"
+      onToggle={(e) => setOpen(e.currentTarget.open)}
+    >
       <summary>
         <FlaskConical size={15} />
         專案測試

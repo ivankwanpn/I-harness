@@ -614,6 +614,7 @@ function JobReceipt({ bridge, view, jobId, showReceipt, choose }) {
 export function ToolSidebar({
   approvalPolicy,
   workShortcut,
+  sandboxFocus,
   navigateRelated,
   outputFocus,
   manageServices,
@@ -932,6 +933,7 @@ export function ToolSidebar({
           {current === 'changes' && (
             <ReviewPanel
               bridge={bridge}
+              workspace={workspace}
               view={view}
               modeBusy={modeBusy}
               setMode={setMode}
@@ -951,6 +953,7 @@ export function ToolSidebar({
               {view.proposal && (
                 <ProjectTests
                   key={view.sessionId}
+                  sandboxFocus={sandboxFocus}
                   bridge={bridge}
                   view={view}
                   openJob={(id) => store.show('job:' + id)}

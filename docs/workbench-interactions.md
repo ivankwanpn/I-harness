@@ -2,7 +2,7 @@
 
 ## 入口
 
-新版十個設定頁的操作、工作區範圍和連線管理限制詳見[工作台設定](workbench-settings.md)。
+新版九個設定頁的操作、工作區範圍和連線管理限制詳見[工作台設定](workbench-settings.md)。
 
 - 右側分頁沿用官方 OpenCode 的檔案及工具區。長期偏好、API 供應商、Coding Plan 訂閱、外掛與 MCP 設定放在齒輪內。語言服務的即時狀態從會話標頭查看。設定頁參考舊 IH 的可搜尋分類、圓角和設定列，工具選單沿用其分組雙欄。
 - 工作中只顯示一顆主要輸入按鈕。空草稿顯示停止，輸入內容後顯示送出。進行中按送出的行為可在設定選擇排隊或引導。閒置時照常送出，無法引導時保留草稿。旁問是可選的 `/btw`，額外模型請求的用量屬於原會話。[ZCode 輸入狀態](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/v4/ConversationComposer.tsx#L1479-L1488) · [OpenCode 送出控制](https://github.com/anomalyco/opencode/blob/3fed2773f14e5985c36dbfaacff08177ecf29a69/packages/app/src/composer/editor/editor.tsx#L1586-L1637) · [DSH 忙碌時輸入偏好](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-conversation/src/submission-settings.ts)

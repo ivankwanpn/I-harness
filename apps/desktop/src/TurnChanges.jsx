@@ -55,7 +55,22 @@ function reviewReads(bridge, sessionId) {
 
 export function TurnReviews({ bridge, view, tabs, children }) {
   const [epoch, changeEpoch] = useState(0)
-  const reviewRefresh = useMemo(() => ({ epoch, refresh: () => changeEpoch((n) => n + 1) }), [epoch])
+  const [target, setTarget] = useState(null)
+  const reviewRefresh = useMemo(
+    () => ({
+      epoch,
+      refresh: () => changeEpoch((n) => n + 1),
+      target: target?.birth === view?.birth ? target : null,
+      openRoot: (sourceId) => setTarget({ birth: view?.birth, sourceId }),
+    }),
+    [epoch, target, view?.birth],
+  )
+  useEffect(() => {
+    if (!view?.hasProjectSources) return
+    return bridge.onEvent((event) => {
+      if (event.type === 'navigation/changed') changeEpoch((n) => n + 1)
+    })
+  }, [bridge, view?.hasProjectSources])
   const [focus, setFocus] = useState(null)
   const [undo, setUndo] = useState(null)
   const sessionId = view?.sessionId,
@@ -87,7 +102,11 @@ export function TurnReviews({ bridge, view, tabs, children }) {
       allChanges: () => tabs.show('changes'),
       remembered: (tab) => tabs.turnPath?.(tab),
       remember: (tab, path) => tabs.rememberTurn?.(tab, path),
-      proposalVersion: JSON.stringify([view?.lastProposalRevision, view?.lastRenameRevision]),
+      proposalVersion: JSON.stringify([
+        view?.lastProposalRevision,
+        view?.lastRenameRevision,
+        view?.hasProjectSources && epoch,
+      ]),
       open(anchor, path) {
         const tab = turnTab(anchor)
         setFocus({ tab, path })
@@ -109,6 +128,8 @@ export function TurnReviews({ bridge, view, tabs, children }) {
       writable,
       view?.lastProposalRevision,
       view?.lastRenameRevision,
+      view?.hasProjectSources,
+      epoch,
       tabs,
       tip,
       expanded,
@@ -192,7 +213,7 @@ export function LiveChanges({ turn }) {
         重新核對本回合變更
       </button>
     )
-  if (!live || !data?.statistics) return null
+  if (!live || !data?.statistics?.files) return null
   return (
     <button type="button" className="neo-live-changes" onClick={() => ctx.open(anchor)}>
       <span>{uiText('已變更 {count} 個檔案', { count: format(data.statistics.files) })}</span>
@@ -217,12 +238,18 @@ export function TurnChangeCard({ turn }) {
       </button>
     )
   if (!data) return null
-  const note = data.partial && (
+  const note = data.unavailableSources ? (
     <button type="button" className="neo-timeline-source" onClick={ctx.allChanges}>
-      舊改名紀錄無法確認所屬回合，檢閱完整提案
+      部分來源已無法核對，僅顯示可檢閱的變更
     </button>
+  ) : (
+    data.partial && (
+      <button type="button" className="neo-timeline-source" onClick={ctx.allChanges}>
+        舊改名紀錄無法確認所屬回合，檢閱完整提案
+      </button>
+    )
   )
-  if (!data.statistics) return note
+  if (!data.statistics?.files) return note
   const files = data.files
   return (
     <section className="neo-turn-changes" aria-label="本回合編輯">
@@ -274,6 +301,9 @@ function TurnReview({ turn, focus }) {
   const tree = useRef()
   const { bridge, sessionId } = ctx
   const path = data?.files?.find((file) => file.path === selected)?.path ?? data?.files?.[0]?.path
+  const entry = data?.files?.find((file) => file.path === path)
+  const parent = entry?.parent ?? data?.parent
+  const revision = entry?.revision ?? data?.revision
   const version = data?.version
   useEffect(() => {
     if (focus?.path && previousFocus.current !== focus) choose(focus.path)
@@ -296,6 +326,8 @@ function TurnReview({ turn, focus }) {
     }
   }, [bridge, method, sessionId, anchor, path, version, data])
   const file = detail && detail.version === version && detail.path === path ? detail : null
+  if (data?.unavailableSources && !data.statistics?.files)
+    return <p role="status">此回合的變更來源已無法存取。</p>
   if (data?.partial && !data.statistics)
     return <p role="status">舊改名紀錄無法確認所屬回合，請從「檢閱」查看完整提案。</p>
   return (
@@ -331,9 +363,11 @@ function TurnReview({ turn, focus }) {
           </div>
           <header>
             <span title={path}>{path}</span>
-            <code title={data.parent + ' → ' + data.revision}>
-              {data.parent.slice(0, 7)} → {data.revision.slice(0, 7)}
-            </code>
+            {parent && revision && (
+              <code title={parent + ' → ' + revision}>
+                {parent.slice(0, 7)} → {revision.slice(0, 7)}
+              </code>
+            )}
           </header>
           <div className="neo-reviewed-diff" key={version + path}>
             {file?.error ? (

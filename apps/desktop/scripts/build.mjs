@@ -22,14 +22,14 @@ export async function buildDesktop() {
   const { version } = JSON.parse(await readFile(path.join(app, 'package.json'), 'utf8'))
   if (typeof version !== 'string' || !version.trim()) throw Error('Missing desktop package version.')
   await mkdir(out, { recursive: true })
+  const accessMarkup = await readFile(path.join(app, 'src', 'access-dialog.html'), 'utf8')
   const dialogLabels = [
+    ...Array.from(accessMarkup.matchAll(/ data-label>([^<]+)</g), (match) => match[1].trim()),
+    '新增工作區',
+    '新增資料夾',
+    '選擇設定資料夾',
     '取消',
     '啟用完整存取權？',
-    '完整存取權只在這個視窗的目前會話生效。',
-    '代理可以你的系統帳號在本機執行指令、讀寫工作區內外的檔案並使用網路。指令可以直接更改原檔，無法透過復原提案還原。',
-    '確認後會重新判斷待核准操作。後續指令和已設定的角色分工無須逐次確認，可能產生費用。切換模式或關窗可撤回後續授權，已啟動的工作可能繼續。',
-    '我了解可能遺失資料或洩露私人資訊。',
-    '啟用完整存取權',
     '儲存會話診斷',
     '儲存',
     '選擇工作區外的 Linux Node 執行檔',

@@ -8,8 +8,10 @@ const folderB = process.env.IH_NEO_NAV_FOLDER,
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 let choice = folderB,
   picks = 0
-dialog.showOpenDialog = async () => {
+dialog.showOpenDialog = async (_owner, options) => {
   picks++
+  if (options.properties.includes('multiSelections'))
+    return { canceled: false, filePaths: [path.join(path.dirname(folderB), 'folder-a'), folderB] }
   return { canceled: !choice, filePaths: choice ? [choice] : [] }
 }
 
@@ -67,6 +69,252 @@ async function captureNavigation(win, name) {
   const capture = await win.webContents.capturePage()
   await fs.writeFile(path.join(directory, name + '.png'), capture.toPNG())
 }
+async function openSidebar(win) {
+  if (!(await ui(win, "document.querySelector('#navigation-sidebar')?.offsetWidth")))
+    await click(win, by('切換側欄'))
+  await until(() => ui(win, elementVisible('#navigation-sidebar')), 'project tree visible')
+}
+async function selectConversation(win, name) {
+  await openSidebar(win)
+  const folder = '.neo-nav-target[aria-label="專案 共同專案"]'
+  const folderId = await ui(
+    win,
+    'window.neo.request("navigation/list").then(list=>list.folders.find(row=>row.path.endsWith(' +
+      JSON.stringify(name) +
+      ')).id)',
+  )
+  await until(() => ui(win, elementVisible(folder)), 'listed ' + name)
+  if (!(await ui(win, 'document.querySelector(' + JSON.stringify(folder) + ').ariaExpanded==="true"')))
+    await click(win, folder)
+  await click(
+    win,
+    '.neo-nav-folder:has(' + folder + ') [data-folder-id="' + folderId + '"][data-session-id="reference"]',
+  )
+  await until(
+    () =>
+      ui(
+        win,
+        'document.querySelector(".neo-session-folder")?.textContent.includes(' +
+          JSON.stringify(name) +
+          ') && !!document.querySelector(".neo-conversation textarea:enabled")',
+      ),
+    'same page switched to ' + name,
+  )
+}
+function elementVisible(selector) {
+  return '!!document.querySelector(' + JSON.stringify(selector) + ')?.getBoundingClientRect().width'
+}
+async function manageProjects(win) {
+  const catalog = async () => ui(win, 'window.neo.request("navigation/list")')
+  const headline = '.project-library header .project-primary'
+  // A project can also be created before its local folders are available.
+  for (const name of ['收據整理', '文件校對', '行動版介面']) {
+    await click(win, headline)
+    await input(win, '.project-name-field input', name)
+    await click(win, '.neo-project-editor button[type=submit]')
+    await until(() => ui(win, "!document.querySelector('.neo-project-editor')"), 'saved folderless project')
+  }
+  await click(win, headline)
+  await input(win, '.project-name-field input', '共同專案')
+  await click(win, '.project-add-source')
+  await until(() => ui(win, "document.querySelectorAll('.project-source').length===2"), 'picked both folders')
+  await click(win, '.make-primary')
+  await until(
+    () =>
+      ui(win, "document.querySelector('.primary-source')?.parentElement.textContent.includes('folder-b')"),
+    'picked alternative primary',
+  )
+  await captureNavigation(win, 'project-create')
+  await click(win, '.neo-project-editor button[type=submit]')
+  await until(
+    () =>
+      ui(
+        win,
+        "!document.querySelector('.neo-project-editor') && document.querySelector('.project-title')?.textContent.includes('共同專案')",
+      ),
+    'saved project',
+  )
+  const saved = await catalog()
+  const group = saved.projects.find((p) => p.name === '共同專案')
+  const byName = (name) => saved.folders.find((f) => f.path.endsWith(name)).id
+  const root = '.project-record[data-project-id="' + group.id + '"]'
+  assert.equal(group.primaryFolderId, byName('folder-b'))
+  assert.deepEqual(group.folderIds, [byName('folder-a'), byName('folder-b')])
+  await captureNavigation(win, 'project-list')
+  await click(win, root + ' .project-more button')
+  assert.deepEqual(
+    await ui(win, "[...document.querySelectorAll('.project-popover button')].map(el=>el.textContent.trim())"),
+    ['新對話', '釘選專案', '編輯專案', '封存對話', '移除專案'],
+  )
+  await captureNavigation(win, 'project-menu')
+  await click(win, '.project-popover button', '編輯專案')
+  await click(win, '.make-primary')
+  await click(win, '.neo-project-editor button[type=submit]')
+  await until(() => ui(win, "!document.querySelector('.neo-project-editor')"), 'saved new primary')
+  assert.equal((await catalog()).projects.find((p) => p.id === group.id).primaryFolderId, byName('folder-a'))
+  await click(win, root + ' .project-action[aria-pressed=false]')
+  await until(
+    () => ui(win, "!!document.querySelector('.project-action[aria-pressed=true]:enabled')"),
+    'pinned project',
+  )
+  await click(win, root + ' .project-more button')
+  await click(win, '.project-popover button', '封存對話')
+  await until(
+    () => ui(win, "document.querySelectorAll('.project-source input').length===3"),
+    'both like-named sessions available',
+  )
+  await click(win, '.project-source[title$=folder-b] input')
+  await click(win, '.neo-project-editor footer button')
+  await until(
+    () =>
+      ui(
+        win,
+        "document.querySelectorAll('.project-source input').length===2 && document.querySelector('.project-archive-tabs button:enabled')!==null",
+      ),
+    'only one archived',
+  )
+  await click(win, '.project-archive-tabs button', '已封存')
+  await until(
+    () => ui(win, "!!document.querySelector('.project-source[title$=folder-b]')"),
+    'find archived conversation',
+  )
+  await captureNavigation(win, 'project-archive')
+  await click(win, '.project-source[title$=folder-b] input')
+  await click(win, '.neo-project-editor footer button', '還原對話')
+  await until(() => ui(win, "!document.querySelector('.project-source')"), 'restored')
+  await click(win, '.neo-project-editor header button')
+  await click(win, root + ' .project-title')
+  await until(
+    () => ui(win, "document.querySelectorAll('.project-chats [data-session-id=reference]').length===2"),
+    'same id in two folders',
+  )
+}
+async function verifyPendingNavigation(win, peer) {
+  win.setSize(1160, 790)
+  await until(() => ui(win, 'window.innerWidth>1000'), 'wide project navigation')
+  const turn = async (text) => {
+    await input(win, '.session-composer textarea', text)
+    await click(win, by('送出訊息'))
+  }
+  await selectConversation(win, 'folder-b')
+  await selectConversation(win, 'folder-a')
+  await turn('驗收問題草稿')
+  await until(() => ui(win, elementVisible('.neo-question-card input')), 'question in A')
+  await input(win, '.neo-question-card input', '原會話的草稿')
+  await click(win, by('下一題'))
+  await input(win, '.neo-question-card input', '第二題')
+  const calls = peer.calls.length
+  await selectConversation(win, 'folder-b')
+  await openSidebar(win)
+  await until(
+    () => ui(win, elementVisible('.neo-nav-sessions [aria-label=等待回答]')),
+    'A still awaiting answer',
+  )
+  await captureNavigation(win, 'pending-answer')
+  assert.equal(await ui(win, "!!document.querySelector('.neo-question-card')"), false)
+  await selectConversation(win, 'folder-a')
+  await until(
+    () => ui(win, "document.querySelector('.neo-question-card input')?.value==='第二題'"),
+    'restored answer and question',
+  )
+  await click(win, by('上一題'))
+  assert.equal(await ui(win, "document.querySelector('.neo-question-card input').value"), '原會話的草稿')
+  assert.equal(peer.calls.length, calls)
+  await click(win, '.neo-question-send')
+  await until(
+    () => ui(win, "document.querySelector('.timeline')?.textContent.includes('問題驗收完成')"),
+    'answered once',
+  )
+  assert.equal(peer.calls.length, calls + 1)
+  await click(win, '.session-composer .composer-approval-trigger')
+  await click(win, '.composer-approval-menu [aria-label=要求核准]')
+  await until(
+    () =>
+      ui(
+        win,
+        "document.querySelector('.session-composer .composer-approval-trigger')?.textContent.includes('要求核准')",
+      ),
+    'chose ask-all',
+  )
+  await turn('驗收待審提示')
+  await until(() => ui(win, elementVisible('.neo-approval-request')), 'approval pending in A')
+  const awaiting = peer.calls.length
+  await selectConversation(win, 'folder-b')
+  await openSidebar(win)
+  await until(
+    () => ui(win, elementVisible('.neo-nav-sessions [aria-label=待核準]')),
+    'A still awaiting approval',
+  )
+  assert.equal(await ui(win, "!!document.querySelector('.neo-approval-request')"), false)
+  await selectConversation(win, 'folder-a')
+  assert.equal(peer.calls.length, awaiting)
+  await click(win, '.neo-approval-request button', '拒絕')
+  await until(
+    () => ui(win, "document.querySelector('.timeline')?.textContent.includes('待審驗收完成')"),
+    'denied once',
+  )
+  assert.equal(peer.calls.length, awaiting + 1)
+  await selectConversation(win, 'folder-b')
+  await openSidebar(win)
+  await click(win, '.neo-nav-folder [aria-label="新增對話 共同專案"]')
+  await until(() => ui(win, elementVisible('.neo-picker-option')), 'new chat at project primary')
+  const folder = await ui(win, "window.neo.request('bootstrap').then(r=>r.workspace)")
+  assert.equal(path.basename(folder), 'folder-a')
+  await click(win, '.neo-picker-option')
+  await until(
+    () =>
+      ui(
+        win,
+        "document.querySelector('.neo-empty-title')?.textContent.includes('folder-a') && document.querySelector('.neo-nav-sessions [aria-current=page]')?.textContent.includes('新對話') && !!document.querySelector('.session-composer textarea:enabled')",
+      ),
+    'new blank chat',
+  )
+  await click(win, '.session-composer .composer-approval-trigger')
+  await click(win, '.composer-approval-manage')
+  await until(
+    () => ui(win, "document.querySelector('.neo-permission-sources')?.textContent.includes('folder-b')"),
+    'new conversation received B',
+  )
+  await until(
+    () => ui(win, "document.querySelectorAll('.neo-nav-sessions [data-session-id=reference]').length===2"),
+    'both folders loaded',
+  )
+  await captureNavigation(win, 'multiple-sources')
+  await click(win, '.neo-chat-permissions [aria-label=關閉]')
+  // An unsent main draft has no journal yet. It still needs a way back
+  // after switching to a different project in the same window.
+  const folderC = path.join(path.dirname(folderB), 'folder-c')
+  await fs.mkdir(folderC)
+  choice = folderC
+  await openSidebar(win)
+  await click(win, by('開啟工作區'))
+  await until(
+    () =>
+      ui(
+        win,
+        "document.querySelector('.neo-empty-title')?.textContent.includes('folder-c') && !!document.querySelector('.session-composer textarea:enabled')",
+      ),
+    'empty project C',
+  )
+  const draft = '這是尚未送出的第三個專案草稿'
+  const count = peer.calls.length
+  await input(win, '.session-composer textarea', draft)
+  await selectConversation(win, 'folder-a')
+  await openSidebar(win)
+  const c = '.neo-nav-target[title$="folder-c"]'
+  if (!(await ui(win, 'document.querySelector(' + JSON.stringify(c) + ')?.ariaExpanded==="true"')))
+    await click(win, c)
+  assert.equal(await ui(win, 'document.body.innerText.includes(' + JSON.stringify(draft) + ')'), false)
+  await click(win, '.neo-nav-folder:has(' + c + ') [data-session-id=main]', '主對話 · 草稿')
+  await until(
+    () => ui(win, 'document.querySelector(".session-composer textarea")?.value===' + JSON.stringify(draft)),
+    'returned to unsent draft',
+  )
+  assert.equal(peer.calls.length, count)
+  assert.deepEqual(await ui(win, "window.neo.request('list')"), [])
+  return { question: true, approval: true, newChatAtPrimary: true, unsentDraft: true }
+}
+
 async function verifyStreamingNavigation(win, peer) {
   const question = '跨頁串流驗收'
   const draft = '模型回覆時寫下的下一筆草稿'
@@ -90,6 +338,13 @@ async function verifyStreamingNavigation(win, peer) {
     await pressRail(win, '搜尋會話')
     await pressRail(win, '首頁')
     await until(streaming, 'home restored one live partial answer')
+    await selectConversation(win, 'folder-b')
+    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), '')
+    assert.equal(await occurrences(), 0)
+    await selectConversation(win, 'folder-a')
+    await until(streaming, 'original workspace reattached without submitting twice')
+    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), draft)
+    assert.equal(await ui(win, 'window.__ihFirstDocument'), 'unchanged')
     const loaded = new Promise((resolve) => win.webContents.once('did-finish-load', resolve))
     win.reload()
     await loaded
@@ -122,6 +377,12 @@ async function verifyStreamingNavigation(win, peer) {
 }
 async function run(a, peer) {
   const rail = '.navigation-rail'
+  const webId = a.webContents.id
+  let loads = 0
+  a.webContents.on('did-start-loading', () => {
+    loads++
+  })
+  await ui(a, "window.__ihFirstDocument='unchanged'")
   const btn = (name) => rail + ' ' + by(name)
   const width = (w) =>
     ui(w, "Math.round(document.querySelector('.navigation-rail').getBoundingClientRect().width)")
@@ -138,7 +399,16 @@ async function run(a, peer) {
   await until(async () => !(await opened(a)), 'collapsed sidebar')
   assert.equal(await width(a), 48)
   const keys = await ui(a, "[...document.querySelectorAll('.navigation-rail button')].map(b=>b.ariaLabel)")
-  assert.deepEqual(keys, ['首頁', '新增會話', '專案', '搜尋會話','擴充管理','用量統計','切換深淺色','設定'])
+  assert.deepEqual(keys, [
+    '首頁',
+    '新增會話',
+    '專案',
+    '搜尋會話',
+    '擴充管理',
+    '用量統計',
+    '切換深淺色',
+    '設定',
+  ])
   await captureNavigation(a, 'collapsed-navigation')
   const draft = 'draft belongs to folder A'
   await input(a, '.neo-conversation textarea', draft)
@@ -146,7 +416,10 @@ async function run(a, peer) {
   await until(() => ui(a, '!!document.querySelector(".neo-settings select")'), 'general settings')
   await captureNavigation(a, 'navigation-settings')
   await pressRail(a, '專案')
-  await until(() => ui(a, '!!document.querySelector(".neo-setting-path")'), 'direct switch to projects')
+  await until(
+    () => ui(a, '!!document.querySelector(".project-library .project-row")'),
+    'direct switch to projects',
+  )
   await captureNavigation(a, 'navigation-projects')
   await pressRail(a, '新增會話')
   await until(
@@ -193,17 +466,7 @@ async function run(a, peer) {
   assert(await ui(a, "document.querySelector('.neo-settings').textContent.includes('Electron')"))
   await click(a, by('返回會話'))
   await click(a, btn('專案'))
-  await click(a, '.neo-setting-actions button', '建立專案並加入')
-  await input(a, '#neo-project-name', '共同專案')
-  await click(a, '.neo-project-form button', '儲存')
-  await until(
-    () =>
-      ui(
-        a,
-        "[...document.querySelectorAll('.neo-setting-row option:checked')].some(x=>x.textContent==='共同專案')",
-      ),
-    'saved group',
-  )
+  await manageProjects(a)
   await click(a, by('返回會話'))
   await click(a, btn('首頁'))
   await until(() => opened(a), 'pinned workspace')
@@ -212,47 +475,82 @@ async function run(a, peer) {
   await pressRail(a, '首頁')
   await until(() => opened(a), 'home restored pinned project tree')
   await click(a, by('開啟工作區'))
-  const b = await until(
-    () => BrowserWindow.getAllWindows().find((w) => w.id !== a.id),
-    'second native window',
-  )
-  await until(() => ui(b, "!!document.querySelector('.neo-nav-sessions button')"), 'second renderer')
-  assert.equal(await ui(b, 'document.querySelector("textarea").value'), '')
-  await click(b, btn('專案'))
   await until(
     () =>
       ui(
-        b,
-        "[...document.querySelectorAll('[aria-label=所屬專案]:enabled option')].some(o=>o.textContent==='共同專案')",
+        a,
+        "document.querySelector('.neo-session-folder,.neo-empty-title')?.textContent.includes('folder-b') && !!document.querySelector('.neo-conversation textarea:enabled')",
       ),
-    'registered second folder with current catalog',
+    'same renderer, second workspace',
   )
-  await ui(
-    b,
-    "{const s=document.querySelector('[aria-label=所屬專案]');s.value=[...s.options].find(o=>o.textContent==='共同專案').value;s.dispatchEvent(new Event('change',{bubbles:true}));}",
-  )
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
+  await click(a, btn('設定'))
+  await click(a, '.neo-settings nav button', '專案與工作區')
   await until(
-    () => ui(a, "document.querySelector('.neo-nav-group')?.querySelectorAll('.neo-nav-folder').length===2"),
-    'cross-window membership',
+    () => ui(a, "document.querySelectorAll('.neo-settings .project-row').length===4"),
+    'same catalog in settings',
   )
-  // Windows grants foreground activation to the user, and may decline it for a background test process.
-  // Observe the targeted native focus call while still invoking the original Electron operation.
-  const nativeFocus = a.focus.bind(a)
-  let focusRequests = 0
-  a.focus = () => {
-    focusRequests++
-    return nativeFocus()
-  }
-  await click(b, by('返回會話'))
-  await click(b, by('開啟工作區 folder-a'))
-  await until(() => focusRequests === 1, 'requested focus on original native workspace')
-  assert.equal(BrowserWindow.getAllWindows().length, 2)
-  assert.equal(await ui(a, 'document.querySelector("textarea").value'), draft)
-  b.close()
-  await until(() => BrowserWindow.getAllWindows().length === 1, 'closed second window')
+  assert.equal(
+    await ui(a, "document.querySelector('.neo-settings').textContent.includes('目前工作區')"),
+    false,
+  )
+  await captureNavigation(a, 'workspace-management')
+  const libraryShape = () =>
+    ui(
+      a,
+      `(() => {
+    const library=document.querySelector('.project-library')
+    const computed=(element)=> {
+      const s=getComputedStyle(element)
+      return [s.fontSize,s.backgroundColor,s.height,s.padding,s.borderRadius]
+    }
+    return {
+      title:library.querySelector('h1').textContent,
+      rows:[...library.querySelectorAll('.project-record')].map(row=>row.dataset.projectId),
+      layout:['h1','.project-row','.project-title','.project-search','.project-primary','.project-action'].map(s=>computed(library.querySelector(s)))
+    }
+  })()`,
+    )
+  await click(a, '.project-columns button', '名稱')
+  await input(a, '.project-search input', '共同')
+  await until(() => ui(a, "document.querySelectorAll('.project-row').length===1"), 'filtered in settings')
+  const embedded = await libraryShape()
+  assert.equal(embedded.title, '專案')
+  await click(a, btn('專案'))
+  await until(
+    () =>
+      ui(
+        a,
+        "!document.querySelector('.neo-settings') && document.querySelector('.project-search input')?.value==='共同'",
+      ),
+    'project page retained search',
+  )
+  assert.deepEqual(await libraryShape(), embedded)
+  await input(a, '.project-search input', '')
+  await until(() => ui(a, "document.querySelectorAll('.project-row').length===4"), 'full catalog')
+  await click(a, '.project-columns button', '已更新')
+  await click(a, by('返回會話'))
+  await until(
+    () => ui(a, "document.querySelectorAll('.neo-nav-folder [data-session-id=reference]').length===2"),
+    'shared membership',
+  )
+  await selectConversation(a, 'folder-a')
+  await until(
+    () =>
+      ui(
+        a,
+        "document.querySelectorAll('.neo-nav-folder .neo-nav-sessions [data-session-id=reference]').length===2",
+      ),
+    'two expanded workspaces with the same session id',
+  )
+  assert.equal(BrowserWindow.getAllWindows().length, 1)
+  assert.equal(a.webContents.id, webId)
+  assert.equal(loads, 0)
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  await captureNavigation(a, 'multiple-workspaces')
   choice = null
   await click(a, by('開啟工作區'))
-  await until(() => picks === 2, 'cancelled native folder choice')
+  await until(() => picks === 3, 'cancelled native folder choice')
   assert.equal(BrowserWindow.getAllWindows().length, 1)
   const cfg = await ui(a, "window.neo.request('bootstrap')")
   assert.equal(cfg.workspace.endsWith('folder-a'), true)
@@ -305,10 +603,7 @@ async function run(a, peer) {
     ),
   )
   await click(a, '[data-hit]')
-  const target = await until(
-    () => BrowserWindow.getAllWindows().find((w) => w.id !== a.id),
-    'explicit result opens bound workspace',
-  )
+  const target = a
   await until(
     () => ui(target, "document.querySelector('[data-search-target=true]')?.dataset.rowId==='message:3'"),
     'verified historical message centered',
@@ -335,9 +630,17 @@ async function run(a, peer) {
       ),
     'returned to latest actual answer',
   )
-  assert.equal(await ui(a, 'document.querySelector("textarea").value'), draft)
-  target.close()
+  await selectConversation(a, 'folder-a')
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  assert.equal(loads, 0)
+  assert.equal(a.webContents.id, webId)
+  assert.equal(BrowserWindow.getAllWindows().length, 1)
   const stream = await verifyStreamingNavigation(a, peer)
+  const reloads = loads
+  const pending = await verifyPendingNavigation(a, peer)
+  assert.equal(loads, reloads)
+  assert.equal(BrowserWindow.getAllWindows().length, 1)
+  assert.equal(a.webContents.id, webId)
   await fs.writeFile(
     resultFile,
     JSON.stringify({
@@ -346,11 +649,15 @@ async function run(a, peer) {
       directPageSwitch: true,
       searchFocusRestored: true,
       stream,
+      pending,
       groupedFolders: 2,
+      switchedPrimary: true,
+      archivedAndRestored: true,
       draftPreserved: true,
-      focusReused: true,
+      sameWindow: true,
       historicalHit: 3,
-      foreignWindowOpenedOnSelection: true,
+      singleRenderer: true,
+      simultaneousWorkspaces: true,
       foregroundGranted: a.isFocused(),
       narrow: geometry,
     }),
@@ -376,7 +683,32 @@ app.on('browser-window-created', (_event, win) => {
 })
 import('./local-model-server.mjs')
   .then(async ({ startLocalModels }) => {
-    peer = await startLocalModels({ handleTool: () => ({ text: 'navigation-stream-marker' }) })
+    peer = await startLocalModels({
+      handleTool: ({ body, result }) => {
+        const prompt = body.messages.findLast((m) => m.role === 'user')?.content ?? ''
+        if (prompt.includes('驗收問題草稿')) {
+          if (!result) return { tool: 'find_tools', id: 'find', args: { names: ['ask_user_questions'] } }
+          if (result.id === 'find')
+            return {
+              tool: 'ask_user_questions',
+              id: 'choose',
+              args: {
+                questions: [
+                  { id: 'a', label: '分類', question: '使用哪一類？' },
+                  { id: 'b', label: '說明', question: '要補充什麼？' },
+                ],
+              },
+            }
+          assert(result.content.includes('原會話的草稿') && result.content.includes('第二題'))
+          return { text: '問題驗收完成' }
+        }
+        if (prompt.includes('驗收待審提示')) {
+          if (!result) return { tool: 'read_file', id: 'request', args: { path: 'README.md' } }
+          return { text: '待審驗收完成' }
+        }
+        return { text: 'navigation-stream-marker' }
+      },
+    })
     process.env.IH_NEO_BASE_URL = peer.baseUrl
     require(process.env.IH_NEO_NAV_MAIN)
   })

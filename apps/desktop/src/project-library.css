@@ -1,0 +1,502 @@
+.project-library {
+  width: min(1344px, calc(100% - 76px));
+  margin: 0 auto;
+  padding: 28px 0 72px;
+  color: var(--ih-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.neo-settings-layout > section.neo-project-page {
+  box-sizing: border-box;
+  max-width: 1420px;
+  margin-inline: auto;
+  padding: 0;
+}
+.project-library {
+  container: project-list / inline-size;
+}
+.project-library button,
+.neo-project-editor button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  background: none;
+  color: inherit;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  font: inherit;
+  min-height: 0;
+}
+.project-library button:focus-visible,
+.neo-project-editor button:focus-visible {
+  outline: 2px solid var(--ih-accent);
+  outline-offset: 2px;
+}
+.project-library > header,
+.neo-project-editor header,
+.project-sources-heading,
+.project-sources-heading span,
+.project-actions,
+.project-row,
+.project-columns,
+.project-search,
+.project-source,
+.project-removal {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.project-library > header {
+  padding: 0 0 13px;
+  flex-wrap: wrap;
+}
+.project-library > header h1 {
+  margin: 0 auto 0 0;
+  font-size: 24px;
+  line-height: 1.45;
+  font-weight: 600;
+}
+.project-library .project-search {
+  color: var(--ih-muted);
+  padding: 0 13px;
+  width: min(30%, 240px);
+  border: 1px solid var(--ih-divider);
+  border-radius: 24px;
+  gap: 8px;
+}
+.project-library .project-search:focus-within,
+.neo-project-editor .project-name-field span:focus-within {
+  border-color: var(--ih-accent);
+}
+.project-library .project-search input {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  font-size: 13px;
+  color: var(--ih-text);
+  background: transparent;
+  padding: 7px 0;
+}
+.project-library button.project-primary,
+.neo-project-editor button.project-primary {
+  border-radius: 24px;
+  padding: 7px 15px;
+  min-height: 34px;
+  color: var(--ih-bg);
+  background: var(--ih-text);
+  font-weight: 550;
+  font-size: 13.5px;
+}
+.project-library button.project-primary:enabled:hover,
+.neo-project-editor button.project-primary:enabled:hover {
+  background: color-mix(in srgb, var(--ih-text) 86%, var(--ih-bg));
+}
+.project-columns,
+.project-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, 10%) 102px;
+  gap: 12px;
+}
+.project-columns {
+  padding: 6px 0 10px;
+  border-bottom: 1px solid var(--ih-divider);
+}
+.project-library .project-columns button {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ih-subtle);
+  gap: 5px;
+  justify-content: flex-start;
+  white-space: nowrap;
+}
+.project-record {
+  border-bottom: 1px solid var(--ih-divider);
+}
+.project-row {
+  min-height: 68px;
+  margin: -1px -10px;
+  padding: 0 10px;
+  border-radius: 12px;
+}
+.project-row:has([aria-expanded='true']),
+.project-row:hover,
+.project-row:focus-within {
+  background: var(--ih-field);
+}
+.project-library .project-title {
+  min-width: 0;
+  height: 100%;
+  justify-content: flex-start;
+  text-align: start;
+  gap: 12px;
+  padding: 17px 4px 17px 7px;
+}
+.project-title > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 14px;
+  font-weight: 500;
+}
+.project-title svg {
+  flex: none;
+  color: var(--ih-subtle);
+}
+.project-title svg:first-child {
+  color: var(--ih-text);
+  margin-inline-end: 4px;
+}
+.project-title .project-caret {
+  opacity: 0;
+}
+.project-row:hover .project-caret,
+.project-row:focus-within .project-caret,
+.project-row:has([aria-expanded='true']) .project-caret {
+  opacity: 1;
+}
+.project-title[aria-expanded='true'] .project-caret {
+  transform: rotate(90deg);
+}
+.project-updated,
+.project-title small {
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--ih-muted);
+  font-variant-numeric: tabular-nums;
+}
+.project-title small {
+  flex: none;
+}
+.project-actions {
+  gap: 3px;
+  justify-content: flex-end;
+}
+.project-library button.project-action,
+.neo-project-editor button.project-action {
+  height: 32px;
+  width: 32px;
+  border-radius: 9px;
+  flex: none;
+  color: var(--ih-muted);
+}
+.project-library button.project-action:is(:hover, [aria-expanded='true']),
+.neo-project-editor button.project-action:hover {
+  background: var(--ih-raised);
+  color: var(--ih-text);
+}
+.project-library .project-action[aria-pressed='true'] {
+  color: var(--ih-accent);
+}
+.project-more {
+  position: relative;
+}
+.project-popover {
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  right: 0;
+  display: grid;
+  min-width: 164px;
+  gap: 1px;
+  border: 1px solid var(--ih-divider);
+  background: var(--ih-panel);
+  padding: 7px;
+  border-radius: 15px;
+  box-shadow: var(--ih-overlay-shadow);
+}
+.project-popover.above {
+  bottom: calc(100% + 4px);
+  top: auto;
+}
+.project-library .project-popover button {
+  justify-content: flex-start;
+  text-align: left;
+  padding: 5px 9px;
+  min-height: 29px;
+  border-radius: 9px;
+  font-size: 13px;
+  gap: 9px;
+  white-space: nowrap;
+}
+.project-library .project-popover button:hover,
+.project-removal button:hover,
+.neo-project-editor button.make-primary:hover,
+.project-archive-tabs button:hover,
+.project-actions button:focus-visible {
+  background: var(--ih-hover);
+}
+.project-removal {
+  padding: 12px 10px;
+  font-size: 13px;
+}
+.project-removal span {
+  flex: 1;
+  min-width: 0;
+}
+.project-library .project-removal button {
+  padding: 5px 10px;
+  border: 1px solid var(--ih-divider);
+  border-radius: 8px;
+  flex: none;
+}
+.project-library .project-removal button:last-child,
+.project-library [role='alert'],
+.neo-project-editor [role='alert'] {
+  color: var(--ih-danger);
+}
+.project-chats {
+  padding: 4px 12px 14px 36px;
+}
+.project-library .project-chats nav.neo-nav-sessions {
+  display: grid;
+  padding: 0;
+  gap: 2px;
+}
+.project-library .project-chats button {
+  justify-content: flex-start;
+  border-radius: 8px;
+  padding: 9px 12px;
+  color: var(--ih-muted);
+}
+.project-library .project-chats button:hover {
+  background: var(--ih-hover);
+  color: var(--ih-text);
+}
+.project-empty {
+  text-align: center;
+  color: var(--ih-muted);
+  padding: 42px 12px;
+}
+.neo-nav-heading .neo-nav-projects {
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 5px 0;
+  font-weight: 500;
+}
+.neo-nav-heading .neo-nav-projects:hover {
+  color: var(--ih-text);
+}
+.neo-nav-heading > span {
+  display: flex;
+  align-items: center;
+}
+.neo-sidebar .neo-nav-sessions small {
+  color: var(--ih-muted);
+  font-size: 12px;
+  padding: 6px;
+}
+.project-chats .neo-nav-sessions button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.neo-project-editor {
+  margin: auto;
+  box-sizing: border-box;
+  width: min(512px, calc(100vw - 40px));
+  max-height: calc(100vh - 52px);
+  border: 1px solid var(--ih-divider);
+  background: var(--ih-panel);
+  color: var(--ih-text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  padding: 0;
+  border-radius: 17px;
+  box-shadow: 0 15px 50px rgb(0 0 0 / 22%);
+  overflow: hidden;
+}
+.neo-project-editor::backdrop {
+  background: rgb(0 0 0 / 25%);
+}
+.neo-project-editor[open],
+.neo-project-editor form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.neo-project-editor header {
+  padding: 12px 13px 8px 18px;
+  justify-content: space-between;
+  flex: none;
+}
+.neo-project-editor h2 {
+  font-size: 17px;
+  font-weight: 600;
+  margin: 0;
+}
+.project-editor-body {
+  padding: 7px 17px 2px;
+  overflow-y: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.project-name-field {
+  display: block;
+}
+.project-name-field > span:first-child,
+.project-sources-heading strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+.project-name-field > span:last-child {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 13px;
+  color: var(--ih-muted);
+  margin-top: 7px;
+}
+.project-name-field > span:last-child,
+.project-sources {
+  background: var(--ih-field);
+  border: 1px solid var(--ih-divider);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.project-name-field input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  padding: 10px 0;
+  font: inherit;
+  color: var(--ih-text);
+  outline: 0;
+  background: transparent;
+}
+.project-sources-heading {
+  margin: 14px 0 7px;
+  justify-content: space-between;
+}
+.project-sources-heading span {
+  color: var(--ih-muted);
+  font-size: 13px;
+}
+.project-source {
+  padding: 6px 8px 6px 14px;
+  min-height: 47px;
+  border-bottom: 1px solid var(--ih-divider);
+}
+.project-source > svg {
+  flex: none;
+  color: var(--ih-muted);
+}
+.project-source > span:first-of-type {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.project-source .primary-source,
+.project-source .make-primary {
+  flex: none;
+  border-radius: 9px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 9px;
+  color: var(--ih-muted);
+}
+.project-source .primary-source {
+  border: 1px solid var(--ih-divider);
+}
+.project-source .make-primary {
+  opacity: 0;
+}
+.project-source:hover .make-primary,
+.project-source:focus-within .make-primary {
+  opacity: 1;
+}
+@media (hover: none) {
+  .project-source .make-primary {
+    opacity: 1;
+  }
+}
+.neo-project-editor .project-add-source {
+  display: flex;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 13px 14px;
+  width: 100%;
+  font-size: 13px;
+  font-weight: 550;
+}
+.neo-project-editor .project-add-source:hover,
+.project-archive-tabs button[aria-pressed='true'] {
+  background: var(--ih-hover);
+}
+.neo-project-editor p {
+  margin: 11px 0 0;
+  color: var(--ih-muted);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.neo-project-editor footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 9px;
+  padding: 15px 17px 17px;
+}
+.neo-project-editor footer button.project-primary {
+  min-height: 36px;
+}
+.project-archive-tabs {
+  display: flex;
+  gap: 5px;
+  margin: 12px 0;
+}
+.project-archive-tabs button {
+  padding: 5px 11px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+.project-source small {
+  color: var(--ih-muted);
+  max-width: 34%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-source small.project-source-path {
+  display: block;
+  max-width: 100%;
+  font-size: 12px;
+  direction: rtl;
+  text-align: left;
+  unicode-bidi: plaintext;
+}
+.project-source input[type='checkbox'] {
+  accent-color: var(--ih-accent);
+}
+@container project-list (max-width:540px) {
+  .project-library .project-search {
+    order: 3;
+    width: 100%;
+  }
+  .project-columns,
+  .project-row {
+    grid-template-columns: minmax(0, 1fr) 95px;
+  }
+  .project-library .project-columns button:last-child,
+  .project-library .project-updated,
+  .project-title small {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .project-library {
+    width: calc(100% - 42px);
+  }
+}

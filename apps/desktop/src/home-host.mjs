@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { codingSubscriptions, localFailure, openLocalSettings, withResource } from '@ih-neo/local-session'
 import { projectCatalog } from './project-navigation.mjs'
+import { settingsTargets } from './settings-targets.mjs'
+import { conversationFinder } from './conversation-search.mjs'
 
 // The same profile is used before and after choosing a folder. Neither route needs a session.
 export function connectionRequests(local, emit, invalidate = () => {}) {
@@ -14,6 +16,7 @@ export function connectionRequests(local, emit, invalidate = () => {}) {
   })
   const routes = new Map([
     ['settings/providers', () => local.providerSettings.list()],
+    ['settings/model', (p) => local.providerSettings.getModel(p)],
     ['settings/discover-models', (p) => local.providerSettings.discover(p)],
     [
       'settings/change-provider',
@@ -33,12 +36,15 @@ export function connectionRequests(local, emit, invalidate = () => {}) {
 export async function createHomeHost(config, emit, onProcessTransport) {
   const local = await openLocalSettings(config)
   const windowId = randomUUID()
-  const { subscriptions, routes } = connectionRequests(local, emit)
+  const targets = settingsTargets(config, local, emit)
+  const { subscriptions, routes } = connectionRequests(local, emit, targets.invalidateModels)
   const pending = new Set()
   const changes = new Set()
   let ownsLogin = false
   let catalog, transport, closing
+  const finder = conversationFinder(config, null, { list: () => request('navigation/list') }, emit)
   async function request(kind, params = {}) {
+    if (kind.startsWith('search/')) return finder.request(kind, params)
     if (kind === 'bootstrap')
       return { mode: 'home', workspace: null, windowId, nodeVersion: process.versions.node }
     // Only the main process calls this, after preventing new changes. Let a
@@ -50,6 +56,12 @@ export async function createHomeHost(config, emit, onProcessTransport) {
     if (kind === 'navigation/list' || kind === 'navigation/resolve') {
       catalog ??= projectCatalog(await local.load('session-commit-log'), config.desktopHome, local.storageId)
       return kind === 'navigation/list' ? catalog.list() : catalog.resolve(params.folderId)
+    }
+    if (targets.handles(kind)) return targets.request(kind, params)
+    if (kind === 'usage/save-prices') {
+      const saved = await local.prices.save(params.revision, params.catalog, params.priceStamp)
+      emit({ type: 'usage/prices-changed', revision: saved.revision })
+      return saved
     }
     const handle = routes.get(kind)
     if (!handle) throw localFailure('WORKSPACE_REQUIRED', '請先開啟工作區。')
@@ -70,7 +82,13 @@ export async function createHomeHost(config, emit, onProcessTransport) {
       if (closing) throw localFailure('HOST_CLOSED', 'The desktop host closed.')
       const work = request(kind, params)
       pending.add(work)
-      if (kind === 'coding-plans/change' || kind === 'settings/change-provider') changes.add(work)
+      if (
+        kind === 'coding-plans/change' ||
+        kind === 'settings/change-provider' ||
+        kind === 'usage/save-prices' ||
+        (targets.handles(kind) && kind !== 'navigation/sessions' && kind !== 'settings/prices')
+      )
+        changes.add(work)
       try {
         const result = await work
         if (kind === 'coding-plans/change' && ['start', 'cancel'].includes(params?.action))
@@ -83,8 +101,11 @@ export async function createHomeHost(config, emit, onProcessTransport) {
     },
     close() {
       return (closing ??= withResource(local, async () => {
-        await Promise.allSettled(pending)
-        await subscriptions.close()
+        await withResource(targets, async () => {
+          await finder.close()
+          await Promise.allSettled(pending)
+          await subscriptions.close()
+        })
       }))
     },
   }

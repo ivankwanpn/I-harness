@@ -82,7 +82,7 @@ export function manualTerminals(workspace, directoryId, emit) {
       })
     })
   }
-  async function start(sessionId, id, cols = 80, rows = 24, canOpen = () => true) {
+  async function start(sessionId, id, cols = 80, rows = 24, canOpen = () => true, onCreate) {
     if (!uuid.test(id) || closed.has(id) || shuttingDown) throw lost()
     dimensions(cols, rows)
     if (entries.has(id)) {
@@ -146,6 +146,7 @@ export function manualTerminals(workspace, directoryId, emit) {
       disposed: false,
     }
     entries.set(id, e)
+    onCreate?.()
     proc.onData((data) => {
       if (e.disposed) return
       e.queued += data.length

@@ -1,5 +1,7 @@
 import { workspaceFileHints } from './workspace-file-hints.mjs'
-import { usageOverview } from './usage-overview.mjs'
+import { workspacePreferences, isWorkspacePreference, sessionName } from './workspace-settings.mjs'
+import { desktopModels } from './desktop-models.mjs'
+import { settingsTargets } from './settings-targets.mjs'
 import { changeRevision } from './turn-locator.mjs'
 import { localSessionTitle } from '@ih-neo/session-title'
 import { videoReads } from './video-reads.mjs'
@@ -24,12 +26,12 @@ import {
 import { outputBrowser } from './output-browser.mjs'
 import { unconfirmedTool } from './unconfirmed-tool.mjs'
 import { sourceLink, sourceRevision, listRecordedSources, openRecordedSource } from './recorded-sources.mjs'
-import { choiceOf, sameModel, sameSelection } from './model-choice.mjs'
+import { choiceOf, sameSelection } from './model-choice.mjs'
 import { manualTerminals } from './manual-terminals.mjs'
 import { verifyFork, readForkOperation } from '@ih-neo/session-fork'
 import { readForkHistory } from '@ih-neo/local-session'
 import { deliveryReview } from './delivery-review.mjs'
-import { projectNavigation } from './project-navigation.mjs'
+import { projectNavigation, projectCatalog, conversationSources } from './project-navigation.mjs'
 import { connectionRequests, createHomeHost } from './home-host.mjs'
 import { conversationFinder } from './conversation-search.mjs'
 import { toolApprovals } from './tool-approvals.mjs'
@@ -49,10 +51,8 @@ import {
   occurrenceInput,
   checkInputSelection,
   checkImagePayloads,
-  modelDirectory,
   hasDirectModelRoute,
   searchFileIndex,
-  selectModel,
   submittedInput,
   historyByteBudget,
   withResource,
@@ -68,18 +68,6 @@ import {
 
 const reject = (code, message) => {
   throw localFailure(code, message)
-}
-function sessionName(id) {
-  if (
-    typeof id !== 'string' ||
-    id.length > 200 ||
-    !id.trim() ||
-    /[\\/<>:"|?*\u0000-\u001f]/u.test(id) ||
-    /[. ]$/.test(id) ||
-    /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(id)
-  )
-    reject('INVALID_SESSION_ID', 'Choose a session within this workspace.')
-  return id
 }
 const summary = ({ inputId, status, start, text, admitted, code, binding, images, approval }) => ({
   inputId,
@@ -115,7 +103,16 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
   const model = config.model ?? process.env.IH_NEO_MODEL
   const launchChoice =
     model && (config.profile || hasDirectModelRoute()) ? { profile: config.profile ?? null, model } : null
-  const ws = await localWorkspace(config.workspace, { ...config, launchChoice })
+  async function lookupProject(owner) {
+    if (owner !== ws.sessionScope) return
+    const catalog = projectCatalog(await ws.load('session-commit-log'), config.desktopHome, ws.storageId)
+    return conversationSources(await catalog.list(), owner)
+  }
+  const ws = await localWorkspace(config.workspace, {
+    ...config,
+    launchChoice,
+    lookupProject: config.desktopHome ? lookupProject : undefined,
+  })
   try {
     return await hostForWorkspace(ws, config, emit, onProcessTransport, historyBytes, launchChoice)
   } catch (cause) {
@@ -128,10 +125,13 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
   if (config.expectedDirectoryId && config.expectedDirectoryId !== ws.directoryId)
     reject('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
   const navigation =
-    config.desktopHome && projectNavigation(await ws.load('session-commit-log'), config.desktopHome, ws)
+    config.desktopHome &&
+    projectNavigation(await ws.load('session-commit-log'), config.desktopHome, ws, {
+      bookmarked: config.bookmarked,
+    })
   const finder = conversationFinder(config, ws, navigation, emit)
   const hostLifetime = new AbortController()
-  const overview = usageOverview(ws, hostLifetime.signal)
+  const targets = settingsTargets(config, ws, emit)
   const originBySnapshot = new WeakMap()
   const approvalOrigins = new WeakMap()
   let goalDriver
@@ -140,7 +140,6 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
   const heldForks = new Map(),
     retiringForks = new Map(),
     branchWriters = new WeakSet()
-  let usageQuery
   const actors = new Map(),
     measurements = new Map(),
     displayLive = new Map(),
@@ -161,45 +160,15 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
   const incompleteLaunch = !modelConfigured && Boolean(model || profile || process.env.IH_NEO_BASE_URL)
   const permissions = new Map()
   const writesAllowed = (id) => permissions.get(id) ?? config.propose === true
-  let directoryRequest
+  const { directory, selectedClient, invalidate } = desktopModels(ws, config, launchChoice, incompleteLaunch)
   const { subscriptions, routes: connections } = connectionRequests(ws, emit, () => {
-    directoryRequest = undefined
+    invalidate()
+    targets.invalidateModels()
   })
   // Queue shutdown must not reject an active reader ahead of its turn's
   // cancellation. The execution still owns the writer until release completes.
   const mediaLifetime = new AbortController()
   const videos = videoReads(emit, subscriptions, mediaLifetime.signal)
-  function directory(refresh = false) {
-    if (!directoryRequest || refresh) {
-      const current = modelDirectory(ws.load, launchChoice).then(({ choices, preferred }) => {
-        return { choices, preferred: launchChoice ?? (incompleteLaunch ? null : preferred) }
-      })
-      directoryRequest = current
-      void current.catch(() => {
-        if (directoryRequest === current) directoryRequest = undefined
-      })
-    }
-    return directoryRequest
-  }
-  async function selectedClient(selection, requireImages = false) {
-    const choice = selection ?? launchChoice ?? (await directory()).preferred
-    if (!choice) reject('MODEL_NOT_CONFIGURED', '請先在工作台選擇模型。')
-    if (requireImages && !(await directory()).choices.some((c) => sameModel(c, choice) && c.imageInput))
-      reject('IMAGE_INPUT_UNSUPPORTED', '此模型未宣告圖片輸入。請更換模型或移除圖片。')
-    if (!sameModel(choice, launchChoice) && !(await directory()).choices.some((c) => sameModel(c, choice)))
-      reject('MODEL_CHOICE_UNAVAILABLE', '原本選擇的模型已無法使用，請重新選擇。')
-    if (choice.reasoningEffort !== undefined) {
-      const route = (await directory()).choices.find((c) => sameModel(c, choice))
-      if (!route?.reasoningEfforts.includes(choice.reasoningEffort))
-        reject('REASONING_EFFORT_UNAVAILABLE', '此協議未宣告所選的思考強度。')
-    }
-    return selectModel(ws.load, {
-      profile: choice.profile ?? undefined,
-      model: choice.model,
-      reasoningEffort: choice.reasoningEffort,
-      maxOutputTokens: config.maxOutputTokens,
-    })
-  }
   function serial(id, task) {
     const previous = tails.get(id) ?? Promise.resolve()
     const pending = previous.then(task)
@@ -230,8 +199,30 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
     emit({ sessionId: id, sequence: ++sequence, ...notice })
   }
   const fileHints = workspaceFileHints(ws.workspace, post)
-  const deliveries = deliveryReview(ws.deliveries, (sessionId, error) =>
-    post(sessionId, { type: 'fault', ...publicFailure(error) }),
+  async function sourceHeader(id, current) {
+    if (!current?.birth || current.id !== id || view !== current || current.version !== selectionVersion)
+      reject('VIEW_REPLACED', '請先開啟要檢閱的會話。')
+    return withResource(await ws.location(id).read(), (log) => {
+      if (
+        view !== current ||
+        current.version !== selectionVersion ||
+        current.birth !== log.records()[0].digest
+      )
+        reject('VIEW_REPLACED', '已切換會話。')
+      return log.header()
+    })
+  }
+  async function sourceDelivery(id, sourceId) {
+    const current = view
+    await sourceHeader(id, current)
+    const service = await ws.projectDeliveries.forSource(id, sourceId, current.birth)
+    if (current !== view || current.version !== selectionVersion) reject('VIEW_REPLACED', '已切換會話。')
+    return service
+  }
+  const deliveries = deliveryReview(
+    ws.deliveries,
+    (sessionId, error) => post(sessionId, { type: 'fault', ...publicFailure(error) }),
+    sourceDelivery,
   )
   const detachTeams = ws.teams.subscribe((id, state) => {
     if (!closed)
@@ -297,6 +288,14 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       const { idleMinutes } = await ws.questionWait.read()
       return idleMinutes === null ? null : idleMinutes * 60000
     },
+  })
+  const preferences = workspacePreferences(ws, {
+    signal: hostLifetime.signal,
+    emit,
+    selectedClient,
+    fullAccess: policies.available,
+    onWait: (ms) => questions.reconfigure(ms),
+    wake: () => scheduler.wake(),
   })
   const terminals = manualTerminals(ws.workspace, ws.directoryId, emit)
   const filePickers = new Map()
@@ -417,6 +416,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       if (view?.id === id && view.sourceLookup !== actor.entryAt) {
         view.sourceLookup = actor.entryAt
         view.fileSource = { proposal: actor.log.header().proposal }
+        view.sourceHistory = actor.log.header().projectSources && ws.sourceHistory(actor.log.header())
       }
       if (fact.type === 'turn/approval-policy') {
         const change = actor.policyChange
@@ -503,6 +503,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         type: 'committed',
         record: displayed,
         ...(receiptBirth && { birth: receiptBirth }),
+        ...(receiptBirth && actor.log.header().projectSources && { hasProjectSources: true }),
         ...(fact.type === 'input/admitted' && { proposalRef: actor.log.header().proposal?.ref ?? null }),
       })
       if (
@@ -677,6 +678,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           command,
           policyInfo,
           signal,
+          projectSource,
         ) => {
           const context = { ...original, signal: signal ?? original.signal }
           context.signal.throwIfAborted()
@@ -693,8 +695,9 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             ...(rename && { rename }),
             ...(testRuntime && { testRuntime }),
             ...(command && { command }),
-            workspace: ws.workspace,
-            workspaceId: ws.sessionScope,
+            workspace: projectSource?.workspace ?? ws.workspace,
+            workspaceId: projectSource?.id ?? ws.sessionScope,
+            ...(projectSource && { projectSource }),
             parentModel: actors.get(id)?.session.input(context.inputId)?.binding ?? null,
             ...(call.name === 'web_search' && { searchEndpoint: ws.webSearchEndpoint }),
             birth: log.records()[0].digest,
@@ -703,7 +706,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             ...(policyInfo?.reevaluated && { reevaluated: true }),
             liveGoalControl:
               goalDriver?.permitsControl(id, context.inputId, log.records()[0].digest) === true,
-            proposalRef: log.header().proposal?.ref ?? null,
+            proposalRef: projectSource?.id ? projectSource.proposalRef : (log.header().proposal?.ref ?? null),
             ...(['start_mcp_call', 'read_mcp_resource', 'list_mcp_resources'].includes(call.name) && {
               service: ws.services.approvalSource(id, call),
             }),
@@ -1297,6 +1300,8 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           })),
           birth: log.records()[0].digest,
           snapshot,
+          hasProjectSources: !!log.header().projectSources,
+          sourceHistory: log.header().projectSources && ws.sourceHistory(log.header()),
           proposal: log.header().proposal,
           branch: log.header().fork
             ? {
@@ -1330,6 +1335,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       birth: opened?.birth,
       sourceHead: Math.max(opened?.snapshot.headRevision ?? 0, capture.commits.at(-1)?.revision ?? 0),
       fileSource: opened ? { proposal: opened.proposal } : undefined,
+      sourceHistory: opened?.sourceHistory,
       passageAnchor: located?.anchor,
     }
     const actor = actors.get(id)
@@ -1467,6 +1473,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       fullAccessEligible: policies.available && !view.restrictedTools,
       fullAccessActive: policies.current(id, opened?.birth)?.policy === 'full-access',
       ...(opened?.birth && { birth: opened.birth }),
+      ...(opened?.hasProjectSources && { hasProjectSources: true }),
       ...page,
       goalRun: capture.goalRun ?? opened?.goalRun ?? null,
       ...(located && { passage: located }),
@@ -1519,7 +1526,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         propose: config.propose === true,
         verification: Boolean(config.verifyNode),
       }
-    if (kind === 'list') return finder.list(p.withIssues === true)
+    if (kind === 'list') return finder.list(p.withIssues === true, p.withIssues === true)
     if (kind === 'instructions/preview') {
       const id = sessionName(p.sessionId),
         selected = view
@@ -1616,33 +1623,9 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         return { rows, next: from || null }
       })
     }
-    if (kind === 'usage/cache-comparison') return ws.cacheComparison.status()
-    if (kind === 'usage/configure-comparison') {
-      const result = await ws.cacheComparison.configure(p, hostLifetime.signal)
-      emit({ type: 'usage/comparison-changed', revision: result.revision })
-      return result
-    }
-    if (kind === 'usage/requests') {
-      const { sessionId, ...query } = p
-      return ws.usageRequests(sessionName(sessionId), query, hostLifetime.signal)
-    }
-    if (kind === 'usage/overview') return overview.read(p)
-    if (kind === 'usage/statistics') {
-      if (!usageQuery) {
-        const current = ws.usageStatistics(hostLifetime.signal).finally(() => {
-          if (usageQuery === current) usageQuery = undefined
-        })
-        usageQuery = current
-      }
-      return usageQuery
-    }
-    if (kind === 'usage/save-prices') {
-      const result = await ws.prices.save(p.revision, p.catalog, p.priceStamp)
-      usageQuery = undefined
-      overview.close()
-      emit({ type: 'usage/prices-changed', revision: result.revision })
-      return result
-    }
+    if (connections.has(kind)) return connections.get(kind)(p)
+    if (targets.handles(kind)) return targets.request(kind, p)
+    if (isWorkspacePreference(kind)) return preferences(kind, p)
     if (kind.startsWith('search/')) return finder.request(kind, p)
     if (kind === 'approval/sessions') return approvals.sessions()
     if (kind === 'navigation/list' && navigation) return navigation.list()
@@ -1652,51 +1635,6 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       const result = structuredClone(await directory(p.refresh === true))
       void subscriptions.syncLinked().catch(() => {})
       return result
-    }
-    if (kind === 'settings/role-models') return ws.teams.models.read()
-    if (kind === 'settings/save-role-model') {
-      const result = await ws.teams.models.save(
-        p.revision,
-        { role: p.role, selection: p.selection, effortOnly: p.effortOnly === true },
-        hostLifetime.signal,
-      )
-      emit({ type: 'role-models/changed', revision: result.revision })
-      return result
-    }
-    if (kind === 'settings/reviewer')
-      return { ...(await ws.reviewerSettings.read()), fullAccess: policies.available }
-    if (kind === 'settings/save-reviewer') {
-      let selected = null
-      if (p.selection) {
-        const client = await selectedClient(p.selection, false)
-        if (!client.binding?.fingerprint)
-          reject('REVIEW_ROUTE_UNVERIFIABLE', '代審模型需使用能核對的固定路由。')
-        selected = { selection: choiceOf(client.binding), fingerprint: client.binding.fingerprint }
-      }
-      const result = await ws.reviewerSettings.save(p.revision, selected)
-      emit({ type: 'reviewer/changed' })
-      return { ...result, fullAccess: policies.available }
-    }
-    if (connections.has(kind)) return connections.get(kind)(p)
-    if (kind === 'extensions/list') return ws.extensions.read()
-    if (kind === 'extensions/scripts') return ws.commands.listPlugins()
-    if (kind === 'extensions/revoke-script') {
-      await ws.commands.revokePlugin(p)
-      emit({ type: 'extensions/changed' })
-      return true
-    }
-    if (kind === 'market/list') return ws.market.browse(p.source ?? 'claude', p.query, p.offset)
-    if (kind === 'market/refresh') return ws.market.refresh(p.source)
-    if (kind === 'market/detail') return ws.market.detail(p.source, p.plugin, p.commit)
-    if (kind === 'market/preview') return ws.market.preview(p.source, p.plugin, p.commit, p.skill)
-    if (kind === 'market/install') return ws.market.install(p)
-    if (kind === 'market/installed') return ws.market.list()
-    if (kind === 'market/read-skill') return ws.market.read(p.id)
-    if (kind === 'market/remove') return ws.market.remove(p.id, p.sha256, p.expectedPinSha256, p.afterRemoval)
-    if (kind === 'extensions/change') {
-      const state = await ws.extensions.change(p)
-      emit({ type: 'extensions/changed' })
-      return state
     }
     if (kind === 'diagnostics/read') {
       const selected = view,
@@ -1761,25 +1699,30 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         return projectSessionDiagnostics({ ...report, queueDormant: true })
       return report
     }
-    if (kind === 'settings/service-profiles') return ws.services.profiles.read()
-    if (kind === 'services/definition-wait') return ws.services.definitionWait.read()
-    if (kind === 'services/definition-wait/set') {
-      const saved = await ws.services.definitionWait.set(p)
-      emit({ type: 'services/definition-wait-changed', revision: saved.revision })
-      return saved
+    if (kind === 'workspace/activated') {
+      invalidate()
+      // Plans may have been rescheduled from another folder's settings while
+      // this host was in the background. Reconcile on every real return.
+      activated = true
+      await scheduler.wake()
+      return true
     }
-    if (kind === 'settings/question-wait') return ws.questionWait.read()
-    if (kind === 'settings/save-question-wait') {
-      const result = await ws.questionWait.save(p.revision, p.idleMinutes)
-      questions.reconfigure(result.idleMinutes === null ? null : result.idleMinutes * 60000)
-      return result
+    if (kind === 'workspace/settings-changed') {
+      if (p.type === 'models/changed') {
+        invalidate()
+        targets.invalidateModels()
+      }
+      if (p.type === 'question-wait/changed') {
+        const { idleMinutes } = await ws.questionWait.read()
+        questions.reconfigure(idleMinutes === null ? null : idleMinutes * 60000)
+      }
+      return true
     }
     if (kind === 'question/wake') {
       questions.wake()
-      void scheduler.wake()
+      if (activated) void scheduler.wake()
       return true
     }
-    if (kind === 'automations/list') return ws.automations.list()
     if (kind === 'automations/create') {
       const id = p.sessionId
       if (typeof id !== 'string' || view?.id !== id) reject('VIEW_REPLACED', '請先選定排程所屬會話。')
@@ -1806,32 +1749,6 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       void scheduler.wake()
       return saved
     }
-    if (kind === 'automations/change') {
-      if (!['pause', 'resume', 'delete', 'authorize-retry', 'abandon'].includes(p.action))
-        reject('INVALID_AUTOMATION', '無法使用這個排程操作。')
-      const row = (await ws.automations.list()).find((r) => r.state.id === p.id)
-      if (!row || row.state.version !== p.version) reject('AUTOMATION_CHANGED', '排程已變更。')
-      const d = row.state.delivery,
-        extra =
-          p.action === 'resume'
-            ? { now: new Date().toISOString() }
-            : ['authorize-retry', 'abandon'].includes(p.action)
-              ? {
-                  operationKey: d?.operationKey,
-                  attempt: d?.attempt,
-                  ...(p.action === 'abandon' && { reason: 'operator-abandoned' }),
-                }
-              : {}
-      const result = await ws.automations.move(p.id, { type: p.action, expectedVersion: p.version, ...extra })
-      emit({ type: 'automations/changed' })
-      void scheduler.wake()
-      return result
-    }
-    if (kind === 'settings/save-service-profile') {
-      const saved = await ws.services.profiles.edit(p)
-      emit({ type: 'services/profiles-changed', revision: saved.revision })
-      return saved
-    }
     if (kind === 'create') {
       const mode = p.mode ?? (config.propose ? 'proposal' : 'read')
       if (mode !== 'read' && mode !== 'proposal') reject('INVALID_SESSION_MODE', '請選擇對話模式。')
@@ -1855,13 +1772,18 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             reject('VIEW_REPLACED', '請先開啟終端機所在的會話。')
           if (kind === 'terminal/start') {
             const current = view
-            return terminals.start(
+            let created = false
+            const result = await terminals.start(
               id,
               p.id,
               p.cols,
               p.rows,
               () => current === view && current.version === selectionVersion,
+              () => {
+                created = true
+              },
             )
+            return p.handoff === true ? { ...result, created } : result
           }
           if (kind === 'terminal/attach') return terminals.attach(id, p.id, p.watch)
           if (kind === 'terminal/resize') return terminals.resize(id, p.id, p.watch, p.cols, p.rows)
@@ -1968,9 +1890,11 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
               const loaded = await withResource(reader, (log) => ({
                 snapshot: openTextEventHistory(log),
                 binding: log.header().proposal,
+                sourceHistory: log.header().projectSources && ws.sourceHistory(log.header()),
               }))
               selected.sourceLookup = loaded.snapshot.entryAt
               selected.fileSource = { proposal: loaded.binding }
+              selected.sourceHistory = loaded.sourceHistory
               lookup = loaded.snapshot.entryAt
               binding = loaded.binding
             }
@@ -1978,8 +1902,15 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           if (!lookup) reject('STALE_SOURCE_RECEIPT', '找不到這筆已提交的來源紀錄。')
           signal.throwIfAborted()
           return kind === 'source/list'
-            ? await listRecordedSources(lookup, binding, query, signal)
-            : await openRecordedSource(lookup, binding, query, signal, ws.previewRecordedFile)
+            ? await listRecordedSources(lookup, binding, query, signal, selected.sourceHistory)
+            : await openRecordedSource(
+                lookup,
+                binding,
+                query,
+                signal,
+                ws.previewRecordedFile,
+                selected.sourceHistory,
+              )
         } finally {
           if (sourceReads.get(kind) === operation) sourceReads.delete(kind)
           if (view !== selected || closed || selected.version !== selectionVersion)
@@ -2649,6 +2580,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             }
             check()
             let owner = birth
+            let created
             if (native) {
               const location = ws.location(id, { propose: writesAllowed(id) })
               const seen = await location.read(true)
@@ -2665,14 +2597,25 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
                   (await location.priorReadOnly(log).restricted())
                 )
                   reject('FULL_ACCESS_UNAVAILABLE', '這個會話無法啟用完整存取權。')
+                if (!birth) created = log.header()
                 return actual
               })
             }
             check()
-            if (!selected.birth) selected.birth = owner
+            if (!selected.birth) {
+              selected.birth = owner
+              selected.fileSource = { proposal: created?.proposal }
+            }
             if (policy !== undefined) policies.select(id, { policy, birth: owner })
             const count = approvals.clearForPolicy(id, owner)
-            return native ? { policy, birth: owner } : count
+            return native
+              ? {
+                  policy,
+                  birth: owner,
+                  ...(created?.projectSources && { hasProjectSources: true }),
+                  ...(created?.proposal && { proposal: created.proposal.ref }),
+                }
+              : count
           })
         }
         if (
@@ -2714,7 +2657,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           if (current.policy === policy) return current
           const pref = policy === 'delegate' ? await ws.reviewerSettings.read() : undefined
           if (!pref?.reviewer && policy === 'delegate')
-            reject('REVIEWER_NOT_CONFIGURED', '請先在執行權限設定選擇代審模型。')
+            reject('REVIEWER_NOT_CONFIGURED', '請先在「設定 → 一般」選擇代審模型。')
           requireOwner()
           const capture = { policy, birth }
           actor.policyChange = { birth, inputId, start, expectedRevision, policy, capture }
@@ -2923,6 +2866,15 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         if (!binding) reject('NO_PROPOSAL', 'This conversation has no Git proposal.')
         return ws.diff(binding)
       }
+      case 'project/sources': {
+        const current = view
+        if (current?.id !== id || current.version !== selectionVersion)
+          reject('VIEW_REPLACED', '已切換會話。')
+        if (!current.birth) return []
+        const roots = await ws.sources.list(await sourceHeader(id, current))
+        if (current !== view || current.version !== selectionVersion) reject('VIEW_REPLACED', '已切換會話。')
+        return roots
+      }
       case 'delivery/receipt':
       case 'delivery/read-original':
       case 'delivery/detail':
@@ -2932,9 +2884,16 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         const current = view
         if (current?.id !== id || current.version !== selectionVersion)
           reject('VIEW_REPLACED', '請先開啟提案所在的會話。')
-        if (kind === 'delivery/receipt') return ws.deliveries.get(id, p.id, p.observe === true)
-        if (kind === 'delivery/read-original')
-          return (await ws.deliveries.original(id, p.id, p.path)).toString('base64')
+        if (kind === 'delivery/receipt' || kind === 'delivery/read-original') {
+          const service = p.sourceId === undefined ? ws.deliveries : await sourceDelivery(id, p.sourceId)
+          const result =
+            kind === 'delivery/receipt'
+              ? await service.get(id, p.id, p.observe === true)
+              : (await service.original(id, p.id, p.path)).toString('base64')
+          if (current !== view || current.version !== selectionVersion)
+            reject('VIEW_REPLACED', '已切換會話。')
+          return result
+        }
         return deliveries.request(kind, id, p, current.fileReads.signal)
       }
       case 'coding/preview':
@@ -3002,21 +2961,40 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         if (current?.id !== id || current.version !== selectionVersion)
           reject('VIEW_REPLACED', '請先開啟要檢閱的會話。')
         const binding = actors.get(id)?.log.header().proposal ?? current.fileSource?.proposal
-        if (!binding && !current.fileSource && writesAllowed(id))
+        if (p.sourceId === undefined && !binding && !current.fileSource && writesAllowed(id))
           return { source: 'proposal', revision: '', files: [] }
-        const { sessionId: _, ...query } = p
+        const { sessionId: _, sourceId, includeSources, ...query } = p
         if (
+          (includeSources !== undefined &&
+            (includeSources !== true || query.statistics !== true || sourceId !== undefined)) ||
           Object.keys(query).some((k) => !['path', 'version', 'statistics'].includes(k)) ||
           (query.statistics !== undefined &&
             (query.statistics !== true || query.path !== undefined || query.version !== undefined)) ||
           (query.path !== undefined && typeof query.path !== 'string')
         )
           reject('INVALID_REVIEW', '檢閱只接受所選的版本及檔案。')
-        const data = await ws.review(binding, query, current.fileReads.signal)
+        let data
+        if (sourceId !== undefined) {
+          const root = await ws.sources.resolve(await sourceHeader(id, current), sourceId)
+          if (!root.proposal) reject('NO_PROPOSAL', '請選擇已建立 Git 提案的會話與來源。')
+          data = await root.proposal.review(query, current.fileReads.signal)
+        } else data = await ws.review(binding, query, current.fileReads.signal)
+        const sources =
+          includeSources && binding
+            ? await ws.sources.list(await sourceHeader(id, current), {
+                statistics: true,
+                signal: current.fileReads.signal,
+              })
+            : undefined
         if (view !== current || current.version !== selectionVersion)
           reject('VIEW_REPLACED', '檢閱所在的會話已變更。')
         return query.statistics
-          ? { source: data.source, revision: data.revision, statistics: data.statistics }
+          ? {
+              source: data.source,
+              revision: data.revision,
+              statistics: data.statistics,
+              ...(sources && { sources }),
+            }
           : data
       }
       default:
@@ -3094,7 +3072,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           await scheduler.close()
           await subscriptions.close()
         } finally {
-          await ws.close()
+          await withResource(ws, () => targets.close())
         }
       } catch (error) {
         errors.push(error)
@@ -3218,9 +3196,10 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       })
     },
   })
-  void scheduler.wake()
-  function tracked(kind, params) {
-    const pending = request(kind, params)
+  let activated = !config.deferred
+  if (activated) void scheduler.wake()
+  function tracked(kind, params, diagnosticSignal) {
+    const pending = request(kind, params, diagnosticSignal)
     requests.add(pending)
     const retire = () => {
       requests.delete(pending)

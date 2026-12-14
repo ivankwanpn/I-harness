@@ -7,6 +7,7 @@ const natural = (n) => Number.isSafeInteger(n) && n >= 0
 const keyFormat = /^([1-9]\d{0,15})\.([a-f0-9]{64})$/
 const terminal = new Set(['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted'])
 const lastBatch = new WeakMap()
+const otherRoot = new Set(['read_source_file', 'search_source_text'])
 const invalid = () => localFailure('INVALID_SOURCE_QUERY', '來源操作需要原會話的紀錄位置。')
 const malformed = () => localFailure('SOURCE_RECEIPT_FORMAT', '這筆工具紀錄缺少可核對的檔案版本或位置。')
 const stale = () => localFailure('STALE_SOURCE_RECEIPT', '此來源與目前會話的已提交紀錄不符。')
@@ -23,7 +24,11 @@ function sourceTool(f, lookup) {
       inputId: req.inputId,
       calls: new Map(
         req.calls
-          .filter((c) => ['read_file', 'search_text', 'find_references', 'read_references'].includes(c.name))
+          .filter(
+            (c) =>
+              otherRoot.has(c.name) ||
+              ['read_file', 'search_text', 'find_references', 'read_references'].includes(c.name),
+          )
           .map((c) => [c.id, c]),
       ),
     }
@@ -48,7 +53,7 @@ export function sourceLink(record, lookup, knownTurn) {
   const tool = sourceTool(f, lookup)
   let kind = tool?.name.endsWith('_references')
     ? 'references'
-    : tool?.name === 'search_text'
+    : tool?.name === 'search_text' || tool?.name === 'search_source_text'
       ? 'search'
       : tool
         ? 'read'
@@ -70,6 +75,20 @@ export function sourceLink(record, lookup, knownTurn) {
   }
   if (kind) {
     const anchor = lookup(record.revision)?.anchor
+    if (anchor && otherRoot.has(tool?.name)) {
+      try {
+        const { sourceId, sourceName } = JSON.parse(f.content)
+        if (
+          typeof sourceId !== 'string' ||
+          sourceId !== JSON.parse(tool.argumentsJson).sourceId ||
+          typeof sourceName !== 'string'
+        )
+          return
+        return { kind, anchor, sourceId, sourceName }
+      } catch {
+        return
+      }
+    }
     if (anchor) return { kind, anchor, ...(kind === 'references' && { tool: tool.name }) }
   }
 }
@@ -83,19 +102,31 @@ function entryFor(lookup, anchor) {
   if (!entry || entry.anchor !== anchor) throw stale()
   return entry
 }
-function original(entry, call, binding) {
-  const data = decodeRecordedSource({
-    tool: call.name,
-    argumentsJson: call.argumentsJson,
-    content: entry.record.fact.content,
-    proposal: !!binding,
-  })
+function original(entry, call, binding, project) {
+  // Reconstruct from the original committed call, never from UI file paths.
+  const extra = otherRoot.has(call.name)
+  const input = extra
+    ? project?.decode(call, entry.record.fact.content)
+    : {
+        tool: call.name,
+        argumentsJson: call.argumentsJson,
+        content: entry.record.fact.content,
+        proposal: !!binding,
+      }
+  if (!input) throw malformed()
+  const data = decodeRecordedSource(input)
   if (!data) throw malformed()
+  const origin = extra ? { sourceId: input.sourceId, sourceName: input.sourceName, currentPath: null } : {}
   return {
     ...data,
-    items: data.items.map((i) => ({ ...i, receipt: entry.anchor })),
+    items: data.items.map((i) => ({ ...i, ...origin, receipt: entry.anchor })),
     ...(data.note && {
-      note: { ...data.note, receipt: entry.anchor, ...(data.coverage && { project: data.coverage.config }) },
+      note: {
+        ...data.note,
+        ...(extra && { sourceName: input.sourceName }),
+        receipt: entry.anchor,
+        ...(data.coverage && { project: data.coverage.config }),
+      },
     }),
   }
 }
@@ -149,7 +180,7 @@ function range(lookup, q) {
   }
   return { root, f, first, last }
 }
-export async function listRecordedSources(lookup, binding, q, signal) {
+export async function listRecordedSources(lookup, binding, q, signal, project) {
   queryKeys(q, ['anchor', 'from', 'cursor', 'focus'])
   if (q.focus !== undefined) {
     if (q.from !== undefined || q.cursor !== undefined) throw invalid()
@@ -157,7 +188,7 @@ export async function listRecordedSources(lookup, binding, q, signal) {
       call = sourceTool(entry.record.fact, lookup)
     if (!call) throw invalid()
     signal.throwIfAborted()
-    const src = original(entry, call, binding)
+    const src = original(entry, call, binding, project)
     return { items: [focusItem(src, q.focus).item], notes: [], next: null }
   }
   const { f, first, last } = range(lookup, q),
@@ -190,7 +221,7 @@ export async function listRecordedSources(lookup, binding, q, signal) {
     }
     let receipt
     try {
-      receipt = original(e, call, binding)
+      receipt = original(e, call, binding, project)
     } catch (error) {
       if (error.code !== 'SOURCE_RECEIPT_FORMAT') throw error
       notes.push({ receipt: e.anchor, unavailable: true })
@@ -210,7 +241,7 @@ export async function listRecordedSources(lookup, binding, q, signal) {
   }
   return { items, notes, next: rev <= last ? prefix + rev + ':' + index : null }
 }
-export async function openRecordedSource(lookup, binding, q, signal, read) {
+export async function openRecordedSource(lookup, binding, q, signal, read, project) {
   queryKeys(q, ['anchor', 'from', 'receipt', 'index', 'offset', 'focus'])
   const { root, f, first, last } = range(lookup, q)
   const entry = q.receipt === undefined ? root : entryFor(lookup, q.receipt),
@@ -224,7 +255,7 @@ export async function openRecordedSource(lookup, binding, q, signal, read) {
   )
     throw invalid()
   if (!call || !natural(q.index) || (q.offset !== undefined && !natural(q.offset))) throw invalid()
-  const originalPage = original(entry, call, binding),
+  const originalPage = original(entry, call, binding, project),
     item = originalPage.items[q.index]
   if (!item) throw invalid()
   const provenance =
@@ -251,11 +282,18 @@ export async function openRecordedSource(lookup, binding, q, signal, read) {
   const search = originalPage.kind !== 'read'
   const start = search && item.offset - item.lineOffset < 4096 ? item.lineOffset : item.offset
   const offset = q.offset ?? start
-  const args = { path: item.path, version: item.version, offset, ...(binding && { revision: item.revision }) }
+  const args = {
+    path: item.path,
+    version: item.version,
+    offset,
+    ...(item.revision && { revision: item.revision }),
+  }
   if (!search && q.offset === undefined) args.maxBytes = Math.min(65536, Math.max(4, item.bytes))
   signal.throwIfAborted()
   try {
-    const file = await read(binding, args, signal)
+    const file = item.sourceId
+      ? await project.read(item.sourceId, args, signal)
+      : await read(binding, args, signal)
     if (
       file.version !== item.version ||
       file.path !== item.path ||

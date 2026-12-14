@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtempDisposable, readdir } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readdir, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -22,7 +22,7 @@ it('keeps the existing storage identity without opening a workspace or mounting 
     load: vi.fn((id) => (id === 'session-commit-log' ? { COMMIT_LOG_GENERATION: 1 } : undefined)),
   }
   await withResource(await openLocalSettings({ home, runtime }), async (settings) => {
-    expect(Object.keys(settings).sort()).toEqual(['close', 'load', 'providerSettings', 'storageId'])
+    expect(Object.keys(settings).sort()).toEqual(['close', 'load', 'prices', 'providerSettings', 'storageId'])
     expect(settings.storageId).toBe(expected)
     await withResource(await openLocalSettings({ home: path.join(root, 'other'), runtime }), (peer) => {
       expect(peer.storageId).not.toBe(settings.storageId)
@@ -37,6 +37,52 @@ it('keeps the existing storage identity without opening a workspace or mounting 
     })
     expect(settings.load.signal.aborted).toBe(false)
   })
+})
+
+it('mounts only the price journal on demand and stops using it after close', async () => {
+  const home = await scratch()
+  const release = vi.fn()
+  class CommitLogNotFoundError extends Error {}
+  const failure = new Error('Price journal unavailable')
+  const openCommitLog = vi.fn().mockRejectedValueOnce(failure).mockRejectedValue(new CommitLogNotFoundError())
+  const runtime = {
+    load: vi.fn((id, scope) => {
+      if (id !== 'session-commit-log') throw new Error('Unexpected service')
+      scope.onDispose(release)
+      return { CommitLogNotFoundError, openCommitLog }
+    }),
+  }
+  const settings = await openLocalSettings({ home, runtime })
+  await withResource(settings, async ({ prices }) => {
+    expect(prices.stamp([])).toMatch(/^[0-9a-f]{64}$/)
+    expect(runtime.load).not.toHaveBeenCalled()
+    await expect(prices.read()).rejects.toBe(failure)
+    expect(await prices.read()).toEqual({ revision: 0, catalog: [] })
+    expect(openCommitLog).toHaveBeenCalledWith(
+      expect.objectContaining({ root: path.join(home, 'settings'), sessionId: 'usage-prices' }),
+      'read',
+    )
+  })
+  expect(release).toHaveBeenCalledTimes(1)
+  await expect(settings.prices.read()).rejects.toMatchObject({ code: 'PACKAGE_HOST_CLOSED' })
+  await expect(settings.prices.save(0, [])).rejects.toMatchObject({ code: 'PACKAGE_HOST_CLOSED' })
+  expect(runtime.load).toHaveBeenCalledTimes(1)
+  expect(await readdir(home)).toEqual([])
+})
+
+it('checks the selected directory identity before workspace settings operations', async () => {
+  const root = await scratch()
+  const project = path.join(root, 'project')
+  const home = path.join(root, 'state')
+  const runtime = { load: (id) => (id === 'session-commit-log' ? { COMMIT_LOG_GENERATION: 1 } : undefined) }
+  await mkdir(project)
+  await withResource(await localWorkspace(project, { home, runtime }), async (ws) => {
+    await expect(ws.assertWorkspace()).resolves.toBeUndefined()
+    await rename(project, path.join(root, 'original'))
+    await mkdir(project)
+    await expect(ws.assertWorkspace()).rejects.toMatchObject({ code: 'WORKSPACE_CHANGED' })
+  })
+  expect((await readdir(root)).sort()).toEqual(['original', 'project'])
 })
 
 it('aborts the loader and waits for mounted services to close, including a failed cleanup retry', async () => {
@@ -62,6 +108,68 @@ it('aborts the loader and waits for mounted services to close, including a faile
 })
 
 const gateway = process.env.IH_AUDIT_GATEWAY
+it.skipIf(!gateway)('shares prices in both directions without creating any sessions', async () => {
+  const root = await scratch()
+  const home = path.join(root, 'state')
+  const project = path.join(root, 'project')
+  const options = { home, runtime: gateway }
+  const catalog = [
+    {
+      profile: null,
+      protocol: 'openai-responses',
+      model: 'fixture-model',
+      billing: 'api',
+      rates: { currency: 'USD', input: 2, output: 5, cacheRead: 0.5, cacheWrite: 'input' },
+    },
+  ]
+  await withResource(await openLocalSettings(options), async ({ prices }) => {
+    const initial = await prices.read()
+    expect(initial).toEqual({ revision: 0, catalog: [] })
+    expect(await readdir(root)).toEqual([])
+    const first = await prices.save(initial.revision, catalog, prices.stamp(initial.catalog))
+    expect(first).toEqual({ revision: 1, catalog })
+    expect(await readdir(home)).toEqual(['settings'])
+
+    await mkdir(project)
+    await withResource(await localWorkspace(project, options), async (ws) => {
+      expect(await ws.prices.read()).toEqual(first)
+      const updated = [{ ...catalog[0], rates: { ...catalog[0].rates, input: 3 } }]
+      const second = await ws.prices.save(first.revision, updated, prices.stamp(first.catalog))
+      expect(second).toEqual({ revision: 2, catalog: updated })
+      expect(await prices.read()).toEqual(second)
+    })
+    expect(await readdir(home)).toEqual(['settings'])
+    const other = await openLocalSettings({ ...options, home: path.join(root, 'other') })
+    await withResource(other, async (peer) => {
+      expect(await peer.prices.read()).toEqual(initial)
+    })
+  })
+})
+
+it.skipIf(!gateway)('rejects stale or invalid price edits without replacing the saved catalog', async () => {
+  const home = await scratch()
+  await withResource(await openLocalSettings({ home, runtime: gateway }), async ({ prices }) => {
+    const entry = {
+      profile: null,
+      protocol: 'openai-responses',
+      model: 'fixture-model',
+      billing: 'subscription',
+    }
+    const oldStamp = prices.stamp([])
+    const saved = await prices.save(0, [entry], oldStamp)
+    const stamp = prices.stamp(saved.catalog)
+    await expect(prices.save(0, [], stamp)).rejects.toMatchObject({ code: 'PRICE_CATALOG_CHANGED' })
+    await expect(prices.save(saved.revision, [], oldStamp)).rejects.toMatchObject({
+      code: 'PRICE_CATALOG_CHANGED',
+    })
+    await expect(prices.save(saved.revision, [{ ...entry, extra: true }], stamp)).rejects.toMatchObject({
+      code: 'PRICE_CATALOG_INVALID',
+    })
+    expect(await prices.save(0, [entry], oldStamp)).toEqual(saved)
+    expect(await prices.read()).toEqual(saved)
+  })
+})
+
 it.skipIf(!gateway)('stores a connection in the selected configuration before a project exists', async () => {
   const root = await scratch()
   const config = path.join(root, 'config')

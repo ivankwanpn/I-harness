@@ -23,6 +23,15 @@ export function composerDrafts(storage, locks = globalThis.navigator?.locks) {
       return { text: '' }
     }
   }
+  // A sidebar lookup must not advance the editor's conflict baseline.
+  function hasUnsentText(key) {
+    try {
+      const row = unsaved.has(key) ? unsaved.get(key) : persisted(key)
+      return !hasAttempt(row) && Boolean(row.text.trim())
+    } catch {
+      return false
+    }
+  }
   function save(key, value) {
     const raw = JSON.stringify(value)
     storage.setItem(key, raw)
@@ -86,7 +95,7 @@ export function composerDrafts(storage, locks = globalThis.navigator?.locks) {
       }
     })
   }
-  return { read, write, acknowledge, begin, settle, isUnsaved: (key) => unsaved.has(key) }
+  return { read, write, acknowledge, begin, settle, hasUnsentText, isUnsaved: (key) => unsaved.has(key) }
 }
 
 export function hasAttempt(value) {

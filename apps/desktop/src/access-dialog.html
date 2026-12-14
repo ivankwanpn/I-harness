@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>I-Harness</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      :root {
+        color-scheme: dark;
+        --panel: #2b2a2b;
+        --text: #f7f7f7;
+        --muted: #bbbabd;
+        --surface: #363536;
+        --line: rgb(255 255 255 / 8%);
+        --blue: #71b4ff;
+        --warn: #ff796c;
+        --danger: rgb(230 76 56 / 16%);
+        --dim: rgb(0 0 0 / 32%);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+        --panel: #fff;
+        --text: #202022;
+        --muted: #5d6066;
+        --surface: #f4f4f5;
+        --line: rgb(0 0 0 / 8%);
+        --blue: #0069bf;
+        --warn: #b42218;
+        --danger: #fee9e6;
+        --dim: rgb(0 0 0 / 28%);
+      }
+      body {
+        margin: 0;
+        display: grid;
+        height: 100vh;
+        place-items: center;
+        background: var(--dim);
+        font:
+          14px/1.5 'Segoe UI',
+          'Microsoft JhengHei UI',
+          system-ui,
+          sans-serif;
+        color: var(--text);
+      }
+      section {
+        width: min(520px, calc(100% - 36px));
+        padding: 20px;
+        border-radius: 21px;
+        background: var(--panel);
+        max-height: calc(100vh - 32px);
+        box-shadow: 0 12px 50px rgb(0 0 0 / 24%);
+        display: flex;
+        flex-direction: column;
+      }
+      h1 {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        margin: 0;
+        font-size: 19px;
+        line-height: 1.45;
+        font-weight: 650;
+      }
+      svg {
+        display: block;
+        flex: none;
+        width: 18px;
+        height: 18px;
+      }
+      p {
+        margin: 12px 0 0;
+        color: var(--muted);
+      }
+      section > div {
+        min-height: 0;
+        overflow-y: auto;
+        scrollbar-width: thin;
+        overflow-wrap: anywhere;
+      }
+      ul {
+        border-radius: 15px;
+        background: var(--surface);
+        margin: 13px 0;
+        padding: 3px 16px;
+        list-style: none;
+      }
+      li {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        padding-block: 9px;
+        line-height: 1.42;
+      }
+      li + li {
+        border-top: 1px solid var(--line);
+      }
+      li svg {
+        width: 23px;
+        height: 23px;
+      }
+      strong {
+        font-size: 13.5px;
+        font-weight: 600;
+      }
+      small {
+        display: block;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+      button {
+        color: inherit;
+        background: none;
+        border: none;
+        padding: 0;
+        font: inherit;
+        cursor: pointer;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--blue);
+        outline-offset: 2px;
+      }
+      #learn {
+        color: var(--blue);
+        margin-inline: 4px;
+      }
+      #learn:hover {
+        text-decoration: underline;
+      }
+      #more {
+        font-size: 13px;
+      }
+      #more p {
+        margin-top: 8px;
+      }
+      bdi {
+        color: var(--text);
+      }
+      footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 12px;
+        padding-top: 14px;
+      }
+      footer button {
+        border-radius: 100px;
+        padding: 8px 20px;
+        font-weight: 550;
+        font-size: 13.5px;
+        background: var(--surface);
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      footer button:hover {
+        background: color-mix(in srgb, var(--surface), var(--text) 9%);
+      }
+      #confirm {
+        color: var(--warn);
+        background: var(--danger);
+      }
+      #confirm:hover {
+        background: color-mix(in srgb, var(--danger), var(--warn) 12%);
+      }
+      #confirm svg {
+        width: 15px;
+        height: 15px;
+      }
+      @media (max-height: 520px) {
+        section {
+          padding: 15px 19px;
+        }
+        li {
+          padding-block: 6px;
+        }
+        ul,
+        p {
+          margin-block: 8px;
+        }
+        footer {
+          padding-top: 8px;
+        }
+      }
+      @media (forced-colors: active) {
+        section,
+        button,
+        ul {
+          border: 1px solid CanvasText;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute; width: 0; height: 0" aria-hidden="true">
+      <symbol id="warning" viewBox="0 0 24 24">
+        <path
+          d="M10.3 4.3a2 2 0 0 1 3.4 0l8 14A1.9 1.9 0 0 1 20 21H4a1.9 1.9 0 0 1-1.7-2.7zM12 9v4m0 4v.15"
+          stroke="currentColor"
+          fill="none"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.9"
+        />
+      </symbol>
+    </svg>
+    <section
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="heading"
+      aria-describedby="description warning-text"
+    >
+      <h1 id="heading">
+        <svg aria-hidden="true"><use href="#warning" /></svg><span data-label>要開啟完整存取權限嗎？</span>
+      </h1>
+      <div id="body">
+        <p id="description" data-label>
+          I-Harness 將能以你的系統帳號執行指令、使用網路，並在工作區以外讀寫檔案，無須逐次詢問。
+        </p>
+        <ul>
+          <li>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 6.5A3.5 3.5 0 0 1 5.5 3H10l3 2.8h5.5A3.5 3.5 0 0 1 22 9.3V17H2Z" fill="#579ee8" />
+              <rect x="1.5" y="8.5" width="21" height="12.7" rx="3.3" fill="#83cafa" />
+            </svg>
+            <div>
+              <strong data-label>檔案和資料夾</strong
+              ><small data-label>讀取、建立、修改、上傳或刪除你有權存取的檔案</small>
+            </div>
+          </li>
+          <li>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2" y="3" width="20" height="18" rx="4" fill="#a2a3a6" />
+              <path
+                d="m7 9 3 3-3 3m6 0h4"
+                stroke="#fff"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+                fill="none"
+              />
+            </svg>
+            <div>
+              <strong data-label>終端機指令</strong><small data-label>執行指令、安裝軟體及變更系統設定</small>
+            </div>
+          </li>
+          <li>
+            <svg viewBox="0 0 24 24" aria-hidden="true" stroke="#5cc8f4" stroke-width="2" fill="none">
+              <circle cx="12" cy="12" r="9.5" />
+              <ellipse cx="12" cy="12" rx="4.1" ry="9.5" />
+              <path d="M2.5 12h19" />
+            </svg>
+            <div>
+              <strong data-label>網際網路和外部服務</strong
+              ><small data-label>存取網站、下載資料或將資料傳送到外部服務</small>
+            </div>
+          </li>
+        </ul>
+        <p>
+          <span id="warning-text" data-label>可能因提示注入而遺失或洩露資料。可隨時切換核准模式關閉。</span
+          ><button type="button" id="learn" aria-controls="more" aria-expanded="false" data-label>
+            了解更多
+          </button>
+        </p>
+        <div id="more" hidden>
+          <p><span data-label>起始資料夾</span> · <bdi id="folder"></bdi></p>
+          <p data-label>
+            僅對此視窗中的這段對話生效。確認後會重新判斷待核准的操作，指令與角色分工可能產生費用。
+          </p>
+          <p data-label>
+            切換模式或關閉視窗會撤回後續授權。已開始的工作可能繼續，復原提案無法還原指令直接造成的變更。
+          </p>
+        </div>
+      </div>
+      <footer>
+        <button type="button" id="cancel" data-label>取消</button>
+        <button type="button" id="confirm">
+          <svg aria-hidden="true"><use href="#warning" /></svg><span data-label>確認</span>
+        </button>
+      </footer>
+    </section>
+  </body>
+</html>

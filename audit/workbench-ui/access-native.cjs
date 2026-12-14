@@ -1,6 +1,6 @@
-// This probe uses a fresh QA profile, a loopback model and synthetic answers
-// to the native dialog. The renderer, main IPC, worker and tool run unchanged.
-const { app, dialog } = require('electron')
+// Use an isolated profile and a synthetic localhost conversation. Native mouse
+// and keyboard events go to the same confirmation view used by the product.
+const { app, webContents } = require('electron')
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const assert = require('node:assert/strict')
@@ -88,21 +88,57 @@ async function start() {
     win.setOpacity(0)
     win.show = () => win.showInactive()
     win.webContents.setBackgroundThrottling(false)
-    dialog.showMessageBox = async (parent, options) => {
-      try {
-        assert.equal(parent, win)
-        assert.equal(options.type, 'warning')
-        assert.equal(options.defaultId, options.cancelId)
-        assert.equal(options.cancelId, 0)
-        assert.equal(options.checkboxChecked, false)
-        assert(options.checkboxLabel && options.detail.includes('網路') && options.detail.includes('books'))
-        labels.push(options.message)
-        // Cancel, positive action without acknowledging, then explicit consent.
-        return { response: labels.length === 1 ? 0 : 1, checkboxChecked: labels.length !== 2 }
-      } catch (e) {
-        failures.push(e)
-        throw e
+    async function accessPrompt(language) {
+      const prompt = await wait(async () => {
+        const child = webContents
+          .getAllWebContents()
+          .find((c) => !c.isDestroyed() && c.getURL().endsWith('/access-dialog.html'))
+        if (!child || child.isLoading()) return
+        if (await child.executeJavaScript("Boolean(document.querySelector('#folder')?.textContent)"))
+          return child
+      }, 'mounted confirmation view')
+      const read = (expression) => prompt.executeJavaScript(expression)
+      const description = await read(`({
+        title:document.querySelector('h1 [data-label]').textContent,
+        items:[...document.querySelectorAll('li strong')].map(el=>el.textContent),
+        plain:!window.neo && !document.querySelector('[type=checkbox]'),
+        focus:document.activeElement.id,more:document.querySelector('#more').hidden,
+        folder:document.querySelector('#folder').textContent,
+        warning:document.querySelector('#warning-text').textContent,
+        overflow:document.body.scrollWidth>innerWidth || document.body.scrollHeight>innerHeight
+      })`)
+      assert.equal(description.plain, true)
+      assert.equal(description.focus, 'cancel')
+      assert.equal(description.more, true)
+      assert.equal(description.overflow, false)
+      assert.equal(path.basename(description.folder), 'books')
+      assert.equal(await read('document.documentElement.lang'), language)
+      assert.match(description.warning, /遺失或洩露資料|数据丢失或泄露|data loss or exposure/)
+      assert.deepEqual(
+        description.items,
+        {
+          'zh-Hant': ['檔案和資料夾', '終端機指令', '網際網路和外部服務'],
+          'zh-Hans': ['文件和文件夹', '终端命令', '互联网和外部服务'],
+          en: ['Files and folders', 'Terminal commands', 'Internet and external services'],
+        }[language],
+      )
+      if (language === 'en')
+        assert.equal(
+          await read(
+            "[...document.querySelectorAll('[data-label]')].every(e=>!/[一-龥]/u.test(e.textContent))",
+          ),
+          true,
+        )
+      labels.push(description.title)
+      const press = async (id) => {
+        const { x, y } = await read(
+          `(()=>{const b=document.getElementById(${JSON.stringify(id)}).getBoundingClientRect();return{x:Math.floor(b.x+b.width/2),y:Math.floor(b.y+b.height/2)}})()`,
+        )
+        prompt.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 })
+        prompt.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 })
       }
+      const closed = () => wait(() => prompt.isDestroyed(), 'closed confirmation view')
+      return { prompt, read, press, closed }
     }
     win.webContents.once('did-finish-load', () =>
       setImmediate(async () => {
@@ -165,14 +201,63 @@ async function start() {
           const card = () =>
             wait(() => ui(() => !!document.querySelector('.neo-approval-request')), 'approval card')
           await card()
-          for (let n = 1; n <= 2; n++) {
+          const initialSize = win.getSize()
+          for (const [action, language] of [
+            ['cancel', 'zh-Hant'],
+            ['escape', 'en'],
+            ['cancel', 'zh-Hans'],
+            ['confirm', 'zh-Hant'],
+          ]) {
+            await ui((language) => window.neo.request('window/language', { language }), language)
+            if (language === 'zh-Hans') {
+              win.setSize(660, 470)
+              await wait(() => ui(() => window.innerWidth <= 670), 'smallest supported window')
+            }
+            if (language === 'en') await click('.navigation-theme')
             await pick('完整存取權')
-            await wait(() => labels.length === n, 'native dialog')
-            await visible('要求核准')
-            await card()
+            const { prompt, read, press, closed } = await accessPrompt(language)
+            await read("document.querySelector('#confirm').click()")
+            await delay(100)
+            assert(!prompt.isDestroyed())
             assert.equal(calls.length, 1)
+            if (language === 'zh-Hans') {
+              assert(
+                await read("document.querySelector('#confirm').getBoundingClientRect().bottom<=innerHeight"),
+              )
+              await fs.writeFile(
+                path.join(folder, 'confirmation-narrow.png'),
+                (await prompt.capturePage()).toPNG(),
+              )
+            }
+            if (language === 'en') {
+              assert.equal(await read('document.documentElement.dataset.theme'), 'light')
+              await fs.writeFile(
+                path.join(folder, 'confirmation-light-en.png'),
+                (await prompt.capturePage()).toPNG(),
+              )
+            }
+            if (action === 'cancel' && language === 'zh-Hant') {
+              await fs.writeFile(path.join(folder, 'confirmation.png'), (await prompt.capturePage()).toPNG())
+              await fs.writeFile(
+                path.join(folder, 'confirmation-window.png'),
+                (await win.capturePage()).toPNG(),
+              )
+              await press('learn')
+              await wait(() => read("!document.getElementById('more').hidden"), 'expanded risk details')
+              await press('cancel')
+            } else if (action === 'cancel') await press('cancel')
+            else if (action === 'escape') {
+              prompt.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
+            } else await press('confirm')
+            await closed()
+            if (language === 'zh-Hans') win.setSize(...initialSize)
+            if (language === 'en') await click('.navigation-theme')
+            if (action !== 'confirm') {
+              await visible('要求核准')
+              await card()
+              assert.equal(calls.length, 1)
+            }
           }
-          await pick('完整存取權')
           await visible('完整存取權')
           await wait(() => calls.length === 3, 'the approved local command')
           assert.equal(await ui(() => !!document.querySelector('.neo-approval-request')), false)
@@ -213,7 +298,12 @@ async function start() {
           assert.equal(facts.filter((f) => f.type === 'turn/start').length, 1)
           assert.equal(facts.filter((f) => f.type === 'tool/result').length, 3)
           assert.equal(view.fullAccessActive, false)
-          assert.equal(labels.length, 3)
+          assert.deepEqual(labels, [
+            '要開啟完整存取權限嗎？',
+            'Enable full access?',
+            '要开启完全访问权限吗？',
+            '要開啟完整存取權限嗎？',
+          ])
           await fs.writeFile(
             path.join(folder, 'verified.json'),
             JSON.stringify({

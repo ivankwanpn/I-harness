@@ -1,17 +1,50 @@
-import React, { useId, useRef, useState } from 'react'
+import React, { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Check, ChevronLeft, ChevronRight, Clock3, MessageCircleQuestion, Pencil, X } from 'lucide-react'
-export function QuestionCard({ item, reply, touch }) {
+import { createQuestionDrafts, questionKey } from './question-drafts.mjs'
+
+export function QuestionCard({ drafts, sessionScope, sessionId, item, reply, touch }) {
+  const key = useMemo(() => questionKey(sessionScope, sessionId, item), [sessionScope, sessionId, item])
+  const scoped =
+    drafts &&
+    sessionScope &&
+    sessionId &&
+    item.token &&
+    item.requestId &&
+    !item.sensitive &&
+    (!item.scope || item.scope.sessionId === sessionId)
+  const draft = useMemo(
+    () => (scoped ? drafts.open(sessionScope, sessionId, key) : createQuestionDrafts().open(null, null, key)),
+    [scoped, drafts, sessionScope, sessionId, key],
+  )
+  useLayoutEffect(draft.mount, [draft])
+  const status = useSyncExternalStore(draft.subscribe, draft.status)
+  if (status === 'closed') return null
+  return (
+    <QuestionForm
+      key={draft.formId}
+      item={item}
+      reply={reply}
+      touch={touch}
+      draft={draft}
+      busy={status === 'sending'}
+    />
+  )
+}
+
+const answered = (answer) => answer?.kind === 'option' || !!answer?.text?.trim()
+
+function QuestionForm({ item, reply, touch, draft, busy }) {
   const { questions, requestId } = item
-  const [index, move] = useState(0),
-    [answers, setAnswers] = useState({}),
-    [texts, setTexts] = useState({}),
-    [busy, working] = useState(false),
+  const [index, move] = useState(draft.index),
+    [answers, setAnswers] = useState(draft.answers),
     [error, issue] = useState('')
+  useLayoutEffect(() => {
+    draft.save(index, answers, questions)
+  }, [draft, index, answers, questions])
   const title = useId(),
-    lock = useRef(false),
     current = questions[index]
-  const chosen = Object.hasOwn(answers, current.id) ? answers[current.id] : undefined
-  const full = questions.every((q) => Object.hasOwn(answers, q.id))
+  const chosen = answers[index]
+  const full = questions.every((_, i) => answered(answers[i]))
   const touched = useRef(-Infinity)
   const options = useRef(null)
   const advance = () => {
@@ -26,40 +59,34 @@ export function QuestionCard({ item, reply, touch }) {
     const t = performance.now()
     if (item.deadline != null && t - touched.current >= 2000) {
       touched.current = t
-      void touch?.(item.token)?.catch(() => {})
+      void touch?.(item.token)?.catch((e) => {
+        if (e?.code === 'QUESTION_CLOSED') draft.close()
+      })
     }
   }
   function select(next) {
     interact()
-    setAnswers((a) => ({ ...a, [current.id]: next }))
+    setAnswers((previous) => {
+      const updated = previous.slice()
+      updated[index] = next
+      return updated
+    })
     issue('')
   }
-  function type(text) {
-    interact()
-    setTexts((v) => ({ ...v, [current.id]: text }))
-    if (text.trim()) select({ questionId: current.id, kind: 'text', text })
-    else
-      setAnswers((a) => {
-        const v = { ...a }
-        delete v[current.id]
-        return v
-      })
-  }
   async function submit(status) {
-    if (lock.current || (status === 'answered' && !full)) return
-    lock.current = true
-    working(true)
+    if ((status === 'answered' && !full) || !draft.begin()) return
     issue('')
     try {
       await reply(item.token, {
         requestId,
         status,
-        ...(status === 'answered' && { answers: questions.map((q) => answers[q.id]) }),
+        ...(status === 'answered' && { answers }),
       })
+      draft.close()
     } catch (e) {
+      if (e.code === 'QUESTION_CLOSED') return draft.close()
       issue(e.message)
-      lock.current = false
-      working(false)
+      draft.retry()
     }
   }
   return (
@@ -147,6 +174,7 @@ export function QuestionCard({ item, reply, touch }) {
           <Pencil size={14} />
           <input
             type="text"
+            autoComplete="off"
             disabled={busy}
             aria-label="自行輸入回覆"
             placeholder="或自行輸入回覆"
@@ -163,10 +191,10 @@ export function QuestionCard({ item, reply, touch }) {
                 return
               e.preventDefault()
               if (full) void submit('answered')
-              else if (chosen && index < questions.length - 1) advance()
+              else if (answered(chosen) && index < questions.length - 1) advance()
             }}
-            value={chosen?.kind === 'option' ? '' : (texts[current.id] ?? '')}
-            onChange={(e) => type(e.target.value)}
+            value={chosen?.text ?? ''}
+            onChange={(e) => select({ questionId: current.id, kind: 'text', text: e.target.value })}
           />
         </label>
         {questions.length > 1 && (

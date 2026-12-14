@@ -20,9 +20,9 @@ await withResource(workspace, async ws => {
 
 已開啟的會話可用 `await location.usage(reader)` 離線查閱模型用量。附屬帳本位於狀態目錄的 `usage/`，其識別包含主要會話的出生紀錄。
 
-## 選取工作區前設定連線
+## 選取工作區前設定連線與價目
 
-`openLocalSettings({ home, runtime })` 可在尚未選取專案時使用。它不會開啟工作區、掛載會話儲存或建立會話。
+`openLocalSettings({ home, runtime })` 可在尚未選取專案時使用。開啟設定時不會掛載儲存服務。讀寫價目時才載入 `session-commit-log`，不會開啟工作區或建立會話。
 
 ```js
 import { openLocalSettings, withResource } from '@ih-neo/local-session'
@@ -32,6 +32,29 @@ const directory = await withResource(settings, ({ providerSettings }) => provide
 ```
 
 兩個入口都沿用 `IH_NEO_HOME` 和 `IH_NEO_RUNTIME` 的預設值。相同的狀態根目錄會得到相同的 `storageId`。連線設定檔的位置由 runtime 的 `settings` 服務決定，主機可透過 `providerSettings.list()`、`change()` 和 `discover()` 管理連線。每次開啟都有獨立的 `load`，用完請呼叫 `await settings.close()` 或如上使用 `withResource`。
+
+使用相同 `home` 時，`settings.prices` 和 `workspace.prices` 共用 `home/settings` 下的價目。`await prices.read()` 回傳 `{ revision, catalog }`，尚未儲存價目時為 `{ revision: 0, catalog: [] }`。編輯前用 `prices.stamp(catalog)` 同步取得原價目的指紋，這一步不需載入服務。以下範例由主機提供 `editCatalog`，儲存時傳入原版本、修改後的價目和原指紋。
+
+```js
+await withResource(await openLocalSettings({ home, runtime }), async ({ prices }) => {
+  const { revision, catalog } = await prices.read()
+  const priceStamp = prices.stamp(catalog)
+  const updated = await editCatalog(catalog)
+  return prices.save(revision, updated, priceStamp)
+})
+```
+
+儲存成功會回傳最新的 `{ revision, catalog }`。若版本或指紋已變更，重送與已儲存價目相同的內容會回傳現有結果，內容不同則回報 `PRICE_CATALOG_CHANGED`，請重新讀取並核對變更。收到 `PRICE_CATALOG_INVALID` 時，請檢查版本、模型路由與單價。
+
+讀寫特定工作區的設定前，主機可用 `await workspace.assertWorkspace()` 確認原目錄身分。目錄已移除或遭替換時會回報 `WORKSPACE_CHANGED`，請重新選取工作區。裝置共用的價目不需要這項檢查。
+
+## 多來源專案
+
+主機可在 `localWorkspace` 注入 `lookupProject(owner)`，回傳同一儲存分區中已明確選取的專案 ID、主要資料夾 ID 與成員清單。新會話的 journal 固定當時核對到的來源，後續工具呼叫重新查詢有效的成員與目錄身分。未提供查詢函式、舊會話及受限預設角色沿用原本的單一來源行為。
+
+- `ws.sources.list(header)` 回傳額外來源的可用狀態。模型使用 `list_project_sources` 取得可用 ID，實際寫入仍受當回合工具與核准模式限制。
+- `ws.sources.resolve(header, sourceId)` 核對已選來源，供主機讀取該來源的獨立 Git 提案。移除後重新加入的資料夾具有新的成員身分。
+- `ws.projectDeliveries.forSource(sessionId, sourceId, expectedBirth)` 建立該來源的交付服務。以同一服務準備和確認預覽。收據與備份用來源及會話識別，真正寫入工作目錄時與該目錄的其他交付共用寫入鎖。
 
 ## 角色與分工
 

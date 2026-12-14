@@ -54,6 +54,7 @@ await git(
 const available = [
     'interaction-native.cjs',
     'access-native.cjs',
+    'sources-native.cjs',
     'delivery-native.cjs',
     'draft-recovery-native.cjs',
     'video-native.cjs',
@@ -122,6 +123,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'locale-native.cjs': 'locale-ui',
         'interaction-native.cjs': 'cards',
         'access-native.cjs': 'access-ui',
+        'sources-native.cjs': 'sources-ui',
       }[file]
     const env = {
       ...process.env,

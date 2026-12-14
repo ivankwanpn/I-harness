@@ -18,7 +18,7 @@ pnpm local:portable --out "D:/IH Neo local"
 & "D:/IH Neo local/I-Harness.exe" --workspace C:/projects/example --session review --ih-profile PROFILE_ID --model MODEL_ID
 ```
 
-雙擊執行檔會直接進入工作台。可以從左下角「設定」配置連線或登入訂閱。按左側欄的「開啟工作區」才會出現原生資料夾選擇器，取消後留在工作台。帶 `--workspace` 可直接進入該工作區。唯讀的會話、提案和歷史可離線查看。送出新提示詞時，供應商選擇沿用 CLI 的啟動參數與設定。要測另一份私有副本，可以分別指定 `IH_NEO_HOME` 與 `IH_NEO_DESKTOP_HOME`。側欄的「關於 I-Harness」會列出實際執行方式、Node、Electron 與該次來源是否含本機修改。
+雙擊執行檔會直接進入工作台。可在開啟專案之前使用全部設定。從左側「專案」或「設定 → 專案與工作區」可建立多個專案、加入來源和切換主要資料夾。切換會話時保留原視窗。按左側欄的「開啟工作區」才會出現原生資料夾選擇器，取消後留在工作台。帶 `--workspace` 可直接進入該工作區。唯讀的會話、提案和歷史可離線查看。送出新提示詞時，供應商選擇沿用 CLI 的啟動參數與設定。要測另一份私有副本，可以分別指定 `IH_NEO_HOME` 與 `IH_NEO_DESKTOP_HOME`。側欄的「關於 I-Harness」會列出實際執行方式、Node、Electron 與該次來源是否含本機修改。
 
 包內的 CLI 也可從其他工作目錄執行。以下兩個路徑均指向 portable 內的檔案。
 

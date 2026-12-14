@@ -31,11 +31,11 @@ import { composerDrafts, sameAttempt, hasAttempt } from './composer-drafts.mjs'
 import { returnedDraft, restoreForEditing, admissionMatches, recoveryMessage } from './composer-receipt.mjs'
 import { FileComposer } from './FileComposer.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
-import { DraftImages, useImageActivity, useImageDraft } from './ImageAttachments.jsx'
-import { useVideoAttachments, VideoAttachment } from './RecordingFrames.jsx'
+import { DraftImages, useImageActivity, useImageDraft, createImageActivity } from './ImageAttachments.jsx'
+import { ConversationPermissions } from './ConversationPermissions.jsx'
+import { useVideoLibrary, VideoAttachment } from './RecordingFrames.jsx'
 import { SessionTitle } from './SessionTitle.jsx'
 import {
-  inspectFiles,
   imagePayload,
   addToImageDraft,
   restoreForkImages,
@@ -48,6 +48,7 @@ import { SideQuestions } from './SideQuestions.jsx'
 import { SessionProgress } from './SessionProgress.jsx'
 import { TurnReviews, LiveChanges } from './TurnChanges.jsx'
 import { QuestionCard } from './QuestionCard.jsx'
+import { createQuestionDrafts } from './question-drafts.mjs'
 import { ToolMenu, ToolSidebar } from './ToolSidebar.jsx'
 import { sidebarKey, sidebarTabs } from './sidebar-tabs.mjs'
 import { sourceTab } from './source-tab.mjs'
@@ -57,6 +58,9 @@ import { ProjectSidebar, useProjects } from './ProjectSidebar.jsx'
 import { ConversationSearch } from './ConversationSearch.jsx'
 import { HistoricalConversation } from './HistoricalConversation.jsx'
 import { WorkbenchSettings } from './WorkbenchSettings.jsx'
+import { ProjectLibrary } from './ProjectLibrary.jsx'
+import { titleFor } from './ProjectSessions.jsx'
+import { projectRows } from './project-rows.mjs'
 import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostics.jsx'
 import { initializeAppearance } from './Appearance.jsx'
 import { initializeLanguage, useLanguage, uiText } from './ui-language.mjs'
@@ -71,13 +75,7 @@ import './desktop-appearance.css'
 import './interaction-surfaces.css'
 import './turn-changes.css'
 
-const bridge = displayBridge(window.neo)
-const withoutWorkspace = window.neo.home
 const productName = 'I-Harness'
-const chromeBridge = {
-  request: ({ kind, ...params }) => bridge.request(kind, params),
-  onEvent: (fn) => bridge.onEvent(fn),
-}
 const key = (scope, id) => preferenceKey(scope, 'draft', id)
 const mediaKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
 function saved(k, fallback) {
@@ -99,9 +97,6 @@ const short = (text) =>
     ?.split(/\r?\n/u)
     .find((line) => line.trim())
     ?.slice(0, 62)
-const titleFor = (names, id) =>
-  (Object.hasOwn(names, id) && typeof names[id] === 'string' && names[id]) ||
-  (id === 'main' ? '主對話' : /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id) ? '新對話' : id)
 const modelText = (choice) =>
   choice ? [choice.profile, choice.model, choice.reasoningEffort].filter(Boolean).join(' · ') : '選擇模型'
 const modelKey = (scope, id) => preferenceKey(scope, 'model', id)
@@ -202,13 +197,21 @@ function ContextSize({ window: history, request }) {
   )
 }
 
-function Workbench() {
+function Workbench({ location, drafts, tree, videoFor, images }) {
+  const withoutWorkspace = location.home
+  const bridge = useMemo(() => displayBridge(window.neo.forWorkspace(location.visit)), [location.visit])
+  const chromeBridge = useMemo(
+    () => ({
+      request: ({ kind, ...params }) => bridge.request(kind, params),
+      onEvent: (fn) => bridge.onEvent(fn),
+    }),
+    [bridge],
+  )
   const language = useLanguage()
   useEffect(() => {
     void bridge.request('window/language', { language }).catch(() => {})
   }, [language])
   const followUp = useFollowUp()
-  const drafts = useMemo(() => composerDrafts(localStorage), [])
   const [unsaved, markUnsaved] = useState(false)
   const [checkingReceipt, checkReceipt] = useState(false)
   const [draftObservation, showObservation] = useState(null)
@@ -256,7 +259,7 @@ function Workbench() {
   const [jump, setJump] = useState(null),
     lastReveal = useRef(0)
   const [unavailableSessions, setUnavailableSessions] = useState(0)
-  const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId)
+  const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
   const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id)
   const approvalPolicy = view?.live?.approval ?? (view?.fullAccessActive ? 'full-access' : approvalPreference)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
@@ -265,22 +268,30 @@ function Workbench() {
   const [needsApproval, setNeedsApproval] = useState([])
   const [attention, setAttention] = useState(() => new Map())
   useEffect(() => {
-    const clear = (session) =>
+    const scopeId = info?.sessionScope
+    const clear = (session) => {
+      tree.activity.get(scopeId)?.delete(session)
       setAttention((previous) => {
         if (!previous.has(session)) return previous
         const next = new Map(previous)
         next.delete(session)
         return next
       })
+    }
     clear(id)
     return bridge.onEvent((notice) => {
-      if (notice.type === 'session/attention' && notice.sessionId !== id)
+      if (notice.type === 'session/attention' && notice.sessionId !== id) {
+        if (scopeId && notice.event?.startsWith('turn/')) {
+          if (!tree.activity.has(scopeId)) tree.activity.set(scopeId, new Map())
+          tree.activity.get(scopeId).set(notice.sessionId, notice.event)
+        }
         setAttention((previous) => new Map(previous).set(notice.sessionId, notice.event))
+      }
       if ((notice.type === 'question/pending' && !notice.item) || notice.record?.fact?.type === 'turn/start')
         clear(notice.sessionId)
       if (notice.type === 'disconnected') setAttention(new Map())
     })
-  }, [id])
+  }, [id, info?.sessionScope, bridge, tree])
   useEffect(() => {
     if (withoutWorkspace) return
     let active = true,
@@ -324,13 +335,14 @@ function Workbench() {
       const full = value === 'full-access'
       const native = {
         sessionId: id,
+        theme: document.documentElement.dataset.theme,
         policy: value,
         birth: view.birth,
         selectionVersion: view.selectionVersion,
       }
       if (live) {
         const updated = await bridge.request(full ? 'approval/enable-full' : 'approval/change', {
-          ...(full && { selectionVersion: view.selectionVersion }),
+          ...(full && { selectionVersion: view.selectionVersion, theme: native.theme }),
           sessionId: id,
           birth: view.birth,
           inputId: live.inputId,
@@ -360,7 +372,21 @@ function Workbench() {
         if (scope.current !== owner || result?.cancelled) return
         if (result?.policy !== value || !result.birth || (view.birth && result.birth !== view.birth))
           throw Error('未能核對本回合的核准方式，請重新讀取。')
-        setView((prior) => (prior?.sessionId === id ? { ...prior, birth: result.birth } : prior))
+        setView((prior) =>
+          prior?.sessionId === id
+            ? {
+                ...prior,
+                birth: result.birth,
+                ...(result.hasProjectSources && { hasProjectSources: true }),
+                ...(result.proposal && { proposal: result.proposal }),
+              }
+            : prior,
+        )
+        if (!view.birth)
+          setCatalog((items) => [
+            { id, birth: result.birth, updatedAt: Date.now() },
+            ...items.filter((item) => item.id !== id),
+          ])
       } else if (view.birth) {
         await bridge.request('approval/reset', { sessionId: id, birth: view.birth, policy: value })
         if (scope.current !== owner) return
@@ -385,10 +411,10 @@ function Workbench() {
     return () => window.removeEventListener('storage', changed)
   }, [])
   const fileInput = useRef(null)
-  const videos = useVideoAttachments(bridge, id)
+  const videos = videoFor(info?.sessionScope, id)
   const recording = videos.draft
   const imageKey = info && id ? mediaKey(info, id) : null
-  const imageActivity = useImageActivity(imageKey)
+  const imageActivity = useImageActivity(imageKey, images, view && bridge)
   const imageBusy = imageActivity.pending
   const imageDraft = useImageDraft(imageKey),
     attachments = imageDraft?.items ?? []
@@ -410,7 +436,32 @@ function Workbench() {
     if (document.hasFocus()) document.querySelector('.navigation-rail [aria-current=page]')?.focus()
     setPage(null)
   }
-  const pageTitle = page === 'search' ? '搜尋會話' : page === 'projects' ? '專案與工作區' : '設定'
+  const pageTitle = page === 'search' ? '搜尋會話' : page === 'library' ? '專案' : '設定'
+  const [editProject, setProjectEditor] = useState(null)
+  function manageProjects(create = false, id) {
+    setProjectEditor(create ? 'create' : (id ?? null))
+    openPage('library')
+  }
+  function newConversation() {
+    const project = projectRows(navigation.state).find((row) =>
+      row.folders.some((f) => f.id === info?.sessionScope),
+    )
+    if (project?.primary && project.primary.id !== info?.sessionScope)
+      return navigation.compose(project.primary)
+    navDrawer.close()
+    setPanel('create')
+  }
+  navigation.compose = (folder) => {
+    navDrawer.close()
+    if (folder.id === info?.sessionScope) {
+      setPage(null)
+      setPanel('create')
+    } else void navigation.open(folder, { create: true })
+  }
+  navigation.pickConversation = (folder, sessionId, options) => {
+    if (folder.id === info?.sessionScope) chooseSession(sessionId)
+    else void navigation.open(folder, { sessionId, ...(options?.draft && { draft: true }) })
+  }
   const relationReturn = useRef(null)
   const modelRequest = useRef(0)
   const showReveal = useCallback((target) => {
@@ -522,8 +573,8 @@ function Workbench() {
   useEffect(() => {
     let active = true
     void Promise.all([
-      bridge.request('bootstrap'),
-      withoutWorkspace ? null : bridge.request('list', { withIssues: true }),
+      location.config ?? bridge.request('bootstrap'),
+      withoutWorkspace ? null : (location.history ?? bridge.request('list', { withIssues: true })),
     ])
       .then(([config, history]) => {
         if (!active) return
@@ -542,17 +593,16 @@ function Workbench() {
         setNames(labels)
         setInfo(config)
         setCatalog(sessions)
-        showReveal(config.reveal)
+        showReveal(location.reveal ?? config.reveal)
         if (!lastReveal.current)
           select(
-            config.explicitSession
-              ? config.initialSession
-              : saved(preferenceKey(config.sessionScope, 'selected'), config.initialSession),
+            location.sessionId ??
+              (config.explicitSession && (!location.history || location.firstVisit)
+                ? config.initialSession
+                : saved(preferenceKey(config.sessionScope, 'selected'), config.initialSession)),
           )
-        if (window.neo.handoff) void bridge.request('window/workspace-ready', { ok: true }).catch(() => {})
       })
       .catch((e) => {
-        if (window.neo.handoff) void bridge.request('window/workspace-ready', { ok: false }).catch(() => {})
         if (active) setIssue(e.message)
       })
     const off = bridge.onEvent((event) => {
@@ -563,7 +613,12 @@ function Workbench() {
       ) {
         const updatedAt = Date.now()
         setCatalog((previous) => [
-          { ...previous.find((s) => s.id === event.sessionId), id: event.sessionId, updatedAt },
+          {
+            ...previous.find((s) => s.id === event.sessionId),
+            id: event.sessionId,
+            updatedAt,
+            ...(event.birth && { birth: event.birth }),
+          },
           ...previous.filter((s) => s.id !== event.sessionId),
         ])
       }
@@ -676,6 +731,7 @@ function Workbench() {
       .then((data) => {
         if (scope.current !== current) return
         const first = buffer.reduce(applyNotice, initialView(data))
+        tree.questions.sync(info.sessionScope, id, first.question ?? null)
         if (
           ((data.draftReceipt?.inputId && data.draftReceipt.inputId === draftRef.current.inputId) ||
             (data.draftReceipt?.steerId && data.draftReceipt.steerId === draftRef.current.steerId) ||
@@ -694,6 +750,12 @@ function Workbench() {
         ready = true
         buffer = []
         setView(first)
+        if (data.birth)
+          setCatalog((rows) =>
+            rows.map((row) =>
+              row.id === id && row.birth !== data.birth ? { ...row, birth: data.birth } : row,
+            ),
+          )
         rememberTitle(id, data.title)
         if (relationReturn.current?.id === id) {
           setIssue(relationReturn.current.message)
@@ -745,7 +807,8 @@ function Workbench() {
     })
   const available = Boolean(
     selectedModel &&
-      (sameModel(launchSelection, selectedModel) || models?.choices.some((c) => sameModel(c, selectedModel))),
+      ((launchSelection?.profile === null && sameModel(launchSelection, selectedModel)) ||
+        models?.choices.some((c) => sameModel(c, selectedModel))),
   )
   const effortLevels =
     models?.choices.find((choice) => sameModel(choice, selectedModel))?.reasoningEfforts ?? []
@@ -787,7 +850,7 @@ function Workbench() {
           imageLimits.total
       )
         throw Error('每筆最多 10 張圖片，合計 20 MiB。')
-      const items = await inspectFiles(bridge, id, files)
+      const items = await imageActivity.inspect(id, files)
       await addToImageDraft(imageKey, items)
     })
   }
@@ -1018,7 +1081,7 @@ function Workbench() {
           choice: choiceOf(selectedModel),
           windowId: info.windowId,
         })
-      setCatalog((items) => [{ id: sessionId }, ...items])
+      setCatalog((items) => [{ id: sessionId, updatedAt: Date.now() }, ...items])
       setPanel(null)
       navDrawer.close()
       chooseSession(sessionId)
@@ -1085,6 +1148,7 @@ function Workbench() {
     toolTabs.show(key)
   }
   const [workShortcut, setWorkShortcut] = useState(null)
+  const [sandboxFocus, setSandboxFocus] = useState(null)
   function runSlash(key) {
     if (sendingLock.current || hasAttempt(draftRef.current)) return
     if (['btw', 'steer', 'queue'].includes(key)) {
@@ -1187,6 +1251,13 @@ function Workbench() {
   }, [])
   const active = view?.live,
     queued = view?.pending?.filter((i) => i.status === 'queued') ?? []
+  const requestedNew = useRef(location.create)
+  useEffect(() => {
+    if (requestedNew.current && view) {
+      requestedNew.current = false
+      setPanel('create')
+    }
+  }, [view])
   const sessions = catalog.some((item) => item.id === id) || !id ? catalog : [{ id }, ...catalog]
   const routing = resolveDelivery(draft, Boolean(active), followUp)
   const delivery = routing.hint
@@ -1315,7 +1386,9 @@ function Workbench() {
               ? '先前選擇的模型目前無法使用，請重新選擇。'
               : '選擇模型後即可送出訊息。'
           : null
-  const folderName = info?.workspace?.split(/[\\/]/).filter(Boolean).at(-1)
+  const folderName =
+    navigation.state?.folders.find((f) => f.id === info?.sessionScope)?.name ??
+    (info?.workspace?.split(/[\\/]/).filter(Boolean).at(-1) || info?.workspace)
   const header = page ? (
     <TitleBar
       bridge={chromeBridge}
@@ -1329,7 +1402,7 @@ function Workbench() {
   ) : (
     <TitleBar
       bridge={chromeBridge}
-      title={folderName ? productName + '  /  ' + folderName : productName}
+      title={productName}
       leading={
         <button
           className="neo-icon"
@@ -1428,10 +1501,7 @@ function Workbench() {
         onHomePointerEnter={navDrawer.enterHome}
         onHomePointerLeave={navDrawer.leave}
         canCreate={Boolean(info) && !creating && !offline}
-        onCreate={() => {
-          navDrawer.close()
-          setPanel('create')
-        }}
+        onCreate={newConversation}
       />
       {header}
       {navDrawer.narrow && navDrawer.temporary && (
@@ -1458,14 +1528,12 @@ function Workbench() {
           label={(value) => titleFor(names, value)}
           choose={chooseSession}
           close={navDrawer.close}
-          create={() => {
-            navDrawer.close()
-            setPanel('create')
-          }}
+          create={newConversation}
+          manage={manageProjects}
           disabled={creating || !info || offline}
           sort={sort}
           needsApproval={needsApproval}
-          attention={attention}
+          attention={new Map([...(tree.activity.get(info?.sessionScope) ?? []), ...attention])}
           unavailableSessions={unavailableSessions}
         />
       </div>
@@ -1481,8 +1549,19 @@ function Workbench() {
           )}
           {page && (
             <main className="neo-navigation-page" aria-label={pageTitle}>
-              {page === 'search' && info ? (
-                <ConversationSearch bridge={bridge} info={info} navigation={navigation} close={closePage} />
+              {page === 'library' ? (
+                <ProjectLibrary
+                  nav={navigation}
+                  initial={editProject}
+                  opened={() => setProjectEditor(null)}
+                />
+              ) : page === 'search' && desktop ? (
+                <ConversationSearch
+                  bridge={bridge}
+                  info={desktop}
+                  navigation={navigation}
+                  close={closePage}
+                />
               ) : desktop ? (
                 <WorkbenchSettings
                   showDiagnostics={withoutWorkspace ? undefined : showDiagnostics}
@@ -1526,17 +1605,6 @@ function Workbench() {
                     save('neo-session-order', value)
                     setSort(value)
                   }}
-                  setMode={setMode}
-                  modeBusy={modeBusy || offline}
-                  approval={
-                    <ApprovalSelect
-                      fullAccess={fullAccessAvailable}
-                      key={id}
-                      value={approvalPolicy}
-                      choose={chooseApproval}
-                      disabled={!view || offline || applyingPolicy || sending}
-                    />
-                  }
                 />
               ) : (
                 <p role="status">{issue || '正在讀取工作區…'}</p>
@@ -1550,6 +1618,9 @@ function Workbench() {
             <main className={'neo-conversation' + (emptyChat ? ' neo-empty-chat' : '')}>
               {view && !emptyChat && (
                 <header className="neo-thread-heading">
+                  <span className="neo-session-folder" title={info.workspace}>
+                    {folderName}
+                  </span>
                   <h1 title={titleFor(names, id)}>
                     <button
                       type="button"
@@ -1624,7 +1695,7 @@ function Workbench() {
                 ) : withoutWorkspace ? (
                   <h1 className="neo-empty-title">新對話</h1>
                 ) : emptyChat ? (
-                  <h1 className="neo-empty-title">在 {info.workspace.split(/[\\/]/).at(-1)} 開始對話</h1>
+                  <h1 className="neo-empty-title">在 {folderName} 開始對話</h1>
                 ) : view ? (
                   <AttachmentTimeline
                     approval={view.approval}
@@ -1965,6 +2036,9 @@ function Workbench() {
                   {view?.question && (
                     <QuestionCard
                       key={view.question.token}
+                      drafts={tree.questions}
+                      sessionScope={info.sessionScope}
+                      sessionId={id}
                       item={view.question}
                       touch={(token) => bridge.request('question/touch', { sessionId: id, token })}
                       reply={(token, response) =>
@@ -2038,6 +2112,7 @@ function Workbench() {
                           compact
                           value={approvalPolicy}
                           choose={chooseApproval}
+                          manage={() => setPanel('permissions')}
                           disabled={!view || offline || applyingPolicy || sending}
                         />
                       </>
@@ -2154,6 +2229,7 @@ function Workbench() {
                 }}
                 approvalPolicy={approvalPolicy}
                 workShortcut={workShortcut}
+                sandboxFocus={sandboxFocus === diagnosticScope ? () => setSandboxFocus(null) : null}
                 manageServices={openPage}
                 modelChoice={selectedModel}
                 sessionScope={info.sessionScope}
@@ -2204,6 +2280,21 @@ function Workbench() {
           </div>
         </div>
       </TurnReviews>
+      {panel === 'permissions' && view && (
+        <ConversationPermissions
+          key={id}
+          bridge={bridge}
+          info={info}
+          view={view}
+          setMode={setMode}
+          modeBusy={modeBusy || offline || sending}
+          close={closeModelPicker}
+          openSandbox={() => {
+            setSandboxFocus(diagnosticScope)
+            showTool('jobs')
+          }}
+        />
+      )}
       {panel === 'tools' && view && menuAnchor.current && (
         <ToolMenu
           hasMcp={
@@ -2310,4 +2401,43 @@ function Workbench() {
 
 initializeAppearance()
 initializeLanguage()
-createRoot(document.getElementById('root')).render(<Workbench />)
+function Desktop() {
+  const [images] = useState(createImageActivity)
+  const videoFor = useVideoLibrary(window.neo.media)
+  const [location, setLocation] = useState(null)
+  const [failure, report] = useState('')
+  const drafts = useMemo(() => composerDrafts(localStorage), [])
+  const tree = useMemo(
+    () => ({
+      expanded: new Set(),
+      collapsed: new Set(),
+      activity: new Map(),
+      waiting: new Map(),
+      drafts,
+      dates: new Map(),
+      questions: createQuestionDrafts(),
+    }),
+    [drafts],
+  )
+  useEffect(() => {
+    const off = window.neo.onWorkspace(setLocation)
+    window.neo.request('window/location').then(
+      (value) => setLocation((previous) => previous ?? value),
+      (e) => report(e.message),
+    )
+    return off
+  }, [])
+  return location ? (
+    <Workbench
+      key={location.visit}
+      location={location}
+      drafts={drafts}
+      tree={tree}
+      videoFor={videoFor}
+      images={images}
+    />
+  ) : failure ? (
+    <p role="alert">{failure}</p>
+  ) : null
+}
+createRoot(document.getElementById('root')).render(<Desktop />)

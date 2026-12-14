@@ -57,112 +57,140 @@ async function sample(media, call, signal) {
   return out
 }
 
-// The file stays in this window, scoped to a single input. No file paths or
-// external URLs are accepted by the reader. Unmounting a session view alone
-// must not interrupt the active conversation in another tab.
+// Desktop owns the files. A workbench can unmount while its host is reading
+// a bound input or its next draft is still decoding.
+export function useVideoLibrary(bridge) {
+  return useWindowVideos(bridge, true)
+}
+
+// A single-workspace port already scopes its events and requests.
 export function useVideoAttachments(bridge, sessionId) {
+  const getAttachments = useWindowVideos(bridge, false)
+  return getAttachments(undefined, sessionId)
+}
+
+const inputKey = (workspaceScope, sessionId, id) => JSON.stringify([workspaceScope, sessionId, id])
+
+function useWindowVideos(bridge, scoped) {
   const drafts = useRef(new Map()),
     leases = useRef(new Map())
   const [, draw] = useState(0)
   const refresh = () => draw((n) => n + 1)
-  function discard(owner) {
-    const prior = drafts.current.get(owner)
-    drafts.current.delete(owner)
-    if (prior && !leases.current.has(prior.id)) prior.controller.abort()
-    refresh()
+  const hasTarget = (workspaceScope, sessionId) =>
+    !!sessionId && (!scoped || (typeof workspaceScope === 'string' && !!workspaceScope))
+
+  function release(key) {
+    const lease = leases.current.get(key)
+    if (!lease) return
+    leases.current.delete(key)
+    for (const active of lease.reads.values()) active.abort()
+    if (lease.item !== drafts.current.get(lease.owner)) lease.item.controller.abort()
   }
-  function select(file) {
-    const id = crypto.randomUUID(),
-      controller = new AbortController()
-    discard(sessionId)
-    const item = { id, name: file.name, controller, sessionId }
-    drafts.current.set(sessionId, item)
-    refresh()
-    void openChromiumVideo(file, elements, controller.signal).then(
-      (media) => {
-        if (drafts.current.get(sessionId) !== item) {
-          media.close()
-          return
-        }
-        item.media = media
-        refresh()
-      },
-      () => {
-        if (drafts.current.get(sessionId) !== item) return
-        item.error = '這個影片無法在本機解碼。請檢查檔案格式。'
-        refresh()
-      },
-    )
-  }
-  function bind(id) {
-    const draft = drafts.current.get(sessionId)
-    if (!draft?.media || id !== draft.id || leases.current.has(id)) throw Error('請重新選取影片。')
-    leases.current.set(id, draft)
-  }
-  function release(id) {
-    const clip = leases.current.get(id)
-    leases.current.delete(id)
-    if (clip && clip !== drafts.current.get(clip.sessionId)) clip.controller.abort()
-  }
+
   useEffect(() => {
-    const inflight = new Map()
     const onNotice = async (evt) => {
-      const fact = evt.record?.fact
-      const inputId = evt.inputId ?? fact?.inputId
-      if (!inputId?.startsWith('video:')) return
+      const { sessionId, token, call } = evt
+      const workspaceScope = scoped ? evt.workspaceScope : undefined
+      const fact = evt.type === 'committed' ? evt.record?.fact : undefined
+      const inputId = fact?.inputId ?? evt.inputId
+      if (!inputId?.startsWith('video:') || !hasTarget(workspaceScope, sessionId)) return
       const id = inputId.slice(6),
-        item = leases.current.get(id)
+        key = inputKey(workspaceScope, sessionId, id),
+        lease = leases.current.get(key)
       if (evt.type === 'video/read') {
-        const { sessionId, token, call } = evt
-        const active = new AbortController()
-        inflight.set(token, active)
+        if (!token || lease?.reads.has(token)) return
         let data = null
-        try {
-          if (item && item.sessionId === sessionId && call.videoId === id) {
-            data = await sample(item.media, call, AbortSignal.any([active.signal, item.controller.signal]))
+        if (lease && call?.videoId === id) {
+          const active = new AbortController()
+          lease.reads.set(token, active)
+          try {
+            data = await sample(lease.item.media, call, active.signal)
+          } catch {
+            /* a missing segment is reported as unavailable, never replaced by another source */
+          } finally {
+            lease.reads.delete(token)
           }
-        } catch {
-          /* a missing segment is reported as unavailable, never replaced by another source */
-        } finally {
-          inflight.delete(token)
+          if (active.signal.aborted) return
         }
-        if (!active.signal.aborted)
-          await bridge.request('video/return', { sessionId, inputId, token, data }).catch(() => {})
+        await bridge.request('video/return', {
+          ...(scoped && { workspaceScope }),
+          sessionId,
+          inputId,
+          token,
+          data,
+        })
         return
       }
-      if (!item || evt.sessionId !== item.sessionId) return
-      if (evt.type === 'video/release') inflight.get(evt.token)?.abort()
-      if (
-        evt.type === 'committed' &&
-        fact?.type === 'input/admitted' &&
-        drafts.current.get(evt.sessionId) === item
-      ) {
-        drafts.current.delete(evt.sessionId)
+      if (!lease) return
+      if (evt.type === 'video/release') {
+        lease.reads.get(token)?.abort()
+        return
+      }
+      const done = [
+        'turn/end',
+        'turn/failed',
+        'turn/stopped',
+        'turn/interrupted',
+        'input/cancelled',
+      ].includes(fact?.type)
+      if ((done || fact?.type === 'input/admitted') && drafts.current.get(lease.owner) === lease.item) {
+        drafts.current.delete(lease.owner)
         refresh()
       }
-      if (
-        ['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted', 'input/cancelled'].includes(
-          fact?.type,
-        )
-      ) {
-        if (drafts.current.get(evt.sessionId) === item) drafts.current.delete(evt.sessionId)
-        release(id)
-        refresh()
-      }
+      if (done) release(key)
     }
-    const stop = bridge.onEvent((e) => {
-      void onNotice(e).catch(() => {})
+    const stop = bridge.onEvent((event) => {
+      void onNotice(event).catch(() => {})
     })
     return () => {
       stop()
-      for (const v of inflight.values()) v.abort()
-      for (const m of [leases.current, drafts.current]) {
-        for (const item of m.values()) item.controller.abort()
-        m.clear()
-      }
+      for (const key of leases.current.keys()) release(key)
+      for (const item of drafts.current.values()) item.controller.abort()
+      drafts.current.clear()
     }
-  }, [bridge])
-  return { draft: drafts.current.get(sessionId), select, clear: () => discard(sessionId), bind, release }
+  }, [bridge, scoped])
+
+  return function getAttachments(workspaceScope, sessionId) {
+    const owner = JSON.stringify([workspaceScope, sessionId])
+    const key = (id) => inputKey(workspaceScope, sessionId, id)
+    function clear() {
+      const prior = drafts.current.get(owner)
+      if (!prior) return
+      drafts.current.delete(owner)
+      if (leases.current.get(key(prior.id))?.item !== prior) prior.controller.abort()
+      refresh()
+    }
+    function select(file) {
+      if (!hasTarget(workspaceScope, sessionId)) return
+      const id = crypto.randomUUID(),
+        controller = new AbortController()
+      clear()
+      const item = { id, name: file.name, controller, sessionId }
+      drafts.current.set(owner, item)
+      refresh()
+      void openChromiumVideo(file, elements, controller.signal).then(
+        (media) => {
+          if (drafts.current.get(owner) !== item) {
+            media.close()
+            return
+          }
+          item.media = media
+          refresh()
+        },
+        () => {
+          if (drafts.current.get(owner) !== item) return
+          item.error = '這個影片無法在本機解碼。請檢查檔案格式。'
+          refresh()
+        },
+      )
+    }
+    function bind(id) {
+      const draft = drafts.current.get(owner)
+      if (!draft?.media || id !== draft.id || leases.current.has(key(id))) throw Error('請重新選取影片。')
+      leases.current.set(key(id), { owner, item: draft, reads: new Map() })
+    }
+    return { draft: drafts.current.get(owner), select, clear, bind, release: (id) => release(key(id)) }
+  }
 }
 export function VideoAttachment({ item, disabled, remove, modelName }) {
   if (!item) return null

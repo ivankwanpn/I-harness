@@ -100,7 +100,7 @@ export function removeFromImageDraft(key, ids) {
 export function imagePayload(file, ref) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.onerror = () => reject(Error('無法讀取圖片原檔。'))
+    reader.onabort = reader.onerror = () => reject(Error('無法讀取圖片原檔。'))
     reader.onload = () => {
       const data = reader.result
       const comma = typeof data === 'string' ? data.indexOf(',') : -1

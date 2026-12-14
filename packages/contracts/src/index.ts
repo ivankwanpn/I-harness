@@ -22,6 +22,8 @@ export interface ToolDefinition {
 }
 
 export interface ToolContext {
+  /** Whether this input may use live-only tools. Descriptive only. The core enforces admission. */
+  readonly liveAdmission?: boolean
   readonly sessionId: string
   readonly inputId: string
   readonly start: number

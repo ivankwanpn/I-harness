@@ -305,7 +305,16 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
     for (const file of renderer.assets) await copyFile(path.join(renderer.out, file), path.join(ui, file))
     for (const file of ['fork-client.cjs', 'diagnostics-main.cjs'])
       await copyFile(path.join(renderer.out, file), path.join(ui, file))
-    for (const file of ['main.cjs', 'preload.cjs', 'manual-browser.cjs', 'setup-language.cjs'])
+    for (const file of [
+      'main.cjs',
+      'preload.cjs',
+      'manual-browser.cjs',
+      'setup-language.cjs',
+      'workspace-router.cjs',
+      'access-dialog.cjs',
+      'access-preload.cjs',
+      'access-dialog.html',
+    ])
       await copyFile(path.join(app, 'src', file), path.join(src, file))
     // node-pty's ConPTY helper and its worker resolve next to the original JS module.
     const ptyRoot = path.dirname(appRequire.resolve('node-pty/package.json'))
@@ -377,7 +386,14 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
     await writeFile(
       path.join(application, 'package.json'),
       JSON.stringify(
-        { name: 'ih-neo', version, productName: 'I-Harness', private: true, type: 'module', main: 'src/main.cjs' },
+        {
+          name: 'ih-neo',
+          version,
+          productName: 'I-Harness',
+          private: true,
+          type: 'module',
+          main: 'src/main.cjs',
+        },
         null,
         2,
       ) + '\n',

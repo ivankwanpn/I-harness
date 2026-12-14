@@ -1,6 +1,7 @@
 import { ui } from './ui-language.mjs'
 import React, { useEffect, useRef, useState } from 'react'
 import { CatalogPicker } from './CatalogPicker.jsx'
+import { ModelEditor } from './ModelEditor.jsx'
 import {
   Cable,
   ChevronDown,
@@ -22,11 +23,13 @@ const labels = {
   gemini: 'Google Gemini',
   bedrock: 'Amazon Bedrock',
 }
-function ModelList({ row, busy, change }) {
+function ModelList({ bridge, row, busy, change, editing, edit }) {
   const [expanded, expand] = useState(false)
   const [draft, update] = useState('')
+  const locked = busy || editing !== null
   async function add(e) {
     e.preventDefault()
+    if (locked) return
     const models = readModels(draft)
     if (models.length && (await change('models', { models }, row))) {
       update('')
@@ -43,7 +46,7 @@ function ModelList({ row, busy, change }) {
           <button
             type="button"
             className="neo-pref-link"
-            disabled={busy}
+            disabled={locked}
             aria-expanded={expanded}
             onClick={() => expand((v) => !v)}
           >
@@ -95,21 +98,50 @@ function ModelList({ row, busy, change }) {
                   </small>
                 )}
               </span>
-              {row.defaultModel === m.id ? (
-                <span className="neo-pref-tag">
-                  <Check size={13} />
-                  預設模型
-                </span>
-              ) : (
-                !row.readOnlyReason && (
+              <div className="neo-model-actions">
+                {!row.subscription && !row.readOnlyReason && row.renameWritable && (
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => change('default', { model: m.id }, row)}
+                    disabled={locked}
+                    aria-label={'編輯模型 ' + m.id}
+                    aria-expanded={editing === m.id}
+                    onClick={() => {
+                      expand(false)
+                      edit(m.id)
+                    }}
                   >
-                    設為預設
+                    <Pencil size={13} />
+                    編輯
                   </button>
-                )
+                )}
+                {row.defaultModel === m.id ? (
+                  <span className="neo-pref-tag">
+                    <Check size={13} />
+                    預設模型
+                  </span>
+                ) : (
+                  !row.readOnlyReason && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => change('default', { model: m.id }, row)}
+                    >
+                      設為預設
+                    </button>
+                  )
+                )}
+              </div>
+              {editing === m.id && (
+                <ModelEditor
+                  key={m.id}
+                  bridge={bridge}
+                  row={row}
+                  model={m}
+                  protocols={labels}
+                  busy={busy}
+                  change={change}
+                  close={() => edit(null)}
+                />
               )}
             </li>
           ))}
@@ -133,39 +165,43 @@ function ProviderDetails({ row, busy, change, bridge }) {
   const [manage, show] = useState(false),
     [rename, edit] = useState(false),
     [name, update] = useState(row.name)
+  const [editing, editModel] = useState(null)
+  const locked = busy || editing !== null
   const input = useRef(null)
   const canEnterKey = !row.readOnlyReason && !row.credentialIssue && row.credentialWritable !== false
   async function store(e) {
     e.preventDefault()
+    if (locked) return
     const field = input.current
     const value = field.value
-    if (!value.trim() || busy) return
+    if (!value.trim()) return
     field.value = ''
     if (await change('credential', { value }, row)) show(false)
   }
   async function label(e) {
     e.preventDefault()
+    if (locked) return
     if (await change('rename', { name: name.trim() }, row)) edit(false)
   }
   return (
     <div className="neo-provider-settings">
       {!row.readOnlyReason && !row.credentialIssue && !row.subscription && row.protocol && (
-        <CatalogPicker bridge={bridge} row={row} busy={busy} change={change} />
+        <CatalogPicker bridge={bridge} row={row} busy={locked} change={change} />
       )}
-      <ModelList row={row} busy={busy} change={change} />
+      <ModelList bridge={bridge} row={row} busy={busy} change={change} editing={editing} edit={editModel} />
       <div className="neo-provider-controls">
         <small>
           連線 ID　<code>{row.id}</code>
         </small>
         <div>
           {!row.readOnlyReason && row.renameWritable && (
-            <button type="button" disabled={busy} onClick={() => edit((v) => !v)} aria-expanded={rename}>
+            <button type="button" disabled={locked} onClick={() => edit((v) => !v)} aria-expanded={rename}>
               <Pencil size={14} />
               重新命名
             </button>
           )}
           {canEnterKey && row.credential && (
-            <button type="button" disabled={busy} onClick={() => show((v) => !v)} aria-expanded={manage}>
+            <button type="button" disabled={locked} onClick={() => show((v) => !v)} aria-expanded={manage}>
               <KeyRound size={14} />
               管理金鑰
             </button>
@@ -181,7 +217,7 @@ function ProviderDetails({ row, busy, change, bridge }) {
               maxLength={128}
               value={name}
               required
-              disabled={busy}
+              disabled={locked}
               onChange={(e) => update(e.target.value)}
             />
           </label>
@@ -196,7 +232,10 @@ function ProviderDetails({ row, busy, change, bridge }) {
             >
               取消
             </button>
-            <button className="neo-pref-primary" disabled={busy || !name.trim() || name.trim() === row.name}>
+            <button
+              className="neo-pref-primary"
+              disabled={locked || !name.trim() || name.trim() === row.name}
+            >
               儲存名稱
             </button>
           </div>
@@ -215,14 +254,14 @@ function ProviderDetails({ row, busy, change, bridge }) {
               ref={input}
               type="password"
               name="newApiKey"
-              disabled={busy}
+              disabled={locked}
               maxLength={16384}
               autoComplete="new-password"
               required
               placeholder={row.credential ? '輸入新金鑰以取代原設定' : '輸入這條連線的金鑰'}
             />
           </label>
-          <button type="submit" disabled={busy}>
+          <button type="submit" disabled={locked}>
             儲存金鑰
           </button>
           <small>已儲存的金鑰不會回傳到設定頁。更換端點時請建立新連線。</small>

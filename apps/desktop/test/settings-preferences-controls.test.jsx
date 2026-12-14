@@ -3,7 +3,9 @@ import React, { act, useState } from 'react'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import desktop from '../package.json'
 import { AutomationSettings } from '../src/AutomationSettings.jsx'
-import { AboutSettings, ProjectSettings } from '../src/PreferenceSections.jsx'
+import { ConversationPermissions } from '../src/ConversationPermissions.jsx'
+import { AboutSettings } from '../src/PreferenceSections.jsx'
+import { ProjectLibrary } from '../src/ProjectLibrary.jsx'
 import { ApprovalSelect } from '../src/ToolApproval.jsx'
 import { WorkbenchSettings } from '../src/WorkbenchSettings.jsx'
 import { ScriptGrants } from '../src/ScriptGrants.jsx'
@@ -167,76 +169,125 @@ it('restores all three appearance choices after switching pages with the narrow 
   }
 })
 
-it('renames only the chosen project and rejects blank names', async () => {
+async function editProject(title) {
+  await click('更多選項 ' + title)
+  await click('編輯專案')
+  const dialog = find('dialog[open]')
+  expect(dialog.querySelector('h2').textContent).toBe('編輯專案')
+  const name = dialog.querySelector('form input')
+  expect(name.value).toBe(title)
+  return name
+}
+
+it('edits only the chosen project, rejecting blanks without adopting the open workspace', async () => {
   const edit = vi.fn()
+  const saveProject = vi.fn()
   const state = {
+    revision: 'r1',
     folders: [{ id: info.sessionScope, project: 'one', path: info.workspace }],
     projects: [
       { id: 'one', name: '甲' },
       { id: 'two', name: '乙' },
     ],
   }
-  await render(<ProjectSettings info={info} nav={{ state, edit }} />)
-  await click('重新命名專案 乙')
-  const name = find('form input')
-  expect(name.value).toBe('乙')
+  await render(<ProjectLibrary nav={{ state, edit, saveProject }} />)
+  expect(find('h1').textContent).toBe('專案')
+  const name = await editProject('乙')
+  expect(find('dialog [aria-label^="移除資料夾 "]')).toBeNull()
   await change(name, '   ')
-  expect(button('儲存').disabled).toBe(true)
+  expect(button('儲存變更').disabled).toBe(true)
+  await act(async () => name.form.requestSubmit())
+  expect(saveProject).not.toHaveBeenCalled()
   expect(edit).not.toHaveBeenCalled()
   await change(name, ' 新名稱 ')
-  await click('儲存')
-  expect(edit.mock.calls).toStrictEqual([[{ action: 'rename', project: 'two', name: '新名稱' }]])
-  expect(find('form')).toBeNull()
-  expect(named('所屬專案').value).toBe('one')
+  await click('儲存變更')
+  expect(saveProject.mock.calls).toStrictEqual([
+    [
+      expect.stringMatching(/\S/),
+      { project: 'two', name: '新名稱', folderIds: [], primaryFolderId: null, revision: 'r1' },
+    ],
+  ])
+  expect(find('dialog')).toBeNull()
+  await editProject('甲')
+  expect(named('移除資料夾 fixture').title).toBe(info.workspace)
+  await click('取消')
+  expect(saveProject).toHaveBeenCalledOnce()
+  expect(edit).not.toHaveBeenCalled()
 })
 
-it('blocks a stale rename after another window updates the same project', async () => {
+it('blocks a stale edit until the updated project is reopened and confirmed', async () => {
   const edit = vi.fn()
+  const saveProject = vi.fn()
+  const discard = vi.fn()
   const show = (revision, name) => {
     const folders = [{ id: info.sessionScope, path: info.workspace, project: 'one' }]
     const state = { revision, folders, projects: [{ id: 'one', name }] }
-    return render(<ProjectSettings info={info} nav={{ state, edit }} />)
+    return render(<ProjectLibrary nav={{ state, edit, saveProject, discard }} />)
   }
   await show(3, '原名')
-  await click('重新命名專案 原名')
-  await change(find('form input'), '本機草稿')
+  const name = await editProject('原名')
+  await change(name, '本機草稿')
+  expect(button('儲存變更').disabled).toBe(false)
   await show(4, '其他視窗的新名稱')
-  await click('儲存')
+  expect(button('儲存變更').disabled).toBe(true)
+  await act(async () => name.form.requestSubmit())
+  expect(saveProject).not.toHaveBeenCalled()
   expect(edit).not.toHaveBeenCalled()
-  expect(find('[role="alert"]').textContent).toContain('其他視窗')
-  expect(find('form input').value).toBe('本機草稿')
+  expect(find('dialog [role="alert"]').textContent).toContain('專案清單已更新，請重新開啟編輯')
+  expect(find('dialog form input').value).toBe('本機草稿')
   await click('取消')
-  await click('重新命名專案 其他視窗的新名稱')
-  expect(find('form input').value).toBe('其他視窗的新名稱')
-  await change(find('form input'), '重新確認的名稱')
-  await click('儲存')
-  expect(edit.mock.calls).toStrictEqual([[{ action: 'rename', project: 'one', name: '重新確認的名稱' }]])
+  expect(discard).toHaveBeenCalledOnce()
+  const fresh = await editProject('其他視窗的新名稱')
+  expect(find('dialog [role="alert"]')).toBeNull()
+  await change(fresh, '重新確認的名稱')
+  await click('儲存變更')
+  expect(saveProject.mock.calls).toStrictEqual([
+    [
+      expect.stringMatching(/\S/),
+      {
+        project: 'one',
+        name: '重新確認的名稱',
+        folderIds: [info.sessionScope],
+        primaryFolderId: info.sessionScope,
+        revision: 4,
+      },
+    ],
+  ])
+  expect(saveProject.mock.calls[0][0]).not.toBe(discard.mock.calls[0][0])
+  expect(edit).not.toHaveBeenCalled()
+  expect(find('dialog')).toBeNull()
 })
 
-it('keeps the current approval policy while opening the page and moving menu focus', async () => {
+async function openApprovalMenu() {
   const choose = vi.fn()
-  const runtime=vi.fn(()=>({configured:false,source:null,revision:0}))
-  const bridge = bridgeFor({
-    'tests/runtime': runtime,
-    'settings/reviewer': () => ({ revision: 0, reviewer: null }),
-    models: () => ({ choices: [] }),
-    'approval/grants': () => [],
-  })
-  await render(
-    <WorkbenchSettings
-      section="access"
-      info={info}
-      view={view}
-      bridge={bridge}
-      approval={<ApprovalSelect value="ask-all" choose={choose} />}
-    />,
-  )
+  const runtime = vi.fn(() => ({ configured: false, source: null, revision: 0 }))
+  const grants = vi.fn(() => [])
+  const bridge = bridgeFor({ 'tests/runtime': runtime, 'approval/grants': grants })
+  function Composer() {
+    const [open, setOpen] = useState(false)
+    return (
+      <>
+        <ApprovalSelect compact value="ask-all" choose={choose} manage={() => setOpen(true)} />
+        {open && (
+          <ConversationPermissions bridge={bridge} info={info} view={view} close={() => setOpen(false)} />
+        )}
+      </>
+    )
+  }
+  await render(<Composer />)
   const trigger = named('核準模式 · 要求核准')
-  expect(runtime.mock.calls).toEqual([[{sessionId:view.sessionId}]])
-  trigger.getBoundingClientRect = () => new window.DOMRect(16, 16, 180, 30)
+  trigger.getBoundingClientRect = () => new window.DOMRect(16, 500, 180, 30)
   window.HTMLElement.prototype.scrollIntoView = () => {}
   await click(trigger.ariaLabel)
   expect(document.activeElement).toBe(named('要求核准'))
+  expect(find('dialog')).toBeNull()
+  expect(runtime).not.toHaveBeenCalled()
+  expect(grants).not.toHaveBeenCalled()
+  return { trigger, choose, runtime, grants }
+}
+
+it('keeps the current approval policy until a mode is chosen beside the composer', async () => {
+  const { choose, runtime, grants } = await openApprovalMenu()
   await key(document.activeElement, 'Home')
   expect(document.activeElement).toBe(named('寫入或執行前詢問'))
   expect(named('要求核准').ariaChecked).toBe('true')
@@ -244,20 +295,110 @@ it('keeps the current approval policy while opening the page and moving menu foc
   expect(choose).not.toHaveBeenCalled()
   await click('寫入或執行前詢問')
   expect(choose.mock.calls).toEqual([['ask-changes']])
+  expect(runtime).not.toHaveBeenCalled()
+  expect(grants).not.toHaveBeenCalled()
+})
+
+it('skips unavailable full access when moving between approval modes and conversation permissions', async () => {
+  const { choose } = await openApprovalMenu()
+  await key(document.activeElement, 'ArrowDown')
+  expect(document.activeElement).toBe(named('代我核准'))
+  expect(named('完整存取權').disabled).toBe(true)
+  await key(document.activeElement, 'ArrowDown')
+  expect(document.activeElement.ariaLabel).toBe('依已授權範圍執行')
+  expect(document.activeElement.disabled).toBe(false)
+  await key(document.activeElement, 'ArrowDown')
+  expect(document.activeElement).toBe(button('會話權限'))
+  expect(named('要求核准').ariaChecked).toBe('true')
+  expect(choose).not.toHaveBeenCalled()
+})
+
+it('opens conversation permissions from the composer menu without changing the selected mode', async () => {
+  const { trigger, choose, runtime, grants } = await openApprovalMenu()
+  await key(document.activeElement, 'End')
+  expect(document.activeElement).toBe(button('會話權限'))
+  expect(button('會話權限').getAttribute('role')).toBe('menuitem')
+  await click('會話權限')
+  expect(find('[role="menu"]')).toBeNull()
+  expect(find('dialog[open] h2').textContent).toBe('會話權限')
+  expect(runtime.mock.calls).toStrictEqual([[{ sessionId: view.sessionId }]])
+  expect(grants.mock.calls).toStrictEqual([[{ sessionId: view.sessionId }]])
+  await click('關閉')
+  expect(find('dialog')).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  expect(choose).not.toHaveBeenCalled()
 })
 
 const choice = { profile: 'first', model: 'example' }
 const replacement = { ...choice, profile: 'second' }
 
+async function openGeneral(handlers) {
+  const bridge = bridgeFor({
+    'settings/question-wait': () => ({ revision: 1, idleMinutes: 5 }),
+    'settings/role-models': () => ({ revision: 2, shared: null, byRole: {} }),
+    ...handlers,
+  })
+  await render(<WorkbenchSettings section="general" info={info} bridge={bridge} />)
+  return bridge
+}
+
+it('keeps the review model between role preferences and drafts with its own selection and revision', async () => {
+  const role = { profile: 'team', model: 'role-model' }
+  const models = vi.fn(() => ({ choices: [role, choice] }))
+  const read = vi.fn(() => ({ revision: 7, reviewer: null }))
+  const save = vi.fn(({ revision, selection }) => ({
+    revision: revision + 1,
+    reviewer: selection && { selection },
+  }))
+  await openGeneral({
+    models,
+    'settings/role-models': () => ({ revision: 3, byRole: { reviewer: role } }),
+    'settings/reviewer': read,
+    'settings/save-reviewer': save,
+  })
+  const groups = [...find('[data-settings-page="general"]').querySelectorAll(':scope > .neo-pref-group')]
+  expect(groups.map((group) => group.querySelector('h4').textContent)).toEqual([
+    '對話',
+    '問題卡',
+    '背景工作',
+    '子代理的模型偏好',
+    '代審模型',
+    '草稿',
+  ])
+  const [roles, reviewer] = groups.slice(3, 5)
+  const roleModel = () =>
+    roles.querySelector('[aria-label="獨立複核"] [aria-label^="工作模型"]').textContent.trim()
+  expect(roleModel()).toBe('role-model')
+  expect(reviewer.contains(button('工作模型 · 選擇模型'))).toBe(true)
+  expect(reviewer.contains(button('儲存代審模型'))).toBe(true)
+  expect(button('儲存代審模型').disabled).toBe(true)
+  expect(read).toHaveBeenCalledOnce()
+  expect(models.mock.calls).toStrictEqual([[{ refresh: false }]])
+  await click('工作模型 · 選擇模型')
+  await click('example · first')
+  expect(save).not.toHaveBeenCalled()
+  expect(reviewer.textContent).toContain('尚未儲存')
+  await click('儲存代審模型')
+  expect(save.mock.calls).toStrictEqual([[{ revision: 7, selection: choice }]])
+  expect(roleModel()).toBe('role-model')
+  await click('取消代審模型')
+  expect(save.mock.calls).toStrictEqual([
+    [{ revision: 7, selection: choice }],
+    [{ revision: 8, selection: null }],
+  ])
+  expect(button('儲存代審模型').disabled).toBe(true)
+  expect(button('取消代審模型')).toBeUndefined()
+  expect(roleModel()).toBe('role-model')
+})
+
 it('keeps an unsaved reviewer across model refreshes without falling back to another profile', async () => {
   let choices = [choice, replacement]
   const save = vi.fn(({ selection }) => ({ revision: 5, reviewer: { selection } }))
-  const bridge = bridgeFor({
+  const bridge = await openGeneral({
     'settings/reviewer': () => ({ revision: 4, reviewer: { selection: choice } }),
     'settings/save-reviewer': save,
     models: () => ({ choices, preferred: choice }),
   })
-  await render(<WorkbenchSettings section="access" info={info} bridge={bridge} />)
   await click('工作模型 · example')
   await click('example · second')
   await bridge.emit('models/changed')
@@ -431,12 +572,11 @@ it('retains a failed reviewer save across a model event until the user explicitl
   const save = vi.fn(async () => {
     throw Error('代審設定已由其他視窗變更')
   })
-  const bridge = bridgeFor({
+  const bridge = await openGeneral({
     'settings/reviewer': () => ({ revision: 4, reviewer: { selection: choice } }),
     'settings/save-reviewer': save,
     models: () => ({ choices: [choice, replacement], preferred: choice }),
   })
-  await render(<WorkbenchSettings section="access" info={info} bridge={bridge} />)
   await click('工作模型 · example')
   await click('example · second')
   await click('儲存代審模型')
@@ -460,24 +600,32 @@ it('holds schedule fields steady until the creation result returns', async () =>
   expect(find('form')).toBeNull()
 })
 
-it('does not revert the selected reviewer when a catalog read finishes after a save', async () => {
-  const pending = Promise.withResolvers(),
-    catalog = Promise.withResolvers()
-  let slow = false
+it('does not revert the reviewer when catalog and reviewer reads finish after a save', async () => {
+  const pending = Promise.withResolvers()
+  const catalog = Promise.withResolvers()
+  const stale = Promise.withResolvers()
   const choices = [choice, replacement]
-  const bridge = bridgeFor({
-    'settings/reviewer': () => ({ revision: 1, reviewer: { selection: choice } }),
+  const original = { revision: 1, reviewer: { selection: choice } }
+  const read = vi.fn().mockResolvedValueOnce(original).mockReturnValueOnce(stale.promise)
+  const models = vi
+    .fn()
+    .mockResolvedValueOnce({ choices, preferred: choice })
+    .mockReturnValueOnce(catalog.promise)
+  const bridge = await openGeneral({
+    'settings/reviewer': read,
     'settings/save-reviewer': () => pending.promise,
-    models: () => (slow ? catalog.promise : { choices, preferred: choice }),
+    models,
   })
-  await render(<WorkbenchSettings section="access" info={info} bridge={bridge} />)
   await click('工作模型 · example')
   await click('example · second')
   await click('儲存代審模型')
-  slow = true
+  expect(button('儲存代審模型').disabled).toBe(true)
   await bridge.emit('models/changed')
+  expect(read).toHaveBeenCalledTimes(2)
+  expect(models.mock.calls).toStrictEqual([[{ refresh: false }], [{ refresh: true }]])
   await act(async () => pending.resolve({ revision: 2, reviewer: { selection: replacement } }))
   await act(async () => catalog.resolve({ choices, preferred: choice }))
+  await act(async () => stale.resolve(original))
   await click('工作模型 · example')
   expect(button('example · second').ariaPressed).toBe('true')
 })

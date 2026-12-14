@@ -107,7 +107,8 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
         '--session',
         'reference',
       ],
-      { env, cwd: base, windowsHide: true, timeout: 50000 },
+      // Includes two additional live turns, a question draft and a second-root approval.
+      { env, cwd: base, windowsHide: true, timeout: 100000 },
     )
     const error = await readFile(result + '.error', 'utf8').catch(() => null)
     if (error) throw Error(error + '\n' + (await readFile(result + '.steps', 'utf8')))
@@ -115,11 +116,15 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
     expect(JSON.parse(await readFile(result, 'utf8'))).toMatchObject({
       railWidth: 48,
       groupedFolders: 2,
+      switchedPrimary: true,
+      archivedAndRestored: true,
+      pending: { question: true, approval: true, newChatAtPrimary: true, unsentDraft: true },
       draftPreserved: true,
-      focusReused: true,
+      sameWindow: true,
       historicalHit: 3,
-      foreignWindowOpenedOnSelection: true,
+      singleRenderer: true,
+      simultaneousWorkspaces: true,
     })
   },
-  60000,
+  120000,
 )

@@ -1,5 +1,8 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
-import { BarChart3, Folder, Info, ShieldCheck, SlidersHorizontal, Network } from 'lucide-react'
+import { useSettingsTarget } from './SettingsTarget.jsx'
+import { DevicePrices } from './UsagePricing.jsx'
+import './settings-directory.css'
+import { BarChart3, Folder, Info, SlidersHorizontal, Network } from 'lucide-react'
 import { ServiceSettings } from './ServiceSettings.jsx'
 import { InstalledExtensions, Marketplace } from './ExtensionSettings.jsx'
 import { Appearance } from './Appearance.jsx'
@@ -10,12 +13,11 @@ import { CalendarClock } from 'lucide-react'
 import { Cable, Sparkles } from 'lucide-react'
 import { Palette, Search } from 'lucide-react'
 import { UsageStatistics } from './UsageStatistics.jsx'
-import { GeneralSettings, ProjectSettings, AccessSettings, AboutSettings } from './PreferenceSections.jsx'
+import { GeneralSettings, AboutSettings } from './PreferenceSections.jsx'
+import { ProjectLibrary } from './ProjectLibrary.jsx'
 
 const intros = {
   general: '調整訊息送出方式、等候時間、背景模型和子代理分工。',
-  projects: '使用專案整理工作區，切換分組時保留現有檔案和會話。',
-  access: '決定哪些操作需要詢問你，並核對目前會話的讀寫範圍。',
   extensions: '管理工作區裡的技能、外部工具與語言服務。',
   about: '查看目前版本和這台裝置的會話診斷。',
 }
@@ -26,7 +28,6 @@ const sections = [
   ['providers', '供應商與模型', Cable, 'API 金鑰 連線 協議 端點'],
   ['coding-plans', 'Coding Plan 訂閱', Sparkles, 'ChatGPT Codex 額度'],
   ['usage', '用量統計', BarChart3, '命中率 快取 緩存 權杖 Token cache 費用 計價 價目 重試 輸入比較'],
-  ['access', '執行權限', ShieldCheck, '核准 審批 代審 沙箱 存取權 提案'],
   ['extensions', '擴充管理', Network, '已安裝 外掛 技能 市集 MCP 伺服器 語言服務 LSP plugin'],
   ['automations', '排程與自動化', CalendarClock, '任務 提醒 定時'],
   ['about', '關於 I-Harness', Info, '版本 本機 診斷'],
@@ -34,11 +35,20 @@ const sections = [
 const groups = [
   ['偏好設定', ['general', 'appearance', 'projects']],
   ['模型與用量', ['providers', 'coding-plans', 'usage']],
-  ['代理設定', ['access', 'extensions', 'automations']],
+  ['代理設定', ['extensions', 'automations']],
   ['', ['about']],
 ]
 const normalize = (value) => value.normalize('NFKC').trim().toLowerCase()
-const homeSections = new Set(['appearance', 'providers', 'coding-plans', 'about'])
+const scopeHints = {
+  general: '選擇要設定問題等待時間、背景模型、子代理和代審模型的工作區。',
+  usage: '選擇工作區以查看供應商、模型和會話用量。',
+  extensions: '選擇工作區以管理已安裝的技能、外掛和工具。',
+  market: '選擇工作區以瀏覽市集和安裝技能。',
+  mcp: '選擇工作區以管理 MCP 伺服器連線。',
+  language: '選擇工作區以設定語言服務和等候時間。',
+  automations: '選擇工作區以查看及管理排程。新增排程時，在要接收任務的會話中操作。',
+}
+
 export function WorkbenchSettings({
   bridge,
   section,
@@ -48,15 +58,17 @@ export function WorkbenchSettings({
   view,
   sort,
   setSort,
-  setMode,
-  modeBusy,
-  approval,
   choice,
   useSkill,
   showDiagnostics,
 }) {
   const [search, filter] = useState('')
   const sectionKey = ['mcp', 'language', 'market'].includes(section) ? 'extensions' : section
+  const target = useSettingsTarget(bridge, info, nav)
+  const folder = target.info.workspace
+  const scope = target.info.sessionScope
+  const picker = target.picker(scopeHints[section])
+  const conversation = target.conversation ? view : null
   const menu = useRef(null)
   const tabId = React.useId()
   function changeTab(e) {
@@ -76,16 +88,32 @@ export function WorkbenchSettings({
   }
   const term = normalize(search)
   const roleTerms = normalize([searchNames('子代理的模型偏好'), searchNames('角色 思考強度')].join(' '))
-  const revealRoles = useRef(false)
-  const available = info.mode === 'home' ? sections.filter(([key]) => homeSections.has(key)) : sections
-  const matches = available.filter(([key, label, , terms]) => {
-    if (key === 'general' && roleTerms.includes(term) && !['模型', 'model'].includes(term)) return true
-    const names =
-      key === 'appearance' ? searchNames('介面語言') + ' ' + languages.map((v) => v.label).join(' ') : ''
-    return normalize(label + ' ' + terms + ' ' + names).includes(term)
+  const reviewTerms = normalize([searchNames('代審模型'), searchNames('代我核准')].join(' '))
+  const revealGroup = useRef(null)
+  const matches = sections.filter(([key, label, , terms]) => {
+    if (
+      key === 'general' &&
+      (roleTerms.includes(term) || reviewTerms.includes(term)) &&
+      !['模型', 'model'].includes(term)
+    )
+      return true
+    return normalize(
+      [
+        searchNames(label),
+        searchNames(terms),
+        key === 'appearance' ? searchNames('介面語言') + ' ' + languages.map((v) => v.label).join(' ') : '',
+      ].join(' '),
+    ).includes(term)
   })
   function open(key) {
-    revealRoles.current = Boolean(key === 'general' && term && roleTerms.includes(term))
+    revealGroup.current =
+      key === 'general' && term
+        ? reviewTerms.includes(term)
+          ? '.neo-pref-review'
+          : roleTerms.includes(term)
+            ? '.neo-role-settings'
+            : null
+        : null
     const destination =
       key !== 'extensions'
         ? key
@@ -104,9 +132,9 @@ export function WorkbenchSettings({
     if (container) container.scrollTop = 0
   }, [sectionKey])
   useLayoutEffect(() => {
-    if (sectionKey !== 'general' || !revealRoles.current || term) return
-    revealRoles.current = false
-    const panel = menu.current?.closest('.neo-settings')?.querySelector('.neo-role-settings')
+    if (sectionKey !== 'general' || !revealGroup.current || term) return
+    const panel = menu.current?.closest('.neo-settings')?.querySelector(revealGroup.current)
+    revealGroup.current = null
     panel?.scrollIntoView?.({ block: 'center' })
   }, [sectionKey, term])
   return (
@@ -115,7 +143,7 @@ export function WorkbenchSettings({
         <label className="neo-settings-mobile">
           設定分類
           <select aria-label="切換設定頁面" value={sectionKey} onChange={(e) => navigate(e.target.value)}>
-            {available.map(([key, title]) => (
+            {sections.map(([key, title]) => (
               <option key={key} value={key}>
                 {title}
               </option>
@@ -162,46 +190,52 @@ export function WorkbenchSettings({
             )
           })}
           {!matches.length && <small role="status">沒有符合的設定。</small>}
-          {!term && info.workspace && (
-            <button
-              type="button"
-              className="neo-settings-folder"
-              onClick={() => open('projects')}
-              title={info.workspace}
-            >
-              <Folder size={16} />
-              <span>
-                <strong>{info.workspace.split(/[\\/]/).at(-1) || info.workspace}</strong>
-                <small>目前工作區</small>
-              </span>
-            </button>
-          )}
         </div>
       </nav>
       <section
-        className={sectionKey === 'usage' ? undefined : 'neo-preferences'}
+        className={
+          sectionKey === 'projects'
+            ? 'neo-project-page'
+            : sectionKey === 'usage' && folder
+              ? undefined
+              : 'neo-preferences'
+        }
         data-settings-page={sectionKey}
         aria-label={sections.find((s) => s[0] === sectionKey)?.[1]}
       >
-        {section !== 'usage' && (
+        {section !== 'projects' && (section !== 'usage' || !folder) && (
           <header className="neo-pref-heading">
             <h3>{sections.find((s) => s[0] === sectionKey)?.[1]}</h3>
-            {intros[sectionKey] && info.mode !== 'home' && <p>{intros[sectionKey]}</p>}
+            {intros[sectionKey] && (sectionKey !== 'about' || showDiagnostics) && <p>{intros[sectionKey]}</p>}
           </header>
         )}
         {section === 'appearance' && <Appearance />}
         {section === 'providers' && <ConnectionsSettings bridge={bridge} navigate={navigate} />}
         {section === 'coding-plans' && <CodingPlansSettings bridge={bridge} navigate={navigate} />}
         {section === 'automations' && (
-          <AutomationSettings
-            key={JSON.stringify([info.sessionScope, view?.sessionId, view?.birth])}
-            bridge={bridge}
-            view={view}
-            choice={choice}
-          />
+          <>
+            {picker}
+            {folder && (
+              <AutomationSettings
+                key={JSON.stringify([scope, conversation?.sessionId, conversation?.birth])}
+                bridge={target.bridge}
+                view={conversation}
+                choice={target.conversation ? choice : undefined}
+              />
+            )}
+          </>
         )}
         {section === 'usage' && (
-          <UsageStatistics key={info.sessionScope} bridge={bridge} workspace={info.workspace} />
+          <>
+            {folder ? (
+              <UsageStatistics key={scope} bridge={target.bridge} workspace={folder} targetPicker={picker} />
+            ) : (
+              <>
+                {picker}
+                <DevicePrices bridge={bridge} />
+              </>
+            )}
+          </>
         )}
         {sectionKey === 'extensions' && (
           <>
@@ -227,39 +261,37 @@ export function WorkbenchSettings({
               ))}
             </div>
             <div role="tabpanel" id={tabId + '-panel'} aria-labelledby={tabId + '-' + section} tabIndex={0}>
-              {section === 'extensions' ? (
-                <InstalledExtensions
-                  key={JSON.stringify([info.sessionScope, view?.sessionId, view?.birth])}
-                  bridge={bridge}
-                  useSkill={useSkill}
-                />
-              ) : section === 'market' ? (
-                <Marketplace bridge={bridge} />
-              ) : (
-                <ServiceSettings
-                  key={info.sessionScope + section}
-                  bridge={bridge}
-                  workspace={info.workspace}
-                  kind={section === 'language' ? 'lsp' : 'mcp'}
-                />
-              )}
+              {picker}
+              {folder &&
+                (section === 'extensions' ? (
+                  <InstalledExtensions
+                    key={JSON.stringify([scope, conversation?.sessionId, conversation?.birth])}
+                    bridge={target.bridge}
+                    useSkill={target.conversation ? useSkill : undefined}
+                  />
+                ) : section === 'market' ? (
+                  <Marketplace key={scope} bridge={target.bridge} />
+                ) : (
+                  <ServiceSettings
+                    key={scope + section}
+                    bridge={target.bridge}
+                    workspace={folder}
+                    kind={section === 'language' ? 'lsp' : 'mcp'}
+                  />
+                ))}
             </div>
           </>
         )}
         {section === 'general' && (
-          <GeneralSettings bridge={bridge} scope={info.sessionScope} sort={sort} setSort={setSort} />
-        )}
-        {section === 'projects' && <ProjectSettings info={info} nav={nav} />}
-        {section === 'access' && (
-          <AccessSettings
-            bridge={bridge}
-            info={info}
-            view={view}
-            approval={approval}
-            modeBusy={modeBusy}
-            setMode={setMode}
+          <GeneralSettings
+            bridge={target.bridge}
+            scope={scope}
+            sort={sort}
+            setSort={setSort}
+            targetPicker={picker}
           />
         )}
+        {section === 'projects' && <ProjectLibrary nav={nav} />}
         {section === 'about' && <AboutSettings build={info.build} showDiagnostics={showDiagnostics} />}
       </section>
     </div>

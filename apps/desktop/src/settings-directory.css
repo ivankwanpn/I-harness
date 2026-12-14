@@ -1,0 +1,110 @@
+.neo-target-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+}
+.neo-target-row {
+  flex-wrap: wrap;
+}
+.neo-settings-target {
+  margin-block: 22px;
+  padding: 14px 18px;
+  border: 1px solid var(--ih-divider);
+  border-radius: var(--ih-radius-panel);
+  background: var(--pref-card, var(--ih-panel));
+  min-width: 0;
+}
+.neo-settings-target .neo-target-row > label {
+  font-size: 13px;
+  font-weight: 550;
+  flex: auto;
+}
+.neo-settings-target .neo-target-row select {
+  min-width: 0;
+  max-width: min(65%, 380px);
+  flex: 1 1 170px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ih-text);
+  text-overflow: ellipsis;
+}
+.neo-settings-target small {
+  display: block;
+  margin-top: 6px;
+  color: var(--ih-muted);
+  font-size: 12px;
+}
+.neo-usage-statistics > .neo-settings-target {
+  margin-block: 0 16px;
+}
+.neo-usage-statistics .neo-target-row :is(button, select) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: var(--ih-radius-control);
+  border: 1px solid var(--ih-divider);
+  font: inherit;
+  background: var(--ih-field);
+  color: var(--ih-text);
+  font-size: 13px;
+  padding: 7px 10px;
+}
+.neo-device-pricing > p {
+  margin-bottom: 12px;
+}
+.neo-model-actions,
+.neo-model-pending {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.neo-model-pending {
+  flex-basis: 100%;
+  justify-content: space-between;
+}
+.neo-provider-settings .neo-model-editor {
+  flex-basis: 100%;
+  width: 100%;
+  border: 1px solid var(--pref-rule);
+}
+.neo-provider-settings .neo-model-editor :is(input, select) {
+  width: 100%;
+  max-width: none;
+}
+.neo-model-editor summary {
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--ih-muted);
+}
+.neo-model-editor details[open] summary {
+  margin-bottom: 12px;
+}
+.neo-thread-heading .neo-session-folder {
+  max-width: 30%;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ih-muted);
+  font-size: 13px;
+}
+.neo-thread-heading .neo-session-folder + h1 {
+  display: flex;
+  align-items: center;
+}
+.neo-thread-heading .neo-session-folder + h1:before {
+  content: '/';
+  color: var(--ih-subtle);
+  margin-inline-end: 4px;
+  font-weight: 400;
+}
+@container prefs (max-width:560px) {
+  .neo-settings-target .neo-target-row > label {
+    flex-basis: 100%;
+  }
+  .neo-settings-target .neo-target-row select {
+    max-width: 100%;
+  }
+}

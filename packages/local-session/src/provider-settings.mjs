@@ -69,8 +69,9 @@ async function credentialGeneration(settingsPath) {
     fail('PROVIDER_KEY_UNAVAILABLE', '無法核對金鑰設定，請重新讀取。')
   }
 }
+const projectModel = (m) => ({ id: m.id, name: m.name ?? m.id })
 function project(row, generation, conflict = false) {
-  const models = (row.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id })),
+  const models = (row.models ?? []).map(projectModel),
     url = endpoint(row.baseURL),
     hasValidId = validId(row.id)
   return {
@@ -99,7 +100,8 @@ function project(row, generation, conflict = false) {
       row.auth?.writable ?? null,
       row.oauthProvider ?? null,
       row.oauthAccountId ?? null,
-      models,
+      // The directory can look identical after an override starts inheriting from the route.
+      row.savedModels,
       row.auth?.configured,
       row.configured,
       row.renameWritable,
@@ -107,38 +109,183 @@ function project(row, generation, conflict = false) {
     ]),
   }
 }
+const validModelId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 256 && id.trim() === id
 const readModels = (ids) => {
-  if (
-    !Array.isArray(ids) ||
-    !ids.length ||
-    ids.some((v) => typeof v !== 'string' || !v.trim() || v.trim() !== v || v.length > 256)
-  )
+  if (!Array.isArray(ids) || !ids.length || ids.some((id) => !validModelId(id)))
     fail('MODEL_ID_INVALID', '請輸入模型識別碼。')
   return [...new Set(ids)].map((id) => ({ id }))
+}
+const modelFields = [
+  'id',
+  'name',
+  'contextWindow',
+  'inputTokenLimit',
+  'outputTokenLimit',
+  'maxTokens',
+  'protocol',
+  'inputModalities',
+]
+const controlCharacters = /[\u0000-\u001f\u007f]/
+const canEditModels = (store, mutateSection) =>
+  typeof mutateSection === 'function' &&
+  typeof store?.loadObserved === 'function' &&
+  typeof store.getSectionMutationBase === 'function' &&
+  typeof store.getSectionRevision === 'function'
+// Only canonical providers and model rows are writable. The directory also
+// includes migrated TUI entries, templates and inherited input modalities.
+function attachSettings(row, llm, editable) {
+  const providers = llm?.providers ?? {}
+  const saved = Object.hasOwn(providers, row.id) ? providers[row.id] : undefined
+  const subscription =
+    row.oauthProvider || row.oauthAccountId || saved?.oauthProvider || saved?.oauthAccountId
+  const renameWritable = !!row.configured && !!saved && !subscription
+  return {
+    ...row,
+    catalogHeaders: saved?.headers,
+    renameWritable,
+    savedModels: editable && renameWritable && validId(row.id) ? saved.models : undefined,
+  }
+}
+function checkProvider(row, generation, revision) {
+  if (!row || revision !== project(row, generation).revision)
+    fail('PROVIDER_CHANGED', '連線或金鑰設定已更新，請重新讀取。')
+  if (row.oauthAccountId || row.oauthProvider)
+    fail('BILLING_IS_SUBSCRIPTION', '訂閱帳號請從 Coding Plan 管理。')
+}
+function locateModel(row, model) {
+  const listed = row.models.find((m) => m.id === model)
+  if (!listed) fail('MODEL_ID_INVALID', '請選擇這條連線已登記的模型。')
+  // A merged directory can hide duplicate IDs or include a template-only model.
+  const saved = row.savedModels ?? []
+  const index = saved.findIndex((m) => m.id === model)
+  return { listed, index: index === saved.findLastIndex((m) => m.id === model) ? index : -1 }
+}
+async function editModel(row, { model, fields }, { store, mutateSection, defaultModel }) {
+  const { index } = locateModel(row, model)
+  if (index < 0) fail('MODEL_READ_ONLY', '這個模型沒有可單獨編輯的設定。')
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length)
+    fail('MODEL_FIELDS_INVALID', '請輸入要變更的模型設定。')
+
+  const ops = []
+  for (let [key, value] of Object.entries(fields)) {
+    if (!modelFields.includes(key)) fail('MODEL_FIELDS_INVALID', '不支援這個模型欄位。')
+    if (key === 'id') {
+      if (!validModelId(value) || controlCharacters.test(value))
+        fail('MODEL_ID_INVALID', '請輸入有效的模型識別碼。')
+      if (value !== model && row.models.some((m) => m.id === value))
+        fail('MODEL_ALREADY_EXISTS', '這條連線已有相同識別碼的模型。')
+    }
+    if (key === 'name' && value !== null) {
+      if (typeof value !== 'string' || !value.trim() || value.length > 128 || controlCharacters.test(value))
+        fail('MODEL_FIELDS_INVALID', '請輸入有效的模型顯示名稱。')
+      value = value.trim()
+    }
+    if (key === 'inputModalities' && value !== null) {
+      if (
+        !Array.isArray(value) ||
+        !value.length ||
+        value.includes(undefined) ||
+        new Set(value).size !== value.length
+      )
+        fail('MODEL_FIELDS_INVALID', '請選擇模型支援的輸入類型。')
+    }
+    const path = ['providers', row.id, 'models', String(index), key]
+    ops.push(value === null ? { op: 'unset', path } : { op: 'set', path, value })
+  }
+  if (fields.id && fields.id !== model && defaultModel.provider === row.id && defaultModel.model === model)
+    ops.push({ op: 'set', path: ['defaultModel', 'model'], value: fields.id })
+
+  // setModel can't rename a row. Validate all limits and enums through the gateway schema
+  // and commit the field edits and default selection together under one section revision.
+  try {
+    await mutateSection('llm', ops, store, store.getSectionRevision('llm'))
+  } catch (error) {
+    if (error.code === 'settings-section-conflict') fail('PROVIDER_CHANGED', '連線已變更，請重新讀取。')
+    if (error.code === 'settings-section-validation')
+      fail('MODEL_FIELDS_INVALID', '請核對模型協議與輸入類型，各項 token 上限須為正整數。')
+    throw error
+  }
+}
+async function acquireProviderLock(locks, lockPath) {
+  try {
+    const lease = await locks.acquireSessionLock({ lockPath, deadlineMs: 10000 })
+    return {
+      async close() {
+        try {
+          await lease.release()
+        } catch {
+          fail('PROVIDER_RELEASE_FAILED', '無法確認已釋放連線設定鎖。')
+        }
+      },
+    }
+  } catch (e) {
+    if (e instanceof locks.SessionLockConflictError)
+      fail('PROVIDER_BUSY', '另一個視窗正在更新連線，請稍後再試。')
+    throw e
+  }
+}
+// The settings package documents .provider.lock for read-dependent writes.
+// Match provider-runtime/file's canonical ordering, including shared credentials.
+async function withProviderFiles(locks, settingsPath, task) {
+  const files = [settingsPath, path.join(path.dirname(settingsPath), 'credentials.json')]
+  const paths = files.map((file) => {
+    const absolute = path.resolve(file)
+    return process.platform === 'win32' ? absolute.toLowerCase() : absolute
+  })
+  const ordered = [...new Set(paths)].sort()
+  async function run(index) {
+    if (index === ordered.length) return task()
+    const lease = await acquireProviderLock(locks, ordered[index] + '.provider.lock')
+    return withResource(lease, () => run(index + 1))
+  }
+  return run(0)
 }
 export function providerSettings(load) {
   const offers = new Map()
   const running = new Map()
   async function readRows(r, settingsPath) {
+    const generation = await credentialGeneration(settingsPath)
     const rows = await r.directory()
-    // The directory includes migrated TUI entries. patchProvider only accepts
-    // providers present in the public store's canonical LLM mutation base.
-    const { SettingsStore } = await load('settings')
+    const { SettingsStore, mutateSection } = await load('settings')
     const store = SettingsStore && new SettingsStore({ path: settingsPath })
     await store?.load()
-    const providers = store?.getSectionMutationBase?.('llm')?.providers ?? {}
-    return rows.map((row) => ({
-      ...row,
-      catalogHeaders: providers[row.id]?.headers,
-      renameWritable:
-        !!row.configured && !row.oauthProvider && !row.oauthAccountId && Object.hasOwn(providers, row.id),
-    }))
-  }
-  async function projectDirectory(r, settingsPath) {
-    const generation = await credentialGeneration(settingsPath)
-    const rows = await readRows(r, settingsPath)
+    const llm = store?.getSectionMutationBase?.('llm')
+    const editable = canEditModels(store, mutateSection)
     if (generation !== (await credentialGeneration(settingsPath)))
       fail('PROVIDER_CHANGED', '讀取時金鑰設定已更新，請重新讀取。')
+    return {
+      generation,
+      rows: rows.map((row) => attachSettings(row, llm, editable)),
+    }
+  }
+  async function editSavedModel(r, p, settingsPath, locks) {
+    const { SettingsStore, mutateSection } = await load('settings')
+    const store = SettingsStore && new SettingsStore({ path: settingsPath })
+    if (!canEditModels(store, mutateSection)) fail('MODEL_READ_ONLY', '目前的執行環境不支援編輯模型。')
+    // directory() takes the same two leases itself. Bind its effective view
+    // to unchanged source files across the handoff, never call it inside the locks.
+    const generation = await credentialGeneration(settingsPath)
+    const { stamp: before } = await store.loadObserved()
+    const listed = (await r.directory()).find((row) => row.id === p.id)
+    return withProviderFiles(locks, settingsPath, async () => {
+      load.signal?.throwIfAborted()
+      const { stamp: current } = await store.loadObserved()
+      if (
+        !listed ||
+        before.kind !== 'present' ||
+        current.kind !== 'present' ||
+        before.sha256 !== current.sha256 ||
+        generation !== (await credentialGeneration(settingsPath))
+      )
+        fail('PROVIDER_CHANGED', '連線或金鑰設定已更新，請重新讀取。')
+      const llm = store.getSectionMutationBase('llm')
+      const row = attachSettings(listed, llm, true)
+      checkProvider(row, generation, p.revision)
+      await editModel(row, p, { store, mutateSection, defaultModel: llm.defaultModel })
+    })
+  }
+  async function projectDirectory(r, settingsPath) {
+    const { rows, generation } = await readRows(r, settingsPath)
     const conflict = credentialConflicts(rows)
     return {
       protocols,
@@ -151,19 +298,28 @@ export function providerSettings(load) {
     const settingsPath = (await load('settings')).resolveSettingsPath()
     return projectDirectory(await profileRuntime(load, settingsPath), settingsPath)
   }
+  async function getModel({ id, revision, model }) {
+    const settingsPath = (await load('settings')).resolveSettingsPath()
+    const { rows, generation } = await readRows(await profileRuntime(load, settingsPath), settingsPath)
+    const row = rows.find((r) => r.id === id)
+    if (!row || project(row, generation).revision !== revision)
+      fail('PROVIDER_CHANGED', '連線已變更，請重新讀取。')
+    const { listed, index } = locateModel(row, model)
+    if (index < 0) return projectModel(listed)
+    const saved = row.savedModels[index]
+    const fields = Object.fromEntries(
+      modelFields.filter((k) => Object.hasOwn(saved, k)).map((k) => [k, saved[k]]),
+    )
+    return { ...projectModel(listed), fields }
+  }
   async function discover({ id, revision }) {
     if (!validId(id) || typeof revision !== 'string') fail('INVALID_PROVIDER_ID', '請先選擇一個連線。')
     const settingsPath = (await load('settings')).resolveSettingsPath()
     const runtime = await profileRuntime(load, settingsPath)
     async function current() {
-      const before = await credentialGeneration(settingsPath)
-      const rows = await readRows(runtime, settingsPath)
+      const { rows, generation } = await readRows(runtime, settingsPath)
       const row = rows.find((r) => r.id === id)
-      if (
-        !row ||
-        project(row, before).revision !== revision ||
-        before !== (await credentialGeneration(settingsPath))
-      )
+      if (!row || project(row, generation).revision !== revision)
         fail('PROVIDER_CHANGED', '連線已變更，請重新讀取。')
       if (credentialConflicts(rows)(id)) fail('PROVIDER_KEY_CONFLICT', sharedSlot)
       return row
@@ -194,16 +350,10 @@ export function providerSettings(load) {
     // lease. The runtime retains its own per-call locks on the two files.
     const settingsPath = (await load('settings')).resolveSettingsPath()
     const locks = await load('fs-lock')
-    const lease = await locks
-      .acquireSessionLock({
-        lockPath: path.join(path.dirname(settingsPath), '.neo-provider-changes.lock'),
-        deadlineMs: 10000,
-      })
-      .catch((e) => {
-        if (e instanceof locks.SessionLockConflictError)
-          fail('PROVIDER_BUSY', '另一個視窗正在更新連線，請稍後再試。')
-        throw e
-      })
+    const lease = await acquireProviderLock(
+      locks,
+      path.join(path.dirname(settingsPath), '.neo-provider-changes.lock'),
+    )
     let cleanup,
       keyMayHaveChanged = false
     async function writeKey(r, generation) {
@@ -220,9 +370,9 @@ export function providerSettings(load) {
     }
     async function close() {
       try {
-        await lease.release()
-      } catch {
-        cleanup = localFailure('PROVIDER_RELEASE_FAILED', '無法確認已釋放連線設定鎖。')
+        await lease.close()
+      } catch (error) {
+        cleanup = error
         throw cleanup
       }
     }
@@ -230,7 +380,8 @@ export function providerSettings(load) {
       return await withResource({ close }, async () => {
         load.signal?.throwIfAborted()
         const r = await profileRuntime(load, settingsPath)
-        await apply(r, p, settingsPath, writeKey)
+        if (p.action === 'edit-model') await editSavedModel(r, p, settingsPath, locks)
+        else await apply(r, p, settingsPath, writeKey)
         return projectDirectory(r, settingsPath)
       })
     } catch (error) {
@@ -248,9 +399,8 @@ export function providerSettings(load) {
     }
   }
   async function apply(r, p, settingsPath, writeKey) {
-    const generation = await credentialGeneration(settingsPath)
-    const rows = await readRows(r, settingsPath),
-      row = rows.find((v) => v.id === p.id)
+    const { rows, generation } = await readRows(r, settingsPath)
+    const row = rows.find((v) => v.id === p.id)
     if (p.action === 'create') {
       if (row) fail('PROVIDER_ALREADY_EXISTS', '這個連線 ID 已存在。請選擇既有連線，或使用其他 ID。')
       if (credentialConflicts(rows)(p.id)) fail('PROVIDER_KEY_CONFLICT', sharedSlot)
@@ -272,10 +422,7 @@ export function providerSettings(load) {
         models,
       })
     } else {
-      if (!row || p.revision !== project(row, generation).revision)
-        fail('PROVIDER_CHANGED', '連線或金鑰設定已更新，請重新讀取。')
-      if (row.oauthAccountId || row.oauthProvider)
-        fail('BILLING_IS_SUBSCRIPTION', '訂閱帳號請從 Coding Plan 管理。')
+      checkProvider(row, generation, p.revision)
       if (p.action === 'credential') {
         if (credentialConflicts(rows)(p.id)) fail('PROVIDER_KEY_CONFLICT', sharedSlot)
         if (!writable(row)) fail('PROVIDER_KEY_READ_ONLY', '金鑰由執行環境管理，無法從這裡變更。')
@@ -318,5 +465,5 @@ export function providerSettings(load) {
       } else fail('PROVIDER_CHANGE_INVALID', '不支援這項連線操作。')
     }
   }
-  return { list, change, discover }
+  return { list, change, discover, getModel }
 }

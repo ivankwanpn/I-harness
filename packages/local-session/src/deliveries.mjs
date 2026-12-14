@@ -9,7 +9,7 @@ const checkedId = (id) => {
 }
 const key = (id) => 'delivery:' + id
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
-function find(log, sessionId, id) {
+function find(log, sessionId, id, project) {
   if (id !== undefined) checkedId(id)
   const records = log.records()
   for (let i = records.length - 1; i >= 0; i--) {
@@ -20,11 +20,14 @@ function find(log, sessionId, id) {
         if (
           !name.startsWith('delivery:') ||
           (id !== undefined && name !== key(id)) ||
-          row?.sessionId !== sessionId
+          row?.sessionId !== sessionId ||
+          row?.projectScope !== project?.projectScope ||
+          row?.sourceId !== project?.sourceId
         )
           continue
         if (
           name !== key(row.id) ||
+          (project && !project.matches(row)) ||
           !Array.isArray(row.files) ||
           !['issued', 'settled'].includes(row.phase) ||
           (row.status === 'applied' &&
@@ -41,7 +44,7 @@ function find(log, sessionId, id) {
   }
 }
 /** A separate workspace writer serializes human deliveries across Desktop and CLI. Reading a receipt issues no work. */
-export function workspaceDeliveries({ storage, root, directoryId, source }) {
+export function workspaceDeliveries({ storage, root, directoryId, source, project = undefined }) {
   const header = { kind: 'ih-neo/worktree-deliveries', version: 1, directoryId }
   const check = (h) => {
     if (h.kind !== header.kind || h.version !== 1 || h.directoryId !== directoryId)
@@ -88,10 +91,12 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
   }
   async function get(sessionId, id, observe = false) {
     if (id !== undefined) checkedId(id)
-    const saved = await read((log) => find(log, sessionId, id))
+    // Only project sources require live admission even for an offline receipt.
+    const admitted = project && (await source(sessionId))
+    const saved = await read((log) => find(log, sessionId, id, project))
     if (!saved || !observe) return saved ?? null
     try {
-      const proposal = await source(sessionId)
+      const proposal = admitted ?? (await source(sessionId))
       const status = await proposal.status()
       if (status.ref !== saved.ref) throw localFailure('DELIVERY_STORE_MISMATCH', '此會話的提案已替換。')
       return { ...saved, current: await proposal.observeDelivery(saved.files) }
@@ -103,9 +108,23 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
     const proposal = await source(sessionId)
     const version = args.version ?? (await proposal.review({}, signal)).version
     const plan = await proposal.prepareDelivery({ version, paths: args.paths, all: args.all }, signal)
+    if (project && !project.matches(plan.summary))
+      return withResource(plan, () => {
+        throw localFailure('DELIVERY_STORE_MISMATCH', '預覽的儲存庫或提案與所選來源不符。')
+      })
+    const identity = [directoryId, sessionId, plan.summary.id]
+    if (project) identity.push(project.projectScope)
     return {
       ...plan,
-      summary: { ...plan.summary, id: digest(JSON.stringify([directoryId, sessionId, plan.summary.id])) },
+      summary: {
+        ...plan.summary,
+        ...(project && {
+          sourceId: project.sourceId,
+          projectScope: project.projectScope,
+          all: args.all === true,
+        }),
+        id: digest(JSON.stringify(identity)),
+      },
     }
   }
   function sameSelection(saved, args) {
@@ -133,6 +152,7 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
     async confirm(sessionId, args, signal, prepared) {
       const id = checkedId(args.confirm),
         known = await get(sessionId, id)
+      if (project && prepared) sameSelection(prepared.summary, args)
       if (known) sameSelection(known, args)
       if (known?.status === 'applied') return { ...known, replayed: true }
       let plan
@@ -143,7 +163,11 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
         throw e
       }
       const publish = async () => {
-        if (plan.summary.id !== id || !plan.summary.canApply) {
+        if (
+          plan.summary.projectScope !== project?.projectScope ||
+          plan.summary.id !== id ||
+          !plan.summary.canApply
+        ) {
           const previous = await get(sessionId, id, true)
           if (previous) {
             sameSelection(previous, args)
@@ -160,7 +184,8 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
           throw cause
         })
         return withResource(owned, async (log) => {
-          const prior = find(log, sessionId, id)
+          if (project) await source(sessionId)
+          const prior = find(log, sessionId, id, project)
           if (prior) sameSelection(prior, args)
           if (prior?.status === 'applied') return { ...prior, replayed: true }
           const row = {
@@ -194,6 +219,8 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
                 { cause },
               )
             }
+            // The lease and original-file backup can both outlive the source grant.
+            if (project) await source(sessionId)
           }, signal)
           const settled = { ...row, phase: 'settled', ...outcome }
           // JSON omits optional diagnostics. Native storage accepts only JSON-owned fields.
@@ -206,7 +233,7 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
               { cause: e },
             )
           }
-          return find(log, sessionId, id)
+          return find(log, sessionId, id, project)
         })
       }
       if (prepared) return publish()
@@ -223,8 +250,9 @@ export function workspaceDeliveries({ storage, root, directoryId, source }) {
     },
     async original(sessionId, id, file) {
       checkedId(id)
+      if (project) await source(sessionId)
       const bytes = await read(async (log) => {
-        const saved = find(log, sessionId, id),
+        const saved = find(log, sessionId, id, project),
           entry = saved?.files.find((f) => f.path === file && f.state === 'ready')
         if (!entry?.before)
           throw localFailure('DELIVERY_ORIGINAL_UNAVAILABLE', '這份收據沒有該路徑的原檔內容。')

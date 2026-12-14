@@ -168,6 +168,7 @@ export function applyNotice(view, notice) {
       // Keep its read source independent of permission to make further edits.
       if (notice.birth && notice.birth === next.birth && Object.hasOwn(notice, 'proposalRef')) {
         next.proposal = notice.proposalRef
+        if (notice.hasProjectSources) next.hasProjectSources = true
         next.fileSourceKind = next.proposal ? 'proposal' : 'workspace'
         if (!next.proposal) next.writable = false
       }

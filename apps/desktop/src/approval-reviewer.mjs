@@ -67,7 +67,13 @@ export function createApprovalReviewer({ scope, review, settings }) {
         return human(source)
       }
       const registered =
-        reviewable.has(call.name) &&
+        (reviewable.has(call.name) ||
+          (source.projectSource?.listing && call.name === 'list_project_sources' && effect === 'read') ||
+          (source.projectSource?.id &&
+            source.projectSource.id === args?.sourceId &&
+            ((effect === 'read' &&
+              ['read_source_file', 'find_source_files', 'search_source_text'].includes(call.name)) ||
+              (effect === 'write' && call.name === 'apply_source_patch' && !!source.proposalRef)))) &&
         ['read', 'write'].includes(effect) &&
         !(call.name === 'apply_patch' && !source.proposalRef) &&
         (call.name !== 'apply_symbol_rename' ||
@@ -89,7 +95,7 @@ export function createApprovalReviewer({ scope, review, settings }) {
       const at = Date.now(),
         parentCall = { inputId: ctx.inputId, start: ctx.start, request: ctx.request, callId: ctx.callId }
       const envelope = {
-        workspaceId: scope,
+        workspaceId: source.projectSource?.id ?? scope,
         toolId: call.name,
         operationId: call.name,
         effectId: effect,
@@ -141,7 +147,13 @@ export function createApprovalReviewer({ scope, review, settings }) {
             description: {
               tool: call.name,
               effect,
-              source: source.proposalRef ? 'current session Git proposal' : 'read-only workspace',
+              source: source.projectSource?.id
+                ? source.proposalRef
+                  ? 'additional project Git proposal'
+                  : 'additional read-only project folder'
+                : source.proposalRef
+                  ? 'current session Git proposal'
+                  : 'read-only workspace',
               arguments: reviewedArguments,
             },
           },

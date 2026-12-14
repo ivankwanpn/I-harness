@@ -60,6 +60,22 @@ function permitted(tool, effect, args, source) {
       source.modelWork.tasks.every((t) => t.selection?.model && t.protocol)
     )
   if (source.confirmEachCall) return false
+  if (source.projectSource) {
+    if (source.projectSource.listing) return tool === 'list_project_sources' && effect === 'read'
+    if (!source.projectSource.id || source.projectSource.id !== args.sourceId) return false
+    if (effect === 'read')
+      return [
+        'read_source_file',
+        'find_source_files',
+        'search_source_text',
+        'list_source_directory',
+      ].includes(tool)
+    return (
+      effect === 'write' &&
+      !!source.proposalRef &&
+      ['edit_source_file', 'create_source_file', 'apply_source_patch'].includes(tool)
+    )
+  }
   if (effect === 'read') return reads.has(tool)
   if (effect === 'write') {
     if (tool === 'update_todos') return true
@@ -108,6 +124,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
     }
     const parent = { inputId: ctx.inputId, start: ctx.start, request: ctx.request, callId: ctx.callId }
     const now = Date.now()
+    const workspaceId = source.projectSource?.id ?? scope
     const request = {
       requestId: randomUUID(),
       sessionId: ctx.sessionId,
@@ -115,7 +132,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
       startedAt: now,
       expiresAt: now + 60000,
       call: {
-        workspaceId: scope,
+        workspaceId,
         toolId: call.name,
         operationId: call.name,
         effectId: effect,
@@ -155,7 +172,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
           sessionId: ctx.sessionId,
           startId: request.startId,
           policyRevision,
-          scope: { workspaceId: scope, toolId: call.name, operationId: call.name, effectId: effect },
+          scope: { workspaceId, toolId: call.name, operationId: call.name, effectId: effect },
         },
       }),
     })

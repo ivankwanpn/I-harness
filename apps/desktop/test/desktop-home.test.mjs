@@ -83,7 +83,7 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
         if (report.error) throw Error(report.error)
         expect(report.complete).toBe(true)
         if (changed) expect(report.changed).toBe(true)
-        else expect(report.workspace).toBe(true)
+        else expect(report).toMatchObject({ workspace: true, samePage: true, windows: 1 })
         if (!direct) {
           expect(report.mode).toBe(pack ? 'portable' : 'dev')
           expect(report.installed).toBe(language !== 'zh-Hant')

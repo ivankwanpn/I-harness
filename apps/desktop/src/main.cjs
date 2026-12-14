@@ -18,6 +18,7 @@ const { readFileSync } = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { parseArgs } = require('node:util')
 const { manualBrowser } = require('./manual-browser.cjs')
+const { showAccessDialog } = require('./access-dialog.cjs')
 const { readInstallMarker } = require('./setup-language.cjs')
 const { values } = parseArgs({
   args: process.argv.slice(process.defaultApp ? 2 : 1),
@@ -54,7 +55,11 @@ const nativeLabels = JSON.parse(
   readFileSync(path.join(__dirname, '..', 'build', 'native-labels.json'), 'utf8'),
 )
 const failure = (code, message) => Object.assign(new Error(message), { code })
-const windows = new Map()
+const { workspaceRouter } = require('./workspace-router.cjs')
+const router = workspaceRouter()
+const channels = new Map()
+let win, worker, workerExit
+let language = setupLanguage
 const opening = new Map()
 const draining = new Set()
 const homeKey = Symbol('home')
@@ -68,6 +73,23 @@ const homeRequests = new Set([
   'navigation/list',
   'navigation/open',
   'navigation/choose',
+  'navigation/register',
+  'projects/pick-sources',
+  'projects/discard',
+  'projects/save',
+  'navigation/sessions',
+  'search/start',
+  'search/more',
+  'search/close',
+  'search/cancel',
+  'search/open',
+  'settings/choose-folder',
+  'settings/unbind',
+  'settings/for-folder',
+  'settings/projects-edit',
+  'settings/prices',
+  'usage/save-prices',
+  'settings/model',
   'settings/providers',
   'settings/discover-models',
   'settings/change-provider',
@@ -84,10 +106,9 @@ function budget(key) {
   return value
 }
 
-async function openWorkspace(requested, initial = false, bookmark, fromHome) {
+async function verifiedFolder(requested, bookmark) {
   const folder = await realpath(requested)
   const identity = await stat(folder, { bigint: true })
-  if (quitting || fromHome?.isDestroyed()) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
   const directoryId = createHash('sha256')
     .update(identity.dev + ':' + identity.ino)
     .digest('hex')
@@ -96,16 +117,19 @@ async function openWorkspace(requested, initial = false, bookmark, fromHome) {
     (bookmark && (bookmark.directoryId !== directoryId || path.relative(bookmark.path, folder)))
   )
     throw failure('WORKSPACE_CHANGED', '工作區資料夾已變更，請從「開啟工作區」重新選取。')
+  return { folder, identity, directoryId }
+}
+async function openWorkspace(requested, initial = false, bookmark) {
+  const { folder, identity, directoryId } = await verifiedFolder(requested, bookmark)
+  if (quitting || win.isDestroyed()) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
   const key = JSON.stringify([process.platform === 'win32' ? folder.toLowerCase() : folder, directoryId])
   if (opening.has(key)) return opening.get(key)
-  const existing = [...windows.values()].find((item) => item.key === key)
+  const existing = router.get(key)
   if (existing) {
-    if (existing.win.isMinimized()) existing.win.restore()
-    if (!existing.win.isVisible()) existing.win.show()
-    existing.win.focus()
+    if (!bookmark) await existing.register()
     return existing
   }
-  const started = startWindow(key, folder, identity, directoryId, initial, fromHome)
+  const started = startHost(key, folder, identity, directoryId, initial, Boolean(bookmark))
   opening.set(key, started)
   try {
     return await started
@@ -114,21 +138,85 @@ async function openWorkspace(requested, initial = false, bookmark, fromHome) {
   }
 }
 
-async function startWindow(key, folder, folderIdentity, directoryId, initial, fromHome) {
+async function startRuntime() {
+  const node = portable ? path.join(process.resourcesPath, 'node', 'node.exe') : process.env.IH_NEO_NODE
+  if (!node || !path.isAbsolute(node)) throw Error('Start I-Harness Dev with pnpm neo:desktop.')
+  // This optional operator-selected directory is private to this Neo process.
+  // The renderer and shortcut receive no credential values.
+  let providerDir
+  if (values['provider-dir'] !== undefined) {
+    if (!path.isAbsolute(values['provider-dir'])) throw Error('Select an absolute provider directory.')
+    providerDir = await realpath(values['provider-dir'])
+    if (!(await stat(providerDir)).isDirectory()) throw Error('Select a provider directory.')
+  }
+  worker = fork(path.join(__dirname, 'worker.mjs'), [], {
+    ...(providerDir && { env: { ...process.env, IH_CONFIG_DIR: providerDir } }),
+    execPath: node,
+    execArgv: ['--no-experimental-sqlite'],
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+    windowsHide: true,
+  })
+  workerExit = new Promise((resolve) => worker.once('close', (code, signal) => resolve({ code, signal })))
+  function failed(error) {
+    for (const peer of channels.values()) peer.stopHost(error)
+  }
+  worker.on('error', failed)
+  worker.on('disconnect', () => failed(failure('HOST_OFFLINE', '桌面執行主機已斷線。')))
+  worker.on('message', (msg) => channels.get(msg?.channel)?.receive(msg))
+}
+async function finishRuntime() {
+  await Promise.allSettled([...opening.values()])
+  await router.close()
+  await Promise.allSettled([...draining])
+  if (worker?.connected) worker.send({ kind: 'shutdown-all' }, () => {})
+  const exit = await workerExit
+  if (exit && (exit.code !== 0 || exit.signal)) console.error('HOST_EXIT_FAILED', exit)
+}
+function createWindow() {
+  const win = new BrowserWindow({
+    title: productTitle,
+    width: 1160,
+    height: 790,
+    minWidth: 660,
+    minHeight: 470,
+    frame: false,
+    backgroundColor: '#181818',
+    show: false,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: ['--ih-setup-language=' + setupLanguage],
+    },
+  })
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.on('page-title-updated', (event) => {
+    event.preventDefault()
+    win.setTitle(productTitle)
+  })
+  win.webContents.on('will-navigate', (event) => event.preventDefault())
+  win.webContents.on('will-attach-webview', (event) => event.preventDefault())
+  for (const event of ['maximize', 'unmaximize'])
+    win.on(event, () => router.active?.output({ kind: 'window/state', maximized: win.isMaximized() }))
+  win.webContents.on('render-process-gone', () => void router.cancel())
+  win.webContents.on('did-start-navigation', (event) => {
+    if (event.isMainFrame) void router.cancel()
+  })
+  win.once('ready-to-show', () => win.show())
+  return win
+}
+async function startHost(key, folder, folderIdentity, directoryId, initial = false, bookmarked = false) {
   const home = key === homeKey
-  const handoff = fromHome ? Promise.withResolvers() : null
-  const failHandoff = () =>
-    handoff?.reject(failure('WORKSPACE_UNAVAILABLE', '無法載入工作區，請重新開啟或選擇其他資料夾。'))
-  void handoff?.promise.catch(() => {})
-  let language = setupLanguage
+  const channel = randomUUID()
+  let instance, browsers
+  const send = (msg, callback) => worker.send({ ...msg, channel }, callback)
   const text = (key) => nativeLabels[language]?.[key] ?? key
   let revealSequence = 0,
     pendingReveal
   const pending = new Map()
-  let win,
-    worker,
-    workerExit,
-    closing,
+  let closing,
     serial = 0,
     stopped = false,
     online = false,
@@ -149,7 +237,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
           if (pending.delete(id)) {
             if (kind === 'diagnostics/read' && worker?.connected) {
               try {
-                worker.send({ kind: 'discard-diagnostic', request: id }, () => {})
+                send({ kind: 'discard-diagnostic', request: id }, () => {})
               } catch {
                 /* Worker already exited. */
               }
@@ -161,19 +249,55 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
         if (err && pending.delete(id)) done.reject(err)
       }
       try {
-        worker.send(kind === 'init' ? { id, kind, config: params } : { id, kind, params }, failed)
+        send(kind === 'init' ? { id, kind, config: params } : { id, kind, params }, failed)
       } catch (e) {
         failed(e)
       }
     })
   }
   function output(notice) {
-    if (win && !win.isDestroyed() && win.webContents.getURL() === trustedUrl)
-      win.webContents.send('neo:event', notice)
+    if (!win || win.isDestroyed() || win.webContents.getURL() !== trustedUrl) return
+    // A media lease belongs to its original input, even while a different
+    // conversation is visible. Never forward a transcript on the media bus.
+    const fact = notice.type === 'committed' ? notice.record?.fact : null
+    if (
+      instance?.scope &&
+      (notice.type === 'video/read' || notice.type === 'video/release' || fact?.inputId?.startsWith('video:'))
+    ) {
+      const message = fact
+        ? {
+            type: 'committed',
+            sessionId: notice.sessionId,
+            record: { fact: { type: fact.type, inputId: fact.inputId } },
+          }
+        : notice
+      win.webContents.send('neo:media', { ...message, workspaceScope: instance.scope })
+    }
+    if (router.isActive(instance)) win.webContents.send('neo:event', notice, instance.visit)
+    else if (
+      instance?.scope &&
+      (notice.type === 'committed' ||
+        notice.type === 'session/attention' ||
+        notice.type === 'title/changed' ||
+        notice.type === 'approval/pending' ||
+        notice.type === 'question/pending')
+    ) {
+      router.active?.output({
+        type: 'navigation/activity',
+        folderId: instance.scope,
+        sessionId: notice.sessionId,
+        event: notice.event ?? notice.record?.fact?.type ?? notice.type,
+        ...(['approval/pending', 'question/pending'].includes(notice.type) && { waiting: !!notice.item }),
+      })
+    } else if (
+      notice.type === 'models/changed' ||
+      notice.type === 'coding-plans/changed' ||
+      notice.type === 'usage/prices-changed'
+    )
+      router.active?.output(notice)
   }
   function stopHost(error) {
     if (stopped) return
-    failHandoff()
     stopped = true
     online = false
     for (const w of pending.values()) w.reject(error)
@@ -194,78 +318,72 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
       } catch (cause) {
         console.error(cause.code || 'HOST_SHUTDOWN_FAILED')
       }
-      const exit = await workerExit
-      if (exit && (exit.code !== 0 || exit.signal)) console.error('HOST_EXIT_FAILED', exit)
+      browsers?.close()
+      channels.delete(channel)
     })()
     draining.add(closing)
     void closing.finally(() => draining.delete(closing))
     return closing
   }
   try {
-    const node = portable ? path.join(process.resourcesPath, 'node', 'node.exe') : process.env.IH_NEO_NODE
-    if (!node || !path.isAbsolute(node)) throw Error('Start I-Harness Dev with pnpm neo:desktop.')
-    // This optional operator-selected directory is private to this Neo process.
-    // The renderer and shortcut receive no credential values.
-    let providerDir
-    if (values['provider-dir'] !== undefined) {
-      if (!path.isAbsolute(values['provider-dir'])) throw Error('Select an absolute provider directory.')
-      providerDir = await realpath(values['provider-dir'])
-      if (!(await stat(providerDir)).isDirectory()) throw Error('Select a provider directory.')
-    }
-    worker = fork(path.join(__dirname, 'worker.mjs'), [], {
-      ...(providerDir && { env: { ...process.env, IH_CONFIG_DIR: providerDir } }),
-      execPath: node,
-      execArgv: ['--no-experimental-sqlite'],
-      stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-      windowsHide: true,
-    })
-    workerExit = new Promise((resolve) => worker.once('close', (code, signal) => resolve({ code, signal })))
-    worker.on('error', (err) => stopHost(err))
-    worker.on('exit', () => stopHost(failure('HOST_OFFLINE', '桌面執行主機已結束。')))
-    worker.on('disconnect', () => stopHost(failure('HOST_OFFLINE', '桌面執行主機已斷線。')))
-    worker.on('message', (msg) => {
-      if (msg?.openMcp) {
-        const original = pending.get(msg.openMcp)
-        if (!original?.openMcp) return
-        original.openMcp = false
-        const target = URL.parse(msg.url)
-        const reply = (opened) => {
-          if (worker?.connected)
-            worker.send({ kind: 'mcp/browser-result', request: msg.openMcp, opened }, () => {})
-        }
-        if (
-          !target ||
-          target.protocol !== 'https:' ||
-          target.username ||
-          target.password ||
-          quitting ||
-          stopped
-        )
-          reply(false)
-        else
-          void shell.openExternal(target.href).then(
-            () => reply(true),
-            () => reply(false),
+    channels.set(channel, {
+      stopHost,
+      receive: (msg) => {
+        if (msg?.openMcp) {
+          const original = pending.get(msg.openMcp)
+          if (!original?.openMcp) return
+          original.openMcp = false
+          const target = URL.parse(msg.url)
+          const reply = (opened) => {
+            if (worker?.connected)
+              send({ kind: 'mcp/browser-result', request: msg.openMcp, opened }, () => {})
+          }
+          if (
+            !target ||
+            target.protocol !== 'https:' ||
+            target.username ||
+            target.password ||
+            quitting ||
+            stopped
           )
-        return
-      }
-      if (msg?.event) {
-        output(msg.event)
-        return
-      }
-      const w = pending.get(msg?.id)
-      if (!w) return
-      pending.delete(msg.id)
-      if (msg.ok) w.resolve(msg.value)
-      else
-        w.reject(
-          Object.assign(
-            failure(msg.error?.code || 'HOST_FAILED', msg.error?.message || 'Host request failed'),
-            msg.error?.cleanupCode && { cleanupCode: msg.error.cleanupCode },
-          ),
-        )
+            reply(false)
+          else
+            void shell.openExternal(target.href).then(
+              () => reply(true),
+              () => reply(false),
+            )
+          return
+        }
+        if (msg?.event) {
+          if (
+            msg.event.type === 'models/changed' ||
+            (msg.event.settingsWorkspace && msg.event.type === 'question-wait/changed')
+          ) {
+            for (const item of router.list()) {
+              if (item.home || !item.online() || (item === instance && !msg.event.settingsWorkspace)) continue
+              if (!msg.event.settingsWorkspace || item.scope === msg.event.settingsWorkspace)
+                item.settingsChanged(msg.event.type)
+            }
+          }
+          output(msg.event)
+          return
+        }
+        const w = pending.get(msg?.id)
+        if (!w) return
+        pending.delete(msg.id)
+        if (msg.ok) w.resolve(msg.value)
+        else
+          w.reject(
+            Object.assign(
+              failure(msg.error?.code || 'HOST_FAILED', msg.error?.message || 'Host request failed'),
+              msg.error?.cleanupCode && { cleanupCode: msg.error.cleanupCode },
+            ),
+          )
+      },
     })
     const initialising = rpc('init', {
+      deferred: !!router.active,
+      bookmarked,
       ...(home && { mode: 'home' }),
       workspace: folder,
       desktopHome: app.getPath('userData'),
@@ -286,89 +404,119 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
       if (!stopped) online = true
     })
     void ready.catch(() => {})
-    // A failed first workspace must leave a usable home window to retry from.
-    if (fromHome) {
-      await ready
-      if (!online || quitting || fromHome.isDestroyed()) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
+    if (!initial && !home) await ready
+    function browser() {
+      if (!browsers) {
+        browsers = manualBrowser(win, output)
+        browsers.select(instance.selectedId)
+      }
+      return browsers
     }
-    win = new BrowserWindow({
-      title: productTitle,
-      width: 1160,
-      height: 790,
-      ...(fromHome && fromHome.getNormalBounds()),
-      minWidth: 660,
-      minHeight: 470,
-      frame: false,
-      backgroundColor: '#181818',
-      show: false,
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
-        webviewTag: false,
-        preload: path.join(__dirname, 'preload.cjs'),
-        additionalArguments: [
-          '--ih-setup-language=' + setupLanguage,
-          ...(home ? ['--ih-home'] : []),
-          ...(handoff ? ['--ih-handoff'] : []),
-        ],
-      },
-    })
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    win.on('page-title-updated', (event) => {
-      event.preventDefault()
-      win.setTitle(productTitle)
-    })
-    win.webContents.on('will-navigate', (event) => event.preventDefault())
-    win.webContents.on('will-attach-webview', (event) => event.preventDefault())
-    const browsers = home ? null : manualBrowser(win, output)
     let forkClient
     let viewRevision = 0
-    let accessDialog = false
+    let accessDialog
     let selecting = false
-    let firstSelection = home
+    function announceFolders() {
+      router.active?.output({ type: 'navigation/changed' })
+    }
+    async function bookmarkFor(id, create) {
+      const { folders, projects } = await rpc('navigation/list', {})
+      const folder = folders.find((item) => item.id === id)
+      const project = projects.find((item) => item.id === folder?.project)
+      if (!folder || (create && project?.primaryFolderId && project.primaryFolderId !== id))
+        throw failure('WORKSPACE_UNKNOWN', '專案清單已更新，請重新選擇。')
+      const membership = project?.memberships?.find(([key]) => key === id)?.[1]
+      return { ...folder, membership }
+    }
+    function confirmBookmark(before, create) {
+      return async () => {
+        const after = await bookmarkFor(before.id, create)
+        if (
+          before.directoryId !== after.directoryId ||
+          before.path !== after.path ||
+          before.project !== after.project ||
+          before.membership !== after.membership
+        )
+          throw failure('WORKSPACE_CHANGED', '專案清單已更新，請重新選擇。')
+      }
+    }
     async function chooseWorkspace(kind, params) {
       if (selecting || quitting || closing) return { opened: false }
       selecting = true
       try {
         let requested, bookmark
-        if (kind === 'navigation/choose') {
-          if (Object.keys(params ?? {}).length)
+        if (kind === 'projects/pick-sources') {
+          if (
+            typeof params?.draft !== 'string' ||
+            !/^[\da-f-]{36}$/i.test(params.draft) ||
+            Object.keys(params).length !== 1
+          )
             throw failure('INVALID_WORKSPACE_ACTION', '請使用資料夾選擇器。')
           const choice = await dialog.showOpenDialog(win, {
-            title: text('開啟工作區'),
-            buttonLabel: text('開啟工作區'),
+            title: text('新增資料夾'),
+            buttonLabel: text('新增資料夾'),
+            properties: ['openDirectory', 'multiSelections'],
+          })
+          if (
+            choice.canceled ||
+            !choice.filePaths.length ||
+            quitting ||
+            closing ||
+            !router.isActive(instance)
+          )
+            return { opened: false }
+          const folders = await Promise.all(
+            choice.filePaths.map(async (requested) => {
+              const { folder, directoryId } = await verifiedFolder(requested)
+              return { workspace: folder, directoryId }
+            }),
+          )
+          if (!router.isActive(instance) || quitting || closing) return { opened: false }
+          const sources = await rpc('settings/stage-folders', { draft: params.draft, folders })
+          return { opened: true, sources }
+        }
+        const settings = kind === 'settings/choose-folder'
+        const register = kind === 'navigation/register'
+        if (kind === 'navigation/choose' || register || (settings && params?.folderId === undefined)) {
+          if (Object.keys(params ?? {}).length)
+            throw failure('INVALID_WORKSPACE_ACTION', '請使用資料夾選擇器。')
+          const label = text(register ? '新增工作區' : settings ? '選擇設定資料夾' : '開啟工作區')
+          const choice = await dialog.showOpenDialog(win, {
+            title: label,
+            buttonLabel: label,
             properties: ['openDirectory'],
           })
           if (choice.canceled || !choice.filePaths[0]) return { opened: false }
           requested = choice.filePaths[0]
         } else {
-          bookmark = await rpc('navigation/resolve', { folderId: params?.folderId })
+          bookmark = await bookmarkFor(params?.folderId, params?.create === true)
           requested = bookmark.path
         }
         if (quitting || closing || win.isDestroyed()) return { opened: false }
-        const transfer = home && (await rpc('home/prepare', {}))
-        if (quitting || closing || win.isDestroyed()) return { opened: false }
-        try {
-          await openWorkspace(requested, firstSelection, bookmark, home ? win : undefined)
-        } catch (cause) {
-          if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(cause.code))
-            throw failure('WORKSPACE_UNAVAILABLE', '無法開啟這個資料夾，請確認位置及存取權限後再試。')
-          throw cause
+        if (register || settings) {
+          const { folder, directoryId } = await verifiedFolder(requested, bookmark)
+          if (quitting || closing || win.isDestroyed()) return { opened: false }
+          const target = await rpc(register ? 'settings/register-folder' : 'settings/bind-folder', {
+            workspace: folder,
+            directoryId,
+            folderId: bookmark?.id,
+          })
+          if (register) announceFolders()
+          return { opened: true, ...target }
         }
-        firstSelection = false
-        // Sign-in can finish while the workspace is still loading. Only keep
-        // the originating worker if it still owns a pending device flow.
-        if (home && !win.isDestroyed()) {
-          const keepHome =
-            transfer.pendingLogin &&
-            (await rpc('home/prepare', {}).then(
-              (status) => status.pendingLogin,
-              () => true,
-            ))
-          if (!keepHome && !win.isDestroyed()) win.close()
-        }
-        return { opened: true }
+        if (home) await rpc('home/prepare', {})
+        if (quitting || closing || win.isDestroyed() || !router.isActive(instance)) return { opened: false }
+        const target = await openWorkspace(requested, home, bookmark)
+        return router.propose(instance, target, {
+          ...(bookmark && { verify: confirmBookmark(bookmark, params?.create === true) }),
+          ...(bookmark && params?.sessionId ? { sessionId: params.sessionId } : {}),
+          ...(bookmark && params?.draft === true && { draft: true }),
+          create: params?.create === true,
+        })
+      } catch (cause) {
+        if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(cause.code))
+          throw failure('WORKSPACE_UNAVAILABLE', '無法開啟這個資料夾，請確認位置及存取權限後再試。')
+        throw cause
       } finally {
         selecting = false
       }
@@ -384,11 +532,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
         if (home && !homeRequests.has(kind)) throw failure('WORKSPACE_REQUIRED', '請先開啟工作區。')
         if (home && selecting && (kind === 'settings/change-provider' || kind === 'coding-plans/change'))
           throw failure('WORKSPACE_OPENING', '正在開啟工作區，請稍後再試。')
-        if (handoff && kind === 'window/workspace-ready') {
-          if (params?.ok === true) handoff.resolve()
-          else failHandoff()
-          return { ok: true }
-        }
+        if (['open', 'approval/change', 'approval/reset'].includes(kind)) accessDialog?.abort()
         if (kind === 'approval/enable-full') {
           if (
             !online ||
@@ -401,32 +545,26 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
           )
             throw failure('FULL_ACCESS_UNAVAILABLE', '啟用完整存取權？')
           const selected = viewRevision
-          accessDialog = true
+          const visit = instance.visit
+          const controller = new AbortController()
+          accessDialog = controller
           try {
-            const result = await dialog.showMessageBox(win, {
-              type: 'warning',
-              title: productTitle,
-              message: text('啟用完整存取權？'),
-              detail: [
-                text('完整存取權只在這個視窗的目前會話生效。'),
+            const { theme, ...policy } = params
+            const accepted = await showAccessDialog(
+              win,
+              {
                 folder,
-                text(
-                  '代理可以你的系統帳號在本機執行指令、讀寫工作區內外的檔案並使用網路。指令可以直接更改原檔，無法透過復原提案還原。',
-                ),
-                text(
-                  '確認後會重新判斷待核准操作。後續指令和已設定的角色分工無須逐次確認，可能產生費用。切換模式或關窗可撤回後續授權，已啟動的工作可能繼續。',
-                ),
-              ].join('\n\n'),
-              checkboxLabel: text('我了解可能遺失資料或洩露私人資訊。'),
-              checkboxChecked: false,
-              defaultId: 0,
-              cancelId: 0,
-              noLink: true,
-              buttons: [text('取消'), text('啟用完整存取權')],
-            })
+                language,
+                labels: nativeLabels[language],
+                theme: theme === 'light' ? 'light' : 'dark',
+              },
+              controller.signal,
+            )
             if (
-              result.response !== 1 ||
-              result.checkboxChecked !== true ||
+              !accepted ||
+              controller.signal.aborted ||
+              instance.visit !== visit ||
+              !router.isActive(instance) ||
               selected !== viewRevision ||
               !online ||
               quitting ||
@@ -436,9 +574,9 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
               event.senderFrame.url !== trustedUrl
             )
               return { ok: true, value: { cancelled: true } }
-            return { ok: true, value: await rpc('approval/native-full', params) }
+            return { ok: true, value: await rpc('approval/native-full', policy) }
           } finally {
-            accessDialog = false
+            accessDialog = null
           }
         }
         if (kind === 'window/state') return { ok: true, value: { maximized: win.isMaximized() } }
@@ -575,7 +713,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
           return { ok: true }
         }
         if (typeof kind === 'string' && kind.startsWith('browser/'))
-          return { ok: true, value: browsers.request(kind, params) }
+          return { ok: true, value: browser().request(kind, params) }
         if (kind === 'window/control') {
           switch (params?.action) {
             case 'close':
@@ -594,16 +732,25 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
           return { ok: true, value: { maximized: win && !win.isDestroyed() && win.isMaximized() } }
         }
         if (kind === 'delivery/save-original') {
-          const encoded = await rpc('delivery/read-original', {
+          const query = {
             sessionId: params.sessionId,
             id: params.id,
             path: params.path,
-          })
+            ...(params.sourceId !== undefined && { sourceId: params.sourceId }),
+          }
+          const visit = instance.visit
+          const encoded = await rpc('delivery/read-original', query)
           const choice = await dialog.showSaveDialog(win, {
             title: text('另存套用前的原檔'),
             defaultPath: path.basename(params.path) + '.before',
           })
           if (choice.canceled || !choice.filePath) return { ok: true, value: { saved: false } }
+          if (
+            !router.isActive(instance) ||
+            instance.visit !== visit ||
+            (params.sourceId !== undefined && (await rpc('delivery/read-original', query)) !== encoded)
+          )
+            throw failure('VIEW_REPLACED', '已切換會話。')
           const tmp = path.join(path.dirname(choice.filePath), '.ih-neo-original-' + randomUUID())
           const file = await open(tmp, 'wx', 0o600)
           let published = false,
@@ -634,11 +781,29 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
         }
         if (kind === 'search/open') {
           const hit = await rpc('search/resolve', params)
-          const target = await openWorkspace(hit.folder.path, false, hit.folder)
-          target.reveal(hit.sessionId, hit.anchor)
-          return { ok: true, value: { accepted: true } }
+          const bookmark =
+            hit.folder.id === instance.scope ? undefined : await bookmarkFor(hit.folder.id, false)
+          if (home) await rpc('home/prepare', {})
+          const target = await openWorkspace(hit.folder.path, home, hit.folder)
+          return {
+            ok: true,
+            value: {
+              accepted: true,
+              ...router.propose(instance, target, {
+                sessionId: hit.sessionId,
+                anchor: hit.anchor,
+                ...(bookmark && { verify: confirmBookmark(bookmark, false) }),
+              }),
+            },
+          }
         }
-        if (kind === 'navigation/choose' || kind === 'navigation/open')
+        if (
+          kind === 'navigation/choose' ||
+          kind === 'navigation/open' ||
+          kind === 'navigation/register' ||
+          kind === 'projects/pick-sources' ||
+          kind === 'settings/choose-folder'
+        )
           return { ok: true, value: await chooseWorkspace(kind, params) }
         if (kind === 'coding-plans/open-login') {
           const state = await rpc('coding-plans/read', {})
@@ -649,6 +814,14 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
         }
         const allowed = [
           'navigation/list',
+          'navigation/sessions',
+          'projects/discard',
+          'projects/save',
+          'settings/unbind',
+          'settings/for-folder',
+          'settings/projects-edit',
+          'settings/prices',
+          'settings/model',
           'usage/cache-comparison',
           'usage/configure-comparison',
           'usage/statistics',
@@ -808,6 +981,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
           'acknowledge',
           'diff',
           'review',
+          'project/sources',
           'turn/changes',
           'turn/changes-live',
           'rewind/preview',
@@ -832,7 +1006,7 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
         if (!allowed.includes(kind)) throw failure('UNKNOWN_DESKTOP_REQUEST', 'Unknown desktop operation')
         if (!online || quitting) throw failure('HOST_OFFLINE', '桌面執行主機已離線。')
         const revision = kind === 'open' ? ++viewRevision : undefined
-        if (kind === 'open' && params.expectedBirth === undefined) browsers.select(undefined)
+        if (kind === 'open' && params.expectedBirth === undefined) browsers?.select(undefined)
         let value
         try {
           value = await rpc(kind, params)
@@ -841,13 +1015,21 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
             pendingReveal = undefined
         }
         if (kind === 'open' && revision === viewRevision) {
-          browsers.select(value.sessionId)
+          if (router.isActive(instance)) {
+            instance.selectedId = value.sessionId
+            browsers?.select(value.sessionId)
+          }
         }
-        if (kind === 'navigation/edit' || (kind === 'navigation/list' && !home && !announced)) {
+        if (
+          kind === 'navigation/edit' ||
+          kind === 'settings/projects-edit' ||
+          kind === 'projects/save' ||
+          (kind === 'navigation/list' && !home && !announced)
+        ) {
           announced = true
-          for (const item of windows.values())
-            if (item.win !== win) item.output({ type: 'navigation/changed' })
+          announceFolders()
         }
+        if (kind === 'bootstrap') instance.scope = value.sessionScope
         if (kind === 'bootstrap')
           return {
             ok: true,
@@ -876,58 +1058,44 @@ async function startWindow(key, folder, folderIdentity, directoryId, initial, fr
         }
       }
     }
-    const webId = win.webContents.id
-    const instance = {
+    instance = {
       key,
-      win,
+      home,
       handle,
       output,
       shutdown,
-      reveal(sessionId, anchor) {
+      check: async () => {
+        if (!home) await verifiedFolder(folder, { directoryId, path: folder })
+      },
+      online: () => online && !stopped && !closing && !quitting,
+      enter() {
+        void rpc('workspace/activated', {}).catch(() => {})
+      },
+      settingsChanged(type) {
+        void rpc('workspace/settings-changed', { type }).catch(() => {})
+      },
+      wake() {
+        if (!home && instance.visit && online && worker?.connected)
+          void rpc('question/wake', {}).catch(() => {})
+      },
+      register() {
+        return rpc('settings/register-folder', { workspace: folder, directoryId }).then(announceFolders)
+      },
+      leave() {
+        accessDialog?.abort()
+        viewRevision++
+        browsers?.select(undefined)
+      },
+      reveal(sessionId, anchor, notify = true) {
         pendingReveal = { sessionId, anchor, sequence: ++revealSequence }
-        output({ type: 'navigation/reveal', target: pendingReveal })
+        if (notify) output({ type: 'navigation/reveal', target: pendingReveal })
+        return pendingReveal
       },
     }
-    windows.set(webId, instance)
-    const clockResumed = () => {
-      if (online && worker?.connected) void rpc('question/wake', {}).catch(() => {})
-    }
-    if (!home) powerMonitor.on('resume', clockResumed)
-    win.once('closed', () => {
-      powerMonitor.off('resume', clockResumed)
-      windows.delete(webId)
-      void shutdown()
-    })
-    for (const event of ['maximize', 'unmaximize'])
-      win.on(event, () => output({ kind: 'window/state', maximized: win.isMaximized() }))
-    if (fromHome) {
-      // Loading index.html alone does not mean the workspace catalog opened.
-      const contents = win.webContents
-      const timeout = setTimeout(failHandoff, 60000)
-      fromHome.once('closed', failHandoff)
-      app.once('before-quit', failHandoff)
-      contents.once('render-process-gone', failHandoff)
-      contents.once('destroyed', failHandoff)
-      try {
-        await Promise.all([win.loadFile(entry), handoff.promise])
-      } finally {
-        clearTimeout(timeout)
-        fromHome.off('closed', failHandoff)
-        app.off('before-quit', failHandoff)
-        contents.off('render-process-gone', failHandoff)
-        contents.off('destroyed', failHandoff)
-      }
-      if (quitting || !online || fromHome.isDestroyed() || win.isDestroyed())
-        throw failure('HOST_CLOSING', '桌面程式正在關閉。')
-      if (fromHome.isMaximized()) win.maximize()
-      win.show()
-    } else {
-      win.once('ready-to-show', () => win.show())
-      await win.loadFile(entry)
-    }
+    if (quitting || win.isDestroyed()) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
+    router.add(instance)
     return instance
   } catch (error) {
-    if (win && !win.isDestroyed()) win.destroy()
     await shutdown()
     throw error
   }
@@ -938,14 +1106,30 @@ app
   .then(async () => {
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, reply) => reply(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
-    ipcMain.handle('neo:request', (event, kind, params) => {
-      const target = windows.get(event.sender.id)
-      return target
-        ? target.handle(event, kind, params)
-        : { ok: false, error: { code: 'INVALID_SENDER', message: 'Request rejected' } }
+    await startRuntime()
+    if (quitting) return
+    win = createWindow()
+    powerMonitor.on('resume', () => {
+      for (const item of router.list()) item.wake()
     })
-    if (values.workspace) await openWorkspace(values.workspace, true)
-    else await startWindow(homeKey)
+    ipcMain.handle('neo:request', (event, kind, params, visit) => {
+      if (
+        win.isDestroyed() ||
+        event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame ||
+        event.senderFrame.url !== trustedUrl
+      )
+        return { ok: false, error: { code: 'INVALID_SENDER', message: 'Request rejected' } }
+      if (kind === 'video/return' && params?.workspaceScope) {
+        const { workspaceScope, ...reply } = params
+        const target = [...router.list()].find((item) => item.visit && item.scope === workspaceScope)
+        if (!target) return { ok: false, error: { code: 'VIDEO_READ_CLOSED', message: '影片資料已失效。' } }
+        return target.handle(event, kind, reply)
+      }
+      return router.handle(event, kind, params, visit)
+    })
+    router.initial(values.workspace ? await openWorkspace(values.workspace, true) : await startHost(homeKey))
+    await win.loadFile(entry)
   })
   .catch((cause) => {
     console.error(cause.code || cause.message)
@@ -953,7 +1137,7 @@ app
   })
 app.on('before-quit', (event) => {
   if (readyToQuit) return
-  if (!quitting && !windows.size && !draining.size && !opening.size) {
+  if (!quitting && !worker && !opening.size) {
     quitting = true
     readyToQuit = true
     return
@@ -961,8 +1145,8 @@ app.on('before-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
-  void Promise.allSettled([...opening.values()])
-    .then(() => Promise.allSettled([...draining, ...[...windows.values()].map((item) => item.shutdown())]))
+  void finishRuntime()
+    .catch((e) => console.error(e.code ?? 'HOST_SHUTDOWN_FAILED'))
     .finally(() => {
       readyToQuit = true
       app.quit()

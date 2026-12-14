@@ -1,7 +1,9 @@
+import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { localFailure } from '@ih-neo/local-session'
 
 const stale = () => localFailure('STALE_SEARCH', '這次搜尋已更新。')
+const changed = () => localFailure('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
 function searchWorker(config, progress) {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) =>
@@ -34,12 +36,18 @@ function searchWorker(config, progress) {
   })
   worker.on('message', ({ key, value, error, progress: status }) => {
     if (status) {
-      progress(status)
+      progress?.(status)
       return
     }
     const waiter = pending.get(key)
     if (!waiter) return
     pending.delete(key)
+    if (error && waiter.kind === 'catalog') {
+      waiter.reject(
+        error === 'WORKSPACE_CHANGED' ? changed() : localFailure(error, '無法讀取會話清單，請重試。'),
+      )
+      return
+    }
     if (error)
       waiter.reject(
         error === 'STALE_SEARCH'
@@ -61,7 +69,7 @@ function searchWorker(config, progress) {
       if (stopped) throw failed()
       const key = ++serial,
         wait = Promise.withResolvers()
-      pending.set(key, wait)
+      pending.set(key, { kind, resolve: wait.resolve, reject: wait.reject })
       try {
         worker.postMessage({ key, kind, params })
       } catch (error) {
@@ -77,9 +85,64 @@ function searchWorker(config, progress) {
   }
 }
 const identifier = (id) => typeof id === 'string' && id.length > 0 && id.length <= 128
+
+/** Expanded folders share a reader without opening a conversation or owning a search dialog. */
+export function workspaceSessionLists(config, resolve) {
+  let channel,
+    retiring,
+    active = 0,
+    closed = false
+  const unknown = () => localFailure('WORKSPACE_UNKNOWN', '這個工作區尚未加入導覽。')
+  function ensureOpen() {
+    if (closed) throw localFailure('HOST_CLOSED', 'The desktop host closed.')
+  }
+  function retire() {
+    if (channel) {
+      retiring = channel.close()
+      channel = undefined
+    }
+    return retiring
+  }
+  return {
+    async list(folderId, withBirth = false) {
+      ensureOpen()
+      if (!identifier(folderId)) throw unknown()
+      active++
+      try {
+        const folder = await resolve(folderId)
+        // A new expansion may arrive while the previous worker is still exiting.
+        if (retiring) await retiring
+        ensureOpen()
+        if (!folder) throw unknown()
+        const { id, path: workspace, directoryId } = folder
+        if (
+          id !== folderId ||
+          typeof workspace !== 'string' ||
+          !path.isAbsolute(workspace) ||
+          !identifier(directoryId)
+        )
+          throw changed()
+        if (!channel || channel.stopped) channel = searchWorker(config)
+        return await channel.request('catalog', {
+          folder: { id, path: workspace, directoryId },
+          withIssues: true,
+          withBirth,
+        })
+      } finally {
+        active--
+        if (!active) retire()
+      }
+    },
+    async close() {
+      closed = true
+      await retire()
+    },
+  }
+}
+
 export function conversationFinder(config, ws, navigation, emit) {
   let channel, owner, dialog
-  const self = { id: ws.sessionScope, path: ws.workspace, directoryId: ws.directoryId }
+  const self = ws && { id: ws.sessionScope, path: ws.workspace, directoryId: ws.directoryId }
   function reader() {
     if (!channel || channel.stopped)
       channel = searchWorker(config, (progress) => {
@@ -106,10 +169,11 @@ export function conversationFinder(config, ws, navigation, emit) {
     return page
   }
   return {
-    async list(withIssues) {
+    async list(withIssues, withBirth = false) {
+      if (!self) throw localFailure('WORKSPACE_REQUIRED', '請先開啟工作區。')
       const instance = reader()
       try {
-        return await instance.request('catalog', { folder: self, withIssues })
+        return await instance.request('catalog', { folder: self, withIssues, withBirth })
       } finally {
         if (channel === instance && !dialog) void retire()
       }
@@ -162,6 +226,7 @@ export function conversationFinder(config, ws, navigation, emit) {
       const started = { id: p.id, hits: new Set(), folders: [] }
       owner = started
       dialog = p.dialog
+      if (!self && p.scope !== 'all') throw localFailure('SEARCH_SCOPE_UNAVAILABLE', '請選擇工作區。')
       let folders = [self]
       if (p.scope !== 'workspace') {
         const state = await navigation?.list()

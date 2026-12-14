@@ -244,10 +244,10 @@ async function inspect(page, parent, pending) {
 }
 
 async function revoke({ tap, ui, wait }) {
-  // Settings hides the work area without unmounting the already valid second preview.
-  await tap('button[aria-label="設定"]')
-  await tap('.neo-settings nav button', '執行權限')
-  const box = '.neo-settings [data-settings-page="access"] .neo-setting-row input[type="checkbox"]'
+  // Open chat permissions without unmounting the already valid second preview.
+  await tap('.session-composer .composer-approval-trigger')
+  await tap('.composer-approval-manage')
+  const box = '.neo-chat-permissions .neo-setting-row input[type="checkbox"]'
   await wait(() => ui((box) => {
     const el = [...document.querySelectorAll(box)].find((input) =>
       input.closest('label')?.textContent.includes('允許後續訊息編輯此提案'))
@@ -259,7 +259,7 @@ async function revoke({ tap, ui, wait }) {
   await wait(() => ui((box) => [...document.querySelectorAll(box)].some((el) =>
     el.closest('label')?.textContent.includes('允許後續訊息編輯此提案') && !el.checked && !el.disabled &&
     el.closest('.neo-pref-group').querySelector('.neo-pref-tag')?.textContent === '唯讀'), box), 'revocation')
-  await tap('button[aria-label="返回會話"]')
+  await tap('.neo-chat-permissions header button')
   check(await ui((task) => document.querySelector('.neo-team-preview p')?.textContent === task, secondBrief),
     'Lost the pending preview before revocation check')
   await tap('.neo-team-primary', '啟動團隊')

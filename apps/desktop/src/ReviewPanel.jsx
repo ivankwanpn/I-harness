@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { useProjectSources } from './useProjectSources.jsx'
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -71,7 +72,77 @@ function WorkspaceFolder({ bridge }) {
   )
 }
 const statusNames = { A: '新增', D: '刪除', M: '修改', T: '類型變更', U: '未合併' }
-export function ReviewPanel({ bridge, view, setMode, modeBusy, inspectJob }) {
+export function ReviewPanel(props) {
+  if (!props.view.hasProjectSources || !props.view.proposal) return <SourceReview {...props} />
+  return <ProjectReview key={JSON.stringify([props.view.sessionId, props.view.birth])} {...props} />
+}
+
+// Windows roots often share a long parent path. Keep the distinguishing name
+// visible in a narrow review tab, and retain the full path for inspection.
+function folderTitle(folder) {
+  const name = folder?.split(/[\\/]/).filter(Boolean).at(-1)
+  return name && folder.length > 32 ? name + ' · ' + folder : folder
+}
+
+function ProjectReview({ bridge, view, workspace, ...props }) {
+  const { sources, issue, retry, loading } = useProjectSources(bridge, view)
+  const { target } = useReviewRefresh()
+  const [sourceId, select] = useState(target?.sourceId ?? '')
+  useEffect(() => {
+    if (target) select(target.sourceId)
+  }, [target])
+  // Keep the root on all requests, including preview cleanup and receipt export.
+  const scoped = useMemo(
+    () =>
+      sourceId
+        ? {
+            request: (kind, params) => bridge.request(kind, { ...params, sourceId }),
+          }
+        : bridge,
+    [bridge, sourceId],
+  )
+  const selected = sources.find((r) => r.id === sourceId)
+  return (
+    <div className="neo-project-review">
+      <label>
+        <span>來源資料夾</span>
+        <select
+          aria-label="檢閱來源資料夾"
+          title={sourceId ? selected?.workspace : workspace}
+          value={sourceId}
+          onChange={(event) => select(event.target.value)}
+        >
+          <option value="">{folderTitle(workspace) || '對話起始資料夾'}</option>
+          {sourceId && !selected && (
+            <option disabled value={sourceId}>
+              無法存取
+            </option>
+          )}
+          {sources.map((root) => (
+            <option key={root.id} value={root.id} disabled={!root.writable}>
+              {folderTitle(root.workspace) || root.name}
+              {!root.available ? ' · 無法存取' : !root.writable ? ' · 唯讀' : ''}
+            </option>
+          ))}
+        </select>
+      </label>
+      {issue && (
+        <p role="alert">
+          {issue} <button onClick={retry}>重新讀取</button>
+        </p>
+      )}
+      {sourceId && !selected && loading ? (
+        <p role="status">正在核對來源…</p>
+      ) : sourceId && !selected?.writable ? (
+        <p role="alert">此來源無法使用，請選擇其他資料夾。</p>
+      ) : (
+        <SourceReview key={sourceId} {...props} view={view} secondary={!!sourceId} bridge={scoped} />
+      )}
+    </div>
+  )
+}
+
+function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary }) {
   const { epoch, refresh: refreshOverview } = useReviewRefresh()
   const [rewind, setRewind] = useState(null)
   useEffect(() => {
@@ -179,7 +250,7 @@ export function ReviewPanel({ bridge, view, setMode, modeBusy, inspectJob }) {
           <header>
             {toggle}
             <strong>{source}</strong>
-            <WorkspaceFolder bridge={bridge} />
+            {!secondary && <WorkspaceFolder bridge={bridge} />}
           </header>
           <label className="neo-tree-search">
             <Search size={14} />
@@ -247,7 +318,7 @@ export function ReviewPanel({ bridge, view, setMode, modeBusy, inspectJob }) {
             <RefreshCw size={14} />
           </button>
         </header>
-        {reply?.source === 'proposal' && (
+        {!secondary && reply?.source === 'proposal' && (
           <div className="neo-proposal-checks" aria-label="檢閱版本的背景驗證">
             <code title={reply.revision}>{reply.revision.slice(0, 10)}</code>
             {checks.length ? (
@@ -289,7 +360,7 @@ export function ReviewPanel({ bridge, view, setMode, modeBusy, inspectJob }) {
         {view.proposal && (
           <footer className="neo-delivery-actions">
             {receiptIssue && <span role="alert">無法讀取套用收據 · {receiptIssue}</span>}
-            {view.writable && (
+            {view.writable && !secondary && (
               <button
                 type="button"
                 className="neo-action"

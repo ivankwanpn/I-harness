@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
-import { AccessSettings } from '../src/PreferenceSections.jsx'
+import { ConversationPermissions } from '../src/ConversationPermissions.jsx'
 import { ProjectTests } from '../src/ProjectTests.jsx'
 
 vi.mock('../build/retained.mjs', () => ({ listenForegroundEscape: () => () => {} }))
@@ -70,8 +70,7 @@ function bridgeFor(handlers) {
 }
 
 const render = (element) => act(async () => root.render(element))
-const button = (name) =>
-  [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === name)
+const button = (name) => [...document.querySelectorAll('button')].find((el) => el.textContent.trim() === name)
 
 async function click(name) {
   const el = button(name)
@@ -164,28 +163,116 @@ it('keeps the saved selection available for a manual retry after a failed runtim
   expect(document.body.textContent).not.toContain('無法讀取所選 Node')
 })
 
-async function openAccess(read, { verification = false, session = view } = {}) {
+async function openPermissions(read, { verification = false, session = view, handlers = {} } = {}) {
   const bridge = bridgeFor({
-    'settings/reviewer': () => ({ revision: 0, reviewer: null }),
-    models: () => ({ choices: [] }),
     'approval/grants': () => [],
     'tests/runtime': read,
+    ...handlers,
   })
   const info = { workspace: '/fixture', verification }
-  await render(<AccessSettings bridge={bridge} info={info} view={session} />)
-  return bridge
+  const setMode = vi.fn()
+  const close = vi.fn()
+  const show = (current, modeBusy = false) =>
+    render(
+      <ConversationPermissions
+        bridge={bridge}
+        info={info}
+        view={current}
+        modeBusy={modeBusy}
+        setMode={setMode}
+        close={close}
+      />,
+    )
+  await show(session)
+  return { bridge, show, setMode, close }
+}
+
+function fact(name) {
+  const terms = document.querySelectorAll('dialog[open] dt')
+  return [...terms].find((el) => el.textContent.trim() === name).nextElementSibling.textContent
 }
 
 function expectEnvironment(label) {
-  const term = [...document.querySelectorAll('dt')].find((el) => el.textContent.trim() === '測試環境')
-  const text = term.nextElementSibling.textContent
+  const text = fact('測試環境')
   expect(text).toContain(label)
   expect(text).not.toMatch(/通過|已驗證|已核對|檢查成功|已就緒/)
 }
 
+it('shows the active proposal scope and sends only explicit, available mode changes', async () => {
+  const session = { ...view, fileSourceKind: 'proposal', proposal: true, writable: true }
+  const { show, setMode, close } = await openPermissions(() => empty, { session })
+  const dialog = document.querySelector('dialog[open]')
+  expect(dialog.querySelector('h2').textContent).toBe('會話權限')
+  expect(dialog.textContent).toContain('會話的操作範圍')
+  expect(dialog.textContent).toContain('/fixture')
+  expect(dialog.textContent).not.toMatch(/代審模型|設定範圍|核准模式/)
+  expect(dialog.querySelector('[aria-label^="核準模式"]')).toBeNull()
+  expect(fact('模型讀取來源')).toBe('Git 提案快照')
+  expect(fact('模型寫入範圍')).toBe('本會話的 Git 提案')
+  const toggle = dialog.querySelector('input[type="checkbox"]')
+  expect(toggle.labels[0].textContent).toContain('允許後續訊息編輯此提案')
+  expect(toggle.checked).toBe(true)
+  expect(toggle.disabled).toBe(false)
+  expect(setMode).not.toHaveBeenCalled()
+  await act(async () => toggle.click())
+  expect(setMode.mock.calls).toStrictEqual([['read']])
+  const readOnly = { ...session, writable: false }
+  await show(readOnly, true)
+  expect(fact('模型寫入範圍')).toBe('唯讀')
+  expect(toggle.checked).toBe(false)
+  expect(toggle.disabled).toBe(true)
+  await act(async () => toggle.click())
+  expect(setMode).toHaveBeenCalledOnce()
+  await show(readOnly)
+  expect(toggle.disabled).toBe(false)
+  await act(async () => toggle.click())
+  expect(setMode.mock.calls).toStrictEqual([['read'], ['proposal']])
+  await act(async () => dialog.dispatchEvent(new window.Event('cancel', { cancelable: true })))
+  expect(close).toHaveBeenCalledOnce()
+})
+
+it('distinguishes independent Git proposals, read-only sources and revoked folders in chat permissions', async () => {
+  const session = { ...view, proposal: true, hasProjectSources: true, writable: true }
+  const folders = [
+    { id: 'a', workspace: '/a/app', available: true, writable: true },
+    { id: 'b', workspace: '/b/app', available: true, writable: false },
+    { id: 'c', name: 'offline', available: false, writable: false },
+  ]
+  const { show } = await openPermissions(() => empty, {
+    session,
+    handlers: { 'project/sources': () => folders },
+  })
+  const rows = () => [...document.querySelectorAll('.neo-permission-sources li')].map((el) => el.textContent)
+  expect(rows()).toEqual(['/a/app可編輯提案', '/b/app工作區唯讀', 'offline無法存取'])
+  await show({ ...session, writable: false })
+  expect(rows()).toEqual(['/a/app唯讀提案', '/b/app工作區唯讀', 'offline無法存取'])
+})
+
+it('revokes a remembered approval only in the displayed conversation and refreshes the list', async () => {
+  const grant = { id: 'grant-a', tool: 'read_file', remaining: 2 }
+  const grants = vi.fn().mockResolvedValueOnce([grant]).mockResolvedValue([])
+  const revoke = vi.fn()
+  const { setMode } = await openPermissions(() => empty, {
+    handlers: { 'approval/grants': grants, 'approval/revoke': revoke },
+  })
+  const dialog = document.querySelector('dialog[open]')
+  expect(dialog.querySelector('input[type="checkbox"]')).toBeNull()
+  expect(dialog.textContent).toContain('本會話已記住的核準')
+  expect(dialog.querySelector('[title="read_file"]')).not.toBeNull()
+  expect(dialog.textContent).toContain('還可使用 2 次')
+  expect(grants.mock.calls).toStrictEqual([[{ sessionId }]])
+  expect(revoke).not.toHaveBeenCalled()
+  await click('撤回')
+  expect(revoke.mock.calls).toStrictEqual([[{ sessionId, grant: grant.id }]])
+  expect(grants.mock.calls).toStrictEqual([[{ sessionId }], [{ sessionId }]])
+  expect(dialog.textContent).not.toContain('本會話已記住的核準')
+  expect(button('撤回')).toBeUndefined()
+  expect(setMode).not.toHaveBeenCalled()
+})
+
 it('reports a saved workspace choice and rereads it when the selection is cleared elsewhere', async () => {
   const read = vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(cleared)
-  const bridge = await openAccess(read)
+  const { bridge } = await openPermissions(read)
   expect(read.mock.calls).toStrictEqual([[{ sessionId }]])
   expectEnvironment('Linux Node 已選取 · 此工作區')
   await bridge.emit('runtime/changed')
@@ -196,22 +283,36 @@ it('reports a saved workspace choice and rereads it when the selection is cleare
 
 it('labels a launch override as selected without claiming a successful check', async () => {
   const launch = { ...saved, source: 'launch', file: '/launch/node', sha256: null }
-  await openAccess(() => launch, { verification: true })
+  await openPermissions(() => launch)
   expectEnvironment('Linux Node 已選取 · 啟動參數')
   expect(document.body.textContent).not.toContain('已選取 · 此工作區')
 })
 
-it('can show a launch choice before a session exists without requesting session data', async () => {
-  const read = vi.fn()
-  await openAccess(read, { verification: true, session: null })
-  expectEnvironment('Linux Node 已選取 · 啟動參數')
+it('waits for a session before reading and shows the launch choice while the runtime read is pending', async () => {
+  const pending = Promise.withResolvers()
+  const read = vi.fn(() => pending.promise)
+  const grants = vi.fn(() => [])
+  const { show, bridge } = await openPermissions(read, {
+    verification: true,
+    session: null,
+    handlers: { 'approval/grants': grants },
+  })
+  await bridge.emit('runtime/changed')
   expect(read).not.toHaveBeenCalled()
+  expect(grants).not.toHaveBeenCalled()
+  expect(document.body.textContent).not.toContain('會話的操作範圍')
+  await show(view)
+  expect(read.mock.calls).toStrictEqual([[{ sessionId }]])
+  expect(grants.mock.calls).toStrictEqual([[{ sessionId }]])
+  expectEnvironment('Linux Node 已選取 · 啟動參數')
+  await act(async () => pending.resolve(empty))
+  expectEnvironment('Linux Node 已選取 · 啟動參數')
 })
 
 it('keeps the latest selection if the initial read returns after runtime/changed', async () => {
   const initial = Promise.withResolvers()
   const read = vi.fn().mockReturnValueOnce(initial.promise).mockResolvedValue(saved)
-  const bridge = await openAccess(read)
+  const { bridge } = await openPermissions(read)
   await bridge.emit('runtime/changed')
   expect(read.mock.calls).toStrictEqual([[{ sessionId }], [{ sessionId }]])
   expectEnvironment('Linux Node 已選取 · 此工作區')

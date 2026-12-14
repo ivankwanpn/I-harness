@@ -132,7 +132,7 @@ function Caption({ report, query, workspace }) {
     </p>
   )
 }
-export function UsageStatistics({ bridge, workspace }) {
+export function UsageStatistics({ bridge, workspace, targetPicker }) {
   const [query, setQuery] = useState(defaultQuery)
   const [group, setGroup] = useState('providers')
   const [revision, bump] = useState(0)
@@ -230,6 +230,7 @@ export function UsageStatistics({ bridge, workspace }) {
   const work = report?.modelWork
   return (
     <div className="neo-usage-statistics" aria-busy={busy}>
+      {targetPicker}
       <div className="neo-usage-heading">
         <div>
           <h3>用量統計</h3>

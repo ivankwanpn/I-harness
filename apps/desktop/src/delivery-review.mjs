@@ -3,7 +3,7 @@ import { localFailure } from '@ih-neo/local-session'
 
 const stale = () => localFailure('DELIVERY_PREVIEW_REQUIRED', '請重新檢閱這次要寫入工作區的內容。')
 /** The active window owns one private preparation. Reading another file reuses that exact preview. */
-export function deliveryReview(service, report) {
+export function deliveryReview(service, report, forSource) {
   let owner
   const retiring = new Set()
   function retire(entry) {
@@ -41,7 +41,8 @@ export function deliveryReview(service, report) {
       if (typeof p.dialog !== 'string' || !p.dialog || p.dialog.length > 128) throw stale()
       const prior = owner
       if (kind === 'delivery/close') {
-        if (prior?.dialog === p.dialog && prior.sessionId === id) await retire(prior)
+        if (prior?.dialog === p.dialog && prior.sessionId === id && prior.sourceId === p.sourceId)
+          await retire(prior)
         return
       }
       if (kind === 'delivery/preview') {
@@ -53,6 +54,7 @@ export function deliveryReview(service, report) {
         const entry = {
           dialog: p.dialog,
           sessionId: id,
+          sourceId: p.sourceId,
           controller,
           viewSignal,
           selection,
@@ -68,7 +70,9 @@ export function deliveryReview(service, report) {
           await previous
           controller.signal.throwIfAborted()
           viewSignal.throwIfAborted()
-          return service.prepare(id, selection, controller.signal)
+          entry.service = entry.sourceId === undefined ? service : await forSource(id, entry.sourceId)
+          controller.signal.throwIfAborted()
+          return entry.service.prepare(id, selection, controller.signal)
         })()
         try {
           const plan = await entry.ready
@@ -79,7 +83,13 @@ export function deliveryReview(service, report) {
           throw error
         }
       }
-      if (!prior || prior.dialog !== p.dialog || prior.sessionId !== id || prior.token !== p.token)
+      if (
+        !prior ||
+        prior.dialog !== p.dialog ||
+        prior.sessionId !== id ||
+        prior.sourceId !== p.sourceId ||
+        prior.token !== p.token
+      )
         throw stale()
       const plan = await prior.ready
       if (owner !== prior || p.confirm !== plan.summary.id) throw stale()
@@ -89,7 +99,12 @@ export function deliveryReview(service, report) {
       if (!prior.applying) {
         prior.applying = track(
           prior,
-          service.confirm(id, { ...prior.selection, confirm: p.confirm }, prior.controller.signal, plan),
+          prior.service.confirm(
+            id,
+            { ...prior.selection, confirm: p.confirm },
+            prior.controller.signal,
+            plan,
+          ),
         )
         void prior.applying.then(
           (result) => {

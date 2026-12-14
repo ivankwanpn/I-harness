@@ -1,26 +1,74 @@
 import { scheduler } from 'node:timers/promises'
-import { proposalOperationId } from '@ih-neo/git-workspace'
+import { proposalBinding, proposalOperationId } from '@ih-neo/git-workspace'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
+import { sourcePins } from './project-source-tools.mjs'
+import { projectTurnChanges } from './project-turn-changes.mjs'
 import { localFailure } from './resource.mjs'
 
 const invalid = () => localFailure('INVALID_TURN_REVIEW_REQUEST', '請重新選取這個回合。')
 const unconfirmed = () => localFailure('TURN_REVIEW_UNCONFIRMED', '無法核對這個回合的提案修改。')
 const terminal = new Set(['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'])
 const writes = new Set(['apply_patch', 'edit_file', 'create_file', 'apply_symbol_rename'])
+const sourceWrites = new Set(['apply_source_patch', 'edit_source_file', 'create_source_file'])
 
-function recordedStep(binding, sessionId, call, fact) {
+function recordedSource(header, others, id) {
+  if (others.has(id)) return others.get(id)
+  const project = header.projectSources
+  if (
+    project.version !== 1 ||
+    !Array.isArray(project.roots) ||
+    typeof id !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(id) ||
+    id === project.owner
+  )
+    throw unconfirmed()
+  const matches = project.roots.filter((root) => root?.id === id)
+  if (matches.length !== 1 || matches[0].directoryId === header.directoryId) throw unconfirmed()
+  const { directoryId, proposal } = matches[0]
+  const binding = proposalBinding(proposal)
+  if (binding.ref === header.proposal.ref || binding.repositoryId === header.proposal.repositoryId)
+    throw unconfirmed()
+  const pins = sourcePins(project, { id, directoryId, binding })
+  const group = { id, directoryId, binding, pins, steps: [] }
+  others.set(id, group)
+  return group
+}
+
+function recordStep(recorded, sessionId, call, fact) {
+  const { header } = recorded
+  const secondary = header.projectSources && sourceWrites.has(call.name)
+  if (!secondary && !writes.has(call.name)) return
+  const patch = call.name === 'apply_patch' || call.name === 'apply_source_patch'
   let args, receipt
+  let group = recorded
   try {
     args = JSON.parse(call.argumentsJson)
     receipt = JSON.parse(fact.content)
+    if (!args || !receipt || typeof args.revision !== 'string') throw unconfirmed()
+    // Match the full parent token before decoding the request's revision in its source scope.
+    if ((patch || (secondary && receipt.parent !== undefined)) && receipt.parent !== args.revision)
+      throw unconfirmed()
+    if (secondary) {
+      group = recordedSource(header, recorded.others, args.sourceId)
+      if (
+        receipt.source !== 'proposal' ||
+        receipt.sourceId !== group.id ||
+        typeof receipt.revision !== 'string' ||
+        (!patch && typeof args.path !== 'string')
+      )
+        throw unconfirmed()
+      group.pins.decode(args)
+      group.pins.decode(receipt)
+    }
   } catch {
     throw unconfirmed()
   }
-  if (!args || !receipt || typeof args.revision !== 'string') throw unconfirmed()
+  const { binding, steps } = group
   const { inputId, start, request, callId } = fact
   let ctx = { sessionId, inputId, start, request, callId }
   if (call.name === 'apply_symbol_rename') {
     // A replay or an older receipt can prove that a preview was published, but not who published it.
+    if (typeof receipt.created !== 'boolean') recorded.partial = true
     if (receipt.created !== true) return
     if (
       receipt.status !== 'published' ||
@@ -30,14 +78,11 @@ function recordedStep(binding, sessionId, call, fact) {
     )
       throw unconfirmed()
     ctx = { sessionId, inputId: 'symbol-rename/' + args.id, start: 1, request: 1, callId: 'publish' }
-  } else if (
-    receipt.ref !== binding.ref ||
-    (call.name === 'apply_patch' ? receipt.parent !== args.revision : receipt.path !== args.path)
-  ) {
+  } else if (receipt.ref !== binding.ref || (!patch && receipt.path !== args.path)) {
     throw unconfirmed()
   }
   if (receipt.operation !== proposalOperationId(binding, ctx)) throw unconfirmed()
-  return { parent: args.revision, revision: receipt.revision, operation: receipt.operation }
+  steps.push({ parent: args.revision, revision: receipt.revision, operation: receipt.operation })
 }
 
 // Only the host's original admitted call and its persisted result may select Git objects.
@@ -45,9 +90,8 @@ function recordedStep(binding, sessionId, call, fact) {
 async function readSteps(log, history, inputId, start, live, signal) {
   const turn = history.entryAt(start)?.record.fact
   if (turn?.type !== 'turn/start' || turn.inputId !== inputId) throw invalid()
-  const steps = []
-  let partial = false
-  const binding = log.header().proposal
+  const header = log.header()
+  const recorded = { header, binding: header.proposal, steps: [], partial: false, others: new Map() }
   for (let i = start + 1; i <= history.headRevision; i++) {
     if ((i & 255) === 0) {
       await scheduler.yield()
@@ -57,7 +101,7 @@ async function readSteps(log, history, inputId, start, live, signal) {
     if (f.inputId !== inputId || f.start !== start) continue
     if (terminal.has(f.type)) {
       if (live) throw invalid()
-      return { steps, partial }
+      return recorded
     }
     if (f.type !== 'tool/result' || f.errorCode) continue
     const origin = history.entryAt(f.request)?.record.fact
@@ -65,24 +109,13 @@ async function readSteps(log, history, inputId, start, live, signal) {
       throw unconfirmed()
     const call = origin.calls.find((c) => c.id === f.callId)
     if (!call) throw unconfirmed()
-    if (!writes.has(call.name)) continue
-    if (call.name === 'apply_symbol_rename') {
-      let created
-      try {
-        created = JSON.parse(f.content).created
-      } catch {
-        throw unconfirmed()
-      }
-      if (typeof created !== 'boolean') partial = true
-    }
-    const step = recordedStep(binding, log.sessionId, call, f)
-    if (step) steps.push(step)
+    recordStep(recorded, log.sessionId, call, f)
   }
   if (!live) throw invalid()
-  return { steps, partial }
+  return recorded
 }
 
-export function turnChanges(withProposal) {
+export function turnChanges(withProposal, sources) {
   return function review(request, live, signal) {
     const { sessionId, birth, start, inputId, path, version } = request
     if (
@@ -101,7 +134,14 @@ export function turnChanges(withProposal) {
     return withProposal(sessionId, false, signal, async (proposal, log) => {
       if (log.records()[0].digest !== birth) throw invalid()
       const history = openTextEventHistory(log)
-      const { steps, partial } = await readSteps(log, history, inputId, start, live, signal)
+      const recorded = await readSteps(log, history, inputId, start, live, signal)
+      if (recorded.others.size)
+        return projectTurnChanges(
+          { proposal, sources, recorded },
+          { sessionId, birth, inputId, start, path, version },
+          signal,
+        )
+      const { steps, partial } = recorded
       if (!steps.length) {
         if (path !== undefined) throw unconfirmed()
         return partial ? { partial: true, canRewind: false } : null

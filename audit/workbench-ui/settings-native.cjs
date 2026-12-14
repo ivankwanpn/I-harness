@@ -1,3 +1,4 @@
+const assert = require('node:assert/strict')
 const { app } = require('electron'),
   fs = require('node:fs/promises'),
   path = require('node:path'),
@@ -157,11 +158,15 @@ const wait = async (fn, ms, n) => {
           await set('document.querySelector(\'[aria-label="回合進行中按送出"]\')', 'steer')
           await capture('general')
           await tap('.neo-settings nav button', '專案與工作區')
-          await wait(() => ui("!!document.querySelector('.neo-setting-path')"), 4000, 'Project scope')
+          await wait(() => ui("!!document.querySelector('.project-library .project-row')"), 4000, 'Workspace directory')
           await capture('projects')
-          await tap('.neo-settings nav button', '執行權限')
-          await wait(() => ui("!!document.querySelector('.neo-pref-review')"), 4000, 'Approval settings')
-          await capture('access')
+          await tap('.neo-settings nav button', '一般')
+          await wait(() => ui("!!document.querySelector('.neo-pref-review .neo-pref-note')"),4000,'Review model')
+          assert.equal(await ui("document.querySelectorAll('.neo-settings-menu button').length"),9)
+          assert.equal(await ui("document.querySelector('.neo-pref-review').previousElementSibling.querySelector('h4').textContent"),'子代理的模型偏好')
+          assert.equal(await ui("document.querySelector('.neo-pref-review').nextElementSibling.querySelector('h4').textContent"),'草稿')
+          await ui("document.querySelector('.neo-pref-review').scrollIntoView({block:'center'})")
+          await capture('reviewer')
           await tap('.neo-settings nav button', '關於 I-Harness')
           proof.about = await ui(
             "document.querySelector('.neo-preferences').textContent.includes('Electron')",
@@ -432,6 +437,7 @@ const wait = async (fn, ms, n) => {
           if(await ui('document.documentElement.lang')!=='en')throw Error('lost language on refresh')
           for (const [q,target] of [['/que','queue'],['/st','steer'],['/u','usage'],['/side','btw']]) {
             await set("document.querySelector('.session-composer .composer-input')", q)
+            await step(await ui(`(()=>{const e=document.querySelector('.composer-input');return JSON.stringify({length:e.value.length,focused:e===document.activeElement,documentFocus:document.hasFocus(),selection:e.selectionEnd,disabled:e.disabled,selected:document.querySelector('.neo-slash-menu [aria-selected=true] code')?.innerText})})()`))
             await wait(()=>ui("document.querySelector('.neo-slash-menu [aria-selected=true]')?.innerText.includes("+JSON.stringify('/'+target)+")"),4000,'slash intent '+q)
           }
           await capture('english-commands')
@@ -483,8 +489,17 @@ const wait = async (fn, ms, n) => {
             if (widths[0] + 1 < widths[1] || widths[2] + 1 < widths[3])
               throw Error('Clipped narrow settings ' + pane + ' ' + widths)
           }
-          if (panes.length !== 10) throw Error('Missing settings categories')
+          if (panes.length !== 9 || panes.includes('access')) throw Error('Wrong settings categories')
           win.setSize(...size)
+          await back()
+          await click("document.querySelector('.session-composer .composer-approval-trigger')")
+          await tap('.composer-approval-menu button','會話權限')
+          await wait(()=>ui("document.querySelector('.neo-chat-permissions')?.textContent.includes('沙箱外執行')"),5000,'sandbox scope')
+          await capture('sandbox')
+          await tap('.neo-chat-permissions button','設定測試環境')
+          await wait(()=>ui("!!document.querySelector('details.neo-project-tests[open] .neo-test-runtime button:enabled')?.offsetWidth"),6000,'sandbox runtime settings')
+          await capture('test-runtime')
+          proof.sandboxLink = true
           proof.build = await ui("window.neo.request('bootstrap').then(x=>x.build)")
           if (
             !proof.about ||
