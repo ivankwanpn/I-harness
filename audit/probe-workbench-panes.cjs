@@ -210,6 +210,16 @@ async function run(win) {
     await until(async () => (await tabs()).length === 2, 'two new tabs')
     await launch('檢閱')
     await until(
+      () => evalUi("document.querySelector('.neo-git-status')?.textContent.includes('MM panel.txt')"),
+      'Git status shows both the staged and working changes',
+    )
+    await click('.neo-git-views button', '未暫存')
+    await until(
+      () => evalUi("document.querySelector('.neo-reviewed-diff')?.textContent.includes('UNSTAGED_LOCAL_MARK')"),
+      'the unstaged worktree diff',
+    )
+    await click('.neo-git-views button', '已暫存')
+    await until(
       () => evalUi("document.querySelector('.neo-review')?.textContent.includes('STAGED_REVIEW_MARK')"),
       'the staged revision',
     )
