@@ -75,7 +75,16 @@ async function children(pid, options) {
   if (process.platform === 'win32') {
     const shell = path.join(options.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
     const query = "SELECT ProcessId FROM Win32_Process WHERE ParentProcessId = " + pid + " AND Name = 'node.exe'"
-    const script = "$ErrorActionPreference='Stop'\n(Get-CimInstance -Query \"" + query + "\").ProcessId"
+    // Use the built-in .NET WMI provider. A cold PowerShell command search
+    // on hosted Windows can outlast the 10 s child observation deadline.
+    const script = `$ErrorActionPreference = 'Stop'
+      $query = [System.Management.ManagementObjectSearcher]::new("${query}")
+      try {
+        $children = $query.Get()
+        try {
+          foreach ($child in $children) { [Console]::WriteLine([uint32]$child.ProcessId) }
+        } finally { $children.Dispose() }
+      } finally { $query.Dispose() }`
     result = await exec(shell, ['-NoProfile', '-NonInteractive', '-Command', script], config)
   } else {
     result = await exec('pgrep', ['-P', String(pid)], config)
