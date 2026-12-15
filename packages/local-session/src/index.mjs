@@ -43,6 +43,7 @@ import {
 import { goalRoundTools, verifiedGoalObservation } from './goal-round-evidence.mjs'
 import { localToolBatchPolicy } from './tool-repetition.mjs'
 export { readRepeatNotice, committedRepeatNotice } from './tool-repetition.mjs'
+export { workspaceFileChange } from './workspace-turn-changes.mjs'
 export { isGoalInput } from './goal-run-store.mjs'
 export { createGoalRunner } from './goal-runner.mjs'
 import { sessionToolCatalog } from './deferred-tools.mjs'

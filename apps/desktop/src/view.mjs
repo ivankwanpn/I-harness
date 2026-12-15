@@ -318,6 +318,8 @@ export function timelineRows(records, steering = [], historical = false, pending
     outputRef,
     changeRevision,
     approvalOrigin,
+    change: fileChange,
+    durationMs,
   } of records) {
     const turn = { id: f.inputId, complete: terminal.has(f.inputId) }
     const message = (role, text) => ({
@@ -566,6 +568,8 @@ export function timelineRows(records, steering = [], historical = false, pending
         ...(f.errorCode && { errorCode: f.errorCode }),
         ...(f.truncated && { truncated: true }),
         ...(source && { source }),
+        ...(fileChange && { change: fileChange }),
+        ...(durationMs !== undefined && { durationMs }),
         output: f.errorCode ? f.errorCode + ' · ' + f.outputPreview : f.outputPreview,
         ...(waitState ? { waitState } : f.errorCode ? { isError: true } : {}),
       })

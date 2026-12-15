@@ -97,6 +97,12 @@ export async function buildDesktop() {
               return
             return { path: path.join(app, 'src', 'RecordedTool.jsx') }
           })
+          // The row renderer lives in Neo, so its localization adapter must
+          // resolve like the retained components' own adapter.
+          builder.onResolve({ filter: /^\.\/retained-language\.mjs$/ }, (args) => {
+            if (path.relative(path.join(app, 'src', 'RecordedTool.jsx'), args.importer) !== '') return
+            return { path: '../src/retained-language.mjs', external: true }
+          })
         },
       },
     ],

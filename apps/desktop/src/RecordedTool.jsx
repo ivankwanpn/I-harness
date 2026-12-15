@@ -1,4 +1,5 @@
-import React, { useId } from 'react'
+import React, { useId, useState } from 'react'
+import { useText } from './retained-language.mjs'
 import {
   Check,
   ChevronRight,
@@ -6,6 +7,7 @@ import {
   CircleHelp,
   Clock3,
   CodeXml,
+  Copy,
   FileText,
   Film,
   Globe,
@@ -64,6 +66,8 @@ const names = new Map([
   ['edit_file', ['編輯檔案', PencilLine, 'path']],
   ['write_file', ['寫入檔案', PencilLine, 'path']],
   ['create_file', ['新增檔案', PencilLine, 'path']],
+  ['edit_workspace_file', ['編輯檔案', PencilLine, 'path']],
+  ['create_workspace_file', ['新增檔案', PencilLine, 'path']],
   ['list_directory', ['列出目錄', Files, 'path']],
   ['apply_symbol_rename', ['重新命名符號', PencilLine]],
   ['preview_symbol_rename', ['預覽符號改名', PencilLine, 'path']],
@@ -112,10 +116,123 @@ function display(value) {
   }
   return value
 }
+
+function durationText(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return ''
+  if (ms < 1000) return (ms / 1000).toFixed(1) + 's'
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return seconds + 's'
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds % 60
+  return rest ? minutes + 'm ' + rest + 's' : minutes + 'm'
+}
+
+function changeText(change) {
+  const lines = [`--- a/${change.path}`, `+++ b/${change.path}`]
+  for (const hunk of change.hunks) {
+    lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`)
+    for (const line of hunk.lines)
+      lines.push((line.kind === 'add' ? '+' : line.kind === 'delete' ? '-' : ' ') + line.text)
+  }
+  return lines.join('\n') + '\n'
+}
+
+function changeRows(change) {
+  const rows = []
+  for (const hunk of change.hunks) {
+    let oldLine = hunk.oldStart,
+      newLine = hunk.newStart
+    for (const line of hunk.lines) {
+      if (line.kind === 'add') rows.push({ kind: 'add', text: line.text, number: newLine++ })
+      else if (line.kind === 'delete') rows.push({ kind: 'delete', text: line.text, number: oldLine++ })
+      else {
+        rows.push({ kind: 'context', text: line.text, number: oldLine })
+        oldLine++
+        newLine++
+      }
+    }
+  }
+  return rows
+}
+
+function FileChange({ change }) {
+  const [copied, setCopied] = useState(false)
+  const rows = changeRows(change)
+  const copy = () => {
+    const done = () => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    }
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(changeText(change)).then(done, () => {})
+  }
+  return (
+    <section className="neo-recorded-diff" aria-label={'檔案差異 ' + change.path}>
+      <div className="neo-recorded-diffhead">
+        <code title={change.path}>{change.path}</code>
+        <span className="neo-recorded-diffstat">
+          <b>+{change.added.toLocaleString()}</b>
+          <em>−{change.deleted.toLocaleString()}</em>
+        </span>
+        <button type="button" className="neo-recorded-copy" aria-label="複製差異" title="複製差異" onClick={copy}>
+          {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+        </button>
+      </div>
+      <div className="neo-recorded-difffile" role="group" aria-label={change.path}>
+        {rows.map((row, index) => (
+          <div className="neo-recorded-diffrow" data-kind={row.kind} key={index}>
+            <span className="neo-recorded-diffnum" aria-hidden="true">
+              {row.number}
+            </span>
+            <code>{row.text || ' '}</code>
+          </div>
+        ))}
+      </div>
+      {change.truncated && <p className="neo-recorded-diffnote">差異已截斷</p>}
+    </section>
+  )
+}
+
+function RawDetails({ name, args, output, resultReceived, isError, waitState, meta }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <details
+      className="neo-recorded-raw"
+      open={open}
+      onToggle={(event) => {
+        if (event.currentTarget.open !== open) setOpen(event.currentTarget.open)
+      }}
+    >
+      <summary>原始資料</summary>
+      {open && (
+        <>
+          <div>
+            <small>工具參數</small>
+            <code>{name}</code>
+          </div>
+          <pre>{display(args)}</pre>
+          {resultReceived && (
+            <>
+              <div>
+                <small>
+                  {isError || waitState || meta.waitState ? '錯誤詳情' : '結果'}
+                  {meta.truncated ? ' · 節錄' : ''}
+                </small>
+              </div>
+              <pre>{display(output)}</pre>
+            </>
+          )}
+        </>
+      )}
+    </details>
+  )
+}
+
 export function ToolActivity({
   name,
   args,
   summary: recordedSummary,
+  change,
+  durationMs,
   output,
   envelope: meta = {},
   resultReceived,
@@ -125,6 +242,7 @@ export function ToolActivity({
   onToggle,
 }) {
   const id = useId()
+  const t = useText()
   const state = meta.notDispatched
     ? 'disabled'
     : (waitState ??
@@ -160,6 +278,11 @@ export function ToolActivity({
           {arg && <strong title={arg}>{arg}</strong>}
         </span>
         <span className="neo-recorded-status">
+          {durationMs !== undefined && (
+            <span className="neo-recorded-duration">
+              {t('耗時 {duration}', { duration: durationText(durationMs) })}
+            </span>
+          )}
           <Mark size={13} aria-hidden="true" />
           {status}
         </span>
@@ -167,20 +290,37 @@ export function ToolActivity({
       </button>
       {expanded && (
         <div id={id} className="neo-recorded-details">
-          <div>
-            <small>工具參數</small>
-            <code>{name}</code>
-          </div>
-          <pre>{display(args)}</pre>
-          {resultReceived && (
+          {change ? (
+            <>
+              <FileChange change={change} />
+              <RawDetails
+                name={name}
+                args={args}
+                output={output}
+                resultReceived={resultReceived}
+                isError={isError}
+                waitState={waitState}
+                meta={meta}
+              />
+            </>
+          ) : (
             <>
               <div>
-                <small>
-                  {isError || waitState || meta.waitState ? '錯誤詳情' : '結果'}
-                  {meta.truncated ? ' · 節錄' : ''}
-                </small>
+                <small>工具參數</small>
+                <code>{name}</code>
               </div>
-              <pre>{display(output)}</pre>
+              <pre>{display(args)}</pre>
+              {resultReceived && (
+                <>
+                  <div>
+                    <small>
+                      {isError || waitState || meta.waitState ? '錯誤詳情' : '結果'}
+                      {meta.truncated ? ' · 節錄' : ''}
+                    </small>
+                  </div>
+                  <pre>{display(output)}</pre>
+                </>
+              )}
             </>
           )}
           {expectUnknown && <p>工具可能已生效。請核對結果，再決定後續操作。</p>}

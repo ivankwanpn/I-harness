@@ -434,6 +434,29 @@ it.skipIf(!runtime)(
       (record) => record.fact.type === 'turn/start' && record.fact.inputId === 'modify',
     )
     const query = { birth: opened.birth, start: turnStart.revision, inputId: 'modify' }
+    const shown = opened.events.find(
+      (record) => record.fact.type === 'tool/result' && record.fact.callId === 'edit',
+    )
+    expect(shown.change).toEqual({
+      path: 'local.txt',
+      status: 'M',
+      added: 1,
+      deleted: 1,
+      hunks: [
+        {
+          oldStart: 1,
+          oldLines: 1,
+          newStart: 1,
+          newLines: 1,
+          lines: [
+            { kind: 'delete', text: 'working' },
+            { kind: 'add', text: 'edited' },
+          ],
+        },
+      ],
+    })
+    expect(shown.durationMs).toEqual(expect.any(Number))
+    expect(shown.durationMs).toBeGreaterThanOrEqual(0)
     const liveReview = await f.request('turn/changes-live', query)
     expect(liveReview).toMatchObject({
       source: 'workspace',
@@ -450,7 +473,11 @@ it.skipIf(!runtime)(
     expect(liveDetail.diff).toContain('-working')
     expect(liveDetail.diff).toContain('+edited')
 
-    await f.finish(nextStep)
+    const saved = await f.finish(nextStep)
+    const reopened = saved.events.find(
+      (record) => record.fact.type === 'tool/result' && record.fact.callId === 'edit',
+    )
+    expect(reopened.change).toEqual(shown.change)
     const summary = await f.request('turn/changes', query)
     expect(summary).toMatchObject({
       source: 'workspace',

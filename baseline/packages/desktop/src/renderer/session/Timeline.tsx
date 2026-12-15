@@ -119,7 +119,7 @@ function RowView({ row, open, toggle, activeReasoningId, page, setPage, navigati
       {expanded ? <pre className="tool-output">{row.detail}</pre> : null}
     </details>
   }
-  return <ToolActivity resultReader={resultReader} name={row.name} args={row.args} summary={row.summary} output={row.output} envelope={row.envelope} resultReceived={row.resultReceived} isError={row.isError} waitState={row.waitState} dispatched={row.dispatched} cellId={row.cellId} parentCallId={row.parentCallId} resultRefs={row.resultRefs} expanded={open.get(row.id) === true} onToggle={() => toggle(row.id)} navigation={navigation} onPreview={onPreview} />
+  return <ToolActivity resultReader={resultReader} name={row.name} args={row.args} summary={row.summary} change={row.change} durationMs={row.durationMs} output={row.output} envelope={row.envelope} resultReceived={row.resultReceived} isError={row.isError} waitState={row.waitState} dispatched={row.dispatched} cellId={row.cellId} parentCallId={row.parentCallId} resultRefs={row.resultRefs} expanded={open.get(row.id) === true} onToggle={() => toggle(row.id)} navigation={navigation} onPreview={onPreview} />
 }
 
 /** Only the visible rows are mounted, so a long session stays bounded. */

@@ -28,7 +28,7 @@ const files = [
 - `create_workspace_file({ path, content })` 只在既有目錄建立新檔，允許空內容。使用同目錄的獨佔暫存檔，透過檔案系統的硬連結操作建立新名稱，再移除自己的暫存名稱。若已有同名項目，保留原項目。
 - `edit_workspace_file({ path, version, oldText, newText })` 使用 `read_file` 的版本。非空的 `oldText` 必須逐字匹配且只出現一次，重疊也計數。`newText` 可為空。替換範圍以外的 BOM、換行及其他位元組保持原樣，保留一般權限位元。
 - 路徑以 `/` 分隔，限工作區內的實體目錄和一般檔案。拒絕連結、junction、多重硬連結、VCS 中繼資料、裝置名稱與路徑別名。輸入和結果上限均為 2 MiB，須為不含 NUL 的有效 UTF-8。唯讀檔及帶特殊權限位元的檔案不可編輯。
-- 成功後實際讀回核對，`content` 是含 `path`、`version`、`totalBytes` 的 JSON。發佈前取消會清理可確認身分的暫存檔。若無法確認發佈或清理結果，回傳 `outcomeUnknown: true` 與錯誤碼，請先檢查工作區再決定後續操作。
+- 成功後實際讀回核對，`content` 是含 `path`、`version`、`totalBytes` 的 JSON。`edit_workspace_file` 另含 `line`，是 `oldText` 在修改前檔案中的起始行號（1 起始），供差異預覽標示行號。發佈前取消會清理可確認身分的暫存檔。若無法確認發佈或清理結果，回傳 `outcomeUnknown: true` 與錯誤碼，請先檢查工作區再決定後續操作。
 
 ### 競寫與復原
 

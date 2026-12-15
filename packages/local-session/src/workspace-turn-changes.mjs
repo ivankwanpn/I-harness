@@ -129,33 +129,112 @@ function readWorkspaceStep(call, result) {
   }
   if (typeof args.oldText !== 'string' || !args.oldText || typeof args.newText !== 'string')
     throw unconfirmed()
-  return { kind: 'edit', path: args.path, oldText: args.oldText, newText: args.newText }
+  return {
+    kind: 'edit',
+    path: args.path,
+    oldText: args.oldText,
+    newText: args.newText,
+    // Receipts written by this build record the 1-based line of the match in
+    // the file as read. Older receipts fall back to a block-relative hunk.
+    ...(Number.isSafeInteger(receipt.line) && receipt.line >= 1 ? { line: receipt.line } : {}),
+  }
 }
 
-function stepHunk(step) {
-  if (step.kind === 'create') {
-    const lines = textLines(step.content)
-    return {
-      insertions: lines.length,
-      deletions: 0,
-      lines: ['@@ -0,0 +1,' + lines.length + ' @@', ...lines.map((text) => '+' + text)],
-    }
-  }
-  const before = textLines(step.oldText),
-    after = textLines(step.newText)
+function stepDiff(step) {
+  const before = step.kind === 'create' ? [] : textLines(step.oldText),
+    after = step.kind === 'create' ? textLines(step.content) : textLines(step.newText)
+  const edits =
+    step.kind === 'create'
+      ? after.map((text) => ({ kind: 'added', text }))
+      : lineEdits(before, after)
   let insertions = 0,
     deletions = 0
-  const lines = ['@@ -1,' + before.length + ' +1,' + after.length + ' @@']
-  for (const edit of lineEdits(before, after)) {
+  const lines = []
+  for (const edit of edits) {
     if (edit.kind === 'added') {
       insertions++
-      lines.push('+' + edit.text)
+      lines.push({ kind: 'add', text: edit.text })
     } else if (edit.kind === 'removed') {
       deletions++
-      lines.push('-' + edit.text)
-    } else lines.push(' ' + edit.text)
+      lines.push({ kind: 'delete', text: edit.text })
+    } else lines.push({ kind: 'context', text: edit.text })
   }
-  return { insertions, deletions, lines }
+  const start = step.kind === 'create' ? 0 : (step.line ?? 1)
+  return {
+    oldStart: start,
+    oldLines: before.length,
+    newStart: step.kind === 'create' ? 1 : start,
+    newLines: after.length,
+    lines,
+    insertions,
+    deletions,
+  }
+}
+
+const hunkSign = { add: '+', delete: '-', context: ' ' }
+function stepHunk(step) {
+  const hunk = stepDiff(step)
+  return {
+    insertions: hunk.insertions,
+    deletions: hunk.deletions,
+    lines: [
+      `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
+      ...hunk.lines.map(({ kind, text }) => hunkSign[kind] + text),
+    ],
+  }
+}
+
+const displayLines = 2000,
+  displayBytes = 200_000,
+  displayLine = 2000
+
+/**
+ * File diff for one workspace edit, shaped for the tool row's inline preview.
+ * `read_file` and result receipts remain the only evidence; nothing is read from disk.
+ * @param name - tool name from the admitted request.
+ * @param argumentsJson - the admitted tool arguments.
+ * @param resultContent - the committed tool result content.
+ * @returns the change, or undefined when the call is not a successful workspace edit.
+ */
+export function workspaceFileChange(name, argumentsJson, resultContent) {
+  if (name !== 'create_workspace_file' && name !== 'edit_workspace_file') return undefined
+  let step
+  try {
+    step = readWorkspaceStep({ name, argumentsJson }, { content: resultContent })
+  } catch {
+    return undefined
+  }
+  const hunk = stepDiff(step)
+  let bytes = 0,
+    truncated = false
+  const lines = []
+  for (const [index, raw] of hunk.lines.entries()) {
+    if (index >= displayLines || bytes > displayBytes) {
+      truncated = true
+      break
+    }
+    const text = raw.text.length > displayLine ? raw.text.slice(0, displayLine) + '…' : raw.text
+    if (text !== raw.text) truncated = true
+    bytes += text.length
+    lines.push({ kind: raw.kind, text })
+    if (bytes > displayBytes) truncated = true
+  }
+  return {
+    path: step.path,
+    status: step.kind === 'create' ? 'A' : 'M',
+    added: hunk.insertions,
+    deleted: hunk.deletions,
+    hunks: [
+      {
+        oldStart: hunk.oldStart,
+        oldLines: hunk.oldLines,
+        newStart: hunk.newStart,
+        newLines: hunk.newLines,
+        lines,
+      },
+    ],
+    ...(truncated && { truncated: true }),
+  }
 }
 
 /**

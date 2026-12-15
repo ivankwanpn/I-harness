@@ -96,8 +96,11 @@ it('round trips read_file versions, mode, literal replacement, BOM and mixed lin
   expect(result.errorCode).toBeUndefined()
   const receipt = JSON.parse(result.content)
   expect(receipt.version).not.toBe(version)
+  expect(receipt.line).toBe(2)
+  const { line: reportedLine, ...saved } = receipt
+  expect(reportedLine).toBe(2)
   expect(await read(name, { version: receipt.version })).toMatchObject({
-    ...receipt,
+    ...saved,
     content: '\uFEFFfirst😀\r\n$&🌱\nlast\r',
   })
   expect((await fs.stat(file(name))).mode).toBe(mode)
@@ -478,4 +481,15 @@ it('reports a confirmed edit even on late cancellation, and holds an unverified 
     errorCode: 'TOOL_CANCELLED_OUTCOME_UNKNOWN',
   })
   expect(await fs.readFile(file('a'), 'utf8')).toBe('other')
+})
+
+it('reports the line of the replaced text as read before the edit', async () => {
+  await create({ path: 'lines.txt', content: 'one\ntwo\nthree\nfour\n' })
+  const page = await read('lines.txt')
+  const third = await edit({ path: 'lines.txt', version: page.version, oldText: 'three', newText: 'THREE' })
+  expect(third.errorCode).toBeUndefined()
+  expect(JSON.parse(third.content).line).toBe(3)
+  const first = await edit({ path: 'lines.txt', version: JSON.parse(third.content).version, oldText: 'one\ntwo', newText: 'ONE\nTWO' })
+  expect(first.errorCode).toBeUndefined()
+  expect(JSON.parse(first.content).line).toBe(1)
 })

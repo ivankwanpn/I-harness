@@ -81,7 +81,7 @@ function request(create: boolean, args: Readonly<Record<string, unknown>>): Requ
   return { path: name, version: args.version, oldText, newText }
 }
 
-function replace(bytes: Buffer, oldText: string, newText: string): string {
+function replace(bytes: Buffer, oldText: string, newText: string): { text: string; line: number } {
   let source: string
   try {
     source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
@@ -93,7 +93,10 @@ function replace(bytes: Buffer, oldText: string, newText: string): string {
   if (at < 0) throw new Refusal('EDIT_NOT_FOUND', 'The original text does not match.')
   if (source.indexOf(oldText, at + 1) !== -1)
     throw new Refusal('AMBIGUOUS_EDIT', 'Supply original text that occurs exactly once.')
-  return text(source.slice(0, at) + newText + source.slice(at + oldText.length))
+  // The 1-based line of the replaced span in the file as it was read. Diffs
+  // show this line so a review can find the edit in the saved file.
+  const line = source.slice(0, at).split('\n').length
+  return { text: text(source.slice(0, at) + newText + source.slice(at + oldText.length)), line }
 }
 
 // Pin every directory, including the supplied root. Re-check the chain before publishing or removing a name.
@@ -176,7 +179,7 @@ async function prepare(
   dev: bigint,
   input: Request,
   signal: AbortSignal,
-): Promise<{ before?: Original; data: Buffer }> {
+): Promise<{ before?: Original; data: Buffer; line?: number }> {
   if ('content' in input) {
     try {
       await lstat(file)
@@ -191,9 +194,11 @@ async function prepare(
   if ((before.mode & 0o7000n) || !(before.mode & 0o222n)) throw denied()
   // Require write access to the original even when the directory permits replacing a read-only file.
   const source = await contents(file, before, signal, constants.O_RDWR)
+  const replaced = replace(source, input.oldText, input.newText)
   return {
     before: { info: before, bytes: source },
-    data: Buffer.from(replace(source, input.oldText, input.newText)),
+    data: Buffer.from(replaced.text),
+    line: replaced.line,
   }
 }
 
@@ -355,7 +360,7 @@ async function publish(root: string, original: Identity, input: Request, signal:
     recovery: ReturnType<typeof recoverySlot> | undefined
   try {
     await verify(true, signal)
-    const { before, data } = await prepare(file, original.dev, input, signal)
+    const { before, data, line } = await prepare(file, original.dev, input, signal)
     await verify(false, signal)
     signal.throwIfAborted()
     const handle = await open(temporary, 'wx', 0o600)
@@ -427,7 +432,14 @@ async function publish(root: string, original: Identity, input: Request, signal:
     await recovery?.discard(after)
     result = unconfirmed
       ? failure(undefined, signal, true)
-      : { content: JSON.stringify({ path: input.path, version: version(after), totalBytes: Number(after.size) }) }
+      : {
+          content: JSON.stringify({
+            path: input.path,
+            version: version(after),
+            totalBytes: Number(after.size),
+            ...(line !== undefined && { line }),
+          }),
+        }
   } catch (cause) {
     result = failure(cause, signal, dispatched || pending)
   }

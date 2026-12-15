@@ -17,6 +17,8 @@ export type { DiagnosticTextGenerationRecord } from './diagnostic-text-generatio
 type LogRecord = {
   readonly seq: number
   readonly digest: string
+  /** Commit time from the native record, when the reader exposes it. */
+  readonly at?: string
   readonly entries: readonly unknown[]
   readonly ops: readonly unknown[]
 }
@@ -50,7 +52,12 @@ export function trackTextRecords(log: LogWriter) {
   return (revision: number) => {
     if (!state.valid || !Number.isSafeInteger(revision) || revision < 1) return
     const raw = state.base[revision] ?? state.tail[revision - state.base.length]
-    if (raw) return { record: fromRecord(raw, schema), anchor: revision + '.' + raw.digest }
+    if (raw)
+      return {
+        record: fromRecord(raw, schema),
+        anchor: revision + '.' + raw.digest,
+        ...(raw.at !== undefined && { at: raw.at }),
+      }
   }
 }
 
@@ -871,7 +878,8 @@ export function openTextEventHistory(log: LogReader) {
     entryAt(revision: number) {
       if (!Number.isSafeInteger(revision) || revision < 1) return
       const record = records[revision - 1]
-      if (record) return { record, anchor: cursor(revision) }
+      const at = raw[revision]?.at
+      if (record) return { record, anchor: cursor(revision), ...(at !== undefined && { at }) }
     },
     *passages() {
       for (let i = records.length - 1; i >= 0; i--) {

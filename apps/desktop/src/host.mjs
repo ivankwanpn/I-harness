@@ -43,6 +43,7 @@ import {
   publicJobReceipt,
   readRepeatNotice,
   committedRepeatNotice,
+  workspaceFileChange,
   localFailure,
   createOperatorQuestions,
   createGoalRunner,
@@ -1173,6 +1174,27 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         entry.record.fact.start === record.fact.start
       ) {
         row.outputRef = ws.outputs.ref(birth, entry.anchor)
+      }
+    }
+    if (record.fact.type === 'tool/result') {
+      // Times come from the commit records; a missing stamp simply hides the duration.
+      const origin = lookup?.(record.fact.request)
+      const started = origin?.at,
+        finished = lookup?.(record.revision)?.at
+      if (started && finished) {
+        const elapsed = Date.parse(finished) - Date.parse(started)
+        if (Number.isFinite(elapsed) && elapsed >= 0) row.durationMs = elapsed
+      }
+      const request = origin?.record?.fact
+      if (
+        request?.type === 'tool/request' &&
+        request.inputId === record.fact.inputId &&
+        request.start === record.fact.start &&
+        !record.fact.errorCode
+      ) {
+        const call = request.calls.find((c) => c.id === record.fact.callId)
+        const change = call && workspaceFileChange(call.name, call.argumentsJson, record.fact.content)
+        if (change) row.change = change
       }
     }
     const repeat = committedRepeatNotice(record.fact)

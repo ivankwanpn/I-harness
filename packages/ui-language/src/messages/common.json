@@ -389,5 +389,9 @@
   "新增來源檔案": ["新建源文件","Create source file"],
   "編輯來源檔案": ["编辑源文件","Edit source file"],
   "套用來源變更": ["应用来源更改","Apply source changes"],
-  "請重新整理此回合的檢閱清單。": ["请刷新本回合的审阅列表。","Refresh this turn’s changes before viewing the diff."]
+  "請重新整理此回合的檢閱清單。": ["请刷新本回合的审阅列表。","Refresh this turn’s changes before viewing the diff."],
+  "耗時 {duration}": ["耗时 {duration}","Took {duration}"],
+  "原始資料": ["原始数据","Raw data"],
+  "複製差異": ["复制差异","Copy diff"],
+  "差異已截斷": ["差异已截断","Diff truncated"]
 }

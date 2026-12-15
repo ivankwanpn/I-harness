@@ -8,10 +8,14 @@ export type ToolResultReference = Extract<WireEvent, { type: "context/result-ref
 export type RecordedResultEnvelope = NonNullable<Extract<WireEvent, { type: "tool/result" }>["envelope"]>
 export type RecordedCodeEvent = Extract<WireEvent, { type: "code/cell" | "code/output" | "code/store" }>
 export type GenerationReading = NonNullable<Extract<WireEvent, { type: "step/end" }>["generation"]> & { measuredSteps: number }
+export type RecordedFileChange = {
+  path: string; status: "A" | "M"; added: number; deleted: number; truncated?: true
+  hunks: { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: { kind: "context" | "add" | "delete"; text: string }[] }[]
+}
 
 export type TimelineRow = (
   | { id: string; kind: "message"; role: "user" | "assistant"; text: string; images?: ImageInput[]; transient?: true; interrupted?: true; generation?: GenerationReading; stepStartSeq?: number }
-  | { id: string; kind: "tool"; name: string; args?: unknown; summary?: string; output?: unknown; envelope?: RecordedResultEnvelope; resultReceived?: true; isError?: true; waitState?: "unknown" | "timed-out"; dispatched?: true; cellId?: string; parentCallId?: string; resultRefs?: ToolResultReference[]; groupScope?: string }
+  | { id: string; kind: "tool"; name: string; args?: unknown; summary?: string; output?: unknown; envelope?: RecordedResultEnvelope; resultReceived?: true; isError?: true; waitState?: "unknown" | "timed-out"; dispatched?: true; cellId?: string; parentCallId?: string; resultRefs?: ToolResultReference[]; groupScope?: string; change?: RecordedFileChange; durationMs?: number }
   | { id: string; kind: "outcome"; flags: { refused?: true; truncated?: true; empty?: true } }
   | { id: string; kind: "failure"; failure: NonNullable<Extract<WireEvent, { type: "step/failed" }>["failure"]> }
   | { id: string; kind: "other"; label: string; title?: string; detail?: string; codeActivity?: RecordedCodeEvent; transient?: true }

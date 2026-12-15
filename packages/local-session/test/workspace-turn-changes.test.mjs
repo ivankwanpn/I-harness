@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import { toolContextJournalHeader } from '@ih-neo/commit-log-journal'
 import { turnChanges } from '../src/turn-changes.mjs'
+import { workspaceFileChange } from '../src/workspace-turn-changes.mjs'
 
 const sessionId = 'synthetic-workspace-review'
 const birth = 'a'.repeat(64)
@@ -228,4 +229,78 @@ test('routes proposal journals to the proposal review and refuses journals witho
   const plain = none.begin()
   plain.end()
   await expect(plain.read()).rejects.toMatchObject({ code: 'NO_PROPOSAL' })
+})
+
+test('uses the recorded receipt line for the hunk position', async () => {
+  const j = journal()
+  const turn = j.begin()
+  const batch = turn.batch(
+    call('edit', 'edit_workspace_file', { path: target, version: 'v1', oldText: 'a\nb', newText: 'a\nc' }),
+  )
+  batch.result('edit', { path: target, version: 'v2', totalBytes: 4, line: 10 })
+  turn.end()
+  const summary = await turn.read()
+  const detail = await turn.read({ path: target, version: summary.version })
+  expect(detail.diff).toBe(['@@ -10,2 +10,2 @@', ' a', '-b', '+c'].join('\n') + '\n')
+})
+
+test('builds the inline file change from the admitted arguments and the receipt', () => {
+  const editChange = workspaceFileChange(
+    'edit_workspace_file',
+    JSON.stringify({ path: target, version: 'v1', oldText: 'a\nb\nc', newText: 'a\nx\nc' }),
+    JSON.stringify({ path: target, version: 'v2', totalBytes: 5, line: 7 }),
+  )
+  expect(editChange).toEqual({
+    path: target,
+    status: 'M',
+    added: 1,
+    deleted: 1,
+    hunks: [
+      {
+        oldStart: 7,
+        oldLines: 3,
+        newStart: 7,
+        newLines: 3,
+        lines: [
+          { kind: 'context', text: 'a' },
+          { kind: 'delete', text: 'b' },
+          { kind: 'add', text: 'x' },
+          { kind: 'context', text: 'c' },
+        ],
+      },
+    ],
+  })
+  const createChange = workspaceFileChange(
+    'create_workspace_file',
+    JSON.stringify({ path: 'docs/new.md', content: 'one\ntwo\n' }),
+    JSON.stringify({ path: 'docs/new.md', version: 'v1', totalBytes: 8 }),
+  )
+  expect(createChange).toMatchObject({
+    path: 'docs/new.md',
+    status: 'A',
+    added: 2,
+    deleted: 0,
+    hunks: [{ oldStart: 0, oldLines: 0, newStart: 1, newLines: 2 }],
+  })
+  expect(workspaceFileChange('read_file', '{}', '{}')).toBeUndefined()
+  expect(workspaceFileChange('edit_workspace_file', '{"path":"a"}', '{}')).toBeUndefined()
+  expect(
+    workspaceFileChange(
+      'edit_workspace_file',
+      JSON.stringify({ path: target, oldText: 'a', newText: 'b' }),
+      JSON.stringify({ path: 'other', version: 'v2' }),
+    ),
+  ).toBeUndefined()
+})
+
+test('bounds the inline change and marks it truncated', () => {
+  const content = Array.from({ length: 2300 }, (_, i) => 'line ' + i).join('\n') + '\n'
+  const change = workspaceFileChange(
+    'create_workspace_file',
+    JSON.stringify({ path: 'big.txt', content }),
+    JSON.stringify({ path: 'big.txt', version: 'v', totalBytes: content.length }),
+  )
+  expect(change.added).toBe(2300)
+  expect(change.hunks[0].lines).toHaveLength(2000)
+  expect(change.truncated).toBe(true)
 })
