@@ -155,6 +155,7 @@ const retiredHashes = {
   'shared-4W4CRSNW.mjs': '753f4041124ba4ff1fe685a7425e49c2e33beba8bcad39499fa5416139108ca9',
   'shared-7MDOCIKR.mjs': '89981243bdddf6aca016c4b05c492cb7efa828bbe61bff0e3029309b8d379903',
   'shared-KN4S2XFC.mjs': '3355867c58c1cd074a01dd1b6357db2dfda5922bd9ef2f94b4a6b2e20caaae54',
+  'shared-5IS55K3R.mjs': '7ac99d630f5c65939dea9299af62d4c3bac61d185fac74dd9480c12ea9ddaf47',
 }
 const webAdditions = [
   'resources/app/licenses/DSH-WEB-LICENSE.txt',
@@ -168,7 +169,7 @@ const webAdditions = [
 // Gateway bundles renamed by this build. Every 0.2.0 source below carries the
 // earlier names, so an upgrade retires those checked copies and adds these.
 const renamedBundles = [
-  'shared-5IS55K3R.mjs',
+  'shared-HS2QEPQ7.mjs',
   'shared-ONPGQR3F.mjs',
   'shared-UES33JP6.mjs',
   'shared-WBKNWYYK.mjs',
@@ -233,6 +234,15 @@ const published = [
     payload: '6948bc524147d9ab7710f422a3141bdf8e76bfeb427e1d05c58b98b64aed014c',
     retired: [...replacedBundles, 'shared-AHTACFRF.mjs'],
     added: renamedBundles,
+  },
+  {
+    // The 0.2.0 update built from feat/codex-tool-output (source 52d46263) is
+    // installed by its owner; this build renames its worker chunk, so an
+    // upgrade retires the old name and adds the new one.
+    layout: '598e65373d940f363f9ad1af9299a4f797249f489673bc5a3fcfd202fada2789',
+    payload: 'e855ccb85d89f80fe4b438aba79fe54faa2228feb98acd8fb04c48f4670d7b2d',
+    retired: ['shared-5IS55K3R.mjs'],
+    added: ['shared-HS2QEPQ7.mjs'],
   },
 ]
 
