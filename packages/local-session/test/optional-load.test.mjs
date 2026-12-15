@@ -12,7 +12,7 @@ it('keeps optional clients and parsers cold until their feature is used', () => 
       import { registerHooks } from 'node:module'
       import { join } from 'node:path'
 
-      const watched = ['yaml', 'parse5', 'vscode-languageserver-protocol', '@ih-neo/mcp-client']
+      const watched = ['yaml', 'parse5', 'vscode-languageserver-protocol', '@ih-neo/mcp-client', '@ih-neo/web-search']
       const resolved = new Map()
       const loaded = new Set()
       registerHooks({
@@ -49,6 +49,11 @@ it('keeps optional clients and parsers cold until their feature is used', () => 
         assert.deepEqual((await ws.services.status('demo')).instances, [])
         const skills = await ws.skills('demo')
         assert.deepEqual([...loaded], [], 'offline queries')
+
+        const { searchProvider, fetchProvider } = await import('./src/search-provider.mjs')
+        assert.equal(searchProvider({ searchProvider: 'auto' }).tool.definition.name, 'web_search')
+        assert.equal(fetchProvider({ fetchProvider: 'http' }).tool.definition.name, 'web_fetch')
+        assert.deepEqual([...loaded], [], 'web tool discovery')
 
         const { officialDocsTool } = await import('./src/official-docs.mjs')
         const ctx = { signal: new AbortController().signal }
