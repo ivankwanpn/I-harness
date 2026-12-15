@@ -359,20 +359,31 @@ Function ${prefix}CheckOwnership
   ${Else}
     ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
     ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
-    ${If} $4 != "${PAYLOAD_ID}"
-    ${OrIf} $5 != "${APP_VERSION}"
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
 !if "${prefix}" == ""
-    ${If} $3 == "Updating"
-      ReadINIStr $FromLayout "$INSTDIR\${MARK}" "Install" "FromLayout"
-      ReadINIStr $FromPayload "$INSTDIR\${MARK}" "Install" "FromPayload"
-      StrCpy $Updating 2
-    ${ElseIf} $3 != ""
+    ${If} $4 == "${PAYLOAD_ID}"
+    ${AndIf} $5 == "${APP_VERSION}"
+      ${If} $3 == "Updating"
+        ReadINIStr $FromLayout "$INSTDIR\${MARK}" "Install" "FromLayout"
+        ReadINIStr $FromPayload "$INSTDIR\${MARK}" "Install" "FromPayload"
+        StrCpy $Updating 2
+      ${ElseIf} $3 != ""
+        !insertmacro Fail OwnerError 3
+      ${EndIf}
+!ifdef CHECK_SAME_LAYOUT
+    ${ElseIf} $5 == "${APP_VERSION}"
+    ${AndIf} $3 == ""
+!include "${CHECK_SAME_LAYOUT}"
+      StrCpy $FromLayout $2
+      StrCpy $FromPayload $4
+      StrCpy $Updating 1
+!endif
+    ${Else}
       !insertmacro Fail OwnerError 3
     ${EndIf}
 !else
-    ${If} $3 != ""
+    ${If} $4 != "${PAYLOAD_ID}"
+    ${OrIf} $5 != "${APP_VERSION}"
+    ${OrIf} $3 != ""
       !insertmacro Fail OwnerError 3
     ${EndIf}
 !endif

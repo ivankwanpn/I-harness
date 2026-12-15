@@ -202,6 +202,14 @@ const published = [
     retired: [...retiredByWeb, 'shared-WZ5AJLZV.mjs'],
     added: webAdditions,
   },
+  {
+    // The published v0.2.0 (source 5625241b) keeps this file list and differs
+    // only by payload. The generated same-layout table admits it as a source.
+    layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
+    payload: '996da5856e54ff7b9849101273fa5b2a0ad8e3f9d5aa308158af15bff81a5288',
+    retired: [],
+    added: [],
+  },
 ]
 
 export function sameVersionUpdate(app) {
@@ -281,11 +289,23 @@ function includeLists(app, update) {
   }
   const remove = app.payload.map((p) => 'Delete "$INSTDIR\\' + runtime(p) + '"\n!insertmacro CheckError')
   const folders = app.directories.toReversed().map((p) => 'RMDir "$INSTDIR\\' + runtime(p) + '"')
+  // Published builds that share this layout change only their payload. Their
+  // payload IDs admit an in-place upgrade in the same-layout ownership branch;
+  // any other payload for this layout stays refused.
+  const sameLayout = update?.filter((old) => old.layout === app.layout) ?? []
   return {
     ...(update && {
       CHECK_RETIRED: retire('inspect'),
       DELETE_RETIRED: retire('retire'),
       CHECK_ADDITIONS: additions.join('\n'),
+      ...(sameLayout.length && {
+        CHECK_SAME_LAYOUT: [
+          ...sameLayout.map((old, index) => (index ? '${OrIf}' : '${If}') + ' $4 == "' + old.payload + '"'),
+          '${Else}',
+          '!insertmacro Fail OwnerError 3',
+          '${EndIf}',
+        ].join('\n'),
+      }),
     }),
     CHECK_INSTALL: checks(''),
     CHECK_UNINSTALL: checks('un.'),
