@@ -73,7 +73,15 @@ export function InstalledExtensions({ bridge, useSkill }) {
             <label className="neo-setting-row" key={r.id}>
               <span>
                 {r.label === r.id ? r.label : ui(r.label)}
-                <small>{r.kind === 'core' ? '內建必要功能' : r.enabled ? '已啟用' : '已停用'}</small>
+                <small>
+                  {r.id === 'code-mode'
+                    ? '允許模型按需合併搜尋和讀檔。關閉後仍可逐次讀取。'
+                    : r.kind === 'core'
+                      ? '內建必要功能'
+                      : r.enabled
+                        ? '已啟用'
+                        : '已停用'}
+                </small>
               </span>
               <input
                 aria-label={r.label === r.id ? r.label : ui(r.label)}

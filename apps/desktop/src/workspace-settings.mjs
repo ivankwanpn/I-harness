@@ -101,6 +101,12 @@ export function workspacePreferences(ws, { signal, emit, selectedClient, fullAcc
       emit({ type: 'services/definition-wait-changed', revision: saved.revision })
       return saved
     }
+    if (kind === 'settings/web-search') return ws.webSearch.read()
+    if (kind === 'settings/save-web-search') {
+      const result = await ws.webSearch.save(p)
+      emit({ type: 'web-search/changed', revision: result.revision })
+      return result
+    }
     if (kind === 'settings/question-wait') return ws.questionWait.read()
     if (kind === 'settings/save-question-wait') {
       const result = await ws.questionWait.save(p.revision, p.idleMinutes)

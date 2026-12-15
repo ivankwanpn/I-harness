@@ -402,6 +402,7 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
       await copyFile(path.join(repo, name), path.join(application, name))
     const notices = path.join(application, 'licenses')
     await cp(path.join(repo, 'baseline/packages/desktop/licenses'), notices, { recursive: true })
+    await copyFile(path.join(repo, 'packages/web-documents/LICENSE-DeepSeek'), path.join(notices, 'DSH-WEB-LICENSE.txt'))
     await copyFile(
       path.join(repo, 'baseline/THIRD_PARTY_NOTICES'),
       path.join(notices, 'legacy-THIRD_PARTY_NOTICES'),

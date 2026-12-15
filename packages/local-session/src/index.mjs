@@ -110,7 +110,7 @@ import { turnChanges } from './turn-changes.mjs'
 import { workflows } from './workflows.mjs'
 import { sessionPresets, presetTools } from './session-presets.mjs'
 import { parseAgentPreset } from '@ih-neo/agent-preset'
-import { searchProvider } from './search-provider.mjs'
+import { webSearchSettings } from './web-search-settings.mjs'
 import { sessionTitles } from './session-titles.mjs'
 import { videoModel, videoTransport, isVideoInput } from './video-model.mjs'
 import { codingReview } from './coding-suggestions.mjs'
@@ -213,7 +213,6 @@ export async function localWorkspace(directory, options = {}) {
   const { launchChoice, toolPackages = [], instructionBytes, lookupProject } = options
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
-  const searchService = searchProvider(process.env.IH_NEO_SEARCH_ENDPOINT)
   const guideLimit = configuredInstructionBytes(instructionBytes)
   const info = await stat(workspace, { bigint: true })
   if (!info.isDirectory()) throw localFailure('INVALID_WORKSPACE', 'Workspace must be a directory.')
@@ -348,6 +347,13 @@ export async function localWorkspace(directory, options = {}) {
     path.join(stateRoot, 'question-wait'),
     workspaceKey,
     assertWorkspace,
+  )
+  const webSearch = webSearchSettings(
+    storage,
+    path.join(stateRoot, 'web-providers', workspaceKey),
+    directoryId,
+    assertWorkspace,
+    load,
   )
   async function sessionUsage(ledger, id, birth, visitor) {
     const totals = createUsageSummary()
@@ -791,6 +797,8 @@ export async function localWorkspace(directory, options = {}) {
         approvalState: () => session?.approvalState(),
       })
       const retainReadOnly = await priorReadOnly(log).restricted()
+      const enabled = new Set((await extensions.read()).snapshot.bundleIds)
+      const web = enabled.has('connected-services') ? await webSearch.providers(client.binding?.profile) : {}
       let nativeVerificationName
       let session, hooks
       const savedOutputs = savedOutputTool(log, (id) => session?.input(id), load.signal)
@@ -825,7 +833,8 @@ export async function localWorkspace(directory, options = {}) {
           id: 'connected-services',
           mount: () => [
             officialDocsTool(),
-            ...(searchService ? [searchService.tool] : []),
+            ...(web.search ? [web.search.tool] : []),
+            ...(web.fetch ? [web.fetch.tool] : []),
             ...services.tools(sessionId, proposal, backgroundJobs),
             ...(!proposal
               ? references.tools({
@@ -1065,7 +1074,6 @@ export async function localWorkspace(directory, options = {}) {
       }
       const fallback = adapter(client)
       const videos = new Map()
-      const enabled = new Set((await extensions.read()).snapshot.bundleIds)
       const included = (p) => !extensions.known.has(p.id) || enabled.has(p.id)
       const { tools: mounted, host: packages } = await mountSessionTools(
         builtins.filter(included),
@@ -1101,6 +1109,7 @@ export async function localWorkspace(directory, options = {}) {
         const tools = presetTools(preset, extraSources.length ? [...mounted, ...extraSources] : mounted)
         const planTool =
           !preset &&
+          enabled.has('code-mode') &&
           log.header().promptVersion === promptVersion &&
           readPlanTool(
             planPorts,
@@ -1372,6 +1381,10 @@ export async function localWorkspace(directory, options = {}) {
         submit,
         proposal,
         packages,
+        webSearchEndpoint: web.search?.endpoint,
+        webSearchBilling: web.searchBilling,
+        webFetchEndpoint: web.fetch?.endpoint,
+        webFetchBilling: web.fetchBilling,
         ...(hooks && { hooks: { pending: hooks.pending } }),
         close,
       }
@@ -1772,7 +1785,7 @@ export async function localWorkspace(directory, options = {}) {
       gitChangesTool(workspace, assertWorkspace),
       ...workspaceEditTools(workspace, info),
     ],
-    webSearchEndpoint: searchService?.endpoint,
+    webSearch: webSearch.settings,
     titles,
     forks,
     goalRuns,

@@ -4,6 +4,7 @@ import { DevicePrices } from './UsagePricing.jsx'
 import './settings-directory.css'
 import { BarChart3, Folder, Info, SlidersHorizontal, Network } from 'lucide-react'
 import { ServiceSettings } from './ServiceSettings.jsx'
+import { WebSearchSettings } from './WebSearchSettings.jsx'
 import { InstalledExtensions, Marketplace } from './ExtensionSettings.jsx'
 import { Appearance } from './Appearance.jsx'
 import { languages, searchNames } from './ui-language.mjs'
@@ -46,6 +47,7 @@ const scopeHints = {
   market: '選擇工作區以瀏覽市集和安裝技能。',
   mcp: '選擇工作區以管理 MCP 伺服器連線。',
   language: '選擇工作區以設定語言服務和等候時間。',
+  'web-search': '選擇工作區以設定網頁搜尋。',
   automations: '選擇工作區以查看及管理排程。新增排程時，在要接收任務的會話中操作。',
 }
 
@@ -63,7 +65,7 @@ export function WorkbenchSettings({
   showDiagnostics,
 }) {
   const [search, filter] = useState('')
-  const sectionKey = ['mcp', 'language', 'market'].includes(section) ? 'extensions' : section
+  const sectionKey = ['mcp', 'language', 'market', 'web-search'].includes(section) ? 'extensions' : section
   const target = useSettingsTarget(bridge, info, nav)
   const folder = target.info.workspace
   const scope = target.info.sessionScope
@@ -101,6 +103,8 @@ export function WorkbenchSettings({
       [
         searchNames(label),
         searchNames(terms),
+        key === 'extensions' ? searchNames('Code Mode · 批次讀取檔案') + ' code_mode' : '',
+        key === 'extensions' ? searchNames('網頁搜尋') + ' web_fetch web_search deepseek search api ' + searchNames('讀取網址') : '',
         key === 'appearance' ? searchNames('介面語言') + ' ' + languages.map((v) => v.label).join(' ') : '',
       ].join(' '),
     ).includes(term)
@@ -117,6 +121,9 @@ export function WorkbenchSettings({
     const destination =
       key !== 'extensions'
         ? key
+        : term && (searchNames('網頁搜尋').toLowerCase().includes(term) ||
+            searchNames('讀取網址').toLowerCase().includes(term) || 'web_fetch web_search deepseek search api'.includes(term))
+          ? 'web-search'
         : /mcp|伺服器|服务器|server/.test(term)
           ? 'mcp'
           : /lsp|語言|语言|language/.test(term)
@@ -243,6 +250,7 @@ export function WorkbenchSettings({
               {[
                 ['extensions', '已安裝'],
                 ['market', '市集'],
+                ['web-search', '網頁搜尋'],
                 ['mcp', 'MCP 伺服器'],
                 ['language', '語言服務'],
               ].map(([tab, title]) => (
@@ -269,6 +277,8 @@ export function WorkbenchSettings({
                     bridge={target.bridge}
                     useSkill={target.conversation ? useSkill : undefined}
                   />
+                ) : section === 'web-search' ? (
+                  <WebSearchSettings key={scope} bridge={target.bridge} showTools={() => navigate('extensions')} showProviders={() => navigate('providers')} />
                 ) : section === 'market' ? (
                   <Marketplace key={scope} bridge={target.bridge} />
                 ) : (

@@ -98,9 +98,12 @@ const wait = async (fn, ms, n) => {
         }
         const tap = (sel, t) => click(expr(sel, t)),
           capture = async (name) => {
-            await ui('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+            await step('capture ' + name)
+            await ui('new Promise(r=>{setTimeout(()=>r(true),400);requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))})')
             await new Promise((r) => setTimeout(r, 100))
-            await fs.writeFile(path.join(d, name + '.png'), (await win.webContents.capturePage()).toPNG())
+            const frame = await win.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })
+            if (frame.isEmpty()) throw Error('No screenshot for ' + name)
+            await fs.writeFile(path.join(d, name + '.png'), frame.toPNG())
           }
         const set = async (el, v) =>
           ui(
@@ -326,6 +329,26 @@ const wait = async (fn, ms, n) => {
             'disable',
           )
           await click('document.querySelector(\'input[aria-label="待辦工具"]\')')
+          await tap('.neo-extension-tabs [role=tab]', '網頁搜尋')
+          const provider = "document.querySelector('.neo-web-search select[aria-label=搜尋服務]')"
+          const reader = "document.querySelector('.neo-web-search select[aria-label=網頁讀取服務]')"
+          const count = "document.querySelector('.neo-web-search input[aria-label=搜尋結果數量]')"
+          await wait(() => ui('!!' + provider), 7000, 'web search settings')
+          await set(provider, 'deepseek')
+          await wait(() => ui('!!' + count), 7000, 'search count')
+          await set(count, '8')
+          await set(reader, 'http')
+          await tap('.neo-web-search button', '儲存搜尋設定')
+          const searchState = () => ui("window.neo.request('settings/web-search')")
+          await wait(async () => (await searchState()).count === 8, 7000, 'enabled search')
+          await tap('.neo-extension-tabs [role=tab]', '已安裝')
+          await tap('.neo-extension-tabs [role=tab]', '網頁搜尋')
+          await wait(() => ui(count + '?.value === "8" && '+reader+'.value === "http"'), 7000, 'saved search and fetch providers')
+          await capture('web-search')
+          await set(provider, 'off')
+          await set(reader, 'off')
+          await tap('.neo-web-search button', '儲存搜尋設定')
+          await wait(async () => (await searchState()).searchProvider === 'off', 7000, 'disabled search')
           await tap('.neo-extension-tabs [role=tab]', '市集')
           await wait(() => ui("!!document.querySelector('.neo-market')"), 8000, 'catalog')
           proof.passiveCatalog = await ui(
@@ -428,6 +451,7 @@ const wait = async (fn, ms, n) => {
           })
           win.webContents.reload()
           await reloaded
+          win.webContents.setBackgroundThrottling(false)
           await step('reloaded')
           await wait(
             () => ui("!!document.querySelector('.composer-input:not(:disabled)')"),
@@ -435,6 +459,14 @@ const wait = async (fn, ms, n) => {
             'Restored workbench',
           )
           if(await ui('document.documentElement.lang')!=='en')throw Error('lost language on refresh')
+          // In a background Electron probe the textarea can be the active
+          // element without Chromium delivering the window's focus-in event.
+          await ui(`(() => {
+            const el = document.querySelector('.session-composer .composer-input')
+            el.focus()
+            if (document.activeElement === el && !document.hasFocus())
+              el.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+          })()`)
           for (const [q,target] of [['/que','queue'],['/st','steer'],['/u','usage'],['/side','btw']]) {
             await set("document.querySelector('.session-composer .composer-input')", q)
             await step(await ui(`(()=>{const e=document.querySelector('.composer-input');return JSON.stringify({length:e.value.length,focused:e===document.activeElement,documentFocus:document.hasFocus(),selection:e.selectionEnd,disabled:e.disabled,selected:document.querySelector('.neo-slash-menu [aria-selected=true] code')?.innerText})})()`))

@@ -63,7 +63,8 @@ import { titleFor } from './ProjectSessions.jsx'
 import { projectRows } from './project-rows.mjs'
 import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostics.jsx'
 import { initializeAppearance } from './Appearance.jsx'
-import { initializeLanguage, useLanguage, uiText } from './ui-language.mjs'
+import { initializeLanguage, useLanguage } from './ui-language.mjs'
+import { GoalBar, GoalProvider } from './GoalDock.jsx'
 import { displayBridge } from './display-bridge.mjs'
 import { BranchDialog, InheritedConversation } from './SessionBranch.jsx'
 import { ApprovalRequest, ApprovalSelect, useApprovalPolicy } from './ToolApproval.jsx'
@@ -194,6 +195,16 @@ function ContextSize({ window: history, request }) {
       )}
       {request?.preparations > 1 && <div>送出前在本機核對了 {request.preparations} 個候選請求。</div>}
     </details>
+  )
+}
+
+function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
+  return (
+    <GoalProvider bridge={bridge} sessionId={view?.sessionId} sourceRun={view?.goalRun} {...goalControls}>
+      <TurnReviews bridge={bridge} view={view} tabs={tabs}>
+        {children}
+      </TurnReviews>
+    </GoalProvider>
   )
 }
 
@@ -1551,7 +1562,17 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
           unavailableSessions={unavailableSessions}
         />
       </div>
-      <TurnReviews bridge={bridge} view={view} tabs={toolTabs}>
+      <ChatProviders
+        bridge={bridge}
+        view={view}
+        tabs={toolTabs}
+        sessionScope={info?.sessionScope}
+        choice={available ? selectedModel : null}
+        writable={view?.writable}
+        approval={approvalPolicy}
+        offline={offline}
+        openPanel={() => showTool('goal')}
+      >
         <div className="neo-workspace">
           {page && withoutWorkspace && navigation.openError && (
             <div className="neo-nav-error" role="alert">
@@ -1754,22 +1775,6 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                       </button>
                     </div>
                   )}
-                {view?.goalRun && !['complete', 'paused'].includes(view.goalRun.phase) && (
-                  <button type="button" className="neo-goal-badge" onClick={() => showTool('goal')}>
-                    <span>{uiText('會話目標 · 第 {round} 輪', { round: view.goalRun.round })}</span>
-                    <small>
-                      {view.goalRun.waitingFor === 'user-input'
-                        ? '優先處理你的訊息'
-                        : view.goalRun.phase === 'blocked'
-                          ? '需要處理'
-                          : view.goalRun.phase === 'waiting'
-                            ? '等待工作'
-                            : view.goalRun.phase === 'verifying'
-                              ? '核對結果'
-                              : '查看進度'}
-                    </small>
-                  </button>
-                )}
                 <SideQuestions
                   key={id}
                   items={view?.asides ?? []}
@@ -2060,6 +2065,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                       }
                     />
                   )}
+                  {view && <GoalBar key={id} />}
                   <ComposerSurface
                     onSubmit={routeDraft}
                     error={
@@ -2293,7 +2299,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
             )}
           </div>
         </div>
-      </TurnReviews>
+      </ChatProviders>
       {panel === 'permissions' && view && (
         <ConversationPermissions
           key={id}

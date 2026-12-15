@@ -125,6 +125,34 @@ async function setup(handler, { propose = false, usage = () => u } = {}) {
   }
 }
 const report = (args) => ({ tool: 'report_goal_round', id: 'progress', args })
+it.skipIf(!runtime)('clears an active goal, preserves its conversation and starts a fresh goal after reopening', async () => {
+  const gate = Promise.withResolvers()
+  const f = await setup(async () => { await gate.promise; return { text: 'Late answer' } })
+  try {
+    const first = await f.create()
+    await f.start(first)
+    await vi.waitFor(() => expect(f.packets).toHaveLength(1))
+    const command = { type: 'clear', commandId: 'remove-april', expected: first.ref, actor: 'user' }
+    expect(await f.rpc('goal/edit', { command })).toBeNull()
+    gate.resolve()
+    const stopped = await f.rpc('goal-run/read')
+    expect(stopped).toMatchObject({ owned: false, phase: 'paused', activeSince: null })
+    expect(stopped.elapsedMs).toBeGreaterThan(0)
+    await f.reopen()
+    expect(await f.rpc('goal/read')).toBeNull()
+    expect((await f.rpc('goal-run/read')).elapsedMs).toBe(stopped.elapsedMs)
+    expect((await f.rpc('open')).inputCount).toBe(1)
+    const next = await f.create({ commandId: 'new-goal' })
+    expect(next.ref.revision).toBe(3)
+    await f.rpc('goal/edit', { command })
+    expect((await f.rpc('goal/read')).ref.id).toBe('new-goal')
+    expect(f.packets).toHaveLength(1)
+  } finally {
+    gate.resolve()
+    await f.close()
+  }
+}, 20000)
+
 it.skipIf(!runtime)(
   'waits on the original live child, allows ordinary dialogue, then consumes its receipt exactly once',
   async () => {

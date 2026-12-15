@@ -211,13 +211,16 @@ it.skipIf(!runtime)(
   },
   20000,
 )
-it.skipIf(!runtime)(
-  'changes which tools can actually be selected in the next session execution',
-  async () => {
+it.skipIf(!runtime).each([
+  ['todos', 'read_todos'],
+  ['code-mode', 'code_mode'],
+])(
+  'changes which tools can actually be selected in the next session execution for %s',
+  async (bundleId, name) => {
     const lists = [],
       f = await fixture({
         handleTool({ result }) {
-          if (!result) return { tool: 'find_tools', id: 'inspect', args: { names: ['read_todos'] } }
+          if (!result) return { tool: 'find_tools', id: 'inspect', args: { names: [name] } }
           lists.push(JSON.parse(result.content).items)
           return { text: 'Checked.' }
         },
@@ -228,13 +231,16 @@ it.skipIf(!runtime)(
       const req = (k, p = {}) => h.request(k, { sessionId: 'books', ...p })
       await req('open')
       const before = await req('extensions/list')
-      expect(before.entries.find((e) => e.id === 'todos').enabled).toBe(true)
+      expect(before.entries.find((e) => e.id === bundleId).enabled).toBe(true)
       await req('extensions/change', {
-        bundleId: 'todos',
+        bundleId,
         action: 'disable',
-        operationId: 'disable-todos',
+        operationId: 'disable-' + bundleId,
         expectedRevision: before.snapshot.revision,
       })
+      expect((await req('extensions/list')).entries.find((entry) => entry.id === bundleId).enabled).toBe(
+        false,
+      )
       await req('submit', { inputId: 'disabled', text: 'What is available?' })
       await vi.waitFor(() =>
         expect(
@@ -243,9 +249,9 @@ it.skipIf(!runtime)(
       )
       const mid = await req('extensions/list')
       await req('extensions/change', {
-        bundleId: 'todos',
+        bundleId,
         action: 'enable',
-        operationId: 'enable-todos',
+        operationId: 'enable-' + bundleId,
         expectedRevision: mid.snapshot.revision,
       })
       await req('submit', { inputId: 'restored', text: 'Check again' })
@@ -255,7 +261,7 @@ it.skipIf(!runtime)(
         ).toBe(true),
       )
       expect(lists[0]).toEqual([])
-      expect(lists[1].map((t) => t.name)).toEqual(['read_todos'])
+      expect(lists[1].map((t) => t.name)).toEqual([name])
     } finally {
       await h.close()
       await f.peer.close()

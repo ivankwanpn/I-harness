@@ -42,6 +42,7 @@ const names = new Map([
   ['check_symbol_rename', ['核對重新命名結果', Check]],
   ['ask_user_questions', ['詢問使用者', Users]],
   ['web_search', ['搜尋網頁', Globe, 'query']],
+  ['web_fetch', ['讀取網頁', Globe, 'url']],
   ['read_file', ['讀取檔案', FileText, 'path']],
   ['list_project_sources', ['列出專案來源', Files]],
   ['read_source_file', ['讀取來源檔案', FileText, 'path']],

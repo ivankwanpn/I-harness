@@ -4,6 +4,7 @@ import { Play, Pause, Target } from 'lucide-react'
 import { WorkModelControl } from './WorkControls.jsx'
 import { GoalSources } from './GoalSources.jsx'
 import { GoalProof } from './GoalProof.jsx'
+import { useGoal } from './GoalDock.jsx'
 export const goalPhase = (p) =>
   ({
     ready: '準備下一輪',
@@ -17,143 +18,76 @@ export const goalPhase = (p) =>
     superseded: '已被後續執行取代',
   })[p] ?? p
 const states = { active: '已啟用', paused: '已暫停', complete: '已完成', 'budget-exhausted': '預算已用完' }
-const liveRun = (r) => r?.owned && ['ready', 'reserved', 'waiting', 'verifying'].includes(r.phase)
-export function SessionGoal({
-  bridge,
-  sessionId,
-  sessionScope,
-  choice,
-  writable,
-  approval,
-  run: sourceRun,
-  useObjective,
-  openSource,
-  openJob,
-}) {
-  const [goal, setGoal] = useState(null),
-    [run, setRun] = useState(sourceRun ?? null),
-    [routes, setRoutes] = useState([]),
+export function SessionGoal({ bridge, sessionId, writable, approval, useObjective, openSource, openJob }) {
+  const {
+    goal,
+    run,
+    choice,
+    active,
+    ready,
+    busy,
+    error,
+    issue,
+    start,
+    update,
+    pause,
+    retry,
+    editRequest,
+    requestEdit,
+  } = useGoal()
+  const [routes, setRoutes] = useState([]),
     [route, pick] = useState(null)
   const [form, change] = useState(null),
     [objective, write] = useState(''),
     [proof, evidence] = useState(''),
-    [budget, cap] = useState(''),
-    [busy, work] = useState(false),
-    [ready, loaded] = useState(false),
-    [error, issue] = useState(''),
-    [nonce, refresh] = useState(0)
-  const pending = useRef(false),
-    epoch = useRef(0),
-    op = useRef(null),
-    original = useRef(null)
-  const key = JSON.stringify(['goal-run-intent', sessionScope, sessionId])
+    [budget, cap] = useState('')
+  const [nonce, refresh] = useState(0)
+  const editor = useRef(null)
   useEffect(() => {
-    setRun(sourceRun ?? null)
-  }, [sourceRun])
-  useEffect(() => {
-    let mounted = true,
-      tag = 0
-    const read = async () => {
-      const t = ++tag
-      try {
-        const [g, r] = await Promise.all([
-          bridge.request('goal/read', { sessionId }),
-          bridge.request('goal-run/read', { sessionId }),
-        ])
-        if (mounted && t === tag) {
-          setGoal(g)
-          setRun(r)
-          loaded(true)
-        }
-      } catch (e) {
-        if (mounted && t === tag) {
-          issue(e.message)
-          loaded(true)
-        }
-      }
-    }
-    const off = bridge.onEvent((e) => {
-      if (e.sessionId === sessionId && ['goal/changed', 'goal-run/changed'].includes(e.type)) void read()
-    })
-    void read()
+    let mounted = true
     bridge.request('models').then(
       (m) => {
         if (mounted) {
           setRoutes(m.choices)
-          pick((cur) => cur ?? sourceRun?.anchor?.selection ?? choice ?? m.preferred)
+          pick((cur) => cur ?? run?.anchor?.selection ?? choice ?? m.preferred)
         }
       },
       () => {},
     )
-    try {
-      original.current = JSON.parse(localStorage.getItem(key))
-    } catch {
-      original.current = null
-    }
     return () => {
       mounted = false
-      epoch.current++
-      off()
     }
-  }, [bridge, sessionId, key, nonce])
-  async function act(fn) {
-    if (pending.current) return
-    pending.current = true
-    work(true)
-    issue('')
-    const n = epoch.current
-    try {
-      await fn(() => epoch.current === n)
-    } catch (e) {
-      if (n === epoch.current) issue(e.message)
-    } finally {
-      pending.current = false
-      if (n === epoch.current) work(false)
+  }, [bridge, sessionId, nonce])
+  function modify() {
+    write(goal.objective)
+    cap(goal.budgetTokens?.toString() ?? '')
+    change('edit')
+    requestAnimationFrame(() => editor.current?.focus())
+  }
+  useEffect(() => {
+    if (editRequest && editRequest === goal?.ref.id) {
+      requestEdit(null)
+      modify()
     }
-  }
-  function modelFor() {
-    const r = route ?? choice
-    if (!r || !routes.some((i) => i.profile === r.profile && i.model === r.model))
-      throw Error('請選擇這次持續工作使用的模型。')
-    return {
-      profile: r.profile ?? null,
-      model: r.model,
-      ...(r.reasoningEffort && { reasoningEffort: r.reasoningEffort }),
-    }
-  }
-  async function arm(g, r, live) {
-    const sig = JSON.stringify({
-      expected: g.ref,
-      selection: modelFor(),
-      mode: writable ? 'proposal' : 'read',
-      approval: approval ?? 'scoped',
-      ...(r?.goalId === g.ref.id && { resume: { runId: r.runId, version: r.version } }),
-    })
-    const intent =
-      original.current?.signature === sig
-        ? original.current
-        : { signature: sig, request: { ...JSON.parse(sig), operationId: crypto.randomUUID() } }
-    localStorage.setItem(key, JSON.stringify(intent))
-    original.current = intent
-    const a = await bridge.request('goal-run/start', { sessionId, request: intent.request })
-    if (live()) setRun(a)
-  }
-  async function edit(type, extra = {}, start = false) {
-    await act(async (live) => {
-      const expected = goal?.ref ?? null,
-        args = { type, expected, ...extra },
-        signature = JSON.stringify(args)
-      if (op.current?.signature !== signature) op.current = { signature, id: crypto.randomUUID() }
-      const g = await bridge.request('goal/edit', {
-        sessionId,
-        command: { ...args, actor: 'user', commandId: op.current.id },
-      })
-      if (!live()) return
-      setGoal(g)
+  }, [editRequest, goal?.ref.id])
+  useEffect(() => {
+    if (!goal) {
       change(null)
-      op.current = null
-      if (start) await arm(g, run, live)
-    })
+      write('')
+      cap('')
+    }
+  }, [goal?.ref.id])
+  function modelFor() {
+    if (!route || !routes.some((i) => i.profile === route.profile && i.model === route.model)) {
+      issue('請選擇這次持續工作使用的模型。')
+      return null
+    }
+    return route
+  }
+  async function edit(type, extra = {}, launch = false) {
+    const selected = launch ? modelFor() : undefined
+    if (launch && !selected) return
+    if (await update(type, extra, selected)) change(null)
   }
   function save(start) {
     const n = budget === '' ? null : Number(budget)
@@ -170,8 +104,7 @@ export function SessionGoal({
       start,
     )
   }
-  const active = liveRun(run),
-    canRun = ready && !busy && !!route
+  const canRun = ready && !busy && !!route
   return (
     <section className="neo-side-content neo-feature-form neo-goal-panel" aria-label="會話目標">
       {goal && (
@@ -228,7 +161,13 @@ export function SessionGoal({
         </details>
       )}
       {!ready ? (
-        <p role="status">正在讀取目標…</p>
+        error ? (
+          <button type="button" onClick={retry}>
+            重新讀取目標
+          </button>
+        ) : (
+          <p role="status">正在讀取目標…</p>
+        )
       ) : !goal || form === 'edit' || (goal.status === 'complete' && form === 'new') ? (
         <form
           onSubmit={(e) => {
@@ -238,7 +177,13 @@ export function SessionGoal({
         >
           <label>
             {form === 'edit' ? '修改目標' : '新增會話目標'}
-            <textarea required value={objective} rows={3} onChange={(e) => write(e.target.value)} />
+            <textarea
+              ref={editor}
+              required
+              value={objective}
+              rows={3}
+              onChange={(e) => write(e.target.value)}
+            />
           </label>
           <label>
             模型 token 預算（選填）
@@ -321,22 +266,20 @@ export function SessionGoal({
                 {approval === 'full-access' ? '完整存取權' : writable ? '會話 Git 提案' : '唯讀工作區'}
                 。完成核對使用同一模型，不自動更換路由。
               </small>
-              <button disabled={!canRun} onClick={() => act((live) => arm(goal, run, live))}>
+              <button
+                disabled={!canRun}
+                onClick={() => {
+                  const selection = modelFor()
+                  if (selection) void start(selection)
+                }}
+              >
                 <Play size={14} />
                 {run?.goalId === goal.ref.id ? '核對並恢復持續工作' : '開始持續工作'}
               </button>
             </>
           )}
           {active && (
-            <button
-              disabled={busy}
-              onClick={() =>
-                act(async (live) => {
-                  const r = await bridge.request('goal-run/pause', { sessionId, runId: run.runId })
-                  if (live()) setRun(r)
-                })
-              }
-            >
+            <button disabled={busy} onClick={pause}>
               <Pause size={14} />
               暫停持續工作
             </button>
@@ -368,14 +311,7 @@ export function SessionGoal({
                   暫停目標
                 </button>
               )}
-              <button
-                disabled={busy}
-                onClick={() => {
-                  write(goal.objective)
-                  cap(goal.budgetTokens?.toString() ?? '')
-                  change('edit')
-                }}
-              >
+              <button disabled={busy} onClick={modify}>
                 修改目標
               </button>
               <button

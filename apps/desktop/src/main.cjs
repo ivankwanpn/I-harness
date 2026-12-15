@@ -830,6 +830,8 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           'usage/requests',
           'usage/save-prices',
           'settings/service-profiles',
+          'settings/web-search',
+          'settings/save-web-search',
           'services/definition-wait',
           'services/definition-wait/set',
           'settings/providers',

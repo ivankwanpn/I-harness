@@ -1,6 +1,10 @@
 # @ih-neo/web-documents
 
-在 Node.js 24 以上，用 `readWebDocument` 同步讀取主機已授權、抓取及解除傳輸壓縮的回應。套件只處理傳入的位元組，不存取網路、憑證或檔案，不執行頁面、載入資源或跟隨連結。唯一的執行期依賴是 `parse5`。
+在 Node.js 24 以上，用 `readWebDocument` 同步讀取主機已授權、抓取及解除傳輸壓縮的回應。這個函式只處理傳入的位元組，不存取網路、憑證或檔案，不執行頁面、載入資源或跟隨連結。唯一的執行期依賴是 `parse5`。
+
+另提供獨立的 `await fetchPublicPage(url, signal)`。主機應先讓使用者確認網址。函式匿名連線到公開 HTTPS 網域，最多跟隨三次同源轉址。連線與讀取共用 15 秒期限，原文不超過 2 MiB。回傳的 `content`、`url`、`sha256` 和 `truncated` 可用於引用，頁面文字始終屬於外部資料。
+
+網址和轉址規則改編自 DeepSeek Harness 的 `packages/web/web-fetch-http`（`841f76d3`）。原始聲明見 [MIT 授權](LICENSE-DeepSeek)。
 
 ```ts
 import { Buffer } from 'node:buffer'

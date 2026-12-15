@@ -804,11 +804,12 @@ export function createGoalRunner(ws, host) {
     x.controlPending = true
     try {
       const g = await write()
-      if (['pause', 'change', 'complete'].includes(command.type))
+      if (['pause', 'change', 'complete', 'clear'].includes(command.type))
         await stopInstance(
           x,
-          g.status === 'complete' ? 'complete' : 'paused',
-          command.type === 'change' ? '目標已修改；可重新核對後開始。' : '使用者已結束或暫停持續工作。',
+          g?.status === 'complete' ? 'complete' : 'paused',
+          command.type === 'clear' ? '使用者已移除目標。' :
+            command.type === 'change' ? '目標已修改，可重新核對後開始。' : '使用者已結束或暫停持續工作。',
           'GOAL_OPERATOR_CONTROL',
         )
       return g

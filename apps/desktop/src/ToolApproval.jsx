@@ -360,6 +360,8 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
         ? [args.path]
         : []
   const known = {
+    web_search: '允許搜尋網頁嗎？',
+    web_fetch: '允許讀取這個網址嗎？',
     create_workspace_file: '允許在工作區建立檔案嗎？',
     edit_workspace_file: '允許直接修改工作區檔案嗎？',
     create_source_workspace_file: '允許在工作區建立檔案嗎？',
@@ -496,12 +498,18 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
           )
         ) : item.tool === 'web_search' ? (
           <>
-            <p>
-              將查詢傳送到 <code>{item.source.searchEndpoint}</code>{' '}
-              和它使用的搜尋引擎。回傳的摘要與網址會交給模型。
-            </p>
+            <p>查詢會傳送至 DeepSeek，可能產生費用。摘要與來源連結會交給模型。</p>
+            <code>{item.source.searchEndpoint}</code>
+            {item.source.webBilling && <p>計費連線 · <bdi>{item.source.webBilling === 'env' ? 'DEEPSEEK_API_KEY' : item.source.webBilling}</bdi></p>}
             <code className="neo-permission-command">{String(args.query ?? '')}</code>
-            <p>{uiText('第 {page} 頁 · 僅限本次查詢', { page: args.page ?? 1 })}</p>
+          </>
+        ) : item.tool === 'web_fetch' ? (
+          <>
+            <p>{item.source.fetchEndpoint === 'http'
+              ? '由本機直接讀取此公開網頁，將頁面文字交給模型。'
+              : '網址會傳送至 DeepSeek，可能產生費用。頁面文字會交給模型。'}</p>
+            {item.source.webBilling && <p>計費連線 · <bdi>{item.source.webBilling === 'env' ? 'DEEPSEEK_API_KEY' : item.source.webBilling}</bdi></p>}
+            <code className="neo-permission-command">{String(args.url ?? '')}</code>
           </>
         ) : item.tool === 'read_official_docs' ? (
           <p>

@@ -62,7 +62,7 @@ export function sessionGoal(storage, root, sessionId, birth, assertWorkspace) {
     if (
       !command ||
       command.actor !== 'user' ||
-      !['create', 'pause', 'resume', 'change', 'complete'].includes(command.type)
+      !['create', 'pause', 'resume', 'change', 'complete', 'clear'].includes(command.type)
     )
       throw localFailure('INVALID_GOAL_COMMAND', '請指定本次的目標操作。')
     return change(command)

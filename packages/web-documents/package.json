@@ -2,7 +2,7 @@
   "name": "@ih-neo/web-documents",
   "version": "0.1.0-dev.0",
   "private": true,
-  "description": "Read and cite untrusted web documents from host-provided bytes offline.",
+  "description": "Read and cite untrusted web documents from supplied bytes or an approved public HTTPS page.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -11,7 +11,8 @@
     ".": "./src/index.ts"
   },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE-DeepSeek"
   ],
   "publishConfig": {
     "exports": {

@@ -92,6 +92,40 @@ function bridgeFor(handlers) {
   }
 }
 
+it('toggles Code Mode in workspace tools without changing required readers', async () => {
+  const label = 'Code Mode · 批次讀取檔案'
+  let enabled = true,
+    revision = 3
+  const update = vi.fn(({ bundleId, expectedRevision, action }) => {
+    expect(bundleId).toBe('code-mode')
+    expect(expectedRevision).toBe(revision)
+    enabled = action === 'enable'
+    revision++
+  })
+  const bridge = bridgeFor({
+    'extensions/list': () => ({
+      snapshot: { revision },
+      entries: [
+        { id: 'core', kind: 'core', label: '會話與必要檔案工具', enabled: true },
+        { id: 'code-mode', kind: 'optional', label, enabled },
+      ],
+    }),
+    'extensions/scripts': () => ({ revision: 0, entries: [] }),
+    'market/installed': () => [],
+    'extensions/change': update,
+  })
+  await render(
+    <WorkbenchSettings section="extensions" info={info} bridge={bridge} view={{ sessionId: 'books' }} />,
+  )
+  expect(named(label).checked).toBe(true)
+  await act(async () => named(label).click())
+  expect(named(label).checked).toBe(false)
+  expect(named('會話與必要檔案工具').disabled).toBe(true)
+  await act(async () => named(label).click())
+  expect(named(label).checked).toBe(true)
+  expect(update.mock.calls.map(([p]) => p.action)).toEqual(['disable', 'enable'])
+})
+
 it('shows the desktop release in the existing About tag and accepts older build metadata', async () => {
   const source = { commit: 'abc123', dirty: false, version: desktop.version }
   await render(<AboutSettings build={{ packaged: true, source }} />)
@@ -125,6 +159,87 @@ it.each(['子代理', '思考强度', 'role', 'subagent'])('finds role preferenc
   await change(named('搜尋設定'), term)
   await key(named('搜尋設定'), 'Enter')
   expect(navigate.mock.calls).toEqual([['general']])
+})
+
+it.each(['Code Mode', 'code_mode', '批次讀取', '批量读取', 'batch file reads'])(
+  'finds the Code Mode control through %s',
+  async (term) => {
+    const navigate = vi.fn()
+    await render(<WorkbenchSettings info={info} section="about" navigate={navigate} />)
+    await change(named('搜尋設定'), term)
+    await key(named('搜尋設定'), 'Enter')
+    expect(navigate.mock.calls).toEqual([['extensions']])
+  },
+)
+
+it.each(['網頁搜尋', '网页搜索', 'Web search', 'web_search', 'web_fetch', 'DeepSeek Search', '讀取網址'])(
+  'routes %s to the web settings tab',
+  async (term) => {
+    const navigate = vi.fn()
+    await render(<WorkbenchSettings info={info} section="about" navigate={navigate} />)
+    await change(named('搜尋設定'), term)
+    await key(named('搜尋設定'), 'Enter')
+    expect(navigate.mock.calls).toEqual([['web-search']])
+  },
+)
+
+const webDefaults = {
+  revision:0, searchProvider:'off', fetchProvider:'off', count:10, maxUses:5,
+  searchBilling:'auto',fetchBilling:'auto',hasEnvKey:false,accounts:[{id:'ds',name:'DeepSeek'}],
+}
+it('keeps search and fetch choices separate and sends only billing references', async () => {
+  let state = webDefaults
+  const save = vi.fn((next) => {
+    state = { ...state,...next, revision: state.revision + 1 }
+    return state
+  })
+  const bridge = bridgeFor({
+    'extensions/list': () => ({ entries: [{id:'connected-services', enabled:true}] }),
+    'settings/web-search': () => state,
+    'settings/save-web-search': save,
+  })
+  await render(<WorkbenchSettings info={info} section="web-search" bridge={bridge} view={view} />)
+  expect(button('網頁搜尋').getAttribute('aria-selected')).toBe('true')
+  expect(named('搜尋結果數量')).toBeNull()
+  await change(named('搜尋服務'), 'deepseek')
+  await change(named('搜尋結果數量'), '51')
+  expect(button('儲存搜尋設定').disabled).toBe(true)
+  await change(named('搜尋結果數量'), '7')
+  await change(named('搜尋計費連線'), 'ds')
+  await change(named('網頁讀取服務'), 'http')
+  expect(named('讀取計費連線')).toBeNull()
+  expect(save).not.toHaveBeenCalled()
+  await click('儲存搜尋設定')
+  expect(save.mock.calls[0]).toEqual([{revision:0,searchProvider:'deepseek',fetchProvider:'http',count:7,maxUses:5,searchBilling:'ds',fetchBilling:'auto'}])
+  await change(named('搜尋服務'), 'messages')
+  expect(named('搜尋結果數量')).toBeNull()
+  await change(named('每次請求的搜尋上限'), '0')
+  expect(button('儲存搜尋設定').disabled).toBe(true)
+  await change(named('每次請求的搜尋上限'), '2')
+  await change(named('網頁讀取服務'), 'deepseek')
+  expect(named('讀取計費連線').value).toBe('auto')
+  await click('儲存搜尋設定')
+  expect(save.mock.calls[1][0]).toMatchObject({revision:1, maxUses:2, searchProvider:'messages',fetchProvider:'deepseek'})
+})
+
+it('protects drafts from external changes and shows the missing account and services controls', async () => {
+  const navigate = vi.fn()
+  let state = {...webDefaults, accounts:[],searchProvider:'auto'}
+  const bridge = bridgeFor({
+    'extensions/list': () => ({ entries: [{ id:'connected-services',enabled:false }] }),
+    'settings/web-search': () => state,
+  })
+  await render(<WorkbenchSettings info={info} section="web-search" bridge={bridge} navigate={navigate} />)
+  expect(find('.neo-web-hint').textContent).toContain('尚無可用金鑰')
+  await change(named('搜尋結果數量'), '15')
+  state = {...state,revision:1,count:20}
+  await bridge.emit('web-search/changed')
+  expect(named('搜尋結果數量').value).toBe('15')
+  expect(button('儲存搜尋設定').disabled).toBe(true)
+  await click('重新載入')
+  expect(named('搜尋結果數量').value).toBe('20')
+  await click('前往工作區工具')
+  expect(navigate).toHaveBeenCalledWith('extensions')
 })
 
 it('routes MCP and LSP searches to different tabs of the same category', async () => {

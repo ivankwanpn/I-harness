@@ -65,6 +65,7 @@ function permitted(tool, effect, args, source) {
       !source.command.plugin
     )
   if (tool === 'web_search') return effect === 'read' && !!source.searchEndpoint
+  if (tool === 'web_fetch') return effect === 'read' && !!source.fetchEndpoint
   if (tool === 'read_official_docs') return effect === 'read'
   if (tool === 'start_team')
     return (
@@ -157,6 +158,8 @@ export function windowApprovals({ scope, runner, lifetime }) {
           ...(source.command?.digest && { command: source.command.digest }),
           ...(source.modelWork?.kind === 'team' && { team: source.modelWork.tasks }),
           ...(source.searchEndpoint && { endpoint: source.searchEndpoint }),
+          ...(source.fetchEndpoint && { endpoint: source.fetchEndpoint }),
+          ...(source.webBilling && { billing: source.webBilling }),
         },
       },
     }

@@ -27,6 +27,8 @@ const coordinate = (r) =>
   JSON.stringify([r.sessionId, r.inputId, r.start, r.step, r.purpose, ...(r.contextRetry === 1 ? [1] : [])])
 const blank = () => ({
   state: null,
+  elapsedMs: 0,
+  activeSince: null,
   rounds: new Map(),
   dispatches: new Map(),
   costs: new Map(),
@@ -41,7 +43,8 @@ function totalFor(data, id) {
   if (!data.totals.has(id)) data.totals.set(id, { knownTokens: 0, attempts: 0, partial: 0, missing: 0 })
   return data.totals.get(id)
 }
-function apply(data, event) {
+const running = new Set(['ready', 'reserved', 'waiting', 'verifying'])
+function apply(data, event, recordedAt) {
   if (!event || typeof event !== 'object') fail('GOAL_RUN_CORRUPT', '無法核對目標執行紀錄。')
   const state = data.state
   if (event.type === 'start' || event.type === 'resume') {
@@ -173,6 +176,13 @@ function apply(data, event) {
       }
     } else fail('GOAL_RUN_CORRUPT', '目標紀錄種類未知。')
   }
+  // Derive the clock from committed transitions. A resume after a crash starts
+  // a new interval, so time without a live owner never accrues on reopening.
+  const at = Date.parse(recordedAt)
+  if (state?.goalId !== data.state.goalId) data.elapsedMs = 0
+  else if (event.type !== 'resume' && data.activeSince !== null && Number.isFinite(at))
+    data.elapsedMs += Math.max(0, at - data.activeSince)
+  data.activeSince = running.has(data.state.phase) && Number.isFinite(at) ? at : null
   data.events++
 }
 function readEvent(record) {
@@ -203,7 +213,7 @@ function fold(log, header) {
           !hash(event.state.anchor?.fingerprint)))
     )
       fail('GOAL_RUN_CORRUPT', '目標紀錄與原始會話不符。')
-    apply(data, event)
+    apply(data, event, record.at)
   }
   return data
 }
@@ -241,6 +251,8 @@ export function goalRunStorage(storage, root, workspace, authorize, observeDetac
     return {
       ...s,
       owned,
+      elapsedMs: d.elapsedMs,
+      activeSince: owned ? d.activeSince : null,
       version: d.events,
       currentRound: s.current ? (d.rounds.get(s.current)?.number ?? null) : null,
       usage: costTotals(d, s.goalId),
@@ -305,7 +317,7 @@ export function goalRunStorage(storage, root, workspace, authorize, observeDetac
                 })
                 if (ack.seq !== seq + 1 || !isDeepStrictEqual(readEvent(ack), value))
                   fail('GOAL_RUN_WRITE_UNKNOWN', '目標紀錄沒有相符收據。')
-                apply(data, value)
+                apply(data, value, ack.at)
               } catch (e) {
                 fenced = true
                 throw e

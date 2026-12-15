@@ -34,6 +34,24 @@ function apply(state, command) {
 }
 
 describe('session goal lifecycle', () => {
+  it('clears only the current goal and preserves monotonic revisions and duplicate receipts', () => {
+    const first = apply(empty(), create())
+    const clear = user(first.state, 'clear', 'clear-1')
+    expect(transitionSessionGoal(first.state, { ...clear, actor: 'host' }).kind).toBe('rejected')
+    const removed = apply(first.state, clear)
+    expect(removed.state.goal).toBeNull()
+    expect(removed.event.version).toBe(2)
+    expect(() => replaySessionGoal(sessionId, [first.event, { ...removed.event, version: 1 }])).toThrow('event envelope')
+    const next = apply(removed.state, create({ commandId: 'new-goal' }))
+    expect(next.state.goal.ref).toEqual({ sessionId, id: 'new-goal', revision: 3 })
+    const restored = replaySessionGoal(sessionId, [first.event, removed.event, next.event])
+    expect(restored.goal).toEqual(next.state.goal)
+    expect(transitionSessionGoal(restored, clear)).toEqual({ kind: 'duplicate', revision: 2 })
+    expect(transitionSessionGoal(restored, { ...clear, commandId: 'stale' })).toMatchObject({
+      kind: 'rejected', reason: 'stale-ref',
+    })
+  })
+
   it('creates only from a concrete user command and keeps an unset budget across work', () => {
     const initial = empty()
     expect(initial.goal).toBeNull()

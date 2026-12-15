@@ -43,7 +43,7 @@ export type GoalCommand =
       readonly objective?: string
       readonly budgetTokens?: number | null
     })
-  | (UpdateIdentity & { readonly type: 'pause' | 'resume'; readonly actor: 'user' })
+  | (UpdateIdentity & { readonly type: 'pause' | 'resume' | 'clear'; readonly actor: 'user' })
   | (UpdateIdentity & {
       readonly type: 'complete'
       readonly actor: 'user' | 'host'
@@ -52,7 +52,7 @@ export type GoalCommand =
   | (UpdateIdentity & { readonly type: 'record-usage'; readonly actor: 'host'; readonly tokens: number })
 
 export interface GoalEvent {
-  readonly version: 1
+  readonly version: 1 | 2
   readonly sessionId: string
   readonly revision: number
   readonly command: GoalCommand
@@ -134,6 +134,7 @@ function canonicalCommand(value: GoalCommand): GoalCommand | undefined {
     }
     case 'pause':
     case 'resume':
+    case 'clear':
       return actor === 'user' ? Object.freeze({ type, ...identity, actor }) : undefined
     case 'complete': {
       if (actor !== 'user' && actor !== 'host') return undefined
@@ -154,7 +155,8 @@ function advance(
   sessionId: string,
   goal: SessionGoal | null,
   command: GoalCommand,
-): SessionGoal | GoalRejection {
+  revision: number,
+): SessionGoal | GoalRejection | null {
   const current = goal?.ref ?? null
   if (
     command.expected?.sessionId !== current?.sessionId ||
@@ -163,7 +165,6 @@ function advance(
   ) {
     return 'stale-ref'
   }
-  const revision = (current?.revision ?? 0) + 1
   if (!Number.isSafeInteger(revision)) return 'overflow'
 
   if (command.type === 'create') {
@@ -178,6 +179,7 @@ function advance(
   }
 
   if (!goal) return 'stale-ref'
+  if (command.type === 'clear') return null
   if (goal.status === 'complete' && command.type !== 'record-usage') return 'goal-complete'
   const ref = Object.freeze({ ...goal.ref, revision })
 
@@ -238,10 +240,15 @@ export function transitionSessionGoal(state: SessionGoalState, input: GoalComman
       : { kind: 'rejected', reason: 'command-conflict' }
   }
 
-  const goal = advance(state.sessionId, state.goal, command)
+  // Clearing removes the current objective but never resets the event sequence.
+  const revision = state[receiptsKey].size + 1
+  const goal = advance(state.sessionId, state.goal, command, revision)
   if (typeof goal === 'string') return { kind: 'rejected', reason: goal }
-  const revision = goal.ref.revision
-  const event: GoalEvent = Object.freeze({ version: 1, sessionId: state.sessionId, revision, command })
+  // An explicit removal is a v2 event. Never write an unknown command
+  // under v1 or fabricate completion evidence for a removed goal.
+  const event: GoalEvent = Object.freeze({
+    version: command.type === 'clear' ? 2 : 1, sessionId: state.sessionId, revision, command,
+  })
   const receipts = new Map(state[receiptsKey])
   receipts.set(command.commandId, { revision, signature })
   return { kind: 'applied', state: snapshot(state.sessionId, goal, receipts), event }
@@ -253,7 +260,7 @@ export function replaySessionGoal(sessionId: string, events: Iterable<GoalEvent>
   let goal: SessionGoal | null = null
   const receipts = new Map<string, Receipt>()
   for (const event of events) {
-    if (!event || event.version !== 1 || event.sessionId !== sessionId || !positiveCount(event.revision)) {
+    if (!event || event.version !== (event.command?.type === 'clear' ? 2 : 1) || event.sessionId !== sessionId || !positiveCount(event.revision)) {
       throw new TypeError('Invalid session goal event envelope.')
     }
     const command = canonicalCommand(event.command)
@@ -267,9 +274,10 @@ export function replaySessionGoal(sessionId: string, events: Iterable<GoalEvent>
       continue
     }
 
-    const next = advance(sessionId, goal, command)
+    const revision = receipts.size + 1
+    const next = advance(sessionId, goal, command, revision)
     if (typeof next === 'string') throw new Error('Invalid session goal history: ' + next + '.')
-    if (next.ref.revision !== event.revision) throw new Error('Out-of-order session goal revision.')
+    if (revision !== event.revision) throw new Error('Out-of-order session goal revision.')
     goal = next
     receipts.set(command.commandId, { revision: event.revision, signature })
   }

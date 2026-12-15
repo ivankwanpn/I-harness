@@ -3,6 +3,7 @@ import { featureJournal } from './feature-journal.mjs'
 import { localFailure } from './resource.mjs'
 const stock = [
   ['core', '會話與必要檔案工具', 'core'],
+  ['code-mode', 'Code Mode · 批次讀取檔案'],
   ['todos', '待辦工具'],
   ['project-skills', '專案技能'],
   ['workspace-context', '工作區筆記、會話目標與工具輸出'],

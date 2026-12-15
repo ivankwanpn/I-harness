@@ -2,13 +2,13 @@ import { expect, it, vi } from 'vitest'
 import { sessionToolCatalog } from '../src/deferred-tools.mjs'
 import { officialDocsTool } from '../src/official-docs.mjs'
 import { renameTools } from '../src/rename-tools.mjs'
-import { searchProvider } from '../src/search-provider.mjs'
+import { fetchProvider, searchProvider } from '../src/search-provider.mjs'
 import { projectSkillTool } from '../src/session-skills.mjs'
 import { todoTools } from '../src/session-todos.mjs'
 import { readNotesTool } from '../src/workspace-notes.mjs'
 
 const ctx = { signal: new AbortController().signal, inputId: 'turn', start: 1, request: 1, callId: 'call' }
-const endpoint = 'https://search.example.test/search'
+const web = { searchProvider: 'deepseek', fetchProvider: 'deepseek', count: 10, maxUses: 5 }
 
 async function result(tool, args) {
   const reply = await tool.execute(args, ctx)
@@ -23,7 +23,8 @@ it('keeps optional definitions out of the initial tools and finds them by task',
     ...todoTools(),
     ...renameTools({}, { jobs: {}, writable: true }),
     officialDocsTool(),
-    searchProvider(endpoint).tool,
+    searchProvider(web).tool,
+    fetchProvider(web).tool,
   ]
   const catalog = sessionToolCatalog(tools)
   expect(catalog.initial).toEqual([])
@@ -38,6 +39,7 @@ it('keeps optional definitions out of the initial tools and finds them by task',
     ['tasks', 'update_todos'],
     ['nodejs documentation', 'read_official_docs'],
     ['web snippets', 'web_search'],
+    ['fetch page', 'web_fetch'],
     ['TypeScript rename', 'preview_symbol_rename'],
     ['rename edits', 'read_symbol_rename'],
     ['rename published', 'check_symbol_rename'],
@@ -99,29 +101,26 @@ it('forwards ordered task changes at the observed revision and surfaces conflict
   expect(write.definition.description).toContain(read.definition.name)
 })
 
-it('keeps confirmed web search distinct from reading a known documentation URL', async () => {
-  const transmit = vi.fn(async () =>
-    Response.json({
-      results: [{ title: 'Guide', url: 'https://docs.example.test/guide', content: 'Excerpt' }],
-    }),
-  )
-  const search = searchProvider(endpoint, transmit).tool
-  const docs = officialDocsTool(transmit)
-  expect(searchProvider(undefined)).toBeUndefined()
-  expect(sessionToolCatalog([docs, search]).open(true, 'scoped')).toBeUndefined()
-  for (const tool of [docs, search]) {
+it('keeps confirmed search and public pages distinct from reading a known documentation URL', async () => {
+  const send = vi.fn()
+  const search = searchProvider(web, send).tool
+  const page = fetchProvider(web, send).tool
+  const docs = officialDocsTool(send)
+  expect(searchProvider({ searchProvider: 'off' })).toBeUndefined()
+  expect(fetchProvider({ fetchProvider: 'off' })).toBeUndefined()
+  expect(sessionToolCatalog([docs, search, page]).open(true, 'scoped')).toBeUndefined()
+  for (const tool of [docs, search, page]) {
     expect(tool).toMatchObject({ confirmEachCall: true, effect: 'read', requiresLiveAdmission: true })
     expect(tool.definition.description).toMatch(/untrusted/i)
   }
   const url = 'https://nodejs.org/api/fs.html'
   expect((await docs.execute({ url, offset: 1 }, ctx)).errorCode).toBe('DOCS_INVALID_REQUEST')
-  expect(transmit).not.toHaveBeenCalled()
   expect(docs.definition.inputSchema.properties.sha256.description).toContain('source.sha256')
-  const query = 'public guide'
-  const { nextPage } = await result(search, { query })
-  expect(nextPage).toBe(2)
-  await result(search, { query, page: nextPage })
-  expect(new URL(transmit.mock.calls[1][0]).searchParams.get('pageno')).toBe('2')
+  expect(search.definition.inputSchema.required).toEqual(['query'])
+  expect(page.definition.inputSchema.required).toEqual(['url'])
+  expect((await search.execute({ query: 'guide', page: 1 }, ctx)).errorCode).toBe('WEB_INVALID_REQUEST')
+  expect((await page.execute({ url, apiKey: 'fake' }, ctx)).errorCode).toBe('WEB_INVALID_REQUEST')
+  expect(send).not.toHaveBeenCalled()
 })
 
 it('checks a completed rename without publishing and applies only with write access', async () => {

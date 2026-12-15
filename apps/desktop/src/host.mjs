@@ -704,7 +704,14 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             workspaceId: projectSource?.id ?? ws.sessionScope,
             ...(projectSource && { projectSource }),
             parentModel: actors.get(id)?.session.input(context.inputId)?.binding ?? null,
-            ...(call.name === 'web_search' && { searchEndpoint: ws.webSearchEndpoint }),
+            ...(call.name === 'web_search' && {
+              searchEndpoint: execution.webSearchEndpoint,
+              webBilling: execution.webSearchBilling,
+            }),
+            ...(call.name === 'web_fetch' && {
+              fetchEndpoint: execution.webFetchEndpoint,
+              ...(execution.webFetchBilling && { webBilling: execution.webFetchBilling }),
+            }),
             birth: log.records()[0].digest,
             policy: policyInfo?.policy ?? 'ask-all',
             ...(policyInfo?.confirmEachCall && { confirmEachCall: true }),

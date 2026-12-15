@@ -175,6 +175,8 @@
   "{count}／{total} 已啟用": ["已启用 {count}／{total}","{count} of {total} enabled"],
   "會話與必要檔案工具": ["会话与必备文件工具","Sessions and essential file tools"],
   "待辦工具": ["待办工具","Task tools"],
+  "Code Mode · 批次讀取檔案": ["Code Mode · 批量读取文件","Code Mode · Batch file reads"],
+  "允許模型按需合併搜尋和讀檔。關閉後仍可逐次讀取。": ["允许模型按需合并搜索和读文件。关闭后仍可逐次读取。","Let the model combine searches and file reads when needed. Individual reads remain available when disabled."],
   "工作區筆記、會話目標與工具輸出": ["工作区笔记、会话目标与工具输出","Workspace notes, session goals and tool output"],
   "提案驗證": ["提案验证","Proposal checks"],
   "已連接的 MCP 與語言工具": ["已连接的 MCP 与语言工具","Connected MCP and language tools"],

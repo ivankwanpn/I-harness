@@ -7,6 +7,13 @@ The application license is in `resources/app/LICENSE`. This notice is in
 `resources/app/THIRD_PARTY_NOTICES`. For the file list, SHA-256 hashes,
 runtime versions and gateway dependencies, see `portable-receipt.json`.
 
+## Web search and page retrieval
+
+The web tools adapt DeepSeek Harness at 841f76d3c51966375ebed9b25512ebce4ac02079
+from packages/web/web-deepseek-api, web-search-deepseek and web-fetch-http.
+The original license accompanies the desktop build at
+`resources/app/licenses/DSH-WEB-LICENSE.txt`.
+
 ## Desktop controls, icons and font
 
 The desktop uses selected IH components and styles from the source directory

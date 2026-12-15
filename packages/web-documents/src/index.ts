@@ -4,6 +4,7 @@ import { MIMEType } from 'node:util'
 import { isUint8Array } from 'node:util/types'
 import { assembleDocument } from './excerpts.ts'
 import { htmlBlocks } from './html.ts'
+import { fetchPublicBytes } from './public-page.ts'
 import type { WebDocument, WebDocumentSource } from './excerpts.ts'
 
 export type { ByteRange, WebDocument, WebDocumentSource, WebExcerpt } from './excerpts.ts'
@@ -43,6 +44,20 @@ export class WebDocumentError extends Error {
 }
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+/** A separate, explicit operation. readWebDocument itself stays offline. */
+export async function fetchPublicPage(url: string, signal?: AbortSignal) {
+  const bytes = await fetchPublicBytes(url, MAX_RESPONSE_BYTES, signal)
+  const page = readWebDocument(bytes)
+  return {
+    trust: page.trust,
+    url: page.source.url,
+    content: page.text,
+    truncated: page.truncated,
+    sha256: page.source.sha256,
+    ...(page.title && { title: page.title }),
+  }
+}
 
 function validateUrl(url: string): void {
   const parsed = typeof url === 'string' && URL.parse(url)

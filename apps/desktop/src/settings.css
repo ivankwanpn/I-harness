@@ -295,3 +295,15 @@
 .neo-catalog-rows span small {display:block;}
 .neo-catalog .neo-pref-actions small {margin-inline-end:auto;min-width:0;}
 .neo-catalog input[type=checkbox]{accent-color:var(--ih-accent);}
+.neo-web-search {display:grid;gap:12px;margin-top:18px;min-width:0;grid-template-columns:minmax(0,1fr);}
+.neo-preferences .neo-web-search .neo-setting-row {padding:12px 16px;}
+.neo-web-search fieldset {margin:0; padding:0; min-width:0;}
+.neo-web-search .neo-setting-row strong {display:flex;align-items:center;gap:8px;font-weight:600;}
+.neo-web-search .neo-web-options {background:var(--pref-control);border-top:1px solid var(--pref-rule);border-radius:0 0 14px 14px;}
+.neo-preferences form.neo-web-search .neo-setting-row select {width:min(245px,100%);}
+.neo-preferences form.neo-web-search .neo-setting-row input {width:85px;text-align:end;}
+.neo-web-search .neo-pref-actions small {margin-inline-end:auto;}
+.neo-web-search .neo-web-hint {border-top:1px solid var(--pref-rule);font-size:13px;}
+.neo-web-search :is(small, [role=status]) { line-height:1.55; color:var(--ih-muted); overflow-wrap:anywhere; }
+.neo-web-search [role=alert] { margin:0; color:var(--ih-danger); overflow-wrap:anywhere; }
+.neo-web-search button svg { vertical-align:middle; margin-inline-end:5px; }

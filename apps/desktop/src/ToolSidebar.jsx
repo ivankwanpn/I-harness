@@ -1030,9 +1030,6 @@ export function ToolSidebar({
               key={view.sessionId}
               bridge={bridge}
               sessionId={view.sessionId}
-              sessionScope={sessionScope}
-              choice={modelChoice}
-              run={view.goalRun}
               writable={view.writable}
               approval={approvalPolicy}
               useObjective={useObjective}
