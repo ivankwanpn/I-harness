@@ -152,10 +152,12 @@ const retiredHashes = {
   'shared-GJJ3GSE4.mjs': '6bd77afd14b8c5419c91e9ff1527e08b77d3ce689a20ee9578d0107646abb3f0',
   'shared-XDTILVK4.mjs': '2f5434a4e47258777b68201615f3471afddaffbfd67269e83f4443452a23d7a1',
   'shared-AHTACFRF.mjs': 'bc6481e904ac0e134227140d558940397ddc4aa5752f47311b39d09685d18038',
+  'shared-4W4CRSNW.mjs': '753f4041124ba4ff1fe685a7425e49c2e33beba8bcad39499fa5416139108ca9',
+  'shared-7MDOCIKR.mjs': '89981243bdddf6aca016c4b05c492cb7efa828bbe61bff0e3029309b8d379903',
+  'shared-KN4S2XFC.mjs': '3355867c58c1cd074a01dd1b6357db2dfda5922bd9ef2f94b4a6b2e20caaae54',
 }
 const webAdditions = [
   'resources/app/licenses/DSH-WEB-LICENSE.txt',
-  'shared-MZSABTQU.mjs',
   'shared-CCFA6MV6.mjs',
   'shared-JVUXD5MH.mjs',
   'shared-LLM7K4GC.mjs',
@@ -163,13 +165,16 @@ const webAdditions = [
   'shared-QAKUMVGC.mjs',
   'shared-ZSA3IIXA.mjs',
 ]
-const addedBundles = [
-  ...webAdditions,
-  'shared-4W4CRSNW.mjs',
-  'shared-7MDOCIKR.mjs',
-  'shared-JQ5FEV2N.mjs',
-  'shared-KN4S2XFC.mjs',
+// Gateway bundles renamed by this build. Every 0.2.0 source below carries the
+// earlier names, so an upgrade retires those checked copies and adds these.
+const renamedBundles = [
+  'shared-5IS55K3R.mjs',
+  'shared-ONPGQR3F.mjs',
+  'shared-UES33JP6.mjs',
+  'shared-WBKNWYYK.mjs',
 ]
+const replacedBundles = ['shared-4W4CRSNW.mjs', 'shared-7MDOCIKR.mjs', 'shared-KN4S2XFC.mjs']
+const addedBundles = [...webAdditions, ...renamedBundles, 'shared-JQ5FEV2N.mjs']
 const addedRouter = ['access-dialog.cjs', 'access-dialog.html', 'access-preload.cjs', 'workspace-router.cjs']
 const retiredByWeb = [
   'shared-BW33JB4G.mjs',
@@ -200,17 +205,17 @@ const published = [
   {
     layout: '883bd6efe09e9e564f07f5fee51d7840dc12f96f1e4b40dede396992fbb84ca3',
     payload: '44b1a40991f8cca5502830541b46f6a06c5a089b276e99ab5fba0a18211adfc0',
-    retired: [...retiredByWeb, 'shared-WZ5AJLZV.mjs'],
-    added: webAdditions,
+    retired: [...retiredByWeb, 'shared-WZ5AJLZV.mjs', ...replacedBundles],
+    added: [...webAdditions, ...renamedBundles],
   },
   {
-    // The published v0.2.0 (source 5625241b) keeps the same file names except
-    // the worker chunk renamed by this build. The generated upgrade table
-    // retires the old chunk and adds the new one.
+    // The published v0.2.0 (source 5625241b) shares the official file list;
+    // this build renames the gateway bundles, so upgrades retire the old names
+    // and add the new ones.
     layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
     payload: '996da5856e54ff7b9849101273fa5b2a0ad8e3f9d5aa308158af15bff81a5288',
-    retired: ['shared-AHTACFRF.mjs'],
-    added: ['shared-MZSABTQU.mjs'],
+    retired: [...replacedBundles, 'shared-AHTACFRF.mjs'],
+    added: renamedBundles,
   },
   {
     // The 0.2.0 update built from the fix/ui-display-glitch branch (source
@@ -218,16 +223,16 @@ const published = [
     // later builds update it in place.
     layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
     payload: 'aca768ebb4beac5eb513f282f8e76ff32e097cb2b7717be8425288761a121c4c',
-    retired: ['shared-AHTACFRF.mjs'],
-    added: ['shared-MZSABTQU.mjs'],
+    retired: [...replacedBundles, 'shared-AHTACFRF.mjs'],
+    added: renamedBundles,
   },
   {
     // The next 0.2.0 update from the same branch (source 09b8d1ca) shares this
     // layout too; admit it so an installation of that build can upgrade.
     layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
     payload: '6948bc524147d9ab7710f422a3141bdf8e76bfeb427e1d05c58b98b64aed014c',
-    retired: ['shared-AHTACFRF.mjs'],
-    added: ['shared-MZSABTQU.mjs'],
+    retired: [...replacedBundles, 'shared-AHTACFRF.mjs'],
+    added: renamedBundles,
   },
 ]
 
