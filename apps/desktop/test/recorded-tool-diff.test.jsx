@@ -149,3 +149,84 @@ it('notes a truncated diff', async () => {
   })
   expect(main.querySelector('.neo-recorded-diffnote').textContent).toBe('差異已截斷')
 })
+
+it('colours diff tokens by the file language and keeps every character', async () => {
+  const source = {
+    path: 'src/counter.ts',
+    status: 'M',
+    added: 1,
+    deleted: 0,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 2,
+        lines: [
+          { kind: 'context', text: 'const count = load()' },
+          { kind: 'add', text: "  return call('x', 2) // note" },
+        ],
+      },
+    ],
+  }
+  const main = await render({ name: 'edit_workspace_file', args: { path: source.path }, change: source })
+  const rows = [...main.querySelectorAll('.neo-recorded-diffrow')]
+  expect(rows.map((row) => row.querySelector('code').textContent)).toEqual([
+    'const count = load()',
+    "  return call('x', 2) // note",
+  ])
+  expect(rows[0].querySelector('[data-tone=keyword]').textContent).toBe('const')
+  expect(rows[0].querySelector('[data-tone=call]').textContent).toBe('load')
+  expect(
+    [...rows[1].querySelectorAll('[data-tone]')].map((span) => [span.dataset.tone, span.textContent]),
+  ).toEqual([
+    ['keyword', 'return'],
+    ['call', 'call'],
+    ['string', "'x'"],
+    ['number', '2'],
+    ['comment', '// note'],
+  ])
+})
+
+it('renders a recorded local command as a shell transcript', async () => {
+  const output = JSON.stringify({ exitCode: 0, stdout: 'hello\n', stderr: 'warn\n', truncated: false })
+  const main = await render({
+    name: 'run_local_command',
+    args: { command: 'echo hello' },
+    output,
+    durationMs: 13000,
+  })
+  const shell = main.querySelector('.neo-recorded-shell')
+  expect(shell.getAttribute('aria-label')).toBe('Shell')
+  expect(shell.querySelector('.neo-recorded-shell-title').textContent).toBe('Shell')
+  expect(shell.querySelector('.neo-recorded-shell-exit').textContent).toBe('結束碼 0')
+  expect(shell.querySelector('.neo-recorded-shell-command').textContent).toBe('$ echo hello')
+  expect(shell.querySelector('[aria-label="標準輸出"]').textContent).toBe('hello\n')
+  expect(shell.querySelector('[aria-label="標準錯誤"]').textContent).toBe('warn\n')
+  expect(shell.querySelector('.neo-recorded-shell-state').textContent).toBe('已完成')
+  expect(shell.querySelector('.neo-recorded-shell-empty')).toBeNull()
+  // The raw JSON stays behind the closed disclosure.
+  expect(main.querySelector('details.neo-recorded-raw pre')).toBeNull()
+  // The summary row still shows the command and the duration.
+  expect(main.querySelector('.neo-recorded-name').textContent).toBe(toolLabel('run_local_command') + 'echo hello')
+  expect(main.querySelector('.neo-recorded-duration').textContent).toBe('耗時 13s')
+})
+
+it('shows a failed command with its exit code and no output note', async () => {
+  const output = 'COMMAND_FAILED · ' + JSON.stringify({ exitCode: 1, stdout: '', stderr: 'boom\n', truncated: true })
+  const main = await render({ name: 'run_local_command', args: { command: 'exit 1' }, output, isError: true })
+  const shell = main.querySelector('.neo-recorded-shell')
+  expect(shell.querySelector('.neo-recorded-shell-exit').textContent).toBe('結束碼 1')
+  expect(shell.querySelector('.neo-recorded-shell-stderr').textContent).toBe('boom\n')
+  expect(shell.querySelector('.neo-recorded-shell-empty')).toBeNull()
+  expect(shell.querySelector('.neo-recorded-shell-foot').textContent).toContain(' · 節錄')
+  expect(main.querySelector('.neo-recorded-tool').dataset.toolState).toBe('failed')
+})
+
+it('keeps a shell message when the command produced no result record', async () => {
+  const main = await render({ name: 'run_local_command', args: { command: 'echo pending' }, output: undefined })
+  const shell = main.querySelector('.neo-recorded-shell')
+  expect(shell.querySelector('.neo-recorded-shell-command').textContent).toBe('$ echo pending')
+  expect(shell.querySelector('.neo-recorded-shell-output')).toBeNull()
+  expect(shell.querySelector('.neo-recorded-shell-exit')).toBeNull()
+})

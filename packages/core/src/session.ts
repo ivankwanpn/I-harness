@@ -1511,7 +1511,13 @@ class Session implements TextSession {
         )
           return {
             result: {
-              content: 'This tool is not available in the current session.',
+              // Say why the tool is missing so the model asks the operator to
+              // change the approval mode instead of reporting a broken tool.
+              content: !tool
+                ? 'This tool is not available in the current session.'
+                : required !== undefined && required !== policy
+                  ? `Tool ${call.name} requires the "${required}" approval mode, but the current mode is "${policy}". Ask the operator to switch the approval mode or use another tool.`
+                  : `Tool ${call.name} is unavailable after the approval mode changed. The next step lists the tools that are available now; retry only if it still appears.`,
               errorCode: 'TOOL_UNAVAILABLE',
             },
           }

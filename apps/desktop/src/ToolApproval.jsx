@@ -6,7 +6,7 @@ import { createPortal } from 'react-dom'
 import { Check, ChevronDown, FileText, Shield, ShieldAlert, ShieldCheck, MessagesSquare } from 'lucide-react'
 import { isApprovalPolicy } from '@ih-neo/core'
 import { listenForegroundEscape } from '../build/retained.mjs'
-import { preferenceKey } from './workspace-preferences.mjs'
+import { preferenceKey, savedApproval, loggedApproval, rememberedPolicy } from './workspace-preferences.mjs'
 
 const choices = {
   'ask-changes': {
@@ -31,7 +31,7 @@ const choices = {
     Icon: ShieldCheck,
   },
 }
-export function useApprovalPolicy(info, id, workspaceEdits = false) {
+export function useApprovalPolicy(info, id, workspaceEdits = false, remembered) {
   const key = info && id && preferenceKey(info.sessionScope, 'approval', id)
   const [, render] = useState(0)
   useEffect(() => {
@@ -41,22 +41,29 @@ export function useApprovalPolicy(info, id, workspaceEdits = false) {
     window.addEventListener('storage', change)
     return () => window.removeEventListener('storage', change)
   }, [key])
-  let policy = workspaceEdits ? 'ask-changes' : 'scoped'
+  // Restore the last mode chosen in this conversation: an explicit choice made
+  // here (saved with its time), else the last mode the session log recorded,
+  // else the default for this kind of conversation.
+  let stored
   if (key) {
     try {
-      const raw = localStorage.getItem(key)
-      if (raw !== null) policy = isApprovalPolicy(raw) && raw !== 'full-access' ? raw : 'ask-all'
+      stored = localStorage.getItem(key)
     } catch {
-      policy = 'ask-all'
+      /* The conversation's recorded policy and the default still apply. */
     }
   }
+  const policy = rememberedPolicy(savedApproval(stored), loggedApproval(remembered), workspaceEdits)
   return [
     policy,
     (value) => {
       if (!key || !isApprovalPolicy(value)) throw Error('請選擇有效的核準方式。')
-      // Only the current worker can remember native consent. The last
-      // ordinary preference survives a window close or an offline restart.
-      if (value !== 'full-access') localStorage.setItem(key, value)
+      // Remember the selected mode, including full access. Native full-access
+      // consent itself is still confirmed for each window before it is used.
+      try {
+        localStorage.setItem(key, JSON.stringify({ policy: value, at: Date.now() }))
+      } catch {
+        /* The chosen mode still applies to this window. */
+      }
       render((n) => n + 1)
     },
   ]

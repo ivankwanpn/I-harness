@@ -447,3 +447,52 @@ it.skipIf(!runtime)(
   },
   30000,
 )
+
+it.skipIf(!runtime)(
+  'reports the last mode recorded in the session so a restart can restore it',
+  async () => {
+    const f = await startTurn('ask-changes')
+    await f.change('ask-all')
+    f.first.reply({ text: 'Done.' })
+    await f.next('turn/end')
+    expect((await f.request('open')).lastApproval).toEqual({
+      policy: 'ask-all',
+      at: expect.any(String),
+    })
+    await f.host.close()
+    const cold = await f.openWindow()
+    const reopened = await cold.request('open', { sessionId })
+    expect(reopened.fullAccessActive).toBe(false)
+    expect(reopened.lastApproval).toEqual({ policy: 'ask-all', at: expect.any(String) })
+  },
+  30000,
+)
+
+it.skipIf(!runtime)(
+  'reports a full-access session as the last recorded mode without a native grant',
+  async () => {
+    const f = await startTurn('full-access', true)
+    f.first.reply({ text: 'Done.' })
+    await f.next('turn/end')
+    await f.host.close()
+    const cold = await f.openWindow()
+    const reopened = await cold.request('open', { sessionId })
+    expect(reopened.fullAccessActive).toBe(false)
+    expect(reopened.lastApproval).toMatchObject({ policy: 'full-access' })
+  },
+  30000,
+)
+
+it.skipIf(!runtime)(
+  'requires a configured reviewer before remembering the delegate mode while idle',
+  async () => {
+    const f = await startTurn('scoped')
+    f.first.reply({ text: 'Done.' })
+    await f.next('turn/end')
+    const view = await f.request('open')
+    await expect(
+      f.request('approval/reset', { birth: view.birth, policy: 'delegate' }),
+    ).rejects.toMatchObject({ code: 'REVIEWER_NOT_CONFIGURED' })
+  },
+  30000,
+)

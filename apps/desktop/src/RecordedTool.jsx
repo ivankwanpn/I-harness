@@ -1,5 +1,7 @@
-import React, { useId, useState } from 'react'
+import React, { useId, useMemo, useState } from 'react'
 import { useText } from './retained-language.mjs'
+import { languageOf, tokenizeLine } from './diff-highlight.mjs'
+import { shellResult } from './shell-result.mjs'
 import {
   Check,
   ChevronRight,
@@ -155,9 +157,23 @@ function changeRows(change) {
   return rows
 }
 
+function Highlighted({ language, text }) {
+  const tokens = useMemo(() => tokenizeLine(language, text), [language, text])
+  return tokens.map((token, index) =>
+    token.kind === 'plain' ? (
+      token.text
+    ) : (
+      <span key={index} data-tone={token.kind}>
+        {token.text}
+      </span>
+    ),
+  )
+}
+
 function FileChange({ change }) {
   const [copied, setCopied] = useState(false)
   const rows = changeRows(change)
+  const language = languageOf(change.path)
   const copy = () => {
     const done = () => {
       setCopied(true)
@@ -183,11 +199,71 @@ function FileChange({ change }) {
             <span className="neo-recorded-diffnum" aria-hidden="true">
               {row.number}
             </span>
-            <code>{row.text || ' '}</code>
+            <code>{row.text ? <Highlighted language={language} text={row.text} /> : ' '}</code>
           </div>
         ))}
       </div>
       {change.truncated && <p className="neo-recorded-diffnote">差異已截斷</p>}
+    </section>
+  )
+}
+
+function ShellCard({ command, result, output, resultReceived, truncated, status, Mark }) {
+  const t = useText()
+  const [copied, setCopied] = useState(false)
+  const copy = () => {
+    const done = () => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1600)
+    }
+    const lines = ['$ ' + command]
+    if (result) lines.push(...[result.stdout, result.stderr].filter(Boolean))
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(lines.join('\n')).then(done, () => {})
+  }
+  const hasOutput = Boolean(result && (result.stdout || result.stderr))
+  return (
+    <section className="neo-recorded-shell" aria-label="Shell">
+      <header>
+        <span className="neo-recorded-shell-title">Shell</span>
+        {result && typeof result.exitCode === 'number' && (
+          <span className="neo-recorded-shell-exit">
+            {t('結束碼')} {result.exitCode}
+          </span>
+        )}
+        <button type="button" className="neo-recorded-copy" aria-label="複製指令" title="複製指令" onClick={copy}>
+          {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+        </button>
+      </header>
+      <pre className="neo-recorded-shell-command">
+        <span className="neo-recorded-shell-prompt" aria-hidden="true">
+          ${' '}
+        </span>
+        {command}
+      </pre>
+      {result ? (
+        <>
+          {result.stdout ? (
+            <pre className="neo-recorded-shell-output" aria-label={t('標準輸出')}>
+              {result.stdout}
+            </pre>
+          ) : null}
+          {result.stderr ? (
+            <pre className="neo-recorded-shell-output neo-recorded-shell-stderr" aria-label={t('標準錯誤')}>
+              {result.stderr}
+            </pre>
+          ) : null}
+          {!hasOutput && <p className="neo-recorded-shell-empty">{t('沒有輸出')}</p>}
+        </>
+      ) : (
+        resultReceived && output && <pre className="neo-recorded-shell-output">{output}</pre>
+      )}
+      <footer className="neo-recorded-shell-foot">
+        {truncated && <span>{t(' · 節錄')}</span>}
+        <span className="neo-recorded-shell-state">
+          <Mark size={12} aria-hidden="true" />
+          {status}
+        </span>
+      </footer>
     </section>
   )
 }
@@ -262,6 +338,19 @@ export function ToolActivity({
   const raw = typeof recordedSummary === 'string' && recordedSummary ? recordedSummary : fieldValue
   const arg = field === 'command' && raw !== null ? commandLine(raw) : raw
   const expectUnknown = state === 'unknown'
+  // run_local_command records { exitCode, stdout, stderr, truncated } as JSON;
+  // the expanded row reads that recorded result as a shell transcript.
+  const shell = name === 'run_local_command'
+  const command = !shell
+    ? ''
+    : typeof args?.command === 'string'
+      ? args.command
+      : typeof args === 'string'
+        ? args
+        : typeof recordedSummary === 'string'
+          ? recordedSummary
+          : ''
+  const shellOutput = shell && resultReceived ? shellResult(output) : undefined
   return (
     <div className="tool-activity neo-recorded-tool" data-tool-state={state}>
       <button
@@ -293,6 +382,27 @@ export function ToolActivity({
           {change ? (
             <>
               <FileChange change={change} />
+              <RawDetails
+                name={name}
+                args={args}
+                output={output}
+                resultReceived={resultReceived}
+                isError={isError}
+                waitState={waitState}
+                meta={meta}
+              />
+            </>
+          ) : shell ? (
+            <>
+              <ShellCard
+                command={command}
+                result={shellOutput}
+                output={output}
+                resultReceived={resultReceived}
+                truncated={meta.truncated === true || shellOutput?.truncated === true}
+                status={status}
+                Mark={Mark}
+              />
               <RawDetails
                 name={name}
                 args={args}

@@ -115,6 +115,27 @@
 .neo-recorded-diffnum {flex:none;width:4.6ch;padding:0 8px 0 10px;text-align:right;color:var(--ih-muted);user-select:none;font-variant-numeric:tabular-nums;}
 .neo-recorded-diffrow code {flex:1;white-space:pre;font:inherit;}
 .neo-recorded-diffnote {margin:0;padding:6px 12px;color:var(--ih-muted);font-size:12px;border-top:1px solid var(--ih-divider);}
+.neo-recorded-diffrow code [data-tone=keyword] {color:var(--ih-accent);}
+.neo-recorded-diffrow code [data-tone=property] {color:var(--ih-accent);}
+.neo-recorded-diffrow code [data-tone=tag] {color:var(--ih-accent);}
+.neo-recorded-diffrow code [data-tone=string] {color:var(--ih-success);}
+.neo-recorded-diffrow code [data-tone=number] {color:var(--ih-warning);}
+.neo-recorded-diffrow code [data-tone=attr] {color:var(--ih-warning);}
+.neo-recorded-diffrow code [data-tone=variable] {color:var(--ih-warning);}
+.neo-recorded-diffrow code [data-tone=comment] {color:var(--ih-subtle);font-style:italic;}
+.neo-recorded-diffrow code [data-tone=call] {color:color-mix(in srgb,var(--ih-accent) 45%,var(--ih-text));font-weight:550;}
+.neo-recorded-shell {min-width:0;margin-top:8px;border:1px solid var(--ih-divider);border-radius:10px;background:var(--ih-bg);overflow:hidden;}
+.neo-recorded-shell > header {display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--ih-panel);border-bottom:1px solid var(--ih-divider);font-size:12px;}
+.neo-recorded-shell-title {flex:1;min-width:0;color:var(--ih-text);font-weight:550;}
+.neo-recorded-shell-exit {color:var(--ih-muted);white-space:nowrap;font-variant-numeric:tabular-nums;}
+.neo-recorded-shell-command {margin:0;padding:8px 10px 4px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ih-text);font:12px/1.65 var(--ih-font-mono,monospace);}
+.neo-recorded-shell-prompt {color:var(--ih-muted);user-select:none;}
+.neo-recorded-shell-output {margin:0;padding:4px 10px 8px;max-height:320px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ih-text);font:12px/1.6 var(--ih-font-mono,monospace);scrollbar-width:thin;user-select:text;}
+.neo-recorded-shell-stderr {color:var(--ih-danger);padding-top:6px;}
+.neo-recorded-shell-empty {margin:0;padding:2px 10px 8px;color:var(--ih-muted);font-size:12px;}
+.neo-recorded-shell-foot {display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;padding:5px 10px;border-top:1px solid var(--ih-divider);color:var(--ih-muted);font-size:12px;}
+.neo-recorded-shell-state {display:inline-flex;align-items:center;gap:4px;white-space:nowrap;}
+.neo-recorded-tool[data-tool-state=success] .neo-recorded-shell-state svg {color:var(--ih-success);}
 .neo-recorded-raw {margin-top:10px;}
 .neo-recorded-raw > summary {cursor:pointer;color:var(--ih-muted);font-size:12px;}
 .neo-recorded-raw > div {display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--ih-muted);margin-top:8px;}

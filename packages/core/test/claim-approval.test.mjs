@@ -355,7 +355,11 @@ it('keeps a revoked policy-specific call unavailable even if the host switches b
   expect(journal.facts('turn/approval-policy').map((f) => f.policy)).toEqual(['ask-all', 'full-access'])
   expect(requestApproval).toHaveBeenCalledOnce()
   expect(full.execute).not.toHaveBeenCalled()
-  expect(journal.facts('tool/result')[0].errorCode).toBe('TOOL_UNAVAILABLE')
+  expect(journal.facts('tool/result')[0]).toMatchObject({
+    errorCode: 'TOOL_UNAVAILABLE',
+    content:
+      'Tool full is unavailable after the approval mode changed. The next step lists the tools that are available now; retry only if it still appears.',
+  })
   expect(replayTextHistory(journal.records)).toEqual(session.snapshot())
 })
 
@@ -482,3 +486,26 @@ it.each(['continue', 'cancel', 'drain', 'close', 'lost receipt', 'close with los
     }
   },
 )
+
+it('says which approval mode a missing tool needs instead of calling it broken', async () => {
+  const local = tool('local', 'full-access')
+  const common = tool('common')
+  const generate = vi.fn().mockResolvedValueOnce(batch('local')).mockResolvedValue(end)
+  const { session, journal } = await open({
+    generate,
+    requestApproval: async () => 'allow',
+    claimApproval: ({ policy }) => policy,
+    tools: [local, common],
+  })
+  await session.submit('run', 'run', { approval: 'ask-changes' })
+  expect((await session.settled('run')).status).toBe('completed')
+  expect(generate.mock.calls[0][0].tools.map((definition) => definition.name)).toEqual(['common'])
+  expect(journal.facts('tool/result')).toMatchObject([
+    {
+      errorCode: 'TOOL_UNAVAILABLE',
+      content:
+        'Tool local requires the "full-access" approval mode, but the current mode is "ask-changes". Ask the operator to switch the approval mode or use another tool.',
+    },
+  ])
+  expect(local.execute).not.toHaveBeenCalled()
+})

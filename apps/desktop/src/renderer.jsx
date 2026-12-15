@@ -271,9 +271,17 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     lastReveal = useRef(0)
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
-  const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, view?.workspaceEdits)
-  const approvalPolicy = view?.live?.approval ?? (view?.fullAccessActive ? 'full-access' : approvalPreference)
+  const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, view?.workspaceEdits, view?.lastApproval)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
+  // A conversation remembers its approval mode across restarts. Full access
+  // is still confirmed again for this window before the first message uses it.
+  const rememberedApproval =
+    approvalPreference === 'full-access' && !fullAccessAvailable
+      ? view?.workspaceEdits
+        ? 'ask-changes'
+        : 'scoped'
+      : approvalPreference
+  const approvalPolicy = view?.live?.approval ?? (view?.fullAccessActive ? 'full-access' : rememberedApproval)
   const [applyingPolicy, applyPolicy] = useState(false)
   const changingPolicy = useRef(null)
   const [needsApproval, setNeedsApproval] = useState([])
@@ -335,8 +343,39 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       off()
     }
   }, [])
+  const enableFullAccess = async () => {
+    const owner = scope.current
+    const result = await bridge.request('approval/enable-full', {
+      sessionId: id,
+      theme: document.documentElement.dataset.theme,
+      policy: 'full-access',
+      birth: view.birth,
+      selectionVersion: view.selectionVersion,
+    })
+    if (scope.current !== owner || result?.cancelled) return false
+    if (result?.policy !== 'full-access' || !result.birth || (view.birth && result.birth !== view.birth))
+      throw Error('未能核對本回合的核准方式，請重新讀取。')
+    setView((prior) =>
+      prior?.sessionId === id
+        ? {
+            ...prior,
+            birth: result.birth,
+            ...(result.hasProjectSources && { hasProjectSources: true }),
+            ...(result.proposal && { proposal: result.proposal }),
+            fullAccessActive: true,
+          }
+        : prior,
+    )
+    if (!view.birth)
+      setCatalog((items) => [
+        { id, birth: result.birth, updatedAt: Date.now() },
+        ...items.filter((item) => item.id !== id),
+      ])
+    return true
+  }
   const chooseApproval = async (value) => {
-    if (!view || !info || offline || changingPolicy.current || value === approvalPolicy) return
+    if (!view || !info || offline || changingPolicy.current) return
+    if (value === approvalPolicy && (value !== 'full-access' || view.fullAccessActive)) return
     const owner = scope.current
     const live = view.live
     changingPolicy.current = owner
@@ -344,16 +383,9 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     setIssue('')
     try {
       const full = value === 'full-access'
-      const native = {
-        sessionId: id,
-        theme: document.documentElement.dataset.theme,
-        policy: value,
-        birth: view.birth,
-        selectionVersion: view.selectionVersion,
-      }
       if (live) {
         const updated = await bridge.request(full ? 'approval/enable-full' : 'approval/change', {
-          ...(full && { selectionVersion: view.selectionVersion, theme: native.theme }),
+          ...(full && { selectionVersion: view.selectionVersion, theme: document.documentElement.dataset.theme }),
           sessionId: id,
           birth: view.birth,
           inputId: live.inputId,
@@ -379,25 +411,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
             : { ...prior, live: { ...prior.live, approval: value, approvalRevision: updated.revision } },
         )
       } else if (full) {
-        const result = await bridge.request('approval/enable-full', native)
-        if (scope.current !== owner || result?.cancelled) return
-        if (result?.policy !== value || !result.birth || (view.birth && result.birth !== view.birth))
-          throw Error('未能核對本回合的核准方式，請重新讀取。')
-        setView((prior) =>
-          prior?.sessionId === id
-            ? {
-                ...prior,
-                birth: result.birth,
-                ...(result.hasProjectSources && { hasProjectSources: true }),
-                ...(result.proposal && { proposal: result.proposal }),
-              }
-            : prior,
-        )
-        if (!view.birth)
-          setCatalog((items) => [
-            { id, birth: result.birth, updatedAt: Date.now() },
-            ...items.filter((item) => item.id !== id),
-          ])
+        if (!(await enableFullAccess())) return
       } else if (view.birth) {
         await bridge.request('approval/reset', { sessionId: id, birth: view.birth, policy: value })
         if (scope.current !== owner) return
@@ -973,6 +987,27 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     )
       return
     const refs = attachments.map((i) => i.ref)
+    const approval = approvalPolicy
+    if (approval === 'full-access' && !view.fullAccessActive) {
+      // The mode was remembered from an earlier window. Native consent for
+      // full access is confirmed again before this message may use it.
+      if (changingPolicy.current) return
+      const owner = scope.current
+      changingPolicy.current = owner
+      applyPolicy(true)
+      setIssue('')
+      try {
+        if (!(await enableFullAccess())) return
+      } catch (e) {
+        if (scope.current === owner) setIssue(e.message)
+        return
+      } finally {
+        if (changingPolicy.current === owner) {
+          changingPolicy.current = null
+          applyPolicy(false)
+        }
+      }
+    }
     return submitDraft(
       'submit',
       original,
@@ -983,7 +1018,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
         selection: choiceOf(selectedModel),
         ...(refs.length && { images: refs, imageIds: attachments.map((i) => i.id) }),
         mode: view.workspaceEdits ? 'workspace' : view.writable ? 'proposal' : 'read',
-        approval: approvalPolicy,
+        approval,
         ...(view.birth && { attemptBirth: view.birth }),
       },
       async () => {

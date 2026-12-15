@@ -393,5 +393,7 @@
   "耗時 {duration}": ["耗时 {duration}","Took {duration}"],
   "原始資料": ["原始数据","Raw data"],
   "複製差異": ["复制差异","Copy diff"],
-  "差異已截斷": ["差异已截断","Diff truncated"]
+  "差異已截斷": ["差异已截断","Diff truncated"],
+  "複製指令": ["复制命令","Copy command"],
+  "沒有輸出": ["没有输出","No output"]
 }

@@ -1158,6 +1158,24 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
     }
     return snapshot
   }
+  // The last approval mode recorded in the session log. A window that starts
+  // later restores this choice (full access still needs the native confirmation).
+  function lastApprovalOf(snapshot) {
+    if (!snapshot) return undefined
+    for (let revision = snapshot.headRevision; revision >= 1; revision--) {
+      const entry = snapshot.entryAt(revision)
+      const fact = entry?.record.fact
+      const policy =
+        fact?.type === 'turn/approval-policy'
+          ? fact.policy
+          : fact?.type === 'input/admitted'
+            ? fact.approval
+            : undefined
+      if (isApprovalPolicy(policy))
+        return entry.at === undefined ? { policy } : { policy, at: entry.at }
+    }
+    return undefined
+  }
   function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision) {
     const row = displayRecord(record),
       reference = sourceLink(record, lookup, knownTurn)
@@ -1353,6 +1371,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
           })),
           birth: log.records()[0].digest,
           snapshot,
+          lastApproval: lastApprovalOf(snapshot),
           hasProjectSources: !!log.header().projectSources,
           sourceHistory: log.header().projectSources && ws.sourceHistory(log.header()),
           proposal: log.header().proposal,
@@ -1527,6 +1546,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       selectionVersion: version,
       fullAccessEligible: policies.available && !view.restrictedTools,
       fullAccessActive: policies.current(id, opened?.birth)?.policy === 'full-access',
+      ...(opened?.lastApproval && { lastApproval: opened.lastApproval }),
       ...(opened?.birth && { birth: opened.birth }),
       ...(opened?.hasProjectSources && { hasProjectSources: true }),
       ...page,
@@ -2670,6 +2690,12 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
             if (!selected.birth) {
               selected.birth = owner
               selected.fileSource = { proposal: created?.proposal }
+            }
+            if (policy === 'delegate') {
+              const pref = await ws.reviewerSettings.read()
+              check()
+              if (!pref?.reviewer)
+                reject('REVIEWER_NOT_CONFIGURED', '請先在「設定 → 一般」選擇代審模型。')
             }
             if (policy !== undefined) policies.select(id, { policy, birth: owner })
             const count = approvals.clearForPolicy(id, owner)
