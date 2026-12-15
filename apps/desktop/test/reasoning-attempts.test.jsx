@@ -70,9 +70,12 @@ it('keeps distinct, stable disclosure IDs in request order between the tool and 
     { ...completedRow, id: retryId },
     { id: 'message:5', text: 'Done' },
   ])
-  // Rows folded into a completed work group would no longer be individually visible.
-  expect(saved[2].turn).toBeUndefined()
-  expect(saved[3].turn).toBeUndefined()
+  // A completed turn folds its reasoning into the single work group, like DSH's
+  // turn process and ZCode's 已工作 group, so the disclosures keep the Turn
+  // identity instead of splitting the group apart.
+  expect(saved[2].turn).toMatchObject({ complete: true })
+  expect(saved[3].turn).toMatchObject({ complete: true })
+  expect(saved[2].turn.id).toBe(saved[0].turn.id)
 })
 
 const presentation = (reading) => ({ type: 'model/presentation', reading })

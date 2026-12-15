@@ -8,7 +8,7 @@ import type { RecordedResultReader } from "./result-pages.ts"
 import { ToolActivity } from "./ToolActivity.tsx"
 import { ActivityGroup } from "./ActivityGroup.tsx"
 import { groupActivities } from "./activity-groups.ts"
-import { workStages, type WorkItem } from "./work-stages.ts"
+import { workStageIdOf, workStages, type WorkItem } from "./work-stages.ts"
 import { useLocale, useText } from "../design/i18n.ts"
 import { displayError } from "../design/error-display.ts"
 import type { FileNavigation } from "./file-navigation.ts"
@@ -252,6 +252,7 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
   }, [historical, items, updateHistoryEdges])
   const target = targetSeq === undefined ? undefined : rows.find(row => row.seqs?.includes(targetSeq))
   const targetGroup = target ? grouped.find(row => row.kind === "activity-group" && row.rows.some(tool => tool.id === target.id)) : undefined
+  const targetStage = useMemo(() => target ? workStageIdOf(grouped, target.id) : undefined, [grouped, target?.id])
   useEffect(() => {
     if (!target || targetSeq === undefined) return
     following.current = false
@@ -259,12 +260,12 @@ export function Timeline({ rows, assistantPreview, reasoningText, navigation, ru
     setOpen(previous => {
       const next = new Map(previous)
       next.set(target.id, true)
-      if (target.turn) next.set(`work:${target.turn.id}`, true)
+      if (targetStage) next.set(targetStage, true)
       if (group) next.set(group.id, true)
       return next
     })
     if (group?.kind === "activity-group") setPages(previous => new Map(previous).set(group.id, Math.floor(group.rows.findIndex(tool => tool.id === target.id) / 50)))
-  }, [target?.id, target?.turn?.id, targetGroup?.id, targetSeq])
+  }, [target?.id, targetStage, targetGroup?.id, targetSeq])
   useEffect(() => {
     if (!target || targetSeq === undefined || located.current === targetSeq) return
     const index = items.findIndex(row => row.id === target.id || (row.kind === "activity-group" && row.rows.some(tool => tool.id === target.id)))

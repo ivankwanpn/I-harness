@@ -430,7 +430,11 @@ export function timelineRows(records, steering = [], historical = false, pending
         seqs: [revision],
       })
     }
-    if (f.type === 'tool/approval' && f.decision === 'allow' && f.source !== 'policy')
+    // A host-attested allow (full-access within its granted scope) is not an
+    // operator decision. The reference clients keep permission commands out of
+    // the chat too (DSH's isVisibleChatNode drops them); explicit grants,
+    // remembered approvals, delegated approvals and operator choices remain.
+    if (f.type === 'tool/approval' && f.decision === 'allow' && f.source !== 'policy' && approvalOrigin !== 'host')
       rows.push({
         id: 'approval:' + revision,
         kind: 'other',
@@ -440,7 +444,6 @@ export function timelineRows(records, steering = [], historical = false, pending
             session: '已允許此視窗內的相同操作',
             remembered: '沿用先前核准',
             delegate: '代審已允許',
-            host: '依授權範圍允許',
           }[approvalOrigin] ?? '已核准') +
           ' · ' +
           (calls.get('tool:' + f.request + ':' + f.callId)?.name ?? f.callId),

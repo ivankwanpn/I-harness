@@ -281,14 +281,13 @@ test('projects localized approval origins without exposing grant or reviewer met
         'Allowed matching actions in this window',
         'Used an earlier approval',
         'Approved by reviewer',
-        'Allowed by current permissions',
         'Approved',
       ],
     ],
     [
       'zh-Hans',
       '批准',
-      ['已允许本窗口中的相同操作', '沿用此前的批准', '代审已批准', '在授权范围内已允许', '已批准'],
+      ['已允许本窗口中的相同操作', '沿用此前的批准', '代审已批准', '已批准'],
     ],
   ]) {
     ui.setLanguage(lang)

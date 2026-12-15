@@ -58,23 +58,17 @@ export function reasoningRows(rows, blocks) {
     rows.flatMap((r, i) => [...(at.get(i) ?? []), r]).concat(at.get(rows.length) ?? []),
   )
 }
-// The retained virtual list folds adjacent completed rows sharing a turn ID into a work group.
-// Split its presentation groups at an operator question or a reasoning disclosure. Source IDs never change.
+// The retained virtual list folds a completed turn's work into one work group,
+// as DSH's turn process and ZCode's 已工作 group do. Operator questions and
+// goal round inputs are inputs rather than work, so they keep their place
+// outside the fold. An unsettled tool keeps its own row so a failed or
+// unconfirmed call never merges into a grouped summary. Source IDs never change.
 function keepDisclosuresVisible(rows) {
-  const groups = new Map()
   return rows.map((r) => {
     if (!r.turn?.complete) return r
-    if (
-      r.label === 'reasoning' ||
-      r.label === 'goal' ||
-      r.id.startsWith('question:') ||
-      (r.kind === 'tool' && (r.isError || r.waitState || r.notDispatched))
-    ) {
-      groups.set(r.turn.id, JSON.stringify([r.turn.id, r.id]))
-      return { ...r, turn: undefined, ...(r.kind === 'tool' && { groupScope: r.id }) }
-    }
-    const group = groups.get(r.turn.id)
-    return group ? { ...r, turn: { ...r.turn, id: group } } : r
+    if (r.label === 'goal' || r.id.startsWith('question:')) return { ...r, turn: undefined }
+    if (r.kind === 'tool' && (r.isError || r.waitState || r.notDispatched)) return { ...r, groupScope: r.id }
+    return r
   })
 }
 export function useReasoningRows(bridge, sessionId, rows) {
