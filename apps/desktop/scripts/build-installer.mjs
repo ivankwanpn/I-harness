@@ -210,6 +210,15 @@ const published = [
     retired: [],
     added: [],
   },
+  {
+    // The 0.2.0 update built from the fix/ui-display-glitch branch (source
+    // 93f1261b) shares this layout and was installed by its owner; admit it so
+    // later builds of the same layout update it in place.
+    layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
+    payload: 'aca768ebb4beac5eb513f282f8e76ff32e097cb2b7717be8425288761a121c4c',
+    retired: [],
+    added: [],
+  },
 ]
 
 export function sameVersionUpdate(app) {
