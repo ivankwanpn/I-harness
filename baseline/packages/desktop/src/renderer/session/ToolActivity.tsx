@@ -19,6 +19,7 @@ export interface ToolActivityProps {
   resultReader?: RecordedResultReader
   name: string
   args?: unknown
+  summary?: string
   envelope?: RecordedResultEnvelope
   output?: unknown
   resultReceived?: true
@@ -35,12 +36,12 @@ export interface ToolActivityProps {
 }
 
 /** Read-only presentation of captured calls. Opening a card never runs a tool. */
-export function ToolActivity({ name, args, output, envelope, resultReceived, isError, waitState, dispatched, cellId, parentCallId, resultRefs, expanded: controlled, onToggle, navigation, onPreview, resultReader }: ToolActivityProps) {
+export function ToolActivity({ name, args, summary: recordedSummary, output, envelope, resultReceived, isError, waitState, dispatched, cellId, parentCallId, resultRefs, expanded: controlled, onToggle, navigation, onPreview, resultReader }: ToolActivityProps) {
   const t = useText(), tt = useToolText()
   const [localExpanded, setExpanded] = useState(false)
   const expanded = controlled ?? localExpanded
   const family = toolFamily(name), state = waitState ?? toolState(name, output, resultReceived, isError, dispatched, envelope), Icon = icons[family]
-  const summary = toolSummary(name, args, output) ?? (family === "other" || family === "mcp" ? name : undefined)
+  const summary = recordedSummary ?? toolSummary(name, args, output) ?? (family === "other" || family === "mcp" ? name : undefined)
   return <div className="tool-activity tool-activity-recorded" data-tool-family={family} data-tool-state={state}>
     <div className="tool-activity-heading">
       <ToolSummaryRow name={name} title={tt(...titles[family])} summary={summary} status={tt(...statuses[state])} icon={<Icon size={15} aria-hidden="true" />} state={state}

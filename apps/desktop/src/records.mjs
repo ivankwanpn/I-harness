@@ -79,6 +79,28 @@ export const verificationPhase = Object.freeze({
 function preview(text) {
   return text.length <= maxPreview ? text : text.slice(0, maxPreview) + '…'
 }
+const summaryLimit = 160
+/** A readable one-line summary for the tool row, taken before any preview truncation. */
+function callSummary(json) {
+  let args
+  try {
+    args = JSON.parse(json)
+  } catch {
+    return undefined
+  }
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return undefined
+  for (const field of ['description', 'command']) {
+    const value = args[field]
+    if (typeof value !== 'string' || !value.trim()) continue
+    const line = value
+      .split(/\r?\n/)
+      .map((row) => row.replace(/\s+/g, ' ').trim())
+      .find(Boolean)
+    if (!line) continue
+    return line.length > summaryLimit ? line.slice(0, summaryLimit - 1) + '…' : line
+  }
+  return undefined
+}
 function questionParts(call) {
   if (call.name !== 'ask_user_questions') return {}
   try {
@@ -113,12 +135,16 @@ export function displayRecord({ revision, fact }) {
         inputId: fact.inputId,
         start: fact.start,
         text: fact.text,
-        calls: fact.calls.map((c) => ({
-          id: c.id,
-          name: c.name,
-          ...questionParts(c),
-          argumentsPreview: preview(c.argumentsJson),
-        })),
+        calls: fact.calls.map((c) => {
+          const summary = callSummary(c.argumentsJson)
+          return {
+            id: c.id,
+            name: c.name,
+            ...questionParts(c),
+            ...(summary !== undefined && { summary }),
+            argumentsPreview: preview(c.argumentsJson),
+          }
+        }),
       },
     }
   if (fact.type === 'tool/result')

@@ -70,8 +70,8 @@ const names = new Map([
   ['read_job', ['查閱工作收據', ListChecks]],
   ['read_command_output', ['讀取指令輸出', Terminal]],
   ['start_project_command', ['執行專案指令', Terminal, 'entry']],
-  ['start_project_shell', ['執行隔離指令', Terminal]],
-  ['run_local_command', ['執行本機指令', Terminal]],
+  ['start_project_shell', ['執行隔離指令', Terminal, 'command']],
+  ['run_local_command', ['執行本機指令', Terminal, 'command']],
   ['start_tests', ['啟動測試', ListChecks]],
   ['start_project_tests', ['執行專案測試', ListChecks]],
   ['start_typecheck', ['檢查型別', CodeXml]],
@@ -82,6 +82,15 @@ const names = new Map([
   ['update_todos', ['更新待辦', ListChecks]],
 ])
 export const toolLabel = (name) => names.get(name)?.[0] ?? name
+const commandLimit = 160
+// Command rows show what ran: the first line, whitespace collapsed, bounded.
+function commandLine(value, limit = commandLimit) {
+  const line = value
+    .split(/\r?\n/)
+    .map((row) => row.replace(/\s+/g, ' ').trim())
+    .find(Boolean) ?? ''
+  return line.length > limit ? line.slice(0, limit - 1) + '…' : line
+}
 const states = {
   success: ['已完成', Check],
   failed: ['執行失敗', CircleAlert],
@@ -106,6 +115,7 @@ function display(value) {
 export function ToolActivity({
   name,
   args,
+  summary: recordedSummary,
   output,
   envelope: meta = {},
   resultReceived,
@@ -130,7 +140,9 @@ export function ToolActivity({
               : 'waiting'))
   const [status, Mark] = states[state] ?? states.waiting
   const [label, Icon, field] = names.get(name) ?? [name, Wrench]
-  const arg = field && typeof args?.[field] === 'string' ? args[field] : null
+  const fieldValue = field && typeof args?.[field] === 'string' ? args[field] : null
+  const raw = typeof recordedSummary === 'string' && recordedSummary ? recordedSummary : fieldValue
+  const arg = field === 'command' && raw !== null ? commandLine(raw) : raw
   const expectUnknown = state === 'unknown'
   return (
     <div className="tool-activity neo-recorded-tool" data-tool-state={state}>

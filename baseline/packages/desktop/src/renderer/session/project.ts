@@ -11,7 +11,7 @@ export type GenerationReading = NonNullable<Extract<WireEvent, { type: "step/end
 
 export type TimelineRow = (
   | { id: string; kind: "message"; role: "user" | "assistant"; text: string; images?: ImageInput[]; transient?: true; interrupted?: true; generation?: GenerationReading; stepStartSeq?: number }
-  | { id: string; kind: "tool"; name: string; args?: unknown; output?: unknown; envelope?: RecordedResultEnvelope; resultReceived?: true; isError?: true; waitState?: "unknown" | "timed-out"; dispatched?: true; cellId?: string; parentCallId?: string; resultRefs?: ToolResultReference[]; groupScope?: string }
+  | { id: string; kind: "tool"; name: string; args?: unknown; summary?: string; output?: unknown; envelope?: RecordedResultEnvelope; resultReceived?: true; isError?: true; waitState?: "unknown" | "timed-out"; dispatched?: true; cellId?: string; parentCallId?: string; resultRefs?: ToolResultReference[]; groupScope?: string }
   | { id: string; kind: "outcome"; flags: { refused?: true; truncated?: true; empty?: true } }
   | { id: string; kind: "failure"; failure: NonNullable<Extract<WireEvent, { type: "step/failed" }>["failure"]> }
   | { id: string; kind: "other"; label: string; title?: string; detail?: string; codeActivity?: RecordedCodeEvent; transient?: true }

@@ -409,7 +409,15 @@ export function timelineRows(records, steering = [], historical = false, pending
         } catch {
           /* A long argument can be a bounded preview. */
         }
-        const row = { id, kind: 'tool', name: call.name, args, turn, groupScope: f.inputId }
+        const row = {
+          id,
+          kind: 'tool',
+          name: call.name,
+          args,
+          ...(typeof call.summary === 'string' && call.summary && { summary: call.summary }),
+          turn,
+          groupScope: f.inputId,
+        }
         rows.push(row)
         calls.set(id, row)
       }
