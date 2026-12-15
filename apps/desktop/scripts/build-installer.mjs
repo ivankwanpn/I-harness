@@ -138,6 +138,8 @@ async function compiler(override) {
 // Reconstruct the published inventories from this build before allowing any
 // migration. Setup never uses an on-disk marker as a source of file paths.
 const retiredHashes = {
+  'shared-BW33JB4G.mjs': 'ad368d45bb42b9392a332b24f65790e6443aa29ffa93c2655c863ac44bce0b13',
+  'shared-WZ5AJLZV.mjs': 'ffc9e9b36f99ef7c2cd83c7671e20ce0ce29e649a076e4a191ff1daee51a93c1',
   'shared-IP6B6MWQ.mjs': 'f2483b5cd80a9b4288e6c1efbdf218eafe673c52dec09f329eb22ddad5396c4d',
   'shared-LACX25Q5.mjs': '1db8bd5e808ac878a38d3cb965e7688628bcddb3004e4d6dbd3be12d1115c59a',
   'shared-QTCIZYZL.mjs': '6de943ce29b17e3bed8bda6b2c10d6e5cf383a875f1fbbb1e5e2c02b6e6e0155',
@@ -147,15 +149,26 @@ const retiredHashes = {
   'shared-GJJ3GSE4.mjs': '6bd77afd14b8c5419c91e9ff1527e08b77d3ce689a20ee9578d0107646abb3f0',
   'shared-XDTILVK4.mjs': '2f5434a4e47258777b68201615f3471afddaffbfd67269e83f4443452a23d7a1',
 }
+const webAdditions = [
+  'resources/app/licenses/DSH-WEB-LICENSE.txt',
+  'shared-2ALE7AWA.mjs',
+  'shared-5E3OMPLW.mjs',
+  'shared-CYCF3M3M.mjs',
+]
 const addedBundles = [
+  ...webAdditions,
   'shared-4W4CRSNW.mjs',
   'shared-7MDOCIKR.mjs',
   'shared-JQ5FEV2N.mjs',
   'shared-KN4S2XFC.mjs',
-  'shared-WZ5AJLZV.mjs',
 ]
 const addedRouter = ['access-dialog.cjs', 'access-dialog.html', 'access-preload.cjs', 'workspace-router.cjs']
-const sharedRetired = ['shared-IP6B6MWQ.mjs', 'shared-LACX25Q5.mjs', 'shared-UKZBWDVI.mjs']
+const sharedRetired = [
+  'shared-BW33JB4G.mjs',
+  'shared-IP6B6MWQ.mjs',
+  'shared-LACX25Q5.mjs',
+  'shared-UKZBWDVI.mjs',
+]
 const published = [
   {
     layout: 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417',
@@ -175,11 +188,17 @@ const published = [
     retired: [...sharedRetired, 'shared-GJJ3GSE4.mjs', 'shared-XDTILVK4.mjs'],
     added: addedBundles,
   },
+  {
+    layout: '883bd6efe09e9e564f07f5fee51d7840dc12f96f1e4b40dede396992fbb84ca3',
+    payload: '44b1a40991f8cca5502830541b46f6a06c5a089b276e99ab5fba0a18211adfc0',
+    retired: ['shared-BW33JB4G.mjs', 'shared-WZ5AJLZV.mjs'],
+    added: webAdditions,
+  },
 ]
 
 export function sameVersionUpdate(app) {
   if (app.source.version !== '0.2.0') return
-  const src = (name) => 'resources/app/src/' + name
+  const src = (name) => (name.includes('/') ? name : 'resources/app/src/' + name)
   const upgrades = []
   for (const old of published) {
     const added = old.added.map(src)

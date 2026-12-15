@@ -15,7 +15,7 @@ Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.0-windows-x64-portable.zip
 
 ## 安裝與更新
 
-1. **已有 0.2.0**　先前的三批 0.2.0 都可原地升級，無須先解除安裝。請關閉 I-Harness 和使用其檔案的程式。
+1. **已有 0.2.0**　先前的四批 0.2.0 都可原地升級，無須先解除安裝。請關閉 I-Harness 和使用其檔案的程式。
 2. 執行新下載的 `I-Harness-Setup-0.2.0.exe`，選擇繁體中文、简体中文或 English。程式會安裝到目前使用者的 `%LOCALAPPDATA%\Programs\I-Harness`，通常無須系統管理員權限。
 3. 從開始功能表開啟 I-Harness 即可進入工作台。可先從左下角「設定」連接模型，再按「專案 → 建立」加入多個資料夾，或按「開啟工作區」選一個資料夾。
 
@@ -39,7 +39,7 @@ Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.0-windows-x64-portable.zip
 
 ### Install or update
 
-1. **Update in place** from any of the three earlier 0.2.0 builds. Close I-Harness and any programs using its files. No uninstall is needed.
+1. **Update in place** from any of the four earlier 0.2.0 builds. Close I-Harness and any programs using its files. No uninstall is needed.
 2. After verifying the download, run `I-Harness-Setup-0.2.0.exe` and choose English, Traditional Chinese or Simplified Chinese. Setup installs to `%LOCALAPPDATA%\Programs\I-Harness` for the current user. You usually do not need administrator rights.
 3. Launch I-Harness from the Start menu to open the workbench. You can connect a model in **Settings** before choosing a folder. Choose **Projects → Create** for multiple folders or **Open workspace** for one.
 
@@ -67,6 +67,6 @@ After building the portable edition, choose a fresh, short, absolute path outsid
 node audit/check-installer.mjs .tmp/desktop --out "$env:TEMP\ih-setup-check"
 ```
 
-腳本會依收據核對程式檔、啟動隨附的 CLI，並檢查三種安裝語言、檔案鎖定及無關檔案保留。要同時驗證三條升級路徑，請加上三次 `--previous <舊版免安裝目錄>`，分別指定 0.2.0 初版、啟動修正版與多來源工作台版。
+腳本會依收據核對程式檔、啟動隨附的 CLI，並檢查三種安裝語言、檔案鎖定及無關檔案保留。要同時驗證四條升級路徑，請加上四次 `--previous <舊版免安裝目錄>`，分別指定 0.2.0 初版、啟動修正版、多來源工作台版與直接編輯工作區版。
 
-The script checks files against the receipt, runs the bundled CLI and checks all three languages, file locks and unrelated files. To check all three upgrade paths in one run, pass `--previous <portable-directory>` three times, once per previous build (original, startup fix and multi-folder workbench).
+The script checks files against the receipt, runs the bundled CLI and checks all three languages, file locks and unrelated files. To check all four upgrade paths in one run, pass `--previous <portable-directory>` four times, once per previous build (original, startup fix, multi-folder workbench and direct workspace editing).

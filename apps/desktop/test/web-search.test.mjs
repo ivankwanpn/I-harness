@@ -171,39 +171,47 @@ test('lists only configured, unshared official API routes and rejects unsafe bil
   expect(wire.send).not.toHaveBeenCalled()
 })
 
-async function fixture({ approval = 'ask-changes', tool = 'web_search', askAgain = false, env = true } = {}) {
+async function fixture({
+  approval = 'ask-changes',
+  tool = 'web_search',
+  askAgain = false,
+  env = true,
+  mode = 'workspace',
+} = {}) {
   const { workspace, home, configure, allowModel } = await directories()
   if (env) vi.stubEnv('DEEPSEEK_API_KEY', synthetic)
   const args = tool === 'web_search' ? { query } : { url: hit.url }
-  const scratchRoot = path.dirname(workspace)
+  // Ordinary chats start in an empty folder. Exercise legacy proposal chats separately.
+  if (mode === 'proposal') {
+    const scratchRoot = path.dirname(workspace)
 
-  // web_search requires a live admission, which the desktop gives a proposal turn.
-  vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(scratchRoot, 'gitconfig'))
-  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
-  const git = (...argv) =>
-    execFileSync('git', argv, {
-      cwd: workspace,
-      windowsHide: true,
-      env: {
-        PATH: process.env.PATH,
-        SystemRoot: process.env.SystemRoot,
-        HOME: scratchRoot,
-        USERPROFILE: scratchRoot,
-        GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
-        GIT_CONFIG_NOSYSTEM: '1',
-      },
-    })
-  git('init', '--quiet', '--template=')
-  git(
-    '-c',
-    'user.name=Search Fixture',
-    '-c',
-    'user.email=fixture@example.invalid',
-    'commit',
-    '--allow-empty',
-    '-qm',
-    'Synthetic survey',
-  )
+    vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(scratchRoot, 'gitconfig'))
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+    const git = (...argv) =>
+      execFileSync('git', argv, {
+        cwd: workspace,
+        windowsHide: true,
+        env: {
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          HOME: scratchRoot,
+          USERPROFILE: scratchRoot,
+          GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+          GIT_CONFIG_NOSYSTEM: '1',
+        },
+      })
+    git('init', '--quiet', '--template=')
+    git(
+      '-c',
+      'user.name=Search Fixture',
+      '-c',
+      'user.email=fixture@example.invalid',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'Synthetic survey',
+    )
+  }
 
   // Observe the wire and the committed decision in the same order as the approval card.
   const bus = new EventEmitter()
@@ -266,7 +274,7 @@ async function fixture({ approval = 'ask-changes', tool = 'web_search', askAgain
   const save = (values) => request('settings/save-web-search', { ...defaults, ...values })
   async function open() {
     await host?.close()
-    host = await createDesktopHost({ runtime, workspace, home, propose: true }, (e) => {
+    host = await createDesktopHost({ runtime, workspace, home, propose: mode === 'proposal' }, (e) => {
       if (e.type === 'web-search/changed') changes.push(e)
       if (e.type === 'fault' || (e.type === 'approval/pending' && e.item)) emit(e)
       if (e.type !== 'committed') return
@@ -280,7 +288,7 @@ async function fixture({ approval = 'ask-changes', tool = 'web_search', askAgain
   }
   onTestFinished(() => host?.close())
   await open()
-  const submission = { inputId: 'survey', mode: 'proposal', approval, text: 'Look up the spring census.' }
+  const submission = { inputId: 'survey', mode, approval, text: 'Look up the spring census.' }
   async function discover() {
     await request('submit', submission)
     const first = await next('model')
@@ -293,7 +301,7 @@ async function fixture({ approval = 'ask-changes', tool = 'web_search', askAgain
     expect(catalog.items.map((x) => x.name)).toEqual(found.offered.includes(tool) ? [tool] : [])
     return found.offered.includes(tool)
   }
-  async function preview(endpoint, callId = 'lookup') {
+  async function preview(endpoint, callId = 'lookup', billing) {
     const { item } = await next('approval/pending')
     expect(item).toMatchObject({
       inputId: submission.inputId,
@@ -306,6 +314,7 @@ async function fixture({ approval = 'ask-changes', tool = 'web_search', askAgain
     expect(JSON.parse(item.argumentsJson)).toEqual(args)
     expect(JSON.stringify(item)).not.toContain(synthetic)
     expect(JSON.stringify(item)).not.toContain('fake-profile-key')
+    if (billing) expect(item.source.webBilling).toBe(billing === 'none' ? undefined : billing)
     return item.token
   }
   async function decide(token, decision, callId = 'lookup') {
@@ -397,15 +406,21 @@ test.each(['missing', 'scoped', 'disabled', 'ambiguous', 'explicit env'])(
 )
 
 test.each([
-  ['web_search', 'auto', searchURL, 'env'],
-  ['web_search', 'messages', messagesURL, 'lab'],
-  ['web_fetch', 'deepseek', fetchURL, 'lab'],
-  ['web_fetch', 'http', 'http', 'none'],
+  ['web_search', 'auto', searchURL, 'env', 'workspace'],
+  ['web_search', 'deepseek', searchURL, 'env', 'proposal'],
+  ['web_search', 'messages', messagesURL, 'lab', 'workspace'],
+  ['web_fetch', 'deepseek', fetchURL, 'lab', 'workspace'],
+  ['web_fetch', 'http', 'http', 'none', 'workspace'],
 ])(
-  'confirms each %s call using %s and reopens without resending',
-  async (tool, provider, endpoint, account) => {
+  'confirms each %s call using %s at %s with %s billing in %s and reopens without resending',
+  async (tool, provider, endpoint, account, mode) => {
     const search = tool === 'web_search'
-    const f = await fixture({ tool, askAgain: true, env: provider !== 'messages' && provider !== 'http' })
+    const f = await fixture({
+      tool,
+      mode,
+      askAgain: true,
+      env: provider !== 'messages' && provider !== 'http',
+    })
     if (provider !== 'http')
       await f.configure({ lab: profile('LAB_API_KEY') }, { LAB_API_KEY: 'fake-profile-key' })
     await f.save({
@@ -417,7 +432,7 @@ test.each([
       fetchBilling: provider === 'deepseek' ? 'lab' : 'auto',
     })
     expect(await f.discover()).toBe(true)
-    const token = await f.preview(endpoint)
+    const token = await f.preview(endpoint, 'lookup', account)
     await expect(
       f.request('approval/decide', { token, decision: 'allow', repeat: 'session' }),
     ).rejects.toMatchObject({ code: 'APPROVAL_CLOSED' })
@@ -443,7 +458,7 @@ test.each([
         ? { trust, results: [{ ...hit, trust }] }
         : { trust, url: hit.url, content: hit.snippet, truncated: false },
     )
-    const again = await f.preview(endpoint, 'repeat')
+    const again = await f.preview(endpoint, 'repeat', account)
     expect(again).not.toBe(token)
     await f.decide(again, 'deny', 'repeat')
     expect((await f.next('model')).result.id).toBe('repeat')

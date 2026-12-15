@@ -4,7 +4,7 @@
 
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 
-> **v0.2.0 update** · New chats use your working files and ask before writes or commands by default. If you already have 0.2.0, download a fresh copy. [What changed](docs/releases/v0.2.0.md#english)
+> **v0.2.0 update** · Control goals above the composer and configure web search and URL reading separately. [Usage and design notes](docs/goal-web-and-tool-settings.md#english-summary). If you already have 0.2.0, download a fresh copy. [What changed](docs/releases/v0.2.0.md#english)
 
 ![I-Harness showing the project sidebar, files edited in a turn and a proposed Git diff.](docs/images/workbench.png)
 

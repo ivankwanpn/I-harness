@@ -12,15 +12,15 @@
 
 ### 2026-12-15 工作區工具與開關
 
-本次核對桌面版的功能入口。公開的 [v0.2.0](releases/v0.2.0.md) 對應 `e484980c`。下列 Code Mode 開關是該次發佈之後的本機修改。
+本次核對 [v0.2.0](releases/v0.2.0.md) 的桌面入口。詳見[目標列、網頁搜尋與工具開關](goal-web-and-tool-settings.md)。
 
 | 功能 | 已有入口與限制 | 設定狀態 |
 |---|---|---|
-| [Code Mode](../packages/local-session/src/read-plan.mjs) | 對話紀錄顯示「批次讀取檔案」。可將搜尋、找檔和讀檔排成有順序的步驟。只提供已掛載的唯讀工具。 | 公開版沒有獨立開關。本機版可搜尋 Code Mode，從「設定 → 擴充管理 → 已安裝 → 工作區工具」切換。預設開啟，下次載入工具時生效。 |
+| [Code Mode](../packages/local-session/src/read-plan.mjs) | 對話紀錄顯示「批次讀取檔案」。可將搜尋、找檔和讀檔排成有順序的步驟。只提供已掛載的唯讀工具。 | 可搜尋 Code Mode，從「設定 → 擴充管理 → 已安裝 → 工作區工具」切換。預設開啟，下次載入工具時生效。 |
 | [待辦、專案技能與提案驗證](../packages/local-session/src/workspace-extensions.mjs) | 已安裝的工作區工具清單。 | 三個獨立開關。 |
-| [工作區筆記、會話目標、工具輸出](../packages/local-session/src/index.mjs) | 各自有工作台檢視。 | 共用 `workspace-context`，無法單獨停用其中一項模型工具。 |
+| [工作區筆記、會話目標、工具輸出](../packages/local-session/src/index.mjs) | 各自有工作台檢視。目標列可直接暫停、恢復、修改或移除。 | 共用 `workspace-context`，無法單獨停用其中一項模型工具。 |
 | [模型分工和歷史摘要](../packages/local-session/src/model-work.mjs) | 角色模型偏好與模型工作面板可操作。 | 模型工具共用 `model-work`。 |
-| [網頁搜尋](../packages/local-session/src/search-provider.mjs) | 需設定 `IH_NEO_SEARCH_ENDPOINT`。工具紀錄與核准卡可查看查詢。 | 與官方文件、MCP 和語言工具共用 `connected-services`。桌面尚無獨立的搜尋端點欄位或開關。 |
+| [網頁搜尋](../packages/local-session/src/search-provider.mjs) | 「設定 → 擴充管理 → 網頁搜尋」分別選擇搜尋與讀頁服務和計費連線。 | 兩者預設停用。啟用後仍受 `connected-services` 控制。 |
 | [代理預設](../apps/cli/src/preset.mjs) | CLI 的 `preset` 可預覽及確認工具範圍。 | 桌面沒有同等的預設匯入入口。設定內的角色模型偏好處理另一項需求。 |
 | [本機事件報告](../apps/cli/src/telemetry.mjs) | CLI 的 `telemetry` 可按需匯出。 | 桌面會話診斷已有檢視，可評估增加本機匯出。 |
 | [重複工具提醒](../packages/local-session/src/tool-repetition.mjs) | 一般回合提醒，目標自動回合可暫停。 | 由執行規則控制，保留預設防護。 |

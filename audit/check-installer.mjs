@@ -58,7 +58,7 @@ function inputs() {
   const [app, ...outputs] = [...positionals, ...(values.out ?? [])]
   assert(positionals.length && app && outputs.length === 1, usage)
   const sources = values.previous ?? []
-  assert(sources.length <= 3 && sources.every(Boolean), usage)
+  assert(sources.length <= 4 && sources.every(Boolean), usage)
   const root = absolute(outputs[0])
   assert(
     path.dirname(root) !== path.parse(root).root,
@@ -277,6 +277,12 @@ const releases = [
     bundle: 'resources/app/src/shared-GJJ3GSE4.mjs',
     files: 3085,
   },
+  {
+    layout: '883bd6efe09e9e564f07f5fee51d7840dc12f96f1e4b40dede396992fbb84ca3',
+    payloadSha256: '44b1a40991f8cca5502830541b46f6a06c5a089b276e99ab5fba0a18211adfc0',
+    bundle: 'resources/app/src/shared-WZ5AJLZV.mjs',
+    files: 3085,
+  },
 ]
 
 function planUpgrade(base) {
@@ -289,30 +295,41 @@ function planUpgrade(base) {
     assert(release, 'Expected a published 0.2.0 layout')
     assert.equal(prior.payloadSha256, release.payloadSha256, 'Wrong payload for the published layout')
     assert.equal(prior.files.size, release.files, 'Expected the published 0.2.0 payload and receipt')
-    const hasRouter = prior.files.has('resources/app/src/workspace-router.cjs')
     const src = 'resources/app/src/'
-    assert.deepEqual(
-      retired,
-      [
-        release.bundle,
+    const workspaceBuild = prior.files.has(src + 'shared-WZ5AJLZV.mjs')
+    const retiredPaths = [release.bundle, src + 'shared-BW33JB4G.mjs']
+    const addedPaths = [
+      'resources/app/licenses/DSH-WEB-LICENSE.txt',
+      src + 'shared-2ALE7AWA.mjs',
+      src + 'shared-5E3OMPLW.mjs',
+      src + 'shared-CYCF3M3M.mjs',
+    ]
+    const hasRouter = prior.files.has(src + 'workspace-router.cjs')
+    if (!workspaceBuild) {
+      retiredPaths.push(
         src + (hasRouter ? 'shared-XDTILVK4.mjs' : 'shared-YHDJGDBY.mjs'),
         src + 'shared-IP6B6MWQ.mjs',
         src + 'shared-LACX25Q5.mjs',
         src + 'shared-UKZBWDVI.mjs',
-      ].sort(),
-    )
+      )
+      addedPaths.push(
+        src + 'shared-4W4CRSNW.mjs',
+        src + 'shared-7MDOCIKR.mjs',
+        src + 'shared-JQ5FEV2N.mjs',
+        src + 'shared-KN4S2XFC.mjs',
+      )
+    }
+    if (!hasRouter)
+      addedPaths.push(
+        src + 'access-dialog.cjs',
+        src + 'access-dialog.html',
+        src + 'access-preload.cjs',
+        src + 'workspace-router.cjs',
+      )
+    assert.deepEqual(retired, retiredPaths.sort())
+    assert.deepEqual(added, addedPaths.sort())
     otherRelease = releases[(releases.indexOf(release) + 1) % releases.length]
     assert(!payload.has(otherRelease.bundle))
-    const newNames = [
-      'shared-4W4CRSNW.mjs',
-      'shared-7MDOCIKR.mjs',
-      'shared-JQ5FEV2N.mjs',
-      'shared-KN4S2XFC.mjs',
-      'shared-WZ5AJLZV.mjs',
-    ]
-    if (!hasRouter)
-      newNames.push('access-dialog.cjs', 'access-dialog.html', 'access-preload.cjs', 'workspace-router.cjs')
-    assert.deepEqual(added, newNames.map((name) => src + name).sort())
   } else if (prior.layout !== layout) {
     assert(retired.length === 1 && added.length === 1, 'Review unexpected installer layout changes')
     assert.equal(path.posix.dirname(retired[0]), path.posix.dirname(added[0]), 'Expected a rename in place')
