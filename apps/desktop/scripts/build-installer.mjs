@@ -151,10 +151,11 @@ const retiredHashes = {
   'shared-NNKKNOKH.mjs': '7bcc2dc1b0e1e4df9543a189a1dfc8a534a49fdb1ea35c6b1edc4a674b233da2',
   'shared-GJJ3GSE4.mjs': '6bd77afd14b8c5419c91e9ff1527e08b77d3ce689a20ee9578d0107646abb3f0',
   'shared-XDTILVK4.mjs': '2f5434a4e47258777b68201615f3471afddaffbfd67269e83f4443452a23d7a1',
+  'shared-AHTACFRF.mjs': 'bc6481e904ac0e134227140d558940397ddc4aa5752f47311b39d09685d18038',
 }
 const webAdditions = [
   'resources/app/licenses/DSH-WEB-LICENSE.txt',
-  'shared-AHTACFRF.mjs',
+  'shared-MZSABTQU.mjs',
   'shared-CCFA6MV6.mjs',
   'shared-JVUXD5MH.mjs',
   'shared-LLM7K4GC.mjs',
@@ -203,29 +204,30 @@ const published = [
     added: webAdditions,
   },
   {
-    // The published v0.2.0 (source 5625241b) keeps this file list and differs
-    // only by payload. The generated same-layout table admits it as a source.
+    // The published v0.2.0 (source 5625241b) keeps the same file names except
+    // the worker chunk renamed by this build. The generated upgrade table
+    // retires the old chunk and adds the new one.
     layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
     payload: '996da5856e54ff7b9849101273fa5b2a0ad8e3f9d5aa308158af15bff81a5288',
-    retired: [],
-    added: [],
+    retired: ['shared-AHTACFRF.mjs'],
+    added: ['shared-MZSABTQU.mjs'],
   },
   {
     // The 0.2.0 update built from the fix/ui-display-glitch branch (source
     // 93f1261b) shares this layout and was installed by its owner; admit it so
-    // later builds of the same layout update it in place.
+    // later builds update it in place.
     layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
     payload: 'aca768ebb4beac5eb513f282f8e76ff32e097cb2b7717be8425288761a121c4c',
-    retired: [],
-    added: [],
+    retired: ['shared-AHTACFRF.mjs'],
+    added: ['shared-MZSABTQU.mjs'],
   },
   {
     // The next 0.2.0 update from the same branch (source 09b8d1ca) shares this
     // layout too; admit it so an installation of that build can upgrade.
     layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
     payload: '6948bc524147d9ab7710f422a3141bdf8e76bfeb427e1d05c58b98b64aed014c',
-    retired: [],
-    added: [],
+    retired: ['shared-AHTACFRF.mjs'],
+    added: ['shared-MZSABTQU.mjs'],
   },
 ]
 
