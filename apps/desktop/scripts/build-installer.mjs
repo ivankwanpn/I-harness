@@ -219,6 +219,14 @@ const published = [
     retired: [],
     added: [],
   },
+  {
+    // The next 0.2.0 update from the same branch (source 09b8d1ca) shares this
+    // layout too; admit it so an installation of that build can upgrade.
+    layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
+    payload: '6948bc524147d9ab7710f422a3141bdf8e76bfeb427e1d05c58b98b64aed014c',
+    retired: [],
+    added: [],
+  },
 ]
 
 export function sameVersionUpdate(app) {
