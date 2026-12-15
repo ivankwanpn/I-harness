@@ -3,6 +3,7 @@ import { proposalBinding, proposalOperationId } from '@ih-neo/git-workspace'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { sourcePins } from './project-source-tools.mjs'
 import { projectTurnChanges } from './project-turn-changes.mjs'
+import { workspaceTurnChanges } from './workspace-turn-changes.mjs'
 import { localFailure } from './resource.mjs'
 
 const invalid = () => localFailure('INVALID_TURN_REVIEW_REQUEST', '請重新選取這個回合。')
@@ -115,7 +116,37 @@ async function readSteps(log, history, inputId, start, live, signal) {
   return recorded
 }
 
-export function turnChanges(withProposal, sources) {
+async function reviewProposal(withProposal, sources, request, live, signal) {
+  const { sessionId, birth, start, inputId, path, version } = request
+  return withProposal(sessionId, false, signal, async (proposal, log) => {
+    if (log.records()[0].digest !== birth) throw invalid()
+    const history = openTextEventHistory(log)
+    const recorded = await readSteps(log, history, inputId, start, live, signal)
+    if (recorded.others.size)
+      return projectTurnChanges(
+        { proposal, sources, recorded },
+        { sessionId, birth, inputId, start, path, version },
+        signal,
+      )
+    const { steps, partial } = recorded
+    if (!steps.length) {
+      if (path !== undefined) throw unconfirmed()
+      return partial ? { partial: true, canRewind: false } : null
+    }
+    const result = await proposal.reviewTurn({ steps, path, version }, signal)
+    if (path !== undefined) return result
+    if (!result.statistics.files) return null
+    const canRewind =
+      !partial &&
+      !live &&
+      !history.inputs.some((i) => i.status === 'started' || i.status === 'queued') &&
+      (await proposal.status()).revision === result.revision
+    signal.throwIfAborted()
+    return { ...result, parent: steps[0].parent, canRewind, ...(partial && { partial }) }
+  })
+}
+
+export function turnChanges(withProposal, sources, withLog) {
   return function review(request, live, signal) {
     const { sessionId, birth, start, inputId, path, version } = request
     if (
@@ -131,31 +162,16 @@ export function turnChanges(withProposal, sources) {
       (path === undefined && version !== undefined)
     )
       throw invalid()
-    return withProposal(sessionId, false, signal, async (proposal, log) => {
-      if (log.records()[0].digest !== birth) throw invalid()
-      const history = openTextEventHistory(log)
-      const recorded = await readSteps(log, history, inputId, start, live, signal)
-      if (recorded.others.size)
-        return projectTurnChanges(
-          { proposal, sources, recorded },
-          { sessionId, birth, inputId, start, path, version },
-          signal,
-        )
-      const { steps, partial } = recorded
-      if (!steps.length) {
-        if (path !== undefined) throw unconfirmed()
-        return partial ? { partial: true, canRewind: false } : null
-      }
-      const result = await proposal.reviewTurn({ steps, path, version }, signal)
-      if (path !== undefined) return result
-      if (!result.statistics.files) return null
-      const canRewind =
-        !partial &&
-        !live &&
-        !history.inputs.some((i) => i.status === 'started' || i.status === 'queued') &&
-        (await proposal.status()).revision === result.revision
-      signal.throwIfAborted()
-      return { ...result, parent: steps[0].parent, canRewind, ...(partial && { partial }) }
+    if (typeof withLog !== 'function') return reviewProposal(withProposal, sources, request, live, signal)
+    return withLog(sessionId, signal, async (log) => {
+      const header = log.header()
+      if (header.proposal !== undefined) return { kind: 'proposal' }
+      if (header.workspaceEdits !== true) return { kind: 'none' }
+      return { kind: 'workspace', data: await workspaceTurnChanges(log, request, live, signal) }
+    }).then((outcome) => {
+      if (outcome.kind === 'proposal') return reviewProposal(withProposal, sources, request, live, signal)
+      if (outcome.kind === 'workspace') return outcome.data
+      throw localFailure('NO_PROPOSAL', '請選擇已建立的 Git 提案會話。')
     })
   }
 }

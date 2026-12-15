@@ -418,3 +418,53 @@ it.skipIf(!runtime).each([
   },
   30000,
 )
+
+it.skipIf(!runtime)(
+  'reviews a workspace turn from its recorded edits, live while running and after the turn ends',
+  async () => {
+    const f = await fixture()
+    const step = await f.submit('modify')
+    step.reply(read)
+    const page = await f.model(read.id)
+    const call = edit(versionFrom(page))
+    const nextStep = await f.denyThenAllow(page, call, async () => {})
+
+    const opened = await f.request('open')
+    const turnStart = opened.events.find(
+      (record) => record.fact.type === 'turn/start' && record.fact.inputId === 'modify',
+    )
+    const query = { birth: opened.birth, start: turnStart.revision, inputId: 'modify' }
+    const liveReview = await f.request('turn/changes-live', query)
+    expect(liveReview).toMatchObject({
+      source: 'workspace',
+      canRewind: false,
+      statistics: { files: 1, insertions: 1, deletions: 1, binary: 0 },
+      files: [{ path: 'local.txt', status: 'M', insertions: 1, deletions: 1 }],
+    })
+    const liveDetail = await f.request('turn/changes-live', {
+      ...query,
+      path: 'local.txt',
+      version: liveReview.version,
+    })
+    expect(liveDetail).toMatchObject({ path: 'local.txt', version: liveReview.version })
+    expect(liveDetail.diff).toContain('-working')
+    expect(liveDetail.diff).toContain('+edited')
+
+    await f.finish(nextStep)
+    const summary = await f.request('turn/changes', query)
+    expect(summary).toMatchObject({
+      source: 'workspace',
+      canRewind: false,
+      statistics: { files: 1, insertions: 1, deletions: 1, binary: 0 },
+    })
+    expect(summary.version).toBe(liveReview.version)
+    const detail = await f.request('turn/changes', {
+      ...query,
+      path: 'local.txt',
+      version: summary.version,
+    })
+    expect(detail.diff).toContain('-working')
+    expect(detail.diff).toContain('+edited')
+  },
+  30000,
+)

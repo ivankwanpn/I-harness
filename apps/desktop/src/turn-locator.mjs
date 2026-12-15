@@ -8,6 +8,9 @@ const writes = new Set([
   'edit_source_file',
   'create_source_file',
   'apply_source_patch',
+  // Workspace chats edit files in place; the same turn card and live chip review those writes.
+  'edit_workspace_file',
+  'create_workspace_file',
 ])
 const terminal = new Set(['turn/end', 'turn/stopped', 'turn/interrupted', 'turn/failed'])
 

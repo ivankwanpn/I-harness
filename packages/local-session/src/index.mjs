@@ -1692,6 +1692,11 @@ export async function localWorkspace(directory, options = {}) {
     })
   }
   const withProposal = operatorProposal(workspace, location, assertWorkspace)
+  const withLog = async (sessionId, signal, fn) => {
+    signal.throwIfAborted()
+    await assertWorkspace()
+    return withResource(await location(sessionId).read(), async (log) => fn(log))
+  }
   const runtimeSelection = projectTestRuntime(
     storage,
     path.join(stateRoot, 'test-runtime'),
@@ -2180,7 +2185,7 @@ export async function localWorkspace(directory, options = {}) {
       return search({ ...source, ...(revision && { revision }) }, args, signal, progress)
     },
     rewind: proposalRewind(withProposal),
-    turnChanges: turnChanges(withProposal, sources),
+    turnChanges: turnChanges(withProposal, sources, withLog),
     presets: sessionPresets({ location, extensions, load, sessionScope }),
     workflow: workflows({
       location,
