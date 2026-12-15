@@ -1,4 +1,5 @@
 import { uiText } from './ui-language.mjs'
+import { failureExplanation } from './failure-message.mjs'
 import { asidesAfter, steerLabels, steeringAfter, verificationPhase } from './records.mjs'
 import { choiceOf } from './model-choice.mjs'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
@@ -66,7 +67,12 @@ export function applyNotice(view, notice) {
   if (notice.type === 'fault')
     return {
       ...next,
-      issue: notice.code === notice.message ? notice.code : notice.code + ' · ' + notice.message,
+      // A model failure arrives as its diagnostic code alone. Show what the
+      // code means instead of echoing it; unknown codes still appear verbatim.
+      issue:
+        notice.code === notice.message
+          ? (failureExplanation(notice.code) ?? notice.code)
+          : notice.code + ' · ' + notice.message,
     }
   if (notice.type === 'invalidated') return { ...next, gap: true }
   if (notice.type === 'tool/repetition')
@@ -589,6 +595,7 @@ export function timelineRows(records, steering = [], historical = false, pending
       'turn/interrupted': '已確認回合中斷',
       'input/cancelled': '已取消排隊訊息',
       'turn/failed':
+        failureExplanation(f.code) ??
         {
           MODEL_TRUNCATED: '模型輸出遭截斷，這次回答未完成',
           VIDEO_ROUTE_UNAVAILABLE: '供應商未接受原生影片讀取。未改用其他連線',

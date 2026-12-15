@@ -2,19 +2,13 @@ import React, { useLayoutEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FileSearch, FileText, CircleAlert } from 'lucide-react'
 import { groupActivities } from '../build/retained.mjs'
+import { failureExplanation } from './failure-message.mjs'
 import { TurnChangeCard } from './TurnChanges.jsx'
 
-function TurnIssue({ row }) {
+export function TurnIssue({ row }) {
   const partial = row.code === 'MODEL_TRUNCATED'
   const heading = row.blockedBeforeModel ? '這一步未送至模型' : partial ? '回答未完成' : '回合未完成'
-  const message = {
-    REQUEST_BYTES_EXCEEDED: '請縮短輸入或減少附件，再提出新的請求。',
-    MODEL_TRUNCATED: '模型輸出遭截斷，請核對已收到的內容。',
-    MODEL_RETRY_DECLINED: '重試已停止，先前請求仍可能產生費用。',
-    MODEL_RETRY_UNCONFIRMED: '無法核對重試用量，已停止後續請求。',
-    MODEL_FAILED: '模型請求未完成。請核對連線與已收到的內容。',
-    TOOL_FAILED: '工具沒有傳回完整結果，請先核對原操作。',
-  }[row.code]
+  const message = failureExplanation(row.code)
   return (
     <section className="neo-operation-issue" aria-label={heading}>
       <header>

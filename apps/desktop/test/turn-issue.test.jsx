@@ -1,0 +1,71 @@
+import { JSDOM } from 'jsdom'
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TurnIssue } from '../src/TimelineSources.jsx'
+
+vi.mock('../build/retained.mjs', () => ({
+  groupActivities: () => [],
+  LightweightDiffPreview: () => null,
+  SettingsDialog: () => null,
+}))
+
+const row = {
+  id: 'outcome:6',
+  kind: 'other',
+  label: 'turn/failed',
+  inputId: 'input-1',
+  inputRevision: 4,
+  seqs: [6],
+  inputLabel: '這什麼問題',
+  title: '回合失敗 · QUOTA',
+}
+
+let dom, root
+beforeEach(async () => {
+  dom = new JSDOM('<main></main>')
+  vi.stubGlobal('window', dom.window)
+  vi.stubGlobal('document', dom.window.document)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const { createRoot: create } = await import('react-dom/client')
+  root = create(dom.window.document.querySelector('main'))
+})
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  dom.window.close()
+  vi.unstubAllGlobals()
+})
+
+async function render(issue) {
+  await act(async () => root.render(React.createElement(TurnIssue, { row: issue })))
+  return dom.window.document.querySelector('.neo-operation-issue')
+}
+
+it('shows what a provider failure means instead of only its code', async () => {
+  const issue = await render({ ...row, code: 'QUOTA' })
+  expect(issue.querySelector('strong').textContent).toBe('回合未完成')
+  expect(issue.querySelector('.neo-issue-input').textContent).toBe('原訊息 · 這什麼問題')
+  expect(issue.querySelector('p').textContent).toBe('供應商額度不足。請查看供應商用量。')
+  expect(issue.querySelector('details summary').textContent).toBe('查看錯誤詳情')
+  expect(issue.querySelector('details code').textContent).toBe('QUOTA')
+  expect(issue.querySelector('details').textContent).toContain('輸入 #4 · 紀錄 #6')
+})
+
+it('keeps the specific messages for local stops and unknown codes', async () => {
+  expect((await render({ ...row, code: 'REQUEST_BYTES_EXCEEDED' })).querySelector('p').textContent).toBe(
+    '請縮短輸入或減少附件，再提出新的請求。',
+  )
+  expect((await render({ ...row, code: 'MODEL_TRUNCATED' })).querySelector('p').textContent).toBe(
+    '模型輸出遭截斷，這次回答未完成',
+  )
+  expect((await render({ ...row, code: 'RATE_LIMIT' })).querySelector('p').textContent).toBe(
+    '供應商暫時限制請求。請稍後重試。',
+  )
+  const truncated = await render({ ...row, code: 'MODEL_TRUNCATED' })
+  expect(truncated.querySelector('strong').textContent).toBe('回答未完成')
+  expect((await render({ ...row, code: 'TOOL_REPEAT_NO_PROGRESS', component: 'session' })).querySelector('p').textContent).toBe(
+    '回合失敗 · QUOTA',
+  )
+  const blocked = await render({ ...row, code: 'REQUEST_BYTES_EXCEEDED', blockedBeforeModel: true })
+  expect(blocked.querySelector('strong').textContent).toBe('這一步未送至模型')
+})
