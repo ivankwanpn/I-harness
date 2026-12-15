@@ -297,12 +297,22 @@ function planUpgrade(base) {
     assert.equal(prior.files.size, release.files, 'Expected the published 0.2.0 payload and receipt')
     const src = 'resources/app/src/'
     const workspaceBuild = prior.files.has(src + 'shared-WZ5AJLZV.mjs')
-    const retiredPaths = [release.bundle, src + 'shared-BW33JB4G.mjs']
+    const retiredPaths = [
+      release.bundle,
+      src + 'shared-BW33JB4G.mjs',
+      src + 'shared-BGDZPUXW.mjs',
+      src + 'shared-EPE4EQOA.mjs',
+      src + 'shared-TAS3XOIW.mjs',
+    ]
     const addedPaths = [
       'resources/app/licenses/DSH-WEB-LICENSE.txt',
-      src + 'shared-2ALE7AWA.mjs',
-      src + 'shared-5E3OMPLW.mjs',
-      src + 'shared-CYCF3M3M.mjs',
+      src + 'shared-AHTACFRF.mjs',
+      src + 'shared-CCFA6MV6.mjs',
+      src + 'shared-JVUXD5MH.mjs',
+      src + 'shared-LLM7K4GC.mjs',
+      src + 'shared-NITEP5WI.mjs',
+      src + 'shared-QAKUMVGC.mjs',
+      src + 'shared-ZSA3IIXA.mjs',
     ]
     const hasRouter = prior.files.has(src + 'workspace-router.cjs')
     if (!workspaceBuild) {

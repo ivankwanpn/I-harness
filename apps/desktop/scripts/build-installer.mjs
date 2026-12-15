@@ -138,6 +138,9 @@ async function compiler(override) {
 // Reconstruct the published inventories from this build before allowing any
 // migration. Setup never uses an on-disk marker as a source of file paths.
 const retiredHashes = {
+  'shared-BGDZPUXW.mjs': 'def5fc1e4204895cb5304fb9cfc8dddf18f1a8c8ff425d844dd36c6c7dc27bce',
+  'shared-EPE4EQOA.mjs': '5c57841909fdbb56ed08adb2c86f38de874cea8b947b55fea892639efb9a19f9',
+  'shared-TAS3XOIW.mjs': '8a9c876ac74b01ea0b7782a2b49e0047db73ea2cb1b6bbdce986427595ee9d95',
   'shared-BW33JB4G.mjs': 'ad368d45bb42b9392a332b24f65790e6443aa29ffa93c2655c863ac44bce0b13',
   'shared-WZ5AJLZV.mjs': 'ffc9e9b36f99ef7c2cd83c7671e20ce0ce29e649a076e4a191ff1daee51a93c1',
   'shared-IP6B6MWQ.mjs': 'f2483b5cd80a9b4288e6c1efbdf218eafe673c52dec09f329eb22ddad5396c4d',
@@ -151,9 +154,13 @@ const retiredHashes = {
 }
 const webAdditions = [
   'resources/app/licenses/DSH-WEB-LICENSE.txt',
-  'shared-2ALE7AWA.mjs',
-  'shared-5E3OMPLW.mjs',
-  'shared-CYCF3M3M.mjs',
+  'shared-AHTACFRF.mjs',
+  'shared-CCFA6MV6.mjs',
+  'shared-JVUXD5MH.mjs',
+  'shared-LLM7K4GC.mjs',
+  'shared-NITEP5WI.mjs',
+  'shared-QAKUMVGC.mjs',
+  'shared-ZSA3IIXA.mjs',
 ]
 const addedBundles = [
   ...webAdditions,
@@ -163,12 +170,13 @@ const addedBundles = [
   'shared-KN4S2XFC.mjs',
 ]
 const addedRouter = ['access-dialog.cjs', 'access-dialog.html', 'access-preload.cjs', 'workspace-router.cjs']
-const sharedRetired = [
+const retiredByWeb = [
   'shared-BW33JB4G.mjs',
-  'shared-IP6B6MWQ.mjs',
-  'shared-LACX25Q5.mjs',
-  'shared-UKZBWDVI.mjs',
+  'shared-BGDZPUXW.mjs',
+  'shared-EPE4EQOA.mjs',
+  'shared-TAS3XOIW.mjs',
 ]
+const sharedRetired = [...retiredByWeb, 'shared-IP6B6MWQ.mjs', 'shared-LACX25Q5.mjs', 'shared-UKZBWDVI.mjs']
 const published = [
   {
     layout: 'da8c5a075f593347b9238735d63d172664129c2e8563608797c1bcec517d0417',
@@ -191,7 +199,7 @@ const published = [
   {
     layout: '883bd6efe09e9e564f07f5fee51d7840dc12f96f1e4b40dede396992fbb84ca3',
     payload: '44b1a40991f8cca5502830541b46f6a06c5a089b276e99ab5fba0a18211adfc0',
-    retired: ['shared-BW33JB4G.mjs', 'shared-WZ5AJLZV.mjs'],
+    retired: [...retiredByWeb, 'shared-WZ5AJLZV.mjs'],
     added: webAdditions,
   },
 ]
