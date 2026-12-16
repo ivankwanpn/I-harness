@@ -1121,3 +1121,9 @@ textarea:focus-visible {
 .neo-diagnostics-shortcuts { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 4px; }
 .neo-diagnostics-shortcuts button { font: inherit; font-size: 12px; color: var(--ih-muted); background: transparent; border: none; cursor: pointer; border-radius: var(--ih-radius-control); }
 .neo-diagnostics-shortcuts button:hover, .neo-diagnostics-shortcuts button:focus-visible { color: var(--ih-text); background: var(--ih-hover); }
+.neo-compaction-notice { flex: none; min-width: 0; padding: 4px clamp(14px, 2cqw, 30px) 8px; }
+.neo-compaction-status { display: flex; align-items: center; gap: 7px; max-width: 720px; margin: 0 auto; padding: 0 6px; min-width: 0; color: var(--ih-muted); font-size: 12px; line-height: 1.5; }
+.neo-compaction-status > svg { flex: none; color: var(--ih-accent); }
+.neo-compaction-status[data-state=done] > svg { color: var(--ih-success); }
+.neo-compaction-status span { min-width: 0; overflow-wrap: anywhere; }
+.neo-compaction-status small { flex: none; color: var(--ih-subtle); font-size: 12px; }

@@ -51,7 +51,7 @@ if (shouldCompact(contextTokens, contextWindow, DEFAULT_COMPACTION_SETTINGS)) {
 - `turnBoundary(turn)` — 取出 `{ sourceSessionId?, inputId, end }`，作為 `firstKept` 與之前檢查點的穩定對照。
 - `compactionSummaryMessage(summary)`、`COMPACTION_SUMMARY_PREFIX`／`SUFFIX` — 產生帶 `<summary>` 的 user 摘要訊息，與 Pi 的 `compactionSummary` 轉換一致。
 - `applyCompaction(completed, checkpoint)` — 把 `{ summary, firstKept }` 投影成 `[摘要訊息, ...firstKept 之後的全部完整回合]`；`firstKept: null` 代表摘要涵蓋全部回合。切點邊界不在歷史中時回傳 `undefined`。
-- `summaryPrompt`／`automaticSummaryPrompt`／`summaryInstructions(limit?, automatic?)` — 手動與增量摘要的結構化提示；可選附加輸出位元組上限。
+- `summaryPrompt`／`automaticSummaryPrompt`／`summaryInstructions(limit?, automatic?, instructions?)` — 手動與增量摘要的結構化提示；可選附加輸出位元組上限與操作者的 `Additional focus` 指示。
 - `summaryTranscriptPrompt(transcriptJson)` — 把已核對的歷史摘要 transcript 轉成模型用的 `<conversation>`／`<previous-summary>` 文字；工具結果同樣在 2000 code units 截斷。
 - `prepareHistorySummary`、`prepareIncrementalHistorySummary`、`rebindHistoricalSummary` — 從 `CompletedTurn[]` 擷取精確前綴、計算來源 SHA-256、建立增量摘要請求與可核對的摘要紀錄。來源核對、條件發布及摘要紀錄 key 都留在本套件；主機只負責模型派送、儲存與選取。
 

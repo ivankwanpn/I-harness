@@ -31,6 +31,8 @@ import { composerDrafts, sameAttempt, hasAttempt } from './composer-drafts.mjs'
 import { returnedDraft, restoreForEditing, admissionMatches, recoveryMessage } from './composer-receipt.mjs'
 import { FileComposer } from './FileComposer.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
+import { CompactionNotice } from './CompactionNotice.jsx'
+import { compactionStatus } from './compaction-status.mjs'
 import { DraftImages, useImageActivity, useImageDraft, createImageActivity } from './ImageAttachments.jsx'
 import { ConversationPermissions } from './ConversationPermissions.jsx'
 import { useVideoLibrary, VideoAttachment } from './RecordingFrames.jsx'
@@ -241,6 +243,8 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
   const [sending, setSending] = useState(false),
     [creating, setCreating] = useState(false),
     [stopping, setStopping] = useState(false),
+    [compacting, setCompacting] = useState(false),
+    [compactionDone, setCompactionDone] = useState(''),
     [paging, setPaging] = useState(false)
   const view = openedView?.sessionId === id ? openedView : null
   const diagnosticScope = JSON.stringify([info?.sessionScope ?? null, id ?? null, view?.birth ?? null])
@@ -682,6 +686,8 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
           : null,
     })
     setStopping(false)
+    setCompacting(false)
+    setCompactionDone('')
     setSending(false)
     setPaging(false)
     pageLock.current = null
@@ -838,6 +844,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       ((launchSelection?.profile === null && sameModel(launchSelection, selectedModel)) ||
         models?.choices.some((c) => sameModel(c, selectedModel))),
   )
+  const compaction = compactionStatus(view?.jobs, compacting, selectedModel?.model)
   const effortLevels =
     models?.choices.find((choice) => sameModel(choice, selectedModel))?.reasoningEfforts ?? []
   const imageCapable = models?.choices.find((choice) => sameModel(choice, selectedModel))?.imageInput === true
@@ -925,6 +932,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     sendingLock.current = lock
     setSending(true)
     setIssue('')
+    setCompactionDone('')
     showObservation(null)
     try {
       const imageData = await prepare?.()
@@ -1073,6 +1081,52 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       await action('cancel', { inputId })
     } finally {
       if (here === scope.current) setStopping(false)
+    }
+  }
+  // Manual `/compact [instructions]`: abort the active turn, let the compaction
+  // package choose the cut and keep the recent turns, use the selected model,
+  // and apply the checkpoint to the following requests without a second step.
+  const runCompact = async (instructions = '') => {
+    if (!view || offline || sendingLock.current || compacting || hasAttempt(draftRef.current)) return
+    if (!selectedModel || !available) {
+      setIssue('請先選擇模型。')
+      return
+    }
+    const focus = instructions.trim()
+    if (focus.length > 2000) {
+      setIssue('摘要指示最多 2000 個字元。')
+      return
+    }
+    const here = scope.current,
+      lock = { compact: true }
+    sendingLock.current = lock
+    setCompacting(true)
+    setCompactionDone('')
+    setIssue('')
+    try {
+      const live = view.live
+      if (live) await bridge.request('cancel', { sessionId: id, inputId: live.inputId })
+      const result = await bridge.request('model-work/compact', {
+        sessionId: id,
+        request: {
+          operationId: crypto.randomUUID(),
+          selection: choiceOf(selectedModel),
+          ...(focus && { instructions: focus }),
+        },
+      })
+      if (scope.current !== here) return
+      if (result?.status === 'completed') {
+        if (result.applied) setCompactionDone('已壓縮較舊的上下文。')
+        else setIssue('摘要已完成，但歷史已變更，未自動套用。')
+      } else if (result?.status === 'nothing') setCompactionDone('沒有可壓縮的較舊內容。')
+      else if (result?.status === 'busy') setIssue('已有摘要工作正在進行。')
+      else if (result?.status === 'stopped') setIssue('壓縮已停止。')
+      else setIssue('壓縮未完成。')
+    } catch (e) {
+      if (scope.current === here) setIssue(e.message)
+    } finally {
+      if (sendingLock.current === lock) sendingLock.current = null
+      if (scope.current === here) setCompacting(false)
     }
   }
   const older = async () => {
@@ -1230,8 +1284,12 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       setPanel('branch')
       return
     }
-    if (key === 'compact' || key === 'review') {
-      setWorkShortcut({ id: crypto.randomUUID(), mode: key === 'compact' ? 'summary' : 'review' })
+    if (key === 'compact') {
+      void runCompact()
+      return
+    }
+    if (key === 'review') {
+      setWorkShortcut({ id: crypto.randomUUID(), mode: 'review' })
       showTool('model-work')
       return
     }
@@ -1402,7 +1460,14 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       available,
   )
   const routeDraft = async () => {
-    if (sendingLock.current || hasAttempt(draftRef.current) || !canSend) return
+    if (sendingLock.current || hasAttempt(draftRef.current)) return
+    const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/u.exec(draftRef.current.text.trim())
+    if (compactCommand) {
+      changeDraft({ ...draftRef.current, text: '' })
+      void runCompact(compactCommand[1]?.trim() ?? '')
+      return
+    }
+    if (!canSend) return
     const route = resolveDelivery(draftRef.current, Boolean(active), followUp)
     if (route.needsTurn) {
       setIssue('目前沒有進行中的回合。請先移除指令或取消這次投遞方式。')
@@ -1786,6 +1851,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                       : '正在讀取會話…'}
                   </div>
                 )}
+                <CompactionNotice status={compaction} done={compactionDone} />
               </div>
               <div className="neo-dock">
                 {withoutWorkspace && !navDrawer.visible && (navigation.openError || navigation.error) && (
@@ -2121,7 +2187,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                         sessionId={id}
                         text={view ? draft.text : ''}
                         placeholder={withoutWorkspace ? '從左側欄開啟工作區後即可輸入訊息' : undefined}
-                        disabled={!view || offline || pendingAttempt || sending}
+                        disabled={!view || offline || pendingAttempt || sending || compacting}
                         onChange={(text) => changeDraft(editDraft(draftRef.current, text))}
                         onPaste={pasteImages}
                         command={runSlash}

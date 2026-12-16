@@ -973,6 +973,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           'model-work/lookup',
           'model-work/start',
           'model-work/select',
+          'model-work/compact',
           'steer',
           'cancelSteer',
           'aside',

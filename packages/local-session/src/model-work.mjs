@@ -7,13 +7,18 @@ import { openGitProposal } from '@ih-neo/git-workspace'
 import { completedInputs } from './completed-inputs.mjs'
 import { automaticSummaries } from './auto-summary.mjs'
 import { reviewPrompt, goalReviewPrompt, permissionPrompt } from './prompts.mjs'
-import { routeProof, sameRoute } from './auto-summary-plan.mjs'
+import { routeProof, sameRoute, summaryOutputLimit } from './auto-summary-plan.mjs'
 import {
+  DEFAULT_COMPACTION_SETTINGS,
+  prepareCompaction,
   prepareHistorySummary,
+  prepareIncrementalHistorySummary,
   summaryInstructions,
   summaryPrompt,
   summaryTranscriptPrompt,
+  turnBoundary,
 } from '@ih-neo/compaction'
+import { DEFAULT_HISTORY_BYTES, historyByteBudget } from '@ih-neo/history-context'
 import { readGoalRoundReport } from '@ih-neo/session-goal'
 import { effectiveInstructions, ihTextModel } from '@ih-neo/ih-text-model'
 import { meteredModel } from '@ih-neo/model-usage'
@@ -48,7 +53,7 @@ function intent(request) {
       'maxOutputTokens',
       ...(request.kind === 'review'
         ? ['brief', 'files', 'revision', 'purpose', 'maxModelAttempts']
-        : ['through', 'maxSummaryBytes', 'retryOf']),
+        : ['through', 'maxSummaryBytes', 'retryOf', 'instructions']),
     ]) ||
     !only(request.selection, ['model', 'profile', 'reasoningEffort']) ||
     typeof request.operationId !== 'string' ||
@@ -73,7 +78,8 @@ function intent(request) {
       common[k] = request[k]
     }
   if (request.kind === 'summary') {
-    const { through, retryOf, maxSummaryBytes } = request
+    const { through, retryOf, maxSummaryBytes, instructions } = request
+    const focus = instructions === undefined ? undefined : (nonblank(instructions) ? instructions.trim() : undefined)
     if (
       !only(through, ['inputId', 'sourceSessionId', 'end']) ||
       !nonblank(through.inputId) ||
@@ -81,7 +87,8 @@ function intent(request) {
       !Number.isSafeInteger(through.end) ||
       through.end < 1 ||
       (retryOf !== undefined && !/^[0-9a-f]{64}$/.test(retryOf)) ||
-      (maxSummaryBytes !== undefined && (!Number.isSafeInteger(maxSummaryBytes) || maxSummaryBytes < 1))
+      (maxSummaryBytes !== undefined && (!Number.isSafeInteger(maxSummaryBytes) || maxSummaryBytes < 1)) ||
+      (instructions !== undefined && (typeof instructions !== 'string' || focus === undefined || focus.length > 2000))
     )
       fail('INVALID_SUMMARY_CUT', '請選擇已完成的來源回合。')
     return {
@@ -89,6 +96,7 @@ function intent(request) {
       through: { sourceSessionId: through.sourceSessionId, inputId: through.inputId, end: through.end },
       ...(retryOf !== undefined && { retryOf }),
       ...(maxSummaryBytes !== undefined && { maxSummaryBytes }),
+      ...(focus !== undefined && { instructions: focus }),
     }
   }
   const files = request.files ?? []
@@ -328,22 +336,35 @@ export function createModelWork({
     }
     return { revision, files }
   }
-  function summaryFor(id, birth, turns, input, client, operationId) {
+  function summaryFor(id, birth, turns, input, client, operationId, prior) {
     const recipeId =
       'neo-summary-v2-' +
       hash([
         client.binding,
         client.protocol,
-        summaryInstructions(input.maxSummaryBytes),
+        summaryInstructions(input.maxSummaryBytes, false, input.instructions),
         client.binding.fingerprint ? null : operationId,
       ])
-    return prepareHistorySummary({
+    const options = {
       sessionId: id,
       sessionBirth: birth,
       completed: turns,
       through: input.through,
       recipeId,
       maxSummaryBytes: input.maxSummaryBytes,
+    }
+    if (!prior) return prepareHistorySummary(options)
+    // A repeated manual compaction extends the verified previous checkpoint
+    // instead of replaying the already summarized prefix.
+    return prepareIncrementalHistorySummary({
+      ...options,
+      previous: {
+        sessionId: id,
+        sessionBirth: birth,
+        completed: turns,
+        through: prior.source.through,
+        record: prior,
+      },
     })
   }
   const toolKind = (name) =>
@@ -441,7 +462,18 @@ export function createModelWork({
       }
     })
   }
-  async function start(id, request, jobs, signal, defaults = {}, parentCall, authorized, automatic, team) {
+  async function start(
+    id,
+    request,
+    jobs,
+    signal,
+    defaults = {},
+    parentCall,
+    authorized,
+    automatic,
+    team,
+    summaryPrior,
+  ) {
     signal.throwIfAborted()
     checkHost(jobs)
     if (reservedTeamOperation(request.operationId) !== Boolean(team)) throw teamChanged()
@@ -551,7 +583,7 @@ export function createModelWork({
         maxRequestBytes,
         ...(team && { systemText: team.instructions }),
         ...(input.kind === 'summary' && {
-          systemText: summaryInstructions(input.maxSummaryBytes, Boolean(automatic)),
+          systemText: summaryInstructions(input.maxSummaryBytes, Boolean(automatic), input.instructions),
         }),
         ...(automatic && {
           beforeDispatch: automatic.check,
@@ -696,7 +728,16 @@ export function createModelWork({
         )
       }
       const prepared =
-        automatic?.prepared ?? summaryFor(id, birth, await turnsOf(log), input, client, request.operationId)
+        automatic?.prepared ??
+        summaryFor(
+          id,
+          birth,
+          await turnsOf(log),
+          input,
+          client,
+          request.operationId,
+          summaryPrior,
+        )
       if (authorized && authorized.summary?.key !== prepared.key)
         fail('SUMMARY_SOURCE_CHANGED', '要傳送的歷史已變更，請重新核準。')
       const source = prepared.source
@@ -767,6 +808,180 @@ export function createModelWork({
       if (key && state?.phase !== 'published') fail('SUMMARY_NOT_READY', '請選擇已完成的摘要。')
       return cache.select(version, key ? state.record : null, key ? await turnsOf(log) : [])
     })
+  }
+  async function compact(id, request, jobs, signal, defaults = {}) {
+    checkHost(jobs)
+    signal.throwIfAborted()
+    if (
+      !request ||
+      typeof request !== 'object' ||
+      !only(request, ['operationId', 'selection', 'instructions']) ||
+      typeof request.operationId !== 'string' ||
+      !/^[\w-]{1,128}$/.test(request.operationId) ||
+      !only(request.selection, ['model', 'profile', 'reasoningEffort']) ||
+      !nonblank(request.selection?.model) ||
+      !(request.selection.profile === null || nonblank(request.selection.profile)) ||
+      (request.selection.reasoningEffort !== undefined && !nonblank(request.selection.reasoningEffort)) ||
+      (request.instructions !== undefined &&
+        (typeof request.instructions !== 'string' || request.instructions.length > 2000))
+    )
+      fail('INVALID_MODEL_WORK', '請選擇此次工作的模型並保留操作身分。')
+    const instructions = request.instructions?.trim() || undefined
+    if (request.instructions !== undefined && instructions === undefined)
+      fail('INVALID_MODEL_WORK', '摘要指示不能是空白。')
+    const selection = {
+      profile: request.selection.profile,
+      model: request.selection.model,
+      ...(request.selection.reasoningEffort !== undefined && {
+        reasoningEffort: request.selection.reasoningEffort,
+      }),
+    }
+    const historyBytes =
+      defaults.historyBytes === undefined ? undefined : historyByteBudget(defaults.historyBytes)
+    const outputBytes = summaryOutputLimit(historyBytes ?? DEFAULT_HISTORY_BYTES)
+    if (!outputBytes) fail('COMPACTION_SUMMARY_BUDGET', '目前的歷史預算無法容納摘要。')
+    const reader = await location(id).read(true)
+    if (!reader) fail('MODEL_WORK_SESSION_MISSING', '請先在此會話送出第一則訊息。')
+    let plan
+    try {
+      plan = await withResource(reader, async (log) => {
+        const birth = log.records()[0].digest
+        const turns = await turnsOf(log)
+        const active = (await jobs.list(id, birth)).find(
+          (job) =>
+            job.kind === 'summary' &&
+            job.trigger === 'operator' &&
+            !['completed', 'passed', 'failed', 'stopped', 'unconfirmed', 'incomplete'].includes(job.status),
+        )
+        if (active) return { busy: active.id }
+        const selected = await vault(id, birth).selected()
+        let prior
+        if (selected.summary) {
+          const record = selected.summary
+          try {
+            const prepared = prepareHistorySummary({
+              sessionId: id,
+              sessionBirth: birth,
+              completed: turns,
+              through: record.source.through,
+              recipeId: record.recipeId,
+              maxSummaryBytes: record.maxSummaryBytes,
+            })
+            if (prepared.restore(record)) prior = record
+          } catch {
+            // A selected record that no longer matches its source is treated as absent.
+          }
+        }
+        const priorCount = prior?.source.turnCount ?? 0
+        if (prior && priorCount >= turns.length)
+          return { skip: true, reason: 'already-compacted' }
+        const previous = prior
+          ? { summary: prior.text, firstKept: turnBoundary(turns[priorCount]) }
+          : undefined
+        const preparation = prepareCompaction({
+          completed: turns,
+          settings: DEFAULT_COMPACTION_SETTINGS,
+          ...(previous && { previous }),
+        })
+        if (!preparation) return { skip: true, reason: prior ? 'already-compacted' : 'too-small' }
+        const lastIncluded = turns[preparation.firstKeptIndex - 1]
+        if (!lastIncluded) return { skip: true, reason: prior ? 'already-compacted' : 'too-small' }
+        return {
+          birth,
+          selectionVersion: selected.version,
+          priorKey: prior?.key ?? null,
+          ...(prior && { prior }),
+          through: {
+            sourceSessionId: lastIncluded.sourceSessionId ?? id,
+            inputId: lastIncluded.inputId,
+            end: lastIncluded.end,
+          },
+          coveredTurns: preparation.coveredTurns,
+        }
+      })
+    } catch (cause) {
+      signal.throwIfAborted()
+      throw cause
+    }
+    if (plan?.busy) return { status: 'busy', jobId: plan.busy }
+    if (plan?.skip) return { status: 'nothing', reason: plan.reason }
+    let job
+    try {
+      job = await start(
+        id,
+        {
+          kind: 'summary',
+          operationId: request.operationId,
+          selection,
+          through: plan.through,
+          maxSummaryBytes: outputBytes,
+          ...(instructions !== undefined && { instructions }),
+        },
+        jobs,
+        signal,
+        defaults,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        plan.prior,
+      )
+    } catch (cause) {
+      signal.throwIfAborted()
+      throw cause
+    }
+    const cancel = () => {
+      if (job?.owned) void jobs.cancel(id, job.id).catch(() => {})
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    if (signal.aborted) cancel()
+    let done
+    try {
+      done = await jobs.join(id, job.id)
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+    signal.throwIfAborted()
+    if (!done) fail('COMPACTION_UNCONFIRMED', '無法確認壓縮工作結果。')
+    if (done.status !== 'completed')
+      return {
+        status: done.status === 'stopped' ? 'stopped' : done.status === 'unconfirmed' ? 'unconfirmed' : 'failed',
+        jobId: job.id,
+        ...(done.code && { code: done.code }),
+      }
+    const summary = done.result?.summary
+    if (
+      !summary ||
+      !nonblank(summary.key) ||
+      (job.summaryKey !== undefined && job.summaryKey !== summary.key) ||
+      (done.summaryKey !== undefined && done.summaryKey !== summary.key)
+    )
+      fail('COMPACTION_RESULT_INVALID', '摘要工作沒有產生可核對的紀錄。')
+    let applied
+    try {
+      applied = await select(id, plan.selectionVersion, summary.key)
+    } catch (cause) {
+      if (cause.code === 'SUMMARY_SELECTION_CHANGED' || cause.code === 'SUMMARY_SOURCE_CHANGED')
+        return {
+          status: 'completed',
+          applied: false,
+          jobId: job.id,
+          reason: cause.code === 'SUMMARY_SELECTION_CHANGED' ? 'selection-changed' : 'source-changed',
+          summaryKey: summary.key,
+          coveredTurns: plan.coveredTurns,
+        }
+      throw cause
+    }
+    return {
+      status: 'completed',
+      applied: true,
+      jobId: job.id,
+      summaryKey: summary.key,
+      selectionVersion: applied.version,
+      coveredTurns: plan.coveredTurns,
+      summaryTurns: summary.source?.turnCount,
+      text: summary.text,
+    }
   }
   async function lookup(id, operationId, jobs) {
     checkHost(jobs)
@@ -996,6 +1211,7 @@ export function createModelWork({
     context,
     auto,
     start: (id, request, jobs, signal, defaults = {}) => start(id, request, jobs, signal, defaults),
+    compact,
     select,
     vault,
     lookup,

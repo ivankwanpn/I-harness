@@ -59,6 +59,7 @@ it('boots without a folder and rejects workspace operations before mounting any 
     'submit',
     'models',
     'model-work/start',
+    'model-work/compact',
     'automations/create',
     'terminal/start',
     'files/watch',

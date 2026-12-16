@@ -2353,13 +2353,31 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       case 'model-work/context':
       case 'model-work/lookup':
       case 'model-work/start':
-      case 'model-work/select': {
+      case 'model-work/select':
+      case 'model-work/compact': {
         const current = view
         if (current?.id !== id || current.version !== selectionVersion)
           reject('VIEW_REPLACED', '請先開啟工作所屬會話。')
         if (kind === 'model-work/context') return ws.modelWork.context(id, p.before, current.fileReads.signal)
         if (kind === 'model-work/lookup') return (await ws.modelWork.lookup(id, p.operationId, jobs)) ?? null
         if (kind === 'model-work/select') return ws.modelWork.select(id, p.version, p.key)
+        if (kind === 'model-work/compact') {
+          // Like Pi's manual compact: an in-flight turn is aborted before measuring
+          // and replacing the history, so an over-window request cannot keep running.
+          const active = actors.get(id)?.live?.inputId
+          if (active) {
+            if (goalDriver.ownsInput(id, active)) await goalDriver.stop(id)
+            await serial(id, async () => {
+              const running = actors.get(id)
+              if (running?.live?.inputId) await running.session.cancel(running.live.inputId)
+            })
+          }
+          return ws.modelWork.compact(id, p.request, jobs, current.fileReads.signal, {
+            historyBytes,
+            maxRequestBytes: config.maxRequestBytes,
+            maxOutputTokens: config.maxOutputTokens,
+          })
+        }
         if (p.request?.purpose === 'coding' && !writesAllowed(id))
           reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
         return ws.modelWork.start(id, p.request, jobs, current.fileReads.signal, {

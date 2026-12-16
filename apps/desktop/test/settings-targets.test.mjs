@@ -232,6 +232,7 @@ it.each(['home', 'workspace'])('%s rejects execution through folder settings', a
     'commands/start',
     'terminal/start',
     'model-work/start',
+    'model-work/compact',
     'commands/approve-plugin',
     'approval/native-full',
     'approval/change',

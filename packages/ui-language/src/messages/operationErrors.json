@@ -157,5 +157,9 @@
   "測試快取需要專案外的絕對路徑。": ["测试缓存需要使用项目外的绝对路径。", "The test cache requires an absolute path outside the project."],
   "請選擇專案外的測試快取位置。": ["请选择项目外的测试缓存位置。", "Choose a location outside the project for the test cache."],
   "請提供完整的 Git 提案提交。": ["请提供完整的 Git 提案提交。", "Provide the full Git proposal commit."],
-  "無法完整列出該提交的依賴來源。": ["无法完整列出该提交的依赖来源。", "Couldn’t list all dependency sources for this commit."]
+  "無法完整列出該提交的依賴來源。": ["无法完整列出该提交的依赖来源。", "Couldn’t list all dependency sources for this commit."],
+  "摘要指示不能是空白。": ["摘要指示不能为空白。", "Compaction instructions cannot be blank."],
+  "目前的歷史預算無法容納摘要。": ["当前的历史预算无法容纳摘要。", "The current history budget cannot fit a summary."],
+  "無法確認壓縮工作結果。": ["无法确认压缩任务结果。", "Could not confirm the compaction result."],
+  "摘要工作沒有產生可核對的紀錄。": ["摘要任务没有生成可核对的记录。", "The summary job did not produce a verifiable record."]
 }

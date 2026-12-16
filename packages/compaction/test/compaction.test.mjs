@@ -433,6 +433,12 @@ test('summaryInstructions include the structured prompt and optional byte cap', 
   expect(summaryInstructions()).toBe(summaryPrompt)
   expect(summaryInstructions(4096)).toContain('4096 UTF-8 bytes')
   expect(summaryInstructions(4096, true)).toBe(automaticSummaryPrompt + ' Keep the summary within 4096 UTF-8 bytes.')
+  expect(summaryInstructions(4096, false, ' focus on the ledger ')).toContain(
+    '\n\nAdditional focus: focus on the ledger',
+  )
+  expect(summaryInstructions(undefined, true, 'keep SHAs')).toBe(
+    automaticSummaryPrompt + '\n\nAdditional focus: keep SHAs',
+  )
 })
 
 test('summaryTranscriptPrompt renders full and incremental transcripts as conversation text', () => {
