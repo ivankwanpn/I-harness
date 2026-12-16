@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
-import { DEFAULT_COMPACTION_POLICY } from '@ih-neo/compaction-dsh'
+import { DEFAULT_COMPACTION_POLICY } from '@ih-neo/compaction'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
-import { prepareHistorySummary } from '@ih-neo/compaction-dsh'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import { automaticPlan, fitAutomaticPacket } from '../src/auto-summary-plan.mjs'
 
 const policy = {

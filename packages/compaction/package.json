@@ -1,5 +1,5 @@
 {
-  "name": "@ih-neo/compaction-dsh",
+  "name": "@ih-neo/compaction",
   "version": "0.1.0-dev.0",
   "private": true,
   "description": "DSH-style message-level context compaction for Neo: capacity-scaled pressure policy, tool-pair-balanced cuts, deterministic tool-result pruning, and verified message checkpoints.",

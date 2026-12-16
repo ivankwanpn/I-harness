@@ -15,7 +15,7 @@ import {
   summaryInstructions,
   summaryPrompt,
   summaryTranscriptPrompt,
-} from '@ih-neo/compaction-dsh'
+} from '@ih-neo/compaction'
 import { DEFAULT_HISTORY_BYTES, historyByteBudget } from '@ih-neo/history-context'
 import { readGoalRoundReport } from '@ih-neo/session-goal'
 import { effectiveInstructions, ihTextModel } from '@ih-neo/ih-text-model'

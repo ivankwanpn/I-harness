@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { compactionSummaryMessage } from '@ih-neo/compaction-dsh'
-import { prepareHistorySummary } from '@ih-neo/compaction-dsh'
+import { compactionSummaryMessage } from '@ih-neo/compaction'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import { historyWithSummary } from '../src/summary-window.mjs'
 
 const id = 'compaction-view'

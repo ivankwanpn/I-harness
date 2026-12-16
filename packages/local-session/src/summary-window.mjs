@@ -5,7 +5,7 @@ import {
   firstKeptAfter,
   prepareHistorySummary,
   suffixTurnsFrom,
-} from '@ih-neo/compaction-dsh'
+} from '@ih-neo/compaction'
 import { boundedHistory, historyWindowBudget, recallTools } from '@ih-neo/history-context'
 
 const size = (values) =>

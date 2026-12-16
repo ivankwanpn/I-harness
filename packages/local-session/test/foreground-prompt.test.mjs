@@ -1,5 +1,5 @@
 import {it,expect} from 'vitest'
-import { summaryInstructions } from '@ih-neo/compaction-dsh'
+import { summaryInstructions } from '@ih-neo/compaction'
 import {foregroundPrompt,promptVersion} from '../src/prompts.mjs'
 import {sessionToolCatalog} from '../src/deferred-tools.mjs'
 

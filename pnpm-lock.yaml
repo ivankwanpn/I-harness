@@ -302,7 +302,7 @@ importers:
         specifier: 3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
 
-  packages/compaction-dsh:
+  packages/compaction:
     dependencies:
       '@ih-neo/contracts':
         specifier: workspace:*
@@ -484,9 +484,9 @@ importers:
       '@ih-neo/commit-log-journal':
         specifier: workspace:*
         version: link:../commit-log-journal
-      '@ih-neo/compaction-dsh':
+      '@ih-neo/compaction':
         specifier: workspace:*
-        version: link:../compaction-dsh
+        version: link:../compaction
       '@ih-neo/contracts':
         specifier: workspace:*
         version: link:../contracts

@@ -1,10 +1,10 @@
-# @ih-neo/compaction-dsh
+# @ih-neo/compaction
 
 Neo 的訊息層上下文壓縮套件，依 DSH `compaction-basic` 的策略重寫：壓力門檻與近期保留量隨路由模型容量縮放，切點可落在回合同一則訊息之後並對齊工具呼叫／結果配對，摘要紀錄與既有歷史綁定且可增量延伸。僅依賴 `@ih-neo/contracts` 的公開型別，不呼叫模型、不存取檔案。
 
 ## 設定
 
-在套件目錄執行 `npm pack`，於另一個專案 `npm install /path/to/ih-neo-compaction-dsh-0.1.0-dev.0.tgz`，再從 `@ih-neo/compaction-dsh` 匯入。打包產物包含 ESM 與 TypeScript 宣告。套件目錄執行 `npm test` 可跑內建測試。
+在套件目錄執行 `npm pack`，於另一個專案 `npm install /path/to/ih-neo-compaction-0.1.0-dev.0.tgz`，再從 `@ih-neo/compaction` 匯入。打包產物包含 ESM 與 TypeScript 宣告。套件目錄執行 `npm test` 可跑內建測試。
 
 ## 使用範例
 
@@ -15,7 +15,7 @@ import {
   prepareHistorySummary,
   resolveCompactionBudgetForCapacity,
   shouldCompact,
-} from '@ih-neo/compaction-dsh'
+} from '@ih-neo/compaction'
 
 const budget = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, {
   contextWindow: 1_048_576,

@@ -10,7 +10,7 @@ import {
   shouldCompact,
   summaryInstructions,
   toolPairingBalancedBefore,
-} from '@ih-neo/compaction-dsh'
+} from '@ih-neo/compaction'
 import { historyByteBudget, DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { createHash } from 'node:crypto'
 

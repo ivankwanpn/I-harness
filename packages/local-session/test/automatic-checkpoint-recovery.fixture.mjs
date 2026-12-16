@@ -6,7 +6,7 @@ import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { modelFormat } from '@ih-neo/contracts'
 import { completedTextTurns } from '@ih-neo/core'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
-import { prepareHistorySummary } from '@ih-neo/compaction-dsh'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
@@ -14,7 +14,7 @@ import {
   automaticSummaryPrompt,
   summaryInstructions,
   summaryTranscriptPrompt,
-} from '@ih-neo/compaction-dsh'
+} from '@ih-neo/compaction'
 import { openRuntime } from '../src/runtime-modules.mjs'
 
 export const sessionId = 'synthetic-checkpoint'

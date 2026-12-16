@@ -115,7 +115,7 @@ async function seed() {
   const { commitLogJournal, readTextJournal } = await import('@ih-neo/commit-log-journal')
   const { completedTextTurns } = await import('@ih-neo/core')
   const from = createRequire(path.join(__dirname, '../packages/local-session/package.json'))
-  const { prepareHistorySummary } = await import(url(from.resolve('@ih-neo/compaction-dsh')))
+  const { prepareHistorySummary } = await import(url(from.resolve('@ih-neo/compaction')))
   await withResource(await localWorkspace(path.join(folder, 'workspace')), async (ws) => {
     const { birth, turns } = await withResource(await ws.location(id).writer(false), async (log) => {
       const journal = commitLogJournal(log)

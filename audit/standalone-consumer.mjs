@@ -17,7 +17,7 @@ const readOnly = [
   'agent-roles',
   'agent-team',
   'code-mode',
-  'compaction-dsh',
+  'compaction',
   'hooks',
   'mcp-authorization',
   'media',
@@ -1389,7 +1389,7 @@ switch (name) {
     assert.equal(dispatched, 1)
     break
   }
-  case 'compaction-dsh': {
+  case 'compaction': {
     const makeTurn = (index) => ({
       inputId: 'turn-' + index,
       admitted: index * 10 + 1,

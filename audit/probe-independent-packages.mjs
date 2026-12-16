@@ -839,7 +839,7 @@ const publicTypeExamples = new Map([
   `,
   ],
   [
-    'compaction-dsh',
+    'compaction',
     `
     declare const completed: Parameters<typeof api.prepareCompaction>[0]['completed']
     declare const turns: readonly Parameters<typeof api.turnBoundary>[0][]
