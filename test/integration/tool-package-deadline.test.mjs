@@ -249,19 +249,15 @@ it.skipIf(!runtime)(
   15000,
 )
 
-for (const [label, effect, cancel, rejectLate] of [
-  ['write deadline', 'write', false, false],
-  ['unclassified deadline', undefined, false, true],
-  ['write Stop', 'write', true, true],
+for (const [label, effect, rejectLate] of [
+  ['write deadline', 'write', false],
+  ['unclassified deadline', undefined, true],
 ]) {
   it.skipIf(!runtime)(
-    'persists an unresolved ' + label + ' across physical reopen until explicit acknowledgment',
+    'returns TOOL_TIMEOUT to the model and continues after the ' + label,
     async () => {
-      const f = fixture({ effect, timeoutMs: cancel ? 60000 : deadlineMs, withSibling: true })
+      const f = fixture({ effect, timeoutMs: deadlineMs, withSibling: true })
       const paths = await space()
-      const errorCode = cancel ? 'TOOL_CANCELLED_OUTCOME_UNKNOWN' : 'TOOL_TIMEOUT_OUTCOME_UNKNOWN'
-      let held
-      let start
       try {
         await opened(paths, f, false, async (actor, log) => {
           const approved = await admit(actor, f)
@@ -276,98 +272,46 @@ for (const [label, effect, cancel, rejectLate] of [
             approved,
             true,
           )
-          const stopping = cancel
-            ? actor.session.cancel(inputId).then(
-                (state) => ({ state }),
-                (error) => ({ error }),
-              )
-            : undefined
           const diagnostic = await reached(receipt, label + ' diagnostic receipt')
           expect(diagnostic).toMatchObject({
             inputId,
             callId: firstCall.id,
-            errorCode,
+            errorCode: 'TOOL_TIMEOUT',
           })
           expect(JSON.parse(diagnostic.content)).toMatchObject({
-            status: 'outcome-unknown',
-            reason: cancel ? 'cancelled' : 'deadline',
+            status: 'timed-out',
+            reason: 'deadline',
             cleanup: 'unconfirmed',
           })
-          if (stopping) {
-            const stopped = await reached(stopping, 'Stop handoff')
-            if ('error' in stopped) expect(stopped.error).toMatchObject(unknownTurn)
-            else expect(stopped.state.status).toBe('started')
-          }
           await setImmediate()
           expect(child.aborted).toBe(true)
-          if (cancel) expect(child.reason).toBe(approved.signal.reason)
-          else expect(child.reason).toMatchObject({ code: 'TOOL_TIMEOUT' })
-          expect(actor.session.unconfirmedTurn).toBe(inputId)
-          const input = actor.session.input(inputId)
-          expect(input?.status).toBe('started')
-          start = input.start
-          expect(actor.session.input('queued')?.status).toBe('queued')
-          await expect(actor.session.settled(inputId)).rejects.toMatchObject(unknownTurn)
-          held = facts(log)
-          expect(byType(log, 'tool/request')).toMatchObject([{ calls: [firstCall, siblingCall] }])
-          expect(byType(log, 'tool/result')).toMatchObject([
-            {
-              inputId,
-              start,
-              request: byType(log, 'tool/request')[0].revision,
-              callId: firstCall.id,
-              errorCode,
-            },
+          expect(child.reason).toMatchObject({ code: 'TOOL_TIMEOUT' })
+          expect(actor.session.unconfirmedTurn).toBeUndefined()
+          const completed = await reached(actor.session.settled(inputId), label + ' continuation')
+          expect(completed.status).toBe('completed')
+          expect(actor.session.unconfirmedTurn).toBeUndefined()
+          const results = byType(log, 'tool/result')
+          expect(results).toMatchObject([
+            { callId: firstCall.id, errorCode: 'TOOL_TIMEOUT' },
+            { callId: siblingCall.id, errorCode: 'TOOL_TIMEOUT' },
           ])
-          expect(byType(log, 'turn/start')).toMatchObject([{ inputId }])
-          expect(byType(log, 'tool/approval')).toMatchObject([{ callId: firstCall.id, decision: 'allow' }])
-          expect(
-            held.filter(({ type }) =>
-              ['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted'].includes(type),
-            ),
-          ).toEqual([])
-          expect(f.requests.map(({ inputId }) => inputId)).toEqual([inputId])
-          expect(f.invocations).toHaveLength(1)
-        })
-
-        // Both the actor and the writer have closed while the original producer is still pending.
-        await opened(paths, f, true, async (actor, log) => {
-          await setImmediate()
-          expect(actor.session.unconfirmedTurn).toBe(inputId)
-          expect(actor.session.input(inputId)).toMatchObject({ start, status: 'started' })
-          expect(actor.session.input('queued')?.status).toBe('queued')
-          expect(facts(log)).toEqual(held)
-          expect(f.approvals).toHaveLength(1)
-          expect(f.invocations).toHaveLength(1)
-          expect(f.requests.map(({ inputId }) => inputId)).toEqual([inputId])
-          await expect(actor.submit('new', 'Attempt a new turn while held.')).rejects.toMatchObject(
-            unknownTurn,
+          expect(byType(log, 'turn/end')).toMatchObject([{ inputId }])
+          expect(byType(log, 'turn/interrupted')).toEqual([])
+          expect(byType(log, 'turn/stopped')).toEqual([])
+          const second = f.requests.find(
+            (request, index) => index > 0 && request.inputId === inputId,
           )
-          await expect(actor.session.acknowledgeInterruption(inputId, start + 1)).rejects.toMatchObject({
-            code: 'CLAIM_MISMATCH',
-          })
-
+          expect(second.messages.filter((message) => message.role === 'tool')).toMatchObject([
+            { errorCode: 'TOOL_TIMEOUT' },
+            { errorCode: 'TOOL_TIMEOUT' },
+          ])
           if (rejectLate) f.producer.reject(Error(lateContent))
           else f.producer.resolve({ content: lateContent })
-          await reached(f.producerSettled.promise, 'late producer settlement after reopen')
+          await reached(f.producerSettled.promise, 'late producer settlement')
           await setImmediate()
-          expect(actor.session.unconfirmedTurn).toBe(inputId)
-          expect(actor.session.input('queued')?.status).toBe('queued')
-          expect(facts(log)).toEqual(held)
-          expect(f.invocations).toHaveLength(1)
-
-          // The test double has now settled. Simulate the operator reconciling it before acknowledging.
-          expect(await actor.session.acknowledgeInterruption(inputId, start)).toMatchObject({
-            status: 'interrupted',
-          })
-          expect(
-            await reached(actor.session.settled('queued'), 'queued input after acknowledgment'),
-          ).toMatchObject({ status: 'completed' })
-          expect(f.requests.map(({ inputId }) => inputId)).toEqual([inputId, 'queued'])
-          expect(f.approvals).toHaveLength(1)
-          expect(f.invocations).toHaveLength(1)
-          expect(byType(log, 'tool/result')).toHaveLength(1)
-          expect(byType(log, 'turn/interrupted')).toMatchObject([{ inputId, start }])
+          expect(actor.session.unconfirmedTurn).toBeUndefined()
+          expect(byType(log, 'tool/result')).toEqual(results)
+          expect(byType(log, 'turn/interrupted')).toEqual([])
         })
       } finally {
         f.release()
@@ -376,6 +320,49 @@ for (const [label, effect, cancel, rejectLate] of [
     20000,
   )
 }
+
+it.skipIf(!runtime)(
+  'records TOOL_CANCELLED and stops the turn when Stop wins after dispatch',
+  async () => {
+    const f = fixture({ effect: 'write', timeoutMs: 60000, withSibling: true })
+    const paths = await space()
+    try {
+      await opened(paths, f, false, async (actor, log) => {
+        const approved = await admit(actor, f)
+        expect(approved.effect).toBe('write')
+        f.approval.resolve('allow')
+        f.mount.resolve()
+        const child = expectInvocation(
+          await reached(f.invocation.promise, 'Stop dispatch'),
+          approved,
+          true,
+        )
+        const stopped = await reached(actor.session.cancel(inputId), 'Stop handoff')
+        expect(stopped).toMatchObject({ status: 'stopped' })
+        await setImmediate()
+        expect(child.aborted).toBe(true)
+        expect(child.reason).toBe(approved.signal.reason)
+        expect(actor.session.unconfirmedTurn).toBeUndefined()
+        const results = byType(log, 'tool/result')
+        expect(results).toMatchObject([
+          { callId: firstCall.id, errorCode: 'TOOL_CANCELLED' },
+        ])
+        expect(JSON.parse(results[0].content)).toMatchObject({
+          status: 'cancelled',
+          reason: 'cancelled',
+          cleanup: 'unconfirmed',
+        })
+        expect(byType(log, 'tool/result')).toHaveLength(1)
+        expect(byType(log, 'turn/stopped')).toMatchObject([{ inputId }])
+        expect(byType(log, 'turn/interrupted')).toEqual([])
+        expect(f.requests).toHaveLength(1)
+      })
+    } finally {
+      f.release()
+    }
+  },
+  20000,
+)
 
 for (const phase of ['approval', 'lazy mount']) {
   it.skipIf(!runtime)(

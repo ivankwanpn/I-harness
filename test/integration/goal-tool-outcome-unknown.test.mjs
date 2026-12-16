@@ -140,11 +140,11 @@ async function fixture(t) {
           async execute(_name, args, context, operation) {
             mutations.push({ callId: context.callId, operation })
             await appendFile(effectFile, args.receipt + '\n')
-            try {
-              await release.promise
-              return { content: 'Synthetic producer confirmed the original effect.' }
-            } finally {
-              producerSettled.resolve()
+            // Simulate a dispatched mutation whose external outcome cannot be confirmed.
+            return {
+              errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN',
+              outcomeUnknown: true,
+              content: JSON.stringify({ status: 'outcome-unknown', cleanup: 'unconfirmed' }),
             }
           },
         }
@@ -217,7 +217,7 @@ async function fixture(t) {
     expect(output).toMatchObject({ kind: 'read', record: { callId: mutationId, errorCode: uncertain } })
     expect(JSON.parse(output.text)).toMatchObject({ status: 'outcome-unknown', cleanup: 'unconfirmed' })
     expect(mutations).toHaveLength(1)
-    expect(mutations[0].operation.aborted).toBe(true)
+    expect(mutations[0].operation.aborted).toBe(false)
     expect(requests).toHaveLength(1)
     expect(
       notices.some((event) =>
@@ -244,8 +244,6 @@ async function fixture(t) {
       return open()
     },
     async reconcile() {
-      release.resolve()
-      await producerSettled.promise
       return readFile(effectFile, 'utf8')
     },
   }

@@ -188,3 +188,59 @@ it('preserves an uncertain cancellation once a write without a deadline has star
   expect(session.unconfirmedTurn).toBe('run')
   expect(results()).toMatchObject([{ errorCode: 'TOOL_CANCELLED_OUTCOME_UNKNOWN' }])
 })
+
+it('returns a tool timeout to the model and continues the turn instead of holding it', async () => {
+  const issued = Promise.withResolvers()
+  const { session, generate, results } = await open(
+    'write',
+    () => ({
+      async execute(_name, _args, _context, operation) {
+        issued.resolve(operation)
+        await new Promise((resolve) => operation.addEventListener('abort', resolve, { once: true }))
+        return { content: 'late producer value' }
+      },
+    }),
+    25,
+  )
+  const operation = await issued.promise
+  expect(await session.settled('run')).toMatchObject({ status: 'completed' })
+  expect(operation.aborted).toBe(true)
+  expect(session.unconfirmedTurn).toBeUndefined()
+  expect(results()).toMatchObject([{ errorCode: 'TOOL_TIMEOUT' }])
+  expect(JSON.parse(results()[0].content)).toMatchObject({
+    status: 'timed-out',
+    reason: 'deadline',
+    cleanup: 'unconfirmed',
+  })
+  expect(generate).toHaveBeenCalledTimes(2)
+  expect(generate.mock.calls[1][0].messages.at(-1)).toMatchObject({
+    role: 'tool',
+    errorCode: 'TOOL_TIMEOUT',
+    isError: true,
+  })
+})
+
+it('returns TOOL_CANCELLED and stops the turn when Stop aborts a budgeted write', async () => {
+  const issued = Promise.withResolvers()
+  const { session, results } = await open(
+    'write',
+    () => ({
+      async execute(_name, _args, _context, operation) {
+        issued.resolve(operation)
+        await new Promise((resolve) => operation.addEventListener('abort', resolve, { once: true }))
+        return { content: 'late producer value' }
+      },
+    }),
+    60000,
+  )
+  const operation = await issued.promise
+  expect(await session.cancel('run')).toMatchObject({ status: 'stopped' })
+  expect(operation.aborted).toBe(true)
+  expect(session.unconfirmedTurn).toBeUndefined()
+  expect(results()).toMatchObject([{ errorCode: 'TOOL_CANCELLED' }])
+  expect(JSON.parse(results()[0].content)).toMatchObject({
+    status: 'cancelled',
+    reason: 'cancelled',
+    cleanup: 'unconfirmed',
+  })
+})

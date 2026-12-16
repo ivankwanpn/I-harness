@@ -434,7 +434,6 @@ it.skipIf(!runtime)(
               {
                 effect: 'write',
                 confirmEachCall: true,
-                timeoutMs: 80,
                 definition: {
                   name: 'held_change',
                   description: 'Record a synthetic change',
@@ -484,6 +483,11 @@ it.skipIf(!runtime)(
         decision: 'allow',
       })
       await started.promise
+      blocker.resolve({
+        content: JSON.stringify({ status: 'outcome-unknown', cleanup: 'unconfirmed' }),
+        errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN',
+        outcomeUnknown: true,
+      })
       const result = await f.wait(is('tool/result', 'write'))
       expect(result.record.fact.errorCode).toBe('TOOL_TIMEOUT_OUTCOME_UNKNOWN')
       await f.wait((n) => n.type === 'invalidated' && n.sequence > result.sequence)

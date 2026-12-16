@@ -215,7 +215,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
         description:
           'Run a non-interactive ' +
           (runner.shell === 'powershell' ? 'Windows PowerShell' : 'POSIX sh') +
-          ' command as the current OS user in the live workspace. It can change real files and use the network. This is separate from Git proposal snapshots. Use only for the requested task. Prefer proposal tools for proposed edits. Never expose secrets. Do not retry an uncertain result. Output is limited to 64 KiB per stream. When the timeout elapses, the command process tree is stopped and the partial output returns as a timeout result.',
+          ' command as the current OS user in the live workspace. It can change real files and use the network. This is separate from Git proposal snapshots. Use only for the requested task. Prefer proposal tools for proposed edits. Never expose secrets. Do not retry an uncertain result. Output is limited to 64 KiB per stream. When the timeout elapses, the command process tree is stopped and the partial output returns as a timeout tool result so you can inspect it and continue.',
         inputSchema: {
           type: 'object',
           additionalProperties: false,
@@ -227,7 +227,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
               minimum: 1,
               maximum: 600000,
               description:
-                'Optional timeout in milliseconds. Default 120000, maximum 600000. On timeout the process tree is stopped and the partial output is returned.',
+                'Optional timeout in milliseconds. Default 120000, maximum 600000. On timeout the process tree is stopped and a timeout result with partial output is returned; the conversation continues.',
             },
           },
         },

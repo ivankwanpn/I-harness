@@ -332,7 +332,7 @@ test('distinguishes an executing read, pending approval, and a recorded uncertai
     proposal: true,
     tools: [
       describe('fixture_read', 'read'),
-      describe('fixture_write', 'write', { confirmEachCall: true, timeoutMs: 150 }),
+      describe('fixture_write', 'write', { confirmEachCall: true, timeoutMs: 60000 }),
     ],
     async *stream({ number }) {
       if (number !== 1) throw Error('Diagnostics started an unexpected model call')
@@ -341,16 +341,21 @@ test('distinguishes an executing read, pending approval, and a recorded uncertai
       yield { type: 'end' }
     },
     async mount({ name, operation, gate, scratch }) {
-      const hold = gate()
       if (name === 'fixture_read') {
+        const hold = gate()
         completeRead = hold.resolve
         readStarted.resolve()
-      } else {
-        await appendFile(path.join(scratch, 'synthetic-effect.txt'), 'One local effect.\n')
-        writeStarted.resolve(operation)
+        await hold.promise
+        return { content: text.toolValue }
       }
-      await hold.promise
-      return { content: text.toolValue }
+      await appendFile(path.join(scratch, 'synthetic-effect.txt'), 'One local effect.\n')
+      writeStarted.resolve(operation)
+      // Simulate a dispatched write whose external outcome cannot be confirmed.
+      return {
+        errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN',
+        outcomeUnknown: true,
+        content: JSON.stringify({ status: 'outcome-unknown', cleanup: 'unconfirmed' }),
+      }
     },
   })
   const ws = await f.sdk()
@@ -413,7 +418,7 @@ test('distinguishes an executing read, pending approval, and a recorded uncertai
     })
     return observed
   })
-  expect(operation.aborted).toBe(true)
+  expect(operation.aborted).toBe(false)
   const journal = safe(await ws.diagnostics(sessionId, { birth }), { sdk: true })
   expect(journal).toMatchObject({
     observer: 'journal-only',

@@ -65,7 +65,6 @@ async function seed(workspace, home, runtime, withVersion) {
   const modelInputs = []
   const toolCalls = []
   const allow = Promise.withResolvers()
-  const producer = Promise.withResolvers()
   let approval
   const model = {
     async generate(request) {
@@ -86,15 +85,18 @@ async function seed(workspace, home, runtime, withVersion) {
         },
         effect: 'write',
         confirmEachCall: true,
-        timeoutMs: 100,
       },
     ],
     async mount() {
       return {
-        execute(name, received, _context, signal) {
-          toolCalls.push({ name, args: received, signal })
-          // Simulate a dispatched operation that never confirms its outcome before the deadline.
-          return producer.promise
+        execute(name, received) {
+          toolCalls.push({ name, args: received })
+          // Simulate a dispatched operation that cannot confirm its external outcome.
+          return Promise.resolve({
+            errorCode: timeoutCode,
+            outcomeUnknown: true,
+            content: JSON.stringify({ status: 'outcome-unknown', cleanup: 'unconfirmed' }),
+          })
         },
       }
     },
@@ -128,17 +130,15 @@ async function seed(workspace, home, runtime, withVersion) {
               await actor.submit(queuedId, queuedText)
               assert.equal(actor.session.input(queuedId)?.status, 'queued')
               allow.resolve('allow')
-              await until('the real timeout handoff', () => actor.session.unconfirmedTurn === inputId)
+              await until('the uncertain-outcome handoff', () => actor.session.unconfirmedTurn === inputId)
               assert.equal(actor.session.input(inputId)?.status, 'started')
               assert.equal(actor.session.input(queuedId)?.status, 'queued')
               assert.deepEqual(modelInputs, [inputId])
               assert.equal(toolCalls.length, 1)
               assert.equal(toolCalls[0].name, tool)
               assert.deepEqual(toolCalls[0].args, args)
-              assert.equal(toolCalls[0].signal.reason?.code, 'TOOL_TIMEOUT')
             } finally {
               allow.resolve('deny')
-              producer.resolve({ content: 'Late synthetic producer response' })
             }
           })
         })
@@ -146,7 +146,6 @@ async function seed(workspace, home, runtime, withVersion) {
     )
   } finally {
     allow.resolve('deny')
-    producer.resolve({ content: 'Late synthetic producer response' })
   }
   return nativeState(workspace, home, runtime, (log) => {
     const { facts: before, commits } = nativeReceipt(log)

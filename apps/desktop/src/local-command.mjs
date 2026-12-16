@@ -171,51 +171,51 @@ function collect(child, signal, timeoutMs) {
       child.unref()
       return true
     }
-    function finish(result, errorCode, outcomeUnknown) {
+    function finish(output, errorCode) {
       if (!finalize()) return
-      if (outcomeUnknown) {
-        resolve({
-          errorCode,
-          outcomeUnknown: true,
-          content: JSON.stringify({ ...result, status: 'outcome-unknown', cleanup: 'unconfirmed' }),
-        })
-        return
-      }
-      resolve({ content: JSON.stringify(result), ...(errorCode && { errorCode }) })
+      resolve({ content: JSON.stringify(output), ...(errorCode && { errorCode }) })
     }
     async function stop(reason) {
       if (settled || stopReason) return
       stopReason = reason
       clearTimeout(timeout)
       clearTimeout(drain)
-      if (reason === 'failed' && (child.exitCode !== null || child.signalCode !== null)) {
-        // The shell exited but inherited pipes stayed open. Descendants remain unconfirmed.
-        finish(result(), 'TOOL_EXECUTION_OUTCOME_UNKNOWN', true)
-        return
+      const shellExited = child.exitCode !== null || child.signalCode !== null
+      let terminated = false
+      let closedInTime = closed
+      if (!shellExited) {
+        const termination = terminateLocalTree(child)
+        const closeGrace = new Promise((resolveGrace) => {
+          const grace = setTimeout(() => resolveGrace(false), terminationGraceMs)
+          grace.unref?.()
+        })
+        closedInTime = closed || (await Promise.race([closedPromise.then(() => true), closeGrace]))
+        terminated = await termination
       }
-      const termination = terminateLocalTree(child)
-      const closeGrace = new Promise((resolveGrace) => {
-        const grace = setTimeout(() => resolveGrace(false), terminationGraceMs)
-        grace.unref?.()
-      })
-      const closedInTime = closed || (await Promise.race([closedPromise.then(() => true), closeGrace]))
-      const terminated = await termination
       if (settled) return
-      if ((reason === 'timeout' || reason === 'cancelled') && terminated && closedInTime) {
-        finish(
-          { ...result(), status: reason === 'timeout' ? 'timed-out' : 'cancelled', cleanup: 'terminated' },
-          reason === 'timeout' ? 'TOOL_TIMEOUT' : 'TOOL_CANCELLED',
-          false,
-        )
-        return
-      }
+      // Reference projects (Pi, DSH, ZCode, Codex) return a tool result when a
+      // shell reaches its deadline or is stopped, and the model continues. They
+      // never ask the operator to confirm a command the host stopped itself.
+      const status = reason === 'timeout' ? 'timed-out' : reason === 'cancelled' ? 'cancelled' : 'failed'
       const code =
         reason === 'timeout'
-          ? 'TOOL_TIMEOUT_OUTCOME_UNKNOWN'
+          ? 'TOOL_TIMEOUT'
           : reason === 'cancelled'
-            ? 'TOOL_CANCELLED_OUTCOME_UNKNOWN'
-            : 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
-      finish(result(), code, true)
+            ? 'TOOL_CANCELLED'
+            : 'TOOL_EXECUTION_FAILED'
+      const confirmed = terminated && closedInTime
+      finish(
+        {
+          ...result(),
+          status,
+          cleanup: confirmed ? 'terminated' : 'unconfirmed',
+          ...(reason === 'timeout' && { timeoutMs }),
+          ...(!confirmed && {
+            note: 'Process tree termination could not be confirmed. Check for remaining processes before retrying.',
+          }),
+        },
+        code,
+      )
     }
     function onClose(code) {
       closed = true
@@ -224,10 +224,10 @@ function collect(child, signal, timeoutMs) {
       notifyClosed()
       if (stopReason) return
       if (code === null) {
-        finish(result(), 'TOOL_EXECUTION_OUTCOME_UNKNOWN', true)
+        finish({ ...result(), status: 'failed', cleanup: 'unconfirmed' }, 'TOOL_EXECUTION_FAILED')
         return
       }
-      finish(result(), code !== 0 && 'COMMAND_FAILED', false)
+      finish(result(), code !== 0 && 'COMMAND_FAILED')
     }
     function onExit() {
       if (stopReason || closed) return

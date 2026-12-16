@@ -86,21 +86,21 @@ export async function mountSessionTools(builtins, extensions = [], options = {})
             if (observed.kind === 'failed') throw observed.error
             if (readOnly && observed.kind === 'cancelled') throw observed.reason
             const timedOut = observed.kind === 'timed-out'
+            // DSH's timeout-policy, ZCode's ToolDeadline and Pi/Codex shell tools
+            // report a deadline as a tool result and let the model continue. A
+            // timeout is not an operator confirmation step or a turn-ending hold.
             return {
-              errorCode: readOnly
-                ? 'TOOL_TIMEOUT'
-                : timedOut
-                  ? 'TOOL_TIMEOUT_OUTCOME_UNKNOWN'
-                  : 'TOOL_CANCELLED_OUTCOME_UNKNOWN',
-              ...(!readOnly && { outcomeUnknown: true }),
+              errorCode: timedOut ? 'TOOL_TIMEOUT' : 'TOOL_CANCELLED',
               content: JSON.stringify({
-                status: readOnly ? 'timed-out' : 'outcome-unknown',
+                status: timedOut ? 'timed-out' : 'cancelled',
                 reason: timedOut ? 'deadline' : 'cancelled',
                 timeoutMs,
                 cleanup: 'unconfirmed',
                 message: readOnly
                   ? 'Stopped waiting for this read. The producer may still be running.'
-                  : 'This operation was dispatched. Verify its external outcome before acknowledging or retrying.',
+                  : timedOut
+                    ? 'Stopped waiting at the tool deadline. The tool received the cancellation signal; verify side effects before retrying.'
+                    : 'The tool call was cancelled. The tool received the cancellation signal; verify side effects before continuing.',
               }),
             }
           },

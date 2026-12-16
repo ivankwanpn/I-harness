@@ -42,7 +42,9 @@ const lookup = {
 }
 ```
 
-`effect` 和 `timeoutMs` 由註冊套件提供。唯讀操作逾時會留下本機等候收據，後續工作可繼續。已送出的寫入、執行及未分類操作若逾時或接到取消，會記錄 `TOOL_TIMEOUT_OUTCOME_UNKNOWN` 或 `TOOL_CANCELLED_OUTCOME_UNKNOWN`。回合保持待確認，同批後續工具不派送，目標模式無法把它當成可重放的成功或失敗。原來的回合起點和已提交的呼叫紀錄足以在重開後還原這個狀態。桌面的 `run_local_command` 自行管理程序樹；能確認已終止時會回報 `TOOL_TIMEOUT` 或 `TOOL_CANCELLED`，不進入待確認狀態。
+`effect` 和 `timeoutMs` 由註冊套件提供。期限屆滿時，不論效果是讀取、寫入、執行或未分類，主機都回傳一般的工具結果：`errorCode` 為 `TOOL_TIMEOUT`，內容帶 `status: 'timed-out'`、期限與 `cleanup: 'unconfirmed'`。模型收到後可先核對副作用再決定下一步，回合與同批後續工具照常進行；這與 DSH、ZCode、Pi、Codex 一致，逾時不再要求操作者確認或結束回合。producer 收到的取消訊號只是請求停止，之後才到的結果不會改寫原收據。使用者按停止時，未逾時的非唯讀呼叫回報 `TOOL_CANCELLED`，回合照原方式停止。只有工具明確回報結果不確定（例如 MCP 已派送但斷線，或寫入工具在異常中拋出）時，才記錄 `*_OUTCOME_UNKNOWN` 並保留操作者核對。
+
+桌面的 `run_local_command` 自行管理程序樹：逾時或停止時以 Windows `taskkill /F /T` 或 POSIX process group 終止整個程序樹，回報 `TOOL_TIMEOUT` 或 `TOOL_CANCELLED` 及部分輸出；無法確認清理時在結果標明 `cleanup: 'unconfirmed'` 與提醒，仍讓模型繼續處理，不進入操作者確認卡。
 
 桌面恢復卡可打開原請求和已保存的診斷，並顯示呼叫 ID。當原請求帶有可顯示的目標或基準版本，卡片會一併列出。缺失的資料不會用目前檔案補寫。即使檔案內容已改變，也須另行核對是哪次操作造成。遲來的 producer 回覆不會改寫原收據或解除等待。
 
@@ -50,7 +52,12 @@ const lookup = {
 
 ## 參考與適用範圍
 
-[DSH 的工具宣告期限](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/guard/timeout-policy/src/index.ts#L55-L79) 讓未選用的工具直接執行，並把取消送到該次操作。[ZCode 的工具執行器](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/apps/zcode-cli/packages/core/src/tool/executor/timeout.ts#L137-L175) 區分父層取消與期限屆滿。[Pi 的 Bash 工具](https://github.com/earendil-works/pi/blob/105d49e20c246d5d04ffd3ab823a35e3fe00a9eb/packages/coding-agent/src/core/tools/bash.ts#L118-L203) 和 [OpenCode 的 shell 生命週期](https://github.com/anomalyco/opencode/blob/fcafe023c487f63ea67985cdec09f52f4f766859/packages/core/src/tool/plugin/shell.ts) 也說明了為什麼應由管理程序的一方報告真正的終止結果。
+- [DSH 的 timeout-policy](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/guard/timeout-policy/src/index.ts) 把到期轉成 `isError` 的 `TOOL_TIMEOUT` 工具結果，模型繼續；DSH 的 `tool-bash` 預設更會把到期命令提升為背景工作（`promoteOnTimeout`），不終止長命令。
+- [ZCode 的 timeout.ts](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/apps/zcode-cli/packages/core/src/tool/executor/timeout.ts) 把到期回報成可恢復的 `ToolTimeout`，由 call-runner 變成工具錯誤結果；執行器以 `taskkill /T` 或 POSIX 程序群組終止程序樹。
+- [Pi 的 bash.ts](https://github.com/earendil-works/pi/blob/105d49e20c246d5d04ffd3ab823a35e3fe00a9eb/packages/coding-agent/src/core/tools/bash.ts) 逾時時終止程序樹，回傳含部分輸出的「Command timed out after N seconds」工具錯誤；[Codex 的 oneshot](https://github.com/openai/codex/blob/v0.172.0/codex-rs/core/src/unified_exec/oneshot.rs) 逾時終止 process 並回傳輸出，`exec_command` 另以 `yield_time_ms` 保留背景程序供續查。
+- [OpenCode 的 shell 生命週期](https://github.com/anomalyco/opencode/blob/fcafe023c487f63ea67985cdec09f52f4f766859/packages/core/src/tool/plugin/shell.ts) 同樣由管理程序的一方回報真正的終止結果。
+
+DSH 的 bash 會在到期時把命令留在背景，Codex 的 unified_exec 也能繼續輪詢同一個 process；Neo 目前的 `run_local_command` 會停止整個程序樹並回傳逾時結果，尚未自動轉入背景工作。
 
 定義查詢的期限不涵蓋服務啟動、檔案同步或模型串流。JavaScript 計時器也無法在同一執行緒被同步程式長時間佔用時準時觸發。本功能不會重新執行舊 IH 工具或匯入其測試。
 
@@ -58,6 +65,6 @@ const lookup = {
 
 實際的 LSP 標準輸入輸出連線同時收到兩筆查詢，只有逾時的請求 ID 收到取消通知。服務後到的回覆沒有改寫另一筆查詢，同一個程序仍可繼續使用。開發版與可攜版都能設定、清除和重開偏好，舊可攜版仍能列出原有的 LSP 與 MCP 設定。
 
-兩個桌面版本都驗了原請求有版本和沒有版本的情況。模擬外部寫入只派送一次，連按兩次確認後只多一筆回合中斷紀錄。目標模式在本機已放棄等候時會解除回合所有者並顯示待核對的阻塞原因，直到使用者核對後另行恢復。時間線顯示「結果未知」，右側可查閱本機的等候紀錄。
+兩個桌面版本都驗了原請求有版本和沒有版本的情況。模擬外部寫入明確回報結果不確定時只派送一次，連按兩次確認後只多一筆回合中斷紀錄。目標模式在本機遇到結果不確定時會解除回合所有者並顯示待核對的阻塞原因，直到使用者核對後另行恢復。時間線顯示「結果未知」，右側可查閱本機的等候紀錄。逾時與停止則回報一般工具結果，不進入這個流程。
 
 [量測與套件驗收紀錄](./evidence/foreground-tool-deadlines-2026-12-07.json) · [可攜版恢復卡](./evidence/foreground-tools-recovery-2026-12-07.png)

@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, renameSync } from 'node:fs'
@@ -11,7 +11,7 @@ import { openLocalRunner } from '../src/local-command.mjs'
 // Forward to the real OS shell except for the one failed-launch fixture.
 vi.mock('node:child_process', async (original) => {
   const { spawn, execFile } = await original()
-  return { spawn: vi.fn(spawn), execFile }
+  return { spawn: vi.fn(spawn), execFile: vi.fn(execFile) }
 })
 
 const windows = process.platform === 'win32'
@@ -200,6 +200,24 @@ it('reports a confirmed timeout after stopping the shell once', async () => {
   expect(result.outcomeUnknown).toBeUndefined()
   expect(JSON.parse(result.content)).toMatchObject({ status: 'timed-out', cleanup: 'terminated' })
 })
+
+it.skipIf(!windows)(
+  'returns a model-facing timeout even when the process tree kill is unconfirmed',
+  async () => {
+    const { runner, signal } = await fixture()
+    execFile.mockImplementationOnce((...args) => {
+      const callback = args.at(-1)
+      queueMicrotask(() => callback(Error('fixture taskkill failure')))
+    })
+    const result = await runner.run({ command: sleep, timeoutMs: 100 }, signal, allow)
+    expect(result).toMatchObject({ errorCode: 'TOOL_TIMEOUT' })
+    expect(result.outcomeUnknown).toBeUndefined()
+    const payload = JSON.parse(result.content)
+    expect(payload).toMatchObject({ status: 'timed-out', cleanup: 'unconfirmed', timeoutMs: 100 })
+    expect(payload.note).toMatch(/could not be confirmed/)
+  },
+  12000,
+)
 
 it('stops descendant processes when the timeout expires', async () => {
   const { workspace, runner, signal } = await fixture()
