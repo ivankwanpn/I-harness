@@ -159,6 +159,7 @@ const retiredHashes = {
   'shared-HS2QEPQ7.mjs': '23b01d98c40aeb574e6f1142fa325daf2076297d254a180b74d2f48448d26c95',
   'shared-BSGAHRDT.mjs': 'df55787d9db5cdfb80dc063640614fffafe80e97400b4b317969e639bcdb407c',
   'shared-5TEPE4P2.mjs': '8f48e71c505073b098538eae026549993106e548f02a388c9d08e9e415f23d19',
+  'shared-GZSEN7WT.mjs': 'f3a90da8087c80bf9068747078fe18248ac696351f1f6934a1cf92e214ca6ac5',
 }
 const webAdditions = [
   'resources/app/licenses/DSH-WEB-LICENSE.txt',
@@ -172,7 +173,7 @@ const webAdditions = [
 // Gateway bundles renamed by this build. Every 0.2.0 source below carries the
 // earlier names, so an upgrade retires those checked copies and adds these.
 const renamedBundles = [
-  'shared-GZSEN7WT.mjs',
+  'shared-ZYYVCQB4.mjs',
   'shared-ONPGQR3F.mjs',
   'shared-UES33JP6.mjs',
   'shared-WBKNWYYK.mjs',
@@ -245,7 +246,7 @@ const published = [
     layout: '598e65373d940f363f9ad1af9299a4f797249f489673bc5a3fcfd202fada2789',
     payload: 'e855ccb85d89f80fe4b438aba79fe54faa2228feb98acd8fb04c48f4670d7b2d',
     retired: ['shared-5IS55K3R.mjs'],
-    added: ['shared-GZSEN7WT.mjs'],
+    added: ['shared-ZYYVCQB4.mjs'],
   },
   {
     // The 0.2.0 update installed from the c022e7dd portable is replaced by
@@ -253,7 +254,7 @@ const published = [
     layout: '551ae28f1c07f61b20ebe80e4f9d358b2c7c05ce6943819b4c41a382ddc7a4d5',
     payload: 'ed95212a88212b88a63d6391fe7016ed4f524b0afb1d9f815f0d7d663c195554',
     retired: ['shared-HS2QEPQ7.mjs'],
-    added: ['shared-GZSEN7WT.mjs'],
+    added: ['shared-ZYYVCQB4.mjs'],
   },
   {
     // The 0.2.0 update installed from the 09eaef2f portable is replaced by
@@ -261,7 +262,7 @@ const published = [
     layout: '00e99c9c19ec45b7614d1f01350ea130364f9820c27daddae97f256b03d00e93',
     payload: '8900e3342b2989ce71c768587fd89e00c6c0485b4e2b69381ba2f293e744246a',
     retired: ['shared-BSGAHRDT.mjs'],
-    added: ['shared-GZSEN7WT.mjs'],
+    added: ['shared-ZYYVCQB4.mjs'],
   },
   {
     // The 0.2.0 update installed from the a2010bb6 portable is replaced by
@@ -269,7 +270,21 @@ const published = [
     layout: 'd04abaf4b2381c96595ad30ab0667cd81b31241bfacf5ca34522afe154f63522',
     payload: '37b43913ef241c7181e5f329f822fe2aa68842f844b5c5531b3d677e752b7752',
     retired: ['shared-5TEPE4P2.mjs'],
-    added: ['shared-GZSEN7WT.mjs'],
+    added: ['shared-ZYYVCQB4.mjs'],
+  },
+  {
+    // The 0.2.0 updates installed from the c3b3de56 and 614c0cbb portables carry
+    // the earlier worker chunk name; retire it and add this build's chunk.
+    layout: '4399b8f8913fa12976266b1e57d3bc447b441ddea4dc0fd7c9465f0c4b863d6a',
+    payload: '73d8eeb91ab269c87b9eb7bb52a275d22e1d06f4ad0cf46e22288dc05ed22a50',
+    retired: ['shared-GZSEN7WT.mjs'],
+    added: ['shared-ZYYVCQB4.mjs'],
+  },
+  {
+    layout: '4399b8f8913fa12976266b1e57d3bc447b441ddea4dc0fd7c9465f0c4b863d6a',
+    payload: '6c2ec2e311d3bf1db1b4d237e45f8295d36872967d4c9d358172d7a2024d1dfb',
+    retired: ['shared-GZSEN7WT.mjs'],
+    added: ['shared-ZYYVCQB4.mjs'],
   },
 ]
 
