@@ -5,7 +5,7 @@ import path from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { completedTextTurns } from '@ih-neo/core'
-import { prepareHistorySummary } from '@ih-neo/history-summary'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import {
   localWorkspace,
   relocateNativeSession,

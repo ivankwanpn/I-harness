@@ -3,7 +3,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { commitLogJournal, readTextJournal, toolContextJournalHeader } from '@ih-neo/commit-log-journal'
 import { completedTextTurns, openTextSession } from '@ih-neo/core'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
-import { prepareHistorySummary } from '@ih-neo/history-summary'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import { withRecordedOutputViews } from '../src/saved-outputs.mjs'
 import { historyWithSummary } from '../src/summary-window.mjs'
 

@@ -282,7 +282,10 @@ export function createCompletedOutputViews(lookup: CompletedOutputLookup) {
       const original = base?.window ?? originalWindow(originalTurns, current, bytes)
       if (!base && original.fullBytes > original.budgetBytes) return base
       const selectedBytes = original.selectedBytes - savedBytes
-      if (selectedBytes > original.budgetBytes) return base
+      // A compaction checkpoint may intentionally select more history than the implicit
+      // byte candidate. Keep its verified output excerpts; request and model limits are
+      // checked separately by the core.
+      if (selectedBytes > original.budgetBytes && !original.summary) return base
       const window = {
         ...original,
         selectedBytes,

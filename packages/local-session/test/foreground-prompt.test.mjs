@@ -1,5 +1,6 @@
 import {it,expect} from 'vitest'
-import {foregroundPrompt,promptVersion,summaryInstructions} from '../src/prompts.mjs'
+import { summaryInstructions } from '@ih-neo/compaction'
+import {foregroundPrompt,promptVersion} from '../src/prompts.mjs'
 import {sessionToolCatalog} from '../src/deferred-tools.mjs'
 
 it('preserves an unversioned ordinary conversation prefix through reopening',()=>{

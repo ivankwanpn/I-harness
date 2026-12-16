@@ -6,15 +6,14 @@ import { createDelegatedSessions, delegationLimits } from '@ih-neo/delegated-ses
 import { openGitProposal } from '@ih-neo/git-workspace'
 import { completedInputs } from './completed-inputs.mjs'
 import { automaticSummaries } from './auto-summary.mjs'
-import {
-  reviewPrompt,
-  summaryPrompt,
-  summaryInstructions,
-  goalReviewPrompt,
-  permissionPrompt,
-} from './prompts.mjs'
+import { reviewPrompt, goalReviewPrompt, permissionPrompt } from './prompts.mjs'
 import { routeProof, sameRoute } from './auto-summary-plan.mjs'
-import { prepareHistorySummary } from '@ih-neo/history-summary'
+import {
+  prepareHistorySummary,
+  summaryInstructions,
+  summaryPrompt,
+  summaryTranscriptPrompt,
+} from '@ih-neo/compaction'
 import { readGoalRoundReport } from '@ih-neo/session-goal'
 import { effectiveInstructions, ihTextModel } from '@ih-neo/ih-text-model'
 import { meteredModel } from '@ih-neo/model-usage'
@@ -733,7 +732,10 @@ export function createModelWork({
               signal: active,
               verifySource,
               async summarize(req) {
-                return { complete: true, text: await call(events, req.signal, req.transcriptJson) }
+                return {
+                  complete: true,
+                  text: await call(events, req.signal, summaryTranscriptPrompt(req.transcriptJson)),
+                }
               },
             })
             if (['published', 'cached'].includes(result.status)) return { status: 'completed', result }
@@ -919,8 +921,10 @@ export function createModelWork({
       limit,
       signal,
       requireKnownCapacity = false,
-    ) =>
-      modelCaller(client, {
+    ) => {
+      const transcript = prepared.inspectInput()
+      if (typeof transcript !== 'string') return Promise.resolve('unknown')
+      return modelCaller(client, {
         kind: 'summary',
         binding: client.binding,
         protocol: client.protocol,
@@ -929,7 +933,8 @@ export function createModelWork({
         birth,
         maxRequestBytes: limit,
         systemText: summaryInstructions(outputBytes, true),
-      })({ id: jobId }, signal, prepared.inspectInput(), true, requireKnownCapacity),
+      })({ id: jobId }, signal, summaryTranscriptPrompt(transcript), true, requireKnownCapacity)
+    },
     startJob: (id, request, jobs, signal, defaults, automatic) =>
       start(id, request, jobs, signal, defaults, undefined, undefined, automatic),
     select,

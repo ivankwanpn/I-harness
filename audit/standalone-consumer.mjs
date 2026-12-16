@@ -17,6 +17,7 @@ const readOnly = [
   'agent-roles',
   'agent-team',
   'code-mode',
+  'compaction',
   'hooks',
   'mcp-authorization',
   'media',
@@ -1388,104 +1389,46 @@ switch (name) {
     assert.equal(dispatched, 1)
     break
   }
-  case 'history-summary': {
-    const { session, completed, cut, oldRaw, recentRaw } = ledgerHistory()
-    const previous = { ...session, completed: completed.slice(0, 1), through: cut(completed[0]) }
-    const target = { ...session, completed, through: cut(completed[2]) }
-    const initial = api.prepareHistorySummary({ ...previous, recipeId: 'ledger/initial-v1' })
-    const first = await initial.generate({
-      summarize({ transcriptJson }) {
-        assert.ok(transcriptJson.includes(oldRaw))
-        return { complete: true, text: '四月帳目已核對。' }
-      },
-    })
-    assert.equal(first.status, 'generated')
-    const parent = JSON.parse(JSON.stringify(first.summary))
-    assert.deepEqual(initial.restore(parent), first.summary)
-
-    const options = {
-      ...target,
-      previous: { ...previous, record: parent },
-      recipeId: 'ledger/update-v1',
-      maxSummaryBytes: 128,
-    }
-    const prepared = api.prepareIncrementalHistorySummary(options)
-    const edited = structuredClone(completed)
-    edited[0].messages[2].content = edited[0].messages[2].content.replace('38', '39')
-    assert.throws(() => api.prepareIncrementalHistorySummary({ ...options, completed: edited }), TypeError)
-    assert.throws(
-      () => api.prepareIncrementalHistorySummary({ ...options, through: previous.through }),
-      RangeError,
-    )
-
-    const text = 'April reconciled. May freight is 42; adjustments unavailable.'
-    const result = await prepared.generate({
-      summarize({ transcriptJson, recipeId, source, maxSummaryBytes }) {
-        assert.equal(recipeId, prepared.recipeId)
-        assert.equal(maxSummaryBytes, 128)
-        assert.equal(Buffer.byteLength(transcriptJson, 'utf8'), prepared.transcriptBytes)
-        assert.equal(
-          transcriptJson.includes(oldRaw),
-          false,
-          'The incremental adapter received covered raw data',
-        )
-        assert.equal(
-          transcriptJson.includes(recentRaw),
-          false,
-          'The incremental adapter received retained history',
-        )
-        assert.deepEqual(JSON.parse(transcriptJson), {
-          kind: 'historical-transcript-delta',
-          version: 1,
-          previous: { kind: 'historical-model-summary', text: parent.text },
-          turns: completed.slice(1, 3).map((turn) => ({ ...turn, sourceSessionId: session.sessionId })),
-        })
-        assert.equal(source.turnCount, 3)
-        assert.equal(source.messageCount, 14)
-        assert.deepEqual(source.first, previous.through)
-        assert.deepEqual(source.through, target.through)
-        return { complete: true, text }
-      },
-    })
-    assert.equal(result.status, 'generated')
-    assert.equal(result.summary.text, text)
-    assert.equal(result.summary.key, prepared.key)
-    assert.notEqual(result.summary.recipeId, options.recipeId)
-    assert.notEqual(result.summary.key, parent.key)
-    const recordFile = path.join(workspace, 'history-summary.json')
-    const targetFile = path.join(workspace, 'completed-history.json')
-    await fs.writeFile(recordFile, JSON.stringify(result.summary))
-    await fs.writeFile(targetFile, JSON.stringify(target))
-    execFileSync(
-      process.execPath,
-      [
-        '--no-strip-types',
-        '--input-type=module',
-        '--eval',
-        `
-      import assert from 'node:assert/strict'
-      import { readFileSync } from 'node:fs'
-      import { prepareHistorySummary } from '@ih-neo/history-summary'
-
-      const saved = JSON.parse(readFileSync(process.argv[1], 'utf8'))
-      const target = JSON.parse(readFileSync(process.argv[2], 'utf8'))
-      const prepared = prepareHistorySummary({
-        ...target, recipeId: saved.recipeId, maxSummaryBytes: saved.maxSummaryBytes,
-      })
-      assert.deepEqual(prepared.restore(saved), saved)
-      assert.equal(prepared.restore({ ...saved, text: saved.text + ' edited' }), undefined)
-    `,
-        recordFile,
-        targetFile,
+  case 'compaction': {
+    const makeTurn = (index) => ({
+      inputId: 'turn-' + index,
+      admitted: index * 10 + 1,
+      start: index * 10 + 2,
+      end: index * 10 + 4,
+      revisions: [index * 10 + 1, index * 10 + 3],
+      messages: [
+        { role: 'user', content: 'request ' + index + ' ' + answer.repeat(40) },
+        { role: 'assistant', content: 'answer ' + index + ' ' + answer.repeat(40) },
       ],
-      { cwd: process.cwd(), windowsHide: true },
-    )
+    })
+    const turns = [makeTurn(0), makeTurn(1), makeTurn(2)]
+    const perTurn = api.estimateTurnTokens(turns[0])
+    const settings = { ...api.DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: perTurn }
+    assert.equal(api.shouldCompact(100_000, 100_000, settings), true)
+    const preparation = api.prepareCompaction({ completed: turns, settings })
+    assert(preparation)
+    assert.deepEqual(preparation.firstKept, api.turnBoundary(turns[2]))
+    const result = await api.compact(preparation, {
+      signal,
+      summarize: async (request) => {
+        assert(request.prompt.includes('<conversation>'))
+        return '## Goal\nContinue the work.'
+      },
+    })
+    assert.equal(result.summary, '## Goal\nContinue the work.')
+    assert.equal(result.coveredTurns, 2)
+    const applied = api.applyCompaction(turns, {
+      summary: result.summary,
+      firstKept: result.firstKept,
+    })
+    assert(applied)
+    assert.equal(applied.messages[0].role, 'user')
+    assert(applied.messages[0].content.includes('<summary>'))
+    assert.equal(applied.keptTurns, 1)
     checks = {
-      coveredTurns: result.summary.source.turnCount,
-      deltaTurns: 2,
-      transcriptBytes: prepared.transcriptBytes,
-      coveredRawExcluded: true,
-      coldRestore: true,
+      coveredTurns: result.coveredTurns,
+      firstKept: result.firstKept.inputId,
+      tokensBefore: result.tokensBefore,
     }
     break
   }
@@ -2581,70 +2524,8 @@ switch (name) {
     break
   }
   case 'history-context': {
-    const { session, completed, cut } = ledgerHistory()
-    const bytes = (value) => ({ unit: 'bytes', value })
-    const tokens = (value) => ({ unit: 'tokens', value })
-    const previous = { ...session, through: cut(completed[0]) }
-    const input = {
-      ...session,
-      previous,
-      completed: completed.map((turn, i) => ({
-        turn,
-        recentCost: bytes(Buffer.byteLength(JSON.stringify(turn.messages), 'utf8')),
-        summaryInputCost: tokens([40, 30, 50, 10][i]),
-      })),
-      keepRecent: bytes(1),
-      availableSummaryInput: tokens(80),
-      pressure: { provider: { input: tokens(250), threshold: tokens(250) } },
-    }
-    const plan = api.planHistoryCheckpoint(input)
-    assert.equal(plan.kind, 'plan')
-    assert.deepEqual(plan.previousThrough, previous.through)
-    assert.deepEqual(plan.pressure, { provider: true, localHistory: false })
-    assert.deepEqual(plan.summarize, {
-      fromIndex: 1,
-      toIndexExclusive: 3,
-      first: cut(completed[1]),
-      through: cut(completed[2]),
-      inputCost: tokens(80),
-    })
-    const recent = cut(completed[3])
-    assert.deepEqual(plan.retained, { fromIndex: 3, toIndexExclusive: 4, first: recent, through: recent })
-    assert.deepEqual(plan.protectedRecent, plan.retained)
-
-    const limited = api.planHistoryCheckpoint({ ...input, availableSummaryInput: tokens(79) })
-    assert.equal(limited.kind, 'plan')
-    assert.deepEqual(limited.summarize, {
-      fromIndex: 1,
-      toIndexExclusive: 2,
-      first: cut(completed[1]),
-      through: cut(completed[1]),
-      inputCost: tokens(30),
-    })
-    assert.equal(limited.retained.fromIndex, 2)
-    assert.deepEqual(limited.protectedRecent, plan.protectedRecent)
-    assert.deepEqual(api.planHistoryCheckpoint({ ...input, pressure: undefined }), {
-      kind: 'skip',
-      reason: 'no-pressure-evidence',
-    })
-    const wrongSource = { ...previous, through: { ...previous.through, sourceSessionId: session.sessionId } }
-    assert.deepEqual(api.planHistoryCheckpoint({ ...input, previous: wrongSource }), {
-      kind: 'skip',
-      reason: 'invalid-previous-through',
-    })
-    const unpaired = structuredClone(input)
-    unpaired.completed[2].turn.messages.splice(4, 1)
-    unpaired.completed[2].turn.revisions.splice(4, 1)
-    assert.deepEqual(api.planHistoryCheckpoint(unpaired), {
-      kind: 'skip',
-      reason: 'invalid-completed-history',
-    })
-    checks = {
-      summarized: plan.summarize,
-      retained: plan.retained,
-      budgetLimitedThrough: limited.summarize.through,
-      unpairedToolRejected: true,
-    }
+    const { session, completed } = ledgerHistory()
+    checks = {}
 
     const completedHistory = structuredClone(completed)
     const evidenceTurn = completedHistory[2]

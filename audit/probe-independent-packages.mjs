@@ -839,32 +839,58 @@ const publicTypeExamples = new Map([
   `,
   ],
   [
-    'history-summary',
+    'compaction',
     `
+    declare const completed: Parameters<typeof api.prepareCompaction>[0]['completed']
+    declare const signal: AbortSignal
+    const settings: api.CompactionSettings = api.DEFAULT_COMPACTION_SETTINGS
+    const fires: boolean = api.shouldCompact(100000, 200000, settings)
+    const sample: Parameters<typeof api.estimateTokens>[0]
+    const tokens: number = api.estimateTokens(sample)
+    const cut: api.CutPoint = api.findCutPoint(completed, settings.keepRecentTokens)
+    const preparation: api.CompactionPreparation | undefined = api.prepareCompaction({ completed, settings })
+    const boundaries: api.CompactionBoundary[] = completed.map((turn) => api.turnBoundary(turn))
+    if (preparation) {
+      const request: api.CompactionSummaryRequest = api.buildCompactionSummaryRequest(preparation, { signal })
+      const result: api.CompactionResult = await api.compact(preparation, {
+        signal,
+        summarize: (req) => {
+          const prompt: string = req.prompt
+          void prompt
+          return 'Compacted summary.'
+        },
+      })
+      const kept: api.CompactionBoundary = result.firstKept
+      const applied: api.AppliedCompaction | undefined = api.applyCompaction(completed, {
+        summary: result.summary,
+        firstKept: kept,
+      })
+      const summaryMessage = api.compactionSummaryMessage(result.summary)
+      const messageRole: 'user' = summaryMessage.role
+      void [kept, result.tokensBefore, result.coveredTurns, applied?.keptTurns, messageRole]
+    }
     declare const options: api.IncrementalHistorySummaryOptions
-    const prepared: api.PreparedIncrementalHistorySummary = api.prepareIncrementalHistorySummary(options)
-    const bytes: number = prepared.transcriptBytes
-    const result = await prepared.generate({ summarize: () => ({ complete: true, text: 'Ledger verified.' }) })
-    if (result.status === 'generated') {
-      const saved: api.HistoricalSummary = result.summary
+    const summaryInput: api.PreparedIncrementalHistorySummary = api.prepareIncrementalHistorySummary(options)
+    const summaryBytes: number = summaryInput.transcriptBytes
+    const summaryRun = await summaryInput.generate({ summarize: () => ({ complete: true, text: 'Ledger verified.' }) })
+    if (summaryRun.status === 'generated') {
+      const saved: api.HistoricalSummary = summaryRun.summary
       const restored: api.HistoricalSummary | undefined = api.prepareHistorySummary({
         ...options, recipeId: saved.recipeId, maxSummaryBytes: saved.maxSummaryBytes,
       }).restore(saved)
       void restored
     }
-    void bytes
+    const transcript: string = api.serializeConversation([])
+    const rendered: string = api.summaryTranscriptPrompt(JSON.stringify({ kind: 'historical-transcript', version: 1, turns: [] }))
+    const instructions: string = api.summaryInstructions(4096, true)
+    void [fires, tokens, cut.keepAll, boundaries, transcript, summaryBytes, rendered, instructions]
+    // @ts-expect-error A completed boundary needs an input ID.
+    api.turnBoundary({ end: 1 })
   `,
   ],
   [
     'history-context',
     `
-    declare const input: api.HistoryCheckpointInput
-    const plan: api.HistoryCheckpointResult = api.planHistoryCheckpoint(input)
-    if (plan.kind === 'plan') {
-      const through: api.HistoryCheckpointAnchor = plan.summarize.through
-      const delta = input.completed.slice(plan.summarize.fromIndex, plan.summarize.toIndexExclusive)
-      void [through, delta]
-    }
     declare const scope: api.RecordedOutputScope
     const index: api.RecordedOutputIndex = await api.createRecordedOutputIndex(scope)
     const ref: string = api.recordedOutputRef(scope.birth, scope.headAnchor)

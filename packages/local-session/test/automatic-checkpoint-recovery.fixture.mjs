@@ -6,11 +6,11 @@ import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { modelFormat } from '@ih-neo/contracts'
 import { completedTextTurns } from '@ih-neo/core'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
-import { prepareHistorySummary } from '@ih-neo/history-summary'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
-import { automaticSummaryPrompt } from '../src/auto-summary-plan.mjs'
+import { automaticSummaryPrompt, summaryTranscriptPrompt } from '@ih-neo/compaction'
 import { openRuntime } from '../src/runtime-modules.mjs'
 
 export const sessionId = 'synthetic-checkpoint'
@@ -281,7 +281,7 @@ export async function recoveryFixture(runtime, registerCleanup) {
         purpose: 'summary',
         tools: [],
         signal: new AbortController().signal,
-        messages: [{ role: 'user', content: source.inspectInput() }],
+        messages: [{ role: 'user', content: summaryTranscriptPrompt(source.inspectInput()) }],
       })
       return packet.measurement.bodyBytes
     },

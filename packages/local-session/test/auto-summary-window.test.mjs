@@ -7,7 +7,7 @@ import { modelInputParts } from '@ih-neo/contracts'
 import { completedTextTurns } from '@ih-neo/core'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
-import { automaticSummaryPrompt } from '../src/auto-summary-plan.mjs'
+import { automaticSummaryPrompt } from '@ih-neo/compaction'
 import { openRuntime } from '../src/runtime-modules.mjs'
 
 const id = 'expanded-checkpoint'

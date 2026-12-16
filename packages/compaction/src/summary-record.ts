@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer'
 import { addAbortListener } from 'node:events'
-import { canonicalJson, capturePrefix, capturePrevious, nonblank, sha256 } from './source.ts'
-import type { CompletedExchange, HistoryPrefixInput, HistorySummarySource } from './source.ts'
+import { canonicalJson, capturePrefix, capturePrevious, nonblank, sha256 } from './summary-source.ts'
+import type { CompletedExchange, HistoryPrefixInput, HistorySummarySource } from './summary-source.ts'
 
 export type {
   CompletedExchange,
@@ -9,7 +9,7 @@ export type {
   HistoryPrefixInput,
   HistorySummarySource,
   TurnBoundary,
-} from './source.ts'
+} from './summary-source.ts'
 
 type Awaitable<T> = T | PromiseLike<T>
 

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { prepareHistorySummary, rebindHistoricalSummary } from '@ih-neo/history-summary'
+import { prepareHistorySummary, rebindHistoricalSummary } from '@ih-neo/compaction'
 
 const sessionId = 'survey'
 const oldBirth = 'journal-origin'

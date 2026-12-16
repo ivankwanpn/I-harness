@@ -71,6 +71,32 @@ it.each([false, true])('prices each core candidate independently with stablePref
   expect((await select(turns, { ...current, inputId: 'next', start: 203 })).window).toEqual(first.window)
 })
 
+it('lets a fit reduction raise the implicit default when the candidate was already expanded', async () => {
+  const select = boundedHistory(undefined, { stablePrefix: true })
+  const plan = await select(turns, {
+    ...current,
+    maxHistoryBytes: expanded,
+    fitReason: 'estimated-input',
+  })
+  expect(plan.window).toMatchObject({
+    configuredBytes: DEFAULT_HISTORY_BYTES,
+    budgetBytes: expanded,
+    budgetSource: 'default',
+    reason: 'estimated-input',
+  })
+  expect(plan.window.selectedBytes).toBeLessThanOrEqual(expanded)
+  const explicit = await boundedHistory(48 * 1024, { stablePrefix: true })(turns, {
+    ...current,
+    maxHistoryBytes: expanded,
+    fitReason: 'estimated-input',
+  })
+  expect(explicit.window).toMatchObject({
+    configuredBytes: 48 * 1024,
+    budgetBytes: 48 * 1024,
+    budgetSource: 'explicit',
+  })
+})
+
 it('requires a valid byte limit and a literal opt-in to expand the default', async () => {
   const select = boundedHistory()
   for (const options of [

@@ -1,6 +1,15 @@
 import { Buffer } from 'node:buffer'
-import { historyByteBudget, DEFAULT_HISTORY_BYTES, planHistoryCheckpoint } from '@ih-neo/history-context'
-import { prepareHistorySummary, prepareIncrementalHistorySummary } from '@ih-neo/history-summary'
+import {
+  DEFAULT_COMPACTION_SETTINGS,
+  compactionThreshold,
+  prepareCompaction,
+  prepareHistorySummary,
+  prepareIncrementalHistorySummary,
+  shouldCompact,
+  summaryInstructions,
+  turnBoundary,
+} from '@ih-neo/compaction'
+import { historyByteBudget, DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { createHash } from 'node:crypto'
 
 const bytes = (value) => ({ unit: 'bytes', value })
@@ -11,9 +20,6 @@ const messageCost = (t) => Buffer.byteLength(JSON.stringify(t.messages))
 const envelopeBytes = 256
 const exchangeBytes = (id, turn) =>
   Buffer.byteLength(JSON.stringify({ ...turn, sourceSessionId: turn.sourceSessionId ?? id })) + 1
-import { automaticSummaryPrompt, summaryInstructions } from './prompts.mjs'
-export { automaticSummaryPrompt }
-
 export function routeProof(client) {
   const b = client?.binding
   if (!b?.fingerprint || !client.protocol || !b.model) return
@@ -90,6 +96,7 @@ export function automaticPlan({
   prior,
   historyBytes,
   maxRequestBytes,
+  settings = DEFAULT_COMPACTION_SETTINGS,
 }) {
   if (!reading || !turns.length) return { kind: 'skip', reason: 'no-confirmed-step' }
   const last = turns.at(-1)
@@ -101,54 +108,74 @@ export function automaticPlan({
   )
     return { kind: 'skip', reason: 'no-confirmed-step' }
   const configuredBytes = historyByteBudget(reading.historyBudget?.configuredBytes ?? historyBytes)
-  // An expanded foreground window protects more original turns, but grants no extra summary capacity.
-  const retentionBytes = Math.max(configuredBytes, reading.historyBudget?.budgetBytes ?? 0)
   const outputBytes = summaryOutputLimit(configuredBytes)
   if (!outputBytes) return { kind: 'skip', reason: 'summary-will-not-fit' }
   if ((prior?.key ?? null) !== (reading.historyBudget?.summaryKey ?? null))
     return { kind: 'skip', reason: 'selection-changed' }
   const actual = reading.inputMeter?.comparison?.reported
   const capacity = reading.capacity
+  const threshold =
+    n(capacity) && capacity > 0 ? Math.max(0, compactionThreshold(capacity, settings)) : undefined
   const provider =
     n(actual) && n(capacity) && capacity > 0 && reading.inputMeter?.attempts === 1
-      ? { input: tokens(actual), threshold: tokens(Math.ceil(capacity * 0.85)) }
+      ? {
+          input: tokens(actual),
+          threshold: tokens(threshold),
+          active: shouldCompact(actual, capacity, settings),
+        }
       : undefined
   const displaced = reading.historyBudget?.displaced
-  if (!displaced && (!provider || provider.input.value < provider.threshold.value))
+  const localHistory = !!displaced
+  if (!provider?.active && !localHistory)
     return { kind: 'skip', reason: 'no-pressure-evidence' }
-  // A single JSON array costs one byte plus each turn's contribution including a separator.
-  const completed = turns.map((turn) => ({
-    turn,
-    recentCost: bytes(messageCost(turn) - 1),
-    summaryInputCost: bytes(exchangeBytes(id, turn)),
-  }))
-  const previous = prior ? { sessionId: id, sessionBirth: birth, through: prior.source.through } : undefined
-  const pressure = {
-    ...(provider && { provider }),
-    ...(displaced && { localHistory: { sessionId: id, sessionBirth: birth, displaced } }),
+
+  // Compaction keeps a fixed recent suffix and folds the older completed prefix into one
+  // checkpoint. A previous checkpoint re-summarizes only the turns kept after its cut.
+  const priorCount = prior?.source?.turnCount ?? 0
+  if (prior && (!n(priorCount) || priorCount > turns.length))
+    return { kind: 'skip', reason: 'selection-changed' }
+  if (prior && priorCount === turns.length)
+    return { kind: 'skip', reason: 'no-eligible-prefix' }
+  const previous = prior
+    ? { summary: prior.text, firstKept: turnBoundary(turns[priorCount]) }
+    : undefined
+  // An explicit history budget can be far smaller than the default token retention.
+  // Keep the newer suffix proportional to that configured window so a compaction can
+  // still fold something; the default window keeps the package's fixed token retention.
+  const keepRecentTokens =
+    configuredBytes >= DEFAULT_HISTORY_BYTES
+      ? settings.keepRecentTokens
+      : Math.min(settings.keepRecentTokens, Math.max(1, Math.floor(configuredBytes / 8)))
+  let preparation
+  try {
+    preparation = prepareCompaction({
+      completed: turns,
+      settings: { ...settings, keepRecentTokens },
+      ...(previous && { previous }),
+    })
+  } catch {
+    return { kind: 'skip', reason: 'invalid-completed-history' }
   }
-  const firstUncovered = prior?.source.turnCount ?? 0
-  const { availableSummaryInput, requireKnownCapacity } = batchBudget(
+  if (!preparation) return { kind: 'skip', reason: 'no-eligible-prefix' }
+  const from = prior ? priorCount : 0
+  const to = preparation.firstKeptIndex
+  if (to <= from) return { kind: 'skip', reason: 'no-eligible-prefix' }
+  const { requireKnownCapacity } = batchBudget(
     { historyBytes: configuredBytes, maxRequestBytes },
     prior,
-    completed[firstUncovered]?.summaryInputCost.value ?? 0,
+    exchangeBytes(id, turns[from]),
   )
-  const plan = planHistoryCheckpoint({
-    sessionId: id,
-    sessionBirth: birth,
-    completed,
-    previous,
-    keepRecent: bytes(Math.ceil(retentionBytes / 2) - 1),
-    availableSummaryInput,
-    pressure,
-  })
-  if (plan.kind !== 'plan') return { kind: 'skip', reason: plan.reason }
-  const from = plan.summarize.fromIndex,
-    to = plan.summarize.toIndexExclusive,
-    covered = [1]
-  for (let i = from; i < to; i++) covered.push(covered.at(-1) + completed[i].recentCost.value)
+  const covered = [1]
+  for (let i = from; i < to; i++) covered.push(covered.at(-1) + messageCost(turns[i]) - 1)
   if (covered.at(-1) <= outputBytes + envelopeBytes)
     return { kind: 'skip', reason: 'insufficient-history-savings' }
+  const pressure = { provider: !!provider?.active, localHistory }
+  const keptTurn = turns[to]
+  const retainedFrom = {
+    sourceSessionId: keptTurn.sourceSessionId ?? id,
+    inputId: keptTurn.inputId,
+    end: keptTurn.end,
+  }
   const at = (length) => {
     const lastIncluded = turns[from + length - 1]
     const through = {
@@ -166,8 +193,8 @@ export function automaticPlan({
       outputBytes,
       worthwhile: covered[length] > outputBytes + envelopeBytes,
       requireKnownCapacity,
-      pressure: { provider: plan.pressure.provider, localHistory: plan.pressure.localHistory },
-      retainedFrom: { ...plan.retained.first },
+      pressure,
+      retainedFrom,
       evidence: {
         turn: { inputId: last.inputId, admitted: last.admitted, start: last.start, end: last.end },
         input: {

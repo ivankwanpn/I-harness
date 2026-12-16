@@ -25,6 +25,7 @@ Neo 在同一個倉庫開發各套件。每個 `packages/*` 目錄都有自己�
 | [commit-log-journal](../packages/commit-log-journal/README.md) | 將既有 commit-log 的讀取與寫入介面接到會話引擎 |
 | [git-workspace](../packages/git-workspace/README.md) | Git 快照、提案與交付 |
 | [history-context](../packages/history-context/README.md) | 上下文選取、歷史找回與[已保存工具結果的分頁和搜尋](./recorded-outputs.md) |
+| [compaction](../packages/compaction/README.md) | 判斷何時壓縮已完成歷史、保留近期回合，準備並核對可重用的模型摘要紀錄 |
 | [ih-text-model](../packages/ih-text-model/README.md) | 在 IH 協定 client 與 Neo 模型輸入之間轉換 |
 | [workspace-tools](../packages/workspace-tools/README.md) | 工作區檔案讀取與搜尋 |
 | [proposal-verifier](../packages/proposal-verifier/README.md) | 在 Linux 或 WSL2 隔離提交內的測試、Node 指令與 sh 命令，核對環境、程序和輸出收據 |
@@ -59,16 +60,15 @@ pnpm neo typecheck --workspace . --session example --tsconfig tsconfig.json --js
 
 ## 已獨立驗收的協議與會話套件
 
-下列四個套件有可直接安裝的 ESM、公開型別和 48 個新測試。MCP 和 LSP 現由「工具 → 本機服務」及 CLI 接入。子會話與歷史摘要已接到桌面的同名面板及 CLI 的 `model-work`。呼叫者選定模型，主機在派送前持久保存工作身分、資料範圍和路由。主會話可以繼續對話。[子會話與歷史摘要](desktop.md#子會話與歷史摘要)`c30595aa` 是先前 20 個已接入套件的驗收基線。[本機服務](desktop.md#本機服務)
+下列套件有可直接安裝的 ESM、公開型別和獨立測試。MCP 和 LSP 現由「工具 → 本機服務」及 CLI 接入。子會話與歷史摘要已接到桌面的同名面板及 CLI 的 `model-work`。呼叫者選定模型，主機在派送前持久保存工作身分、資料範圍和路由。主會話可以繼續對話。[子會話與歷史摘要](desktop.md#子會話與歷史摘要)`c30595aa` 是先前 20 個已接入套件的驗收基線。[本機服務](desktop.md#本機服務)
 
 | 套件 | 公開能力 | 主機負責 |
 |---|---|---|
 | [mcp-client](../packages/mcp-client/README.md) | MCP 服務發現、工具、資源分頁及 Streamable HTTP。遺失已派送的呼叫回覆會標示結果未知 | 選擇服務、傳輸、憑證、工具授權及關閉 |
 | [language-service](../packages/language-service/README.md) | 初始化 LSP、版本化文件、定義、診斷、引用與呼叫階層 | 選擇受信任程序、授權實體路徑、接回編輯器 |
 | [delegated-sessions](../packages/delegated-sessions/README.md) | 父會話下的唯讀任務、相同請求重送、單一子任務停止、等候資源釋放與事件重播 | 執行前持久保留任務身分、限制檔案範圍、執行模型及記錄費用 |
-| [history-summary](../packages/history-summary/README.md) | 從已完成回合建立可核對的摘要來源、保留完整工具交換、驗證快取及條件發布 | 選擇摘要模型、核准費用、原子寫入與決定何時使用摘要 |
 
-四個套件的案例與測試資料依各自的 Neo 公開介面編寫。獨立安裝驗收從每個套件自己的相依圖裝入本機 tarball，再以倉庫外的 Node 消費端執行及檢查宣告。[公開入口範例](../audit/standalone-consumer.mjs) · [獨立安裝程式](../audit/probe-independent-packages.mjs) · [24 個正式套件收據及來源檢查](evidence/protocol-packages-2026-12-04.json)
+這些套件的案例與測試資料依各自的 Neo 公開介面編寫。獨立安裝驗收從每個套件自己的相依圖裝入本機 tarball，再以倉庫外的 Node 消費端執行及檢查宣告。[公開入口範例](../audit/standalone-consumer.mjs) · [獨立安裝程式](../audit/probe-independent-packages.mjs) · [24 個正式套件收據及來源檢查](evidence/protocol-packages-2026-12-04.json)
 
 ## 如何掛載
 

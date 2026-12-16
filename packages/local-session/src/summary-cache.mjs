@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { prepareHistorySummary } from '@ih-neo/history-summary'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import { featureJournal } from './feature-journal.mjs'
 import { localFailure, withResource } from './resource.mjs'
 

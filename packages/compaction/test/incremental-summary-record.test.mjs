@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect, test, vi } from 'vitest'
-import { prepareHistorySummary, prepareIncrementalHistorySummary } from '@ih-neo/history-summary'
+import { prepareHistorySummary, prepareIncrementalHistorySummary } from '@ih-neo/compaction'
 
 const draft = (text) => ({ complete: true, text })
 const reopen = (value) => JSON.parse(JSON.stringify(value))
@@ -345,7 +345,7 @@ test('restores, rebinds and continues an incremental checkpoint in a cold Node p
   const child = `
     import assert from 'node:assert/strict'
     import { readFileSync } from 'node:fs'
-    import { prepareHistorySummary, prepareIncrementalHistorySummary, rebindHistoricalSummary } from '@ih-neo/history-summary'
+    import { prepareHistorySummary, prepareIncrementalHistorySummary, rebindHistoricalSummary } from '@ih-neo/compaction'
     const { saved, target, recipeId } = JSON.parse(readFileSync(0, 'utf8'))
     const options = { ...target, recipeId: saved.recipeId, maxSummaryBytes: saved.maxSummaryBytes }
     const restored = prepareHistorySummary(options)

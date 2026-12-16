@@ -389,8 +389,8 @@ describe.skipIf(!runtime)('automatic checkpoint recovery with the native commit 
       expect(hits).toEqual(['reserved before handoff'])
       expect(intent).toMatchObject({
         dispatchClaimed: false,
-        through: { inputId: 'history-0' },
-        evidence: { input: { ceiling: knownWindow }, source: { turnCount: 1 } },
+        through: { inputId: 'history-9' },
+        evidence: { input: { ceiling: knownWindow }, source: { turnCount: 10 } },
         budget: { historyBytes: 4096, outputBytes: 1024 },
       })
       expect(intent.budget.maxRequestBytes).toBeUndefined()

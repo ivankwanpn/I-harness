@@ -1,8 +1,8 @@
 {
-  "name": "@ih-neo/history-summary",
+  "name": "@ih-neo/compaction",
   "version": "0.1.0-dev.0",
   "private": true,
-  "description": "Capture and optionally summarize an exact prefix of completed conversation history.",
+  "description": "Decide when completed conversation history should be compacted, project checkpoints, and prepare verified model-assisted summaries.",
   "type": "module",
   "engines": {
     "node": ">=24"
@@ -26,6 +26,9 @@
     "build": "tsc -p tsconfig.build.json",
     "prepack": "npm run build",
     "test": "vitest run test"
+  },
+  "dependencies": {
+    "@ih-neo/contracts": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "24.13.3",

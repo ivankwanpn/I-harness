@@ -41,49 +41,6 @@ Completed schema-1 symbol reference pages decode to `kind: 'references'` with th
 
 Read selections use absolute UTF-8 byte positions inside the recorded result. Search and reference excerpts select a captured preview by `index`. Search previews report `offset: null`, while reference previews report `previewOffset`. Excerpts default to a 2048-byte budget capped at 8192 bytes, with truncation at Unicode scalar boundaries.
 
-## 背景摘要切點
-
-從公開入口呼叫純函式 `planHistoryCheckpoint`。傳入目前 session，以及從會話開頭起按對話順序排列的完整 `CompletedTurn` 和各回合的價格。Fork 繼承的回合沿用自己的 `sourceSessionId` 和原 revision，本機回合預設使用目前的 `sessionId`。若 session ID 可以重用，請同時傳入穩定的 `sessionBirth`。
-
-```js
-import { planHistoryCheckpoint } from '@ih-neo/history-context'
-
-const plan = planHistoryCheckpoint({
-  sessionId,
-  sessionBirth,
-  completed: completedTurns.map((turn, index) => ({
-    turn,
-    recentCost: { unit: 'bytes', value: rawHistoryBytes[index] },
-    summaryInputCost: { unit: 'tokens', value: transcriptTokens[index] },
-  })),
-  previous: lastSummary?.source,
-  keepRecent: { unit: 'bytes', value: 8_192 },
-  availableSummaryInput: { unit: 'tokens', value: 12_000 },
-  pressure: {
-    provider: {
-      input: { unit: 'tokens', value: comparableInputTokens },
-      threshold: { unit: 'tokens', value: backgroundThresholdTokens },
-    },
-    // localHistory: { sessionId, sessionBirth, displaced: { sourceSessionId, inputId, end } },
-  },
-})
-
-if (plan.kind === 'plan') {
-  const { fromIndex, toIndexExclusive, through } = plan.summarize
-  const delta = completedTurns.slice(fromIndex, toIndexExclusive)
-  // delta 交給摘要器接續上一次摘要，through 是本批的包含式結束錨點。
-}
-```
-
-- `previous.through` 由 `sourceSessionId`、`inputId` 和 `end` 精確定位。只傳已驗證有效的摘要來源。若提供的 session、session birth 或切點對不上，會回傳 `invalid-previous-through`，由呼叫者決定如何處理。既有摘要覆蓋的前綴不會再被選為本批輸入。
-- `keepRecent` 是保留量下限。從最新完整回合往回保留，直到達到下限或用完尚未摘要的回合。即使下限為零，或最新回合獨自就超過下限，也會保留整個最新回合。沒剩可摘要的舊回合時回傳 `no-eligible-prefix`。正在進行的回合應留在這份輸入之外。
-- `provider` 和 `localHistory` 可個別省略。Provider 訊號以目前路由可比較的 input tokens 達到明示的背景門檻為準。Local 訊號需要相同的 session 和 session birth，以及同一份歷史快照中被本機 history budget 省略或縮減的回合錨點，且該回合必須落在尚未摘要、也未受近期保護的範圍。兩者都缺乏正面證據時回傳 `no-pressure-evidence`。本機擠出只表示本機預算有壓力。
-- `availableSummaryInput` 是扣除舊摘要、固定提示、框架及其他必要預留後，可以用於新回合的容量。每組價格必須與對應容量同單位，且所有量值必須是非負安全整數。混用單位、負值或非整數會丟出 `RangeError`。價格由呼叫者提供，應能在各自的預算內相加。
-- `summarize` 從上次 `through` 之後取預算容許的最長完整前綴。索引為左閉右開，`first` 和 `through` 都是包含式錨點。`retained` 是本次切點後的全部原始回合，`protectedRecent` 是其中依近期保留量保護的尾段。若第一個舊回合單獨也超過可用輸入，回傳 `exchange-exceeds-summary-input` 和該回合的錨點、價格及容量。若已有可用批次，且下一個被擋住的舊回合單獨也超量，plan 會附上 `nextOversized`。
-- Planner 以一趟掃描核對回合順序、邊界與工具配對，再向後找保護尾段、向前找可負擔的前綴。回傳範圍和錨點，不重排、不複製訊息。主機負責 opt-in、精確 wire 計量、CAS、工作調度、避免重複付費，以及依實際路由組裝可重用快取的請求。
-
-此設計採用 OpenCode `e065beb` 的背景壓力門檻與既有摘要錨點、Pi `582e60b` 的近期保留量和增量摘要、以及 DSH `da0d984` 的連續穩定區間與工具配對原則。連續的切點讓主機能按原順序重建請求前綴。實際快取重用取決於路由和請求內容。
-
 ## 進行中回合的工具歷史
 
 每個活躍輸入建立一次 `openActiveTurnWindow(owner)`，沿用分頁工具的 `ResultOwner`。每步傳入從正規歷史取得的當前原生回合，以及既有模型請求使用的 `step` revision。

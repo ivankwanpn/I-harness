@@ -50,15 +50,6 @@ export type {
   RecordedTurnEvidenceScope,
 } from './recorded-turn-evidence.ts'
 export { recallTools } from './recall.ts'
-export { planHistoryCheckpoint } from './checkpoint.ts'
-export type {
-  HistoryCheckpointAnchor,
-  HistoryCheckpointInput,
-  HistoryCheckpointResult,
-  HistoryCheckpointSession,
-  HistoryCheckpointSize,
-  HistoryCheckpointUnit,
-} from './checkpoint.ts'
 export { decodeRecordedSource, recordedExcerpt } from './recorded-source.ts'
 export type {
   RecordedExcerpt,

@@ -1,97 +1,130 @@
-import { it, expect } from 'vitest'
+import { expect, it } from 'vitest'
+import { DEFAULT_COMPACTION_SETTINGS } from '@ih-neo/compaction'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
+import { prepareHistorySummary } from '@ih-neo/compaction'
 import { automaticPlan, fitAutomaticPacket } from '../src/auto-summary-plan.mjs'
 
 const historySize = (turns) => Buffer.byteLength(JSON.stringify(turns.flatMap((t) => t.messages)))
+const birth = 'a'.repeat(64)
 
-function checkpoint(count = 12) {
-  const turns = Array.from({ length: count + 1 }, (_, i) => ({
-    inputId: 'turn-' + i,
-    admitted: 3 * i + 1,
-    start: 3 * i + 2,
-    end: 3 * i + 3,
-    revisions: [3 * i + 1, 3 * i + 3],
+function turn(index, answerChars = 3600) {
+  const admitted = index * 10 + 1
+  const start = admitted + 1
+  const end = start + 1
+  return {
+    inputId: 'turn-' + index,
+    admitted,
+    start,
+    end,
+    revisions: [admitted, end],
     messages: [
-      { role: 'user', content: 'Inspect ' + i },
-      { role: 'assistant', content: i === count ? 'Done' : '答'.repeat(4500) },
+      { role: 'user', content: 'Inspect ' + index },
+      { role: 'assistant', content: 'answer ' + index + ' ' + 'a'.repeat(answerChars) },
     ],
-  }))
-  const last = turns.at(-1)
-  const plan = (historyBudget, reported = 850) =>
-    automaticPlan({
-      id: 'fixture',
-      birth: 'a'.repeat(64),
-      selection: { model: 'wide' },
-      turns,
-      reading: {
-        inputId: last.inputId,
-        start: last.start,
-        step: last.start,
-        status: 'completed',
-        inputMeter: { attempts: 1, comparison: { reported } },
-        capacity: 1000,
-        historyBudget,
-      },
-    })
-  return { turns, plan }
+  }
 }
 
-it('protects half of the full history dispatched at 85% without increasing summary output', () => {
-  const { turns, plan } = checkpoint()
-  const budgetBytes = 164386
-  turns[0].messages[1].content += 'x'.repeat(budgetBytes - historySize(turns.slice(0, -1)))
-  const full = {
-    budgetSource: 'default',
-    configuredBytes: DEFAULT_HISTORY_BYTES,
-    budgetBytes,
-    selectedBytes: budgetBytes,
-    fullBytes: budgetBytes,
-    source: 'full',
-  }
-  expect(plan(full, 849)).toEqual({ kind: 'skip', reason: 'no-pressure-evidence' })
-  const result = plan(full)
+function automatic(turns, reading = {}, extra = {}) {
+  const last = turns.at(-1)
+  return automaticPlan({
+    id: 'fixture',
+    birth,
+    selection: { model: 'wide' },
+    turns,
+    settings: { ...DEFAULT_COMPACTION_SETTINGS, reserveTokens: 500, keepRecentTokens: 2000 },
+    reading: {
+      inputId: last.inputId,
+      start: last.start,
+      step: last.start,
+      status: 'completed',
+      inputMeter: { attempts: 1, comparison: { reported: 9501 } },
+      capacity: 10_000,
+      ...reading,
+    },
+    ...extra,
+  })
+}
+
+it('triggers provider compaction at the reserved threshold and keeps a fixed recent suffix', () => {
+  const turns = Array.from({ length: 16 }, (_, i) => turn(i))
+  expect(automatic(turns, { inputMeter: { attempts: 1, comparison: { reported: 9500 } } })).toEqual({
+    kind: 'skip',
+    reason: 'no-pressure-evidence',
+  })
+  const result = automatic(turns)
   expect(result).toMatchObject({
     kind: 'plan',
-    pressure: { provider: true, localHistory: false },
+    length: 13,
     outputBytes: DEFAULT_HISTORY_BYTES / 4,
+    pressure: { provider: true, localHistory: false },
+    retainedFrom: { sourceSessionId: 'fixture', inputId: turns[13].inputId, end: turns[13].end },
+    through: { sourceSessionId: 'fixture', inputId: turns[12].inputId, end: turns[12].end },
+    worthwhile: true,
   })
-  expect(historySize(turns.slice(result.length))).toBeGreaterThanOrEqual(82193)
-  expect(historySize(turns.slice(result.length + 1))).toBeLessThan(82193)
-  expect(result.length).toBeLessThan(plan(undefined).length)
+  expect(result.prepared.source.turnCount).toBe(13)
+  expect(result.evidence.source.turnCount).toBe(13)
 })
 
-it('prices the retained suffix as one JSON array and rounds an odd window up to a whole turn', () => {
-  const { turns, plan } = checkpoint()
-  const suffixBytes = historySize(turns.slice(-6))
-  const window = {
-    budgetSource: 'default',
-    configuredBytes: DEFAULT_HISTORY_BYTES,
-    budgetBytes: suffixBytes * 2,
-    selectedBytes: suffixBytes + 1000,
-    fullBytes: historySize(turns.slice(0, -1)),
-    displaced: { sourceSessionId: 'fixture', inputId: turns[0].inputId, end: turns[0].end },
-  }
-  expect(plan(window, 0)).toMatchObject({ kind: 'plan', length: turns.length - 6 })
-  expect(plan({ ...window, budgetBytes: window.budgetBytes + 1 }, 0)).toMatchObject({
+it('treats a locally displaced history as pressure and cuts by token budget rather than bytes', () => {
+  const turns = Array.from({ length: 16 }, (_, i) => turn(i))
+  const displaced = { sourceSessionId: 'fixture', inputId: turns[0].inputId, end: turns[0].end }
+  const result = automatic(
+    turns,
+    {
+      inputMeter: { attempts: 1, comparison: { reported: 0 } },
+      historyBudget: { displaced },
+    },
+  )
+  expect(result).toMatchObject({
     kind: 'plan',
-    length: turns.length - 7,
+    length: 13,
     pressure: { provider: false, localHistory: true },
   })
+  expect(historySize(turns.slice(result.length))).toBeLessThan(historySize(turns))
 })
 
-it('keeps the original chargeable batch and capacity checks when the history window expands', () => {
-  const { turns, plan } = checkpoint(24)
-  const expanded = { configuredBytes: DEFAULT_HISTORY_BYTES, budgetBytes: 164386 }
-  const normal = plan(undefined)
-  expect(normal.kind).toBe('plan')
-  expect(plan(expanded)).toMatchObject({
-    kind: 'plan',
-    length: normal.length,
-    requireKnownCapacity: false,
-    outputBytes: DEFAULT_HISTORY_BYTES / 4,
+it('folds only the turns kept after a previous checkpoint and advances its cut', async () => {
+  const turns = Array.from({ length: 18 }, (_, i) => turn(i))
+  const through = {
+    sourceSessionId: 'fixture',
+    inputId: turns[3].inputId,
+    end: turns[3].end,
+  }
+  const prepared = prepareHistorySummary({
+    sessionId: 'fixture',
+    sessionBirth: birth,
+    completed: turns,
+    through,
+    recipeId: 'fixture',
   })
-  turns[0].messages[1].content = 'x'.repeat(DEFAULT_HISTORY_BYTES + 1)
-  expect(plan(expanded)).toMatchObject({ kind: 'plan', length: 1, requireKnownCapacity: true })
+  const prior = (await prepared.generate({ summarize: () => ({ complete: true, text: 'Prior summary.' }) }))
+    .summary
+  const result = automatic(
+    turns,
+    { historyBudget: { summaryKey: prior.key } },
+    { prior },
+  )
+  expect(result).toMatchObject({
+    kind: 'plan',
+    length: 11,
+    through: { sourceSessionId: 'fixture', inputId: turns[14].inputId, end: turns[14].end },
+  })
+  expect(result.prepared.source.turnCount).toBe(15)
+  expect(result.prepared.key).not.toBe(prior.key)
+  expect(automatic(turns.slice(0, 4), { historyBudget: { summaryKey: prior.key } }, { prior })).toEqual({
+    kind: 'skip',
+    reason: 'no-eligible-prefix',
+  })
+})
+
+it('keeps the capacity check for a large first exchange under the configured byte budget', () => {
+  const turns = Array.from({ length: 6 }, (_, i) => turn(i))
+  turns[0].messages[1].content = 'x'.repeat(DEFAULT_HISTORY_BYTES + 1024)
+  const result = automatic(turns)
+  expect(result).toMatchObject({ kind: 'plan', requireKnownCapacity: true })
+  expect(result.outputBytes).toBe(DEFAULT_HISTORY_BYTES / 4)
+  const limited = automatic(turns, {}, { maxRequestBytes: 256 * 1024 })
+  expect(limited).toMatchObject({ kind: 'plan', requireKnownCapacity: false })
 })
 
 function batch(n) {

@@ -68,7 +68,7 @@ const localPackage = (name) => import(pathToFileURL(local.resolve('@ih-neo/' + n
  * module tree stay on that revision, while the candidate uses the worktree. */
 async function releasedSelector(root, baseline) {
   const dir = await fs.mkdtemp(path.join(root, 'released-selector-'))
-  const names = ['contracts', 'history-summary', 'history-context']
+  const names = ['contracts', 'compaction', 'history-summary', 'history-context']
   const host = 'packages/local-session/src/summary-window.mjs'
   const opts = { cwd: fileURLToPath(new URL('../', import.meta.url)), windowsHide: true }
   const exec = promisify(execFile)
@@ -721,7 +721,7 @@ async function fixture(root, storage, released) {
   const birth = records[0].digest
   const facts = readTextJournal({ open: true, sessionId, header: () => header, records: () => records })
   const completed = completedTextTurns(facts)
-  const { prepareHistorySummary } = await localPackage('history-summary')
+  const { prepareHistorySummary } = await localPackage('compaction')
   const { inputId, end } = completed[1]
   const summary = (
     await prepareHistorySummary({

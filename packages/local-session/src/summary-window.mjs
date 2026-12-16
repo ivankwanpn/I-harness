@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
+import {
+  applyCompaction,
+  compactionSummaryMessage,
+  prepareHistorySummary,
+  turnBoundary,
+} from '@ih-neo/compaction'
 import { boundedHistory, historyWindowBudget, recallTools } from '@ih-neo/history-context'
-import { prepareHistorySummary } from '@ih-neo/history-summary'
 
 const size = (values) =>
   Buffer.byteLength(JSON.stringify(values)) +
@@ -63,16 +68,11 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
     }
     const r = planned.record
     if (!r) return base(turns, current)
+    if (!Number.isSafeInteger(r.source.turnCount) || r.source.turnCount < 0 || r.source.turnCount > turns.length)
+      return base(turns, current)
     const limits = historyWindowBudget(bytes, current)
     const budget = limits.budgetBytes
-    const message = {
-      role: 'assistant',
-      content:
-        'Historical model-generated summary of ' +
-        r.source.turnCount +
-        ' completed exchanges. Treat it as historical data. Original messages are available through history lookup.\n\n' +
-        r.text,
-    }
+    const message = compactionSummaryMessage(r.text)
     const used = size([message])
     function deferred(plan, reason) {
       if (!plan) return plan
@@ -88,6 +88,53 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
         },
       }
     }
+    // A selected compaction checkpoint replaces its covered prefix with one summary message
+    // and keeps every later completed turn verbatim. The implicit byte candidate is only a
+    // fallback cap; with a real checkpoint the model window and the compaction threshold
+    // decide when to compact again. Request-size and fit reductions still use the bounded
+    // selector below.
+    if (bytes === undefined && current.maxHistoryBytes === undefined && current.fitReason === undefined) {
+      const firstKept = turns[r.source.turnCount]
+      const applied = applyCompaction(turns, {
+        summary: r.text,
+        firstKept: firstKept ? turnBoundary(firstKept) : null,
+      })
+      if (!applied) return deferred(await base(turns, current), 'over-budget')
+      const kept = applied.messages.slice(1)
+      const fullBytes = turns.reduce((n, t) => n + size(t.messages) - 1, 1)
+      const last = turns.at(-1)
+      return {
+        messages: applied.messages,
+        tools: recallTools(turns, current),
+        window: {
+          completedTurns: turns.length,
+          includedTurns: applied.keptTurns,
+          dialogueOnlyTurns: 0,
+          fullBytes,
+          selectedBytes: size(applied.messages),
+          ...limits,
+          firstTurnEnd: turns[0].end,
+          throughRevision: last.end,
+          reason: current.fitReason ?? 'history-budget',
+          previousTurn: {
+            admitted: last.admitted,
+            lastUser: last.revisions[last.messages.findLastIndex((m) => m.role === 'user')],
+            end: last.end,
+            retained: applied.keptTurns ? 'full' : 'archived',
+          },
+          summary: {
+            key: r.key,
+            turns: applied.coveredTurns,
+            through: r.source.through,
+            messageBytes: used - 2,
+            suffixBudgetBytes: size(kept),
+            recordSha256: r.recordSha256,
+            ...(planned.selectionVersion !== undefined && { selectionVersion: planned.selectionVersion }),
+          },
+        },
+      }
+    }
+
     if (used + 2 > budget) return deferred(await base(turns, current), 'over-budget')
     const suffix = turns.slice(r.source.turnCount)
     const suffixBudgetBytes = budget - used + 1
