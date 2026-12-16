@@ -44,7 +44,7 @@ const lookup = {
 
 `effect` 和 `timeoutMs` 由註冊套件提供。期限屆滿時，不論效果是讀取、寫入、執行或未分類，主機都回傳一般的工具結果：`errorCode` 為 `TOOL_TIMEOUT`，內容帶 `status: 'timed-out'`、期限與 `cleanup: 'unconfirmed'`。模型收到後可先核對副作用再決定下一步，回合與同批後續工具照常進行；這與 DSH、ZCode、Pi、Codex 一致，逾時不再要求操作者確認或結束回合。producer 收到的取消訊號只是請求停止，之後才到的結果不會改寫原收據。使用者按停止時，未逾時的非唯讀呼叫回報 `TOOL_CANCELLED`，回合照原方式停止。只有工具明確回報結果不確定（例如 MCP 已派送但斷線，或寫入工具在異常中拋出）時，才記錄 `*_OUTCOME_UNKNOWN` 並保留操作者核對。
 
-桌面的 `run_local_command` 自行管理程序樹：逾時或停止時以 Windows `taskkill /F /T` 或 POSIX process group 終止整個程序樹，回報 `TOOL_TIMEOUT` 或 `TOOL_CANCELLED` 及部分輸出；無法確認清理時在結果標明 `cleanup: 'unconfirmed'` 與提醒，仍讓模型繼續處理，不進入操作者確認卡。
+桌面的 `run_local_command` 自行管理程序樹：前景等待期滿時（預設 120 秒，最長 600 秒）不像其他工具那樣終止指令，而是比照 DSH 的 `promoteOnTimeout` 保留為背景工作，回傳 `status: 'running'`、`jobId` 與目前的部分輸出；模型用 `check_local_command` 查看狀態、分頁讀取 stdout/stderr，或用 `stop_local_command` 終止。`run_in_background: true` 可立即從背景開始。背景工作只隸屬原會話與目前桌面主機，關閉視窗時終止，重開後不可查。使用者按停止仍會以前景取消處理：終止程序樹（Windows `taskkill /F /T`、POSIX process group）並回報 `TOOL_CANCELLED`；無法確認清理時在結果標明 `cleanup: 'unconfirmed'` 與提醒。這些結果都讓模型繼續處理，不進入操作者確認卡。
 
 桌面恢復卡可打開原請求和已保存的診斷，並顯示呼叫 ID。當原請求帶有可顯示的目標或基準版本，卡片會一併列出。缺失的資料不會用目前檔案補寫。即使檔案內容已改變，也須另行核對是哪次操作造成。遲來的 producer 回覆不會改寫原收據或解除等待。
 
@@ -57,7 +57,7 @@ const lookup = {
 - [Pi 的 bash.ts](https://github.com/earendil-works/pi/blob/105d49e20c246d5d04ffd3ab823a35e3fe00a9eb/packages/coding-agent/src/core/tools/bash.ts) 逾時時終止程序樹，回傳含部分輸出的「Command timed out after N seconds」工具錯誤；[Codex 的 oneshot](https://github.com/openai/codex/blob/v0.172.0/codex-rs/core/src/unified_exec/oneshot.rs) 逾時終止 process 並回傳輸出，`exec_command` 另以 `yield_time_ms` 保留背景程序供續查。
 - [OpenCode 的 shell 生命週期](https://github.com/anomalyco/opencode/blob/fcafe023c487f63ea67985cdec09f52f4f766859/packages/core/src/tool/plugin/shell.ts) 同樣由管理程序的一方回報真正的終止結果。
 
-DSH 的 bash 會在到期時把命令留在背景，Codex 的 unified_exec 也能繼續輪詢同一個 process；Neo 目前的 `run_local_command` 會停止整個程序樹並回傳逾時結果，尚未自動轉入背景工作。
+Neo 的 `run_local_command` 已比照 DSH 把到期命令留在背景，並提供查詢與停止工具。與 DSH/Codex 的差異：背景工作在目前桌面主機的記憶體中，不寫入會話日誌，主機關閉即終止，重開後不可續查；輸出只保留每個串流的前 64 KiB，沒有額外 spill 檔。
 
 定義查詢的期限不涵蓋服務啟動、檔案同步或模型串流。JavaScript 計時器也無法在同一執行緒被同步程式長時間佔用時準時觸發。本功能不會重新執行舊 IH 工具或匯入其測試。
 

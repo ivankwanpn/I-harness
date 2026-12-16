@@ -78,6 +78,8 @@ const names = new Map([
   ['start_project_command', ['執行專案指令', Terminal, 'entry']],
   ['start_project_shell', ['執行隔離指令', Terminal, 'command']],
   ['run_local_command', ['執行本機指令', Terminal, 'command']],
+  ['check_local_command', ['查看本機指令', Terminal]],
+  ['stop_local_command', ['停止本機指令', Terminal]],
   ['start_tests', ['啟動測試', ListChecks]],
   ['start_project_tests', ['執行專案測試', ListChecks]],
   ['start_typecheck', ['檢查型別', CodeXml]],

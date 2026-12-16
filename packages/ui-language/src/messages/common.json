@@ -237,6 +237,8 @@
   "目前使用者可存取的本機檔案": ["当前用户可访问的本机文件","Local files accessible to the current user"],
   "本機指令直接作用於工作區，可使用網路。切換核准模式即可撤回。": ["本机命令直接作用于工作区，可使用网络。切换批准模式即可撤销。","Local commands affect the live workspace and can use the network. Switch approval modes to revoke access."],
   "執行本機指令": ["执行本机命令","Run local command"],
+  "查看本機指令": ["查看本机命令","Check local command"],
+  "停止本機指令": ["停止本机命令","Stop local command"],
   "請在這個視窗重新確認完整存取權。": ["请在此窗口重新确认完整访问权限。","Confirm full access again in this window."],
   "這個會話無法啟用完整存取權。": ["此会话无法启用完整访问权限。","Full access is unavailable in this conversation."],
   "，已按模型容量擴至": ["，已按模型容量扩至",", expanded for this model to"],

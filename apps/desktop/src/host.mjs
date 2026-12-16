@@ -619,8 +619,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         operatorTools: (inputId) => {
           const input = operatorInputs.get(inputId)
           if (!input) return []
-          const tool = policies.localTool(id, actorBirth)
-          return [...(input.workspaceEdits ? workspaceTools : []), ...(tool ? [tool] : [])]
+          return [...(input.workspaceEdits ? workspaceTools : []), ...policies.localTools(id, actorBirth)]
         },
         operatorQuestions: questions,
         notificationHooks: {
@@ -3135,6 +3134,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
     const hintsClosed = fileHints.close()
     const searchClosed = finder.close()
     const deliveryClosed = deliveries.close()
+    const policiesClosed = policies.close()
     closeFilePickers()
     view?.fileReads.abort()
     selectionVersion++
@@ -3162,7 +3162,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       mediaLifetime.abort()
       const errors = results.filter((r) => r.status === 'rejected').map((r) => r.reason)
       try {
-        await Promise.all([hintsClosed, searchClosed, deliveryClosed, servicesClosed])
+        await Promise.all([hintsClosed, searchClosed, deliveryClosed, servicesClosed, policiesClosed])
       } catch (error) {
         errors.push(error)
       }

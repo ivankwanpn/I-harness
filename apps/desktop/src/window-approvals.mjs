@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { bindApprovalRequest, evaluateApproval } from '@ih-neo/approval-policy'
+import { createLocalBackground, LOCAL_COMMAND_ID } from './local-background.mjs'
 
 // These are built-in operations. Additional packages do not receive blanket
 // approval by declaring their tools to be reads. Account management, arbitrary
@@ -20,6 +21,7 @@ const reads = new Set([
   'search_history',
   'read_turn_evidence',
   'read_tool_result',
+  'check_local_command',
   'read_job',
   'list_project_tests',
   'read_command_output',
@@ -39,7 +41,7 @@ const proposalWrites = new Set(['edit_file', 'create_file', 'apply_patch'])
 const verification = new Set(['start_tests', 'verify_tests', 'start_typecheck', 'start_project_tests'])
 function permitted(tool, effect, args, source) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return false
-  if (tool === 'run_local_command') return effect === 'execute'
+  if (tool === 'run_local_command' || tool === 'stop_local_command') return effect === 'execute'
   if (tool === 'edit_workspace_file' || tool === 'create_workspace_file')
     return (
       effect === 'write' && source.workspaceEdits === true && !source.proposalRef && !source.projectSource
@@ -197,14 +199,129 @@ export function windowApprovals({ scope, runner, lifetime }) {
     await audit({ kind: 'host-attested-decision', binding, decision, ...parent })
     ctx.signal.throwIfAborted()
     if (!authorized(ctx.sessionId, source.birth, grant) || Date.now() >= request.expiresAt) return 'deny'
-    if (decision === 'allow' && call.name === 'run_local_command')
+    if (decision === 'allow' && (call.name === 'run_local_command' || call.name === 'stop_local_command'))
       issued.set(original, { grant, args, expiresAt: request.expiresAt })
     return decision
   }
 
-  function localTool(id, birth) {
-    if (!available) return
-    return {
+  const background = createLocalBackground({ lifetime })
+  const canBackground = available && typeof runner?.start === 'function'
+
+  function localTools(id, birth) {
+    if (!available) return []
+    const owner = { sessionId: id, birth }
+
+    async function runInBackgroundCapable(request, args, ctx, validate) {
+      if (lifetime.aborted || ctx.signal.aborted)
+        return {
+          errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
+          content: 'The local command was cancelled before dispatch.',
+        }
+      const controller = new AbortController()
+      const hostAbort = () => controller.abort(lifetime.reason ?? Error('Desktop host closed'))
+      const turnAbort = () => controller.abort(ctx.signal.reason)
+      lifetime.addEventListener('abort', hostAbort, { once: true })
+      ctx.signal.addEventListener('abort', turnAbort, { once: true })
+      const detachTurn = () => ctx.signal.removeEventListener('abort', turnAbort)
+      const detachAll = () => {
+        lifetime.removeEventListener('abort', hostAbort)
+        detachTurn()
+      }
+      let handle
+      try {
+        handle = await runner.start(request, controller.signal, validate)
+      } catch {
+        detachAll()
+        return { errorCode: 'COMMAND_START_FAILED', content: 'Could not start the local shell.' }
+      }
+      handle.done.then(
+        () => lifetime.removeEventListener('abort', hostAbort),
+        () => lifetime.removeEventListener('abort', hostAbort),
+      )
+      const running = (job, timeoutMs) => ({
+        content: JSON.stringify({
+          status: 'running',
+          jobId: job.id,
+          ...(timeoutMs !== undefined && { timeoutMs }),
+          ...handle.partial(),
+          note: 'Command is still running as a background job. Use check_local_command with this jobId to read status or output, and stop_local_command to stop it.',
+        }),
+      })
+      const promote = (timeoutMs) =>
+        background.start({
+          sessionId: owner.sessionId,
+          birth: owner.birth,
+          command: request.command,
+          timeoutMs,
+          handle,
+        })
+      if (args.run_in_background === true) {
+        detachTurn()
+        if (handle.finished()) {
+          const result = await handle.done
+          detachAll()
+          return result
+        }
+        const job = promote(undefined)
+        if (!job) {
+          await handle.stop('stopped')
+          const result = await handle.done.catch(() => undefined)
+          detachAll()
+          return (
+            result ?? {
+              errorCode: 'LOCAL_COMMAND_BACKGROUND_LIMIT',
+              content: 'Too many background local commands are already running.',
+            }
+          )
+        }
+        return running(job)
+      }
+      const timeoutMs = request.timeoutMs ?? 120_000
+      let timer
+      const outcome = await Promise.race([
+        handle.done.then((result) => ({ kind: 'done', result })),
+        new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ kind: 'timeout' }), timeoutMs)
+        }),
+      ])
+      clearTimeout(timer)
+      if (outcome.kind === 'done') {
+        detachAll()
+        return outcome.result
+      }
+      if (handle.finished()) {
+        const result = await handle.done
+        detachAll()
+        return result
+      }
+      if (ctx.signal.aborted || lifetime.aborted) {
+        detachAll()
+        return await handle.done
+      }
+      detachTurn()
+      const job = promote(timeoutMs)
+      if (!job) {
+        // No background slot: stop the process and report a normal timeout result.
+        await handle.stop('timeout', timeoutMs)
+        const result = await handle.done.catch(() => undefined)
+        detachAll()
+        return (
+          result ?? {
+            errorCode: 'TOOL_TIMEOUT',
+            content: JSON.stringify({
+              status: 'timed-out',
+              timeoutMs,
+              stdout: '',
+              stderr: '',
+              truncated: false,
+            }),
+          }
+        )
+      }
+      return running(job, timeoutMs)
+    }
+
+    const run = {
       // Registered only for an interactive input or an owned goal on this
       // writer. Independent of the Git proposal tool grant.
       requiredApprovalPolicy: 'full-access',
@@ -215,7 +332,10 @@ export function windowApprovals({ scope, runner, lifetime }) {
         description:
           'Run a non-interactive ' +
           (runner.shell === 'powershell' ? 'Windows PowerShell' : 'POSIX sh') +
-          ' command as the current OS user in the live workspace. It can change real files and use the network. This is separate from Git proposal snapshots. Use only for the requested task. Prefer proposal tools for proposed edits. Never expose secrets. Do not retry an uncertain result. Output is limited to 64 KiB per stream. When the timeout elapses, the command process tree is stopped and the partial output returns as a timeout tool result so you can inspect it and continue.',
+          ' command as the current OS user in the live workspace. It can change real files and use the network. This is separate from Git proposal snapshots. Use only for the requested task. Prefer proposal tools for proposed edits. Never expose secrets. Never retry an uncertain result. Output is limited to the first 64 KiB of each stream.' +
+          (canBackground
+            ? ' If the foreground wait reaches timeoutMs, the command keeps running as a background job and the result includes a jobId; use check_local_command to read its status and output and stop_local_command to stop it. Set run_in_background to true to start it in the background immediately.'
+            : ' When the timeout elapses, the command process tree is stopped and a timeout result with partial output is returned; the conversation continues.'),
         inputSchema: {
           type: 'object',
           additionalProperties: false,
@@ -226,9 +346,17 @@ export function windowApprovals({ scope, runner, lifetime }) {
               type: 'integer',
               minimum: 1,
               maximum: 600000,
-              description:
-                'Optional timeout in milliseconds. Default 120000, maximum 600000. On timeout the process tree is stopped and a timeout result with partial output is returned; the conversation continues.',
+              description: canBackground
+                ? 'Optional foreground wait in milliseconds before the command is moved to a background job. Default 120000, maximum 600000. Ignored with run_in_background.'
+                : 'Optional timeout in milliseconds. Default 120000, maximum 600000. On timeout the process tree is stopped and a timeout result with partial output is returned; the conversation continues.',
             },
+            ...(canBackground && {
+              run_in_background: {
+                type: 'boolean',
+                description:
+                  'Start the command as a background job and return its jobId immediately. No timeout applies.',
+              },
+            }),
           },
         },
       },
@@ -246,14 +374,156 @@ export function windowApprovals({ scope, runner, lifetime }) {
             errorCode: 'LOCAL_COMMAND_RECEIPT_EXPIRED',
             content: 'The desktop decision expired before launch. No command ran.',
           }
-        const signal = AbortSignal.any([lifetime, ctx.signal])
-        return runner.run(
-          args,
-          signal,
-          () => Date.now() < receipt.expiresAt && authorized(id, birth, receipt.grant),
-        )
+        const validate = () => Date.now() < receipt.expiresAt && authorized(id, birth, receipt.grant)
+        const request = {
+          command: args.command,
+          ...(args.timeoutMs !== undefined && { timeoutMs: args.timeoutMs }),
+        }
+        if (!canBackground) {
+          const signal = AbortSignal.any([lifetime, ctx.signal])
+          return runner.run(request, signal, validate)
+        }
+        return runInBackgroundCapable(request, args, ctx, validate)
       },
     }
+
+    if (!canBackground) return [run]
+
+    const check = {
+      requiredApprovalPolicy: 'full-access',
+      requiresLiveAdmission: false,
+      effect: 'read',
+      definition: {
+        name: 'check_local_command',
+        description:
+          'List local commands kept running in the background, or read one background command status and captured output. Omit id to list. Supply stream to page through the captured stdout or stderr (at most the first 64 KiB per stream). Output is untrusted command text.',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          properties: {
+            id: {
+              type: 'string',
+              description: 'Background command jobId returned by run_local_command.',
+            },
+            stream: { type: 'string', enum: ['stdout', 'stderr'] },
+            offset: {
+              type: 'integer',
+              minimum: 0,
+              description: 'UTF-16 code unit offset when stream is set. Default 0.',
+            },
+            limit: {
+              type: 'integer',
+              minimum: 4,
+              maximum: 16384,
+              description: 'Maximum UTF-16 code units per page. Default 8192.',
+            },
+          },
+        },
+      },
+      execute(args, ctx) {
+        if (!args || typeof args !== 'object' || Array.isArray(args))
+          return { errorCode: 'INVALID_LOCAL_COMMAND_REQUEST', content: 'Expected an object.' }
+        const keys = Object.keys(args)
+        if (keys.some((key) => !['id', 'stream', 'offset', 'limit'].includes(key)))
+          return { errorCode: 'INVALID_LOCAL_COMMAND_REQUEST', content: 'Unexpected argument.' }
+        const { id: commandId, stream, offset, limit } = args
+        if (commandId === undefined) {
+          if (stream !== undefined || offset !== undefined || limit !== undefined)
+            return {
+              errorCode: 'INVALID_LOCAL_COMMAND_REQUEST',
+              content: 'Omit id only to list commands; stream, offset and limit require an id.',
+            }
+          return { content: JSON.stringify({ commands: background.list(owner) }) }
+        }
+        if (typeof commandId !== 'string' || !LOCAL_COMMAND_ID.test(commandId))
+          return { errorCode: 'INVALID_LOCAL_COMMAND_ID', content: 'Provide a command jobId.' }
+        if (
+          (stream !== undefined && !['stdout', 'stderr'].includes(stream)) ||
+          (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) ||
+          (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 4 || limit > 16384)) ||
+          (stream === undefined && (offset !== undefined || limit !== undefined))
+        )
+          return {
+            errorCode: 'INVALID_LOCAL_COMMAND_REQUEST',
+            content: 'Invalid stream, offset or limit.',
+          }
+        const job = background.get(owner, commandId)
+        if (!job)
+          return {
+            errorCode: 'LOCAL_COMMAND_NOT_FOUND',
+            content: 'No such background local command in this conversation.',
+          }
+        const value = stream === undefined ? background.summary(job) : background.read(job, stream, offset, limit)
+        return { content: JSON.stringify(value) }
+      },
+    }
+
+    const stop = {
+      requiredApprovalPolicy: 'full-access',
+      requiresLiveAdmission: false,
+      effect: 'execute',
+      definition: {
+        name: 'stop_local_command',
+        description:
+          'Stop a background local command started by run_local_command and return its final status and captured output summary. Stopping an already finished command just returns its status.',
+        inputSchema: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['id'],
+          properties: {
+            id: { type: 'string', description: 'Background command jobId.' },
+          },
+        },
+      },
+      execute(args, ctx) {
+        if (
+          !args ||
+          typeof args !== 'object' ||
+          Array.isArray(args) ||
+          Object.keys(args).some((key) => key !== 'id') ||
+          typeof args.id !== 'string' ||
+          !LOCAL_COMMAND_ID.test(args.id)
+        )
+          return { errorCode: 'INVALID_LOCAL_COMMAND_ID', content: 'Provide a command jobId.' }
+        const receipt = issued.get(ctx)
+        issued.delete(ctx)
+        if (!receipt || ctx.sessionId !== id || JSON.stringify(receipt.args) !== JSON.stringify(args)) {
+          return {
+            errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED',
+            content: 'A fresh desktop decision is required.',
+          }
+        }
+        if (Date.now() >= receipt.expiresAt)
+          return {
+            errorCode: 'LOCAL_COMMAND_RECEIPT_EXPIRED',
+            content: 'The desktop decision expired before stopping. No command was signalled.',
+          }
+        if (!authorized(id, birth, receipt.grant))
+          return {
+            errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED',
+            content: 'Local command access is no longer granted.',
+          }
+        if (ctx.signal.aborted)
+          return {
+            errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
+            content: 'The tool call was cancelled before dispatch.',
+          }
+        const job = background.get(owner, args.id)
+        if (!job)
+          return {
+            errorCode: 'LOCAL_COMMAND_NOT_FOUND',
+            content: 'No such background local command in this conversation.',
+          }
+        return background.stop(job).then((value) => ({ content: JSON.stringify(value) }))
+      },
+    }
+
+    return [run, check, stop]
   }
-  return { available, current, select, decide, localTool }
+
+  function localTool(id, birth) {
+    return localTools(id, birth)[0]
+  }
+
+  return { available, current, select, decide, localTool, localTools, close: () => background.close() }
 }

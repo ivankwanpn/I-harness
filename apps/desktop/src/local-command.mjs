@@ -129,121 +129,166 @@ function terminateLocalTree(child) {
 }
 
 function collect(child, signal, timeoutMs) {
-  return new Promise((resolve) => {
-    // Node can report a failed spawn asynchronously without creating either pipe.
-    if (!child.pid) {
-      child.once('error', () => resolve(startFailed()))
-      return
+  if (!child.pid) {
+    return {
+      done: new Promise((resolve) => child.once('error', () => resolve(startFailed()))),
+      stop: async () => {},
+      partial: () => ({ exitCode: null, stdout: '', stderr: '', truncated: false }),
+      finished: () => true,
     }
-    const stdout = capture(child.stdout)
-    const stderr = capture(child.stderr)
-    let stopReason
-    let closed = false
-    let closedCode = null
-    let drain
-    let settled = false
-    let notifyClosed
-    const closedPromise = new Promise((resolveClosed) => {
-      notifyClosed = resolveClosed
-    })
-    const timeout = setTimeout(() => stop('timeout'), timeoutMs)
-    const abort = () => stop('cancelled')
-    const failed = () => stop('failed')
+  }
+  const stdout = capture(child.stdout)
+  const stderr = capture(child.stderr)
+  let stopReason
+  let stopTimeoutMs
+  let closed = false
+  let closedCode = null
+  let drain
+  let settled = false
+  let resolveDone
+  const done = new Promise((resolve) => {
+    resolveDone = resolve
+  })
+  let notifyClosed
+  const closedPromise = new Promise((resolveClosed) => {
+    notifyClosed = resolveClosed
+  })
+  let timeout
+  if (timeoutMs !== undefined) timeout = setTimeout(() => stop('timeout', timeoutMs), timeoutMs)
+  const abort = () => stop('cancelled')
+  const failed = () => stop('failed')
 
-    function result() {
-      const out = stdout()
-      const err = stderr()
-      return {
-        exitCode: closed ? closedCode : child.exitCode,
-        stdout: out.text,
-        stderr: err.text,
-        truncated: out.truncated || err.truncated,
-      }
+  function result() {
+    const out = stdout()
+    const err = stderr()
+    return {
+      exitCode: closed ? closedCode : child.exitCode,
+      stdout: out.text,
+      stderr: err.text,
+      truncated: out.truncated || err.truncated,
     }
-    function finalize() {
-      if (settled) return false
-      settled = true
-      clearTimeout(timeout)
-      clearTimeout(drain)
-      signal.removeEventListener('abort', abort)
-      child.stdout.destroy()
-      child.stderr.destroy()
-      child.unref()
-      return true
+  }
+  function finalize() {
+    if (settled) return false
+    settled = true
+    clearTimeout(timeout)
+    clearTimeout(drain)
+    signal.removeEventListener('abort', abort)
+    child.stdout.destroy()
+    child.stderr.destroy()
+    child.unref()
+    return true
+  }
+  function finish(output, errorCode) {
+    if (!finalize()) return
+    resolveDone({ content: JSON.stringify(output), ...(errorCode && { errorCode }) })
+  }
+  async function stop(reason, deadline) {
+    if (settled || stopReason) return
+    stopReason = reason
+    if (deadline !== undefined) stopTimeoutMs = deadline
+    clearTimeout(timeout)
+    clearTimeout(drain)
+    const shellExited = child.exitCode !== null || child.signalCode !== null
+    let terminated = false
+    let closedInTime = closed
+    if (!shellExited) {
+      const termination = terminateLocalTree(child)
+      const closeGrace = new Promise((resolveGrace) => {
+        const grace = setTimeout(() => resolveGrace(false), terminationGraceMs)
+        grace.unref?.()
+      })
+      closedInTime = closed || (await Promise.race([closedPromise.then(() => true), closeGrace]))
+      terminated = await termination
     }
-    function finish(output, errorCode) {
-      if (!finalize()) return
-      resolve({ content: JSON.stringify(output), ...(errorCode && { errorCode }) })
-    }
-    async function stop(reason) {
-      if (settled || stopReason) return
-      stopReason = reason
-      clearTimeout(timeout)
-      clearTimeout(drain)
-      const shellExited = child.exitCode !== null || child.signalCode !== null
-      let terminated = false
-      let closedInTime = closed
-      if (!shellExited) {
-        const termination = terminateLocalTree(child)
-        const closeGrace = new Promise((resolveGrace) => {
-          const grace = setTimeout(() => resolveGrace(false), terminationGraceMs)
-          grace.unref?.()
-        })
-        closedInTime = closed || (await Promise.race([closedPromise.then(() => true), closeGrace]))
-        terminated = await termination
-      }
-      if (settled) return
-      // Reference projects (Pi, DSH, ZCode, Codex) return a tool result when a
-      // shell reaches its deadline or is stopped, and the model continues. They
-      // never ask the operator to confirm a command the host stopped itself.
-      const status = reason === 'timeout' ? 'timed-out' : reason === 'cancelled' ? 'cancelled' : 'failed'
-      const code =
-        reason === 'timeout'
-          ? 'TOOL_TIMEOUT'
+    if (settled) return
+    // Reference projects (Pi, DSH, ZCode, Codex) return a tool result when a
+    // shell reaches its deadline or is stopped, and the model continues. They
+    // never ask the operator to confirm a command the host stopped itself.
+    const status =
+      reason === 'timeout'
+        ? 'timed-out'
+        : reason === 'stopped'
+          ? 'stopped'
+          : reason === 'cancelled'
+            ? 'cancelled'
+            : 'failed'
+    const code =
+      reason === 'timeout'
+        ? 'TOOL_TIMEOUT'
+        : reason === 'stopped'
+          ? 'COMMAND_STOPPED'
           : reason === 'cancelled'
             ? 'TOOL_CANCELLED'
             : 'TOOL_EXECUTION_FAILED'
-      const confirmed = terminated && closedInTime
-      finish(
-        {
-          ...result(),
-          status,
-          cleanup: confirmed ? 'terminated' : 'unconfirmed',
-          ...(reason === 'timeout' && { timeoutMs }),
-          ...(!confirmed && {
-            note: 'Process tree termination could not be confirmed. Check for remaining processes before retrying.',
-          }),
-        },
-        code,
-      )
+    const confirmed = terminated && closedInTime
+    finish(
+      {
+        ...result(),
+        status,
+        cleanup: confirmed ? 'terminated' : 'unconfirmed',
+        ...(stopTimeoutMs !== undefined && { timeoutMs: stopTimeoutMs }),
+        ...(!confirmed && {
+          note: 'Process tree termination could not be confirmed. Check for remaining processes before retrying.',
+        }),
+      },
+      code,
+    )
+  }
+  function onClose(code) {
+    closed = true
+    closedCode = code
+    clearTimeout(drain)
+    notifyClosed()
+    if (stopReason) return
+    if (code === null) {
+      finish({ ...result(), status: 'failed', cleanup: 'unconfirmed' }, 'TOOL_EXECUTION_FAILED')
+      return
     }
-    function onClose(code) {
-      closed = true
-      closedCode = code
-      clearTimeout(drain)
-      notifyClosed()
-      if (stopReason) return
-      if (code === null) {
-        finish({ ...result(), status: 'failed', cleanup: 'unconfirmed' }, 'TOOL_EXECUTION_FAILED')
-        return
-      }
-      finish(result(), code !== 0 && 'COMMAND_FAILED')
-    }
-    function onExit() {
-      if (stopReason || closed) return
-      // A descendant can inherit a pipe and keep it open after the shell exits.
-      drain ??= setTimeout(() => {
-        if (!settled && !stopReason) stop('failed')
-      }, 1000)
-    }
-    child.on('error', failed)
-    child.stdout.on('error', failed)
-    child.stderr.on('error', failed)
-    child.once('exit', onExit)
-    child.once('close', onClose)
-    signal.addEventListener('abort', abort, { once: true })
-    if (signal.aborted) abort()
-  })
+    finish(result(), code !== 0 && 'COMMAND_FAILED')
+  }
+  function onExit() {
+    if (stopReason || closed) return
+    // A descendant can inherit a pipe and keep it open after the shell exits.
+    drain ??= setTimeout(() => {
+      if (!settled && !stopReason) stop('failed')
+    }, 1000)
+  }
+  child.on('error', failed)
+  child.stdout.on('error', failed)
+  child.stderr.on('error', failed)
+  child.once('exit', onExit)
+  child.once('close', onClose)
+  signal.addEventListener('abort', abort, { once: true })
+  if (signal.aborted) abort()
+  return { done, stop, partial: result, finished: () => settled }
+}
+
+function resolvedHandle(value) {
+  return {
+    done: Promise.resolve(value),
+    stop: async () => {},
+    partial: () => ({ exitCode: null, stdout: '', stderr: '', truncated: false }),
+    finished: () => true,
+  }
+}
+
+function invalidRequest(request, signal) {
+  const { command, timeoutMs = 120_000 } = request ?? {}
+  return (
+    !(signal instanceof AbortSignal) ||
+    typeof command !== 'string' ||
+    !Object.hasOwn(request, 'command') ||
+    command.length > 16384 ||
+    !command.trim() ||
+    /[\0\p{Cs}]/u.test(command) ||
+    Buffer.byteLength(command) > 16384 ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > 600_000 ||
+    (request.run_in_background !== undefined && typeof request.run_in_background !== 'boolean') ||
+    Object.keys(request).some((key) => !['command', 'timeoutMs', 'run_in_background'].includes(key))
+  )
 }
 
 /** The desktop host owns consent and supplies a synchronous, per-call grant check. */
@@ -261,23 +306,11 @@ export async function openLocalRunner({ workspace, directoryId }) {
   const cwd = physicalWorkspace(workspace, directoryId)
   if (!cwd) return
 
-  async function run(request, signal, validate) {
-    if (signal?.aborted) return cancelled()
-    const { command, timeoutMs = 120_000 } = request ?? {}
-    if (
-      !(signal instanceof AbortSignal) ||
-      typeof command !== 'string' ||
-      !Object.hasOwn(request, 'command') ||
-      command.length > 16384 ||
-      !command.trim() ||
-      /[\0\p{Cs}]/u.test(command) ||
-      Buffer.byteLength(command) > 16384 ||
-      !Number.isSafeInteger(timeoutMs) ||
-      timeoutMs < 1 ||
-      timeoutMs > 600_000 ||
-      Object.keys(request).some((key) => key !== 'command' && key !== 'timeoutMs')
-    )
-      return { errorCode: 'COMMAND_REQUEST_INVALID', content: 'Invalid local command or timeout.' }
+  async function launch(request, signal, validate, timeoutMs) {
+    if (signal?.aborted) return { refusal: cancelled() }
+    if (invalidRequest(request, signal))
+      return { refusal: { errorCode: 'COMMAND_REQUEST_INVALID', content: 'Invalid local command or timeout.' } }
+    const { command } = request
     const args = windows
       ? [
           '-NoLogo',
@@ -302,18 +335,34 @@ export async function openLocalRunner({ workspace, directoryId }) {
     } catch {
       // A failed check grants nothing. Do not publish the host's exception.
     }
-    if (signal.aborted) return cancelled()
-    if (!granted) return { errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED', content: 'Local command access expired.' }
+    if (signal.aborted) return { refusal: cancelled() }
+    if (!granted)
+      return { refusal: { errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED', content: 'Local command access expired.' } }
     if (physicalWorkspace(cwd, directoryId) !== cwd)
-      return { errorCode: 'WORKSPACE_CHANGED', content: 'The workspace has changed. Reopen it before running.' }
-    if (signal.aborted) return cancelled()
+      return { refusal: { errorCode: 'WORKSPACE_CHANGED', content: 'The workspace has changed. Reopen it before running.' } }
+    if (signal.aborted) return { refusal: cancelled() }
     let child
     try {
       child = spawn(executable, args, options)
     } catch {
-      return startFailed()
+      return { refusal: startFailed() }
     }
-    return collect(child, signal, timeoutMs)
+    // Attach pipe and error listeners in the same tick as spawn so an
+    // asynchronous spawn failure is never emitted without a listener.
+    return { handle: collect(child, signal, timeoutMs) }
   }
-  return Object.freeze({ shell: windows ? 'powershell' : 'sh', run })
+
+  async function run(request, signal, validate) {
+    const launched = await launch(request, signal, validate, request?.timeoutMs ?? 120_000)
+    if (launched.refusal) return launched.refusal
+    return launched.handle.done
+  }
+
+  async function start(request, signal, validate) {
+    const launched = await launch(request, signal, validate, undefined)
+    if (launched.refusal) return resolvedHandle(launched.refusal)
+    return launched.handle
+  }
+
+  return Object.freeze({ shell: windows ? 'powershell' : 'sh', run, start })
 }

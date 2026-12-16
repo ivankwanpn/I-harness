@@ -235,3 +235,37 @@ it('stops descendant processes when the timeout expires', async () => {
   await new Promise((resolve) => setTimeout(resolve, 2200))
   await expect(stat(path.join(workspace, 'child-marker.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
 }, 12000)
+
+it('exposes a start handle with live partial output, completion, and an explicit stop', async () => {
+  const { runner, signal } = await fixture()
+  const command = windows
+    ? `[Console]::WriteLine('ready')\n${sleep}`
+    : `printf 'ready\\n'\n${sleep}`
+  const handle = await runner.start({ command }, signal, allow)
+  try {
+    expect(handle.finished()).toBe(false)
+    await expect.poll(() => handle.partial().stdout, { timeout: 5000 }).toContain('ready')
+    await handle.stop('stopped')
+    const result = await handle.done
+    expect(result).toMatchObject({ errorCode: 'COMMAND_STOPPED' })
+    expect(handle.finished()).toBe(true)
+    expect(JSON.parse(result.content)).toMatchObject({
+      status: 'stopped',
+      cleanup: 'terminated',
+      stdout: expect.stringContaining('ready'),
+    })
+    expect(handle.partial().stdout).toContain('ready')
+  } finally {
+    await handle.stop('stopped')
+  }
+}, 12000)
+
+it('reports invalid start requests through a settled handle without spawning', async () => {
+  const { runner, signal } = await fixture()
+  const before = spawn.mock.calls.length
+  const handle = await runner.start({ command: '   ' }, signal, allow)
+  expect(handle.finished()).toBe(true)
+  expect(await handle.done).toMatchObject({ errorCode: 'COMMAND_REQUEST_INVALID' })
+  expect(handle.partial()).toMatchObject({ exitCode: null, stdout: '', stderr: '', truncated: false })
+  expect(spawn.mock.calls.length).toBe(before)
+})
