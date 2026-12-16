@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, lstatSync, realpathSync } from 'node:fs'
 import { access } from 'node:fs/promises'
@@ -6,6 +6,7 @@ import path from 'node:path'
 
 const windows = process.platform === 'win32'
 const streamLimit = 64 * 1024
+const terminationGraceMs = 5_000
 const systemVariables = [
   'PATH',
   'PATHEXT',
@@ -81,6 +82,52 @@ const cancelled = () => ({
   content: 'The local command was cancelled before dispatch.',
 })
 
+function terminateLocalTree(child) {
+  return new Promise((resolve) => {
+    const pid = child.pid
+    if (!pid || child.exitCode !== null || child.signalCode !== null) return resolve(false)
+    if (!windows) {
+      try {
+        if (pid > 1) {
+          process.kill(-pid, 'SIGKILL')
+          return resolve(true)
+        }
+      } catch {
+        // Fall through to the shell handle when the process group is unavailable.
+      }
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // The shell may already be gone; descendants remain unconfirmed.
+      }
+      resolve(false)
+      return
+    }
+    // Windows only exposes the shell handle. taskkill must walk the live tree
+    // before the shell exits; wait for its confirmation instead of assuming the
+    // command stopped when the shell handle closes.
+    const fallback = (error) => {
+      if (!error) return resolve(true)
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // The shell may already be gone; descendants remain unconfirmed.
+      }
+      resolve(false)
+    }
+    try {
+      execFile(
+        path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'taskkill.exe'),
+        ['/F', '/T', '/PID', String(pid)],
+        { windowsHide: true, timeout: 10_000, maxBuffer: 64 * 1024 },
+        fallback,
+      )
+    } catch (error) {
+      fallback(error)
+    }
+  })
+}
+
 function collect(child, signal, timeoutMs) {
   return new Promise((resolve) => {
     // Node can report a failed spawn asynchronously without creating either pipe.
@@ -90,33 +137,31 @@ function collect(child, signal, timeoutMs) {
     }
     const stdout = capture(child.stdout)
     const stderr = capture(child.stderr)
-    let stopped, drain
+    let stopReason
+    let closed = false
+    let closedCode = null
+    let drain
     let settled = false
-    const timeout = setTimeout(() => stop('TOOL_TIMEOUT_OUTCOME_UNKNOWN'), timeoutMs)
-    const abort = () => stop('TOOL_CANCELLED_OUTCOME_UNKNOWN')
-    const failed = () => stop('TOOL_EXECUTION_OUTCOME_UNKNOWN')
-    function waitForClose() {
-      // A descendant can inherit a pipe and keep it open after the shell exits.
-      drain ??= setTimeout(() => {
-        stopped ??= 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
-        finish(child.exitCode)
-      }, 1000)
-    }
-    function stop(code) {
-      if (settled || stopped) return
-      stopped = code
-      waitForClose()
-      if (child.exitCode !== null || child.signalCode !== null) return
-      try {
-        // Only signal our live session group. On Windows we own just the shell handle.
-        if (!windows && child.pid > 1) process.kill(-child.pid, 'SIGKILL')
-        else child.kill('SIGKILL')
-      } catch {
-        // Never chase descendants by PID or assume the whole command was stopped.
+    let notifyClosed
+    const closedPromise = new Promise((resolveClosed) => {
+      notifyClosed = resolveClosed
+    })
+    const timeout = setTimeout(() => stop('timeout'), timeoutMs)
+    const abort = () => stop('cancelled')
+    const failed = () => stop('failed')
+
+    function result() {
+      const out = stdout()
+      const err = stderr()
+      return {
+        exitCode: closed ? closedCode : child.exitCode,
+        stdout: out.text,
+        stderr: err.text,
+        truncated: out.truncated || err.truncated,
       }
     }
-    function finish(exitCode) {
-      if (settled) return
+    function finalize() {
+      if (settled) return false
       settled = true
       clearTimeout(timeout)
       clearTimeout(drain)
@@ -124,22 +169,78 @@ function collect(child, signal, timeoutMs) {
       child.stdout.destroy()
       child.stderr.destroy()
       child.unref()
-      const out = stdout()
-      const err = stderr()
-      const result = { exitCode, stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated }
-      if (stopped || exitCode === null)
-        return resolve({
-          errorCode: stopped ?? 'TOOL_EXECUTION_OUTCOME_UNKNOWN',
+      return true
+    }
+    function finish(result, errorCode, outcomeUnknown) {
+      if (!finalize()) return
+      if (outcomeUnknown) {
+        resolve({
+          errorCode,
           outcomeUnknown: true,
           content: JSON.stringify({ ...result, status: 'outcome-unknown', cleanup: 'unconfirmed' }),
         })
-      resolve({ content: JSON.stringify(result), ...(exitCode !== 0 && { errorCode: 'COMMAND_FAILED' }) })
+        return
+      }
+      resolve({ content: JSON.stringify(result), ...(errorCode && { errorCode }) })
+    }
+    async function stop(reason) {
+      if (settled || stopReason) return
+      stopReason = reason
+      clearTimeout(timeout)
+      clearTimeout(drain)
+      if (reason === 'failed' && (child.exitCode !== null || child.signalCode !== null)) {
+        // The shell exited but inherited pipes stayed open. Descendants remain unconfirmed.
+        finish(result(), 'TOOL_EXECUTION_OUTCOME_UNKNOWN', true)
+        return
+      }
+      const termination = terminateLocalTree(child)
+      const closeGrace = new Promise((resolveGrace) => {
+        const grace = setTimeout(() => resolveGrace(false), terminationGraceMs)
+        grace.unref?.()
+      })
+      const closedInTime = closed || (await Promise.race([closedPromise.then(() => true), closeGrace]))
+      const terminated = await termination
+      if (settled) return
+      if ((reason === 'timeout' || reason === 'cancelled') && terminated && closedInTime) {
+        finish(
+          { ...result(), status: reason === 'timeout' ? 'timed-out' : 'cancelled', cleanup: 'terminated' },
+          reason === 'timeout' ? 'TOOL_TIMEOUT' : 'TOOL_CANCELLED',
+          false,
+        )
+        return
+      }
+      const code =
+        reason === 'timeout'
+          ? 'TOOL_TIMEOUT_OUTCOME_UNKNOWN'
+          : reason === 'cancelled'
+            ? 'TOOL_CANCELLED_OUTCOME_UNKNOWN'
+            : 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
+      finish(result(), code, true)
+    }
+    function onClose(code) {
+      closed = true
+      closedCode = code
+      clearTimeout(drain)
+      notifyClosed()
+      if (stopReason) return
+      if (code === null) {
+        finish(result(), 'TOOL_EXECUTION_OUTCOME_UNKNOWN', true)
+        return
+      }
+      finish(result(), code !== 0 && 'COMMAND_FAILED', false)
+    }
+    function onExit() {
+      if (stopReason || closed) return
+      // A descendant can inherit a pipe and keep it open after the shell exits.
+      drain ??= setTimeout(() => {
+        if (!settled && !stopReason) stop('failed')
+      }, 1000)
     }
     child.on('error', failed)
     child.stdout.on('error', failed)
     child.stderr.on('error', failed)
-    child.once('exit', waitForClose)
-    child.once('close', finish)
+    child.once('exit', onExit)
+    child.once('close', onClose)
     signal.addEventListener('abort', abort, { once: true })
     if (signal.aborted) abort()
   })

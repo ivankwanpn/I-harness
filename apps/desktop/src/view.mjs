@@ -553,7 +553,9 @@ export function timelineRows(records, steering = [], historical = false, pending
         ? 'unknown'
         : f.errorCode === 'TOOL_TIMEOUT'
           ? 'timed-out'
-          : undefined
+          : f.errorCode === 'TOOL_CANCELLED'
+            ? 'cancelled'
+            : undefined
       // The core fences the turn on an unknown side effect, so only later
       // siblings of this exact request are known not to have been issued.
       if (waitState === 'unknown') {

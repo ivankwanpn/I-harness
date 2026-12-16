@@ -102,6 +102,7 @@ const states = {
   failed: ['執行失敗', CircleAlert],
   unknown: ['結果未知', CircleHelp],
   'timed-out': ['等待逾時', Clock3],
+  cancelled: ['已取消', Clock3],
   waiting: ['等待結果', Clock3],
   disabled: ['未派送', Clock3],
   pending: ['等待核准', Shield],

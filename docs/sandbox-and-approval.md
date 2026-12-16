@@ -59,11 +59,11 @@ pnpm neo command output --session main --id JOB_ID --stream stdout --offset 0
 | 其他同意事項 | 本機指令權限不會授予新的訂閱、外掛登記、任意模型收件人或 MCP 工具許可。超出自動核准範圍的工具要求會被拒絕。使用者問題仍依問題卡及略過設定處理。 |
 | 執行中切換 | 受理切換後，撤銷舊卡並重判尚未派送的操作。已發出的模型請求無須重送。下一次模型請求更新本機工具清單。撤銷後再授權也不會讓上一份授權下的遲到指令執行。 |
 | 排隊訊息和 Goal 下一輪 | 同一視窗受理的使用者工作在開始前重新核對目前模式。如有差異，保留原始入列紀錄並新增政策切換紀錄。冷啟動不會重建全機授權。 |
-| 撤回與中止 | 撤回授權只影響尚未派送的操作。正在執行的指令可能繼續。排隊訊息和 Goal 下一輪開始前會重新核對當時的權限。需要中止正在執行的回合時，另按停止。Windows 無法確認全部後代程序已停止時，會記為結果未確認，請先核對現況。 |
+| 撤回與中止 | 撤回授權只影響尚未派送的操作。正在執行的指令可能繼續。排隊訊息和 Goal 下一輪開始前會重新核對當時的權限。需要中止正在執行的回合時，另按停止。本機指令停止時會終止整個程序樹，能確認時以已取消結果記錄；無法確認全部後代程序已停止時，記為結果未確認，請先核對現況。 |
 
 **切換時已有待核准項目。** 舊卡立即失效，主機用新模式核對同一操作。已在原生視窗確認完整存取權時，符合範圍的一般讀取可直接繼續。若從「要求核准」切到「寫入或執行前詢問」或「依已授權範圍執行」，正在等候的那筆一般讀取會換發新卡，仍須人工決定。後續一般讀取才按新模式直接執行。MCP 資源讀取等逐次確認工具另有規則。切到「依已授權範圍執行」後，這些待決操作會回報 `TOOL_APPROVAL_UNAVAILABLE`，不再發卡。[待決讀取測試](../apps/desktop/test/live-approval-policy.test.mjs#L304) · [逐次確認範圍測試](../packages/core/test/live-approval.test.mjs#L440)
 
-本機指令在 Windows 使用非互動的 Windows PowerShell。每次指令上限 16 KiB，兩個輸出串流各保留 64 KiB。預設逾時 120 秒，最長 600 秒。完成的指令有獨立退出碼。只有隔離驗證的工作收據才能證明特定提交通過該項驗證。
+本機指令在 Windows 使用非互動的 Windows PowerShell。每次指令上限 16 KiB，兩個輸出串流各保留 64 KiB。預設逾時 120 秒，最長 600 秒。逾時時會終止整個程序樹，並以 `TOOL_TIMEOUT` 回報已收集的部分輸出；無法確認程序樹已停止時，才記為結果未確認。停止執行時同樣會終止程序樹並回報 `TOOL_CANCELLED`，無法確認時才記為結果未確認。完成的指令有獨立退出碼。只有隔離驗證的工作收據才能證明特定提交通過該項驗證。
 
 [Codex 0.177.4 的核准預設](https://github.com/openai/codex/blob/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs/utils/approval-presets/src/lib.rs)將詢問方式和執行範圍一起配置。[DSH 的預設組合](https://github.com/deepseek-ai/deepseek-harness/blob/741a7ae1a55f760398cf93ae3fd9dbd97cb07e90/packages/interaction/permission-presets/src/index.ts)也保留兩項設定。[ZCode 的服務](https://github.com/zai-org/ZCode/blob/82a618d43999f50b22115cfba5d602ec2c6b9e8b/apps/zcode-cli/packages/core/src/permission/service.ts)優先處理額外確認要求。Neo 分別由[桌面原生視窗](../apps/desktop/src/main.cjs)、[逐筆工具政策](../apps/desktop/src/window-approvals.mjs)、[實際執行器](../apps/desktop/src/local-command.mjs)及[回合核心](../packages/core/src/session.ts)負責。
 

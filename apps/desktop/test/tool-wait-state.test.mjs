@@ -6,6 +6,7 @@ it('distinguishes an unknown external action, a timed-out read, an ordinary fail
     ['TOOL_TIMEOUT_OUTCOME_UNKNOWN', 'unknown', false],
     ['TOOL_CANCELLED_OUTCOME_UNKNOWN', 'unknown', false],
     ['TOOL_TIMEOUT', 'timed-out', false],
+    ['TOOL_CANCELLED', 'cancelled', false],
     ['LSP_POSITION_INVALID', undefined, true],
     [undefined, undefined, false],
   ]) {

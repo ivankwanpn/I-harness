@@ -3,15 +3,15 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, renameSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { openLocalRunner } from '../src/local-command.mjs'
 
 // Forward to the real OS shell except for the one failed-launch fixture.
 vi.mock('node:child_process', async (original) => {
-  const { spawn } = await original()
-  return { spawn: vi.fn(spawn) }
+  const { spawn, execFile } = await original()
+  return { spawn: vi.fn(spawn), execFile }
 })
 
 const windows = process.platform === 'win32'
@@ -172,7 +172,7 @@ it('rejects aliases, relative paths and a directory swapped during the final che
   await expect(stat(path.join(workspace, 'marker'))).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
-it('reports an unconfirmed outcome when cancelled after an observed write', async () => {
+it('reports a confirmed cancellation after stopping an observed write', async () => {
   const { runner, controller, signal, workspace } = await fixture()
   const pending = runner.run({ command: write + '\n' + sleep }, signal, allow)
   try {
@@ -182,17 +182,38 @@ it('reports an unconfirmed outcome when cancelled after an observed write', asyn
   } finally {
     controller.abort()
   }
-  expect(await pending).toMatchObject({ errorCode: 'TOOL_CANCELLED_OUTCOME_UNKNOWN', outcomeUnknown: true })
+  const result = await pending
+  expect(result).toMatchObject({ errorCode: 'TOOL_CANCELLED' })
+  expect(result.outcomeUnknown).toBeUndefined()
+  expect(JSON.parse(result.content)).toMatchObject({ status: 'cancelled', cleanup: 'terminated' })
   expect(spawn).toHaveBeenCalledTimes(1)
-  if (windows) expect(spawn.mock.results[0].value.killed).toBe(true)
+  if (windows) expect(spawn.mock.results[0].value.exitCode).not.toBeNull()
 }, 9000)
 
-it('times out without repeating the command or certifying descendant cleanup', async () => {
+it('reports a confirmed timeout after stopping the shell once', async () => {
   const { runner, signal } = await fixture()
   const validate = vi.fn(allow)
   const result = await runner.run({ command: sleep, timeoutMs: 100 }, signal, validate)
   expect(validate).toHaveBeenCalledTimes(1)
   expect(spawn).toHaveBeenCalledTimes(1)
-  expect(result).toMatchObject({ errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN', outcomeUnknown: true })
-  expect(JSON.parse(result.content)).toMatchObject({ status: 'outcome-unknown', cleanup: 'unconfirmed' })
+  expect(result).toMatchObject({ errorCode: 'TOOL_TIMEOUT' })
+  expect(result.outcomeUnknown).toBeUndefined()
+  expect(JSON.parse(result.content)).toMatchObject({ status: 'timed-out', cleanup: 'terminated' })
 })
+
+it('stops descendant processes when the timeout expires', async () => {
+  const { workspace, runner, signal } = await fixture()
+  await writeFile(
+    path.join(workspace, 'child.mjs'),
+    "setTimeout(() => require('node:fs').writeFileSync('child-marker.txt', 'late'), 1800)\n",
+  )
+  const executable = process.execPath.replaceAll("'", "''")
+  const command = windows
+    ? `Start-Process -FilePath '${executable}' -ArgumentList @('child.mjs') -WorkingDirectory (Get-Location).Path -WindowStyle Hidden; Start-Sleep -Seconds 30`
+    : `'${process.execPath}' child.mjs & sleep 30`
+  const result = await runner.run({ command, timeoutMs: 1000 }, signal, allow)
+  expect(result).toMatchObject({ errorCode: 'TOOL_TIMEOUT' })
+  expect(result.outcomeUnknown).toBeUndefined()
+  await new Promise((resolve) => setTimeout(resolve, 2200))
+  await expect(stat(path.join(workspace, 'child-marker.txt'))).rejects.toMatchObject({ code: 'ENOENT' })
+}, 12000)
