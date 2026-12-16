@@ -6,11 +6,15 @@ import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { modelFormat } from '@ih-neo/contracts'
 import { completedTextTurns } from '@ih-neo/core'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
-import { prepareHistorySummary } from '@ih-neo/compaction'
+import { prepareHistorySummary } from '@ih-neo/compaction-dsh'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
-import { automaticSummaryPrompt, summaryTranscriptPrompt } from '@ih-neo/compaction'
+import {
+  automaticSummaryPrompt,
+  summaryInstructions,
+  summaryTranscriptPrompt,
+} from '@ih-neo/compaction-dsh'
 import { openRuntime } from '../src/runtime-modules.mjs'
 
 export const sessionId = 'synthetic-checkpoint'
@@ -266,8 +270,7 @@ export async function recoveryFixture(runtime, registerCleanup) {
       const { sha256, turnCount, messageCount } = source.source
       expect({ sha256, turnCount, messageCount }).toEqual(intent.evidence.source)
       const client = await selectModel(ws.load, { model: intent.selection.model, maxOutputTokens })
-      const instructions =
-        automaticSummaryPrompt + ' Keep the summary within ' + intent.budget.outputBytes + ' UTF-8 bytes.'
+      const instructions = summaryInstructions(intent.budget.outputBytes, true)
       const model = ihTextModel(client, instructions, undefined, {
         namespace: ws.sessionScope,
         disabled: true,

@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { historyWithSummary } from '../packages/local-session/src/summary-window.mjs'
 const from = createRequire(new URL('../packages/local-session/package.json', import.meta.url))
 const { prepareHistorySummary, prepareIncrementalHistorySummary } = await import(
-  pathToFileURL(from.resolve('@ih-neo/compaction'))
+  pathToFileURL(from.resolve('@ih-neo/compaction-dsh'))
 )
 const id = 'benchmark',
   birth = '4'.repeat(64),

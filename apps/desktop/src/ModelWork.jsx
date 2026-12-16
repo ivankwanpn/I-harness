@@ -4,8 +4,13 @@ import { preferredWorkModel, ReviewFiles, WorkModelControl } from './WorkControl
 import { TeamPanel } from './TeamPanel.jsx'
 
 const routeKey = (m) => JSON.stringify([m.profile ?? null, m.model])
-const cutKey = (c) => JSON.stringify([c.sourceSessionId, c.inputId, c.end])
-const boundary = (c) => ({ sourceSessionId: c.sourceSessionId, inputId: c.inputId, end: c.end })
+const cutKey = (c) => JSON.stringify([c.sourceSessionId, c.inputId, c.end, c.messageIndex ?? null])
+const boundary = (c) => ({
+  sourceSessionId: c.sourceSessionId,
+  inputId: c.inputId,
+  end: c.end,
+  ...(Number.isSafeInteger(c.messageIndex) && c.messageIndex >= 0 && { messageIndex: c.messageIndex }),
+})
 function readIntent(key) {
   try {
     const v = JSON.parse(localStorage.getItem(key)),
@@ -28,7 +33,9 @@ function readIntent(key) {
       (!r.through ||
         typeof r.through.sourceSessionId !== 'string' ||
         typeof r.through.inputId !== 'string' ||
-        !Number.isSafeInteger(r.through.end))
+        !Number.isSafeInteger(r.through.end) ||
+        (r.through.messageIndex !== undefined &&
+          (!Number.isSafeInteger(r.through.messageIndex) || r.through.messageIndex < 0)))
     )
       return null
     return v

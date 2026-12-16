@@ -17,7 +17,7 @@ const readOnly = [
   'agent-roles',
   'agent-team',
   'code-mode',
-  'compaction',
+  'compaction-dsh',
   'hooks',
   'mcp-authorization',
   'media',
@@ -1389,7 +1389,7 @@ switch (name) {
     assert.equal(dispatched, 1)
     break
   }
-  case 'compaction': {
+  case 'compaction-dsh': {
     const makeTurn = (index) => ({
       inputId: 'turn-' + index,
       admitted: index * 10 + 1,
@@ -1403,32 +1403,38 @@ switch (name) {
     })
     const turns = [makeTurn(0), makeTurn(1), makeTurn(2)]
     const perTurn = api.estimateTurnTokens(turns[0])
-    const settings = { ...api.DEFAULT_COMPACTION_SETTINGS, keepRecentTokens: perTurn }
-    assert.equal(api.shouldCompact(100_000, 100_000, settings), true)
-    const preparation = api.prepareCompaction({ completed: turns, settings })
+    const budget = api.resolveCompactionBudgetForCapacity(api.DEFAULT_COMPACTION_POLICY, {
+      contextWindow: 100_000,
+    })
+    assert.equal(api.shouldCompact(perTurn, budget), false)
+    const preparation = api.prepareCompaction({
+      sessionId: 'standalone',
+      completed: turns,
+      retainTokens: perTurn,
+    })
     assert(preparation)
-    assert.deepEqual(preparation.firstKept, api.turnBoundary(turns[2]))
-    const result = await api.compact(preparation, {
-      signal,
-      summarize: async (request) => {
-        assert(request.prompt.includes('<conversation>'))
-        return '## Goal\nContinue the work.'
-      },
-    })
-    assert.equal(result.summary, '## Goal\nContinue the work.')
-    assert.equal(result.coveredTurns, 2)
-    const applied = api.applyCompaction(turns, {
-      summary: result.summary,
-      firstKept: result.firstKept,
-    })
+    assert.equal(preparation.coveredTurns, 2)
+    assert.deepEqual(preparation.firstKept, { turnIndex: 2, messageIndex: 0 })
+    const applied = api.applyCompaction(
+      turns,
+      { summary: '## Goal\nContinue the work.', through: preparation.through },
+      'standalone',
+    )
     assert(applied)
     assert.equal(applied.messages[0].role, 'user')
-    assert(applied.messages[0].content.includes('<summary>'))
-    assert.equal(applied.keptTurns, 1)
+    assert(applied.messages[0].content.includes('<compacted-summary>'))
+    assert.equal(applied.keptMessages, 2)
+    const message = api.compactionSummaryMessage('## Goal\nContinue the work.')
+    assert(message.content.includes('<compacted-summary>'))
+    const pruned = api.pruneToolResultText('x'.repeat(9000))
+    assert(pruned.includes(api.TOOL_RESULT_PRUNE_MARKER))
     checks = {
-      coveredTurns: result.coveredTurns,
-      firstKept: result.firstKept.inputId,
-      tokensBefore: result.tokensBefore,
+      coveredTurns: preparation.coveredTurns,
+      firstKept: preparation.through.inputId,
+      keptMessages: applied.keptMessages,
+      thresholdTokens: budget.thresholdTokens,
+      retainTokens: budget.retainTokens,
+      prunedChars: Array.from(pruned).length,
     }
     break
   }

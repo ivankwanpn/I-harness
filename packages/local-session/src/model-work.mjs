@@ -7,17 +7,15 @@ import { openGitProposal } from '@ih-neo/git-workspace'
 import { completedInputs } from './completed-inputs.mjs'
 import { automaticSummaries } from './auto-summary.mjs'
 import { reviewPrompt, goalReviewPrompt, permissionPrompt } from './prompts.mjs'
-import { routeProof, sameRoute, summaryOutputLimit } from './auto-summary-plan.mjs'
+import { routeProof, sameRoute, summaryOutputLimit, worthwhileSummary } from './auto-summary-plan.mjs'
 import {
-  DEFAULT_COMPACTION_SETTINGS,
   prepareCompaction,
   prepareHistorySummary,
   prepareIncrementalHistorySummary,
   summaryInstructions,
   summaryPrompt,
   summaryTranscriptPrompt,
-  turnBoundary,
-} from '@ih-neo/compaction'
+} from '@ih-neo/compaction-dsh'
 import { DEFAULT_HISTORY_BYTES, historyByteBudget } from '@ih-neo/history-context'
 import { readGoalRoundReport } from '@ih-neo/session-goal'
 import { effectiveInstructions, ihTextModel } from '@ih-neo/ih-text-model'
@@ -81,11 +79,13 @@ function intent(request) {
     const { through, retryOf, maxSummaryBytes, instructions } = request
     const focus = instructions === undefined ? undefined : (nonblank(instructions) ? instructions.trim() : undefined)
     if (
-      !only(through, ['inputId', 'sourceSessionId', 'end']) ||
+      !only(through, ['inputId', 'sourceSessionId', 'end', 'messageIndex']) ||
       !nonblank(through.inputId) ||
       !nonblank(through.sourceSessionId) ||
       !Number.isSafeInteger(through.end) ||
       through.end < 1 ||
+      (through.messageIndex !== undefined &&
+        (!Number.isSafeInteger(through.messageIndex) || through.messageIndex < 0)) ||
       (retryOf !== undefined && !/^[0-9a-f]{64}$/.test(retryOf)) ||
       (maxSummaryBytes !== undefined && (!Number.isSafeInteger(maxSummaryBytes) || maxSummaryBytes < 1)) ||
       (instructions !== undefined && (typeof instructions !== 'string' || focus === undefined || focus.length > 2000))
@@ -93,7 +93,12 @@ function intent(request) {
       fail('INVALID_SUMMARY_CUT', '請選擇已完成的來源回合。')
     return {
       ...common,
-      through: { sourceSessionId: through.sourceSessionId, inputId: through.inputId, end: through.end },
+      through: {
+        sourceSessionId: through.sourceSessionId,
+        inputId: through.inputId,
+        end: through.end,
+        ...(through.messageIndex !== undefined && { messageIndex: through.messageIndex }),
+      },
       ...(retryOf !== undefined && { retryOf }),
       ...(maxSummaryBytes !== undefined && { maxSummaryBytes }),
       ...(focus !== undefined && { instructions: focus }),
@@ -338,7 +343,7 @@ export function createModelWork({
   }
   function summaryFor(id, birth, turns, input, client, operationId, prior) {
     const recipeId =
-      'neo-summary-v2-' +
+      'neo-summary-v3-' +
       hash([
         client.binding,
         client.protocol,
@@ -872,31 +877,29 @@ export function createModelWork({
             // A selected record that no longer matches its source is treated as absent.
           }
         }
-        const priorCount = prior?.source.turnCount ?? 0
-        if (prior && priorCount >= turns.length)
-          return { skip: true, reason: 'already-compacted' }
         const previous = prior
-          ? { summary: prior.text, firstKept: turnBoundary(turns[priorCount]) }
+          ? { summary: prior.text, through: prior.source.through }
           : undefined
         const preparation = prepareCompaction({
+          sessionId: id,
           completed: turns,
-          settings: DEFAULT_COMPACTION_SETTINGS,
+          retainTokens: 0,
           ...(previous && { previous }),
         })
         if (!preparation) return { skip: true, reason: prior ? 'already-compacted' : 'too-small' }
-        const lastIncluded = turns[preparation.firstKeptIndex - 1]
-        if (!lastIncluded) return { skip: true, reason: prior ? 'already-compacted' : 'too-small' }
+        const coveredBytes = preparation.messagesToSummarize.reduce(
+          (total, item) => total + Buffer.byteLength(JSON.stringify(item.message)) + 1,
+          0,
+        )
+        if (!worthwhileSummary(coveredBytes, outputBytes)) return { skip: true, reason: 'too-small' }
         return {
           birth,
           selectionVersion: selected.version,
           priorKey: prior?.key ?? null,
           ...(prior && { prior }),
-          through: {
-            sourceSessionId: lastIncluded.sourceSessionId ?? id,
-            inputId: lastIncluded.inputId,
-            end: lastIncluded.end,
-          },
+          through: preparation.through,
           coveredTurns: preparation.coveredTurns,
+          coveredMessages: preparation.coveredMessages,
         }
       })
     } catch (cause) {
@@ -1110,7 +1113,7 @@ export function createModelWork({
             type: 'object',
             additionalProperties: false,
             required: ['sourceSessionId', 'inputId', 'end'],
-            properties: { sourceSessionId: str, inputId: str, end: num },
+            properties: { sourceSessionId: str, inputId: str, end: num, messageIndex: num },
           },
           maxSummaryBytes: num,
         },

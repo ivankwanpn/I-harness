@@ -35,7 +35,7 @@
     "@ih-neo/cache-checkpoints": "workspace:*",
     "@ih-neo/code-retrieval": "workspace:*",
     "@ih-neo/commit-log-journal": "workspace:*",
-    "@ih-neo/compaction": "workspace:*",
+    "@ih-neo/compaction-dsh": "workspace:*",
     "@ih-neo/contracts": "workspace:*",
     "@ih-neo/core": "workspace:*",
     "@ih-neo/delegated-sessions": "workspace:*",

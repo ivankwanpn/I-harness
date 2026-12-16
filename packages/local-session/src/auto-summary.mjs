@@ -27,7 +27,10 @@ const cleanChoice = (r) => ({
   ...(r.reasoningEffort && { reasoningEffort: r.reasoningEffort }),
 })
 const eq = (a, b) =>
-  a?.sourceSessionId === b?.sourceSessionId && a?.inputId === b?.inputId && a?.end === b?.end
+  a?.sourceSessionId === b?.sourceSessionId &&
+  a?.inputId === b?.inputId &&
+  a?.end === b?.end &&
+  (a?.messageIndex ?? null) === (b?.messageIndex ?? null)
 function matchesTrigger(id, trigger, turn) {
   return (
     !!turn &&

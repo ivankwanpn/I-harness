@@ -62,8 +62,8 @@ it('compacts the older turns with the selected model, keeps the recent suffix an
       expect(result).toMatchObject({
         status: 'completed',
         applied: true,
-        coveredTurns: 3,
-        summaryTurns: 3,
+        coveredTurns: 6,
+        summaryTurns: 6,
         text: summaryText,
       })
       expect(result.summaryKey).toMatch(/^history-summary\/v1\/[a-f0-9]{64}$/)
@@ -73,9 +73,8 @@ it('compacts the older turns with the selected model, keeps the recent suffix an
       expect(wire).toContain('Additional focus: keep the ledger totals')
       expect(wire).toContain('<conversation>')
       expect(wire).toContain('Verified ledger entry 0')
+      expect(wire).toContain('Verified ledger entry 4')
       expect(wire).not.toContain('Verified ledger entry 5')
-      const [indices] = [JSON.stringify(requests[0].messages)]
-      expect(indices).not.toContain('Verified ledger entry 4')
       expect(peer.calls).toEqual(['chat'])
 
       const selected = (await ws.modelWork.context(id)).selected
@@ -83,7 +82,7 @@ it('compacts the older turns with the selected model, keeps the recent suffix an
       expect(selected.summary).toMatchObject({
         key: result.summaryKey,
         text: summaryText,
-        source: { turnCount: 3 },
+        source: { turnCount: 6, messageCount: 11 },
       })
 
       const again = await ws.modelWork.compact(
@@ -184,7 +183,7 @@ it('extends the previous checkpoint when more turns arrived instead of replaying
         jobs,
         ws.load.signal,
       )
-      expect(first).toMatchObject({ status: 'completed', applied: true, coveredTurns: 3 })
+      expect(first).toMatchObject({ status: 'completed', applied: true, coveredTurns: 6 })
       await seed(ws, id, 3, turnAnswer, 6)
       const second = await ws.modelWork.compact(
         id,
@@ -195,21 +194,22 @@ it('extends the previous checkpoint when more turns arrived instead of replaying
       expect(second).toMatchObject({
         status: 'completed',
         applied: true,
-        coveredTurns: 3,
-        summaryTurns: 6,
+        coveredTurns: 9,
+        summaryTurns: 9,
       })
       expect(requests).toHaveLength(2)
       const wire = JSON.stringify(requests[1].messages)
       expect(wire).toContain('<previous-summary>')
       expect(wire).toContain('Keep the synthetic ledger verified.')
-      expect(wire).toContain('Verified ledger entry 3')
+      expect(wire).toContain('Verified ledger entry 5')
+      expect(wire).toContain('Verified ledger entry 7')
       expect(wire).toContain('Additional focus: keep the latest entries')
       expect(wire).not.toContain('Verified ledger entry 0')
       expect(wire).not.toContain('Verified ledger entry 8')
       const selected = (await ws.modelWork.context(id)).selected
       expect(selected.summary).toMatchObject({
         key: second.summaryKey,
-        source: { turnCount: 6 },
+        source: { turnCount: 9, messageCount: 17 },
       })
     })
   })

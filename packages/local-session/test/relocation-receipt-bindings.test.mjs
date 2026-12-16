@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { prepareHistorySummary, rebindHistoricalSummary } from '@ih-neo/compaction'
+import { prepareHistorySummary, rebindHistoricalSummary } from '@ih-neo/compaction-dsh'
 import { operatorJobId } from '../src/jobs.mjs'
 import { receiptBindingEdits, relocatedModelJobHeader } from '../src/relocation/receipt-bindings.mjs'
 

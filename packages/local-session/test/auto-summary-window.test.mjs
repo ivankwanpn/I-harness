@@ -7,7 +7,7 @@ import { modelInputParts } from '@ih-neo/contracts'
 import { completedTextTurns } from '@ih-neo/core'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
-import { automaticSummaryPrompt } from '@ih-neo/compaction'
+import { automaticSummaryPrompt } from '@ih-neo/compaction-dsh'
 import { openRuntime } from '../src/runtime-modules.mjs'
 
 const id = 'expanded-checkpoint'
@@ -145,8 +145,11 @@ async function fixture() {
         selectedBytes: bytes,
         fullBytes: bytes,
       })
-      const suffix = turns.slice(state.pending.evidence.source.turnCount)
-      expect(size(suffix.flatMap((turn) => turn.messages))).toBeGreaterThanOrEqual(Math.ceil(bytes / 2))
+      const surface = turns.flatMap((turn) => turn.messages)
+      const retained = surface.slice(state.pending.evidence.source.messageCount)
+      // The DSH policy keeps 16% of the 64k window as the verbatim tail.
+      expect(size(retained)).toBeGreaterThanOrEqual(Math.floor(64_000 * 0.16) * 4)
+      expect(size(retained)).toBeLessThan(bytes)
     })
     return state.pending
   })

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
-import { compactionSummaryMessage } from '@ih-neo/compaction'
-import { prepareHistorySummary } from '@ih-neo/compaction'
+import { compactionSummaryMessage } from '@ih-neo/compaction-dsh'
+import { prepareHistorySummary } from '@ih-neo/compaction-dsh'
 import { historyWithSummary } from '../src/summary-window.mjs'
 
 const id = 'compaction-view'
@@ -59,7 +59,7 @@ it('projects a selected checkpoint as one summary message plus every kept turn v
   const message = compactionSummaryMessage(record.text)
   expect(plan.messages).toEqual([message, ...turns.slice(1).flatMap((item) => item.messages)])
   expect(plan.messages[0].role).toBe('user')
-  expect(plan.messages[0].content).toContain('<summary>')
+  expect(plan.messages[0].content).toContain('<compacted-summary>')
   expect(plan.window).toMatchObject({
     completedTurns: 4,
     includedTurns: 3,

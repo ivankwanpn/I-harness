@@ -68,7 +68,8 @@ const localPackage = (name) => import(pathToFileURL(local.resolve('@ih-neo/' + n
  * module tree stay on that revision, while the candidate uses the worktree. */
 async function releasedSelector(root, baseline) {
   const dir = await fs.mkdtemp(path.join(root, 'released-selector-'))
-  const names = ['contracts', 'compaction', 'history-summary', 'history-context']
+  // Baselines before compaction-dsh still use the retired compaction package.
+  const names = ['contracts', 'compaction', 'compaction-dsh', 'history-summary', 'history-context']
   const host = 'packages/local-session/src/summary-window.mjs'
   const opts = { cwd: fileURLToPath(new URL('../', import.meta.url)), windowsHide: true }
   const exec = promisify(execFile)
@@ -88,24 +89,24 @@ async function releasedSelector(root, baseline) {
     ],
     opts,
   )
+  const files = listing.stdout.trim().split(/\r?\n/u).filter(Boolean)
   await Promise.all(
-    listing.stdout
-      .trim()
-      .split(/\r?\n/u)
-      .map(async (file) => {
-        const output = path.resolve(dir, file)
-        check(within(dir, output))
-        const { stdout } = await exec('git', ['show', '--no-textconv', revision + ':' + file], {
-          ...opts,
-          encoding: 'buffer',
-        })
-        await fs.mkdir(path.dirname(output), { recursive: true })
-        await fs.writeFile(output, stdout, { flag: 'wx' })
-      }),
+    files.map(async (file) => {
+      const output = path.resolve(dir, file)
+      check(within(dir, output))
+      const { stdout } = await exec('git', ['show', '--no-textconv', revision + ':' + file], {
+        ...opts,
+        encoding: 'buffer',
+      })
+      await fs.mkdir(path.dirname(output), { recursive: true })
+      await fs.writeFile(output, stdout, { flag: 'wx' })
+    }),
   )
   const tree = pathToFileURL(dir + path.sep).href
   const imports = new Map(
-    names.map((name) => ['@ih-neo/' + name, new URL('packages/' + name + '/src/index.ts', tree).href]),
+    names
+      .filter((name) => files.includes('packages/' + name + '/src/index.ts'))
+      .map((name) => ['@ih-neo/' + name, new URL('packages/' + name + '/src/index.ts', tree).href]),
   )
   const hooks = registerHooks({
     resolve(specifier, context, next) {
@@ -721,7 +722,7 @@ async function fixture(root, storage, released) {
   const birth = records[0].digest
   const facts = readTextJournal({ open: true, sessionId, header: () => header, records: () => records })
   const completed = completedTextTurns(facts)
-  const { prepareHistorySummary } = await localPackage('compaction')
+  const { prepareHistorySummary } = await localPackage('compaction-dsh')
   const { inputId, end } = completed[1]
   const summary = (
     await prepareHistorySummary({

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { prepareHistorySummary } from '@ih-neo/compaction'
+import { prepareHistorySummary } from '@ih-neo/compaction-dsh'
 import { historyWithSummary } from '../src/summary-window.mjs'
 const id = 'a',
   birth = 'a'.repeat(64)

@@ -1,14 +1,16 @@
 import { Buffer } from 'node:buffer'
 import {
-  DEFAULT_COMPACTION_SETTINGS,
-  compactionThreshold,
+  DEFAULT_COMPACTION_POLICY,
+  completedSurface,
+  messageBoundary,
   prepareCompaction,
   prepareHistorySummary,
   prepareIncrementalHistorySummary,
+  resolveCompactionBudgetForCapacity,
   shouldCompact,
   summaryInstructions,
-  turnBoundary,
-} from '@ih-neo/compaction'
+  toolPairingBalancedBefore,
+} from '@ih-neo/compaction-dsh'
 import { historyByteBudget, DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { createHash } from 'node:crypto'
 
@@ -16,10 +18,11 @@ const bytes = (value) => ({ unit: 'bytes', value })
 const tokens = (value) => ({ unit: 'tokens', value })
 const n = (v) => Number.isSafeInteger(v) && v >= 0
 const sha = (x) => createHash('sha256').update(JSON.stringify(x)).digest('hex')
-const messageCost = (t) => Buffer.byteLength(JSON.stringify(t.messages))
+const messageCost = (message) => Buffer.byteLength(JSON.stringify(message)) + 1
 const envelopeBytes = 256
-const exchangeBytes = (id, turn) =>
-  Buffer.byteLength(JSON.stringify({ ...turn, sourceSessionId: turn.sourceSessionId ?? id })) + 1
+/** A summary is worth paying for only when it replaces more bytes than its own budget allows. */
+export const worthwhileSummary = (coveredBytes, outputBytes) =>
+  coveredBytes > outputBytes + envelopeBytes
 export function routeProof(client) {
   const b = client?.binding
   if (!b?.fingerprint || !client.protocol || !b.model) return
@@ -42,7 +45,7 @@ export function sameRoute(a, b) {
 }
 export function summaryInput({ id, birth, turns, through, selection, prior, outputBytes }) {
   const recipeId =
-    'neo-automatic-summary-v2-' + sha([selection, summaryInstructions(outputBytes, true), outputBytes])
+    'neo-automatic-summary-v3-' + sha([selection, summaryInstructions(outputBytes, true), outputBytes])
   const options = {
     sessionId: id,
     sessionBirth: birth,
@@ -70,7 +73,7 @@ export function summaryOutputLimit(historyBytes) {
 
 function batchBudget({ historyBytes, maxRequestBytes }, prior, firstBytes) {
   const overhead = envelopeBytes + (prior ? Buffer.byteLength(JSON.stringify(prior.text)) : 0)
-  // Without a packet limit, one larger whole exchange needs a verifiable model capacity.
+  // Without a packet limit, one larger new message needs a verifiable model capacity.
   const target = Math.max(DEFAULT_HISTORY_BYTES, historyByteBudget(historyBytes))
   const minimum = firstBytes + overhead
   const available = maxRequestBytes ?? Math.max(target, minimum)
@@ -81,9 +84,24 @@ function batchBudget({ historyBytes, maxRequestBytes }, prior, firstBytes) {
 }
 
 export function resumeRequiresKnownCapacity(id, turns, prior, budget, liveLimits) {
-  const firstBytes = exchangeBytes(id, turns[prior?.source.turnCount ?? 0])
+  const surface = completedSurface(turns)
+  const from = prior?.source?.messageCount ?? 0
+  const first = surface[from]
+  const firstBytes = first ? messageCost(first.message) : 0
   // Check independently: adding a host HTTP cap cannot waive the reservation's capacity check.
   return [budget, liveLimits].some((limits) => batchBudget(limits, prior, firstBytes).requireKnownCapacity)
+}
+
+function boundaryOf(turns, surface, index, id) {
+  const item = surface[index]
+  const turn = turns[item.turnIndex]
+  const boundary = messageBoundary(turn, item.messageIndex)
+  return {
+    sourceSessionId: turn.sourceSessionId ?? id,
+    inputId: turn.inputId,
+    end: turn.end,
+    ...(boundary.messageIndex !== undefined && { messageIndex: boundary.messageIndex }),
+  }
 }
 
 /** Chargeable work needs positive pressure and a prefix large enough to benefit from the output budget. */
@@ -96,7 +114,7 @@ export function automaticPlan({
   prior,
   historyBytes,
   maxRequestBytes,
-  settings = DEFAULT_COMPACTION_SETTINGS,
+  policy = DEFAULT_COMPACTION_POLICY,
 }) {
   if (!reading || !turns.length) return { kind: 'skip', reason: 'no-confirmed-step' }
   const last = turns.at(-1)
@@ -114,14 +132,22 @@ export function automaticPlan({
     return { kind: 'skip', reason: 'selection-changed' }
   const actual = reading.inputMeter?.comparison?.reported
   const capacity = reading.capacity
-  const threshold =
-    n(capacity) && capacity > 0 ? Math.max(0, compactionThreshold(capacity, settings)) : undefined
+  const knownCapacity = n(capacity) && capacity > 0
+  let budget
+  if (knownCapacity) {
+    try {
+      budget = resolveCompactionBudgetForCapacity(policy, { contextWindow: capacity })
+    } catch {
+      budget = undefined
+    }
+  }
+  const threshold = budget?.thresholdTokens
   const provider =
-    n(actual) && n(capacity) && capacity > 0 && reading.inputMeter?.attempts === 1
+    n(actual) && budget && reading.inputMeter?.attempts === 1
       ? {
           input: tokens(actual),
           threshold: tokens(threshold),
-          active: shouldCompact(actual, capacity, settings),
+          active: shouldCompact(actual, budget),
         }
       : undefined
   const displaced = reading.historyBudget?.displaced
@@ -129,28 +155,31 @@ export function automaticPlan({
   if (!provider?.active && !localHistory)
     return { kind: 'skip', reason: 'no-pressure-evidence' }
 
-  // Compaction keeps a fixed recent suffix and folds the older completed prefix into one
-  // checkpoint. A previous checkpoint re-summarizes only the turns kept after its cut.
-  const priorCount = prior?.source?.turnCount ?? 0
-  if (prior && (!n(priorCount) || priorCount > turns.length))
+  const surface = completedSurface(turns)
+  const priorCount = prior?.source?.messageCount ?? 0
+  if (prior && (!n(priorCount) || priorCount > surface.length))
     return { kind: 'skip', reason: 'selection-changed' }
-  if (prior && priorCount === turns.length)
+  if (prior && priorCount === surface.length)
     return { kind: 'skip', reason: 'no-eligible-prefix' }
-  const previous = prior
-    ? { summary: prior.text, firstKept: turnBoundary(turns[priorCount]) }
-    : undefined
-  // An explicit history budget can be far smaller than the default token retention.
-  // Keep the newer suffix proportional to that configured window so a compaction can
-  // still fold something; the default window keeps the package's fixed token retention.
-  const keepRecentTokens =
-    configuredBytes >= DEFAULT_HISTORY_BYTES
-      ? settings.keepRecentTokens
-      : Math.min(settings.keepRecentTokens, Math.max(1, Math.floor(configuredBytes / 8)))
+  const previous = prior ? { summary: prior.text, through: prior.source.through } : undefined
+  // DSH retention scales with the routed capacity. When pressure comes only from
+  // local displacement (or the route capacity is unknown), keep the byte-scaled
+  // conservative tail so a small configured window can still fold older history.
+  const retainTokens =
+    provider?.active && budget
+      ? budget.retainTokens
+      : Math.min(
+          budget?.retainTokens ?? 20_000,
+          configuredBytes >= DEFAULT_HISTORY_BYTES
+            ? 20_000
+            : Math.max(1, Math.floor(configuredBytes / 8)),
+        )
   let preparation
   try {
     preparation = prepareCompaction({
+      sessionId: id,
       completed: turns,
-      settings: { ...settings, keepRecentTokens },
+      retainTokens,
       ...(previous && { previous }),
     })
   } catch {
@@ -158,31 +187,38 @@ export function automaticPlan({
   }
   if (!preparation) return { kind: 'skip', reason: 'no-eligible-prefix' }
   const from = prior ? priorCount : 0
-  const to = preparation.firstKeptIndex
+  const to = preparation.coveredMessages
   if (to <= from) return { kind: 'skip', reason: 'no-eligible-prefix' }
+
+  let coveredBytes = 0
+  const cutPoints = []
+  for (let p = from + 1; p <= to; p++) {
+    coveredBytes += messageCost(surface[p - 1].message)
+    if (toolPairingBalancedBefore(surface, p)) cutPoints.push({ p, coveredBytes })
+  }
+  const totalCoveredBytes = cutPoints.at(-1)?.coveredBytes ?? 0
+  if (!worthwhileSummary(totalCoveredBytes, outputBytes))
+    return { kind: 'skip', reason: 'insufficient-history-savings' }
+  const first = surface[from]
   const { requireKnownCapacity } = batchBudget(
     { historyBytes: configuredBytes, maxRequestBytes },
     prior,
-    exchangeBytes(id, turns[from]),
+    first ? messageCost(first.message) : 0,
   )
-  const covered = [1]
-  for (let i = from; i < to; i++) covered.push(covered.at(-1) + messageCost(turns[i]) - 1)
-  if (covered.at(-1) <= outputBytes + envelopeBytes)
-    return { kind: 'skip', reason: 'insufficient-history-savings' }
   const pressure = { provider: !!provider?.active, localHistory }
-  const keptTurn = turns[to]
-  const retainedFrom = {
-    sourceSessionId: keptTurn.sourceSessionId ?? id,
-    inputId: keptTurn.inputId,
-    end: keptTurn.end,
-  }
+  const retained = surface[to]
+  const retainedTurn = retained ? turns[retained.turnIndex] : undefined
+  const retainedFrom = retainedTurn
+    ? {
+        sourceSessionId: retainedTurn.sourceSessionId ?? id,
+        inputId: retainedTurn.inputId,
+        end: retainedTurn.end,
+      }
+    : undefined
   const at = (length) => {
-    const lastIncluded = turns[from + length - 1]
-    const through = {
-      sourceSessionId: lastIncluded.sourceSessionId ?? id,
-      inputId: lastIncluded.inputId,
-      end: lastIncluded.end,
-    }
+    const point = cutPoints[length - 1]
+    if (!point) return undefined
+    const through = boundaryOf(turns, surface, point.p - 1, id)
     const prepared = summaryInput({ id, birth, turns, through, selection, prior, outputBytes })
     return {
       kind: 'plan',
@@ -191,10 +227,10 @@ export function automaticPlan({
       prepared,
       historyBytes: configuredBytes,
       outputBytes,
-      worthwhile: covered[length] > outputBytes + envelopeBytes,
+      worthwhile: worthwhileSummary(point.coveredBytes, outputBytes),
       requireKnownCapacity,
       pressure,
-      retainedFrom,
+      ...(retainedFrom && { retainedFrom }),
       evidence: {
         turn: { inputId: last.inputId, admitted: last.admitted, start: last.start, end: last.end },
         input: {
@@ -216,7 +252,7 @@ export function automaticPlan({
       },
     }
   }
-  return { ...at(to - from), at }
+  return { ...at(cutPoints.length), at }
 }
 
 /** Locate a fitting complete prefix using prepared handles only. No candidate sends a request. */

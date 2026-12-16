@@ -12,7 +12,7 @@ CLI 和 Desktop 均可在啟動時指定 `--history-bytes N` 固定上限。明�
 
 桌面會顯示本回合帶入多少個先前回合，可展開查看原始與所選位元組數。CLI 的 `--stream-json` 在真正使用視窗時發出 `context/window` 通知。這是該次執行的觀測；離線重送回傳原來的提交收據。完整會話與工具紀錄仍在同一份 JSONL。
 
-在右側「上下文」可查看本筆[輸入分項與背景自動摘要](context-meter-and-automatic-summary.md)。桌面輸入 `/compact [指示]` 會先中止目前回合，再用目前模型自動摘要較舊回合並立即套用（保留近期原文）；[背景自動摘要](context-meter-and-automatic-summary.md#接近容量時自動摘要) 可依會話另行啟用。摘要門檻、切點與模型訊息投影由 [`@ih-neo/compaction`](../packages/compaction/README.md) 提供，本機縮減仍預設可用。
+在右側「上下文」可查看本筆[輸入分項與背景自動摘要](context-meter-and-automatic-summary.md)。桌面輸入 `/compact [指示]` 會先中止目前回合，再用目前模型自動摘要較舊的已完成訊息並立即套用（保留最後一則訊息）；[背景自動摘要](context-meter-and-automatic-summary.md#接近容量時自動摘要) 可依會話另行啟用。摘要門檻、隨容量縮放的保留量、訊息切點與模型訊息投影由 [`@ih-neo/compaction-dsh`](../packages/compaction-dsh/README.md) 提供，本機縮減仍預設可用。
 
 ## 整份 HTTP 請求的預算
 
@@ -77,7 +77,7 @@ CLI 和 Desktop 均可在啟動時指定 `--history-bytes N` 固定上限。明�
 
 ## 參考版本
 
-DSH 依已定價的範圍選切點，保留可重播的工具交換。Pi 提供保留近期 token 的切點與結構化摘要。OpenCode 的 compaction 區分預估壓力和供應端已拒絕的 overflow。Neo 沿用完整交換和可核對邊界；此處的位元組策略可在本機完成，查回資料時只交付需要的原文。[DSH 選區](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/compaction/compaction-basic/src/region.ts#L110) · [Pi 切點](https://github.com/earendil-works/pi/blob/5c837e5c06d20af3465787e789d6136994ec7cc3/packages/coding-agent/src/core/compaction/compaction.ts#L448) · [OpenCode](https://github.com/anomalyco/opencode/blob/1aeddc0dbcdb8956e1f7920b9186f715357011be/packages/core/src/session/compaction.ts#L49) · [參考專案版本](upstream-2026-12-02.md)
+DSH 依已定價的範圍選切點，保留可重播的工具交換。Pi 提供保留近期 token 的切點與結構化摘要。OpenCode 的 compaction 區分預估壓力和供應端已拒絕的 overflow。Neo 的摘要壓縮沿用 DSH 的容量政策與訊息切點，本機歷史選取仍以完整交換和可核對邊界為準；此處的位元組策略可在本機完成，查回資料時只交付需要的原文。[DSH 選區](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/compaction/compaction-basic/src/region.ts#L110) · [Pi 切點](https://github.com/earendil-works/pi/blob/5c837e5c06d20af3465787e789d6136994ec7cc3/packages/coding-agent/src/core/compaction/compaction.ts#L448) · [OpenCode](https://github.com/anomalyco/opencode/blob/1aeddc0dbcdb8956e1f7920b9186f715357011be/packages/core/src/session/compaction.ts#L49) · [參考專案版本](upstream-2026-12-02.md)
 
 ## 相鄰兩輪的快取觀測
 

@@ -839,36 +839,36 @@ const publicTypeExamples = new Map([
   `,
   ],
   [
-    'compaction',
+    'compaction-dsh',
     `
     declare const completed: Parameters<typeof api.prepareCompaction>[0]['completed']
-    declare const signal: AbortSignal
-    const settings: api.CompactionSettings = api.DEFAULT_COMPACTION_SETTINGS
-    const fires: boolean = api.shouldCompact(100000, 200000, settings)
+    declare const turns: readonly Parameters<typeof api.turnBoundary>[0][]
+    const policy: api.CompactionPolicy = api.DEFAULT_COMPACTION_POLICY
+    const budget: api.CompactionBudget = api.resolveCompactionBudgetForCapacity(policy, {
+      contextWindow: 200000,
+      reservedCompletionTokens: 16000,
+    })
+    const fires: boolean = api.shouldCompact(100000, budget)
     const sample: Parameters<typeof api.estimateTokens>[0]
     const tokens: number = api.estimateTokens(sample)
-    const cut: api.CutPoint = api.findCutPoint(completed, settings.keepRecentTokens)
-    const preparation: api.CompactionPreparation | undefined = api.prepareCompaction({ completed, settings })
-    const boundaries: api.CompactionBoundary[] = completed.map((turn) => api.turnBoundary(turn))
-    if (preparation) {
-      const request: api.CompactionSummaryRequest = api.buildCompactionSummaryRequest(preparation, { signal })
-      const result: api.CompactionResult = await api.compact(preparation, {
-        signal,
-        summarize: (req) => {
-          const prompt: string = req.prompt
-          void prompt
-          return 'Compacted summary.'
-        },
-      })
-      const kept: api.CompactionBoundary = result.firstKept
-      const applied: api.AppliedCompaction | undefined = api.applyCompaction(completed, {
-        summary: result.summary,
-        firstKept: kept,
-      })
-      const summaryMessage = api.compactionSummaryMessage(result.summary)
+    const boundaries: ReturnType<typeof api.turnBoundary>[] = turns.map((turn) => api.turnBoundary(turn))
+    const selection: api.CompactionSelection | undefined = api.prepareCompaction({
+      sessionId: 'session',
+      completed,
+      retainTokens: budget.retainTokens,
+    })
+    if (selection) {
+      const applied: api.AppliedCompaction | undefined = api.applyCompaction(
+        completed,
+        { summary: 'Compacted summary.', through: selection.through },
+        'session',
+      )
+      const summaryMessage = api.compactionSummaryMessage('Compacted summary.')
       const messageRole: 'user' = summaryMessage.role
-      void [kept, result.tokensBefore, result.coveredTurns, applied?.keptTurns, messageRole]
+      void [selection.firstKeptIndex, selection.coveredMessages, applied?.keptMessages, messageRole]
     }
+    const pruned: string | undefined = api.pruneToolResultText('x'.repeat(9000))
+    const prunedMany: api.PruneToolResultsResult = api.pruneToolResults([])
     declare const options: api.IncrementalHistorySummaryOptions
     const summaryInput: api.PreparedIncrementalHistorySummary = api.prepareIncrementalHistorySummary(options)
     const summaryBytes: number = summaryInput.transcriptBytes
@@ -883,7 +883,7 @@ const publicTypeExamples = new Map([
     const transcript: string = api.serializeConversation([])
     const rendered: string = api.summaryTranscriptPrompt(JSON.stringify({ kind: 'historical-transcript', version: 1, turns: [] }))
     const instructions: string = api.summaryInstructions(4096, true)
-    void [fires, tokens, cut.keepAll, boundaries, transcript, summaryBytes, rendered, instructions]
+    void [fires, tokens, boundaries, pruned, prunedMany.charsRemoved, transcript, summaryBytes, rendered, instructions]
     // @ts-expect-error A completed boundary needs an input ID.
     api.turnBoundary({ end: 1 })
   `,

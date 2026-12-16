@@ -76,8 +76,8 @@ it.skipIf(!runtime)(
       expect(result).toMatchObject({
         status: 'completed',
         applied: true,
-        coveredTurns: 3,
-        summaryTurns: 3,
+        coveredTurns: 6,
+        summaryTurns: 6,
         text: summaryText,
       })
       expect(result.summaryKey).toMatch(/^history-summary\/v1\/[a-f0-9]{64}$/)
@@ -111,7 +111,7 @@ it.skipIf(!runtime)(
       const result = await f.req('model-work/compact', {
         request: { operationId: 'desktop-compact-live', selection },
       })
-      expect(result).toMatchObject({ status: 'completed', applied: true, coveredTurns: 3 })
+      expect(result).toMatchObject({ status: 'completed', applied: true, coveredTurns: 6 })
       expect(
         f.events.some(
           (event) =>

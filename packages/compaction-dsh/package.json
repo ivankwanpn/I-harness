@@ -1,8 +1,8 @@
 {
-  "name": "@ih-neo/compaction",
+  "name": "@ih-neo/compaction-dsh",
   "version": "0.1.0-dev.0",
   "private": true,
-  "description": "Decide when completed conversation history should be compacted, project checkpoints, and prepare verified model-assisted summaries.",
+  "description": "DSH-style message-level context compaction for Neo: capacity-scaled pressure policy, tool-pair-balanced cuts, deterministic tool-result pruning, and verified message checkpoints.",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -2,9 +2,10 @@ import { isDeepStrictEqual } from 'node:util'
 import {
   applyCompaction,
   compactionSummaryMessage,
+  firstKeptAfter,
   prepareHistorySummary,
-  turnBoundary,
-} from '@ih-neo/compaction'
+  suffixTurnsFrom,
+} from '@ih-neo/compaction-dsh'
 import { boundedHistory, historyWindowBudget, recallTools } from '@ih-neo/history-context'
 
 const size = (values) =>
@@ -17,6 +18,20 @@ const size = (values) =>
         : (m.images ?? []).reduce((a, i) => a + 4 * Math.ceil(i.bytes / 3), 0)),
     0,
   )
+
+const totalMessages = (turns) => turns.reduce((count, turn) => count + turn.messages.length, 0)
+
+function coveredPrefixBytes(turns, messageCount) {
+  let remaining = messageCount,
+    total = 1
+  for (const turn of turns) {
+    if (remaining <= 0) break
+    const take = Math.min(remaining, turn.messages.length)
+    total += size(take === turn.messages.length ? turn.messages : turn.messages.slice(0, take)) - 1
+    remaining -= take
+  }
+  return total
+}
 
 /** The selected cache record can replace only its original completed prefix. Preserve recall across the cut. */
 export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
@@ -54,9 +69,7 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
             })
             record = prepared.restore(saved)
             if (record) {
-              prefixCost = turns
-                .slice(0, record.source.turnCount)
-                .reduce((n, t) => n + size(t.messages) - 1, 1)
+              prefixCost = coveredPrefixBytes(turns, record.source.messageCount)
               if (anchor) verified.remember({ birth, anchor, record, prefixCost })
             }
           }
@@ -68,7 +81,11 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
     }
     const r = planned.record
     if (!r) return base(turns, current)
-    if (!Number.isSafeInteger(r.source.turnCount) || r.source.turnCount < 0 || r.source.turnCount > turns.length)
+    if (
+      !Number.isSafeInteger(r.source.messageCount) ||
+      r.source.messageCount < 0 ||
+      r.source.messageCount > totalMessages(turns)
+    )
       return base(turns, current)
     const limits = historyWindowBudget(bytes, current)
     const budget = limits.budgetBytes
@@ -94,11 +111,11 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
     // decide when to compact again. Request-size and fit reductions still use the bounded
     // selector below.
     if (bytes === undefined && current.maxHistoryBytes === undefined && current.fitReason === undefined) {
-      const firstKept = turns[r.source.turnCount]
-      const applied = applyCompaction(turns, {
-        summary: r.text,
-        firstKept: firstKept ? turnBoundary(firstKept) : null,
-      })
+      const applied = applyCompaction(
+        turns,
+        { summary: r.text, through: r.source.through },
+        sessionId,
+      )
       if (!applied) return deferred(await base(turns, current), 'over-budget')
       const kept = applied.messages.slice(1)
       const fullBytes = turns.reduce((n, t) => n + size(t.messages) - 1, 1)
@@ -125,6 +142,7 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
           summary: {
             key: r.key,
             turns: applied.coveredTurns,
+            messages: applied.coveredMessages,
             through: r.source.through,
             messageBytes: used - 2,
             suffixBudgetBytes: size(kept),
@@ -136,7 +154,8 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
     }
 
     if (used + 2 > budget) return deferred(await base(turns, current), 'over-budget')
-    const suffix = turns.slice(r.source.turnCount)
+    const firstKept = firstKeptAfter(turns, r.source.through, sessionId)
+    const suffix = firstKept ? suffixTurnsFrom(turns, firstKept) : []
     const suffixBudgetBytes = budget - used + 1
     const chosen = suffix.length
       ? await base(suffix, { ...current, maxHistoryBytes: suffixBudgetBytes })
@@ -180,6 +199,7 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
         summary: {
           key: r.key,
           turns: r.source.turnCount,
+          messages: r.source.messageCount,
           through: r.source.through,
           messageBytes: used - 2,
           suffixBudgetBytes,

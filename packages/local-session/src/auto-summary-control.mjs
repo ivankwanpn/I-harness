@@ -52,10 +52,11 @@ function reservation(value, sessionId, birth, policyVersion) {
     !count(manualSelectionVersion) ||
     manualSelectionVersion >= Number.MAX_SAFE_INTEGER ||
     !(priorSummaryKey === null || (manualSelectionVersion > 0 && summaryKey(priorSummaryKey))) ||
-    !fields(through, ['sourceSessionId', 'inputId', 'end']) ||
+    !fields(through, ['sourceSessionId', 'inputId', 'end'], ['messageIndex']) ||
     !publicId(through.sourceSessionId) ||
     !publicId(through.inputId) ||
     !positive(through.end) ||
+    (through.messageIndex !== undefined && !count(through.messageIndex)) ||
     !fields(evidence, ['turn', 'input', 'output', 'source'])
   )
     invalid()
@@ -68,7 +69,8 @@ function reservation(value, sessionId, birth, policyVersion) {
     !positive(turn.admitted) ||
     !positive(turn.start) ||
     !positive(turn.end) ||
-    (through.sourceSessionId === sessionId && through.end >= turn.end) ||
+    (through.sourceSessionId === sessionId &&
+      (through.end > turn.end || (through.end === turn.end && through.messageIndex === undefined))) ||
     !fields(input, ['step', 'tokens', 'ceiling']) ||
     !positive(input.step) ||
     input.step < turn.start ||
@@ -83,7 +85,7 @@ function reservation(value, sessionId, birth, policyVersion) {
     !digest(source.sha256) ||
     !positive(source.turnCount) ||
     !positive(source.messageCount) ||
-    source.turnCount > Math.floor(source.messageCount / 2)
+    source.turnCount > source.messageCount
   )
     invalid()
 
@@ -125,7 +127,12 @@ function reservation(value, sessionId, birth, policyVersion) {
     selection: route(value.selection),
     manualSelectionVersion,
     priorSummaryKey,
-    through: { sourceSessionId: through.sourceSessionId, inputId: through.inputId, end: through.end },
+    through: {
+      sourceSessionId: through.sourceSessionId,
+      inputId: through.inputId,
+      end: through.end,
+      ...(through.messageIndex !== undefined && { messageIndex: through.messageIndex }),
+    },
     evidence: {
       turn: {
         inputId: turn.inputId,

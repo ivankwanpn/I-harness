@@ -7,9 +7,14 @@ const same = (a, b) =>
 const n = (v) => Number.isSafeInteger(v) && v >= 0
 const validSummaryKey = (key) => typeof key === 'string' && /^history-summary\/v1\/[a-f0-9]{64}$/.test(key)
 const coordinate = (v) => {
-  if (typeof v?.sourceSessionId === 'string' && typeof v.inputId === 'string' && n(v.end)) {
-    const { sourceSessionId, inputId, end } = v
-    return { sourceSessionId, inputId, end }
+  if (
+    typeof v?.sourceSessionId === 'string' &&
+    typeof v.inputId === 'string' &&
+    n(v.end) &&
+    (v.messageIndex === undefined || n(v.messageIndex))
+  ) {
+    const { sourceSessionId, inputId, end, messageIndex } = v
+    return { sourceSessionId, inputId, end, ...(messageIndex !== undefined && { messageIndex }) }
   }
 }
 
