@@ -157,6 +157,7 @@ const retiredHashes = {
   'shared-KN4S2XFC.mjs': '3355867c58c1cd074a01dd1b6357db2dfda5922bd9ef2f94b4a6b2e20caaae54',
   'shared-5IS55K3R.mjs': '7ac99d630f5c65939dea9299af62d4c3bac61d185fac74dd9480c12ea9ddaf47',
   'shared-HS2QEPQ7.mjs': '23b01d98c40aeb574e6f1142fa325daf2076297d254a180b74d2f48448d26c95',
+  'shared-BSGAHRDT.mjs': 'df55787d9db5cdfb80dc063640614fffafe80e97400b4b317969e639bcdb407c',
 }
 const webAdditions = [
   'resources/app/licenses/DSH-WEB-LICENSE.txt',
@@ -170,7 +171,7 @@ const webAdditions = [
 // Gateway bundles renamed by this build. Every 0.2.0 source below carries the
 // earlier names, so an upgrade retires those checked copies and adds these.
 const renamedBundles = [
-  'shared-BSGAHRDT.mjs',
+  'shared-5TEPE4P2.mjs',
   'shared-ONPGQR3F.mjs',
   'shared-UES33JP6.mjs',
   'shared-WBKNWYYK.mjs',
@@ -243,7 +244,7 @@ const published = [
     layout: '598e65373d940f363f9ad1af9299a4f797249f489673bc5a3fcfd202fada2789',
     payload: 'e855ccb85d89f80fe4b438aba79fe54faa2228feb98acd8fb04c48f4670d7b2d',
     retired: ['shared-5IS55K3R.mjs'],
-    added: ['shared-BSGAHRDT.mjs'],
+    added: ['shared-5TEPE4P2.mjs'],
   },
   {
     // The 0.2.0 update installed from the c022e7dd portable is replaced by
@@ -251,7 +252,15 @@ const published = [
     layout: '551ae28f1c07f61b20ebe80e4f9d358b2c7c05ce6943819b4c41a382ddc7a4d5',
     payload: 'ed95212a88212b88a63d6391fe7016ed4f524b0afb1d9f815f0d7d663c195554',
     retired: ['shared-HS2QEPQ7.mjs'],
-    added: ['shared-BSGAHRDT.mjs'],
+    added: ['shared-5TEPE4P2.mjs'],
+  },
+  {
+    // The 0.2.0 update installed from the 09eaef2f portable is replaced by
+    // this build's renamed worker chunk; retire its checked copy and add the new one.
+    layout: '00e99c9c19ec45b7614d1f01350ea130364f9820c27daddae97f256b03d00e93',
+    payload: '8900e3342b2989ce71c768587fd89e00c6c0485b4e2b69381ba2f293e744246a',
+    retired: ['shared-BSGAHRDT.mjs'],
+    added: ['shared-5TEPE4P2.mjs'],
   },
 ]
 
