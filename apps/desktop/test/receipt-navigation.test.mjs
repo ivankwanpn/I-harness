@@ -107,7 +107,7 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
     const gen = path.join(
       ws.root,
       'case',
-      'session.v' + (await ws.load('session-commit-log')).COMMIT_LOG_GENERATION + '.jsonl',
+      'session.v' + ws.storage.COMMIT_LOG_GENERATION + '.jsonl',
     )
     const original = await fs.readFile(gen)
     await fs.writeFile(path.join(workspace, 'z-old.ts'), 'replacement outside the recorded read\n')

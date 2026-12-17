@@ -76,7 +76,7 @@ export async function createHomeHost(config, emit, onProcessTransport) {
       return { pendingLogin: ownsLogin && (await subscriptions.read()).status === 'pending' }
     }
     if (kind === 'navigation/list' || kind === 'navigation/resolve') {
-      catalog ??= projectCatalog(await local.load('session-commit-log'), config.desktopHome, local.storageId)
+      catalog ??= projectCatalog(local.storage, config.desktopHome, local.storageId)
       return kind === 'navigation/list' ? catalog.list() : catalog.resolve(params.folderId)
     }
     if (targets.handles(kind)) return targets.request(kind, params)

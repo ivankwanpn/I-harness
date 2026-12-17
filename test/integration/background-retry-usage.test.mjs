@@ -4,12 +4,11 @@ import { once } from 'node:events'
 import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { expect, it } from 'vitest'
 
-const gateway = process.env.IH_AUDIT_GATEWAY
 const entry = pathToFileURL(createRequire(import.meta.url).resolve('@ih-neo/local-session')).href
 const sessionId = 'book'
 const request = {
@@ -27,13 +26,12 @@ const first = {
 }
 const second = { ...first, inputTokens: 153, cacheReadTokens: 128, outputTokens: 7 }
 
-// Only storage comes from the gateway. The real review, adapter and meter consume a controlled stream.
+// The real Neo commit log, review, adapter and meter consume a controlled stream.
 const owner = `
   import { once } from 'node:events'
-  const [, entry, storageURL, fixture] = process.argv
+  const [, entry, fixture] = process.argv
   const { sessionId, request, first, second } = JSON.parse(fixture)
   const { localWorkspace, withResource } = await import(entry)
-  const storage = await import(storageURL)
   const binding = {
     providerId: request.selection.profile,
     modelId: request.selection.model,
@@ -65,12 +63,12 @@ const owner = `
   }
   const runtime = {
     load(name) {
-      if (name === 'session-commit-log') return storage
       if (name === 'settings')
         return { resolveSettingsPath: () => process.env.IH_CONFIG_DIR + '/fixture.json' }
       if (name === 'provider-runtime/file') return {
         createFileProviderRuntime: () => ({ resolveModel: async () => ({ status: 'ready', binding }) }),
       }
+      throw new Error('Unexpected legacy runtime load: ' + name)
     },
   }
   let accepted
@@ -81,9 +79,9 @@ const owner = `
     }))
 `
 
-async function runReview(root, workspace, home, storageURL, status) {
+async function runReview(root, workspace, home, status) {
   const fixture = JSON.stringify({ sessionId, request, first, second })
-  const args = ['--input-type=module', '--eval', owner, entry, storageURL, fixture]
+  const args = ['--input-type=module', '--eval', owner, entry, fixture]
   const child = spawn(process.execPath, args, {
     cwd: workspace,
     env: {
@@ -125,7 +123,7 @@ async function runReview(root, workspace, home, storageURL, status) {
 }
 
 async function readModelEvents(ws, id) {
-  const storage = await ws.load('session-commit-log')
+  const storage = ws.storage
   const parent = createHash('sha256').update(sessionId).digest('hex')
   const root = join(ws.root, '.jobs', ws.directoryId, parent, 'models')
   return withResource(await storage.openCommitLog({ root, sessionId: id }, 'read'), (log) =>
@@ -176,7 +174,7 @@ async function checkUsage(ws, coordinate, outcome) {
   })
 }
 
-it.skipIf(!gateway).each([
+it.each([
   ['unconfirmed', 'retry-pending'],
   ['completed', 'end'],
   ['failed', 'failed'],
@@ -188,11 +186,13 @@ it.skipIf(!gateway).each([
       const workspace = join(root, 'project')
       const home = join(root, 'state')
       await mkdir(workspace)
-      const native = createRequire(resolve(gateway, 'cli', 'package.json'))
-      const storageURL = pathToFileURL(native.resolve('@i-harness/session-commit-log')).href
-      const id = await runReview(root, workspace, home, storageURL, status)
+      const id = await runReview(root, workspace, home, status)
       // The reopened workspace has no model runtime, even when the operation ID is replayed.
-      const runtime = { load: (name) => (name === 'session-commit-log' ? import(storageURL) : undefined) }
+      const runtime = {
+        load(name) {
+          throw new Error('Unexpected legacy runtime load during replay: ' + name)
+        },
+      }
       await withResource(await localWorkspace(workspace, { home, runtime }), async (ws) => {
         const pending = outcome === 'retry-pending'
         const coordinate = { inputId: id, start: 1, step: 1, purpose: 'review', ...route }

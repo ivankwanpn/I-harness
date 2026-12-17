@@ -3,11 +3,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
 import { selectModel } from '@ih-neo/local-session'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 const entry = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 function cli(args, environment, stdin = '', onSpawn) {
   return new Promise((resolve, reject) => {
@@ -364,10 +364,7 @@ it.skipIf(!gateway)(
       '--json',
       'hello',
     ]
-    const load = createRequire(path.join(path.resolve(gateway), 'cli', 'package.json'))
-    const native = await import(
-      /* @vite-ignore */ pathToFileURL(load.resolve('@i-harness/session-commit-log')).href
-    )
+    const native = neoCommitLog
     try {
       const first = await cli(ask, env)
       expect(first.rc, first.err).toBe(0)

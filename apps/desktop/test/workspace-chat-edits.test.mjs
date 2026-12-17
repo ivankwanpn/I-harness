@@ -22,7 +22,7 @@ const facts = (view, type) => view.events.map((e) => e.fact).filter((fact) => fa
 // A pre-existing main journal with no workspace edit capability, even before its first input.
 async function legacyMain({ workspace, home }) {
   await withResource(await localWorkspace(workspace, { home, runtime }), async (ws) => {
-    const storage = await ws.load('session-commit-log')
+    const storage = ws.storage
     const header = {
       ...toolJournalHeader('main'),
       workspace: process.platform === 'win32' ? ws.workspace.toLowerCase() : ws.workspace,

@@ -3,9 +3,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
-import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
-import { pathToFileURL } from 'node:url'
 import { readFile, stat } from 'node:fs/promises'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
@@ -95,11 +93,7 @@ it.skipIf(!runtime)(
           .digest('hex')
         root = path.join(f.home, 'plans', workspaceKey, ws.directoryId, birth)
         await mkdir(root, { recursive: true })
-        const storage = await import(
-          pathToFileURL(
-            createRequire(path.join(runtime, 'cli/package.json')).resolve('@i-harness/session-commit-log'),
-          ).href
-        )
+        const storage = ws.storage
         const legacy = await storage.createCommitLog(
           { root, sessionId: 'plan' },
           { header: { kind: 'ih-neo/session-plan', schema: 1, sessionId: id, birth } },

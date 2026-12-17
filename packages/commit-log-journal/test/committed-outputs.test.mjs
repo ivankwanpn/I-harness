@@ -1,11 +1,9 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import * as storage from '@ih-neo/session-commit-log'
 import {
   commitLogJournal,
   enumerateCommittedOutputs,
@@ -200,21 +198,7 @@ it('cancels a long enumeration without yielding a partial answer', async () => {
   await expect(reading).rejects.toBe(reason)
 })
 
-const installed = join(
-  process.env.ProgramFiles || 'C:/Program Files',
-  'I-harness Desktop',
-  'resources',
-  'gateway',
-)
-const runtime =
-  process.env.IH_NEO_RUNTIME ??
-  (process.platform === 'win32' && existsSync(installed) ? installed : undefined)
-const entry =
-  process.env.IH_NEO_COMMIT_LOG_ENTRY ??
-  (runtime && createRequire(join(runtime, 'package.json')).resolve('@i-harness/session-commit-log'))
-const storage = entry && (await import(pathToFileURL(entry).href))
-
-it.skipIf(!storage)(
+it(
   'reads fresh native records after commit without copying the live writer snapshot again',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'neo-committed-outputs-'))

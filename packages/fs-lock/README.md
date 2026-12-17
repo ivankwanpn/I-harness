@@ -68,6 +68,6 @@ Windows 目前以內附 Node 24 實跑所有原生案例；Linux 使用同一公
 
 ## 邊界與歸屬
 
-本套件只擁有跨程序檔案租約、鎖路徑與退役狀態，不負責會話提交日誌格式、private files、原子寫入或 provider/session 語意。`local-session` 的 provider 設定、Coding Plan 目錄同步與團隊執行鎖直接靜態匯入本套件；舊 `session-commit-log` 仍使用舊 runtime 載入的鎖，待 Neo store 接手後切換。
+本套件只擁有跨程序檔案租約、鎖路徑與退役狀態，不負責會話提交日誌格式、private files、原子寫入或 provider/session 語意。`local-session` 的 provider 設定、Coding Plan 目錄同步與團隊執行鎖直接靜態匯入本套件；Neo `@ih-neo/session-commit-log` 的 writer 與 snapshot 租約也使用本套件，Neo production 程式已不再經舊 runtime 載入舊 `session-commit-log` 的鎖。
 
 Windows 綁定形狀沿用舊 IH `fs-lock` 對 OpenAI codex `thread-store` writer lock 與 `huoyaoyuan/windows-acl-restrict-poc` LockFileEx 模式的歸屬（MIT）；完整第三方聲明保留在倉庫 `THIRD_PARTY_NOTICES` 與 `baseline/THIRD_PARTY_NOTICES`。

@@ -22,7 +22,7 @@
 | [proposal-verifier](../packages/proposal-verifier/src/index.mjs) | 啟動隔離驗證程序，收集測試及退出收據 |
 | [local-session](../packages/local-session/src/index.mjs) | 在本機組裝會話、模型、圖片、背景工作、搜尋及交付 |
 
-主機列出十個直接選取的舊套件入口，包括 `session-commit-log`、`image-validation`、`settings`、`provider-runtime/file`、`http-transport` 和五個模型 adapter。這份清單可以逐一對到執行時呼叫。另有套件只因上述入口的相依關係而隨包攜帶；功能接入要能從 Neo 的 CLI 或 Desktop 觸發並觀測其結果。[實際入口清單](../packages/local-session/src/runtime-modules.mjs) · [模型選擇與組裝](../packages/local-session/src/model.mjs)
+主機目前列出九個直接選取的舊套件入口：`settings`、`credentials`、`coding-plans`、`provider-runtime/file` 和五個模型 adapter。這份清單可以逐一對到執行時呼叫；`session-commit-log`、`fs-lock`、`http-transport` 與 `image-validation` 的直接呼叫已由 Neo 套件接手。另有套件只因上述入口的相依關係而隨包攜帶；功能接入要能從 Neo 的 CLI 或 Desktop 觸發並觀測其結果。[實際入口清單](../packages/local-session/src/runtime-modules.mjs) · [模型選擇與組裝](../packages/local-session/src/model.mjs)
 
 普通會話 fork、建立者證明、遺失回覆重連及掛載失敗已有新驗收。專案指引已由 Neo 的 `project-instructions` 接手。受委派子代理、MCP 與工作流還需核對各自的取消和關閉。舊 `core-agent`、`session-executor` 的回合職責由 Neo 核心實作。下方逐包表保留首次審查時的處置；交接時可從功能對照查看目前狀態。[舊 IH 與 Neo 的功能對照](ih-neo-capabilities.md) · [核心驗收條件](core-design.md#接入第一批套件的驗收)
 

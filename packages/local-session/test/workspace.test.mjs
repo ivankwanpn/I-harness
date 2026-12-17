@@ -16,7 +16,7 @@ it.skipIf(!runtime)(
     const options = { home: path.join(base, 'state'), runtime }
     await mkdir(work)
     const original = await localWorkspace(work, options)
-    const storage = await original.load('session-commit-log')
+    const storage = original.storage
     const canonical = process.platform === 'win32' ? original.workspace.toLowerCase() : original.workspace
     const legacyRoot = path.join(
       options.home,

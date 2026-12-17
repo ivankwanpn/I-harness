@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
 import { withResource } from '../src/resource.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
 import { modelUsageStore } from '../src/usage-store.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
 const birth = 'a'.repeat(64)
 const sessionId = 'retry-fixture'
@@ -40,7 +40,6 @@ async function fixture(storage, authorize = () => {}) {
   return { root, ledger, cold }
 }
 
-const runtime = process.env.IH_AUDIT_GATEWAY ?? process.env.IH_NEO_RUNTIME
 function afterLastStop(snapshot, model) {
   const { pendingRetrySteps, models, ...total } = snapshot
   expect(pendingRetrySteps).toBe(1)
@@ -50,10 +49,8 @@ function afterLastStop(snapshot, model) {
   return { ...total, models: models.map(({ pendingRetrySteps, ...row }) => row) }
 }
 
-it.skipIf(!runtime)('projects the last durable retry point until its terminal replaces it', async () => {
-  const load = await openRuntime(runtime)
-  onTestFinished(() => load.close())
-  const storage = await load('session-commit-log')
+it('projects the last durable retry point until its terminal replaces it', async () => {
+  const storage = neoCommitLog
   const { root, ledger, cold } = await fixture(storage)
   expect(await cold.read()).toMatchObject({ steps: 0, attempts: 0 })
   expect(await readdir(root)).toEqual([])

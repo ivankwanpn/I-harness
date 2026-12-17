@@ -8,10 +8,9 @@ import { renderToolContent } from '@ih-neo/contracts'
 import { createRecordedOutputIndex, recordedOutputRef } from '@ih-neo/history-context'
 import { forkBirth, newForkRequest } from '@ih-neo/session-fork'
 import { captureForkHistory, readForkHistory, readForkOutputRecords } from '../src/fork-history.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
 import { withResource } from '../src/resource.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const runtime = process.env.IH_AUDIT_GATEWAY ?? process.env.IH_NEO_RUNTIME
 const scope = 'synthetic-fork-output-scope'
 const sourceId = 'source'
 const hash = (s) => createHash('sha256').update(s).digest('hex')
@@ -79,13 +78,10 @@ async function turn(log, inputId, outputs, options = {}) {
 
 async function fixture(t) {
   const directory = await mkdtemp(path.join(tmpdir(), 'neo-fork-original-output-'))
-  let load
   t.onTestFinished(async () => {
-    await load?.close()
     await rm(directory, { recursive: true, force: true })
   })
-  load = await openRuntime(runtime)
-  const storage = await load('session-commit-log')
+  const storage = neoCommitLog
   const root = path.join(directory, 'sessions')
   await mkdir(root)
   const create = (sessionId, header = {}) =>
@@ -111,7 +107,7 @@ function readOutputs(log, signal) {
   return readForkOutputRecords(log.header(), log.records()[0].digest, signal)
 }
 
-it.skipIf(!runtime)(
+it(
   'preserves exact native outputs and old model bytes across a cold fork and a nested fork with deleted sources',
   async (t) => {
     const f = await fixture(t)
@@ -259,7 +255,7 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)(
+  it(
   'carries legacy model views into a mixed nested fork without following their live source',
   async (t) => {
     const f = await fixture(t)
@@ -321,7 +317,7 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)(
+it(
   'rejects malformed output evidence even in a hash-bound snapshot and admits no output past the cut',
   async (t) => {
     const f = await fixture(t)

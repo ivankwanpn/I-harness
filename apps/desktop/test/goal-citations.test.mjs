@@ -31,7 +31,7 @@ async function setup(handle, legacy = false) {
     await withResource(
       await localWorkspace(workspace, { home: path.join(home, 'state'), runtime }),
       async (ws) => {
-        const native = await ws.load('session-commit-log')
+        const native = ws.storage
         await fs.mkdir(ws.root, { recursive: true })
         await withResource(
           await native.createCommitLog(

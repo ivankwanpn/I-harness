@@ -5,9 +5,8 @@ import { createUsageSummary, meteredModel } from '@ih-neo/model-usage'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createWorkspaceJobs } from '../src/jobs.mjs'
 import { withResource } from '../src/resource.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const gateway = process.env.IH_AUDIT_GATEWAY ?? process.env.IH_NEO_RUNTIME
 const sessionId = 'job-usage'
 const birth = 'a'.repeat(64)
 const origin = {
@@ -74,9 +73,7 @@ function interruptRetry(log, fault, state) {
 async function runReview(fault) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-job-usage-'))
   onTestFinished(() => root.remove())
-  const load = await openRuntime(gateway)
-  onTestFinished(() => load.close())
-  const native = await load('session-commit-log')
+  const native = neoCommitLog
   const state = { writes: [], flow: [], offered: [], recordError: vi.fn(), afterUsage: vi.fn() }
   const storage = {
     ...native,
@@ -180,7 +177,7 @@ async function checkTerminal(state, receipt, status, totalTokens) {
   expect(summary.snapshot()).toMatchObject({ steps: 1, attempts: receipt.attempts.length, totalTokens })
 }
 
-describe.skipIf(!gateway)('background model retry commits', () => {
+describe('background model retry commits', () => {
   it('rejects a failed wait but settles the known attempt on the original dispatch', async () => {
     const state = await runReview('before')
     expect(state.flow).toEqual(['attempt 1', 'MODEL_RETRY_UNCONFIRMED'])

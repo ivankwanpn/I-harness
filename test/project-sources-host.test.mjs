@@ -100,7 +100,7 @@ async function fixture(mode = 'proposal') {
 
   // Register the second native selection without creating a conversation in it.
   const otherId = await withResource(await localWorkspace(other.workspace, config), async (ws) => {
-    await projectNavigation(await ws.load('session-commit-log'), desktopHome, ws).list()
+    await projectNavigation(ws.storage, desktopHome, ws).list()
     return ws.sessionScope
   })
 
@@ -152,7 +152,7 @@ async function fixture(mode = 'proposal') {
   const remove = () => save(saved.projects[0].id, [mainId])
   const rejoin = async () => {
     await withResource(await localWorkspace(other.workspace, config), async (ws) => {
-      await projectNavigation(await ws.load('session-commit-log'), desktopHome, ws).list()
+      await projectNavigation(ws.storage, desktopHome, ws).list()
     })
     return save(saved.projects[0].id, [mainId, otherId])
   }

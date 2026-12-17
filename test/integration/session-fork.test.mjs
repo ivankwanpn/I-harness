@@ -52,7 +52,7 @@ it.skipIf(!runtime)(
           await started.promise
           try {
             const generation =
-              'session.v' + (await ws.load('session-commit-log')).COMMIT_LOG_GENERATION + '.jsonl'
+              'session.v' + ws.storage.COMMIT_LOG_GENERATION + '.jsonl'
             const parentFile = path.join(ws.root, 'source', generation),
               before = await hash(parentFile)
             const ticket = await ws.forks.request('source', { before: 'B' })
@@ -174,7 +174,7 @@ it.skipIf(!runtime)(
     await mkdir(workspace)
     const ws = await localWorkspace(workspace, { home: path.join(root, 'state'), runtime })
     await withResource(ws, async () => {
-      const native = await ws.load('session-commit-log'),
+      const native = ws.storage,
         workKey = process.platform === 'win32' ? ws.workspace.toLowerCase() : ws.workspace
       await mkdir(ws.root, { recursive: true })
       await withResource(

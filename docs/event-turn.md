@@ -19,7 +19,7 @@
 
 ## 儲存選擇
 
-本機第一版用 **JSONL**。每個會話由一個 writer 依 revision 附加提交，檔案同步成功才交回收據。原生 commit-log 提供鎖、序號、摘要鏈及尾端恢復。Neo 在獨立目錄建立帶 `ih-neo/text-session` 標頭的紀錄，利用公開的 commit 操作保存每個平坦事實。恢復讀取整列提交；一般 IH 或其他用途的標頭會被拒絕。本次只在拋棄式會話驗證，沒有替使用者的舊會話轉格式。[儲存 adapter](../packages/commit-log-journal/src/index.ts) · [JSONL 名稱與路徑](../baseline/packages/session-commit-log/src/paths.ts) · [實體提交](../baseline/packages/session-commit-log/src/store.ts) · [完整行與撕尾檢查](../baseline/packages/session-commit-log/src/scanner.ts)
+本機第一版用 **JSONL**。每個會話由一個 writer 依 revision 附加提交，檔案同步成功才交回收據。原生 commit-log 提供鎖、序號、摘要鏈及尾端恢復。Neo 在獨立目錄建立帶 `ih-neo/text-session` 標頭的紀錄，利用公開的 commit 操作保存每個平坦事實。恢復讀取整列提交；一般 IH 或其他用途的標頭會被拒絕。本次只在拋棄式會話驗證，沒有替使用者的舊會話轉格式。[儲存 adapter](../packages/commit-log-journal/src/index.ts) · [JSONL 名稱與路徑](../packages/session-commit-log/src/paths.ts) · [實體提交](../packages/session-commit-log/src/store.ts) · [完整行與撕尾檢查](../packages/session-commit-log/src/scanner.ts)
 
 IH 的 M5 設計確實以 DSH 的 SQLite 後端作結構參考，還要驗證可替換儲存與版本遷移。M29 後來移除 SQLite 會話後端。保留基線內的 `memory.sqlite`、程式碼檢索和會話搜尋各有用途。新版 DSH 的 base bundle 也選 JSONL 會話，全文搜尋預設 `openAt: never`。Neo 的回合處理與提交均可在 Node 內建 SQLite 被停用時運作。[M5 設計](https://github.com/ivankwanpn/I-harness/blob/v0.1.18/docs/superpowers/specs/2026-08-17-i-harness-m5-sqlite-backend-design.md) · [M29 分離](https://github.com/ivankwanpn/I-harness/blob/v0.1.18/docs/superpowers/specs/2026-09-02-m29-sqlite-split-design.md) · [DSH 的當前配置](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/bundle/base/cordis.patch.yml#L142-L165)
 

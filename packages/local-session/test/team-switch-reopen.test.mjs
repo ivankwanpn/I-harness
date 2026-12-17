@@ -5,6 +5,7 @@ import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
 import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
 const sessionId = 'switch-reopen'
 const teamId = 'inventory'
@@ -109,13 +110,11 @@ async function fixture(tasks = [count]) {
   }
   const load = await openRuntime(process.env.IH_AUDIT_GATEWAY)
   onTestFinished(() => load.close())
-  const storage = await load('session-commit-log')
   async function open(run, cut) {
     const writes = []
-    const runtime = {
-      load: (name) => (name === 'session-commit-log' ? observeStorage(storage, writes, cut) : load(name)),
-    }
-    const ws = await localWorkspace(project, { home, runtime })
+    const runtime = { load }
+    const storage = observeStorage(neoCommitLog, writes, cut)
+    const ws = await localWorkspace(project, { home, runtime, storage })
     return withResource(ws, () => {
       const jobs = ws.backgroundJobs((job) => {
         // Capture the real nonterminal observation, including its commit digest.

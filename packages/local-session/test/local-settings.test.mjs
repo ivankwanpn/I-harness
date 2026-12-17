@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { localWorkspace, openLocalSettings, withResource } from '@ih-neo/local-session'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
 async function scratch() {
   const root = await mkdtempDisposable(path.join(tmpdir(), 'neo-local-settings-'))
@@ -19,10 +20,20 @@ it('keeps the existing storage identity without opening a workspace or mounting 
     .update(process.platform === 'win32' ? sessions.toLowerCase() : sessions)
     .digest('hex')
   const runtime = {
-    load: vi.fn((id) => (id === 'session-commit-log' ? { COMMIT_LOG_GENERATION: 1 } : undefined)),
+    load: vi.fn(() => {
+      throw new Error('The Neo commit log must not be requested from the legacy runtime')
+    }),
   }
   await withResource(await openLocalSettings({ home, runtime }), async (settings) => {
-    expect(Object.keys(settings).sort()).toEqual(['close', 'load', 'prices', 'providerSettings', 'storageId'])
+    expect(Object.keys(settings).sort()).toEqual([
+      'close',
+      'load',
+      'prices',
+      'providerSettings',
+      'storage',
+      'storageId',
+    ])
+    expect(settings.storage).toBe(neoCommitLog)
     expect(settings.storageId).toBe(expected)
     await withResource(await openLocalSettings({ home: path.join(root, 'other'), runtime }), (peer) => {
       expect(peer.storageId).not.toBe(settings.storageId)
@@ -32,27 +43,27 @@ it('keeps the existing storage identity without opening a workspace or mounting 
 
     await withResource(await localWorkspace(root, { home, runtime }), (ws) => {
       expect(ws.storageId).toBe(settings.storageId)
+      expect(ws.storage).toBe(neoCommitLog)
       expect(path.dirname(ws.root)).toBe(sessions)
       expect(ws.load).not.toBe(settings.load)
     })
+    expect(runtime.load).not.toHaveBeenCalled()
     expect(settings.load.signal.aborted).toBe(false)
   })
 })
 
-it('mounts only the price journal on demand and stops using it after close', async () => {
+it('reads the price journal lazily through injected storage and stops after close', async () => {
   const home = await scratch()
-  const release = vi.fn()
   class CommitLogNotFoundError extends Error {}
   const failure = new Error('Price journal unavailable')
   const openCommitLog = vi.fn().mockRejectedValueOnce(failure).mockRejectedValue(new CommitLogNotFoundError())
+  const storage = { COMMIT_LOG_GENERATION: 15, CommitLogNotFoundError, openCommitLog }
   const runtime = {
-    load: vi.fn((id, scope) => {
-      if (id !== 'session-commit-log') throw new Error('Unexpected service')
-      scope.onDispose(release)
-      return { CommitLogNotFoundError, openCommitLog }
+    load: vi.fn(() => {
+      throw new Error('The Neo commit log must not be requested from the legacy runtime')
     }),
   }
-  const settings = await openLocalSettings({ home, runtime })
+  const settings = await openLocalSettings({ home, runtime, storage })
   await withResource(settings, async ({ prices }) => {
     expect(prices.stamp([])).toMatch(/^[0-9a-f]{64}$/)
     expect(runtime.load).not.toHaveBeenCalled()
@@ -63,10 +74,10 @@ it('mounts only the price journal on demand and stops using it after close', asy
       'read',
     )
   })
-  expect(release).toHaveBeenCalledTimes(1)
   await expect(settings.prices.read()).rejects.toMatchObject({ code: 'PACKAGE_HOST_CLOSED' })
   await expect(settings.prices.save(0, [])).rejects.toMatchObject({ code: 'PACKAGE_HOST_CLOSED' })
-  expect(runtime.load).toHaveBeenCalledTimes(1)
+  expect(openCommitLog).toHaveBeenCalledTimes(2)
+  expect(runtime.load).not.toHaveBeenCalled()
   expect(await readdir(home)).toEqual([])
 })
 
@@ -74,14 +85,20 @@ it('checks the selected directory identity before workspace settings operations'
   const root = await scratch()
   const project = path.join(root, 'project')
   const home = path.join(root, 'state')
-  const runtime = { load: (id) => (id === 'session-commit-log' ? { COMMIT_LOG_GENERATION: 1 } : undefined) }
+  const runtime = {
+    load: vi.fn(() => {
+      throw new Error('The Neo commit log must not be requested from the legacy runtime')
+    }),
+  }
   await mkdir(project)
   await withResource(await localWorkspace(project, { home, runtime }), async (ws) => {
+    expect(ws.storage).toBe(neoCommitLog)
     await expect(ws.assertWorkspace()).resolves.toBeUndefined()
     await rename(project, path.join(root, 'original'))
     await mkdir(project)
     await expect(ws.assertWorkspace()).rejects.toMatchObject({ code: 'WORKSPACE_CHANGED' })
   })
+  expect(runtime.load).not.toHaveBeenCalled()
   expect((await readdir(root)).sort()).toEqual(['original', 'project'])
 })
 
@@ -105,6 +122,27 @@ it('aborts the loader and waits for mounted services to close, including a faile
   })
   await settings.close()
   expect(release).toHaveBeenCalledTimes(2)
+})
+
+it('rejects malformed injected commit-log storage instead of forging paths or retaining a settings host', async () => {
+  const root = await scratch()
+  const project = path.join(root, 'project')
+  const home = path.join(root, 'state')
+  await mkdir(project)
+  const runtime = {
+    load: vi.fn(() => {
+      throw new Error('Malformed storage must be rejected without mounting legacy services')
+    }),
+  }
+  await expect(openLocalSettings({ home, runtime, storage: null })).rejects.toThrow('compatible commit-log storage')
+  await expect(
+    openLocalSettings({ home, runtime, storage: { COMMIT_LOG_GENERATION: Number.NaN } }),
+  ).rejects.toThrow('positive integer format generation')
+  await expect(
+    localWorkspace(project, { home, runtime, storage: { COMMIT_LOG_GENERATION: 15 } }),
+  ).rejects.toThrow('must implement openCommitLog and createCommitLog')
+  expect(runtime.load).not.toHaveBeenCalled()
+  expect(await readdir(root)).toEqual(['project'])
 })
 
 const gateway = process.env.IH_AUDIT_GATEWAY

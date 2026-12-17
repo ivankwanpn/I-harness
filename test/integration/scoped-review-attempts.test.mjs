@@ -1,13 +1,11 @@
 import { mkdir, mkdtempDisposable, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { expect, onTestFinished, test } from 'vitest'
 
-const gateway = process.env.IH_AUDIT_GATEWAY
-const it = test.skipIf(!gateway)
+const it = test
 const sessionId = 'ledger'
 const selection = { profile: 'fixture', model: 'reviewer' }
 const protocol = 'openai-compatible'
@@ -27,7 +25,7 @@ const usage = [
   { inputTokens: 20, cacheReadTokens: 8, outputTokens: 3, inputTokenSemantics: 'includes-cache' },
 ]
 
-// Only the commit log comes from the gateway. Cold readers have no provider at all.
+// The commit log is the Neo-owned package. Cold readers have no provider at all.
 async function fixture() {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-review-attempts-'))
   onTestFinished(() => root.remove())
@@ -35,12 +33,10 @@ async function fixture() {
   const home = join(root.path, 'state')
   await mkdir(project)
   await writeFile(join(project, review.files[0]), selected)
-  const native = createRequire(join(gateway, 'cli', 'package.json'))
-  const storage = await import(pathToFileURL(native.resolve('@i-harness/session-commit-log')).href)
+  const storage = neoCommitLog
   return async function open(run, stream) {
     const runtime = {
       load(entry) {
-        if (entry === 'session-commit-log') return storage
         if (!stream) return
         if (entry === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
         if (entry === 'provider-runtime/file') {

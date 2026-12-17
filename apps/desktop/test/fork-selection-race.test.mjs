@@ -51,7 +51,7 @@ async function fixture({ switchAt, failFirstClose = false } = {}) {
   const action = { sessionId: 'source', intentId: randomUUID() }
   const target = 'fork-' + action.intentId
   const selectOther = () => first.request('open', { sessionId: 'other' })
-  const storage = await ws.load('session-commit-log')
+  const storage = ws.storage
   const instrumented = {
     ...storage,
     async createCommitLog(options, input) {
@@ -74,8 +74,8 @@ async function fixture({ switchAt, failFirstClose = false } = {}) {
       return log
     },
   }
-  const injected = { load: (name) => (name === 'session-commit-log' ? instrumented : ws.load(name)) }
-  const firstConfig = switchAt === 'acquisition' || failFirstClose ? { ...config, runtime: injected } : config
+  const firstConfig =
+    switchAt === 'acquisition' || failFirstClose ? { ...config, storage: instrumented } : config
   const first = await createDesktopHost(firstConfig, () => {})
   onTestFinished(() => first.close())
   const second = await createDesktopHost(config, () => {})

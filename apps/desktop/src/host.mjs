@@ -135,7 +135,7 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
     model && (config.profile || hasDirectModelRoute()) ? { profile: config.profile ?? null, model } : null
   async function lookupProject(owner) {
     if (owner !== ws.sessionScope) return
-    const catalog = projectCatalog(await ws.load('session-commit-log'), config.desktopHome, ws.storageId)
+    const catalog = projectCatalog(ws.storage, config.desktopHome, ws.storageId)
     return conversationSources(await catalog.list(), owner)
   }
   const ws = await localWorkspace(config.workspace, {
@@ -156,7 +156,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
     reject('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
   const navigation =
     config.desktopHome &&
-    projectNavigation(await ws.load('session-commit-log'), config.desktopHome, ws, {
+    projectNavigation(ws.storage, config.desktopHome, ws, {
       bookmarked: config.bookmarked,
     })
   const finder = conversationFinder(config, ws, navigation, emit)

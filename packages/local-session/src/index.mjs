@@ -51,6 +51,7 @@ import { readPlanTool } from './read-plan.mjs'
 import { chatDelegation } from './chat-delegation.mjs'
 import { createSessionHooks } from '@ih-neo/hooks'
 import * as fsLock from '@ih-neo/fs-lock'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { completedContext } from './completed-inputs.mjs'
 import { connectedServices } from './connected-services.mjs'
 import { officialDocsTool } from './official-docs.mjs'
@@ -169,7 +170,25 @@ const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() :
 /** @typedef {import('./runtime-modules.mjs').RuntimeEntry} RuntimeEntry */
 /** @typedef {import('./tool-profile.mjs').ToolPackage} ToolPackage */
 
-function localState({ home = process.env.IH_NEO_HOME, runtime = process.env.IH_NEO_RUNTIME }) {
+/** @typedef {typeof neoCommitLog} CommitLogStorage */
+
+/** Reject malformed or half-implemented injected storage before using or composing paths. */
+function commitLogGeneration(storage, workspace = false) {
+  if (!storage || (typeof storage !== 'object' && typeof storage !== 'function'))
+    throw new TypeError('A compatible commit-log storage module is required.')
+  const generation = storage.COMMIT_LOG_GENERATION
+  if (!Number.isSafeInteger(generation) || generation < 1)
+    throw new TypeError('Commit-log storage must declare a positive integer format generation.')
+  if (workspace && (typeof storage.openCommitLog !== 'function' || typeof storage.createCommitLog !== 'function'))
+    throw new TypeError('Commit-log storage must implement openCommitLog and createCommitLog.')
+  return generation
+}
+
+function localState({
+  home = process.env.IH_NEO_HOME,
+  runtime = process.env.IH_NEO_RUNTIME,
+  storage = neoCommitLog,
+}) {
   const stateRoot = path.resolve(home || path.join(os.homedir(), '.ih-neo'))
   const sessionsRoot = path.join(stateRoot, 'sessions')
   async function openSettings() {
@@ -179,11 +198,20 @@ function localState({ home = process.env.IH_NEO_HOME, runtime = process.env.IH_N
     if (!runtime)
       throw localFailure('RUNTIME_NOT_CONFIGURED', 'Set IH_NEO_RUNTIME to a shipped IH gateway directory.')
     const load = await openRuntime(runtime)
+    try {
+      commitLogGeneration(storage)
+    } catch (cause) {
+      await load.close().catch(() => {})
+      throw cause
+    }
+    let closed = false
     async function openPrices() {
-      return localPrices(await load('session-commit-log'), path.join(stateRoot, 'settings'))
+      if (closed) throw localFailure('PACKAGE_HOST_CLOSED', 'The settings host is closed.')
+      return localPrices(storage, path.join(stateRoot, 'settings'))
     }
     return Object.freeze({
       load,
+      storage,
       storageId: hash(pathKey(sessionsRoot)),
       providerSettings: providerSettings(load),
       prices: Object.freeze({
@@ -192,14 +220,20 @@ function localState({ home = process.env.IH_NEO_HOME, runtime = process.env.IH_N
         save: async (revision, catalog, priceStamp) =>
           (await openPrices()).save(revision, catalog, priceStamp),
       }),
-      close: load.close,
+      async close() {
+        closed = true
+        return load.close()
+      },
     })
   }
   return { stateRoot, sessionsRoot, openSettings }
 }
 
-/** Open device settings without selecting a workspace. Price storage loads on first read or save.
- * @param {{home?: string, runtime?: string | RuntimeServices}} [options]
+/** Open device settings without selecting a workspace. Price storage is read lazily through the
+ * injected commit-log module, which defaults to the Neo-owned @ih-neo/session-commit-log package.
+ * `storage` is an explicit seam for compatible stores and fault-injection hosts; production
+ * callers omit it and never load session-commit-log through the legacy runtime.
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage}} [options]
  */
 export async function openLocalSettings(options = {}) {
   return localState(options).openSettings()
@@ -207,7 +241,7 @@ export async function openLocalSettings(options = {}) {
 
 /** Both hosts bind a journal to the same physical directory before requesting a writer.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -249,16 +283,16 @@ export async function localWorkspace(directory, options = {}) {
     lookup: lookupProject,
     assertWorkspace,
   })
-  const { load, prices } = settings
-  let storage
+  let storage, generation
   try {
-    storage = await load('session-commit-log')
+    storage = settings.storage
+    generation = 'session.v' + commitLogGeneration(storage, true) + '.jsonl'
   } catch (cause) {
     return withResource(settings, () => {
       throw cause
     })
   }
-  const generation = 'session.v' + storage.COMMIT_LOG_GENERATION + '.jsonl'
+  const { load, prices } = settings
   const workspaceJobReaders = new WeakSet()
   /** @param {((job:any)=>void)} [onEvent] @param {((issue:{sessionId:string,jobId:string,code:string})=>void)} [onAccountingIssue] */
   const backgroundJobs = (onEvent, onAccountingIssue) => {
@@ -2079,6 +2113,7 @@ export async function localWorkspace(directory, options = {}) {
       ),
     root: pathRoot,
     load,
+    storage,
     images,
     inspectImages: (payloads, signal) => inspectInputImages(load, payloads, signal),
     /** @param {string} id @param {import('./session-diagnostics.mjs').DiagnosticOptions} [options] @param {()=>import('./session-diagnostics.mjs').DiagnosticOwner|undefined} [observeLocalOwner] @returns {Promise<import('@ih-neo/session-diagnostics').SessionDiagnosticsReport>} */

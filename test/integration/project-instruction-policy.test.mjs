@@ -123,7 +123,7 @@ it.skipIf(!runtime)(
     await withResource(
       await localWorkspace(work, { home: path.join(root, 'state'), runtime }),
       async (ws) => {
-        const native = await ws.load('session-commit-log')
+        const native = ws.storage
         await mkdir(ws.root, { recursive: true })
         const header = {
           ...toolJournalHeader('old'),

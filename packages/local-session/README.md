@@ -22,7 +22,7 @@ await withResource(workspace, async ws => {
 
 ## 選取工作區前設定連線與價目
 
-`openLocalSettings({ home, runtime })` 可在尚未選取專案時使用。開啟設定時不會掛載儲存服務。讀寫價目時才載入 `session-commit-log`，不會開啟工作區或建立會話。
+`openLocalSettings({ home, runtime })` 可在尚未選取專案時使用。開啟設定時不會掛載儲存服務。價目日誌使用靜態匯入的 Neo `@ih-neo/session-commit-log`，讀寫時才開啟，不會經舊 runtime 載入 `session-commit-log`，也不會開啟工作區或建立會話。設定與工作區分別透過 `storage` 公開同一個日誌模組；`openLocalSettings`、`localWorkspace`、`relocateNativeSession` 與 `verifyNativeRelocation` 另接受選用的 `storage` 相容模組覆寫，供測試注入故障而不改變 production 預設。
 
 ```js
 import { openLocalSettings, withResource } from '@ih-neo/local-session'

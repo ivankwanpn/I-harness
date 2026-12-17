@@ -89,7 +89,7 @@ async function fixture(populate) {
   await withResource(
     await localWorkspace(args.sourceWorkspace, { home: args.sourceHome, runtime }),
     async (ws) => {
-      const storage = await ws.load('session-commit-log')
+      const storage = ws.storage
       await withResource(await ws.location(sessionId, { propose: true }).writer(false), async (log) => {
         for (const fact of [
           { type: 'input/admitted', inputId: 'first', text: 'Fixture.' },
@@ -156,7 +156,7 @@ test('reconciles both prefixes once on cold open and after a late settlement', a
   const target = await identity(args.destinationWorkspace)
   const root = path.join(args.destinationHome, 'usage', target.key, target.directoryId)
   const check = async (ws, expected) => {
-    const storage = await ws.load('session-commit-log')
+    const storage = ws.storage
     const rows = []
     const ledger = modelUsageStore(storage, root, sessionId, proof.target.birth)
     const totals = await ledger.read((r) => rows.push(r))
@@ -166,7 +166,7 @@ test('reconciles both prefixes once on cold open and after a late settlement', a
   const stopped = terminal(pending, 'stopped', 50)
   await cold(args, async (ws) => {
     await check(ws, [failed, end, terminal(pending, 'retry-pending', 50)])
-    const storage = await ws.load('session-commit-log')
+    const storage = ws.storage
     await withResource(await ws.location(sessionId).writer(true), async (log) => {
       const authorize = () => expect(log.open).toBe(true)
       const ledger = modelUsageStore(storage, root, sessionId, proof.target.birth, authorize)
@@ -315,7 +315,7 @@ async function checkJob(withRetry) {
   expect(proof.copied.some((c) => c.kind === retries)).toBe(false)
   const receipt = terminal(jobRequest(newId), 'end', 10, 20)
   await cold(args, async (ws) => {
-    const storage = await ws.load('session-commit-log')
+    const storage = ws.storage
     const root = path.dirname(path.dirname(path.join(args.destinationHome, copy.targetPath)))
     await withResource(await storage.openCommitLog({ root, sessionId: newId }, 'read'), (log) => {
       const events = log.records().slice(3, -1).map((r) => r.ops[0].patch.neoJob)
@@ -391,7 +391,7 @@ test('replays three relocated v8 operator steps and counts the middle retry exac
     terminal({ ...first, step: 3 }, 'end', 40),
   ]
   await cold(args, async (ws) => {
-    const storage = await ws.load('session-commit-log')
+    const storage = ws.storage
     const root = path.dirname(path.dirname(path.join(args.destinationHome, copy.targetPath)))
     const reader = await storage.openCommitLog({ root, sessionId: newId }, 'read')
     const native = await withResource(reader, (log) => {
@@ -508,7 +508,6 @@ for (const [status, outcome, result] of [
     args.runtime = {
       load(name) {
         loaded.add(name)
-        if (name === 'session-commit-log') return storage
         throw new Error('Unexpected runtime entry during offline relocation: ' + name)
       },
     }
@@ -572,7 +571,7 @@ for (const [status, outcome, result] of [
       historicalJobs: 2,
       verifiedNativeGenerations: 3,
     })
-    expect(loaded).toEqual(new Set(['session-commit-log']))
+    expect(loaded).toEqual(new Set())
   }, 30000)
 }
 

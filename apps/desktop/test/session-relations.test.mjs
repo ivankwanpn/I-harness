@@ -60,7 +60,7 @@ it.skipIf(!runtime)(
           target: { ...branch.source, kind: 'source' },
         })
         const generation =
-          'session.v' + (await ws.load('session-commit-log')).COMMIT_LOG_GENERATION + '.jsonl'
+          'session.v' + ws.storage.COMMIT_LOG_GENERATION + '.jsonl'
         const file = path.join(ws.root, 'source', generation),
           before = await readFile(file)
         for (const bad of [{ expectedBirth: 'a'.repeat(64) }, { anchor: '1.' + 'a'.repeat(64) }]) {

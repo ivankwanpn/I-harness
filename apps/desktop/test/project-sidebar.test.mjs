@@ -94,7 +94,7 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
     const generation = path.join(
       target.root,
       'reference',
-      'session.v' + (await target.load('session-commit-log')).COMMIT_LOG_GENERATION + '.jsonl',
+      'session.v' + target.storage.COMMIT_LOG_GENERATION + '.jsonl',
     )
     const original = await readFile(generation)
     const program = createRequire(import.meta.url)('electron')

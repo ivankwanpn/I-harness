@@ -5,9 +5,8 @@ import path from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createWorkspaceJobs } from '../src/jobs.mjs'
 import { withResource } from '../src/resource.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const gateway = process.env.IH_AUDIT_GATEWAY
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const sessionId = 'project'
 const birth = sha('session birth')
@@ -49,9 +48,7 @@ async function fixture() {
   const parent = process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT ?? tmpdir()
   const root = await mkdtemp(path.join(parent, 'neo-project-jobs-'))
   onTestFinished(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
-  const load = await openRuntime(gateway)
-  onTestFinished(() => load.close())
-  const storage = await load('session-commit-log')
+  const storage = neoCommitLog
   const open = () => {
     const jobs = createWorkspaceJobs({ root, storage, sessionBirth: () => birth })
     onTestFinished(() => jobs.close())
@@ -110,7 +107,7 @@ async function cancelDuringCleanup(report) {
   return settled
 }
 
-describe.skipIf(!gateway)('project job identity and settlement', () => {
+describe('project job identity and settlement', () => {
   it('replays a v4 receipt with the same request and observed runtime without dispatch', async () => {
     const f = await fixture()
     const original = await seedV4(f, pass)

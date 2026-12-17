@@ -41,7 +41,7 @@ async function fixture(fn) {
         },
         close() {},
       }
-      const storage = await ws.load('session-commit-log')
+      const storage = ws.storage
       function host(verify = ({ proof, previous }) => source.get(previous.inputId) === proof) {
         const h = cacheContinuity({
           storage,

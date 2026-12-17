@@ -6,7 +6,7 @@ import { workspaceDeliveries } from '../packages/local-session/src/deliveries.mj
 
 const [workspace, home, id, cut] = process.argv.slice(2),
   ws = await localWorkspace(workspace, { home, runtime: process.env.IH_AUDIT_GATEWAY })
-const native = await ws.load('session-commit-log')
+const native = ws.storage
 async function pause() {
   process.on('message', () => {})
   process.send({ cut })

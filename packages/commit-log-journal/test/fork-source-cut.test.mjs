@@ -1,12 +1,10 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { mkdtemp, rename, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { inspectForkSourceCut, toolContextJournalHeader } from '@ih-neo/commit-log-journal'
+import * as storage from '@ih-neo/session-commit-log'
 
 const sessionId = 'synthetic-parent'
 const admitted = (inputId) => ({ type: 'input/admitted', inputId, text: 'fixture question' })
@@ -162,21 +160,7 @@ it('uses native facts even when the source carries an inherited history snapshot
   expect(inspectForkSourceCut(log, { ...ref, sourceInputId: 'inherited-input' })).toBeUndefined()
 })
 
-const installed = join(
-  process.env.ProgramFiles || 'C:/Program Files',
-  'I-harness Desktop',
-  'resources',
-  'gateway',
-)
-const runtime =
-  process.env.IH_NEO_RUNTIME ??
-  (process.platform === 'win32' && existsSync(installed) ? installed : undefined)
-const entry =
-  process.env.IH_NEO_COMMIT_LOG_ENTRY ??
-  (runtime && createRequire(join(runtime, 'package.json')).resolve('@i-harness/session-commit-log'))
-const storage = entry && (await import(pathToFileURL(entry).href))
-
-describe.skipIf(!storage)('fork cuts on native read snapshots', () => {
+describe('fork cuts on native read snapshots', () => {
   async function location(onTestFinished) {
     const root = await mkdtemp(join(tmpdir(), 'neo-fork-cut-'))
     onTestFinished(() => rm(root, { recursive: true, force: true }))

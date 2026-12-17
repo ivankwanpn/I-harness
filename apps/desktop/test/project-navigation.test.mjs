@@ -17,7 +17,7 @@ async function settingsFixture() {
   const home = path.join(scratch.path, 'state')
   const local = await openLocalSettings({ home, runtime })
   onTestFinished(() => local.close())
-  const storage = await local.load('session-commit-log')
+  const storage = local.storage
   const { storageId } = local
   return {
     home,
@@ -488,7 +488,7 @@ it.skipIf(!runtime)('reads one catalog partition without creating it or opening 
   const desktopHome = path.join(scratch.path, 'desktop')
   const home = path.join(scratch.path, 'state')
   await withResource(await localWorkspace(scratch.path, { home, runtime }), async (ws) => {
-    const storage = await ws.load('session-commit-log')
+    const storage = ws.storage
     const catalog = projectCatalog(storage, desktopHome, ws.storageId)
     const empty = { projects: [], folders: [], revision: null }
     expect(Object.keys(catalog).sort()).toEqual(['list', 'resolve'])

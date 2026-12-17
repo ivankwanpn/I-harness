@@ -7,15 +7,14 @@ import { modelInputParts } from '@ih-neo/contracts'
 import { sameInputCoordinate, usageId } from '@ih-neo/model-usage'
 import { cacheContinuity, comparisonReceiptHash } from '../src/cache-continuity.mjs'
 import { turnInputDetails, workspaceInputMeter } from '../src/input-meter.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
 import { modelUsageStore } from '../src/usage-store.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
 const birth = 'a'.repeat(64)
 const scope = 'fixture'
 const sessionId = 'session'
 const signal = new AbortController().signal
 const route = { model: 'fixture', protocol: 'openai-responses', fingerprint: 'b'.repeat(64) }
-const runtime = process.env.IH_AUDIT_GATEWAY ?? process.env.IH_NEO_RUNTIME
 const rootCoordinate = { inputId: 'turn', start: 2, step: 2 }
 const recoveryCoordinate = { ...rootCoordinate, contextRetry: 1 }
 const nextCoordinate = { ...rootCoordinate, step: 3 }
@@ -35,12 +34,11 @@ const failed = receipt(rootCoordinate, { outcome: 'failed', attempts: [{}] })
 const recovered = receipt(recoveryCoordinate)
 const sha = (s) => createHash('sha256').update(s).digest('hex')
 
-it.skipIf(!runtime)(
+it(
   'keeps the same vault series through original and recovery, and restores the exact physical receipt after reopening',
   async (t) => {
     const directory = await mkdtemp(path.join(tmpdir(), 'neo-recovery-linkage-'))
-    const load = await openRuntime(runtime)
-    const storage = await load('session-commit-log')
+    const storage = neoCommitLog
     const ledger = modelUsageStore(storage, path.join(directory, 'usage'), sessionId, birth, () => {})
     const hosts = [],
       slots = new Map(),
@@ -48,7 +46,6 @@ it.skipIf(!runtime)(
     t.onTestFinished(async () => {
       for (const host of hosts) await host.close()
       await ledger.close()
-      await load.close()
       await rm(directory, { recursive: true, force: true })
     })
     const vault = {

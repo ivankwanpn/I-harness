@@ -205,7 +205,7 @@ export async function qualifyBackgroundShell() {
     })
     const saved = await passive.get('native', id)
     const detailed = await passive.get('native', id, true)
-    const storage = await ws.load('session-commit-log')
+    const storage = ws.storage
     const jobRoot = path.join(
       ws.root,
       '.jobs',

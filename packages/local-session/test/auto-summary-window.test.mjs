@@ -8,11 +8,10 @@ import { completedTextTurns } from '@ih-neo/core'
 import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
 import { automaticSummaryPrompt } from '@ih-neo/compaction'
-import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
 const id = 'expanded-checkpoint'
 const selection = { profile: 'fixture', model: 'wide' }
-const runtime = process.env.IH_AUDIT_GATEWAY ?? process.env.IH_NEO_RUNTIME
 const size = (messages) => Buffer.byteLength(JSON.stringify(messages))
 
 // Both routes remain available after reopening. Only the committed foreground binding changes.
@@ -55,11 +54,26 @@ async function fixture() {
   onTestFinished(() => root.remove())
   const project = join(root.path, 'project')
   await mkdir(project)
-  const load = await openRuntime(runtime)
-  onTestFinished(() => load.close())
-  const storage = await load('session-commit-log')
   const sent = []
   let interrupt = true
+  const storage = {
+    ...neoCommitLog,
+    async openCommitLog(options, mode) {
+      const log = await neoCommitLog.openCommitLog(options, mode)
+      // Interrupt the first read after the native reservation has committed, before the claim.
+      if (
+        interrupt &&
+        mode === 'read' &&
+        log.header().kind === 'ih-neo/auto-summary-control' &&
+        log.records().at(-1).ops[0].patch?.value?.pending?.dispatchClaimed === false
+      ) {
+        interrupt = false
+        await log.close()
+        throw new Error('Synthetic interruption after reservation')
+      }
+      return log
+    },
+  }
   const services = {
     load(name) {
       if (name === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
@@ -72,29 +86,11 @@ async function fixture() {
             }),
           }),
         }
-      if (name === 'session-commit-log')
-        return {
-          ...storage,
-          async openCommitLog(options, mode) {
-            const log = await storage.openCommitLog(options, mode)
-            // Interrupt the first read after the native reservation has committed, before the claim.
-            if (
-              interrupt &&
-              mode === 'read' &&
-              log.header().kind === 'ih-neo/auto-summary-control' &&
-              log.records().at(-1).ops[0].patch?.value?.pending?.dispatchClaimed === false
-            ) {
-              interrupt = false
-              await log.close()
-              throw new Error('Synthetic interruption after reservation')
-            }
-            return log
-          },
-        }
-      return load(name)
+      throw new Error('Unexpected legacy runtime entry: ' + name)
     },
   }
-  const open = () => localWorkspace(project, { home: join(root.path, 'state'), runtime: services })
+  const open = () =>
+    localWorkspace(project, { home: join(root.path, 'state'), runtime: services, storage })
   async function foreground(ws, inputId, model, maxOutputTokens, historyBytes) {
     const loc = ws.location(id)
     const fallback = await selectModel(ws.load, { ...selection, maxOutputTokens: 191 })
@@ -157,7 +153,7 @@ async function fixture() {
   return { open, foreground, sent, intent }
 }
 
-it.skipIf(!runtime).each([
+it.each([
   { change: 'a wider output limit', summaryLimit: 137 },
   { change: 'a tighter per-turn output limit', maxOutputTokens: 53, summaryLimit: 53 },
   { change: 'a smaller history budget', historyBytes: 4096, reason: 'current-budget' },

@@ -86,21 +86,15 @@ function fixture({
   return { selection, rows, row, item, binding, meta, capability, runtime, settings, stream, load, resize }
 }
 
-// Keep only the journal and lock services from the supplied gateway, even across a cold reopen.
+// Keep only the fake settings and provider-runtime services; the commit journal is the real Neo store.
 async function workspace(f) {
-  const gateway = process.env.IH_AUDIT_GATEWAY
-  if (!gateway) throw new Error('Set IH_AUDIT_GATEWAY to the fixture gateway')
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-subscription-route-'))
   onTestFinished(() => root.remove())
   f.settings.resolveSettingsPath = () => join(root.path, 'fixture-settings.json')
   const project = join(root.path, 'project')
   const home = join(root.path, 'state')
   await mkdir(project)
-  const storage = await localWorkspace(project, { home, runtime: gateway })
-  onTestFinished(() => storage.close())
-  const runtime = {
-    load: (entry) => (entry === 'session-commit-log' ? storage.load(entry) : f.load(entry)),
-  }
+  const runtime = { load: f.load }
   return async (run) => withResource(await localWorkspace(project, { home, runtime }), run)
 }
 

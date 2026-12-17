@@ -16,6 +16,7 @@ import {
   summaryTranscriptPrompt,
 } from '@ih-neo/compaction'
 import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
 export const sessionId = 'synthetic-checkpoint'
 export const summaryText = 'Verified fixture decisions and the remaining invoice work.'
@@ -92,7 +93,7 @@ export async function recoveryFixture(runtime, registerCleanup) {
   registerCleanup(() => peer.close())
   const load = await openRuntime(runtime)
   registerCleanup(() => load.close())
-  const storage = await load('session-commit-log')
+  const storage = neoCommitLog
   vi.stubEnv('IH_CONFIG_DIR', path.join(root, 'settings'))
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
   vi.stubEnv('IH_NEO_API_KEY', 'synthetic-checkpoint-only')
@@ -103,11 +104,10 @@ export async function recoveryFixture(runtime, registerCleanup) {
   const open = (fault, hits, binding) =>
     localWorkspace(workspace, {
       home,
-      runtime: fault || binding
+      runtime: binding
         ? {
             load: (entry) => {
-              if (fault && entry === 'session-commit-log') return faultStorage(storage, fault, hits)
-              if (binding && entry === 'provider-runtime/file')
+              if (entry === 'provider-runtime/file')
                 return {
                   createFileProviderRuntime: () => ({
                     resolveModel: async () => ({ status: 'ready', binding }),
@@ -117,6 +117,7 @@ export async function recoveryFixture(runtime, registerCleanup) {
             },
           }
         : runtime,
+      ...(fault && { storage: faultStorage(storage, fault, hits) }),
     })
 
   async function foreground(ws, inputId, budget, id = sessionId, profile) {

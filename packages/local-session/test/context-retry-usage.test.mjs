@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -8,19 +7,10 @@ import { meteredModel, usageId } from '@ih-neo/model-usage'
 import { summarizeUsagePricing } from '@ih-neo/usage-pricing'
 import { presentModel, turnPresentations } from '../src/model-presentation.mjs'
 import { withResource } from '../src/resource.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
 import { createUsageRequestReader } from '../src/usage-requests.mjs'
 import { modelUsageStore } from '../src/usage-store.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const installed = path.join(
-  process.env.ProgramFiles || 'C:/Program Files',
-  'I-harness Desktop/resources/gateway',
-)
-const runtime =
-  process.env.IH_AUDIT_GATEWAY ??
-  process.env.IH_NEO_RUNTIME ??
-  (process.platform === 'win32' && existsSync(installed) ? installed : undefined)
-const test = it.skipIf(!runtime)
 const signal = new AbortController().signal
 const sessionId = 'context-retry'
 const coord = { inputId: 'request', start: 2, step: 2, purpose: 'turn' }
@@ -53,15 +43,13 @@ const sha = (v) => createHash('sha256').update(v).digest('hex')
 
 async function fixture() {
   const directory = await mkdtemp(path.join(tmpdir(), 'neo-context-retry-'))
-  let load, session, ledger
+  let session, ledger
   onTestFinished(async () => {
     await ledger?.close()
     await session?.close()
-    await load?.close()
     await rm(directory, { recursive: true, force: true })
   })
-  load = await openRuntime(runtime)
-  const storage = await load('session-commit-log')
+  const storage = neoCommitLog
   const sessionOptions = { root: path.join(directory, 'sessions'), sessionId }
   await mkdir(sessionOptions.root)
   session = await storage.createCommitLog(sessionOptions, { header: { workspace: 'fixture' } })
@@ -103,7 +91,7 @@ async function fixture() {
   }
 }
 
-test('extends a pre-existing native ledger, cold-pages both physical calls, and prices each exactly once', async () => {
+it('extends a pre-existing native ledger, cold-pages both physical calls, and prices each exactly once', async () => {
   const f = await fixture()
   expect((await f.ledger.read()).attempts).toBe(0)
   expect(await readdir(f.directory)).toEqual(['sessions'])
@@ -201,7 +189,7 @@ test('extends a pre-existing native ledger, cold-pages both physical calls, and 
   ).rejects.toMatchObject({ code: 'INVALID_USAGE_PAGE' })
 })
 
-test('keeps a rejected call with missing measurements unpriced and keeps a verified recovery comparison link', async () => {
+it('keeps a rejected call with missing measurements unpriced and keeps a verified recovery comparison link', async () => {
   const f = await fixture()
   const dispatched = []
   const recordingErrors = []
@@ -259,7 +247,7 @@ test('keeps a rejected call with missing measurements unpriced and keeps a verif
   expect(quoted.rows.filter((r) => r.publicReference).map(usageId)).toEqual([usageId(recovered)])
 })
 
-test('reopens the durable recovery prefix after a lost append acknowledgement without creating an ordinary ledger', async () => {
+it('reopens the durable recovery prefix after a lost append acknowledgement without creating an ordinary ledger', async () => {
   const f = await fixture()
   let appends = 0
   const storage = {
@@ -288,7 +276,7 @@ test('reopens the durable recovery prefix after a lost append acknowledgement wi
   expect(await f.ledger.read()).toEqual(saved)
 })
 
-test('records an overflow reading and its recovery independently in the native presentation journal', async () => {
+it('records an overflow reading and its recovery independently in the native presentation journal', async () => {
   const f = await fixture()
   const root = path.join(f.directory, 'presentations')
   const store = turnPresentations(f.storage, root, sessionId, f.birth, f.authorize)

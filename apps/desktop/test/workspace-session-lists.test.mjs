@@ -38,7 +38,7 @@ it.skipIf(!runtime)(
     const desktopHome = path.join(scratch.path, 'desktop')
     const local = await openLocalSettings(config)
     onTestFinished(() => local.close())
-    const storage = await local.load('session-commit-log')
+    const storage = local.storage
     const catalog = projectCatalog(storage, desktopHome, local.storageId)
     async function register(name, title) {
       const folder = path.join(scratch.path, name)

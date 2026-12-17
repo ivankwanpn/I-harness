@@ -93,6 +93,6 @@ try {
 
 ## 邊界與歸屬
 
-本套件只負責提交日誌的儲存格式、digest 鏈、fold、文件 checkpoint、sidecar、租約與清理；不負責 Neo 回合事實的解讀、歷史分頁（已依架構計畫省略未使用的 `history-pages`）、provider 設定或 UI。production caller（`local-session`、`commit-log-journal`、桌面與 CLI 的 runtime 載入）仍暫用舊 `@i-harness/session-commit-log`，要等 P2b part 2 才切換；本套件目前由獨立 consumer audit 與自己的測試直接使用。
+本套件只負責提交日誌的儲存格式、digest 鏈、fold、文件 checkpoint、sidecar、租約與清理；不負責 Neo 回合事實的解讀、歷史分頁（已依架構計畫省略未使用的 `history-pages`）、provider 設定或 UI。production caller 已全數切換：`local-session` 靜態匯入本套件，經 `ws.storage`／`local.storage` 提供桌面主機與設定路由使用；`commit-log-journal` 由呼叫端注入同一公開模組；relocation 的 transfer／verify 不再需要 legacy runtime。舊 gateway runtime 仍保留其他入口，但不再註冊或由 Neo production 程式載入舊 `@i-harness/session-commit-log`。
 
 程式碼改寫自 I-Harness 舊 `packages/session-commit-log` 與 `core-session` 的 canonical data 語意（MIT，見倉庫 `THIRD_PARTY_NOTICES` 與 `baseline/THIRD_PARTY_NOTICES`）。

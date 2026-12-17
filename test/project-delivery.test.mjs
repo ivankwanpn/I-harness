@@ -9,9 +9,8 @@ import { workspaceDeliveries } from '../packages/local-session/src/deliveries.mj
 import { projectDeliveries } from '../packages/local-session/src/project-delivery.mjs'
 import { projectSources } from '../packages/local-session/src/project-sources.mjs'
 import { withResource } from '../packages/local-session/src/resource.mjs'
-import { openRuntime } from '../packages/local-session/src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const runtime = process.env.IH_AUDIT_GATEWAY
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
 const sessionId = 'same-session'
@@ -81,10 +80,8 @@ async function fixture({ pair = false, existingOther = false } = {}) {
   const home = await realpath(temp.path)
   // Git consults checkout settings during preview. Keep these lookups inside the fixture too.
   for (const key of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME']) vi.stubEnv(key, home)
-  let load
   onTestFinished(async () => {
     vi.unstubAllEnvs()
-    await load?.close()
     await temp.remove()
   })
   const sessionsRoot = path.join(home, 'sessions')
@@ -136,8 +133,7 @@ async function fixture({ pair = false, existingOther = false } = {}) {
   })
   const options = { sessionsRoot, location, roots, owner: main.id }
   async function native() {
-    load = await openRuntime(runtime)
-    return load('session-commit-log')
+    return neoCommitLog
   }
   return { main, left, right, plain, catalog, header, saved, journal, options, native }
 }
@@ -170,7 +166,7 @@ it('requires an explicit captured Git source and a proposal session, even for a 
   await expect(service.prepare(sessionId, { all: true })).rejects.toMatchObject(unavailable)
 }, 30000)
 
-it.skipIf(!runtime)(
+it(
   'binds previews and originals to the selected repository and sharing session',
   async () => {
     const { main, left, right, saved, journal, options, native } = await fixture({ pair: true })
@@ -295,7 +291,7 @@ function revokeAfterBackup(storage, revoke) {
   }
 }
 
-it.skipIf(!runtime)(
+it(
   'rechecks a retained plan under the writer and after the durable backup',
   async () => {
     const { main, left, catalog, journal, saved, options, native } = await fixture()
@@ -354,7 +350,7 @@ it.skipIf(!runtime)(
   60000,
 )
 
-it.skipIf(!runtime || process.platform !== 'win32').each(['apply', 'revoke'])(
+it.skipIf(process.platform !== 'win32').each(['apply', 'revoke'])(
   'checks two existing files through Windows PowerShell and Git on %s',
   async (action) => {
     const { main, left, catalog, saved, options, native } = await fixture({ existingOther: true })

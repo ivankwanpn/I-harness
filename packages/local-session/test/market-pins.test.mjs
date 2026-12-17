@@ -5,9 +5,8 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { extensionMarket } from '../src/extension-market.mjs'
 import { featureJournal } from '../src/feature-journal.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const gateway = process.env.IH_AUDIT_GATEWAY
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const json = (value) => Buffer.from(JSON.stringify(value))
 const changed = { code: 'MARKET_REVIEW_CHANGED' }
@@ -40,9 +39,8 @@ async function fixture({ legacy = false } = {}) {
   const parent = process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT ?? tmpdir()
   const root = await mkdtemp(join(parent, 'neo-market-pins-'))
   onTestFinished(() => rm(root, { recursive: true, force: true, maxRetries: 3 }))
-  const load = await openRuntime(gateway)
-  onTestFinished(() => load.close())
-  const storage = await load('session-commit-log')
+  const storage = neoCommitLog
+  const signal = new AbortController().signal
   const workspace = sha('market fixture')
   const library = featureJournal(storage, root, 'library', {
     kind: 'ih-neo/market-skills',
@@ -73,7 +71,7 @@ async function fixture({ legacy = false } = {}) {
     throw new Error('Unexpected market request ' + url)
   }
 
-  const open = () => extensionMarket(storage, root, workspace, () => {}, load.signal, readBytes)
+  const open = () => extensionMarket(storage, root, workspace, () => {}, signal, readBytes)
   const market = open()
   await market.refresh(source)
   const preview = (host = market) => host.preview(source, plugin, files.commit, skill)
@@ -81,7 +79,7 @@ async function fixture({ legacy = false } = {}) {
   return { market, open, files, preview, writes, library }
 }
 
-describe.skipIf(!gateway)('market pins with the native journal', () => {
+describe('market pins with the native journal', () => {
   it('prevents an old confirmation from restoring a removed skill and honors an older client revocation', async () => {
     const { market, preview, library, open } = await fixture()
     const first = await preview()

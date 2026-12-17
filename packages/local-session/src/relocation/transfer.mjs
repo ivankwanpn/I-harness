@@ -8,7 +8,7 @@ import { completedInputs } from '../completed-inputs.mjs'
 import { copyCommitGeneration, readTextJournal } from '@ih-neo/commit-log-journal'
 import { materializeGitProposal, openGitProposal } from '@ih-neo/git-workspace'
 import { rebindHistoricalSummary } from '@ih-neo/compaction'
-import { openRuntime } from '../runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { withResource } from '../resource.mjs'
 import { inspectInputImages } from '../images.mjs'
 import {
@@ -135,9 +135,12 @@ export async function relocateNativeSession({
   destinationHome,
   archiveRoot,
   runtime,
+  storage: injectedStorage,
   supplementalImages = [],
   signal = new AbortController().signal,
 }) {
+  // `runtime` remains accepted for existing callers; commit storage is the Neo-owned package.
+  void runtime
   if (
     ![sourceHome, sourceWorkspace, destinationWorkspace, destinationHome, archiveRoot].every(
       (v) => typeof v === 'string' && path.isAbsolute(v),
@@ -168,13 +171,11 @@ export async function relocateNativeSession({
   await mkdir(destinationHome)
   const stage = await fs.mkdtemp(path.join(destinationHome, '.transfer-')),
     sourceLock = path.join(stage, 'read-locks'),
-    imageFiles = new Map()
+    imageFiles = new Map(),
+    storage = injectedStorage ?? neoCommitLog
   await mkdir(sourceLock)
-  let load
   try {
-    load = await openRuntime(runtime)
-    const storage = await load('session-commit-log'),
-      oldWork = await identity(sourceWorkspace)
+    const oldWork = await identity(sourceWorkspace)
     const data = await collectSnapshot({
       storage,
       home: sourceHome,
@@ -185,7 +186,7 @@ export async function relocateNativeSession({
     for (const ref of data.refs.values()) {
       const file = await locateImage(data, ref, supplementalImages)
       const checked = await inspectInputImages(
-        load,
+        undefined,
         [
           {
             name: ref.name,
@@ -447,12 +448,8 @@ export async function relocateNativeSession({
     await writeOnce(path.join(archiveRoot, 'index.html'), renderTransferArchive(receipt))
     return receipt
   } finally {
-    try {
-      await load?.close()
-    } finally {
-      // stage is freshly allocated by mkdtemp directly under the selected state directory.
-      if (path.dirname(stage) === destinationHome && path.basename(stage).startsWith('.transfer-'))
-        await fs.rm(stage, { recursive: true, force: true })
-    }
+    // stage is freshly allocated by mkdtemp directly under the selected state directory.
+    if (path.dirname(stage) === destinationHome && path.basename(stage).startsWith('.transfer-'))
+      await fs.rm(stage, { recursive: true, force: true })
   }
 }

@@ -24,7 +24,7 @@ async function fixture(reply, { legacy = false, propose = false } = {}) {
   }
   if (legacy)
     await withResource(await localWorkspace(workspace, { home, runtime }), async (ws) => {
-      const storage = await ws.load('session-commit-log')
+      const storage = ws.storage
       await fs.mkdir(ws.root, { recursive: true })
       await withResource(
         await storage.createCommitLog(

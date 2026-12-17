@@ -3383,13 +3383,13 @@ switch (name) {
       runtime: {
         load(name) {
           used.push(name)
-          if (name === 'session-commit-log') return { COMMIT_LOG_GENERATION: 15 }
+          throw new Error('Unexpected legacy runtime load: ' + name)
         },
       },
     })
     const found = await ws.searchText('demo', false, {}, { pattern: 'public entry' }, signal)
     assert.equal(found.matches[0].path, 'rates.txt')
-    assert.deepEqual(used, ['session-commit-log'])
+    assert.deepEqual(used, [])
     if (process.env.IH_NEO_PACKAGE_TEST_GATEWAY) {
       const local = await api.localWorkspace(workspace, {
         home: path.resolve('durable'),

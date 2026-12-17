@@ -1,25 +1,9 @@
-import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { locateCommittedToolResult, toolContextJournalHeader } from '@ih-neo/commit-log-journal'
-
-const installed = join(
-  process.env.ProgramFiles || 'C:/Program Files',
-  'I-harness Desktop',
-  'resources',
-  'gateway',
-)
-const runtime =
-  process.env.IH_NEO_RUNTIME ??
-  (process.platform === 'win32' && existsSync(installed) ? installed : undefined)
-const entry =
-  process.env.IH_NEO_COMMIT_LOG_ENTRY ??
-  (runtime && createRequire(join(runtime, 'package.json')).resolve('@i-harness/session-commit-log'))
-const storage = entry && (await import(pathToFileURL(entry).href))
+import * as storage from '@ih-neo/session-commit-log'
 
 const sessionId = 'original-parent'
 const inputId = 'parent-input'
@@ -81,7 +65,7 @@ async function native(options = {}) {
   return { turn, append, anchor, read }
 }
 
-describe.skipIf(!storage)('committed tool results on fresh native journals', () => {
+describe('committed tool results on fresh native journals', () => {
   it('returns the exact native anchors, stored content and error code through interleaved facts', async () => {
     const f = await native()
     const { reference, requestAnchor } = await f.turn([call('sibling'), call()])

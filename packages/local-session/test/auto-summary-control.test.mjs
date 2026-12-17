@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -6,18 +5,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { autoSummaryControl } from '../src/auto-summary-control.mjs'
 import { featureJournal } from '../src/feature-journal.mjs'
 import { createWorkspaceJobs, operatorJobId } from '../src/jobs.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const installed = path.join(
-  process.env.ProgramFiles || 'C:/Program Files',
-  'I-harness Desktop',
-  'resources',
-  'gateway',
-)
-const runtime =
-  process.env.IH_AUDIT_GATEWAY ??
-  process.env.IH_NEO_RUNTIME ??
-  (process.platform === 'win32' && existsSync(installed) ? installed : undefined)
 const sessionId = 'session'
 const birth = 'b'.repeat(64)
 const route = { profile: 'fixture', model: 'summarizer', fingerprint: 'a'.repeat(64), protocol: 'fixture' }
@@ -46,13 +35,10 @@ function intent(n = 3, overrides = {}) {
 
 async function fixture() {
   const directory = await mkdtemp(path.join(tmpdir(), 'neo-auto-summary-'))
-  let load
   onTestFinished(async () => {
-    await load?.close()
     await rm(directory, { recursive: true, force: true })
   })
-  load = await openRuntime(runtime)
-  const storage = await load('session-commit-log')
+  const storage = neoCommitLog
   const root = path.join(directory, 'control')
   const open = (options = {}) =>
     autoSummaryControl(options.storage ?? storage, root, sessionId, options.birth ?? birth, options.authorize)
@@ -116,7 +102,7 @@ async function receiptJob({ directory, storage }, intent) {
   }
 }
 
-describe.skipIf(!runtime)('auto-summary control with the native commit log', () => {
+describe('auto-summary control with the native commit log', () => {
   it('reads without creating files and binds policy revisions to one session birth', async () => {
     const { directory, open } = await fixture()
     const a = open()

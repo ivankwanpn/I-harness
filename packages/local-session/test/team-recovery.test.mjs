@@ -202,7 +202,7 @@ async function offlineClaim(f, { requestDigest, approved = false } = {}) {
   return f.open(async (ws, jobs) => {
     const birth = await withResource(await ws.location(sessionId).writer(false), (log) => log.records()[0].digest)
     const root = join(f.home, 'agent-teams', basename(ws.root), ws.directoryId)
-    const ledger = teamLedger(await ws.load('session-commit-log'), root, sessionId, birth)
+    const ledger = teamLedger(ws.storage, root, sessionId, birth)
     const source = { path: 'tags.txt', version: 'b'.repeat(40), offset: 0, bytes: 4, totalBytes: 4 }
     const files = [source.path]
     const draft = { id: 'edit', role: 'editor', brief: 'Correct the tag count.', files, dependsOn: [] }

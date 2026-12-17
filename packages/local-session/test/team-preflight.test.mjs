@@ -143,7 +143,7 @@ it('checks both original and operator receipts in a handoff after reopening', as
   })
   await f.open(async (ws, jobs) => {
     const root = join(f.home, 'agent-teams', basename(ws.root), ws.directoryId)
-    const ledger = teamLedger(await ws.load('session-commit-log'), root, id, blocked.birth)
+    const ledger = teamLedger(ws.storage, root, id, blocked.birth)
     const row = await ledger.read(teamId)
     const [a, b] = row.state.tasks
     const [original, retry] = await Promise.all([a, b].map((t) =>

@@ -27,14 +27,14 @@ export function settingsTargets(config, local, emit) {
   let selected
   let switching = Promise.resolve()
   let closing
-  const storage = () => local.load('session-commit-log')
+  const storage = () => local.storage
   const lists = workspaceSessionLists(config, async (id) =>
     projectCatalog(await storage(), config.desktopHome, local.storageId).resolve(id),
   )
 
   async function directory({ workspace, directoryId, folderId }) {
     if (!path.isAbsolute(workspace ?? '') || !directoryId) throw changed()
-    const ws = await localWorkspace(workspace, { runtime: config.runtime, home: config.home })
+    const ws = await localWorkspace(workspace, { runtime: config.runtime, home: config.home, storage: local.storage })
     if (
       ws.storageId !== local.storageId ||
       ws.directoryId !== directoryId ||

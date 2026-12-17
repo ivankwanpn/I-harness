@@ -11,10 +11,9 @@ import { messageSections, turnInputDetails, workspaceInputMeter } from '../src/i
 import { observeForegroundInput } from '../src/meter-checkpoint-link.mjs'
 import { presentModel, turnPresentations } from '../src/model-presentation.mjs'
 import { withResource } from '../src/resource.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
 import { modelUsageStore } from '../src/usage-store.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const runtime = process.env.IH_AUDIT_GATEWAY ?? process.env.IH_NEO_RUNTIME
 const birth = 'a'.repeat(64)
 const sessionId = 'fixture'
 const inputId = 'turn'
@@ -675,23 +674,21 @@ it.each([false, true])(
   },
 )
 
-it.skipIf(!runtime)(
+it(
   'restores only current history cost after verified authorized native checkpoint and exact retry lookup',
   async (t) => {
     const scratch = await mkdtemp(path.join(tmpdir(), 'neo-restored-history-'))
     const root = path.join(scratch, 'session')
-    let load, ledger
+    let ledger
     const hosts = [],
       meters = []
     t.onTestFinished(async () => {
       for (const host of hosts) await host.close()
       for (const meter of meters) meter.close()
       await ledger?.close()
-      await load?.close()
       await rm(scratch, { recursive: true, force: true })
     })
-    load = await openRuntime(runtime)
-    const storage = await load('session-commit-log')
+    const storage = neoCommitLog
     await mkdir(root)
     const actualBirth = await withResource(
       await storage.createCommitLog(
@@ -845,17 +842,14 @@ it.skipIf(!runtime)(
 )
 
 const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-it.skipIf(!runtime)(
+it(
   'reopens old and retry-specific observations and copies their unchanged payload with a rebound native header',
   async (t) => {
     const scratch = await mkdtemp(path.join(tmpdir(), 'neo-history-dispatch-'))
-    let load
     t.onTestFinished(async () => {
-      await load?.close()
       await rm(scratch, { recursive: true, force: true })
     })
-    load = await openRuntime(runtime)
-    const storage = await load('session-commit-log')
+    const storage = neoCommitLog
     const sourceRoot = path.join(scratch, 'source'),
       targetRoot = path.join(scratch, 'target')
     const stagingRoot = path.join(scratch, 'stage')

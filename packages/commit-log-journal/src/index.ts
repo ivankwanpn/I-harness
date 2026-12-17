@@ -23,7 +23,7 @@ type LogRecord = {
   readonly ops: readonly unknown[]
 }
 
-/** The public subset of @i-harness/session-commit-log used by this adapter. */
+/** The public subset of @ih-neo/session-commit-log used by this adapter. */
 interface LogReader {
   readonly sessionId: string
   readonly open: boolean

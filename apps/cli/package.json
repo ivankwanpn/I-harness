@@ -25,5 +25,8 @@
     "@ih-neo/git-workspace": "workspace:*",
     "@ih-neo/http-transport": "workspace:*",
     "@ih-neo/commit-log-journal": "workspace:*"
+  },
+  "devDependencies": {
+    "@ih-neo/session-commit-log": "workspace:*"
   }
 }

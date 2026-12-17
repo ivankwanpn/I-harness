@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto'
 import { constants, existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 import {
   readDiagnosticTextGeneration,
   textJournalHeader,
@@ -26,7 +25,6 @@ vi.mock('node:fs/promises', async (original) => {
   }
 })
 
-const runtime = process.env.IH_AUDIT_GATEWAY ?? process.env.IH_NEO_RUNTIME
 const sessionId = 'neo-diagnostic-fixture'
 const now = '2026-12-07T00:00:00.123Z'
 const fileName = 'session.v15.jsonl'
@@ -49,13 +47,8 @@ async function scratch() {
 }
 
 async function nativeRuntime() {
-  const local = createRequire(join(runtime, 'cli/package.json'))
-  const [storage, { canonicalJsonData }] = await Promise.all([
-    import(pathToFileURL(local.resolve('@i-harness/session-commit-log')).href),
-    import(pathToFileURL(local.resolve('@i-harness/core-session')).href),
-  ])
-  expect(storage.COMMIT_LOG_GENERATION).toBe(15)
-  return { storage, canonicalJsonData }
+  expect(neoCommitLog.COMMIT_LOG_GENERATION).toBe(15)
+  return { storage: neoCommitLog, canonicalJsonData: neoCommitLog.canonicalJsonData }
 }
 
 function facts(schema) {
@@ -142,7 +135,7 @@ it.runIf(process.platform === 'win32')(
   },
 )
 
-it.skipIf(!runtime || process.platform === 'win32')(
+it.skipIf(process.platform === 'win32')(
   'reads genuine POSIX native sessions with Windows-reserved characters or names',
   async () => {
     for (const id of ['report:v1?', 'ending.', 'AUX']) {
@@ -157,7 +150,7 @@ it.skipIf(!runtime || process.platform === 'win32')(
   },
 )
 
-it.skipIf(!runtime)(
+it(
   'matches genuine installed native records and replays detached text v1, v2, and v3 fork snapshots',
   async () => {
     const headers = [
@@ -202,7 +195,7 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)(
+it(
   'streams long records and UTF-8 split across bounded reads into the same validated history',
   async () => {
     const content = 'First 😀\r\n' + 'synthetic data 字'.repeat(14000) + '\nLast'
@@ -234,7 +227,7 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)(
+it(
   'selects the verified birth before decoding a body and still validates every selected record',
   async () => {
     const header = { ...toolContextJournalHeader(sessionId), workspace: 'synthetic-foreign-workspace' }
@@ -277,7 +270,7 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)(
+it(
   'refuses stale digests, broken chains, unsupported shape and invalid fact replay',
   async () => {
     const { root, file, bytes, canonicalJsonData: canonical } = await golden()
@@ -354,7 +347,7 @@ it('rejects a symbolic generation file before opening it', async ({ skip }) => {
   expect(await readFile(destination, 'utf8')).toBe('not a generation')
 })
 
-it.skipIf(!runtime)(
+it(
   'rejects an identical byte-for-byte replacement made during descriptor capture',
   async () => {
     const { root, file, bytes } = await golden()
@@ -378,7 +371,7 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)('rejects a concurrent append even when the captured prefix was authentic', async () => {
+it('rejects a concurrent append even when the captured prefix was authentic', async () => {
   const { root, file, bytes } = await golden()
   let modified = false
   io.opened = (path, _flags, descriptor) => {
@@ -399,7 +392,7 @@ it.skipIf(!runtime)('rejects a concurrent append even when the captured prefix w
   expect(existsSync(file)).toBe(true)
 })
 
-it.skipIf(!runtime)(
+it(
   'accepts an unchanged generation when unrelated directory entries appear during its read',
   async () => {
     const { root, directory, file, bytes } = await golden()
@@ -424,7 +417,7 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)('propagates cancellation during a descriptor read', async () => {
+it('propagates cancellation during a descriptor read', async () => {
   const { root, file, bytes } = await golden()
   const controller = new AbortController()
   const reason = Error('cancelled during the read')

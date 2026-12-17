@@ -23,7 +23,7 @@ async function fixture() {
   const desktop = path.join(temp.path, 'desktop')
   const local = await openLocalSettings({ home, runtime })
   onTestFinished(() => local.close())
-  const storage = await local.load('session-commit-log')
+  const storage = local.storage
   const { storageId } = local
   const catalog = projectCatalog(storage, desktop, storageId)
   const { edit } = projectSettings(storage, desktop, storageId)

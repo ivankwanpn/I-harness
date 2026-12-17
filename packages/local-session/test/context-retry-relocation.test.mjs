@@ -78,7 +78,7 @@ async function fixture(t, writeUsage) {
   await withResource(
     await localWorkspace(args.sourceWorkspace, { home: args.sourceHome, runtime }),
     async (ws) => {
-      const storage = await ws.load('session-commit-log')
+      const storage = ws.storage
       await withResource(await ws.location(sessionId, { propose: true }).writer(false), async (log) => {
         birth = log.records()[0].digest
         for (const fact of [
@@ -121,7 +121,7 @@ it.skipIf(!runtime)(
     await withResource(
       await localWorkspace(args.destinationWorkspace, { home: args.destinationHome, runtime }),
       async (ws) => {
-        const storage = await ws.load('session-commit-log')
+        const storage = ws.storage
         const receipts = []
         const sum = await modelUsageStore(storage, usageRoot, sessionId, proof.target.birth).read((r) =>
           receipts.push(r),

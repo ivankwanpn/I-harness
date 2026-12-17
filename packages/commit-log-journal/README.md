@@ -67,10 +67,10 @@ Invalid cut syntax or disagreeing cut selectors throw `INVALID_OUTPUT_CUT`. A mi
 
 ## 複製完整的原生 generation
 
-`copyCommitGeneration` 接收主機已驗證且仍開啟的 native reader 和它的實際儲存位置。主機注入 `@i-harness/session-commit-log` 的公開模組，提供新位置與完整目標標頭。
+`copyCommitGeneration` 接收主機已驗證且仍開啟的 native reader 和它的實際儲存位置。主機注入 `@ih-neo/session-commit-log` 的公開模組，提供新位置與完整目標標頭。
 
 ```js
-import * as storage from '@i-harness/session-commit-log'
+import * as storage from '@ih-neo/session-commit-log'
 import { copyCommitGeneration, toolContextJournalHeader } from '@ih-neo/commit-log-journal'
 
 const reader = await storage.openCommitLog({ root: sourceRoot, sessionId: sourceId }, 'read')

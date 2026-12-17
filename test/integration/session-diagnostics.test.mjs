@@ -210,7 +210,7 @@ async function seed(ws, id, { input = true } = {}) {
 }
 
 async function generationAt(ws, id) {
-  const storage = await ws.load('session-commit-log')
+  const storage = ws.storage
   return path.join(ws.root, id, `session.v${storage.COMMIT_LOG_GENERATION}.jsonl`)
 }
 

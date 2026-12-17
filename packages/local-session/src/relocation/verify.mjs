@@ -4,7 +4,7 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { openGitProposal } from '@ih-neo/git-workspace'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
-import { openRuntime } from '../runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { withResource } from '../resource.mjs'
 import {
   digest,
@@ -40,7 +40,10 @@ export async function verifyNativeRelocation({
   sessionId,
   archiveRoot,
   runtime,
+  storage: injectedStorage,
 }) {
+  // `runtime` remains accepted for existing callers; commit storage is the Neo-owned package.
+  void runtime
   const ws = await identity(destinationWorkspace),
     home = await fs.realpath(destinationHome),
     archive = await fs.realpath(archiveRoot)
@@ -63,10 +66,8 @@ export async function verifyNativeRelocation({
   const archivedReceipt = JSON.parse(await fs.readFile(await child(archive, 'transfer.json'), 'utf8'))
   if (!isDeepStrictEqual(r, archivedReceipt)) refused()
   const locks = await fs.mkdtemp(path.join(os.tmpdir(), 'neo-verify-move-'))
-  let load
+  const storage = injectedStorage ?? neoCommitLog
   try {
-    load = await openRuntime(runtime)
-    const storage = await load('session-commit-log')
     for (const e of r.archiveEntries) {
       if ((await fileHash(await child(archive, 'original/' + e.path))) !== e.sha256) refused()
     }
@@ -202,10 +203,6 @@ export async function verifyNativeRelocation({
       originalProposalTip: r.tip,
     }
   } finally {
-    try {
-      await load?.close()
-    } finally {
-      await fs.rm(locks, { recursive: true, force: true })
-    }
+    await fs.rm(locks, { recursive: true, force: true })
   }
 }

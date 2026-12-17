@@ -118,6 +118,10 @@ importers:
       '@ih-neo/workspace-runtime':
         specifier: workspace:*
         version: link:../../packages/workspace-runtime
+    devDependencies:
+      '@ih-neo/session-commit-log':
+        specifier: workspace:*
+        version: link:../../packages/session-commit-log
 
   apps/desktop:
     dependencies:
@@ -310,6 +314,9 @@ importers:
         specifier: workspace:*
         version: link:../core
     devDependencies:
+      '@ih-neo/session-commit-log':
+        specifier: workspace:*
+        version: link:../session-commit-log
       '@types/node':
         specifier: 24.13.3
         version: 24.13.3
@@ -637,6 +644,9 @@ importers:
       '@ih-neo/sandbox-policy':
         specifier: workspace:*
         version: link:../sandbox-policy
+      '@ih-neo/session-commit-log':
+        specifier: workspace:*
+        version: link:../session-commit-log
       '@ih-neo/session-diagnostics':
         specifier: workspace:*
         version: link:../session-diagnostics

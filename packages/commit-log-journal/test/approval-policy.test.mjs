@@ -1,11 +1,9 @@
-import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { completedTextTurns } from '@ih-neo/core'
+import * as storage from '@ih-neo/session-commit-log'
 import {
   commitLogJournal,
   enumerateCommittedOutputs,
@@ -141,24 +139,9 @@ it('rejects stale policy revisions, unrelated calls and malformed approval metad
   }
 })
 
-const installed = join(
-  process.env.ProgramFiles || 'C:/Program Files',
-  'I-harness Desktop',
-  'resources',
-  'gateway',
-)
-const runtime =
-  process.env.IH_AUDIT_GATEWAY ??
-  process.env.IH_NEO_RUNTIME ??
-  (process.platform === 'win32' && existsSync(installed) ? installed : undefined)
-const entry =
-  process.env.IH_NEO_COMMIT_LOG_ENTRY ??
-  (runtime && createRequire(join(runtime, 'package.json')).resolve('@i-harness/session-commit-log'))
-
-it.skipIf(!entry).each(headers)(
+it.each(headers)(
   'commits and reopens policy changes without splitting the turn or tool batch on schema $schema',
   async (header) => {
-    const storage = await import(pathToFileURL(entry).href)
     const root = await mkdtemp(join(tmpdir(), 'neo-approval-policy-'))
     const location = { root, sessionId }
     let writer, reader

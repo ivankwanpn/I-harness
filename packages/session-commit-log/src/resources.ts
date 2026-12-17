@@ -7,7 +7,8 @@ export interface CommitLogCleanup { close(): Promise<void> }
 /** An original cleanup capability survives an initialization or close failure. */
 export class CommitLogCleanupError extends AggregateError {
   readonly code = 'COMMIT_LOG_CLEANUP_REQUIRED'
-  constructor(errors: readonly unknown[], readonly cleanup: CommitLogCleanup) {
+  readonly cleanup: CommitLogCleanup
+  constructor(errors: readonly unknown[], cleanup: CommitLogCleanup) {
     const messages = errors.flatMap(error => {
       if (!error || typeof error !== 'object' || types.isProxy(error)) return []
       const message = Object.getOwnPropertyDescriptor(error, 'message')
@@ -17,6 +18,7 @@ export class CommitLogCleanupError extends AggregateError {
     const message = messages.length === 1 && detail.startsWith('Commit log resource cleanup')
       ? detail : `Commit log resource cleanup is unresolved${detail ? ` (${detail})` : ''}`
     super(errors, message, { cause: errors[0] })
+    this.cleanup = cleanup
     this.name = 'CommitLogCleanupError'
   }
 }

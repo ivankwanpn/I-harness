@@ -60,6 +60,7 @@
     "@ih-neo/repeat-tool-guard": "workspace:*",
     "@ih-neo/review-evidence": "workspace:*",
     "@ih-neo/sandbox-policy": "workspace:*",
+    "@ih-neo/session-commit-log": "workspace:*",
     "@ih-neo/session-diagnostics": "workspace:*",
     "@ih-neo/session-fork": "workspace:*",
     "@ih-neo/session-relations": "workspace:*",

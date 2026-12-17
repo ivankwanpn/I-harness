@@ -1,22 +1,13 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { createWorkspaceJobs, operatorJobId } from '../src/jobs.mjs'
 import { withResource } from '../src/resource.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const installed = path.join(
-  process.env.ProgramFiles ?? 'C:/Program Files',
-  'I-harness Desktop/resources/gateway',
-)
-const runtime =
-  process.env.IH_AUDIT_GATEWAY ??
-  process.env.IH_NEO_RUNTIME ??
-  (process.platform === 'win32' && existsSync(installed) ? installed : undefined)
-const test = it.skipIf(!runtime)
+const test = it
 const sessionId = 'parent'
 const otherId = 'other-parent'
 const at = '2026-12-06T09:12:34.000Z'
@@ -61,13 +52,10 @@ async function fixture(t) {
   const directory = await mkdtemp(
     path.join(process.env.IH_NEO_TEST_ROOT ?? tmpdir(), 'neo-review-relations-'),
   )
-  let load
   t.onTestFinished(async () => {
-    await load?.close()
     await rm(directory, { recursive: true, force: true })
   })
-  load = await openRuntime(runtime)
-  const storage = await load('session-commit-log')
+  const storage = neoCommitLog
   const sessions = path.join(directory, 'sessions')
   await mkdir(sessions)
   async function rootBirth(id, label, root = sessions) {

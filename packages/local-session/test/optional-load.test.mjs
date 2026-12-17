@@ -33,16 +33,11 @@ it('keeps optional clients and parsers cold until their feature is used', () => 
       assert.deepEqual([...loaded], [], 'package import')
 
       using project = mkdtempDisposableSync(join(process.env.TEMP, 'neo-optional-'))
-      class CommitLogNotFoundError extends Error {}
-      const storage = {
-        COMMIT_LOG_GENERATION: 1,
-        CommitLogNotFoundError,
-        async openCommitLog(_, mode) {
-          assert.equal(mode, 'read')
-          throw new CommitLogNotFoundError()
+      const runtime = {
+        load(id) {
+          throw new Error('Unexpected legacy runtime load: ' + id)
         },
       }
-      const runtime = { load: id => id === 'session-commit-log' ? storage : undefined }
       const home = join(project.path, 'state')
       await withResource(await localWorkspace(project.path, { home, runtime }), async ws => {
         assert.deepEqual(await ws.list(), [])

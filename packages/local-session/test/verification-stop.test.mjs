@@ -4,10 +4,9 @@ import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { nodeTestTool } from '@ih-neo/proposal-verifier'
 import { createWorkspaceJobs, jobStatusTool, startVerification } from '../src/jobs.mjs'
-import { openRuntime } from '../src/runtime-modules.mjs'
 import { typeCheckTool } from '../src/typecheck.mjs'
+import * as neoCommitLog from '@ih-neo/session-commit-log'
 
-const gateway = process.env.IH_AUDIT_GATEWAY
 const revision = 'a'.repeat(40)
 const sessionId = 'verification'
 const ctx = {
@@ -23,9 +22,7 @@ const terminal = ['passed', 'completed', 'stopped', 'failed', 'incomplete', 'unc
 async function fixture(beforeAck) {
   const root = await mkdtempDisposable(path.join(tmpdir(), 'neo-verification-stop-'))
   onTestFinished(() => root.remove())
-  const load = await openRuntime(gateway)
-  onTestFinished(() => load.close())
-  const native = await load('session-commit-log')
+  const native = neoCommitLog
   const events = []
   const open = (storage = native) => {
     const jobs = createWorkspaceJobs({ root: root.path, storage, onEvent: (row) => events.push(row) })
@@ -128,7 +125,7 @@ async function cancelFirst({ name, verifier, kind, result, errorCode }) {
   return saved
 }
 
-describe.skipIf(!gateway)('background verification stop receipts', () => {
+describe('background verification stop receipts', () => {
   it.each([tests, types])('orders $name settlement after its queued stop', async (tool) => {
     expect(await cancelFirst(tool)).toMatchObject({
       status: 'stopped',
