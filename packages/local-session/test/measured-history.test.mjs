@@ -4,9 +4,7 @@ import { boundedHistory, DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { projectGuidance } from '../src/project-instructions.mjs'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
-import { createRequire } from 'node:module'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { createGeminiClient } from '@ih-neo/model-gemini'
 
 function completed(count, length) {
   const records = []
@@ -323,10 +321,7 @@ it('checks an independent text-only floor when a partial history lacks reset evi
 it.skipIf(!process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY).each([
   [
     'gemini',
-    async () => {
-      const from = createRequire(join(process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY, 'cli/package.json'))
-      return (await import(pathToFileURL(from.resolve('@i-harness/llm-gemini')).href)).createGeminiClient
-    },
+    async () => createGeminiClient,
     'gemini-2.5-flash',
     'http://127.0.0.1:1/v1',
   ],
@@ -344,7 +339,7 @@ it.skipIf(!process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY).each([
       model: id,
       apiKey: 'fixture',
       baseUrl,
-      ...(protocol === 'anthropic-messages' && { fetch: blocked }),
+      fetch: blocked,
     }
     const client = adapter(config),
       reference = adapter(config)

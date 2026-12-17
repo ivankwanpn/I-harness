@@ -1,20 +1,23 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { contextReference } from '../src/context-reference.mjs'
 
-it('uses only the local gemini encoder to identify a candidate body', async () => {
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+it('uses the Neo Gemini encoder for local gemini references without loading a legacy adapter or sending', async () => {
   const issue = vi.fn(() => {
     throw Error('The reference has no right to send')
   })
-  const measurement = { payloadIdentity: { version: 2 } },
-    validation = { version: 1 }
-  const prepare = vi.fn(async () => ({ measurement, validation, stream: issue }))
-  const factory = vi.fn(() => ({ prepare, stream: issue }))
-  const load = vi.fn(async (id) => {
-    expect(id).toBe('llm-gemini')
-    return { createGeminiClient: factory }
+  const blocked = vi.fn(() => {
+    throw Error('The reference must not fetch')
   })
-  const proof = contextReference(load, 'gemini', 'selected-model', 500, 'off'),
-    signal = new AbortController().signal
+  vi.stubGlobal('fetch', blocked)
+  const load = vi.fn(async (id) => {
+    throw Error('gemini must not load a legacy adapter: ' + id)
+  })
+  const proof = contextReference(load, 'gemini', 'selected-model', 500, 'off')
+  const signal = new AbortController().signal
   const request = {
     signal,
     systemPrompt: 'S',
@@ -24,24 +27,26 @@ it('uses only the local gemini encoder to identify a candidate body', async () =
     options: { cachedContent: 'unrelated' },
     onTransportIssue: issue,
   }
-  expect(await proof(request)).toEqual({ measurement, validation })
-  expect(factory.mock.calls[0][0]).toEqual({
-    apiKey: '',
-    model: 'selected-model',
-    baseUrl: expect.stringMatching(/^https:\/\//),
-    promptCache: { mode: 'off' },
+  const result = await proof(request)
+  expect(load).not.toHaveBeenCalled()
+  expect(issue).not.toHaveBeenCalled()
+  expect(blocked).not.toHaveBeenCalled()
+  expect(result.validation).toMatchObject({
+    version: 1,
+    route: 'gemini',
+    contract: 'gemini-v1',
+    coverage: 'final-protocol',
   })
-  expect(prepare.mock.calls[0][0]).toEqual({
-    signal,
-    systemPrompt: 'S',
-    messages: request.messages,
-    tools: [],
-    promptCache: { mode: 'off' },
-    maxOutputTokens: 500,
+  expect(result.measurement.input.protocol).toBe('gemini')
+  expect(result.measurement.input.modelId).toBe('selected-model')
+  expect(result.measurement.output).toMatchObject({
+    capSupport: 'supported',
+    effectiveCap: 500,
+    configuredCap: 500,
   })
   await proof(request)
-  expect(factory).toHaveBeenCalledTimes(1)
-  expect(issue).not.toHaveBeenCalled()
+  expect(load).not.toHaveBeenCalled()
+  expect(blocked).not.toHaveBeenCalled()
 })
 it('uses the Neo Anthropic encoder for local anthropic-messages references without loading a legacy adapter', async () => {
   const issue = vi.fn(() => {
@@ -85,5 +90,8 @@ it('does not open a client for an unknown route or a cancelled calculation', asy
   expect(contextReference(load, 'custom', 'model')).toBeUndefined()
   const signal = AbortSignal.abort(new Error('stopped'))
   await expect(contextReference(load, 'gemini', 'model')({ signal })).rejects.toThrow('stopped')
+  await expect(contextReference(load, 'anthropic-messages', 'model')({ signal })).rejects.toThrow(
+    'stopped',
+  )
   expect(load).not.toHaveBeenCalled()
 })

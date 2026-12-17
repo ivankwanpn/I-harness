@@ -85,7 +85,7 @@ DSH 的 profile 列出功能套件與依賴項。原生工具註冊套件宣告�
 | `chat` | `@ih-neo/model-openai-compatible`（舊 `llm-openai-compatible` 已退役） | 帶 `tool_call_id` 的 tool 訊息 |
 | `responses` | `@i-harness/llm-openai` | `function_call_output` |
 | `messages` | `@ih-neo/model-anthropic`（舊 `llm-anthropic` 已退役） | `tool_result` |
-| `gemini` | `@i-harness/llm-gemini` | `functionResponse` |
+| `gemini` | `@ih-neo/model-gemini`（舊 `llm-gemini` 已退役） | `functionResponse` |
 | `bedrock` | `@i-harness/llm-bedrock` | ConverseStream 的 `toolResult` |
 
 五條路由都從 Neo 的 `{role:'tool', callId, content}` 建立各自的表示。落盤使用 Neo 的 `tool/request`、`tool/result`、`turn/end` 等事實。新模型套件也可直接實作 `TextModel.generate` 與選用的 `prepare`，交給本機會話。既有 IH 的 SDK、ACP 屬於應用對外通訊，保留各自的接入審查。[共用格式](../packages/contracts/src/index.ts) · [直接路由選擇](../packages/local-session/src/model.mjs) · [換協定續聊](../apps/cli/test/protocol-interchange.test.mjs)

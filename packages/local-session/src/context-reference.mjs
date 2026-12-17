@@ -1,11 +1,10 @@
-import { protocolAdapters } from './runtime-modules.mjs'
 import { systemFetch } from '@ih-neo/http-transport'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { createGeminiClient } from '@ih-neo/model-gemini'
 
 /** Construct a second, local-only encoder with no profile configuration or credentials. */
-export function contextReference(load, protocol, model, outputCap, cacheMode) {
-  const route = protocol === 'gemini' ? protocolAdapters.gemini : null
-  if (protocol !== 'anthropic-messages' && !route) return
+export function contextReference(load, protocol, model, outputCap, cacheMode, reasoningEffort) {
+  if (protocol !== 'anthropic-messages' && protocol !== 'gemini') return
   let factoryClient
   return async ({ systemPrompt, messages, tools, signal }) => {
     signal.throwIfAborted()
@@ -16,15 +15,15 @@ export function contextReference(load, protocol, model, outputCap, cacheMode) {
           baseUrl: 'https://api.anthropic.com',
           apiKey: '',
           fetch: systemFetch,
-          ...(cacheMode === 'off' && { promptCache: { mode: 'off' } }),
+          ...(cacheMode !== undefined && { promptCache: { mode: cacheMode } }),
         })
       } else {
-        const { [route.factory]: factory } = await load(route.entry)
-        factoryClient = factory({
+        factoryClient = createGeminiClient({
           model,
           baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
           apiKey: '',
-          ...(cacheMode === 'off' && { promptCache: { mode: 'off' } }),
+          fetch: systemFetch,
+          ...(cacheMode !== undefined && { promptCache: { mode: cacheMode } }),
         })
       }
     }
@@ -37,6 +36,7 @@ export function contextReference(load, protocol, model, outputCap, cacheMode) {
       signal,
       ...(outputCap !== undefined && { maxOutputTokens: outputCap }),
       ...(cacheMode === 'off' && { promptCache: { mode: 'off' } }),
+      ...(reasoningEffort !== undefined && { reasoningEffort }),
     })
     signal.throwIfAborted()
     return { measurement, validation }

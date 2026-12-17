@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, onTestFinished, test, vi } from 'vitest'
 import { closeSystemFetch } from '@ih-neo/http-transport'
+import { ihTextModel } from '@ih-neo/ih-text-model'
 import { openRuntime, runtimeEntries } from '../src/runtime-modules.mjs'
 import { selectModel, modelDirectory } from '../src/model.mjs'
 import { createLegacyModelClientBuilder } from '../src/legacy-model-bridge.mjs'
@@ -150,9 +151,10 @@ async function collect(stream) {
   return events
 }
 
-test('runtimeEntries and runtime.load reject retired llm-anthropic even though the gateway fixture still stores it', async () => {
-  expect(runtimeEntries).toEqual(['llm-openai', 'llm-gemini', 'llm-bedrock'])
+test('runtimeEntries and runtime.load reject retired llm-anthropic and llm-gemini even though the gateway fixture still stores them', async () => {
+  expect(runtimeEntries).toEqual(['llm-openai', 'llm-bedrock'])
   expect(runtimeEntries).not.toContain('llm-anthropic')
+  expect(runtimeEntries).not.toContain('llm-gemini')
   const requested = []
   const injected = await openRuntime({
     load: async (id) => {
@@ -162,13 +164,17 @@ test('runtimeEntries and runtime.load reject retired llm-anthropic even though t
   })
   onTestFinished(() => injected.close())
   await expect(injected('llm-anthropic')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+  await expect(injected('llm-gemini')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   expect(requested).toEqual([])
-  await expect(injected('llm-gemini')).resolves.toEqual({ marker: 'llm-gemini' })
-  expect(requested).toEqual(['llm-gemini'])
+  await expect(injected('llm-bedrock')).resolves.toEqual({ marker: 'llm-bedrock' })
+  expect(requested).toEqual(['llm-bedrock'])
   if (process.env.IH_AUDIT_GATEWAY) {
     const gatewayLoad = await openRuntime(process.env.IH_AUDIT_GATEWAY)
     onTestFinished(() => gatewayLoad.close())
     await expect(gatewayLoad('llm-anthropic')).rejects.toMatchObject({
+      code: 'RUNTIME_ENTRY_UNQUALIFIED',
+    })
+    await expect(gatewayLoad('llm-gemini')).rejects.toMatchObject({
       code: 'RUNTIME_ENTRY_UNQUALIFIED',
     })
   }
@@ -334,6 +340,68 @@ test('direct protocol names keep order and default chat, and modelDirectory laun
       reasoningEfforts: ['off', 'low', 'medium', 'high', 'xhigh', 'max'],
     }),
   ])
+})
+
+test('direct Messages context reset reference matches the primary packet for non-default effort, budget and automatic cache', async () => {
+  const peer = await messagesServer((_req, res) => sendMessages(res, textFrames('must-not-run')))
+  onTestFinished(() => peer.close())
+  const load = vi.fn(async (entry) => {
+    throw new Error('Legacy runtime entry must not be loaded for direct Messages: ' + entry)
+  })
+  vi.stubEnv('IH_NEO_BASE_URL', peer.url)
+  vi.stubEnv('IH_NEO_PROTOCOL', 'messages')
+  vi.stubEnv('IH_NEO_API_KEY', 'synthetic-direct')
+  vi.stubEnv('IH_NEO_PROMPT_CACHE', 'automatic')
+  const selected = await selectModel(load, {
+    model: 'claude-sonnet-4-6',
+    maxOutputTokens: 512,
+    reasoningEffort: 'high',
+  })
+  expect(selected.activeContextReset).toBe('stateless')
+  expect(typeof selected.prepareActiveContextReference).toBe('function')
+  const request = () => ({
+    sessionId: 's',
+    inputId: 'i',
+    start: 1,
+    signal: new AbortController().signal,
+    activeContext: {
+      mode: 'exchanges',
+      epoch: 1,
+      step: 6,
+      throughRevision: 6,
+      reason: 'request-bytes',
+      coveredBatches: 1,
+      coveredCalls: 1,
+      coveredErrors: 0,
+      originalBytes: 90,
+      projectedBytes: 10,
+      savedBytes: 80,
+    },
+    messages: [
+      { role: 'user', content: 'Use the retained result.' },
+      { role: 'assistant', content: 'Evidence receipt with no native exchange.' },
+      { role: 'user', content: 'Continue from the tool evidence.' },
+    ],
+    tools: [readTool],
+  })
+  const primary = await selected.prepare(request())
+  expect(primary.validation).toMatchObject({
+    route: 'anthropic-messages',
+    contract: 'anthropic-v1',
+  })
+  expect(primary.validation.gaps).toContain('protocol-contract-unavailable')
+  expect(primary.measurement.output).toMatchObject({
+    effectiveCap: 512,
+    configuredCap: 512,
+  })
+  const model = ihTextModel(selected, 'fixture system')
+  const prepared = await model.prepare(request())
+  expect(prepared.measurement).toMatchObject({
+    coverage: 'complete',
+    effectiveOutputCap: 512,
+  })
+  expect(peer.requests).toHaveLength(0)
+  expect(load).not.toHaveBeenCalled()
 })
 
 test('messages profiles use Neo with mapped settings and host fetch, then replay native thinking through profile runtime wrappers', async () => {

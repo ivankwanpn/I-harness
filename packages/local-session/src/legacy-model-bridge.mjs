@@ -8,6 +8,7 @@ import {
 import { systemFetch } from '@ih-neo/http-transport'
 import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { createGeminiClient } from '@ih-neo/model-gemini'
 import { protocolAdapters } from './runtime-modules.mjs'
 
 const TERMINAL_CODES = new Set([
@@ -978,12 +979,14 @@ function adapterConfig(profile, model, extra, fetch) {
       }
     case 'gemini':
       return {
-        kind: 'legacy',
+        kind: 'neo',
         key: 'gemini',
         config: {
           ...shared,
           ...(profile.promptCache !== undefined ? { promptCache: profile.promptCache } : {}),
           ...(headers !== undefined ? { headers } : {}),
+          // Host-owned Neo transport; the adapter never resolves global fetch.
+          fetch,
         },
       }
     case 'bedrock':
@@ -1007,11 +1010,11 @@ function adapterConfig(profile, model, extra, fetch) {
 }
 
 /**
- * Transitional builder: Chat and Messages use host-injected Neo adapters
- * (OpenAI-compatible and Anthropic); Responses, Gemini and Bedrock lazily load
- * only the three remaining registered legacy adapters. It maps the Neo profile
- * to the public factory config, then owns the waiting/retry wrappers the old
- * provider buildModelClient supplied.
+ * Transitional builder: Chat, Messages and Gemini use host-injected Neo
+ * adapters (OpenAI-compatible, Anthropic and Gemini); Responses and Bedrock
+ * lazily load only the two remaining registered legacy adapters. It maps the
+ * Neo profile to the public factory config, then owns the waiting/retry
+ * wrappers the old provider buildModelClient supplied.
  */
 export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {}) {
   return function buildClient(profile, model, extra) {
@@ -1036,7 +1039,9 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
       rawClient =
         key === 'messages'
           ? createAnthropicClient(config)
-          : createOpenAICompatibleClient(config)
+          : key === 'gemini'
+            ? createGeminiClient(config)
+            : createOpenAICompatibleClient(config)
     }
     async function resolveClient() {
       if (built) return built

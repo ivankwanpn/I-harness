@@ -2,7 +2,7 @@
 
 保存與解析具名憑證參照（credential refs）。一份獨立的 JSON 文件 `{ "refs": { "<REF>": "<value>" } }` 位於使用者設定目錄，例如 `~/.i-harness/credentials.json`，不放在 `settings.json`。本套件只擁有 refs 文件契約與唯讀投影，不擁有 OAuth 帳號、UI、provider 目錄或設定檔其他欄位。
 
-**P4a 接線狀態：** `@ih-neo/local-session` 的 `catalog-transport.mjs`、`provider-settings.mjs`（移除專用金鑰）、`video-model.mjs` 與 `web-credentials.mjs` 已直接靜態匯入本套件，`credentials` 舊 gateway 入口不再由 production caller 請求，也不再列於 legacy runtime debt（P4b 第二部分後 debt 5；P5 第一 production 接線後 debt 4；P5 Messages production 接線後 debt 3：僅 Responses／Gemini／Bedrock 三個 legacy 協議 adapter）。檔案路徑仍為 `path.dirname(settingsPath)/credentials.json`，env 優先於檔案的解析維持不變；靜態匯入不讀取磁碟，store 方法呼叫時才讀寫。P4b 第一部分起 `@ih-neo/provider-config` 已接線到 local-session 的 settings 路徑與 `llm` 寫入；P4b 第二部分起 `@ih-neo/model-runtime` 的 `createFileModelRuntime` 以本套件作為 production API-key store，`provider-runtime/file` 已退出 registry（debt 3：僅 Responses／Gemini／Bedrock 三個 legacy 協議 adapter），gateway runtimeEntries 的 transitive 閉包亦不再含舊 `credentials`。
+**P4a 接線狀態：** `@ih-neo/local-session` 的 `catalog-transport.mjs`、`provider-settings.mjs`（移除專用金鑰）、`video-model.mjs` 與 `web-credentials.mjs` 已直接靜態匯入本套件，`credentials` 舊 gateway 入口不再由 production caller 請求，也不再列於 legacy runtime debt（P4b 第二部分後 debt 5；P5 第一 production 接線後 debt 4；P5 Messages 接線後 debt 3、P5 Gemini production 接線後 debt 2：僅 Responses／Bedrock 兩個 legacy 協議 adapter）。檔案路徑仍為 `path.dirname(settingsPath)/credentials.json`，env 優先於檔案的解析維持不變；靜態匯入不讀取磁碟，store 方法呼叫時才讀寫。P4b 第一部分起 `@ih-neo/provider-config` 已接線到 local-session 的 settings 路徑與 `llm` 寫入；P4b 第二部分起 `@ih-neo/model-runtime` 的 `createFileModelRuntime` 以本套件作為 production API-key store，`provider-runtime/file` 已退出 registry（debt 2：僅 Responses／Bedrock 兩個 legacy 協議 adapter），gateway runtimeEntries 的 transitive 閉包亦不再含舊 `credentials`。
 
 ## 安裝與入口
 

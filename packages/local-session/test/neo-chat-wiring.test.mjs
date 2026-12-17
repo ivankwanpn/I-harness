@@ -70,10 +70,11 @@ async function collect(prepared) {
   return events
 }
 
-test('runtimeEntries and runtime.load reject retired Chat and Messages adapters even though the gateway fixture still stores them', async () => {
-  expect(runtimeEntries).toEqual(['llm-openai', 'llm-gemini', 'llm-bedrock'])
+test('runtimeEntries and runtime.load reject retired Chat, Messages and Gemini adapters even though the gateway fixture still stores them', async () => {
+  expect(runtimeEntries).toEqual(['llm-openai', 'llm-bedrock'])
   expect(runtimeEntries).not.toContain('llm-openai-compatible')
   expect(runtimeEntries).not.toContain('llm-anthropic')
+  expect(runtimeEntries).not.toContain('llm-gemini')
 
   const requested = []
   const injected = await openRuntime({
@@ -89,6 +90,9 @@ test('runtimeEntries and runtime.load reject retired Chat and Messages adapters 
   await expect(injected('llm-anthropic')).rejects.toMatchObject({
     code: 'RUNTIME_ENTRY_UNQUALIFIED',
   })
+  await expect(injected('llm-gemini')).rejects.toMatchObject({
+    code: 'RUNTIME_ENTRY_UNQUALIFIED',
+  })
   expect(requested).toEqual([])
   await expect(injected('llm-openai')).resolves.toEqual({ marker: 'llm-openai' })
   expect(requested).toEqual(['llm-openai'])
@@ -100,6 +104,9 @@ test('runtimeEntries and runtime.load reject retired Chat and Messages adapters 
       code: 'RUNTIME_ENTRY_UNQUALIFIED',
     })
     await expect(gatewayLoad('llm-anthropic')).rejects.toMatchObject({
+      code: 'RUNTIME_ENTRY_UNQUALIFIED',
+    })
+    await expect(gatewayLoad('llm-gemini')).rejects.toMatchObject({
       code: 'RUNTIME_ENTRY_UNQUALIFIED',
     })
   }

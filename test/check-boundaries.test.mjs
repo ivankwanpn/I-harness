@@ -93,10 +93,10 @@ it('keeps the preserved source outside the guard and makes a violation fail the 
   expect(run.stderr).toContain('packages/core/src/index.ts:1')
 })
 
-it('reports the current repository as zero violations with 3 registered legacy runtime debts', () => {
+it('reports the current repository as zero violations with 2 registered legacy runtime debts', () => {
   const result = checkBoundaries(repoRoot)
   expect(result.issues).toEqual([])
-  expect(result.legacyDebt).toBe(3)
+  expect(result.legacyDebt).toBe(2)
   expect(result.packages).toBe(81)
 }, 30000)
 
@@ -104,13 +104,15 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   const registry = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'packages/local-session/src/legacy-runtime-debt.json'), 'utf8'),
   )
-  expect(registry.entries).toHaveLength(3)
-  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(3)
-  expect(registry.debtCeiling).toBe(3)
+  expect(registry.entries).toHaveLength(2)
+  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(2)
+  expect(registry.debtCeiling).toBe(2)
   expect(registry.retiredEntryIds).toContain('provider-runtime/file')
   expect(registry.retiredEntryIds).toContain('llm-openai-compatible')
   expect(registry.retiredEntryIds).toContain('llm-anthropic')
+  expect(registry.retiredEntryIds).toContain('llm-gemini')
   expect(registry.retiredEntryIds).not.toContain('llm-openai')
+  expect(registry.retiredEntryIds).not.toContain('llm-bedrock')
   for (const entry of registry.entries) {
     expect(entry.owner).toMatch(/^@ih-neo\//)
     expect(entry.reason.length).toBeGreaterThan(0)
@@ -121,16 +123,15 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   expect(runtimeEntries).toEqual(registry.entries.map(entry => entry.id))
   expect(runtimeEntries).toEqual([
     'llm-openai',
-    'llm-gemini',
     'llm-bedrock',
   ])
   expect(protocolAdapters).toEqual({
     responses: { entry: 'llm-openai', factory: 'createOpenAIClient', protocol: 'openai-responses' },
-    gemini: { entry: 'llm-gemini', factory: 'createGeminiClient', protocol: 'gemini' },
     bedrock: { entry: 'llm-bedrock', factory: 'createBedrockClient', protocol: 'bedrock' },
   })
   expect(protocolAdapters).not.toHaveProperty('chat')
   expect(protocolAdapters).not.toHaveProperty('messages')
+  expect(protocolAdapters).not.toHaveProperty('gemini')
   expect(Object.isFrozen(runtimeEntries)).toBe(true)
   expect(Object.isFrozen(protocolAdapters)).toBe(true)
 })
@@ -155,19 +156,19 @@ it.each([
 it.each(['packages/local-session', 'packages/feature'])(
   'rejects a new dynamic load of a registered legacy entry in %s',
   dir => {
-    pkg(dir, "export async function read(load) { return load('llm-gemini') }")
+    pkg(dir, "export async function read(load) { return load('llm-bedrock') }")
     const result = checkBoundaries(root)
-    expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-gemini)'))
+    expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-bedrock)'))
   },
 )
 
-it('rejects a new .load("llm-gemini") call on a runtime service object', () => {
-  pkg('packages/feature', "export const read = (ws) => ws.load('llm-gemini')")
+it('rejects a new .load("llm-bedrock") call on a runtime service object', () => {
+  pkg('packages/feature', "export const read = (ws) => ws.load('llm-bedrock')")
   const result = checkBoundaries(root)
-  expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-gemini)'))
+  expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-bedrock)'))
 })
 
-it.each(['settings', 'credentials', 'coding-plans', 'provider-runtime/file', 'session-commit-log', 'fs-lock', 'image-validation', 'http-transport', 'llm-openai-compatible', 'llm-anthropic'])(
+it.each(['settings', 'credentials', 'coding-plans', 'provider-runtime/file', 'session-commit-log', 'fs-lock', 'image-validation', 'http-transport', 'llm-openai-compatible', 'llm-anthropic', 'llm-gemini'])(
   'keeps rejecting a new literal runtime load of retired entry %s',
   id => {
     pkg('packages/local-session', 'export async function read(load) { return load(' + JSON.stringify(id) + ') }')
@@ -189,9 +190,9 @@ it('rejects a new protocolAdapters entry lookup used to load an adapter', () => 
 })
 
 it('rejects loading a registered legacy protocol adapter by literal name', () => {
-  pkg('packages/feature', "export async function adapter(load) { return load('llm-gemini') }")
+  pkg('packages/feature', "export async function adapter(load) { return load('llm-openai') }")
   const result = checkBoundaries(root)
-  expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-gemini)'))
+  expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-openai)'))
 })
 
 it('rejects a literal @i-harness import and a new manifest dependency', () => {
@@ -211,11 +212,11 @@ it('rejects a new @i-harness manifest dependency even without a source import', 
 })
 
 it('rejects legacy lookup patterns in core and computed non-legacy module loads in features', () => {
-  pkg('packages/core', "export async function read(load) { return load('llm-gemini') }")
+  pkg('packages/core', "export async function read(load) { return load('llm-bedrock') }")
   pkg('packages/feature', 'export const load = name => import(name)')
   const result = checkBoundaries(root)
   expect(result.issues).toContainEqual(
-    expect.stringContaining('packages/core/src/index.ts:1: Unregistered legacy runtime reference (runtime-load llm-gemini)'),
+    expect.stringContaining('packages/core/src/index.ts:1: Unregistered legacy runtime reference (runtime-load llm-bedrock)'),
   )
   expect(result.issues).toContainEqual(
     expect.stringContaining('packages/feature/src/index.ts:1: Computed module load (dynamic-import name)'),
@@ -240,8 +241,8 @@ it('rejects a fake protocol adapter entry added to the legacy registry', () => {
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(4)
-  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 3 to 4'))
+  expect(result.legacyDebt).toBe(3)
+  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 2 to 3'))
 })
 
 it('allows registered legacy runtime debt to decrease without new violations', () => {
@@ -267,7 +268,7 @@ it('allows registered legacy runtime debt to decrease without new violations', (
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(2)
+  expect(result.legacyDebt).toBe(1)
   expect(result.issues).toEqual([])
 })
 

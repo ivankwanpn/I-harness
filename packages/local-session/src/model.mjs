@@ -6,6 +6,7 @@ import { activeContextResetForGateway } from '@ih-neo/ih-text-model'
 import { systemFetch } from '@ih-neo/http-transport'
 import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { createGeminiClient } from '@ih-neo/model-gemini'
 import { protocolAdapters } from './runtime-modules.mjs'
 import { createProfileModelRuntime } from './model-runtime-host.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
@@ -14,11 +15,11 @@ const invalid = (code, message, cause) =>
   Object.assign(new Error(message, { cause }), { code, publicMessage: message })
 const hostedProfile = /^codex-sub-[0-9a-f]{16}$/
 
-// Production protocol table: Chat and Messages are the Neo-owned adapters with
-// an explicit host transport; Responses, Gemini and Bedrock stay on their
-// registered legacy runtime modules until they are ported. The retired
-// llm-openai-compatible and llm-anthropic entries are neither listed nor
-// loadable for chat or messages.
+// Production protocol table: Chat, Messages and Gemini are the Neo-owned
+// adapters with an explicit host transport; Responses and Bedrock stay on
+// their registered legacy runtime modules until they are ported. The retired
+// llm-openai-compatible, llm-anthropic and llm-gemini entries are neither
+// listed nor loadable for chat, messages or gemini.
 const legacyProtocols = Object.freeze(
   Object.fromEntries(
     Object.entries(protocolAdapters).map(([key, adapter]) => [
@@ -39,7 +40,11 @@ const productionProtocols = Object.freeze({
     protocol: 'anthropic-messages',
     factory: createAnthropicClient,
   }),
-  gemini: legacyProtocols.gemini,
+  gemini: Object.freeze({
+    kind: 'neo',
+    protocol: 'gemini',
+    factory: createGeminiClient,
+  }),
   bedrock: legacyProtocols.bedrock,
 })
 
@@ -338,7 +343,7 @@ export async function selectModel(
   const limit = maxOutputTokens === undefined ? cap : Math.min(maxOutputTokens, cap ?? maxOutputTokens)
   const prepareActiveContextReference =
     activeContextReset === 'stateless'
-      ? contextReference(load, protocol, model, limit, directCacheMode)
+      ? contextReference(load, protocol, model, limit, directCacheMode, effort)
       : undefined
   const options = (request) => ({
     ...request,
@@ -348,6 +353,13 @@ export async function selectModel(
     ...(effort !== undefined && { reasoningEffort: effort }),
     ...(limit !== undefined && { maxOutputTokens: limit }),
   })
+  const validate = (request) => client.validateBeforeSnapshot?.(request)
+  const rejectedStream = (error, request) =>
+    (async function* () {
+      if (request?.signal?.aborted || !(error instanceof Error) || !error.legacyErrorEvent)
+        throw error
+      yield { type: 'error', error }
+    })()
   return {
     binding: Object.freeze({
       version: reasoningEffort === undefined ? 1 : 2,
@@ -367,8 +379,20 @@ export async function selectModel(
     ...(billingKind && { billingKind }),
     protocol,
     imageInput,
-    stream: (request) => client.stream(options(request)),
-    ...(typeof client.prepare === 'function' && { prepare: (request) => client.prepare(options(request)) }),
+    stream: (request) => {
+      try {
+        validate(request)
+      } catch (error) {
+        return rejectedStream(error, request)
+      }
+      return client.stream(options(request))
+    },
+    ...(typeof client.prepare === 'function' && {
+      async prepare(request) {
+        validate(request)
+        return client.prepare(options(request))
+      },
+    }),
   }
 }
 

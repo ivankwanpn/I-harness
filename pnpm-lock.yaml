@@ -685,6 +685,9 @@ importers:
       '@ih-neo/model-catalog':
         specifier: workspace:*
         version: link:../model-catalog
+      '@ih-neo/model-gemini':
+        specifier: workspace:*
+        version: link:../model-gemini
       '@ih-neo/model-openai-compatible':
         specifier: workspace:*
         version: link:../model-openai-compatible
