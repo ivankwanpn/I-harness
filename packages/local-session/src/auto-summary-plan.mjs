@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer'
 import {
   DEFAULT_COMPACTION_POLICY,
+  compactionSummaryMessage,
   completedSurface,
   messageBoundary,
   prepareCompaction,
@@ -20,9 +21,11 @@ const n = (v) => Number.isSafeInteger(v) && v >= 0
 const sha = (x) => createHash('sha256').update(JSON.stringify(x)).digest('hex')
 const messageCost = (message) => Buffer.byteLength(JSON.stringify(message)) + 1
 const envelopeBytes = 256
-/** A summary is worth paying for only when it replaces more bytes than its own budget allows. */
+/** Framed checkpoint bytes above the summary's raw UTF-8 allowance, including message-list punctuation. */
+const summaryFrameBytes = messageCost(compactionSummaryMessage('x')) - Buffer.byteLength('x')
+/** A summary is worth paying for only when it replaces more bytes than its largest permitted framed checkpoint. */
 export const worthwhileSummary = (coveredBytes, outputBytes) =>
-  coveredBytes > outputBytes + envelopeBytes
+  coveredBytes > outputBytes + summaryFrameBytes
 export function routeProof(client) {
   const b = client?.binding
   if (!b?.fingerprint || !client.protocol || !b.model) return
@@ -133,12 +136,13 @@ export function automaticPlan({
   const actual = reading.inputMeter?.comparison?.reported
   const capacity = reading.capacity
   const knownCapacity = n(capacity) && capacity > 0
-  let budget
+  let budget, budgetError = false
   if (knownCapacity) {
     try {
       budget = resolveCompactionBudgetForCapacity(policy, { contextWindow: capacity })
     } catch {
       budget = undefined
+      budgetError = true
     }
   }
   const threshold = budget?.thresholdTokens
@@ -153,7 +157,7 @@ export function automaticPlan({
   const displaced = reading.historyBudget?.displaced
   const localHistory = !!displaced
   if (!provider?.active && !localHistory)
-    return { kind: 'skip', reason: 'no-pressure-evidence' }
+    return { kind: 'skip', reason: budgetError ? 'invalid-compaction-policy' : 'no-pressure-evidence' }
 
   const surface = completedSurface(turns)
   const priorCount = prior?.source?.messageCount ?? 0

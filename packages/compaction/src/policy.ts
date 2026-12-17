@@ -64,6 +64,8 @@ function validatePolicy(policy: CompactionPolicy): void {
     !nonNegative(policy.retainTokens)
   )
     throw new RangeError('retainTokens must be a non-negative integer.')
+  if (policy.retainTokens === undefined && policy.retainRatio >= policy.thresholdRatio)
+    throw new RangeError('retainRatio must be less than thresholdRatio.')
   if (!positive(policy.maxSummaryTokens))
     throw new RangeError('maxSummaryTokens must be a positive integer.')
 }
@@ -113,9 +115,11 @@ export function resolveCompactionBudget(
 
 /**
  * Resolve the route budget for a model that may have a smaller window than
- * DSH's fixed headroom. Large windows keep the exact DSH headroom; when the
- * fixed headroom would leave no pressure budget, scale it so the configured
- * threshold ratio still applies instead of disabling compaction.
+ * DSH's fixed headroom. Large windows keep the exact DSH headroom. When the
+ * fixed headroom would push the pressure threshold below the configured
+ * threshold ratio (including the ratio needed to stay above the retained
+ * tail), scale the headroom down so the target ratio still applies instead of
+ * disabling compaction or triggering on only the small remainder.
  */
 export function resolveCompactionBudgetForCapacity(
   policy: CompactionPolicy,
@@ -132,10 +136,10 @@ export function resolveCompactionBudgetForCapacity(
   const messageBudget = contextWindow - reservedCompletionTokens
   if (messageBudget <= 0)
     throw new RangeError('The routed output reservation leaves no message budget.')
-  const headroomTokens =
-    messageBudget > policy.headroomTokens
-      ? policy.headroomTokens
-      : messageBudget - Math.floor(messageBudget * policy.thresholdRatio)
+  const headroomTokens = Math.min(
+    policy.headroomTokens,
+    messageBudget - Math.ceil(messageBudget * policy.thresholdRatio),
+  )
   return resolveCompactionBudget({ ...policy, headroomTokens }, input)
 }
 

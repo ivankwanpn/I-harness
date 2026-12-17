@@ -106,10 +106,11 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
       }
     }
     // A selected compaction checkpoint replaces its covered prefix with one summary message
-    // and keeps every later completed turn verbatim. The implicit byte candidate is only a
-    // fallback cap; with a real checkpoint the model window and the compaction threshold
-    // decide when to compact again. Request-size and fit reductions still use the bounded
-    // selector below.
+    // and keeps every later completed turn verbatim. It must still shrink the request: the
+    // framed summary and retained suffix may not cost at least as much as the full history.
+    // The implicit byte candidate is only a fallback cap for saving checkpoints; the model
+    // window and the compaction threshold decide when to compact again. Request-size and
+    // fit reductions still use the bounded selector below.
     if (bytes === undefined && current.maxHistoryBytes === undefined && current.fitReason === undefined) {
       const applied = applyCompaction(
         turns,
@@ -119,6 +120,9 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
       if (!applied) return deferred(await base(turns, current), 'over-budget')
       const kept = applied.messages.slice(1)
       const fullBytes = turns.reduce((n, t) => n + size(t.messages) - 1, 1)
+      const selectedBytes = size(applied.messages)
+      if (selectedBytes >= fullBytes)
+        return deferred(await base(turns, current), 'no-saving')
       const last = turns.at(-1)
       return {
         messages: applied.messages,
@@ -128,7 +132,7 @@ export function historyWithSummary(bytes, vault, sessionId, birth, verified) {
           includedTurns: applied.keptTurns,
           dialogueOnlyTurns: 0,
           fullBytes,
-          selectedBytes: size(applied.messages),
+          selectedBytes,
           ...limits,
           firstTurnEnd: turns[0].end,
           throughRevision: last.end,

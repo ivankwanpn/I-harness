@@ -357,5 +357,6 @@
   "登出": ["退出登录", "Sign out"],
   "按用量計費": ["按量计费", "Pay as you go"],
   "另外管理金鑰、供應商與模型。費用由設定的 API 價目估算。": ["单独管理密钥、提供商和模型。费用根据已设置的 API 价格估算。", "Manage keys, providers, and models separately. Cost estimates use the configured API rates."],
-  "供應商與模型": ["提供商和模型", "Providers and models"]
+  "供應商與模型": ["提供商和模型", "Providers and models"],
+  "壓縮政策或模型容量設定無效，未啟動摘要。": ["压缩策略或模型容量设置无效，未启动摘要。", "The compaction policy or model capacity configuration is invalid, so no summary was started."]
 }

@@ -86,7 +86,7 @@ it('scales pressure threshold and retained tail with context capacity like DSH',
   ).toThrow(/pressure budget/)
 })
 
-it('scales the fixed headroom down when the window is smaller than DSH headroom', () => {
+it('scales the fixed headroom whenever it would push pressure below the target ratio', () => {
   const small = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, { contextWindow: 64_000 })
   expect(small.thresholdTokens).toBe(Math.floor(64_000 * 0.8))
   expect(small.retainTokens).toBe(Math.floor(64_000 * 0.16))
@@ -96,12 +96,142 @@ it('scales the fixed headroom down when the window is smaller than DSH headroom'
   })
   expect(reserved.thresholdTokens).toBe(Math.floor(14_000 * 0.8))
   expect(reserved.retainTokens).toBe(Math.floor(14_000 * 0.16))
-  const large = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, {
+  const reservedScale = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, {
     contextWindow: 200_000,
     reservedCompletionTokens: 16_000,
   })
-  expect(large.thresholdTokens).toBe(Math.min(160_000, 200_000 - 16_000 - 65_536))
-  expect(large.retainTokens).toBe(Math.floor(184_000 * 0.16))
+  expect(reservedScale.thresholdTokens).toBe(Math.floor(184_000 * 0.8))
+  expect(reservedScale.retainTokens).toBe(Math.floor(184_000 * 0.16))
+  const large = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, {
+    contextWindow: 1_000_000,
+    reservedCompletionTokens: 16_000,
+  })
+  expect(large.thresholdTokens).toBe(Math.min(800_000, 984_000 - 65_536))
+  expect(large.retainTokens).toBe(Math.floor(984_000 * 0.16))
+})
+
+it('keeps capacity budgets at the target ratio without a RangeError band or threshold cliff', () => {
+  const capacities = [65_536, 65_537, 70_000, 78_019, 78_020, 80_000, 100_000, 128_000, 200_000]
+  const budgets = capacities.map((contextWindow) =>
+    resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, { contextWindow }),
+  )
+  for (const [index, contextWindow] of capacities.entries()) {
+    const budget = budgets[index]
+    expect(budget.thresholdTokens).toBe(Math.floor(contextWindow * 0.8))
+    expect(budget.retainTokens).toBe(Math.floor(contextWindow * 0.16))
+    expect(budget.retainTokens).toBeLessThan(budget.thresholdTokens)
+    expect(shouldCompact(budget.thresholdTokens - 1, budget)).toBe(false)
+    expect(shouldCompact(budget.thresholdTokens, budget)).toBe(true)
+  }
+  expect(budgets[1].thresholdTokens - budgets[0].thresholdTokens).toBe(1)
+  expect(budgets[4].thresholdTokens - budgets[3].thresholdTokens).toBe(1)
+  for (let index = 1; index < budgets.length; index++) {
+    expect(budgets[index].thresholdTokens).toBeGreaterThanOrEqual(budgets[index - 1].thresholdTokens)
+    expect(budgets[index].retainTokens).toBeGreaterThanOrEqual(budgets[index - 1].retainTokens)
+  }
+})
+
+it('joins the scaled and fixed-headroom regimes continuously', () => {
+  const before = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, { contextWindow: 327_679 })
+  const at = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, { contextWindow: 327_680 })
+  const after = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, { contextWindow: 327_681 })
+  expect(before.thresholdTokens).toBe(Math.floor(327_679 * 0.8))
+  expect(at.thresholdTokens).toBe(327_680 - 65_536)
+  expect(at.thresholdTokens - before.thresholdTokens).toBe(1)
+  expect(after.thresholdTokens).toBe(at.thresholdTokens)
+  let previous
+  for (let contextWindow = 343_670; contextWindow <= 343_690; contextWindow++) {
+    const budget = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, {
+      contextWindow,
+      reservedCompletionTokens: 16_000,
+    })
+    expect(budget.retainTokens).toBeLessThan(budget.thresholdTokens)
+    if (previous) {
+      expect(budget.thresholdTokens - previous.thresholdTokens).toBeGreaterThanOrEqual(0)
+      expect(budget.thresholdTokens - previous.thresholdTokens).toBeLessThanOrEqual(1)
+    }
+    previous = budget
+  }
+})
+
+it('scales reserved completion capacity against the message budget', () => {
+  for (const [contextWindow, reservedCompletionTokens] of [
+    [70_000, 8_000],
+    [100_000, 10_000],
+    [128_000, 32_000],
+    [200_000, 16_000],
+    [200_000, 40_000],
+  ]) {
+    const messageBudget = contextWindow - reservedCompletionTokens
+    const budget = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, {
+      contextWindow,
+      reservedCompletionTokens,
+    })
+    expect(budget.thresholdTokens).toBe(Math.floor(messageBudget * 0.8))
+    expect(budget.retainTokens).toBe(Math.floor(messageBudget * 0.16))
+    expect(budget.retainTokens).toBeLessThan(budget.thresholdTokens)
+  }
+  const odd = resolveCompactionBudgetForCapacity(DEFAULT_COMPACTION_POLICY, {
+    contextWindow: 70_000,
+    reservedCompletionTokens: 7_777,
+  })
+  expect(odd.thresholdTokens).toBe(Math.ceil(62_223 * 0.8))
+  expect(odd.retainTokens).toBe(Math.floor(62_223 * 0.16))
+})
+
+it('validates retention ratios against pressure and keeps reasonable ratios usable', () => {
+  expect(() =>
+    resolveCompactionBudget({ ...DEFAULT_COMPACTION_POLICY, retainRatio: 0.8 }, { contextWindow: 100_000 }),
+  ).toThrow(/retainRatio/)
+  expect(() =>
+    resolveCompactionBudgetForCapacity(
+      { ...DEFAULT_COMPACTION_POLICY, thresholdRatio: 0.2, retainRatio: 0.25 },
+      { contextWindow: 70_000 },
+    ),
+  ).toThrow(/retainRatio/)
+  const explicit = resolveCompactionBudgetForCapacity(
+    {
+      ...DEFAULT_COMPACTION_POLICY,
+      thresholdRatio: 0.2,
+      retainRatio: 0.25,
+      retainTokens: 1000,
+    },
+    { contextWindow: 20_000 },
+  )
+  expect(explicit.thresholdTokens).toBe(4000)
+  expect(explicit.retainTokens).toBe(1000)
+  expect(explicit.retainTokens).toBeLessThan(explicit.thresholdTokens)
+  for (const retainTokens of [4000, 5000]) {
+    expect(() =>
+      resolveCompactionBudgetForCapacity(
+        {
+          ...DEFAULT_COMPACTION_POLICY,
+          thresholdRatio: 0.2,
+          retainRatio: 0.25,
+          retainTokens,
+        },
+        { contextWindow: 20_000 },
+      ),
+    ).toThrow(/retainTokens/)
+  }
+  expect(() =>
+    resolveCompactionBudgetForCapacity(
+      { ...DEFAULT_COMPACTION_POLICY, retainTokens: 50_000 },
+      { contextWindow: 60_000 },
+    ),
+  ).toThrow(/retainTokens/)
+  for (const thresholdRatio of [0.5, 0.7, 0.8, 0.9, 1]) {
+    const policy = {
+      ...DEFAULT_COMPACTION_POLICY,
+      thresholdRatio,
+      retainRatio: Math.min(0.16, thresholdRatio / 2),
+    }
+    for (const contextWindow of [65_537, 70_000, 78_019, 100_000]) {
+      const budget = resolveCompactionBudgetForCapacity(policy, { contextWindow })
+      expect(budget.thresholdTokens).toBeGreaterThan(0)
+      expect(budget.retainTokens).toBeLessThan(budget.thresholdTokens)
+    }
+  }
 })
 
 it('keeps the chars/4 token heuristic for public messages', () => {

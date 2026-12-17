@@ -23,6 +23,7 @@ const reasons = {
   'no-eligible-prefix': '最新完整問答仍在保留範圍內。',
   'exchange-exceeds-summary-input': '下一個完整回合無法放入摘要請求，已保留原文。',
   'insufficient-history-savings': '可涵蓋的舊回合太短，暫無需額外摘要。',
+  'invalid-compaction-policy': '壓縮政策或模型容量設定無效，未啟動摘要。',
 }
 export function AutomaticSummary({ bridge, sessionId, current, showJob }) {
   const [status, setStatus] = useState(null),
