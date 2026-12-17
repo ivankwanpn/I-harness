@@ -2,7 +2,7 @@
 
 Neo 自有的 OpenAI-compatible Chat Completions 協議 adapter。它把舊 `@i-harness/llm-openai-compatible` 的 15 個來源檔行為移植到共用 Neo 契約 [`@ih-neo/model-wire`](../model-wire/README.md) 上：Chat body／messages／tools／images／reasoning、DeepSeek 與 XAI 官方路由、串流折疊、usage、validation、measurement 與 prepared evidence。不新增 provider 或 auth 廣度，也不選 profile、讀 settings／金鑰或管理帳號。
 
-**交付狀態（2026-12-17，P5 第一垂直切片）：** 本套件已可獨立建置、測試、打包及從公開入口使用，執行時唯一依賴 Neo `@ih-neo/model-wire`（transitive 使用 Neo `image-validation`）；沒有任何 `@i-harness/*` 依賴。**尚未接入** `local-session` 的 `legacy-model-bridge.mjs`、`model-runtime` host 或 `ih-text-model`；legacy debt 仍為 5 個協議 adapter，本輪沒有修改 debt registry 或 production caller。接線時 host 必須注入 `fetch`（例如 Neo `createSystemFetch().fetch`）與實際的 executionIdentity／profile；本套件不持有或關閉 transport，也不自行建立 system fetch。
+**交付狀態（2026-12-17，P5 第一 production 接線）：** 本套件已可獨立建置、測試、打包及從公開入口使用，執行時唯一依賴 Neo `@ih-neo/model-wire`（transitive 使用 Neo `image-validation`）；沒有任何 `@i-harness/*` 依賴。**已接入** `local-session`：`model-runtime-host.mjs` 把 host 共用的 Neo `@ih-neo/http-transport` `systemFetch` 注入 `legacy-model-bridge.mjs` 的 profile builder，`model.mjs` 的 direct Chat 路由也直接注入 `systemFetch`（測試可注入 host fetch）；adapter 本身仍要求顯式 `fetch`，永不回退 global fetch。`llm-openai-compatible` 已列入 legacy `retiredEntryIds` 並自 `runtimeEntries`／`protocolAdapters` 移除，legacy debt 由 5 降至 4（Responses／Messages／Gemini／Bedrock 仍沿用舊 bridge）；`ih-text-model` 經 local-session 模型組裝取得 prepared client。本套件不持有或關閉 transport，也不自行建立 system fetch。
 
 ## 安裝、建置與入口
 
@@ -102,7 +102,7 @@ adapter 透過 `createPreparedHttpPayload` 固定每次 prepared request：
 
 - 回傳 client 可直接嚴格賦值給 `@ih-neo/model-runtime` 的 `ModelClient`（以及由它回傳的 `BuildModelClient` 工廠），也可直接賦值給 `@ih-neo/ih-text-model` 的 `IhStreamClient`／`ihTextModel(client)`，不需要 cast 或 any。`model-wire` 的 `ModelClient` 接受 `ModelRequestInput = LLMRequest | RuntimeModelRequest`（runtime 寬鬆欄位可選、`requestScope` / `generation` unknown）；adapter 在 prepare 正規化為強型別 request，同時保留直接呼叫時的強型別檢查。`createWaitingGuard` / `createRetryingClient` 回傳的 wrapper 同樣可直接賦值；`prepare` 的 `measurement` / `validation` / `textOutput` / `retryPolicy` / `withOutputCap` / `stream(control?)` 與 runtime `PreparedModelRequest` / `ModelStreamEvent` 及 `ih-text-model` 所消費欄位相容。
 - `ModelRequest` / `LLMStreamEvent` 型別由 `@ih-neo/model-wire` 擁有；adapter 不 import `@ih-neo/contracts`、`@ih-neo/ih-text-model` 或 `@ih-neo/model-runtime`，以便保持只依賴 `model-wire`。
-- 接線（下一輪）仍需 host 提供 transport、把 config 對應到 profile（包含 executionIdentity）、及處理 adapter 未提供的 generation admission；本輪沒有修改 host bridge，因此 production 仍走 legacy adapter。
+- Host 接線已完成 profile 與 direct Chat 的 config／profile 對應（含 executionIdentity）及 `systemFetch` 注入；本套件仍不處理 generation admission，waiting／retry wrapper 留在 host bridge 外層，與 adapter 分開。
 
 ## 刻意改動／省略
 
@@ -117,5 +117,6 @@ adapter 透過 `createPreparedHttpPayload` 固定每次 prepared request：
 - [`test/client.test.mjs`](test/client.test.mjs)：完整串流折疊、reasoning／text／tools／usage／end、truncated／refused／refusal／insufficient resources／error frame、malformed fold 分類、host-injected fetch（故意覆寫 global fetch 證明未用）、execution 順序與 confirmation、`validateBeforeTransport` 阻止 transport、`withOutputCap` 與 max field、HTTP 狀態與 retry-after／capacity 分類、canary 遞迴 redaction（fetch reject／cause、abort reason、body read error、SSE parse error、broken error body）、abort、SSE 錯誤與 reader 取消、waiting guard 逾時時取消 pending reader 的回歸測試。
 - [`test/compat.test.mjs`](test/compat.test.mjs)＋[`test/types/runtime-compat.mts`](test/types/runtime-compat.mts)：以 strict TypeScript consumer fixture 正向驗證 raw adapter、waiting guard、retrying client、`BuildModelClient` 工廠與 `ihTextModel(client)` 對 `@ih-neo/model-runtime`／`@ih-neo/ih-text-model` 的賦值，並以 `@ts-expect-error` 確認強型別 `LLMRequest` 仍要求 messages／tools／systemPrompt 與正確 content 型別。
 - [`test/entrypoints.test.mjs`](test/entrypoints.test.mjs)：原始 Node 24 載入、建置後 dist 與宣告、dist 無 `@i-harness/`、依賴僅 `@ih-neo/model-wire`。
+- [`local-session` 接線測試](../local-session/test/neo-chat-wiring.test.mjs) 與 [`legacy-model-bridge.test.mjs`](../local-session/test/legacy-model-bridge.test.mjs)：以 loopback／注入 host fetch 驗證 profile 與 direct Chat 的串流 prepared events、promptCache scoped key、圖片、取消，以及 `runtime.load('llm-openai-compatible')` 遭拒。
 
 全部使用合成 key、注入假 fetch 與記憶體 SSE，沒有真實網路、帳號或付費 API。

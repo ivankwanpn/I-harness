@@ -3,6 +3,8 @@ import { contextReference } from './context-reference.mjs'
 import { videoCapable } from './video-capability.mjs'
 import { managed, onlyAccount, subscriptionFingerprint, subscriptionSelection } from './subscription-route.mjs'
 import { activeContextResetForGateway } from '@ih-neo/ih-text-model'
+import { systemFetch } from '@ih-neo/http-transport'
+import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { protocolAdapters } from './runtime-modules.mjs'
 import { createProfileModelRuntime } from './model-runtime-host.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
@@ -10,6 +12,24 @@ import qualifiedEfforts from './reasoning-protocols.json' with { type: 'json' }
 const invalid = (code, message, cause) =>
   Object.assign(new Error(message, { cause }), { code, publicMessage: message })
 const hostedProfile = /^codex-sub-[0-9a-f]{16}$/
+
+// Production protocol table: Chat is the Neo-owned adapter with an explicit
+// host transport; the remaining four protocols stay on their registered legacy
+// runtime modules until they are ported. The retired llm-openai-compatible
+// entry is neither listed nor loadable for chat.
+const productionProtocols = Object.freeze({
+  chat: Object.freeze({
+    kind: 'neo',
+    protocol: 'openai-compatible',
+    factory: createOpenAICompatibleClient,
+  }),
+  ...Object.fromEntries(
+    Object.entries(protocolAdapters).map(([key, adapter]) => [
+      key,
+      Object.freeze({ kind: 'legacy', ...adapter }),
+    ]),
+  ),
+})
 
 function controls(protocol) {
   return {
@@ -38,8 +58,11 @@ function routeUrl(base) {
 }
 function configuration(model) {
   const protocol = process.env.IH_NEO_PROTOCOL || 'chat'
-  if (!Object.hasOwn(protocolAdapters, protocol))
-    throw invalid('INVALID_PROTOCOL', 'Choose one of: ' + Object.keys(protocolAdapters).join(', ') + '.')
+  if (!Object.hasOwn(productionProtocols, protocol))
+    throw invalid(
+      'INVALID_PROTOCOL',
+      'Choose one of: ' + Object.keys(productionProtocols).join(', ') + '.',
+    )
   const imageInput = process.env.IH_NEO_IMAGE_INPUT === '1'
   const baseUrl =
     process.env.IH_NEO_BASE_URL ||
@@ -179,7 +202,9 @@ export async function modelDirectory(load, launch) {
     !choices.some((c) => c.profile === launch.profile && c.model === launch.model)
   ) {
     const protocol =
-      launch.profile === null ? protocolAdapters[process.env.IH_NEO_PROTOCOL || 'chat']?.protocol : undefined
+      launch.profile === null
+        ? productionProtocols[process.env.IH_NEO_PROTOCOL || 'chat']?.protocol
+        : undefined
     choices.unshift({
       ...launch,
       providerLabel: launch.profile ?? '啟動設定',
@@ -277,17 +302,25 @@ export async function selectModel(
     }
   } else {
     const conf = configuration(model)
-    protocol = protocolAdapters[conf.protocol].protocol
+    const adapter = productionProtocols[conf.protocol]
+    protocol = adapter.protocol
     directCacheMode = conf.config.promptCache?.mode
     imageInput = conf.config.inputModalities?.includes('image') === true
-    checkEffort(reasoningEffort, controls(protocolAdapters[conf.protocol].protocol).reasoningEfforts)
+    checkEffort(reasoningEffort, controls(adapter.protocol).reasoningEfforts)
     effort = reasoningEffort
     fingerprint = conf.fingerprint
-    const { entry, factory } = protocolAdapters[conf.protocol]
-    client = directClient((await load(entry))[factory], conf)
+    if (adapter.kind === 'neo') {
+      client = directClient(adapter.factory, {
+        protocol: conf.protocol,
+        config: { ...conf.config, fetch: systemFetch },
+      })
+    } else {
+      const { entry, factory } = adapter
+      client = directClient((await load(entry))[factory], conf)
+    }
     activeContextReset = activeContextResetForGateway({
       source: 'direct',
-      protocol: protocolAdapters[conf.protocol].protocol,
+      protocol: adapter.protocol,
     })
   }
   const limit = maxOutputTokens === undefined ? cap : Math.min(maxOutputTokens, cap ?? maxOutputTokens)

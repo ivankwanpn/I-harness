@@ -2,7 +2,7 @@
 
 Neo 自有的模型協議共用介面與執行期工具。這個套件把舊 `llm-seam`、`token-meter` 投影子集、SSE 框架、HTTP 失敗分類、等待／重試 wrapper 與官方路由判斷整理成沒有舊 `@i-harness/*` 依賴的公開契約，供 Neo 協議 adapter 使用。它**不**讀取設定、憑證、provider 目錄或網路；HTTP 必須由主機注入。
 
-**交付狀態（2026-12-17，P5 第一垂直切片）：** 此套件已可獨立建置、測試、打包與從公開入口使用；第一個使用者是 [`@ih-neo/model-openai-compatible`](../model-openai-compatible/README.md)。本輪**尚未**接入 `local-session`、`model-runtime`、`ih-text-model` 或任何 production caller，也未更動 legacy debt registry（仍為五個舊協議 adapter 待接線）。獨立的 `@ih-neo/model-openai-compatible` 也不代表舊 adapter 已退出 production。
+**交付狀態（2026-12-17，P5 第一 production 接線）：** 此套件已可獨立建置、測試、打包與從公開入口使用；第一個使用者是 [`@ih-neo/model-openai-compatible`](../model-openai-compatible/README.md)，且已於 production 接線：`local-session` 的 profile Chat builder 與 direct Chat 路由使用該 adapter，舊 `llm-openai-compatible` 已退出 `runtimeEntries` 與 legacy debt registry（debt 5→4；Responses／Messages／Gemini／Bedrock 四個 legacy adapter 仍在 bridge）。`model-wire` 的共用契約與注入 fetch HTTP／SSE 已由該 adapter 在 production 使用；`local-session` bridge 目前仍保留自有等價 waiting／retry wrapper，其他 production caller 尚未接入。
 
 ## 安裝、建置與入口
 

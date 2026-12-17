@@ -727,10 +727,11 @@ export async function describeTransportError(
     (options?.remediation ?? "fetch") === "none"
       ? `${label} request failed${host ? ` (${host})` : ""}${suffix}`
       : `${label} transport failure${where}${suffix}` +
-          " — if this machine reaches the internet through a proxy, Node's fetch ignores" +
-          " HTTP(S)_PROXY unless the process is started with NODE_USE_ENV_PROXY=1" +
-          " (--use-env-proxy); behind a TLS-inspecting gateway, also set" +
-          " NODE_EXTRA_CA_CERTS to the approved CA bundle. Both are read at process start.",
+          " — the host-provided transport could not complete the request; check its proxy and TLS" +
+          " trust configuration. A plain Node global fetch ignores HTTP(S)_PROXY unless the" +
+          " process is started with NODE_USE_ENV_PROXY=1 (--use-env-proxy); behind a" +
+          " TLS-inspecting gateway it also needs NODE_EXTRA_CA_CERTS pointing to the approved" +
+          " CA bundle. Those two process-start settings apply only to plain Node fetch.",
   )
   if (publicCode !== undefined) Object.assign(err, { code: publicCode })
   const modelFailure = modelFailureFacts(error)

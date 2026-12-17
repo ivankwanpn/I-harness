@@ -15,7 +15,8 @@ let testFactory
 
 /**
  * Narrow test seam: production always uses createFileModelRuntime with the
- * lazy legacy protocol-adapter builder. Tests may replace the factory only
+ * host-owned Neo transport injected into the protocol builder (Neo Chat plus
+ * the four remaining lazy legacy adapters). Tests may replace the factory only
  * through this internal module (never through runtime.load).
  */
 export function setModelRuntimeFactoryForTest(factory) {
@@ -69,7 +70,7 @@ export async function createProfileModelRuntime(load, selectedSettingsPath) {
       settingsPath,
       credentialsPath: path.join(path.dirname(settingsPath), 'credentials.json'),
       registry: createLegacyProtocolRegistry(),
-      buildClient: createLegacyModelClientBuilder(load),
+      buildClient: createLegacyModelClientBuilder(load, { fetch: systemFetch }),
       ...(codex ? { codex } : {}),
     })
   }

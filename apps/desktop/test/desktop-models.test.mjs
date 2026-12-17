@@ -101,13 +101,15 @@ it('binds the direct launch offline without opening the shared profile directory
   })
   process.env = { IH_NEO_BASE_URL: 'https://fixture.invalid', IH_NEO_PROTOCOL: 'chat' }
   const launch = { profile: null, model: 'direct' }
-  const load = vi.fn(async (name) => {
-    if (name === 'llm-openai-compatible') return { createOpenAICompatibleClient: () => ({}) }
-    throw Error('Unexpected runtime access')
+  const load = vi.fn(async () => {
+    throw Error('Direct Chat must not load a legacy runtime adapter')
   })
   const models = desktopModels({ load }, {}, launch)
-  expect((await models.selectedClient(launch)).binding).toMatchObject(launch)
-  expect(load).toHaveBeenCalledExactlyOnceWith('llm-openai-compatible')
+  const selected = await models.selectedClient(launch)
+  expect(selected.binding).toMatchObject(launch)
+  expect(selected.protocol).toBe('openai-compatible')
+  expect(typeof selected.prepare).toBe('function')
+  expect(load).not.toHaveBeenCalled()
 })
 
 it('discards an invalidated read and recovers from a failed local catalog refresh', async () => {

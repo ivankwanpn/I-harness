@@ -676,6 +676,9 @@ importers:
       '@ih-neo/model-catalog':
         specifier: workspace:*
         version: link:../model-catalog
+      '@ih-neo/model-openai-compatible':
+        specifier: workspace:*
+        version: link:../model-openai-compatible
       '@ih-neo/model-runtime':
         specifier: workspace:*
         version: link:../model-runtime

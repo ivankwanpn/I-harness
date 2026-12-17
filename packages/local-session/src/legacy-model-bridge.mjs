@@ -5,6 +5,8 @@ import {
   snapshotModelData,
   validatePromptCacheConfig,
 } from '@ih-neo/model-runtime'
+import { systemFetch } from '@ih-neo/http-transport'
+import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { protocolAdapters } from './runtime-modules.mjs'
 
 const TERMINAL_CODES = new Set([
@@ -899,7 +901,7 @@ export function createRetryingClient(client, policy, metadata) {
   }
 }
 
-function adapterConfig(profile, model, extra) {
+function adapterConfig(profile, model, extra, fetch) {
   const headers = profile.headers
   const shared = {
     apiKey: profile.apiKey ?? '',
@@ -913,6 +915,7 @@ function adapterConfig(profile, model, extra) {
   switch (profile.protocol) {
     case 'openai-responses':
       return {
+        kind: 'legacy',
         key: 'responses',
         config: {
           ...shared,
@@ -928,6 +931,7 @@ function adapterConfig(profile, model, extra) {
       }
     case 'openai-compatible':
       return {
+        kind: 'neo',
         key: 'chat',
         config: {
           ...shared,
@@ -935,10 +939,13 @@ function adapterConfig(profile, model, extra) {
           usageInStream: profile.usageInStream,
           ...(profile.promptCache !== undefined ? { promptCache: profile.promptCache } : {}),
           ...(headers !== undefined ? { headers } : {}),
+          // Host-owned Neo transport; the adapter never resolves global fetch.
+          fetch,
         },
       }
     case 'anthropic-messages':
       return {
+        kind: 'legacy',
         key: 'messages',
         config: {
           ...shared,
@@ -948,6 +955,7 @@ function adapterConfig(profile, model, extra) {
       }
     case 'gemini':
       return {
+        kind: 'legacy',
         key: 'gemini',
         config: {
           ...shared,
@@ -957,6 +965,7 @@ function adapterConfig(profile, model, extra) {
       }
     case 'bedrock':
       return {
+        kind: 'legacy',
         key: 'bedrock',
         config: {
           model,
@@ -975,18 +984,21 @@ function adapterConfig(profile, model, extra) {
 }
 
 /**
- * Transitional builder: lazily loads only the five registered legacy protocol
- * adapters, maps the Neo profile to their public factory config, then owns the
- * waiting/retry wrappers the old provider buildModelClient supplied.
+ * Transitional builder: Chat uses the host-injected Neo OpenAI-compatible
+ * adapter; Responses, Messages, Gemini and Bedrock lazily load only the four
+ * remaining registered legacy adapters. It maps the Neo profile to the public
+ * factory config, then owns the waiting/retry wrappers the old provider
+ * buildModelClient supplied.
  */
-export function createLegacyModelClientBuilder(load) {
+export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {}) {
   return function buildClient(profile, model, extra) {
     if (profile.codexSubscription && profile.protocol !== 'openai-responses')
       throw new Error('Codex subscription credentials require the Responses protocol')
     validatePromptCacheConfig(profile.promptCache)
-    const { key, config } = adapterConfig(profile, model, extra)
-    const adapter = protocolAdapters[key]
-    if (!adapter) throw new Error(`unknown provider protocol: ${String(profile.protocol)}`)
+    const { kind, key, config } = adapterConfig(profile, model, extra, fetch)
+    const adapter = kind === 'legacy' ? protocolAdapters[key] : undefined
+    if (kind === 'legacy' && !adapter)
+      throw new Error(`unknown provider protocol: ${String(profile.protocol)}`)
     for (const value of profile.modelWait
       ? [profile.modelWait.firstResponseMs, profile.modelWait.progressMs]
       : []) {
@@ -998,13 +1010,20 @@ export function createLegacyModelClientBuilder(load) {
     let built
     async function resolveClient() {
       if (built) return built
-      const entry = await load(adapter.entry)
-      const factory = entry?.[adapter.factory]
-      if (typeof factory !== 'function')
-        throw new Error(`Runtime entry "${adapter.entry}" does not export ${adapter.factory}`)
-      const raw = factory(config)
+      let raw
+      if (kind === 'neo') {
+        raw = createOpenAICompatibleClient(config)
+      } else {
+        const entry = await load(adapter.entry)
+        const factory = entry?.[adapter.factory]
+        if (typeof factory !== 'function')
+          throw new Error(`Runtime entry "${adapter.entry}" does not export ${adapter.factory}`)
+        raw = factory(config)
+      }
       if (!raw || typeof raw.stream !== 'function')
-        throw new Error(`Protocol adapter "${adapter.entry}" did not return a model client`)
+        throw new Error(
+          `Protocol adapter "${adapter?.entry ?? 'openai-compatible'}" did not return a model client`,
+        )
       let client = profile.modelWait ? createWaitingGuard(raw, profile.modelWait) : raw
       if (retryPolicy !== undefined) {
         client = createRetryingClient(client, retryPolicy, {

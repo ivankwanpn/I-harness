@@ -9,6 +9,8 @@ import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
+import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
+import { systemFetch } from '@ih-neo/http-transport'
 import { startLocalModels } from './local-model-server.mjs'
 
 /** Real OS shell gated by its stdin, a native model adapter, two independent lifetimes. */
@@ -145,11 +147,13 @@ export async function qualifyBackgroundShell() {
       throw Error('Unexpected input')
     },
   })
-  const client = (await ws.load('llm-openai-compatible')).createOpenAICompatibleClient({
+  // Host-injected Neo transport: the retired legacy gateway entry is not loadable.
+  const client = createOpenAICompatibleClient({
     baseUrl: peer.baseUrl,
     model: 'fixture',
     providerId: 'neo-fixture',
     apiKey: 'synthetic',
+    fetch: systemFetch,
   })
   try {
     await withResource(await ws.location('native').writer(false), async (writer) => {

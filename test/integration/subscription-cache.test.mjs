@@ -116,27 +116,22 @@ it.skipIf(!runtime)(
   },
 )
 
-it.skipIf(!runtime)(
+it(
   'sends a stable body key on official Chat and on opted-in compatible routes only',
   async () => {
-    const from = createRequire(path.join(runtime, 'cli/package.json'))
-    const { createOpenAICompatibleClient } = await import(
-      pathToFileURL(from.resolve('@i-harness/llm-openai-compatible')).href
-    )
     const packets = []
-    const load = async () => ({
-      createOpenAICompatibleClient: (config) =>
-        createOpenAICompatibleClient({
-          ...config,
-          fetch: async (_, init) => {
-            packets.push(JSON.parse(init.body))
-            return new Response(
-              'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
-              { headers: { 'content-type': 'text/event-stream' } },
-            )
-          },
-        }),
+    vi.stubGlobal('fetch', async (url, init) => {
+      packets.push({ url: String(url), body: JSON.parse(init.body) })
+      return new Response(
+        'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { 'content-type': 'text/event-stream' } },
+      )
     })
+    const load = vi.fn(async () => {
+      throw new Error('Direct Chat must use the Neo adapter without loading a legacy runtime entry')
+    })
+    vi.stubEnv('NO_PROXY', '*')
+    vi.stubEnv('no_proxy', '*')
     vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
     vi.stubEnv('IH_NEO_API_KEY', 'fixture')
     for (const [base, mode] of [
@@ -160,7 +155,14 @@ it.skipIf(!runtime)(
         () => {},
       )
     }
-    const [official, compatible, enabled, off] = packets
+    expect(load).not.toHaveBeenCalled()
+    expect(packets.map((packet) => packet.url)).toEqual([
+      'https://api.openai.com/v1/chat/completions',
+      'https://example.invalid/v1/chat/completions',
+      'https://example.invalid/v1/chat/completions',
+      'https://api.openai.com/v1/chat/completions',
+    ])
+    const [official, compatible, enabled, off] = packets.map((packet) => packet.body)
     expect(official.prompt_cache_key).toMatch(/^neo_[a-f0-9]{48}$/)
     expect(enabled.prompt_cache_key).toBe(official.prompt_cache_key)
     expect(compatible).not.toHaveProperty('prompt_cache_key')
