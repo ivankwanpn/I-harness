@@ -17,7 +17,7 @@ import {
 import { buildDesktop } from '../scripts/build.mjs'
 import { preparePortableProbe } from '../../../audit/portable-probe.mjs'
 
-it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
+it.skipIf(process.platform !== 'win32')(
   'enters the desktop before the first folder, keeps settings and Cancel usable, and reopens a verified bookmark',
   async () => {
     const parent = await realpath(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT)
@@ -56,7 +56,6 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
           IH_NEO_PROTOCOL: '',
           IH_NEO_SEARCH_ENDPOINT: '',
           IH_NEO_NODE: process.execPath,
-          IH_NEO_RUNTIME: process.env.IH_AUDIT_GATEWAY,
           IH_HOME_PROBE: JSON.stringify({
             language,
             open,

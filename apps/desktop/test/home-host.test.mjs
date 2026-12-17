@@ -16,8 +16,7 @@ vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
   }
 })
 
-const gateway = process.env.IH_AUDIT_GATEWAY
-const integration = it.skipIf(!gateway)
+const integration = it
 
 async function fixture() {
   const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-home-host-'))
@@ -50,7 +49,7 @@ async function fixture() {
   const events = []
   async function open(options, onProcessTransport) {
     const host = await createDesktopHost(
-      { home, desktopHome, runtime: gateway, openLocalRunner, ...options },
+      { home, desktopHome, openLocalRunner, ...options },
       (event) => events.push(event),
       onProcessTransport,
     )

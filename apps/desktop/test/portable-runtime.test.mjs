@@ -1,14 +1,16 @@
 import { expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, access, cp } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, writeFile, access, cp, realpath } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { createRequire } from 'node:module'
 import { promisify } from 'node:util'
-import { copyRuntime } from '../scripts/portable-runtime.mjs'
 import {
   includeModuleFile,
   makePortable,
+  portableCliEntry,
+  portableManifest,
   stageNodeModule,
   verifyStagedLock,
   workerExternalModules,
@@ -16,6 +18,7 @@ import {
 
 const execFileAsync = promisify(execFile)
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
+const evidenceRoot = process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT ?? tmpdir()
 
 it('omits local launchers and DPAPI tests from the desktop release while retaining module entries', () => {
   const keep = (name, file) => includeModuleFile(name, path.normalize(file))
@@ -33,9 +36,65 @@ it('omits local launchers and DPAPI tests from the desktop release while retaini
   expect(keep('typescript', 'lib/lib.d.ts')).toBe(true)
 })
 
+it('keeps the Neo worker externals staged and generates a plain CLI launcher without legacy runtime env', async () => {
+  expect([...workerExternalModules]).toEqual([
+    'node-pty',
+    '@primno/dpapi',
+    '@ih-neo/typescript-check',
+    'yaml',
+    'vscode-languageserver-protocol',
+    'koffi',
+  ])
+  expect(portableCliEntry).toBe("await import('./src/cli-engine.mjs')\n")
+  expect(portableCliEntry).not.toMatch(/IH_NEO_RUNTIME|gateway|@i-harness\//i)
+  const script = await readFile(new URL('../scripts/portable.mjs', import.meta.url), 'utf8')
+  expect(script).not.toMatch(/copyRuntime|@i-harness\/|portable-runtime\.mjs/)
+  expect(script).not.toMatch(/process\.env\.IH_NEO_RUNTIME|IH_NEO_RUNTIME\s*=/)
+  expect(script).not.toContain("new URL('../gateway/'")
+  await expect(access(new URL('../scripts/portable-runtime.mjs', import.meta.url))).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
+})
+
+it('records a Neo portable receipt with no runtime entries, dependencies or gateway bytes', () => {
+  const files = [
+    { path: 'I-Harness.exe', bytes: 120, sha256: 'a'.repeat(64) },
+    { path: 'resources/app/cli.mjs', bytes: 44, sha256: 'b'.repeat(64) },
+  ]
+  const input = {
+    version: '0.2.0',
+    source: { commit: 'abc', dirty: false, version: '0.2.0' },
+    node: { version: '24.22.3', platform: 'win32', arch: 'x64' },
+    electron: '44.11.5',
+    rendererPackages: 2,
+    workerPackages: 3,
+    payloadSha256: 'c'.repeat(64),
+    files,
+  }
+  const manifest = portableManifest(input)
+  expect(manifest).toEqual({
+    format: 1,
+    version: '0.2.0',
+    source: input.source,
+    node: input.node,
+    electron: '44.11.5',
+    runtimeEntries: [],
+    dependencies: [],
+    rendererPackages: 2,
+    workerPackages: 3,
+    payloadSha256: 'c'.repeat(64),
+    bytes: 164,
+    runtimeBytes: 0,
+    files,
+  })
+  expect(manifest.files.some((file) => file.path.startsWith('resources/gateway/'))).toBe(false)
+  expect(manifest.runtimeBytes).toBe(0)
+  expect(manifest.dependencies).toEqual([])
+})
+
 it('stages installed optional dependencies beside their parent and skips only missing optional packages', async () => {
-  const f = await fixture()
-  const owner = path.join(f.root, 'owner')
+  const root = await mkdtemp(path.join(evidenceRoot, 'neo-portable-optional-'))
+  const owner = path.join(root, 'owner')
   await mkdir(owner, { recursive: true })
   await writeFile(path.join(owner, 'package.json'), JSON.stringify({ name: 'owner', version: '1.0.0' }))
   const pkg = (name) => path.join(owner, 'node_modules', name)
@@ -47,7 +106,7 @@ it('stages installed optional dependencies beside their parent and skips only mi
   })
   await manifest(pkg('parent/node_modules/required'), { name: 'required', version: '1.0.0' })
   await manifest(pkg('native-opt'), { name: 'native-opt', version: '1.0.0' })
-  const modules = path.join(f.root, 'staged', 'node_modules')
+  const modules = path.join(root, 'staged', 'node_modules')
   await stageNodeModule(owner, 'parent', modules)
   await access(path.join(modules, 'parent', 'package.json'))
   await access(path.join(modules, 'parent', 'node_modules', 'required', 'package.json'))
@@ -57,7 +116,7 @@ it('stages installed optional dependencies beside their parent and skips only mi
     code: 'ENOENT',
   })
 
-  const blockedModules = path.join(f.root, 'blocked', 'node_modules')
+  const blockedModules = path.join(root, 'blocked', 'node_modules')
   await mkdir(path.join(blockedModules, 'native-opt'), { recursive: true })
   await writeFile(path.join(blockedModules, 'native-opt', 'existing'), 'fixture')
   await expect(stageNodeModule(owner, 'parent', blockedModules)).rejects.toThrow()
@@ -66,9 +125,7 @@ it('stages installed optional dependencies beside their parent and skips only mi
 it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
   'stages koffi with its installed native package and acquires Neo fs-lock from staged application/src',
   async () => {
-    const root = await mkdtemp(
-      path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-portable-fs-lock-'),
-    )
+    const root = await mkdtemp(path.join(evidenceRoot, 'neo-portable-fs-lock-'))
     const application = path.join(root, 'resources', 'app')
     const src = path.join(application, 'src')
     const modules = path.join(application, 'node_modules')
@@ -128,105 +185,26 @@ async function manifest(where, data, content = 'export const value=1') {
   )
   await writeFile(path.join(where, 'index.js'), content)
 }
-async function fixture() {
-  const root = await mkdtemp(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-bundle-'))
-  const source = path.join(root, 'source'),
-    target = path.join(root, 'out')
-  await manifest(path.join(source, 'cli'), { name: '@i-harness/original-cli', version: '1.0.0' })
-  return { root, source, target, pkg: (name) => path.join(source, 'node_modules', name) }
-}
-it('rejects a flattened dependency that conflicts with a second caller’s exact version', async () => {
-  const f = await fixture()
-  await manifest(f.pkg('@i-harness/entry'), {
-    name: '@i-harness/entry',
-    version: '1.0.0',
-    dependencies: { first: '1', second: '1' },
-  })
-  await manifest(f.pkg('first'), { name: 'first', version: '1', dependencies: { shared: '3.1.0' } })
-  await manifest(f.pkg('second'), { name: 'second', version: '1', dependencies: { shared: '3.2.0' } })
-  await manifest(f.pkg('shared'), { name: 'shared', version: '3.1.0' })
-  await expect(copyRuntime(f.source, f.target, ['entry'])).rejects.toThrow('shared requires 3.2.0')
-  await manifest(path.join(f.pkg('second'), 'node_modules', 'shared'), { name: 'shared', version: '3.2.0' })
-  const copied = await copyRuntime(f.source, f.target, ['entry'])
-  expect(
-    copied
-      .filter((pkg) => pkg.name === 'shared')
-      .map((pkg) => pkg.version)
-      .sort(),
-  ).toEqual(['3.1.0', '3.2.0'])
-})
 
-it('preserves the real dependency layout, subpaths and required peers while leaving unrelated packages outside the portable', async () => {
-  const f = await fixture(),
-    entry = f.pkg('@i-harness/entry')
-  await manifest(
-    entry,
-    {
-      name: '@i-harness/entry',
-      version: '1',
-      exports: { './select': './index.js' },
-      dependencies: { x: '2', a: '1' },
-      optionalDependencies: { absent: '1' },
-      peerDependencies: { peer: '1' },
-    },
-    "import {value as nested} from 'x';import {value as other} from 'a';import {value as peer} from 'peer'; export const value=[nested,other,peer]",
-  )
-  await manifest(path.join(entry, 'node_modules', 'x'), { name: 'x', version: '2' }, 'export const value=2')
-  await manifest(f.pkg('a'), { name: 'a', version: '1', dependencies: { x: '1' } }, "export {value} from 'x'")
-  await manifest(f.pkg('x'), { name: 'x', version: '1' })
-  await manifest(f.pkg('peer'), { name: 'peer', version: '3' }, 'export const value=3')
-  await manifest(f.pkg('unused'), { name: 'unused', version: '1' })
-  const closure = await copyRuntime(f.source, f.target, ['entry/select'])
-  expect(closure.map((p) => p.name).sort()).toEqual(['@i-harness/entry', 'a', 'peer', 'x', 'x'])
-  const req = createRequire(path.join(f.target, 'cli', 'package.json'))
-  const selected = await import(/* @vite-ignore */ pathToFileURL(req.resolve('@i-harness/entry/select')).href)
-  expect(selected.value).toEqual([2, 1, 3])
-  await expect(access(path.join(f.target, 'node_modules', 'unused'))).rejects.toMatchObject({
-    code: 'ENOENT',
-  })
-})
-it('keeps the production entry and omits first-party QA material from a runtime package', async () => {
-  const f = await fixture(),
-    dir = f.pkg('@i-harness/entry')
-  await manifest(dir, { name: '@i-harness/entry', version: '1' })
-  await mkdir(path.join(dir, 'fixtures'))
-  await writeFile(path.join(dir, 'fixtures', 'sample.txt'), 'Neo packaging control')
-  await writeFile(path.join(dir, 'reader.test.js'), '// Neo packaging control')
-  await copyRuntime(f.source, f.target, ['entry'])
-  const target = path.join(f.target, 'node_modules', '@i-harness', 'entry')
-  expect(await readFile(path.join(target, 'index.js'), 'utf8')).toContain('export')
-  await expect(access(path.join(target, 'fixtures'))).rejects.toMatchObject({ code: 'ENOENT' })
-  await expect(access(path.join(target, 'reader.test.js'))).rejects.toMatchObject({ code: 'ENOENT' })
-})
-
-it('fails explicitly on a missing required package or an uncontained link', async () => {
-  const f = await fixture(),
-    entry = f.pkg('@i-harness/entry')
-  await manifest(entry, { name: '@i-harness/entry', version: '1', dependencies: { missing: '1' } })
-  await expect(copyRuntime(f.source, f.target, ['entry'])).rejects.toThrow(
-    'Required runtime dependency is missing',
-  )
-  const outside = path.join(f.root, 'outside')
-  await manifest(outside, { name: 'missing', version: '1' })
-  await symlink(outside, f.pkg('missing'), process.platform === 'win32' ? 'junction' : 'dir')
-  await expect(copyRuntime(f.source, f.target, ['entry'])).rejects.toThrow('not physically contained')
-})
-it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
-  'preserves an existing destination and refuses a build inside its input runtime',
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  'preserves an existing destination and refuses output inside the bundled Electron or notices',
   async () => {
-    const dir = await mkdtemp(
-      path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-existing-portable-'),
-    )
+    const dir = await mkdtemp(path.join(evidenceRoot, 'neo-existing-portable-'))
     const keep = path.join(dir, 'local.txt')
     await writeFile(keep, 'existing')
-    await expect(makePortable({ out: dir, runtime: process.env.IH_AUDIT_GATEWAY })).rejects.toThrow(
-      'already exists',
-    )
+    await expect(makePortable({ out: dir })).rejects.toThrow('already exists')
+    await expect(
+      makePortable({ out: dir, runtime: path.join(dir, 'absent-legacy-gateway') }),
+    ).rejects.toThrow('already exists')
     expect(await readFile(keep, 'utf8')).toBe('existing')
+    const electron = await realpath(createRequire(import.meta.url)('electron'))
+    await expect(
+      makePortable({ out: path.join(path.dirname(electron), 'ih-neo-unused-output') }),
+    ).rejects.toThrow('outside the input')
     await expect(
       makePortable({
-        out: path.join(process.env.IH_AUDIT_GATEWAY, 'unused-output'),
-        runtime: process.env.IH_AUDIT_GATEWAY,
+        out: path.join(repoRoot, 'baseline/packages/desktop/licenses/unused-output'),
+        node: process.execPath,
       }),
     ).rejects.toThrow('outside the input')
   },

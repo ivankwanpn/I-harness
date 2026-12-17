@@ -20,9 +20,7 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs, promisify } from 'node:util'
 import { build } from 'esbuild'
-import { runtimeEntries } from '@ih-neo/local-session'
 import { buildDesktop } from './build.mjs'
-import { copyRuntime } from './portable-runtime.mjs'
 
 // Prefer the SDK's ESM entry when bundling for the Node ESM worker. Keep
 // the CLI and worker on the same resolution order, including lazy modules.
@@ -35,6 +33,8 @@ export const workerExternalModules = Object.freeze([
   'vscode-languageserver-protocol',
   'koffi',
 ])
+/** The portable CLI starts the bundled Neo CLI engine directly; no legacy gateway env is injected. */
+export const portableCliEntry = "await import('./src/cli-engine.mjs')\n"
 
 const exec = promisify(execFile),
   app = fileURLToPath(new URL('../', import.meta.url)),
@@ -149,28 +149,16 @@ async function rendererLicenses(inputs, target) {
   return entries.length
 }
 
-async function verifyEntries(node, resources) {
-  const gateway = path.join(resources, 'gateway')
-  const source = `import {createRequire} from 'node:module';import path from 'node:path';import {pathToFileURL} from 'node:url';import {realpathSync} from 'node:fs';
-const [root,entries]=process.argv.slice(1),from=createRequire(path.join(root,'cli','package.json'));
-for(const name of JSON.parse(entries)){const entry=realpathSync(from.resolve('@i-harness/'+name));const relative=path.relative(root,entry);if(relative.startsWith('..'+path.sep)||path.isAbsolute(relative))throw Error('External module '+name);await import(pathToFileURL(entry).href)}
-console.log(JSON.stringify({version:process.versions.node,platform:process.platform,arch:process.arch}));`
+async function verifyBundledNode(node, resources) {
+  const source = `console.log(JSON.stringify({version:process.versions.node,platform:process.platform,arch:process.arch}))`
   const { stdout } = await exec(
     node,
-    [
-      '--no-experimental-sqlite',
-      '--input-type=module',
-      '-e',
-      source,
-      gateway,
-      JSON.stringify(runtimeEntries),
-    ],
+    ['--no-experimental-sqlite', '--input-type=module', '-e', source],
     {
       cwd: resources,
       env: {
         SystemRoot: process.env.SystemRoot,
         PATH: path.dirname(node),
-        IH_CONFIG_DIR: path.join(resources, 'unconfigured-profile'),
       },
       windowsHide: true,
       timeout: 30000,
@@ -178,6 +166,34 @@ console.log(JSON.stringify({version:process.versions.node,platform:process.platf
     },
   )
   return JSON.parse(stdout.trim())
+}
+
+/** Build the portable receipt body without legacy runtime entries or copied gateway packages. */
+export function portableManifest({
+  version,
+  source,
+  node,
+  electron,
+  rendererPackages,
+  workerPackages,
+  payloadSha256,
+  files,
+}) {
+  return {
+    format: 1,
+    version,
+    source,
+    node,
+    electron,
+    runtimeEntries: [],
+    dependencies: [],
+    rendererPackages,
+    workerPackages,
+    payloadSha256,
+    bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+    runtimeBytes: 0,
+    files,
+  }
 }
 
 /** Load the staged koffi native binding from the same application/src context as the bundled workers. */
@@ -304,27 +320,18 @@ async function stageTypeChecker(application) {
   })
 }
 
-export async function makePortable({ out, runtime, node = process.execPath }) {
+export async function makePortable({ out, node = process.execPath, runtime: _legacyRuntime }) {
   if (process.platform !== 'win32' || process.arch !== 'x64')
     throw Error('This portable build targets Windows x64.')
   if (typeof out !== 'string' || !out.trim())
     throw Error('Supply --out with a new directory for the portable.')
-  const destination = await physicalDestination(out),
-    gateway = await realpath(
-      runtime ||
-        process.env.IH_NEO_RUNTIME ||
-        path.join(
-          process.env.ProgramFiles || 'C:/Program Files',
-          'I-harness Desktop',
-          'resources',
-          'gateway',
-        ),
-    )
+  // `runtime` remains accepted for caller compatibility but is ignored: a Neo
+  // portable has no gateway directory and never reads IH_NEO_RUNTIME.
+  const destination = await physicalDestination(out)
   const executable = await realpath(node)
   const electron = await realpath(appRequire('electron')),
     electronDir = path.dirname(electron)
   const protectedTrees = [
-    gateway,
     electronDir,
     path.dirname(executable),
     await realpath(path.join(repo, 'baseline/packages/desktop/licenses')),
@@ -436,7 +443,7 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
       await copyFile(path.join(repo, 'packages/proposal-verifier/src', file), path.join(src, file))
     await writeFile(
       path.join(application, 'cli.mjs'),
-      "import {fileURLToPath} from 'node:url'\nprocess.env.IH_NEO_RUNTIME=fileURLToPath(new URL('../gateway/',import.meta.url))\nawait import('./src/cli-engine.mjs')\n",
+      portableCliEntry,
     )
     await writeFile(
       path.join(application, 'package.json'),
@@ -483,8 +490,9 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
     )
     await copyFile(executable, path.join(bin, 'node.exe'))
     await copyFile(path.join(path.dirname(executable), 'LICENSE'), path.join(bin, 'LICENSE'))
-    const dependencies = await copyRuntime(gateway, path.join(resources, 'gateway'))
-    const nodeInfo = await verifyEntries(path.join(bin, 'node.exe'), resources)
+    if (await exists(path.join(resources, 'gateway')))
+      throw Error('A Neo portable must not contain a legacy gateway directory.')
+    const nodeInfo = await verifyBundledNode(path.join(bin, 'node.exe'), resources)
     await verifyStagedLock(path.join(bin, 'node.exe'), application)
     const vaultHelper = path.join(src, 'dpapi-worker.mjs')
     await copyFile(path.join(repo, 'packages/cache-checkpoints/src/dpapi-worker.mjs'), vaultHelper)
@@ -509,22 +517,16 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
     await copyFile(electron, path.join(stage, 'I-Harness.exe'))
     const files = await inventory(stage),
       payloadSha256 = hash(JSON.stringify(files))
-    const runtimeFiles = files.filter((f) => f.path.startsWith('resources/gateway/'))
-    const manifest = {
-      format: 1,
+    const manifest = portableManifest({
       version,
       source: renderer.source,
       node: nodeInfo,
       electron: JSON.parse(await readFile(path.join(electronDir, '..', 'package.json'), 'utf8')).version,
-      runtimeEntries,
-      dependencies,
       rendererPackages,
       workerPackages,
       payloadSha256,
-      bytes: files.reduce((s, f) => s + f.bytes, 0),
-      runtimeBytes: runtimeFiles.reduce((s, f) => s + f.bytes, 0),
       files,
-    }
+    })
     await writeFile(path.join(stage, 'portable-receipt.json'), JSON.stringify(manifest, null, 2) + '\n', {
       flag: 'wx',
     })
@@ -536,7 +538,7 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
       source: renderer.source,
       files: files.length,
       bytes: manifest.bytes,
-      runtimePackages: dependencies.length,
+      runtimePackages: manifest.dependencies.length,
       runtimeBytes: manifest.runtimeBytes,
       payloadSha256,
       node: nodeInfo.version,
@@ -561,7 +563,7 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({
-    options: { out: { type: 'string' }, runtime: { type: 'string' }, node: { type: 'string' } },
+    options: { out: { type: 'string' }, node: { type: 'string' } },
   })
   console.log(JSON.stringify(await makePortable(values)))
 }

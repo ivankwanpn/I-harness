@@ -64,7 +64,7 @@ async function start(mode, command, workspace, session, args, env) {
   ]
   const result = await exec(mode.node, argv, {
     cwd: env.IH_NEO_HOME,
-    env: { ...env, NODE_PATH: '', NODE_OPTIONS: '', IH_NEO_RUNTIME: mode.runtime },
+    env: { ...env, NODE_PATH: '', NODE_OPTIONS: '' },
     windowsHide: true,
     timeout: 65000,
     maxBuffer: 4 * 1024 * 1024,
@@ -78,12 +78,11 @@ async function start(mode, command, workspace, session, args, env) {
 export async function probePortable(portableRoot) {
   if (
     !portableRoot ||
-    !process.env.IH_AUDIT_GATEWAY ||
     !process.env.IH_NEO_QUALIFY_NODE ||
     !process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT
   )
     throw Error(
-      'Select the built portable, IH_AUDIT_GATEWAY and IH_NEO_QUALIFY_NODE, then use scripts/test-env.mjs.',
+      'Select the built portable, IH_NEO_QUALIFY_NODE and IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, then use scripts/test-env.mjs.',
     )
   const portable = await realpath(portableRoot),
     manifest = await verifiedPayload(portable)
@@ -134,13 +133,11 @@ export async function probePortable(portableRoot) {
       name: 'dev',
       node: process.execPath,
       cli: path.join(devRoot, 'apps/cli/src/cli.mjs'),
-      runtime: process.env.IH_AUDIT_GATEWAY,
     },
     {
       name: 'portable',
       node: path.join(portable, 'resources/node/node.exe'),
       cli: path.join(portable, 'resources/app/cli.mjs'),
-      runtime: path.join(top, 'absent ambient gateway'),
     },
   ]
   const protocols = []
@@ -506,7 +503,7 @@ export async function probePortable(portableRoot) {
       })),
       workingTreeAndIndexPreserved: true,
     },
-    ambientPortableRuntime: 'missing path',
+    ambientPortableRuntime: 'not required',
     nativeRequestsPerRead: 2,
   }
 }

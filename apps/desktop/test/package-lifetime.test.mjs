@@ -8,7 +8,11 @@ import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
 import { systemFetch, closeSystemFetch } from '@ih-neo/http-transport'
 
-const gateway = process.env.IH_AUDIT_GATEWAY
+const gateway = Object.freeze({
+  load() {
+    throw new Error('The legacy runtime must not be called')
+  },
+})
 it.skipIf(!gateway)(
   'drains the mounted tool package without closing another owner’s live HTTP response',
   async () => {

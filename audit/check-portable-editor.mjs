@@ -56,8 +56,6 @@ async function isolatedOptions(root, program, baseUrl) {
     TMPDIR: temp,
     IH_NEO_HOME: state,
     IH_CONFIG_DIR: settings,
-    // The portable CLI must pin its own resources/gateway, even for SDK subprocesses.
-    IH_NEO_RUNTIME: program.gateway ?? path.join(root, 'absent-ambient-runtime'),
     IH_NEO_PROTOCOL: 'chat',
     IH_NEO_MODEL: 'fixture',
     IH_NEO_BASE_URL: baseUrl,
@@ -286,16 +284,13 @@ async function run(report) {
   const devOnly = args[0] === '--dev-only'
   check(args.length === 1 && args[0] && (devOnly || !args[0].startsWith('-')),
     'node audit/check-portable-editor.mjs PORTABLE_DIRECTORY | --dev-only')
-  check(process.env.IH_AUDIT_GATEWAY, 'IH_AUDIT_GATEWAY required')
   check(path.isAbsolute(process.env.TEMP ?? ''), 'absolute TEMP required')
   const repo = await realpath(path.join(import.meta.dirname, '..'))
-  const gateway = await realpath(process.env.IH_AUDIT_GATEWAY)
-  check((await stat(gateway)).isDirectory(), 'invalid IH_AUDIT_GATEWAY')
   const parent = await realpath(process.env.TEMP)
   const programs = {
-    dev: { node: process.execPath, cli: path.join(repo, 'apps/cli/src/cli.mjs'), gateway },
+    dev: { node: process.execPath, cli: path.join(repo, 'apps/cli/src/cli.mjs') },
   }
-  const excluded = [repo, gateway]
+  const excluded = [repo]
   if (!devOnly) {
     const portable = await realpath(args[0])
     excluded.push(portable)

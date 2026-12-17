@@ -1,11 +1,11 @@
 # @ih-neo/local-session
 
-在指定工作區組裝會話、模型、工具和持久化。可直接傳入 Neo 的 `TextModel`，也可選擇既有 IH 模型 client。持久化以明確選取的 Gateway 目錄或相容的 `RuntimeServices` 物件接入。
+在指定工作區組裝會話、模型、工具和持久化。可直接傳入 Neo 的 `TextModel`，也可選擇既有 IH 模型 client。持久化、設定與模型協議直接使用靜態匯入的 Neo `@ih-neo/*` 套件，不需要舊 Gateway 目錄或 `IH_NEO_RUNTIME`。
 
 ```js
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 
-const workspace = await localWorkspace(project, { home, runtime })
+const workspace = await localWorkspace(project, { home })
 await withResource(workspace, async ws => {
   const location = ws.location('demo')
   await withResource(await location.writer(false), async writer => {
@@ -22,16 +22,16 @@ await withResource(workspace, async ws => {
 
 ## 選取工作區前設定連線與價目
 
-`openLocalSettings({ home, runtime })` 可在尚未選取專案時使用。開啟設定時不會掛載儲存服務。價目日誌使用靜態匯入的 Neo `@ih-neo/session-commit-log`，讀寫時才開啟，不會經舊 runtime 載入 `session-commit-log`，也不會開啟工作區或建立會話。設定與工作區分別透過 `storage` 公開同一個日誌模組；`openLocalSettings`、`localWorkspace`、`relocateNativeSession` 與 `verifyNativeRelocation` 另接受選用的 `storage` 相容模組覆寫，供測試注入故障而不改變 production 預設。
+`openLocalSettings({ home })` 可在尚未選取專案時使用。開啟設定時不會掛載儲存服務。價目日誌使用靜態匯入的 Neo `@ih-neo/session-commit-log`，讀寫時才開啟，不會經舊 runtime 載入 `session-commit-log`，也不會開啟工作區或建立會話。設定與工作區分別透過 `storage` 公開同一個日誌模組；`openLocalSettings`、`localWorkspace`、`relocateNativeSession` 與 `verifyNativeRelocation` 另接受選用的 `storage` 相容模組覆寫，供測試注入故障而不改變 production 預設。
 
 ```js
 import { openLocalSettings, withResource } from '@ih-neo/local-session'
 
-const settings = await openLocalSettings({ home, runtime })
+const settings = await openLocalSettings({ home })
 const directory = await withResource(settings, ({ providerSettings }) => providerSettings.list())
 ```
 
-兩個入口都沿用 `IH_NEO_HOME` 和 `IH_NEO_RUNTIME` 的預設值。相同的狀態根目錄會得到相同的 `storageId`。連線設定檔的位置由 Neo `@ih-neo/provider-config` 的 `resolveSettingsPath()` 靜態解析（沿用 `IH_CONFIG_DIR`／`~/.i-harness/settings.json` 優先順序，不在匯入或解析時讀寫磁碟），主機可透過 `providerSettings.list()`、`change()` 和 `discover()` 管理連線。每次開啟都有獨立的 `load`，用完請呼叫 `await settings.close()` 或如上使用 `withResource`。
+兩個入口沿用 `IH_NEO_HOME` 的預設值；不需要 `IH_NEO_RUNTIME`。`openRuntime` 保留可選舊參數僅作相容用途但會忽略，不 stat/realpath 任何目錄，也不呼叫注入的 legacy loader；`load(any)` 一律以 `RUNTIME_ENTRY_UNQUALIFIED` 拒絕。相同的狀態根目錄會得到相同的 `storageId`。連線設定檔的位置由 Neo `@ih-neo/provider-config` 的 `resolveSettingsPath()` 靜態解析（沿用 `IH_CONFIG_DIR`／`~/.i-harness/settings.json` 優先順序，不在匯入或解析時讀寫磁碟），主機可透過 `providerSettings.list()`、`change()` 和 `discover()` 管理連線。每次開啟都有獨立的 `load`，用完請呼叫 `await settings.close()` 或如上使用 `withResource`。
 
 憑證 refs 與 Codex 訂閱帳戶已直接使用 Neo 套件：`catalog-transport.mjs`、`provider-settings.mjs`（僅移除連線專用金鑰時）、`video-model.mjs` 與 `web-credentials.mjs` 靜態匯入 `@ih-neo/credential-refs`；`coding-subscriptions.mjs` 靜態匯入 `@ih-neo/codex-subscription` 的 `createCodexManagement`。憑證檔維持在 `path.dirname(settingsPath)/credentials.json`，訂閱管理檔維持在 `coding-plans/openai-codex/management.json`。匯入本身不讀取磁碟，credential store 建立後呼叫方法才讀寫。
 
@@ -40,7 +40,7 @@ P4b 第一部分起，供應商設定路徑與 `llm` 設定讀寫由 Neo `@ih-ne
 使用相同 `home` 時，`settings.prices` 和 `workspace.prices` 共用 `home/settings` 下的價目。`await prices.read()` 回傳 `{ revision, catalog }`，尚未儲存價目時為 `{ revision: 0, catalog: [] }`。編輯前用 `prices.stamp(catalog)` 同步取得原價目的指紋，這一步不需載入服務。以下範例由主機提供 `editCatalog`，儲存時傳入原版本、修改後的價目和原指紋。
 
 ```js
-await withResource(await openLocalSettings({ home, runtime }), async ({ prices }) => {
+await withResource(await openLocalSettings({ home }), async ({ prices }) => {
   const { revision, catalog } = await prices.read()
   const priceStamp = prices.stamp(catalog)
   const updated = await editCatalog(catalog)

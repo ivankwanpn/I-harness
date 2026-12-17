@@ -6,7 +6,11 @@ import { createDesktopHost } from '../src/host.mjs'
 import { projectCatalog, projectNavigation, projectSettings } from '../src/project-navigation.mjs'
 import { bindPreferences, preferenceKey } from '../src/workspace-preferences.mjs'
 
-const runtime = process.env.IH_AUDIT_GATEWAY
+const runtime = Object.freeze({
+  load() {
+    throw new Error('The legacy runtime must not be called')
+  },
+})
 
 async function settingsFixture() {
   const scratch = await mkdtempDisposable(

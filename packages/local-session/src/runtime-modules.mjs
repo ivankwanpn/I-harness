@@ -1,5 +1,3 @@
-import { realpath } from 'node:fs/promises'
-import path from 'node:path'
 import { localFailure } from './resource.mjs'
 import { createPackageHost } from '@ih-neo/package-host'
 import legacyRuntimeDebt from './legacy-runtime-debt.json' with { type: 'json' }
@@ -12,7 +10,7 @@ export const protocolAdapters = Object.freeze(
       .map(({ id, adapter: { key, factory, protocol } }) => [key, { entry: id, factory, protocol }]),
   ),
 )
-/** Named public entry points that must resolve inside a portable worker's own runtime. */
+/** Named public entry points accepted by the compatibility surface. Neo uses none. */
 export const runtimeEntries = Object.freeze(
   /** @type {const} */ (legacyRuntimeDebt.entries.map(({ id }) => id)),
 )
@@ -21,47 +19,21 @@ export const runtimeEntries = Object.freeze(
 /** @typedef {{load(entry: RuntimeEntry, scope: import('@ih-neo/package-host').PackageScope): object | undefined | Promise<object | undefined>}} RuntimeServices */
 
 /**
- * A development host and a portable resolve the same public entries. The
- * registry is empty after P5: no legacy protocol adapter or gateway package is
- * loaded from disk or from an injected loader. The directory string remains
- * accepted for host compatibility and must still name a real directory.
- * @param {string | RuntimeServices} directory
+ * Neo sessions, provider settings and model adapters are statically imported
+ * from public `@ih-neo/*` packages. The legacy gateway/node_modules directory
+ * is neither read nor required: the optional argument is accepted only for
+ * host compatibility and is ignored. An injected `runtime` object likewise
+ * never receives a load call, and the returned host serves no legacy entries.
+ * @param {string | RuntimeServices} [_legacyRuntime]
  */
-export async function openRuntime(directory) {
-  const unavailable = () =>
-    localFailure('RUNTIME_UNAVAILABLE', 'Select an IH gateway runtime containing the required public entry.')
-  const injected = typeof directory === 'object' && directory !== null && typeof directory.load === 'function'
-  if (!injected && typeof directory !== 'string') throw unavailable()
-  if (!injected)
-    await realpath(path.resolve(directory)).catch(() => {
-      throw unavailable()
-    })
-  const host = createPackageHost(
-    runtimeEntries.map((id) => ({
-      id,
-      async mount(scope) {
-        if (injected) {
-          const entry = await directory.load(id, scope)
-          if (!entry) throw unavailable()
-          return entry
-        }
-        throw unavailable()
-      },
-    })),
-  )
-  /** @param {RuntimeEntry} name */
-  async function load(name) {
-    if (!runtimeEntries.includes(name))
-      throw localFailure(
-        'RUNTIME_ENTRY_UNQUALIFIED',
-        'This package entry has not been selected for the Neo runtime.',
-      )
-    try {
-      return await host.mount(name)
-    } catch (cause) {
-      if (cause.code === 'PACKAGE_MOUNT_FAILED' && cause.cause) throw cause.cause
-      throw cause
-    }
+export async function openRuntime(_legacyRuntime) {
+  const host = createPackageHost([])
+  /** @param {string} _name */
+  async function load(_name) {
+    throw localFailure(
+      'RUNTIME_ENTRY_UNQUALIFIED',
+      'This package entry has not been selected for the Neo runtime.',
+    )
   }
   const lifetime = new AbortController()
   return Object.assign(load, {

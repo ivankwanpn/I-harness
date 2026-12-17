@@ -236,13 +236,11 @@ test('runtimeEntries and protocolAdapters are empty and runtime.load rejects llm
   for (const id of ['llm-openai', 'llm-openai-compatible', 'llm-anthropic', 'llm-gemini', 'llm-bedrock'])
     await expect(injected(id)).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   expect(requested).toEqual([])
-  if (process.env.IH_AUDIT_GATEWAY) {
-    const gatewayLoad = await openRuntime(process.env.IH_AUDIT_GATEWAY)
-    onTestFinished(() => gatewayLoad.close())
-    await expect(gatewayLoad('llm-openai')).rejects.toMatchObject({
-      code: 'RUNTIME_ENTRY_UNQUALIFIED',
-    })
-  }
+  const gatewayLoad = await openRuntime('./absent-neo-legacy-gateway')
+  onTestFinished(() => gatewayLoad.close())
+  await expect(gatewayLoad('llm-openai')).rejects.toMatchObject({
+    code: 'RUNTIME_ENTRY_UNQUALIFIED',
+  })
   // context-reference never opens a Responses encoder (only Messages/Gemini are stateless references).
   expect(contextReference(vi.fn(), 'openai-responses', 'gpt-5.2', 500, 'off')).toBeUndefined()
 })

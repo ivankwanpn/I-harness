@@ -350,16 +350,14 @@ test('runtimeEntries is empty and runtime.load rejects retired llm-gemini and ll
   expect(requested).toEqual([])
   await expect(injected('llm-openai')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   expect(requested).toEqual([])
-  if (process.env.IH_AUDIT_GATEWAY) {
-    const gatewayLoad = await openRuntime(process.env.IH_AUDIT_GATEWAY)
-    onTestFinished(() => gatewayLoad.close())
-    await expect(gatewayLoad('llm-gemini')).rejects.toMatchObject({
-      code: 'RUNTIME_ENTRY_UNQUALIFIED',
-    })
-    await expect(gatewayLoad('llm-openai')).rejects.toMatchObject({
-      code: 'RUNTIME_ENTRY_UNQUALIFIED',
-    })
-  }
+  const gatewayLoad = await openRuntime('./absent-neo-legacy-gateway')
+  onTestFinished(() => gatewayLoad.close())
+  await expect(gatewayLoad('llm-gemini')).rejects.toMatchObject({
+    code: 'RUNTIME_ENTRY_UNQUALIFIED',
+  })
+  await expect(gatewayLoad('llm-openai')).rejects.toMatchObject({
+    code: 'RUNTIME_ENTRY_UNQUALIFIED',
+  })
 })
 
 test('direct Gemini resolves through the Neo adapter and host systemFetch, streaming thinking, tools, usage and native replay', async () => {

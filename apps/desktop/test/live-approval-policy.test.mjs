@@ -7,7 +7,11 @@ import { startLocalModels } from '../../../audit/local-model-server.mjs'
 import { createDesktopHost } from '../src/host.mjs'
 import { openLocalRunner } from '../src/local-command.mjs'
 
-const runtime = process.env.IH_AUDIT_GATEWAY
+const runtime = Object.freeze({
+  load() {
+    throw new Error('The legacy runtime must not be called')
+  },
+})
 const sessionId = 'main'
 const inputId = 'inspect'
 const read = (id) => ({ tool: 'read_file', id, args: { path: id + '.txt' } })

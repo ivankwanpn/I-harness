@@ -116,8 +116,6 @@ function terminalReply(id, status, pending) {
 }
 
 async function fixture() {
-  const runtime = process.env.IH_AUDIT_GATEWAY
-  if (!runtime) throw new Error('Set IH_AUDIT_GATEWAY to the fixture Gateway.')
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-sub-'))
   const project = join(root.path, 'workspace')
   const home = join(root.path, 'state')
@@ -181,7 +179,7 @@ async function fixture() {
     const approvals = []
     const notices = []
     const observe = (event) => notices.push(event)
-    return withResource(await localWorkspace(project, { home, runtime }), async (ws) => {
+    return withResource(await localWorkspace(project, { home }), async (ws) => {
       const gateway = selectedClient(route)
       // A host can also accept an already assembled adapter. Use that entry only to observe routing hooks.
       const client = routing

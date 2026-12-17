@@ -143,12 +143,11 @@ it('rejects malformed injected commit-log storage instead of forging paths or re
   expect(await readdir(root)).toEqual(['project'])
 })
 
-const gateway = process.env.IH_AUDIT_GATEWAY
-it.skipIf(!gateway)('shares prices in both directions without creating any sessions', async () => {
+it('shares prices in both directions without creating any sessions', async () => {
   const root = await scratch()
   const home = path.join(root, 'state')
   const project = path.join(root, 'project')
-  const options = { home, runtime: gateway }
+  const options = { home }
   const catalog = [
     {
       profile: null,
@@ -182,9 +181,9 @@ it.skipIf(!gateway)('shares prices in both directions without creating any sessi
   })
 })
 
-it.skipIf(!gateway)('rejects stale or invalid price edits without replacing the saved catalog', async () => {
+it('rejects stale or invalid price edits without replacing the saved catalog', async () => {
   const home = await scratch()
-  await withResource(await openLocalSettings({ home, runtime: gateway }), async ({ prices }) => {
+  await withResource(await openLocalSettings({ home }), async ({ prices }) => {
     const entry = {
       profile: null,
       protocol: 'openai-responses',
@@ -206,7 +205,7 @@ it.skipIf(!gateway)('rejects stale or invalid price edits without replacing the 
   })
 })
 
-it.skipIf(!gateway)('stores a connection in the selected configuration before a project exists', async () => {
+it('stores a connection in the selected configuration before a project exists', async () => {
   const root = await scratch()
   const config = path.join(root, 'config')
   const home = path.join(root, 'state')
@@ -220,7 +219,7 @@ it.skipIf(!gateway)('stores a connection in the selected configuration before a 
     vi.unstubAllGlobals()
     expect(fetch).not.toHaveBeenCalled()
   })
-  process.env = { IH_CONFIG_DIR: config, IH_NEO_HOME: home, IH_NEO_RUNTIME: gateway }
+  process.env = { IH_CONFIG_DIR: config, IH_NEO_HOME: home }
   vi.stubGlobal('fetch', fetch)
   async function checkConfig() {
     expect(resolveSettingsPath() === path.join(process.env.IH_CONFIG_DIR, 'settings.json')).toBe(true)
@@ -243,7 +242,7 @@ it.skipIf(!gateway)('stores a connection in the selected configuration before a 
 
   const project = path.join(root, 'project')
   await mkdir(project)
-  await withResource(await localWorkspace(project, { home, runtime: gateway }), async (ws) => {
+  await withResource(await localWorkspace(project, { home }), async (ws) => {
     expect(ws.storageId).toBe(settings.storageId)
     await checkConfig()
     await expect(ws.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })

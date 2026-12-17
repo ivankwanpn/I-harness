@@ -1,16 +1,16 @@
 # Windows x64 可攜版
 
-**v0.2.0**　[發佈說明與下載](releases/v0.2.0.md) · [從乾淨原始碼建置](build.md)。目前可以用 `pnpm build:gateway` 建立 Gateway，無須先安裝舊 IH。發佈檔的 `release-manifest.json` 和 `SHA256SUMS.txt` 可用來核對公開版本。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
+**v0.2.0**　[發佈說明與下載](releases/v0.2.0.md) · [從乾淨原始碼建置](build.md)。Neo 可攜版直接由原始碼與 `@ih-neo/*` 套件建置，不需要舊 IH Gateway 或 `IH_NEO_RUNTIME`。發佈檔的 `release-manifest.json` 和 `SHA256SUMS.txt` 可用來核對公開版本。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
 
 ## 本機開發與歷史驗收
 
-Neo 可組裝成獨立資料夾，直接以 `I-Harness.exe` 開啟。這份本機對照包使用 Electron 的 `resources/app` 配置，把 Neo 的工作台、worker、CLI、Node 及所需的已驗證 IH 元件放在同一個目錄。[Electron 發行目錄](https://www.electronjs.org/docs/latest/tutorial/application-distribution)
+Neo 可組裝成獨立資料夾，直接以 `I-Harness.exe` 開啟。這份本機對照包使用 Electron 的 `resources/app` 配置，把 Neo 的工作台、worker、CLI、Node 與已驗證的 Neo 套件放在同一個目錄，不包含 `resources/gateway`。[Electron 發行目錄](https://www.electronjs.org/docs/latest/tutorial/application-distribution)
 
 陸續開發的 Neo 對話可[搬到永久工作區並核對原文](native-session-transfer.md)。
 
 ## 建立與啟動
 
-在 Neo 根目錄選擇一個全新的輸出目錄。包內的 Gateway 輸入可來自已安裝版本，亦可用 `--runtime` 指定已解壓的受測 Gateway。預設會複製執行建置的 Node；`--node` 可明確選擇含原廠 LICENSE 的 Windows x64 Node 安裝。
+在 Neo 根目錄選擇一個全新的輸出目錄。建置器不需要 Gateway 參數或已安裝的 IH，只使用目前簽出的 Neo 原始碼。預設會複製執行建置的 Node；`--node` 可明確選擇含原廠 LICENSE 的 Windows x64 Node 安裝。
 
 ```powershell
 pnpm install --frozen-lockfile
@@ -28,15 +28,14 @@ pnpm local:portable --out "D:/IH Neo local"
 
 ## 組裝與驗證
 
-建置器在同層暫存目錄組裝，完成後才將它移到指定位置；既有目的目錄會明確拒絕。每個打包程序都從自己的 `resources` 解析 Node 和 Gateway。建置依照主機選取的公開 runtime 入口複製相依套件，包含五種模型協議。套件沿用原檔及實際巢狀解析位置，已安裝的選用依賴及必要的 peer 依賴一併檢查。打包結束前先以隨包 Node 載入全部入口。[建置器](../apps/desktop/scripts/portable.mjs) · [runtime 相依解析](../apps/desktop/scripts/portable-runtime.mjs)
+建置器在同層暫存目錄組裝，完成後才將它移到指定位置；既有目的目錄會明確拒絕。Neo 可攜版直接以 esbuild 打包五種 Neo 模型協議，並暫存 `node-pty`、`koffi`、`@primno/dpapi`、`yaml`、`vscode-languageserver-protocol` 與編譯後的 `@ih-neo/typescript-check`。打包後的 CLI 入口直接啟動隨包 Neo CLI engine，不設定 `IH_NEO_RUNTIME`。打包結束前先以隨包 Node 驗證版本、staged FFI 與 CLI help；不會建立或複製 `resources/gateway`。[建置器](../apps/desktop/scripts/portable.mjs)
 
-`portable-receipt.json` 包含建置來源、Node 與 Electron 版本、runtime 入口、相依清單，以及每個 payload 檔案的大小和 SHA-256。來源提交取自最近變動程式或建置輸入的 commit，工作區若有尚未提交的來源差異也會標示。Electron、Node、IH 和 renderer 套件的授權文件隨包保存。
+`portable-receipt.json` 保留既有欄位格式，包含建置來源、Node 與 Electron 版本、`runtimeEntries: []`、`dependencies: []`、`runtimeBytes: 0`，以及每個 payload 檔案的大小和 SHA-256。來源提交取自最近變動程式或建置輸入的 commit，工作區若有尚未提交的來源差異也會標示。Electron、Node、Neo 與 renderer 套件的授權文件隨包保存。
 
-可從 Neo 原始碼執行同源對照。探針會重新核對完整 payload、兩端實際載入的 renderer 資產、三種 HTTP 協定、離線重送、Git 提案及隔離的 Node 測試。Dev 使用選定的已安裝 runtime，portable 的環境故意指向不存在的 Gateway，藉此驗證其隨包解析。執行探針需要本機 Git 及[隔離測試前置條件](proposal-tests.md)。
+可從 Neo 原始碼執行同源對照。探針會重新核對完整 payload、兩端實際載入的 renderer 資產、三種 HTTP 協定、離線重送、Git 提案及隔離的 Node 測試。Dev 與 portable 都不需要 Gateway；正式建置與一般測試不需要設定 `IH_AUDIT_GATEWAY`。舊的 legacy oracle 探針若仍讀取該變數，只作為選擇性的歷史封存對照。執行探針需要本機 Git 及[隔離測試前置條件](proposal-tests.md)。
 
 ```powershell
 $env:IH_NEO_AUDIT_PORTABLE = 'D:/IH Neo local'
-$env:IH_AUDIT_GATEWAY = 'C:/Program Files/I-harness Desktop/resources/gateway'
 $env:IH_NEO_QUALIFY_NODE = 'C:/runtimes/node-linux/bin/node'
 node scripts/test-env.mjs node --no-experimental-sqlite audit/probe-portable.mjs
 ```
@@ -72,7 +71,7 @@ node scripts/test-env.mjs node --no-experimental-sqlite audit/probe-portable.mjs
 | 項目 | 接續前要核對的事 |
 | --- | --- |
 | 原始碼與測試 | 兩邊的預設程式歷史起點不同。保留來源提交與[套件對照](legacy-package-inventory.md)。現有 `baseline/` 有封存的舊測試，Neo 的 [Vitest 設定](../vitest.config.mjs)將其排除。新驗收只執行 Neo 的測試。 |
-| 建置輸入 | 目前[本機建置器](../apps/desktop/scripts/portable.mjs)仍要取得可用的 Gateway。這份預覽包含 13 個直接入口和相依套件，能在沒有外部 Gateway 的情況下啟動。發布用建置環境還要固定這批輸入的來源並從乾淨環境重建。 |
+| 建置輸入 | 歷史預覽的[本機建置器](../apps/desktop/scripts/portable.mjs)曾需要 Gateway；P6 已移除該前置條件，現在只使用 Neo 原始碼與隨包直接暫存的模組，`portable-receipt.json` 的 runtime 欄位為空。 |
 | 持續整合 | 舊倉庫的 [Windows 驗證](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/.github/workflows/verify.yml)會執行舊指令。將其改接 Neo 的型別、套件邊界、獨立安裝、模型協議及桌面測試，另提供 Linux 測試環境。保留必要的來源標示和第三方說明。 |
 | 程式與資料 | 顯示名稱可沿用。保留 Neo 的識別、`.ih-neo` 資料及訂閱設定位置，避免開啟原安裝版的會話庫或重建任何權限。不自動匯入舊 IH 會話。 |
 | 安裝及回退 | 舊版有[獨立桌面安裝流程](https://github.com/ivankwanpn/I-harness/tree/e74619234fefd1af48e5943031042e8ce304f245/packages/desktop/installer)。切換前要測試全新安裝、升級、取消、解除安裝及回退，核對各自資料仍可開啟。沒有驗收前維持本機預覽。 |

@@ -209,16 +209,14 @@ test('runtimeEntries is empty and runtime.load rejects retired llm-bedrock and l
   expect(requested).toEqual([])
   await expect(injected('llm-openai')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   expect(requested).toEqual([])
-  if (process.env.IH_AUDIT_GATEWAY) {
-    const gatewayLoad = await openRuntime(process.env.IH_AUDIT_GATEWAY)
-    onTestFinished(() => gatewayLoad.close())
-    await expect(gatewayLoad('llm-bedrock')).rejects.toMatchObject({
-      code: 'RUNTIME_ENTRY_UNQUALIFIED',
-    })
-    await expect(gatewayLoad('llm-openai')).rejects.toMatchObject({
-      code: 'RUNTIME_ENTRY_UNQUALIFIED',
-    })
-  }
+  const gatewayLoad = await openRuntime('./absent-neo-legacy-gateway')
+  onTestFinished(() => gatewayLoad.close())
+  await expect(gatewayLoad('llm-bedrock')).rejects.toMatchObject({
+    code: 'RUNTIME_ENTRY_UNQUALIFIED',
+  })
+  await expect(gatewayLoad('llm-openai')).rejects.toMatchObject({
+    code: 'RUNTIME_ENTRY_UNQUALIFIED',
+  })
 })
 
 test('bridge maps exactly the Neo Bedrock config fields, preserves native hooks/execution identity and uses the real SDK without host fetch', async () => {

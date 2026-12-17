@@ -4,7 +4,7 @@ import path from 'node:path'
 import { relocateNativeSession, verifyNativeRelocation } from '@ih-neo/local-session'
 
 export const relocateHelp =
-  'ih-neo relocate --source-home DIR --source-workspace DIR --session ID --workspace NEW_DIR --archive NEW_DIR [--home DIR] [--image FILE] [--runtime DIR]\nih-neo relocate verify --session ID --workspace DIR --archive DIR [--home DIR] [--runtime DIR]'
+  'ih-neo relocate --source-home DIR --source-workspace DIR --session ID --workspace NEW_DIR --archive NEW_DIR [--home DIR] [--image FILE]\nih-neo relocate verify --session ID --workspace DIR --archive DIR [--home DIR]'
 export async function runRelocate(args) {
   if (args.includes('--help')) {
     console.log(relocateHelp)
@@ -22,7 +22,6 @@ export async function runRelocate(args) {
         workspace: str,
         archive: str,
         home: str,
-        runtime: str,
         image: { type: 'string', multiple: true },
       },
     })
@@ -37,7 +36,6 @@ export async function runRelocate(args) {
           ),
           sessionId: v.session,
           archiveRoot: path.resolve(v.archive),
-          runtime: v.runtime ?? process.env.IH_NEO_RUNTIME,
         }),
       ),
     )
@@ -53,7 +51,6 @@ export async function runRelocate(args) {
     destinationHome: path.resolve(v.home ?? process.env.IH_NEO_HOME ?? path.join(os.homedir(), '.ih-neo')),
     archiveRoot: path.resolve(v.archive),
     supplementalImages: (v.image ?? []).map((n) => path.resolve(n)),
-    runtime: v.runtime ?? process.env.IH_NEO_RUNTIME,
   })
   console.log(
     JSON.stringify({

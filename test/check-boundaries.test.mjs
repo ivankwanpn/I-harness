@@ -107,6 +107,7 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   expect(registry.entries).toHaveLength(0)
   expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(0)
   expect(registry.debtCeiling).toBe(0)
+  expect(registry.existingReferences).toEqual([])
   expect(registry.retiredEntryIds).toContain('provider-runtime/file')
   expect(registry.retiredEntryIds).toContain('llm-openai-compatible')
   expect(registry.retiredEntryIds).toContain('llm-anthropic')

@@ -14,7 +14,6 @@ function searchWorker(config, progress) {
     execArgv: [],
     workerData: {
       home: config.home ?? process.env.IH_NEO_HOME,
-      runtime: config.runtime ?? process.env.IH_NEO_RUNTIME,
     },
     env: { ...env, IH_COMMIT_SCAN_CACHE: '0' },
   })

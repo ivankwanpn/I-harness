@@ -154,7 +154,6 @@ import { sessionImageStore, inspectInputImages } from './images.mjs'
 export { readImageFiles, checkImagePayloads } from './images.mjs'
 export { historyByteBudget }
 export { selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
-export { runtimeEntries } from './runtime-modules.mjs'
 export { verifyNativeRelocation } from './relocation/verify.mjs'
 export { relocateNativeSession } from './relocation/transfer.mjs'
 export { readForkHistory } from './fork-history.mjs'
@@ -184,20 +183,14 @@ function commitLogGeneration(storage, workspace = false) {
   return generation
 }
 
-function localState({
-  home = process.env.IH_NEO_HOME,
-  runtime = process.env.IH_NEO_RUNTIME,
-  storage = neoCommitLog,
-}) {
+function localState({ home = process.env.IH_NEO_HOME, storage = neoCommitLog } = {}) {
   const stateRoot = path.resolve(home || path.join(os.homedir(), '.ih-neo'))
   const sessionsRoot = path.join(stateRoot, 'sessions')
   async function openSettings() {
-    runtime ||=
-      process.platform === 'win32' &&
-      path.join(process.env.ProgramFiles || 'C:/Program Files', 'I-harness Desktop', 'resources', 'gateway')
-    if (!runtime)
-      throw localFailure('RUNTIME_NOT_CONFIGURED', 'Set IH_NEO_RUNTIME to a shipped IH gateway directory.')
-    const load = await openRuntime(runtime)
+    // Settings, prices, provider CRUD and model adapters are Neo-owned. The
+    // compatibility runtime argument is intentionally ignored; no directory
+    // is statted and no environment variable selects a gateway.
+    const load = await openRuntime()
     try {
       commitLogGeneration(storage)
     } catch (cause) {
@@ -232,14 +225,15 @@ function localState({
 /** Open device settings without selecting a workspace. Price storage is read lazily through the
  * injected commit-log module, which defaults to the Neo-owned @ih-neo/session-commit-log package.
  * `storage` is an explicit seam for compatible stores and fault-injection hosts; production
- * callers omit it and never load session-commit-log through the legacy runtime.
+ * callers omit it. `runtime`/`home` environment defaults no longer select a Gateway directory.
  * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage}} [options]
  */
 export async function openLocalSettings(options = {}) {
   return localState(options).openSettings()
 }
 
-/** Both hosts bind a journal to the same physical directory before requesting a writer.
+/** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
+ * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
  * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
  */

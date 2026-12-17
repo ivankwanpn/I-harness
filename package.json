@@ -9,7 +9,6 @@
   "scripts": {
     "neo": "node --no-experimental-sqlite apps/cli/src/cli.mjs",
     "neo:desktop": "node apps/desktop/scripts/dev.mjs",
-    "build:gateway": "pnpm --dir scripts/gateway install --frozen-lockfile --ignore-scripts --node-linker=hoisted && node scripts/gateway/build.mjs",
     "local:portable": "node apps/desktop/scripts/portable.mjs",
     "local:installer": "node apps/desktop/scripts/build-installer.mjs",
     "audit:imports": "node scripts/audit-imports.mjs",

@@ -98,8 +98,7 @@ Tools run until the task ends or you stop it. --max-tool-calls N opts into a per
 --stream-json emits live NDJSON on stdout and a final result after cleanup.
 --history-bytes N sets the byte budget for prior conversation messages. The current turn stays intact.
 --request-bytes N sets a hard limit on the whole prepared HTTP JSON body.
---verify-node FILE enables isolated Node tests for an explicitly selected Git proposal, using a trusted Linux Node binary.
-IH_NEO_RUNTIME selects the shipped IH gateway directory used by the adapters.`
+--verify-node FILE enables isolated Node tests for an explicitly selected Git proposal, using a trusted Linux Node binary.`
 
 async function getPrompt(positionals, hasImages) {
   if (positionals.length > 1)

@@ -4,12 +4,5 @@
   "debtCeiling": 0,
   "retiredEntryIds": ["http-transport", "image-validation", "fs-lock", "session-commit-log", "credentials", "coding-plans", "settings", "provider-runtime/file", "llm-openai-compatible", "llm-anthropic", "llm-gemini", "llm-bedrock", "llm-openai"],
   "entries": [],
-  "existingReferences": [
-    { "file": "apps/desktop/scripts/portable-runtime.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 2 },
-    { "file": "apps/desktop/scripts/portable-runtime.mjs", "kind": "legacy-prefix", "target": "@i-harness/", "count": 3 },
-    { "file": "apps/desktop/scripts/portable.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 3 },
-    { "file": "apps/desktop/scripts/portable.mjs", "kind": "legacy-prefix", "target": "@i-harness/", "count": 1 },
-    { "file": "packages/local-session/src/index.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 1 },
-    { "file": "packages/local-session/src/runtime-modules.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 2 }
-  ]
+  "existingReferences": []
 }

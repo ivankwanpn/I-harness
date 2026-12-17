@@ -12,8 +12,10 @@ import { setModelRuntimeFactoryForTest } from '../../../packages/local-session/s
 const entry = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 function cli(args, environment, stdin = '', onSpawn) {
   return new Promise((resolve, reject) => {
+    const env = { ...process.env, ...environment }
+    for (const [name, value] of Object.entries(environment)) if (value === undefined) delete env[name]
     const child = spawn(process.execPath, ['--no-experimental-sqlite', entry, ...args], {
-      env: { ...process.env, ...environment },
+      env,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -1003,7 +1005,34 @@ it('shows a local entry point and rejects invalid arguments without opening a mo
   const r = await cli(['--help'], {})
   expect(r.rc).toBe(0)
   expect(r.out).toContain('ih-neo ask')
+  expect(r.out).not.toContain('IH_NEO_RUNTIME')
+  expect(r.out).not.toContain('gateway directory')
   const wrong = await cli(['acknowledge', '--input-id', 'missing'], {})
   expect(wrong.rc).not.toBe(0)
   expect(wrong.err).toContain('--start')
+})
+
+it('starts help and offline history with IH_NEO_RUNTIME unset and a temporary home', async () => {
+  const root = await fs.mkdtemp(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT ?? os.tmpdir(), 'neo-cli-no-gateway-'))
+  const workspace = path.join(root, 'workspace')
+  const config = path.join(root, 'config')
+  await fs.mkdir(workspace)
+  await fs.mkdir(config)
+  const env = {
+    IH_NEO_RUNTIME: undefined,
+    IH_NEO_HOME: path.join(root, 'state'),
+    IH_CONFIG_DIR: config,
+    HOME: root,
+    USERPROFILE: root,
+    IH_NEO_MODEL: '',
+    IH_NEO_BASE_URL: '',
+    IH_NEO_API_KEY: '',
+  }
+  const help = await cli(['--help'], env)
+  expect(help.rc, help.err).toBe(0)
+  expect(help.out).toContain('ih-neo ask')
+  expect(help.out).not.toContain('IH_NEO_RUNTIME')
+  const status = await cli(['usage-cache', 'status', '--workspace', workspace, '--json'], env)
+  expect(status.rc, status.err).toBe(0)
+  expect(JSON.parse(status.out)).toMatchObject({ revision: 0, enabled: false })
 })

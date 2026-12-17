@@ -389,7 +389,6 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       workspace: folder,
       desktopHome: app.getPath('userData'),
       expectedDirectoryId: directoryId,
-      ...(portable && { runtime: path.join(process.resourcesPath, 'gateway') }),
       session: initial ? values.session : undefined,
       profile: initial ? values['ih-profile'] : undefined,
       verifyNode: values['verify-node'] ?? (process.env.IH_NEO_VERIFY_NODE || undefined),
