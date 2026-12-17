@@ -183,6 +183,7 @@ export {
   responsesEndpointFingerprint,
 } from "./routes.ts"
 export {
+  assertNativeRequestIngress,
   assertNativeProducerWitnesses,
   validNativeProducerWitness,
 } from "./native-witness.ts"

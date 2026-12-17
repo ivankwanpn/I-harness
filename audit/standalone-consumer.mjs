@@ -25,6 +25,7 @@ const readOnly = [
   'media',
   'model-catalog',
   'model-anthropic',
+  'model-gemini',
   'model-openai-compatible',
   'model-wire',
   'model-usage',
@@ -1382,6 +1383,202 @@ switch (name) {
       redactedFailure: true,
       adaptiveThinking: true,
       cacheMarker: true,
+    }
+    break
+  }
+  case 'model-gemini': {
+    const frames = [
+      {
+        candidates: [
+          {
+            index: 0,
+            content: {
+              parts: [
+                {
+                  text: 'audit thought',
+                  thought: true,
+                  thoughtSignature: 'audit-thought-sig',
+                },
+              ],
+            },
+          },
+        ],
+      },
+      { candidates: [{ index: 0, content: { parts: [{ text: 'audit answer' }] } }] },
+      {
+        candidates: [
+          {
+            index: 0,
+            content: {
+              parts: [
+                {
+                  functionCall: { id: 'audit_call', name: 'read', args: { path: 'a' } },
+                  thoughtSignature: 'audit-call-sig',
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        candidates: [{ index: 0, finishReason: 'STOP' }],
+        usageMetadata: {
+          promptTokenCount: 7,
+          cachedContentTokenCount: 2,
+          candidatesTokenCount: 4,
+          thoughtsTokenCount: 1,
+          totalTokenCount: 12,
+        },
+      },
+    ]
+    const sse = frames.map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n').join('')
+    const calls = []
+    const injectedFetch = async (url, init) => {
+      calls.push({
+        url: String(url),
+        method: init.method,
+        redirect: init.redirect,
+        headers: { ...init.headers },
+        body: JSON.parse(init.body),
+        serialized: init.body,
+      })
+      return new Response(sse, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+    const client = api.createGeminiClient({
+      apiKey: 'sk-gemini-synthetic-audit',
+      baseUrl: 'https://audit.example.test',
+      model: 'gemini-3.8-flash',
+      providerId: 'audit',
+      inputModalities: ['text', 'image'],
+      headers: { 'X-Audit': 'yes', 'x-goog-api-key': 'must-not-win' },
+      options: {
+        generationConfig: { temperature: 0.2 },
+        cachedContent: 'projects/audit/locations/global/cachedContents/c1',
+      },
+      promptCache: { mode: 'off' },
+      fetch: injectedFetch,
+    })
+    const request = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ name: 'read', description: 'Read', inputSchema: { type: 'object' } }],
+      systemPrompt: 'system',
+      reasoningEffort: 'high',
+      maxOutputTokens: 40,
+      signal,
+    }
+    const prepared = await client.prepare(request)
+    assert.equal(calls.length, 0)
+    assert.equal(prepared.validation.status, 'partial')
+    assert(prepared.validation.gaps.includes('limit-unverified'))
+    assert.equal(prepared.validation.coverage, 'final-protocol')
+    assert.equal(prepared.validation.native, 'absent')
+    assert.equal(prepared.measurement.input.coverage, 'complete')
+    assert.equal(prepared.measurement.output.effectiveCap, 40)
+    assert.deepEqual(prepared.textOutput, { status: 'allowed', reason: 'ordinary-text' })
+    const events = []
+    for await (const event of prepared.stream()) events.push(event)
+    assert.deepEqual(events.map((event) => event.type), [
+      'reasoning',
+      'text/chunk',
+      'usage',
+      'tool_call',
+      'end',
+    ])
+    assert.equal(events[0].text, 'audit thought')
+    assert.equal(events[1].text, 'audit answer')
+    assert.deepEqual(events[2].usage, {
+      inputTokens: 7,
+      inputTokenSemantics: 'includes-cache',
+      cacheReadTokens: 2,
+      outputTokens: 5,
+    })
+    assert.deepEqual(events[3].call, {
+      id: 'audit_call',
+      name: 'read',
+      args: { path: 'a' },
+    })
+    assert.equal(events[4].providerContinuation.kind, 'gemini')
+    assert.deepEqual(events[4].providerContinuation.callSignatures, ['audit-call-sig'])
+    assert.deepEqual(events[4].providerContinuation.thoughtParts, [
+      { text: 'audit thought', thoughtSignature: 'audit-thought-sig' },
+    ])
+    assert.equal(events[4].providerContinuation.callBindings[0].id, 'audit_call')
+    assert.equal(calls.length, 1)
+    assert.equal(
+      calls[0].url,
+      'https://audit.example.test/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse',
+    )
+    assert.equal(calls[0].method, 'POST')
+    assert.equal(calls[0].redirect, 'error')
+    assert.equal(calls[0].headers['x-goog-api-key'], 'sk-gemini-synthetic-audit')
+    assert.equal(calls[0].headers['Content-Type'], 'application/json')
+    assert.equal(calls[0].headers['x-audit'], 'yes')
+    assert.equal(calls[0].headers['X-Audit'], undefined)
+    assert.deepEqual(calls[0].body.contents[0], {
+      role: 'user',
+      parts: [{ text: 'hello' }],
+    })
+    assert.deepEqual(calls[0].body.generationConfig, {
+      temperature: 0.2,
+      thinkingConfig: { thinkingLevel: 'high', includeThoughts: true },
+      maxOutputTokens: 40,
+    })
+    assert.equal(calls[0].body.cachedContent, undefined)
+    assert.equal(prepared.measurement.packet.bodyBytes, Buffer.byteLength(calls[0].serialized))
+    assert.equal(prepared.measurement.payloadIdentity.kind, 'http-json-body')
+    assert.equal(prepared.measurement.payloadIdentity.id.length, 64)
+    const failing = api.createGeminiClient({
+      apiKey: 'sk-gemini-synthetic-audit',
+      baseUrl: 'https://audit.example.test',
+      model: 'gemini-2.5-flash',
+      fetch: async () =>
+        Response.json(
+          {
+            error: {
+              code: 401,
+              status: 'UNAUTHENTICATED',
+              message: 'audit body leaks sk-gemini-synthetic-audit',
+            },
+          },
+          { status: 401 },
+        ),
+    })
+    const failures = []
+    for await (const event of failing.stream({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      systemPrompt: '',
+    }))
+      failures.push(event)
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].type, 'error')
+    assert.equal(failures[0].error.code, 'AUTH')
+    assert.equal(failures[0].error.httpStatus, 401)
+    assert.equal(JSON.stringify(failures[0].error).includes('sk-gemini-synthetic-audit'), false)
+    assert.equal(
+      errorName(() =>
+        api.createGeminiClient({ apiKey: 'sk-gemini-synthetic-audit', model: 'gemini-2.5-flash' }),
+      ),
+      'TypeError',
+    )
+    assert.deepEqual(api.parseSSE('data: [DONE]\n\n'), [{ type: '[DONE]' }])
+    assert.deepEqual(api.translateReasoning('gemini-2.5-flash', 'low'), {
+      thinkingConfig: { thinkingBudget: 4096 },
+    })
+    assert.equal(
+      api.geminiModelsURL('https://audit.example.test/v1beta'),
+      'https://audit.example.test/v1beta/models',
+    )
+    checks = {
+      preparedEvidence: true,
+      injectedFetchOnly: true,
+      streamedThinkingTextToolsUsage: true,
+      redactedFailure: true,
+      thinkingTranslation: true,
+      signatureContinuation: true,
     }
     break
   }

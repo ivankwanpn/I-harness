@@ -1380,6 +1380,70 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'model-gemini',
+    `
+    const config: api.GeminiConfig = {
+      apiKey: 'sk-gemini-synthetic',
+      baseUrl: 'https://gateway.example.test',
+      model: 'gemini-3.8-flash',
+      providerId: 'route',
+      inputModalities: ['text', 'image'],
+      promptCache: { mode: 'off' },
+      headers: { 'x-gateway-feature': 'one' },
+      fetch: async (_input, _init) =>
+        new Response('data: {"candidates":[{"index":0,"finishReason":"STOP"}]}\\n\\n'),
+    }
+    const client = api.createGeminiClient(config)
+    const request = {
+      messages: [{ role: 'user' as const, content: 'hello' }],
+      tools: [],
+      systemPrompt: 'You are concise.',
+      reasoningEffort: 'high' as const,
+      maxOutputTokens: 256,
+      signal: new AbortController().signal,
+    }
+    const prepared = await client.prepare!(request)
+    const runtimeLoose = { model: 'gemini-3.8-flash', messages: [] as unknown[], requestScope: { opaque: true } }
+    const loosePrepared = await client.prepare!(runtimeLoose)
+    const looseEvents: AsyncIterable<unknown> = client.stream(runtimeLoose)
+    const facts: unknown = prepared.measurement
+    const validation: unknown = prepared.validation
+    const capped = prepared.withOutputCap(128)
+    const streamed: AsyncIterable<{ type: string }> = client.stream(request)
+    for await (const event of client.stream(request)) {
+      if (event.type === 'text/chunk') {
+        const text: string = event.text
+        void text
+      }
+      if (event.type === 'reasoning') {
+        const text: string = event.text
+        void text
+      }
+      if (event.type === 'tool_call') {
+        const call: { id?: string; name: string; args: unknown } = event.call
+        void call
+      }
+    }
+    const continuation = {
+      kind: 'gemini' as const,
+      model: 'gemini-3.8-flash',
+      providerId: 'route',
+      callSignatures: ['sig'],
+      partOrder: [{ kind: 'tool' as const, index: 0 }],
+    }
+    const translated: ReturnType<typeof api.translateReasoning> = api.translateReasoning('gemini-3.8-flash', 'high')
+    const frames: Record<string, unknown>[] = api.parseSSE('data: [DONE]\\n\\n')
+    const url: string = api.geminiModelsURL('https://gateway.example.test/v1beta')
+    // @ts-expect-error Input modalities are closed to text and image.
+    const badModality: api.GeminiConfig['inputModalities'] = ['audio']
+    // @ts-expect-error Prompt cache retention is a closed TTL union.
+    const badRetention: api.GeminiConfig['promptCache'] = { mode: 'automatic', retention: '24h' }
+    // @ts-expect-error The injected transport must be a callable fetch-shaped function.
+    const badFetch: api.GeminiConfig = { ...config, fetch: 'fetch' }
+    void [facts, validation, capped, streamed, loosePrepared, looseEvents, continuation, translated, frames, url, badModality, badRetention, badFetch]
+  `,
+  ],
+  [
     'history-context',
     `
     declare const scope: api.RecordedOutputScope

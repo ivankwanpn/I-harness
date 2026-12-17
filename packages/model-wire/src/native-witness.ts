@@ -5,6 +5,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === "object" && !Array.isArray(value)
 const digest = (value: unknown): boolean =>
   typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+type NativeRoute = "anthropic-messages" | "gemini" | "bedrock"
 
 function closed(
   value: Record<string, unknown>,
@@ -123,7 +124,7 @@ function checkWitness(
  */
 export function assertNativeProducerWitnesses(
   messages: readonly LLMMessage[],
-  route: "anthropic-messages" | "gemini" | "bedrock",
+  route: NativeRoute,
 ): void {
   const kind = route === "anthropic-messages" ? "anthropic" : route
   for (const message of messages) {
@@ -131,10 +132,127 @@ export function assertNativeProducerWitnesses(
     const continuation = message.providerContinuation as ProviderContinuation | undefined
     if (continuation?.kind !== kind) continue
     if (validNativeProducerWitness(continuation, message.content)) continue
-    const check = validationCollector(route)
-    check.issue("native-replay", "native", "native-replay")
-    check.native("incompatible")
-    const rejected = check.finish()
-    if (rejected.kind === "rejected") throw finalValidationError(rejected.reason, rejected.report)
+    throwNativeReplay(route)
   }
+}
+
+function throwNativeReplay(route: NativeRoute): never {
+  const check = validationCollector(route)
+  check.issue("native-replay", "native", "native-replay")
+  check.native("incompatible")
+  const rejected = check.finish()
+  if (rejected.kind === "rejected")
+    throw finalValidationError(rejected.reason, rejected.report)
+  throw new Error("Unable to reject invalid native ingress")
+}
+
+type RawCarrier =
+  | { status: "absent" }
+  | { status: "data"; value: unknown }
+  | { status: "unsafe" }
+
+/**
+ * Read one native carrier without invoking any getter. Normal plain objects
+ * and arrays expose own enumerable data properties; accessors, inherited
+ * carriers and non-enumerable metadata fail closed before snapshotting.
+ */
+function inspectRawCarrier(container: object, key: string): RawCarrier {
+  let current: object | null = container
+  let inherited = false
+  try {
+    while (current !== null) {
+      const descriptor = Object.getOwnPropertyDescriptor(current, key)
+      if (descriptor) {
+        if (
+          inherited ||
+          descriptor.enumerable !== true ||
+          !Object.hasOwn(descriptor, "value")
+        )
+          return { status: "unsafe" }
+        return { status: "data", value: descriptor.value }
+      }
+      current = Object.getPrototypeOf(current)
+      inherited = true
+    }
+  } catch {
+    return { status: "unsafe" }
+  }
+  return { status: "absent" }
+}
+
+function inspectContinuationCarriers(continuation: object, route: NativeRoute): void {
+  if (
+    inspectRawCarrier(continuation, "kind").status === "unsafe" ||
+    inspectRawCarrier(continuation, "producerWitness").status === "unsafe"
+  )
+    throwNativeReplay(route)
+}
+
+/**
+ * Raw-descriptor native ingress for request objects, arrays, messages and
+ * continuations. It never reads an accessor or inherited carrier while
+ * inspecting, then delegates safe data-only witnesses to the route metadata
+ * validator. This closes stateful getter disagreement between ingress checks
+ * and later snapshot/lowering passes.
+ */
+export function assertNativeRequestIngress(
+  request: unknown,
+  route: NativeRoute,
+): void {
+  if (!request || typeof request !== "object" || Array.isArray(request)) return
+  const messagesCarrier = inspectRawCarrier(request, "messages")
+  if (messagesCarrier.status === "unsafe") throwNativeReplay(route)
+  if (messagesCarrier.status !== "data" || !Array.isArray(messagesCarrier.value))
+    return
+  const messages = messagesCarrier.value
+  let lengthDescriptor: PropertyDescriptor | undefined
+  try {
+    lengthDescriptor = Object.getOwnPropertyDescriptor(messages, "length")
+  } catch {
+    throwNativeReplay(route)
+  }
+  if (
+    !lengthDescriptor ||
+    !Object.hasOwn(lengthDescriptor, "value") ||
+    !Number.isSafeInteger(lengthDescriptor.value) ||
+    lengthDescriptor.value < 0
+  )
+    throwNativeReplay(route)
+  const safeMessages: LLMMessage[] = []
+  for (let index = 0; index < lengthDescriptor.value; index++) {
+    let element: PropertyDescriptor | undefined
+    try {
+      element = Object.getOwnPropertyDescriptor(messages, String(index))
+    } catch {
+      throwNativeReplay(route)
+    }
+    if (!element || element.enumerable !== true || !Object.hasOwn(element, "value"))
+      throwNativeReplay(route)
+    const message = element.value
+    if (!message || (typeof message !== "object" && typeof message !== "function")) continue
+    const role = inspectRawCarrier(message, "role")
+    const content = inspectRawCarrier(message, "content")
+    const providerContinuation = inspectRawCarrier(message, "providerContinuation")
+    if (
+      role.status === "unsafe" ||
+      content.status === "unsafe" ||
+      providerContinuation.status === "unsafe"
+    )
+      throwNativeReplay(route)
+    if (
+      providerContinuation.status === "data" &&
+      providerContinuation.value !== null &&
+      (typeof providerContinuation.value === "object" ||
+        typeof providerContinuation.value === "function")
+    )
+      inspectContinuationCarriers(providerContinuation.value as object, route)
+    safeMessages.push({
+      role: role.status === "data" ? role.value : undefined,
+      content: content.status === "data" ? content.value : undefined,
+      ...(providerContinuation.status === "data"
+        ? { providerContinuation: providerContinuation.value }
+        : {}),
+    } as LLMMessage)
+  }
+  assertNativeProducerWitnesses(safeMessages, route)
 }

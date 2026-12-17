@@ -269,6 +269,119 @@ describe("native witness ingress through wrappers", () => {
   })
 })
 
+describe("stateful native carrier getters", () => {
+  const baseContinuation = () => ({
+    kind: "anthropic",
+    model: "claude-sonnet-4-6",
+    providerId: "route",
+  })
+  const expectedFailure = {
+    code: "INVALID_ARGUMENT",
+    legacyErrorEvent: true,
+    message: "Model request rejected locally: native-replay",
+    modelFailure: {
+      code: "INVALID_ARGUMENT",
+      reason: "native-replay",
+      validation: {
+        route: "anthropic-messages",
+        contract: "anthropic-v1",
+        status: "invalid",
+        native: "incompatible",
+        issues: [{ rule: "native-replay", site: "native" }],
+      },
+    },
+  }
+  const maliciousContinuation = () => {
+    const continuation = baseContinuation()
+    Object.defineProperty(continuation, "producerWitness", {
+      value: witness(),
+      enumerable: false,
+      configurable: true,
+    })
+    return continuation
+  }
+  const assistantWithContinuation = (continuation) => ({
+    role: "assistant",
+    content: "history",
+    thinkingBlocks: [{ type: "redacted_thinking", data: "opaque" }],
+    providerContinuation: continuation,
+  })
+
+  it("rejects stateful providerContinuation and messages getters without invoking them across raw, guarded and retrying clients", async () => {
+    const clients = makeClients()
+    for (const [name, wrapped] of wrappers(clients)) {
+      clients.fetchCalls.length = 0
+      const providerMessage = {
+        role: "assistant",
+        content: "history",
+        thinkingBlocks: [{ type: "redacted_thinking", data: "opaque" }],
+      }
+      let providerReads = 0
+      Object.defineProperty(providerMessage, "providerContinuation", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          providerReads++
+          return providerReads === 1 ? baseContinuation() : maliciousContinuation()
+        },
+      })
+      const providerRequest = {
+        systemPrompt: "S",
+        tools: [],
+        messages: [{ role: "user", content: "q" }, providerMessage],
+      }
+      const providerFailure = await wrapped.prepare(providerRequest).then(
+        () => null,
+        (error) => error,
+      )
+      expect(providerFailure, `${name}/providerContinuation prepare`).toMatchObject(
+        expectedFailure,
+      )
+      expect(providerReads, `${name}/providerContinuation reads`).toBe(0)
+      expect(clients.fetchCalls, `${name}/providerContinuation fetch`).toHaveLength(0)
+      const providerEvents = await Array.fromAsync(wrapped.stream(providerRequest))
+      expect(providerEvents, `${name}/providerContinuation stream`).toHaveLength(1)
+      expect(providerEvents[0], `${name}/providerContinuation stream`).toMatchObject({
+        type: "error",
+        error: expectedFailure,
+      })
+      expect(providerReads, `${name}/providerContinuation stream reads`).toBe(0)
+      expect(clients.fetchCalls, `${name}/providerContinuation stream fetch`).toHaveLength(0)
+
+      let messagesReads = 0
+      const messagesRequest = { systemPrompt: "S", tools: [] }
+      Object.defineProperty(messagesRequest, "messages", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          messagesReads++
+          return messagesReads === 1
+            ? [{ role: "user", content: "q" }]
+            : [
+                { role: "user", content: "q" },
+                assistantWithContinuation(maliciousContinuation()),
+              ]
+        },
+      })
+      const messagesFailure = await wrapped.prepare(messagesRequest).then(
+        () => null,
+        (error) => error,
+      )
+      expect(messagesFailure, `${name}/messages prepare`).toMatchObject(expectedFailure)
+      expect(messagesReads, `${name}/messages reads`).toBe(0)
+      expect(clients.fetchCalls, `${name}/messages fetch`).toHaveLength(0)
+      const messagesEvents = await Array.fromAsync(wrapped.stream(messagesRequest))
+      expect(messagesEvents, `${name}/messages stream`).toHaveLength(1)
+      expect(messagesEvents[0], `${name}/messages stream`).toMatchObject({
+        type: "error",
+        error: expectedFailure,
+      })
+      expect(messagesReads, `${name}/messages stream reads`).toBe(0)
+      expect(clients.fetchCalls, `${name}/messages stream fetch`).toHaveLength(0)
+    }
+  })
+})
+
 describe("image validation abort boundary", () => {
   it("normalizes active uncached image abort reasons through raw, guarded and retrying prepares", async () => {
     const clients = makeClients()

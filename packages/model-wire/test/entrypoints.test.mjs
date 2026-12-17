@@ -67,6 +67,7 @@ it("exposes the built dist entry with declarations, public behavior and no legac
     "describeChatStreamError",
     "projectImagesForProvider",
     "decodeModelSse",
+    "assertNativeRequestIngress",
     "assertNativeProducerWitnesses",
     "validNativeProducerWitness",
     "officialXaiRoute",

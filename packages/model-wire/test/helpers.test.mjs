@@ -229,6 +229,425 @@ describe("native producer witness contracts", () => {
   })
 })
 
+describe("raw native request ingress gate", () => {
+  const routes = ["anthropic-messages", "gemini", "bedrock"]
+
+  function expectNativeReplayFailure(action, route) {
+    let failure
+    try {
+      action()
+    } catch (error) {
+      failure = error
+    }
+    expect(failure).toMatchObject({
+      code: "INVALID_ARGUMENT",
+      legacyErrorEvent: true,
+      message: "Model request rejected locally: native-replay",
+      modelFailure: {
+        code: "INVALID_ARGUMENT",
+        reason: "native-replay",
+        validation: {
+          route,
+          status: "invalid",
+          native: "incompatible",
+          issues: [{ rule: "native-replay", site: "native" }],
+        },
+      },
+    })
+    return failure
+  }
+
+  it("accepts plain or frozen requests and preserves route-specific witness semantics", () => {
+    for (const route of routes) {
+      expect(() => api.assertNativeRequestIngress({}, route)).not.toThrow()
+      expect(() => api.assertNativeRequestIngress(null, route)).not.toThrow()
+      expect(() =>
+        api.assertNativeRequestIngress(
+          {
+            messages: [
+              { role: "user", content: "hi" },
+              { role: "assistant", content: "answer" },
+            ],
+          },
+          route,
+        ),
+      ).not.toThrow()
+    }
+    const frozenRequest = Object.freeze({
+      messages: Object.freeze([
+        Object.freeze({ role: "user", content: "hi" }),
+        Object.freeze({
+          role: "assistant",
+          content: "history",
+          providerContinuation: Object.freeze({
+            kind: "anthropic",
+            producerWitness: Object.freeze(anthropicWitness()),
+          }),
+        }),
+      ]),
+    })
+    expect(() =>
+      api.assertNativeRequestIngress(frozenRequest, "anthropic-messages"),
+    ).not.toThrow()
+    expect(() => api.assertNativeRequestIngress(frozenRequest, "gemini")).not.toThrow()
+
+    const geminiContinuation = Object.freeze({
+      kind: "gemini",
+      model: "gemini-3.8-flash",
+      providerId: "route",
+      callSignatures: [],
+      textSignature: "sig-valid",
+    })
+    const geminiRequest = {
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: "history",
+          providerContinuation: geminiContinuation,
+        },
+      ],
+    }
+    expect(() =>
+      api.assertNativeRequestIngress(geminiRequest, "gemini"),
+    ).not.toThrow()
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          {
+            messages: [
+              { role: "user", content: "hi" },
+              {
+                role: "assistant",
+                content: "history",
+                providerContinuation: {
+                  kind: "gemini",
+                  callSignatures: [],
+                  producerWitness: anthropicWitness(),
+                },
+              },
+            ],
+          },
+          "gemini",
+        ),
+      "gemini",
+    )
+    expect(() =>
+      api.assertNativeRequestIngress(
+        {
+          messages: [
+            {
+              role: "assistant",
+              content: "history",
+              providerContinuation: {
+                kind: "openai-compatible",
+                reasoningContent: "other protocol remains untouched",
+              },
+            },
+          ],
+        },
+        "gemini",
+      ),
+    ).not.toThrow()
+
+    const unrelatedGetterRequest = {
+      messages: [],
+      systemPrompt: "s",
+    }
+    const unrelatedMessage = { role: "user", content: "hi" }
+    Object.defineProperty(unrelatedMessage, "unrelated", {
+      enumerable: true,
+      get() {
+        throw new Error("unrelated getter must not be read")
+      },
+    })
+    unrelatedGetterRequest.messages = [unrelatedMessage]
+    Object.defineProperty(unrelatedGetterRequest, "unrelatedRequestField", {
+      enumerable: true,
+      get() {
+        throw new Error("unrelated request getter must not be read")
+      },
+    })
+    expect(() =>
+      api.assertNativeRequestIngress(unrelatedGetterRequest, "gemini"),
+    ).not.toThrow()
+  })
+
+  it("rejects stateful getters on request, array, message and continuation carriers without invoking them", () => {
+    let reads = 0
+    const requestGetter = { systemPrompt: "S", tools: [] }
+    Object.defineProperty(requestGetter, "messages", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reads++
+        return reads === 1
+          ? [{ role: "user", content: "q" }]
+          : [
+              {
+                role: "assistant",
+                content: "history",
+                providerContinuation: {
+                  kind: "gemini",
+                  callSignatures: [],
+                  textSignature: "sig-late",
+                },
+              },
+            ]
+      },
+    })
+    expectNativeReplayFailure(
+      () => api.assertNativeRequestIngress(requestGetter, "gemini"),
+      "gemini",
+    )
+    expect(reads).toBe(0)
+
+    let elementReads = 0
+    const messageGetterArray = []
+    Object.defineProperty(messageGetterArray, "0", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        elementReads++
+        return elementReads === 1
+          ? { role: "user", content: "q" }
+          : {
+              role: "assistant",
+              content: "history",
+              providerContinuation: {
+                kind: "gemini",
+                callSignatures: [],
+                textSignature: "sig-late",
+              },
+            }
+      },
+    })
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          { messages: messageGetterArray },
+          "gemini",
+        ),
+      "gemini",
+    )
+    expect(elementReads).toBe(0)
+
+    for (const [field, makeMessage] of [
+      [
+        "role",
+        () => {
+          let getterReads = 0
+          const message = { content: "history" }
+          Object.defineProperty(message, "role", {
+            enumerable: true,
+            configurable: true,
+            get() {
+              getterReads++
+              return getterReads === 1 ? "user" : "assistant"
+            },
+          })
+          return { message, calls: () => getterReads }
+        },
+      ],
+      [
+        "content",
+        () => {
+          let getterReads = 0
+          const message = { role: "assistant" }
+          Object.defineProperty(message, "content", {
+            enumerable: true,
+            configurable: true,
+            get() {
+              getterReads++
+              return getterReads === 1 ? "benign" : "history"
+            },
+          })
+          return { message, calls: () => getterReads }
+        },
+      ],
+      [
+        "providerContinuation",
+        () => {
+          let getterReads = 0
+          const message = { role: "assistant", content: "history" }
+          Object.defineProperty(message, "providerContinuation", {
+            enumerable: true,
+            configurable: true,
+            get() {
+              getterReads++
+              return getterReads === 1
+                ? { kind: "gemini", callSignatures: [] }
+                : {
+                    kind: "gemini",
+                    callSignatures: [],
+                    textSignature: "sig-late",
+                  }
+            },
+          })
+          return { message, calls: () => getterReads }
+        },
+      ],
+    ]) {
+      const stateful = makeMessage()
+      expectNativeReplayFailure(
+        () =>
+          api.assertNativeRequestIngress(
+            { messages: [{ role: "user", content: "q" }, stateful.message] },
+            "gemini",
+          ),
+        "gemini",
+      )
+      expect(stateful.calls(), field).toBe(0)
+    }
+
+    let kindReads = 0
+    const kindGetter = {}
+    Object.defineProperty(kindGetter, "kind", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        kindReads++
+        return kindReads === 1 ? "user" : "gemini"
+      },
+    })
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          {
+            messages: [
+              {
+                role: "assistant",
+                content: "history",
+                providerContinuation: kindGetter,
+              },
+            ],
+          },
+          "gemini",
+        ),
+      "gemini",
+    )
+    expect(kindReads).toBe(0)
+
+    let witnessReads = 0
+    const witnessGetter = { kind: "anthropic" }
+    Object.defineProperty(witnessGetter, "producerWitness", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        witnessReads++
+        return witnessReads === 1 ? undefined : anthropicWitness()
+      },
+    })
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          {
+            messages: [
+              {
+                role: "assistant",
+                content: "history",
+                providerContinuation: witnessGetter,
+              },
+            ],
+          },
+          "anthropic-messages",
+        ),
+      "anthropic-messages",
+    )
+    expect(witnessReads).toBe(0)
+  })
+
+  it("rejects inherited and non-enumerable carriers and sparse message arrays fail closed", () => {
+    const inheritedRequest = Object.create({
+      messages: [{ role: "user", content: "q" }],
+    })
+    expectNativeReplayFailure(
+      () => api.assertNativeRequestIngress(inheritedRequest, "gemini"),
+      "gemini",
+    )
+    const nonEnumerableRequest = {}
+    Object.defineProperty(nonEnumerableRequest, "messages", {
+      value: [{ role: "user", content: "q" }],
+      enumerable: false,
+    })
+    expectNativeReplayFailure(
+      () => api.assertNativeRequestIngress(nonEnumerableRequest, "gemini"),
+      "gemini",
+    )
+    const inheritedRole = Object.assign(Object.create({ role: "assistant" }), {
+      content: "history",
+    })
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          { messages: [inheritedRole] },
+          "gemini",
+        ),
+      "gemini",
+    )
+    const nonEnumerableProvider = { role: "assistant", content: "history" }
+    Object.defineProperty(nonEnumerableProvider, "providerContinuation", {
+      value: { kind: "gemini", callSignatures: [] },
+      enumerable: false,
+    })
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          { messages: [nonEnumerableProvider] },
+          "gemini",
+        ),
+      "gemini",
+    )
+    const inheritedKind = Object.assign(Object.create({ kind: "anthropic" }), {
+      producerWitness: anthropicWitness(),
+    })
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          {
+            messages: [
+              {
+                role: "assistant",
+                content: "history",
+                providerContinuation: inheritedKind,
+              },
+            ],
+          },
+          "anthropic-messages",
+        ),
+      "anthropic-messages",
+    )
+    const nonEnumerableWitness = { kind: "anthropic" }
+    Object.defineProperty(nonEnumerableWitness, "producerWitness", {
+      value: anthropicWitness(),
+      enumerable: false,
+    })
+    expectNativeReplayFailure(
+      () =>
+        api.assertNativeRequestIngress(
+          {
+            messages: [
+              {
+                role: "assistant",
+                content: "history",
+                providerContinuation: nonEnumerableWitness,
+              },
+            ],
+          },
+          "anthropic-messages",
+        ),
+      "anthropic-messages",
+    )
+    const sparse = []
+    sparse.length = 2
+    sparse[1] = { role: "user", content: "q" }
+    expectNativeReplayFailure(
+      () => api.assertNativeRequestIngress({ messages: sparse }, "gemini"),
+      "gemini",
+    )
+  })
+})
+
 describe("client ingress validation hook", () => {
   it("invokes validateBeforeSnapshot on the original request and forwards it through waiting and retry wrappers", async () => {
     const hookSeen = []

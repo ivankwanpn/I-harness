@@ -1,6 +1,6 @@
 import { observeTextOutput } from './request/text-output.ts'
 import {
-  assertNativeProducerWitnesses,
+  assertNativeRequestIngress,
   createPreparedHttpPayload,
   invalidPreparedRequest,
   normalizeModelRequest,
@@ -9,7 +9,6 @@ import {
   reportStreamActivity,
   snapshotModelData,
   throwIfAborted,
-  type LLMMessage,
   type ModelClient,
 } from "@ih-neo/model-wire"
 import type { AnthropicConfig } from "./types.ts"
@@ -40,13 +39,7 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
   const validateNativeIngress = (
     originalRequest: Parameters<NonNullable<ModelClient["prepare"]>>[0],
   ): void => {
-    const sourceMessages =
-      originalRequest && typeof originalRequest === "object" && !Array.isArray(originalRequest)
-        ? (originalRequest as { messages?: unknown }).messages
-        : undefined
-    if (sourceMessages !== undefined && !Array.isArray(sourceMessages))
-      normalizeModelRequest(originalRequest)
-    assertNativeProducerWitnesses((sourceMessages ?? []) as LLMMessage[], 'anthropic-messages')
+    assertNativeRequestIngress(originalRequest, 'anthropic-messages')
   }
   const client = preparedModelClient(async originalRequest => {
     validateNativeIngress(originalRequest)

@@ -37,6 +37,7 @@
     "@ih-neo/model-wire": "workspace:*",
     "@ih-neo/model-openai-compatible": "workspace:*",
     "@ih-neo/model-anthropic": "workspace:*",
+    "@ih-neo/model-gemini": "workspace:*",
     "@ih-neo/session-commit-log": "workspace:*",
     "@ih-neo/workspace-tools": "workspace:*",
     "@types/node": "24.13.3",
