@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { modelDirectory, openLocalSettings, withResource } from '@ih-neo/local-session'
+import { ProviderConfigStore, resolveSettingsPath } from '@ih-neo/provider-config'
 import { providerSettings } from '../src/provider-settings.mjs'
 
 const credentialOverride = vi.hoisted(() => ({ createCredentialStore: undefined }))
@@ -56,12 +57,9 @@ async function fixture(providers = {}, keys = refs) {
   process.env = { IH_CONFIG_DIR: config, HOME: home, USERPROFILE: home }
   vi.stubGlobal('fetch', fetch)
   local = await openLocalSettings({ home, runtime })
-  const { resolveSettingsPath, SettingsStore } = await local.load('settings')
   expect(resolveSettingsPath()).toBe(settingsPath)
-  const store = new SettingsStore({ path: settingsPath })
-  await store.set({
-    llm: { providers: { [id]: route, peer, ...providers }, defaultModel: { provider: 'peer', model } },
-  })
+  const store = new ProviderConfigStore({ path: settingsPath })
+  await store.setLlm({ providers: { [id]: route, peer, ...providers }, defaultModel: { provider: 'peer', model } })
   await writeFile(credentialsPath, JSON.stringify({ refs: keys }))
   const readKeys = async () => JSON.parse(await readFile(credentialsPath, 'utf8')).refs
   const files = () => Promise.all([readFile(settingsPath, 'utf8'), readFile(credentialsPath, 'utf8')])
@@ -138,7 +136,7 @@ it('rejects invalid IDs and stale or missing revisions, then accepts the current
 it('clears the matching video route and keeps a custom key reference outside the connection', async () => {
   const { api, store, readKeys } = await fixture({ [id]: { ...route, apiKeyEnv: 'FIXTURE_UNRELATED_KEY' } })
   const { llm } = await store.load()
-  await store.set({ llm: { ...llm, videoAudio: { provider: id, model } } })
+  await store.setLlm({ ...llm, videoAudio: { provider: id, model } })
   const current = row(await api.list())
   expect(current.removal).toBe('connection')
   await api.change(remove(current))
@@ -151,7 +149,7 @@ it('expires confirmation when a non-displayed provider setting changes', async (
   const original = row(await api.list())
   const { llm } = await store.load()
   llm.providers[id].promptCache = { mode: 'automatic', retention: '5m' }
-  await store.set({ llm })
+  await store.setLlm(llm)
   await rejectUnchanged(remove(original), 'PROVIDER_CHANGED')
 })
 
@@ -169,7 +167,7 @@ it.each([false, true])(
       if (concurrent) {
         const { llm } = await store.load()
         llm.providers.peer.displayName = 'Newer write'
-        await store.set({ llm })
+        await store.setLlm(llm)
       }
       throw Error('Simulated read-only credentials file')
     })
@@ -179,7 +177,7 @@ it.each([false, true])(
       return { unset }
     }
     const blocked = providerSettings(async (name) => {
-      if (name === 'credentials' || name === 'coding-plans')
+      if (name === 'settings' || name === 'credentials' || name === 'coding-plans')
         throw Error('Legacy runtime entry must not be requested: ' + name)
       return load(name)
     })

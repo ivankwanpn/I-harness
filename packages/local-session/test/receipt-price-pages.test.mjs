@@ -164,10 +164,10 @@ it('takes the billing hint from the selected runtime capability and never sends 
     contextMetadata: { identityCoverage: 'complete', bindingConfigFingerprint: sha('route') },
   }
   const runtime = { resolveModel: async () => ({ status: 'ready', binding: bound }) }
-  const load = async (name) =>
-    name === 'settings'
-      ? { resolveSettingsPath: () => '/synthetic/settings.json' }
-      : { createFileProviderRuntime: () => runtime }
+  const load = async (name) => {
+    if (name !== 'provider-runtime/file') throw new Error('Unexpected runtime entry: ' + name)
+    return { createFileProviderRuntime: () => runtime }
+  }
   const client = await selectModel(load, { profile, model })
   expect(client.billingKind).toBe('subscription')
   expect(client.binding.billingKind).toBeUndefined()

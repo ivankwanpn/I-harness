@@ -28,8 +28,6 @@ async function fixture() {
   const fromNative = createRequire(path.join(native, 'cli', 'package.json'))
   const runtime = {
     async load(entry) {
-      if (entry === 'settings')
-        return { resolveSettingsPath: () => path.join(root, 'synthetic-settings.json') }
       if (entry === 'provider-runtime/file')
         return {
           createFileProviderRuntime: () => ({

@@ -53,7 +53,6 @@ async function startSummary() {
   }
   const runtime = {
     load(name) {
-      if (name === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
       if (name === 'provider-runtime/file')
         return {
           createFileProviderRuntime: () => ({ resolveModel: () => ({ status: 'ready', binding }) }),

@@ -115,9 +115,7 @@ it('waits for a pending login and checks its current state even after leaving th
     expect(options?.directory).toBe(path.join(config, 'coding-plans', 'openai-codex'))
     return manager
   })
-  const services = {
-    settings: { resolveSettingsPath: () => path.join(config, 'settings.json') },
-  }
+  const services = {}
   const runtime = {
     load: vi.fn((id) => {
       if (!Object.hasOwn(services, id)) throw Error('Unexpected runtime dependency: ' + id)
@@ -155,7 +153,6 @@ it('discovers models offline and drains an accepted plan change before releasing
     return manager
   })
   const services = {
-    settings: { resolveSettingsPath: () => path.join(config, 'settings.json') },
     'provider-runtime/file': { createFileProviderRuntime: () => ({ directory: async () => [row] }) },
   }
   const runtime = {

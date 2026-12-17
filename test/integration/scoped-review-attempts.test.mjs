@@ -38,7 +38,6 @@ async function fixture() {
     const runtime = {
       load(entry) {
         if (!stream) return
-        if (entry === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
         if (entry === 'provider-runtime/file') {
           const binding = {
             providerId: selection.profile,

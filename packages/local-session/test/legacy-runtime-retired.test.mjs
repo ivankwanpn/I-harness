@@ -14,7 +14,7 @@ import { videoTransport } from '../src/video-model.mjs'
 import { webCredentials } from '../src/web-credentials.mjs'
 import { openRuntime } from '../src/runtime-modules.mjs'
 
-const retire = ['credentials', 'coding-plans']
+const retire = ['settings', 'credentials', 'coding-plans']
 const gateway = process.env.IH_AUDIT_GATEWAY
 const gatewayIt = test.skipIf(!gateway)
 const execFileAsync = promisify(execFile)
@@ -79,7 +79,7 @@ it('keeps importing local-session and Neo owners disk-free until a credential st
   expect(lazy.stderr).toContain('unreadable or corrupt')
 })
 
-it('resolves web and video credentials through Neo while runtime.load rejects credentials and coding-plans', async () => {
+it('resolves web and video credentials through Neo while runtime.load rejects settings, credentials and coding-plans', async () => {
   const env = process.env
   const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-retired-credentials-'))
   onTestFinished(async () => {
@@ -105,7 +105,6 @@ it('resolves web and video credentials through Neo while runtime.load rejects cr
   let rows = []
   let runtimeArgs
   const load = guardedLoad({
-    settings: { resolveSettingsPath: () => settingsPath },
     'provider-runtime/file': {
       createFileProviderRuntime(options) {
         runtimeArgs = options
@@ -180,8 +179,8 @@ it('resolves web and video credentials through Neo while runtime.load rejects cr
   expect(sent[0].init.body).toBe('{"fixture":"video"}')
   expect(new Headers(sent[0].init.headers).get('authorization')).toBe('Bearer ' + videoSecret)
   expect(new Headers(sent[0].init.headers).get('content-type')).toBe('application/json')
-  expect(load.calls.every((name) => name === 'settings' || name === 'provider-runtime/file')).toBe(true)
-  expect(load.calls).toContain('settings')
+  expect(load.calls.every((name) => name === 'provider-runtime/file')).toBe(true)
+  expect(load.calls).not.toContain('settings')
   expect(load.calls).toContain('provider-runtime/file')
 })
 
@@ -257,7 +256,6 @@ it('drives the real Neo codex subscription service for state, catalog, refresh, 
     }),
   }
   const load = guardedLoad({
-    settings: { resolveSettingsPath: () => settingsPath },
     'provider-runtime/file': { createFileProviderRuntime: () => runtime },
   })
   fetchSpy.mockImplementation(async (input, init = {}) => {
@@ -413,11 +411,12 @@ it('drives the real Neo codex subscription service for state, catalog, refresh, 
 
   expect(load.calls).not.toContain('credentials')
   expect(load.calls).not.toContain('coding-plans')
-  expect(load.calls.every((name) => name === 'settings' || name === 'provider-runtime/file')).toBe(true)
+  expect(load.calls).not.toContain('settings')
+  expect(load.calls.every((name) => name === 'provider-runtime/file')).toBe(true)
 })
 
 gatewayIt(
-  'runs provider settings and catalog discovery through Neo credential-refs with legacy runtime entries rejected',
+  'runs provider settings and catalog discovery through Neo provider-config and credential-refs with legacy runtime entries rejected',
   async () => {
     const env = process.env
     const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-retired-provider-'))
@@ -463,6 +462,7 @@ gatewayIt(
     const api = settings.providerSettings
     await expect(settings.load('credentials')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
     await expect(settings.load('coding-plans')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+    await expect(settings.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
 
     const id = 'p4-catalog'
     const created = await api.change({
@@ -508,8 +508,136 @@ gatewayIt(
     })
     expect(JSON.parse(await readFile(settingsPath, 'utf8')).llm.providers[id]).toBeUndefined()
     expect(requests).toHaveLength(1)
-    expect(requested).toContain('settings')
+    expect(requested).not.toContain('settings')
     expect(requested).toContain('provider-runtime/file')
+    expect(requested).not.toContain('credentials')
+    expect(requested).not.toContain('coding-plans')
+  },
+  20000,
+)
+
+gatewayIt(
+  'keeps Neo provider writes interoperable with legacy provider-runtime/file while runtime.load rejects settings',
+  async () => {
+    const env = process.env
+    const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-settings-handoff-'))
+    onTestFinished(async () => {
+      process.env = env
+      await scratch.remove()
+    })
+    const config = path.join(scratch.path, 'config')
+    const home = path.join(scratch.path, 'state')
+    const settingsPath = path.join(config, 'settings.json')
+    const credentialsPath = path.join(config, 'credentials.json')
+    await mkdir(config)
+    process.env = { ...env, IH_CONFIG_DIR: config, HOME: home, USERPROFILE: home, NO_PROXY: '*', no_proxy: '*' }
+    delete process.env.P4_PROOF_API_KEY
+
+    const requests = []
+    const server = createServer((req, res) => {
+      requests.push({ method: req.method, url: req.url, headers: req.headers })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ id: 'dawn' }, { id: 'ember', name: 'Ember' }] }))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    onTestFinished(() => server[Symbol.asyncDispose]())
+    const baseURL = 'http://127.0.0.1:' + server.address().port + '/lab'
+
+    const gatewayLoad = await openRuntime(gateway)
+    onTestFinished(() => gatewayLoad.close())
+    const requested = []
+    async function load(name, scope) {
+      requested.push(name)
+      if (name === 'settings')
+        throw Object.assign(new Error('Legacy settings must not be requested'), {
+          code: 'RUNTIME_ENTRY_UNQUALIFIED',
+        })
+      return gatewayLoad(name, scope)
+    }
+    load.signal = gatewayLoad.signal
+    const client = await openLocalSettings({ home, runtime: { load } })
+    onTestFinished(() => client.close())
+    const api = client.providerSettings
+    await expect(client.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+    await expect(load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+    requested.length = 0
+
+    const id = 'p4-handoff'
+    const row = (directory) => directory.rows.find((entry) => entry.id === id)
+    const created = await api.change({
+      action: 'create',
+      id,
+      name: 'P4 handoff',
+      protocol: 'openai-completions',
+      url: baseURL,
+      models: ['local'],
+    })
+    expect(row(created)).toMatchObject({ credential: false, models: [{ id: 'local', name: 'local' }] })
+    const keyed = await api.change({
+      action: 'credential',
+      id,
+      revision: row(created).revision,
+      value: 'p4-synthetic-proof-key',
+    })
+    const defaulted = await api.change({
+      action: 'default',
+      id,
+      revision: row(keyed).revision,
+      model: 'local',
+    })
+    expect(row(defaulted)).toMatchObject({ credential: true, defaultModel: 'local', removal: 'with-key' })
+
+    // The legacy runtime wrote the provider first; add fields it does not own
+    // before Neo performs the model edit and removal.
+    const seeded = JSON.parse(await readFile(settingsPath, 'utf8'))
+    seeded.onboarding = { welcomeNoticeVersion: 'keep' }
+    seeded.unknownTopLevel = { keep: true }
+    seeded.llm.providers[id].unknownProviderField = 'keep-provider'
+    await writeFile(settingsPath, JSON.stringify(seeded, null, 2) + '\n')
+    expect(JSON.parse(await readFile(credentialsPath, 'utf8')).refs).toHaveProperty('P4_HANDOFF_API_KEY')
+
+    const beforeEdit = row(await api.list())
+    const edited = await api.change({
+      action: 'edit-model',
+      id,
+      revision: beforeEdit.revision,
+      model: 'local',
+      fields: { name: 'Edited by Neo', contextWindow: 65536 },
+    })
+    expect(row(edited).models).toContainEqual({ id: 'local', name: 'Edited by Neo' })
+    const afterEdit = await readFile(settingsPath, 'utf8')
+    expect(afterEdit).toContain('unknownTopLevel')
+    expect(afterEdit).toContain('welcomeNoticeVersion')
+    expect(afterEdit).toContain('unknownProviderField')
+
+    // The untouched legacy file runtime reads the same file Neo just wrote.
+    const { createFileProviderRuntime } = await gatewayLoad('provider-runtime/file')
+    const legacy = createFileProviderRuntime({ settingsPath, credentialsPath })
+    const legacyRow = (await legacy.directory()).find((entry) => entry.id === id)
+    expect(legacyRow).toMatchObject({
+      id,
+      displayName: 'P4 handoff',
+      models: [expect.objectContaining({ id: 'local', name: 'Edited by Neo', contextWindow: 65536 })],
+    })
+
+    const preview = await api.discover({ id, revision: row(edited).revision })
+    expect(preview.models).toMatchObject([{ id: 'dawn', name: 'dawn' }, { id: 'ember', name: 'Ember' }])
+    expect(requests).toHaveLength(1)
+    expect(requests[0].headers.authorization).toBe('Bearer p4-synthetic-proof-key')
+
+    const beforeRemove = row(await api.list())
+    const removed = await api.change({ action: 'remove', id, revision: beforeRemove.revision })
+    expect(row(removed)).toBeUndefined()
+    expect((await legacy.directory()).find((entry) => entry.id === id)).toBeUndefined()
+    expect(JSON.parse(await readFile(credentialsPath, 'utf8')).refs).not.toHaveProperty('P4_HANDOFF_API_KEY')
+    const afterRemove = await readFile(settingsPath, 'utf8')
+    expect(afterRemove).toContain('unknownTopLevel')
+    expect(afterRemove).toContain('welcomeNoticeVersion')
+    expect(afterRemove).not.toContain('p4-synthetic-proof-key')
+
+    expect(requested).toContain('provider-runtime/file')
+    expect(requested).not.toContain('settings')
     expect(requested).not.toContain('credentials')
     expect(requested).not.toContain('coding-plans')
   },

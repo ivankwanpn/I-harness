@@ -59,9 +59,7 @@ it.skipIf(!real)(
                   resolveModel: async () => ({ status: 'ready', binding: bound }),
                 }),
               }
-            : entry === 'settings'
-              ? { resolveSettingsPath: () => path.join(root, 'mock.json') }
-              : back.load(entry),
+            : back.load(entry),
       }
       await withResource(await localWorkspace(workspace, { home, runtime }), async (ws) => {
         await ws.prices.save(0, [

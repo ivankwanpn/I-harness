@@ -1,7 +1,8 @@
 import { mkdir, mkdtempDisposable, readdir, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { openLocalSettings, withResource } from '@ih-neo/local-session'
+import { withResource } from '@ih-neo/local-session'
+import { ProviderConfigStore, resolveSettingsPath } from '@ih-neo/provider-config'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -444,16 +445,11 @@ it(
       process.env = { IH_CONFIG_DIR: config, IH_NEO_HOME: home, HOME: base, USERPROFILE: base }
       await mkdir(config)
       const { id, name, protocol, url } = connection
-      await withResource(await openLocalSettings(options), async ({ load }) => {
-        const { SettingsStore, resolveSettingsPath } = await load('settings')
-        const file = path.join(config, 'settings.json')
-        expect(resolveSettingsPath()).toBe(file)
-        await new SettingsStore({ path: file }).set({
-          llm: {
-            providers: { [id]: { displayName: name, protocol, baseURL: url, models: [small, large] } },
-            defaultModel: { provider: id, model: large.id },
-          },
-        })
+      const file = path.join(config, 'settings.json')
+      expect(resolveSettingsPath()).toBe(file)
+      await new ProviderConfigStore({ path: file }).setLlm({
+        providers: { [id]: { displayName: name, protocol, baseURL: url, models: [small, large] } },
+        defaultModel: { provider: id, model: large.id },
       })
 
       const updated = { ...large, id: 'lab/vision:2', name: '圖文新版', maxTokens: 1536 }

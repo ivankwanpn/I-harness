@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createCredentialStore, createProviderAuthResolver } from '@ih-neo/credential-refs'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { profileRuntime } from './model.mjs'
 import { localFailure } from './resource.mjs'
 
@@ -38,7 +39,7 @@ function officialRoute(row) {
 
 // Only metadata crosses the settings boundary. A tool pins a reference, never a key, at mount time.
 export async function webCredentials(load, profile) {
-  const settingsPath = (await load('settings')).resolveSettingsPath()
+  const settingsPath = resolveSettingsPath()
   const rows = await (await profileRuntime(load, settingsPath)).directory()
   const resolver = createProviderAuthResolver(
     createCredentialStore(path.join(path.dirname(settingsPath), 'credentials.json')),

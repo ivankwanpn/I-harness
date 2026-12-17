@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { codingSubscriptions, localWorkspace, modelDirectory, selectModel, withResource } from '@ih-neo/local-session'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { onlyAccount } from '../src/subscription-route.mjs'
 
 const codexFactories = vi.hoisted(() => ({ pending: [] }))
@@ -86,9 +87,7 @@ function fixture({
     resolveModel: vi.fn(async () => ({ status: 'ready', binding })),
     token: forbidden,
   }
-  const settings = { resolveSettingsPath: () => join(tmpdir(), 'fixture-settings.json') }
   async function load(entry) {
-    if (entry === 'settings') return settings
     if (entry === 'provider-runtime/file') return { createFileProviderRuntime: () => runtime }
     return forbidden(entry)
   }
@@ -96,14 +95,18 @@ function fixture({
     item.contextWindow = size
     binding.contextWindow = size
   }
-  return { selection, rows, row, item, binding, meta, capability, runtime, settings, stream, load, resize }
+  return { selection, rows, row, item, binding, meta, capability, runtime, stream, load, resize }
 }
 
-// Keep only the fake settings and provider-runtime services; the commit journal is the real Neo store.
+// Keep only the fake provider-runtime service; settings path resolution and the commit journal are Neo-owned.
 async function workspace(f) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-subscription-route-'))
-  onTestFinished(() => root.remove())
-  f.settings.resolveSettingsPath = () => join(root.path, 'fixture-settings.json')
+  const env = process.env
+  process.env = { ...env, IH_CONFIG_DIR: root.path }
+  onTestFinished(() => {
+    process.env = env
+    return root.remove()
+  })
   const project = join(root.path, 'project')
   const home = join(root.path, 'state')
   await mkdir(project)
@@ -413,7 +416,7 @@ it('preserves a shared role and pending workflow across a catalog sync that only
   }
   codexFactories.pending.push((options) => {
     expect(options?.directory).toBe(
-      join(dirname(f.settings.resolveSettingsPath()), 'coding-plans', 'openai-codex'),
+      join(dirname(resolveSettingsPath()), 'coding-plans', 'openai-codex'),
     )
     return manager
   })

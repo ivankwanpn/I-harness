@@ -51,7 +51,12 @@ it(
   'waits on the static Neo lock for provider settings across processes and releases it after abort',
   async () => {
     const scratch = await mkdtempDisposable(join(tmpdir(), 'neo-local-session-fs-lock-'))
-    onTestFinished(() => scratch.remove())
+    const env = process.env
+    process.env = { ...env, IH_CONFIG_DIR: join(scratch.path, 'config') }
+    onTestFinished(() => {
+      process.env = env
+      return scratch.remove()
+    })
     const settingsPath = join(scratch.path, 'config', 'settings.json')
     const lockPath = join(scratch.path, 'config', '.neo-provider-changes.lock')
     const holder = startHolder(lockPath)
@@ -65,7 +70,6 @@ it(
       async function load(name) {
         loaded.push(name)
         if (name === 'fs-lock') throw new Error('fs-lock must not load through the legacy runtime')
-        if (name === 'settings') return { resolveSettingsPath: () => settingsPath }
         throw new Error('Unexpected runtime entry: ' + name)
       }
       load.signal = AbortSignal.abort()
@@ -85,14 +89,11 @@ it(
           settled = true
         },
       )
-      const waitUntil = Date.now() + 5000
-      while (!loaded.includes('settings') && Date.now() < waitUntil) {
-        await new Promise((resolve) => setTimeout(resolve, 5))
-      }
-      expect(loaded).toEqual(['settings'])
+      // Settings resolution is static now; provider work has not reached the runtime.
+      expect(loaded).toEqual([])
       await new Promise((resolve) => setTimeout(resolve, 120))
       expect(settled).toBe(false)
-      expect(loaded).toEqual(['settings'])
+      expect(loaded).toEqual([])
 
       expect(await holder.command('release')).toMatchObject({
         ok: true,
@@ -102,7 +103,7 @@ it(
       const error = await pending.catch((failure) => failure)
       expect(error?.name).toBe('AbortError')
       expect(settled).toBe(true)
-      expect(loaded).toEqual(['settings'])
+      expect(loaded).toEqual([])
 
       const reacquired = await acquireSessionLock({
         lockPath,

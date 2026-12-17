@@ -2,7 +2,7 @@
 
 保存與解析具名憑證參照（credential refs）。一份獨立的 JSON 文件 `{ "refs": { "<REF>": "<value>" } }` 位於使用者設定目錄，例如 `~/.i-harness/credentials.json`，不放在 `settings.json`。本套件只擁有 refs 文件契約與唯讀投影，不擁有 OAuth 帳號、UI、provider 目錄或設定檔其他欄位。
 
-**P4a 接線狀態：** `@ih-neo/local-session` 的 `catalog-transport.mjs`、`provider-settings.mjs`（移除專用金鑰）、`video-model.mjs` 與 `web-credentials.mjs` 已直接靜態匯入本套件，`credentials` 舊 gateway 入口不再由 production caller 請求，也不再列於 legacy runtime debt（目前 debt 7：`settings`、`provider-runtime/file` 與五個協議 adapter）。檔案路徑仍為 `path.dirname(settingsPath)/credentials.json`，env 優先於檔案的解析維持不變；靜態匯入不讀取磁碟，store 方法呼叫時才讀寫。`@ih-neo/provider-config` 仍是獨立交付，settings 與 provider-runtime/file 的 production 切換留待後續 P4 model-runtime。
+**P4a 接線狀態：** `@ih-neo/local-session` 的 `catalog-transport.mjs`、`provider-settings.mjs`（移除專用金鑰）、`video-model.mjs` 與 `web-credentials.mjs` 已直接靜態匯入本套件，`credentials` 舊 gateway 入口不再由 production caller 請求，也不再列於 legacy runtime debt（目前 debt 6：`provider-runtime/file` 與五個協議 adapter）。檔案路徑仍為 `path.dirname(settingsPath)/credentials.json`，env 優先於檔案的解析維持不變；靜態匯入不讀取磁碟，store 方法呼叫時才讀寫。P4b 第一部分起 `@ih-neo/provider-config` 已接線到 local-session 的 settings 路徑與 `llm` 寫入；legacy `provider-runtime/file` 在過渡期仍以舊 `settings`、`credentials`、`coding-plans` 為自身 transitive 依賴，待後續 P4b 切換 provider-runtime。
 
 ## 安裝與入口
 

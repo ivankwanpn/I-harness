@@ -538,7 +538,6 @@ it('honors the selected profile output cap on every request, including when no C
     client: { stream: (request) => request.maxOutputTokens },
   }
   const load = async (name) => {
-    if (name === 'settings') return { resolveSettingsPath: () => '/test/settings.json' }
     if (name === 'provider-runtime/file')
       return {
         createFileProviderRuntime: () => ({

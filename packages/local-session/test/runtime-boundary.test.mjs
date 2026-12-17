@@ -28,7 +28,7 @@ it('loads only selected Gateway entries and reports a missing dependency even wh
   expect(ws.storage).toBe(neoCommitLog)
   expect(ws.storage.COMMIT_LOG_GENERATION).toBe(15)
   await expect(ws.load('session-commit-log')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
-  await expect(ws.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_UNAVAILABLE' })
+  await expect(ws.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   await expect(ws.load('image-validation')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   await expect(ws.load('unused-feature')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
 })

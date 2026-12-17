@@ -86,8 +86,11 @@ beforeEach(() => {
 })
 
 function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixture', 'settings.json')) {
+  const env = process.env
+  process.env = { ...env, IH_CONFIG_DIR: dirname(settingsPath) }
   const state = { status: 'connected', accountId, email, models: [{ id: 'manager-cache' }] }
   onTestFinished(() => {
+    process.env = env
     expect(codexFactories.pending).toEqual([])
   })
   const manager = {
@@ -128,7 +131,6 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
   const previousFetch = globalThis.fetch
   globalThis.fetch = systemFetch
   const modules = {
-    settings: { resolveSettingsPath: () => settingsPath },
     'provider-runtime/file': { createFileProviderRuntime: () => runtime },
   }
   const load = async (name) => {

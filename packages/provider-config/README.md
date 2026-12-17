@@ -4,6 +4,8 @@ Neo 自有的 `settings.json` 供應商設定切片。它只擁有舊設定文�
 
 文件格式與 `~/.i-harness/settings.json`（或 `$IH_CONFIG_DIR/settings.json`）相容：不搬移、不自動遷移、不改寫無關欄位。設定永不放金鑰；`apiKeyEnv` 與 `oauthAccountId` 只是參照名稱，本套件不讀 `credentials.json`、不解析祕密，也不把任何憑證值放進快照。
 
+**P4b 第一部分接線狀態（2026-12-17）：** `@ih-neo/local-session` 已靜態匯入本套件。`provider-settings.mjs` 以 `ProviderConfigStore` 直接讀取 `load()`／`readObserved()`（canonical mutation base 用 `snapshot.canonicalLlm`、effective 檢視用 `snapshot.llm`、`snapshot.revision` 作為 CAS 基準，並以 `readObserved().stamp` 核對鎖前後檔案未變），模型編輯以 `mutateLlm` 一次提交欄位與 default rename，供應商移除以 `mutateLlm` 提交 unset、失敗時以 `setLlm` 只在檔案未被他人變更時回復自身寫入，成功後以 `dropLegacyTuiProvider` 清除 legacy TUI fallback 列，並把 `ProviderConfigConflictError`／`ProviderConfigValidationError` 映射回 local-session 的公開錯誤碼。`model.mjs`、`coding-subscriptions.mjs`、`video-model.mjs`、`web-credentials.mjs` 只靜態呼叫 `resolveSettingsPath()`，不在匯入或解析時讀取磁碟。舊 `settings` gateway 入口已從 legacy debt registry 移除（debt 6：`provider-runtime/file` 與五個協議 adapter）；過渡期間 legacy `provider-runtime/file` 仍以舊 `settings` 為自身 transitive 依賴讀寫同一份 `settings.json`，其他 provider-settings 動作仍經該 legacy runtime，gateway transitive 閉包尚未移除舊 settings。驗收見 [`test/`](test/) 與 local-session 的 `provider-config-wiring`／`legacy-runtime-retired` 測試。
+
 ## 安裝、建置與入口
 
 工作區直接從 `src/index.ts` 載入，可由 Node 24 型別剝除模式執行。`prepack` 執行 `tsc -p tsconfig.build.json`；發佈入口是 `dist/index.js` 與 `dist/index.d.ts`，`files` 只含 `dist`。版本慣例為 `private: true`、`0.1.0-dev.0`、ESM、`engines.node >= 24`。

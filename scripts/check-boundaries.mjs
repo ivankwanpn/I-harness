@@ -112,6 +112,13 @@ function loadLegacyDebt(root) {
     }
     entries.set(entry.id, entry)
   }
+  const retiredIds = new Set()
+  for (const id of raw.retiredEntryIds ?? []) {
+    if (typeof id !== "string" || !id.trim()) throw Error("Invalid legacy runtime debt registry: retired ids must be non-empty strings")
+    if (retiredIds.has(id)) throw Error("Duplicate retired legacy runtime debt entry: " + id)
+    if (entries.has(id)) throw Error("Retired legacy runtime id is still registered: " + id)
+    retiredIds.add(id)
+  }
   const existingReferences = new Map()
   for (const ref of raw.existingReferences ?? []) {
     if (
@@ -130,6 +137,7 @@ function loadLegacyDebt(root) {
     Number.isInteger(raw.debtCeiling) && raw.debtCeiling >= 0 ? raw.debtCeiling : entries.size
   return {
     ids: new Set(entries.keys()),
+    retiredIds,
     existingReferences,
     debtCeiling,
     fromRoot,
@@ -147,7 +155,14 @@ export function checkBoundaries(root) {
   const packages = workspacePackages(root), issues = new Set(), graph = new Map(), settings = new Map()
   const location = p => path.relative(root, p).split(path.sep).join('/')
   const legacy = loadLegacyDebt(root)
-  const knownLegacyIds = new Set([...legacyRuntimeDebt.entries.map(entry => entry.id), ...legacy.ids])
+  // Retired ids stay in the detector vocabulary: a later literal load("settings")
+  // (or any other retired entry) must be reported, not silently ignored.
+  const knownLegacyIds = new Set([
+    ...legacyRuntimeDebt.entries.map(entry => entry.id),
+    ...(legacyRuntimeDebt.retiredEntryIds ?? []),
+    ...legacy.ids,
+    ...legacy.retiredIds,
+  ])
   const legacyDebt = legacy.fromRoot ? legacy.ids.size : 0
   if (legacy.ids.size > legacy.debtCeiling)
     issues.add(

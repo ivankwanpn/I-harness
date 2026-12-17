@@ -63,8 +63,6 @@ const owner = `
   }
   const runtime = {
     load(name) {
-      if (name === 'settings')
-        return { resolveSettingsPath: () => process.env.IH_CONFIG_DIR + '/fixture.json' }
       if (name === 'provider-runtime/file') return {
         createFileProviderRuntime: () => ({ resolveModel: async () => ({ status: 'ready', binding }) }),
       }

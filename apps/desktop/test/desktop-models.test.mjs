@@ -36,9 +36,8 @@ function catalog() {
       client: {},
     },
   }))
-  async function load(name) {
-    if (name === 'settings') return { resolveSettingsPath: () => 'fixture.json' }
-    if (name === 'provider-runtime/file')
+    async function load(name) {
+      if (name === 'provider-runtime/file')
       return { createFileProviderRuntime: () => ({ directory, resolveModel }) }
     throw Error('Unexpected runtime access')
   }

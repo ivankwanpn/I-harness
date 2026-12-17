@@ -3,6 +3,7 @@ import { mkdir, mkdtempDisposable, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { localWorkspace, modelDirectory, withResource } from '@ih-neo/local-session'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { providerSettings } from '../src/provider-settings.mjs'
 
 const lockHook = vi.hoisted(() => ({ afterRelease: undefined, active: false }))
@@ -81,12 +82,11 @@ async function fixture() {
   // The file runtime consults the environment even for directory reads.
   process.env = { IH_CONFIG_DIR: config }
   vi.stubGlobal('fetch', fetch)
-  async function checkSettings(client) {
-    const { resolveSettingsPath } = await client.load('settings')
+  async function checkSettings() {
     expect(resolveSettingsPath() === settingsPath).toBe(true)
   }
   ws = await localWorkspace(workspace, { home, runtime })
-  await checkSettings(ws)
+  await checkSettings()
   const { createFileProviderRuntime } = await ws.load('provider-runtime/file')
   const file = createFileProviderRuntime({ settingsPath, credentialsPath })
   const api = ws.providerSettings
@@ -110,7 +110,7 @@ async function fixture() {
     await mkdir(project)
     const peer = await localWorkspace(project, { home: path.join(scratch.path, 'peer-state'), runtime })
     return withResource(peer, async (client) => {
-      await checkSettings(client)
+      await checkSettings()
       return run(client.providerSettings)
     })
   }

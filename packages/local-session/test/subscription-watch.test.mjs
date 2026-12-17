@@ -34,7 +34,12 @@ function controlledWatcher(listener) {
 
 async function fixture({ native = false } = {}) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-subscription-watch-'))
-  onTestFinished(() => root.remove())
+  const env = process.env
+  process.env = { ...env, IH_CONFIG_DIR: root.path }
+  onTestFinished(() => {
+    process.env = env
+    return root.remove()
+  })
   const directory = join(root.path, 'coding-plans', 'openai-codex')
   const file = join(directory, 'management.json')
   await mkdir(directory, { recursive: true })
@@ -85,7 +90,6 @@ async function fixture({ native = false } = {}) {
       directory: async () => [{ id: 'other', oauthProvider: 'openai-codex', oauthAccountId: 'other' }],
     }
     async function load(name) {
-      if (name === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
       if (name === 'provider-runtime/file') return { createFileProviderRuntime: () => runtime }
       throw new Error('Unexpected dependency: ' + name)
     }

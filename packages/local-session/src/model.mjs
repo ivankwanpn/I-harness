@@ -4,6 +4,7 @@ import { contextReference } from './context-reference.mjs'
 import { videoCapable } from './video-capability.mjs'
 import { managed, onlyAccount, subscriptionFingerprint, subscriptionSelection } from './subscription-route.mjs'
 import { activeContextResetForGateway } from '@ih-neo/ih-text-model'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { protocolAdapters } from './runtime-modules.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
 import qualifiedEfforts from './reasoning-protocols.json' with { type: 'json' }
@@ -128,7 +129,7 @@ function directClient(factory, { protocol, config }) {
 }
 
 export async function profileRuntime(load, selectedSettingsPath) {
-  const settingsPath = selectedSettingsPath ?? (await load('settings')).resolveSettingsPath()
+  const settingsPath = selectedSettingsPath ?? resolveSettingsPath()
   return (await load('provider-runtime/file')).createFileProviderRuntime({
     settingsPath,
     credentialsPath: path.join(path.dirname(settingsPath), 'credentials.json'),

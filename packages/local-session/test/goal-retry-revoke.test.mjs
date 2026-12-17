@@ -68,7 +68,6 @@ async function runReview(edit) {
   }
   const runtime = {
     load(entry) {
-      if (entry === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
       if (entry === 'provider-runtime/file')
         return {
           createFileProviderRuntime: () => ({ resolveModel: () => ({ status: 'ready', binding }) }),

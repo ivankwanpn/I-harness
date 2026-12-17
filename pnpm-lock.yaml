@@ -688,6 +688,9 @@ importers:
       '@ih-neo/project-skills':
         specifier: workspace:*
         version: link:../project-skills
+      '@ih-neo/provider-config':
+        specifier: workspace:*
+        version: link:../provider-config
       '@ih-neo/proposal-verifier':
         specifier: workspace:*
         version: link:../proposal-verifier

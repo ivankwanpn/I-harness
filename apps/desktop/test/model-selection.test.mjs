@@ -34,7 +34,6 @@ it.each(['ultra', 'persistent'])(
       }),
     }
     const load = async (name) => {
-      if (name === 'settings') return { resolveSettingsPath: () => 'fixture.json' }
       if (name === 'provider-runtime/file') return { createFileProviderRuntime: () => mock }
       throw Error('unexpected access')
     }

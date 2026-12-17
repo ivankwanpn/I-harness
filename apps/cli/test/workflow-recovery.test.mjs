@@ -7,6 +7,7 @@ import { promisify } from 'node:util'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
 import { localWorkspace, modelDirectory, selectModel, withResource } from '@ih-neo/local-session'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
@@ -84,8 +85,7 @@ async function fixture() {
 async function setDefault({ local, peer, env }, { profile, model }) {
   const url = peer.baseUrl + '/' + profile
   await local(async ({ providerSettings, load }) => {
-    const settings = await load('settings')
-    expect(settings.resolveSettingsPath() === join(env.IH_CONFIG_DIR, 'settings.json')).toBe(true)
+    expect(resolveSettingsPath() === join(env.IH_CONFIG_DIR, 'settings.json')).toBe(true)
     const change = async (action, options) => {
       const result = await providerSettings.change({ action, id: profile, ...options })
       return result.rows.find(row => row.id === profile).revision

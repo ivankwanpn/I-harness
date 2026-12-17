@@ -9,6 +9,7 @@ import { codexCatalog, codexCatalogVersion, persistable } from './catalog-transp
 import { systemFetch } from '@ih-neo/http-transport'
 import { acquireSessionLock } from '@ih-neo/fs-lock'
 import { createCodexManagement } from '@ih-neo/codex-subscription'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 const hash = (s) => createHash('sha256').update(s).digest('hex')
 const failure = () => localFailure('SUBSCRIPTION_UNAVAILABLE', '訂閱服務目前無法完成這個操作。')
 /** Accounts stay with the Neo subscription service. Only presentation fields cross into the renderer. */
@@ -63,7 +64,7 @@ export function codingSubscriptions(load, changed = () => {}) {
     if (closed) throw failure()
     if (!opening)
       opening = (async () => {
-        const settings = (await load('settings')).resolveSettingsPath()
+        const settings = resolveSettingsPath()
         const directory = path.join(path.dirname(settings), 'coding-plans', 'openai-codex')
         current = createCodexManagement({ directory })
         if (closed) {
@@ -139,7 +140,7 @@ export function codingSubscriptions(load, changed = () => {}) {
     }
     const controller = new AbortController()
     refreshController = controller
-    const settingsPath = (await load('settings')).resolveSettingsPath()
+    const settingsPath = resolveSettingsPath()
     const before = await (await profileRuntime(load, settingsPath)).directory()
     const profile = routeFor(before, id)
     const active = onlyAccount(before, id)

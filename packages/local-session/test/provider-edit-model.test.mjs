@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { localWorkspace, modelDirectory, openLocalSettings, withResource } from '@ih-neo/local-session'
+import { ProviderConfigStore, PROVIDER_PROTOCOLS, resolveSettingsPath } from '@ih-neo/provider-config'
 
 const lockOverride = vi.hoisted(() => ({ acquireSessionLock: undefined }))
 vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
@@ -12,6 +13,18 @@ vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
     acquireSessionLock(options) {
       const override = lockOverride.acquireSessionLock
       return override ? override(options) : actual.acquireSessionLock(options)
+    },
+  }
+})
+const providerConfigOverride = vi.hoisted(() => ({ createProviderConfig: undefined }))
+vi.mock('@ih-neo/provider-config', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    createProviderConfig(options) {
+      const store = actual.createProviderConfig(options)
+      const override = providerConfigOverride.createProviderConfig
+      return override ? override(store) : store
     },
   }
 })
@@ -64,21 +77,23 @@ async function fixture(extraProviders = {}) {
   process.env = { IH_CONFIG_DIR: config, HOME: home, USERPROFILE: home }
   vi.stubGlobal('fetch', fetch)
   local = await openLocalSettings({ home, runtime })
-  const { resolveSettingsPath, SettingsStore } = await local.load('settings')
   expect(resolveSettingsPath()).toBe(settingsPath)
-  const store = new SettingsStore({ path: settingsPath })
-  await store.set({
-    llm: {
-      providers: {
-        [id]: route,
-        peer: { protocol: 'gemini', models: [{ id: model }, { id: newId }] },
-        ...extraProviders,
+  await writeFile(
+    settingsPath,
+    JSON.stringify({
+      llm: {
+        providers: {
+          [id]: route,
+          peer: { protocol: 'gemini', models: [{ id: model }, { id: newId }] },
+          ...extraProviders,
+        },
+        defaultModel: { provider: id, model, reasoningEffort: 'medium' },
+        videoAudio: { provider: 'peer', model },
       },
-      defaultModel: { provider: id, model, reasoningEffort: 'medium' },
-      videoAudio: { provider: 'peer', model },
-    },
-    onboarding: { welcomeNoticeVersion: 'fixture' },
-  })
+      onboarding: { welcomeNoticeVersion: 'fixture' },
+    }),
+  )
+  const store = new ProviderConfigStore({ path: settingsPath })
   await writeFile(credentialsPath, JSON.stringify({ refs: { FIXTURE_MODEL_KEY: 'synthetic-only' } }))
   async function snapshot(file) {
     const { ino, mtimeNs } = await stat(file, { bigint: true })
@@ -101,8 +116,8 @@ async function fixture(extraProviders = {}) {
 it('renames a default and edits its overrides in one revision before a workspace exists', async () => {
   const { api, store, credentials, files, home, root, paths } = await fixture()
   const before = await files()
-  const expected = store.get()
-  const revision = store.getSectionRevision('llm')
+  const expected = (await store.load()).llm
+  const revision = (await store.load()).revision
   const current = row(await api.list())
   expect(current.models).toStrictEqual([other, original].map(({ id, name }) => ({ id, name })))
   expect(await api.getModel(target(current))).toStrictEqual({
@@ -129,10 +144,10 @@ it('renames a default and edits its overrides in one revision before a workspace
   expect(saved.models).toStrictEqual([other, fields].map(({ id, name }) => ({ id, name })))
   expect(JSON.stringify(result)).not.toMatch(/FIXTURE_MODEL_KEY|synthetic-only|private-header/)
   expect(await credentials()).toEqual(before[1])
-  expected.llm.providers[id].models[1] = fields
-  expected.llm.defaultModel.model = fields.id
-  expect(await store.load()).toStrictEqual(expected)
-  expect(store.getSectionRevision('llm')).toBe(revision + 1)
+  expected.providers[id].models[1] = fields
+  expected.defaultModel.model = fields.id
+  expect((await store.load()).llm).toStrictEqual(expected)
+  expect((await store.load()).revision).toBe(revision + 1)
   expect(await readdir(root)).toEqual(['config'])
 
   const project = path.join(root, 'project')
@@ -164,8 +179,8 @@ it('renames a default and edits its overrides in one revision before a workspace
     })
     const renamed = await ws.providerSettings.change(edit(peer, { id: 'other-id' }, newId))
     expect(row(renamed).defaultModel).toBe(newId)
-    expected.llm.providers.peer.models[1].id = 'other-id'
-    expect(await store.load()).toStrictEqual(expected)
+    expected.providers.peer.models[1].id = 'other-id'
+    expect((await store.load()).llm).toStrictEqual(expected)
     expect(await credentials()).toEqual(before[1])
   })
 })
@@ -197,8 +212,7 @@ it('distinguishes inherited overrides and preserves omitted fields', async () =>
 })
 
 it('accepts shared labels, the gateway protocols and both ends of each token range', async () => {
-  const { api, load } = await fixture()
-  const { PROVIDER_PROTOCOLS } = await load('settings')
+  const { api } = await fixture()
   const directory = await api.list()
   expect(directory.protocols).toEqual(PROVIDER_PROTOCOLS)
   let current = row(directory)
@@ -306,6 +320,32 @@ async function intercept({ load, home }, service, wrap) {
     })
     return { ...client, providerSettings: settings }
   }
+  if (service === 'provider-config') {
+    providerConfigOverride.createProviderConfig = (store) => {
+      const overrides = wrap(store)
+      if (!overrides) return store
+      return new Proxy(store, {
+        get(target, property, receiver) {
+          if (Object.hasOwn(overrides, property)) {
+            const value = overrides[property]
+            return typeof value === 'function' ? value.bind(target) : value
+          }
+          return Reflect.get(target, property, receiver)
+        },
+      })
+    }
+    onTestFinished(() => {
+      providerConfigOverride.createProviderConfig = undefined
+    })
+    return openLocalSettings({
+      home,
+      runtime: {
+        async load(name) {
+          return load(name)
+        },
+      },
+    })
+  }
   return openLocalSettings({
     home,
     runtime: {
@@ -317,22 +357,28 @@ async function intercept({ load, home }, service, wrap) {
   })
 }
 
-it('keeps models read-only when the store cannot verify the directory snapshot', async () => {
+it('edits through the Neo store without requesting legacy settings from the runtime', async () => {
   const f = await fixture()
   const before = await f.files()
-  const peer = await intercept(f, 'settings', (settings) => ({
-    SettingsStore: class extends settings.SettingsStore {
-      loadObserved = undefined
+  const requested = []
+  const peer = await openLocalSettings({
+    home: f.home,
+    runtime: {
+      async load(name) {
+        requested.push(name)
+        if (name === 'settings') throw Error('Legacy settings must not be requested')
+        return f.load(name)
+      },
     },
-  }))
+  })
+  onTestFinished(() => peer.close())
   await withResource(peer, async ({ providerSettings }) => {
     const current = row(await providerSettings.list())
-    expect(await providerSettings.getModel(target(current))).not.toHaveProperty('fields')
-    await expect(providerSettings.change(edit(current, { id: newId }))).rejects.toMatchObject({
-      code: 'MODEL_READ_ONLY',
-    })
+    expect((await providerSettings.change(edit(current, { id: newId }))).rows.find((r) => r.id === id).defaultModel).toBe(newId)
   })
-  expect(await f.files()).toEqual(before)
+  expect(requested).toContain('provider-runtime/file')
+  expect(requested).not.toContain('settings')
+  expect(await f.credentials()).toEqual(before[1])
 })
 
 it('rejects a stale directory if another file runtime writes before the first file lease', async () => {
@@ -340,14 +386,14 @@ it('rejects a stale directory if another file runtime writes before the first fi
   const { createFileProviderRuntime } = await f.load('provider-runtime/file')
   const writer = createFileProviderRuntime(f.paths)
   const current = row(await f.api.list())
-  const expected = f.store.get()
-  expected.llm.providers[id].displayName = 'Changed during handoff'
+  const expected = (await f.store.load()).llm
+  expected.providers[id].displayName = 'Changed during handoff'
   let changed = false
   const peer = await intercept(f, 'fs-lock', (locks) => ({
     async acquireSessionLock(options) {
       if (!changed && options.lockPath.endsWith('.provider.lock')) {
         changed = true
-        await writer.patchProvider(id, { displayName: expected.llm.providers[id].displayName })
+        await writer.patchProvider(id, { displayName: expected.providers[id].displayName })
       }
       return locks.acquireSessionLock(options)
     },
@@ -358,8 +404,8 @@ it('rejects a stale directory if another file runtime writes before the first fi
     })
   })
   expect(changed).toBe(true)
-  expect(await f.store.load()).toStrictEqual(expected)
-  expect(row(await f.api.list()).name).toBe(expected.llm.providers[id].displayName)
+  expect((await f.store.load()).llm).toStrictEqual(expected)
+  expect(row(await f.api.list()).name).toBe(expected.providers[id].displayName)
 })
 
 it('holds both file leases through commit and lets a waiting gateway writer keep both edits', async () => {
@@ -368,11 +414,11 @@ it('holds both file leases through commit and lets a waiting gateway writer keep
   const writer = createFileProviderRuntime(f.paths)
   const locks = await vi.importActual('@ih-neo/fs-lock')
   const current = row(await f.api.list())
-  const expected = f.store.get()
-  const revision = f.store.getSectionRevision('llm')
-  expected.llm.providers[id].models[1].id = newId
-  expected.llm.defaultModel.model = newId
-  expected.llm.providers.peer.displayName = 'Waiting writer'
+  const expected = (await f.store.load()).llm
+  const revision = (await f.store.load()).revision
+  expected.providers[id].models[1].id = newId
+  expected.defaultModel.model = newId
+  expected.providers.peer.displayName = 'Waiting writer'
   async function expectLocked() {
     for (const file of Object.values(f.paths)) {
       const normalized = process.platform === 'win32' ? file.toLowerCase() : file
@@ -383,11 +429,11 @@ it('holds both file leases through commit and lets a waiting gateway writer keep
     }
   }
   let pending
-  const peer = await intercept(f, 'settings', (settings) => ({
-    async mutateSection(...args) {
+  const peer = await intercept(f, 'provider-config', (store) => ({
+    async mutateLlm(...args) {
       await expectLocked()
-      pending = writer.patchProvider('peer', { displayName: expected.llm.providers.peer.displayName })
-      const result = await settings.mutateSection(...args)
+      pending = writer.patchProvider('peer', { displayName: expected.providers.peer.displayName })
+      const result = await store.mutateLlm(...args)
       await expectLocked()
       return result
     },
@@ -400,8 +446,8 @@ it('holds both file leases through commit and lets a waiting gateway writer keep
   } finally {
     await pending
   }
-  expect(await f.store.load()).toStrictEqual(expected)
-  expect(f.store.getSectionRevision('llm')).toBe(revision + 2)
+  expect((await f.store.load()).llm).toStrictEqual(expected)
+  expect((await f.store.load()).revision).toBe(revision + 2)
 })
 
 it('releases the first file lease and leaves both files intact when the second is busy', async () => {
@@ -437,12 +483,12 @@ it('releases the first file lease and leaves both files intact when the second i
 it('also checks the section revision when a store writes without cooperating on leases', async () => {
   const f = await fixture()
   const current = row(await f.api.list())
-  const expected = f.store.get()
-  expected.llm.providers.peer.displayName = 'Changed elsewhere'
-  const peer = await intercept(f, 'settings', (settings) => ({
-    async mutateSection(...args) {
-      await f.store.set({ llm: expected.llm })
-      return settings.mutateSection(...args)
+  const expected = (await f.store.load()).llm
+  expected.providers.peer.displayName = 'Changed elsewhere'
+  const peer = await intercept(f, 'provider-config', (store) => ({
+    async mutateLlm(...args) {
+      await f.store.setLlm(expected)
+      return store.mutateLlm(...args)
     },
   }))
   await withResource(peer, async ({ providerSettings }) => {
@@ -450,5 +496,5 @@ it('also checks the section revision when a store writes without cooperating on 
       code: 'PROVIDER_CHANGED',
     })
   })
-  expect(await f.store.load()).toStrictEqual(expected)
+  expect((await f.store.load()).llm).toStrictEqual(expected)
 })

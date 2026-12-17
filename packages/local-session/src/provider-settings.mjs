@@ -4,6 +4,12 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { createCredentialStore } from '@ih-neo/credential-refs'
 import { acquireSessionLock, SessionLockConflictError } from '@ih-neo/fs-lock'
+import {
+  ProviderConfigConflictError,
+  ProviderConfigValidationError,
+  createProviderConfig,
+  resolveSettingsPath,
+} from '@ih-neo/provider-config'
 import { profileRuntime } from './model.mjs'
 import { localFailure, withResource } from './resource.mjs'
 import { providerCatalog, persistable } from './catalog-transport.mjs'
@@ -134,11 +140,6 @@ const modelFields = [
   'inputModalities',
 ]
 const controlCharacters = /[\u0000-\u001f\u007f]/
-const canEditModels = (store, mutateSection) =>
-  typeof mutateSection === 'function' &&
-  typeof store?.loadObserved === 'function' &&
-  typeof store.getSectionMutationBase === 'function' &&
-  typeof store.getSectionRevision === 'function'
 // Only canonical providers and model rows are writable. The directory also
 // includes migrated TUI entries, templates and inherited input modalities.
 function attachSettings(row, llm, editable, conflict) {
@@ -182,7 +183,7 @@ function locateModel(row, model) {
   const index = saved.findIndex((m) => m.id === model)
   return { listed, index: index === saved.findLastIndex((m) => m.id === model) ? index : -1 }
 }
-async function editModel(row, { model, fields }, { store, mutateSection, defaultModel }) {
+async function editModel(row, { model, fields }, { store, revision, defaultModel }) {
   const { index } = locateModel(row, model)
   if (index < 0) fail('MODEL_READ_ONLY', '這個模型沒有可單獨編輯的設定。')
   if (!fields || typeof fields !== 'object' || Array.isArray(fields) || !Object.keys(fields).length)
@@ -217,13 +218,21 @@ async function editModel(row, { model, fields }, { store, mutateSection, default
   if (fields.id && fields.id !== model && defaultModel.provider === row.id && defaultModel.model === model)
     ops.push({ op: 'set', path: ['defaultModel', 'model'], value: fields.id })
 
-  // setModel can't rename a row. Validate all limits and enums through the gateway schema
-  // and commit the field edits and default selection together under one section revision.
+  // setModel can't rename a row. Validate all limits and enums through the Neo
+  // provider-config schema and commit the field edits and default selection
+  // together under one section revision.
   try {
-    await mutateSection('llm', ops, store, store.getSectionRevision('llm'))
+    await store.mutateLlm(ops, { expectedRevision: revision })
   } catch (error) {
-    if (error.code === 'settings-section-conflict') fail('PROVIDER_CHANGED', '連線已變更，請重新讀取。')
-    if (error.code === 'settings-section-validation')
+    if (
+      error instanceof ProviderConfigConflictError ||
+      error.code === 'settings-section-conflict'
+    )
+      fail('PROVIDER_CHANGED', '連線已變更，請重新讀取。')
+    if (
+      error instanceof ProviderConfigValidationError ||
+      error.code === 'settings-section-validation'
+    )
       fail('MODEL_FIELDS_INVALID', '請核對模型協議與輸入類型，各項 token 上限須為正整數。')
     throw error
   }
@@ -262,37 +271,41 @@ async function withProviderFiles(settingsPath, task) {
   }
   return run(0)
 }
-async function removeSavedProvider(row, llm, store, mutateSection, keys, settingsPath, generation) {
+async function removeSavedProvider(row, llm, store, revision, keys, settingsPath, generation) {
   const ops = [{ op: 'unset', path: ['providers', row.id] }]
   if (llm.defaultModel?.provider === row.id) ops.push({ op: 'unset', path: ['defaultModel'] })
   if (llm.videoAudio?.provider === row.id) ops.push({ op: 'unset', path: ['videoAudio'] })
   try {
-    await mutateSection('llm', ops, store, store.getSectionRevision('llm'))
+    const removedSnapshot = await store.mutateLlm(ops, { expectedRevision: revision })
+    const removed = removedSnapshot.canonicalLlm
+    const revisionAfter = removedSnapshot.revision
     if (keys) {
       try {
         await keys.unset(row.apiKeyEnv)
       } catch (error) {
         // A read-only credentials file must not strand the key without its
         // connection. Restore only our own write, never a concurrent edit.
-        const removed = store.getSectionMutationBase('llm')
-        const revision = store.getSectionRevision('llm')
-        await store.loadObserved()
+        const observed = await store.readObserved()
         if (
           generation !== (await credentialGeneration(settingsPath)) ||
-          revision !== store.getSectionRevision('llm') ||
-          !isDeepStrictEqual(removed, store.getSectionMutationBase('llm'))
+          revisionAfter !== observed.snapshot.revision ||
+          !isDeepStrictEqual(removed, observed.snapshot.canonicalLlm)
         )
           throw error
         if (!isDeepStrictEqual(removed, llm))
-          await store.set({ llm }, { section: 'llm', expectedRevision: revision })
+          await store.setLlm(llm, { expectedRevision: revisionAfter })
         fail('PROVIDER_REMOVE_RETRY', '無法清除專用金鑰，已保留連線設定。請稍後重試。')
       }
     }
     // An older entry for the same ID would otherwise reappear on reload.
-    if (row.configured) await store.dropLegacyTuiProvider?.(row.id)
+    if (row.configured) await store.dropLegacyTuiProvider(row.id, { expectedRevision: revisionAfter })
   } catch (error) {
     if (error.code === 'PROVIDER_REMOVE_RETRY') throw error
-    if (error.code === 'settings-section-conflict') fail('PROVIDER_CHANGED', '連線已變更，請重新讀取。')
+    if (
+      error instanceof ProviderConfigConflictError ||
+      error.code === 'settings-section-conflict'
+    )
+      fail('PROVIDER_CHANGED', '連線已變更，請重新讀取。')
     fail('PROVIDER_REMOVE_UNCONFIRMED', '無法確認供應商設定和本機金鑰是否已完整移除，請重新整理後核對。')
   }
 }
@@ -302,35 +315,29 @@ export function providerSettings(load) {
   async function readRows(r, settingsPath) {
     const generation = await credentialGeneration(settingsPath)
     const rows = await r.directory()
-    const { SettingsStore, mutateSection } = await load('settings')
-    const store = SettingsStore && new SettingsStore({ path: settingsPath })
-    await store?.load()
-    const llm = store?.getSectionMutationBase?.('llm')
-    const editable = canEditModels(store, mutateSection)
+    const store = createProviderConfig({ path: settingsPath })
+    const llm = (await store.load()).canonicalLlm
     if (generation !== (await credentialGeneration(settingsPath)))
       fail('PROVIDER_CHANGED', '讀取時金鑰設定已更新，請重新讀取。')
     const conflict = credentialConflicts(rows)
     return {
       generation,
-      rows: rows.map((row) => attachSettings(row, llm, editable, conflict(row.id))),
+      rows: rows.map((row) => attachSettings(row, llm, true, conflict(row.id))),
     }
   }
   async function changeSavedProvider(r, p, settingsPath) {
-    const { SettingsStore, mutateSection } = await load('settings')
-    const store = SettingsStore && new SettingsStore({ path: settingsPath })
+    const store = createProviderConfig({ path: settingsPath })
     const removing = p.action === 'remove'
-    if (removing && !canEditModels(store, mutateSection))
-      fail('PROVIDER_READ_ONLY', '這個供應商沒有可移除的本機設定。')
-    if (!canEditModels(store, mutateSection)) fail('MODEL_READ_ONLY', '目前的執行環境不支援編輯模型。')
     // directory() takes the same two leases itself. Bind its effective view
     // to unchanged source files across the handoff, never call it inside the locks.
     const generation = await credentialGeneration(settingsPath)
-    const { stamp: before } = await store.loadObserved()
+    const { stamp: before } = await store.readObserved()
     const rows = await r.directory()
     const listed = rows.find((row) => row.id === p.id)
     return withProviderFiles(settingsPath, async () => {
       load.signal?.throwIfAborted()
-      const { stamp: current } = await store.loadObserved()
+      const observed = await store.readObserved()
+      const current = observed.stamp
       if (
         !listed ||
         (!removing && before.kind !== 'present') ||
@@ -339,11 +346,12 @@ export function providerSettings(load) {
         generation !== (await credentialGeneration(settingsPath))
       )
         fail('PROVIDER_CHANGED', '連線或金鑰設定已更新，請重新讀取。')
-      const llm = store.getSectionMutationBase('llm')
+      const llm = observed.snapshot.canonicalLlm
+      const revision = observed.snapshot.revision
       const row = attachSettings(listed, llm, true, credentialConflicts(rows)(p.id))
       checkProvider(row, generation, p.revision)
       if (removing) {
-        if (!row.removal || (!row.renameWritable && row.configured && !store.dropLegacyTuiProvider))
+        if (!row.removal)
           fail('PROVIDER_READ_ONLY', '這個供應商沒有可移除的本機設定。')
         // Directory and credentials are already locked here. Calling the file
         // runtime again would deadlock. Commit all model references together.
@@ -353,9 +361,9 @@ export function providerSettings(load) {
             : null
         running.get(row.id)?.abort()
         offers.delete(row.id)
-        return removeSavedProvider(row, llm, store, mutateSection, keys, settingsPath, generation)
+        return removeSavedProvider(row, llm, store, revision, keys, settingsPath, generation)
       }
-      await editModel(row, p, { store, mutateSection, defaultModel: llm.defaultModel })
+      await editModel(row, p, { store, revision, defaultModel: llm.defaultModel })
     })
   }
   async function projectDirectory(r, settingsPath) {
@@ -369,11 +377,11 @@ export function providerSettings(load) {
     }
   }
   async function list() {
-    const settingsPath = (await load('settings')).resolveSettingsPath()
+    const settingsPath = resolveSettingsPath()
     return projectDirectory(await profileRuntime(load, settingsPath), settingsPath)
   }
   async function getModel({ id, revision, model }) {
-    const settingsPath = (await load('settings')).resolveSettingsPath()
+    const settingsPath = resolveSettingsPath()
     const { rows, generation } = await readRows(await profileRuntime(load, settingsPath), settingsPath)
     const row = rows.find((r) => r.id === id)
     if (!row || project(row, generation).revision !== revision)
@@ -388,7 +396,7 @@ export function providerSettings(load) {
   }
   async function discover({ id, revision }) {
     if (!validId(id) || typeof revision !== 'string') fail('INVALID_PROVIDER_ID', '請先選擇一個連線。')
-    const settingsPath = (await load('settings')).resolveSettingsPath()
+    const settingsPath = resolveSettingsPath()
     const runtime = await profileRuntime(load, settingsPath)
     async function current() {
       const { rows, generation } = await readRows(runtime, settingsPath)
@@ -422,7 +430,7 @@ export function providerSettings(load) {
     if (!p || !validId(p.id)) fail('INVALID_PROVIDER_ID', '連線 ID 只能使用字母、數字、點、底線及連字號。')
     // Every Neo window using the same credentials directory shares this outer
     // lease. The runtime retains its own per-call locks on the two files.
-    const settingsPath = (await load('settings')).resolveSettingsPath()
+    const settingsPath = resolveSettingsPath()
     const lease = await acquireProviderLock(
       path.join(path.dirname(settingsPath), '.neo-provider-changes.lock'),
     )

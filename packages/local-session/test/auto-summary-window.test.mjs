@@ -76,7 +76,6 @@ async function fixture() {
   }
   const services = {
     load(name) {
-      if (name === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
       if (name === 'provider-runtime/file')
         return {
           createFileProviderRuntime: () => ({

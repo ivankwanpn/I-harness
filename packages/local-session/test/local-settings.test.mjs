@@ -5,6 +5,7 @@ import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { localWorkspace, openLocalSettings, withResource } from '@ih-neo/local-session'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
+import { resolveSettingsPath } from '@ih-neo/provider-config'
 
 async function scratch() {
   const root = await mkdtempDisposable(path.join(tmpdir(), 'neo-local-settings-'))
@@ -107,14 +108,14 @@ it('aborts the loader and waits for mounted services to close, including a faile
   const release = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(undefined)
   const runtime = {
     load(id, scope) {
-      if (id !== 'settings') throw new Error('Unexpected service')
+      if (id !== 'provider-runtime/file') throw new Error('Unexpected service')
       scope.onDispose(release)
       return { signal: scope.signal }
     },
   }
   const settings = await openLocalSettings({ home, runtime })
   await withResource(settings, async ({ load, close }) => {
-    const service = await load('settings')
+    const service = await load('provider-runtime/file')
     await expect(close()).rejects.toMatchObject({ code: 'PACKAGE_CLEANUP_FAILED' })
     expect(load.signal.aborted).toBe(true)
     expect(service.signal.aborted).toBe(true)
@@ -224,8 +225,7 @@ it.skipIf(!gateway)('stores a connection in the selected configuration before a 
   })
   process.env = { IH_CONFIG_DIR: config, IH_NEO_HOME: home, IH_NEO_RUNTIME: gateway }
   vi.stubGlobal('fetch', fetch)
-  async function checkConfig(load) {
-    const { resolveSettingsPath } = await load('settings')
+  async function checkConfig() {
     expect(resolveSettingsPath() === path.join(process.env.IH_CONFIG_DIR, 'settings.json')).toBe(true)
   }
   const connection = {
@@ -238,7 +238,8 @@ it.skipIf(!gateway)('stores a connection in the selected configuration before a 
   }
   const settings = await openLocalSettings()
   await withResource(settings, async ({ load, providerSettings }) => {
-    await checkConfig(load)
+    await checkConfig()
+    await expect(load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
     await providerSettings.change(connection)
   })
   expect(await readdir(root)).toEqual(['config'])
@@ -247,7 +248,8 @@ it.skipIf(!gateway)('stores a connection in the selected configuration before a 
   await mkdir(project)
   await withResource(await localWorkspace(project, { home, runtime: gateway }), async (ws) => {
     expect(ws.storageId).toBe(settings.storageId)
-    await checkConfig(ws.load)
+    await checkConfig()
+    await expect(ws.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
     const { rows } = await ws.providerSettings.list()
     expect(rows.find((row) => row.id === connection.id)?.name).toBe(connection.name)
   })
@@ -256,7 +258,7 @@ it.skipIf(!gateway)('stores a connection in the selected configuration before a 
   await mkdir(process.env.IH_CONFIG_DIR)
   await withResource(await openLocalSettings(), async (peer) => {
     expect(peer.storageId).toBe(settings.storageId)
-    await checkConfig(peer.load)
+    await checkConfig()
     const { rows } = await peer.providerSettings.list()
     expect(rows.some((row) => row.id === connection.id)).toBe(false)
   })

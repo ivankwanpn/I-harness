@@ -93,10 +93,10 @@ it('keeps the preserved source outside the guard and makes a violation fail the 
   expect(run.stderr).toContain('packages/core/src/index.ts:1')
 })
 
-it('reports the current repository as zero violations with 7 registered legacy runtime debts', () => {
+it('reports the current repository as zero violations with 6 registered legacy runtime debts', () => {
   const result = checkBoundaries(repoRoot)
   expect(result.issues).toEqual([])
-  expect(result.legacyDebt).toBe(7)
+  expect(result.legacyDebt).toBe(6)
   expect(result.packages).toBe(76)
 }, 30000)
 
@@ -104,8 +104,8 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   const registry = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'packages/local-session/src/legacy-runtime-debt.json'), 'utf8'),
   )
-  expect(registry.entries).toHaveLength(7)
-  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(7)
+  expect(registry.entries).toHaveLength(6)
+  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(6)
   for (const entry of registry.entries) {
     expect(entry.owner).toMatch(/^@ih-neo\//)
     expect(entry.reason.length).toBeGreaterThan(0)
@@ -115,7 +115,6 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   const { protocolAdapters, runtimeEntries } = await import('../packages/local-session/src/runtime-modules.mjs')
   expect(runtimeEntries).toEqual(registry.entries.map(entry => entry.id))
   expect(runtimeEntries).toEqual([
-    'settings',
     'provider-runtime/file',
     'llm-openai-compatible',
     'llm-openai',
@@ -152,19 +151,30 @@ it.each([
 })
 
 it.each(['packages/local-session', 'packages/feature'])(
-  'rejects a new dynamic load("settings") in %s',
+  'rejects a new dynamic load of a registered legacy entry in %s',
   dir => {
-    pkg(dir, "export async function read(load) { return load('settings') }")
+    pkg(dir, "export async function read(load) { return load('llm-gemini') }")
     const result = checkBoundaries(root)
-    expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load settings)'))
+    expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-gemini)'))
   },
 )
 
-it('rejects a new .load("settings") call on a runtime service object', () => {
-  pkg('packages/feature', "export const read = (ws) => ws.load('settings')")
+it('rejects a new .load("llm-gemini") call on a runtime service object', () => {
+  pkg('packages/feature', "export const read = (ws) => ws.load('llm-gemini')")
   const result = checkBoundaries(root)
-  expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load settings)'))
+  expect(result.issues).toContainEqual(expect.stringContaining('Unregistered legacy runtime reference (runtime-load llm-gemini)'))
 })
+
+it.each(['settings', 'credentials', 'coding-plans', 'session-commit-log', 'fs-lock', 'image-validation', 'http-transport'])(
+  'keeps rejecting a new literal runtime load of retired entry %s',
+  id => {
+    pkg('packages/local-session', 'export async function read(load) { return load(' + JSON.stringify(id) + ') }')
+    const result = checkBoundaries(root)
+    expect(result.issues).toContainEqual(
+      expect.stringContaining('Unregistered legacy runtime reference (runtime-load ' + id + ')'),
+    )
+  },
+)
 
 it('rejects a new protocolAdapters entry lookup used to load an adapter', () => {
   pkg(
@@ -199,11 +209,11 @@ it('rejects a new @i-harness manifest dependency even without a source import', 
 })
 
 it('rejects legacy lookup patterns in core and computed non-legacy module loads in features', () => {
-  pkg('packages/core', "export async function read(load) { return load('settings') }")
+  pkg('packages/core', "export async function read(load) { return load('llm-gemini') }")
   pkg('packages/feature', 'export const load = name => import(name)')
   const result = checkBoundaries(root)
   expect(result.issues).toContainEqual(
-    expect.stringContaining('packages/core/src/index.ts:1: Unregistered legacy runtime reference (runtime-load settings)'),
+    expect.stringContaining('packages/core/src/index.ts:1: Unregistered legacy runtime reference (runtime-load llm-gemini)'),
   )
   expect(result.issues).toContainEqual(
     expect.stringContaining('packages/feature/src/index.ts:1: Computed module load (dynamic-import name)'),
@@ -228,8 +238,8 @@ it('rejects a fake protocol adapter entry added to the legacy registry', () => {
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(8)
-  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 7 to 8'))
+  expect(result.legacyDebt).toBe(7)
+  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 6 to 7'))
 })
 
 it('allows registered legacy runtime debt to decrease without new violations', () => {
@@ -255,7 +265,7 @@ it('allows registered legacy runtime debt to decrease without new violations', (
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(6)
+  expect(result.legacyDebt).toBe(5)
   expect(result.issues).toEqual([])
 })
 
