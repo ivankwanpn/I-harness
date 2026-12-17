@@ -1,6 +1,6 @@
 # Neo 開發樹套件與用途
 
-`packages/` 下有 **66 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
+`packages/` 下有 **67 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
 
 ## 兩個應用程式（另計）
 
@@ -72,6 +72,12 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 | [code-mode](../packages/code-mode/README.md) | [`createCodeMode`](../packages/code-mode/src/index.ts) | 依序執行唯讀工具，允許後一步引用前一步的 JSON 結果。 | [按需](../packages/local-session/src/read-plan.mjs)。會話 `code_mode` 每步重查已有權限，在要求逐次核准時不提供。CLI `code-mode` 依確認過的步驟 ID 執行。 | [拒絕無效步驟](../packages/code-mode/test/validation.test.mjs)、[CLI 中途拒絕](../apps/cli/test/lookup.test.mjs) |
 | [code-retrieval](../packages/code-retrieval/README.md) | [`createCodeIndex`](../packages/code-retrieval/src/index.mjs) | 把有版本的原始碼分塊，依識別字、路徑、內容或外部提供的向量排序。 | [按需](../packages/local-session/src/related-worker.mjs)。主機使用本機詞彙索引，命中片段按來源版本重開。 | [排序與原始位元組](../packages/code-retrieval/test/retrieval.test.mjs) |
 | [workspace-watch](../packages/workspace-watch/README.md) | [`createWorkspaceWatch`](../packages/workspace-watch/src/index.mjs) | 以檔案系統事件通知已監看的檔案或目錄可能有變動。 | [已啟用](../apps/desktop/src/workspace-file-hints.mjs)。桌面重新讀取已開啟的工作區項目，固定提交中的原文維持原版本。 | [替換與重建](../packages/workspace-watch/test/workspace-watch.test.mjs)、[側欄更新](../apps/desktop/test/workspace-watch.test.mjs) |
+
+## 網路傳輸（1）
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [http-transport](../packages/http-transport/README.md) | [`createSystemFetch`](../packages/http-transport/src/index.ts) | 系統 HTTP(S) fetch：明確 proxy、環境 no_proxy、Windows 系統 proxy／PAC fail-closed、取消與可擁有 close；不處理憑證或模型協議。 | [已啟用](../packages/local-session/src/catalog-transport.mjs)。local-session、CLI 與桌面直接呼叫者改用 Neo 套件；舊協議 adapter 的過渡 legacy singleton 由 host 同一關閉點清理，至 P5 移除。 | [proxy 選擇、Windows 解析、關閉與真實 loopback tunnel](../packages/http-transport/test/system-fetch.test.mjs) |
 
 ## 執行與隔離（13）
 

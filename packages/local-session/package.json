@@ -43,6 +43,7 @@
     "@ih-neo/extension-market": "workspace:*",
     "@ih-neo/git-workspace": "workspace:*",
     "@ih-neo/history-context": "workspace:*",
+    "@ih-neo/http-transport": "workspace:*",
     "@ih-neo/ih-text-model": "workspace:*",
     "@ih-neo/language-service": "workspace:*",
     "@ih-neo/mcp-client": "workspace:*",

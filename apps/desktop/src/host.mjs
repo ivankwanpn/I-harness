@@ -30,6 +30,7 @@ import { choiceOf, sameSelection } from './model-choice.mjs'
 import { manualTerminals } from './manual-terminals.mjs'
 import { verifyFork, readForkOperation } from '@ih-neo/session-fork'
 import { readForkHistory } from '@ih-neo/local-session'
+import { closeSystemFetch } from '@ih-neo/http-transport'
 import { deliveryReview } from './delivery-review.mjs'
 import { projectNavigation, projectCatalog, conversationSources } from './project-navigation.mjs'
 import { connectionRequests, createHomeHost } from './home-host.mjs'
@@ -57,6 +58,7 @@ import {
   submittedInput,
   historyByteBudget,
   withResource,
+  closeLegacyHttpTransport,
 } from '@ih-neo/local-session'
 import {
   asidesAfter,
@@ -607,7 +609,18 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
   }
   async function openActor(id, location, existing, client, recheck) {
     if (onProcessTransport && !transportRegistered) {
-      onProcessTransport(await ws.load('http-transport'))
+      // The host owns closing both process-wide singletons at worker shutdown:
+      // the Neo transport used by direct callers and the legacy gateway transport
+      // that gateway-loaded protocol adapters still use until P5.
+      onProcessTransport({
+        closeSystemFetch: async () => {
+          try {
+            await closeSystemFetch()
+          } finally {
+            await closeLegacyHttpTransport(ws.load)
+          }
+        },
+      })
       transportRegistered = true
     }
     const held = heldForks.get(id)

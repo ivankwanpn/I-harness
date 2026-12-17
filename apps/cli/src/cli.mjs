@@ -36,12 +36,14 @@ import {
   historyByteBudget,
   readImageFiles,
   readForkHistory,
+  closeLegacyHttpTransport,
 } from '@ih-neo/local-session'
 import { requestPriceLines } from './request-prices.mjs'
 import { terminalText as display, turnOutput } from './turn-output.mjs'
 import { acknowledgeInterruptedTurn, replayTextHistory } from '@ih-neo/core'
 import { commitLogJournal, openTextEventHistory, readTextJournal } from '@ih-neo/commit-log-journal'
 import { openGitProposal } from '@ih-neo/git-workspace'
+import { closeSystemFetch } from '@ih-neo/http-transport'
 
 const help = `ih-neo ask [--workspace DIR] [--session ID] [--input-id ID] [--propose] [--ih-profile ID] [--model ID] [--json | --stream-json] "question"
 ih-neo history [--workspace DIR] [--session ID] [--json] [--events [--limit N] [--before CURSOR]]
@@ -866,11 +868,19 @@ async function dispatchWorkspace(
       : undefined
   if (refs?.length && !client?.imageInput)
     throw failure('IMAGE_INPUT_UNSUPPORTED', 'The selected route does not declare image input.')
-  const http = client ? await load('http-transport') : undefined
+  const closeTransport = client
+    ? async () => {
+        try {
+          await closeSystemFetch()
+        } finally {
+          await closeLegacyHttpTransport(load)
+        }
+      }
+    : undefined
   const completion = await withResource(
     {
       close: async () => {
-        await http?.closeSystemFetch()
+        await closeTransport?.()
       },
     },
     async () => {

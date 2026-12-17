@@ -19,6 +19,7 @@ const readOnly = [
   'code-mode',
   'compaction',
   'hooks',
+  'http-transport',
   'mcp-authorization',
   'media',
   'model-catalog',
@@ -349,6 +350,114 @@ switch (name) {
     assert.deepEqual(await hooks.committed({ ...record, revision: 6 }), [])
     assert.deepEqual(events, [{ type: 'question/pending' }, { type: 'turn/end', revision: 5 }])
     checks = { revision: hooks.revision, notifications: events.length }
+    break
+  }
+  case 'http-transport': {
+    assert.deepEqual(
+      api.parseWindowsProxySettings('    ProxyEnable REG_DWORD 0x1\n    ProxyServer REG_SZ 127.0.0.1:9'),
+      { enabled: true, server: '127.0.0.1:9' },
+    )
+    const originalFetch = globalThis.fetch
+    const events = []
+    let fetchCalls = 0
+    globalThis.fetch = async (input, init) => {
+      fetchCalls += 1
+      events.push('dispatch')
+      assert.equal(input, 'http://api.example.test/proxied')
+      assert(init.signal instanceof AbortSignal)
+      return new Response('public entry', { status: 200 })
+    }
+    const transport = api.createSystemFetch({
+      env: () => ({ http_proxy: 'http://127.0.0.1:9' }),
+      platform: 'linux',
+    })
+    try {
+      // Explicit proxy selection, guard ordering, cleanup and dispatch stay offline.
+      const response = await transport.fetch('http://api.example.test/proxied', undefined, async () => {
+        events.push('guard')
+        await Promise.resolve()
+        events.push('guard-returned')
+        return () => events.push('cleanup')
+      })
+      assert.equal(await response.text(), 'public entry')
+      assert.deepEqual(events, ['guard', 'guard-returned', 'cleanup', 'dispatch'])
+      assert.equal(fetchCalls, 1)
+
+      // Invalid explicit proxy settings fail closed before any dispatch.
+      const invalid = api.createSystemFetch({
+        env: () => ({ http_proxy: 'socks5://127.0.0.1:1080' }),
+        platform: 'linux',
+      })
+      await assert.rejects(
+        invalid.fetch('http://api.example.test/blocked'),
+        /The configured proxy is invalid or unsupported/,
+      )
+      assert.equal(fetchCalls, 1)
+      await invalid.close()
+
+      // Guard failures stay outside proxy error redaction and never dispatch.
+      const guardFailure = new Error('generation changed')
+      await assert.rejects(
+        transport.fetch('http://api.example.test/guard', undefined, async () => {
+          throw guardFailure
+        }),
+        (error) => error === guardFailure,
+      )
+      assert.equal(fetchCalls, 1)
+
+      // Request cancellation reaches the in-flight request as AbortError.
+      const abortStarted = Promise.withResolvers()
+      globalThis.fetch = (_input, init) => {
+        fetchCalls += 1
+        abortStarted.resolve()
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(new Error('raw socket teardown')), {
+            once: true,
+          })
+        })
+      }
+      const controller = new AbortController()
+      const aborted = transport.fetch('http://api.example.test/abort', { signal: controller.signal })
+      await abortStarted.promise
+      controller.abort()
+      await assert.rejects(aborted, (error) => error?.name === 'AbortError')
+
+      // Closing aborts an in-flight request, is idempotent and rejects new work.
+      const closeStarted = Promise.withResolvers()
+      globalThis.fetch = (_input, init) => {
+        fetchCalls += 1
+        closeStarted.resolve()
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        })
+      }
+      const held = transport.fetch('http://api.example.test/held')
+      await closeStarted.promise
+      const closing = transport.close()
+      await assert.rejects(held, (error) => error?.name === 'AbortError')
+      await Promise.all([closing, transport.close()])
+      await transport.close()
+      await assert.rejects(transport.fetch('http://api.example.test/closed'), /transport is closed/)
+      assert.equal(fetchCalls, 3)
+
+      // The process-wide compatibility singleton and its close hook are public too.
+      globalThis.fetch = async () => new Response('singleton entry', { status: 200 })
+      const singleton = await api.systemFetch('http://127.0.0.1:9/singleton')
+      assert.equal(await singleton.text(), 'singleton entry')
+      await api.closeSystemFetch()
+      await api.closeSystemFetch()
+      checks = {
+        guardOrder: events,
+        requestAborted: true,
+        closeAborted: true,
+        closedRejected: true,
+        singletonClosed: true,
+      }
+    } finally {
+      globalThis.fetch = originalFetch
+      await transport.close()
+      await api.closeSystemFetch()
+    }
     break
   }
   case 'mcp-authorization': {

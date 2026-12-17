@@ -21,10 +21,16 @@ async function fixture() {
     process.env = env
     vi.unstubAllGlobals()
     await scratch.remove()
-    expect(fetch).not.toHaveBeenCalled()
   })
   // Provider discovery also consults environment references. Expose only the fixture profile.
-  process.env = { IH_CONFIG_DIR: config, IH_NEO_HOME: home, HOME: root, USERPROFILE: root }
+  // no_proxy keeps the fixture's Neo system fetch away from real Windows registry proxies.
+  process.env = {
+    IH_CONFIG_DIR: config,
+    IH_NEO_HOME: home,
+    HOME: root,
+    USERPROFILE: root,
+    no_proxy: '*',
+  }
   vi.stubGlobal('fetch', fetch)
   await mkdir(config)
   const openLocalRunner = vi.fn()
@@ -38,11 +44,11 @@ async function fixture() {
     onTestFinished(() => host.close())
     return host
   }
-  return { root, config, desktopHome, open, openLocalRunner, events }
+  return { root, config, desktopHome, open, openLocalRunner, events, fetch }
 }
 
 it('boots without a folder and rejects workspace operations before mounting any services', async () => {
-  const { root, open, openLocalRunner, events } = await fixture()
+  const { root, open, openLocalRunner, events, fetch } = await fixture()
   const runtime = { load: vi.fn() }
   const host = await open({ mode: 'home', runtime })
   const info = await host.request('bootstrap')
@@ -77,10 +83,11 @@ it('boots without a folder and rejects workspace operations before mounting any 
   expect(runtime.load).not.toHaveBeenCalled()
   expect(events).toEqual([])
   expect(await readdir(root)).toEqual(['config'])
+  expect(fetch).not.toHaveBeenCalled()
 })
 
 it('waits for a pending login and checks its current state even after leaving the settings page', async () => {
-  const { open, config } = await fixture()
+  const { open, config, fetch } = await fixture()
   const gate = Promise.withResolvers()
   let status = 'disconnected'
   const manager = {
@@ -108,12 +115,13 @@ it('waits for a pending login and checks its current state even after leaving th
   expect(await host.request('home/prepare')).toEqual({ pendingLogin: false })
   await host.close()
   expect(manager.close).toHaveBeenCalledOnce()
+  expect(fetch).not.toHaveBeenCalled()
 })
 
 it('discovers models offline and drains an accepted plan change before releasing its services', async () => {
-  const { open, config, openLocalRunner, events } = await fixture()
+  const { open, config, openLocalRunner, events, fetch } = await fixture()
   const row = { id: 'lab', protocol: 'openai-completions', baseURL: 'https://fixture.invalid/v1', models: [] }
-  const transport = { systemFetch: vi.fn(async () => Response.json({ data: [{ id: 'dawn' }] })) }
+  fetch.mockImplementation(async () => Response.json({ data: [{ id: 'dawn' }] }))
   const register = vi.fn().mockRejectedValueOnce(Error('Transport temporarily unavailable'))
   const released = []
   const manager = {
@@ -125,7 +133,6 @@ it('discovers models offline and drains an accepted plan change before releasing
     settings: { resolveSettingsPath: () => path.join(config, 'settings.json') },
     'provider-runtime/file': { createFileProviderRuntime: () => ({ directory: async () => [row] }) },
     'coding-plans': { createCodexManagement: () => manager },
-    'http-transport': transport,
   }
   const runtime = {
     load(id, scope) {
@@ -138,15 +145,18 @@ it('discovers models offline and drains an accepted plan change before releasing
   expect(await host.request('coding-plans/read')).toMatchObject(plan)
   const { id, revision } = (await host.request('settings/providers')).rows[0]
   expect(register).not.toHaveBeenCalled()
-  expect(transport.systemFetch).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
   await expect(host.request('settings/discover-models', { id, revision })).rejects.toThrow(
     'Transport temporarily unavailable',
   )
-  expect(transport.systemFetch).not.toHaveBeenCalled()
+  expect(fetch).not.toHaveBeenCalled()
   const preview = await host.request('settings/discover-models', { id, revision })
   expect(preview.models).toMatchObject([{ id: 'dawn' }])
-  expect(transport.systemFetch).toHaveBeenCalledTimes(1)
-  expect(register).toHaveBeenCalledWith(transport)
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(fetch.mock.calls[0][0]).toBe('https://fixture.invalid/v1/models')
+  expect(register).toHaveBeenCalledTimes(2)
+  expect(register.mock.calls[0][0]).toBe(register.mock.calls[1][0])
+  expect(typeof register.mock.calls[0][0].closeSystemFetch).toBe('function')
   expect(events).toEqual([])
 
   const pending = host.request('coding-plans/change', { action: 'cancel' })
@@ -161,7 +171,7 @@ it('discovers models offline and drains an accepted plan change before releasing
   await host.close()
   await expect(host.request('bootstrap')).rejects.toMatchObject({ code: 'HOST_CLOSED' })
   expect(manager.cancel).toHaveBeenCalledTimes(1)
-  expect(transport.systemFetch).toHaveBeenCalledTimes(1)
+  expect(fetch).toHaveBeenCalledTimes(1)
   expect(register).toHaveBeenCalledTimes(2)
   expect(events).toEqual([{ type: 'coding-plans/changed' }, { type: 'models/changed' }])
   expect(released[0]).toBe('manager')

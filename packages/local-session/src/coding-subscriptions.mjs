@@ -6,6 +6,7 @@ import { onlyAccount, subscriptionProfile as profileId } from './subscription-ro
 import { subscriptionContexts } from './subscription-context.mjs'
 import { localFailure } from './resource.mjs'
 import { codexCatalog, codexCatalogVersion, persistable } from './catalog-transport.mjs'
+import { systemFetch } from '@ih-neo/http-transport'
 const hash = (s) => createHash('sha256').update(s).digest('hex')
 const failure = () => localFailure('SUBSCRIPTION_UNAVAILABLE', '訂閱服務目前無法完成這個操作。')
 /** Accounts stay with the existing dedicated manager. Only presentation fields cross into the renderer. */
@@ -316,7 +317,6 @@ export function codingSubscriptions(load, changed = () => {}) {
     const { manager } = await service()
     const snapshot = await manager.state()
     if (!account || snapshot.accountId !== account || snapshot.status !== 'connected') throw failure()
-    const { systemFetch } = await load('http-transport')
     const auth = await manager.token(account, signal)
     signal.throwIfAborted()
     if (closed || !auth.accountId || !auth.accessToken || (await manager.state()).accountId !== account)

@@ -90,6 +90,10 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
     resolveModel: vi.fn(),
   }
   const systemFetch = vi.fn(async () => Response.json(catalog))
+  // Coding subscriptions now statically import the Neo system fetch; route its
+  // dispatch through this fixture's spy while keeping real network forbidden.
+  const previousFetch = globalThis.fetch
+  globalThis.fetch = systemFetch
   const modules = {
     'coding-plans': {
       createCodexManagement({ directory }) {
@@ -99,7 +103,6 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
     },
     settings: { resolveSettingsPath: () => settingsPath },
     'provider-runtime/file': { createFileProviderRuntime: () => runtime },
-    'http-transport': { systemFetch },
     'fs-lock': { acquireSessionLock: async () => ({ release: async () => {} }) },
   }
   const load = async (name) => {
@@ -112,6 +115,7 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
   const close = () => (closing ??= api.close())
   onTestFinished(async () => {
     await close()
+    if (globalThis.fetch === systemFetch) globalThis.fetch = previousFetch
     expect(runtime.resolveModel).not.toHaveBeenCalled()
     expect(manager.start).not.toHaveBeenCalled()
     expect(manager.redeem).not.toHaveBeenCalled()
@@ -338,10 +342,12 @@ it.each(['automatic', 'manual'])('rejects a late %s update after another window 
     return delayed.promise
   })
 
+  globalThis.fetch = first.systemFetch
   const pending = update(first.api)
   try {
     await Promise.race([started.promise, pending])
     expect(first.systemFetch).toHaveBeenCalledTimes(1)
+    globalThis.fetch = second.systemFetch
     await update(second.api)
     second.expectCatalogRequest()
     expect(second.runtime.createProvider).not.toHaveBeenCalled()

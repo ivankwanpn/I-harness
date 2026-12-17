@@ -35,6 +35,18 @@ export async function openRuntime(directory) {
         throw unavailable()
       })
   const from = root && createRequire(path.join(root, 'cli', 'package.json'))
+  async function legacyModule(id) {
+    let entry
+    try {
+      entry = await realpath(from.resolve('@i-harness/' + id))
+    } catch {
+      throw unavailable()
+    }
+    const relative = path.relative(root, entry)
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
+      throw unavailable()
+    return import(pathToFileURL(entry).href)
+  }
   const host = createPackageHost(
     runtimeEntries.map((id) => ({
       id,
@@ -44,16 +56,7 @@ export async function openRuntime(directory) {
           if (!entry) throw unavailable()
           return entry
         }
-        let entry
-        try {
-          entry = await realpath(from.resolve('@i-harness/' + id))
-        } catch {
-          throw unavailable()
-        }
-        const relative = path.relative(root, entry)
-        if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
-          throw unavailable()
-        return import(pathToFileURL(entry).href)
+        return legacyModule(id)
       },
     })),
   )
@@ -71,6 +74,23 @@ export async function openRuntime(directory) {
       throw cause
     }
   }
+  // Transitional cleanup only. Protocol adapters still loaded from the gateway
+  // import their own process-wide legacy @i-harness/http-transport singleton.
+  // Hosts close that singleton through this hook until P5 removes the adapters.
+  // It is not part of runtimeEntries and new consumers must not fetch through it.
+  async function closeLegacyTransport() {
+    let entry
+    try {
+      if (injected) {
+        entry = await directory.load.call(directory, 'http-transport')
+      } else {
+        entry = await legacyModule('http-transport')
+      }
+    } catch {
+      return
+    }
+    await entry?.closeSystemFetch?.()
+  }
   const lifetime = new AbortController()
   return Object.assign(load, {
     signal: lifetime.signal,
@@ -78,5 +98,13 @@ export async function openRuntime(directory) {
       lifetime.abort()
       return host.close()
     },
+    closeLegacyHttpTransport: closeLegacyTransport,
   })
+}
+
+/** Transitional host cleanup hook for the legacy gateway transport singleton.
+ * Only closes infrastructure still used by gateway-loaded protocol adapters; it
+ * does not expose that transport to Neo callers. */
+export async function closeLegacyHttpTransport(load) {
+  await load?.closeLegacyHttpTransport?.()
 }

@@ -12,6 +12,7 @@
     "@ih-neo/commit-log-journal": "workspace:*",
     "@ih-neo/core": "workspace:*",
     "@ih-neo/history-context": "workspace:*",
+    "@ih-neo/http-transport": "workspace:*",
     "@ih-neo/local-session": "workspace:*",
     "@ih-neo/session-diagnostics": "workspace:*",
     "@ih-neo/session-fork": "workspace:*",

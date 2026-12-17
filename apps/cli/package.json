@@ -23,6 +23,7 @@
     "@ih-neo/tool-deadline": "workspace:*",
     "@ih-neo/core": "workspace:*",
     "@ih-neo/git-workspace": "workspace:*",
+    "@ih-neo/http-transport": "workspace:*",
     "@ih-neo/commit-log-journal": "workspace:*"
   }
 }

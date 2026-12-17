@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
-import { localWorkspace, withResource, localFailure } from '@ih-neo/local-session'
+import { closeLegacyHttpTransport, localWorkspace, withResource, localFailure } from '@ih-neo/local-session'
+import { closeSystemFetch } from '@ih-neo/http-transport'
 
 export const workflowHelp = `ih-neo workflow status|start|continue|recover|retry|cancel --run-id ID [--workspace DIR] [--session ID]
 start --file DEFINITION.json begins a workflow in an existing idle conversation.
@@ -56,8 +57,17 @@ export async function runWorkflow([action, ...args]) {
   process.on('SIGINT', stop)
   try {
     const result = await withResource(await localWorkspace(v.workspace ?? process.cwd()), async (ws) => {
-      const http = await ws.load('http-transport')
-      return withResource({ close: () => http.closeSystemFetch() }, () =>
+      return withResource(
+        {
+          close: async () => {
+            try {
+              await closeSystemFetch()
+            } finally {
+              await closeLegacyHttpTransport(ws.load)
+            }
+          },
+        },
+        () =>
         ws.workflow(sessionId, v['run-id'], {
           action,
           definition,

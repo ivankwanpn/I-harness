@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
-import { localWorkspace, localFailure, withResource } from '@ih-neo/local-session'
+import { closeLegacyHttpTransport, localWorkspace, localFailure, withResource } from '@ih-neo/local-session'
+import { closeSystemFetch } from '@ih-neo/http-transport'
 
 export const teamHelp = `ih-neo team preview --file PLAN.json [--workspace DIR] [--session ID]
 ih-neo team start --file PLAN.json --confirm DIGEST
@@ -60,8 +61,17 @@ export async function runTeam([action, ...args]) {
   await withResource(await localWorkspace(p.workspace ?? process.cwd()), async (ws) => {
     const teams = ws.teams
     const result = await withResource(ws.backgroundJobs(), async (jobs) => {
-      const http = await ws.load('http-transport')
-      return withResource({ close: () => http.closeSystemFetch() }, async () => {
+      return withResource(
+        {
+          close: async () => {
+            try {
+              await closeSystemFetch()
+            } finally {
+              await closeLegacyHttpTransport(ws.load)
+            }
+          },
+        },
+        async () => {
         if (action === 'list') return teams.list(id, jobs)
         if (action === 'status') return teams.status(id, teamId, jobs)
         if (action === 'cancel') return teams.cancel(id, teamId, jobs)

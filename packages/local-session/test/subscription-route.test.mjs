@@ -410,16 +410,21 @@ it('preserves a shared role and pending workflow across a catalog sync that only
   }
   const services = {
     'coding-plans': { createCodexManagement: () => manager },
-    'http-transport': { systemFetch: async () => Response.json({ models: [catalog] }) },
     'fs-lock': { acquireSessionLock: async () => ({ release: async () => {} }) },
   }
   f.runtime.replaceSubscriptionModels = vi.fn(async (profile, owner, models) => {
     expect([profile, owner]).toEqual([f.row.id, account])
     f.row.models = structuredClone(models)
   })
-  await withResource(codingSubscriptions((name) => services[name] ?? f.load(name)), async (api) => {
-    expect(await api.syncLinked()).toBe(true)
-  })
+  const directFetch = globalThis.fetch
+  globalThis.fetch = vi.fn(async () => Response.json({ models: [catalog] }))
+  try {
+    await withResource(codingSubscriptions((name) => services[name] ?? f.load(name)), async (api) => {
+      expect(await api.syncLinked()).toBe(true)
+    })
+  } finally {
+    globalThis.fetch = directFetch
+  }
   expect(f.runtime.replaceSubscriptionModels).toHaveBeenCalledOnce()
   expect(f.row.models[0].inputModalities).toEqual(['image', 'text'])
   expect(await modelDirectory(f.load)).toEqual(menu)

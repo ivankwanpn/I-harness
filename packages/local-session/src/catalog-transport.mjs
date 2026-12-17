@@ -6,6 +6,7 @@ import {
   mergeCatalog,
   codexCatalogVersion,
 } from '@ih-neo/model-catalog'
+import { systemFetch } from '@ih-neo/http-transport'
 import { localFailure } from './resource.mjs'
 
 export { codexCatalogVersion }
@@ -134,7 +135,6 @@ export async function codexCatalog(load, manager, id, cancel) {
     const [target] = catalogTargets({ protocol: 'openai-codex' })
     if (target !== 'https://chatgpt.com/backend-api/codex/models?client_version=' + codexCatalogVersion)
       invalid()
-    const { systemFetch } = await load('http-transport')
     const auth = await manager.token(id, signal)
     if (!auth?.accessToken || !auth.accountId) fail('CATALOG_ACCESS', '請重新登入訂閱帳號。')
     const rows = await fetchRows(
@@ -214,7 +214,6 @@ export async function providerCatalog(load, row, settingsPath, cancel) {
       else if (protocol === 'gemini') headers.set('x-goog-api-key', auth.value)
       else headers.set('authorization', 'Bearer ' + auth.value)
     }
-    const { systemFetch } = await load('http-transport')
     const list = await fetchRows(protocol, targets, headers, systemFetch, signal)
     signal.throwIfAborted()
     return list

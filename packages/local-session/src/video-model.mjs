@@ -9,6 +9,7 @@ import {
 } from '@ih-neo/responses-video'
 import { videoUsage } from '@ih-neo/model-usage'
 import { effectiveInstructions } from '@ih-neo/ih-text-model'
+import { systemFetch } from '@ih-neo/http-transport'
 import { profileRuntime, restoreInputModel } from './model.mjs'
 import { localFailure } from './resource.mjs'
 
@@ -58,7 +59,6 @@ export async function videoTransport(load, selected, subscriptions) {
     return { endpoint: videoEndpoint(row.baseURL), ref: row.apiKeyEnv }
   }
   const route = await resolve()
-  const { systemFetch } = await load('http-transport')
   return async (body, signal) => {
     signal.throwIfAborted()
     if (binding.fingerprint) await restoreInputModel(load, binding, signal)

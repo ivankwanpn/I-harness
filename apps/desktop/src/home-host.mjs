@@ -1,5 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { codingSubscriptions, localFailure, openLocalSettings, withResource } from '@ih-neo/local-session'
+import {
+  closeLegacyHttpTransport,
+  codingSubscriptions,
+  localFailure,
+  openLocalSettings,
+  withResource,
+} from '@ih-neo/local-session'
+import { closeSystemFetch } from '@ih-neo/http-transport'
 import { projectCatalog } from './project-navigation.mjs'
 import { settingsTargets } from './settings-targets.mjs'
 import { conversationFinder } from './conversation-search.mjs'
@@ -48,6 +55,15 @@ export async function createHomeHost(config, emit, onProcessTransport) {
   const changes = new Set()
   let ownsLogin = false
   let catalog, transport, closing
+  const transportClosure = {
+    closeSystemFetch: async () => {
+      try {
+        await closeSystemFetch()
+      } finally {
+        await closeLegacyHttpTransport(local.load)
+      }
+    },
+  }
   const finder = conversationFinder(config, null, { list: () => request('navigation/list') }, emit)
   async function request(kind, params = {}) {
     if (kind.startsWith('search/')) return finder.request(kind, params)
@@ -72,8 +88,7 @@ export async function createHomeHost(config, emit, onProcessTransport) {
     const handle = routes.get(kind)
     if (!handle) throw localFailure('WORKSPACE_REQUIRED', '請先開啟工作區。')
     if (onProcessTransport && (kind === 'settings/discover-models' || kind === 'coding-plans/change')) {
-      transport ??= local
-        .load('http-transport')
+      transport ??= Promise.resolve(transportClosure)
         .then(onProcessTransport)
         .catch((cause) => {
           transport = undefined
