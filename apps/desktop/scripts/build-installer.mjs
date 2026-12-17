@@ -286,6 +286,14 @@ const published = [
     retired: ['shared-GZSEN7WT.mjs'],
     added: ['shared-ZYYVCQB4.mjs'],
   },
+  {
+    // The 0.2.0 update built from b83183da shares this build's file layout;
+    // only its payload changed, so admit its payload ID in place.
+    layout: '013672a41737de1d38f1be279a654f51f37767c72bc906b37fcf8a3f68479d1c',
+    payload: '13735ec8f50ccfcf3ee3d2c9a2e7ab5c9d3fa1b8fc8afc2ed91f21fb68bee0e5',
+    retired: [],
+    added: [],
+  },
 ]
 
 export function sameVersionUpdate(app) {
