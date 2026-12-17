@@ -7,6 +7,19 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { codingSubscriptions } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
 
+const codexFactories = vi.hoisted(() => ({ pending: [] }))
+vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    createCodexManagement(options) {
+      const factory = codexFactories.pending.shift()
+      if (!factory) throw new Error('Unexpected codex management creation')
+      return factory(options)
+    },
+  }
+})
+
 vi.mock('node:fs', async (original) => ({ ...(await original()), watch: vi.fn() }))
 const { watch: nativeWatch } = await vi.importActual('node:fs')
 const delivery = { timeout: 1500, interval: 20 }
@@ -63,13 +76,16 @@ async function fixture({ native = false } = {}) {
       }),
       close: vi.fn(),
     }
+    codexFactories.pending.push((options) => {
+      expect(options?.directory).toBe(directory)
+      return manager
+    })
     // Reach manager.state() in syncLinked without ever selecting a model route.
     const runtime = {
       directory: async () => [{ id: 'other', oauthProvider: 'openai-codex', oauthAccountId: 'other' }],
     }
     async function load(name) {
       if (name === 'settings') return { resolveSettingsPath: () => join(root.path, 'settings.json') }
-      if (name === 'coding-plans') return { createCodexManagement: () => manager }
       if (name === 'provider-runtime/file') return { createFileProviderRuntime: () => runtime }
       throw new Error('Unexpected dependency: ' + name)
     }

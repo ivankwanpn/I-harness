@@ -230,6 +230,30 @@ it("shows pending without login details until the server issues a usercode, then
   expect(after.redemptions).toEqual([])
 })
 
+it("lets a new service cancel an unexpired attempt left by a previous process and start a fresh login", async () => {
+  const fixture = await createFixture()
+  const directory = await scratch()
+  fixture.routes.deviceToken = () => new Response(null, { status: 403 })
+  const orphan = { id: "attempt-from-stopped-process", expiresAt: fixture.clock.value + 60_000, extra: "kept-until-cancel" }
+  await fsp.mkdir(directory, { recursive: true })
+  await writeJson(join(directory, "management.json"), { version: 1, redemptions: [], attempt: orphan, topUnknown: true })
+  const service = fixture.service(directory, { pollIntervalMs: 10_000 })
+  expect(service.hasActiveLogin()).toBe(false)
+  expect(await service.state()).toEqual({ status: "pending" })
+  await service.cancel()
+  expect(await service.state()).toEqual({ status: "disconnected" })
+  const cleared = await readJson(join(directory, "management.json"))
+  expect(cleared.attempt).toBeUndefined()
+  expect(cleared.topUnknown).toBe(true)
+  expect(cleared.redemptions).toEqual([])
+  await service.start()
+  await waitFor(async () => (await service.state()).login !== undefined, { label: "fresh login after recovery cancel" })
+  expect(await service.state()).toMatchObject({ status: "pending", login: { userCode: "ABCD-EFGH" } })
+  await service.cancel()
+  expect(await service.state()).toEqual({ status: "disconnected" })
+  await service.close()
+})
+
 it("refuses start for another live attempt or after close and cleans up failed start", async () => {
   const fixture = await createFixture()
   const directory = await scratch()
@@ -330,7 +354,7 @@ it("reports a generic sign-in failure on poll errors and refuses a different exi
   expect(after.attempt).toBeUndefined()
 })
 
-it("cancel removes only an owned attempt; expiry timer and close abort, join and clear pending work", async () => {
+it("explicit cancel clears a replaced or restarted persisted attempt; expiry timer and close abort, join and clear owned pending work", async () => {
   const fixture = await createFixture()
   const directory = await scratch()
   fixture.routes.deviceToken = () => new Response(null, { status: 403 })
@@ -345,7 +369,7 @@ it("cancel removes only an owned attempt; expiry timer and close abort, join and
   })
   await service.cancel()
   expect(service.hasActiveLogin()).toBe(false)
-  expect((await readJson(join(directory, "management.json"))).attempt).toEqual(foreign)
+  expect((await readJson(join(directory, "management.json"))).attempt).toBeUndefined()
   await service.close()
 
   const expiryFixture = await createFixture()

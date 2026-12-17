@@ -1,11 +1,24 @@
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtempDisposable } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { codingSubscriptions, localWorkspace, modelDirectory, selectModel, withResource } from '@ih-neo/local-session'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { onlyAccount } from '../src/subscription-route.mjs'
+
+const codexFactories = vi.hoisted(() => ({ pending: [] }))
+vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    createCodexManagement(options) {
+      const factory = codexFactories.pending.shift()
+      if (!factory) throw new Error('Unexpected codex management creation')
+      return factory(options)
+    },
+  }
+})
 
 const protocol = 'openai-responses'
 const route = 'openai-responses-subscription'
@@ -398,12 +411,15 @@ it('preserves a shared role and pending workflow across a catalog sync that only
     token: async () => ({ accountId: 'fixture-workspace', accessToken: 'fixture-only' }),
     close: async () => {},
   }
+  codexFactories.pending.push((options) => {
+    expect(options?.directory).toBe(
+      join(dirname(f.settings.resolveSettingsPath()), 'coding-plans', 'openai-codex'),
+    )
+    return manager
+  })
   const catalog = {
     slug: f.item.id, visibility: 'list', display_name: f.item.name,
     context_window: standardWindow, input_modalities: ['image', 'text'],
-  }
-  const services = {
-    'coding-plans': { createCodexManagement: () => manager },
   }
   f.runtime.replaceSubscriptionModels = vi.fn(async (profile, owner, models) => {
     expect([profile, owner]).toEqual([f.row.id, account])
@@ -412,12 +428,13 @@ it('preserves a shared role and pending workflow across a catalog sync that only
   const directFetch = globalThis.fetch
   globalThis.fetch = vi.fn(async () => Response.json({ models: [catalog] }))
   try {
-    await withResource(codingSubscriptions((name) => services[name] ?? f.load(name)), async (api) => {
+    await withResource(codingSubscriptions(f.load), async (api) => {
       expect(await api.syncLinked()).toBe(true)
     })
   } finally {
     globalThis.fetch = directFetch
   }
+  expect(codexFactories.pending).toEqual([])
   expect(f.runtime.replaceSubscriptionModels).toHaveBeenCalledOnce()
   expect(f.row.models[0].inputModalities).toEqual(['image', 'text'])
   expect(await modelDirectory(f.load)).toEqual(menu)

@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { createCredentialStore, createProviderAuthResolver } from '@ih-neo/credential-refs'
 import { profileRuntime } from './model.mjs'
 import { localFailure } from './resource.mjs'
 
@@ -39,7 +40,6 @@ function officialRoute(row) {
 export async function webCredentials(load, profile) {
   const settingsPath = (await load('settings')).resolveSettingsPath()
   const rows = await (await profileRuntime(load, settingsPath)).directory()
-  const { createCredentialStore, createProviderAuthResolver } = await load('credentials')
   const resolver = createProviderAuthResolver(
     createCredentialStore(path.join(path.dirname(settingsPath), 'credentials.json')),
   )

@@ -10,6 +10,7 @@ import {
 import { videoUsage } from '@ih-neo/model-usage'
 import { effectiveInstructions } from '@ih-neo/ih-text-model'
 import { systemFetch } from '@ih-neo/http-transport'
+import { createCredentialStore, createProviderAuthResolver } from '@ih-neo/credential-refs'
 import { profileRuntime, restoreInputModel } from './model.mjs'
 import { localFailure } from './resource.mjs'
 
@@ -68,7 +69,6 @@ export async function videoTransport(load, selected, subscriptions) {
       return subscriptions.postVideo(route.account, body, signal)
     }
     if (route.ref) {
-      const { createCredentialStore, createProviderAuthResolver } = await load('credentials')
       const file = (await load('settings')).resolveSettingsPath()
       const provider = createProviderAuthResolver(
         createCredentialStore(path.join(path.dirname(file), 'credentials.json')),

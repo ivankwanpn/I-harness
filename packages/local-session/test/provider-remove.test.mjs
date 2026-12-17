@@ -5,6 +5,20 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { modelDirectory, openLocalSettings, withResource } from '@ih-neo/local-session'
 import { providerSettings } from '../src/provider-settings.mjs'
 
+const credentialOverride = vi.hoisted(() => ({ createCredentialStore: undefined }))
+vi.mock('@ih-neo/credential-refs', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    createCredentialStore(documentPath, options) {
+      const override = credentialOverride.createCredentialStore
+      return override
+        ? override(documentPath, options)
+        : actual.createCredentialStore(documentPath, options)
+    },
+  }
+})
+
 const runtime = process.env.IH_AUDIT_GATEWAY
 const it = test.skipIf(!runtime)
 const id = 'neo-remove'
@@ -148,25 +162,33 @@ it.each([false, true])(
     const keyed = row(await api.change(credential(row(await api.list()), 'fixture-dedicated')))
     const current = row(await api.change({ action: 'default', id, revision: keyed.revision, model }))
     const original = (await store.load()).llm
-    const blocked = providerSettings(async (name) =>
-      name !== 'credentials'
-        ? load(name)
-        : {
-            createCredentialStore: () => ({
-              async unset(ref) {
-                if (concurrent) {
-                  const { llm } = await store.load()
-                  llm.providers.peer.displayName = 'Newer write'
-                  await store.set({ llm })
-                }
-                throw Error('Simulated read-only credentials file')
-              },
-            }),
-          },
-    )
+    onTestFinished(() => {
+      credentialOverride.createCredentialStore = undefined
+    })
+    const unset = vi.fn(async () => {
+      if (concurrent) {
+        const { llm } = await store.load()
+        llm.providers.peer.displayName = 'Newer write'
+        await store.set({ llm })
+      }
+      throw Error('Simulated read-only credentials file')
+    })
+    credentialOverride.createCredentialStore = (documentPath, options) => {
+      expect(options).toBeUndefined()
+      expect(path.basename(documentPath)).toBe('credentials.json')
+      return { unset }
+    }
+    const blocked = providerSettings(async (name) => {
+      if (name === 'credentials' || name === 'coding-plans')
+        throw Error('Legacy runtime entry must not be requested: ' + name)
+      return load(name)
+    })
     await expect(blocked.change(remove(current))).rejects.toMatchObject({
       code: concurrent ? 'PROVIDER_REMOVE_UNCONFIRMED' : 'PROVIDER_REMOVE_RETRY',
     })
+    expect(unset).toHaveBeenCalledTimes(1)
+    expect(unset).toHaveBeenCalledWith(slot)
+    credentialOverride.createCredentialStore = undefined
     expect(await readKeys()).toEqual({ ...refs, [slot]: 'fixture-dedicated' })
     const saved = (await store.load()).llm
     if (concurrent) {

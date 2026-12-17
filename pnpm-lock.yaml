@@ -607,6 +607,9 @@ importers:
       '@ih-neo/code-retrieval':
         specifier: workspace:*
         version: link:../code-retrieval
+      '@ih-neo/codex-subscription':
+        specifier: workspace:*
+        version: link:../codex-subscription
       '@ih-neo/commit-log-journal':
         specifier: workspace:*
         version: link:../commit-log-journal
@@ -619,6 +622,9 @@ importers:
       '@ih-neo/core':
         specifier: workspace:*
         version: link:../core
+      '@ih-neo/credential-refs':
+        specifier: workspace:*
+        version: link:../credential-refs
       '@ih-neo/delegated-sessions':
         specifier: workspace:*
         version: link:../delegated-sessions

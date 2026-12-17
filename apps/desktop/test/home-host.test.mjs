@@ -4,6 +4,18 @@ import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
 
+const codexFactories = vi.hoisted(() => ({ pending: [] }))
+vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    createCodexManagement(options) {
+      const factory = codexFactories.pending.shift()
+      return factory ? factory(options) : actual.createCodexManagement(options)
+    },
+  }
+})
+
 const gateway = process.env.IH_AUDIT_GATEWAY
 const integration = it.skipIf(!gateway)
 
@@ -20,6 +32,7 @@ async function fixture() {
   onTestFinished(async () => {
     process.env = env
     vi.unstubAllGlobals()
+    codexFactories.pending.length = 0
     await scratch.remove()
   })
   // Provider discovery also consults environment references. Expose only the fixture profile.
@@ -98,11 +111,19 @@ it('waits for a pending login and checks its current state even after leaving th
     },
     close: vi.fn(),
   }
+  codexFactories.pending.push((options) => {
+    expect(options?.directory).toBe(path.join(config, 'coding-plans', 'openai-codex'))
+    return manager
+  })
   const services = {
     settings: { resolveSettingsPath: () => path.join(config, 'settings.json') },
-    'coding-plans': { createCodexManagement: () => manager },
   }
-  const runtime = { load: vi.fn((id) => services[id]) }
+  const runtime = {
+    load: vi.fn((id) => {
+      if (!Object.hasOwn(services, id)) throw Error('Unexpected runtime dependency: ' + id)
+      return services[id]
+    }),
+  }
   const host = await open({ mode: 'home', runtime })
   expect(await host.request('home/prepare')).toEqual({ pendingLogin: false })
   expect(runtime.load).not.toHaveBeenCalled()
@@ -129,13 +150,17 @@ it('discovers models offline and drains an accepted plan change before releasing
     cancel: vi.fn(),
     close: () => released.push('manager'),
   }
+  codexFactories.pending.push((options) => {
+    expect(options?.directory).toBe(path.join(config, 'coding-plans', 'openai-codex'))
+    return manager
+  })
   const services = {
     settings: { resolveSettingsPath: () => path.join(config, 'settings.json') },
     'provider-runtime/file': { createFileProviderRuntime: () => ({ directory: async () => [row] }) },
-    'coding-plans': { createCodexManagement: () => manager },
   }
   const runtime = {
     load(id, scope) {
+      if (!Object.hasOwn(services, id)) throw Error('Unexpected runtime dependency: ' + id)
       scope.onDispose(() => released.push(id))
       return services[id]
     },

@@ -8,9 +8,10 @@ import { localFailure } from './resource.mjs'
 import { codexCatalog, codexCatalogVersion, persistable } from './catalog-transport.mjs'
 import { systemFetch } from '@ih-neo/http-transport'
 import { acquireSessionLock } from '@ih-neo/fs-lock'
+import { createCodexManagement } from '@ih-neo/codex-subscription'
 const hash = (s) => createHash('sha256').update(s).digest('hex')
 const failure = () => localFailure('SUBSCRIPTION_UNAVAILABLE', '訂閱服務目前無法完成這個操作。')
-/** Accounts stay with the existing dedicated manager. Only presentation fields cross into the renderer. */
+/** Accounts stay with the Neo subscription service. Only presentation fields cross into the renderer. */
 export function codingSubscriptions(load, changed = () => {}) {
   let current,
     opening,
@@ -64,7 +65,7 @@ export function codingSubscriptions(load, changed = () => {}) {
       opening = (async () => {
         const settings = (await load('settings')).resolveSettingsPath()
         const directory = path.join(path.dirname(settings), 'coding-plans', 'openai-codex')
-        current = (await load('coding-plans')).createCodexManagement({ directory })
+        current = createCodexManagement({ directory })
         if (closed) {
           await current.close()
           throw failure()
@@ -93,7 +94,8 @@ export function codingSubscriptions(load, changed = () => {}) {
       usedPercent: w.usedPercent,
       resetsAt: w.resetsAt ?? null,
     })),
-    models: (s.models ?? []).map((m) => ({ id: m.id, name: m.name ?? m.id })),
+    // The Neo state is safe account/usage only; the model catalog comes from the linked provider route.
+    models: [],
     ...(s.login?.verificationUrl === 'https://auth.openai.com/codex/device' && {
       login: { code: s.login.userCode, url: s.login.verificationUrl },
     }),

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { createCredentialStore } from '@ih-neo/credential-refs'
 import { acquireSessionLock, SessionLockConflictError } from '@ih-neo/fs-lock'
 import { profileRuntime } from './model.mjs'
 import { localFailure, withResource } from './resource.mjs'
@@ -348,9 +349,7 @@ export function providerSettings(load) {
         // runtime again would deadlock. Commit all model references together.
         const keys =
           row.removal === 'with-key'
-            ? (await load('credentials')).createCredentialStore(
-                path.join(path.dirname(settingsPath), 'credentials.json'),
-              )
+            ? createCredentialStore(path.join(path.dirname(settingsPath), 'credentials.json'))
             : null
         running.get(row.id)?.abort()
         offers.delete(row.id)

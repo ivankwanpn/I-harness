@@ -2,7 +2,7 @@
 
 Neo 自有的 OpenAI Codex 訂閱帳戶服務。它只負責單一 Codex 帳號的安全狀態、裝置登入生命週期、access token 更新、安全用量資訊、登出，以及供模型／目錄傳輸使用的短效 `authorize()` 能力。
 
-本套件是 P3 的獨立交付：不切換 production caller、不改 legacy debt registry；`local-session` 的 `coding-subscriptions.mjs` 仍透過舊 gateway 的 `coding-plans` 入口。P4 才以 `createCodexManagement` 別名接線。
+**P4a 接線狀態：** `@ih-neo/local-session` 的 `coding-subscriptions.mjs` 已直接靜態匯入本套件的 `createCodexManagement`（`createCodexSubscription` 的過渡別名），使用相同的 `coding-plans/openai-codex/management.json` 目錄；舊 gateway `coding-plans` 入口不再由 production caller 請求，也不再列於 legacy runtime debt（目前 debt 7：`settings`、`provider-runtime/file` 與五個協議 adapter）。`coding-subscriptions` 只向 UI 投影安全 allowlist 狀態，模型清單來自連結的 provider route 與 `codexCatalog`（透過 `authorize()`／`token()` 取得短效憑證），舊 profile 的 `models` 快取不輸出，reset-card 兌換與舊 `models()` 目錄變更仍不移植。provider CRUD／模型路由與 settings、provider-runtime/file 的 production 切換留待後續 P4 model-runtime。
 
 ## 安裝與入口
 
@@ -55,7 +55,7 @@ await service.close()
   - `hasActiveLogin(): boolean`：本程序是否有 pending 登入或仍在收尾的 poll。
   - `state(): Promise<CodexSubscriptionState>`：只有安全 allowlist 投影。
   - `start(): Promise<void>`：開始裝置登入；已有 pending 或已關閉時拒絕。
-  - `cancel(): Promise<void>`：中止本程序持有的 pending 登入，清除計時器，僅刪除自己擁有的 attempt，並等待 poll 收尾。
+  - `cancel()`：明確的取消操作。中止本程序持有的 pending 登入並清除計時器；在鎖內清除磁碟上任何未到期的 `attempt`（包括前一個程序崩潰留下的孤兒，或已被其他 attempt 取代者），因此重啟後仍可取消殘留的 `pending` 再重新登入。若另一存活程序的 poll 仍在執行，它會因 attempt id 消失而乾淨停止。完成後等待本程序 poll 收尾。
   - `refresh(): Promise<void>`：必要時更新 access token，讀取用量與 reset-card 詳情端點，保存安全 view。
   - `authorize(accountId, signal?)`／`token` 別名：在帳戶鎖內核對帳戶、必要時更新 token，回傳短效 `{ accessToken, accountId: workspaceId, authEpoch? }`。`authEpoch` 以 `sessionId`／`subject`／`workspaceId` 為界，同一登入工作階段穩定、重新登入即更換。
   - `signOut(expectedAccountId?)`：先比對期望帳戶（不符時固定錯誤 `Codex account changed`），中止 pending 登入，嘗試 OAuth 撤銷 refresh token；無論遠端結果如何都在 `finally` 清除本機 profile 與 attempt。
@@ -101,14 +101,14 @@ await service.close()
 以下舊 `codex-management.ts` 能力**不在**本套件範圍（Neo 沒有對應 caller）：
 
 - Reset-card 兌換：`redeem()`、`POST .../rate-limit-reset-credits/consume`、`pendingRedemption`、`outcome` 狀態、交易佇列與兌換結果。`redemptions` 欄位仍被驗證並原樣保留在磁碟。`credits` 與 `availableCount` 仍由唯讀 `GET .../rate-limit-reset-credits` 取得安全用量顯示。
-- 模型目錄變更：舊 `models(accountId)`、`GET https://chatgpt.com/backend-api/codex/models?client_version=…`、profile 內 `models` 快取更新。Neo 目錄由 `@ih-neo/model-catalog` 搭配 `authorize()` 自行讀取；磁碟上既有 `models` 欄位在原位保留但不暴露於 state，也不被更新。
-- Provider CRUD／模型路由、settings／credentials 檔、UI、用量版面、舊 redemption IPC、其他 provider（含 Google 訂閱）與帳號搬家。P4 由 `model-runtime` 接線。
+- 模型目錄變更：舊 `models(accountId)`、`GET https://chatgpt.com/backend-api/codex/models?client_version=…`、profile 內 `models` 快取更新。Neo 目錄由 `@ih-neo/model-catalog` 搭配 `authorize()` 自行讀取；磁碟上既有 `models` 欄位在一般 refresh／catalog sync 中原位保留但不暴露於 state，也不被更新；遇到 terminal refresh 失敗／登出般的 `clearTokens()`（轉 `reauth-required`）或同帳號重新登入重建 profile 時，已知的舊 `models` 快取會清為 `[]`。
+- Provider CRUD／模型路由、settings／credentials 檔、UI、用量版面、舊 redemption IPC、其他 provider（含 Google 訂閱）與帳號搬家。credentials refs 已由 `@ih-neo/credential-refs` 接線，settings 與 provider CRUD／模型路由仍待後續 P4 `model-runtime`。
 
 ## 測試範圍
 
 `test/` 以本機 `jose` 產生測試金鑰（RS256／ES256）與注入 fake fetch／時鐘，不連網、不使用真實帳號：
 
-- `login.test.mjs`：pending／usercode 揭露時機、403／404 重試、失敗清理、不同帳號阻擋、取消只刪自有 attempt、到期計時、close 冪等與加入 poll、注入 fetch 不被關閉。
+- `login.test.mjs`：pending／usercode 揭露時機、403／404 重試、失敗清理、不同帳號阻擋、新程序取消前一個程序留下的未到期 attempt 後可重新 start、到期計時、close 冪等與加入 poll、注入 fetch 不被關閉。
 - `identity.test.mjs`：ID token issuer／audience／azp／sub／exp／授權 claim／演算法／簽章拒絕、metadata 與 JWKS URL 限制、token 欄位驗證。
 - `refresh.test.mjs`：authorize/token 能力與 epoch、refresh 輪替先持久化、次身分不符清除、terminal／transient／invalid_client、abort、用量安全投影、明細失敗、401、帳戶不符。
 - `signout.test.mjs`：撤銷成功／失敗／非 200／metadata 錯誤、帳戶不符、pending 加入與本機清理。

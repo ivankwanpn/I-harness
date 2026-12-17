@@ -485,6 +485,35 @@ it("re-login for the same account refreshes known profile fields while keeping u
   expect(updated.attempt).toBeUndefined()
 })
 
+it("preserves JSON-owned __proto__ unknown fields on profile and view rebuilds", async () => {
+  const fixture = await createFixture()
+  const directory = await scratch()
+  const managementPath = join(directory, MANAGEMENT)
+  const profile = seedProfile(fixture)
+  Object.defineProperty(profile, "__proto__", { value: { keep: "profile" }, enumerable: true, writable: true, configurable: true })
+  Object.defineProperty(profile.view, "__proto__", { value: { keep: "view" }, enumerable: true, writable: true, configurable: true })
+  await writeJson(managementPath, seedDocument(fixture, profile))
+  const service = fixture.service(directory)
+  await service.refresh()
+  let saved = JSON.parse(await fsp.readFile(managementPath, "utf8"))
+  expect(Object.hasOwn(saved.profile, "__proto__")).toBe(true)
+  expect(Object.getOwnPropertyDescriptor(saved.profile, "__proto__").value).toEqual({ keep: "profile" })
+  expect(Object.hasOwn(saved.profile.view, "__proto__")).toBe(true)
+  expect(Object.getOwnPropertyDescriptor(saved.profile.view, "__proto__").value).toEqual({ keep: "view" })
+  await service.start()
+  await waitFor(
+    async () =>
+      (await service.state()).status === "connected" &&
+      !service.hasActiveLogin() &&
+      (await readJson(managementPath)).profile.sessionId !== "fixture-session-id",
+    { label: "reserved-key same-account re-login" },
+  )
+  saved = JSON.parse(await fsp.readFile(managementPath, "utf8"))
+  expect(Object.hasOwn(saved.profile, "__proto__")).toBe(true)
+  expect(Object.getOwnPropertyDescriptor(saved.profile, "__proto__").value).toEqual({ keep: "profile" })
+  await service.close()
+})
+
 it("keeps unknown fields on an attempt that is not replaced", async () => {
   const fixture = await createFixture()
   const directory = await scratch()

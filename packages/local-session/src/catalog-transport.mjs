@@ -6,6 +6,7 @@ import {
   mergeCatalog,
   codexCatalogVersion,
 } from '@ih-neo/model-catalog'
+import { createCredentialStore, createProviderAuthResolver } from '@ih-neo/credential-refs'
 import { systemFetch } from '@ih-neo/http-transport'
 import { localFailure } from './resource.mjs'
 
@@ -200,7 +201,6 @@ export async function providerCatalog(load, row, settingsPath, cancel) {
     headers.set('accept', 'application/json')
     if (protocol === 'anthropic-messages') headers.set('anthropic-version', '2023-06-01')
     if (row.apiKeyEnv) {
-      const { createCredentialStore, createProviderAuthResolver } = await load('credentials')
       const resolver = createProviderAuthResolver(
         createCredentialStore(path.join(path.dirname(settingsPath), 'credentials.json')),
       )

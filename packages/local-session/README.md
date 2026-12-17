@@ -33,6 +33,8 @@ const directory = await withResource(settings, ({ providerSettings }) => provide
 
 兩個入口都沿用 `IH_NEO_HOME` 和 `IH_NEO_RUNTIME` 的預設值。相同的狀態根目錄會得到相同的 `storageId`。連線設定檔的位置由 runtime 的 `settings` 服務決定，主機可透過 `providerSettings.list()`、`change()` 和 `discover()` 管理連線。每次開啟都有獨立的 `load`，用完請呼叫 `await settings.close()` 或如上使用 `withResource`。
 
+憑證 refs 與 Codex 訂閱帳戶已直接使用 Neo 套件：`catalog-transport.mjs`、`provider-settings.mjs`（僅移除連線專用金鑰時）、`video-model.mjs` 與 `web-credentials.mjs` 靜態匯入 `@ih-neo/credential-refs`；`coding-subscriptions.mjs` 靜態匯入 `@ih-neo/codex-subscription` 的 `createCodexManagement`。憑證檔維持在 `path.dirname(settingsPath)/credentials.json`，訂閱管理檔維持在 `coding-plans/openai-codex/management.json`。匯入本身不讀取磁碟，credential store 建立後呼叫方法才讀寫。舊 gateway 的 `credentials` 與 `coding-plans` 入口不再由 local-session 請求，也不再列於 legacy runtime debt；目前 debt 7 為 `settings`、`provider-runtime/file` 與五個協議 adapter，留待後續 P4 model-runtime 與 P5 協議移植。
+
 使用相同 `home` 時，`settings.prices` 和 `workspace.prices` 共用 `home/settings` 下的價目。`await prices.read()` 回傳 `{ revision, catalog }`，尚未儲存價目時為 `{ revision: 0, catalog: [] }`。編輯前用 `prices.stamp(catalog)` 同步取得原價目的指紋，這一步不需載入服務。以下範例由主機提供 `editCatalog`，儲存時傳入原版本、修改後的價目和原指紋。
 
 ```js

@@ -1,9 +1,22 @@
 import { createHash } from 'node:crypto'
 import { mkdtempDisposable, readdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { codingSubscriptions } from '@ih-neo/local-session'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+
+const codexFactories = vi.hoisted(() => ({ pending: [] }))
+vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    createCodexManagement(options) {
+      const factory = codexFactories.pending.shift()
+      if (!factory) throw new Error('Unexpected codex management creation')
+      return factory(options)
+    },
+  }
+})
 
 // These unit fixtures assert the exact files written beside settings.json.
 // Keep the OS lock file out of that projection; real lock behavior is covered
@@ -74,6 +87,9 @@ beforeEach(() => {
 
 function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixture', 'settings.json')) {
   const state = { status: 'connected', accountId, email, models: [{ id: 'manager-cache' }] }
+  onTestFinished(() => {
+    expect(codexFactories.pending).toEqual([])
+  })
   const manager = {
     state: async () => structuredClone(state),
     token: vi.fn(async (id, signal) => {
@@ -88,6 +104,12 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
     signOut: vi.fn(),
     close: vi.fn(),
   }
+  const factory = (options) => {
+    if (options?.directory !== join(dirname(settingsPath), 'coding-plans', 'openai-codex'))
+      throw new Error('Expected a management directory')
+    return manager
+  }
+  codexFactories.pending.push(factory)
   const runtime = {
     directory: async () => structuredClone(rows),
     createProvider: vi.fn(async (id, config) => {
@@ -106,12 +128,6 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
   const previousFetch = globalThis.fetch
   globalThis.fetch = systemFetch
   const modules = {
-    'coding-plans': {
-      createCodexManagement({ directory }) {
-        if (!directory) throw new Error('Expected a management directory')
-        return manager
-      },
-    },
     settings: { resolveSettingsPath: () => settingsPath },
     'provider-runtime/file': { createFileProviderRuntime: () => runtime },
   }
@@ -122,7 +138,12 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
   const changed = vi.fn()
   const api = codingSubscriptions(load, changed)
   let closing
-  const close = () => (closing ??= api.close())
+  const close = () =>
+    (closing ??= (async () => {
+      const pending = codexFactories.pending.indexOf(factory)
+      if (pending >= 0) codexFactories.pending.splice(pending, 1)
+      await api.close()
+    })())
   onTestFinished(async () => {
     await close()
     if (globalThis.fetch === systemFetch) globalThis.fetch = previousFetch
@@ -206,6 +227,8 @@ it('still presents the connected account and allowance when the provider directo
     { name: '5h', usedPercent: 37, resetsAt: 1893456000000 },
     { name: '7d', usedPercent: 0, resetsAt: null },
   ])
+  // The Neo account state has no model cache; only a linked provider route supplies models.
+  expect(view.models).toEqual([])
   expect(JSON.stringify(view)).not.toContain('fixture-directory-error')
   expect(JSON.stringify(view)).not.toContain(accountId)
   f.expectIdle()

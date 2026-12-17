@@ -188,9 +188,11 @@ function abortReason(signal: AbortSignal): unknown {
 function unknownFields(value: unknown, known: Set<string>): Record<string, unknown> {
   const fields = optionalObject(value)
   if (!fields) return {}
-  const extra: Record<string, unknown> = {}
+  // Null prototype + defineProperty keeps names such as "__proto__" as ordinary
+  // JSON-owned data instead of invoking Object.prototype setters.
+  const extra: Record<string, unknown> = Object.create(null)
   for (const [key, field] of Object.entries(fields)) {
-    if (!known.has(key)) extra[key] = field
+    if (!known.has(key)) Object.defineProperty(extra, key, { value: field, enumerable: true, writable: true, configurable: true })
   }
   return extra
 }
@@ -927,7 +929,10 @@ export function createCodexSubscription(options: CodexSubscriptionOptions): Code
       }
       try {
         await locked(async (doc) => {
-          if (login && doc.attempt?.id === login.id) {
+          // Explicit cancellation also clears an unexpired attempt persisted by
+          // a previous process (or an orphaned attempt after a crash). A live
+          // poll in another process observes its missing id and stops cleanly.
+          if (doc.attempt) {
             delete doc.attempt
             await save(doc)
           }
