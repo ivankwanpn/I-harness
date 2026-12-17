@@ -14,6 +14,8 @@ export function GoalProvider({
   choice,
   writable,
   approval,
+  fullAccessActive = false,
+  ensureFullAccess,
   offline,
   openPanel,
   children,
@@ -133,6 +135,13 @@ export function GoalProvider({
 
   async function arm(g, selection, previous = run) {
     if (!selection?.model) throw Error('請選擇這次持續工作使用的模型。')
+    const mode = approval ?? 'scoped'
+    if (mode === 'full-access' && !fullAccessActive) {
+      // A remembered full-access preference is not an active host grant after
+      // a restart. Confirm it natively first; cancelling leaves the Goal saved
+      // but does not send a start request the host would reject.
+      if (typeof ensureFullAccess !== 'function' || !(await ensureFullAccess())) return null
+    }
     const request = {
       expected: g.ref,
       selection: {
@@ -141,7 +150,7 @@ export function GoalProvider({
         ...(selection.reasoningEffort && { reasoningEffort: selection.reasoningEffort }),
       },
       mode: writable ? 'proposal' : 'read',
-      approval: approval ?? 'scoped',
+      approval: mode,
       ...(previous?.goalId === g.ref.id && { resume: { runId: previous.runId, version: previous.version } }),
     }
     const signature = JSON.stringify(request)
@@ -183,7 +192,7 @@ export function GoalProvider({
       const previous = active ? await bridge.request('goal-run/read', { sessionId }) : run
       if (!live()) return
       const started = await arm(g, selection, previous)
-      if (live()) setRun(started)
+      if (live() && started) setRun(started)
     })
   const pause = () =>
     act(async (live) => {
@@ -195,7 +204,7 @@ export function GoalProvider({
       ? update('resume', {}, selection)
       : act(async (live) => {
           const started = await arm(current, selection)
-          if (live()) setRun(started)
+          if (live() && started) setRun(started)
         })
   return (
     <GoalContext.Provider

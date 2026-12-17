@@ -31,6 +31,15 @@ const choices = {
     Icon: ShieldCheck,
   },
 }
+/**
+ * The mode in force for this window. A remembered full-access choice is only a
+ * preference until native confirmation grants it; scope labels must not claim
+ * it while this window has no active grant.
+ */
+export function activeApprovalPolicy(selected, fullAccessActive, workspaceEdits = false) {
+  if (selected !== 'full-access' || fullAccessActive) return selected
+  return workspaceEdits ? 'ask-changes' : 'scoped'
+}
 export function useApprovalPolicy(info, id, workspaceEdits = false, remembered) {
   const key = info && id && preferenceKey(info.sessionScope, 'approval', id)
   const [, render] = useState(0)

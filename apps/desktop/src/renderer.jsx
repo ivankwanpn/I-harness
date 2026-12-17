@@ -67,7 +67,7 @@ import { initializeLanguage, useLanguage } from './ui-language.mjs'
 import { GoalBar, GoalProvider } from './GoalDock.jsx'
 import { displayBridge } from './display-bridge.mjs'
 import { BranchDialog, InheritedConversation } from './SessionBranch.jsx'
-import { ApprovalRequest, ApprovalSelect, useApprovalPolicy } from './ToolApproval.jsx'
+import { ApprovalRequest, ApprovalSelect, activeApprovalPolicy, useApprovalPolicy } from './ToolApproval.jsx'
 import { preferenceKey, bindPreferences } from './workspace-preferences.mjs'
 import './workbench.css'
 import './usage.css'
@@ -272,15 +272,17 @@ function Workbench({ location, tree, videoFor, images }) {
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
   const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, view?.workspaceEdits, view?.lastApproval)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
+  const fullAccessActive = view?.fullAccessActive === true || view?.live?.approval === 'full-access'
   // A conversation remembers its approval mode across restarts. Full access
   // is still confirmed again for this window before the first message uses it.
   const rememberedApproval =
     approvalPreference === 'full-access' && !fullAccessAvailable
-      ? view?.workspaceEdits
-        ? 'ask-changes'
-        : 'scoped'
+      ? activeApprovalPolicy('full-access', false, view?.workspaceEdits)
       : approvalPreference
-  const approvalPolicy = view?.live?.approval ?? (view?.fullAccessActive ? 'full-access' : rememberedApproval)
+  const approvalPolicy = view?.live?.approval ?? (fullAccessActive ? 'full-access' : rememberedApproval)
+  // Scope labels describe the active grant, not a remembered full-access
+  // preference still awaiting native confirmation. The picker keeps the preference.
+  const approvalInForce = activeApprovalPolicy(approvalPolicy, fullAccessActive, view?.workspaceEdits)
   const [applyingPolicy, applyPolicy] = useState(false)
   const changingPolicy = useRef(null)
   const [needsApproval, setNeedsApproval] = useState([])
@@ -342,7 +344,9 @@ function Workbench({ location, tree, videoFor, images }) {
       off()
     }
   }, [])
-  const enableFullAccess = async () => {
+  // Native consent is owned by the desktop main process. The host grants full
+  // access to this window only after that confirmation succeeds.
+  const confirmFullAccess = async () => {
     const owner = scope.current
     const result = await bridge.request('approval/enable-full', {
       sessionId: id,
@@ -372,9 +376,29 @@ function Workbench({ location, tree, videoFor, images }) {
       ])
     return true
   }
+  // Ordinary messages and Goal rounds share this guarded confirmation. It
+  // never reuses another window's grant or remembers native consent as active.
+  const ensureFullAccess = async () => {
+    if (changingPolicy.current) return false
+    const owner = scope.current
+    changingPolicy.current = owner
+    applyPolicy(true)
+    setIssue('')
+    try {
+      return await confirmFullAccess()
+    } catch (e) {
+      if (scope.current === owner) setIssue(e.message)
+      return false
+    } finally {
+      if (changingPolicy.current === owner) {
+        changingPolicy.current = null
+        applyPolicy(false)
+      }
+    }
+  }
   const chooseApproval = async (value) => {
     if (!view || !info || offline || changingPolicy.current) return
-    if (value === approvalPolicy && (value !== 'full-access' || view.fullAccessActive)) return
+    if (value === approvalPolicy && (value !== 'full-access' || fullAccessActive)) return
     const owner = scope.current
     const live = view.live
     changingPolicy.current = owner
@@ -410,7 +434,7 @@ function Workbench({ location, tree, videoFor, images }) {
             : { ...prior, live: { ...prior.live, approval: value, approvalRevision: updated.revision } },
         )
       } else if (full) {
-        if (!(await enableFullAccess())) return
+        if (!(await confirmFullAccess())) return
       } else if (view.birth) {
         await bridge.request('approval/reset', { sessionId: id, birth: view.birth, policy: value })
         if (scope.current !== owner) return
@@ -928,26 +952,9 @@ function Workbench({ location, tree, videoFor, images }) {
       return
     const refs = attachments.map((i) => i.ref)
     const approval = approvalPolicy
-    if (approval === 'full-access' && !view.fullAccessActive) {
-      // The mode was remembered from an earlier window. Native consent for
-      // full access is confirmed again before this message may use it.
-      if (changingPolicy.current) return
-      const owner = scope.current
-      changingPolicy.current = owner
-      applyPolicy(true)
-      setIssue('')
-      try {
-        if (!(await enableFullAccess())) return
-      } catch (e) {
-        if (scope.current === owner) setIssue(e.message)
-        return
-      } finally {
-        if (changingPolicy.current === owner) {
-          changingPolicy.current = null
-          applyPolicy(false)
-        }
-      }
-    }
+    // The mode may be remembered from an earlier window. Native consent for
+    // full access is confirmed again before this message may use it.
+    if (approval === 'full-access' && !fullAccessActive && !(await ensureFullAccess())) return
     return submitDraft(
       'submit',
       original,
@@ -1535,6 +1542,8 @@ function Workbench({ location, tree, videoFor, images }) {
         choice={available ? selectedModel : null}
         writable={view?.writable}
         approval={approvalPolicy}
+        fullAccessActive={fullAccessActive}
+        ensureFullAccess={ensureFullAccess}
         offline={offline}
         openPanel={() => showTool('goal')}
       >
@@ -2192,7 +2201,7 @@ function Workbench({ location, tree, videoFor, images }) {
                   })
                   select(dest.sessionId)
                 }}
-                approvalPolicy={approvalPolicy}
+                approvalPolicy={approvalInForce}
                 workShortcut={workShortcut}
                 sandboxFocus={sandboxFocus === diagnosticScope ? () => setSandboxFocus(null) : null}
                 manageServices={openPage}
@@ -2248,7 +2257,7 @@ function Workbench({ location, tree, videoFor, images }) {
           info={info}
           view={view}
           setMode={setMode}
-          approvalPolicy={approvalPolicy}
+          approvalPolicy={approvalInForce}
           modeBusy={modeBusy || offline || sending}
           close={closeModelPicker}
           openSandbox={() => {

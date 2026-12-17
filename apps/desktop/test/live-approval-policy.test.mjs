@@ -484,6 +484,42 @@ it.skipIf(!runtime)(
 )
 
 it.skipIf(!runtime)(
+  'restores a scoped admission after an earlier full-access turn without granting full access on cold open',
+  async () => {
+    const f = await startTurn('full-access', true)
+    f.first.reply({ text: 'Finished with full access.' })
+    await f.next('turn/end')
+    const scoped = {
+      ...f.submission,
+      inputId: 'scoped-next',
+      text: 'Inspect without full access.',
+      approval: 'scoped',
+    }
+    await f.request('submit', scoped)
+    const next = await f.next('model')
+    expect(next.offered).not.toContain('run_local_command')
+    next.reply({ text: 'Finished in scoped mode.' })
+    await f.next('turn/end')
+    const saved = await f.request('open')
+    expect(saved.lastApproval).toEqual({ policy: 'scoped', at: expect.any(String) })
+    expect(records(saved, 'input/admitted')).toMatchObject([
+      { fact: { inputId, approval: 'full-access' } },
+      { fact: { inputId: 'scoped-next' } },
+    ])
+    expect(records(saved, 'input/admitted').at(-1).fact).not.toHaveProperty('approval')
+    await f.host.close()
+    const cold = await f.openWindow()
+    const reopened = await cold.request('open', { sessionId })
+    expect(reopened.fullAccessActive).toBe(false)
+    expect(reopened.lastApproval).toEqual({ policy: 'scoped', at: expect.any(String) })
+    await expect(
+      cold.request('submit', { ...f.submission, inputId: 'cold-full-access' }),
+    ).rejects.toMatchObject({ code: 'FULL_ACCESS_UNAVAILABLE' })
+  },
+  30000,
+)
+
+it.skipIf(!runtime)(
   'requires a configured reviewer before remembering the delegate mode while idle',
   async () => {
     const f = await startTurn('scoped')

@@ -97,6 +97,33 @@ function parseChoice(choice) {
   return choiceOf(choice)
 }
 
+/**
+ * The last approval mode recorded in the session log, with the commit time of
+ * the fact that establishes it. A scoped admission omits `approval`, so a
+ * missing field means scoped instead of "no choice recorded". A turn/start
+ * makes its admitted input's mode effective, unless a later
+ * turn/approval-policy fact for that turn changed it.
+ */
+export function lastApprovalOf(snapshot) {
+  if (!snapshot) return undefined
+  const admitted = new Map()
+  for (let revision = 1; revision <= snapshot.headRevision; revision++) {
+    const fact = snapshot.entryAt(revision)?.record.fact
+    if (fact?.type === 'input/admitted') admitted.set(fact.inputId, fact.approval ?? 'scoped')
+  }
+  for (let revision = snapshot.headRevision; revision >= 1; revision--) {
+    const entry = snapshot.entryAt(revision)
+    const fact = entry?.record.fact
+    let policy
+    if (fact?.type === 'turn/approval-policy') policy = fact.policy
+    else if (fact?.type === 'input/admitted') policy = fact.approval ?? 'scoped'
+    else if (fact?.type === 'turn/start') policy = admitted.get(fact.inputId)
+    if (isApprovalPolicy(policy))
+      return entry.at === undefined ? { policy } : { policy, at: entry.at }
+  }
+  return undefined
+}
+
 /** Only a workspace window can own core writers for active turns. */
 export async function createDesktopHost(config, emit, onProcessTransport) {
   if (config.mode === 'home') return createHomeHost(config, emit, onProcessTransport)
@@ -1156,24 +1183,6 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       }
     }
     return snapshot
-  }
-  // The last approval mode recorded in the session log. A window that starts
-  // later restores this choice (full access still needs the native confirmation).
-  function lastApprovalOf(snapshot) {
-    if (!snapshot) return undefined
-    for (let revision = snapshot.headRevision; revision >= 1; revision--) {
-      const entry = snapshot.entryAt(revision)
-      const fact = entry?.record.fact
-      const policy =
-        fact?.type === 'turn/approval-policy'
-          ? fact.policy
-          : fact?.type === 'input/admitted'
-            ? fact.approval
-            : undefined
-      if (isApprovalPolicy(policy))
-        return entry.at === undefined ? { policy } : { policy, at: entry.at }
-    }
-    return undefined
   }
   function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision) {
     const row = displayRecord(record),
