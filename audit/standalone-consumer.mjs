@@ -24,6 +24,8 @@ const readOnly = [
   'mcp-authorization',
   'media',
   'model-catalog',
+  'model-openai-compatible',
+  'model-wire',
   'model-usage',
   'responses-video',
   'runtime-install',
@@ -42,6 +44,14 @@ const answer = 'verified public entry 🦊'
 const pngBase64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC'
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+function errorName(action) {
+  try {
+    action()
+    return undefined
+  } catch (error) {
+    return error?.name ?? String(error)
+  }
+}
 function ledgerHistory() {
   const session = { sessionId: 'ledger', sessionBirth: 'ledger-log-1' }
   const tool = (id, name, args, result) => [
@@ -988,6 +998,225 @@ switch (name) {
     assert(missing instanceof api.CommitLogNotFoundError)
     assert.equal(missing.code, 'COMMIT_LOG_NOT_FOUND')
     checks = { generation: api.COMMIT_LOG_GENERATION, entries: 4, sidecar: sidecarDigest, canonical: true, closed: true }
+    break
+  }
+  case 'model-wire': {
+    const request = {
+      messages: [{ role: 'user', content: 'audit' }],
+      tools: [],
+      systemPrompt: 'system',
+    }
+    const counter = new api.ProjectionCounter('projected-pricing-v2', 'one-unit-per-assistant')
+    counter.text('visibleText', 'audit')
+    const facts = counter.finish(
+      { protocol: 'openai-compatible', providerId: 'audit', modelId: 'audit-model', expectedModelId: 'audit-model' },
+      { text: 'audit' },
+      { text: 'audit' },
+    )
+    const fetched = []
+    const prepared = api.createPreparedHttpPayload({
+      body: { value: 'audit-body' },
+      request,
+      validate: (body, packet) => {
+        const check = api.validationCollector('openai-compatible')
+        check.gap('limit-unverified')
+        if (body.value !== 'audit-body' || packet.kind !== 'http-json-body' || packet.bodyBytes <= 0)
+          check.issue('shape', 'request')
+        return check.finish()
+      },
+      describe: () => ({
+        input: facts,
+        packet: { sizeKind: 'http-json-body', inlineBinaryBytes: 0, cacheMetadataBytes: 0, signatureBytes: 0 },
+      }),
+      output: () => ({ capSupport: 'supported', minimumCap: 1, source: 'route' }),
+      cap: (body, cap) => ({ ...body, cap }),
+      transport: {
+        label: 'audit-wire',
+        fetch: async (url, init) => {
+          fetched.push({ url: String(url), body: init.body })
+          return new Response('data: ok\n\n', { status: 200 })
+        },
+        prepare: () => ({ url: 'https://audit.example.test/v1/body', state: undefined, init: {} }),
+        async *read(response) {
+          for await (const block of api.readSseBlocks(response.body)) {
+            const frame = api.parseSseBlock(block)
+            if (frame?.data === 'ok') yield { type: 'text/chunk', text: 'wire-ok' }
+          }
+          yield { type: 'end' }
+        },
+      },
+    })
+    assert.equal(fetched.length, 0)
+    assert.equal(prepared.validation.status, 'partial')
+    assert.deepEqual(prepared.validation.gaps, ['limit-unverified'])
+    assert.equal(prepared.validation.coverage, 'final-protocol')
+    assert.equal(prepared.measurement.input.coverage, 'complete')
+    assert.equal(prepared.measurement.input.components.visibleText.heuristicTokens, 6)
+    const events = []
+    for await (const event of prepared.stream()) events.push(event)
+    assert.deepEqual(events, [{ type: 'text/chunk', text: 'wire-ok' }, { type: 'end' }])
+    assert.equal(fetched.length, 1)
+    assert.equal(fetched[0].url, 'https://audit.example.test/v1/body')
+    assert.equal(fetched[0].body, '{"value":"audit-body"}')
+    assert.equal(prepared.measurement.packet.bodyBytes, Buffer.byteLength(fetched[0].body))
+    assert.equal(
+      prepared.measurement.payloadIdentity.id,
+      api.encodedProjectionDigest('http-json-body', fetched[0].body),
+    )
+    const missingFetch = errorName(() =>
+      api.createPreparedHttpPayload({
+        body: { value: 'x' },
+        request,
+        describe: () => {
+          throw new Error('must not be reached')
+        },
+        output: () => ({ capSupport: 'unknown', minimumCap: 1, source: 'request' }),
+        cap: (body) => body,
+        transport: { label: 'audit', fetch: undefined, prepare() { throw new Error('unused') }, async *read() {} },
+      }),
+    )
+    assert.equal(missingFetch, 'TypeError')
+    const projected = await api.projectImagesForProvider(
+      [{ role: 'user', content: [{ type: 'text', text: 'look' }, { type: 'image', image: { mediaType: 'image/png', dataBase64: pngBase64 } }] }],
+      false,
+    )
+    assert.equal(projected[0].content[1].type, 'text')
+    assert(projected[0].content[1].text.includes('[image omitted: model is text-only; base64:'))
+    assert.equal(api.canonicalJsonData({ b: 1, a: 2 }), '{"a":2,"b":1}')
+    assert.equal(api.officialXaiRoute('https://api.x.ai/v1').origin, 'xai-api')
+    assert.equal(api.resolvePromptCacheMode({ mode: 'automatic' }, { mode: 'off' }), 'off')
+    checks = {
+      preparedEvidence: true,
+      injectedFetch: true,
+      sseFrames: true,
+      validation: prepared.validation.status,
+      imageProjection: true,
+    }
+    break
+  }
+  case 'model-openai-compatible': {
+    const frames = [
+      { choices: [{ index: 0, delta: { reasoning_content: 'audit thought' } }] },
+      { choices: [{ index: 0, delta: { content: 'audit answer' } }] },
+      {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'audit_call',
+                  type: 'function',
+                  function: { name: 'read', arguments: '{"path":"a"}' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2 } },
+      'data: [DONE]\n\n',
+    ]
+    const sse = frames
+      .map((frame) => (typeof frame === 'string' ? frame : 'data: ' + JSON.stringify(frame) + '\n\n'))
+      .join('')
+    const calls = []
+    const injectedFetch = async (url, init) => {
+      calls.push({
+        url: String(url),
+        headers: { ...init.headers },
+        body: JSON.parse(init.body),
+        serialized: init.body,
+      })
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    const client = api.createOpenAICompatibleClient({
+      apiKey: 'sk-synthetic-audit',
+      baseUrl: 'https://audit.example.test/v1',
+      model: 'audit-model',
+      providerId: 'audit',
+      inputModalities: ['text', 'image'],
+      maxTokensField: 'max_completion_tokens',
+      usageInStream: false,
+      headers: { 'X-Audit': 'yes', authorization: 'must-not-win' },
+      fetch: injectedFetch,
+    })
+    const request = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ name: 'read', description: 'Read', inputSchema: { type: 'object' } }],
+      systemPrompt: 'system',
+      maxOutputTokens: 40,
+      signal,
+    }
+    const prepared = await client.prepare(request)
+    assert.equal(calls.length, 0)
+    assert.equal(prepared.validation.status, 'partial')
+    assert(prepared.validation.gaps.includes('limit-unverified'))
+    assert.equal(prepared.validation.coverage, 'final-protocol')
+    assert.equal(prepared.measurement.input.coverage, 'complete')
+    assert.equal(prepared.measurement.output.effectiveCap, 40)
+    assert.deepEqual(prepared.textOutput, { status: 'allowed', reason: 'ordinary-text' })
+    const events = []
+    for await (const event of prepared.stream()) events.push(event)
+    assert.deepEqual(events.map((event) => event.type), ['reasoning', 'text/chunk', 'usage', 'tool_call', 'end'])
+    assert.equal(events[0].text, 'audit thought')
+    assert.equal(events[1].text, 'audit answer')
+    assert.deepEqual(events[2].usage, {
+      inputTokens: 5,
+      outputTokens: 2,
+      inputTokenSemantics: 'includes-cache',
+    })
+    assert.deepEqual(events[3].call, { id: 'audit_call', name: 'read', args: { path: 'a' } })
+    assert.equal(events[4].providerContinuation.reasoningContent, 'audit thought')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, 'https://audit.example.test/v1/v1/chat/completions')
+    assert.equal(calls[0].headers.Authorization, 'Bearer sk-synthetic-audit')
+    assert.equal(calls[0].headers['x-audit'], 'yes')
+    assert.equal(calls[0].headers['Content-Type'], 'application/json')
+    assert.equal(calls[0].body.model, 'audit-model')
+    assert.equal(calls[0].body.max_completion_tokens, 40)
+    assert.equal(calls[0].body.max_tokens, undefined)
+    assert.equal(calls[0].body.stream_options, undefined)
+    assert.equal(calls[0].body.messages[0].content, 'system')
+    assert.equal(calls[0].body.messages[1].content, 'hello')
+    assert.equal(prepared.measurement.packet.bodyBytes, Buffer.byteLength(calls[0].serialized))
+    assert.equal(prepared.measurement.payloadIdentity.kind, 'http-json-body')
+    assert.equal(prepared.measurement.payloadIdentity.id.length, 64)
+    const capped = prepared.withOutputCap(12)
+    assert.equal(capped.measurement.output.effectiveCap, 12)
+    const failing = api.createOpenAICompatibleClient({
+      apiKey: 'sk-synthetic-audit',
+      baseUrl: 'https://audit.example.test',
+      model: 'audit-model',
+      fetch: async () =>
+        Response.json(
+          { error: { message: 'audit body leaks sk-synthetic-audit', code: 'invalid_api_key' } },
+          { status: 401 },
+        ),
+    })
+    const failures = []
+    for await (const event of failing.stream({ messages: [{ role: 'user', content: 'hi' }], tools: [], systemPrompt: '' }))
+      failures.push(event)
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].type, 'error')
+    assert.equal(failures[0].error.code, 'AUTH')
+    assert.equal(failures[0].error.httpStatus, 401)
+    assert.equal(JSON.stringify(failures[0].error).includes('sk-synthetic-audit'), false)
+    const missingFetch = errorName(() =>
+      api.createOpenAICompatibleClient({ apiKey: 'sk-synthetic-audit', model: 'audit-model' }),
+    )
+    assert.equal(missingFetch, 'TypeError')
+    assert.deepEqual(api.parseSSE('data: [DONE]\n\n'), [{ type: '[DONE]' }])
+    assert.deepEqual(api.translateReasoning('audit-model', 'off'), { reasoning_effort: 'none' })
+    checks = {
+      preparedEvidence: true,
+      injectedFetchOnly: true,
+      streamedReasoningTextToolsUsage: true,
+      redactedFailure: true,
+      cappedDerivative: true,
+    }
     break
   }
   case 'image-validation': {

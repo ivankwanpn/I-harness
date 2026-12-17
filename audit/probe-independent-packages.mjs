@@ -1218,6 +1218,112 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'model-wire',
+    `
+    const request: api.ModelRequest = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [],
+      systemPrompt: 'You are helpful.',
+      signal: new AbortController().signal,
+    }
+    const snapshot: api.ModelRequest = api.snapshotModelData(request)
+    const counter = new api.ProjectionCounter('projected-pricing-v2', 'one-unit-per-assistant')
+    counter.text('visibleText', 'hello')
+    const facts: api.ProjectedInputFacts = counter.finish(
+      { protocol: 'demo', modelId: 'm' },
+      { text: 'hello' },
+      { text: 'hello' },
+    )
+    const measurement: api.PreparedRequestMeasurement = {
+      projectionId: facts.inputFingerprint,
+      input: facts,
+      output: { capSupport: 'unknown', minimumCap: 1, source: 'request' },
+      packet: { sizeKind: 'neutral-envelope-estimate', inlineBinaryBytes: 0, cacheMetadataBytes: 0, signatureBytes: 0 },
+    }
+    const validation: api.PreparedValidation = api.createPreparedValidation({
+      version: 1, route: 'custom', contract: 'neutral-only-v1', status: 'partial',
+      coverage: 'neutral-only', native: 'unverified', issues: [], gaps: ['custom-client'], omittedIssueCount: 0,
+    })
+    const control: api.PreparedStreamControl = api.preparedControls({ signal: request.signal }, {})
+    const raw: api.ModelClient = {
+      async *stream(): AsyncIterable<api.LLMStreamEvent> {
+        yield { type: 'text/chunk', text: 'ok' }
+        yield { type: 'end' }
+      },
+    }
+    const guarded: api.ModelClient = api.createWaitingGuard(raw, { firstResponseMs: 100, progressMs: 100 })
+    const retrying: api.ModelClient = api.createRetryingClient(
+      guarded,
+      api.resolveRetryPolicy({ mode: 'normal', maxRetries: 1 }),
+    )
+    const prepared: api.PreparedModelRequest = await api.prepareModelRequest(retrying, snapshot)
+    const loose: api.RuntimeModelRequest = { model: 'demo', signal: request.signal }
+    const preparedFromLoose: api.PreparedModelRequest = await api.prepareModelRequest(retrying, loose)
+    const size: api.ComponentFacts = facts.components.visibleText
+    const failure: api.ModelFailureFacts | undefined = api.modelFailureFacts(new Error('failed'))
+    const route: string = api.responsesEndpoint('https://gateway.example.test', false)
+    // @ts-expect-error Only package-branded generation controls are accepted.
+    const unownedGeneration: api.GenerationControl = {
+      signal: new AbortController().signal,
+      async reserve() { return { issue() {}, async settle() {} } },
+      async invokeLocal() { return { issue() {}, async settle() {} } },
+    }
+    // @ts-expect-error Validation status is a closed union.
+    const status: api.PreparedValidation['status'] = 'ok'
+    // @ts-expect-error The strong LLMRequest still requires structured messages/tools/systemPrompt.
+    const incompleteRequest: api.LLMRequest = { tools: [], systemPrompt: '' }
+    void [measurement, validation, control, prepared.measurement, preparedFromLoose, size, failure, route, unownedGeneration, status, incompleteRequest]
+  `,
+  ],
+  [
+    'model-openai-compatible',
+    `
+    const config: api.OpenAICompatibleConfig = {
+      apiKey: 'sk-synthetic',
+      baseUrl: 'https://gateway.example.test/v1',
+      model: 'model-a',
+      providerId: 'route',
+      inputModalities: ['text', 'image'],
+      maxTokensField: 'max_completion_tokens',
+      usageInStream: false,
+      promptCache: { mode: 'automatic', retention: '5m' },
+      headers: { 'x-gateway-feature': 'one' },
+      fetch: async (_input, _init) => new Response('data: [DONE]\\n\\n'),
+    }
+    const client = api.createOpenAICompatibleClient(config)
+    const request = {
+      messages: [{ role: 'user' as const, content: 'hello' }],
+      tools: [],
+      systemPrompt: 'You are concise.',
+      maxOutputTokens: 128,
+      signal: new AbortController().signal,
+    }
+    const prepared = await client.prepare!(request)
+    const runtimeLoose = { model: 'model-a', messages: [] as unknown[], requestScope: { opaque: true } }
+    const loosePrepared = await client.prepare!(runtimeLoose)
+    const looseEvents: AsyncIterable<unknown> = client.stream(runtimeLoose)
+    const facts: unknown = prepared.measurement
+    const validation: unknown = prepared.validation
+    const capped = prepared.withOutputCap(64)
+    const streamed: AsyncIterable<{ type: string }> = client.stream(request)
+    for await (const event of client.stream(request)) {
+      if (event.type === 'text/chunk') {
+        const text: string = event.text
+        void text
+      }
+      if (event.type === 'tool_call') {
+        const call: { id?: string; name: string; args: unknown } = event.call
+        void call
+      }
+    }
+    const translated: { reasoning_effort: string } | undefined = api.translateReasoning('model-a', 'off')
+    const frames: Record<string, unknown>[] = api.parseSSE('data: [DONE]\\n\\n')
+    // @ts-expect-error Only the documented max token field spellings exist.
+    const badField: api.OpenAICompatibleConfig['maxTokensField'] = 'max_output_tokens'
+    void [facts, validation, capped, streamed, loosePrepared, looseEvents, translated, frames, badField]
+  `,
+  ],
+  [
     'history-context',
     `
     declare const scope: api.RecordedOutputScope
