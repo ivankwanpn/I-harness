@@ -1028,6 +1028,78 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'provider-config',
+    `
+    const pathOptions: api.ProviderConfigPathOptions = {
+      path: '/tmp/settings.json',
+      env: { IH_CONFIG_DIR: '/tmp' },
+      homeDir: '/tmp/home',
+    }
+    const resolved: string = api.resolveSettingsPath(pathOptions)
+    const storeOptions: api.ProviderConfigStoreOptions = {
+      ...pathOptions,
+      writeDocument: async (destination: string, text: string): Promise<void> => {
+        void [destination, text]
+      },
+    }
+    const store: api.ProviderConfigStore = api.createProviderConfig(storeOptions)
+    const observed: api.ProviderConfigObservation = await store.readObserved()
+    if (observed.kind === 'loaded') {
+      const snapshot: api.ProviderConfigSnapshot = observed.snapshot
+      const llm: api.ProviderConfigLlm = snapshot.llm
+      const canonical: api.ProviderConfigLlm = snapshot.canonicalLlm
+      const revision: number = snapshot.revision
+      const stamp: api.ProviderConfigSourceStamp = snapshot.stamp
+      const provider: api.ProviderConfig | undefined = llm.providers['audit']
+      const model: api.ProviderModel | undefined = provider?.models?.[0]
+      const op: api.ProviderConfigOp = {
+        op: 'set',
+        path: ['providers', 'audit', 'displayName'],
+        value: 'Audit',
+      }
+      const next: api.ProviderConfigSnapshot = await store.mutateLlm([op], {
+        expectedRevision: revision,
+        expectedStamp: observed.stamp,
+      })
+      const input: api.ProviderConfigLlmInput = {
+        providers: {
+          audit: {
+            protocol: 'openai-completions',
+            baseURL: 'https://example.test',
+            apiKeyEnv: 'AUDIT_KEY',
+            models: [{ id: 'm', contextWindow: 4096 }],
+          },
+        },
+        defaultModel: { provider: 'audit', model: 'm' },
+      }
+      const replaced: api.ProviderConfigSnapshot = await store.setLlm(input, { expectedRevision: next.revision })
+      const dropped: api.ProviderConfigSnapshot = await store.dropLegacyTuiProvider('legacy', {
+        expectedRevision: replaced.revision,
+      })
+      const conflict = new api.ProviderConfigConflictError(1, 2)
+      const conflictCode: 'settings-section-conflict' = conflict.code
+      const invalidCode = new api.ProviderConfigValidationError('example')
+      const readError = new api.ProviderConfigReadError('example')
+      const normalized: api.ProviderConfigLlm = api.normalizeLlm({ providers: {} })
+      const legacy: api.ProviderConfigLlm = api.normalizeLlmWithLegacy({}, {})
+      const protocol: api.ProviderProtocol = api.PROVIDER_PROTOCOLS[0]
+      const modalities: readonly api.InputModality[] = api.INPUT_MODALITIES
+      const maxField: api.MaxTokensField = 'max_tokens'
+      void [
+        resolved, canonical, stamp, model, dropped, conflictCode,
+        invalidCode.code, readError.code, normalized, legacy, protocol, modalities, maxField,
+      ]
+    }
+    // @ts-expect-error Conflict guard revisions are numbers.
+    const invalidGuard: api.ProviderConfigMutationOptions = { expectedRevision: '1' }
+    // @ts-expect-error Only closed provider protocols are assignable.
+    const invalidProtocol: api.ProviderProtocol = 'openai-compatible'
+    // @ts-expect-error Mutation ops are set or unset with string path segments.
+    const invalidOp: api.ProviderConfigOp = { op: 'remove', path: ['providers', 'x'] }
+    void [invalidGuard, invalidProtocol, invalidOp]
+  `,
+  ],
+  [
     'image-validation',
     `
     const input: api.ImageInput = { mediaType: 'image/png', dataBase64: 'AA==' }

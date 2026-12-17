@@ -604,6 +604,175 @@ switch (name) {
     checks = { redactedDescribe: true, shadowRejected: true, atomicPersistence: true, unset: true, providerAuth: true }
     break
   }
+  case 'provider-config': {
+    const configDir = path.join(workspace, 'config')
+    const settingsPath = path.join(configDir, 'settings.json')
+    await fs.mkdir(configDir, { recursive: true })
+    const initial = {
+      customTop: { keep: ['audit', 1] },
+      llm: {
+        llmFuture: 'keep-me',
+        providers: {
+          alpha: {
+            displayName: 'Alpha',
+            protocol: 'openai-responses',
+            baseURL: 'https://alpha.example.test/v1',
+            apiKeyEnv: 'AUDIT_ALPHA_KEY',
+            futureProviderFlag: { nested: true },
+            models: [
+              { id: 'm1', name: 'Model One', contextWindow: 8192, futureModelFlag: 7 },
+              'm2',
+            ],
+          },
+          legacyShared: { displayName: 'Canonical Shared' },
+        },
+        defaultModel: { provider: 'alpha', model: 'm1', reasoningEffort: 'none', futureDm: 'keep' },
+      },
+      tui: {
+        futureTui: 'keep',
+        providers: {
+          futurePin: 'keep',
+          activeProviderId: 'legacyOne',
+          providers: {
+            legacyOne: {
+              baseUrl: 'https://legacy-one.example.test/v1',
+              name: 'Legacy One',
+              apiKeyRef: 'AUDIT_LEGACY_KEY',
+              protocol: 'openai-compatible',
+              futureRow: 'keep-legacy-one',
+            },
+            legacyTwo: { baseUrl: 'https://legacy-two.example.test', protocol: 'anthropic', futureRow: 2 },
+            legacyShared: { baseUrl: 'https://legacy-shared.example.test', name: 'Legacy Shared', apiKeyRef: 'AUDIT_SHARED_KEY' },
+          },
+        },
+      },
+      _revision: { llm: 4, onboarding: 2 },
+    }
+    const comment = '// audit provider-config comment'
+    await fs.writeFile(settingsPath, comment + '\n' + JSON.stringify(initial, null, 2))
+
+    const resolved = api.resolveSettingsPath({ env: { IH_CONFIG_DIR: configDir }, homeDir: path.join(workspace, 'unused-home') })
+    assert.equal(resolved, settingsPath)
+    assert.equal(api.resolveSettingsPath({ path: settingsPath, configDir: path.join(workspace, 'other') }), settingsPath)
+    const store = api.createProviderConfig({ path: settingsPath })
+    const observed = await store.readObserved()
+    assert.equal(observed.kind, 'loaded')
+    assert.equal(observed.snapshot.revision, 4)
+    assert.equal(observed.snapshot.canonicalLlm.providers.alpha.displayName, 'Alpha')
+    assert.equal(observed.snapshot.canonicalLlm.providers.legacyOne, undefined)
+    assert.equal(observed.snapshot.llm.providers.legacyOne.protocol, 'openai-completions')
+    assert.equal(observed.snapshot.llm.providers.legacyShared.displayName, 'Canonical Shared')
+    assert.equal(observed.snapshot.llm.providers.legacyShared.baseURL, 'https://legacy-shared.example.test')
+    assert.equal(observed.snapshot.llm.providers.alpha.baseURL, 'https://alpha.example.test')
+    assert.equal(observed.snapshot.llm.defaultModel.reasoningEffort, 'off')
+    assert.equal(JSON.stringify(observed.snapshot).includes('futureProviderFlag'), false)
+    assert.equal(observed.stamp.kind, 'present')
+
+    const mutated = await store.mutateLlm(
+      [
+        { op: 'set', path: ['providers', 'alpha', 'displayName'], value: 'Alpha Mutated' },
+        { op: 'set', path: ['providers', 'alpha', 'models', '0', 'name'], value: 'Model Renamed' },
+        { op: 'set', path: ['defaultModel', 'reasoningEffort'], value: 'high' },
+        { op: 'set', path: ['providers', 'fresh', 'protocol'], value: 'bedrock' },
+      ],
+      { expectedRevision: 4, expectedStamp: observed.stamp },
+    )
+    assert.equal(mutated.revision, 5)
+    assert.equal(mutated.canonicalLlm.providers.alpha.displayName, 'Alpha Mutated')
+    assert.equal(mutated.canonicalLlm.providers.fresh.protocol, 'bedrock')
+    assert.equal(mutated.llm.defaultModel.reasoningEffort, 'high')
+    let text = await fs.readFile(settingsPath, 'utf8')
+    assert.equal(text.includes(comment), true)
+    let disk = JSON.parse(text.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n'))
+    assert.deepEqual(disk.customTop, initial.customTop)
+    assert.equal(disk.llm.llmFuture, 'keep-me')
+    assert.deepEqual(disk.llm.providers.alpha.futureProviderFlag, { nested: true })
+    assert.equal(disk.llm.providers.alpha.models[0].futureModelFlag, 7)
+    assert.equal(disk.llm.defaultModel.futureDm, 'keep')
+    assert.deepEqual(disk._revision, { llm: 5, onboarding: 2 })
+    assert.deepEqual(disk.tui, initial.tui)
+
+    const conflict = await store
+      .mutateLlm([{ op: 'set', path: ['providers', 'alpha', 'displayName'], value: 'Stale' }], { expectedRevision: 4 })
+      .then(() => null, (error) => error)
+    assert(conflict instanceof api.ProviderConfigConflictError)
+    assert.equal(conflict.code, 'settings-section-conflict')
+    assert.equal(conflict.expected, 4)
+    assert.equal(conflict.actual, 5)
+    assert.equal(await fs.readFile(settingsPath, 'utf8'), text)
+
+    const setSnapshot = await store.setLlm(
+      {
+        providers: {
+          alpha: {
+            displayName: 'Alpha Replaced',
+            protocol: 'openai-completions',
+            baseURL: 'https://alpha.example.test/v1',
+            apiKeyEnv: 'AUDIT_ALPHA_KEY',
+            models: [{ id: 'm1', inputFuture: 'kept-from-input' }],
+          },
+          beta: { protocol: 'gemini', models: [{ id: 'beta-model' }] },
+        },
+        defaultModel: { provider: 'beta', model: 'beta-model' },
+      },
+      { expectedRevision: 5 },
+    )
+    assert.equal(setSnapshot.revision, 6)
+    assert.equal(setSnapshot.canonicalLlm.providers.alpha.baseURL, 'https://alpha.example.test')
+    assert.equal(setSnapshot.canonicalLlm.providers.beta.protocol, 'gemini')
+    assert.equal(setSnapshot.canonicalLlm.providers.fresh, undefined)
+    text = await fs.readFile(settingsPath, 'utf8')
+    assert.equal(text.includes(comment), true)
+    disk = JSON.parse(text.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n'))
+    assert.deepEqual(disk.customTop, initial.customTop)
+    assert.equal(disk.llm.llmFuture, 'keep-me')
+    assert.deepEqual(disk.llm.providers.alpha.futureProviderFlag, { nested: true })
+    assert.equal(disk.llm.providers.alpha.models[0].futureModelFlag, 7)
+    assert.equal(disk.llm.providers.alpha.models[0].inputFuture, 'kept-from-input')
+    assert.equal(disk.llm.providers.fresh, undefined)
+    assert.equal(disk.llm.defaultModel.futureDm, 'keep')
+    assert.deepEqual(disk._revision, { llm: 6, onboarding: 2 })
+
+    const staleDrop = await store
+      .dropLegacyTuiProvider('legacyOne', { expectedRevision: 5 })
+      .then(() => null, (error) => error)
+    assert(staleDrop instanceof api.ProviderConfigConflictError)
+    const dropped = await store.dropLegacyTuiProvider('legacyOne', { expectedRevision: 6 })
+    assert.equal(dropped.revision, 7)
+    assert.equal(dropped.llm.providers.legacyOne, undefined)
+    assert.equal(dropped.llm.providers.legacyTwo.protocol, 'anthropic-messages')
+    assert.equal(dropped.llm.providers.legacyShared.displayName, 'Legacy Shared')
+    disk = JSON.parse(
+      (await fs.readFile(settingsPath, 'utf8'))
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('//'))
+        .join('\n'),
+    )
+    assert.equal(disk.tui.futureTui, 'keep')
+    assert.equal(disk.tui.providers.futurePin, 'keep')
+    assert.equal(disk.tui.providers.activeProviderId, '')
+    assert.equal(disk.tui.providers.providers.legacyOne, undefined)
+    assert.equal(disk.tui.providers.providers.legacyTwo.futureRow, 2)
+    assert.deepEqual(disk._revision, { llm: 7, onboarding: 2 })
+    const validation = await store
+      .mutateLlm([{ op: 'set', path: ['providers', 'alpha', 'unknownField'], value: 1 }])
+      .then(() => null, (error) => error)
+    assert(validation instanceof api.ProviderConfigValidationError)
+    assert.equal(validation.code, 'settings-section-validation')
+    const missing = await api.createProviderConfig({ path: path.join(workspace, 'missing', 'settings.json') }).readObserved()
+    assert.equal(missing.kind, 'missing')
+    assert.equal(missing.snapshot.revision, 0)
+    checks = {
+      pathResolution: true,
+      readObserved: true,
+      mutateCAS: true,
+      conflict: true,
+      unknownRoundtrip: true,
+      legacyTuiDrop: true,
+      validation: true,
+    }
+    break
+  }
   case 'session-commit-log': {
     const root = path.join(workspace, 'store')
     const sessionId = 'audit-session'

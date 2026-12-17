@@ -2,7 +2,7 @@
 
 **可保留工作台與個別套件。舊核心的行為需要拆分與重寫。** 在 Windows、Node 24.22.3 的現有 IH 工作區上，82 個套件全數跑完。68 包綠、14 包紅。共 2,081 個測試檔，17,371 例通過、454 例失敗、69 例略過。session-executor 另有 1 個未處理錯誤。以下專指這個受測組態。這 14 包的紅燈尚需個別處理，完整 agent 的組裝留待核心與接入套件通過對應驗收。[各包原生退出碼及原始 log 雜湊](evidence/package-runs-2026-12-02.json)
 
-**目前狀態（2026-12-17，P3 第一交付）：** Neo 原始碼樹現有 **72 個獨立套件**（桌面與 CLI 兩個應用另計）。新增的 `@ih-neo/private-files`（原子私有寫入、Windows 目前使用者受保護 DACL、私有目錄／檔案限制）與 `@ih-neo/credential-refs`（憑證 refs 契約、env 優先於檔案、唯讀 describe、原子私有保存與 provider auth 投影）已可獨立建置、測試及打包，前者只依賴 `koffi` 3.1.6，後者只依賴前者。本批不切換 production caller：舊 gateway 直接選取的 9 個 legacy 入口與 debt 9 不變，其中 `credentials` 仍列 legacy debt，待 P4 由 Neo 接線。下方目錄與首次接入矩陣保留歷史審核內容，不代表目前完整套件數。
+**目前狀態（2026-12-17，P3 交付）：** Neo 原始碼樹現有 **73 個獨立套件**（桌面與 CLI 兩個應用另計）。新增的 `@ih-neo/private-files`（原子私有寫入、Windows 目前使用者受保護 DACL、私有目錄／檔案限制）、`@ih-neo/credential-refs`（憑證 refs 契約、env 優先於檔案、唯讀 describe、原子私有保存與 provider auth 投影）與 `@ih-neo/provider-config`（`settings.json` 的 `llm` 切片、legacy 相容路徑與正規化、`_revision.llm` CAS、未知欄位與註解保留、legacy `tui.providers` 唯讀 fallback／單列 CAS 移除、原子寫入）已可獨立建置、測試及打包；`private-files` 只依賴 `koffi` 3.1.6，`credential-refs` 與 `provider-config` 只依賴 `private-files`（彼此不依賴）。本批不切換 production caller：舊 gateway 直接選取的 9 個 legacy 入口與 debt 9 不變，其中 `credentials` 與 `settings` 仍列 legacy debt，待 P4 由 Neo 接線。下方目錄與首次接入矩陣保留歷史審核內容，不代表目前完整套件數。
 
 ## 接入前的目錄盤點
 

@@ -31,6 +31,7 @@
     "@ih-neo/fs-lock": "workspace:*",
     "@ih-neo/private-files": "workspace:*",
     "@ih-neo/credential-refs": "workspace:*",
+    "@ih-neo/provider-config": "workspace:*",
     "@ih-neo/session-commit-log": "workspace:*",
     "@ih-neo/workspace-tools": "workspace:*",
     "@types/node": "24.13.3",

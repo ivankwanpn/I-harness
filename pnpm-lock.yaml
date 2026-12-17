@@ -46,6 +46,9 @@ importers:
       '@ih-neo/private-files':
         specifier: workspace:*
         version: link:packages/private-files
+      '@ih-neo/provider-config':
+        specifier: workspace:*
+        version: link:packages/provider-config
       '@ih-neo/session-commit-log':
         specifier: workspace:*
         version: link:packages/session-commit-log
@@ -902,6 +905,22 @@ importers:
       '@ih-neo/git-workspace':
         specifier: workspace:*
         version: link:../git-workspace
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
+  packages/provider-config:
+    dependencies:
+      '@ih-neo/private-files':
+        specifier: workspace:*
+        version: link:../private-files
+    devDependencies:
       '@types/node':
         specifier: 24.13.3
         version: 24.13.3

@@ -1,6 +1,6 @@
 # Neo 開發樹套件與用途
 
-`packages/` 下有 **72 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
+`packages/` 下有 **73 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
 
 ## 兩個應用程式（另計）
 
@@ -103,6 +103,12 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
 | [credential-refs](../packages/credential-refs/README.md) | [`createCredentialStore`](../packages/credential-refs/src/index.ts)、[`createProviderAuthResolver`](../packages/credential-refs/src/index.ts) | 自有具名憑證 refs 文件契約：env 優先於檔案、空值視為未設定、`describe` 永不回值、`resolve` 供內部 builder、遮蔽寫入拒絕、同程序逐文件交易佇列、corrupt 降級警告不洩值；以 `@ih-neo/private-files` 原子私有保存，Windows 在暫存檔寫入秘密前套用 DACL。 | [尚未接入 production（P4 再接線）](package-audit.md)。P3 先交付獨立套件與測試；舊 gateway 的 `credentials` 入口仍由 legacy runtime 載入且列入 9 項 debt，本批不改任何 production caller。 | [儲存契約、警告、權限與 provider auth](../packages/credential-refs/test/store.test.mjs)、[佇列失敗不卡住](../packages/credential-refs/test/queue.test.mjs) |
+
+## 供應商設定（1）
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [provider-config](../packages/provider-config/README.md) | [`createProviderConfig`](../packages/provider-config/src/index.ts)、[`resolveSettingsPath`](../packages/provider-config/src/index.ts)、[`ProviderConfigStore`](../packages/provider-config/src/index.ts) | 自有 `settings.json` 的 `llm` 設定切片：相容 `IH_CONFIG_DIR` 路徑解析、與舊 normalize 對齊的 effective／canonical 檢視、唯讀 legacy `tui.providers` fallback 與單列 CAS 移除；`_revision.llm` 守衛、逐檔共享佇列、外部編輯戳記與原子寫入。保留未知頂層／llm／provider／model 欄位與完整行註解；不含憑證值或其他 legacy 設定區段。 | [尚未接入 production（P4 再接線）](package-audit.md)。P3 交付可獨立安裝的 Neo 套件；`local-session` 的 provider-settings、model、coding-subscriptions caller 仍由舊 gateway 的 `settings` 入口服務，legacy debt 維持 9，本批不改 production caller。 | [舊格式 oracle 與路徑讀取](../packages/provider-config/test/read-and-normalize.test.mjs)、[CAS、未知欄位、並行與失敗](../packages/provider-config/test/mutations.test.mjs)、[legacy tui fallback／移除](../packages/provider-config/test/legacy-tui.test.mjs)、[原始與 dist 入口](../packages/provider-config/test/entrypoints.test.mjs) |
 
 ## 執行與隔離（13）
 
