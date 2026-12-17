@@ -32,6 +32,7 @@ import {
   slashDelivery,
   refusedBeforeAdmission,
   admissionMatches,
+  attemptGenerationChanged,
 } from './composer-delivery.mjs'
 import { FileComposer } from './FileComposer.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
@@ -877,7 +878,9 @@ function Workbench({ location, tree, videoFor, images }) {
           if (payload.videoId) videos.release(payload.videoId)
           attemptRef.current = null
           setAttempt(null)
-          setIssue('未送出。' + hint)
+          setIssue(
+            result.error?.code === 'DRAFT_SESSION_CHANGED' ? '原會話已變更，這筆嘗試未送入目前會話。原文已保留；先前的訊息可能已入列，重新送出會建立新的訊息身分，請先確認再送出。' : '未送出。' + hint,
+          )
           return
         }
         setIssue(hint)
@@ -931,6 +934,16 @@ function Workbench({ location, tree, videoFor, images }) {
   const retryAttempt = async () => {
     const current = attemptRef.current
     if (!current || sendingLock.current || !view || offline || scope.current?.id !== id) return
+    // Never resend an old generation's identity into a replacement session. Release
+    // the attempt without touching the draft, and leave the new send to the user.
+    if (attemptGenerationChanged(current, view.birth)) {
+      if (current.payload?.videoId) videos.release(current.payload.videoId)
+      attemptRef.current = null
+      setAttempt(null)
+      setIssue('原會話已變更，這筆嘗試未送入目前會話。原文已保留；先前的訊息可能已入列，重新送出會建立新的訊息身分，請先確認再送出。')
+      requestAnimationFrame(() => editor.current?.focus())
+      return
+    }
     const prepare =
       current.kind === 'submit'
         ? () => (attachments.length ? Promise.all(attachments.map((i) => imagePayload(i.blob, i.ref))) : undefined)
@@ -1953,7 +1966,9 @@ function Workbench({ location, tree, videoFor, images }) {
                       <span role="status">
                         {sending
                           ? '等待主機受理…'
-                          : '未確認主機是否受理這筆訊息。重新送出沿用同一訊息身分，不會重複入列。'}
+                          : attemptGenerationChanged(attempt, view.birth)
+                            ? '原會話已變更，這筆嘗試無法沿用；釋放後可編輯原文再送出。先前訊息可能已入列，重新送出會建立新的訊息身分。'
+                            : '未確認主機是否受理這筆訊息。重新送出沿用同一訊息身分，不會重複入列。'}
                       </span>
                       <button
                         type="button"
@@ -1961,7 +1976,7 @@ function Workbench({ location, tree, videoFor, images }) {
                         disabled={offline || sending}
                         onClick={retryAttempt}
                       >
-                        重新送出
+                        {attemptGenerationChanged(attempt, view.birth) ? '釋放並編輯原文' : '重新送出'}
                       </button>
                       <button
                         type="button"
@@ -2320,7 +2335,12 @@ function Workbench({ location, tree, videoFor, images }) {
           capture={() => ({
             sessionId: info && id ? id : undefined,
             birth: view?.birth,
-            ...rendererDiagnosticInput(draftRef.current.text, attachments.length),
+            ...rendererDiagnosticInput({
+              text: draftRef.current.text,
+              attachmentCount: attachments.length,
+              attempt: attemptRef.current,
+              birth: view?.birth,
+            }),
           })}
         />
       )}

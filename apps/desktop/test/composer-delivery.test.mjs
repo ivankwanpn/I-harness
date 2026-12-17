@@ -5,6 +5,7 @@ import {
   resolveDelivery,
   refusedBeforeAdmission,
   admissionMatches,
+  attemptGenerationChanged,
 } from '../src/composer-delivery.mjs'
 
 const selection = { profile: 'one', model: 'swift', reasoningEffort: 'low' }
@@ -83,6 +84,30 @@ it('returns to editing only for a structured refusal before admission', () => {
   ).toBe(true)
   expect(refusedBeforeAdmission('steer', { ok: false, error: { code: 'INVALID_STEER' } })).toBe(true)
   expect(refusedBeforeAdmission('aside', { ok: false, error: { code: 'INVALID_STEER' } })).toBe(false)
+  for (const kind of ['submit', 'steer', 'aside'])
+    expect(
+      refusedBeforeAdmission(kind, { ok: false, error: { code: 'DRAFT_SESSION_CHANGED' } }),
+    ).toBe(true)
+  expect(
+    refusedBeforeAdmission('submit', { ok: false, error: { code: 'VIEW_REPLACED' } }),
+  ).toBe(false)
+})
+
+it('detects a pending attempt bound to a different session generation', () => {
+  const oldBirth = 'a'.repeat(64)
+  const newBirth = 'b'.repeat(64)
+  for (const kind of ['submit', 'steer', 'aside']) {
+    const attempt = { kind, id: 'identity', payload: { text: 'original', attemptBirth: oldBirth } }
+    expect(attemptGenerationChanged(attempt, oldBirth)).toBe(false)
+    expect(attemptGenerationChanged(attempt, newBirth)).toBe(true)
+    expect(attemptGenerationChanged(attempt, undefined)).toBe(true)
+  }
+  // Attempts submitted before the session had a generation carry no binding, as
+  // the retry payload itself omits attemptBirth in that case.
+  expect(attemptGenerationChanged({ payload: { text: 'original' } }, newBirth)).toBe(false)
+  expect(attemptGenerationChanged({ payload: { text: 'original' } }, undefined)).toBe(false)
+  expect(attemptGenerationChanged(null, newBirth)).toBe(false)
+  expect(attemptGenerationChanged(undefined, undefined)).toBe(false)
 })
 
 it('matches admission including original model, effort and approval', () => {

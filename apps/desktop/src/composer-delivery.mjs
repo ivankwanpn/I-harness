@@ -7,8 +7,11 @@ const deliveries = ['queue', 'aside', 'steer']
 
 // Only explicit refusals raised before admission give up the attempt identity.
 // Transport errors and unknown codes keep it so a retry cannot send twice.
+// DRAFT_SESSION_CHANGED is raised before admission when the log generation no
+// longer matches; the renderer releases that attempt and keeps the text for edit.
 const refused = {
   submit: new Set([
+    'DRAFT_SESSION_CHANGED',
     'MODEL_NOT_CONFIGURED',
     'MODEL_CHOICE_UNAVAILABLE',
     'REASONING_EFFORT_UNAVAILABLE',
@@ -25,12 +28,18 @@ const refused = {
     'INVALID_INPUT',
   ]),
   aside: new Set([
+    'DRAFT_SESSION_CHANGED',
     'ASIDE_NO_ACTIVE_TURN',
     'JOURNAL_ASIDE_UNAVAILABLE',
     'ASIDE_MODEL_NOT_READY',
     'INVALID_ASIDE',
   ]),
-  steer: new Set(['STEER_TARGET_CLOSED', 'JOURNAL_STEERING_UNAVAILABLE', 'INVALID_STEER']),
+  steer: new Set([
+    'DRAFT_SESSION_CHANGED',
+    'STEER_TARGET_CLOSED',
+    'JOURNAL_STEERING_UNAVAILABLE',
+    'INVALID_STEER',
+  ]),
 }
 
 export function draftDelivery(draft) {
@@ -74,6 +83,12 @@ export function resolveDelivery(draft, active, preference) {
 /** Whether the host refused the delivery before it could be admitted. */
 export function refusedBeforeAdmission(kind, result) {
   return result?.ok === false && Boolean(refused[kind]?.has(result.error?.code))
+}
+
+/** Whether a pending attempt belongs to a different session generation than the one now shown. */
+export function attemptGenerationChanged(attempt, birth) {
+  const expected = attempt?.payload?.attemptBirth
+  return expected !== undefined && expected !== birth
 }
 
 /** Check a delivery receipt against the exact in-memory attempt it answers. */

@@ -276,5 +276,8 @@
   "這次操作會直接寫入工作區。既有檔案的內容如有變動，修改將會停止。": ["这次操作会直接写入工作区。如果已有文件的内容发生变化，修改将会停止。", "This writes directly to the workspace. If the file has changed since it was read, the edit will stop."],
   "寫入前詢問": ["写入前询问", "Ask before writing"],
   "核准後直接寫入工作區": ["批准后直接写入工作区", "Write directly to the workspace after approval"],
-  "已轉入背景": ["已转入后台", "Moved to background"]
+  "已轉入背景": ["已转入后台", "Moved to background"],
+  "原會話已變更，這筆嘗試未送入目前會話。原文已保留；先前的訊息可能已入列，重新送出會建立新的訊息身分，請先確認再送出。": ["原会话已更改，此尝试未发送到当前会话。原文已保留；先前的消息可能已入列，重新发送会建立新的消息标识，请先确认后再发送。", "The original session has changed, so this attempt wasn’t sent to the current session. Your text was kept; the earlier message may already be queued, and resending creates a new message identity, so check before sending again."],
+  "原會話已變更，這筆嘗試無法沿用；釋放後可編輯原文再送出。先前訊息可能已入列，重新送出會建立新的訊息身分。": ["原会话已更改，此尝试无法沿用；释放后可编辑原文再发送。先前的消息可能已入列，重新发送会建立新的消息标识。", "The original session has changed, so this attempt can’t be reused. Release it to edit and send the text again. The earlier message may already be queued, and resending creates a new message identity."],
+  "釋放並編輯原文": ["释放并编辑原文", "Release and edit text"]
 }

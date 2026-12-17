@@ -5,6 +5,7 @@ import {
   serializeSessionDiagnostics,
   SESSION_DIAGNOSTICS_QUEUE_CAP,
 } from '@ih-neo/session-diagnostics'
+import { imageLimits } from '@ih-neo/core'
 
 const sources = {
   live: '目前視窗與會話紀錄',
@@ -62,8 +63,62 @@ const faults = {
   unknown: '未觀測到可核對的故障類別',
 }
 
-export function rendererDiagnosticInput(text, attachmentCount = 0) {
-  return { composer: text?.length || attachmentCount ? 'editing' : 'empty' }
+const diagnosticImages = (images) =>
+  Array.isArray(images)
+    ? images.slice(0, imageLimits.count).flatMap((image) => {
+        if (!image || typeof image !== 'object') return []
+        return [
+          {
+            ...(typeof image.sha256 === 'string' && { sha256: image.sha256 }),
+            ...(typeof image.mediaType === 'string' && { mediaType: image.mediaType }),
+            ...(Number.isFinite(image.bytes) && { bytes: image.bytes }),
+            ...(Number.isFinite(image.width) && { width: image.width }),
+            ...(Number.isFinite(image.height) && { height: image.height }),
+            ...(typeof image.name === 'string' && { name: image.name }),
+          },
+        ]
+      })
+    : undefined
+
+const diagnosticSelection = (selection) => {
+  if (!selection || typeof selection !== 'object') return undefined
+  const copy = {}
+  for (const key of ['profile', 'model', 'reasoningEffort'])
+    if (selection[key] !== undefined) copy[key] = selection[key]
+  return Object.keys(copy).length ? copy : undefined
+}
+
+// The pending attempt stays in renderer memory. Only the metadata needed by the
+// selected local host to compare a receipt is copied here; image bytes never are.
+export function rendererDiagnosticInput({ text = '', attachmentCount = 0, attempt, birth } = {}) {
+  if (!attempt) return { composer: text?.length || attachmentCount ? 'editing' : 'empty' }
+  const kind = attempt.kind
+  const field =
+    kind === 'submit' ? 'inputId' : kind === 'steer' ? 'steerId' : kind === 'aside' ? 'asideId' : undefined
+  const payload = attempt.payload
+  if (
+    !field ||
+    typeof attempt.id !== 'string' ||
+    !attempt.id ||
+    !payload ||
+    typeof payload !== 'object' ||
+    payload[field] !== attempt.id ||
+    typeof payload.text !== 'string'
+  )
+    return { composer: 'attempted' }
+  // The receipt can only be compared in the generation the host is showing.
+  if (payload.attemptBirth !== undefined && payload.attemptBirth !== birth)
+    return { composer: 'attempted' }
+  if (typeof birth !== 'string' || !birth) return { composer: 'attempted' }
+  const draft = { [field]: attempt.id, text: payload.text, attemptBirth: birth }
+  if (kind === 'submit') {
+    const images = diagnosticImages(payload.images)
+    if (images) draft.images = images
+    const selection = diagnosticSelection(payload.selection)
+    if (selection) draft.selection = selection
+    if (payload.approval !== undefined) draft.approval = payload.approval
+  } else if (payload.ifStartedAt !== undefined) draft.ifStartedAt = payload.ifStartedAt
+  return { composer: 'attempted', draft }
 }
 
 export function SessionDiagnostics({ bridge, capture, close }) {
