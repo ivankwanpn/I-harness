@@ -4,6 +4,8 @@
 
 本套件包在 [`@ih-neo/computer-use`](../computer-use/README.md) 的純政策核心外層，提供真正可被 Neo 主機注入的 host／session 邊界，以及五個需要 live admission 的 `SessionTool` 定義。它只透過注入的 `NativeCuaPort`、operator presenter、`ConsentStore` 與 input gate 動作；套件本身**不呼叫任何 OS／桌面 API**。所有驗收均使用 in-process fake port，不能當作已具備桌面自動化。
 
+> Round 4 另加入**受控輸入**擴充：`ComputerUseSession` 新增 `mouseMove`、`drag`、`invoke`、`performAction`、`setValue`、`selectText`、`activate`、`show`，以及兩個工具的 `createControlledComputerUseToolPackage`（`cua_observe` `effect:'read'` 與 `cua_control` `effect:'execute'`、`confirmEachCall:true`）。所有新動作仍要求 host 明確 `allowSystemInput: true`、provider 能力、非 delegated、operator 系統輸入核准與 input gate；預設 `allowSystemInput: false` 的主機、既有五工具套件與唯讀 runtime 行為不變。詳見下方「受控輸入擴充」。
+
 ## 公開入口
 
 ```ts
@@ -11,6 +13,9 @@ import {
   createComputerUseHost,
   createComputerUseInputGate,
   createComputerUseToolPackage,
+  createControlledComputerUseToolPackage,
+  CONTROL_ACTIONS,
+  COMPUTER_USE_CONTROL_TOOLS,
   ComputerUseHostError,
 } from '@ih-neo/computer-use-host'
 ```
@@ -20,6 +25,7 @@ import {
 - `createComputerUseToolPackage({ host, scopeFor? })`：只有由 `createComputerUseHost` 建立、且同時具備 native provider 與 presenter 的 `requestApplicationAccess` 時才回傳工具套件；否則回傳 `undefined`。建立時不做 native 呼叫、不顯示核准提示、不註冊工具。
 - `ComputerUseHostError`（別名 `CuaHostError`）：所有邊界錯誤的固定主機錯誤類別，含 `code` 與 `outcomeUnknown`；不攜帶原始例外、provider 訊息、`cause` 或秘密。
 - `COMPUTER_USE_TOOLS`、`HOST_ERROR_MESSAGES`、`MAX_SESSION_TOKENS`（256）、公開 TypeScript 型別（含 `QuietInputGate`／`QuietInputGateOptions`）。
+- `createControlledComputerUseToolPackage({ host, scopeFor? })`：受控兩工具套件（`id: 'computer-use-control'`）；`CONTROL_ACTIONS`、`COMPUTER_USE_CONTROL_TOOLS` 與 `ControlCommand` 等型別。host 新增 `revokeSystemInput()` 可清除所有開啟 session 記憶體中的系統輸入核准快取，下一次系統動作重新詢問；受控 runtime 的 `revoke()` 會呼叫它。
 
 `@ih-neo/local-session` 目前只靜態重新匯出既有的 host 契約符號（`createComputerUseHost`、`createComputerUseToolPackage`、`ComputerUseHostError`、`CuaHostError`、`COMPUTER_USE_TOOLS`、`HOST_ERROR_MESSAGES`、`MAX_SESSION_TOKENS` 與 `sanitizeComputerUseHostError`）；本輪新增的 `createComputerUseInputGate` 直接由 `@ih-neo/computer-use-host` 公開入口匯出，尚未被 `local-session` 重新匯出（本輪不修改其他套件）。`local-session` 本身不會建立 host、登記工具、附加 provider 或把它接入既有 Desktop／CLI 會話。唯一的 production 呼叫點是 `ih-neo computer-use status [--json]`：它建立一個**沒有 provider／presenter 的探測 host**，呼叫 `createComputerUseToolPackage({host})` 確認回傳 `undefined`，輸出 `hostAvailable:true`、`providerAvailable:false`、`presenterAvailable:false`、`toolPackageOffered:false` 後 `await host.dispose()`；不建立 session、不註冊工具、不呼叫任何 native／OS API，也不改變任何會話工具清單。
 
@@ -123,6 +129,38 @@ const host = createComputerUseHost({
 6. **consent store 與 presenter 由嵌入端提供可信實作。** 套件防止原始例外與無效回答外洩或誤記，但不提供 UI、持久化、語言或政策設定；`ConsentStore` 的已確認跨平台比對取捨沿用核心。delegated session 只依賴共享 store 裡的 root session grant／saved 決定，不能自行提示。
 7. **沒有工具自動註冊。** 嵌入端必須自行把回傳套件交給支援的掛載器；本輪沒有修改任何 production 清單。
 
+## 受控輸入擴充（Round 4）
+
+### Session API 與核准順序
+
+新增的 session 方法全部沿用 session FIFO，並另外取得 host-wide FIFO desktop turn：
+
+- 指標／鍵盤：`mouseMove({ appHandle, windowId, target, useSystemInput? })`、`drag({ appHandle, windowId, from, to, button?, modifiers?, useSystemInput? })`；既有 `click`／`pressKey` 的 `useSystemInput: true` 與 `typeText`／`scroll` 仍由核心 façade 與 host 雙重把關。
+- UI Automation：`invoke(elementId)`、`performAction(elementId, action, actionArguments?)`、`setValue(elementId, value)`、`selectText(elementId, text, mode?)`。`elementId` 是 AX 快照的不透明識別碼；host 在每次成功的 `getAccessibilityTree` 後把該 app 最新快照的元素綁定到讀取時的 window token（新快照取代該 app 舊綁定；同一 `elementId` 同時屬於多個 app 時視為不可路由）。呼叫時先確認唯一歸屬與 token，再交給核心 window 方法驗證最新快照，因此舊元素／未觀察元素／失敗重讀後元素回 `STALE_SNAPSHOT`，被淘汰的 token 回 `CUA_INVALID_HANDLE`。
+- 視窗生命週期：`activate(appHandle, windowId?)`、`show(appHandle, windowId?)`；`appHandle` 必須是本 session 的 app token，`windowId` 省略時為 app 層級，有提供時必須屬於同一 app。
+
+UIA 與生命週期方法**只在 host `allowSystemInput === true` 時**可能成功；否則在任何提示、gate、native 呼叫前以 `SYSTEM_INPUT_DISABLED` 拒絕。啟用後每次動作依序檢查：fresh capabilities 的 `methods` 包含該方法（`UNSUPPORTED_METHOD`）、`systemInput: true`（`SYSTEM_INPUT_UNAVAILABLE`）、非 delegated（`SYSTEM_INPUT_DENIED`）、session 的 `requestSystemInput === 'granted'`（否則 `SYSTEM_INPUT_DENIED`；denied／dismissed／拋錯／畸形回答快取為拒絕）、input gate 放行（`USER_ACTIVE`／`INPUT_GAP_TIMEOUT`／`DESKTOP_QUEUE_TIMEOUT`），最後才進入 native。讀取方法（listApps、AX、截圖等）完全不要求系統輸入同意，也不觸發 gate。
+
+`host.revokeSystemInput()` 清除所有開啟 session 的核准快取；之後的任何系統動作（含既有 click／pressKey 的 `useSystemInput:true`）會重新詢問，而不是沿用核心 façade 內部的 granted 快取（host 在呼叫核心前先做自己的 session 核准檢查）。
+
+### 結果不明與 sanitization
+
+- `invoke`／`performAction`／`setValue`／`selectText` 經核心 `window.dispatch` 進入原生 `dispatch`；`activate`／`show` 直接進入原生 `activate`／`show`。一旦進入原生變更方法，任何拋錯或畸形回傳都成為 `TOOL_EXECUTION_OUTCOME_UNKNOWN`（`outcomeUnknown: true`）且只含固定主機訊息，不洩漏 provider 文字或 `cause`。
+- 這個分類是保守的：Windows provider 在真正送出前才發現的 unsupported action／pattern／參數錯誤也會落在 `TOOL_EXECUTION_OUTCOME_UNKNOWN`，因為 host 無法證明原生層沒有部分副作用；要得到派送前的 `INVALID_ARGUMENT`／`UNSUPPORTED_METHOD`，必須由 host 驗證或 capabilities 提前拒絕。
+
+### 受控工具套件
+
+`createControlledComputerUseToolPackage({ host, scopeFor? })` 回傳 `id: 'computer-use-control'`，`tools` 恰好兩個（`COMPUTER_USE_CONTROL_TOOLS`）：
+
+| 工具 | effect | confirmEachCall | requiresLiveAdmission | timeoutMs／requiredApprovalPolicy |
+| --- | --- | --- | --- | --- |
+| `cua_observe` | `read` | 未設定 | `true` | 無 |
+| `cua_control` | `execute` | `true` | `true` | 無 |
+
+`cua_control` 每次只執行一個 action，封閉集合 `CONTROL_ACTIONS`：`activate`、`show`、`click`、`drag`、`mouseMove`、`scroll`、`typeText`、`pressKey`、`invoke`、`performAction`、`setValue`、`selectText`。不提供 `launch`、`toggleMouse`、`sendKeyEvent`、`paste`。參數是扁平物件，**不接受 `useSystemInput` 鍵（true 或 false 都拒絕）**；`click`／`drag`／`mouseMove`／`pressKey` 由驗證器內部固定建構 `useSystemInput: true`。`performAction` 的 UIA 動作字串放在 `actionName`（因為最外層 `action` 是控制動作），可帶選填 `actionArguments` JSON 物件；`selectText` 的 `mode` 只能是 `select`／`before`／`after`。驗證會拒絕未知鍵、缺少必填、錯誤型別、非有限座標、超出 `0..65535` 的絕對座標、relative 非 0..999 整數、`holdMs` 超過 5000、wheel delta 超出 ±12000 或為零、過長文字／key／elementId／actionName 等。
+
+成功時 `cua_control` 的 ToolOutput `content` 為 `{"status":"dispatched","action":"<action>","result":{...}}`；派送前拒絕沿用 `{status:"error",errorCode,message}` 且不帶 `outcomeUnknown`；派送後結果不明為 `{status:"outcome-unknown",errorCode:"TOOL_EXECUTION_OUTCOME_UNKNOWN",message}` 並帶 `outcomeUnknown: true`。處理器永不拋出。`cua_observe` 的 schema／七個唯讀 action 不變。
+
 ## 建置與測試
 
 ```sh
@@ -132,10 +170,11 @@ pnpm --filter @ih-neo/computer-use-host test
 
 套件原始碼依賴 `@ih-neo/computer-use` 的公開入口；Node ≥ 24。`dist` 是 ESM + `.d.ts`，publication 欄位指向 `dist/index.js`。
 
-測試共 **70 個／5 個檔案**，全部只使用 in-process fake `NativeCuaPort` 與注入的 fake sampler／clock／sleep，沒有 OS 呼叫：
+測試共 **84 個／6 個檔案**，全部只使用 in-process fake `NativeCuaPort` 與注入的 fake sampler／clock／sleep，沒有 OS 呼叫：
 
 - `test/host.test.mjs`：可用性／零 native 呼叫、能力鎖定 fail-closed、動態鎖定、系統輸入預設封鎖與 opt-in、typeText／scroll 系統分類、同意 fail-closed／複本／saved 持久化／session grants 清理／delegated root grant、完整 FIFO（同意與 observe/click/observe 幾何）、取消、outcome-unknown 與佇列恢復、非派送失敗、token 隔離與上限、跨 session desktop action turn（不重疊 native、其他 session 讀取可並行、等待中可取消、已進入 dispatch 不拋棄、close／dispose 無死鎖且不再派送）、close／dispose 生命週期與 dispose 失敗。
 - `test/input-gate.test.mjs`：`createComputerUseInputGate` 選項與 policy 驗證、無活動立即放行、`off` 不取樣、安靜期滿放行、持續輸入 `USER_ACTIVE`、不可讀樣本到 deadline `INPUT_GAP_TIMEOUT`、keyboard/all 與部分覆寫、畸形樣本／時鐘／睡眠／abort fail-closed、預設 timer（fake timers）、與 host 組合後才 native dispatch 及 `USER_ACTIVE` 不派送。
 - `test/tools.test.mjs`：工具套件 gate 與中繼資料、七個 observe action、execute 工具、嚴格驗證表、ToolOutput 映射、跨 session token 拒絕、`scopeFor` delegated。
 - `test/mount.test.mjs`：惰性 mount／重用、session 獨立、remount 不繼承、unmount 等待 active 且不 dispose host、host.dispose drain／一次 dispose、scope 介面。
 - `test/entrypoints.test.mjs`：strict build、公開宣告、dist 匯入限制與 fresh Node 執行。
+- `test/control-host.test.mjs`：受控 session 方法的預設封鎖、逐動作路由與強制系統輸入、系統核准 sticky 失敗、能力／delegated 檢查、元素歸屬與快照失效／token 驗證、gate 拒絕、進入 native 後的 `TOOL_EXECUTION_OUTCOME_UNKNOWN`、`revokeSystemInput()`、session／跨 session 序列化，以及 `createControlledComputerUseToolPackage` 的兩工具形狀、未知工具／顯式 `useSystemInput` 拒絕、成功信封與錯誤 sanitization。

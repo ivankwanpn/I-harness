@@ -165,6 +165,67 @@ it('shows computer-use as a default-off read-only screenshot-aware warning in wo
   expect(named(label).checked).toBe(false)
 })
 
+it('shows controlled computer use as a separate default-off row with scoped-mode guidance', async () => {
+  const readLabel = '電腦使用 · 唯讀觀察與截圖'
+  const controlLabel = '電腦使用 · 受控操作'
+  const readDescription = '唯讀觀察與截圖描述'
+  const controlDescription = '受控操作描述：可以改動應用程式或送出資料'
+  const enabled = { 'computer-use': false, 'computer-use-control': false }
+  let revision = 11
+  const update = vi.fn(({ bundleId, expectedRevision, action }) => {
+    expect(expectedRevision).toBe(revision)
+    expect(['computer-use', 'computer-use-control']).toContain(bundleId)
+    enabled[bundleId] = action === 'enable'
+    revision++
+  })
+  const bridge = bridgeFor({
+    'extensions/list': () => ({
+      snapshot: { revision },
+      entries: [
+        { id: 'core', kind: 'core', label: '會話與必要檔案工具', enabled: true },
+        {
+          id: 'computer-use',
+          kind: 'optional',
+          label: readLabel,
+          description: readDescription,
+          enabled: enabled['computer-use'],
+        },
+        {
+          id: 'computer-use-control',
+          kind: 'optional',
+          label: controlLabel,
+          description: controlDescription,
+          requires: ['computer-use'],
+          enabled: enabled['computer-use-control'],
+        },
+      ],
+    }),
+    'extensions/scripts': () => ({ revision: 0, entries: [] }),
+    'market/installed': () => [],
+    'extensions/change': update,
+  })
+  await render(<InstalledExtensions bridge={bridge} useSkill={null} />)
+  expect(named(readLabel).checked).toBe(false)
+  expect(named(controlLabel).checked).toBe(false)
+  const notes = [...document.querySelectorAll('.neo-computer-use-note')].map((el) => el.textContent)
+  expect(notes).toHaveLength(2)
+  const controlNote = notes.find((text) => text.includes(controlDescription))
+  expect(controlNote).toContain('尚未啟用')
+  expect(controlNote).toContain('ask-changes')
+  expect(controlNote).toContain('scoped')
+  expect(controlNote).toContain('每次控制仍會逐次請你確認')
+  expect(controlNote).toContain('唯讀觀察在預設 scoped 模式即可使用')
+  await act(async () => named(controlLabel).click())
+  expect(update.mock.calls.map(([p]) => [p.bundleId, p.action])).toEqual([
+    ['computer-use-control', 'enable'],
+  ])
+  expect(named(controlLabel).checked).toBe(true)
+  await act(async () => named(controlLabel).click())
+  expect(update.mock.calls.map(([p]) => p.action)).toEqual(['enable', 'disable'])
+  expect(named(controlLabel).checked).toBe(false)
+  expect(named(readLabel).checked).toBe(false)
+})
+
 it('shows the desktop release in the existing About tag and accepts older build metadata', async () => {
   const source = { commit: 'abc123', dirty: false, version: desktop.version }
   await render(<AboutSettings build={{ packaged: true, source }} />)

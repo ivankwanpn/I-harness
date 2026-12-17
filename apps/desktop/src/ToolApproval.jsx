@@ -390,6 +390,78 @@ function RepeatApproval({ busy, choose }) {
     anchor.current?.focus()
   }
 }
+
+const CONTROL_TEXT_LIMIT = 160
+const CONTROL_HANDLE_LIMIT = 96
+function truncateControlValue(value, limit = CONTROL_TEXT_LIMIT) {
+  let text
+  if (typeof value === 'string') text = JSON.stringify(value)
+  else {
+    try {
+      text = JSON.stringify(value) ?? String(value)
+    } catch {
+      text = String(value)
+    }
+  }
+  const chars = [...text]
+  return chars.length > limit ? chars.slice(0, limit).join('') + '…（已截斷）' : text
+}
+function controlHandle(value) {
+  if (typeof value !== 'string' || value.length === 0) return undefined
+  const chars = [...value]
+  return chars.length > CONTROL_HANDLE_LIMIT
+    ? chars.slice(0, CONTROL_HANDLE_LIMIT).join('') + '…'
+    : value
+}
+function boundedControlTree(value, depth = 0) {
+  if (typeof value === 'string') {
+    const chars = [...value]
+    return chars.length > CONTROL_TEXT_LIMIT
+      ? chars.slice(0, CONTROL_TEXT_LIMIT).join('') + '…（已截斷）'
+      : value
+  }
+  if (depth >= 4 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map((item) => boundedControlTree(item, depth + 1))
+  const bounded = {}
+  for (const [key, item] of Object.entries(value)) bounded[key] = boundedControlTree(item, depth + 1)
+  return bounded
+}
+function describeControlTarget(target) {
+  if (typeof target === 'string' && target) return target
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return undefined
+  const parts = []
+  if (typeof target.elementId === 'string') parts.push('elementId ' + target.elementId)
+  if (typeof target.x === 'number' && typeof target.y === 'number')
+    parts.push(`座標 (${target.x}, ${target.y})` + (target.relative === true ? '（相對 0..999）' : ''))
+  return parts.length ? parts.join(' · ') : undefined
+}
+function controlTarget(args) {
+  const parts = []
+  const target = describeControlTarget(args.target)
+  if (target) parts.push(target)
+  const from = describeControlTarget(args.from)
+  if (from) parts.push('起點 ' + from)
+  const to = describeControlTarget(args.to)
+  if (to) parts.push('終點 ' + to)
+  if (typeof args.elementId === 'string' && args.elementId) parts.push('elementId ' + args.elementId)
+  if (typeof args.x === 'number' && typeof args.y === 'number' && !parts.some((part) => part.includes('座標')))
+    parts.push(`座標 (${args.x}, ${args.y})`)
+  if (args.delta && typeof args.delta === 'object' && !Array.isArray(args.delta))
+    parts.push(`位移 (${String(args.delta.x ?? 0)}, ${String(args.delta.y ?? 0)})`)
+  return parts.length ? parts.join(' · ') : undefined
+}
+function controlKeys(args) {
+  const modifiers = Array.isArray(args.modifiers)
+    ? args.modifiers.filter((value) => typeof value === 'string')
+    : []
+  let chord
+  if (typeof args.key === 'string') chord = args.key
+  else if (Array.isArray(args.keys))
+    chord = args.keys.filter((value) => typeof value === 'string').join(' + ')
+  else if (typeof args.keys === 'string') chord = args.keys
+  if (!chord && !modifiers.length) return undefined
+  return [...modifiers, ...(chord ? [chord] : [])].join(' + ')
+}
 export function ApprovalRequest({ item, project, decide, openPreview }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
@@ -445,7 +517,20 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
     list_mcp_resources: '允許列出這個服務的資源嗎？',
     read_mcp_resource: '允許把所選資源交給模型嗎？',
     start_typecheck: '允許執行型別檢查嗎？',
+    cua_control: '允許模型控制這台電腦嗎？',
   }
+  const onceOnly = item.tool === 'cua_control'
+  const repeatable = Boolean(item.repeatable) && !onceOnly
+  const controlAction =
+    typeof args.action === 'string'
+      ? args.action
+      : typeof args.type === 'string'
+        ? args.type
+        : undefined
+  const controlAppHandle = controlHandle(args.appHandle)
+  const controlWindowId = controlHandle(args.windowId)
+  const controlTargetText = onceOnly ? controlTarget(args) : undefined
+  const controlKeysText = onceOnly ? controlKeys(args) : undefined
   const brief = work?.kind === 'review' && typeof args.brief === 'string' ? args.brief : null
   const heading =
     work?.kind === 'team'
@@ -523,6 +608,111 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
               <>，將收到審閱說明{files.length ? '及以下 ' + files.length + ' 個檔案' : '，未附上檔案'}。</>
             )}
           </p>
+        ) : item.tool === 'cua_control' ? (
+          <div className="neo-control-approval">
+            <p>
+              這項操作會控制滑鼠、鍵盤或 UI Automation
+              控制項，<strong>可以改動桌面上的前景應用程式，或把資料送出</strong>，不再只是唯讀觀察。
+            </p>
+            <p>每次控制都只限本次操作，必須逐次核准；即使使用完整存取權也仍會詢問。</p>
+            <dl className="neo-approval-source">
+              <dt>動作</dt>
+              <dd>
+                <code>{controlAction ?? '未知動作'}</code>
+              </dd>
+              {controlAppHandle !== undefined && (
+                <>
+                  <dt>應用程式代碼</dt>
+                  <dd>
+                    <code>{controlAppHandle}</code>
+                  </dd>
+                </>
+              )}
+              {controlWindowId !== undefined && (
+                <>
+                  <dt>視窗代碼</dt>
+                  <dd>
+                    <code>{controlWindowId}</code>
+                  </dd>
+                </>
+              )}
+              {controlTargetText !== undefined && (
+                <>
+                  <dt>目標</dt>
+                  <dd>
+                    <code>{controlTargetText}</code>
+                  </dd>
+                </>
+              )}
+              {args.button !== undefined && (
+                <>
+                  <dt>滑鼠按鍵</dt>
+                  <dd>
+                    <code>
+                      {String(args.button)}
+                      {args.count !== undefined ? ' × ' + String(args.count) : ''}
+                    </code>
+                  </dd>
+                </>
+              )}
+              {args.text !== undefined && (
+                <>
+                  <dt>輸入文字</dt>
+                  <dd>
+                    <code>{truncateControlValue(args.text)}</code>
+                  </dd>
+                </>
+              )}
+              {args.value !== undefined && (
+                <>
+                  <dt>輸入值</dt>
+                  <dd>
+                    <code>{truncateControlValue(args.value)}</code>
+                  </dd>
+                </>
+              )}
+              {controlKeysText !== undefined && (
+                <>
+                  <dt>按鍵／修飾鍵</dt>
+                  <dd>
+                    <code>{truncateControlValue(controlKeysText)}</code>
+                  </dd>
+                </>
+              )}
+              {args.holdMs !== undefined && (
+                <>
+                  <dt>按住時間</dt>
+                  <dd>
+                    <code>{String(args.holdMs)} 毫秒</code>
+                  </dd>
+                </>
+              )}
+              {typeof args.actionName === 'string' && (
+                <>
+                  <dt>UIA 動作名稱</dt>
+                  <dd>
+                    <code>{truncateControlValue(args.actionName)}</code>
+                  </dd>
+                </>
+              )}
+              {args.actionArguments !== undefined && (
+                <>
+                  <dt>UIA 動作參數</dt>
+                  <dd>
+                    <code>{truncateControlValue(args.actionArguments)}</code>
+                  </dd>
+                </>
+              )}
+              {typeof args.mode === 'string' && (
+                <>
+                  <dt>選取模式</dt>
+                  <dd>
+                    <code>{args.mode}</code>
+                  </dd>
+                </>
+              )}
+            </dl>
+          </div>
         ) : item.tool === 'start_project_shell' ? (
           item.source.command?.digest ? (
             <div>
@@ -738,16 +928,18 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
               </>
             )}
           </dl>
-          <pre aria-label="完整工具參數">{item.argumentsJson}</pre>
+          <pre aria-label="完整工具參數">
+            {onceOnly ? truncateControlValue(boundedControlTree(args), 800) : item.argumentsJson}
+          </pre>
         </details>
       </div>
       <footer>
         <small>
           {work
             ? '每次請求都可能產生模型費用。'
-            : item.repeatable
-              ? '展開可允許此會話持續使用相同操作。'
-              : '只限本次操作。'}
+              : repeatable
+                ? '展開可允許此會話持續使用相同操作。'
+                : '只限本次操作。'}
         </small>
         <div>
           <button type="button" disabled={busy} onClick={() => respond('deny')}>
@@ -762,7 +954,7 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
             >
               允許一次
             </button>
-            {item.repeatable && <RepeatApproval busy={busy} choose={(n) => respond('allow', n)} />}
+            {repeatable && <RepeatApproval busy={busy} choose={(n) => respond('allow', n)} />}
           </span>
         </div>
       </footer>

@@ -21,6 +21,30 @@ export function workspaceExtensions(storage, root, id, authorize, extra = []) {
   // Packages marked workspaceExtension:false are injected for one explicit
   // run (for example CLI ask --computer-use read) and must bypass preferences.
   const extensionPackages = extra.filter((p) => p?.workspaceExtension !== false)
+  const knownPackageIds = new Set([
+    ...extensionPackages.map((p) => p.id),
+    ...stock.map(([id]) => id),
+  ])
+  // A superseding package may declare the ids it replaces either at the top
+  // level (`supersedes: ['id']`) or in its runtime metadata
+  // (`internal: { supersedes: 'id' }`). Only known package ids are retained.
+  const supersedesOf = (pkg) => {
+    const raw = [
+      ...(Array.isArray(pkg.supersedes) ? pkg.supersedes : []),
+      ...(Array.isArray(pkg.internal?.supersedes)
+        ? pkg.internal.supersedes
+        : typeof pkg.internal?.supersedes === 'string'
+          ? [pkg.internal.supersedes]
+          : []),
+    ]
+    return [
+      ...new Set(
+        raw.filter(
+          (id) => typeof id === 'string' && id !== pkg.id && knownPackageIds.has(id),
+        ),
+      ),
+    ]
+  }
   const definitions = [
     ...stock.map(([id, label, kind = 'optional']) => ({
       id,
@@ -31,6 +55,7 @@ export function workspaceExtensions(storage, root, id, authorize, extra = []) {
     ...extensionPackages.map((p) => {
       const label = optionalText(p.label, 120) ?? p.id
       const description = optionalText(p.description, 800)
+      const supersedes = supersedesOf(p)
       return {
         id: p.id,
         label,
@@ -42,6 +67,7 @@ export function workspaceExtensions(storage, root, id, authorize, extra = []) {
         requires: (p.requires ?? []).filter(
           (k) => extensionPackages.some((q) => q.id === k) || stock.some((s) => s[0] === k),
         ),
+        ...(supersedes.length ? { supersedes } : {}),
       }
     }),
   ]
@@ -70,6 +96,11 @@ export function workspaceExtensions(storage, root, id, authorize, extra = []) {
           ...r,
           label: definition.label,
           ...(definition.description === undefined ? {} : { description: definition.description }),
+          ...(definition.defaultEnabled === undefined
+            ? {}
+            : { defaultEnabled: definition.defaultEnabled }),
+          ...(definition.requires === undefined ? {} : { requires: definition.requires }),
+          ...(definition.supersedes === undefined ? {} : { supersedes: definition.supersedes }),
         }
       }),
     }

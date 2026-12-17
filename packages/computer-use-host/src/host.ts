@@ -23,8 +23,10 @@ import {
   type CuaScreenshot,
   type CuaWindow,
   type CuaWindowInfo,
+  type DragOptions,
   type InputGateResult,
   type InputOptions,
+  type JsonValue,
   type KeyboardScope,
   type NativeCall,
   type NativeCuaPort,
@@ -43,22 +45,33 @@ import type {
   ComputerUseNativePort,
   ComputerUsePresenter,
   ComputerUseSession,
+  DragInput,
   HostApp,
   HostSessionScope,
   HostWindowInfo,
+  MouseMoveInput,
   PressKeyInput,
   ScrollInput,
+  SelectTextMode,
   TypeTextInput,
 } from './types.ts'
 import {
   copyConsentScope,
+  validateActionArguments,
   validateAccessibilityTreeInput,
   validateClickInput,
+  validateDragInput,
+  validateElementId,
   validateFindAppsQuery,
   validateGetAppSelector,
+  validateLifecycleTokens,
+  validateMouseMoveInput,
   validatePressKeyInput,
   validateScrollInput,
+  validateSelectTextMode,
+  validateTextValue,
   validateTypeTextInput,
+  validateUiaActionName,
   validateWindowReference,
 } from './validation.ts'
 
@@ -100,6 +113,9 @@ const ALL_CUA_METHODS: readonly CuaMethod[] = [
   'sendKeyEvent',
 ]
 const METHOD_SET = new Set<string>(ALL_CUA_METHODS)
+
+/** UI Automation mutations routed through the core window dispatch path. */
+const UIA_MUTATION_METHODS: readonly CuaMethod[] = ['invoke', 'performAction', 'setValue', 'selectText']
 
 /** Bound for host-issued app/window tokens held by one session. */
 export const MAX_SESSION_TOKENS = 256
@@ -424,6 +440,7 @@ function signalAborted(signal: AbortSignal | undefined): boolean {
 interface SessionRecord {
   readonly session: ComputerUseSession
   readonly close: () => Promise<void>
+  readonly revokeSystemInput: () => void
 }
 
 type TokenEntry =
@@ -682,6 +699,9 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     const scopedConsent: ConsentScope = copyScope(scope)
     const tokens = new Map<string, TokenEntry>()
     const rawWindowTokens = new Map<string, string>()
+    // elementId -> (appToken -> windowToken). An element id is only routable
+    // when exactly one observed application currently owns it.
+    const elementOwners = new Map<string, Map<string, string>>()
     let sessionClosed = false
     let closePromise: Promise<void> | undefined
     let systemInputAnswer: SystemInputAnswer | undefined
@@ -700,6 +720,25 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         return normalize(raw)
       } catch {
         throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+      }
+    }
+
+    /**
+     * Native lifecycle calls (`activate`/`show`) are mutations that do not go
+     * through `dispatch`. Once the raw native method is entered, any thrown or
+     * malformed result is conservatively reported as an unknown outcome.
+     */
+    async function mutationProvider<T>(call: () => Promise<unknown>, normalize: (value: unknown) => T): Promise<T> {
+      let raw: unknown
+      try {
+        raw = await call()
+      } catch {
+        throw new ComputerUseHostError('TOOL_EXECUTION_OUTCOME_UNKNOWN')
+      }
+      try {
+        return normalize(raw)
+      } catch {
+        throw new ComputerUseHostError('TOOL_EXECUTION_OUTCOME_UNKNOWN')
       }
     }
 
@@ -735,12 +774,12 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         ),
       launchApp: (appId) => readProvider(() => rawNative.launchApp(appId), normalizeActionResult),
       activate: (appHandle, windowId) =>
-        readProvider(
+        mutationProvider(
           () => rawNative.activate(appHandle, windowId),
           normalizeActionResult,
         ),
       show: (appHandle, windowId) =>
-        readProvider(
+        mutationProvider(
           () => rawNative.show(appHandle, windowId),
           normalizeActionResult,
         ),
@@ -756,7 +795,10 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       screenshot: (appHandle, windowId) =>
         readProvider(() => rawNative.screenshot(appHandle, windowId), normalizeScreenshot),
       async dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
-        if (ALWAYS_SYSTEM_INPUT_METHODS.includes(call.method)) {
+        if (
+          ALWAYS_SYSTEM_INPUT_METHODS.includes(call.method) ||
+          UIA_MUTATION_METHODS.includes(call.method)
+        ) {
           if (allowSystemInput !== true) throw new ComputerUseHostError('SYSTEM_INPUT_DISABLED')
           if (scopedConsent.delegated === true) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
           if (systemInputAnswer !== 'granted') throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
@@ -792,6 +834,12 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       const entry = tokens.get(token)
       if (entry === undefined) return
       tokens.delete(token)
+      for (const [elementId, owners] of [...elementOwners]) {
+        for (const [appToken, windowToken] of [...owners]) {
+          if (appToken === token || windowToken === token) owners.delete(appToken)
+        }
+        if (owners.size === 0) elementOwners.delete(elementId)
+      }
       if (entry.kind === 'window') {
         if (rawWindowTokens.get(entry.rawKey) === token) rawWindowTokens.delete(entry.rawKey)
         return
@@ -838,6 +886,55 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       return entry
     }
 
+    function rememberSnapshotElements(
+      appHandle: string,
+      windowId: string | undefined,
+      snapshot: AxSnapshot,
+    ): void {
+      // The core facade keeps only the latest accessibility snapshot per app
+      // handle, so element ownership is replaced for the whole app on each read.
+      for (const [elementId, owners] of [...elementOwners]) {
+        owners.delete(appHandle)
+        if (owners.size === 0) elementOwners.delete(elementId)
+      }
+      if (windowId === undefined) return
+      const stack = [...snapshot.nodes]
+      while (stack.length > 0) {
+        const node = stack.pop()!
+        if (typeof node.id === 'string' && node.id.length > 0) {
+          let owners = elementOwners.get(node.id)
+          if (owners === undefined) {
+            owners = new Map()
+            elementOwners.set(node.id, owners)
+          }
+          owners.set(appHandle, windowId)
+        }
+        if (Array.isArray(node.children)) stack.push(...node.children)
+      }
+    }
+
+    function requireElementOwner(elementId: string): {
+      readonly appEntry: Extract<TokenEntry, { kind: 'app' }>
+      readonly windowEntry: Extract<TokenEntry, { kind: 'window' }>
+    } {
+      const owners = elementOwners.get(elementId)
+      if (owners === undefined || owners.size !== 1) throw new ComputerUseHostError('STALE_SNAPSHOT')
+      const [appToken, windowToken] = owners.entries().next().value as [string, string]
+      const appEntry = tokens.get(appToken)
+      const windowEntry = tokens.get(windowToken)
+      if (appEntry === undefined || appEntry.kind !== 'app') {
+        throw new ComputerUseHostError('CUA_INVALID_HANDLE')
+      }
+      if (
+        windowEntry === undefined ||
+        windowEntry.kind !== 'window' ||
+        windowEntry.appToken !== appToken
+      ) {
+        throw new ComputerUseHostError('CUA_INVALID_HANDLE')
+      }
+      return { appEntry, windowEntry }
+    }
+
     async function requireUnlocked(): Promise<CuaCapabilities> {
       if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
       if (sessionClosed) throw new ComputerUseHostError('CUA_SESSION_CLOSED')
@@ -854,6 +951,23 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       if (KEYBOARD_METHODS.includes(method) && capabilities.keyboard.length === 0) {
         throw new ComputerUseHostError('KEYBOARD_UNSUPPORTED')
       }
+      if (allowSystemInput !== true) throw new ComputerUseHostError('SYSTEM_INPUT_DISABLED')
+      if (!capabilities.systemInput) throw new ComputerUseHostError('SYSTEM_INPUT_UNAVAILABLE')
+      if (scopedConsent.delegated === true) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+      const answer = await requestSystemApproval()
+      if (answer !== 'granted') throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+    }
+
+    /**
+     * UIA element actions and window lifecycle mutations require the same
+     * session system-input approval as explicit system mouse/keyboard input.
+     * They are never available on a default (allowSystemInput !== true) host.
+     */
+    async function ensureSystemMutationAllowed(
+      method: CuaMethod,
+      capabilities: CuaCapabilities,
+    ): Promise<void> {
+      if (!capabilities.methods.includes(method)) throw new ComputerUseHostError('UNSUPPORTED_METHOD')
       if (allowSystemInput !== true) throw new ComputerUseHostError('SYSTEM_INPUT_DISABLED')
       if (!capabilities.systemInput) throw new ComputerUseHostError('SYSTEM_INPUT_UNAVAILABLE')
       if (scopedConsent.delegated === true) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
@@ -967,6 +1081,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         if (active !== undefined) await active.settled
         tokens.clear()
         rawWindowTokens.clear()
+        elementOwners.clear()
         if (scopedConsent.delegated !== true) {
           try {
             store.closeConversation(scopedConsent.conversationId)
@@ -1065,9 +1180,13 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
           await requireUnlocked()
           const options = axOptions(normalized)
           if (windowEntry !== undefined) {
-            return windowEntry.window.getAccessibilityTree(options)
+            const snapshot = await windowEntry.window.getAccessibilityTree(options)
+            rememberSnapshotElements(normalized.appHandle, normalized.windowId, snapshot)
+            return snapshot
           }
-          return appEntry.app.getAccessibilityTree(options)
+          const snapshot = await appEntry.app.getAccessibilityTree(options)
+          rememberSnapshotElements(normalized.appHandle, undefined, snapshot)
+          return snapshot
         }, signal)
       },
 
@@ -1085,7 +1204,10 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         const normalized = validateClickInput(input)
         return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
           const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
-          await requireUnlocked()
+          const capabilities = await requireUnlocked()
+          if (normalized.useSystemInput === true) {
+            await ensureSystemMutationAllowed('click', capabilities)
+          }
           const options: ClickOptions = {
             ...(normalized.button === undefined ? {} : { button: normalized.button }),
             ...(normalized.count === undefined ? {} : { count: normalized.count }),
@@ -1094,6 +1216,37 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
             ...(normalized.useSystemInput === undefined ? {} : { useSystemInput: normalized.useSystemInput }),
           }
           return windowEntry.window.click(normalized.target, options)
+        }), signal)
+      },
+
+      async mouseMove(input: MouseMoveInput, signal?: AbortSignal) {
+        const normalized = validateMouseMoveInput(input)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          const capabilities = await requireUnlocked()
+          if (normalized.useSystemInput === true) {
+            await ensureSystemMutationAllowed('mouseMove', capabilities)
+          }
+          const options: InputOptions | undefined =
+            normalized.useSystemInput === undefined ? undefined : { useSystemInput: normalized.useSystemInput }
+          return windowEntry.window.mouseMove(normalized.target, options)
+        }), signal)
+      },
+
+      async drag(input: DragInput, signal?: AbortSignal) {
+        const normalized = validateDragInput(input)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          const capabilities = await requireUnlocked()
+          if (normalized.useSystemInput === true) {
+            await ensureSystemMutationAllowed('drag', capabilities)
+          }
+          const options: DragOptions = {
+            ...(normalized.button === undefined ? {} : { button: normalized.button }),
+            ...(normalized.modifiers === undefined ? {} : { modifiers: normalized.modifiers }),
+            ...(normalized.useSystemInput === undefined ? {} : { useSystemInput: normalized.useSystemInput }),
+          }
+          return windowEntry.window.drag(normalized.from, normalized.to, options)
         }), signal)
       },
 
@@ -1111,7 +1264,10 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         const normalized = validatePressKeyInput(input)
         return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
           const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
-          await requireUnlocked()
+          const capabilities = await requireUnlocked()
+          if (normalized.useSystemInput === true) {
+            await ensureSystemMutationAllowed('pressKey', capabilities)
+          }
           const options: InputOptions | undefined =
             normalized.useSystemInput === undefined ? undefined : { useSystemInput: normalized.useSystemInput }
           return windowEntry.window.pressKey(
@@ -1132,12 +1288,115 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         }), signal)
       },
 
+      async invoke(elementId: string, signal?: AbortSignal) {
+        const normalized = validateElementId(elementId)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const { windowEntry } = requireElementOwner(normalized)
+          const capabilities = await requireUnlocked()
+          await ensureSystemMutationAllowed('invoke', capabilities)
+          return windowEntry.window.invoke(normalized)
+        }), signal)
+      },
+
+      async performAction(
+        elementId: string,
+        action: string,
+        actionArguments?: Readonly<Record<string, JsonValue>>,
+        signal?: AbortSignal,
+      ) {
+        const normalizedElementId = validateElementId(elementId)
+        const normalizedAction = validateUiaActionName(action)
+        const normalizedArguments = validateActionArguments(actionArguments)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const { windowEntry } = requireElementOwner(normalizedElementId)
+          const capabilities = await requireUnlocked()
+          await ensureSystemMutationAllowed('performAction', capabilities)
+          return windowEntry.window.performAction(
+            normalizedElementId,
+            normalizedAction,
+            normalizedArguments,
+          )
+        }), signal)
+      },
+
+      async setValue(elementId: string, value: string, signal?: AbortSignal) {
+        const normalizedElementId = validateElementId(elementId)
+        const normalizedValue = validateTextValue(value)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const { windowEntry } = requireElementOwner(normalizedElementId)
+          const capabilities = await requireUnlocked()
+          await ensureSystemMutationAllowed('setValue', capabilities)
+          return windowEntry.window.setValue(normalizedElementId, normalizedValue)
+        }), signal)
+      },
+
+      async selectText(
+        elementId: string,
+        text: string,
+        mode?: SelectTextMode,
+        signal?: AbortSignal,
+      ) {
+        const normalizedElementId = validateElementId(elementId)
+        const normalizedText = validateTextValue(text)
+        const normalizedMode = validateSelectTextMode(mode)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const { windowEntry } = requireElementOwner(normalizedElementId)
+          const capabilities = await requireUnlocked()
+          await ensureSystemMutationAllowed('selectText', capabilities)
+          return windowEntry.window.selectText(normalizedElementId, normalizedText, normalizedMode)
+        }), signal)
+      },
+
+      async activate(appHandle: string, windowId?: string, signal?: AbortSignal) {
+        const normalized = validateLifecycleTokens(appHandle, windowId)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const appEntry = requireApp(normalized.appHandle)
+          let windowEntry: Extract<TokenEntry, { kind: 'window' }> | undefined
+          if (normalized.windowId !== undefined) {
+            windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          }
+          const capabilities = await requireUnlocked()
+          await ensureSystemMutationAllowed('activate', capabilities)
+          const gateResult = await beforeInput({ method: 'activate', useSystemInput: false })
+          if (gateResult !== 'proceed') throw new ComputerUseHostError(gateResult)
+          return wrappedNative.activate(
+            appEntry.app.appHandle,
+            windowEntry === undefined ? undefined : windowEntry.rawWindowId,
+          )
+        }), signal)
+      },
+
+      async show(appHandle: string, windowId?: string, signal?: AbortSignal) {
+        const normalized = validateLifecycleTokens(appHandle, windowId)
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
+          const appEntry = requireApp(normalized.appHandle)
+          let windowEntry: Extract<TokenEntry, { kind: 'window' }> | undefined
+          if (normalized.windowId !== undefined) {
+            windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          }
+          const capabilities = await requireUnlocked()
+          await ensureSystemMutationAllowed('show', capabilities)
+          const gateResult = await beforeInput({ method: 'show', useSystemInput: false })
+          if (gateResult !== 'proceed') throw new ComputerUseHostError(gateResult)
+          return wrappedNative.show(
+            appEntry.app.appHandle,
+            windowEntry === undefined ? undefined : windowEntry.rawWindowId,
+          )
+        }), signal)
+      },
+
       close(): Promise<void> {
         return close()
       },
     }
 
-    return { session, close }
+    return {
+      session,
+      close,
+      revokeSystemInput: () => {
+        systemInputAnswer = undefined
+      },
+    }
   }
 
   async function openSession(scopeInput: HostSessionScope): Promise<ComputerUseSession> {
@@ -1211,6 +1470,9 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     getCapabilities,
     openSession,
     closeSession,
+    revokeSystemInput(): void {
+      for (const record of records.values()) record.revokeSystemInput()
+    },
     dispose,
   }
   hostBrands.set(host, { providerAvailable, presenterAvailable })

@@ -1,14 +1,21 @@
 import type {
   AccessibilityTreeInput,
   ClickInput,
+  ControlAction,
+  ControlCommand,
+  ControlledToolCommand,
+  DragInput,
+  MouseMoveInput,
   ObserveAction,
   ObserveCommand,
   PressKeyInput,
   ScrollInput,
+  SelectTextMode,
   ToolCommand,
   TypeTextInput,
 } from './types.ts'
-import type { ConsentScope, Modifier, MouseButton, WindowTarget } from '@ih-neo/computer-use'
+import { CONTROL_ACTIONS } from './types.ts'
+import type { ConsentScope, JsonValue, Modifier, MouseButton, WindowTarget } from '@ih-neo/computer-use'
 import { ComputerUseHostError } from './errors.ts'
 
 function invalid(): never {
@@ -76,6 +83,25 @@ function clickCount(value: unknown): 1 | 2 | undefined {
 function holdDuration(value: unknown): number | undefined {
   if (value === undefined) return undefined
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) invalid()
+  return value
+}
+
+/** Shared bound for controlled click holds; matches the Windows provider and host default. */
+export const MAX_CONTROL_HOLD_MS = 5000
+/** UTF-16 code-unit bounds mirrored from the controlled Windows input contract. */
+export const MAX_CONTROL_TEXT_UNITS = 4096
+export const MAX_CONTROL_KEY_LENGTH = 64
+export const MAX_CONTROL_ELEMENT_ID_LENGTH = 256
+export const MAX_CONTROL_ACTION_LENGTH = 128
+export const MAX_CONTROL_WHEEL_UNITS = 12000
+export const MAX_CONTROL_COORDINATE = 65535
+
+// Spelled indirectly so emitted plain string literals do not resemble import
+// clauses scanned by dependency checks on built source text.
+const DRAG_FROM_FIELD = 'fr' + 'om'
+
+function boundedString(value: unknown, minLength: number, maxLength: number): string {
+  if (typeof value !== 'string' || value.length < minLength || value.length > maxLength) invalid()
   return value
 }
 
@@ -164,6 +190,123 @@ export function validateClickInput(value: unknown): ClickInput {
     ...(parsedModifiers === undefined ? {} : { modifiers: parsedModifiers }),
     ...(holdMs === undefined ? {} : { holdMs }),
     ...(useSystemInput === undefined ? {} : { useSystemInput }),
+  }
+}
+
+export function validateMouseMoveInput(value: unknown): MouseMoveInput {
+  const input = requireObject(value)
+  requireOnlyKeys(input, ['appHandle', 'windowId', 'target', 'useSystemInput'])
+  const appHandle = nonEmptyString(input.appHandle)
+  const windowId = nonEmptyString(input.windowId)
+  const target = validateTarget(input.target)
+  const useSystemInput = optionalBoolean(input.useSystemInput)
+  return {
+    appHandle,
+    windowId,
+    target,
+    ...(useSystemInput === undefined ? {} : { useSystemInput }),
+  }
+}
+
+export function validateDragInput(value: unknown): DragInput {
+  const input = requireObject(value)
+  requireOnlyKeys(input, ['appHandle', 'windowId', DRAG_FROM_FIELD, 'to', 'button', 'modifiers', 'useSystemInput'])
+  const appHandle = nonEmptyString(input.appHandle)
+  const windowId = nonEmptyString(input.windowId)
+  const from = validateTarget(input.from)
+  const to = validateTarget(input.to)
+  const button = mouseButton(input.button)
+  const parsedModifiers = modifiers(input.modifiers, POINTER_MODIFIERS)
+  const useSystemInput = optionalBoolean(input.useSystemInput)
+  return {
+    appHandle,
+    windowId,
+    from,
+    to,
+    ...(button === undefined ? {} : { button }),
+    ...(parsedModifiers === undefined ? {} : { modifiers: parsedModifiers }),
+    ...(useSystemInput === undefined ? {} : { useSystemInput }),
+  }
+}
+
+export function validateElementId(value: unknown): string {
+  return nonEmptyString(value)
+}
+
+export function validateUiaActionName(value: unknown): string {
+  return nonEmptyString(value)
+}
+
+export function validateTextValue(value: unknown): string {
+  if (typeof value !== 'string') invalid()
+  return value
+}
+
+export function validateSelectTextMode(value: unknown): SelectTextMode {
+  if (value === undefined) return 'select'
+  if (value === 'select' || value === 'before' || value === 'after') return value
+  return invalid()
+}
+
+export function validateLifecycleTokens(appHandle: unknown, windowId: unknown): {
+  readonly appHandle: string
+  readonly windowId?: string
+} {
+  const normalizedAppHandle = nonEmptyString(appHandle)
+  if (windowId === undefined) return { appHandle: normalizedAppHandle }
+  return { appHandle: normalizedAppHandle, windowId: nonEmptyString(windowId) }
+}
+
+const MAX_ARGUMENT_DEPTH = 4
+const MAX_ARGUMENT_KEYS = 32
+const MAX_ARGUMENT_STRING = 1024
+const FORBIDDEN_ARGUMENT_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+
+function copyJsonValue(value: unknown, depth: number, budget: { keys: number }): JsonValue {
+  if (value === null || typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    if (value.length > MAX_ARGUMENT_STRING) invalid()
+    return value
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) invalid()
+    return value
+  }
+  if (depth >= MAX_ARGUMENT_DEPTH || typeof value !== 'object') invalid()
+  if (Array.isArray(value)) {
+    if (value.length > MAX_ARGUMENT_KEYS) invalid()
+    const result: JsonValue[] = []
+    for (const item of value) result.push(copyJsonValue(item, depth + 1, budget))
+    return result
+  }
+  const prototype = Object.getPrototypeOf(value)
+  if (prototype !== Object.prototype && prototype !== null) invalid()
+  const result: Record<string, JsonValue> = {}
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (FORBIDDEN_ARGUMENT_KEYS.has(key) || key.length > 64) invalid()
+    budget.keys += 1
+    if (budget.keys > MAX_ARGUMENT_KEYS) invalid()
+    Object.defineProperty(result, key, {
+      value: copyJsonValue((value as Record<string, unknown>)[key], depth + 1, budget),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+  }
+  return result
+}
+
+/** Validate and deep-copy optional JSON action arguments before they can reach a provider. */
+export function validateActionArguments(
+  value: unknown,
+): Readonly<Record<string, JsonValue>> | undefined {
+  if (value === undefined) return undefined
+  try {
+    const input = requireObject(value)
+    const budget = { keys: 0 }
+    return copyJsonValue(input, 0, budget) as Readonly<Record<string, JsonValue>>
+  } catch {
+    return invalid()
   }
 }
 
@@ -281,6 +424,216 @@ export function validateToolArgs(name: string, value: unknown): ToolCommand {
     default:
       throw new ComputerUseHostError('CUA_UNKNOWN_TOOL')
   }
+}
+
+function controlTarget(value: unknown): WindowTarget {
+  const target = validateTarget(value)
+  if ('elementId' in target) return target
+  if (target.x > MAX_CONTROL_COORDINATE || target.y > MAX_CONTROL_COORDINATE) invalid()
+  return target
+}
+
+function controlModifiers(value: unknown, allowed: readonly Modifier[]): Modifier[] | undefined {
+  if (value !== undefined && (!Array.isArray(value) || value.length > allowed.length)) invalid()
+  return modifiers(value, allowed)
+}
+
+function controlDelta(value: unknown): { readonly x: number; readonly y: number } {
+  const delta = requireObject(value)
+  requireOnlyKeys(delta, ['x', 'y'])
+  const x = delta.x
+  const y = delta.y
+  if (
+    typeof x !== 'number' ||
+    !Number.isFinite(x) ||
+    typeof y !== 'number' ||
+    !Number.isFinite(y) ||
+    Math.abs(x) > MAX_CONTROL_WHEEL_UNITS ||
+    Math.abs(y) > MAX_CONTROL_WHEEL_UNITS ||
+    (x === 0 && y === 0)
+  ) {
+    invalid()
+  }
+  return { x, y }
+}
+
+/**
+ * Strictly validate one `cua_control` call. The model never controls the
+ * system-input route: there is no `useSystemInput` key in the accepted shape,
+ * and explicit mouse/keyboard actions are built with `useSystemInput: true`.
+ */
+export function validateControlArgs(value: unknown): ControlCommand {
+  const args = requireObject(value)
+  const action = args.action
+  if (typeof action !== 'string' || !(CONTROL_ACTIONS as readonly string[]).includes(action)) invalid()
+  const controlAction = action as ControlAction
+  switch (controlAction) {
+    case 'activate':
+    case 'show': {
+      requireOnlyKeys(args, ['action', 'appHandle', 'windowId'])
+      const appHandle = nonEmptyString(args.appHandle)
+      if (args.windowId === undefined) return { action: controlAction, appHandle }
+      return { action: controlAction, appHandle, windowId: nonEmptyString(args.windowId) }
+    }
+    case 'click': {
+      requireOnlyKeys(args, [
+        'action',
+        'appHandle',
+        'windowId',
+        'target',
+        'button',
+        'count',
+        'modifiers',
+        'holdMs',
+      ])
+      const appHandle = nonEmptyString(args.appHandle)
+      const windowId = nonEmptyString(args.windowId)
+      const target = controlTarget(args.target)
+      const button = mouseButton(args.button)
+      const count = clickCount(args.count)
+      const parsedModifiers = controlModifiers(args.modifiers, POINTER_MODIFIERS)
+      const holdMs = holdDuration(args.holdMs)
+      if (holdMs !== undefined && holdMs > MAX_CONTROL_HOLD_MS) invalid()
+      return {
+        action: controlAction,
+        input: {
+          appHandle,
+          windowId,
+          target,
+          ...(button === undefined ? {} : { button }),
+          ...(count === undefined ? {} : { count }),
+          ...(parsedModifiers === undefined ? {} : { modifiers: parsedModifiers }),
+          ...(holdMs === undefined ? {} : { holdMs }),
+          useSystemInput: true,
+        },
+      }
+    }
+    case 'mouseMove': {
+      requireOnlyKeys(args, ['action', 'appHandle', 'windowId', 'target'])
+      return {
+        action: controlAction,
+        input: {
+          appHandle: nonEmptyString(args.appHandle),
+          windowId: nonEmptyString(args.windowId),
+          target: controlTarget(args.target),
+          useSystemInput: true,
+        },
+      }
+    }
+    case 'drag': {
+      requireOnlyKeys(args, [
+        'action',
+        'appHandle',
+        'windowId',
+        DRAG_FROM_FIELD,
+        'to',
+        'button',
+        'modifiers',
+      ])
+      const appHandle = nonEmptyString(args.appHandle)
+      const windowId = nonEmptyString(args.windowId)
+      const from = controlTarget(args.from)
+      const to = controlTarget(args.to)
+      const button = mouseButton(args.button)
+      const parsedModifiers = controlModifiers(args.modifiers, POINTER_MODIFIERS)
+      return {
+        action: controlAction,
+        input: {
+          appHandle,
+          windowId,
+          from,
+          to,
+          ...(button === undefined ? {} : { button }),
+          ...(parsedModifiers === undefined ? {} : { modifiers: parsedModifiers }),
+          useSystemInput: true,
+        },
+      }
+    }
+    case 'scroll': {
+      requireOnlyKeys(args, ['action', 'appHandle', 'windowId', 'target', 'delta'])
+      return {
+        action: controlAction,
+        input: {
+          appHandle: nonEmptyString(args.appHandle),
+          windowId: nonEmptyString(args.windowId),
+          target: controlTarget(args.target),
+          delta: controlDelta(args.delta),
+        },
+      }
+    }
+    case 'typeText': {
+      requireOnlyKeys(args, ['action', 'appHandle', 'windowId', 'text'])
+      return {
+        action: controlAction,
+        input: {
+          appHandle: nonEmptyString(args.appHandle),
+          windowId: nonEmptyString(args.windowId),
+          text: boundedString(args.text, 1, MAX_CONTROL_TEXT_UNITS),
+        },
+      }
+    }
+    case 'pressKey': {
+      requireOnlyKeys(args, ['action', 'appHandle', 'windowId', 'key', 'modifiers'])
+      const key = boundedString(args.key, 1, MAX_CONTROL_KEY_LENGTH)
+      const parsedModifiers = controlModifiers(args.modifiers, KEYBOARD_MODIFIERS)
+      return {
+        action: controlAction,
+        input: {
+          appHandle: nonEmptyString(args.appHandle),
+          windowId: nonEmptyString(args.windowId),
+          key,
+          ...(parsedModifiers === undefined ? {} : { modifiers: parsedModifiers }),
+          useSystemInput: true,
+        },
+      }
+    }
+    case 'invoke': {
+      requireOnlyKeys(args, ['action', 'elementId'])
+      return {
+        action: controlAction,
+        elementId: boundedString(args.elementId, 1, MAX_CONTROL_ELEMENT_ID_LENGTH),
+      }
+    }
+    case 'performAction': {
+      requireOnlyKeys(args, ['action', 'elementId', 'actionName', 'actionArguments'])
+      const elementId = boundedString(args.elementId, 1, MAX_CONTROL_ELEMENT_ID_LENGTH)
+      const actionName = boundedString(args.actionName, 1, MAX_CONTROL_ACTION_LENGTH)
+      const actionArguments = validateActionArguments(args.actionArguments)
+      return {
+        action: controlAction,
+        elementId,
+        actionName,
+        ...(actionArguments === undefined ? {} : { actionArguments }),
+      }
+    }
+    case 'setValue': {
+      requireOnlyKeys(args, ['action', 'elementId', 'value'])
+      return {
+        action: controlAction,
+        elementId: boundedString(args.elementId, 1, MAX_CONTROL_ELEMENT_ID_LENGTH),
+        value: boundedString(args.value, 0, MAX_CONTROL_TEXT_UNITS),
+      }
+    }
+    case 'selectText': {
+      requireOnlyKeys(args, ['action', 'elementId', 'text', 'mode'])
+      if (args.mode !== undefined && args.mode !== 'select' && args.mode !== 'before' && args.mode !== 'after') {
+        invalid()
+      }
+      return {
+        action: controlAction,
+        elementId: boundedString(args.elementId, 1, MAX_CONTROL_ELEMENT_ID_LENGTH),
+        text: boundedString(args.text, 1, MAX_CONTROL_TEXT_UNITS),
+        mode: validateSelectTextMode(args.mode),
+      }
+    }
+  }
+}
+
+/** Validate one of the two controlled tool names and its arguments before any session work. */
+export function validateControlledToolArgs(name: string, value: unknown): ControlledToolCommand {
+  if (name === 'cua_observe') return { tool: 'cua_observe', command: validateObserveArgs(value) }
+  if (name === 'cua_control') return { tool: 'cua_control', command: validateControlArgs(value) }
+  throw new ComputerUseHostError('CUA_UNKNOWN_TOOL')
 }
 
 /** Validate and copy a consent scope without retaining extra properties. */

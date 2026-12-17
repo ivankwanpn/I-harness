@@ -2,6 +2,8 @@
 
 **狀態：實驗性、明確 opt-in 的唯讀 computer-use runtime（含模型可見的視窗截圖）。** 它組裝 `@ih-neo/computer-use-host`、`@ih-neo/computer-use-windows` 與核心政策，只提供一個 `cua_observe`（`effect: 'read'`）工具：列出／尋找應用、列出視窗、讀取 accessibility tree，以及在**成功授權後**以 `getScreenshot` 擷取指定視窗的 PNG 並經由 host 注入的信任 publisher 發佈為模型工具結果圖片。**不提供任何輸入工具或 execute 工具**（不能點擊、輸入、啟動、切換或拖曳）。目前有兩個明確 opt-in 入口：CLI `ask --computer-use read`（每次 ask 會話同意、不保存）與 Desktop 工作區擴充（預設關閉，使用真實核准卡，可保存 always allow／always deny）。兩者都只廣告 `cua_observe` 的七個唯讀 action，並在 workspace 開啟後綁定其 `publishToolImages`。
 
+> Round 4 另提供明確受控工廠 `createControlledComputerUseRuntime(options)` 與 `createDesktopControlledComputerUseRuntime(options)`：同一個 runtime 公開唯讀 `cua_observe`（含截圖發佈）與單動作、逐次確認的 `cua_control`（系統滑鼠／鍵盤／UI Automation／視窗啟用），host 固定 `allowSystemInput: true` 並接上 quiet-input gate 與 session 系統輸入 presenter。既有 `createReadOnlyComputerUseRuntime`／`createDesktopComputerUseRuntime` 的唯讀行為與 `mode: 'read'` 不變。詳見下方「受控 runtime」。
+
 ## 公開入口
 
 ```ts
@@ -164,6 +166,54 @@ try {
 }
 ```
 
+## 受控 runtime（Round 4）
+
+```ts
+import {
+  COMPUTER_USE_CONTROL_EXTENSION_METADATA,
+  createControlledComputerUseRuntime,
+  createDesktopControlledComputerUseRuntime,
+} from '@ih-neo/computer-use-runtime'
+
+// CLI／非 Desktop：同步建立，mode === 'control'
+const cliRuntime = createControlledComputerUseRuntime({
+  // 可注入 native 或 nativeFactory(saveAttachment)；省略時 lazy 建立
+  // createWindowsNativeCuaPort({ allowInput: true, saveAttachment: runtimeSink })
+  presentApplicationAccess: async ({ name, executablePaths }) => promptYesNo(name, executablePaths),
+  // info 為 frozen { requestId, sessionId }；只接受精確字面值，其他值／拋錯一律拒絕。
+  presentSystemInputAccess: async ({ requestId, sessionId }) => askSystemInputOnTerminal(requestId, sessionId),
+})
+
+// Desktop：非同步，載入 grants 後回傳；與唯讀 runtime 使用不同的 grants 檔（受控授權分開保存）
+const desktopRuntime = await createDesktopControlledComputerUseRuntime({
+  grants: controlGrantsFilePath, // 或 { load(), save() } grant store
+  presentApplicationDecision: async (request) => askAppConsentOnRenderer(request), // allow/allow-always/deny/deny-always/dismissed
+  presentSystemInputDecision: async ({ requestId, sessionId }) => askSystemInputOnRenderer(requestId, sessionId), // 'granted' | 'denied' | 'dismissed'
+})
+
+desktopRuntime.bindImagePublisher((sessionId, payloads, signal) =>
+  workspace.publishToolImages(sessionId, payloads, signal),
+)
+desktopRuntime.mode // 'control'
+desktopRuntime.toolPackage.id // 'computer-use-control'
+desktopRuntime.toolPackage.tools // 恰好 [cua_observe, cua_control]
+desktopRuntime.toolPackage.defaultEnabled // false
+desktopRuntime.toolPackage.requires // ['computer-use']
+desktopRuntime.toolPackage.supersedes // ['computer-use']
+desktopRuntime.toolPackage.internal // { supersedes: 'computer-use' }
+desktopRuntime.getGrantStatus() // 'ok' | 'missing' | 'corrupt' | 'unavailable'
+desktopRuntime.revoke() // 丟棄 session app grants、系統輸入核准快取（下一次系統動作重新詢問）；不清 saved decisions
+await desktopRuntime.close() // 冪等：清除截圖／publisher、drain session、native.dispose 一次，等待 pending grant 寫入
+```
+
+- **選項。** 兩個工廠都接受 `native?` 或 `nativeFactory?`（互斥；factory 收到 bounded screenshot sink）、必要 presenter、以及僅供 deterministic fake 測試的 `now?`、`sleep?`、`inputGate?` 接縫；production 預設 `Date.now`／timer。建立時不呼叫 native、不啟動 worker、不顯示提示；Desktop 只讀取 grant 檔。
+- **系統輸入 presenter。** CLI `presentSystemInputAccess(info)` 與 Desktop `presentSystemInputDecision(info)` 都接收 frozen `{ requestId, sessionId }`，只接受精確的 `'granted' | 'denied' | 'dismissed'`（同步或 Promise）；其他值、`true`、拋錯或 rejected promise 都成為 sticky `denied`，每個 session 只詢問一次直到 `revoke()`／新 session。系統輸入核准**不持久化**。
+- **應用同意。** CLI 與唯讀 runtime 相同：只接受精確 `true`，session 記憶體 grant，不保存。Desktop 控制 runtime 使用呼叫端提供的**受控 grants 檔/store**（與唯讀 grants 分開）；`presentApplicationDecision` 的五個字面值、durable allow-always／deny-always、原子寫入、corrupt fail-closed、寫入失敗降級與唯讀 Desktop 完全相同。
+- **Host 與 gate。** 受控 runtime 以 `createComputerUseHost({ allowSystemInput: true, inputGate, ... })` 組裝，host 只注入控制兩工具套件。gate 為 `createComputerUseInputGate({ sample: () => native.getInputActivity(), policy: { quietForMs: 500, maxWaitMs: 2000, events: 'all' } })`；`getInputActivity` 缺失、拋錯或畸形樣本都當作讀不到活動，最長等待後以 `INPUT_GAP_TIMEOUT` 拒絕。近期活動會等待安靜期；持續活動在 deadline 以可重試的 `USER_ACTIVE` 拒絕且零 native 發送；安靜桌面立即放行。所有受控動作先進 session FIFO 與 host-wide desktop turn，再依 host 系統同意／gate／native 的順序執行。
+- **工具。** `cua_observe` 與唯讀 runtime 相同：schema 七個唯讀 action（含 `getScreenshot` 發佈閉環、未綁 publisher fail closed），`effect:'read'`、`requiresLiveAdmission:true`，不觸發系統同意或 gate。`cua_control`：`effect:'execute'`、`confirmEachCall:true`、`requiresLiveAdmission:true`、無 `timeoutMs`／`requiredApprovalPolicy`；封閉 action 集合 `activate`、`show`、`click`、`drag`、`mouseMove`、`scroll`、`typeText`、`pressKey`、`invoke`、`performAction`、`setValue`、`selectText`。不接受模型提供的 `useSystemInput` 欄位（true／false 都拒絕）；`click`／`drag`／`mouseMove`／`pressKey` 固定以 `useSystemInput:true` 建構；`typeText`／`scroll` 為隱式系統輸入；`invoke`／`performAction`／`setValue`／`selectText`／`activate`／`show` 需 session 系統核准。`performAction` 使用 `actionName` 傳 UIA 動作字串與選填 `actionArguments`。未知工具名、未知 action、錯誤參數在開 session／提示／native 前回 sanitized 錯誤且無 `outcomeUnknown`。成功 `cua_control` 回 `{"status":"dispatched","action":...,"result":...}`；派送後結果不明回 `TOOL_EXECUTION_OUTCOME_UNKNOWN` 與 `outcomeUnknown:true`。
+- **Desktop 中繼資料。** 匯出 `COMPUTER_USE_CONTROL_EXTENSION_METADATA`：`{ id:'computer-use-control', label:'電腦使用 · 受控操作', description, defaultEnabled:false, requires:['computer-use'], supersedes:['computer-use'], internal:{ supersedes:'computer-use' } }`（全部 frozen）。描述明載系統滑鼠／鍵盤／UI Automation 可能修改應用內容或傳送資料、受控操作需把對話核准模式切換為可逐次確認的模式（預設作用域模式僅支援唯讀觀察），且每次操作仍逐次確認。CLI／非 Desktop 受控 toolPackage 則標記 `workspaceExtension:false`（明確注入、不經工作區擴充偏好）。
+- **撤回與關閉。** `revoke()` 關閉本 runtime 見過的會話 app session grants 並呼叫 `host.revokeSystemInput()`，清除所有 session 的系統核准快取（下一次系統動作重問），不中斷已進行工作；不刪 durable saved decisions／受控 grants 檔。`close()` 同步清除 publisher 與截圖、drain 並 dispose host／native 恰好一次；Desktop 另等待 pending grant 寫入。
+
 ## 安全與已知限制（必讀）
 
 1. **唯讀，不是完整桌面自動化。** 沒有 click／typeText／pressKey／scroll／launch／activate／paste／drag 等工具或核准流程；即使直接繞過工具呼叫 host session，主機設定仍阻擋系統輸入與 dispatch。
@@ -183,11 +233,12 @@ pnpm --filter @ih-neo/computer-use-runtime test
 
 相依只透過公開入口：`@ih-neo/computer-use`、`@ih-neo/computer-use-host`、`@ih-neo/computer-use-windows`。Node ≥ 24；`dist` 是 ESM + `.d.ts`。runtime 的 `screenshots.ts` 只使用 Node 內建 `node:async_hooks`、`node:crypto`，無其他直接相依。
 
-測試共 **32 個／6 個檔案**（全部 in-process fake，不呼叫 OS；grant 檔使用暫存目錄）：
+測試共 **60 個／7 個檔案**（全部 in-process fake，不呼叫 OS；grant 檔使用暫存目錄）：
 
 - `test/runtime.test.mjs`（12）：建構零 native／presenter 呼叫、只廣告 `cua_observe` 的七個唯讀 action（含 `getScreenshot` 與誠實描述）、拒絕四個輸入工具與未知工具、未綁定 publisher 的 `getScreenshot` 在 native 前回 `CUA_SCREENSHOT_PUBLISH_UNAVAILABLE`、真實 host 同意流程（允許、session 重用、`revoke` 後重問、拒絕不記錄、truthy 非 boolean 拒絕、throw／reject 拒絕且不洩漏秘密）、顯示資訊 sanitization 與長度界限、六個文字唯讀 action 完整流程不呼叫 dispatch／screenshot、`close()` 冪等且 native dispose 恰好一次、dispose 失敗不回顯原因。
-- `test/lazy-native.test.mjs`（4）：factory 到首次操作才呼叫、重用單一 provider、未使用即 dispose 不建構、dispose 失敗不重試、dispose 後拒絕操作。
+- `test/lazy-native.test.mjs`（5）：factory 到首次操作才呼叫、重用單一 provider、未使用即 dispose 不建構、dispose 失敗不重試、dispose 後拒絕操作；另驗證 lazy adapter 轉發 `getInputActivity`，provider 缺少 sampler 時拒絕。
 - `test/entrypoints.test.mjs`（2）：strict `tsc` build、dist 匯入只含公開相依（含 `node:async_hooks`）、fresh Node 程序以 fake native 執行 runtime；未綁定截圖 fail closed。
+- `test/controlled-runtime.test.mjs`（27）：受控工廠 lazy 建構與兩工具中繼資料、CLI `workspaceExtension:false`／Desktop `requires`／`supersedes`／`defaultEnabled:false`、選項驗證、受控能力與唯讀 observe 不觸發系統同意、受控模式截圖發佈與 fail-closed、十二個動作的參數路由／強制系統輸入／成功信封、`useSystemInput` true／false 與畸形參數／未知工具在 session 前拒絕、系統核准 exact literal／sticky 拒絕／每 session 一次、元素快照失效與跨 session token 拒絕、pointer `events:'all'` 安靜等待、idle 立即放行、持續活動可重試 `USER_ACTIVE`、缺失／拋錯 sampler `INPUT_GAP_TIMEOUT`、注入 gate 接縫、session／跨 session 序列化、close 清理、revoke 重問、Desktop grants 持久化與系統核准不持久化。
 - `test/persistent-runtime.test.mjs`（4）：版本化 grant 檔原子寫入／序列化／無暫存殘留、畸形紀錄與損壞／未知版本檔 fail closed、allow／allow-always／deny／deny-always／dismissed／無效值／throw／save 失敗降級、session reuse、`revoke()` 保留 saved decisions、新 runtime 重用已保存 allow／deny、corrupt 檔被忽略後由新的明確 always allow 取代。
 - `test/screenshot.test.mjs`（6）：`nativeFactory` fake 經 runtime sink 擷取有效 PNG，publisher 收到恰好一次、正確 `sessionId`／`signal`／原始位元組，回傳原始 JSON content 加 validated frozen `InputImage` refs，journal／output 不含 base64，重複呼叫不累積 capture；未綁定／已關閉／無 session context／非法 publisher、互斥選項皆在 native 前拒絕；publisher reject／同步拋錯／空陣列／多張／非陣列／多餘欄位／錯 sha／大寫 sha／錯 media type／錯 bytes／錯尺寸／非法名稱全部 sanitized `CUA_SCREENSHOT_PUBLISH_FAILED` 無圖片且無秘密或 base64，之後成功呼叫證明 capture 已釋放；native 拋錯／偽造 attachment／重用舊 attachment／尺寸不一致不發佈且 capture 清理、invalid token 不到 `screenshot`；Desktop factory 共用同一 pipeline。
 - `test/screenshots.test.mjs`（4）：pipeline 拒絕 context 外／非截圖 context／畸形 PNG／超限位元組與尺寸；同 session 待發佈上限 1；runtime 待發佈 count cap 8；bytes cap 32 MiB（4×9 MiB 第 4 張拒絕，release 後恢復）；TTL 到期、close 清除 map／publisher／TTL timer，close 後不再接受 capture 或 publish。

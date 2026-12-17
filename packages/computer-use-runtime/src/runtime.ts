@@ -1,13 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import { ConsentStore } from '@ih-neo/computer-use'
-import type { ConsentAnswer, ConsentScope, SavedDecision } from '@ih-neo/computer-use'
+import type {
+  ConsentAnswer,
+  ConsentScope,
+  InputActivity,
+  SavedDecision,
+  SystemInputAnswer,
+} from '@ih-neo/computer-use'
 import {
   HOST_ERROR_MESSAGES,
   createComputerUseHost,
+  createComputerUseInputGate,
+  createControlledComputerUseToolPackage,
   createComputerUseToolPackage,
   type ApplicationAccessRequest,
   type ComputerUseCapabilitiesReport,
   type ComputerUseHost,
+  type ComputerUseInputGate,
   type ComputerUseNativePort,
   type ComputerUsePresenter,
   type ComputerUseToolContext,
@@ -16,6 +25,7 @@ import {
   type ComputerUseToolPackage,
   type ComputerUseToolScope,
   type ComputerUseToolService,
+  type SystemInputRequest,
 } from '@ih-neo/computer-use-host'
 import {
   createFileComputerUseGrantStore,
@@ -67,6 +77,32 @@ export const COMPUTER_USE_EXTENSION_METADATA = Object.freeze({
   description: COMPUTER_USE_EXTENSION_DESCRIPTION,
   defaultEnabled: false,
 } as const)
+
+/** Stable workspace-extension id for the Desktop opt-in controlled computer-use tool package. */
+export const COMPUTER_USE_CONTROL_EXTENSION_ID = 'computer-use-control' as const
+export const COMPUTER_USE_CONTROL_EXTENSION_LABEL = '電腦使用 · 受控操作'
+export const COMPUTER_USE_CONTROL_EXTENSION_DESCRIPTION =
+  '允許模型在您逐次核准後，以系統滑鼠、鍵盤及 UI Automation 操作授權的應用程式（可能修改應用內容或傳送資料）。受控操作需要先將對話的核准模式切換為「寫入或執行前詢問」等可逐次確認的模式（預設的作用域模式僅支援唯讀觀察）；每次操作仍會個別顯示核准提示，首次使用系統輸入及每個新應用也會先取得您的同意。'
+
+/** Catalog metadata shared by the Desktop controlled extension and metadata-only descriptors. */
+export const COMPUTER_USE_CONTROL_EXTENSION_METADATA = Object.freeze({
+  id: COMPUTER_USE_CONTROL_EXTENSION_ID,
+  label: COMPUTER_USE_CONTROL_EXTENSION_LABEL,
+  description: COMPUTER_USE_CONTROL_EXTENSION_DESCRIPTION,
+  defaultEnabled: false,
+  requires: Object.freeze(['computer-use']),
+  supersedes: Object.freeze(['computer-use']),
+  internal: Object.freeze({ supersedes: 'computer-use' }),
+} as const)
+
+/** Description of the controlled runtime's read-only observation tool. */
+export const CONTROLLED_OBSERVE_DESCRIPTION =
+  'Experimental host-gated computer-use observation for the controlled runtime. Requires live admission. ' +
+  'Supports getCapabilities, listApps, findApps, getApp, listWindows, getAccessibilityTree and getScreenshot. ' +
+  'getApp requests access to a new application and may prompt the operator for this session only. ' +
+  'Use the returned opaque appHandle and windowId tokens in later calls. ' +
+  'getScreenshot requires an appHandle and windowId and sends the authorized window PNG to the model; screen contents may be sensitive. ' +
+  'Observation never clicks, types, activates or restores windows; those actions are offered separately by cua_control with per-call confirmation and operator approval.'
 
 /** Sanitized, display-ready application identity shown before access is asked. */
 export interface ApplicationAccessInfo {
@@ -161,6 +197,72 @@ export interface DesktopComputerUseRuntimeOptions {
 /** Production Desktop runtime: read-only observation plus persisted saved decisions. */
 export interface DesktopComputerUseRuntime extends ReadOnlyComputerUseRuntime {
   /** Result of loading the grant file at construction; corrupt/unavailable files ignore all saved entries. */
+  getGrantStatus(): GrantLoadStatus
+}
+
+/** Sanitized request passed to the session system-input presenter. No handles or selectors. */
+export interface SystemInputAccessInfo {
+  readonly requestId: string
+  readonly sessionId: string
+}
+
+/** Only these exact literals grant, deny or dismiss the session system-input request. */
+export type SystemInputAccessDecision = 'granted' | 'denied' | 'dismissed'
+
+/** CLI-style system-input presenter. Only exact decision literals are accepted; anything else denies. */
+export type PresentSystemInputAccess = (
+  info: SystemInputAccessInfo,
+) => SystemInputAccessDecision | Promise<SystemInputAccessDecision>
+
+/** Desktop-style system-input presenter. Same exact literals; no durable "always" system grant. */
+export type PresentSystemInputDecision = (
+  info: SystemInputAccessInfo,
+) => SystemInputAccessDecision | Promise<SystemInputAccessDecision>
+
+/** Deterministic fakes may inject these seams; production defaults to Date.now/timer and the quiet gate. */
+export interface ControlledRuntimeInputGateOptions {
+  readonly now?: () => number
+  readonly sleep?: (ms: number) => void | Promise<void>
+  readonly inputGate?: ComputerUseInputGate
+}
+
+export interface ControlledComputerUseRuntimeOptions extends ControlledRuntimeInputGateOptions {
+  /** Injected controlled native port (may include dispose). */
+  readonly native?: ComputerUseNativePort
+  /** Lazy factory for an injected native port wired to the bounded screenshot sink. */
+  readonly nativeFactory?: ComputerUseNativeFactory
+  /** Required application access presenter; same session-only semantics as the read runtime. */
+  readonly presentApplicationAccess: PresentApplicationAccess
+  /** Required session system-input presenter; exact 'granted' | 'denied' | 'dismissed'. */
+  readonly presentSystemInputAccess: PresentSystemInputAccess
+}
+
+export interface DesktopControlledComputerUseRuntimeOptions extends ControlledRuntimeInputGateOptions {
+  readonly native?: ComputerUseNativePort
+  readonly nativeFactory?: ComputerUseNativeFactory
+  /** Separate controlled-application grant file/store used for allow-always/deny-always. */
+  readonly grants: string | ComputerUseGrantStore
+  /** Required Desktop application decision presenter; five exact literals as in read-only Desktop. */
+  readonly presentApplicationDecision: PresentApplicationDecision
+  /** Required Desktop system-input presenter; exact 'granted' | 'denied' | 'dismissed'. */
+  readonly presentSystemInputDecision: PresentSystemInputDecision
+}
+
+/** Controlled runtime: cua_observe plus the single-action cua_control tool. */
+export interface ControlledComputerUseRuntime {
+  readonly enabled: true
+  readonly mode: 'control'
+  readonly toolPackage: ComputerUseToolPackage
+  bindImagePublisher(publisher: ComputerUseImagePublisher): void
+  getCapabilities(): Promise<ComputerUseCapabilitiesReport>
+  /** Drops in-memory app session grants and system-input approvals; the next system action asks again. */
+  revoke(): void
+  /** Idempotent: drains sessions, refuses new work and disposes the native port once. */
+  close(): Promise<void>
+}
+
+/** Production Desktop controlled runtime with a separate durable application grant store. */
+export interface DesktopControlledComputerUseRuntime extends ControlledComputerUseRuntime {
   getGrantStatus(): GrantLoadStatus
 }
 
@@ -342,7 +444,10 @@ async function executeScreenshot(
  * Derive the single read-only observe tool from the host package metadata.
  * The advertised JSON schema and runtime filtering come from the same list.
  */
-function readOnlyObserveMetadata(tools: readonly ComputerUseToolMetadata[]): ComputerUseToolMetadata {
+function observeMetadata(
+  tools: readonly ComputerUseToolMetadata[],
+  description: string,
+): ComputerUseToolMetadata {
   const observe = tools.find((tool) => tool.definition.name === 'cua_observe')
   if (observe === undefined || observe.effect !== 'read' || observe.requiresLiveAdmission !== true) {
     throw new Error('The computer-use host did not provide the required read-only observe tool.')
@@ -363,12 +468,16 @@ function readOnlyObserveMetadata(tools: readonly ComputerUseToolMetadata[]): Com
   return Object.freeze({
     definition: Object.freeze({
       name: 'cua_observe',
-      description: READ_ONLY_OBSERVE_DESCRIPTION,
+      description,
       inputSchema,
     }),
     effect: 'read',
     requiresLiveAdmission: true,
   })
+}
+
+function readOnlyObserveMetadata(tools: readonly ComputerUseToolMetadata[]): ComputerUseToolMetadata {
+  return observeMetadata(tools, READ_ONLY_OBSERVE_DESCRIPTION)
 }
 
 function wrapReadOnlyToolPackage(
@@ -411,6 +520,69 @@ function wrapReadOnlyToolPackage(
   })
 }
 
+function wrapControlledToolPackage(
+  innerPackage: ComputerUseToolPackage,
+  screenshots: ScreenshotCapturePipeline,
+): ComputerUseToolPackage {
+  const observe = observeMetadata(innerPackage.tools, CONTROLLED_OBSERVE_DESCRIPTION)
+  const control = innerPackage.tools.find((tool) => tool.definition.name === 'cua_control')
+  if (
+    control === undefined ||
+    control.effect !== 'execute' ||
+    control.confirmEachCall !== true ||
+    control.requiresLiveAdmission !== true
+  ) {
+    throw new Error('The computer-use host did not provide the required controlled action tool.')
+  }
+  const tools = Object.freeze([observe, Object.freeze({
+    definition: Object.freeze({
+      name: control.definition.name,
+      description: control.definition.description,
+      inputSchema: control.definition.inputSchema,
+    }),
+    effect: control.effect,
+    confirmEachCall: control.confirmEachCall,
+    requiresLiveAdmission: control.requiresLiveAdmission,
+  } satisfies ComputerUseToolMetadata)])
+  return Object.freeze({
+    id: 'computer-use-control' as const,
+    tools,
+    async mount(scope: ComputerUseToolScope): Promise<ComputerUseToolService> {
+      const inner = await innerPackage.mount(scope)
+      return Object.freeze({
+        async execute(
+          name: string,
+          args: Readonly<Record<string, unknown>>,
+          context: ComputerUseToolContext,
+        ): Promise<ComputerUseToolOutput> {
+          if (name === 'cua_control') {
+            try {
+              return await inner.execute(name, args, context)
+            } catch {
+              return providerErrorOutput()
+            }
+          }
+          if (name !== observe.definition.name) return unknownToolOutput()
+          let action: unknown
+          try {
+            action = safeGet(args, 'action')
+          } catch {
+            action = undefined
+          }
+          if (action === 'getScreenshot') {
+            return executeScreenshot(inner, name, args, context, screenshots)
+          }
+          try {
+            return await inner.execute(name, args, context)
+          } catch {
+            return providerErrorOutput()
+          }
+        },
+      })
+    },
+  })
+}
+
 function decorateToolPackage(packageValue: ComputerUseToolPackage, desktop: boolean): ComputerUseToolPackage {
   const decorated = {
     ...packageValue,
@@ -420,6 +592,26 @@ function decorateToolPackage(packageValue: ComputerUseToolPackage, desktop: bool
     // is never filtered by workspace extension preferences. Only the Desktop
     // package is a workspace extension, defaulting to off.
     ...(desktop ? { defaultEnabled: false } : { workspaceExtension: false }),
+  }
+  return Object.freeze(decorated) as ComputerUseToolPackage
+}
+
+function decorateControlledToolPackage(
+  packageValue: ComputerUseToolPackage,
+  desktop: boolean,
+): ComputerUseToolPackage {
+  const decorated = {
+    ...packageValue,
+    label: COMPUTER_USE_CONTROL_EXTENSION_LABEL,
+    description: COMPUTER_USE_CONTROL_EXTENSION_DESCRIPTION,
+    ...(desktop
+      ? {
+          defaultEnabled: false,
+          requires: COMPUTER_USE_CONTROL_EXTENSION_METADATA.requires,
+          supersedes: COMPUTER_USE_CONTROL_EXTENSION_METADATA.supersedes,
+          internal: COMPUTER_USE_CONTROL_EXTENSION_METADATA.internal,
+        }
+      : { workspaceExtension: false }),
   }
   return Object.freeze(decorated) as ComputerUseToolPackage
 }
@@ -468,6 +660,43 @@ function assembleReadOnlyRuntime(
   return { host, toolPackage, sessionConversations, trackScope }
 }
 
+function assembleControlledRuntime(
+  native: ComputerUseNativePort,
+  presenter: ComputerUsePresenter,
+  screenshots: ScreenshotCapturePipeline,
+  inputGate: ComputerUseInputGate,
+  consentStore?: ConsentStore,
+): RuntimeAssembly {
+  const host: ComputerUseHost = createComputerUseHost({
+    native,
+    presenter,
+    inputGate,
+    allowSystemInput: true,
+    ...(consentStore === undefined ? {} : { consentStore }),
+  })
+  const innerPackage = createControlledComputerUseToolPackage({ host })
+  if (innerPackage === undefined) {
+    throw new Error('The computer-use host did not offer the controlled tool package.')
+  }
+  const toolPackage = wrapControlledToolPackage(innerPackage, screenshots)
+  const sessionConversations = new Set<string>()
+  const trackScope = (scope: ConsentScope): void => {
+    if (typeof scope !== 'object' || scope === null) return
+    try {
+      if (scope.delegated === true) {
+        if (typeof scope.rootConversationId === 'string' && scope.rootConversationId.length > 0) {
+          sessionConversations.add(scope.rootConversationId)
+        }
+      } else if (typeof scope.conversationId === 'string' && scope.conversationId.length > 0) {
+        sessionConversations.add(scope.conversationId)
+      }
+    } catch {
+      // Scope bookkeeping is best effort; consent still fails closed below.
+    }
+  }
+  return { host, toolPackage, sessionConversations, trackScope }
+}
+
 function scopeSessionId(scope: ConsentScope): string {
   if (scope.delegated === true && typeof scope.rootConversationId === 'string' && scope.rootConversationId) {
     return scope.rootConversationId
@@ -498,9 +727,10 @@ function consentAnswerFor(decision: unknown): ConsentAnswer {
  * provider wired to the runtime's bounded screenshot sink. Factory construction
  * is deferred until the first native operation.
  */
-function resolveReadOnlyNative(
+function resolveRuntimeNative(
   options: unknown,
   screenshots: ScreenshotCapturePipeline,
+  allowInput: boolean,
 ): ComputerUseNativePort {
   const nativeValue = safeGet(options, 'native')
   const factoryValue = safeGet(options, 'nativeFactory')
@@ -521,8 +751,56 @@ function resolveReadOnlyNative(
     })
   }
   return createLazyWindowsNativePort(() =>
-    createWindowsNativeCuaPort({ saveAttachment: screenshots.saveAttachment }),
+    createWindowsNativeCuaPort({ allowInput, saveAttachment: screenshots.saveAttachment }),
   )
+}
+
+/**
+ * The controlled runtime's quiet-input gate samples the native provider's
+ * read-only input-activity feed. A missing or failing sampler is unreadable
+ * activity and therefore fails closed (`INPUT_GAP_TIMEOUT`) after the bounded
+ * wait. Deterministic fakes may override `now`/`sleep` or inject `inputGate`.
+ */
+function resolveControlledInputGate(
+  native: ComputerUseNativePort,
+  options: unknown,
+): ComputerUseInputGate {
+  const inputGateValue = safeGet(options, 'inputGate')
+  if (inputGateValue !== undefined) {
+    if (!isObject(inputGateValue) || typeof safeGet(inputGateValue, 'beforeInput') !== 'function') {
+      throw new TypeError('inputGate must implement beforeInput.')
+    }
+    return inputGateValue as unknown as ComputerUseInputGate
+  }
+  const nowValue = safeGet(options, 'now')
+  if (nowValue !== undefined && typeof nowValue !== 'function') {
+    throw new TypeError('now must be a function.')
+  }
+  const sleepValue = safeGet(options, 'sleep')
+  if (sleepValue !== undefined && typeof sleepValue !== 'function') {
+    throw new TypeError('sleep must be a function.')
+  }
+  const now = nowValue as (() => number) | undefined
+  const sleep = sleepValue as ((ms: number) => void | Promise<void>) | undefined
+  return createComputerUseInputGate({
+    sample: async (): Promise<InputActivity | null> => {
+      const sampler = safeGet(native, 'getInputActivity')
+      if (typeof sampler !== 'function') return null
+      try {
+        return (await (sampler as () => unknown).call(native)) as InputActivity | null
+      } catch {
+        return null
+      }
+    },
+    ...(now === undefined ? {} : { now }),
+    ...(sleep === undefined ? {} : { sleep }),
+    policy: { quietForMs: 500, maxWaitMs: 2000, events: 'all' },
+  })
+}
+
+function systemInputAnswerFor(value: unknown): SystemInputAnswer {
+  if (value === 'granted' || value === 'denied' || value === 'dismissed') return value
+  return 'denied'
 }
 
 /**
@@ -546,7 +824,7 @@ export function createReadOnlyComputerUseRuntime(
   }
   const present = presentValue as PresentApplicationAccess
   const screenshots = new ScreenshotCapturePipeline()
-  const native = resolveReadOnlyNative(options, screenshots)
+  const native = resolveRuntimeNative(options, screenshots, false)
 
   let trackScope: (scope: ConsentScope) => void = () => {}
   const presenter: ComputerUsePresenter = {
@@ -625,7 +903,7 @@ export async function createDesktopComputerUseRuntime(
     throw new TypeError('presentApplicationDecision must be a function.')
   }
   const screenshots = new ScreenshotCapturePipeline()
-  const native = resolveReadOnlyNative(options, screenshots)
+  const native = resolveRuntimeNative(options, screenshots, false)
   const grantsValue = safeGet(options, 'grants')
   let grantStore: ComputerUseGrantStore
   if (typeof grantsValue === 'string') {
@@ -748,6 +1026,281 @@ export async function createDesktopComputerUseRuntime(
         }
       }
       sessionConversations.clear()
+    },
+    close(): Promise<void> {
+      if (closePromise === undefined) {
+        screenshots.close()
+        closePromise = (async () => {
+          try {
+            await host.dispose()
+          } finally {
+            await persistTail.catch(() => {})
+            sessionConversations.clear()
+          }
+        })()
+      }
+      return closePromise
+    },
+  })
+}
+
+async function askSystemInput(
+  present: PresentSystemInputAccess,
+  request: SystemInputRequest,
+  trackScope: (scope: ConsentScope) => void,
+): Promise<SystemInputAnswer> {
+  try {
+    trackScope(request.scope)
+  } catch {
+    // Scope bookkeeping is best effort; consent still fails closed below.
+  }
+  let raw: unknown
+  try {
+    const info: SystemInputAccessInfo = Object.freeze({
+      requestId: randomUUID(),
+      sessionId: scopeSessionId(request.scope),
+    })
+    raw = await present(info)
+  } catch {
+    raw = undefined
+  }
+  return systemInputAnswerFor(raw)
+}
+
+/**
+ * Assemble the controlled computer-use runtime for an explicit opt-in host.
+ *
+ * - Only this factory builds a host with `allowSystemInput: true` plus the
+ *   quiet-input gate and system-input presenter. Construction validates options
+ *   and creates the lazy native adapter, host, presenters and two-tool package
+ *   without calling any native method or showing any prompt.
+ * - `cua_observe` is read-only and publishes screenshots through the same
+ *   bounded pipeline as the read runtime. `cua_control` executes exactly one
+ *   closed-set action per call with per-call confirmation; the model cannot
+ *   choose a background/non-system route or launch/toggle/key-event/paste.
+ * - Session system-input approval is asked once per session and cached by the
+ *   host; denials (including dismissed, thrown or malformed answers) are sticky
+ *   until `revoke()` or a new session.
+ */
+export function createControlledComputerUseRuntime(
+  options: ControlledComputerUseRuntimeOptions,
+): ControlledComputerUseRuntime {
+  if (!isObject(options)) throw new TypeError('Computer-use runtime options must be an object.')
+  const presentAppValue = safeGet(options, 'presentApplicationAccess')
+  if (typeof presentAppValue !== 'function') {
+    throw new TypeError('presentApplicationAccess must be a function.')
+  }
+  const presentSystemValue = safeGet(options, 'presentSystemInputAccess')
+  if (typeof presentSystemValue !== 'function') {
+    throw new TypeError('presentSystemInputAccess must be a function.')
+  }
+  const presentApp = presentAppValue as PresentApplicationAccess
+  const presentSystem = presentSystemValue as PresentSystemInputAccess
+  const screenshots = new ScreenshotCapturePipeline()
+  const native = resolveRuntimeNative(options, screenshots, true)
+  const inputGate = resolveControlledInputGate(native, options)
+
+  let trackScope: (scope: ConsentScope) => void = () => {}
+  const presenter: ComputerUsePresenter = {
+    async requestApplicationAccess(request: ApplicationAccessRequest): Promise<ConsentAnswer> {
+      let allowed = false
+      try {
+        trackScope(request.scope)
+        allowed = (await presentApp(applicationAccessInfo(request.selector))) === true
+      } catch {
+        allowed = false
+      }
+      return allowed ? { decision: 'allow', remember: false } : { decision: 'deny', remember: false }
+    },
+    async requestSystemInput(request: SystemInputRequest): Promise<SystemInputAnswer> {
+      return askSystemInput(presentSystem, request, (scope) => trackScope(scope))
+    },
+  }
+
+  const assembled = assembleControlledRuntime(native, presenter, screenshots, inputGate)
+  const { host, sessionConversations } = assembled
+  trackScope = assembled.trackScope
+  const toolPackage = decorateControlledToolPackage(assembled.toolPackage, false)
+
+  let closePromise: Promise<void> | undefined
+  return Object.freeze({
+    enabled: true as const,
+    mode: 'control' as const,
+    toolPackage,
+    bindImagePublisher: (publisher: ComputerUseImagePublisher): void => {
+      screenshots.bindPublisher(publisher)
+    },
+    getCapabilities: () => host.getCapabilities(),
+    revoke(): void {
+      for (const conversationId of [...sessionConversations]) {
+        try {
+          host.consentStore.closeConversation(conversationId)
+        } catch {
+          // Revocation of one conversation must not block the others.
+        }
+      }
+      sessionConversations.clear()
+      host.revokeSystemInput()
+    },
+    close(): Promise<void> {
+      if (closePromise === undefined) {
+        screenshots.close()
+        closePromise = host.dispose().finally(() => {
+          sessionConversations.clear()
+        })
+      }
+      return closePromise
+    },
+  })
+}
+
+/**
+ * Production Desktop controlled factory. Application access decisions use the
+ * caller-supplied controlled grant store (five exact literals, same durable
+ * allow-always/deny-always behavior as read-only Desktop). System-input
+ * approval is session-only with exact `granted` | `denied` | `dismissed`
+ * answers and is never persisted. Construction loads grants but calls no
+ * native method and shows no prompt.
+ */
+export async function createDesktopControlledComputerUseRuntime(
+  options: DesktopControlledComputerUseRuntimeOptions,
+): Promise<DesktopControlledComputerUseRuntime> {
+  if (!isObject(options)) throw new TypeError('Computer-use runtime options must be an object.')
+  const presentValue = safeGet(options, 'presentApplicationDecision')
+  if (typeof presentValue !== 'function') {
+    throw new TypeError('presentApplicationDecision must be a function.')
+  }
+  const presentSystemValue = safeGet(options, 'presentSystemInputDecision')
+  if (typeof presentSystemValue !== 'function') {
+    throw new TypeError('presentSystemInputDecision must be a function.')
+  }
+  const present = presentValue as PresentApplicationDecision
+  const presentSystem = presentSystemValue as PresentSystemInputDecision
+  const screenshots = new ScreenshotCapturePipeline()
+  const native = resolveRuntimeNative(options, screenshots, true)
+  const inputGate = resolveControlledInputGate(native, options)
+
+  const grantsValue = safeGet(options, 'grants')
+  let grantStore: ComputerUseGrantStore
+  if (typeof grantsValue === 'string') {
+    try {
+      grantStore = createFileComputerUseGrantStore(grantsValue)
+    } catch {
+      throw new TypeError('grants must be a non-empty file path.')
+    }
+  } else if (
+    isObject(grantsValue) &&
+    typeof safeGet(grantsValue, 'load') === 'function' &&
+    typeof safeGet(grantsValue, 'save') === 'function'
+  ) {
+    grantStore = grantsValue as unknown as ComputerUseGrantStore
+  } else {
+    throw new TypeError('grants must be a file path or a grant store with load and save.')
+  }
+
+  let initialSaved: readonly SavedDecision[] = []
+  let grantStatus: GrantLoadStatus = 'unavailable'
+  try {
+    const loaded = await grantStore.load()
+    const status = safeGet(loaded, 'status')
+    const decisions = safeGet(loaded, 'decisions')
+    if (status === 'ok' && Array.isArray(decisions)) {
+      initialSaved = new ConsentStore({ saved: decisions as SavedDecision[] }).saved()
+      grantStatus = 'ok'
+    } else if (status === 'missing' || status === 'corrupt' || status === 'unavailable') {
+      grantStatus = status
+    }
+  } catch {
+    initialSaved = []
+    grantStatus = 'unavailable'
+  }
+  const store = new ConsentStore({ saved: initialSaved })
+
+  let durableSaved: readonly SavedDecision[] = initialSaved
+  let persistTail: Promise<void> = Promise.resolve()
+  async function rememberDecision(
+    selector: unknown,
+    scope: ConsentScope,
+    decision: 'allow' | 'deny',
+  ): Promise<boolean> {
+    const run = persistTail.then(async () => {
+      const trial = new ConsentStore({ saved: durableSaved })
+      trial.decide(selector as Parameters<ConsentStore['decide']>[0], scope, decision, true)
+      const next = trial.saved().map((record) => ({
+        ...record,
+        name: sanitizeDisplayText(record.name, MAX_APPLICATION_NAME) || '(unnamed application)',
+      }))
+      await grantStore.save(next)
+      durableSaved = next
+    })
+    persistTail = run.then(
+      () => {},
+      () => {},
+    )
+    try {
+      await run
+      grantStatus = 'ok'
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  let trackScope: (scope: ConsentScope) => void = () => {}
+  const presenter: ComputerUsePresenter = {
+    async requestApplicationAccess(request: ApplicationAccessRequest): Promise<ConsentAnswer> {
+      try {
+        trackScope(request.scope)
+      } catch {
+        // Scope bookkeeping is best effort; consent still fails closed below.
+      }
+      let raw: unknown
+      try {
+        raw = await present(
+          Object.freeze({
+            ...applicationAccessInfo(request.selector),
+            requestId: randomUUID(),
+            sessionId: scopeSessionId(request.scope),
+          }),
+        )
+      } catch {
+        raw = 'deny'
+      }
+      const answer = consentAnswerFor(raw)
+      if (answer.decision === 'dismissed' || !answer.remember) return answer
+      const saved = await rememberDecision(request.selector, request.scope, answer.decision)
+      return saved ? answer : { decision: answer.decision, remember: false }
+    },
+    async requestSystemInput(request: SystemInputRequest): Promise<SystemInputAnswer> {
+      return askSystemInput(presentSystem, request, (scope) => trackScope(scope))
+    },
+  }
+
+  const assembled = assembleControlledRuntime(native, presenter, screenshots, inputGate, store)
+  const { host, sessionConversations } = assembled
+  trackScope = assembled.trackScope
+  const toolPackage = decorateControlledToolPackage(assembled.toolPackage, true)
+
+  let closePromise: Promise<void> | undefined
+  return Object.freeze({
+    enabled: true as const,
+    mode: 'control' as const,
+    toolPackage,
+    bindImagePublisher: (publisher: ComputerUseImagePublisher): void => {
+      screenshots.bindPublisher(publisher)
+    },
+    getCapabilities: () => host.getCapabilities(),
+    getGrantStatus: () => grantStatus,
+    revoke(): void {
+      for (const conversationId of [...sessionConversations]) {
+        try {
+          host.consentStore.closeConversation(conversationId)
+        } catch {
+          // Revocation of one conversation must not block the others.
+        }
+      }
+      sessionConversations.clear()
+      host.revokeSystemInput()
     },
     close(): Promise<void> {
       if (closePromise === undefined) {

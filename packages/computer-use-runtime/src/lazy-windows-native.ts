@@ -85,6 +85,13 @@ export function createLazyWindowsNativePort(
     async dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
       return get().dispatch(appHandle, windowId, call)
     },
+    async getInputActivity() {
+      const current = get()
+      if (typeof current.getInputActivity !== 'function') {
+        throw new Error('The computer-use provider does not support input-activity sampling.')
+      }
+      return current.getInputActivity()
+    },
     dispose(): Promise<void> {
       if (disposePromise !== undefined) return disposePromise
       disposed = true

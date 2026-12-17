@@ -22,7 +22,13 @@ import { runRewind, rewindHelp } from './rewind.mjs'
 import { runCommand, commandHelp } from './project-commands.mjs'
 import { runGoal, goalHelp } from './goal.mjs'
 import { runComputerUse, computerUseHelp } from './computer-use.mjs'
-import { computerUseAskHelp, prepareAskComputerUse, resolveComputerUseMode } from './ask/computer-use.mjs'
+import {
+  computerUseAskHelp,
+  computerUseExecutionOptions,
+  computerUseSubmitApproval,
+  prepareAskComputerUse,
+  resolveComputerUseMode,
+} from './ask/computer-use.mjs'
 import path from 'node:path'
 import { readForkTicket, saveForkTicket } from '@ih-neo/session-fork/tickets'
 import { isToolDeadlineMs } from '@ih-neo/tool-deadline'
@@ -46,7 +52,7 @@ import { commitLogJournal, openTextEventHistory, readTextJournal } from '@ih-neo
 import { openGitProposal } from '@ih-neo/git-workspace'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 
-const help = `ih-neo ask [--workspace DIR] [--session ID] [--input-id ID] [--propose] [--computer-use read] [--ih-profile ID] [--model ID] [--json | --stream-json] "question"
+const help = `ih-neo ask [--workspace DIR] [--session ID] [--input-id ID] [--propose] [--computer-use read|control] [--ih-profile ID] [--model ID] [--json | --stream-json] "question"
 ih-neo history [--workspace DIR] [--session ID] [--json] [--events [--limit N] [--before CURSOR]]
 ih-neo usage-cache status|enable|disable|clear|retry-erasure [--workspace DIR] [--json]
 ih-neo usage [--workspace DIR] [--session ID | --all-sessions] [--json]
@@ -383,7 +389,7 @@ async function run() {
     // Bind the trusted workspace image publisher before any tool dispatch so
     // getScreenshot can publish validated captures to the model; close clears it.
     if (computerUse !== undefined) computerUse.bindWorkspace(ws)
-    return await withResource(ws, (services) => dispatchWorkspace(request, services))
+    return await withResource(ws, (services) => dispatchWorkspace(request, services, computerUse))
   } catch (error) {
     failed = error
     throw error
@@ -428,6 +434,7 @@ async function dispatchWorkspace(
     typecheck,
     services,
   },
+  computerUse,
 ) {
   const target = location(sessionId, {
     propose: values.propose === true,
@@ -961,6 +968,7 @@ async function dispatchWorkspace(
           maxRequestBytes,
           maxToolCalls,
           onVerificationStage: (stage) => output.notice({ type: 'verification/activity', ...stage }),
+          ...computerUseExecutionOptions(computerUse),
         })
         return withResource(execution, async ({ session: s, submit, proposal }) => {
           let admitted = false,
@@ -978,6 +986,7 @@ async function dispatchWorkspace(
           const cooperate = (message) => {
             if (message?.type === 'ih-neo/cancel' && message.inputId === inputId) stop()
           }
+          const submitApproval = computerUseSubmitApproval(computerUse)
           if (process.connected && process.send) {
             process.on('message', cooperate)
             process.on('disconnect', stop)
@@ -988,7 +997,9 @@ async function dispatchWorkspace(
           try {
             if (interrupted) throw failure('CANCELLED', 'Message cancelled before admission.')
             if (s.input(inputId)) await s.submit(inputId, prompt, { images: refs })
-            else await submit(inputId, prompt, client, true, checked, refs)
+            else if (submitApproval === undefined)
+              await submit(inputId, prompt, client, true, checked, refs)
+            else await submit(inputId, prompt, client, true, checked, refs, submitApproval)
             admitted = true
             output.admitted()
             if (interrupted) stop()

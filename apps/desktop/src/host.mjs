@@ -39,7 +39,12 @@ import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
 import { createApprovalReviewer } from './approval-reviewer.mjs'
 import { windowApprovals } from './window-approvals.mjs'
-import { COMPUTER_USE_EXTENSION_PACKAGE, createDesktopComputerUse } from './computer-use.mjs'
+import {
+  COMPUTER_USE_CONTROL_EXTENSION_PACKAGE,
+  COMPUTER_USE_EXTENSION_PACKAGE,
+  createDesktopComputerUse,
+  createDesktopComputerUseControl,
+} from './computer-use.mjs'
 import {
   localWorkspace,
   publicJobReceipt,
@@ -148,28 +153,67 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
       : { nativeFactory: config.computerUseNativeFactory }),
     ...(config.computerUseGrantsPath === undefined ? {} : { grantsPath: config.computerUseGrantsPath }),
   })
+  let computerUseControl
+  try {
+    computerUseControl = await createDesktopComputerUseControl({
+      workspace: config.workspace,
+      home: config.home,
+      emit,
+      broker: computerUse.broker,
+      ...(config.computerUseControlNative === undefined
+        ? {}
+        : { native: config.computerUseControlNative }),
+      ...(config.computerUseControlNativeFactory === undefined
+        ? {}
+        : { nativeFactory: config.computerUseControlNativeFactory }),
+      ...(config.computerUseControlGrantsPath === undefined
+        ? {}
+        : { grantsPath: config.computerUseControlGrantsPath }),
+    })
+  } catch (cause) {
+    await computerUse.close().catch(() => {})
+    throw cause
+  }
   let ws
   try {
     ws = await localWorkspace(config.workspace, {
       ...config,
       launchChoice,
       lookupProject: config.desktopHome ? lookupProject : undefined,
-      toolPackages: [...(config.toolPackages ?? []), computerUse.toolPackage],
+      toolPackages: [
+        ...(config.toolPackages ?? []),
+        computerUse.toolPackage,
+        computerUseControl.toolPackage,
+      ],
     })
   } catch (cause) {
     await computerUse.close().catch(() => {})
+    await computerUseControl.close().catch(() => {})
     throw cause
   }
   try {
     // Screenshots can only be published after the workspace that owns the
-    // trusted image store exists; unbound getScreenshot fails closed.
+    // trusted image store exists; unbound getScreenshot fails closed for both
+    // runtimes.
     computerUse.bindWorkspace(ws)
-    return await hostForWorkspace(ws, config, emit, onProcessTransport, historyBytes, launchChoice, computerUse)
+    computerUseControl.bindWorkspace(ws)
+    return await hostForWorkspace(
+      ws,
+      config,
+      emit,
+      onProcessTransport,
+      historyBytes,
+      launchChoice,
+      computerUse,
+      computerUseControl,
+    )
   } catch (cause) {
     return withResource(ws, () =>
-      withResource(computerUse, () => {
-        throw cause
-      }),
+      withResource(computerUse, () =>
+        withResource(computerUseControl, () => {
+          throw cause
+        }),
+      ),
     )
   }
 }
@@ -181,6 +225,7 @@ async function hostForWorkspace(
   historyBytes,
   launchChoice,
   computerUse,
+  computerUseControl,
 ) {
   if (config.expectedDirectoryId && config.expectedDirectoryId !== ws.directoryId)
     reject('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
@@ -191,7 +236,10 @@ async function hostForWorkspace(
     })
   const finder = conversationFinder(config, ws, navigation, emit)
   const hostLifetime = new AbortController()
-  const targets = settingsTargets(config, ws, emit, [COMPUTER_USE_EXTENSION_PACKAGE])
+  const targets = settingsTargets(config, ws, emit, [
+    COMPUTER_USE_EXTENSION_PACKAGE,
+    COMPUTER_USE_CONTROL_EXTENSION_PACKAGE,
+  ])
   const originBySnapshot = new WeakMap()
   const approvalOrigins = new WeakMap()
   let goalDriver
@@ -800,7 +848,13 @@ async function hostForWorkspace(
             approvalOrigins.get(log).add(value)
           }
           context.signal.throwIfAborted()
-          if (source.policy === 'full-access')
+          // Controlled computer-use actions always require explicit human
+          // confirmation, including under full-access. They never receive a
+          // host-attested automatic full-access allowance.
+          if (
+            source.policy === 'full-access' &&
+            !(source.confirmEachCall && call.name === 'cua_control')
+          )
             return policies.decide({
               call,
               ctx: context,
@@ -1767,7 +1821,13 @@ async function hostForWorkspace(
     if (kind === 'computer-use/answer') return computerUse.answer(p)
     if (kind === 'extensions/change') {
       const state = await preferences(kind, p)
-      if (p?.bundleId === 'computer-use' && p?.action === 'disable') computerUse.revoke()
+      if (p?.action === 'disable') {
+        if (p.bundleId === 'computer-use') {
+          computerUse.revoke()
+          computerUseControl.revoke()
+        }
+        if (p.bundleId === 'computer-use-control') computerUseControl.revoke()
+      }
       return state
     }
     if (isWorkspacePreference(kind)) return preferences(kind, p)
@@ -3197,6 +3257,10 @@ async function hostForWorkspace(
     const computerUseClosed = computerUse.close().catch((error) => {
       computerUseError = error
     })
+    let computerUseControlError
+    const computerUseControlClosed = computerUseControl.close().catch((error) => {
+      computerUseControlError = error
+    })
     // Stop claiming queued inputs before waiting for an in-flight cancel. The
     // actor still needs its original writer to acknowledge the current turn.
     hostLifetime.abort()
@@ -3274,6 +3338,12 @@ async function hostForWorkspace(
       try {
         await computerUseClosed
         if (computerUseError !== undefined) errors.push(computerUseError)
+      } catch (error) {
+        errors.push(error)
+      }
+      try {
+        await computerUseControlClosed
+        if (computerUseControlError !== undefined) errors.push(computerUseControlError)
       } catch (error) {
         errors.push(error)
       }

@@ -21,6 +21,10 @@ it('builds an executable ESM entry and declarations from public dependencies onl
   const built = await import(pathToFileURL(join(packageRoot, 'dist', 'index.js')).href)
   for (const name of [
     'createReadOnlyComputerUseRuntime',
+    'createControlledComputerUseRuntime',
+    'createDesktopControlledComputerUseRuntime',
+    'COMPUTER_USE_CONTROL_EXTENSION_METADATA',
+    'COMPUTER_USE_CONTROL_EXTENSION_DESCRIPTION',
     'READ_ONLY_OBSERVE_ACTIONS',
     'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE',
     'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE_MESSAGE',
@@ -39,6 +43,7 @@ it('builds an executable ESM entry and declarations from public dependencies onl
     'getScreenshot',
   ])
   expect(typeof built.createDesktopComputerUseRuntime).toBe('function')
+  expect(typeof built.createDesktopControlledComputerUseRuntime).toBe('function')
 
   const distFiles = readdirSync(join(packageRoot, 'dist')).filter((name) => name.endsWith('.js'))
   expect(distFiles.length).toBeGreaterThan(0)
@@ -68,6 +73,11 @@ it('builds an executable ESM entry and declarations from public dependencies onl
   expect(declarations).toContain('ApplicationAccessInfo')
   expect(declarations).toContain('PresentApplicationAccess')
   expect(declarations).toContain('createDesktopComputerUseRuntime')
+  expect(declarations).toContain('createControlledComputerUseRuntime')
+  expect(declarations).toContain('createDesktopControlledComputerUseRuntime')
+  expect(declarations).toContain('ControlledComputerUseRuntime')
+  expect(declarations).toContain('PresentSystemInputAccess')
+  expect(declarations).toContain('COMPUTER_USE_CONTROL_EXTENSION_METADATA')
   expect(declarations).toContain('createFileComputerUseGrantStore')
   const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
   expect(manifest.dependencies).toEqual({

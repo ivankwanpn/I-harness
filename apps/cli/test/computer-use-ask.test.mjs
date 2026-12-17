@@ -105,21 +105,30 @@ function waitFor(predicate, timeoutMs = 2000) {
 }
 
 describe('ask --computer-use option parsing', () => {
-  it('is default off, accepts only read on ask, and rejects every other mode or command', () => {
+  it('is default off, accepts only read or control on ask, and rejects every other mode or command', () => {
     expect(resolveComputerUseMode({ command: 'ask', value: undefined })).toBeUndefined()
     expect(resolveComputerUseMode({ command: 'history', value: undefined })).toBeUndefined()
     expect(resolveComputerUseMode({ command: 'goal', value: undefined })).toBeUndefined()
     expect(resolveComputerUseMode({ command: 'ask', value: 'read' })).toBe('read')
+    expect(resolveComputerUseMode({ command: 'ask', value: 'control' })).toBe('control')
     for (const { command, value } of [
       { command: 'ask', value: 'write' },
       { command: 'ask', value: 'full' },
       { command: 'ask', value: 'READ' },
+      { command: 'ask', value: 'Control' },
+      { command: 'ask', value: 'control ' },
       { command: 'ask', value: '' },
       { command: 'ask', value: 'read,write' },
+      { command: 'ask', value: 'read,control' },
+      { command: 'ask', value: 'control,read' },
       { command: 'history', value: 'read' },
+      { command: 'history', value: 'control' },
       { command: 'goal', value: 'read' },
+      { command: 'goal', value: 'control' },
       { command: 'computer-use', value: 'read' },
+      { command: 'computer-use', value: 'control' },
       { command: undefined, value: 'read' },
+      { command: undefined, value: 'control' },
     ]) {
       const error = errorOf(() => resolveComputerUseMode({ command, value }))
       expect(error, JSON.stringify({ command, value })).toBeDefined()
@@ -182,6 +191,37 @@ describe('ask --computer-use option parsing', () => {
       expect(error.code).toBe('COMPUTER_USE_TTY_REQUIRED')
       expect(created).toBe(0)
     }
+    const controlMissingTTY = errorOf(() =>
+      assertInteractiveComputerUseConsent({
+        stdin: { isTTY: false },
+        stderr: { isTTY: false },
+        mode: 'control',
+      }),
+    )
+    expect(controlMissingTTY.code).toBe('COMPUTER_USE_TTY_REQUIRED')
+    expect(controlMissingTTY.publicMessage).toContain('--computer-use control')
+    expect(controlMissingTTY.publicMessage).toContain('system-input and per-call tool approval')
+    expect(controlMissingTTY.publicMessage).toContain('no tools were offered')
+    for (const streams of [
+      { stdin: { isTTY: false }, stderr: { isTTY: false, write() {} } },
+      { stdin: { isTTY: true }, stderr: { isTTY: false, write() {} } },
+      { stdin: { isTTY: false, write() {} }, stderr: { isTTY: true } },
+    ]) {
+      const error = await rejectionOf(
+        prepareAskComputerUse({
+          mode: 'control',
+          ...streams,
+          createRuntime: async () => {
+            created += 1
+          },
+        }),
+      )
+      expect(error).toBeDefined()
+      expect(error.code).toBe('COMPUTER_USE_TTY_REQUIRED')
+      expect(error.publicMessage).toContain('--computer-use control')
+      expect(error.publicMessage).toContain('interactive terminal')
+      expect(created).toBe(0)
+    }
 
     const invalidMode = await rejectionOf(
       prepareAskComputerUse({
@@ -228,8 +268,11 @@ describe('ask --computer-use option parsing', () => {
     })
     expect(created).toBe(1)
     expect(received.presentApplicationAccess).toBeTypeOf('function')
+    expect(received.presentSystemInputAccess).toBeUndefined()
     expect(received.native).toBeUndefined()
     expect(prepared.mode).toBe('read')
+    expect('approvalMode' in prepared).toBe(false)
+    expect('requestApproval' in prepared).toBe(false)
     expect(prepared.runtime).toBe(fakeRuntime)
     expect(prepared.toolPackages).toEqual([fakeRuntime.toolPackage])
     expect(stderr.text).toContain('read-only observation enabled')
@@ -845,13 +888,19 @@ describe('ask --computer-use read real workspace image closed loop', () => {
 })
 
 describe('CLI ask option wiring without a TTY', () => {
-  it('lists --computer-use read in ask help and explains default off and terminal-only session consent', async () => {
+  it('lists --computer-use read|control in ask help and explains default off, read limits and control consents', async () => {
     const result = await runCli(['--help'], process.cwd())
     expect(result.code, result.stderr).toBe(0)
-    expect(result.stdout).toMatch(/ih-neo ask .*\[--computer-use read\]/)
-    expect(result.stdout).toContain('--computer-use read (ask only) explicitly enables read-only computer-use observation')
-    expect(result.stdout).toContain('It requires an interactive terminal; each new application is asked on stderr and allowed for this ask session only.')
-    expect(result.stdout).toContain('No input actions are offered; screenshots may be sent to the model')
+    expect(result.stdout).toMatch(/ih-neo ask .*\[--computer-use read\|control\]/)
+    expect(result.stdout).toContain('--computer-use read|control (ask only) explicitly opts this ask run into computer-use for this session only; nothing is saved.')
+    expect(result.stdout).toContain('Both modes require an interactive terminal (TTY stdin and stderr).')
+    expect(result.stdout).toContain('read enables read-only computer-use observation')
+    expect(result.stdout).toContain('No input actions are offered; screenshots may be sent to the model and screen contents may be sensitive.')
+    expect(result.stdout).toContain('Each new application is asked on stderr and allowed for this ask session only.')
+    expect(result.stdout).toContain('control enables desktop control in addition to observation')
+    expect(result.stdout).toContain('move the mouse, click, drag, scroll, type text and press keys, use UIA actions, and show or activate windows')
+    expect(result.stdout).toContain('system keyboard and mouse input is asked once separately')
+    expect(result.stdout).toContain('every control tool call is confirmed individually, and other non-read tools may also prompt')
     expect(result.stdout).toContain('Default: off.')
     expect(result.stdout).not.toContain('No input actions or screenshots are offered')
   }, 20000)
@@ -863,14 +912,19 @@ describe('CLI ask option wiring without a TTY', () => {
         ['ask', '--computer-use', 'write', '--workspace', cwd, '--json', 'question'],
         ['ask', '--computer-use', 'full', '--workspace', cwd, '--json', 'question'],
         ['ask', '--computer-use', '', '--workspace', cwd, '--json', 'question'],
+        ['ask', '--computer-use', 'Control', '--workspace', cwd, '--json', 'question'],
+        ['ask', '--computer-use', 'read,control', '--workspace', cwd, '--json', 'question'],
         ['history', '--computer-use', 'read', '--workspace', cwd, '--json'],
+        ['history', '--computer-use', 'control', '--workspace', cwd, '--json'],
         ['services', '--computer-use', 'read', '--workspace', cwd, '--json'],
+        ['services', '--computer-use', 'control', '--workspace', cwd, '--json'],
         ['ask', '--computer-use', '--workspace', cwd, 'question'],
       ]) {
         const result = await runCli(args, cwd)
         expect(result.code, args.join(' ')).not.toBe(0)
         expect(result.stdout).toBe('')
         expect(result.stderr).toContain('--computer-use read')
+        expect(result.stderr).toContain('--computer-use read|control')
         expect(result.stderr).toContain('ih-neo ask')
       }
       expect(await readdir(cwd)).toEqual([])
@@ -894,6 +948,30 @@ describe('CLI ask option wiring without a TTY', () => {
       expect(result.stdout).toBe('')
       expect(result.stderr).toContain('COMPUTER_USE_TTY_REQUIRED')
       expect(result.stderr).toContain('interactive terminal')
+      expect(result.stderr).toContain('no tools were offered')
+      expect(await readdir(workspace)).toEqual([])
+      expect(existsSync(state)).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 30000)
+
+  it('refuses --computer-use control without a TTY before workspace state, provider or model work', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'ih-neo-computer-use-control-tty-'))
+    const workspace = path.join(root, 'workspace')
+    const state = path.join(root, 'state')
+    await mkdir(workspace)
+    try {
+      const result = await runCli(
+        ['ask', '--computer-use', 'control', '--workspace', workspace, '--json', 'question'],
+        workspace,
+        { IH_NEO_HOME: state },
+      )
+      expect(result.code).not.toBe(0)
+      expect(result.stdout).toBe('')
+      expect(result.stderr).toContain('COMPUTER_USE_TTY_REQUIRED')
+      expect(result.stderr).toContain('--computer-use control requires an interactive terminal')
+      expect(result.stderr).toContain('system-input and per-call tool approval')
       expect(result.stderr).toContain('no tools were offered')
       expect(await readdir(workspace)).toEqual([])
       expect(existsSync(state)).toBe(false)

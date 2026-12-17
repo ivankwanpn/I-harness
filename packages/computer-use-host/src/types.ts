@@ -11,7 +11,9 @@ import type {
   CuaConsent,
   CuaMethod,
   CuaScreenshot,
+  InputActivity,
   InputGateResult,
+  JsonValue,
   Modifier,
   MouseButton,
   NativeCuaPort,
@@ -23,6 +25,11 @@ import type {
 /** Injected native driver. Only the host calls `dispose`, exactly once. */
 export interface ComputerUseNativePort extends NativeCuaPort {
   dispose?(): void | Promise<void>
+  /**
+   * Optional read-only input-activity sampler used by controlled runtimes to
+   * build the quiet-input gate. Never called by the host itself.
+   */
+  getInputActivity?(): InputActivity | null | Promise<InputActivity | null>
 }
 
 export interface ApplicationAccessRequest {
@@ -102,6 +109,21 @@ export interface ClickInput extends WindowReference {
   readonly useSystemInput?: boolean
 }
 
+export interface MouseMoveInput extends WindowReference {
+  readonly target: WindowTarget
+  readonly useSystemInput?: boolean
+}
+
+export interface DragInput extends WindowReference {
+  readonly from: WindowTarget
+  readonly to: WindowTarget
+  readonly button?: MouseButton
+  readonly modifiers?: readonly Modifier[]
+  readonly useSystemInput?: boolean
+}
+
+export type SelectTextMode = 'select' | 'before' | 'after'
+
 export interface TypeTextInput extends WindowReference {
   readonly text: string
 }
@@ -133,9 +155,30 @@ export interface ComputerUseSession {
   getAccessibilityTree(input: AccessibilityTreeInput, signal?: AbortSignal): Promise<AxSnapshot>
   getScreenshot(input: WindowReference, signal?: AbortSignal): Promise<CuaScreenshot>
   click(input: ClickInput, signal?: AbortSignal): Promise<ActionResult>
+  mouseMove(input: MouseMoveInput, signal?: AbortSignal): Promise<ActionResult>
+  drag(input: DragInput, signal?: AbortSignal): Promise<ActionResult>
   typeText(input: TypeTextInput, signal?: AbortSignal): Promise<ActionResult>
   pressKey(input: PressKeyInput, signal?: AbortSignal): Promise<ActionResult>
   scroll(input: ScrollInput, signal?: AbortSignal): Promise<ActionResult>
+  /** UI Automation mutation of an element from the latest accessibility snapshot (system-approved). */
+  invoke(elementId: string, signal?: AbortSignal): Promise<ActionResult>
+  performAction(
+    elementId: string,
+    action: string,
+    actionArguments?: Readonly<Record<string, JsonValue>>,
+    signal?: AbortSignal,
+  ): Promise<ActionResult>
+  setValue(elementId: string, value: string, signal?: AbortSignal): Promise<ActionResult>
+  selectText(
+    elementId: string,
+    text: string,
+    mode?: SelectTextMode,
+    signal?: AbortSignal,
+  ): Promise<ActionResult>
+  /** Foreground activation; requires host system-input opt-in and session approval. */
+  activate(appHandle: string, windowId?: string, signal?: AbortSignal): Promise<ActionResult>
+  /** Background window restore; requires host system-input opt-in and session approval. */
+  show(appHandle: string, windowId?: string, signal?: AbortSignal): Promise<ActionResult>
   close(): Promise<void>
 }
 
@@ -148,6 +191,8 @@ export interface ComputerUseHost {
   getCapabilities(): Promise<ComputerUseCapabilitiesReport>
   openSession(scope: HostSessionScope): Promise<ComputerUseSession>
   closeSession(sessionId: string): Promise<void>
+  /** Forget cached in-memory system-input approvals for all open sessions; later actions ask again. */
+  revokeSystemInput(): void
   dispose(): Promise<void>
 }
 
@@ -199,10 +244,20 @@ export interface ComputerUseToolScope {
   onDispose(release: () => void | Promise<void>): void
 }
 
+/** Widenable tool-package id. Controlled runtimes expose `computer-use-control`. */
+export type ComputerUseToolPackageId = 'computer-use' | 'computer-use-control'
+
 /** Structurally compatible with @ih-neo/local-session ToolPackage. */
 export interface ComputerUseToolPackage {
-  readonly id: 'computer-use'
+  readonly id: ComputerUseToolPackageId
   readonly tools: readonly ComputerUseToolMetadata[]
+  readonly label?: string
+  readonly description?: string
+  readonly defaultEnabled?: boolean
+  readonly workspaceExtension?: boolean
+  readonly requires?: readonly string[]
+  readonly supersedes?: readonly string[]
+  readonly internal?: Readonly<Record<string, unknown>>
   mount(scope: ComputerUseToolScope): Promise<ComputerUseToolService>
 }
 
@@ -236,5 +291,51 @@ export type ToolCommand =
   | { readonly tool: 'cua_type_text'; readonly input: TypeTextInput }
   | { readonly tool: 'cua_press_key'; readonly input: PressKeyInput }
   | { readonly tool: 'cua_scroll'; readonly input: ScrollInput }
+
+/** Closed action set of the controlled `cua_control` tool. One action per call. */
+export const CONTROL_ACTIONS = Object.freeze([
+  'activate',
+  'show',
+  'click',
+  'drag',
+  'mouseMove',
+  'scroll',
+  'typeText',
+  'pressKey',
+  'invoke',
+  'performAction',
+  'setValue',
+  'selectText',
+] as const)
+
+export type ControlAction = (typeof CONTROL_ACTIONS)[number]
+
+export type ControlCommand =
+  | { readonly action: 'activate'; readonly appHandle: string; readonly windowId?: string }
+  | { readonly action: 'show'; readonly appHandle: string; readonly windowId?: string }
+  | { readonly action: 'click'; readonly input: ClickInput & { readonly useSystemInput: true } }
+  | { readonly action: 'drag'; readonly input: DragInput & { readonly useSystemInput: true } }
+  | { readonly action: 'mouseMove'; readonly input: MouseMoveInput & { readonly useSystemInput: true } }
+  | { readonly action: 'scroll'; readonly input: ScrollInput }
+  | { readonly action: 'typeText'; readonly input: TypeTextInput }
+  | { readonly action: 'pressKey'; readonly input: PressKeyInput & { readonly useSystemInput: true } }
+  | { readonly action: 'invoke'; readonly elementId: string }
+  | {
+      readonly action: 'performAction'
+      readonly elementId: string
+      readonly actionName: string
+      readonly actionArguments?: Readonly<Record<string, JsonValue>>
+    }
+  | { readonly action: 'setValue'; readonly elementId: string; readonly value: string }
+  | {
+      readonly action: 'selectText'
+      readonly elementId: string
+      readonly text: string
+      readonly mode: SelectTextMode
+    }
+
+export type ControlledToolCommand =
+  | { readonly tool: 'cua_observe'; readonly command: ObserveCommand }
+  | { readonly tool: 'cua_control'; readonly command: ControlCommand }
 
 export type { AxReadOptions }

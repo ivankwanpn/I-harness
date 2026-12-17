@@ -23,6 +23,9 @@ it('builds an executable ESM entry and declarations with only the core public de
     'createComputerUseHost',
     'createComputerUseInputGate',
     'createComputerUseToolPackage',
+    'createControlledComputerUseToolPackage',
+    'COMPUTER_USE_CONTROL_TOOLS',
+    'CONTROL_ACTIONS',
     'ComputerUseHostError',
     'CuaHostError',
     'HOST_ERROR_MESSAGES',
@@ -59,7 +62,13 @@ it('builds an executable ESM entry and declarations with only the core public de
   expect(declarations).toContain('createComputerUseHost')
   expect(declarations).toContain('createComputerUseInputGate')
   expect(declarations).toContain('createComputerUseToolPackage')
+  expect(declarations).toContain('createControlledComputerUseToolPackage')
   expect(declarations).toContain('ComputerUseSession')
+  const typeDeclarations = readFileSync(join(packageRoot, 'dist', 'types.d.ts'), 'utf8')
+  expect(typeDeclarations).toContain('invoke(elementId')
+  expect(typeDeclarations).toContain('mouseMove(input')
+  expect(typeDeclarations).toContain('revokeSystemInput')
+  expect(typeDeclarations).toContain('computer-use-control')
   expect(declarations).toContain('ComputerUseHostError')
   const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
   expect(manifest.dependencies).toEqual({ '@ih-neo/computer-use': 'workspace:*' })

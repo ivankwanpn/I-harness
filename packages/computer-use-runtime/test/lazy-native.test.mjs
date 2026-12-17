@@ -68,4 +68,29 @@ describe('lazy Windows native adapter', () => {
   it('requires a factory function', () => {
     expect(() => createLazyWindowsNativePort(null)).toThrow(TypeError)
   })
+
+  it('forwards getInputActivity lazily and fails closed when the provider cannot sample', async () => {
+    const fake = createReadOnlyFakeNative()
+    let activity = { keyboardAt: 123 }
+    fake.native.getInputActivity = async () => {
+      fake.state.calls.push({ method: 'getInputActivity', args: [] })
+      return activity
+    }
+    let factoryCalls = 0
+    const lazy = createLazyWindowsNativePort(() => {
+      factoryCalls += 1
+      return fake.native
+    })
+    expect(factoryCalls).toBe(0)
+    await expect(lazy.getInputActivity()).resolves.toEqual({ keyboardAt: 123 })
+    expect(factoryCalls).toBe(1)
+    activity = {}
+    await expect(lazy.getInputActivity()).resolves.toEqual({})
+    expect(fake.calls('getInputActivity')).toHaveLength(2)
+    await lazy.dispose()
+
+    const bare = createLazyWindowsNativePort(() => createReadOnlyFakeNative().native)
+    await expect(bare.getInputActivity()).rejects.toThrow(/input-activity/)
+    await bare.dispose()
+  })
 })

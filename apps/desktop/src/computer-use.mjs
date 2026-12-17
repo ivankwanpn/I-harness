@@ -2,13 +2,16 @@ import { createHash } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  COMPUTER_USE_CONTROL_EXTENSION_METADATA,
   COMPUTER_USE_EXTENSION_METADATA,
   READ_ONLY_OBSERVE_ACTIONS,
   createDesktopComputerUseRuntime,
+  createDesktopControlledComputerUseRuntime,
 } from '@ih-neo/computer-use-runtime'
 import { localFailure } from '@ih-neo/local-session'
 
-const DECISIONS = new Set(['allow', 'allow-always', 'deny', 'deny-always', 'dismissed'])
+const APPLICATION_DECISIONS = new Set(['allow', 'allow-always', 'deny', 'deny-always', 'dismissed'])
+const SYSTEM_INPUT_DECISIONS = new Set(['granted', 'denied', 'dismissed'])
 
 /**
  * Catalog metadata for a workspace opened only to manage its settings. It is
@@ -22,8 +25,16 @@ export const COMPUTER_USE_EXTENSION_PACKAGE = Object.freeze({
   },
 })
 
-/** Persistent saved application decisions for a workspace, under the Neo state root. */
-export function computerUseGrantsPath({ workspace, home } = {}) {
+/** Catalog metadata for the separately opted-in controlled computer-use package. */
+export const COMPUTER_USE_CONTROL_EXTENSION_PACKAGE = Object.freeze({
+  ...COMPUTER_USE_CONTROL_EXTENSION_METADATA,
+  tools: Object.freeze([]),
+  mount() {
+    throw new Error('Controlled computer-use is available only while a workspace session host is open.')
+  },
+})
+
+function computerUseStateDirectory({ workspace, home } = {}) {
   if (typeof workspace !== 'string' || workspace.trim().length === 0) {
     throw new TypeError('A workspace path is required for computer-use grants.')
   }
@@ -33,20 +44,42 @@ export function computerUseGrantsPath({ workspace, home } = {}) {
   const workspaceKey = createHash('sha256')
     .update(JSON.stringify(['ih-neo/computer-use/v1', normalized]))
     .digest('hex')
-  return path.join(stateRoot, 'computer-use', workspaceKey, 'grants.json')
+  return path.join(stateRoot, 'computer-use', workspaceKey)
 }
 
-export function isComputerUseDecision(value) {
-  return typeof value === 'string' && DECISIONS.has(value)
+/** Persistent saved application decisions for read-only observation, under the Neo state root. */
+export function computerUseGrantsPath({ workspace, home } = {}) {
+  return path.join(computerUseStateDirectory({ workspace, home }), 'grants.json')
 }
 
 /**
- * Prompt broker between the read-only runtime presenter and the Desktop
- * renderer. It never answers by itself: every request stays pending until an
- * explicit decision arrives for its random requestId, and closing rejects all
- * pending prompts as dismissed. Pending prompts can be replayed for the active
- * workspace view after a renderer reload; the router allows only that view to
- * call answer.
+ * Persistent saved application decisions for controlled computer use. This is a
+ * separate file from the read-only observation grants: allowing an application
+ * for observation never authorizes control of that application.
+ */
+export function computerUseControlGrantsPath({ workspace, home } = {}) {
+  return path.join(computerUseStateDirectory({ workspace, home }), 'grants-control.json')
+}
+
+export function isComputerUseDecision(value) {
+  return typeof value === 'string' && APPLICATION_DECISIONS.has(value)
+}
+
+export function isSystemInputDecision(value) {
+  return typeof value === 'string' && SYSTEM_INPUT_DECISIONS.has(value)
+}
+
+/**
+ * Prompt broker between the read-only and controlled runtime presenters and
+ * the Desktop renderer. It never answers by itself: every request stays
+ * pending until an explicit decision arrives for its random requestId, and
+ * closing rejects all pending prompts as dismissed. Pending prompts can be
+ * replayed for the active workspace view after a renderer reload; the router
+ * allows only that view to call answer.
+ *
+ * Application prompts may carry read-only or controlled capabilities and use
+ * the five application decision literals. System-input (mouse/keyboard/UIA)
+ * prompts are session-only and accept only granted, denied or dismissed.
  */
 export function createComputerUseBroker(emit) {
   const pending = new Map()
@@ -60,6 +93,7 @@ export function createComputerUseBroker(emit) {
     }
   }
   function settle(entry, decision) {
+    if (pending.get(entry.item.requestId) !== entry) return
     pending.delete(entry.item.requestId)
     entry.resolve(decision)
     notify({
@@ -70,25 +104,60 @@ export function createComputerUseBroker(emit) {
     })
   }
   return {
-    /** Runtime presenter: resolves only with an exact decision literal or 'deny'. */
-    requestApplicationDecision(request) {
+    /**
+     * Runtime presenter for application access. The optional control flag is
+     * supplied by the controlled runtime closure; a runtime-provided mode also
+     * selects the stronger controlled wording. Resolves only with an exact
+     * application decision literal or 'deny'.
+     */
+    requestApplicationDecision(request, options = {}) {
       if (closed) return Promise.resolve('deny')
       const requestId = typeof request?.requestId === 'string' ? request.requestId : ''
       const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : ''
       if (!requestId || !sessionId || pending.has(requestId)) return Promise.resolve('deny')
+      const control =
+        options?.control === true || request?.mode === 'control' || request?.control === true
       const executablePaths = Object.freeze(
         (Array.isArray(request.executablePaths) ? request.executablePaths : []).filter(
           (value) => typeof value === 'string',
         ),
       )
+      const name =
+        typeof request.name === 'string' && request.name ? request.name : '(unnamed application)'
+      // The controlled runtime's advertised actions may differ from the read
+      // subset; accept only a sanitized string list supplied by that runtime.
+      const actions = control
+        ? Array.isArray(request.actions)
+          ? Object.freeze(request.actions.filter((value) => typeof value === 'string'))
+          : undefined
+        : READ_ONLY_OBSERVE_ACTIONS
       const item = Object.freeze({
+        kind: 'application',
+        mode: control ? 'control' : 'read',
         requestId,
         sessionId,
-        name: typeof request.name === 'string' && request.name ? request.name : '(unnamed application)',
+        name,
         executablePaths,
-        actions: READ_ONLY_OBSERVE_ACTIONS,
-        readOnly: true,
+        ...(actions === undefined ? {} : { actions }),
+        readOnly: !control,
+        ...(control ? { control: true } : {}),
       })
+      return new Promise((resolve) => {
+        pending.set(requestId, { item, resolve })
+        notify({ type: 'computer-use/pending', sessionId, requestId, item })
+      })
+    },
+    /**
+     * Runtime presenter for session system-input control. Resolves only with
+     * exact 'granted' | 'denied' | 'dismissed'; there is no durable option.
+     */
+    requestSystemDecision(request) {
+      if (closed) return Promise.resolve('denied')
+      const requestId = typeof request?.requestId === 'string' ? request.requestId : ''
+      const sessionId = typeof request?.sessionId === 'string' ? request.sessionId : ''
+      if (!requestId || !sessionId || pending.has(requestId)) return Promise.resolve('denied')
+      // Only prompt correlation data; never copy handles, selectors or raw requests.
+      const item = Object.freeze({ kind: 'system-input', requestId, sessionId })
       return new Promise((resolve) => {
         pending.set(requestId, { item, resolve })
         notify({ type: 'computer-use/pending', sessionId, requestId, item })
@@ -104,11 +173,21 @@ export function createComputerUseBroker(emit) {
         throw localFailure('COMPUTER_USE_REQUEST_UNKNOWN', 'This computer-use request is no longer pending.')
       }
       const entry = pending.get(requestId)
-      if (sessionId !== undefined && sessionId !== entry.item.sessionId) {
+      if (
+        sessionId !== undefined &&
+        (typeof sessionId !== 'string' || sessionId !== entry.item.sessionId)
+      ) {
         throw localFailure('COMPUTER_USE_REQUEST_UNKNOWN', 'This computer-use request is no longer pending.')
       }
-      if (!isComputerUseDecision(decision)) {
-        throw localFailure('INVALID_ARGUMENT', 'Choose allow, allow-always, deny, deny-always or dismissed.')
+      if (entry.item.kind === 'system-input') {
+        if (!isSystemInputDecision(decision)) {
+          throw localFailure('INVALID_ARGUMENT', 'Choose granted, denied or dismissed.')
+        }
+      } else if (!isComputerUseDecision(decision)) {
+        throw localFailure(
+          'INVALID_ARGUMENT',
+          'Choose allow, allow-always, deny, deny-always or dismissed.',
+        )
       }
       settle(entry, decision)
       return { requestId, sessionId: entry.item.sessionId }
@@ -116,6 +195,18 @@ export function createComputerUseBroker(emit) {
     /** Pending prompts for replay; only sanitized display data is exposed. */
     pending() {
       return [...pending.values()].map((entry) => entry.item)
+    },
+    /** Dismiss only matching pending prompts, leaving other runtimes' prompts intact. */
+    dismissWhere(predicate) {
+      for (const entry of [...pending.values()]) {
+        let matches = false
+        try {
+          matches = predicate(entry.item) === true
+        } catch {
+          matches = false
+        }
+        if (matches) settle(entry, 'dismissed')
+      }
     },
     dismissAll() {
       for (const entry of [...pending.values()]) settle(entry, 'dismissed')
@@ -127,6 +218,8 @@ export function createComputerUseBroker(emit) {
     },
   }
 }
+
+const isControlPending = (item) => item?.kind === 'system-input' || item?.mode === 'control'
 
 /**
  * Per-workspace Desktop computer-use service. Construction loads saved grants
@@ -140,8 +233,10 @@ export async function createDesktopComputerUse({
   native,
   nativeFactory,
   grantsPath,
+  broker: sharedBroker,
 } = {}) {
-  const broker = createComputerUseBroker(emit)
+  const broker = sharedBroker ?? createComputerUseBroker(emit)
+  const ownsBroker = sharedBroker === undefined
   const file = grantsPath ?? computerUseGrantsPath({ workspace, home })
   let runtime
   try {
@@ -152,7 +247,7 @@ export async function createDesktopComputerUse({
       presentApplicationDecision: (request) => broker.requestApplicationDecision(request),
     })
   } catch (error) {
-    broker.close()
+    if (ownsBroker) broker.close()
     throw error
   }
   let closing
@@ -179,9 +274,81 @@ export async function createDesktopComputerUse({
     revoke: () => runtime.revoke(),
     dismissAll: () => broker.dismissAll(),
     getCapabilities: () => runtime.getCapabilities(),
+    broker,
     close() {
       if (closing !== undefined) return closing
-      broker.close()
+      if (ownsBroker) broker.close()
+      closing = runtime.close()
+      return closing
+    },
+  }
+}
+
+/**
+ * Per-workspace controlled computer-use service. Shares the Desktop prompt
+ * broker with the read-only service, binds its own separate grants file and
+ * keeps its own runtime/native lifecycle so observation and control never share
+ * opaque handles or saved application decisions.
+ */
+export async function createDesktopComputerUseControl({
+  workspace,
+  home,
+  emit,
+  native,
+  nativeFactory,
+  grantsPath,
+  broker: sharedBroker,
+} = {}) {
+  const broker = sharedBroker ?? createComputerUseBroker(emit)
+  const ownsBroker = sharedBroker === undefined
+  const file = grantsPath ?? computerUseControlGrantsPath({ workspace, home })
+  let runtime
+  try {
+    runtime = await createDesktopControlledComputerUseRuntime({
+      ...(native === undefined ? {} : { native }),
+      ...(nativeFactory === undefined ? {} : { nativeFactory }),
+      grants: file,
+      presentApplicationDecision: (request) =>
+        broker.requestApplicationDecision(request, { control: true }),
+      presentSystemInputDecision: (request) => broker.requestSystemDecision(request),
+    })
+  } catch (error) {
+    if (ownsBroker) broker.close()
+    throw error
+  }
+  let closing
+  const dismissControlPending = () => broker.dismissWhere(isControlPending)
+  return {
+    toolPackage: runtime.toolPackage,
+    grantsPath: file,
+    grantStatus: () => runtime.getGrantStatus(),
+    getCapabilities: () => runtime.getCapabilities(),
+    /** Bind the open workspace as the trusted screenshot image publisher. */
+    bindWorkspace(ws) {
+      if (closing !== undefined) throw new Error('The computer-use control service is closed.')
+      if (!ws || typeof ws.publishToolImages !== 'function') {
+        throw new TypeError('A local workspace with publishToolImages is required.')
+      }
+      runtime.bindImagePublisher((sessionId, payloads, signal) =>
+        ws.publishToolImages(sessionId, payloads, signal),
+      )
+    },
+    answer: (params) => broker.answer(params),
+    pending: () => broker.pending(),
+    /**
+     * Drop session-only control grants and system-input consent, and dismiss
+     * pending control/system prompts without disturbing read-only prompts.
+     */
+    revoke() {
+      dismissControlPending()
+      runtime.revoke()
+    },
+    dismissAll: () => broker.dismissAll(),
+    broker,
+    close() {
+      if (closing !== undefined) return closing
+      if (ownsBroker) broker.close()
+      else dismissControlPending()
       closing = runtime.close()
       return closing
     },

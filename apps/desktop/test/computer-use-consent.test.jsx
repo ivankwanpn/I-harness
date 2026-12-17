@@ -156,3 +156,101 @@ it('replays pending prompts on mount, clears them on a null notice, and reports 
   expect(dialog()).toBeNull()
   expect(document.querySelector('.neo-computer-consent-error')).toBeNull()
 })
+
+it('renders the system-input session prompt with only session-only system decisions', async () => {
+  const bridge = bridgeFor()
+  await render(<ComputerUseConsent bridge={bridge} />)
+  await bridge.emit({
+    type: 'computer-use/pending',
+    sessionId: 'session-1',
+    requestId: 'system-1',
+    item: { kind: 'system-input', requestId: 'system-1', sessionId: 'session-1' },
+  })
+  const text = dialog().textContent
+  expect(text).toContain('允許模型在這段會話中控制滑鼠和鍵盤嗎？')
+  expect(text).toContain('滑鼠和鍵盤')
+  expect(text).toContain('點擊')
+  expect(text).toContain('拖曳')
+  expect(text).toContain('捲動')
+  expect(text).toContain('輸入文字')
+  expect(text).toContain('按下按鍵')
+  expect(text).toContain('UI Automation')
+  expect(text).toContain('改動前景應用程式')
+  expect(text).toContain('把資料送出')
+  expect(text).toContain('不再只是唯讀觀察')
+  expect(text).toContain('每次控制仍會逐次請你確認')
+  expect(text).toContain('quiet wait')
+  expect(text).toContain('不會保存')
+  expect(buttons().map((el) => el.textContent.trim())).toEqual(['允許此次會話', '拒絕', '取消'])
+  expect(text).not.toContain('一律允許')
+  await click('允許此次會話')
+  expect(bridge.calls.filter((call) => call.method === 'computer-use/answer')).toEqual([
+    {
+      method: 'computer-use/answer',
+      params: { requestId: 'system-1', sessionId: 'session-1', decision: 'granted' },
+    },
+  ])
+  expect(dialog()).toBeNull()
+})
+
+it.each([
+  ['允許此次會話', 'granted'],
+  ['拒絕', 'denied'],
+  ['取消', 'dismissed'],
+])('maps the system-input button %s to %s without any always-allow decision', async (label, decision) => {
+  const bridge = bridgeFor()
+  await render(<ComputerUseConsent bridge={bridge} />)
+  await bridge.emit({
+    type: 'computer-use/pending',
+    sessionId: 'session-1',
+    requestId: 'system-2',
+    item: { kind: 'system-input', requestId: 'system-2', sessionId: 'session-1' },
+  })
+  await click(label)
+  expect(bridge.calls.filter((call) => call.method === 'computer-use/answer').at(-1)?.params).toEqual({
+    requestId: 'system-2',
+    sessionId: 'session-1',
+    decision,
+  })
+  expect(dialog()).toBeNull()
+})
+
+it('renders stronger screenshot-and-control wording for a controlled application request', async () => {
+  const bridge = bridgeFor()
+  await render(<ComputerUseConsent bridge={bridge} />)
+  await bridge.emit({
+    type: 'computer-use/pending',
+    sessionId: 'session-1',
+    requestId: 'control-app-1',
+    item: {
+      kind: 'application',
+      mode: 'control',
+      requestId: 'control-app-1',
+      sessionId: 'session-1',
+      name: 'Demo App',
+      executablePaths: ['C:\\fixture\\demo.exe'],
+      readOnly: false,
+    },
+  })
+  const text = dialog().textContent
+  expect(text).toContain('Demo App')
+  expect(text).toContain('C:\\fixture\\demo.exe')
+  expect(text).toContain('截圖')
+  expect(text).toContain('控制滑鼠、鍵盤與 UI Automation')
+  expect(text).toContain('不再只是唯讀觀察')
+  expect(text).toContain('把資料送出')
+  expect(text).toContain('系統輸入')
+  expect(text).toContain('每次控制仍會逐次請你確認')
+  expect(text).toContain('控制授權檔')
+  expect(text).toContain('與唯讀觀察分開保存')
+  for (const label of ['允許此次會話', '一律允許此應用', '拒絕', '一律拒絕此應用', '取消']) {
+    expect(button(label), label).toBeDefined()
+  }
+  await click('一律允許此應用')
+  expect(bridge.calls.filter((call) => call.method === 'computer-use/answer').at(-1)?.params).toEqual({
+    requestId: 'control-app-1',
+    sessionId: 'session-1',
+    decision: 'allow-always',
+  })
+  expect(dialog()).toBeNull()
+})

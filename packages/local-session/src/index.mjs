@@ -872,7 +872,19 @@ export async function localWorkspace(directory, options = {}) {
         approvalState: () => session?.approvalState(),
       })
       const retainReadOnly = await priorReadOnly(log).restricted()
-      const enabled = new Set((await extensions.read()).snapshot.bundleIds)
+      const extensionState = await extensions.read()
+      const enabled = new Set(extensionState.snapshot.bundleIds)
+      // An enabled package that supersedes another enabled package replaces
+      // its tool package for this session (for example controlled computer use
+      // supersedes the read-only observe package). The superseded package stays
+      // installed and reappears when the superseding package is disabled.
+      const supersededPackages = new Set()
+      for (const entry of extensionState.entries) {
+        if (!entry.enabled || !Array.isArray(entry.supersedes)) continue
+        for (const id of entry.supersedes) {
+          if (id !== entry.id && enabled.has(id)) supersededPackages.add(id)
+        }
+      }
       const web = enabled.has('connected-services') ? await webSearch.providers(client.binding?.profile) : {}
       let nativeVerificationName
       let session, hooks
@@ -1154,10 +1166,27 @@ export async function localWorkspace(directory, options = {}) {
       }
       const fallback = adapter(client)
       const videos = new Map()
-      const included = (p) => !extensions.known.has(p.id) || enabled.has(p.id)
+      const included = (p) =>
+        !supersededPackages.has(p.id) && (!extensions.known.has(p.id) || enabled.has(p.id))
+      const includedBuiltins = builtins.filter(included)
+      const includedPackages = toolPackages.filter(included)
+      // `requires` on workspace extension metadata is a catalog dependency, not
+      // necessarily a package-host service dependency. When a superseding
+      // package mounts without the superseded package, drop catalog-only
+      // dependency links that are not supplied to this mount; genuine
+      // package-host dependencies on unknown packages still fail closed there.
+      const providedIds = new Set([
+        ...includedBuiltins.map((p) => p.id),
+        ...includedPackages.map((p) => p.id),
+      ])
+      const mountablePackages = includedPackages.map((p) => {
+        if (!Array.isArray(p.requires)) return p
+        const retained = p.requires.filter((id) => providedIds.has(id) || !extensions.known.has(id))
+        return retained.length === p.requires.length ? p : { ...p, requires: retained }
+      })
       const { tools: mounted, host: packages } = await mountSessionTools(
-        builtins.filter(included),
-        toolPackages.filter(included),
+        includedBuiltins,
+        mountablePackages,
         {
           onChange: onPackageState,
           signal,

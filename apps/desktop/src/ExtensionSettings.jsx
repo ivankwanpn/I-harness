@@ -73,7 +73,13 @@ export function InstalledExtensions({ bridge, useSkill }) {
             <label className="neo-setting-row" key={r.id}>
               <span>
                 {r.label === r.id ? r.label : ui(r.label)}
-                <small className={r.id === 'computer-use' ? 'neo-computer-use-note' : undefined}>
+                <small
+                  className={
+                    r.id === 'computer-use' || r.id === 'computer-use-control'
+                      ? 'neo-computer-use-note'
+                      : undefined
+                  }
+                >
                   {r.description
                     ? r.description + ' · ' + (r.enabled ? '已啟用' : '尚未啟用')
                     : r.id === 'code-mode'
@@ -83,6 +89,9 @@ export function InstalledExtensions({ bridge, useSkill }) {
                         : r.enabled
                           ? '已啟用'
                           : '已停用'}
+                  {r.id === 'computer-use-control'
+                    ? ' · 需先將對話的核準模式切換離開預設的「依已授權範圍執行」（scoped），例如選「寫入或執行前詢問」（ask-changes）或「要求核准」；每次控制仍會逐次請你確認。唯讀觀察在預設 scoped 模式即可使用。'
+                    : ''}
                 </small>
               </span>
               <input

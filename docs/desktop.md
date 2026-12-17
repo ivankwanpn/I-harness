@@ -101,6 +101,14 @@ DSH 讓每個連上的終端畫面有獨立輸出預算，重新附接時先交�
 
 提示可跨 renderer 重載重播；只有目前作用中工作視圖能回答仍待決且隨機 `requestId`／`sessionId` 相符的請求，其他視圖、舊 visit 或未知 id 會被拒絕。主機關閉時待決提示以取消處理（`APP_APPROVAL_DISMISSED`），之後的新提示直接拒絕。CLI 的 `ask --computer-use read` 維持原本每次 ask 的終端同意，不保存授權，也不受 Desktop 擴充偏好影響；其 stderr 提示與應用同意提示亦明載沒有輸入工具、截圖可能送給模型且畫面可能敏感，並在 workspace 開啟後綁定同一個 `publishToolImages` publisher。[runtime](../packages/computer-use-runtime/README.md) · [核准卡](../apps/desktop/src/ComputerUseConsent.jsx) · [Desktop 接線](../apps/desktop/src/computer-use.mjs)
 
+### 電腦使用（受控操作，預設關閉）
+
+「設定 → 工作區工具」另有獨立的「電腦使用 · 受控操作」選項，預設未勾選，且必須先啟用「電腦使用 · 唯讀觀察與截圖」。兩者都啟用時，控制套件（`computer-use-control`）取代唯讀套件提供工具：只廣告單一 `cua_observe` 觀察與 `cua_control`（`effect:'execute'`、`confirmEachCall:true`），不重複掛載唯讀套件；停用控制後唯讀套件恢復。控制使用獨立 runtime、native 生命週期與授權檔 `computer-use/<workspace key>/grants-control.json`，唯讀的 always-allow 絕不授權控制；截圖 publisher 仍綁定同一個 `ws.publishToolImages`，停用控制或關閉工作區會撤銷控制會話授權並丟棄待決控制提示。`cua_control` 支援 `activate`、`show`、`click`、`drag`、`mouseMove`、`scroll`、`typeText`、`pressKey`、`invoke`、`performAction`、`setValue`、`selectText`；每次只做一個動作，沒有 `useSystemInput` 模型參數。
+
+控制需要先把對話核準模式切換離開預設的 `scoped`（例如「寫入或執行前詢問」`ask-changes`、要求核准、代我核准；完整存取權也仍會逐次確認）。`scoped` 下核心不提供／不執行需確認的工具，於 native 前拒絕；`ask-changes`、`ask-all`、`delegate` 與 `full-access` 每次 `cua_control` 都顯示只限本次的核準卡，沒有「一律允許」選項；卡片列出動作、opaque 應用／視窗／元素代碼、目標座標或元素、按鈕、修飾鍵與輸入文字／值（有界截斷、React 轉義），並警告可改動前景應用程式或送出資料。唯讀觀察在預設 `scoped` 仍可使用，且不會觸發系統輸入提示。核准後 runtime 另於每個會話首次系統輸入時顯示一次「允許模型在這段會話中控制滑鼠和鍵盤嗎？」提示；只有「允許此次會話」（`granted`）、「拒絕」（`denied`）、「取消」（`dismissed`），不保存、無 always 選項，拒絕／取消對該會話持續有效。控制應用同意卡則明載截圖與控制能力、可改動應用／送出資料、不再唯讀，以及系統輸入需另行授權；一律允許只寫入 `grants-control.json`。共用的 broker 以 `kind: 'application' | 'system-input'` 區分提示，依種類驗證回答字面值、拒絕錯誤 session／未知 id，關閉時全部以取消結束。
+
+驗收：Desktop 全部 `computer-use*.test.*`、`decision-interactions`、`settings-preferences-controls` 通過；新增 [computer-use-control.test.mjs](../apps/desktop/test/computer-use-control.test.mjs) 覆蓋分開授權、每會話系統提示、撤銷／關閉、目錄依賴、`ask-changes` 逐次核准與 `scoped` 拒絕；[computer-use-tool-approval.test.jsx](../apps/desktop/test/computer-use-tool-approval.test.jsx) 覆蓋 `cua_control` 卡片截斷與轉義；`local-session` [workspace-extensions.test.mjs](../packages/local-session/test/workspace-extensions.test.mjs) 覆蓋 `requires`／`defaultEnabled`／`supersedes` 與只掛載控制套件。`buildDesktop()` 成功。
+
 ## 本機服務
 
 在「設定 → 擴充管理」分別登記 MCP 或語言服務。會話的「工具 → MCP 工具」只在有 MCP 設定時出現。LSP 的即時狀態、啟停及診斷入口位於會話右上角。服務的新增與編輯集中在「設定 → 擴充管理」。選「新增 MCP 伺服器」或「新增語言服務」，填寫本機可執行檔的絕對路徑及參數，每行一個參數。設定保存於這個實體工作區的 Neo 資料目錄。啟動時以該工作區為程序目錄，直接執行所選程式，使用標準輸入與輸出通訊。程序繼承基本作業系統環境。開啟設定及重開會話只會讀取紀錄。

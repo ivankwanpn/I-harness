@@ -1,7 +1,10 @@
 import type { ConsentScope } from '@ih-neo/computer-use'
 import { ComputerUseHostError, HOST_ERROR_MESSAGES } from './errors.ts'
 import { brandedHost } from './host.ts'
+import { CONTROL_ACTIONS } from './types.ts'
 import type {
+  ControlCommand,
+  ControlledToolCommand,
   ComputerUseHost,
   ComputerUseSession,
   ComputerUseToolContext,
@@ -13,7 +16,7 @@ import type {
   ComputerUseToolService,
   ToolCommand,
 } from './types.ts'
-import { copyConsentScope, validateToolArgs } from './validation.ts'
+import { copyConsentScope, validateControlledToolArgs, validateToolArgs } from './validation.ts'
 
 const TARGET_SCHEMA = {
   oneOf: [
@@ -53,7 +56,7 @@ const OBSERVE_ACTION_VALUES = [
   'getScreenshot',
 ] as const
 
-const OBSERVE_METADATA: ComputerUseToolMetadata = {
+export const OBSERVE_METADATA: ComputerUseToolMetadata = {
   definition: {
     name: 'cua_observe',
     description:
@@ -197,12 +200,75 @@ const SCROLL_METADATA: ComputerUseToolMetadata = {
   requiresLiveAdmission: true,
 }
 
+/** Metadata for the single controlled action tool. One action per call, no model-chosen input route. */
+export const CONTROL_METADATA: ComputerUseToolMetadata = {
+  definition: {
+    name: 'cua_control',
+    description:
+      'Experimental host-gated controlled computer-use action for an explicitly controlled runtime. ' +
+      'Requires live admission and per-call confirmation. Exactly ONE action per call. System mouse, keyboard ' +
+      'and UI Automation may modify applications or send data to them. Actions: activate, show, click, drag, ' +
+      'mouseMove, scroll, typeText, pressKey, invoke, performAction, setValue, selectText. click, drag, ' +
+      'mouseMove and pressKey always use system input; typeText and scroll are system input; invoke, ' +
+      'performAction, setValue, selectText, activate and show require the session system-input approval. ' +
+      'Use cua_observe first for opaque appHandle/windowId tokens and element IDs from the latest accessibility ' +
+      'observation. invoke/setValue/selectText take elementId; performAction takes elementId, actionName ' +
+      '(a UI Automation action token such as "toggle", "expand", "collapse", "select" or a pattern name) and ' +
+      'optional actionArguments. The result is dispatch evidence only; observe the desktop again before continuing.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: [...CONTROL_ACTIONS] },
+        appHandle: { type: 'string', minLength: 1 },
+        windowId: { type: 'string', minLength: 1 },
+        target: TARGET_SCHEMA,
+        from: TARGET_SCHEMA,
+        to: TARGET_SCHEMA,
+        button: { type: 'string', enum: ['left', 'right', 'middle'] },
+        count: { type: 'integer', enum: [1, 2] },
+        modifiers: {
+          type: 'array',
+          maxItems: 5,
+          items: { type: 'string', enum: ['ctrl', 'control', 'alt', 'shift', 'win'] },
+        },
+        holdMs: { type: 'integer', minimum: 0, maximum: 5000 },
+        delta: {
+          type: 'object',
+          properties: {
+            x: { type: 'number', minimum: -12000, maximum: 12000 },
+            y: { type: 'number', minimum: -12000, maximum: 12000 },
+          },
+          required: ['x', 'y'],
+          additionalProperties: false,
+        },
+        text: { type: 'string', maxLength: 4096 },
+        key: { type: 'string', minLength: 1, maxLength: 64 },
+        elementId: { type: 'string', minLength: 1, maxLength: 256 },
+        actionName: { type: 'string', minLength: 1, maxLength: 128 },
+        actionArguments: { type: 'object' },
+        value: { type: 'string', maxLength: 4096 },
+        mode: { type: 'string', enum: ['select', 'before', 'after'] },
+      },
+    },
+  },
+  effect: 'execute',
+  confirmEachCall: true,
+  requiresLiveAdmission: true,
+}
+
 export const COMPUTER_USE_TOOLS: readonly ComputerUseToolMetadata[] = Object.freeze([
   OBSERVE_METADATA,
   CLICK_METADATA,
   TYPE_TEXT_METADATA,
   PRESS_KEY_METADATA,
   SCROLL_METADATA,
+])
+
+export const COMPUTER_USE_CONTROL_TOOLS: readonly ComputerUseToolMetadata[] = Object.freeze([
+  OBSERVE_METADATA,
+  CONTROL_METADATA,
 ])
 
 function errorOutput(code: keyof typeof HOST_ERROR_MESSAGES): ComputerUseToolOutput {
@@ -287,10 +353,44 @@ async function runCommand(
   }
 }
 
+async function runControlCommand(
+  session: ComputerUseSession,
+  command: ControlCommand,
+  signal: AbortSignal | undefined,
+): Promise<unknown> {
+  switch (command.action) {
+    case 'activate':
+      return session.activate(command.appHandle, command.windowId, signal)
+    case 'show':
+      return session.show(command.appHandle, command.windowId, signal)
+    case 'click':
+      return session.click(command.input, signal)
+    case 'drag':
+      return session.drag(command.input, signal)
+    case 'mouseMove':
+      return session.mouseMove(command.input, signal)
+    case 'scroll':
+      return session.scroll(command.input, signal)
+    case 'typeText':
+      return session.typeText(command.input, signal)
+    case 'pressKey':
+      return session.pressKey(command.input, signal)
+    case 'invoke':
+      return session.invoke(command.elementId, signal)
+    case 'performAction':
+      return session.performAction(command.elementId, command.actionName, command.actionArguments, signal)
+    case 'setValue':
+      return session.setValue(command.elementId, command.value, signal)
+    case 'selectText':
+      return session.selectText(command.elementId, command.text, command.mode, signal)
+  }
+}
+
 function createToolService(
   host: ComputerUseHost,
   scopeFor: ((context: ComputerUseToolContext) => ConsentScope) | undefined,
   scope: ComputerUseToolScope,
+  controlled = false,
 ): ComputerUseToolService {
   const sessions = new Map<string, Promise<ComputerUseSession>>()
   let disposed = false
@@ -355,7 +455,9 @@ function createToolService(
     async execute(name, args, context): Promise<ComputerUseToolOutput> {
       try {
         if (!active()) return errorOutput('CUA_PACKAGE_DISPOSED')
-        const command = validateToolArgs(name, args)
+        const command: ToolCommand | ControlledToolCommand = controlled
+          ? validateControlledToolArgs(name, args)
+          : validateToolArgs(name, args)
         let sessionId: unknown
         try {
           sessionId = context?.sessionId
@@ -368,10 +470,16 @@ function createToolService(
         const signal = contextSignal(context)
         if (aborted(signal)) return errorOutput('CUA_CANCELLED')
         const session = await openFor(context, sessionId)
-        const result = await runCommand(session, command, signal)
+        let payload: unknown
+        if (command.tool === 'cua_control') {
+          const result = await runControlCommand(session, command.command, signal)
+          payload = { status: 'dispatched', action: command.command.action, result }
+        } else {
+          payload = await runCommand(session, command as ToolCommand, signal)
+        }
         let content: string | undefined
         try {
-          content = JSON.stringify(result)
+          content = JSON.stringify(payload)
         } catch {
           content = undefined
         }
@@ -417,6 +525,43 @@ export function createComputerUseToolPackage(
         throw new TypeError('A tool package scope with onDispose is required.')
       }
       return createToolService(host, scopeFor, scope)
+    },
+  }
+}
+
+/**
+ * Create the two-tool controlled package: read-only `cua_observe` plus the
+ * single-action `cua_control`. Emits no native call or prompt at creation.
+ * The host still owns every guard; actions fail closed unless the host was
+ * created with the controlled allowSystemInput opt-in.
+ */
+export function createControlledComputerUseToolPackage(
+  options: ComputerUseToolPackageOptions,
+): ComputerUseToolPackage | undefined {
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) return undefined
+  let hostValue: unknown
+  let scopeForValue: unknown
+  try {
+    hostValue = (options as { host?: unknown }).host
+    scopeForValue = (options as { scopeFor?: unknown }).scopeFor
+  } catch {
+    return undefined
+  }
+  const host = brandedHost(hostValue)
+  if (host === undefined) return undefined
+  if (scopeForValue !== undefined && typeof scopeForValue !== 'function') return undefined
+  const scopeFor =
+    scopeForValue === undefined
+      ? undefined
+      : (scopeForValue as (context: ComputerUseToolContext) => ConsentScope)
+  return {
+    id: 'computer-use-control',
+    tools: COMPUTER_USE_CONTROL_TOOLS,
+    async mount(scope: ComputerUseToolScope): Promise<ComputerUseToolService> {
+      if (scope === null || typeof scope !== 'object' || typeof scope.onDispose !== 'function') {
+        throw new TypeError('A tool package scope with onDispose is required.')
+      }
+      return createToolService(host, scopeFor, scope, true)
     },
   }
 }
