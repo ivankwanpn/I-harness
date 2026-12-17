@@ -54,6 +54,18 @@ async function exists(file) {
     throw e
   }
 }
+export async function nodeLicense(executable) {
+  const folder = path.dirname(executable)
+  const beside = path.join(folder, 'LICENSE')
+  if (await exists(beside)) return beside
+  // The bundled DSH runtime keeps Node's own LICENSE at <runtime>/LICENSE
+  // above <runtime>/bin/node.exe, as in the official Windows Node ZIP layout.
+  if (path.basename(folder).toLowerCase() === 'bin') {
+    const bundled = path.join(path.dirname(folder), 'LICENSE')
+    if (await exists(bundled)) return bundled
+  }
+  throw Error('The selected Node runtime needs its LICENSE beside node.exe.')
+}
 async function physicalDestination(requested) {
   const absolute = path.resolve(requested),
     rest = [path.basename(absolute)]
@@ -466,6 +478,10 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
     await cp(path.join(repo, 'baseline/packages/desktop/licenses'), notices, { recursive: true })
     await copyFile(path.join(repo, 'packages/web-documents/LICENSE-DeepSeek'), path.join(notices, 'DSH-WEB-LICENSE.txt'))
     await copyFile(
+      path.join(repo, 'packages/computer-use/LICENSE-DSH'),
+      path.join(notices, 'CUA-DSH-LICENSE.txt'),
+    )
+    await copyFile(
       path.join(repo, 'baseline/THIRD_PARTY_NOTICES'),
       path.join(notices, 'legacy-THIRD_PARTY_NOTICES'),
     )
@@ -489,7 +505,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       path.join(notices, 'worker-packages'),
     )
     await copyFile(executable, path.join(bin, 'node.exe'))
-    await copyFile(path.join(path.dirname(executable), 'LICENSE'), path.join(bin, 'LICENSE'))
+    await copyFile(await nodeLicense(executable), path.join(bin, 'LICENSE'))
     if (await exists(path.join(resources, 'gateway')))
       throw Error('A Neo portable must not contain a legacy gateway directory.')
     const nodeInfo = await verifyBundledNode(path.join(bin, 'node.exe'), resources)

@@ -32,6 +32,7 @@ Neo 在同一個倉庫開發各套件。每個 `packages/*` 目錄都有自己�
 | [test-catalog](../packages/test-catalog/README.md) | 從提交中的套件清單辨識可執行的測試指令與依賴輸入 |
 | [test-artifacts](../packages/test-artifacts/README.md) | 將原始 Git 內容與已準備的依賴分別封存，保存版本和雜湊 |
 | [local-session](../packages/local-session/README.md) | 組裝本機會話、所選模型和工具套件 |
+| [computer-use](../packages/computer-use/README.md) | 實驗性 computer-use 政策核心：提供者登錄、同意簿記、政策與座標決策、注入 port 的 façade；不含原生 OS 驅動、工具、REPL、UI 或截圖管線 |
 | [usage-pricing](../packages/usage-pricing/README.md) | 按明確價目、模型、會話和幣別核對可估算金額 |
 | [session-todos](../packages/session-todos/README.md) | 有順序、版本及重送收據的會話待辦 |
 | [project-skills](../packages/project-skills/README.md) | 從工作區或 Git 提案列出專案技能並開啟所選版本 |
@@ -39,6 +40,14 @@ Neo 在同一個倉庫開發各套件。每個 `packages/*` 目錄都有自己�
 | [workspace-memory](../packages/workspace-memory/README.md) | 明確新增、搜尋和條件更新工作區筆記 |
 | [session-goal](../packages/session-goal/README.md) | 使用者設定的會話目標、狀態轉移及完成依據 |
 | [tool-discovery](../packages/tool-discovery/README.md) | 在該回合可用的工具中查詢，於下一個模型步驟提供所選工具描述 |
+
+### Computer Use 政策核心（實驗性，僅邊界）
+
+`@ih-neo/computer-use` 是從 DSH computer-use 設計取回並由 Neo 維護的 Node 政策核心，屬於衍生作品；DSH 的著作權與 MIT 授權全文原樣保留於 [LICENSE-DSH](../packages/computer-use/LICENSE-DSH)，取回的原始目錄沒有另附獨立 `LICENSE`。它是本倉庫的獨立套件，`@ih-neo/local-session` 直接相依並在公開入口靜態重新匯出 `createCua`、`createComputerUseRegistry`、`createConsentPort`、`ConsentStore`、座標與輸入政策等符號。這是 host 契約邊界，**不表示已具備桌面自動化**：匯入不會註冊 provider，也不會新增工具、REPL、核准 UI、設定頁或截圖管線；既有桌面／CLI 會話行為不變。
+
+CLI 現在提供一個真正呼叫核心的狀態邊界：`ih-neo computer-use status [--json]`（[apps/cli/src/computer-use.mjs](../apps/cli/src/computer-use.mjs)）。它透過 `local-session` 重新匯出的 `createComputerUseRegistry()` 建立全新的獨佔 provider 槽位（目前必定未註冊），並呼叫 `normalizeInputGap()` 取得純決策預設值，輸出 `experimental: true`、`nativeProvider: false`、`toolsEnabled: false`、`replEnabled: false`、`uiEnabled: false`、`automationAvailable: false`、`registeredProvider: null` 與預設輸入間隔。命令不需要工作區、Gateway 或 runtime 環境，不註冊提供者、不執行任何 OS 呼叫。portable worker／CLI 的 esbuild 輸出已確認保留 `createComputerUseRegistry`、`normalizeInputGap` 及 CLI 狀態程式碼，不再被 tree-shake；但這只證明基礎核心被實際打包並可由狀態命令呼叫，**仍沒有桌面自動化**。CLI 驗收見 [computer-use.test.mjs](../apps/cli/test/computer-use.test.mjs)。
+
+原生 Windows／macOS provider、CUA 工具與主機接線仍待後續。使用核心 API 的呼叫者必須注入 `NativeCuaPort`（實作 OS 動作）、`CuaConsent`／核准介面、`ConsentStore` 持久化、政策，以及 `beforeInput` 輸入閘門與 `requestSystemInput` 首次系統輸入同意；後兩者在核心 API 是選填，未提供時預設放行。AX 快照只追蹤 app handle 層級的元素 ID、並行 `toggleMouse`／首次系統輸入未序列化、`sessionLocked: null` 不拒絕等已確認限制見 [套件 README](../packages/computer-use/README.md#安全與已知限制必讀)。驗收：[套件 60 個測試](../packages/computer-use/test/entrypoints.test.mjs)與 [local-session 公開邊界測試](../packages/local-session/test/computer-use-public.test.mjs)。
 
 ## 新功能的使用入口
 

@@ -31,7 +31,7 @@ Name "I-Harness ${APP_VERSION}"
 BrandingText "I-Harness"
 OutFile "${OUTPUT_EXE}"
 InstallDir "${ROOT}"
-VIProductVersion "${APP_VERSION}.0"
+VIProductVersion "${APP_VERSION_QUAD}"
 VIAddVersionKey "ProductName" "I-Harness"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}"
 VIAddVersionKey "FileDescription" "I-Harness Setup (Windows x64)"
@@ -339,13 +339,14 @@ Function ${prefix}CheckOwnership
   ${ElseIf} $2 != "${LAYOUT_ID}"
 !ifdef CHECK_RETIRED
 !if "${prefix}" == ""
-    ; The generated preflight accepts only published layout and payload pairs.
+    ; The generated preflight accepts only pinned layout, payload and version
+    ; pairs. Upgraded candidates may come from a numerically older release.
     ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
     ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
-    ${If} $5 != "${APP_VERSION}"
-    ${OrIf} $3 != ""
+    ${If} $3 != ""
       !insertmacro Fail OwnerError 3
     ${EndIf}
+!include "${CHECK_PRIOR}"
     StrCpy $FromLayout $2
     StrCpy $FromPayload $4
     StrCpy $Updating 1
@@ -363,15 +364,18 @@ Function ${prefix}CheckOwnership
     ${If} $4 == "${PAYLOAD_ID}"
     ${AndIf} $5 == "${APP_VERSION}"
       ${If} $3 == "Updating"
+!ifdef CHECK_RETIRED
         ReadINIStr $FromLayout "$INSTDIR\${MARK}" "Install" "FromLayout"
         ReadINIStr $FromPayload "$INSTDIR\${MARK}" "Install" "FromPayload"
         StrCpy $Updating 2
+!else
+        !insertmacro Fail OwnerError 3
+!endif
       ${ElseIf} $3 != ""
         !insertmacro Fail OwnerError 3
       ${EndIf}
 !ifdef CHECK_SAME_LAYOUT
-    ${ElseIf} $5 == "${APP_VERSION}"
-    ${AndIf} $3 == ""
+    ${ElseIf} $3 == ""
 !include "${CHECK_SAME_LAYOUT}"
       StrCpy $FromLayout $2
       StrCpy $FromPayload $4
@@ -416,6 +420,15 @@ Function CheckBundle
     ${If} $8 == "require"
       !insertmacro Fail WriteError 5
     ${EndIf}
+    ; Official v0.2.0 files absent from the candidate must all be present and
+    ; hash-checked on a clean upgrade. A resumed upgrade may find files already
+    ; removed by an earlier cleanup pass.
+    ${If} $8 == "verify"
+    ${OrIf} $8 == "remove"
+      ${If} $Updating == 1
+        !insertmacro Fail OwnerError 3
+      ${EndIf}
+    ${EndIf}
     Return
   ${EndIf}
 
@@ -424,18 +437,20 @@ Function CheckBundle
   ${If} $6 == -1
     !insertmacro Fail BusyError 4
   ${EndIf}
-  ; Pinned and newly added modules are at most 2 MiB. Read one extra byte
-  ; to reject overlong files without allocating based on untrusted input.
-  System::Alloc 2097153
+  ; Pinned retired files and newly added modules are bounded by HASH_LIMIT.
+  ; Read one extra byte to reject overlong files without allocating based on
+  ; untrusted input. The fixed buffer covers the official v0.2.0 gateway DLLs
+  ; and the candidate's largest worker chunk.
+  System::Alloc ${HASH_LIMIT_PLUS_ONE}
   Pop $1
   System::Alloc 32
   Pop $2
   StrCpy $9 ""
   ${If} $1 != 0
   ${AndIf} $2 != 0
-    System::Call 'kernel32::ReadFile(p r6, p r1, i 2097153, *i .r3, p 0)i.r0'
+    System::Call 'kernel32::ReadFile(p r6, p r1, i ${HASH_LIMIT_PLUS_ONE}, *i .r3, p 0)i.r0'
     ${If} $0 != 0
-    ${AndIf} $3 <= 2097152
+    ${AndIf} $3 <= ${HASH_LIMIT}
       System::Call 'bcrypt::BCryptOpenAlgorithmProvider(*p .r4, w "SHA256", p 0, i 0)i.r0'
       ${If} $0 == 0
         System::Call 'bcrypt::BCryptHash(p r4, p 0, i 0, p r1, i r3, p r2, i 32)i.r0'
@@ -453,6 +468,7 @@ Function CheckBundle
     !insertmacro Fail OwnerError 3
   ${EndIf}
   ${If} $8 == "retire"
+  ${OrIf} $8 == "remove"
     ; FileDispositionInfo marks this handle for removal on close.
     System::Call 'kernel32::SetFileInformationByHandle(p r6, i 4, *i 1, i 1)i.r0'
     ${If} $0 == 0
@@ -474,7 +490,9 @@ FunctionEnd
   ${EndIf}
   InitPluginsDir
   ClearErrors
-  File "/oname=$PLUGINSDIR\update-${leaf}" "${sourceFile}"
+  ; Stage by content digest, never by basename: different new directories
+  ; can contain files with the same leaf name (for example README.md).
+  File "/oname=$PLUGINSDIR\update-${hash}" "${sourceFile}"
   !insertmacro CheckError
   ${If} $Updating == 2
   ${AndIf} ${FileExists} "$INSTDIR\${localFile}"
@@ -494,7 +512,7 @@ FunctionEnd
     ClearErrors
     GetTempFileName $StagedFile "$OUTDIR"
     !insertmacro CheckError
-    System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\update-${leaf}", w "$StagedFile", i 0)i.r0'
+    System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\update-${hash}", w "$StagedFile", i 0)i.r0'
     ${If} $0 != 0
       System::Call 'kernel32::MoveFileExW(w "$StagedFile", w "$OUTDIR\${leaf}", i 8)i.r0'
     ${EndIf}
@@ -520,7 +538,19 @@ Section "I-Harness" Main
     ${If} $1 == ""
       !insertmacro Fail OwnerError 3
     ${EndIf}
-    ${VersionCompare} "$1" "${APP_VERSION}" $2
+    ; Compare only the numeric core. The display version can carry a
+    ; prerelease suffix such as -neo-rc.1 that VersionCompare cannot parse.
+    StrCpy $9 ""
+    StrCpy $8 0
+    main_version_core_loop:
+      StrCpy $7 $1 1 $8
+      StrCmp $7 "" main_version_core_checked
+      StrCmp $7 "-" main_version_core_checked
+      StrCpy $9 $9$7
+      IntOp $8 $8 + 1
+      Goto main_version_core_loop
+    main_version_core_checked:
+    ${VersionCompare} "$9" "${APP_VERSION_CORE}" $2
     ${If} $2 == 1
       !insertmacro Fail OwnerError 3
     ${EndIf}
@@ -573,6 +603,9 @@ Section "I-Harness" Main
   ${If} $Updating != 0
     ; Retire only the matched layout's files after the new installation succeeds.
     !include "${DELETE_RETIRED}"
+!ifdef DELETE_RETIRED_DIRECTORIES
+    !include "${DELETE_RETIRED_DIRECTORIES}"
+!endif
     StrCpy $Updating 0
     Call WriteMarker
   ${EndIf}

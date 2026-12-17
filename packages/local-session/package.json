@@ -42,6 +42,7 @@
     "@ih-neo/code-retrieval": "workspace:*",
     "@ih-neo/commit-log-journal": "workspace:*",
     "@ih-neo/compaction": "workspace:*",
+    "@ih-neo/computer-use": "workspace:*",
     "@ih-neo/contracts": "workspace:*",
     "@ih-neo/codex-subscription": "workspace:*",
     "@ih-neo/core": "workspace:*",

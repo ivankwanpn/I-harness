@@ -21,6 +21,7 @@ import { runProjectTests, projectTestHelp } from './project-tests.mjs'
 import { runRewind, rewindHelp } from './rewind.mjs'
 import { runCommand, commandHelp } from './project-commands.mjs'
 import { runGoal, goalHelp } from './goal.mjs'
+import { runComputerUse, computerUseHelp } from './computer-use.mjs'
 import path from 'node:path'
 import { readForkTicket, saveForkTicket } from '@ih-neo/session-fork/tickets'
 import { isToolDeadlineMs } from '@ih-neo/tool-deadline'
@@ -76,6 +77,7 @@ ${runtimeHelp}
 ${presetHelp}
 ${lookupHelp}
 ${editorHelp}
+${computerUseHelp}
 ih-neo fork --session SOURCE --ticket PRIVATE_FILE [--before-input ID | --through-input ID] [--source-ticket FILE] [--json]
 ih-neo fork --recover --ticket PRIVATE_FILE [--workspace DIR] [--json]
 ih-neo diff [--workspace DIR] [--session ID] [--json]
@@ -158,6 +160,7 @@ async function run() {
   if (command === 'team') return runTeam(args)
   if (command === 'runtime') return runRuntime(args)
   if (command === 'preset') return runPreset(args)
+  if (command === 'computer-use') return runComputerUse(args)
   if (['code-mode', 'search', 'windows-sandbox'].includes(command)) return runLookup(command, args)
   if (command === 'acp') return runEditor(args, process.argv[1])
   if (command === 'outputs') return runOutputs(args)

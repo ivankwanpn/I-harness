@@ -72,6 +72,14 @@ To also build Setup, install NSIS 3 on Windows x64 and use a portable build from
 pnpm local:installer --app-dir .tmp/desktop --out-dir .tmp/release
 ```
 
+安裝程式版本取自 `apps/desktop/package.json`，接受 `x.y.z` 或含預先發佈後綴的 semver（例如 `0.2.1-neo-rc.1`）。檔名保留完整版本；Windows 數字版本資源只取 `x.y.z.0`。候選版可從官方 v0.2.0 安裝版原地升級，來源收據指紋固定在 `apps/desktop/installer/official-v0.2.0-receipt.json`，建置時會從最終可攜版推導所有新增、替換與退役檔案。完整發佈資產（免安裝 ZIP、安裝程式、`release-manifest.json`、`SHA256SUMS.txt`）可在可攜版建置完成後封裝；`--notes` 會填入發行說明的雜湊佔位符。
+
+The installer reads its version from `apps/desktop/package.json` and accepts `x.y.z` or a semver prerelease such as `0.2.1-neo-rc.1`. Artifact names keep the full version while the numeric Windows version resource uses `x.y.z.0`. The candidate upgrades only the official v0.2.0 Setup installation, whose receipt fingerprint is pinned in `apps/desktop/installer/official-v0.2.0-receipt.json`; added, replaced and retired files are derived from the final portable at build time. After assembling a clean portable, package all release assets (portable ZIP, Setup, `release-manifest.json`, `SHA256SUMS.txt`) with the release script; `--notes` fills checksum placeholders in the release notes.
+
+```powershell
+node apps/desktop/scripts/release.mjs --portable .tmp/desktop --out .tmp/release-assets --notes docs/releases/v0.2.1-neo-rc.1.md
+```
+
 [安裝行為和隔離驗收 · Installation and verification](../apps/desktop/installer/README.md)
 
 ## 建置輸入 · Build inputs

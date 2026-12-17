@@ -207,7 +207,6 @@ function compare(actual, expected, stage) {
   for (const file of actual.keys()) assert(expected.has(file), stage + ' unexpected file: ' + file)
 }
 
-const { version } = JSON.parse(readFileSync(path.join(repo, 'apps/desktop/package.json'), 'utf8'))
 const digestList = (items) => createHash('sha256').update(JSON.stringify(items)).digest('hex')
 
 function verifyPortable(base) {
@@ -217,8 +216,12 @@ function verifyPortable(base) {
   checkDirectory(base, true)
   const receipt = JSON.parse(readFileSync(receiptFile, 'utf8'))
   assert.equal(receipt.format, 1)
-  assert.equal(receipt.version, version)
-  assert.equal(receipt.source.version, version)
+  assert.match(
+    receipt.version,
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/,
+    'Expected a semantic release version in the receipt',
+  )
+  assert.equal(receipt.source.version, receipt.version)
   assert.equal(receipt.source.dirty, false, 'Expected a portable built from committed sources')
   assert.match(receipt.source.commit, /^[0-9a-f]{40}$/)
   assert.equal(receipt.node.platform, 'win32')
@@ -243,11 +246,19 @@ function verifyPortable(base) {
   compare(files, listed, 'Portable')
   const pkg = 'resources/app/package.json'
   for (const file of [desktop, node, cli, pkg]) assert(files.get(file)?.bytes, 'Missing runtime: ' + file)
-  assert.equal(JSON.parse(readFileSync(path.join(base, pkg), 'utf8')).version, version)
+  assert.equal(JSON.parse(readFileSync(path.join(base, pkg), 'utf8')).version, receipt.version)
   for (const name of files.keys())
     assert(path.join(dir, name).length < 260, 'Choose a shorter QA directory for ' + name)
   // NSIS Layout includes the receipt. Payload is the digest of its file list only.
-  return { base, files, payloadSha256, layout: digestList([...files.keys()].sort()) }
+  return {
+    base,
+    files,
+    payloadSha256,
+    layout: digestList([...files.keys()].sort()),
+    receiptSha256: files.get(receiptName).sha256,
+    version: receipt.version,
+    source: receipt.source,
+  }
 }
 
 checkDirectory(path.dirname(root))
@@ -256,7 +267,7 @@ if (exists(root)) {
   assert.equal(readdirSync(root).length, 0, 'QA directory must be empty')
 }
 const current = verifyPortable(portable)
-const { files: payload, payloadSha256, layout } = current
+const { files: payload, payloadSha256, layout, version } = current
 // Identify each published 0.2.0 independently of the builder's migration table.
 const releases = [
   {
@@ -284,12 +295,30 @@ const releases = [
     files: 3085,
   },
 ]
+const official020 = {
+  version: '0.2.0',
+  layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
+  payloadSha256: '996da5856e54ff7b9849101273fa5b2a0ad8e3f9d5aa308158af15bff81a5288',
+  receiptSha256: 'b3cab3a9f103a5d9dffdd2a780b298d8a7b751d46a17b38ad1379901ac4246fe',
+  sourceCommit: 'a6101b8074ef345172c6dc4f3c893859db0e06ec',
+  files: 3088,
+}
+const releaseCore = (value) => value.split('-')[0].split('.').map(Number)
+function compareReleaseCore(left, right) {
+  const a = releaseCore(left)
+  const b = releaseCore(right)
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0) ? -1 : 1
+  }
+  return 0
+}
 
 function planUpgrade(base) {
   const prior = verifyPortable(base)
   const retired = [...prior.files.keys()].filter((name) => !payload.has(name)).sort()
   const added = [...payload.keys()].filter((name) => !prior.files.has(name)).sort()
   let otherRelease
+  let strictRetired = false
   if (version === '0.2.0') {
     const release = releases.find((item) => item.layout === prior.layout)
     assert(release, 'Expected a published 0.2.0 layout')
@@ -340,6 +369,33 @@ function planUpgrade(base) {
     assert.deepEqual(added, addedPaths.sort())
     otherRelease = releases[(releases.indexOf(release) + 1) % releases.length]
     assert(!payload.has(otherRelease.bundle))
+  } else if (
+    prior.version === official020.version &&
+    compareReleaseCore(version, official020.version) > 0
+  ) {
+    // A prerelease candidate may upgrade only the exact official v0.2.0
+    // portable. Rebuilt 0.2.0 variants share the version but not a proven
+    // complete file inventory, so they are not admitted here.
+    assert.equal(prior.source.commit, official020.sourceCommit, 'Expected the official v0.2.0 source')
+    assert.equal(prior.source.dirty, false, 'Expected the official committed v0.2.0 source')
+    assert.equal(prior.receiptSha256, official020.receiptSha256, 'Expected the official v0.2.0 receipt')
+    assert.equal(prior.layout, official020.layout, 'Expected the official v0.2.0 layout')
+    assert.equal(prior.payloadSha256, official020.payloadSha256, 'Expected the official v0.2.0 payload')
+    assert.equal(prior.files.size, official020.files, 'Expected the complete official v0.2.0 file set')
+    assert.notEqual(layout, prior.layout, 'Candidate must change the layout to exercise the cross-version path')
+    assert(retired.length > 0, 'Expected retired official files')
+    const bundle = [
+      'resources/app/src/shared-QAKEEPZZ.mjs',
+      'resources/app/src/shared-QAKEEPYA.mjs',
+      'resources/app/src/shared-QAKEEPYB.mjs',
+    ].find((name) => !prior.files.has(name) && !payload.has(name))
+    assert(bundle, 'Missing an unowned synthetic fixture path')
+    otherRelease = {
+      layout,
+      payloadSha256: releases[3].payloadSha256,
+      bundle,
+    }
+    strictRetired = true
   } else if (prior.layout !== layout) {
     assert(retired.length === 1 && added.length === 1, 'Review unexpected installer layout changes')
     assert.equal(path.posix.dirname(retired[0]), path.posix.dirname(added[0]), 'Expected a rename in place')
@@ -353,7 +409,18 @@ function planUpgrade(base) {
   }
   assert(changed.length || retired.length, 'Expected a payload change besides the receipt')
   assert.notEqual(prior.payloadSha256, payloadSha256)
-  return { prior, retired, added, changed, otherRelease }
+  const parentDirectories = (names) => {
+    const directories = new Set()
+    for (const name of names) {
+      const parts = name.split('/')
+      for (let i = 1; i < parts.length; i += 1) directories.add(parts.slice(0, i).join('/'))
+    }
+    return directories
+  }
+  const priorDirectories = parentDirectories(prior.files.keys())
+  const currentDirectories = parentDirectories(payload.keys())
+  const oldOnlyDirs = [...priorDirectories].filter((name) => !currentDirectories.has(name))
+  return { prior, retired, added, changed, otherRelease, strictRetired, oldOnlyDirs }
 }
 const plans = previous.map(planUpgrade)
 assert.equal(new Set(plans.map(({ prior }) => prior.layout)).size, plans.length, 'Duplicate previous layout')
@@ -446,7 +513,7 @@ function invoke(stage, { uninstall, lock, language, refuse = false, stopBeforePa
   assert.deepEqual(fingerprint(owner), proof, 'Test owner marker changed')
   assert.deepEqual(fingerprint(output), setup, 'Test installer changed')
   if (stopBeforePayload) {
-    assert(version === '0.2.0' && !uninstall && refuse, 'Expected an isolated upgrade')
+    assert(plans.length > 0 && !uninstall && refuse, 'Expected an isolated upgrade')
     assert(
       plans.some((plan) => plan.prior === prior),
       'Expected a verified previous portable',
@@ -514,6 +581,7 @@ const keep = new Map()
 function keepFile(name) {
   const file = path.join(dir, name)
   assert(contains(dir, file) && !payload.has(name), 'QA fixture conflicts with payload: ' + name)
+  mkdirSync(path.dirname(file), { recursive: true })
   writeFileSync(file, 'Synthetic user file ' + name + '\r\n', { flag: 'wx' })
   keep.set(name, fingerprint(file))
 }
@@ -569,7 +637,7 @@ function checkUpgradeMarker(app, language = 'zh-Hans', from) {
       'Language=' + language,
       'Owner=I-Harness.Test.' + token,
       'Location=' + dir,
-      'Version=' + version,
+      'Version=' + app.version,
       'Layout=' + app.layout,
       'Payload=' + app.payloadSha256,
       ...(from ? ['State=Updating', 'FromLayout=' + from.layout, 'FromPayload=' + from.payloadSha256] : []),
@@ -579,17 +647,59 @@ function checkUpgradeMarker(app, language = 'zh-Hans', from) {
   return text
 }
 
-function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
+function checkUpgrade({ prior, changed, retired, added, otherRelease, strictRetired, oldOnlyDirs }, index) {
   const prefix = plans.length > 1 ? 'previous' + (index + 1) + '.' : ''
   const step = (stage, options) => invoke(prefix + stage, options)
+  // The official v0.2.0 payload retires thousands of gateway files and adds
+  // more than a hundred new files. Hashing/content checks still cover every
+  // entry in one upgrade; live lock and collision cases use representative
+  // paths so the isolated QA run stays bounded.
+  const largestRetired = [...retired].sort((a, b) => prior.files.get(b).bytes - prior.files.get(a).bytes)
+  const retiredSamples = strictRetired
+    ? [
+        ...new Set(
+          [
+            retired.find((name) => name.startsWith('resources/app/src/shared-')),
+            largestRetired.find((name) => name.endsWith('.dll')),
+            largestRetired.find((name) => name.endsWith('.node')),
+            retired[0],
+            retired[Math.floor(retired.length / 2)],
+            retired.at(-1),
+          ].filter(Boolean),
+        ),
+      ]
+    : retired
+  const addedSamples = strictRetired
+    ? [
+        ...new Set(
+          [
+            added[0],
+            added[Math.floor(added.length / 2)],
+            added.at(-1),
+            [...added].sort((a, b) => payload.get(b).bytes - payload.get(a).bytes)[0],
+            added.find((name) => name.includes('/node_modules/koffi/') && name.endsWith('README.md')),
+            added.find((name) => name.startsWith('resources/app/licenses/')),
+          ].filter(Boolean),
+        ),
+      ]
+    : added
   const report = {
     previousPayloadSha256: prior.payloadSha256,
     previousReceiptSha256: prior.files.get(receiptName).sha256,
     previousLayout: prior.layout,
     layout,
     changedFiles: changed.length,
-    retired,
-    added,
+    retiredFiles: retired.length,
+    addedFiles: added.length,
+    ...(strictRetired
+      ? {
+          retiredSample: retiredSamples,
+          addedSample: addedSamples,
+          removedDirectories: oldOnlyDirs.length,
+          previousVersion: prior.version,
+          version,
+        }
+      : { retired, added }),
     preservedSettings: settings.size,
     ...(prefix && { resultPrefix: prefix }),
   }
@@ -611,11 +721,34 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
   function copyMissing(app, name) {
     const target = path.join(dir, name)
     assert(contains(dir, target) && app.files.has(name) && !exists(target), 'Unexpected file: ' + name)
+    mkdirSync(path.dirname(target), { recursive: true })
     copyFileSync(path.join(app.base, name), target, constants.COPYFILE_EXCL)
     verifiedTarget(name, app.files.get(name))
   }
   function putMarker(text, expected) {
     replace(marker, (file) => writeFileSync(file, text, { encoding: 'utf16le', flag: 'wx' }), expected)
+  }
+  function checkRetiredDirectories(stage) {
+    if (!strictRetired) return
+    const keptDirectories = new Set()
+    for (const name of keep.keys()) {
+      const parts = name.split('/')
+      for (let i = 1; i < parts.length; i += 1) keptDirectories.add(parts.slice(0, i).join('/'))
+    }
+    let removed = 0
+    let kept = 0
+    for (const folder of oldOnlyDirs) {
+      const target = path.join(dir, ...folder.split('/'))
+      assert(contains(dir, target), 'Old directory escaped the installation: ' + folder)
+      if (keptDirectories.has(folder)) {
+        assert(exists(target), stage + ' removed a directory that still holds user files: ' + folder)
+        kept += 1
+      } else {
+        assert(!exists(target), stage + ' left an empty retired directory: ' + folder)
+        removed += 1
+      }
+    }
+    assert(removed > 0 && kept > 0, stage + ' exercised no retired directory cleanup')
   }
   function restorePrevious() {
     checkDirectory(prior.base, true)
@@ -628,6 +761,7 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
     }
     putMarker(
       ini
+        .replace('\r\nVersion=' + version, '\r\nVersion=' + prior.version)
         .replace('\r\nLayout=' + layout, '\r\nLayout=' + prior.layout)
         .replace('\r\nPayload=' + payloadSha256, '\r\nPayload=' + prior.payloadSha256),
     )
@@ -671,7 +805,8 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
     rejectMarker(stage, before, text, invalid)
   }
   function rejectRetiredLocks(stage, before) {
-    for (const [i, name] of retired.entries()) reject(stage + (i ? i + 1 : ''), before, { lock: name })
+    for (const [i, name] of retiredSamples.entries())
+      reject(stage + (i ? i + 1 : ''), before, { lock: name })
   }
   function withFileAside(before, name, check) {
     const original = before.get(name)
@@ -690,7 +825,7 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
   function rejectCollisions(before, resume = false) {
     const snapshot = new Map(before)
     if (resume) checkDirectory(portable, true)
-    for (const [i, name] of added.entries()) {
+    for (const [i, name] of addedSamples.entries()) {
       const stage = (resume ? 'rejectResumeCollision' : 'rejectUpgradeCollision') + (i ? i + 1 : '')
       const target = path.join(dir, name)
       assert(contains(dir, target) && !exists(target), 'Unexpected addition: ' + name)
@@ -704,9 +839,10 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
       renameSync(verifiedTarget(name, foreign), saved)
       assert.deepEqual(fingerprint(saved), foreign)
 
-      // Leave a different addition missing on each run. Across the
-      // successful retries every addition must be accepted at its exact hash.
-      if (resume && name !== added.at(-1 - index)) {
+      // Leave a different sampled addition missing on each run. Previously
+      // installed additions must be accepted only at their exact new hash;
+      // the final retry installs every remaining addition.
+      if (resume && i < addedSamples.length - 1) {
         copyMissing(current, name)
         snapshot.set(name, payload.get(name))
       }
@@ -726,6 +862,33 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
     rejectMixed('rejectOldLayoutWrongPayload', prior, before, payloadSha256)
     rejectMixed('rejectOtherReleasePayload', prior, before, otherRelease.payloadSha256)
   }
+  if (strictRetired) {
+    // Every official file absent from the candidate is required and checked
+    // against its pinned digest before the first byte is written. Exercise a
+    // small source bundle and the largest retired native DLL directly; the
+    // single successful upgrade below validates the complete retirement set.
+    const bundle = retiredSamples.find((name) => name.startsWith('resources/app/src/shared-'))
+    const dll = retiredSamples.find((name) => name.endsWith('.dll'))
+    for (const [i, name] of [bundle, dll].filter(Boolean).entries()) {
+      withFileAside(before, name, (fixture, target) => {
+        const expected = prior.files.get(name)
+        writeFileSync(target, Buffer.alloc(expected.bytes, 0x51), { flag: 'wx' })
+        const foreign = fingerprint(target)
+        assert.equal(foreign.bytes, expected.bytes)
+        assert.notEqual(foreign.sha256, expected.sha256)
+        reject('rejectTamperedRetired' + (i ? 'Dll' : 'Bundle'), fixture.set(name, foreign))
+        unlinkSync(verifiedTarget(name, foreign))
+      })
+    }
+    withFileAside(before, bundle, (fixture) => reject('rejectMissingRetired', fixture))
+    const priorMarker = checkUpgradeMarker(prior)
+    rejectMarker(
+      'rejectForeignPriorVersion',
+      before,
+      priorMarker,
+      priorMarker.replace('\r\nVersion=0.2.0', '\r\nVersion=0.2.2'),
+    )
+  }
   rejectCollisions(before)
   reject('rejectLockedUpgrade', before, { lock: changed.at(-1) ?? receiptName })
   rejectRetiredLocks('rejectLockedRetired', before)
@@ -734,11 +897,12 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
   step('upgrade')
   const after = installed(prefix + 'upgrade')
   for (const name of retired) assert(!exists(path.join(dir, name)), 'Upgrade left the old bundle: ' + name)
+  checkRetiredDirectories(prefix + 'upgrade')
   for (const name of [marker, uninstaller])
     assert.deepEqual(after.get(name), fresh.get(name), 'Upgrade did not restore ' + name)
   checkCli()
 
-  if (version !== '0.2.0') return report
+  if (version !== '0.2.0' && !strictRetired) return report
   const ready = restorePrevious()
   const language = 'zh-Hant'
   const code = step('stopBeforePayload', { stopBeforePayload: true, prior, language, refuse: true })
@@ -779,9 +943,15 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
   })
   rejectRetiredLocks('rejectLockedResumeRetired', stopped)
 
-  // Verify the distinct retired path of each release and a missing common file.
-  const replaced = releases.find((item) => item.layout === prior.layout).bundle
-  const removed = retired.find((name) => name !== replaced)
+  // Verify a distinct retired path of the previous release and a missing file
+  // that cleanup may already have removed on resume.
+  const replaced = strictRetired
+    ? retiredSamples.find((name) => name.startsWith('resources/app/src/shared-'))
+    : releases.find((item) => item.layout === prior.layout).bundle
+  const removed = strictRetired
+    ? retired.find((name) => name !== replaced && name.startsWith('resources/gateway/'))
+    : retired.find((name) => name !== replaced)
+  assert(replaced && removed, 'Expected distinct retired paths for interruption QA')
   withFileAside(stopped, replaced, (fixture, target) => {
     const expected = prior.files.get(replaced)
     writeFileSync(target, Buffer.alloc(expected.bytes, 0x51), { flag: 'wx' })
@@ -802,6 +972,7 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease }, index) {
   const recovered = installed(prefix + 'resumeUpgrade')
   checkUpgradeMarker(current, language)
   for (const name of retired) assert(!exists(path.join(dir, name)), 'Recovery left the old bundle: ' + name)
+  checkRetiredDirectories(prefix + 'resumeUpgrade')
   assert.deepEqual(recovered.get(uninstaller), fresh.get(uninstaller), 'Recovery changed the uninstaller')
   checkCli()
 
@@ -837,8 +1008,21 @@ checkCli()
 
 checkRoot()
 const extras = new Set(['qa-keep.txt', 'resources/app/qa-keep.txt'])
-for (const { retired } of plans)
-  for (const name of retired) extras.add(path.posix.join(path.posix.dirname(name), 'shared-QAKEEPAA.mjs'))
+for (const plan of plans) {
+  if (plan.strictRetired) {
+    // Keep user files beside retired modules and inside the retired gateway
+    // tree. The remaining old-only directories must disappear when empty.
+    const sourceBundle = plan.retired.find((name) => name.startsWith('resources/app/src/'))
+    const gateway = plan.retired.find((name) => name.startsWith('resources/gateway/node_modules/'))
+    assert(sourceBundle && gateway, 'Expected retired source and gateway files')
+    extras.add(path.posix.join(path.posix.dirname(sourceBundle), 'shared-QAKEEPAA.mjs'))
+    extras.add(path.posix.join(path.posix.dirname(gateway), 'shared-QAKEEPAA.mjs'))
+    extras.add('resources/gateway/shared-QAKEEPAA.mjs')
+  } else {
+    for (const name of plan.retired)
+      extras.add(path.posix.join(path.posix.dirname(name), 'shared-QAKEEPAA.mjs'))
+  }
+}
 for (const name of extras) {
   assert(
     plans.every(({ prior }) => !prior.files.has(name)),

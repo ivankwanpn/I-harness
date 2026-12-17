@@ -42,6 +42,26 @@ import {
 } from './goal-run-model.mjs'
 import { goalRoundTools, verifiedGoalObservation } from './goal-round-evidence.mjs'
 import { localToolBatchPolicy } from './tool-repetition.mjs'
+// Host contract boundary for the experimental computer-use policy core. This
+// package is a static re-export only: no native port, approval port or tool is
+// registered by local-session. Hosts must inject them explicitly.
+export {
+  CuaError,
+  NativeError,
+  ConsentStore,
+  KEYBOARD_METHODS,
+  SYSTEM_INPUT_METHODS,
+  assertMethod,
+  createComputerUseRegistry,
+  createConsentPort,
+  createCua,
+  decideInputGap,
+  disruptionLevel,
+  normalizeInputGap,
+  normalizeModifiers,
+  resolveWindowPoint,
+  systemInputAvailable,
+} from '@ih-neo/computer-use'
 export { readRepeatNotice, committedRepeatNotice } from './tool-repetition.mjs'
 export { workspaceFileChange } from './workspace-turn-changes.mjs'
 export { isGoalInput } from './goal-run-store.mjs'

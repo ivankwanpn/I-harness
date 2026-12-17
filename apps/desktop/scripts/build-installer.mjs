@@ -27,6 +27,31 @@ export async function sha256File(file) {
   return hash.digest('hex')
 }
 
+const releaseVersionPattern =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/
+export const installerHashLimitBytes = 32 * 1024 * 1024
+
+/** Parse a semver release string into its display, numeric core and Windows quad forms. */
+export function parseReleaseVersion(version) {
+  assert.equal(typeof version, 'string', 'Expected a release version string')
+  const match = releaseVersionPattern.exec(version)
+  assert(match, 'Expected x.y.z with an optional semantic prerelease suffix: ' + version)
+  const parts = [match[1], match[2], match[3]]
+  assert(
+    parts.every((part) => Number(part) <= 65535),
+    'Version components exceed the Windows numeric version range',
+  )
+  return { version, core: parts.join('.'), quad: [...parts, '0'].join('.') }
+}
+
+/** Compare numeric x.y.z cores only; prerelease identifiers intentionally do not lower a core. */
+export function compareReleaseCores(left, right) {
+  const a = left.split('.').map(Number)
+  const b = right.split('.').map(Number)
+  for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+  return 0
+}
+
 export function validateName(name) {
   assert(typeof name === 'string' && name.length > 0, 'Empty payload path')
   for (const part of name.split('/')) {
@@ -96,6 +121,7 @@ export async function inspectApplication(appDir, version) {
   const payload = [...files.keys(), receiptName].sort()
   return {
     base,
+    version: manifest.version,
     payload,
     files,
     directories: [...directories].sort(),
@@ -306,12 +332,125 @@ export function sameVersionUpdate(app) {
     if (!added.every((p) => app.payload.includes(p)) || retired.some((p) => app.payload.includes(p))) return
     const prior = [...app.payload.filter((p) => !added.includes(p)), ...retired].sort()
     if (sha(JSON.stringify(prior)) !== old.layout) return
-    upgrades.push({ ...old, added, retired })
+    upgrades.push({ ...old, version: '0.2.0', added, retired })
   }
   return upgrades
 }
 
-function includeLists(app, update) {
+// The official v0.2.0 portable ZIP is the only cross-version upgrade source.
+// Its complete receipt is pinned here, so the installer can derive every file
+// that must be validated and retired without trusting the installed marker or
+// guessing the contents of rebuilt variants published under the same version.
+export const officialV020 = Object.freeze({
+  version: '0.2.0',
+  sourceCommit: 'a6101b8074ef345172c6dc4f3c893859db0e06ec',
+  layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
+  payload: '996da5856e54ff7b9849101273fa5b2a0ad8e3f9d5aa308158af15bff81a5288',
+  receiptSha256: 'b3cab3a9f103a5d9dffdd2a780b298d8a7b751d46a17b38ad1379901ac4246fe',
+  payloadFiles: 3087,
+  receiptFile: 'official-v0.2.0-receipt.json',
+})
+
+export async function loadOfficialPortableReceipt(spec = officialV020) {
+  const raw = await readFile(path.join(desktop, 'installer', spec.receiptFile))
+  assert.equal(sha(raw), spec.receiptSha256, 'Pinned official v0.2.0 receipt changed')
+  const receipt = JSON.parse(raw)
+  assert.equal(receipt.format, 1)
+  assert.equal(receipt.version, spec.version)
+  assert.equal(receipt.source.version, spec.version)
+  assert.equal(receipt.source.commit, spec.sourceCommit)
+  assert.equal(receipt.source.dirty, false)
+  assert.equal(receipt.payloadSha256, spec.payload)
+  assert.equal(receipt.payloadSha256, sha(JSON.stringify(receipt.files)))
+  assert(Array.isArray(receipt.files))
+  assert.equal(receipt.files.length, spec.payloadFiles)
+  const files = new Map()
+  let bytes = 0
+  for (const item of receipt.files) {
+    validateName(item.path)
+    const key = item.path.toLowerCase()
+    assert(!files.has(key) && key !== receiptName, 'Duplicate official receipt path')
+    assert(Number.isSafeInteger(item.bytes) && item.bytes >= 0)
+    assert.match(item.sha256, /^[a-f0-9]{64}$/)
+    files.set(key, item)
+    bytes += item.bytes
+  }
+  assert.equal(bytes, receipt.bytes)
+  const payload = [...files.values()].map((item) => item.path).concat(receiptName).sort()
+  assert.equal(sha(JSON.stringify(payload)), spec.layout)
+  return { ...spec, receipt, files, payloadPaths: payload }
+}
+
+/**
+ * Plan an in-place upgrade from the pinned official v0.2.0 installation to a
+ * numerically newer candidate. Added and retired paths are the complete set
+ * difference; common paths are overwritten normally by Setup.
+ */
+export function officialUpgrade(app, previous, candidateVersion) {
+  const candidateCore = parseReleaseVersion(candidateVersion).core
+  const previousCore = parseReleaseVersion(previous.version).core
+  if (compareReleaseCores(candidateCore, previousCore) <= 0) return
+  assert.equal(previous.layout, officialV020.layout)
+  assert.equal(previous.payload, officialV020.payload)
+  const current = new Set(app.payload.map((name) => name.toLowerCase()))
+  assert.equal(current.size, app.payload.length, 'Duplicate current payload path')
+  const oldPaths = new Map(previous.payloadPaths.map((name) => [name.toLowerCase(), name]))
+  const added = app.payload.filter((name) => !oldPaths.has(name.toLowerCase())).sort()
+  const addedKeys = new Set(added.map((name) => name.toLowerCase()))
+  const retired = previous.payloadPaths.filter((name) => !current.has(name.toLowerCase())).sort()
+  const rebuilt = [...app.payload.filter((name) => !addedKeys.has(name.toLowerCase())), ...retired].sort()
+  assert.equal(sha(JSON.stringify(rebuilt)), previous.layout, 'Upgrade source layout mismatch')
+  assert.notEqual(app.payloadId, previous.payload, 'Candidate payload is unchanged from v0.2.0')
+  const hashes = new Map()
+  for (const name of retired) {
+    const file = previous.files.get(name.toLowerCase())
+    assert(file, 'Retired official file is not in the pinned receipt: ' + name)
+    assert(file.bytes <= installerHashLimitBytes, 'Review the installer hash limit for retired file ' + name)
+    hashes.set(name, file.sha256)
+  }
+  const parentDirectories = (files) => {
+    const directories = new Set()
+    for (const file of files) {
+      const parts = file.split('/')
+      for (let i = 1; i < parts.length; i += 1) directories.add(parts.slice(0, i).join('/'))
+    }
+    return directories
+  }
+  const currentDirectories = new Set(app.directories)
+  const removedDirectories = [...parentDirectories(previous.payloadPaths)]
+    .filter((directory) => !currentDirectories.has(directory))
+    .sort(
+      (a, b) =>
+        b.split('/').length - a.split('/').length || (a < b ? -1 : a > b ? 1 : 0),
+    )
+  return [
+    {
+      version: previous.version,
+      layout: previous.layout,
+      payload: previous.payload,
+      retired,
+      added,
+      removedDirectories,
+      hashes,
+      strictRetired: true,
+    },
+  ]
+}
+
+export async function updatePlan(app, version) {
+  const updates = []
+  if (app.source.version === '0.2.0') {
+    const same = sameVersionUpdate(app)
+    if (same?.length) updates.push(...same)
+  }
+  const previous = await loadOfficialPortableReceipt()
+  const official = officialUpgrade(app, previous, version)
+  if (official) updates.push(...official)
+  return updates.length ? updates : undefined
+}
+
+export function includeLists(app, update) {
+  const appVersion = app.version ?? app.source.version
   const runtime = (name) =>
     name
       .split('/')
@@ -328,13 +467,14 @@ function includeLists(app, update) {
   const additions = []
   const retire = (action) =>
     [
-      ...update.flatMap(({ layout, payload, retired }, index) => [
+      ...update.flatMap(({ layout, payload, retired, hashes, strictRetired }, index) => [
         (index ? '${ElseIf}' : '${If}') + ' $FromLayout == "' + layout + '"',
         '${AndIf} $FromPayload == "' + payload + '"',
         ...retired.map((file) => {
-          const hash = retiredHashes[path.posix.basename(file)]
+          const hash = hashes?.get(file) ?? retiredHashes[path.posix.basename(file)]
           assert.match(hash, /^[a-f0-9]{64}$/)
-          return '!insertmacro CheckBundle "$INSTDIR\\' + runtime(file) + '" "' + hash + '" "' + action + '"'
+          const mode = strictRetired ? (action === 'inspect' ? 'verify' : 'remove') : action
+          return '!insertmacro CheckBundle "$INSTDIR\\' + runtime(file) + '" "' + hash + '" "' + mode + '"'
         }),
       ]),
       '${Else}',
@@ -357,7 +497,7 @@ function includeLists(app, update) {
     const upgrades = update?.filter((old) => old.added.includes(file))
     if (upgrades?.length) {
       const { bytes, sha256 } = app.files.get(file)
-      assert(bytes <= 2 * 1024 * 1024, 'Review the installer hash limit for ' + file)
+      assert(bytes <= installerHashLimitBytes, 'Review the installer hash limit for ' + file)
       const condition = upgrades.map(
         ({ layout }, i) => (i ? '${OrIf}' : '${If}') + ' $FromLayout == "' + layout + '"',
       )
@@ -377,14 +517,36 @@ function includeLists(app, update) {
   // payload IDs admit an in-place upgrade in the same-layout ownership branch;
   // any other payload for this layout stays refused.
   const sameLayout = update?.filter((old) => old.layout === app.layout) ?? []
+  const priorVersions = [...new Set((update ?? []).map((old) => old.version ?? appVersion))]
+  const removedDirectories = (update ?? []).some((old) => old.removedDirectories?.length)
+  const retireDirectories = [
+    ...(update ?? []).flatMap(({ layout, payload, removedDirectories = [] }, index) => [
+      (index ? '${ElseIf}' : '${If}') + ' $FromLayout == "' + layout + '"',
+      '${AndIf} $FromPayload == "' + payload + '"',
+      ...removedDirectories.map((directory) => 'RMDir "$INSTDIR\\' + runtime(directory) + '"'),
+    ]),
+    '${Else}',
+    '!insertmacro Fail OwnerError 3',
+    '${EndIf}',
+  ].join('\n')
   return {
     ...(update && {
       CHECK_RETIRED: retire('inspect'),
       DELETE_RETIRED: retire('retire'),
       CHECK_ADDITIONS: additions.join('\n'),
+      ...(removedDirectories && { DELETE_RETIRED_DIRECTORIES: retireDirectories }),
+      CHECK_PRIOR: [
+        ...priorVersions.map((prior, index) => (index ? '${OrIf}' : '${If}') + ' $5 == "' + prior + '"'),
+        '${Else}',
+        '!insertmacro Fail OwnerError 3',
+        '${EndIf}',
+      ].join('\n'),
       ...(sameLayout.length && {
         CHECK_SAME_LAYOUT: [
-          ...sameLayout.map((old, index) => (index ? '${OrIf}' : '${If}') + ' $4 == "' + old.payload + '"'),
+          ...sameLayout.flatMap((old, index) => [
+            (index ? '${ElseIf}' : '${If}') + ' $4 == "' + old.payload + '"',
+            '${AndIf} $5 == "' + (old.version ?? appVersion) + '"',
+          ]),
           '${Else}',
           '!insertmacro Fail OwnerError 3',
           '${EndIf}',
@@ -402,7 +564,7 @@ function includeLists(app, update) {
 export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
   assert(process.platform === 'win32' && process.arch === 'x64', 'Windows x64 is required')
   const { version } = await json(path.join(desktop, 'package.json'))
-  assert.match(version, /^\d+\.\d+\.\d+$/)
+  const release = parseReleaseVersion(version)
   const make = await compiler(nsis)
   const app = await inspectApplication(safePath(appDir), version)
   safePath(app.base)
@@ -429,13 +591,17 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
     ...app.payload.map((p) => 258 - p.length),
     ...app.directories.map((p) => 247 - p.length),
   )
-  const update = sameVersionUpdate(app)
+  const update = await updatePlan(app, version)
   const defs = {
     APP_VERSION: version,
+    APP_VERSION_CORE: release.core,
+    APP_VERSION_QUAD: release.quad,
     PAYLOAD_ID: app.payloadId,
     LAYOUT_ID: app.layout,
     SIZE_KIB: Math.ceil(app.total / 1024),
     MAX_ROOT: maxRoot,
+    HASH_LIMIT: installerHashLimitBytes,
+    HASH_LIMIT_PLUS_ONE: installerHashLimitBytes + 1,
   }
   if (testing) {
     assert.equal(path.relative(out, safePath(testRoot)), '', 'Test output and root must coincide')
@@ -474,6 +640,8 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
     return {
       output,
       version,
+      numericVersion: release.core,
+      windowsVersion: release.quad,
       sha256,
       source: app.source,
       files: app.payload.length,

@@ -1,0 +1,36 @@
+{
+  "name": "@ih-neo/computer-use",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Experimental host-agnostic computer-use policy core: exclusive provider registry, application consent bookkeeping, input policy, coordinate resolution and an injected-port object facade. Includes no native OS provider or tool/UI.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist",
+    "LICENSE-DSH"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

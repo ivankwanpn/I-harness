@@ -18,6 +18,7 @@ const readOnly = [
   'agent-team',
   'code-mode',
   'compaction',
+  'computer-use',
   'hooks',
   'http-transport',
   'image-validation',
@@ -4836,6 +4837,114 @@ switch (name) {
       }
     } finally {
       await service.close()
+    }
+    break
+  }
+  case 'computer-use': {
+    // Pure policy core only: every provider, consent, input-gap and dispatch
+    // effect below is an in-process fixture; no desktop or OS API is used.
+    const registry = api.createComputerUseRegistry()
+    assert.equal(registry.provider, undefined)
+    const release = registry.register('fixture-only')
+    assert.throws(() => registry.register('second'), /already registered: fixture-only/)
+    release()
+    assert.equal(registry.provider, undefined)
+
+    const selector = { id: 'app-demo', name: 'Demo', attributes: { aumid: ['DEMO'] } }
+    const scope = { conversationId: 'c1' }
+    const store = new api.ConsentStore()
+    assert.deepEqual(store.authorize(selector, scope), { decision: 'ask' })
+    store.decide(selector, scope, 'allow', true)
+    assert.deepEqual(store.authorize(selector, scope), { decision: 'allow', source: 'saved' })
+    const consent = api.createConsentPort(store, async () => {
+      throw new Error('A saved decision must not prompt.')
+    })
+
+    const sent = []
+    const native = {
+      async getCapabilities() {
+        return {
+          platform: 'fixture',
+          methods: ['listApps', 'getApp', 'screenshot', 'windowSize', 'click'],
+          appLevelAccessibility: false,
+          systemInput: false,
+          keyboard: [],
+          browser: false,
+          coordinateSpace: 'screenshot-pixels',
+          sessionLocked: false,
+        }
+      },
+      async listApps() {
+        return [{ id: 'app-demo', name: 'Demo', identity: null, isRunning: true }]
+      },
+      async resolveApp() {
+        return selector
+      },
+      async selectApp(appId) {
+        assert.equal(appId, 'app-demo')
+        return 'fixture-handle'
+      },
+      async windowSize() {
+        return { width: 1000, height: 500 }
+      },
+      async screenshot() {
+        return { attachment: 'fixture', width: 500, height: 250 }
+      },
+      async dispatch(appHandle, windowId, call) {
+        sent.push({ appHandle, windowId, call })
+        return { dispatched: true }
+      },
+    }
+    const cua = api.createCua({ native, consent, session: scope })
+    assert.equal((await cua.getState()).browsers.length, 0)
+    const app = await cua.getApp('app-demo')
+    const window = app.getWindow('w1')
+    await assert.rejects(() => window.click({ x: 100, y: 50 }), (error) => error?.code === 'SCREENSHOT_REQUIRED')
+    await window.getScreenshot()
+    await window.click({ x: 100, y: 50 })
+    assert.deepEqual(sent, [
+      {
+        appHandle: 'fixture-handle',
+        windowId: 'w1',
+        call: {
+          method: 'click',
+          target: { x: 200, y: 100 },
+          button: 'left',
+          count: 1,
+          modifiers: [],
+          holdMs: 0,
+          useSystemInput: false,
+        },
+      },
+    ])
+
+    const gap = api.normalizeInputGap({ quietForMs: 100, maxWaitMs: 300 })
+    assert.deepEqual(
+      api.decideInputGap({ policy: gap, startedAt: 0, now: 50, activity: { keyboardAt: 20 } }),
+      { decision: 'wait', until: 120 },
+    )
+    assert.deepEqual(
+      api.decideInputGap({ policy: gap, startedAt: 0, now: 300, activity: { keyboardAt: 290 } }),
+      { decision: 'refuse', code: 'USER_ACTIVE' },
+    )
+    assert.deepEqual(
+      api.decideInputGap({ policy: gap, startedAt: 0, now: 300, activity: null }),
+      { decision: 'refuse', code: 'INPUT_GAP_TIMEOUT' },
+    )
+    assert.deepEqual(
+      api.resolveWindowPoint(
+        { window: { width: 1000, height: 500 }, observed: true },
+        { x: 500, y: 500, relative: true },
+      ),
+      { x: 500, y: 250 },
+    )
+    checks = {
+      providerRegistry: true,
+      consentSaved: true,
+      fixtureDispatches: sent.length,
+      coordinateMapping: true,
+      inputGap: true,
+      nativeProvider: false,
     }
     break
   }

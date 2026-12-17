@@ -1587,6 +1587,53 @@ export const publicTypeExamples = new Map([
     index.dispose()
   `,
   ],
+  [
+    'computer-use',
+    `
+    declare const native: api.NativeCuaPort
+    const store: api.ConsentStore = new api.ConsentStore({
+      onChange: (saved: readonly api.SavedDecision[]): void => { void saved },
+    })
+    const consent: api.CuaConsent = api.createConsentPort(store, async (): Promise<api.ConsentAnswer> => ({
+      decision: 'allow',
+      remember: false,
+    }))
+    const policy: api.CuaPolicy = { blockSystemInput: true, maxClickHoldMs: 250 }
+    const host: api.CuaHost = {
+      native,
+      consent,
+      session: { conversationId: 'c1' },
+      policy,
+      beforeInput: async ({ method, useSystemInput }): Promise<api.InputGateResult> => {
+        void [method, useSystemInput]
+        return 'proceed'
+      },
+      requestSystemInput: async (): Promise<api.SystemInputAnswer> => 'denied',
+    }
+    const cua: api.Cua = api.createCua(host)
+    const capabilities: Promise<api.CuaCapabilities> = cua.getCapabilities()
+    const registry: api.ComputerUseRegistry = api.createComputerUseRegistry()
+    const release: () => void = registry.register('fixture')
+    release()
+    const gap: api.InputGapSettings = api.normalizeInputGap({ quietForMs: 100 })
+    const decision: api.InputGapDecision = api.decideInputGap({
+      policy: gap,
+      startedAt: 0,
+      now: 1,
+      activity: null,
+    })
+    const point: api.WindowPoint = api.resolveWindowPoint(
+      { window: { width: 100, height: 50 }, observed: true },
+      { x: 500, y: 500, relative: true },
+    )
+    const modifiers: readonly api.Modifier[] = api.normalizeModifiers(['ctrl'], { pointer: false })
+    // @ts-expect-error maxClickHoldMs must be a non-negative integer, not a string.
+    const invalidPolicy: api.CuaPolicy = { maxClickHoldMs: '500' }
+    // @ts-expect-error Consent answers that allow or deny must carry a boolean remember choice.
+    const invalidAnswer: api.ConsentAnswer = { decision: 'allow', remember: 'yes' }
+    void [capabilities, decision, point, modifiers, invalidPolicy, invalidAnswer]
+  `,
+  ],
 ])
 
 export async function checkPackages(output) {

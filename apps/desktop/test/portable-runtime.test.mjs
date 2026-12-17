@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import {
   includeModuleFile,
   makePortable,
+  nodeLicense,
   portableCliEntry,
   portableManifest,
   stageNodeModule,
@@ -90,6 +91,29 @@ it('records a Neo portable receipt with no runtime entries, dependencies or gate
   expect(manifest.files.some((file) => file.path.startsWith('resources/gateway/'))).toBe(false)
   expect(manifest.runtimeBytes).toBe(0)
   expect(manifest.dependencies).toEqual([])
+})
+
+it('finds Node LICENSE beside node.exe or in the parent of the bundled bin directory', async () => {
+  const root = await mkdtemp(path.join(evidenceRoot, 'neo-node-license-'))
+  const flat = path.join(root, 'flat')
+  await mkdir(flat, { recursive: true })
+  await writeFile(path.join(flat, 'node.exe'), '')
+  await writeFile(path.join(flat, 'LICENSE'), 'flat license')
+  expect(await nodeLicense(path.join(flat, 'node.exe'))).toBe(path.join(flat, 'LICENSE'))
+
+  const bundled = path.join(root, 'node')
+  await mkdir(path.join(bundled, 'bin'), { recursive: true })
+  await writeFile(path.join(bundled, 'bin', 'node.exe'), '')
+  await writeFile(path.join(bundled, 'LICENSE'), 'bundled license')
+  expect(await nodeLicense(path.join(bundled, 'bin', 'node.exe'))).toBe(path.join(bundled, 'LICENSE'))
+
+  const missing = path.join(root, 'missing', 'node.exe')
+  await mkdir(path.dirname(missing), { recursive: true })
+  await writeFile(missing, '')
+  await expect(nodeLicense(missing)).rejects.toThrow('needs its LICENSE')
+  expect(await readFile(new URL('../scripts/portable.mjs', import.meta.url), 'utf8')).toContain(
+    "path.join(repo, 'packages/computer-use/LICENSE-DSH')",
+  )
 })
 
 it('stages installed optional dependencies beside their parent and skips only missing optional packages', async () => {

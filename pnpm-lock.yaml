@@ -19,6 +19,9 @@ importers:
       '@ih-neo/commit-log-journal':
         specifier: workspace:*
         version: link:packages/commit-log-journal
+      '@ih-neo/computer-use':
+        specifier: workspace:*
+        version: link:packages/computer-use
       '@ih-neo/contracts':
         specifier: workspace:*
         version: link:packages/contracts
@@ -401,6 +404,18 @@ importers:
         specifier: 3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
 
+  packages/computer-use:
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
   packages/contracts:
     devDependencies:
       '@types/node':
@@ -637,6 +652,9 @@ importers:
       '@ih-neo/compaction':
         specifier: workspace:*
         version: link:../compaction
+      '@ih-neo/computer-use':
+        specifier: workspace:*
+        version: link:../computer-use
       '@ih-neo/contracts':
         specifier: workspace:*
         version: link:../contracts

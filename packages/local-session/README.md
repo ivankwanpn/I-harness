@@ -123,3 +123,11 @@ try {
 ```
 
 每份執行各自註冊和釋放，重開不補送歷史。主機可在實際顯示或撤回問題與權限卡時，呼叫 `active.hooks.pending(type, visible)`。等待事件須另列入授權。回呼只會收到事件類型、適用時的修訂號及取消訊號，不能藉由回傳值決定核准。受信任的回呼與主機同程序執行，不應載入不明專案腳本。參見 [hooks 合約](../hooks/README.md)。
+
+## Computer Use 政策核心（實驗性，僅邊界）
+
+`local-session` 直接相依 `@ih-neo/computer-use`，並在公開入口靜態重新匯出它的核心符號：`createCua`、`createComputerUseRegistry`、`createConsentPort`、`ConsentStore`、`CuaError`、`NativeError`、`normalizeInputGap`、`decideInputGap`、`resolveWindowPoint`、`normalizeModifiers`、`assertMethod`、`disruptionLevel`、`systemInputAvailable` 與兩個方法清單常數。這些符號是 host 契約邊界；原始碼：[index.mjs](src/index.mjs)，套件說明：[computer-use README](../computer-use/README.md)。
+
+**這不是已啟用的桌面控制功能。** 匯入 `local-session` 不會註冊或啟動任何 computer-use 提供者，不會新增 CUA 工具、REPL、權限核准卡、設定頁或截圖管線，既有桌面與 CLI 會話行為不變。核心是 DSH 設計的衍生政策套件（著作權與授權見 [LICENSE-DSH](../computer-use/LICENSE-DSH)），不含原生 Windows／macOS 驅動。要使用其 API，呼叫者必須自行注入 `NativeCuaPort`（實作實際 OS 動作）、`CuaConsent`／核准 UI、`ConsentStore` 持久化、會話範圍與政策，以及 `beforeInput` 輸入閘門和 `requestSystemInput` 首次系統輸入同意。`beforeInput`／`requestSystemInput` 在核心 API 是選填，省略時不會有預設保護；快照、並行與其他已知限制見 [安全與已知限制](../computer-use/README.md#安全與已知限制必讀)。完整滑鼠、鍵盤、視窗操作與使用者可見的電腦使用自動化仍待原生提供者與主機接線。
+
+CLI 已提供一個誠實的狀態邊界：`ih-neo computer-use status [--json]`（[apps/cli/src/computer-use.mjs](../../apps/cli/src/computer-use.mjs)）透過本套件重新匯出的 `createComputerUseRegistry()` 檢查全新獨佔槽位，並呼叫 `normalizeInputGap()` 回報輸入間隔預設值；輸出明載 `experimental: true`、`nativeProvider: false`、`toolsEnabled: false`、`automationAvailable: false`。此命令不需要工作區、Gateway 或 runtime 環境，不註冊 provider、不執行任何 OS 動作。portable worker／CLI 的 esbuild 輸出已確認保留這兩個核心函式與 CLI 狀態程式碼，不再是只有 LICENSE 或被 tree-shake 的未用模組；仍沒有桌面自動化。驗收：`test/computer-use-public.test.mjs` 證明兩個公開邊界匯出同一組符號、匯入不註冊提供者，且建構 façade 必須有注入的 native 與 consent port；CLI 另見 [computer-use.test.mjs](../../apps/cli/test/computer-use.test.mjs)。

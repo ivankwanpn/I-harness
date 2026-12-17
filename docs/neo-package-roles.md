@@ -1,6 +1,6 @@
 # Neo 開發樹套件與用途
 
-`packages/` 下有 **81 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
+`packages/` 下有 **82 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
 
 ## 兩個應用程式（另計）
 
@@ -86,6 +86,16 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
 | [http-transport](../packages/http-transport/README.md) | [`createSystemFetch`](../packages/http-transport/src/index.ts) | 系統 HTTP(S) fetch：明確 proxy、環境 no_proxy、Windows 系統 proxy／PAC fail-closed、取消與可擁有 close；不處理憑證或模型協議。 | [已啟用](../packages/local-session/src/catalog-transport.mjs)。local-session、CLI 與桌面直接呼叫者改用 Neo 套件；Neo Chat、Responses、Messages 與 Gemini adapter 由 host 注入本套件 `systemFetch`；legacy `closeLegacyHttpTransport` 鉤子已移除，CLI／Desktop 關閉只呼叫 Neo `closeSystemFetch()`；舊 gateway 檔案保留但僅 dormant P6 cleanup。 | [proxy 選擇、Windows 解析、關閉與真實 loopback tunnel](../packages/http-transport/test/system-fetch.test.mjs) |
+
+## Computer Use 政策核心（1）
+
+**僅基礎套件，不是可用的桌面自動化。** 本候選版本只納入取回的 Node 政策核心，沒有原生 Windows／macOS 提供者、CUA 工具、REPL、權限核准 UI、設定頁或截圖管線；既有會話與工具行為不變。
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [computer-use](../packages/computer-use/README.md) | [`createCua`](../packages/computer-use/src/index.ts)、[`createComputerUseRegistry`](../packages/computer-use/src/index.ts)、[`ConsentStore`](../packages/computer-use/src/index.ts) | DSH computer-use 設計的衍生政策核心：單一提供者登錄、應用同意簿記、能力／政策檢查、quiet-interval 決策、座標解析與注入 port 的 façade；只做決策，無原生 OS 動作。DSH 著作權與 MIT 授權見 [LICENSE-DSH](../packages/computer-use/LICENSE-DSH)；取回來的目錄沒有另附獨立 `LICENSE`。 | [僅匯出邊界＋CLI 狀態命令](../packages/local-session/src/index.mjs)。`local-session` 靜態重新匯出核心，**不註冊提供者、不新增工具**；[CLI `computer-use status`](../apps/cli/src/computer-use.mjs) 呼叫 `createComputerUseRegistry()`／`normalizeInputGap()` 回報 `nativeProvider:false`、`toolsEnabled:false`、`automationAvailable:false`，不開工作區或 OS 動作；portable worker／CLI 的 esbuild 輸出已保留這兩個核心函式與狀態程式碼，但沒有桌面自動化。host 仍須自行注入 `NativeCuaPort`、`CuaConsent`／核准 UI、`ConsentStore` 持久化、政策與輸入閘門；原生提供者、CUA 工具／REPL／UI 與使用者可見自動化仍待後續。 | [façade](../packages/computer-use/test/facade.test.mjs)、[consent](../packages/computer-use/test/consent.test.mjs)、[入口與授權](../packages/computer-use/test/entrypoints.test.mjs)、[主機邊界](../packages/local-session/test/computer-use-public.test.mjs)、[CLI 狀態](../apps/cli/test/computer-use.test.mjs) |
+
+核心的 `beforeInput` 與 `requestSystemInput` 是選填，省略時預設放行；AX 快照只追蹤 app handle 層級的元素 ID；並行 `toggleMouse`／首次系統輸入沒有序列化；只有 `sessionLocked: true` 會被拒絕。這些已確認限制與其餘主機責任見 [安全與已知限制](../packages/computer-use/README.md#安全與已知限制必讀)。
 
 ## 圖片驗證（1）
 
