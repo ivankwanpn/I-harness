@@ -20,6 +20,7 @@ const readOnly = [
   'compaction',
   'hooks',
   'http-transport',
+  'image-validation',
   'mcp-authorization',
   'media',
   'model-catalog',
@@ -458,6 +459,35 @@ switch (name) {
       await transport.close()
       await api.closeSystemFetch()
     }
+    break
+  }
+  case 'image-validation': {
+    const validInput = { mediaType: 'image/png', dataBase64: pngBase64 }
+    const info = await api.validateImage(validInput, { signal })
+    assert.deepEqual(info, { width: 1, height: 1, frames: 1 })
+    const cached = await api.validateImage(validInput, { signal })
+    assert.deepEqual(cached, info)
+    assert.notEqual(cached, info)
+
+    // Structural refusal happens before any decoder child starts.
+    const wrongType = await api
+      .validateImage({ mediaType: 'image/jpeg', dataBase64: pngBase64 })
+      .then(() => null, (error) => error)
+    assert(wrongType instanceof api.InvalidImageError)
+    assert.equal(wrongType.name, 'InvalidImageError')
+    assert.equal(wrongType.message, 'Invalid image: bytes do not match declared media type')
+
+    // Decoder refusal: JPEG magic with a truncated body reaches the native child and fails there.
+    const brokenJpeg = Buffer.from('/9j/4AAQSkZJRgABAQ', 'base64').toString('base64')
+    const decodeFailure = await api
+      .validateImage({ mediaType: 'image/jpeg', dataBase64: brokenJpeg })
+      .then(() => null, (error) => error)
+    assert(decodeFailure instanceof api.InvalidImageError)
+    assert.equal(decodeFailure.name, 'InvalidImageError')
+    assert.equal(decodeFailure.message, 'Invalid image: image cannot be fully decoded or exceeds dimension/frame limits')
+
+    // Both children have settled; no decoder process or timer keeps this consumer alive.
+    checks = { info, cachedCopy: true, structuralRefusal: true, decoderRefusal: true }
     break
   }
   case 'mcp-authorization': {

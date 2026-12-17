@@ -80,9 +80,9 @@ pnpm local:installer --app-dir .tmp/desktop --out-dir .tmp/release
 
 ## 建置輸入 · Build inputs
 
-[Gateway 建置器](../scripts/gateway/build.mjs)從[主機列出的公開入口](../packages/local-session/src/runtime-modules.mjs)找出需要的元件。v0.2.0 使用 13 個直接入口，連同相依項目共 27 個 IH 元件；目前分支已由 Neo `@ih-neo/http-transport` 取代直接 http-transport 呼叫，legacy debt 降至 12（舊協議 adapter 的 transitive 傳輸仍待 P5 移除）。它們和桌面仍使用的呈現元件位於 `baseline/packages`。Gateway 自己的[鎖定檔](../scripts/gateway/pnpm-lock.yaml)固定第三方套件及 Chokidar 修補，保留需要不同版本的巢狀依賴。建置無須安裝舊版。
+[Gateway 建置器](../scripts/gateway/build.mjs)從[主機列出的公開入口](../packages/local-session/src/runtime-modules.mjs)找出需要的元件。v0.2.0 使用 13 個直接入口，連同相依項目共 27 個 IH 元件；目前分支已由 Neo `@ih-neo/http-transport` 與 `@ih-neo/image-validation` 取代直接 http-transport 與 image-validation 呼叫，legacy debt 降至 11（舊協議 adapter 經舊 llm-seam 的 transitive 傳輸與解碼器仍待 P5 移除）。它們和桌面仍使用的呈現元件位於 `baseline/packages`。Gateway 自己的[鎖定檔](../scripts/gateway/pnpm-lock.yaml)固定第三方套件及 Chokidar 修補，保留需要不同版本的巢狀依賴。建置無須安裝舊版。
 
-The [gateway builder](../scripts/gateway/build.mjs) followed 13 public entries to 27 IH components in `baseline/packages` for v0.2.0. On this branch Neo's `@ih-neo/http-transport` has replaced direct http-transport calls, leaving 12 registered legacy entries; the old protocol adapters' transitive transport remains until P5. That directory also contains retained desktop presentation code and attribution. A separate [lockfile](../scripts/gateway/pnpm-lock.yaml) pins the gateway's dependencies and the Chokidar patch. No earlier I-Harness installation is required.
+The [gateway builder](../scripts/gateway/build.mjs) followed 13 public entries to 27 IH components in `baseline/packages` for v0.2.0. On this branch Neo's `@ih-neo/http-transport` and `@ih-neo/image-validation` have replaced direct http-transport and image-validation calls, leaving 11 registered legacy entries; the old protocol adapters' transitive transport and decoder through legacy `llm-seam` remain until P5. That directory also contains retained desktop presentation code and attribution. A separate [lockfile](../scripts/gateway/pnpm-lock.yaml) pins the gateway's dependencies and the Chokidar patch. No earlier I-Harness installation is required.
 
 公開樹只含上述所需的保留來源。過往開發文件裡的完整舊版盤點以當時的快照為準。舊版的測試和研究存檔保留在既有版本歷史。新測試使用自己建立的資料，另以[正規化模組摘要](../test/test-independence.test.mjs)檢查重複。
 

@@ -24,7 +24,8 @@ async function run(command, args, cwd, env) {
   return stdout
 }
 const filename = (pkg) => pkg.name.replace(/^@/, '').replace('/', '-') + '-' + pkg.version + '.tgz'
-async function installedDependency(dir, name) {
+const MISSING_DEPENDENCY_CODES = new Set(['ENOENT', 'ENOTDIR', 'MODULE_NOT_FOUND'])
+export async function installedDependency(dir, name) {
   const lookup = createRequire(path.join(dir, 'package.json')).resolve.paths(name) ?? []
   for (const base of lookup) {
     try {
@@ -35,7 +36,21 @@ async function installedDependency(dir, name) {
       if (cause.code !== 'ENOENT' && cause.code !== 'ENOTDIR') throw cause
     }
   }
-  throw Error('Cannot locate installed dependency ' + name + ' from ' + dir)
+  throw Object.assign(Error('Cannot locate installed dependency ' + name + ' from ' + dir), { code: 'ENOENT' })
+}
+/** Only a genuinely absent optional dependency is skipped; other resolver failures stay visible. */
+export async function resolveInstalledDependency(parent, name, optional = false) {
+  try {
+    return await installedDependency(parent.folder, name)
+  } catch (cause) {
+    if (optional && MISSING_DEPENDENCY_CODES.has(cause?.code)) return undefined
+    const detail =
+      cause instanceof Error ? `${cause.message}${cause.code ? ` (${cause.code})` : ''}` : String(cause)
+    throw new Error(
+      `Cannot inspect ${optional ? 'optional ' : ''}dependency ${name} of ${parent.pkg?.name ?? 'unknown package'} (${parent.folder}): ${detail}`,
+      { cause },
+    )
+  }
 }
 
 function consumerOverride(node, seen = new Set()) {
@@ -889,6 +904,21 @@ const publicTypeExamples = new Map([
   `,
   ],
   [
+    'image-validation',
+    `
+    const input: api.ImageInput = { mediaType: 'image/png', dataBase64: 'AA==' }
+    const options: api.ValidateImageOptions = { signal: new AbortController().signal }
+    const pending: Promise<api.ImageInfo> = api.validateImage(input, options)
+    const info: api.ImageInfo = await pending
+    const [width, height, frames]: [number, number, number] = [info.width, info.height, info.frames]
+    const failure: api.InvalidImageError = new api.InvalidImageError('example')
+    const message: string = failure.message
+    // @ts-expect-error Only PNG, JPEG, GIF and WebP are supported media types.
+    const unsupported: api.ImageMediaType = 'image/svg+xml'
+    void [width, height, frames, message, unsupported]
+  `,
+  ],
+  [
     'history-context',
     `
     declare const scope: api.RecordedOutputScope
@@ -946,10 +976,14 @@ export async function checkPackages(output) {
   const installed = new Map()
   const packed = new Set()
   for (const parent of pending) {
-    for (const name of Object.keys(parent.pkg.dependencies ?? {})) {
+    const optional = new Set(Object.keys(parent.pkg.optionalDependencies ?? {}))
+    const requested = new Set([...Object.keys(parent.pkg.dependencies ?? {}), ...optional])
+    for (const name of requested) {
       let child = local.get(name)
       if (!child) {
-        const resolved = await installedDependency(parent.folder, name)
+        // Optional dependencies are platform-specific; pack only those installed for this host.
+        const resolved = await resolveInstalledDependency(parent, name, optional.has(name))
+        if (!resolved) continue
         child = installed.get(resolved.folder)
         if (!child) {
           const archive = filename(resolved.pkg)

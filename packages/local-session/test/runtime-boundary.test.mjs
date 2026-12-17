@@ -21,10 +21,12 @@ it('loads only selected Gateway entries and reports a missing dependency even wh
   }
   await moduleAt(runtime, 'session-commit-log', 'export const COMMIT_LOG_GENERATION=15')
   await moduleAt(runtime, 'unused-feature', 'export const description="available in the source distribution"')
-  await moduleAt(base, 'image-validation', 'export const description="from a different distribution"')
+  await moduleAt(base, 'settings', 'export const description="from a different distribution"')
+  await moduleAt(base, 'image-validation', 'export const description="retired legacy validator"')
   const ws = await localWorkspace(workspace, { runtime, home: path.join(base, 'state') })
   expect((await ws.load('session-commit-log')).COMMIT_LOG_GENERATION).toBe(15)
-  await expect(ws.load('image-validation')).rejects.toMatchObject({ code: 'RUNTIME_UNAVAILABLE' })
+  await expect(ws.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_UNAVAILABLE' })
+  await expect(ws.load('image-validation')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   await expect(ws.load('unused-feature')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
 })
 import { tmpdir } from 'node:os'

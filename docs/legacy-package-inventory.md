@@ -1,6 +1,6 @@
 # 舊 IH 與 Neo 的套件對照
 
-以 [v0.1.18 原始碼](https://github.com/ivankwanpn/I-harness/tree/e74619234fefd1af48e5943031042e8ce304f245/packages) 的 **81 個舊套件**逐項比對 [Neo 的 67 個獨立套件](neo-package-roles.md)。桌面與 CLI 另列為應用。下表按舊套件的主要職責計數，一個舊套件可能由多個新套件共同承接。
+以 [v0.1.18 原始碼](https://github.com/ivankwanpn/I-harness/tree/e74619234fefd1af48e5943031042e8ce304f245/packages) 的 **81 個舊套件**逐項比對 [Neo 的 68 個獨立套件](neo-package-roles.md)。桌面與 CLI 另列為應用。下表按舊套件的主要職責計數，一個舊套件可能由多個新套件共同承接。
 
 | 對照狀態 | 數量 | 判定方式 |
 |---|---:|---|
@@ -37,7 +37,7 @@
 | [`credentials`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/credentials/src/index.ts) | [`packages/local-session/src/catalog-transport.mjs`](../packages/local-session/src/catalog-transport.mjs) | 模型目錄透過公開的 credentials 入口解析已選連線。顯示的目錄資料不包含連線憑證。 |
 | [`fs-lock`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/fs-lock/src/index.ts) | [`packages/local-session/src/provider-settings.mjs`](../packages/local-session/src/provider-settings.mjs) | 連線異動在同一設定目錄使用公開 OS 鎖，先核對連線 ID 歸屬及憑證檔世代，再透過既有檔案服務寫入。持久化日誌仍使用其各自的鎖。 |
 | [`http-transport`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/http-transport/src/index.ts) | [`packages/http-transport`](../packages/http-transport/README.md) | Neo 已自有 `@ih-neo/http-transport`，直接呼叫者全改用新套件；舊 gateway 協議 adapter 內部暫仍用其 transitive singleton，只在 host 關閉點清理，至 P5 移除。 |
-| [`image-validation`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/image-validation/src/index.ts) | [`packages/local-session/src/images.mjs`](../packages/local-session/src/images.mjs) | 圖片驗證沿用舊 image-validation 元件。 |
+| [`image-validation`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/image-validation/src/index.ts) | [`packages/image-validation`](../packages/image-validation/README.md) | Neo 已自有 `@ih-neo/image-validation`，local-session 的 `images.mjs` 直接改用新套件；舊 gateway 協議 adapter 經舊 llm-seam 內部仍暫用 transitive 舊解碼器，至 P5 移除。 |
 | [`llm-anthropic`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/llm-anthropic/src/index.ts) | [`packages/local-session/src/runtime-modules.mjs`](../packages/local-session/src/runtime-modules.mjs) | Anthropic Messages 的 wire 實作沿用舊公開工廠。 |
 | [`llm-bedrock`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/llm-bedrock/src/index.ts) | [`packages/local-session/src/runtime-modules.mjs`](../packages/local-session/src/runtime-modules.mjs) | Bedrock ConverseStream 的 wire 實作沿用舊公開工廠。 |
 | [`llm-gemini`](https://github.com/ivankwanpn/I-harness/blob/e74619234fefd1af48e5943031042e8ce304f245/packages/llm-gemini/src/index.ts) | [`packages/local-session/src/model.mjs`](../packages/local-session/src/model.mjs) | 一般 Gemini API 的 wire 實作沿用舊公開工廠，Neo 在自身轉接層處理呼叫身分。沒有 Google 訂閱接入。 |

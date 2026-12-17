@@ -26,6 +26,7 @@
     "@ih-neo/git-workspace": "workspace:*",
     "@ih-neo/commit-log-journal": "workspace:*",
     "@ih-neo/ih-text-model": "workspace:*",
+    "@ih-neo/image-validation": "workspace:*",
     "@ih-neo/http-transport": "workspace:*",
     "@ih-neo/workspace-tools": "workspace:*",
     "@types/node": "24.13.3",

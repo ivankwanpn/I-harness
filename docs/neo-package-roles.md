@@ -1,6 +1,6 @@
 # Neo 開發樹套件與用途
 
-`packages/` 下有 **67 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
+`packages/` 下有 **68 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
 
 ## 兩個應用程式（另計）
 
@@ -78,6 +78,12 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
 | [http-transport](../packages/http-transport/README.md) | [`createSystemFetch`](../packages/http-transport/src/index.ts) | 系統 HTTP(S) fetch：明確 proxy、環境 no_proxy、Windows 系統 proxy／PAC fail-closed、取消與可擁有 close；不處理憑證或模型協議。 | [已啟用](../packages/local-session/src/catalog-transport.mjs)。local-session、CLI 與桌面直接呼叫者改用 Neo 套件；舊協議 adapter 的過渡 legacy singleton 由 host 同一關閉點清理，至 P5 移除。 | [proxy 選擇、Windows 解析、關閉與真實 loopback tunnel](../packages/http-transport/test/system-fetch.test.mjs) |
+
+## 圖片驗證（1）
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [image-validation](../packages/image-validation/README.md) | [`validateImage`](../packages/image-validation/src/index.ts) | 驗證 canonical base64 的 PNG、JPEG、GIF、WebP 位元組：先核對容器完整性，再於用完即丟的解碼子程序中以 sharp 完整解碼；回傳寬高與影格數，區分無效圖片與基礎設施錯誤。 | [已啟用](../packages/local-session/src/images.mjs)。local-session 直接靜態匯入 Neo 套件，圖片驗證不再經 legacy runtime 載入；舊協議 adapter 經舊 llm-seam 的 transitive 舊解碼器至 P5 移除。 | [結構拒絕與真實解碼](../packages/image-validation/test/decode.test.mjs)、[取消、逾時、並行與快取](../packages/image-validation/test/runtime.test.mjs) |
 
 ## 執行與隔離（13）
 

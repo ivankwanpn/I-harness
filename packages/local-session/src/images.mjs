@@ -4,6 +4,7 @@ import { open, mkdir, readdir, realpath, rename, unlink } from 'node:fs/promises
 import path from 'node:path'
 import { imageLimits, inputImages, replayTextHistory } from '@ih-neo/core'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
+import { InvalidImageError, validateImage } from '@ih-neo/image-validation'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const failure = (code, message, cause) =>
@@ -12,9 +13,10 @@ const invalid = () => failure('INVALID_IMAGE_ATTACHMENT', '請選擇有效的 PN
 const missing = () => failure('IMAGE_ATTACHMENT_MISSING', '這張圖片的原始檔案已無法讀取。')
 const changed = () => failure('IMAGE_ATTACHMENT_CHANGED', '圖片位元組與送出時的收據不符。')
 
+// `load` stays in the signature for existing workspace callers; image bytes are
+// validated by the Neo-owned package and no longer use the legacy runtime.
 export async function inspectInputImages(load, payloads, signal) {
   if (!Array.isArray(payloads) || !payloads.length || payloads.length > imageLimits.count) throw invalid()
-  const { validateImage, InvalidImageError } = await load('image-validation')
   let total = 0
   const checked = []
   for (const item of payloads) {

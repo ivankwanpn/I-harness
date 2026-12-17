@@ -1,0 +1,32 @@
+{
+  "name": "@ih-neo/image-validation",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Validate base64 image bytes for PNG, JPEG, GIF and WebP in a disposable native decoder process.",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": { ".": "./src/index.ts" },
+  "files": ["dist"],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-worker.mjs",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "dependencies": {
+    "sharp": "0.35.5"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}
