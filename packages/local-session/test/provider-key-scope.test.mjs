@@ -5,6 +5,34 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { localWorkspace, modelDirectory, withResource } from '@ih-neo/local-session'
 import { providerSettings } from '../src/provider-settings.mjs'
 
+const lockHook = vi.hoisted(() => ({ afterRelease: undefined, active: false }))
+vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    async acquireSessionLock(options) {
+      const lease = await actual.acquireSessionLock(options)
+      const afterRelease = lockHook.afterRelease
+      if (!afterRelease || lockHook.active) return lease
+      return {
+        get held() {
+          return lease.held
+        },
+        async release() {
+          await lease.release()
+          if (lockHook.active) return
+          lockHook.active = true
+          try {
+            await afterRelease()
+          } finally {
+            lockHook.active = false
+          }
+        },
+      }
+    },
+  }
+})
+
 const runtime = process.env.IH_AUDIT_GATEWAY
 const it = test.skipIf(!runtime)
 const model = 'fixture-shared-model'
@@ -87,23 +115,27 @@ async function fixture() {
     })
   }
   function withHooks({ afterRelease, ...methods }) {
-    return providerSettings(async (name) => {
+    const client = providerSettings(async (name) => {
       if (name === 'provider-runtime/file')
         return { createFileProviderRuntime: () => ({ ...file, ...methods }) }
-      if (name !== 'fs-lock' || !afterRelease) return ws.load(name)
-      const locks = await ws.load(name)
-      return {
-        ...locks,
-        async acquireSessionLock(options) {
-          const lease = await locks.acquireSessionLock(options)
-          return {
-            async release() {
-              await lease.release()
-              await afterRelease()
-            },
+      return ws.load(name)
+    })
+    if (!afterRelease) return client
+    return new Proxy(client, {
+      get(target, property, receiver) {
+        const value = Reflect.get(target, property, receiver)
+        if (typeof value !== 'function') return value
+        return async (...args) => {
+          lockHook.afterRelease = afterRelease
+          lockHook.active = false
+          try {
+            return await value.apply(target, args)
+          } finally {
+            lockHook.afterRelease = undefined
+            lockHook.active = false
           }
-        },
-      }
+        }
+      },
     })
   }
   return {

@@ -27,6 +27,14 @@ import { copyRuntime } from './portable-runtime.mjs'
 // Prefer the SDK's ESM entry when bundling for the Node ESM worker. Keep
 // the CLI and worker on the same resolution order, including lazy modules.
 export const workerMainFields = ['module', 'main']
+export const workerExternalModules = Object.freeze([
+  'node-pty',
+  '@primno/dpapi',
+  '@ih-neo/typescript-check',
+  'yaml',
+  'vscode-languageserver-protocol',
+  'koffi',
+])
 
 const exec = promisify(execFile),
   app = fileURLToPath(new URL('../', import.meta.url)),
@@ -172,6 +180,36 @@ console.log(JSON.stringify({version:process.versions.node,platform:process.platf
   return JSON.parse(stdout.trim())
 }
 
+/** Load the staged koffi native binding from the same application/src context as the bundled workers. */
+export async function verifyStagedLock(node, application) {
+  const source = `import {createRequire} from 'node:module';import path from 'node:path';
+const require = createRequire(path.join(process.cwd(), 'worker.mjs'));
+const koffi = require('koffi');
+if (typeof koffi?.load !== 'function' || typeof koffi?.alloc !== 'function') throw Error('Staged koffi FFI is unavailable');
+const nativePackage = require.resolve('@koromix/koffi-win32-x64');
+console.log(JSON.stringify({version:koffi.version ?? null,nativePackage}));`
+  const { stdout } = await exec(
+    node,
+    ['--no-experimental-sqlite', '--input-type=module', '-e', source],
+    {
+      cwd: path.join(application, 'src'),
+      env: { SystemRoot: process.env.SystemRoot, PATH: path.dirname(node) },
+      windowsHide: true,
+      timeout: 30000,
+      maxBuffer: 256 * 1024,
+    },
+  )
+  const info = JSON.parse(stdout.trim())
+  if (
+    typeof info.version !== 'string' ||
+    !info.nativePackage ||
+    !inside(path.join(application, 'node_modules'), info.nativePackage)
+  ) {
+    throw Error('The staged koffi native package is missing or outside application/node_modules.')
+  }
+  return info
+}
+
 export function includeModuleFile(name, relative) {
   const parts = relative.split(path.sep)
   // pnpm's local launchers embed absolute paths. The compiler ships its own bin/ and lib/.
@@ -181,7 +219,13 @@ export function includeModuleFile(name, relative) {
 }
 
 /** Keep Node's original exports and dependency resolution for CommonJS protocol libraries. */
-async function stageNodeModule(fromDirectory, name, modules, ancestry = new Set()) {
+export async function stageNodeModule(
+  fromDirectory,
+  name,
+  modules,
+  ancestry = new Set(),
+  optional = false,
+) {
   const from = createRequire(path.join(fromDirectory, 'package.json'))
   let source
   for (const parent of from.resolve.paths(name) ?? []) {
@@ -191,7 +235,10 @@ async function stageNodeModule(fromDirectory, name, modules, ancestry = new Set(
       break
     }
   }
-  if (!source) throw Error('Cannot resolve required portable module ' + name)
+  if (!source) {
+    if (optional) return
+    throw Error('Cannot resolve required portable module ' + name)
+  }
   if (ancestry.has(source)) return
   const dest = path.join(modules, ...name.split('/'))
   await mkdir(path.dirname(dest), { recursive: true })
@@ -206,8 +253,16 @@ async function stageNodeModule(fromDirectory, name, modules, ancestry = new Set(
     },
   })
   const manifest = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'))
-  for (const dep of Object.keys(manifest.dependencies ?? {}))
+  const optionalDependencies = manifest.optionalDependencies ?? {}
+  for (const dep of Object.keys(manifest.dependencies ?? {})) {
+    if (Object.hasOwn(optionalDependencies, dep)) continue
     await stageNodeModule(source, dep, path.join(dest, 'node_modules'), new Set(ancestry).add(source))
+  }
+  // Installed platform packages (for example koffi's @koromix binary) live
+  // beside the parent in the dependency's resolution layout. Missing optional
+  // variants are expected on other platforms; every other failure propagates.
+  for (const dep of Object.keys(optionalDependencies))
+    await stageNodeModule(source, dep, modules, new Set(ancestry).add(source), true)
 }
 
 // The compiler worker loads sibling modules and TypeScript's declaration files by relative path.
@@ -347,6 +402,12 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
       'vscode-languageserver-protocol',
       path.join(application, 'node_modules'),
     )
+    // koffi loads its platform native package from beside its own package directory.
+    await stageNodeModule(
+      path.join(repo, 'packages/fs-lock'),
+      'koffi',
+      path.join(application, 'node_modules'),
+    )
     const workerBuild = await build({
       absWorkingDir: repo,
       entryPoints: {
@@ -361,13 +422,7 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
       outExtension: { '.js': '.mjs' },
       chunkNames: 'shared-[hash]',
       mainFields: workerMainFields,
-      external: [
-        'node-pty',
-        '@primno/dpapi',
-        '@ih-neo/typescript-check',
-        'yaml',
-        'vscode-languageserver-protocol',
-      ],
+      external: [...workerExternalModules],
       format: 'esm',
       platform: 'node',
       target: 'node24',
@@ -430,6 +485,7 @@ export async function makePortable({ out, runtime, node = process.execPath }) {
     await copyFile(path.join(path.dirname(executable), 'LICENSE'), path.join(bin, 'LICENSE'))
     const dependencies = await copyRuntime(gateway, path.join(resources, 'gateway'))
     const nodeInfo = await verifyEntries(path.join(bin, 'node.exe'), resources)
+    await verifyStagedLock(path.join(bin, 'node.exe'), application)
     const vaultHelper = path.join(src, 'dpapi-worker.mjs')
     await copyFile(path.join(repo, 'packages/cache-checkpoints/src/dpapi-worker.mjs'), vaultHelper)
     await exec(path.join(bin, 'node.exe'), [vaultHelper, '--self-check'], {

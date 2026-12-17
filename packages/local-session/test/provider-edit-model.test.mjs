@@ -4,6 +4,18 @@ import path from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { localWorkspace, modelDirectory, openLocalSettings, withResource } from '@ih-neo/local-session'
 
+const lockOverride = vi.hoisted(() => ({ acquireSessionLock: undefined }))
+vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    acquireSessionLock(options) {
+      const override = lockOverride.acquireSessionLock
+      return override ? override(options) : actual.acquireSessionLock(options)
+    },
+  }
+})
+
 const runtime = process.env.IH_AUDIT_GATEWAY
 const it = test.skipIf(!runtime)
 const id = 'model-edit'
@@ -270,7 +282,30 @@ it('keeps subscriptions and ambiguous saved rows read-only and omits their field
   expect(await files()).toEqual(before)
 })
 
-function intercept({ load, home }, service, wrap) {
+async function intercept({ load, home }, service, wrap) {
+  if (service === 'fs-lock') {
+    const locks = await vi.importActual('@ih-neo/fs-lock')
+    const wrapped = { ...locks, ...wrap(locks) }
+    const client = await openLocalSettings({ home, runtime })
+    const settings = new Proxy(client.providerSettings, {
+      get(target, key, receiver) {
+        const method = Reflect.get(target, key, receiver)
+        if (typeof method !== 'function') return method
+        return (...args) => {
+          lockOverride.acquireSessionLock = wrapped.acquireSessionLock
+          try {
+            return Promise.resolve(method.apply(target, args)).finally(() => {
+              lockOverride.acquireSessionLock = undefined
+            })
+          } catch (error) {
+            lockOverride.acquireSessionLock = undefined
+            throw error
+          }
+        }
+      },
+    })
+    return { ...client, providerSettings: settings }
+  }
   return openLocalSettings({
     home,
     runtime: {
@@ -331,7 +366,7 @@ it('holds both file leases through commit and lets a waiting gateway writer keep
   const f = await fixture()
   const { createFileProviderRuntime } = await f.load('provider-runtime/file')
   const writer = createFileProviderRuntime(f.paths)
-  const locks = await f.load('fs-lock')
+  const locks = await vi.importActual('@ih-neo/fs-lock')
   const current = row(await f.api.list())
   const expected = f.store.get()
   const revision = f.store.getSectionRevision('llm')

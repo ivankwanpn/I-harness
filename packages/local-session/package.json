@@ -44,6 +44,7 @@
     "@ih-neo/git-workspace": "workspace:*",
     "@ih-neo/history-context": "workspace:*",
     "@ih-neo/http-transport": "workspace:*",
+    "@ih-neo/fs-lock": "workspace:*",
     "@ih-neo/ih-text-model": "workspace:*",
     "@ih-neo/image-validation": "workspace:*",
     "@ih-neo/language-service": "workspace:*",

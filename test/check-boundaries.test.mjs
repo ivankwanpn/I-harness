@@ -93,19 +93,19 @@ it('keeps the preserved source outside the guard and makes a violation fail the 
   expect(run.stderr).toContain('packages/core/src/index.ts:1')
 })
 
-it('reports the current repository as zero violations with 11 registered legacy runtime debts', () => {
+it('reports the current repository as zero violations with 10 registered legacy runtime debts', () => {
   const result = checkBoundaries(repoRoot)
   expect(result.issues).toEqual([])
-  expect(result.legacyDebt).toBe(11)
-  expect(result.packages).toBe(70)
+  expect(result.legacyDebt).toBe(10)
+  expect(result.packages).toBe(71)
 }, 30000)
 
 it('derives runtimeEntries and protocolAdapters from the shared legacy debt registry', async () => {
   const registry = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'packages/local-session/src/legacy-runtime-debt.json'), 'utf8'),
   )
-  expect(registry.entries).toHaveLength(11)
-  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(11)
+  expect(registry.entries).toHaveLength(10)
+  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(10)
   for (const entry of registry.entries) {
     expect(entry.owner).toMatch(/^@ih-neo\//)
     expect(entry.reason.length).toBeGreaterThan(0)
@@ -116,7 +116,6 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   expect(runtimeEntries).toEqual(registry.entries.map(entry => entry.id))
   expect(runtimeEntries).toEqual([
     'session-commit-log',
-    'fs-lock',
     'settings',
     'credentials',
     'coding-plans',
@@ -232,8 +231,8 @@ it('rejects a fake protocol adapter entry added to the legacy registry', () => {
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(12)
-  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 11 to 12'))
+  expect(result.legacyDebt).toBe(11)
+  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 10 to 11'))
 })
 
 it('allows registered legacy runtime debt to decrease without new violations', () => {
@@ -259,7 +258,7 @@ it('allows registered legacy runtime debt to decrease without new violations', (
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(10)
+  expect(result.legacyDebt).toBe(9)
   expect(result.issues).toEqual([])
 })
 

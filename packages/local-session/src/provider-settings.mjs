@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { acquireSessionLock, SessionLockConflictError } from '@ih-neo/fs-lock'
 import { profileRuntime } from './model.mjs'
 import { localFailure, withResource } from './resource.mjs'
 import { providerCatalog, persistable } from './catalog-transport.mjs'
@@ -226,9 +227,9 @@ async function editModel(row, { model, fields }, { store, mutateSection, default
     throw error
   }
 }
-async function acquireProviderLock(locks, lockPath) {
+async function acquireProviderLock(lockPath) {
   try {
-    const lease = await locks.acquireSessionLock({ lockPath, deadlineMs: 10000 })
+    const lease = await acquireSessionLock({ lockPath, deadlineMs: 10000 })
     return {
       async close() {
         try {
@@ -239,14 +240,14 @@ async function acquireProviderLock(locks, lockPath) {
       },
     }
   } catch (e) {
-    if (e instanceof locks.SessionLockConflictError)
+    if (e instanceof SessionLockConflictError)
       fail('PROVIDER_BUSY', '另一個視窗正在更新連線，請稍後再試。')
     throw e
   }
 }
 // The settings package documents .provider.lock for read-dependent writes.
 // Match provider-runtime/file's canonical ordering, including shared credentials.
-async function withProviderFiles(locks, settingsPath, task) {
+async function withProviderFiles(settingsPath, task) {
   const files = [settingsPath, path.join(path.dirname(settingsPath), 'credentials.json')]
   const paths = files.map((file) => {
     const absolute = path.resolve(file)
@@ -255,7 +256,7 @@ async function withProviderFiles(locks, settingsPath, task) {
   const ordered = [...new Set(paths)].sort()
   async function run(index) {
     if (index === ordered.length) return task()
-    const lease = await acquireProviderLock(locks, ordered[index] + '.provider.lock')
+    const lease = await acquireProviderLock(ordered[index] + '.provider.lock')
     return withResource(lease, () => run(index + 1))
   }
   return run(0)
@@ -313,7 +314,7 @@ export function providerSettings(load) {
       rows: rows.map((row) => attachSettings(row, llm, editable, conflict(row.id))),
     }
   }
-  async function changeSavedProvider(r, p, settingsPath, locks) {
+  async function changeSavedProvider(r, p, settingsPath) {
     const { SettingsStore, mutateSection } = await load('settings')
     const store = SettingsStore && new SettingsStore({ path: settingsPath })
     const removing = p.action === 'remove'
@@ -326,7 +327,7 @@ export function providerSettings(load) {
     const { stamp: before } = await store.loadObserved()
     const rows = await r.directory()
     const listed = rows.find((row) => row.id === p.id)
-    return withProviderFiles(locks, settingsPath, async () => {
+    return withProviderFiles(settingsPath, async () => {
       load.signal?.throwIfAborted()
       const { stamp: current } = await store.loadObserved()
       if (
@@ -423,9 +424,7 @@ export function providerSettings(load) {
     // Every Neo window using the same credentials directory shares this outer
     // lease. The runtime retains its own per-call locks on the two files.
     const settingsPath = (await load('settings')).resolveSettingsPath()
-    const locks = await load('fs-lock')
     const lease = await acquireProviderLock(
-      locks,
       path.join(path.dirname(settingsPath), '.neo-provider-changes.lock'),
     )
     let cleanup,
@@ -455,7 +454,7 @@ export function providerSettings(load) {
         load.signal?.throwIfAborted()
         const r = await profileRuntime(load, settingsPath)
         if (p.action === 'edit-model' || p.action === 'remove')
-          await changeSavedProvider(r, p, settingsPath, locks)
+          await changeSavedProvider(r, p, settingsPath)
         else await apply(r, p, settingsPath, writeKey)
         return projectDirectory(r, settingsPath)
       })

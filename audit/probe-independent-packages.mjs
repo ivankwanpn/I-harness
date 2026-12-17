@@ -904,6 +904,26 @@ const publicTypeExamples = new Map([
   `,
   ],
   [
+    'fs-lock',
+    `
+    const options: api.AcquireOptions = { lockPath: '/tmp/example.lock', mode: 'exclusive', deadlineMs: 100 }
+    const pending: Promise<api.SessionLock> = api.acquireSessionLock(options)
+    const lease: api.SessionLock = await pending
+    const held: boolean = lease.held
+    await lease.release()
+    const lockPath: string = api.lockPathFor('/tmp/store', 'session')
+    const retirement: api.LeaseRetirement = new api.LeaseRetirement(lease)
+    const failed: boolean = retirement.failed
+    const failure: unknown = retirement.error
+    retirement.assertSettled()
+    const conflict: api.SessionLockConflictError = new api.SessionLockConflictError('example')
+    const unsupported: api.SessionLockUnsupportedError = new api.SessionLockUnsupportedError('example')
+    // @ts-expect-error Only shared and exclusive lock modes are valid.
+    const invalid: api.AcquireOptions = { lockPath: '/tmp/example.lock', mode: 'write' }
+    void [held, lockPath, failed, failure, conflict.message, unsupported.message, invalid]
+  `,
+  ],
+  [
     'image-validation',
     `
     const input: api.ImageInput = { mediaType: 'image/png', dataBase64: 'AA==' }

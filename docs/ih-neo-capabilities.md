@@ -33,7 +33,7 @@ Neo 有 31 個可獨立安裝的套件。新增的工具防護留在原回合的
 
 最新逐包盤點以 v0.1.18 與 Neo 的 Git 原始碼為準。10 項尚缺入口，9 項部分完成。另有測試替身與依產品決定不提供的項目各 1 項。這些項目用於比較與取捨。以下分組提供架構背景，個別狀態、沿用範圍與兩端來源請看[81 項套件對照表](legacy-package-inventory.md)。
 
-舊目錄各列一次。右欄列出從 Neo 的 CLI、桌面或公開主機實際可用的功能，並指出各組仍待接入的範圍。此階段當時列有十三個直接選取的舊 runtime 入口；其後 P1 已把 `http-transport` 換成 Neo 自有套件，現行註冊表為十二項：`fs-lock`、`coding-plans`、五個協定 adapter、`provider-runtime/file`、`settings`、`image-validation`、`session-commit-log`、`credentials`。實際清單與退場階段見 `packages/local-session/src/legacy-runtime-debt.json`。間接隨包安裝的依賴，其可用範圍取決於主機提供的入口。[執行時清單](../packages/local-session/src/runtime-modules.mjs)
+舊目錄各列一次。右欄列出從 Neo 的 CLI、桌面或公開主機實際可用的功能，並指出各組仍待接入的範圍。此階段當時列有十三個直接選取的舊 runtime 入口；其後 P1／P2a 已把 `http-transport`、`image-validation`、`fs-lock` 的直接呼叫換成 Neo 自有套件，現行註冊表為十項：`coding-plans`、五個協定 adapter、`provider-runtime/file`、`settings`、`session-commit-log`、`credentials`。實際清單與退場階段見 `packages/local-session/src/legacy-runtime-debt.json`。間接隨包安裝的依賴，其可用範圍取決於主機提供的入口。[執行時清單](../packages/local-session/src/runtime-modules.mjs)
 
 | 能力 | 舊 IH 套件目錄 | Neo 現況 |
 |---|---|---|

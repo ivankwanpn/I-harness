@@ -99,7 +99,7 @@ async function workspace(f) {
   const storage = await localWorkspace(project, { home, runtime: gateway })
   onTestFinished(() => storage.close())
   const runtime = {
-    load: (entry) => ['session-commit-log', 'fs-lock'].includes(entry) ? storage.load(entry) : f.load(entry),
+    load: (entry) => (entry === 'session-commit-log' ? storage.load(entry) : f.load(entry)),
   }
   return async (run) => withResource(await localWorkspace(project, { home, runtime }), run)
 }
@@ -410,7 +410,6 @@ it('preserves a shared role and pending workflow across a catalog sync that only
   }
   const services = {
     'coding-plans': { createCodexManagement: () => manager },
-    'fs-lock': { acquireSessionLock: async () => ({ release: async () => {} }) },
   }
   f.runtime.replaceSubscriptionModels = vi.fn(async (profile, owner, models) => {
     expect([profile, owner]).toEqual([f.row.id, account])

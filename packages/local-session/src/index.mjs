@@ -50,6 +50,7 @@ import { sessionToolCatalog } from './deferred-tools.mjs'
 import { readPlanTool } from './read-plan.mjs'
 import { chatDelegation } from './chat-delegation.mjs'
 import { createSessionHooks } from '@ih-neo/hooks'
+import * as fsLock from '@ih-neo/fs-lock'
 import { completedContext } from './completed-inputs.mjs'
 import { connectedServices } from './connected-services.mjs'
 import { officialDocsTool } from './official-docs.mjs'
@@ -411,7 +412,7 @@ export async function localWorkspace(directory, options = {}) {
   const autoJobs = () => (ownedAutoJobs ??= backgroundJobs())
   const modelWork = createModelWork({
     teamRoot: path.join(stateRoot, 'agent-teams', workspaceKey, directoryId),
-    teamLocks: () => load('fs-lock'),
+    teamLocks: () => fsLock,
     async teamChoices() {
       const direct = hasDirectModelRoute() && process.env.IH_NEO_MODEL
       const launch = launchChoice ?? (direct ? { profile: null, model: direct } : undefined)

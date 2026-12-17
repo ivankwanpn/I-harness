@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Approved direct legacy runtime debt for @ih-neo/local-session. This registry is the single source of truth for runtime-modules.mjs and scripts/check-boundaries.mjs. Debt may only decrease: migrate an entry to its Neo owner and remove it from this list; never add a new entry.",
-  "debtCeiling": 11,
+  "debtCeiling": 10,
   "entries": [
     {
       "id": "session-commit-log",
@@ -14,17 +14,6 @@
         "apps/desktop/src/home-host.mjs",
         "apps/desktop/src/host.mjs",
         "apps/desktop/src/settings-targets.mjs"
-      ],
-      "phase": "P2"
-    },
-    {
-      "id": "fs-lock",
-      "owner": "@ih-neo/fs-lock",
-      "reason": "Cross-process file leases still use the legacy lock implementation until the Neo fs-lock package replaces it in P2.",
-      "consumers": [
-        "packages/local-session/src/coding-subscriptions.mjs",
-        "packages/local-session/src/index.mjs",
-        "packages/local-session/src/provider-settings.mjs"
       ],
       "phase": "P2"
     },
@@ -138,19 +127,16 @@
     { "file": "apps/desktop/src/settings-targets.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 1 },
     { "file": "packages/local-session/src/catalog-transport.mjs", "kind": "runtime-load", "target": "credentials", "count": 1 },
     { "file": "packages/local-session/src/coding-subscriptions.mjs", "kind": "runtime-load", "target": "coding-plans", "count": 1 },
-    { "file": "packages/local-session/src/coding-subscriptions.mjs", "kind": "runtime-load", "target": "fs-lock", "count": 1 },
     { "file": "packages/local-session/src/coding-subscriptions.mjs", "kind": "runtime-load", "target": "settings", "count": 2 },
     { "file": "packages/local-session/src/context-reference.mjs", "kind": "adapter-surface", "target": "protocolAdapters", "count": 3 },
     { "file": "packages/local-session/src/context-reference.mjs", "kind": "protocol-adapter-load", "target": "protocolAdapters", "count": 1 },
     { "file": "packages/local-session/src/index.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 1 },
-    { "file": "packages/local-session/src/index.mjs", "kind": "runtime-load", "target": "fs-lock", "count": 1 },
     { "file": "packages/local-session/src/index.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 2 },
     { "file": "packages/local-session/src/model.mjs", "kind": "adapter-surface", "target": "protocolAdapters", "count": 8 },
     { "file": "packages/local-session/src/model.mjs", "kind": "protocol-adapter-load", "target": "protocolAdapters", "count": 1 },
     { "file": "packages/local-session/src/model.mjs", "kind": "runtime-load", "target": "provider-runtime/file", "count": 1 },
     { "file": "packages/local-session/src/model.mjs", "kind": "runtime-load", "target": "settings", "count": 1 },
     { "file": "packages/local-session/src/provider-settings.mjs", "kind": "runtime-load", "target": "credentials", "count": 1 },
-    { "file": "packages/local-session/src/provider-settings.mjs", "kind": "runtime-load", "target": "fs-lock", "count": 1 },
     { "file": "packages/local-session/src/provider-settings.mjs", "kind": "runtime-load", "target": "settings", "count": 6 },
     { "file": "packages/local-session/src/relocation/transfer.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 1 },
     { "file": "packages/local-session/src/relocation/verify.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 1 },

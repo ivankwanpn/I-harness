@@ -7,6 +7,7 @@ import { subscriptionContexts } from './subscription-context.mjs'
 import { localFailure } from './resource.mjs'
 import { codexCatalog, codexCatalogVersion, persistable } from './catalog-transport.mjs'
 import { systemFetch } from '@ih-neo/http-transport'
+import { acquireSessionLock } from '@ih-neo/fs-lock'
 const hash = (s) => createHash('sha256').update(s).digest('hex')
 const failure = () => localFailure('SUBSCRIPTION_UNAVAILABLE', '訂閱服務目前無法完成這個操作。')
 /** Accounts stay with the existing dedicated manager. Only presentation fields cross into the renderer. */
@@ -161,8 +162,7 @@ export function codingSubscriptions(load, changed = () => {}) {
         throw localFailure('CATALOG_CONTEXT_CHANGED', '模型上下文已變更或未回報上限，請重新整理。')
     }
     await stillSelected()
-    const locks = await load('fs-lock')
-    const lease = await locks.acquireSessionLock({
+    const lease = await acquireSessionLock({
       lockPath: path.join(path.dirname(settingsPath), '.neo-provider-changes.lock'),
       deadlineMs: 10000,
     })

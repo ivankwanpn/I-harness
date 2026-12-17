@@ -5,6 +5,17 @@ import { join } from 'node:path'
 import { codingSubscriptions } from '@ih-neo/local-session'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
+// These unit fixtures assert the exact files written beside settings.json.
+// Keep the OS lock file out of that projection; real lock behavior is covered
+// by packages/fs-lock and fs-lock-migration.test.mjs.
+vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    acquireSessionLock: async () => ({ held: true, release: async () => {} }),
+  }
+})
+
 // read() normally watches the management directory. This fixture never opens one.
 vi.mock('node:fs', async (original) => ({
   ...(await original()),
@@ -103,7 +114,6 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
     },
     settings: { resolveSettingsPath: () => settingsPath },
     'provider-runtime/file': { createFileProviderRuntime: () => runtime },
-    'fs-lock': { acquireSessionLock: async () => ({ release: async () => {} }) },
   }
   const load = async (name) => {
     if (!Object.hasOwn(modules, name)) throw new Error('Unexpected runtime entry: ' + name)

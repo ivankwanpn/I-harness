@@ -461,6 +461,51 @@ switch (name) {
     }
     break
   }
+  case 'fs-lock': {
+    const lockPath = api.lockPathFor(workspace, 'audit-session')
+    assert.equal(
+      lockPath,
+      path.join(workspace, '.i-harness-locks', sha256('audit-session').slice(0, 24) + '.lock'),
+    )
+    const owner = await api.acquireSessionLock({ lockPath })
+    assert.equal(owner.held, true)
+    await assert.rejects(
+      api.acquireSessionLock({ lockPath, deadlineMs: 40, retryMs: 5, retryMaxMs: 10 }),
+      (error) => error instanceof api.SessionLockConflictError && error.name === 'SessionLockConflictError',
+    )
+    const sharedConflict = await api
+      .acquireSessionLock({ lockPath, mode: 'shared', deadlineMs: 40, retryMs: 5, retryMaxMs: 10 })
+      .then(() => null, (error) => error)
+    assert(sharedConflict instanceof api.SessionLockConflictError)
+    await owner.release()
+    await owner.release()
+    assert.equal(owner.held, false)
+
+    const sharedA = await api.acquireSessionLock({ lockPath, mode: 'shared' })
+    const sharedB = await api.acquireSessionLock({ lockPath, mode: 'shared' })
+    try {
+      assert.equal(sharedA.held, true)
+      assert.equal(sharedB.held, true)
+      const exclusiveConflict = await api
+        .acquireSessionLock({ lockPath, deadlineMs: 40, retryMs: 5, retryMaxMs: 10 })
+        .then(() => null, (error) => error)
+      assert(exclusiveConflict instanceof api.SessionLockConflictError)
+    } finally {
+      await sharedA.release()
+      await sharedB.release()
+    }
+
+    const retirement = new api.LeaseRetirement(await api.acquireSessionLock({ lockPath }))
+    assert.equal(retirement.held, true)
+    assert.equal(retirement.failed, false)
+    await retirement.release()
+    retirement.assertSettled()
+    assert.equal(retirement.held, false)
+    const invalid = await api.acquireSessionLock({ lockPath, mode: 'write' }).then(() => null, (error) => error)
+    assert(invalid instanceof TypeError)
+    checks = { lockPath: path.basename(lockPath), conflict: true, shared: true, released: true, retirement: true }
+    break
+  }
   case 'image-validation': {
     const validInput = { mediaType: 'image/png', dataBase64: pngBase64 }
     const info = await api.validateImage(validInput, { signal })

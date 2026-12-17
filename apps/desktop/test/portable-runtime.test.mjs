@@ -1,10 +1,21 @@
 import { expect, it } from 'vitest'
-import { mkdtemp, mkdir, readFile, writeFile, symlink, access } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, mkdir, readFile, readdir, writeFile, symlink, access, cp } from 'node:fs/promises'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
+import { promisify } from 'node:util'
 import { copyRuntime } from '../scripts/portable-runtime.mjs'
-import { includeModuleFile, makePortable } from '../scripts/portable.mjs'
+import {
+  includeModuleFile,
+  makePortable,
+  stageNodeModule,
+  verifyStagedLock,
+  workerExternalModules,
+} from '../scripts/portable.mjs'
+
+const execFileAsync = promisify(execFile)
+const repoRoot = fileURLToPath(new URL('../../../', import.meta.url))
 
 it('omits local launchers and DPAPI tests from the desktop release while retaining module entries', () => {
   const keep = (name, file) => includeModuleFile(name, path.normalize(file))
@@ -21,6 +32,93 @@ it('omits local launchers and DPAPI tests from the desktop release while retaini
   expect(keep('typescript', 'lib/typescript.js')).toBe(true)
   expect(keep('typescript', 'lib/lib.d.ts')).toBe(true)
 })
+
+it('stages installed optional dependencies beside their parent and skips only missing optional packages', async () => {
+  const f = await fixture()
+  const owner = path.join(f.root, 'owner')
+  await mkdir(owner, { recursive: true })
+  await writeFile(path.join(owner, 'package.json'), JSON.stringify({ name: 'owner', version: '1.0.0' }))
+  const pkg = (name) => path.join(owner, 'node_modules', name)
+  await manifest(pkg('parent'), {
+    name: 'parent',
+    version: '1.0.0',
+    dependencies: { required: '1' },
+    optionalDependencies: { 'native-opt': '1', 'absent-opt': '1' },
+  })
+  await manifest(pkg('parent/node_modules/required'), { name: 'required', version: '1.0.0' })
+  await manifest(pkg('native-opt'), { name: 'native-opt', version: '1.0.0' })
+  const modules = path.join(f.root, 'staged', 'node_modules')
+  await stageNodeModule(owner, 'parent', modules)
+  await access(path.join(modules, 'parent', 'package.json'))
+  await access(path.join(modules, 'parent', 'node_modules', 'required', 'package.json'))
+  await access(path.join(modules, 'native-opt', 'package.json'))
+  await expect(access(path.join(modules, 'absent-opt'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(access(path.join(modules, 'parent', 'node_modules', 'native-opt'))).rejects.toMatchObject({
+    code: 'ENOENT',
+  })
+
+  const blockedModules = path.join(f.root, 'blocked', 'node_modules')
+  await mkdir(path.join(blockedModules, 'native-opt'), { recursive: true })
+  await writeFile(path.join(blockedModules, 'native-opt', 'existing'), 'fixture')
+  await expect(stageNodeModule(owner, 'parent', blockedModules)).rejects.toThrow()
+})
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  'stages koffi with its installed native package and acquires Neo fs-lock from staged application/src',
+  async () => {
+    const root = await mkdtemp(
+      path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-portable-fs-lock-'),
+    )
+    const application = path.join(root, 'resources', 'app')
+    const src = path.join(application, 'src')
+    const modules = path.join(application, 'node_modules')
+    await mkdir(src, { recursive: true })
+    await stageNodeModule(path.join(repoRoot, 'packages/fs-lock'), 'koffi', modules)
+    await access(path.join(modules, 'koffi', 'package.json'))
+    await access(path.join(modules, '@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node'))
+    expect(await readdir(path.join(modules, '@koromix'))).toEqual(['koffi-win32-x64'])
+    await expect(access(path.join(modules, 'koffi', 'node_modules'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    expect(workerExternalModules).toContain('koffi')
+
+    await writeFile(path.join(src, 'worker.mjs'), 'export {}\n')
+    const staged = await verifyStagedLock(process.execPath, application)
+    expect(staged.version).toBe('3.1.6')
+    expect(staged.nativePackage).toContain(path.join('@koromix', 'koffi-win32-x64'))
+
+    await cp(path.join(repoRoot, 'packages/fs-lock/src'), path.join(src, 'neo-fs-lock'), {
+      recursive: true,
+    })
+    const check = path.join(src, 'lock-check.mjs')
+    await writeFile(
+      check,
+      [
+        "import { createRequire } from 'node:module'",
+        "import { acquireSessionLock, lockPathFor, SessionLockConflictError } from './neo-fs-lock/index.ts'",
+        'const require = createRequire(import.meta.url)',
+        "const koffi = require('koffi')",
+        "if (typeof koffi.load !== 'function') throw new Error('staged koffi unavailable')",
+        "const lockPath = lockPathFor(process.cwd(), 'portable-regression')",
+        'const owner = await acquireSessionLock({ lockPath })',
+        "if (!owner.held) throw new Error('staged lock not held')",
+        'const conflict = await acquireSessionLock({ lockPath, deadlineMs: 30, retryMs: 5, retryMaxMs: 10 }).then(() => null, (error) => error)',
+        "if (!(conflict instanceof SessionLockConflictError)) throw new Error('staged lock did not conflict')",
+        'await owner.release()',
+        "if (owner.held) throw new Error('staged lock stayed held')",
+        "console.log(JSON.stringify({ ok: true, lockPath, koffi: require.resolve('koffi') }))",
+        '',
+      ].join('\n'),
+    )
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--no-experimental-sqlite', check],
+      { cwd: src, windowsHide: true, timeout: 30000 },
+    )
+    expect(JSON.parse(stdout.trim())).toMatchObject({ ok: true })
+  },
+  30000,
+)
 
 async function manifest(where, data, content = 'export const value=1') {
   await mkdir(where, { recursive: true })

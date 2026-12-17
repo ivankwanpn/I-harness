@@ -1,6 +1,6 @@
 # Neo 開發樹套件與用途
 
-`packages/` 下有 **68 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
+`packages/` 下有 **69 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
 
 ## 兩個應用程式（另計）
 
@@ -84,6 +84,12 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
 | [image-validation](../packages/image-validation/README.md) | [`validateImage`](../packages/image-validation/src/index.ts) | 驗證 canonical base64 的 PNG、JPEG、GIF、WebP 位元組：先核對容器完整性，再於用完即丟的解碼子程序中以 sharp 完整解碼；回傳寬高與影格數，區分無效圖片與基礎設施錯誤。 | [已啟用](../packages/local-session/src/images.mjs)。local-session 直接靜態匯入 Neo 套件，圖片驗證不再經 legacy runtime 載入；舊協議 adapter 經舊 llm-seam 的 transitive 舊解碼器至 P5 移除。 | [結構拒絕與真實解碼](../packages/image-validation/test/decode.test.mjs)、[取消、逾時、並行與快取](../packages/image-validation/test/runtime.test.mjs) |
+
+## 檔案鎖（1）
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [fs-lock](../packages/fs-lock/README.md) | [`acquireSessionLock`](../packages/fs-lock/src/index.ts)、[`lockPathFor`](../packages/fs-lock/src/index.ts)、[`LeaseRetirement`](../packages/fs-lock/src/index.ts) | 以 Windows LockFileEx 或 Linux flock 提供非阻塞的跨程序共享／獨佔會話租約、衝突期限與退役契約；其他平台 fail-closed，鎖路徑與舊 runtime 相容。 | [已啟用](../packages/local-session/src/provider-settings.mjs)。local-session 的連線設定、[Coding Plan 同步](../packages/local-session/src/coding-subscriptions.mjs)與[團隊租約](../packages/local-session/src/team-work.mjs)直接靜態匯入 Neo 套件；舊 `session-commit-log` 仍暫用舊鎖，待 P2b 切換。 | [真實鎖與跨程序](../packages/fs-lock/test/fs-lock.test.mjs)、[租約退役](../packages/fs-lock/test/lease-retirement.test.mjs)、[local-session 接入](../packages/local-session/test/fs-lock-migration.test.mjs) |
 
 ## 執行與隔離（13）
 
