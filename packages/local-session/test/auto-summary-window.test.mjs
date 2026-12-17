@@ -9,6 +9,7 @@ import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
 import { automaticSummaryPrompt } from '@ih-neo/compaction'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const id = 'expanded-checkpoint'
 const selection = { profile: 'fixture', model: 'wide' }
@@ -76,18 +77,17 @@ async function fixture() {
   }
   const services = {
     load(name) {
-      if (name === 'provider-runtime/file')
-        return {
-          createFileProviderRuntime: () => ({
-            resolveModel: ({ sessionSelection }) => ({
-              status: 'ready',
-              binding: modelBinding(sessionSelection.model, sent),
-            }),
-          }),
-        }
       throw new Error('Unexpected legacy runtime entry: ' + name)
     },
   }
+  onTestFinished(
+    setModelRuntimeFactoryForTest(async () => ({
+      resolveModel: ({ sessionSelection }) => ({
+        status: 'ready',
+        binding: modelBinding(sessionSelection.model, sent),
+      }),
+    })),
+  )
   const open = () =>
     localWorkspace(project, { home: join(root.path, 'state'), runtime: services, storage })
   async function foreground(ws, inputId, model, maxOutputTokens, historyBytes) {

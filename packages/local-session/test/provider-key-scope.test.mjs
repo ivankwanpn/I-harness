@@ -5,6 +5,8 @@ import { expect, onTestFinished, test, vi } from 'vitest'
 import { localWorkspace, modelDirectory, withResource } from '@ih-neo/local-session'
 import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { providerSettings } from '../src/provider-settings.mjs'
+import { profileRuntime } from '../src/model.mjs'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const lockHook = vi.hoisted(() => ({ afterRelease: undefined, active: false }))
 vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
@@ -14,7 +16,12 @@ vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
     async acquireSessionLock(options) {
       const lease = await actual.acquireSessionLock(options)
       const afterRelease = lockHook.afterRelease
-      if (!afterRelease || lockHook.active) return lease
+      if (
+        !afterRelease ||
+        lockHook.active ||
+        !String(options.lockPath).endsWith('.neo-provider-changes.lock')
+      )
+        return lease
       return {
         get held() {
           return lease.held
@@ -87,8 +94,7 @@ async function fixture() {
   }
   ws = await localWorkspace(workspace, { home, runtime })
   await checkSettings()
-  const { createFileProviderRuntime } = await ws.load('provider-runtime/file')
-  const file = createFileProviderRuntime({ settingsPath, credentialsPath })
+  const file = await profileRuntime(ws.load, settingsPath)
   const api = ws.providerSettings
   const digest = async (filename) =>
     createHash('sha256')
@@ -115,11 +121,17 @@ async function fixture() {
     })
   }
   function withHooks({ afterRelease, ...methods }) {
-    const client = providerSettings(async (name) => {
+    const hookedLoad = async (name) => {
       if (name === 'provider-runtime/file')
-        return { createFileProviderRuntime: () => ({ ...file, ...methods }) }
+        throw Error('Legacy provider-runtime/file must not be requested')
       return ws.load(name)
-    })
+    }
+    onTestFinished(
+      setModelRuntimeFactoryForTest(async (load) =>
+        load === hookedLoad ? { ...file, ...methods } : undefined,
+      ),
+    )
+    const client = providerSettings(hookedLoad)
     if (!afterRelease) return client
     return new Proxy(client, {
       get(target, property, receiver) {

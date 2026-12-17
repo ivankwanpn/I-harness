@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { createHash } from 'node:crypto'
 import { createUsageRequestReader } from '../src/usage-requests.mjs'
 import { selectModel, restoreInputModel } from '../src/model.mjs'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 const id = 'book',
   profile = 'desk',
   model = 'deepseek-flash',
@@ -165,9 +166,12 @@ it('takes the billing hint from the selected runtime capability and never sends 
   }
   const runtime = { resolveModel: async () => ({ status: 'ready', binding: bound }) }
   const load = async (name) => {
-    if (name !== 'provider-runtime/file') throw new Error('Unexpected runtime entry: ' + name)
-    return { createFileProviderRuntime: () => runtime }
+    throw new Error('Unexpected runtime entry: ' + name)
   }
+  const restore = setModelRuntimeFactoryForTest(async (usedLoad) =>
+    usedLoad === load ? runtime : undefined,
+  )
+  try {
   const client = await selectModel(load, { profile, model })
   expect(client.billingKind).toBe('subscription')
   expect(client.binding.billingKind).toBeUndefined()
@@ -181,6 +185,9 @@ it('takes the billing hint from the selected runtime capability and never sends 
   ]) {
     cap = invalid
     expect((await selectModel(load, { profile, model })).billingKind).toBeUndefined()
+  }
+  } finally {
+    restore()
   }
 })
 

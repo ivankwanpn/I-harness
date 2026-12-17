@@ -1,9 +1,10 @@
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished } from 'vitest'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import { createHash } from 'node:crypto'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 const real = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!real)(
   'preserves observed subscription usage from a selected capability through real foreground and reviewer ledgers, including a fresh host',
@@ -52,15 +53,13 @@ it.skipIf(!real)(
     }
     await withResource(await localWorkspace(workspace, { home, runtime: real }), async (back) => {
       const runtime = {
-        load: async (entry) =>
-          entry === 'provider-runtime/file'
-            ? {
-                createFileProviderRuntime: () => ({
-                  resolveModel: async () => ({ status: 'ready', binding: bound }),
-                }),
-              }
-            : back.load(entry),
+        load: async (entry) => back.load(entry),
       }
+      onTestFinished(
+        setModelRuntimeFactoryForTest(async () => ({
+          resolveModel: async () => ({ status: 'ready', binding: bound }),
+        })),
+      )
       await withResource(await localWorkspace(workspace, { home, runtime }), async (ws) => {
         await ws.prices.save(0, [
           {

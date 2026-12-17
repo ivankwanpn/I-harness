@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { expect, onTestFinished, test } from 'vitest'
+import { setModelRuntimeFactoryForTest } from '../../packages/local-session/src/model-runtime-host.mjs'
 
 const it = test
 const sessionId = 'ledger'
@@ -37,21 +38,24 @@ async function fixture() {
   return async function open(run, stream) {
     const runtime = {
       load(entry) {
-        if (!stream) return
-        if (entry === 'provider-runtime/file') {
-          const binding = {
-            providerId: selection.profile,
-            modelId: selection.model,
-            protocol,
-            client: { stream },
-          }
-          return {
-            createFileProviderRuntime: () => ({ resolveModel: () => ({ status: 'ready', binding }) }),
-          }
-        }
+        throw new Error('Unexpected legacy runtime load: ' + entry)
       },
     }
-    return withResource(await localWorkspace(project, { home, runtime }), run)
+    if (!stream) return withResource(await localWorkspace(project, { home, runtime }), run)
+    const binding = {
+      providerId: selection.profile,
+      modelId: selection.model,
+      protocol,
+      client: { stream },
+    }
+    const restore = setModelRuntimeFactoryForTest(async () => ({
+      resolveModel: () => ({ status: 'ready', binding }),
+    }))
+    try {
+      return await withResource(await localWorkspace(project, { home, runtime }), run)
+    } finally {
+      restore()
+    }
   }
 }
 

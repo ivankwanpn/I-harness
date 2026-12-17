@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url'
 import { localFailure } from './resource.mjs'
 import { createPackageHost } from '@ih-neo/package-host'
 import legacyRuntimeDebt from './legacy-runtime-debt.json' with { type: 'json' }
+import { closeModelRuntimeHosts } from './model-runtime-lifecycle.mjs'
 
 export const protocolAdapters = Object.freeze(
   Object.fromEntries(
@@ -96,7 +97,7 @@ export async function openRuntime(directory) {
     signal: lifetime.signal,
     close() {
       lifetime.abort()
-      return host.close()
+      return host.close().finally(() => closeModelRuntimeHosts(load))
     },
     closeLegacyHttpTransport: closeLegacyTransport,
   })

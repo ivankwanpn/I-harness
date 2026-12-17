@@ -1,4 +1,4 @@
-import { mkdir, mkdtempDisposable, readdir, realpath, rmdir, stat } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readdir, realpath, rmdir, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -153,8 +153,11 @@ it('discovers models offline and drains an accepted plan change before releasing
     return manager
   })
   const services = {
-    'provider-runtime/file': { createFileProviderRuntime: () => ({ directory: async () => [row] }) },
   }
+  await writeFile(
+    path.join(config, 'settings.json'),
+    JSON.stringify({ llm: { providers: { lab: row }, defaultModel: { provider: '', model: '' } } }),
+  )
   const runtime = {
     load(id, scope) {
       if (!Object.hasOwn(services, id)) throw Error('Unexpected runtime dependency: ' + id)
@@ -197,7 +200,7 @@ it('discovers models offline and drains an accepted plan change before releasing
   expect(register).toHaveBeenCalledTimes(2)
   expect(events).toEqual([{ type: 'coding-plans/changed' }, { type: 'models/changed' }])
   expect(released[0]).toBe('manager')
-  expect(released.slice(1).sort()).toEqual(Object.keys(services).sort())
+  expect(released).toEqual(['manager'])
   expect(openLocalRunner).not.toHaveBeenCalled()
 })
 

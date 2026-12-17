@@ -8,6 +8,7 @@ import { expect, it } from 'vitest'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
 import { selectModel } from '@ih-neo/local-session'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
+import { setModelRuntimeFactoryForTest } from '../../../packages/local-session/src/model-runtime-host.mjs'
 const entry = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 function cli(args, environment, stdin = '', onSpawn) {
   return new Promise((resolve, reject) => {
@@ -538,21 +539,22 @@ it('honors the selected profile output cap on every request, including when no C
     client: { stream: (request) => request.maxOutputTokens },
   }
   const load = async (name) => {
-    if (name === 'provider-runtime/file')
-      return {
-        createFileProviderRuntime: () => ({
-          resolveModel: async () => ({ status: 'ready', binding }),
-        }),
-      }
     throw Error('Unexpected module')
   }
-  for (const [requested, expected] of [
-    [undefined, 512],
-    [300, 300],
-    [1000, 512],
-  ]) {
-    const client = await selectModel(load, { profile: 'test', model: 'fixture', maxOutputTokens: requested })
-    expect(client.stream({})).toBe(expected)
+  const restore = setModelRuntimeFactoryForTest(async (usedLoad) =>
+    usedLoad === load ? { resolveModel: async () => ({ status: 'ready', binding }) } : undefined,
+  )
+  try {
+    for (const [requested, expected] of [
+      [undefined, 512],
+      [300, 300],
+      [1000, 512],
+    ]) {
+      const client = await selectModel(load, { profile: 'test', model: 'fixture', maxOutputTokens: requested })
+      expect(client.stream({})).toBe(expected)
+    }
+  } finally {
+    restore()
   }
 })
 

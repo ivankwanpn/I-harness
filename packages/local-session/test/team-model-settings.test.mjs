@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { localWorkspace, modelDirectory, selectModel, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const sessionId = 'labels'
 const chat = 'openai-compatible'
@@ -237,13 +238,19 @@ it('rejects even an unchanged effort when another window writes during model loo
   await f.open(async (writer, jobs) => {
     const before = await save(writer, 0, null, shared)
     let updated
-    const runtime = {
-      async load(entry) {
-        // Interleave a real second save at the first directory lookup, without timing assumptions.
-        if (entry === 'provider-runtime/file') updated = await save(writer, before.revision, null, custom)
-        return writer.load(entry)
-      },
-    }
+    const restore = setModelRuntimeFactoryForTest(async (load, _settingsPath, createDefault) => {
+      if (load === writer.load) return undefined
+      const real = await createDefault()
+      return {
+        ...real,
+        async directory() {
+          // Interleave a real second save at the first directory lookup, without timing assumptions.
+          if (!updated) updated = await save(writer, before.revision, null, custom)
+          return real.directory()
+        },
+      }
+    })
+    onTestFinished(restore)
     await f.open(async (ws) => {
       expect(updated).toBeUndefined()
       await expect(editEffort(ws, before.revision, 'counter', shared)).rejects.toMatchObject({
@@ -251,7 +258,7 @@ it('rejects even an unchanged effort when another window writes during model loo
       })
       expect(updated).toStrictEqual({ revision: 2, shared: { ...custom, protocol: chat }, byRole: {} })
       expect(await ws.teams.models.read()).toStrictEqual(updated)
-    }, 'project', runtime)
+    }, 'project')
     await f.expectIdle(writer, jobs)
   })
 }, 20000)

@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { expect, it, vi } from 'vitest'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../../apps/desktop/src/host.mjs'
+import { setModelRuntimeFactoryForTest } from '../../packages/local-session/src/model-runtime-host.mjs'
 
 const native = process.env.IH_AUDIT_GATEWAY
 const test = it.skipIf(!native)
@@ -135,35 +136,33 @@ async function fixture(t, { proposal = false, stream, tools = [], mount } = {}) 
   const fromNative = createRequire(path.join(native, 'cli', 'package.json'))
   const runtime = {
     async load(entry) {
-      if (entry === 'provider-runtime/file')
-        return {
-          createFileProviderRuntime: () => ({
-            async resolveModel() {
-              return {
-                status: 'ready',
-                binding: {
-                  providerId: selection.profile,
-                  modelId: selection.model,
-                  protocol: 'openai-compatible',
-                  contextMetadata: { identityCoverage: 'complete', bindingConfigFingerprint: fingerprint },
-                  client: {
-                    async *stream(request) {
-                      const number = requests.push(request)
-                      if (stream) yield* stream({ request, number, gate })
-                      else yield { type: 'end' }
-                    },
-                  },
-                },
-              }
-            },
-            async directory() {
-              return [{ id: selection.profile, configured: true, models: [{ id: selection.model }] }]
-            },
-          }),
-        }
       return import(pathToFileURL(fromNative.resolve('@i-harness/' + entry)).href)
     },
   }
+  const restoreRuntime = setModelRuntimeFactoryForTest(async () => ({
+    async resolveModel() {
+      return {
+        status: 'ready',
+        binding: {
+          providerId: selection.profile,
+          modelId: selection.model,
+          protocol: 'openai-compatible',
+          contextMetadata: { identityCoverage: 'complete', bindingConfigFingerprint: fingerprint },
+          client: {
+            async *stream(request) {
+              const number = requests.push(request)
+              if (stream) yield* stream({ request, number, gate })
+              else yield { type: 'end' }
+            },
+          },
+        },
+      }
+    },
+    async directory() {
+      return [{ id: selection.profile, configured: true, models: [{ id: selection.model }] }]
+    },
+  }))
+  t.onTestFinished(restoreRuntime)
   const toolPackages = tools.length
     ? [
         {

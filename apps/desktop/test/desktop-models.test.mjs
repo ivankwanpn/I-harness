@@ -7,6 +7,7 @@ import { workspacePreferences } from '../src/workspace-settings.mjs'
 import { windowApprovals } from '../src/window-approvals.mjs'
 import { createApprovalReviewer } from '../src/approval-reviewer.mjs'
 import { toolApprovals } from '../src/tool-approvals.mjs'
+import { setModelRuntimeFactoryForTest } from '../../../packages/local-session/src/model-runtime-host.mjs'
 
 const original = { profile: 'shared', model: 'original' }
 const renamed = { profile: 'shared', model: 'renamed' }
@@ -36,11 +37,14 @@ function catalog() {
       client: {},
     },
   }))
-    async function load(name) {
-      if (name === 'provider-runtime/file')
-      return { createFileProviderRuntime: () => ({ directory, resolveModel }) }
+  async function load(name) {
     throw Error('Unexpected runtime access')
   }
+  onTestFinished(
+    setModelRuntimeFactoryForTest(async (usedLoad) =>
+      usedLoad === load ? { directory, resolveModel } : undefined,
+    ),
+  )
   function rename() {
     row.models = [{ id: renamed.model }]
     row.selectedDefaultModel = renamed.model

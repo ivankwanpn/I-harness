@@ -17,6 +17,7 @@ import {
 } from '@ih-neo/compaction'
 import { openRuntime } from '../src/runtime-modules.mjs'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 export const sessionId = 'synthetic-checkpoint'
 export const summaryText = 'Verified fixture decisions and the remaining invoice work.'
@@ -100,25 +101,29 @@ export async function recoveryFixture(runtime, registerCleanup) {
   vi.stubEnv('IH_NEO_PROMPT_CACHE', 'off')
   vi.stubEnv('IH_NEO_IMAGE_INPUT', '0')
   vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
+  const fakeRuntimes = new WeakMap()
+  registerCleanup(
+    setModelRuntimeFactoryForTest(async (usedLoad) => fakeRuntimes.get(usedLoad)),
+  )
 
-  const open = (fault, hits, binding) =>
-    localWorkspace(workspace, {
+  const open = async (fault, hits, binding) => {
+    const ws = await localWorkspace(workspace, {
       home,
       runtime: binding
         ? {
             load: (entry) => {
-              if (entry === 'provider-runtime/file')
-                return {
-                  createFileProviderRuntime: () => ({
-                    resolveModel: async () => ({ status: 'ready', binding }),
-                  }),
-                }
               return load(entry)
             },
           }
         : runtime,
       ...(fault && { storage: faultStorage(storage, fault, hits) }),
     })
+    if (binding)
+      fakeRuntimes.set(ws.load, {
+        resolveModel: async () => ({ status: 'ready', binding }),
+      })
+    return ws
+  }
 
   async function foreground(ws, inputId, budget, id = sessionId, profile) {
     const location = ws.location(id)

@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
 import { rendererDiagnosticInput } from '../src/SessionDiagnostics.jsx'
+import { setModelRuntimeFactoryForTest } from '../../../packages/local-session/src/model-runtime-host.mjs'
 
 const native = process.env.IH_AUDIT_GATEWAY
 const requiresGateway = it.skipIf(!native)
@@ -28,37 +29,34 @@ async function fixture() {
   const fromNative = createRequire(path.join(native, 'cli', 'package.json'))
   const runtime = {
     async load(entry) {
-      if (entry === 'provider-runtime/file')
-        return {
-          createFileProviderRuntime: () => ({
-            async resolveModel() {
-              return {
-                status: 'ready',
-                binding: {
-                  providerId: selection.profile,
-                  modelId: selection.model,
-                  protocol: 'openai-compatible',
-                  contextMetadata: {
-                    identityCoverage: 'complete',
-                    bindingConfigFingerprint: 'e'.repeat(64),
-                  },
-                  client: {
-                    async *stream() {
-                      requests.push(1)
-                      yield { type: 'end' }
-                    },
-                  },
-                },
-              }
-            },
-            async directory() {
-              return [{ id: selection.profile, configured: true, models: [{ id: selection.model }] }]
-            },
-          }),
-        }
       return import(pathToFileURL(fromNative.resolve('@i-harness/' + entry)).href)
     },
   }
+  const restore = setModelRuntimeFactoryForTest(async () => ({
+    async resolveModel() {
+      return {
+        status: 'ready',
+        binding: {
+          providerId: selection.profile,
+          modelId: selection.model,
+          protocol: 'openai-compatible',
+          contextMetadata: {
+            identityCoverage: 'complete',
+            bindingConfigFingerprint: 'e'.repeat(64),
+          },
+          client: {
+            async *stream() {
+              requests.push(1)
+              yield { type: 'end' }
+            },
+          },
+        },
+      }
+    },
+    async directory() {
+      return [{ id: selection.profile, configured: true, models: [{ id: selection.model }] }]
+    },
+  }))
   const notices = []
   const host = await createDesktopHost(
     { home, runtime, workspace, session: sessionId, ...selection },
@@ -74,6 +72,7 @@ async function fixture() {
       try {
         await host.close()
       } finally {
+        restore()
         await rm(root, { recursive: true, force: true })
       }
     },

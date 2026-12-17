@@ -208,7 +208,7 @@ function inlineBinaryBytes(messages: unknown): number {
  * declares neutral-only coverage and unknown cap support honestly; protocol
  * clients that expose `prepare()` are forwarded unchanged.
  */
-function createFallbackPrepared(
+export function createFallbackPrepared(
   client: ModelClient,
   originalRequest: ModelRequest,
 ): PreparedModelRequest {

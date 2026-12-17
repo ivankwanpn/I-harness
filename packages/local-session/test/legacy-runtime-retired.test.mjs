@@ -13,8 +13,12 @@ import { subscriptionProfile } from '../src/subscription-route.mjs'
 import { videoTransport } from '../src/video-model.mjs'
 import { webCredentials } from '../src/web-credentials.mjs'
 import { openRuntime } from '../src/runtime-modules.mjs'
+import { profileRuntime, selectModel } from '../src/model.mjs'
+import { providerSettings } from '../src/provider-settings.mjs'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
+import { startLocalModels } from '../../../audit/local-model-server.mjs'
 
-const retire = ['settings', 'credentials', 'coding-plans']
+const retire = ['settings', 'credentials', 'coding-plans', 'provider-runtime/file']
 const gateway = process.env.IH_AUDIT_GATEWAY
 const gatewayIt = test.skipIf(!gateway)
 const execFileAsync = promisify(execFile)
@@ -79,7 +83,7 @@ it('keeps importing local-session and Neo owners disk-free until a credential st
   expect(lazy.stderr).toContain('unreadable or corrupt')
 })
 
-it('resolves web and video credentials through Neo while runtime.load rejects settings, credentials and coding-plans', async () => {
+it('resolves web and video credentials through Neo while runtime.load rejects retired legacy entries', async () => {
   const env = process.env
   const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-retired-credentials-'))
   onTestFinished(async () => {
@@ -103,15 +107,16 @@ it('resolves web and video credentials through Neo while runtime.load rejects se
   delete process.env.DEEPSEEK_API_KEY
 
   let rows = []
-  let runtimeArgs
+  let runtimeSettings
   const load = guardedLoad({
-    'provider-runtime/file': {
-      createFileProviderRuntime(options) {
-        runtimeArgs = options
-        return { directory: async () => structuredClone(rows) }
-      },
-    },
   })
+  onTestFinished(
+    setModelRuntimeFactoryForTest(async (usedLoad, selectedSettingsPath) => {
+      if (usedLoad !== load) return undefined
+      runtimeSettings = selectedSettingsPath
+      return { directory: async () => structuredClone(rows) }
+    }),
+  )
   const webRow = {
     id: 'p4-web',
     displayName: 'P4 web route',
@@ -123,7 +128,7 @@ it('resolves web and video credentials through Neo while runtime.load rejects se
   }
   rows = [webRow]
   const credentials = await webCredentials(load, 'p4-web')
-  expect(runtimeArgs).toEqual({ settingsPath, credentialsPath })
+  expect(runtimeSettings).toBe(settingsPath)
   expect(credentials.accounts).toEqual([{ id: 'p4-web', name: 'P4 web route' }])
   expect(credentials.hasEnvKey).toBe(false)
   const bound = credentials.select('auto')
@@ -179,9 +184,9 @@ it('resolves web and video credentials through Neo while runtime.load rejects se
   expect(sent[0].init.body).toBe('{"fixture":"video"}')
   expect(new Headers(sent[0].init.headers).get('authorization')).toBe('Bearer ' + videoSecret)
   expect(new Headers(sent[0].init.headers).get('content-type')).toBe('application/json')
-  expect(load.calls.every((name) => name === 'provider-runtime/file')).toBe(true)
+  expect(load.calls).toEqual([])
   expect(load.calls).not.toContain('settings')
-  expect(load.calls).toContain('provider-runtime/file')
+  expect(load.calls).not.toContain('provider-runtime/file')
 })
 
 it('drives the real Neo codex subscription service for state, catalog, refresh, sign-out, pending login and cancel', async () => {
@@ -255,9 +260,12 @@ it('drives the real Neo codex subscription service for state, catalog, refresh, 
       row.models = structuredClone(models)
     }),
   }
-  const load = guardedLoad({
-    'provider-runtime/file': { createFileProviderRuntime: () => runtime },
-  })
+  const load = guardedLoad({})
+  onTestFinished(
+    setModelRuntimeFactoryForTest(async (usedLoad) =>
+      usedLoad === load ? runtime : undefined,
+    ),
+  )
   fetchSpy.mockImplementation(async (input, init = {}) => {
     const href = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
     const headers = new Headers(init.headers)
@@ -412,7 +420,8 @@ it('drives the real Neo codex subscription service for state, catalog, refresh, 
   expect(load.calls).not.toContain('credentials')
   expect(load.calls).not.toContain('coding-plans')
   expect(load.calls).not.toContain('settings')
-  expect(load.calls.every((name) => name === 'provider-runtime/file')).toBe(true)
+  expect(load.calls).not.toContain('provider-runtime/file')
+  expect(load.calls).toEqual([])
 })
 
 gatewayIt(
@@ -463,6 +472,9 @@ gatewayIt(
     await expect(settings.load('credentials')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
     await expect(settings.load('coding-plans')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
     await expect(settings.load('settings')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+    await expect(settings.load('provider-runtime/file')).rejects.toMatchObject({
+      code: 'RUNTIME_ENTRY_UNQUALIFIED',
+    })
 
     const id = 'p4-catalog'
     const created = await api.change({
@@ -509,7 +521,7 @@ gatewayIt(
     expect(JSON.parse(await readFile(settingsPath, 'utf8')).llm.providers[id]).toBeUndefined()
     expect(requests).toHaveLength(1)
     expect(requested).not.toContain('settings')
-    expect(requested).toContain('provider-runtime/file')
+    expect(requested).not.toContain('provider-runtime/file')
     expect(requested).not.toContain('credentials')
     expect(requested).not.toContain('coding-plans')
   },
@@ -517,7 +529,7 @@ gatewayIt(
 )
 
 gatewayIt(
-  'keeps Neo provider writes interoperable with legacy provider-runtime/file while runtime.load rejects settings',
+  'keeps provider writes readable through fresh Neo runtimes while runtime.load rejects provider-runtime/file',
   async () => {
     const env = process.env
     const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-settings-handoff-'))
@@ -588,8 +600,7 @@ gatewayIt(
     })
     expect(row(defaulted)).toMatchObject({ credential: true, defaultModel: 'local', removal: 'with-key' })
 
-    // The legacy runtime wrote the provider first; add fields it does not own
-    // before Neo performs the model edit and removal.
+    // Add fields outside the known provider schema before Neo performs the model edit and removal.
     const seeded = JSON.parse(await readFile(settingsPath, 'utf8'))
     seeded.onboarding = { welcomeNoticeVersion: 'keep' }
     seeded.unknownTopLevel = { keep: true }
@@ -611,11 +622,13 @@ gatewayIt(
     expect(afterEdit).toContain('welcomeNoticeVersion')
     expect(afterEdit).toContain('unknownProviderField')
 
-    // The untouched legacy file runtime reads the same file Neo just wrote.
-    const { createFileProviderRuntime } = await gatewayLoad('provider-runtime/file')
-    const legacy = createFileProviderRuntime({ settingsPath, credentialsPath })
-    const legacyRow = (await legacy.directory()).find((entry) => entry.id === id)
-    expect(legacyRow).toMatchObject({
+    await expect(gatewayLoad('provider-runtime/file')).rejects.toMatchObject({
+      code: 'RUNTIME_ENTRY_UNQUALIFIED',
+    })
+    // A fresh Neo file runtime reads the same file Neo just wrote.
+    const fresh = await profileRuntime(client.load)
+    const freshRow = (await fresh.directory()).find((entry) => entry.id === id)
+    expect(freshRow).toMatchObject({
       id,
       displayName: 'P4 handoff',
       models: [expect.objectContaining({ id: 'local', name: 'Edited by Neo', contextWindow: 65536 })],
@@ -629,17 +642,123 @@ gatewayIt(
     const beforeRemove = row(await api.list())
     const removed = await api.change({ action: 'remove', id, revision: beforeRemove.revision })
     expect(row(removed)).toBeUndefined()
-    expect((await legacy.directory()).find((entry) => entry.id === id)).toBeUndefined()
+    expect((await (await profileRuntime(client.load)).directory()).find((entry) => entry.id === id)).toBeUndefined()
     expect(JSON.parse(await readFile(credentialsPath, 'utf8')).refs).not.toHaveProperty('P4_HANDOFF_API_KEY')
     const afterRemove = await readFile(settingsPath, 'utf8')
     expect(afterRemove).toContain('unknownTopLevel')
     expect(afterRemove).toContain('welcomeNoticeVersion')
     expect(afterRemove).not.toContain('p4-synthetic-proof-key')
 
-    expect(requested).toContain('provider-runtime/file')
+    expect(requested).not.toContain('provider-runtime/file')
     expect(requested).not.toContain('settings')
     expect(requested).not.toContain('credentials')
     expect(requested).not.toContain('coding-plans')
+  },
+  20000,
+)
+
+gatewayIt(
+  'drives Neo model runtime CRUD, discovery, resolveModel and selectModel through the legacy adapter bridge offline',
+  async () => {
+    const env = process.env
+    const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-model-bridge-'))
+    onTestFinished(async () => {
+      process.env = env
+      vi.unstubAllGlobals()
+      await scratch.remove()
+    })
+    const config = path.join(scratch.path, 'config')
+    const home = path.join(scratch.path, 'state')
+    await mkdir(config)
+    process.env = {
+      ...env,
+      IH_CONFIG_DIR: config,
+      HOME: home,
+      USERPROFILE: home,
+      NO_PROXY: '*',
+      no_proxy: '*',
+    }
+    delete process.env.BRIDGE_PROOF_API_KEY
+    const server = await startLocalModels({
+      catalog: () => ({ data: [{ id: 'dawn' }, { id: 'ember', name: 'Ember' }] }),
+      handleTool: () => ({ text: 'bridge-ok' }),
+    })
+    onTestFinished(() => server.close())
+    const load = await openRuntime(gateway)
+    onTestFinished(() => load.close())
+    await expect(load('provider-runtime/file')).rejects.toMatchObject({
+      code: 'RUNTIME_ENTRY_UNQUALIFIED',
+    })
+    const settings = providerSettings(load)
+    const id = 'bridge-proof'
+    const row = (directory) => directory.rows.find((entry) => entry.id === id)
+    const created = await settings.change({
+      action: 'create',
+      id,
+      name: 'Bridge proof',
+      protocol: 'openai-completions',
+      url: server.baseUrl + '/v1',
+      models: ['local'],
+    })
+    expect(row(created)).toMatchObject({
+      credential: false,
+      models: [{ id: 'local', name: 'local' }],
+    })
+    const keyed = await settings.change({
+      action: 'credential',
+      id,
+      revision: row(created).revision,
+      value: 'bridge-synthetic-key',
+    })
+    const defaulted = await settings.change({
+      action: 'default',
+      id,
+      revision: row(keyed).revision,
+      model: 'local',
+    })
+    expect(row(defaulted)).toMatchObject({ credential: true, defaultModel: 'local' })
+    const edited = await settings.change({
+      action: 'edit-model',
+      id,
+      revision: row(defaulted).revision,
+      model: 'local',
+      fields: { name: 'Renamed local', contextWindow: 65536 },
+    })
+    expect(row(edited).models).toContainEqual({ id: 'local', name: 'Renamed local' })
+    const preview = await settings.discover({ id, revision: row(edited).revision })
+    expect(preview.models.map((model) => model.id)).toEqual(['dawn', 'ember'])
+    const cataloged = await settings.change({
+      action: 'catalog',
+      id,
+      revision: row(edited).revision,
+      version: preview.version,
+      models: ['dawn'],
+    })
+    expect(row(cataloged).models.map((model) => model.id)).toEqual(['local', 'dawn'])
+    expect(server.calls).toEqual([])
+
+    const runtime = await profileRuntime(load, path.join(config, 'settings.json'))
+    const resolved = await runtime.resolveModel({ override: id + ':local' })
+    expect(resolved.status).toBe('ready')
+    if (resolved.status === 'ready') {
+      expect(resolved.binding.protocol).toBe('openai-compatible')
+      expect(resolved.binding.providerId).toBe(id)
+      expect(resolved.binding.modelId).toBe('local')
+      expect(typeof resolved.binding.client.prepare).toBe('function')
+    }
+    const selected = await selectModel(load, { profile: id, model: 'local' })
+    let text = ''
+    for await (const event of selected.prepare ? await (await selected.prepare({
+      messages: [{ role: 'user', content: 'hello bridge' }],
+      tools: [],
+      systemPrompt: '',
+    })).stream() : []) {
+      if (event.type === 'text/chunk') text += event.text
+    }
+    expect(text).toBe('bridge-ok')
+    expect(server.calls).toEqual(['chat'])
+    const removed = await settings.change({ action: 'remove', id, revision: row(cataloged).revision })
+    expect(row(removed)).toBeUndefined()
   },
   20000,
 )

@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto'
-import path from 'node:path'
 import { contextReference } from './context-reference.mjs'
 import { videoCapable } from './video-capability.mjs'
 import { managed, onlyAccount, subscriptionFingerprint, subscriptionSelection } from './subscription-route.mjs'
 import { activeContextResetForGateway } from '@ih-neo/ih-text-model'
-import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { protocolAdapters } from './runtime-modules.mjs'
+import { createProfileModelRuntime } from './model-runtime-host.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
 import qualifiedEfforts from './reasoning-protocols.json' with { type: 'json' }
 const invalid = (code, message, cause) =>
@@ -129,11 +128,7 @@ function directClient(factory, { protocol, config }) {
 }
 
 export async function profileRuntime(load, selectedSettingsPath) {
-  const settingsPath = selectedSettingsPath ?? resolveSettingsPath()
-  return (await load('provider-runtime/file')).createFileProviderRuntime({
-    settingsPath,
-    credentialsPath: path.join(path.dirname(settingsPath), 'credentials.json'),
-  })
+  return createProfileModelRuntime(load, selectedSettingsPath)
 }
 
 /** A local presentation directory. No connection, credentials, headers or account details leave the host. */

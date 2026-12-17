@@ -6,6 +6,7 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect, it, vi } from 'vitest'
 import { createDesktopHost } from '../../apps/desktop/src/host.mjs'
+import { setModelRuntimeFactoryForTest } from '../../packages/local-session/src/model-runtime-host.mjs'
 
 const native = process.env.IH_AUDIT_GATEWAY
 const sessionId = 'main'
@@ -95,29 +96,27 @@ async function fixture(t) {
   const requireNative = createRequire(path.join(native, 'cli', 'package.json'))
   const runtime = {
     async load(entry) {
-      if (entry === 'provider-runtime/file')
-        return {
-          createFileProviderRuntime: () => ({
-            async resolveModel() {
-              return {
-                status: 'ready',
-                binding: {
-                  client: provider,
-                  providerId: selection.profile,
-                  modelId: selection.model,
-                  protocol: 'openai-compatible',
-                  contextMetadata: { identityCoverage: 'complete', bindingConfigFingerprint: 'd'.repeat(64) },
-                },
-              }
-            },
-            async directory() {
-              return [{ id: selection.profile, configured: true, models: [{ id: selection.model }] }]
-            },
-          }),
-        }
       return import(pathToFileURL(requireNative.resolve('@i-harness/' + entry)).href)
     },
   }
+  const restoreRuntime = setModelRuntimeFactoryForTest(async () => ({
+    async resolveModel() {
+      return {
+        status: 'ready',
+        binding: {
+          client: provider,
+          providerId: selection.profile,
+          modelId: selection.model,
+          protocol: 'openai-compatible',
+          contextMetadata: { identityCoverage: 'complete', bindingConfigFingerprint: 'd'.repeat(64) },
+        },
+      }
+    },
+    async directory() {
+      return [{ id: selection.profile, configured: true, models: [{ id: selection.model }] }]
+    },
+  }))
+  t.onTestFinished(restoreRuntime)
   const toolPackages = [
     {
       id: 'uncertain-goal-fixture',

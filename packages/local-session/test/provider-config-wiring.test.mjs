@@ -79,8 +79,7 @@ test('preserves comments, unknown fields and legacy TUI fallback through Neo edi
   const requested = []
   const load = async (name) => {
     requested.push(name)
-    if (name !== 'provider-runtime/file') throw new Error('Unexpected runtime entry: ' + name)
-    return { createFileProviderRuntime: () => ({ directory: async () => structuredClone(rows) }) }
+    throw new Error('Unexpected runtime entry: ' + name)
   }
   const api = providerSettings(load)
   const current = (await api.list()).rows.find((row) => row.id === id)
@@ -130,6 +129,7 @@ test('preserves comments, unknown fields and legacy TUI fallback through Neo edi
   expect(afterRemove).toContain('// leading provider comment')
   expect(afterRemove).toContain('// trailing provider comment')
   expect(afterRemove).toContain('unknownProviderField')
-  expect(requested.every((name) => name === 'provider-runtime/file')).toBe(true)
+  expect(requested).toEqual([])
+  expect(requested).not.toContain('provider-runtime/file')
   expect(requested).not.toContain('settings')
 })

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { codingSubscriptions } from '@ih-neo/local-session'
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const codexFactories = vi.hoisted(() => ({ pending: [] }))
 vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
@@ -130,13 +131,12 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
   // dispatch through this fixture's spy while keeping real network forbidden.
   const previousFetch = globalThis.fetch
   globalThis.fetch = systemFetch
-  const modules = {
-    'provider-runtime/file': { createFileProviderRuntime: () => runtime },
-  }
   const load = async (name) => {
-    if (!Object.hasOwn(modules, name)) throw new Error('Unexpected runtime entry: ' + name)
-    return modules[name]
+    throw new Error('Unexpected runtime entry: ' + name)
   }
+  const restoreRuntime = setModelRuntimeFactoryForTest(async (usedLoad) =>
+    usedLoad === load ? runtime : undefined,
+  )
   const changed = vi.fn()
   const api = codingSubscriptions(load, changed)
   let closing
@@ -144,7 +144,11 @@ function fixture(rows = [], settingsPath = join(tmpdir(), 'neo-subscription-fixt
     (closing ??= (async () => {
       const pending = codexFactories.pending.indexOf(factory)
       if (pending >= 0) codexFactories.pending.splice(pending, 1)
-      await api.close()
+      try {
+        await api.close()
+      } finally {
+        restoreRuntime()
+      }
     })())
   onTestFinished(async () => {
     await close()

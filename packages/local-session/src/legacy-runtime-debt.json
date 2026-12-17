@@ -1,21 +1,14 @@
 {
   "version": 1,
   "description": "Approved direct legacy runtime debt for @ih-neo/local-session. This registry is the single source of truth for runtime-modules.mjs and scripts/check-boundaries.mjs. Debt may only decrease: migrate an entry to its Neo owner and remove it from this list; never add a new entry.",
-  "debtCeiling": 6,
-  "retiredEntryIds": ["http-transport", "image-validation", "fs-lock", "session-commit-log", "credentials", "coding-plans", "settings"],
+  "debtCeiling": 5,
+  "retiredEntryIds": ["http-transport", "image-validation", "fs-lock", "session-commit-log", "credentials", "coding-plans", "settings", "provider-runtime/file"],
   "entries": [
-    {
-      "id": "provider-runtime/file",
-      "owner": "@ih-neo/model-runtime",
-      "reason": "The file provider runtime and model binding still come from legacy provider-runtime until Neo model-runtime owns routing in P4.",
-      "consumers": ["packages/local-session/src/model.mjs"],
-      "phase": "P4"
-    },
     {
       "id": "llm-openai-compatible",
       "owner": "@ih-neo/model-openai-compatible",
       "reason": "OpenAI-compatible Chat Completions wire client still comes from the legacy adapter until the Neo protocol port in P5.",
-      "consumers": ["packages/local-session/src/model.mjs"],
+      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/legacy-model-bridge.mjs"],
       "phase": "P5",
       "adapter": {
         "key": "chat",
@@ -27,7 +20,7 @@
       "id": "llm-openai",
       "owner": "@ih-neo/model-openai",
       "reason": "OpenAI Responses wire client still comes from the legacy adapter until the Neo protocol port in P5.",
-      "consumers": ["packages/local-session/src/model.mjs"],
+      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/legacy-model-bridge.mjs"],
       "phase": "P5",
       "adapter": {
         "key": "responses",
@@ -39,7 +32,7 @@
       "id": "llm-anthropic",
       "owner": "@ih-neo/model-anthropic",
       "reason": "Anthropic Messages wire client still comes from the legacy adapter until the Neo protocol port in P5.",
-      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/context-reference.mjs"],
+      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/context-reference.mjs", "packages/local-session/src/legacy-model-bridge.mjs"],
       "phase": "P5",
       "adapter": {
         "key": "messages",
@@ -51,7 +44,7 @@
       "id": "llm-gemini",
       "owner": "@ih-neo/model-gemini",
       "reason": "Gemini wire client still comes from the legacy adapter until the Neo protocol port in P5.",
-      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/context-reference.mjs"],
+      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/context-reference.mjs", "packages/local-session/src/legacy-model-bridge.mjs"],
       "phase": "P5",
       "adapter": {
         "key": "gemini",
@@ -63,7 +56,7 @@
       "id": "llm-bedrock",
       "owner": "@ih-neo/model-bedrock",
       "reason": "Bedrock ConverseStream wire client still comes from the legacy adapter until the Neo protocol port in P5.",
-      "consumers": ["packages/local-session/src/model.mjs"],
+      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/legacy-model-bridge.mjs"],
       "phase": "P5",
       "adapter": {
         "key": "bedrock",
@@ -82,7 +75,8 @@
     { "file": "packages/local-session/src/index.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 1 },
     { "file": "packages/local-session/src/model.mjs", "kind": "adapter-surface", "target": "protocolAdapters", "count": 8 },
     { "file": "packages/local-session/src/model.mjs", "kind": "protocol-adapter-load", "target": "protocolAdapters", "count": 1 },
-    { "file": "packages/local-session/src/model.mjs", "kind": "runtime-load", "target": "provider-runtime/file", "count": 1 },
+    { "file": "packages/local-session/src/legacy-model-bridge.mjs", "kind": "adapter-surface", "target": "protocolAdapters", "count": 2 },
+    { "file": "packages/local-session/src/legacy-model-bridge.mjs", "kind": "protocol-adapter-load", "target": "protocolAdapters", "count": 1 },
     { "file": "packages/local-session/src/runtime-modules.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 2 },
     { "file": "packages/local-session/src/runtime-modules.mjs", "kind": "legacy-prefix", "target": "@i-harness/", "count": 1 }
   ]

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createGoalRunner, localWorkspace, selectModel } from '@ih-neo/local-session'
 import { expect, it, onTestFinished } from 'vitest'
 import { openRuntime } from '../src/runtime-modules.mjs'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const sessionId = 'main'
 const selection = { profile: 'fixture', model: 'probe' }
@@ -68,13 +69,13 @@ async function runReview(edit) {
   }
   const runtime = {
     load(entry) {
-      if (entry === 'provider-runtime/file')
-        return {
-          createFileProviderRuntime: () => ({ resolveModel: () => ({ status: 'ready', binding }) }),
-        }
       return native(entry)
     },
   }
+  const restore = setModelRuntimeFactoryForTest(async () => ({
+    resolveModel: () => ({ status: 'ready', binding }),
+  }))
+  onTestFinished(restore)
   const ws = await localWorkspace(project, { home: join(root.path, 'state'), runtime })
   onTestFinished(() => ws.close())
   const goal = await ws.goal(sessionId, {

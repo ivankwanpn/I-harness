@@ -29,7 +29,7 @@ const second = { ...first, inputTokens: 153, cacheReadTokens: 128, outputTokens:
 // The real Neo commit log, review, adapter and meter consume a controlled stream.
 const owner = `
   import { once } from 'node:events'
-  const [, entry, fixture] = process.argv
+  const [, entry, fixture, hostEntry] = process.argv
   const { sessionId, request, first, second } = JSON.parse(fixture)
   const { localWorkspace, withResource } = await import(entry)
   const binding = {
@@ -63,12 +63,13 @@ const owner = `
   }
   const runtime = {
     load(name) {
-      if (name === 'provider-runtime/file') return {
-        createFileProviderRuntime: () => ({ resolveModel: async () => ({ status: 'ready', binding }) }),
-      }
       throw new Error('Unexpected legacy runtime load: ' + name)
     },
   }
+  const { setModelRuntimeFactoryForTest } = await import(hostEntry)
+  setModelRuntimeFactoryForTest(async () => ({
+    resolveModel: async () => ({ status: 'ready', binding }),
+  }))
   let accepted
   await withResource(await localWorkspace(process.cwd(), { runtime }), ws =>
     withResource(ws.backgroundJobs(), async jobs => {
@@ -79,7 +80,8 @@ const owner = `
 
 async function runReview(root, workspace, home, status) {
   const fixture = JSON.stringify({ sessionId, request, first, second })
-  const args = ['--input-type=module', '--eval', owner, entry, fixture]
+  const hostEntry = new URL('./model-runtime-host.mjs', entry).href
+  const args = ['--input-type=module', '--eval', owner, entry, fixture, hostEntry]
   const child = spawn(process.execPath, args, {
     cwd: workspace,
     env: {

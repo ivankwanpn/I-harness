@@ -4,6 +4,7 @@ import path from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { localWorkspace, modelDirectory, openLocalSettings, withResource } from '@ih-neo/local-session'
 import { ProviderConfigStore, PROVIDER_PROTOCOLS, resolveSettingsPath } from '@ih-neo/provider-config'
+import { profileRuntime } from '../src/model.mjs'
 
 const lockOverride = vi.hoisted(() => ({ acquireSessionLock: undefined }))
 vi.mock('@ih-neo/fs-lock', async (importOriginal) => {
@@ -162,8 +163,8 @@ it('renames a default and edits its overrides in one revision before a workspace
     const { preferred, choices } = await modelDirectory(ws.load)
     expect(preferred).toMatchObject({ profile: id, model: fields.id, reasoningEffort: 'medium' })
     expect(choices.filter((c) => c.profile === id).map((c) => c.model)).toEqual([other.id, newId])
-    const { createFileProviderRuntime } = await ws.load('provider-runtime/file')
-    expect(await createFileProviderRuntime(paths).describeModelBindingMetadata({})).toMatchObject({
+    const writer = await profileRuntime(ws.load, paths.settingsPath)
+    expect(await writer.describeModelBindingMetadata({})).toMatchObject({
       providerId: id,
       modelId: fields.id,
       protocol: fields.protocol,
@@ -376,15 +377,14 @@ it('edits through the Neo store without requesting legacy settings from the runt
     const current = row(await providerSettings.list())
     expect((await providerSettings.change(edit(current, { id: newId }))).rows.find((r) => r.id === id).defaultModel).toBe(newId)
   })
-  expect(requested).toContain('provider-runtime/file')
+  expect(requested).not.toContain('provider-runtime/file')
   expect(requested).not.toContain('settings')
   expect(await f.credentials()).toEqual(before[1])
 })
 
 it('rejects a stale directory if another file runtime writes before the first file lease', async () => {
   const f = await fixture()
-  const { createFileProviderRuntime } = await f.load('provider-runtime/file')
-  const writer = createFileProviderRuntime(f.paths)
+  const writer = await profileRuntime(f.load, f.paths.settingsPath)
   const current = row(await f.api.list())
   const expected = (await f.store.load()).llm
   expected.providers[id].displayName = 'Changed during handoff'
@@ -410,8 +410,7 @@ it('rejects a stale directory if another file runtime writes before the first fi
 
 it('holds both file leases through commit and lets a waiting gateway writer keep both edits', async () => {
   const f = await fixture()
-  const { createFileProviderRuntime } = await f.load('provider-runtime/file')
-  const writer = createFileProviderRuntime(f.paths)
+  const writer = await profileRuntime(f.load, f.paths.settingsPath)
   const locks = await vi.importActual('@ih-neo/fs-lock')
   const current = row(await f.api.list())
   const expected = (await f.store.load()).llm
@@ -455,9 +454,13 @@ it('releases the first file lease and leaves both files intact when the second i
   const current = row(await f.api.list())
   const before = await f.files()
   let first
+  let providerLocks = 0
   const peer = await intercept(f, 'fs-lock', (locks) => ({
     async acquireSessionLock(options) {
       if (!options.lockPath.endsWith('.provider.lock')) return locks.acquireSessionLock(options)
+      // The Neo runtime's directory snapshot takes and releases its own two
+      // leases before provider-settings takes the outer save leases.
+      if (++providerLocks <= 2) return locks.acquireSessionLock(options)
       if (!first) {
         first = await locks.acquireSessionLock(options)
         return first

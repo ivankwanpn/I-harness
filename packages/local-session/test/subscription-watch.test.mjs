@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { codingSubscriptions } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const codexFactories = vi.hoisted(() => ({ pending: [] }))
 vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
@@ -90,9 +91,11 @@ async function fixture({ native = false } = {}) {
       directory: async () => [{ id: 'other', oauthProvider: 'openai-codex', oauthAccountId: 'other' }],
     }
     async function load(name) {
-      if (name === 'provider-runtime/file') return { createFileProviderRuntime: () => runtime }
       throw new Error('Unexpected dependency: ' + name)
     }
+    const restore = setModelRuntimeFactoryForTest(async (usedLoad) =>
+      usedLoad === load ? runtime : undefined,
+    )
     const views = []
     const changed = vi.fn(async () => {
       try {
@@ -104,7 +107,14 @@ async function fixture({ native = false } = {}) {
     })
     const api = codingSubscriptions(load, changed)
     let closing
-    const close = () => (closing ??= api.close())
+    const close = () =>
+      (closing ??= (async () => {
+        try {
+          await api.close()
+        } finally {
+          restore()
+        }
+      })())
     onTestFinished(close)
     return { api, manager, changed, views, close }
   }

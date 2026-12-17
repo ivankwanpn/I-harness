@@ -7,6 +7,7 @@ import { codingSubscriptions, localWorkspace, modelDirectory, selectModel, withR
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { resolveSettingsPath } from '@ih-neo/provider-config'
 import { onlyAccount } from '../src/subscription-route.mjs'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const codexFactories = vi.hoisted(() => ({ pending: [] }))
 vi.mock('@ih-neo/codex-subscription', async (importOriginal) => {
@@ -88,9 +89,13 @@ function fixture({
     token: forbidden,
   }
   async function load(entry) {
-    if (entry === 'provider-runtime/file') return { createFileProviderRuntime: () => runtime }
     return forbidden(entry)
   }
+  onTestFinished(
+    setModelRuntimeFactoryForTest(async (usedLoad) =>
+      usedLoad === load || usedLoad?.signal ? runtime : undefined,
+    ),
+  )
   function resize(size) {
     item.contextWindow = size
     binding.contextWindow = size

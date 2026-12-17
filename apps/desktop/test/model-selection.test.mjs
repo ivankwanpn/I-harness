@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
 import { localWorkspace, modelDirectory, selectModel } from '@ih-neo/local-session'
+import { setModelRuntimeFactoryForTest } from '../../../packages/local-session/src/model-runtime-host.mjs'
+import { profileRuntime } from '../../../packages/local-session/src/model.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 it.each(['ultra', 'persistent'])(
@@ -34,14 +36,20 @@ it.each(['ultra', 'persistent'])(
       }),
     }
     const load = async (name) => {
-      if (name === 'provider-runtime/file') return { createFileProviderRuntime: () => mock }
       throw Error('unexpected access')
     }
-    const { choices, preferred } = await modelDirectory(load)
-    expect(preferred).toEqual({ profile: row.id, model: 'test' })
-    expect(choices[0].reasoningEfforts.at(-1)).toBe('max')
-    expect(choices[0].reasoningEfforts).not.toContain(extra)
-    await expect(selectModel(load, preferred)).rejects.toMatchObject({ code: 'REASONING_EFFORT_UNAVAILABLE' })
+    const restore = setModelRuntimeFactoryForTest(async (usedLoad) =>
+      usedLoad === load ? mock : undefined,
+    )
+    try {
+      const { choices, preferred } = await modelDirectory(load)
+      expect(preferred).toEqual({ profile: row.id, model: 'test' })
+      expect(choices[0].reasoningEfforts.at(-1)).toBe('max')
+      expect(choices[0].reasoningEfforts).not.toContain(extra)
+      await expect(selectModel(load, preferred)).rejects.toMatchObject({ code: 'REASONING_EFFORT_UNAVAILABLE' })
+    } finally {
+      restore()
+    }
   },
 )
 const cli = fileURLToPath(new URL('../../cli/src/cli.mjs', import.meta.url))
@@ -196,10 +204,7 @@ it.skipIf(!runtime)(
       const directory = await w.host.request('models')
       expect(directory.preferred).toEqual({ profile: 'north', model: 'same-name-1', reasoningEffort: 'high' })
       const ws = await localWorkspace(f.config.workspace, f.config)
-      const native = (await ws.load('provider-runtime/file')).createFileProviderRuntime({
-        settingsPath: f.settingsPath,
-        credentialsPath: f.credentials,
-      })
+      const native = await profileRuntime(ws.load, f.settingsPath)
       for (let i = 0; i < protocols.length; i++) {
         const model = 'same-name-' + i
         const resolved = await native.resolveModel({ sessionSelection: { provider: 'north', model } })

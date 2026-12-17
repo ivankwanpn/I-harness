@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished } from 'vitest'
+import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const id = 'invoices'
 const selection = { profile: 'fixture', model: 'ledger' }
@@ -53,13 +54,14 @@ async function startSummary() {
   }
   const runtime = {
     load(name) {
-      if (name === 'provider-runtime/file')
-        return {
-          createFileProviderRuntime: () => ({ resolveModel: () => ({ status: 'ready', binding }) }),
-        }
       return peer.load(name)
     },
   }
+  onTestFinished(
+    setModelRuntimeFactoryForTest(async () => ({
+      resolveModel: () => ({ status: 'ready', binding }),
+    })),
+  )
   const owner = await localWorkspace(project, { home, runtime })
   onTestFinished(() => owner.close())
   onTestFinished(() => resume.resolve())

@@ -12,10 +12,9 @@ vi.mock('@ih-neo/credential-refs', async (importOriginal) => {
   return {
     ...actual,
     createCredentialStore(documentPath, options) {
+      const store = actual.createCredentialStore(documentPath, options)
       const override = credentialOverride.createCredentialStore
-      return override
-        ? override(documentPath, options)
-        : actual.createCredentialStore(documentPath, options)
+      return override ? override(documentPath, options, store) : store
     },
   }
 })
@@ -171,10 +170,10 @@ it.each([false, true])(
       }
       throw Error('Simulated read-only credentials file')
     })
-    credentialOverride.createCredentialStore = (documentPath, options) => {
+    credentialOverride.createCredentialStore = (documentPath, options, actualStore) => {
       expect(options).toBeUndefined()
       expect(path.basename(documentPath)).toBe('credentials.json')
-      return { unset }
+      return { ...actualStore, unset }
     }
     const blocked = providerSettings(async (name) => {
       if (name === 'settings' || name === 'credentials' || name === 'coding-plans')

@@ -2,7 +2,7 @@
 
 Neo 自有的 provider 設定、模型目錄、解析與 binding runtime。它承接 old `provider-runtime` 中 Neo 實際使用的 `llm` 設定 CRUD、安全目錄投影、`resolveModel` 綁定、context／budget evidence、模型清單探索快取，以及 host 注入的 protocol registry 介面。它不擁有五個 wire protocol 實作、網路 probe 細節、UI、`settings.json` 的 `llm` 以外區段或任何舊 runtime 套件。
 
-**交付狀態（2026-12-17，P4b 核心）：** `packages/model-runtime` 已可獨立建置、測試、打包及從 `dist` 載入，執行時只依賴 Neo 套件 `@ih-neo/provider-config`、`@ih-neo/credential-refs`、`@ih-neo/codex-subscription`、`@ih-neo/fs-lock`（皆為 workspace 套件，無舊 `@i-harness/*` 依賴）。**production caller 尚未接線**：`local-session` 仍載入 legacy `provider-runtime/file`，`packages/local-session/src/legacy-runtime-debt.json` 未修改，legacy runtime debt 維持 6（`provider-runtime/file` 與五個 protocol adapter）。此輪只交付新 owner 套件、獨立消費者案例、型別範例與文件狀態；待後續 P4b 接線才移除 `provider-runtime/file` 並將 debt 6→5。五個 protocol clients／wire 實作仍由 P5 移植，過渡期由 host 注入 registry／client factory。
+**交付與接線狀態（2026-12-17，P4b 第二部分）：** `packages/model-runtime` 可獨立建置、測試、打包及從 `dist` 載入，執行時只依賴 Neo 套件 `@ih-neo/provider-config`、`@ih-neo/credential-refs`、`@ih-neo/codex-subscription`、`@ih-neo/fs-lock`（皆為 workspace 套件，無舊 `@i-harness/*` 依賴）。**production caller 已接線**：`local-session` 的 `model-runtime-host.mjs` 以 `createFileModelRuntime` 建立 runtime，`model.mjs` 的 `profileRuntime` 不再呼叫 `load('provider-runtime/file')`；provider-settings 的 CRUD／模型編輯／移除／預設／探索、coding-subscriptions、modelDirectory 與 selectModel 皆使用此 Neo runtime。host 以空的 template registry 與 `legacy-model-bridge.mjs` 的延遲 builder 注入五個仍登記在 debt 的 legacy protocol adapter，並由 Neo 端 bridge 提供等價的 modelWait／重試 wrapper。`packages/local-session/src/legacy-runtime-debt.json` 已將 `provider-runtime/file` 移入 `retiredEntryIds`、debtCeiling 6→5，runtimeEntries 只剩五個 protocol adapter（待 P5 逐一移植）；舊 protocol adapter 的 transitive 閉包仍暫含舊 `llm-seam`、`core-session`、`http-transport`、`image-validation`、`token-meter`，但已不含舊 `provider-runtime/file`、`provider`、`settings`、`credentials`、`coding-plans`。舊 `.tmp/gateway` 安裝範例即使仍留有舊模組，新的 `runtime.load('provider-runtime/file')` 也會以 `RUNTIME_ENTRY_UNQUALIFIED` 拒絕。`createFallbackPrepared` 已從公開入口匯出，供 host bridge 為 stream-only client 建立等價 neutral prepared descriptor；五個真實 adapter 的 `prepare` 原樣通過。
 
 ## 安裝、建置與入口
 
@@ -142,10 +142,8 @@ Metadata／budget evidence 直接移植自舊 `selection/metadata`＋`provider/c
 
 所有測試使用暫存目錄、合成設定、注入假 registry／builder／codex；不連真實帳號或網路。
 
-## P4 接線殘留（本輪未做）
+## P4b 接線與 P5 殘留
 
-- `local-session` 的 `profileRuntime` 仍呼叫 legacy `load('provider-runtime/file')`；尚未改為 `createFileModelRuntime`。`legacy-runtime-debt.json` 維持 6。
-- P4 接線時 host 可注入舊 `defaultProviderRegistry()` 與 `buildModelClient`（五個 legacy adapter）作過渡；P5 再逐協議換成 Neo `@ih-neo/model-*` 與 Neo wire。舊 adapter 的 `prepare` 原樣通過，本套件不重複其 protocol validation。
-- `analyzeVideoAudio` 不在新介面；Neo 的影片路徑由既有 `video-model.mjs` 及 `responses-video` 負責。
-- 本套件不實作 model-wire／stream decode／SSE／retry/wait 計時器本身；它傳遞 `profile.modelWait`／`retryPolicy` 給注入 builder，並在每次 prepare 監看設定變化。
-- `describeModelBindingMetadata` 走嚴格讀取（corrupt settings 會拒絕）；舊 file runtime 的通用錯誤字串已改為 Neo `ProviderConfigReadError`，見上。
+- `local-session` 的 `profileRuntime` 已改為 `createFileModelRuntime`（見 [model-runtime-host.mjs](../local-session/src/model-runtime-host.mjs)）；`runtime.load('provider-runtime/file')` 被 registry 拒絕，`legacy-runtime-debt.json` 為 debt 5、只有五個 protocol adapter。
+- host 的 [legacy-model-bridge.mjs](../local-session/src/legacy-model-bridge.mjs) 維持空 template registry（舊 `defaultProviderRegistry()` 在 production 原本即為空）、延遲載入五個已登記 legacy adapter、把 `ProviderProfile` 映射為舊 adapter factory config，並以 Neo 自有程式提供等價的 waiting guard（first-response／progress 逾時、activity、transport issue／terminal response hint、取消）與 retry client（policy 驗證、backoff、retry 事件、terminal codes、capacity／retryAfter 等待、輸出後不重試）。它不匯入舊 `llm-seam` 或 `@i-harness/*` 靜態模組；舊 `prepare` 的 measurement／validation／withOutputCap／stream 形狀原樣保留。
+- 尚未移植：五個 wire protocol／stream 解碼器與舊 adapter 的 transitive 套件仍待 P5；`analyzeVideoAudio` 不在本介面；Neo waiting／retry wrapper 不重現 legacy `llm-seam` 私有 passive-observation 與 owned generation branding（Neo caller 不使用該 legacy generation control；一般 call／prepare／stream 行為已測試）。

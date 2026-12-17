@@ -52,7 +52,7 @@ export {
   cloneModels,
   cloneProviderConfig,
 } from "./profile.ts"
-export { snapshotModelData } from "./binding.ts"
+export { snapshotModelData, createFallbackPrepared } from "./binding.ts"
 export {
   PROVIDER_PROTOCOLS,
   INPUT_MODALITIES,

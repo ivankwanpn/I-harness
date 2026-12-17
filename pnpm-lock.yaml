@@ -670,6 +670,9 @@ importers:
       '@ih-neo/model-catalog':
         specifier: workspace:*
         version: link:../model-catalog
+      '@ih-neo/model-runtime':
+        specifier: workspace:*
+        version: link:../model-runtime
       '@ih-neo/model-usage':
         specifier: workspace:*
         version: link:../model-usage
