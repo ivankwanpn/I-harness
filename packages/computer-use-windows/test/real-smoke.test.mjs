@@ -76,6 +76,16 @@ it.skipIf(!enabled)('reads back its own WinForms fixture through the real PowerS
     expect(caps.sessionLocked).toBe(false)
     expect(caps.systemInput).toBe(false)
     expect(caps.methods).toEqual(['listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot'])
+    // Read-only input-activity sampler: report only whether fields exist and an age range.
+    const activity = await port.getInputActivity()
+    for (const key of Object.keys(activity)) expect(['keyboardAt', 'pointerAt']).toContain(key)
+    for (const value of Object.values(activity)) {
+      expect(typeof value).toBe('number')
+      expect(Number.isFinite(value)).toBe(true)
+    }
+    const activityAgeMs = Object.keys(activity).length === 0
+      ? null
+      : Math.max(0, Math.round(Date.now() - Math.max(activity.keyboardAt, activity.pointerAt)))
     const apps = await port.listApps()
     expect(apps.every((app) => app.isRunning && app.identity === null && /^winapp\.1\./.test(app.id))).toBe(true)
 
@@ -154,7 +164,7 @@ it.skipIf(!enabled)('reads back its own WinForms fixture through the real PowerS
     await expect(port.dispatch(handle, win.windowId, { method: 'typeText', text: 'x' })).rejects.toMatchObject({ name: 'NativeError', code: 'UNSUPPORTED_METHOD' })
     expect(fixtureExit).toBeNull()
     await port.dispose()
-    console.log('[cua-windows-smoke] sessionLocked=' + String(caps.sessionLocked) + ' apps=' + apps.length + ' fixtureWindows=' + windows.length + ' bounds=' + size.width + 'x' + size.height + ' axNodes=' + nodes.length + ' axRoles=' + roles.join('/') + ' ownButton=' + String(ownButton !== undefined) + ' bounded=' + collectNodes(bounded.nodes).length + ' pngBytes=' + png.length + ' screenshot=' + shot.width + 'x' + shot.height + ' pngSamples=' + decoded[2] + ' pngDistinctColors=' + decoded[3])
+    console.log('[cua-windows-smoke] sessionLocked=' + String(caps.sessionLocked) + ' activityAgeMs=' + String(activityAgeMs) + ' apps=' + apps.length + ' fixtureWindows=' + windows.length + ' bounds=' + size.width + 'x' + size.height + ' axNodes=' + nodes.length + ' axRoles=' + roles.join('/') + ' ownButton=' + String(ownButton !== undefined) + ' bounded=' + collectNodes(bounded.nodes).length + ' pngBytes=' + png.length + ' screenshot=' + shot.width + 'x' + shot.height + ' pngSamples=' + decoded[2] + ' pngDistinctColors=' + decoded[3])
   } finally {
     await port.dispose().catch(() => {})
     if (fixture !== undefined && fixture.exitCode === null && fixture.signalCode === null) {

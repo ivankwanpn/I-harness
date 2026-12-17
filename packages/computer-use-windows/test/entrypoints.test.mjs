@@ -30,9 +30,11 @@ it('builds a dependency-light ESM entry with declarations and the bundled worker
   expect(typeof built.createWindowsNativeCuaPort).toBe('function')
   expect(readFileSync(join(packageRoot, 'dist', 'index.d.ts'), 'utf8')).toContain('createWindowsNativeCuaPort')
   const declarations = readFileSync(join(packageRoot, 'dist', 'port.d.ts'), 'utf8')
-  for (const name of ['WindowsNativeCuaPort', 'WindowsNativeCuaPortOptions', 'WindowsSaveAttachment', 'WindowsScreenshotInput']) {
+  for (const name of ['WindowsInputActivity', 'WindowsNativeCuaPort', 'WindowsNativeCuaPortOptions', 'WindowsSaveAttachment', 'WindowsScreenshotInput']) {
     expect(declarations).toContain(name)
   }
+  expect(readFileSync(join(packageRoot, 'dist', 'index.d.ts'), 'utf8')).toContain('WindowsInputActivity')
+  expect(declarations).toContain('getInputActivity')
   const worker = join(packageRoot, 'dist', 'worker.ps1')
   expect(existsSync(worker)).toBe(true)
   expect(readFileSync(worker, 'utf8')).toBe(readFileSync(join(packageRoot, 'src', 'worker.ps1'), 'utf8'))
@@ -117,10 +119,11 @@ it('runs the built allowInput entry in a fresh Node process against the fake wor
       'const handle = await port.selectApp(selector.id)',
       'const windows = await port.listWindows(handle)',
       'const result = await port.dispatch(handle, windows[0].windowId, { method: "click", target: { x: 20, y: 30 }, button: "left", count: 1, modifiers: [], holdMs: 0, useSystemInput: true })',
+      'const activity = await port.getInputActivity()',
       'let routeCode = null',
       'try { await port.dispatch(handle, windows[0].windowId, { method: "click", target: { x: 20, y: 30 }, button: "left", count: 1, modifiers: [], holdMs: 0, useSystemInput: false }) } catch (error) { routeCode = error.code }',
       'await port.dispose()',
-      'console.log(JSON.stringify({ methods: caps.methods.length, systemInput: caps.systemInput, keyboard: caps.keyboard, result, routeCode }))',
+      'console.log(JSON.stringify({ methods: caps.methods.length, systemInput: caps.systemInput, keyboard: caps.keyboard, result, activityKeys: Object.keys(activity).sort(), routeCode }))',
     ].join(';')
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
       cwd: packageRoot,
@@ -137,7 +140,7 @@ it('runs the built allowInput entry in a fresh Node process against the fake wor
     })
     expect(result.status, result.stderr).toBe(0)
     const summary = JSON.parse(result.stdout.trim())
-    expect(summary).toEqual({ methods: 18, systemInput: true, keyboard: ['window'], result: { dispatched: true }, routeCode: 'INPUT_ROUTE_UNSUPPORTED' })
+    expect(summary).toEqual({ methods: 20, systemInput: true, keyboard: ['window'], result: { dispatched: true }, activityKeys: ['keyboardAt', 'pointerAt'], routeCode: 'INPUT_ROUTE_UNSUPPORTED' })
     const entries = readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
     const boot = entries.find((entry) => entry.event === 'boot')
     expect(boot.workerMode).toBe('input')

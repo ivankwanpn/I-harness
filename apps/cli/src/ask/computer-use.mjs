@@ -4,9 +4,9 @@ import { localFailure } from '@ih-neo/local-session'
 export const COMPUTER_USE_READ_MODE = 'read'
 
 export const computerUseAskHelp =
-  '--computer-use read (ask only) explicitly enables read-only computer-use observation for this run: list or find applications and windows, and read accessibility text. ' +
+  '--computer-use read (ask only) explicitly enables read-only computer-use observation for this run: list or find applications and windows, read accessibility text, and capture window screenshots as model images. ' +
   'It requires an interactive terminal; each new application is asked on stderr and allowed for this ask session only. ' +
-  'No input actions or screenshots are offered. Default: off.'
+  'No input actions are offered; screenshots may be sent to the model and screen contents may be sensitive. Default: off.'
 
 /**
  * Validate the explicit ask option. Returns undefined when absent, 'read' when
@@ -73,7 +73,11 @@ export function formatApplicationAccessPrompt(info) {
       paths.push(cleaned)
     }
   }
-  const lines = ['Computer-use read-only access request', '  Application: ' + name]
+  const lines = [
+    'Computer-use read-only access request',
+    'Screenshots of allowed windows may be sent to the model; screen contents may be sensitive. No input actions are offered.',
+    '  Application: ' + name,
+  ]
   if (paths.length === 0) lines.push('  Executable: (not reported)')
   else for (const path of paths) lines.push('  Executable: ' + path)
   lines.push('Allow this application for this ask session only? [y/N] ')
@@ -163,6 +167,7 @@ export async function prepareAskComputerUse({
   stderr = process.stderr,
   createRuntime,
   native,
+  nativeFactory,
   presentApplicationAccess,
 } = {}) {
   if (mode === undefined) return undefined
@@ -174,6 +179,9 @@ export async function prepareAskComputerUse({
   if (presentApplicationAccess !== undefined && typeof presentApplicationAccess !== 'function') {
     throw new TypeError('presentApplicationAccess must be a function when provided.')
   }
+  if (nativeFactory !== undefined && typeof nativeFactory !== 'function') {
+    throw new TypeError('nativeFactory must be a function when provided.')
+  }
   let runtime
   try {
     const presenter =
@@ -182,6 +190,7 @@ export async function prepareAskComputerUse({
     if (createRuntime !== undefined) {
       runtime = await createRuntime({
         ...(native === undefined ? {} : { native }),
+        ...(nativeFactory === undefined ? {} : { nativeFactory }),
         presentApplicationAccess: presenter,
       })
     } else {
@@ -190,6 +199,7 @@ export async function prepareAskComputerUse({
       const { createReadOnlyComputerUseRuntime } = await import('@ih-neo/computer-use-runtime')
       runtime = createReadOnlyComputerUseRuntime({
         ...(native === undefined ? {} : { native }),
+        ...(nativeFactory === undefined ? {} : { nativeFactory }),
         presentApplicationAccess: presenter,
       })
     }
@@ -198,12 +208,13 @@ export async function prepareAskComputerUse({
       typeof runtime !== 'object' ||
       runtime.enabled !== true ||
       runtime.toolPackage === undefined ||
+      typeof runtime.bindImagePublisher !== 'function' ||
       typeof runtime.close !== 'function'
     ) {
       throw new Error('The computer-use runtime did not provide an enabled read-only tool package.')
     }
     stderr.write(
-      '[computer-use] read-only observation enabled for this ask. Application access is requested for this run only; no input tools or screenshots are offered.\n',
+      '[computer-use] read-only observation enabled for this ask. Application access is requested for this run only; no input tools; screenshots may be sent to the model. Screen contents may be sensitive.\n',
     )
     const toolPackages = Object.freeze([runtime.toolPackage])
     let closed = false
@@ -211,6 +222,16 @@ export async function prepareAskComputerUse({
       mode: COMPUTER_USE_READ_MODE,
       runtime,
       toolPackages,
+      /** Bind the opened workspace as the trusted screenshot image publisher. */
+      bindWorkspace(ws) {
+        if (closed) throw new Error('The computer-use runtime is closed.')
+        if (!ws || typeof ws.publishToolImages !== 'function') {
+          throw new TypeError('A local workspace with publishToolImages is required.')
+        }
+        runtime.bindImagePublisher((sessionId, payloads, signal) =>
+          ws.publishToolImages(sessionId, payloads, signal),
+        )
+      },
       async close() {
         if (closed) return
         closed = true

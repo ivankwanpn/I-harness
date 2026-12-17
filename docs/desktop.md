@@ -91,13 +91,15 @@ DSH 讓每個連上的終端畫面有獨立輸出預算，重新附接時先交�
 
 要在已配置的 Windows 開發機啟用提案的隔離 Node 背景驗證，可在桌面啟動環境設定 `IH_NEO_VERIFY_NODE` 指向工作區外的受信任 Linux Node 執行檔。明確的 `--verify-node` 參數優先。工作台以已提交的工作事件更新狀態，CLI 可用 `jobs --session ID --json` 離線核對結果。[隔離前置條件](proposal-tests.md)
 
-### 電腦使用（唯讀觀察，預設關閉）
+### 電腦使用（唯讀觀察與截圖，預設關閉）
 
-既有的「設定 → 工作區工具」新增「電腦使用 · 唯讀觀察」選項，預設未勾選，不新增設定頁。勾選後下一次工作區執行才提供模型 `cua_observe` 的唯讀文字觀察：列出／尋找應用、列出視窗與讀取無障礙樹文字。**沒有輸入或 execute 工具、沒有畫面截圖像素、不能點擊、輸入、啟動或切換應用。** 未勾選、尚未載入新執行或模型未呼叫工具前，不啟動 PowerShell 或任何 native 操作。工具變更在下次載入生效，關閉中的工作進行不受影響。
+既有的「設定 → 工作區工具」新增「電腦使用 · 唯讀觀察與截圖」選項，預設未勾選，不新增設定頁。勾選後下一次工作區執行才提供模型 `cua_observe` 的唯讀觀察：列出／尋找應用、列出視窗、讀取無障礙樹文字，以及在授權後以 `getScreenshot` 擷取指定視窗的 PNG **並傳送給模型**（截圖可能包含敏感畫面內容）。**仍沒有輸入或 execute 工具，不能點擊、輸入、啟動或切換應用。** 未勾選、尚未載入新執行或模型未呼叫工具前，不啟動 PowerShell 或任何 native 操作。工具變更在下次載入生效，關閉中的工作進行不受影響。
 
-模型首次讀取新應用時，工作台顯示真實核准卡（沿用既有 Neo 提示樣式），列出清理後的應用名稱與執行檔路徑，並明確說明唯讀範圍。可選「允許此次會話」（只在目前對話有效）、「一律允許此應用」、「拒絕」、「一律拒絕此應用」或「取消」；不回答不會放行。一律允許／一律拒絕只寫入此實體工作區的版本化授權檔（Neo 狀態目錄下 `computer-use/<workspace key>/grants.json`，與工作區狀態根相同），紀錄僅含應用授權 id、顯示名稱與 AUMID／可執行檔屬性，不含程式碼、參數、opaque handle 或秘密。寫入為同目錄暫存檔、fsync、原子 rename，且成功後才視為已記住；保存失敗時一律允許只套用本次會話，一律拒絕只拒絕當次請求。檔案損壞、版本未知或無法讀取時忽略所有已保存決定並重新詢問；已保存的拒絕優先於允許。授權不跨工作區共享，切換工作區仍需各自核准。停用選項會取消此主機的記憶體會話授權，下一次執行不再提供工具。
+模型首次讀取新應用時，工作台顯示真實核准卡（沿用既有 Neo 提示樣式），列出清理後的應用名稱與執行檔路徑，並以「唯讀觀察與截圖」明確說明模型可讀取視窗清單／無障礙文字、可擷取視窗畫面並將**螢幕截圖傳送給模型**（可能含敏感畫面內容），以及仍不能點擊、輸入、啟動或切換應用。可選「允許此次會話」（只在目前對話有效）、「一律允許此應用」、「拒絕」、「一律拒絕此應用」或「取消」；不回答不會放行。一律允許／一律拒絕只寫入此實體工作區的版本化授權檔（Neo 狀態目錄下 `computer-use/<workspace key>/grants.json`，與工作區狀態根相同），紀錄僅含應用授權 id、顯示名稱與 AUMID／可執行檔屬性，不含截圖、程式碼、參數、opaque handle 或秘密。寫入為同目錄暫存檔、fsync、原子 rename，且成功後才視為已記住；保存失敗時一律允許只套用本次會話，一律拒絕只拒絕當次請求。檔案損壞、版本未知或無法讀取時忽略所有已保存決定並重新詢問；已保存的拒絕優先於允許。授權不跨工作區共享，切換工作區仍需各自核准。停用選項會取消此主機的記憶體會話授權，下一次執行不再提供工具。
 
-提示可跨 renderer 重載重播；只有目前作用中工作視圖能回答仍待決且隨機 `requestId`／`sessionId` 相符的請求，其他視圖、舊 visit 或未知 id 會被拒絕。主機關閉時待決提示以取消處理（`APP_APPROVAL_DISMISSED`），之後的新提示直接拒絕。CLI 的 `ask --computer-use read` 維持原本每次 ask 的終端同意，不保存授權，也不受 Desktop 擴充偏好影響。[runtime](../packages/computer-use-runtime/README.md) · [核准卡](../apps/desktop/src/ComputerUseConsent.jsx) · [Desktop 接線](../apps/desktop/src/computer-use.mjs)
+截圖只在模型成功呼叫 `cua_observe getScreenshot` 時產生：runtime 以 lazy Windows 唯讀 provider（不開 `allowInput`）的 `saveAttachment` sink 把已驗證 PNG 暫留在有界記憶體（單張 ≤10 MiB、runtime 待發佈 ≤8 張／32 MiB、每 session ≤1 張、TTL 60 秒），再由 Desktop host 在 `localWorkspace` 開啟後綁定的 `ws.publishToolImages(sessionId, payloads, signal)` 寫入該會話的內容定址圖片存放區，最後以 `ToolOutput.images` 附到工具結果。未綁定 publisher、publisher 失敗、畸形回傳或關閉後一律 sanitized fail closed，不發佈圖片也不洩漏 bytes／秘密；每次呼叫 `finally` 清除暫存。支援圖片輸入的模型路由下一步會收到原始工具文字加 PNG 圖片；純文字路由只收到 bounded 圖片參照。journal 與使用者 transcript 只保留文字 content（opaque attachment id、寬高）與雜湊尺寸參照，**不含 raw PNG 或 base64**；Desktop 目前沒有人工工具截圖縮圖預覽（模型收到 pixels；預覽需跨 view／工具元件／媒體 RPC，尚未實作）。
+
+提示可跨 renderer 重載重播；只有目前作用中工作視圖能回答仍待決且隨機 `requestId`／`sessionId` 相符的請求，其他視圖、舊 visit 或未知 id 會被拒絕。主機關閉時待決提示以取消處理（`APP_APPROVAL_DISMISSED`），之後的新提示直接拒絕。CLI 的 `ask --computer-use read` 維持原本每次 ask 的終端同意，不保存授權，也不受 Desktop 擴充偏好影響；其 stderr 提示與應用同意提示亦明載沒有輸入工具、截圖可能送給模型且畫面可能敏感，並在 workspace 開啟後綁定同一個 `publishToolImages` publisher。[runtime](../packages/computer-use-runtime/README.md) · [核准卡](../apps/desktop/src/ComputerUseConsent.jsx) · [Desktop 接線](../apps/desktop/src/computer-use.mjs)
 
 ## 本機服務
 

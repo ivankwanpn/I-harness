@@ -5150,6 +5150,7 @@ switch (name) {
       'getApp',
       'listWindows',
       'getAccessibilityTree',
+      'getScreenshot',
     ])
     const disposers = []
     const service = await runtime.toolPackage.mount({
@@ -5164,7 +5165,8 @@ switch (name) {
     )
     assert.equal(click.errorCode, 'CUA_UNKNOWN_TOOL')
     const screenshot = await service.execute('cua_observe', { action: 'getScreenshot' }, context)
-    assert.equal(screenshot.errorCode, 'CUA_SCREENSHOT_UNAVAILABLE')
+    assert.equal(screenshot.errorCode, 'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE')
+    assert.equal(screenshot.images, undefined)
     assert.equal(nativeCalls, 0)
     const capabilities = await service.execute('cua_observe', { action: 'getCapabilities' }, context)
     assert.equal(capabilities.errorCode, undefined)

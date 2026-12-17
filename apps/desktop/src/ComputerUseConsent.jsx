@@ -96,14 +96,15 @@ export function ComputerUseConsent({ bridge }) {
             <ShieldAlert size={18} aria-hidden="true" />
           </span>
           <div>
-            <small>需要你的核準 · 電腦使用（唯讀觀察）</small>
+            <small>需要你的核準 · 電腦使用（唯讀觀察與截圖）</small>
             <h3 id={titleId}>允許模型讀取「{item.name}」嗎？</h3>
           </div>
         </header>
         <div className="neo-permission-body">
           <p>
-            模型將可讀取此應用的視窗清單、視窗標題與無障礙文字（例如按鈕與欄位名稱）。
-            <strong>這是唯讀觀察：不會取得畫面截圖，也不能點擊、輸入、啟動或切換應用。</strong>
+            模型將可讀取此應用的視窗清單、視窗標題與無障礙文字（例如按鈕與欄位名稱），也可以擷取此應用的視窗畫面，
+            並將<strong>螢幕截圖傳送給模型</strong>。截圖可能包含敏感畫面內容，請只允許你信任的應用。
+            <strong>這是唯讀觀察：仍不能點擊、輸入、啟動或切換應用。</strong>
           </p>
           <dl className="neo-approval-source">
             <dt>應用程式</dt>

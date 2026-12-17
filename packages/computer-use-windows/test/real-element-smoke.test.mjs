@@ -15,7 +15,7 @@ const enabled = process.env.IH_CUA_WINDOWS_ELEMENT_SMOKE === '1' && process.plat
 const FIXTURE_TITLE = 'IH Element CUA Fixture'
 const EXPECTED_METHODS = [
   'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
-  'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+  'mouseMove', 'click', 'toggleMouse', 'drag', 'scroll', 'typeText', 'pressKey', 'sendKeyEvent',
   'invoke', 'performAction', 'setValue', 'selectText',
   'activate', 'show',
 ]

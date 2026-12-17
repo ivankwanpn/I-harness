@@ -16,9 +16,15 @@ const delayMs = Number(process.env.FAKE_DELAY_MS ?? '0')
 const minimizedHwnds = new Set(String(process.env.FAKE_MINIMIZED_HWND ?? '').split(',').filter(Boolean))
 const lifecycleResult = process.env.FAKE_LIFECYCLE_RESULT
 const axShape = process.env.FAKE_AX_SHAPE
+const activityResult = process.env.FAKE_ACTIVITY_RESULT
+const activityAgeMs = process.env.FAKE_ACTIVITY_AGE_MS
+const activityNowTick = process.env.FAKE_ACTIVITY_NOW_TICK
+const activityLastTick = process.env.FAKE_ACTIVITY_LAST_TICK
+const releaseResult = process.env.FAKE_RELEASE_RESULT
+const crashMethod = process.env.FAKE_CRASH_METHOD
 const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 const SECRET = 'C:\\Users\\SecretOwner\\private-notes.txt'
-const inputMethods = new Set(['mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey'])
+const inputMethods = new Set(['mouseMove', 'click', 'toggleMouse', 'drag', 'scroll', 'typeText', 'pressKey', 'sendKeyEvent'])
 const elementMethods = new Set(['invoke', 'performAction', 'setValue', 'selectText'])
 const lifecycleMethods = new Set(['activate', 'show'])
 const elementActions = new Set([
@@ -40,6 +46,7 @@ let active = 0
 let lockAlternate = 0
 let snapshotSerial = 0
 let currentSnapshot = null
+const heldInputs = []
 
 function log(entry) {
   if (logPath) appendFileSync(logPath, JSON.stringify(entry) + '\n')
@@ -138,6 +145,84 @@ function fakeLifecycleResult() {
   }
 }
 
+function fakeActivityResult() {
+  switch (activityResult) {
+    case 'never': return { ok: true, result: { ageMs: null } }
+    case 'error': return { ok: false, code: 'INPUT_ACTIVITY_UNAVAILABLE', message: SECRET }
+    case 'unknown-error': return { ok: false, code: SECRET, message: SECRET }
+    case 'missing': return { ok: true, result: {} }
+    case 'negative': return { ok: true, result: { ageMs: -1 } }
+    case 'fractional': return { ok: true, result: { ageMs: 12.5 } }
+    case 'string': return { ok: true, result: { ageMs: '250' } }
+    case 'too-large': return { ok: true, result: { ageMs: 4294967296 } }
+    case 'bool': return { ok: true, result: { ageMs: true } }
+    case 'null-result': return { ok: true, result: null }
+    case 'array-result': return { ok: true, result: [] }
+    case 'wrapped': {
+      // Simulates the worker's unsigned 32-bit tick subtraction across the rollover boundary.
+      const nowTick = Number(activityNowTick ?? '0')
+      const lastTick = Number(activityLastTick ?? '0')
+      return { ok: true, result: { ageMs: (nowTick - lastTick) >>> 0 } }
+    }
+    default: {
+      const ageMs = activityAgeMs === undefined ? 0 : Number(activityAgeMs)
+      return { ok: true, result: { ageMs } }
+    }
+  }
+}
+
+function heldMouseIndex(button) {
+  return heldInputs.findIndex((entry) => entry.kind === 'mouse' && entry.button === button)
+}
+
+function heldKeyIndex(vk) {
+  return heldInputs.findIndex((entry) => entry.kind === 'key' && entry.vk === vk)
+}
+
+function heldCollision(method, params) {
+  const mods = Array.isArray(params.modifiers) ? params.modifiers : []
+  const holdsKey = (vk) => heldInputs.some((entry) => entry.kind === 'key' && entry.vk === vk)
+  if (method === 'click' || method === 'drag') {
+    return heldMouseIndex(params.button) >= 0 || mods.some(holdsKey)
+  }
+  if (method === 'pressKey') return heldKeyIndex(params.vk) >= 0 || mods.some(holdsKey)
+  return false
+}
+
+function applyHeldInput(method, params) {
+  if (method === 'toggleMouse') {
+    const { button, direction } = params
+    if (button !== 'left' && button !== 'right' && button !== 'middle') return 'UNSUPPORTED_INPUT'
+    if (direction !== 'down' && direction !== 'up') return 'INVALID_ARGUMENT'
+    if (!hasWindow(params.path, params.hwnd)) return 'WINDOW_NOT_FOUND'
+    const index = heldMouseIndex(button)
+    if (direction === 'down') {
+      if (index >= 0) return 'INVALID_ARGUMENT'
+      heldInputs.push({ kind: 'mouse', button })
+      return null
+    }
+    if (index < 0) return 'INVALID_ARGUMENT'
+    heldInputs.splice(index, 1)
+    return null
+  }
+  if (method === 'sendKeyEvent') {
+    const { vk, direction } = params
+    if (!Number.isInteger(vk) || vk < 1 || vk > 254) return 'UNSUPPORTED_INPUT'
+    if (direction !== 'down' && direction !== 'up') return 'INVALID_ARGUMENT'
+    if (!hasWindow(params.path, params.hwnd)) return 'WINDOW_NOT_FOUND'
+    const index = heldKeyIndex(vk)
+    if (direction === 'down') {
+      if (index >= 0) return 'INVALID_ARGUMENT'
+      heldInputs.push({ kind: 'key', vk })
+      return null
+    }
+    if (index < 0) return 'INVALID_ARGUMENT'
+    heldInputs.splice(index, 1)
+    return null
+  }
+  return null
+}
+
 function hasWindow(path, hwnd) {
   return (windowsByPath.get(path) ?? []).some((entry) => entry.hwnd === hwnd)
 }
@@ -172,6 +257,11 @@ async function handle(request) {
     log({ event: 'end', id, method, pid: process.pid, active })
     send({ id, ...frame })
   }
+  if (crashMethod && method === crashMethod) {
+    active--
+    process.stderr.write('fatal while handling ' + SECRET + '\n')
+    process.exit(7)
+  }
   if (method === delayMethod && delayMs > 0) await sleep(delayMs)
   if (mode === 'timeout' && method === (process.env.FAKE_HANG_METHOD ?? 'windowSize')) {
     log({ event: 'hang', id, method, pid: process.pid })
@@ -196,6 +286,43 @@ async function handle(request) {
     active--
     process.stdout.write('x'.repeat(16 * 1024 * 1024 + 2048))
     return
+  }
+  if (method === 'releaseHeld') {
+    if (!inputEnabled) return finish({ ok: false, code: 'INVALID_ARGUMENT' })
+    log({ event: 'input', id, method, pid: process.pid, params })
+    log({
+      event: 'release',
+      id,
+      pid: process.pid,
+      order: heldInputs.slice().reverse().map((entry) => entry.kind === 'mouse' ? entry.button : 'vk:' + entry.vk),
+    })
+    if (mode === 'input-crash' || releaseResult === 'crash') {
+      active--
+      process.stderr.write('fatal while releasing ' + SECRET + '\n')
+      process.exit(7)
+    }
+    const count = heldInputs.length
+    const success = () => {
+      heldInputs.length = 0
+      return finish({ ok: true, result: { dispatched: true, released: count, remaining: 0 } })
+    }
+    switch (releaseResult) {
+      case 'error': return finish({ ok: false, code: 'INPUT_FAILED', message: SECRET })
+      case 'unknown-error': return finish({ ok: false, code: SECRET, message: SECRET })
+      case 'missing-dispatched': return finish({ ok: true, result: { released: count, remaining: 0 } })
+      case 'false-dispatched': return finish({ ok: true, result: { dispatched: false, released: count, remaining: 0 } })
+      case 'missing-released': return finish({ ok: true, result: { dispatched: true, remaining: 0 } })
+      case 'short-released': return finish({ ok: true, result: { dispatched: true, released: Math.max(0, count - 1), remaining: 0 } })
+      case 'extra-released': return finish({ ok: true, result: { dispatched: true, released: count + 1, remaining: 0 } })
+      case 'remaining': return finish({ ok: true, result: { dispatched: true, released: count, remaining: 1 } })
+      case 'missing-remaining': return finish({ ok: true, result: { dispatched: true, released: count } })
+      case 'negative': return finish({ ok: true, result: { dispatched: true, released: -1, remaining: 0 } })
+      case 'string': return finish({ ok: true, result: { dispatched: true, released: String(count), remaining: 0 } })
+      case 'fractional': return finish({ ok: true, result: { dispatched: true, released: count + 0.5, remaining: 0 } })
+      case 'null-result': return finish({ ok: true, result: null })
+      case 'array-result': return finish({ ok: true, result: [] })
+      default: return success()
+    }
   }
   if (elementMethods.has(method) || lifecycleMethods.has(method)) {
     if (!inputEnabled) return finish({ ok: false, code: 'INVALID_ARGUMENT' })
@@ -227,10 +354,18 @@ async function handle(request) {
     }
     if (inputError) return finish({ ok: false, code: inputError, message: SECRET })
     if (inputResult) return finish(fakeInputResult())
+    if (method === 'toggleMouse' || method === 'sendKeyEvent') {
+      const failure = applyHeldInput(method, params)
+      if (failure !== null) return finish({ ok: false, code: failure, message: SECRET })
+      return finish({ ok: true, result: { dispatched: true, events: 1 } })
+    }
+    if (heldCollision(method, params)) return finish({ ok: false, code: 'INVALID_ARGUMENT', message: SECRET })
     if (!validInput(method, params)) return finish({ ok: false, code: 'INVALID_ARGUMENT', message: SECRET })
     return finish({ ok: true, result: { dispatched: true, events: fakeEvents(method, params) } })
   }
   switch (method) {
+    case 'activity':
+      return finish(fakeActivityResult())
     case 'lockState':
       if (lockSetting === 'worker-error') return finish({ ok: false, code: SECRET, message: SECRET })
       return finish({ ok: true, result: lockState() })

@@ -25,6 +25,7 @@ import {
   isRecord,
   windowsError,
   type WindowsWorkerLaunch,
+  type WindowsWorkerReleaseCall,
 } from './worker-client.ts'
 import {
   WINDOWS_ELEMENT_METHODS,
@@ -32,6 +33,7 @@ import {
   WINDOWS_LIFECYCLE_METHODS,
   mapElementCall,
   mapInputCall,
+  type ValidatedInputCall,
 } from './input.ts'
 
 const READ_METHODS: readonly CuaMethod[] = Object.freeze([
@@ -92,7 +94,13 @@ const MAX_AX_NAME_LENGTH = 2000
 const MAX_TITLE_LENGTH = 4096
 const MAX_CAPTURE_SIDE = 16384
 const MAX_CAPTURE_PIXELS = 67_108_864
+const MAX_ACTIVITY_AGE_MS = 0xffffffff
 const PNG_SIGNATURE_HEX = '89504e470d0a1a0a'
+
+type HeldButton = 'left' | 'right' | 'middle'
+type HeldInput =
+  | { readonly kind: 'mouse'; readonly button: HeldButton }
+  | { readonly kind: 'key'; readonly vk: number }
 
 /** Raw PNG bytes handed to the host-owned attachment sink. This package writes no files. */
 export interface WindowsScreenshotInput {
@@ -102,6 +110,16 @@ export interface WindowsScreenshotInput {
 }
 
 export type WindowsSaveAttachment = (input: WindowsScreenshotInput) => Promise<string> | string
+
+/**
+ * Latest system-wide mouse/keyboard input activity in the caller's clock, or no fields when the
+ * worker observed no activity. Windows reports one combined last-input tick, so when measured
+ * both fields carry the same conservative timestamp.
+ */
+export interface WindowsInputActivity {
+  readonly keyboardAt?: number
+  readonly pointerAt?: number
+}
 
 export interface WindowsNativeCuaPortOptions {
   /**
@@ -129,6 +147,13 @@ export interface WindowsNativeCuaPortOptions {
 
 /** The Windows port. `dispose` stops the worker; every NativeCuaPort method matches the core contract. */
 export interface WindowsNativeCuaPort extends NativeCuaPort {
+  /**
+   * Read-only sampling of the desktop's last system input age (no input is sent). Available in
+   * both read-only and input modes whenever the worker can be started. Rejects with a sanitized
+   * NativeError when unavailable. Windows reports synthetic input too, including this provider's
+   * own output, so a host quiet gate should treat an own action as needing a fresh quiet interval.
+   */
+  getInputActivity(): Promise<WindowsInputActivity>
   dispose(): Promise<void>
 }
 
@@ -403,6 +428,33 @@ function decodeScreenshot(base64: unknown, reportedWidth: unknown, reportedHeigh
   return { png: new Uint8Array(bytes), width, height }
 }
 
+/** Convert the worker's wrap-safe age in milliseconds to caller-clock timestamps. */
+function parseInputActivity(raw: unknown, now: number): WindowsInputActivity {
+  if (!isRecord(raw) || !('ageMs' in raw)) throw windowsError('INPUT_ACTIVITY_UNAVAILABLE')
+  const age = raw.ageMs
+  if (age === null) return {}
+  if (typeof age !== 'number' || !Number.isSafeInteger(age) || age < 0 || age > MAX_ACTIVITY_AGE_MS) {
+    throw windowsError('INPUT_ACTIVITY_UNAVAILABLE')
+  }
+  // GetLastInputInfo reports one combined mouse/keyboard tick. Publishing the same conservative
+  // timestamp in both fields lets a keyboard-only or all-events host gate wait for any activity.
+  const at = now - age
+  if (!Number.isFinite(at)) throw windowsError('INPUT_ACTIVITY_UNAVAILABLE')
+  return { keyboardAt: at, pointerAt: at }
+}
+
+/** The release acknowledgement must confirm every tracked up event and no leftovers. */
+function parseReleaseAck(raw: unknown, expected: number): void {
+  if (
+    !isRecord(raw) ||
+    raw.dispatched !== true ||
+    raw.released !== expected ||
+    raw.remaining !== 0
+  ) {
+    throw windowsError('INPUT_RELEASE_FAILED')
+  }
+}
+
 /**
  * Create a Windows native port backed by a bounded PowerShell worker. Read-only by default.
  * With `allowInput: true` the port additionally advertises guarded, system-only input.
@@ -437,6 +489,11 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
   let windowSerial = 0
   let snapshotSerial = 0
   let activeSnapshot: SnapshotRecord | undefined
+  /** Ordered acquisition mirror of the live worker's tracked held buttons/keys. */
+  const heldInputs: HeldInput[] = []
+  /** A previous worker held input when it was lost, so release may be impossible. */
+  let lostHeldInput = false
+  let disposePromise: Promise<void> | undefined
 
   function assertWindows(): void {
     if (platform !== 'win32') throw windowsError('WINDOWS_ONLY')
@@ -455,6 +512,41 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
     windowSerial = 0
     snapshotSerial = 0
     activeSnapshot = undefined
+    if (heldInputs.length > 0) {
+      heldInputs.length = 0
+      lostHeldInput = true
+    }
+  }
+
+  function removeHeld(matches: (entry: HeldInput) => boolean): void {
+    for (let index = heldInputs.length - 1; index >= 0; index--) {
+      const entry = heldInputs[index]
+      if (entry !== undefined && matches(entry)) {
+        heldInputs.splice(index, 1)
+        return
+      }
+    }
+  }
+
+  /** Mirror a confirmed toggle/key transition after the worker acknowledged it. */
+  function applyHeldTransition(mapped: ValidatedInputCall): void {
+    if (mapped.method === 'toggleMouse') {
+      const button = mapped.params.button as HeldButton
+      if (mapped.params.direction === 'down') {
+        heldInputs.push({ kind: 'mouse', button })
+      } else {
+        removeHeld((entry) => entry.kind === 'mouse' && entry.button === button)
+      }
+      return
+    }
+    if (mapped.method === 'sendKeyEvent') {
+      const vk = mapped.params.vk as number
+      if (mapped.params.direction === 'down') {
+        heldInputs.push({ kind: 'key', vk })
+      } else {
+        removeHeld((entry) => entry.kind === 'key' && entry.vk === vk)
+      }
+    }
   }
 
   async function refreshApps(): Promise<readonly AppRecord[]> {
@@ -556,7 +648,9 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
         { hwnd: record.hwnd, path: handle.path, ...mapped.params },
         inputTimeoutMs,
       )
-      return parseActionAck(raw)
+      const ack = parseActionAck(raw)
+      applyHeldTransition(mapped)
+      return ack
     })
   }
 
@@ -622,7 +716,34 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
     })
   }
 
+  /**
+   * Runs once before an idle live worker is closed. The worker emits ups for its tracked held
+   * buttons/keys in reverse acquisition order and reports how many it accepted and what remains.
+   * Node accepts only an exact count with no leftovers; never spawns a replacement to release.
+   */
+  async function releaseHeldBeforeClose(call: WindowsWorkerReleaseCall): Promise<void> {
+    if (heldInputs.length === 0) return
+    const expected = heldInputs.length
+    let raw: unknown
+    try {
+      raw = await call('releaseHeld', {}, inputTimeoutMs)
+    } catch {
+      throw windowsError('INPUT_RELEASE_FAILED')
+    }
+    parseReleaseAck(raw, expected)
+    heldInputs.length = 0
+  }
+
   return {
+    async getInputActivity(): Promise<WindowsInputActivity> {
+      assertWindows()
+      return client.task(async () => {
+        syncSession()
+        const raw = await client.call('activity', {}, requestTimeoutMs)
+        return parseInputActivity(raw, Date.now())
+      })
+    },
+
     async getCapabilities(): Promise<CuaCapabilities> {
       assertWindows()
       const locked = await client.task(async () => {
@@ -810,7 +931,21 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
     },
 
     dispose(): Promise<void> {
-      return client.dispose()
+      disposePromise ??= (async () => {
+        let closeError: unknown
+        let closeFailed = false
+        try {
+          await client.disposeWithRelease(releaseHeldBeforeClose)
+        } catch (error) {
+          closeError = error
+          closeFailed = true
+        }
+        // Residual held input, a failed release or a worker lost while holding input means the
+        // release could not be confirmed. Report it even if the process itself closed cleanly.
+        if (lostHeldInput || heldInputs.length > 0) throw windowsError('INPUT_RELEASE_FAILED')
+        if (closeFailed) throw closeError
+      })()
+      return disposePromise
     },
   }
 }

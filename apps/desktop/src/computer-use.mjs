@@ -138,6 +138,7 @@ export async function createDesktopComputerUse({
   home,
   emit,
   native,
+  nativeFactory,
   grantsPath,
 } = {}) {
   const broker = createComputerUseBroker(emit)
@@ -146,6 +147,7 @@ export async function createDesktopComputerUse({
   try {
     runtime = await createDesktopComputerUseRuntime({
       ...(native === undefined ? {} : { native }),
+      ...(nativeFactory === undefined ? {} : { nativeFactory }),
       grants: file,
       presentApplicationDecision: (request) => broker.requestApplicationDecision(request),
     })
@@ -158,6 +160,20 @@ export async function createDesktopComputerUse({
     toolPackage: runtime.toolPackage,
     grantsPath: file,
     grantStatus: () => runtime.getGrantStatus(),
+    /**
+     * Bind the open workspace as the trusted image publisher for screenshots.
+     * The runtime only calls it after cua_observe getScreenshot succeeds; the
+     * stored PNG is passed as a validated raw payload, never written here.
+     */
+    bindWorkspace(ws) {
+      if (closing !== undefined) throw new Error('The computer-use service is closed.')
+      if (!ws || typeof ws.publishToolImages !== 'function') {
+        throw new TypeError('A local workspace with publishToolImages is required.')
+      }
+      runtime.bindImagePublisher((sessionId, payloads, signal) =>
+        ws.publishToolImages(sessionId, payloads, signal),
+      )
+    },
     answer: (params) => broker.answer(params),
     pending: () => broker.pending(),
     revoke: () => runtime.revoke(),

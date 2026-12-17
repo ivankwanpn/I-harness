@@ -380,6 +380,9 @@ async function run() {
       values.workspace ?? process.cwd(),
       computerUse === undefined ? undefined : { toolPackages: computerUse.toolPackages },
     )
+    // Bind the trusted workspace image publisher before any tool dispatch so
+    // getScreenshot can publish validated captures to the model; close clears it.
+    if (computerUse !== undefined) computerUse.bindWorkspace(ws)
     return await withResource(ws, (services) => dispatchWorkspace(request, services))
   } catch (error) {
     failed = error

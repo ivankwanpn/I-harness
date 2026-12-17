@@ -19,6 +19,12 @@ const ENV_KEYS = [
   'FAKE_MINIMIZED_HWND',
   'FAKE_LIFECYCLE_RESULT',
   'FAKE_AX_SHAPE',
+  'FAKE_ACTIVITY_RESULT',
+  'FAKE_ACTIVITY_AGE_MS',
+  'FAKE_ACTIVITY_NOW_TICK',
+  'FAKE_ACTIVITY_LAST_TICK',
+  'FAKE_RELEASE_RESULT',
+  'FAKE_CRASH_METHOD',
 ]
 const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
 const SECRET = 'SecretOwner'
@@ -481,6 +487,8 @@ describeWindows('read-only Windows port (fake worker)', () => {
     await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'performAction', elementId: 'ax.1.1.0', action: 'toggle' }), 'UNSUPPORTED_METHOD')
     await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'setValue', elementId: 'ax.1.1.0', value: 'x' }), 'UNSUPPORTED_METHOD')
     await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'selectText', elementId: 'ax.1.1.0', text: 'x', mode: 'select' }), 'UNSUPPORTED_METHOD')
+    await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'toggleMouse', button: 'left', direction: 'down', useSystemInput: true }), 'UNSUPPORTED_METHOD')
+    await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'sendKeyEvent', key: 'a', direction: 'down', useSystemInput: true }), 'UNSUPPORTED_METHOD')
     expect(readLog(log).length).toBe(before)
   })
 
@@ -598,7 +606,7 @@ describeWindows('read-only Windows port (fake worker)', () => {
     expect(caps.keyboard).toEqual(['window'])
     expect(caps.methods).toEqual([
       'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
-      'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+      'mouseMove', 'click', 'toggleMouse', 'drag', 'scroll', 'typeText', 'pressKey', 'sendKeyEvent',
       'invoke', 'performAction', 'setValue', 'selectText',
       'activate', 'show',
     ])
@@ -623,6 +631,15 @@ describeWindows('read-only Windows port (fake worker)', () => {
     expect(await window.mouseMove({ x: 250, y: 250, relative: true }, { useSystemInput: true })).toEqual({ dispatched: true })
     expect(await window.drag({ x: 100, y: 100, relative: true }, { x: 200, y: 200, relative: true }, { useSystemInput: true, button: 'middle', modifiers: ['win'] })).toEqual({ dispatched: true })
     expect(await window.pressKey('S', ['ctrl', 'shift'], { useSystemInput: true })).toEqual({ dispatched: true })
+    await expect(window.toggleMouse('right', 'down')).rejects.toMatchObject({
+      name: 'NativeError',
+      code: 'INPUT_ROUTE_UNSUPPORTED',
+    })
+    expect(await window.toggleMouse('left', 'down', { useSystemInput: true })).toEqual({ dispatched: true })
+    expect(await window.mouseMove({ x: 260, y: 240, relative: true }, { useSystemInput: true })).toEqual({ dispatched: true })
+    expect(await window.toggleMouse('left', 'up')).toEqual({ dispatched: true })
+    expect(await window.sendKeyEvent('a', 'down', { useSystemInput: true })).toEqual({ dispatched: true })
+    expect(await window.sendKeyEvent('a', 'up', { useSystemInput: true })).toEqual({ dispatched: true })
     expect(systemRequests).toBe(1)
     expect(gates).toEqual([
       { method: 'click', useSystemInput: false },
@@ -632,19 +649,31 @@ describeWindows('read-only Windows port (fake worker)', () => {
       { method: 'mouseMove', useSystemInput: true },
       { method: 'drag', useSystemInput: true },
       { method: 'pressKey', useSystemInput: true },
+      { method: 'toggleMouse', useSystemInput: false },
+      { method: 'toggleMouse', useSystemInput: true },
+      { method: 'mouseMove', useSystemInput: true },
+      { method: 'toggleMouse', useSystemInput: false },
+      { method: 'sendKeyEvent', useSystemInput: true },
+      { method: 'sendKeyEvent', useSystemInput: true },
     ])
     const inputs = readLog(log).filter((entry) => entry.event === 'input')
-    expect(inputs.map((entry) => entry.method)).toEqual(['click', 'typeText', 'scroll', 'mouseMove', 'drag', 'pressKey'])
+    expect(inputs.map((entry) => entry.method)).toEqual([
+      'click', 'typeText', 'scroll', 'mouseMove', 'drag', 'pressKey',
+      'toggleMouse', 'mouseMove', 'toggleMouse', 'sendKeyEvent', 'sendKeyEvent',
+    ])
     expect(inputs[0].params).toMatchObject({ hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe', x: 320, y: 240, button: 'right', count: 2, modifiers: [0xa2, 0xa0], holdMs: 25 })
     expect(inputs[1].params.text).toBe('A\u{1F600}')
     expect(inputs[2].params).toMatchObject({ x: 320, y: 240, verticalSteps: 1, horizontalSteps: 0 })
     expect(inputs[3].params).toMatchObject({ x: 160, y: 120 })
     expect(inputs[4].params).toMatchObject({ fromX: 64, fromY: 48, toX: 128, toY: 96, button: 'middle', modifiers: [0x5b] })
     expect(inputs[5].params).toMatchObject({ vk: 0x53, modifiers: [0xa2, 0xa0] })
+    expect(inputs[6].params).toMatchObject({ hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe', button: 'left', direction: 'down' })
+    expect(inputs[7].params).toMatchObject({ hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe', x: 166, y: 115 })
+    expect(inputs[8].params).toMatchObject({ hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe', button: 'left', direction: 'up' })
+    expect(inputs[9].params).toMatchObject({ hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe', vk: 0x41, direction: 'down' })
+    expect(inputs[10].params).toMatchObject({ hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe', vk: 0x41, direction: 'up' })
     await expect(window.paste('no')).rejects.toMatchObject({ name: 'CuaError', code: 'UNSUPPORTED_METHOD' })
-    await expect(window.toggleMouse('left', 'down', { useSystemInput: true })).rejects.toMatchObject({ name: 'CuaError', code: 'UNSUPPORTED_METHOD' })
-    await expect(window.sendKeyEvent('a', 'down', { useSystemInput: true })).rejects.toMatchObject({ name: 'CuaError', code: 'UNSUPPORTED_METHOD' })
-    expect(readLog(log).filter((entry) => entry.event === 'input')).toHaveLength(6)
+    expect(readLog(log).filter((entry) => entry.event === 'input')).toHaveLength(11)
   })
 
   it('requires operator system-input approval before the core facade dispatches allowInput work', async () => {
@@ -694,6 +723,12 @@ function dragCall(overrides = {}) {
 function pressCall(key, modifiers = [], overrides = {}) {
   return { method: 'pressKey', key, modifiers, useSystemInput: true, ...overrides }
 }
+function toggleCall(button, direction, overrides = {}) {
+  return { method: 'toggleMouse', button, direction, ...overrides }
+}
+function keyEventCall(key, direction, overrides = {}) {
+  return { method: 'sendKeyEvent', key, direction, useSystemInput: true, ...overrides }
+}
 function inputLog(log) {
   return readLog(log).filter((entry) => entry.event === 'input')
 }
@@ -702,14 +737,14 @@ function workerInputStarts(log) {
 }
 
 describeWindows('opt-in guarded system input (fake worker)', () => {
-  it('advertises only self-releasing input methods with explicit worker input mode', async () => {
+  it('advertises guarded input methods including held toggles with explicit worker input mode', async () => {
     const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
     const caps = await port.getCapabilities()
     expect(caps).toEqual({
       platform: 'windows',
       methods: [
         'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
-        'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+        'mouseMove', 'click', 'toggleMouse', 'drag', 'scroll', 'typeText', 'pressKey', 'sendKeyEvent',
         'invoke', 'performAction', 'setValue', 'selectText',
         'activate', 'show',
       ],
@@ -723,7 +758,10 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
     expect(Object.isFrozen(caps)).toBe(true)
     expect(Object.isFrozen(caps.methods)).toBe(true)
     expect(Object.isFrozen(caps.keyboard)).toBe(true)
-    for (const excluded of ['toggleMouse', 'sendKeyEvent', 'paste', 'launchApp']) {
+    expect(caps.methods).toContain('toggleMouse')
+    expect(caps.methods).toContain('sendKeyEvent')
+    expect(caps.methods).toHaveLength(20)
+    for (const excluded of ['paste', 'launchApp']) {
       expect(caps.methods).not.toContain(excluded)
     }
     expect(await port.getCapabilities()).toBe(caps)
@@ -752,16 +790,13 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
     }
   })
 
-  it('still refuses launch and every non-advertised dispatch method before the worker', async () => {
+  it('still refuses launch, paste and unknown dispatch methods before the worker', async () => {
     const { port, log } = makePort({}, { allowInput: true })
     const { handle, windows } = await openAlpha(port)
     const windowId = windows[0].windowId
     const before = readLog(log).length
     const calls = [
       { method: 'paste', text: 'x' },
-      { method: 'toggleMouse', button: 'left', direction: 'down', useSystemInput: true },
-      { method: 'toggleMouse', button: 'left', direction: 'up' },
-      { method: 'sendKeyEvent', key: 'a', direction: 'down', useSystemInput: true },
       { method: 'notARealMethod' },
     ]
     for (const call of calls) await rejection(port.dispatch(handle, windowId, call), 'UNSUPPORTED_METHOD')
@@ -1105,6 +1140,384 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
     await rejection(port.dispatch(handle, windows[0].windowId, clickCall()), 'DISPOSED')
     await rejection(port.listApps(), 'DISPOSED')
     await rejection(port.getCapabilities(), 'DISPOSED')
+  })
+})
+
+describeWindows('system input activity sampling (fake worker)', () => {
+  it('converts worker-measured age into both caller-clock timestamps in read-only mode', async () => {
+    const { port, log } = makePort({ FAKE_ACTIVITY_AGE_MS: 250 })
+    const before = Date.now()
+    const activity = await port.getInputActivity()
+    const after = Date.now()
+    expect(Object.keys(activity).sort()).toEqual(['keyboardAt', 'pointerAt'])
+    expect(activity.keyboardAt).toBe(activity.pointerAt)
+    expect(Number.isInteger(activity.keyboardAt)).toBe(true)
+    expect(activity.keyboardAt).toBeGreaterThanOrEqual(before - 250)
+    expect(activity.keyboardAt).toBeLessThanOrEqual(after - 250)
+    expect(JSON.stringify(activity)).not.toMatch(/SecretOwner|private-notes|Users/)
+    const entries = readLog(log)
+    expect(entries.find((entry) => entry.event === 'boot')).toMatchObject({ workerMode: 'read-only', inputEnabled: false })
+    expect(entries.filter((entry) => entry.event === 'start' && entry.method === 'activity')).toHaveLength(1)
+    expect(entries.filter((entry) => entry.event === 'input')).toHaveLength(0)
+    expect(await port.getCapabilities()).toMatchObject({ systemInput: false })
+  })
+
+  it('supports age zero, the 32-bit maximum and input-mode workers', async () => {
+    const zero = makePort({ FAKE_ACTIVITY_AGE_MS: 0 })
+    const beforeZero = Date.now()
+    const atZero = await zero.port.getInputActivity()
+    const afterZero = Date.now()
+    expect(Object.keys(atZero).sort()).toEqual(['keyboardAt', 'pointerAt'])
+    expect(atZero.keyboardAt).toBeGreaterThanOrEqual(beforeZero)
+    expect(atZero.keyboardAt).toBeLessThanOrEqual(afterZero)
+    expect(atZero.pointerAt).toBe(atZero.keyboardAt)
+
+    const max = makePort({ FAKE_ACTIVITY_AGE_MS: 4294967295 }, { allowInput: true })
+    const beforeMax = Date.now()
+    const atMax = await max.port.getInputActivity()
+    const afterMax = Date.now()
+    expect(atMax.keyboardAt).toBeGreaterThanOrEqual(beforeMax - 4294967295)
+    expect(atMax.keyboardAt).toBeLessThanOrEqual(afterMax - 4294967295)
+    expect(atMax.pointerAt).toBe(atMax.keyboardAt)
+    expect(readLog(max.log).find((entry) => entry.event === 'boot')).toMatchObject({ workerMode: 'input', inputEnabled: true })
+  })
+
+  it('handles wrap-safe ages and omits fields when no activity was measured', async () => {
+    const wrapped = makePort({
+      FAKE_ACTIVITY_RESULT: 'wrapped',
+      FAKE_ACTIVITY_NOW_TICK: '256',
+      FAKE_ACTIVITY_LAST_TICK: '4294967000',
+    })
+    const before = Date.now()
+    const activity = await wrapped.port.getInputActivity()
+    const after = Date.now()
+    // Unsigned 32-bit subtraction: last tick just before rollover, now just after => 552 ms.
+    expect(activity.keyboardAt).toBeGreaterThanOrEqual(before - 552)
+    expect(activity.keyboardAt).toBeLessThanOrEqual(after - 552)
+    expect(activity.pointerAt).toBe(activity.keyboardAt)
+
+    const never = makePort({ FAKE_ACTIVITY_RESULT: 'never' })
+    expect(await never.port.getInputActivity()).toEqual({})
+    expect(Object.keys(await never.port.getInputActivity())).toEqual([])
+  })
+
+  it('sanitizes worker errors and malformed activity payloads and keeps the worker alive', async () => {
+    const modes = [
+      ['error', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['unknown-error', 'NATIVE_OPERATION'],
+      ['missing', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['negative', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['fractional', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['string', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['too-large', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['bool', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['null-result', 'INPUT_ACTIVITY_UNAVAILABLE'],
+      ['array-result', 'INPUT_ACTIVITY_UNAVAILABLE'],
+    ]
+    for (const [setting, code] of modes) {
+      const { port, log } = makePort({ FAKE_ACTIVITY_RESULT: setting })
+      const failed = await rejection(port.getInputActivity(), code)
+      expect(failed.message).not.toContain('Users')
+      expect(await port.listApps()).toHaveLength(4)
+      expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    }
+  })
+
+  it('times out activity reads by killing the worker without retry and cancels in-flight reads on dispose', async () => {
+    const { port, log } = makePort({ FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'activity' }, { requestTimeoutMs: 180 })
+    const started = Date.now()
+    await rejection(port.getInputActivity(), 'WORKER_TIMEOUT')
+    expect(Date.now() - started).toBeLessThan(2000)
+    const entries = readLog(log)
+    const pid = entries.find((entry) => entry.event === 'boot').pid
+    await waitFor(() => !isAlive(pid))
+    expect(readLog(log).filter((entry) => entry.event === 'start' && entry.method === 'activity')).toHaveLength(1)
+    expect(readLog(log).filter((entry) => entry.event === 'hang')).toHaveLength(1)
+    expect(await port.listApps()).toHaveLength(4)
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(2)
+    expect(readLog(log).filter((entry) => entry.event === 'start' && entry.method === 'activity')).toHaveLength(1)
+
+    const slow = makePort({ FAKE_DELAY_METHOD: 'activity', FAKE_DELAY_MS: '2000' }, { requestTimeoutMs: 3000 })
+    const pending = rejection(slow.port.getInputActivity(), 'DISPOSED')
+    await waitFor(() => readLog(slow.log).some((entry) => entry.event === 'start' && entry.method === 'activity'))
+    const slowPid = readLog(slow.log).find((entry) => entry.event === 'boot').pid
+    await slow.port.dispose()
+    await pending
+    await rejection(slow.port.getInputActivity(), 'DISPOSED')
+    expect(isAlive(slowPid)).toBe(false)
+  })
+})
+
+describeWindows('held system input and graceful release (fake worker)', () => {
+  it('maps toggleMouse and sendKeyEvent to system-only worker requests and mirrors held transitions', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    const base = { hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe' }
+    const calls = [
+      toggleCall('left', 'down', { useSystemInput: true }),
+      { method: 'mouseMove', target: { x: 50, y: 40 }, useSystemInput: true },
+      toggleCall('left', 'up'),
+      toggleCall('right', 'down', { useSystemInput: true }),
+      toggleCall('right', 'up'),
+      toggleCall('middle', 'down', { useSystemInput: true }),
+      toggleCall('middle', 'up'),
+      keyEventCall('a', 'down'),
+      keyEventCall('A', 'up'),
+      keyEventCall('control', 'down'),
+      keyEventCall('Ctrl', 'up'),
+      keyEventCall('Shift', 'down'),
+      keyEventCall('shift', 'up'),
+      keyEventCall('win', 'down'),
+      keyEventCall('meta', 'up'),
+      keyEventCall('F12', 'down'),
+      keyEventCall('f12', 'up'),
+      keyEventCall('-', 'down'),
+      keyEventCall('minus', 'up'),
+    ]
+    for (const call of calls) expect(await port.dispatch(handle, windowId, call)).toEqual({ dispatched: true })
+    const entries = inputLog(log)
+    expect(entries.map((entry) => entry.method)).toEqual([
+      'toggleMouse', 'mouseMove', 'toggleMouse', 'toggleMouse', 'toggleMouse', 'toggleMouse', 'toggleMouse',
+      'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent',
+      'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent', 'sendKeyEvent',
+    ])
+    expect(entries[0].params).toEqual({ ...base, button: 'left', direction: 'down' })
+    expect(entries[1].params).toEqual({ ...base, x: 50, y: 40 })
+    expect(entries[2].params).toEqual({ ...base, button: 'left', direction: 'up' })
+    expect(entries[3].params).toEqual({ ...base, button: 'right', direction: 'down' })
+    expect(entries[4].params).toEqual({ ...base, button: 'right', direction: 'up' })
+    expect(entries[5].params).toEqual({ ...base, button: 'middle', direction: 'down' })
+    expect(entries[6].params).toEqual({ ...base, button: 'middle', direction: 'up' })
+    expect(entries[7].params).toEqual({ ...base, vk: 0x41, direction: 'down' })
+    expect(entries[8].params).toEqual({ ...base, vk: 0x41, direction: 'up' })
+    expect(entries[9].params).toEqual({ ...base, vk: 0xa2, direction: 'down' })
+    expect(entries[10].params).toEqual({ ...base, vk: 0xa2, direction: 'up' })
+    expect(entries[11].params).toEqual({ ...base, vk: 0xa0, direction: 'down' })
+    expect(entries[12].params).toEqual({ ...base, vk: 0xa0, direction: 'up' })
+    expect(entries[13].params).toEqual({ ...base, vk: 0x5b, direction: 'down' })
+    expect(entries[14].params).toEqual({ ...base, vk: 0x5b, direction: 'up' })
+    expect(entries[15].params).toEqual({ ...base, vk: 0x7b, direction: 'down' })
+    expect(entries[16].params).toEqual({ ...base, vk: 0x7b, direction: 'up' })
+    expect(entries[17].params).toEqual({ ...base, vk: 0xbd, direction: 'down' })
+    expect(entries[18].params).toEqual({ ...base, vk: 0xbd, direction: 'up' })
+    for (const entry of entries) expect(JSON.stringify(entry.params)).not.toMatch(/winhandle|winwindow|winapp/)
+    await port.dispose()
+    expect(inputLog(log).some((entry) => entry.method === 'releaseHeld')).toBe(false)
+  })
+
+  it('rejects route, button, direction, key and malformed arguments before touching the worker', async () => {
+    const { port, log } = makePort({}, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    const before = readLog(log).length
+    const route = [
+      toggleCall('left', 'down'),
+      toggleCall('left', 'down', { useSystemInput: false }),
+      { method: 'sendKeyEvent', key: 'a', direction: 'down' },
+      keyEventCall('a', 'down', { useSystemInput: false }),
+      keyEventCall('a', 'up', { useSystemInput: false }),
+    ]
+    for (const call of route) {
+      const error = await rejection(port.dispatch(handle, windowId, call), 'INPUT_ROUTE_UNSUPPORTED')
+      expect(error.message).toContain('useSystemInput: true')
+    }
+    const invalid = [
+      toggleCall('left', 'down', { useSystemInput: 'yes' }),
+      toggleCall('left', 'up', { useSystemInput: true }),
+      toggleCall('left', 'up', { useSystemInput: false }),
+      { method: 'toggleMouse', button: 'left', direction: 'press', useSystemInput: true },
+      { method: 'toggleMouse', button: 'left', useSystemInput: true },
+      { method: 'toggleMouse', button: 5, direction: 'down', useSystemInput: true },
+      { method: 'toggleMouse', direction: 'down', useSystemInput: true },
+      { method: 'sendKeyEvent', key: 'a', direction: 'sideways', useSystemInput: true },
+      { method: 'sendKeyEvent', key: 'a', useSystemInput: true },
+      { method: 'sendKeyEvent', key: 42, direction: 'down', useSystemInput: true },
+      { method: 'sendKeyEvent', key: '', direction: 'down', useSystemInput: true },
+      { method: 'sendKeyEvent', key: 'x'.repeat(65), direction: 'down', useSystemInput: true },
+      { method: 'sendKeyEvent', key: 'a', direction: 'down', useSystemInput: 'yes' },
+      { method: 'sendKeyEvent', key: 'a', direction: 'up', useSystemInput: 1 },
+    ]
+    for (const call of invalid) await rejection(port.dispatch(handle, windowId, call), 'INVALID_ARGUMENT')
+    const unsupported = [
+      toggleCall('back', 'down', { useSystemInput: true }),
+      toggleCall('side', 'up'),
+      keyEventCall('NotAKey', 'down'),
+      keyEventCall('Hyper', 'up'),
+      keyEventCall('+', 'down'),
+      keyEventCall('F25', 'up'),
+    ]
+    for (const call of unsupported) await rejection(port.dispatch(handle, windowId, call), 'UNSUPPORTED_INPUT')
+    expect(readLog(log).length).toBe(before)
+    expect(inputLog(log)).toHaveLength(0)
+  })
+
+  it('rejects duplicate presses, transient collisions and releases of unheld buttons or keys before sending', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    await rejection(port.dispatch(handle, windowId, toggleCall('left', 'up')), 'INVALID_ARGUMENT')
+    await rejection(port.dispatch(handle, windowId, keyEventCall('a', 'up')), 'INVALID_ARGUMENT')
+    expect(await port.dispatch(handle, windowId, toggleCall('left', 'down', { useSystemInput: true }))).toEqual({ dispatched: true })
+    const failed = await rejection(port.dispatch(handle, windowId, toggleCall('left', 'down', { useSystemInput: true })), 'INVALID_ARGUMENT')
+    expect(failed.message).not.toContain('Users')
+    expect(await port.dispatch(handle, windowId, keyEventCall('ctrl', 'down'))).toEqual({ dispatched: true })
+    await rejection(port.dispatch(handle, windowId, keyEventCall('Control', 'down')), 'INVALID_ARGUMENT')
+    await rejection(port.dispatch(handle, windowId, keyEventCall('a', 'up')), 'INVALID_ARGUMENT')
+    await rejection(port.dispatch(handle, windowId, clickCall()), 'INVALID_ARGUMENT')
+    await rejection(port.dispatch(handle, windowId, pressCall('a', ['ctrl'])), 'INVALID_ARGUMENT')
+    expect(await port.dispatch(handle, windowId, keyEventCall('ctrl', 'up'))).toEqual({ dispatched: true })
+    await rejection(port.dispatch(handle, windowId, keyEventCall('ctrl', 'up')), 'INVALID_ARGUMENT')
+    expect(await port.dispatch(handle, windowId, toggleCall('left', 'up'))).toEqual({ dispatched: true })
+    await rejection(port.dispatch(handle, windowId, toggleCall('left', 'up')), 'INVALID_ARGUMENT')
+    await port.dispose()
+    expect(inputLog(log).some((entry) => entry.method === 'releaseHeld')).toBe(false)
+  })
+
+  it('maps worker input failures for held requests without changing local held state', async () => {
+    const { port, log } = makePort({ FAKE_INPUT_ERROR: 'TARGET_NOT_FOREGROUND' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    await rejection(port.dispatch(handle, windowId, toggleCall('left', 'down', { useSystemInput: true })), 'TARGET_NOT_FOREGROUND')
+    await rejection(port.dispatch(handle, windowId, keyEventCall('a', 'down')), 'TARGET_NOT_FOREGROUND')
+    await port.dispose()
+    expect(inputLog(log).some((entry) => entry.method === 'releaseHeld')).toBe(false)
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+  })
+
+  it('releases every held button and key in reverse acquisition order before closing on dispose', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    for (const call of [
+      toggleCall('left', 'down', { useSystemInput: true }),
+      keyEventCall('a', 'down'),
+      keyEventCall('ctrl', 'down'),
+      toggleCall('right', 'down', { useSystemInput: true }),
+      toggleCall('middle', 'down', { useSystemInput: true }),
+    ]) {
+      expect(await port.dispatch(handle, windowId, call)).toEqual({ dispatched: true })
+    }
+    const pid = readLog(log).find((entry) => entry.event === 'boot').pid
+    await Promise.all([port.dispose(), port.dispose()])
+    await port.dispose()
+    expect(isAlive(pid)).toBe(false)
+    const entries = readLog(log)
+    expect(entries.filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    expect(entries.filter((entry) => entry.event === 'input').map((entry) => entry.method)).toEqual([
+      'toggleMouse', 'sendKeyEvent', 'sendKeyEvent', 'toggleMouse', 'toggleMouse', 'releaseHeld',
+    ])
+    expect(entries.find((entry) => entry.event === 'release').order).toEqual([
+      'middle', 'right', 'vk:' + 0xa2, 'vk:' + 0x41, 'left',
+    ])
+    expect(entries.find((entry) => entry.event === 'input' && entry.method === 'releaseHeld').params).toEqual({})
+    expect(entries.filter((entry) => entry.event === 'input' && entry.method === 'releaseHeld')).toHaveLength(1)
+    await rejection(port.dispatch(handle, windowId, toggleCall('left', 'down', { useSystemInput: true })), 'DISPOSED')
+    await rejection(port.getInputActivity(), 'DISPOSED')
+    expect(readLog(log).filter((entry) => entry.event === 'input')).toHaveLength(6)
+  })
+
+  it('reports a sanitized INPUT_RELEASE_FAILED and still closes the worker when release fails or is malformed', async () => {
+    const modes = [
+      'error', 'unknown-error', 'missing-dispatched', 'false-dispatched', 'missing-released', 'short-released',
+      'extra-released', 'remaining', 'missing-remaining', 'negative', 'string', 'fractional', 'null-result', 'array-result',
+    ]
+    for (const setting of modes) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_RELEASE_RESULT: setting }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      const windowId = windows[0].windowId
+      expect(await port.dispatch(handle, windowId, toggleCall('left', 'down', { useSystemInput: true }))).toEqual({ dispatched: true })
+      expect(await port.dispatch(handle, windowId, keyEventCall('a', 'down'))).toEqual({ dispatched: true })
+      const pid = readLog(log).find((entry) => entry.event === 'boot').pid
+      const failed = await rejection(port.dispose(), 'INPUT_RELEASE_FAILED')
+      expect(failed.message).not.toContain('Users')
+      expect(failed.message).toMatch(/held input/i)
+      await waitFor(() => !isAlive(pid))
+      await rejection(port.dispose(), 'INPUT_RELEASE_FAILED')
+      const entries = readLog(log)
+      expect(entries.filter((entry) => entry.event === 'boot')).toHaveLength(1)
+      expect(entries.filter((entry) => entry.event === 'input' && entry.method === 'releaseHeld')).toHaveLength(1)
+    }
+  })
+
+  it('does not hang when release times out or crashes, and never spawns a replacement to release', async () => {
+    const hang = makePort(
+      { FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'releaseHeld' },
+      { allowInput: true, requestTimeoutMs: 2000, inputTimeoutMs: 180 },
+    )
+    let session = await openAlpha(hang.port)
+    expect(await hang.port.dispatch(session.handle, session.windows[0].windowId, toggleCall('left', 'down', { useSystemInput: true }))).toEqual({ dispatched: true })
+    let pid = readLog(hang.log).find((entry) => entry.event === 'boot').pid
+    const started = Date.now()
+    await rejection(hang.port.dispose(), 'INPUT_RELEASE_FAILED')
+    expect(Date.now() - started).toBeLessThan(2500)
+    await waitFor(() => !isAlive(pid))
+    expect(readLog(hang.log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    expect(readLog(hang.log).filter((entry) => entry.event === 'hang')).toHaveLength(1)
+    expect(readLog(hang.log).filter((entry) => entry.event === 'start' && entry.method === 'releaseHeld')).toHaveLength(1)
+
+    const crash = makePort({ FAKE_RELEASE_RESULT: 'crash', FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    session = await openAlpha(crash.port)
+    expect(await crash.port.dispatch(session.handle, session.windows[0].windowId, keyEventCall('a', 'down'))).toEqual({ dispatched: true })
+    pid = readLog(crash.log).find((entry) => entry.event === 'boot').pid
+    await rejection(crash.port.dispose(), 'INPUT_RELEASE_FAILED')
+    await waitFor(() => !isAlive(pid))
+    expect(readLog(crash.log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    expect(readLog(crash.log).filter((entry) => entry.event === 'input' && entry.method === 'releaseHeld')).toHaveLength(1)
+
+    // Worker lost after a successful press: no live worker remains, so disposal must not spawn one.
+    const dead = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_CRASH_METHOD: 'windowSize' }, { allowInput: true })
+    session = await openAlpha(dead.port)
+    expect(await dead.port.dispatch(session.handle, session.windows[0].windowId, toggleCall('left', 'down', { useSystemInput: true }))).toEqual({ dispatched: true })
+    pid = readLog(dead.log).find((entry) => entry.event === 'boot').pid
+    await rejection(dead.port.windowSize(session.handle, session.windows[0].windowId), 'WORKER_EXITED')
+    await waitFor(() => !isAlive(pid))
+    await rejection(dead.port.dispose(), 'INPUT_RELEASE_FAILED')
+    expect(readLog(dead.log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    expect(inputLog(dead.log).some((entry) => entry.method === 'releaseHeld')).toBe(false)
+  })
+
+  it('treats held input as residual when the worker is lost to timeout or replacement and never replays it', async () => {
+    const { port, log } = makePort(
+      { FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'windowSize' },
+      { allowInput: true, requestTimeoutMs: 180, inputTimeoutMs: 1000 },
+    )
+    const { handle, windows } = await openAlpha(port)
+    expect(await port.dispatch(handle, windows[0].windowId, toggleCall('right', 'down', { useSystemInput: true }))).toEqual({ dispatched: true })
+    const pid = readLog(log).find((entry) => entry.event === 'boot').pid
+    await rejection(port.windowSize(handle, windows[0].windowId), 'WORKER_TIMEOUT')
+    await waitFor(() => !isAlive(pid))
+    await rejection(port.dispose(), 'INPUT_RELEASE_FAILED')
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    expect(inputLog(log).filter((entry) => entry.method === 'releaseHeld')).toHaveLength(0)
+
+    const replaced = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_CRASH_METHOD: 'windowSize' }, { allowInput: true })
+    const first = await openAlpha(replaced.port)
+    expect(await replaced.port.dispatch(first.handle, first.windows[0].windowId, keyEventCall('a', 'down'))).toEqual({ dispatched: true })
+    await rejection(replaced.port.windowSize(first.handle, first.windows[0].windowId), 'WORKER_EXITED')
+    // A deliberate later call starts a replacement; old tokens stay invalid and the residual is reported.
+    expect(await replaced.port.listApps()).toHaveLength(4)
+    expect(readLog(replaced.log).filter((entry) => entry.event === 'boot')).toHaveLength(2)
+    await rejection(replaced.port.dispatch(first.handle, first.windows[0].windowId, keyEventCall('a', 'up')), 'STALE_APP')
+    await rejection(replaced.port.dispose(), 'INPUT_RELEASE_FAILED')
+    expect(inputLog(replaced.log).some((entry) => entry.method === 'releaseHeld')).toBe(false)
+  })
+
+  it('skips release on a busy worker being disposed and reports the residual held input', async () => {
+    const { port, log } = makePort(
+      { FAKE_LOCK_STATE: 'unlocked', FAKE_DELAY_METHOD: 'windowSize', FAKE_DELAY_MS: '2000' },
+      { allowInput: true, requestTimeoutMs: 3000, inputTimeoutMs: 3000 },
+    )
+    const { handle, windows } = await openAlpha(port)
+    expect(await port.dispatch(handle, windows[0].windowId, toggleCall('left', 'down', { useSystemInput: true }))).toEqual({ dispatched: true })
+    const pid = readLog(log).find((entry) => entry.event === 'boot').pid
+    const pending = rejection(port.windowSize(handle, windows[0].windowId), 'DISPOSED')
+    await waitFor(() => readLog(log).some((entry) => entry.event === 'start' && entry.method === 'windowSize'))
+    await rejection(port.dispose(), 'INPUT_RELEASE_FAILED')
+    await pending
+    await waitFor(() => !isAlive(pid))
+    expect(inputLog(log).some((entry) => entry.method === 'releaseHeld')).toBe(false)
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
   })
 })
 
@@ -1573,7 +1986,7 @@ describeWindows('guarded UI Automation element actions and window lifecycle (fak
     const caps = await cua.getCapabilities()
     expect(caps.methods).toEqual([
       'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
-      'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+      'mouseMove', 'click', 'toggleMouse', 'drag', 'scroll', 'typeText', 'pressKey', 'sendKeyEvent',
       'invoke', 'performAction', 'setValue', 'selectText', 'activate', 'show',
     ])
     const app = await cua.getApp('Alpha Tool')
@@ -1622,6 +2035,7 @@ describe('platform guard and factory validation', () => {
       PORTS.push(port)
       const calls = [
         () => port.getCapabilities(),
+        () => port.getInputActivity(),
         () => port.listApps(),
         () => port.findApps(null),
         () => port.resolveApp('Alpha Tool'),
@@ -1639,10 +2053,13 @@ describe('platform guard and factory validation', () => {
       const inputPort = createWindowsNativeCuaPort({ workerScript: fakeWorker, allowInput: true })
       PORTS.push(inputPort)
       await rejection(inputPort.getCapabilities(), 'WINDOWS_ONLY')
+      await rejection(inputPort.getInputActivity(), 'WINDOWS_ONLY')
       await rejection(inputPort.dispatch('x', 'y', { method: 'typeText', text: 'x' }), 'WINDOWS_ONLY')
       await rejection(inputPort.dispatch('x', 'y', { method: 'click', target: { x: 1, y: 1 }, button: 'left', count: 1, modifiers: [], holdMs: 0, useSystemInput: true }), 'WINDOWS_ONLY')
       await rejection(inputPort.dispatch('x', 'y', { method: 'invoke', elementId: 'ax.1.1.0' }), 'WINDOWS_ONLY')
       await rejection(inputPort.dispatch('x', 'y', { method: 'performAction', elementId: 'ax.1.1.0', action: 'toggle' }), 'WINDOWS_ONLY')
+      await rejection(inputPort.dispatch('x', 'y', { method: 'toggleMouse', button: 'left', direction: 'down', useSystemInput: true }), 'WINDOWS_ONLY')
+      await rejection(inputPort.dispatch('x', 'y', { method: 'sendKeyEvent', key: 'a', direction: 'down', useSystemInput: true }), 'WINDOWS_ONLY')
       await rejection(inputPort.activate('x'), 'WINDOWS_ONLY')
       await rejection(inputPort.show('x'), 'WINDOWS_ONLY')
       expect(existsSync(log)).toBe(false)

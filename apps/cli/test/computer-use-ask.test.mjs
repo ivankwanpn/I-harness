@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { mkdtemp, mkdir, readdir, rm } from 'node:fs/promises'
@@ -7,6 +8,9 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { readTextJournal } from '@ih-neo/commit-log-journal'
+import { createReadOnlyComputerUseRuntime } from '@ih-neo/computer-use-runtime'
+import { localWorkspace, withResource } from '@ih-neo/local-session'
 import {
   assertInteractiveComputerUseConsent,
   createTerminalApplicationAccessPresenter,
@@ -16,6 +20,11 @@ import {
 } from '../src/ask/computer-use.mjs'
 
 const entry = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
+const PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAGElEQVR4nGNkYPitqvkYjph4xb8iI3Q+AIgAEL+UzqFgAAAAAElFTkSuQmCC'
+const PNG_BYTES = Buffer.from(PNG_BASE64, 'base64')
+const PNG_WIDTH = 5
+const PNG_HEIGHT = 3
 const runtimeEnv = [
   'IH_NEO_RUNTIME',
   'IH_AUDIT_GATEWAY',
@@ -192,11 +201,15 @@ describe('ask --computer-use option parsing', () => {
     let created = 0
     let closed = 0
     let received
+    let boundPublisher
     const stderr = { isTTY: true, text: '', write(chunk) { this.text += chunk } }
     const fakeRuntime = {
       enabled: true,
       mode: 'read',
       toolPackage: { id: 'computer-use', tools: [], mount: async () => ({ execute: async () => ({}) }) },
+      bindImagePublisher(publisher) {
+        boundPublisher = publisher
+      },
       getCapabilities: async () => ({ available: false, reason: 'PROVIDER_UNAVAILABLE' }),
       revoke() {},
       async close() {
@@ -220,10 +233,29 @@ describe('ask --computer-use option parsing', () => {
     expect(prepared.runtime).toBe(fakeRuntime)
     expect(prepared.toolPackages).toEqual([fakeRuntime.toolPackage])
     expect(stderr.text).toContain('read-only observation enabled')
-    expect(stderr.text).toContain('no input tools or screenshots')
+    expect(stderr.text).toContain('no input tools; screenshots may be sent')
+    expect(stderr.text).not.toContain('no input tools or screenshots are offered')
+    // Binding forwards the workspace publisher through the runtime with the exact session/signal/payload.
+    const forwarded = []
+    const fakeWs = {
+      async publishToolImages(sessionId, payloads, signal) {
+        forwarded.push({ sessionId, payloads, signal })
+        return []
+      },
+    }
+    expect(() => prepared.bindWorkspace({})).toThrow(TypeError)
+    prepared.bindWorkspace(fakeWs)
+    expect(boundPublisher).toBeTypeOf('function')
+    const controller = new AbortController()
+    await boundPublisher('session-1', [{ mediaType: 'image/png', bytes: PNG_BYTES }], controller.signal)
+    expect(forwarded).toHaveLength(1)
+    expect(forwarded[0].sessionId).toBe('session-1')
+    expect(forwarded[0].signal).toBe(controller.signal)
+    expect(Buffer.from(forwarded[0].payloads[0].bytes).equals(PNG_BYTES)).toBe(true)
     await prepared.close()
     await prepared.close()
     expect(closed).toBe(1)
+    expect(() => prepared.bindWorkspace(fakeWs)).toThrow(/closed/i)
   })
 
   it('rejects a runtime that is not enabled, closes it on setup failure, and does not load on absent default', async () => {
@@ -515,8 +547,9 @@ describe('ask --computer-use read prepared with the real runtime', () => {
       'getApp',
       'listWindows',
       'getAccessibilityTree',
+      'getScreenshot',
     ])
-    expect(pkg.tools[0].definition.inputSchema.properties.action.enum).not.toContain('getScreenshot')
+    expect(pkg.tools[0].definition.inputSchema.properties.action.enum).toContain('getScreenshot')
 
     const disposers = []
     const service = await pkg.mount({
@@ -530,7 +563,8 @@ describe('ask --computer-use read prepared with the real runtime', () => {
       expect(refused.errorCode, name).toBe('CUA_UNKNOWN_TOOL')
     }
     const shot = await service.execute('cua_observe', { action: 'getScreenshot' }, context)
-    expect(shot.errorCode).toBe('CUA_SCREENSHOT_UNAVAILABLE')
+    expect(shot.errorCode).toBe('CUA_SCREENSHOT_PUBLISH_UNAVAILABLE')
+    expect(shot.images).toBeUndefined()
     expect(fake.calls).toHaveLength(0)
 
     const caps = await service.execute('cua_observe', { action: 'getCapabilities' }, context)
@@ -547,6 +581,267 @@ describe('ask --computer-use read prepared with the real runtime', () => {
     await prepared.close()
     expect(fake.disposeCalls()).toBe(1)
   })
+
+  it('publishes validated screenshot PNG bytes through the bound workspace publisher and clears it on close', async () => {
+    const fake = createCliFakeNative()
+    let sink
+    let savedId
+    fake.native.screenshot = async () => {
+      fake.calls.push('screenshot')
+      savedId = await sink({ png: PNG_BYTES, width: PNG_WIDTH, height: PNG_HEIGHT })
+      return { attachment: savedId, width: PNG_WIDTH, height: PNG_HEIGHT }
+    }
+    const nativeFactory = (saveAttachment) => {
+      sink = saveAttachment
+      return fake.native
+    }
+    const prompts = []
+    const stderr = { isTTY: true, text: '', write(chunk) { this.text += chunk } }
+    const prepared = await prepareAskComputerUse({
+      mode: 'read',
+      stdin: { isTTY: true },
+      stderr,
+      nativeFactory,
+      presentApplicationAccess: async (info) => {
+        prompts.push(info)
+        return true
+      },
+    })
+    expect(prepared).toBeDefined()
+    expect(fake.calls).toHaveLength(0)
+    const disposers = []
+    const service = await prepared.toolPackages[0].mount({
+      signal: new AbortController().signal,
+      onDispose: (release) => disposers.push(release),
+    })
+    const controller = new AbortController()
+    const context = { sessionId: 'cli-shot', signal: controller.signal }
+    // Before bindWorkspace, getScreenshot fails closed without contacting native.
+    const unbound = await service.execute('cua_observe', { action: 'getScreenshot' }, context)
+    expect(unbound.errorCode).toBe('CUA_SCREENSHOT_PUBLISH_UNAVAILABLE')
+    expect(unbound.images).toBeUndefined()
+    expect(fake.calls).toHaveLength(0)
+
+    const published = []
+    const ws = {
+      async publishToolImages(sessionId, payloads, signal) {
+        published.push({ sessionId, payloads, signal })
+        const bytes = Buffer.from(payloads[0].bytes)
+        return [
+          {
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            mediaType: 'image/png',
+            bytes: bytes.length,
+            width: PNG_WIDTH,
+            height: PNG_HEIGHT,
+            name: 'screen.png',
+          },
+        ]
+      },
+    }
+    prepared.bindWorkspace(ws)
+    const app = await service.execute('cua_observe', { action: 'getApp', selector: 'Fixture App' }, context)
+    expect(app.errorCode).toBeUndefined()
+    const appHandle = JSON.parse(app.content).appHandle
+    const windows = await service.execute('cua_observe', { action: 'listWindows', appHandle }, context)
+    expect(windows.errorCode).toBeUndefined()
+    const windowId = JSON.parse(windows.content)[0].windowId
+    const shot = await service.execute(
+      'cua_observe',
+      { action: 'getScreenshot', appHandle, windowId },
+      context,
+    )
+    expect(shot.errorCode).toBeUndefined()
+    expect(shot.images).toHaveLength(1)
+    expect(shot.images[0]).toEqual({
+      sha256: createHash('sha256').update(PNG_BYTES).digest('hex'),
+      mediaType: 'image/png',
+      bytes: PNG_BYTES.length,
+      width: PNG_WIDTH,
+      height: PNG_HEIGHT,
+      name: 'screen.png',
+    })
+    expect(JSON.parse(shot.content)).toEqual({
+      attachment: savedId,
+      width: PNG_WIDTH,
+      height: PNG_HEIGHT,
+    })
+    expect(JSON.stringify(shot)).not.toContain(PNG_BASE64)
+    expect(published).toHaveLength(1)
+    expect(published[0].sessionId).toBe('cli-shot')
+    expect(published[0].signal).toBe(controller.signal)
+    expect(published[0].payloads).toHaveLength(1)
+    expect(published[0].payloads[0].mediaType).toBe('image/png')
+    expect(Buffer.from(published[0].payloads[0].bytes).equals(PNG_BYTES)).toBe(true)
+    expect(prompts).toEqual([{ name: 'Fixture App', executablePaths: ['C:\\fixture\\app.exe'] }])
+    expect(fake.calls).not.toContain('dispatch')
+    expect(fake.calls.filter((name) => name === 'screenshot')).toHaveLength(1)
+
+    await Promise.all(disposers.map((release) => release()))
+    await prepared.close()
+    expect(fake.disposeCalls()).toBe(1)
+    const callsAfterClose = fake.calls.length
+    const afterClose = await service.execute(
+      'cua_observe',
+      { action: 'getScreenshot', appHandle, windowId },
+      context,
+    )
+    expect(afterClose.errorCode).toBe('CUA_SCREENSHOT_PUBLISH_UNAVAILABLE')
+    expect(afterClose.images).toBeUndefined()
+    expect(fake.calls).toHaveLength(callsAfterClose)
+    expect(() => prepared.bindWorkspace(ws)).toThrow(/closed/i)
+  })
+})
+
+describe('ask --computer-use read real workspace image closed loop', () => {
+  it('stores the captured PNG through the workspace publisher and projects it as a model tool-result image', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'ih-neo-computer-use-ask-loop-'))
+    const workspace = path.join(root, 'project')
+    const home = path.join(root, 'state')
+    await mkdir(workspace)
+    let ws
+    let runtime
+    try {
+      const fake = createCliFakeNative()
+      let sink
+      let savedId
+      fake.native.screenshot = async () => {
+        fake.calls.push('screenshot')
+        savedId = await sink({ png: PNG_BYTES, width: PNG_WIDTH, height: PNG_HEIGHT })
+        return { attachment: savedId, width: PNG_WIDTH, height: PNG_HEIGHT }
+      }
+      const prompts = []
+      runtime = createReadOnlyComputerUseRuntime({
+        nativeFactory: (saveAttachment) => {
+          sink = saveAttachment
+          return fake.native
+        },
+        presentApplicationAccess: async (info) => {
+          prompts.push(info)
+          return true
+        },
+      })
+      ws = await localWorkspace(workspace, { home, toolPackages: [runtime.toolPackage] })
+      runtime.bindImagePublisher((sessionId, payloads, signal) =>
+        ws.publishToolImages(sessionId, payloads, signal),
+      )
+
+      const wires = []
+      let appHandle
+      let windowId
+      const textOf = (message) =>
+        Array.isArray(message.content)
+          ? message.content
+              .filter((part) => part.type === 'text')
+              .map((part) => part.text)
+              .join('')
+          : String(message.content ?? '')
+      const model = {
+        imageInput: true,
+        async *stream(wire) {
+          wires.push(wire)
+          const last = wire.messages.at(-1)
+          if (last?.role === 'user') {
+            yield {
+              type: 'tool_call',
+              call: { id: 'call-1', name: 'cua_observe', args: { action: 'getApp', selector: 'Fixture App' } },
+            }
+            yield { type: 'end' }
+            return
+          }
+          if (last?.role !== 'tool') {
+            yield { type: 'text/chunk', text: 'unexpected message' }
+            yield { type: 'end' }
+            return
+          }
+          const text = textOf(last)
+          if (!appHandle) {
+            appHandle = JSON.parse(text).appHandle
+            yield {
+              type: 'tool_call',
+              call: { id: 'call-2', name: 'cua_observe', args: { action: 'listWindows', appHandle } },
+            }
+            yield { type: 'end' }
+            return
+          }
+          if (!windowId) {
+            windowId = JSON.parse(text)[0].windowId
+            yield {
+              type: 'tool_call',
+              call: {
+                id: 'call-3',
+                name: 'cua_observe',
+                args: { action: 'getScreenshot', appHandle, windowId },
+              },
+            }
+            yield { type: 'end' }
+            return
+          }
+          yield { type: 'text/chunk', text: 'I can see the fixture window.' }
+          yield { type: 'end' }
+        },
+      }
+
+      const sessionId = 'cli-loop'
+      const location = ws.location(sessionId)
+      let facts = []
+      await withResource(await location.writer(false), async (log) => {
+        await withResource(await location.execute(log, model), async (active) => {
+          await active.submit('turn-1', 'Look at the fixture app window.')
+          expect((await active.session.settled('turn-1')).status).toBe('completed')
+          facts = readTextJournal(log).map((record) => record.fact)
+        })
+      })
+
+      expect(prompts).toEqual([{ name: 'Fixture App', executablePaths: ['C:\\fixture\\app.exe'] }])
+      expect(fake.calls.filter((name) => name === 'screenshot')).toHaveLength(1)
+      for (const forbidden of ['dispatch', 'launchApp', 'activate', 'show']) {
+        expect(fake.calls, forbidden).not.toContain(forbidden)
+      }
+      const result = facts.find((fact) => fact.type === 'tool/result' && fact.callId === 'call-3')
+      const expectedContent = JSON.stringify({ attachment: savedId, width: PNG_WIDTH, height: PNG_HEIGHT })
+      expect(result).toMatchObject({
+        type: 'tool/result',
+        callId: 'call-3',
+        content: expectedContent,
+        images: [
+          {
+            sha256: createHash('sha256').update(PNG_BYTES).digest('hex'),
+            mediaType: 'image/png',
+            bytes: PNG_BYTES.length,
+            width: PNG_WIDTH,
+            height: PNG_HEIGHT,
+          },
+        ],
+      })
+      expect(result.errorCode).toBeUndefined()
+      // The durable journal keeps only metadata and content; no raw base64/pixels.
+      expect(JSON.stringify(result)).not.toContain(PNG_BASE64)
+
+      // The real workspace image store returns the exact original PNG bytes by content address.
+      await expect(ws.images(sessionId).load(result.images[0])).resolves.toEqual({
+        mediaType: 'image/png',
+        dataBase64: PNG_BASE64,
+      })
+
+      // The next model step receives the tool result as text plus the actual PNG image.
+      expect(wires).toHaveLength(4)
+      const toolWire = wires[3].messages.find((message) => message.role === 'tool' && message.toolCallId === 'call-3')
+      expect(toolWire).toEqual({
+        role: 'tool',
+        toolCallId: 'call-3',
+        content: [
+          { type: 'text', text: expectedContent },
+          { type: 'image', image: { mediaType: 'image/png', dataBase64: PNG_BASE64 } },
+        ],
+      })
+      expect(JSON.stringify(wires[2])).not.toContain(PNG_BASE64)
+    } finally {
+      await runtime?.close().catch(() => {})
+      await ws?.close().catch(() => {})
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 30000)
 })
 
 describe('CLI ask option wiring without a TTY', () => {
@@ -556,7 +851,9 @@ describe('CLI ask option wiring without a TTY', () => {
     expect(result.stdout).toMatch(/ih-neo ask .*\[--computer-use read\]/)
     expect(result.stdout).toContain('--computer-use read (ask only) explicitly enables read-only computer-use observation')
     expect(result.stdout).toContain('It requires an interactive terminal; each new application is asked on stderr and allowed for this ask session only.')
-    expect(result.stdout).toContain('No input actions or screenshots are offered. Default: off.')
+    expect(result.stdout).toContain('No input actions are offered; screenshots may be sent to the model')
+    expect(result.stdout).toContain('Default: off.')
+    expect(result.stdout).not.toContain('No input actions or screenshots are offered')
   }, 20000)
 
   it('rejects invalid modes, non-ask commands and a missing value with help before workspace work', async () => {

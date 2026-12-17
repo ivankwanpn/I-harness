@@ -4,10 +4,12 @@ import { isRecord, windowsError } from './worker-client.ts'
 export const WINDOWS_INPUT_METHODS = Object.freeze([
   'mouseMove',
   'click',
+  'toggleMouse',
   'drag',
   'scroll',
   'typeText',
   'pressKey',
+  'sendKeyEvent',
 ] as const)
 
 /** Guarded UI Automation element actions advertised only when `allowInput: true`. */
@@ -261,6 +263,15 @@ export function mapInputCall(call: unknown): ValidatedInputCall {
         params: { x: target.x, y: target.y, button: chosen, count: call.count, modifiers, holdMs },
       }
     }
+    case 'toggleMouse': {
+      const chosen = button(call.button)
+      const direction = call.direction
+      if (direction !== 'down' && direction !== 'up') return invalid()
+      // A press is system-only; its release follows the press route and carries no route flag.
+      if (direction === 'down') requireSystemRoute(call)
+      else if (call.useSystemInput !== undefined) return invalid()
+      return { method: 'toggleMouse', params: { button: chosen, direction } }
+    }
     case 'drag': {
       requireSystemRoute(call)
       const from = point(call.from)
@@ -289,6 +300,13 @@ export function mapInputCall(call: unknown): ValidatedInputCall {
       const vk = keyToVirtualKey(call.key)
       const modifiers = modifierVks(call.modifiers, KEYBOARD_MODIFIERS)
       return { method: 'pressKey', params: { vk, modifiers } }
+    }
+    case 'sendKeyEvent': {
+      requireSystemRoute(call)
+      const direction = call.direction
+      if (direction !== 'down' && direction !== 'up') return invalid()
+      const vk = keyToVirtualKey(call.key)
+      return { method: 'sendKeyEvent', params: { vk, direction } }
     }
     default:
       throw windowsError('UNSUPPORTED_METHOD', 'This method is not supported by the Windows provider.')

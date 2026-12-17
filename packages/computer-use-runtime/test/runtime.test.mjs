@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { COMPUTER_USE_TOOLS } from '@ih-neo/computer-use-host'
 import {
-  CUA_SCREENSHOT_UNAVAILABLE,
+  CUA_SCREENSHOT_PUBLISH_UNAVAILABLE,
   READ_ONLY_OBSERVE_ACTIONS,
   createReadOnlyComputerUseRuntime,
 } from '../src/index.ts'
@@ -54,8 +54,11 @@ describe('read-only runtime construction', () => {
     expect(tool.timeoutMs).toBeUndefined()
     expect(tool.requiredApprovalPolicy).toBeUndefined()
     expect(tool.definition.inputSchema.properties.action.enum).toEqual([...READ_ONLY_OBSERVE_ACTIONS])
-    expect(tool.definition.inputSchema.properties.action.enum).not.toContain('getScreenshot')
-    expect(tool.definition.description).not.toContain('getScreenshot')
+    expect(tool.definition.inputSchema.properties.action.enum).toContain('getScreenshot')
+    expect(tool.definition.description).toContain('getScreenshot')
+    expect(tool.definition.description).toContain('sends the authorized window PNG to the model')
+    expect(tool.definition.description).toContain('screen contents may be sensitive')
+    expect(tool.definition.description).toContain('Input actions and application launch or activation are not offered')
     expect(tool.definition.description).toContain('getAccessibilityTree')
 
     // Mounting alone is also lazy.
@@ -267,7 +270,7 @@ describe('application consent presentation', () => {
 })
 
 describe('read-only tool enforcement', () => {
-  it('offers only allowed observe actions, refuses input tools and screenshots, and runs no native input call', async () => {
+  it('offers only allowed observe actions, refuses input tools, and fails unbound screenshots closed before native work', async () => {
     const fake = createReadOnlyFakeNative()
     const prompts = []
     const runtime = createReadOnlyComputerUseRuntime({
@@ -300,9 +303,10 @@ describe('read-only tool enforcement', () => {
       { action: 'getScreenshot', appHandle: 'app_x', windowId: 'win_x' },
     ]) {
       const output = await observe(service, args, context)
-      expect(output.errorCode).toBe(CUA_SCREENSHOT_UNAVAILABLE)
+      expect(output.errorCode).toBe(CUA_SCREENSHOT_PUBLISH_UNAVAILABLE)
       expect(output.outcomeUnknown).toBeUndefined()
-      expect(parse(output)).toMatchObject({ status: 'error', errorCode: CUA_SCREENSHOT_UNAVAILABLE })
+      expect(output.images).toBeUndefined()
+      expect(parse(output)).toMatchObject({ status: 'error', errorCode: CUA_SCREENSHOT_PUBLISH_UNAVAILABLE })
     }
 
     // The wrapper rejects before any session opens or native capability probe.
@@ -318,7 +322,7 @@ describe('read-only tool enforcement', () => {
     await runtime.close()
   })
 
-  it('completes all six read-only observe actions through the host without any input or screenshot native call', async () => {
+  it('completes the six text-only read-only observe actions through the host without any input or screenshot native call', async () => {
     const fake = createReadOnlyFakeNative()
     const prompts = []
     const runtime = createReadOnlyComputerUseRuntime({

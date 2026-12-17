@@ -2,7 +2,7 @@
   "name": "@ih-neo/computer-use-runtime",
   "version": "0.1.0-dev.0",
   "private": true,
-  "description": "Experimental read-only computer-use runtime assembly for explicit opt-in hosts: lazy Windows provider, terminal-agnostic per-application presenter policy, and a filtered SessionTool package that offers only cua_observe text observation. No input tools, screenshots or durable grants.",
+  "description": "Experimental read-only computer-use runtime assembly for explicit opt-in hosts: lazy Windows provider, per-application presenter policy, a filtered SessionTool package offering only cua_observe observation, and bounded in-memory screenshot captures published as model images through a host-provided trusted publisher. No input tools.",
   "type": "module",
   "engines": {
     "node": ">=24"

@@ -31,6 +31,9 @@ const MESSAGES = {
   ACCESSIBILITY_UNAVAILABLE: 'The window accessibility tree could not be read.',
   SCREENSHOT_UNAVAILABLE: 'The window screenshot could not be captured.',
   SCREENSHOT_INVALID: 'The Windows worker returned an invalid screenshot.',
+  INPUT_ACTIVITY_UNAVAILABLE: 'The system input activity could not be read.',
+  INPUT_RELEASE_FAILED:
+    'The Windows worker could not confirm releasing held input during disposal; keys or buttons may remain pressed.',
   SCREENSHOT_SINK_UNAVAILABLE: 'Screenshot storage is not configured; no attachment was saved.',
   SAVE_ATTACHMENT_FAILED: 'The screenshot attachment could not be stored.',
   WORKER_TIMEOUT: 'The Windows worker did not respond in time and was stopped.',
@@ -68,6 +71,7 @@ const WORKER_ERROR_CODES: ReadonlySet<string> = new Set<WindowsErrorCode>([
   'INVALID_ARGUMENT',
   'ACCESSIBILITY_UNAVAILABLE',
   'SCREENSHOT_UNAVAILABLE',
+  'INPUT_ACTIVITY_UNAVAILABLE',
   'NATIVE_OPERATION',
   'TARGET_NOT_FOREGROUND',
   'WINDOW_MINIMIZED',
@@ -106,6 +110,13 @@ export interface WindowsWorkerClientOptions {
   /** Whether this client's launch asked for the input worker mode. Checked on the ready frame. */
   readonly inputEnabled: boolean
 }
+
+/** One request sent by the dispose-time release hook, before the worker is closed. */
+export type WindowsWorkerReleaseCall = (
+  method: string,
+  params: Readonly<Record<string, unknown>>,
+  timeoutMs?: number,
+) => Promise<unknown>
 
 interface Handshake {
   readonly timer: NodeJS.Timeout
@@ -154,6 +165,7 @@ export class WindowsWorkerClient {
   private currentSession = 0
   private disposed = false
   private disposePromise: Promise<void> | undefined
+  private releasing = false
 
   constructor(options: WindowsWorkerClientOptions) {
     this.launch = options.launch
@@ -187,7 +199,7 @@ export class WindowsWorkerClient {
 
   /** Exchange one request. Call only from inside a `task` callback. */
   call(method: string, params: Readonly<Record<string, unknown>>, timeoutMs = this.requestTimeoutMs): Promise<unknown> {
-    if (this.disposed) return Promise.reject(windowsError('DISPOSED'))
+    if (this.disposed && !this.releasing) return Promise.reject(windowsError('DISPOSED'))
     const child = this.child
     if (child === undefined || !this.workerReady) return Promise.reject(windowsError('WORKER_EXITED'))
     const id = this.nextId++
@@ -217,8 +229,18 @@ export class WindowsWorkerClient {
   }
 
   dispose(): Promise<void> {
+    return this.disposeWithRelease()
+  }
+
+  /**
+   * Dispose the client. When an idle, ready worker is still alive, `release` runs first with a
+   * one-shot request transport so the port can release held input before EOF/kill cleanup.
+   * A release failure is rethrown after the worker has been closed. Busy workers are never
+   * given the hook: their in-flight task is cancelled and the process is killed as before.
+   */
+  disposeWithRelease(release?: (call: WindowsWorkerReleaseCall) => Promise<void>): Promise<void> {
     this.disposed = true
-    this.disposePromise ??= this.cleanup()
+    this.disposePromise ??= this.cleanup(release)
     return this.disposePromise
   }
 
@@ -366,12 +388,15 @@ export class WindowsWorkerClient {
     }
   }
 
-  private async cleanup(): Promise<void> {
+  private async cleanup(release?: (call: WindowsWorkerReleaseCall) => Promise<void>): Promise<void> {
     const child = this.child
     const wasBusy = this.pending !== undefined || this.handshake !== undefined
-    this.child = undefined
-    this.workerReady = false
-    this.stdout = Buffer.alloc(0)
+    const canRelease =
+      release !== undefined &&
+      !wasBusy &&
+      child !== undefined &&
+      this.workerReady &&
+      this.child === child
     const error = windowsError('DISPOSED')
     const handshake = this.handshake
     this.handshake = undefined
@@ -387,30 +412,61 @@ export class WindowsWorkerClient {
     }
     // Queued tasks observe the disposed flag and reject without starting another worker.
     await this.queue.tail
-    if (child === undefined || child.exitCode !== null || child.signalCode !== null) return
+    let releaseError: unknown
+    if (canRelease && child !== undefined) {
+      if (this.child === child && this.workerReady && child.exitCode === null && child.signalCode === null) {
+        this.releasing = true
+        try {
+          await release((method, params, timeoutMs = this.requestTimeoutMs) => this.call(method, params, timeoutMs))
+        } catch (caught) {
+          releaseError = caught
+        } finally {
+          this.releasing = false
+        }
+      }
+      // The worker may have failed during release; detach whatever child handle is left.
+      this.child = undefined
+      this.workerReady = false
+      this.stdout = Buffer.alloc(0)
+    } else {
+      this.child = undefined
+      this.workerReady = false
+      this.stdout = Buffer.alloc(0)
+    }
+    if (child === undefined || child.exitCode !== null || child.signalCode !== null) {
+      if (releaseError !== undefined) throw releaseError
+      return
+    }
     const exited = new Promise<void>((resolve) => {
       child.once('exit', () => resolve())
     })
+    let closed = false
     if (!wasBusy) {
       try {
         child.stdin.end()
       } catch {
         // Ignore a closed pipe; the kill fallback still runs.
       }
-      if (await waitForExit(exited, GRACEFUL_EXIT_MS)) return
+      closed = await waitForExit(exited, GRACEFUL_EXIT_MS)
     }
-    try {
-      child.kill()
-    } catch {
-      // An already-exited process still settles through the exit event.
+    if (!closed) {
+      try {
+        child.kill()
+      } catch {
+        // An already-exited process still settles through the exit event.
+      }
+      closed = await waitForExit(exited, FORCE_EXIT_MS)
     }
-    if (await waitForExit(exited, FORCE_EXIT_MS)) return
-    try {
-      child.kill('SIGKILL')
-    } catch {
-      // Report the missing exit below.
+    if (!closed) {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // Report the missing exit below.
+      }
+      closed = await waitForExit(exited, FORCE_EXIT_MS)
     }
-    if (await waitForExit(exited, FORCE_EXIT_MS)) return
+    if (releaseError !== undefined) throw releaseError
+    if (closed) return
     throw windowsError('WORKER_CLEANUP')
   }
 }

@@ -64,7 +64,7 @@ it.skipIf(!enabled)('sends guarded system input to its own explicitly foreground
     expect(caps.keyboard).toEqual(['window'])
     expect(caps.methods).toEqual([
       'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
-      'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+      'mouseMove', 'click', 'toggleMouse', 'drag', 'scroll', 'typeText', 'pressKey', 'sendKeyEvent',
       'invoke', 'performAction', 'setValue', 'selectText',
       'activate', 'show',
     ])
@@ -123,9 +123,34 @@ it.skipIf(!enabled)('sends guarded system input to its own explicitly foreground
     expect(await port.dispatch(handle, win.windowId, {
       method: 'drag', from: buttonPoint, to: { x: buttonPoint.x + 40, y: buttonPoint.y + 10 }, button: 'left', modifiers: [], useSystemInput: true,
     })).toEqual({ dispatched: true })
+
+    // Held toggle and key transitions on the same own fixture, released through the protocol.
+    const downCount = status().filter((line) => line === 'button-down:left').length
+    const upCount = status().filter((line) => line === 'button-up:left').length
+    expect(await port.dispatch(handle, win.windowId, { method: 'mouseMove', target: buttonPoint, useSystemInput: true })).toEqual({ dispatched: true })
+    expect(await port.dispatch(handle, win.windowId, {
+      method: 'toggleMouse', button: 'left', direction: 'down', useSystemInput: true,
+    })).toEqual({ dispatched: true })
+    await waitFor(() => status().filter((line) => line === 'button-down:left').length > downCount ? true : undefined, 5000)
+    expect(await port.dispatch(handle, win.windowId, { method: 'toggleMouse', button: 'left', direction: 'up' })).toEqual({ dispatched: true })
+    await waitFor(() => status().filter((line) => line === 'button-up:left').length > upCount ? true : undefined, 5000)
+    const beforeHeldKey = status().filter((line) => line.startsWith('key:J:')).length
+    expect(await port.dispatch(handle, win.windowId, {
+      method: 'sendKeyEvent', key: 'J', direction: 'down', useSystemInput: true,
+    })).toEqual({ dispatched: true })
+    await waitFor(() => status().filter((line) => line.startsWith('key:J:')).length > beforeHeldKey ? true : undefined, 5000)
+    expect(await port.dispatch(handle, win.windowId, {
+      method: 'sendKeyEvent', key: 'J', direction: 'up', useSystemInput: true,
+    })).toEqual({ dispatched: true })
+
+    // The sampler is read-only; own SendInput above is included in Windows' last-input tick.
+    const activity = await port.getInputActivity()
+    expect(Object.keys(activity).sort()).toEqual(['keyboardAt', 'pointerAt'])
+    const activityAge = Date.now() - Math.max(activity.keyboardAt, activity.pointerAt)
+    expect(Number.isFinite(activityAge) && activityAge >= -1000 && activityAge < 10000).toBe(true)
     expect(fixtureExit).toBeNull()
     await port.dispose()
-    console.log('[cua-windows-input-smoke] sessionLocked=false click=true typedUnits=' + TYPED_TEXT.length + ' key=true scroll=true move=true drag=true')
+    console.log('[cua-windows-input-smoke] sessionLocked=false click=true typedUnits=' + TYPED_TEXT.length + ' key=true scroll=true move=true drag=true toggleMouse=true sendKeyEvent=true activityAgeMs=' + Math.max(0, Math.round(activityAge)))
   } finally {
     await port.dispose().catch(() => {})
     if (fixture !== undefined && fixture.exitCode === null && fixture.signalCode === null) {

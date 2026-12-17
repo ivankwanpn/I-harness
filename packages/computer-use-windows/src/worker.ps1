@@ -162,11 +162,17 @@ namespace NeoCuaReadOnly
         private static extern IntPtr GetProcessWindowStation();
         [DllImport("user32.dll", EntryPoint = "GetUserObjectInformationW", SetLastError = true)]
         private static extern bool GetWindowStationFlags(IntPtr handle, int index, out USEROBJECTFLAGS info, uint length, out uint needed);
+        [DllImport("user32.dll", SetLastError = true)]
+        private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+        [DllImport("kernel32.dll")]
+        private static extern ulong GetTickCount64();
 
         [StructLayout(LayoutKind.Sequential)]
         private struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
         [StructLayout(LayoutKind.Sequential)]
         private struct USEROBJECTFLAGS { public int fInherit; public int fReserved; public uint dwFlags; }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
 
         private const int MaxTitle = 512;
         private const int MaxName = 1000;
@@ -332,6 +338,22 @@ namespace NeoCuaReadOnly
                     try { CloseDesktop(inputDesktop); } catch (Exception) { }
                 }
             }
+        }
+
+        // Milliseconds since the last system mouse/keyboard input, or -1 when Windows reports no
+        // input yet (dwTime == 0). GetLastInputInfo stores the tick count at the last input in a
+        // 32-bit DWORD, so unsigned subtraction of the low 32 bits of GetTickCount64 is wrap-safe
+        // across the ~49.7-day rollover for any age below 2^32 ms. No input is synthesized here.
+        public static long InputActivityAge()
+        {
+            LASTINPUTINFO info = new LASTINPUTINFO();
+            info.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+            if (!GetLastInputInfo(ref info)) throw new WorkerFailure("INPUT_ACTIVITY_UNAVAILABLE");
+            if (info.dwTime == 0) return -1;
+            ulong now = GetTickCount64();
+            uint nowLow = unchecked((uint)now);
+            uint age = unchecked(nowLow - info.dwTime);
+            return (long)age;
         }
 
         public static AppEntry[] ListApps()
@@ -678,6 +700,22 @@ namespace NeoCuaInput
         private const int DragStepDelayMs = 10;
         private const int WheelStepDelayMs = 8;
         private static readonly int CurrentSessionId = ReadCurrentSessionId();
+        private sealed class HeldEntry
+        {
+            public readonly bool IsMouse;
+            public readonly string Button;
+            public readonly int Vk;
+            private HeldEntry(bool isMouse, string button, int vk)
+            {
+                IsMouse = isMouse;
+                Button = button;
+                Vk = vk;
+            }
+            public static HeldEntry Mouse(string button) { return new HeldEntry(true, button, 0); }
+            public static HeldEntry Key(int vk) { return new HeldEntry(false, null, vk); }
+        }
+        // Ordered down events accepted by SendInput that have no confirmed matching up yet.
+        private static readonly List<HeldEntry> Held = new List<HeldEntry>();
 
         static Input()
         {
@@ -922,6 +960,56 @@ namespace NeoCuaInput
             }
         }
 
+        private static bool IsHeldButton(string button)
+        {
+            for (int i = 0; i < Held.Count; i++)
+            {
+                if (Held[i].IsMouse && string.Equals(Held[i].Button, button, StringComparison.Ordinal)) return true;
+            }
+            return false;
+        }
+
+        private static bool IsHeldKey(int vk)
+        {
+            for (int i = 0; i < Held.Count; i++)
+            {
+                if (!Held[i].IsMouse && Held[i].Vk == vk) return true;
+            }
+            return false;
+        }
+
+        private static void RemoveHeldButton(string button)
+        {
+            for (int i = Held.Count - 1; i >= 0; i--)
+            {
+                if (Held[i].IsMouse && string.Equals(Held[i].Button, button, StringComparison.Ordinal))
+                {
+                    Held.RemoveAt(i);
+                    return;
+                }
+            }
+        }
+
+        private static void RemoveHeldKey(int vk)
+        {
+            for (int i = Held.Count - 1; i >= 0; i--)
+            {
+                if (!Held[i].IsMouse && Held[i].Vk == vk)
+                {
+                    Held.RemoveAt(i);
+                    return;
+                }
+            }
+        }
+
+        private static void RequireNotHeldModifiers(int[] mods)
+        {
+            for (int i = 0; i < mods.Length; i++)
+            {
+                if (IsHeldKey(mods[i])) throw Fail("INVALID_ARGUMENT");
+            }
+        }
+
         public static int MouseMove(string hwndHex, string path, double x, double y)
         {
             RECT rect;
@@ -946,6 +1034,9 @@ namespace NeoCuaInput
             uint upFlag;
             ButtonFlags(button, out downFlag, out upFlag);
             int[] mods = NormalizeModifiers(modifiers, true);
+            // A transient gesture must not press or release a button/modifier tracked as held.
+            if (IsHeldButton(button)) throw Fail("INVALID_ARGUMENT");
+            RequireNotHeldModifiers(mods);
             RequireForeground(hwnd);
             int screenX;
             int screenY;
@@ -1004,6 +1095,8 @@ namespace NeoCuaInput
             uint upFlag;
             ButtonFlags(button, out downFlag, out upFlag);
             int[] mods = NormalizeModifiers(modifiers, true);
+            if (IsHeldButton(button)) throw Fail("INVALID_ARGUMENT");
+            RequireNotHeldModifiers(mods);
             RequireForeground(hwnd);
             int startX;
             int startY;
@@ -1120,6 +1213,8 @@ namespace NeoCuaInput
             IntPtr hwnd = Prepare(hwndHex, path, out rect);
             if (!IsSupportedKeyVk(vk)) throw Fail("UNSUPPORTED_INPUT");
             int[] mods = NormalizeModifiers(modifiers, false);
+            if (IsHeldKey(vk)) throw Fail("INVALID_ARGUMENT");
+            RequireNotHeldModifiers(mods);
             RequireForeground(hwnd);
             int events = 0;
             bool keyHeld = false;
@@ -1156,6 +1251,75 @@ namespace NeoCuaInput
                 }
                 ReleaseModifiersTolerant(downModifiers);
             }
+        }
+
+        public static int ToggleMouse(string hwndHex, string path, string button, string direction)
+        {
+            RECT rect;
+            IntPtr hwnd = Prepare(hwndHex, path, out rect);
+            uint downFlag;
+            uint upFlag;
+            ButtonFlags(button, out downFlag, out upFlag);
+            if (direction != "down" && direction != "up") throw Fail("INVALID_ARGUMENT");
+            if (direction == "down")
+            {
+                if (IsHeldButton(button)) throw Fail("INVALID_ARGUMENT");
+                RequireForeground(hwnd);
+                SendMouseFlags(downFlag);
+                Held.Add(HeldEntry.Mouse(button));
+                return 1;
+            }
+            if (!IsHeldButton(button)) throw Fail("INVALID_ARGUMENT");
+            RequireForeground(hwnd);
+            SendMouseFlags(upFlag);
+            RemoveHeldButton(button);
+            return 1;
+        }
+
+        public static int SendKeyEvent(string hwndHex, string path, int vk, string direction)
+        {
+            RECT rect;
+            IntPtr hwnd = Prepare(hwndHex, path, out rect);
+            if (!IsSupportedKeyVk(vk)) throw Fail("UNSUPPORTED_INPUT");
+            if (direction != "down" && direction != "up") throw Fail("INVALID_ARGUMENT");
+            if (direction == "down")
+            {
+                if (IsHeldKey(vk)) throw Fail("INVALID_ARGUMENT");
+                RequireForeground(hwnd);
+                SendVirtualKey(vk, false);
+                Held.Add(HeldEntry.Key(vk));
+                return 1;
+            }
+            if (!IsHeldKey(vk)) throw Fail("INVALID_ARGUMENT");
+            RequireForeground(hwnd);
+            SendVirtualKey(vk, true);
+            RemoveHeldKey(vk);
+            return 1;
+        }
+
+        public static int ReleaseHeld()
+        {
+            int count = Held.Count;
+            if (count == 0) return 0;
+            INPUT[] packets = new INPUT[count];
+            for (int i = 0; i < count; i++)
+            {
+                HeldEntry entry = Held[count - 1 - i];
+                if (entry.IsMouse)
+                {
+                    uint downFlag;
+                    uint upFlag;
+                    ButtonFlags(entry.Button, out downFlag, out upFlag);
+                    packets[i] = MousePacket(upFlag, 0, 0, 0);
+                }
+                else
+                {
+                    packets[i] = VirtualKeyPacket(entry.Vk, true);
+                }
+            }
+            SendBatch(packets, count);
+            Held.Clear();
+            return count;
         }
     }
 }
@@ -1460,10 +1624,16 @@ function Write-Frame($frame) {
 }
 
 function Invoke-WorkerMethod([string]$method, $params) {
-  if ($script:inputEnabled -and (@('listApps', 'listWindows', 'windowSize', 'readAccessibility', 'screenshot', 'lockState') -notcontains $method)) {
+  if ($script:inputEnabled -and (@('listApps', 'listWindows', 'windowSize', 'readAccessibility', 'screenshot', 'lockState', 'activity') -notcontains $method)) {
     return Invoke-InputWorkerMethod $method $params
   }
   switch ($method) {
+    'activity' {
+      $age = [NeoCuaReadOnly.Native]::InputActivityAge()
+      $ageMs = $null
+      if ($age -ge 0) { $ageMs = [long]$age }
+      return @{ ageMs = $ageMs }
+    }
     'lockState' {
       $state = [NeoCuaReadOnly.Native]::LockState()
       $locked = $null
@@ -1520,6 +1690,10 @@ function Invoke-InputWorkerMethod([string]$method, $params) {
       $events = [NeoCuaInput.Input]::Click([string]$params.hwnd, [string]$params.path, [double]$params.x, [double]$params.y, [string]$params.button, [int]$params.count, $mods, [int]$params.holdMs)
       return @{ dispatched = $true; events = [int]$events }
     }
+    'toggleMouse' {
+      $events = [NeoCuaInput.Input]::ToggleMouse([string]$params.hwnd, [string]$params.path, [string]$params.button, [string]$params.direction)
+      return @{ dispatched = $true; events = [int]$events }
+    }
     'drag' {
       $mods = ConvertTo-IntArray $params.modifiers
       $events = [NeoCuaInput.Input]::Drag([string]$params.hwnd, [string]$params.path, [double]$params.fromX, [double]$params.fromY, [double]$params.toX, [double]$params.toY, [string]$params.button, $mods)
@@ -1537,6 +1711,14 @@ function Invoke-InputWorkerMethod([string]$method, $params) {
       $mods = ConvertTo-IntArray $params.modifiers
       $events = [NeoCuaInput.Input]::PressKey([string]$params.hwnd, [string]$params.path, [int]$params.vk, $mods)
       return @{ dispatched = $true; events = [int]$events }
+    }
+    'sendKeyEvent' {
+      $events = [NeoCuaInput.Input]::SendKeyEvent([string]$params.hwnd, [string]$params.path, [int]$params.vk, [string]$params.direction)
+      return @{ dispatched = $true; events = [int]$events }
+    }
+    'releaseHeld' {
+      $released = [NeoCuaInput.Input]::ReleaseHeld()
+      return @{ dispatched = $true; released = [int]$released; remaining = 0 }
     }
     'invoke' {
       [void][NeoCuaInput.Actions]::Invoke([string]$params.hwnd, [string]$params.path, [string]$params.snapshotId, [int]$params.index)

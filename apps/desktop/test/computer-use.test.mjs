@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtempDisposable, readFile, realpath, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,11 @@ import { computerUseGrantsPath, createDesktopComputerUse } from '../src/computer
 import { startDesktopWorker } from '../src/worker.mjs'
 
 const require = createRequire(import.meta.url)
+const PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAGElEQVR4nGNkYPitqvkYjph4xb8iI3Q+AIgAEL+UzqFgAAAAAElFTkSuQmCC'
+const PNG_BYTES = Buffer.from(PNG_BASE64, 'base64')
+const PNG_WIDTH = 5
+const PNG_HEIGHT = 3
 
 function fakeNative() {
   const state = {
@@ -165,8 +171,9 @@ it('round-trips a Desktop consent prompt with a fake native port and persists al
     'getApp',
     'listWindows',
     'getAccessibilityTree',
+    'getScreenshot',
   ])
-  expect(item.actions).not.toContain('getScreenshot')
+  expect(item.actions).toContain('getScreenshot')
   expect(JSON.stringify(item)).not.toContain('DEMO.AUMID')
   expect(item.requestId).toMatch(/^[0-9a-f-]{36}$/)
   // Nothing is allowed before the operator answers.
@@ -301,10 +308,11 @@ it('wires the default-off catalog entry into the Desktop host and lazy runtime l
     id: 'computer-use',
     kind: 'optional',
     enabled: false,
-    label: '電腦使用 · 唯讀觀察',
+    label: '電腦使用 · 唯讀觀察與截圖',
   })
   expect(entry.description).toContain('無障礙文字')
-  expect(entry.description).toContain('不會取得畫面截圖')
+  expect(entry.description).toContain('截圖傳送給模型')
+  expect(entry.description).toContain('敏感內容')
   expect(entry.description).toContain('不能點擊、輸入')
   expect(catalog.snapshot.bundleIds).not.toContain('computer-use')
   await expect(
@@ -342,6 +350,121 @@ it('wires the default-off catalog entry into the Desktop host and lazy runtime l
   await host.close()
   expect(fake.state.calls.map((call) => call.method)).toEqual(['dispose'])
   expect(fake.state.disposeCalls).toBe(1)
+})
+
+it('binds the workspace image publisher, publishes validated screenshot PNG bytes, and clears the binding on close', async () => {
+  const { workspace, home } = await fixture()
+  const fake = fakeNative()
+  let sink
+  let savedId
+  fake.native.screenshot = async () => {
+    fake.state.calls.push({ method: 'screenshot', args: [] })
+    savedId = await sink({ png: PNG_BYTES, width: PNG_WIDTH, height: PNG_HEIGHT })
+    return { attachment: savedId, width: PNG_WIDTH, height: PNG_HEIGHT }
+  }
+  const nativeFactory = (saveAttachment) => {
+    sink = saveAttachment
+    return fake.native
+  }
+  const bus = events()
+  const computerUse = await createDesktopComputerUse({
+    workspace,
+    home,
+    emit: bus.emit,
+    nativeFactory,
+  })
+  expect(sink).toBeUndefined()
+  const mounted = await mountPackage(computerUse)
+  const session = context('session-shot')
+  expect(() => computerUse.bindWorkspace({})).toThrow(TypeError)
+
+  // Unbound screenshots fail closed without a prompt or native work.
+  const unbound = await mounted.service.execute('cua_observe', { action: 'getScreenshot' }, session)
+  expect(unbound.errorCode).toBe('CUA_SCREENSHOT_PUBLISH_UNAVAILABLE')
+  expect(unbound.images).toBeUndefined()
+  expect(sink).toBeUndefined()
+  expect(fake.state.calls).toEqual([])
+
+  const published = []
+  const ws = {
+    async publishToolImages(sessionId, payloads, signal) {
+      published.push({ sessionId, payloads, signal })
+      const bytes = Buffer.from(payloads[0].bytes)
+      return [
+        {
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          mediaType: 'image/png',
+          bytes: bytes.length,
+          width: PNG_WIDTH,
+          height: PNG_HEIGHT,
+          name: 'screenshot.png',
+        },
+      ]
+    },
+  }
+  computerUse.bindWorkspace(ws)
+  const appRun = mounted.service.execute('cua_observe', { action: 'getApp', selector: 'Demo' }, session)
+  const prompt = await bus.wait(
+    (notice) => pendingItem(notice) && notice.item.sessionId === 'session-shot',
+  )
+  computerUse.answer({ requestId: prompt.item.requestId, sessionId: 'session-shot', decision: 'allow' })
+  const app = await appRun
+  expect(app.errorCode).toBeUndefined()
+  const appHandle = JSON.parse(app.content).appHandle
+  const windows = await mounted.service.execute(
+    'cua_observe',
+    { action: 'listWindows', appHandle },
+    session,
+  )
+  expect(windows.errorCode).toBeUndefined()
+  const windowId = JSON.parse(windows.content)[0].windowId
+  const output = await mounted.service.execute(
+    'cua_observe',
+    { action: 'getScreenshot', appHandle, windowId },
+    session,
+  )
+  expect(output.errorCode).toBeUndefined()
+  expect(published).toHaveLength(1)
+  expect(published[0].sessionId).toBe('session-shot')
+  expect(published[0].signal).toBe(session.signal)
+  expect(published[0].payloads).toHaveLength(1)
+  expect(published[0].payloads[0].mediaType).toBe('image/png')
+  expect(Buffer.from(published[0].payloads[0].bytes).equals(PNG_BYTES)).toBe(true)
+  expect(JSON.parse(output.content)).toEqual({
+    attachment: savedId,
+    width: PNG_WIDTH,
+    height: PNG_HEIGHT,
+  })
+  expect(JSON.parse(output.content).attachment).toMatch(/^cua-shot-[0-9a-f]{36}$/)
+  expect(output.images).toEqual([
+    {
+      sha256: createHash('sha256').update(PNG_BYTES).digest('hex'),
+      mediaType: 'image/png',
+      bytes: PNG_BYTES.length,
+      width: PNG_WIDTH,
+      height: PNG_HEIGHT,
+      name: 'screenshot.png',
+    },
+  ])
+  expect(JSON.stringify(output)).not.toContain(PNG_BASE64)
+  expect(fake.state.calls.filter((call) => call.method === 'screenshot')).toHaveLength(1)
+  for (const method of ['dispatch', 'launchApp', 'activate', 'show']) {
+    expect(fake.state.calls.some((call) => call.method === method), method).toBe(false)
+  }
+
+  await mounted.release()
+  await computerUse.close()
+  expect(fake.state.disposeCalls).toBe(1)
+  const callsAfterClose = fake.state.calls.length
+  const afterClose = await mounted.service.execute(
+    'cua_observe',
+    { action: 'getScreenshot', appHandle, windowId },
+    session,
+  )
+  expect(afterClose.errorCode).toBe('CUA_SCREENSHOT_PUBLISH_UNAVAILABLE')
+  expect(afterClose.images).toBeUndefined()
+  expect(fake.state.calls).toHaveLength(callsAfterClose)
+  expect(() => computerUse.bindWorkspace(ws)).toThrow(/closed/i)
 })
 
 it('dispatches computer-use routes through the worker only for the live channel and keeps them out of home requests', async () => {

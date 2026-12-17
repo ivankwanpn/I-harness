@@ -127,10 +127,10 @@ it('toggles Code Mode in workspace tools without changing required readers', asy
   expect(update.mock.calls.map(([p]) => p.action)).toEqual(['disable', 'enable'])
 })
 
-it('shows computer-use as a default-off read-only warning in workspace tools', async () => {
-  const label = '電腦使用 · 唯讀觀察'
+it('shows computer-use as a default-off read-only screenshot-aware warning in workspace tools', async () => {
+  const label = '電腦使用 · 唯讀觀察與截圖'
   const description =
-    '允許模型在授權後讀取指定應用的視窗清單與無障礙文字（不會取得畫面截圖）。模型不能點擊、輸入、啟動或切換應用。'
+    '允許模型在授權後讀取指定應用的視窗清單與無障礙文字，並可擷取視窗畫面截圖傳送給模型（畫面可能包含敏感內容）。模型不能點擊、輸入、啟動或切換應用。'
   let enabled = false,
     revision = 5
   const update = vi.fn(({ bundleId, expectedRevision, action }) => {

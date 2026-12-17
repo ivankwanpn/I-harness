@@ -22,8 +22,10 @@ it('builds an executable ESM entry and declarations from public dependencies onl
   for (const name of [
     'createReadOnlyComputerUseRuntime',
     'READ_ONLY_OBSERVE_ACTIONS',
-    'CUA_SCREENSHOT_UNAVAILABLE',
-    'CUA_SCREENSHOT_UNAVAILABLE_MESSAGE',
+    'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE',
+    'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE_MESSAGE',
+    'CUA_SCREENSHOT_PUBLISH_FAILED',
+    'CUA_SCREENSHOT_PUBLISH_FAILED_MESSAGE',
   ]) {
     expect(typeof built[name], name).not.toBe('undefined')
   }
@@ -34,8 +36,9 @@ it('builds an executable ESM entry and declarations from public dependencies onl
     'getApp',
     'listWindows',
     'getAccessibilityTree',
+    'getScreenshot',
   ])
-  expect([...built.READ_ONLY_OBSERVE_ACTIONS]).not.toContain('getScreenshot')
+  expect(typeof built.createDesktopComputerUseRuntime).toBe('function')
 
   const distFiles = readdirSync(join(packageRoot, 'dist')).filter((name) => name.endsWith('.js'))
   expect(distFiles.length).toBeGreaterThan(0)
@@ -51,6 +54,7 @@ it('builds an executable ESM entry and declarations from public dependencies onl
           specifier === '@ih-neo/computer-use-windows' ||
           specifier === '@ih-neo/computer-use' ||
           specifier === 'node:crypto' ||
+          specifier === 'node:async_hooks' ||
           specifier === 'node:path' ||
           specifier === 'node:fs/promises' ||
           specifier.startsWith('./'),
@@ -130,6 +134,7 @@ it('runs the built runtime under a fresh Node process with an injected fake port
         'getApp',
         'listWindows',
         'getAccessibilityTree',
+        'getScreenshot',
       ],
     },
     capabilities: {
@@ -145,7 +150,7 @@ it('runs the built runtime under a fresh Node process with an injected fake port
     },
     apps: ['Fixture'],
     click: 'CUA_UNKNOWN_TOOL',
-    shot: 'CUA_SCREENSHOT_UNAVAILABLE',
+    shot: 'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE',
     disposeCalls: 1,
   })
 })

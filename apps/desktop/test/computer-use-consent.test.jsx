@@ -80,9 +80,11 @@ it('renders a clear read-only warning and sends the chosen decision for the matc
   const text = dialog().textContent
   expect(text).toContain('Demo App')
   expect(text).toContain('C:\\fixture\\demo.exe')
-  expect(text).toContain('不會取得畫面截圖')
-  expect(text).toContain('不能點擊、輸入、啟動或切換應用')
-  expect(text).toContain('唯讀觀察')
+  expect(text).toContain('唯讀觀察與截圖')
+  expect(text).toContain('螢幕截圖傳送給模型')
+  expect(text).toContain('敏感畫面內容')
+  expect(text).toContain('仍不能點擊、輸入、啟動或切換應用')
+  expect(text).not.toContain('不會取得畫面截圖')
   for (const label of ['允許此次會話', '一律允許此應用', '拒絕', '一律拒絕此應用', '取消']) {
     expect(button(label), label).toBeDefined()
   }

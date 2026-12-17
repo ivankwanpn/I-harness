@@ -2,7 +2,7 @@
   "name": "@ih-neo/computer-use-windows",
   "version": "0.1.0-dev.0",
   "private": true,
-  "description": "Experimental Windows native computer-use provider: bounded PowerShell worker for read-only discovery, lock probe, accessibility snapshots and PNG screenshots; opt-in allowInput adds guarded system-only SendInput pointer, keyboard and Unicode text input, bounded UI Automation element actions on latest-snapshot references, and guarded background show / foreground activate lifecycle. No clipboard, launch, background input or arbitrary UIA pattern surface.",
+  "description": "Experimental Windows native computer-use provider: bounded PowerShell worker for read-only discovery, lock probe, input-activity sampling, accessibility snapshots and PNG screenshots; opt-in allowInput adds guarded system-only SendInput pointer, keyboard, Unicode text and tracked held input with dispose-time release, bounded UI Automation element actions on latest-snapshot references, and guarded background show / foreground activate lifecycle. No clipboard, launch, background input or arbitrary UIA pattern surface.",
   "type": "module",
   "engines": {
     "node": ">=24"

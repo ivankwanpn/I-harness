@@ -1712,14 +1712,24 @@ export const publicTypeExamples = new Map([
     const enabled: true = runtime.enabled
     const mode: 'read' = runtime.mode
     const actions: readonly string[] = api.READ_ONLY_OBSERVE_ACTIONS
-    const screenshotCode: 'CUA_SCREENSHOT_UNAVAILABLE' = api.CUA_SCREENSHOT_UNAVAILABLE
+    const unavailableCode: 'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE' = api.CUA_SCREENSHOT_PUBLISH_UNAVAILABLE
+    const failedCode: 'CUA_SCREENSHOT_PUBLISH_FAILED' = api.CUA_SCREENSHOT_PUBLISH_FAILED
+    const publisher: api.ComputerUseImagePublisher = async (sessionId, payloads, signal) => {
+      const [first]: readonly api.ComputerUseScreenshotPayload[] = payloads
+      const bytes: Uint8Array = first.bytes
+      void [sessionId, bytes, signal]
+      return []
+    }
+    const nativeFactory: api.ComputerUseNativeFactory = (saveAttachment) =>
+      ({ ...native, screenshot: async () => ({ attachment: await saveAttachment({ png: new Uint8Array(), width: 1, height: 1 }), width: 1, height: 1 }) })
+    runtime.bindImagePublisher(publisher)
     const packageId: 'computer-use' = runtime.toolPackage.id
     const capabilities: Promise<api.ComputerUseCapabilitiesReport> = runtime.getCapabilities()
     const closing: Promise<void> = runtime.close()
     runtime.revoke()
     // @ts-expect-error Only an exact boolean true allows; "remember" is not a supported answer.
     const invalidPresenter: api.PresentApplicationAccess = async () => 'remember'
-    void [enabled, mode, actions, screenshotCode, packageId, capabilities, closing, invalidPresenter]
+    void [enabled, mode, actions, unavailableCode, failedCode, publisher, nativeFactory, packageId, capabilities, closing, invalidPresenter]
   `,
   ],
 ])

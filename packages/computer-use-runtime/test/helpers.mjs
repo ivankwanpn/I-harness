@@ -1,5 +1,11 @@
 /** In-process read-only fake NativeCuaPort. It records every call and never touches an OS API. */
 
+// Deterministic 5x3 RGB PNG fixture (same pixels as test/fixtures/images.mjs PNG).
+export const PNG_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAAUAAAADCAIAAADUVFKvAAAAGElEQVR4nGNkYPitqvkYjph4xb8iI3Q+AIgAEL+UzqFgAAAAAElFTkSuQmCC'
+export const PNG_WIDTH = 5
+export const PNG_HEIGHT = 3
+
 export const READ_ONLY_METHODS = [
   'listApps',
   'findApps',

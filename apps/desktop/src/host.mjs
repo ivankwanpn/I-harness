@@ -143,6 +143,9 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
     home: config.home,
     emit,
     ...(config.computerUseNative === undefined ? {} : { native: config.computerUseNative }),
+    ...(config.computerUseNativeFactory === undefined
+      ? {}
+      : { nativeFactory: config.computerUseNativeFactory }),
     ...(config.computerUseGrantsPath === undefined ? {} : { grantsPath: config.computerUseGrantsPath }),
   })
   let ws
@@ -158,6 +161,9 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
     throw cause
   }
   try {
+    // Screenshots can only be published after the workspace that owns the
+    // trusted image store exists; unbound getScreenshot fails closed.
+    computerUse.bindWorkspace(ws)
     return await hostForWorkspace(ws, config, emit, onProcessTransport, historyBytes, launchChoice, computerUse)
   } catch (cause) {
     return withResource(ws, () =>

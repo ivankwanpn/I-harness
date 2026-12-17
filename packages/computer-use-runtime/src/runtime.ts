@@ -23,12 +23,17 @@ import {
   type GrantLoadStatus,
 } from './grants.ts'
 import { createLazyWindowsNativePort } from './lazy-windows-native.ts'
-
-/** Stable error code when a caller asks the read-only runtime for a screenshot. */
-export const CUA_SCREENSHOT_UNAVAILABLE = 'CUA_SCREENSHOT_UNAVAILABLE'
-/** Fixed message paired with CUA_SCREENSHOT_UNAVAILABLE. */
-export const CUA_SCREENSHOT_UNAVAILABLE_MESSAGE =
-  'Screenshots are not available in this read-only computer-use runtime. Use accessibility observations instead.'
+import {
+  CUA_SCREENSHOT_PUBLISH_FAILED,
+  CUA_SCREENSHOT_PUBLISH_FAILED_MESSAGE,
+  CUA_SCREENSHOT_PUBLISH_UNAVAILABLE,
+  CUA_SCREENSHOT_PUBLISH_UNAVAILABLE_MESSAGE,
+  ScreenshotCapturePipeline,
+  type ComputerUseImagePublisher,
+  type ComputerUseImageReference,
+  type ComputerUseNativeFactory,
+} from './screenshots.ts'
+import { createWindowsNativeCuaPort } from '@ih-neo/computer-use-windows'
 
 /** The only cua_observe actions this runtime advertises and supports. */
 export const READ_ONLY_OBSERVE_ACTIONS = Object.freeze([
@@ -38,20 +43,22 @@ export const READ_ONLY_OBSERVE_ACTIONS = Object.freeze([
   'getApp',
   'listWindows',
   'getAccessibilityTree',
+  'getScreenshot',
 ] as const)
 
 export const READ_ONLY_OBSERVE_DESCRIPTION =
   'Experimental read-only computer-use observation, offered only when the host explicitly enables the read-only runtime. ' +
-  'Requires live admission. Supports getCapabilities, listApps, findApps, getApp, listWindows and getAccessibilityTree. ' +
+  'Requires live admission. Supports getCapabilities, listApps, findApps, getApp, listWindows, getAccessibilityTree and getScreenshot. ' +
   'getApp requests access to a new application and may prompt the operator for this session only. ' +
   'Use the returned opaque appHandle and windowId tokens in later calls. ' +
-  'Screenshots, input actions and application launch or activation are not offered.'
+  'getScreenshot requires an appHandle and windowId and sends the authorized window PNG to the model; screen contents may be sensitive. ' +
+  'Input actions and application launch or activation are not offered.'
 
 /** Stable workspace-extension id for the Desktop opt-in computer-use tool package. */
 export const COMPUTER_USE_EXTENSION_ID = 'computer-use' as const
-export const COMPUTER_USE_EXTENSION_LABEL = '電腦使用 · 唯讀觀察'
+export const COMPUTER_USE_EXTENSION_LABEL = '電腦使用 · 唯讀觀察與截圖'
 export const COMPUTER_USE_EXTENSION_DESCRIPTION =
-  '允許模型在授權後讀取指定應用的視窗清單與無障礙文字（不會取得畫面截圖）。模型不能點擊、輸入、啟動或切換應用；每次存取新的應用都會先顯示核准提示，可只允許本次會話或一律允許。'
+  '允許模型在授權後讀取指定應用的視窗清單與無障礙文字，並可擷取視窗畫面截圖傳送給模型（畫面可能包含敏感內容）。模型不能點擊、輸入、啟動或切換應用；每次存取新的應用都會先顯示核准提示，可只允許本次會話或一律允許。'
 
 /** Catalog metadata shared by the Desktop opt-in extension and metadata-only descriptors. */
 export const COMPUTER_USE_EXTENSION_METADATA = Object.freeze({
@@ -105,6 +112,12 @@ export interface ReadOnlyComputerUseRuntimeOptions {
    * Windows read-only provider is created lazily on the first native operation.
    */
   readonly native?: ComputerUseNativePort
+  /**
+   * Lazy factory for an injected native port wired to the runtime's bounded
+   * screenshot sink. Mutually exclusive with `native`. The factory is not
+   * called until the first native operation.
+   */
+  readonly nativeFactory?: ComputerUseNativeFactory
   /** Required human/operator decision surface. It must be provided by the host. */
   readonly presentApplicationAccess: PresentApplicationAccess
 }
@@ -114,6 +127,12 @@ export interface ReadOnlyComputerUseRuntime {
   readonly mode: 'read'
   /** Filtered SessionTool package: static metadata offers only cua_observe. */
   readonly toolPackage: ComputerUseToolPackage
+  /**
+   * Bind the host-owned trusted image publisher used by cua_observe
+   * getScreenshot. Before binding, screenshots fail closed without opening a
+   * session or contacting the native provider. close() clears the binding.
+   */
+  bindImagePublisher(publisher: ComputerUseImagePublisher): void
   /** Queries the provider (and may start its worker); never called at construction. */
   getCapabilities(): Promise<ComputerUseCapabilitiesReport>
   /** Drops this runtime's in-memory session application grants. Does not interrupt active work. */
@@ -128,6 +147,11 @@ export interface DesktopComputerUseRuntimeOptions {
    * Windows read-only provider is created lazily on the first native operation.
    */
   readonly native?: ComputerUseNativePort
+  /**
+   * Lazy factory for an injected native port wired to the runtime's bounded
+   * screenshot sink. Mutually exclusive with `native`.
+   */
+  readonly nativeFactory?: ComputerUseNativeFactory
   /** File path or injected grant store used for "always allow"/"always deny". */
   readonly grants: string | ComputerUseGrantStore
   /** Required Desktop approval presenter. Only exact decision literals are accepted. */
@@ -227,12 +251,91 @@ function unknownToolOutput(): ComputerUseToolOutput {
   return errorOutput('CUA_UNKNOWN_TOOL', HOST_ERROR_MESSAGES.CUA_UNKNOWN_TOOL)
 }
 
-function screenshotUnavailableOutput(): ComputerUseToolOutput {
-  return errorOutput(CUA_SCREENSHOT_UNAVAILABLE, CUA_SCREENSHOT_UNAVAILABLE_MESSAGE)
+function screenshotPublishUnavailableOutput(): ComputerUseToolOutput {
+  return errorOutput(CUA_SCREENSHOT_PUBLISH_UNAVAILABLE, CUA_SCREENSHOT_PUBLISH_UNAVAILABLE_MESSAGE)
+}
+
+function screenshotPublishFailedOutput(): ComputerUseToolOutput {
+  return errorOutput(CUA_SCREENSHOT_PUBLISH_FAILED, CUA_SCREENSHOT_PUBLISH_FAILED_MESSAGE)
 }
 
 function providerErrorOutput(): ComputerUseToolOutput {
   return errorOutput('CUA_PROVIDER_ERROR', HOST_ERROR_MESSAGES.CUA_PROVIDER_ERROR)
+}
+
+type ReadOnlyToolOutput = ComputerUseToolOutput & {
+  readonly images?: readonly ComputerUseImageReference[]
+}
+
+function toolContextInfo(
+  context: ComputerUseToolContext,
+): { readonly sessionId: string; readonly signal: AbortSignal | undefined } | undefined {
+  try {
+    const sessionId: unknown = context?.sessionId
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return undefined
+    const rawSignal: unknown = context?.signal
+    let signal: AbortSignal | undefined
+    if (
+      typeof rawSignal === 'object' &&
+      rawSignal !== null &&
+      typeof (rawSignal as { aborted?: unknown }).aborted === 'boolean'
+    ) {
+      signal = rawSignal as AbortSignal
+    }
+    return { sessionId, signal }
+  } catch {
+    return undefined
+  }
+}
+
+async function executeScreenshot(
+  inner: ComputerUseToolService,
+  name: string,
+  args: Readonly<Record<string, unknown>>,
+  context: ComputerUseToolContext,
+  screenshots: ScreenshotCapturePipeline,
+): Promise<ReadOnlyToolOutput> {
+  // Fail closed before opening a host session or reaching the native provider.
+  const publisher = screenshots.getPublisher()
+  if (publisher === undefined) return screenshotPublishUnavailableOutput()
+  const info = toolContextInfo(context)
+  if (info === undefined) return errorOutput('CUA_INVALID_CONTEXT', HOST_ERROR_MESSAGES.CUA_INVALID_CONTEXT)
+  const callContext = screenshots.createCallContext(info.sessionId, true)
+  try {
+    let result: ComputerUseToolOutput
+    try {
+      result = await screenshots.run(callContext, () => inner.execute(name, args, context))
+    } catch {
+      return providerErrorOutput()
+    }
+    // Only a confirmed successful getScreenshot result may publish images.
+    if (result.errorCode !== undefined) return result
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(result.content)
+    } catch {
+      return screenshotPublishFailedOutput()
+    }
+    const capture = screenshots.claimCapture(callContext, safeGet(parsed, 'attachment'))
+    if (
+      capture === undefined ||
+      safeGet(parsed, 'width') !== capture.width ||
+      safeGet(parsed, 'height') !== capture.height
+    ) {
+      return screenshotPublishFailedOutput()
+    }
+    let images: readonly ComputerUseImageReference[]
+    try {
+      images = await screenshots.publishCapture(publisher, info.sessionId, capture, info.signal)
+    } catch {
+      return screenshotPublishFailedOutput()
+    }
+    return { ...result, images }
+  } catch {
+    return screenshotPublishFailedOutput()
+  } finally {
+    screenshots.release(callContext)
+  }
 }
 
 /**
@@ -268,7 +371,10 @@ function readOnlyObserveMetadata(tools: readonly ComputerUseToolMetadata[]): Com
   })
 }
 
-function wrapReadOnlyToolPackage(innerPackage: ComputerUseToolPackage): ComputerUseToolPackage {
+function wrapReadOnlyToolPackage(
+  innerPackage: ComputerUseToolPackage,
+  screenshots: ScreenshotCapturePipeline,
+): ComputerUseToolPackage {
   const tools = Object.freeze([readOnlyObserveMetadata(innerPackage.tools)])
   return Object.freeze({
     id: 'computer-use' as const,
@@ -289,7 +395,9 @@ function wrapReadOnlyToolPackage(innerPackage: ComputerUseToolPackage): Computer
           } catch {
             action = undefined
           }
-          if (action === 'getScreenshot') return screenshotUnavailableOutput()
+          if (action === 'getScreenshot') {
+            return executeScreenshot(inner, name, args, context, screenshots)
+          }
           try {
             return await inner.execute(name, args, context)
           } catch {
@@ -326,6 +434,7 @@ interface RuntimeAssembly {
 function assembleReadOnlyRuntime(
   native: ComputerUseNativePort,
   presenter: ComputerUsePresenter,
+  screenshots: ScreenshotCapturePipeline,
   consentStore?: ConsentStore,
 ): RuntimeAssembly {
   const host: ComputerUseHost = createComputerUseHost({
@@ -338,7 +447,7 @@ function assembleReadOnlyRuntime(
   if (innerPackage === undefined) {
     throw new Error('The computer-use host did not offer the read-only tool package.')
   }
-  const toolPackage = wrapReadOnlyToolPackage(innerPackage)
+  const toolPackage = wrapReadOnlyToolPackage(innerPackage, screenshots)
 
   // Conversation ids whose session-only grants this runtime may have caused.
   const sessionConversations = new Set<string>()
@@ -385,6 +494,38 @@ function consentAnswerFor(decision: unknown): ConsentAnswer {
 }
 
 /**
+ * Resolve the injected native port or build the lazy read-only Windows
+ * provider wired to the runtime's bounded screenshot sink. Factory construction
+ * is deferred until the first native operation.
+ */
+function resolveReadOnlyNative(
+  options: unknown,
+  screenshots: ScreenshotCapturePipeline,
+): ComputerUseNativePort {
+  const nativeValue = safeGet(options, 'native')
+  const factoryValue = safeGet(options, 'nativeFactory')
+  if (nativeValue !== undefined && factoryValue !== undefined) {
+    throw new TypeError('Provide either native or nativeFactory, not both.')
+  }
+  if (nativeValue !== undefined) {
+    if (!isNativePort(nativeValue)) throw new TypeError('native must implement the NativeCuaPort methods.')
+    return nativeValue
+  }
+  if (factoryValue !== undefined) {
+    if (typeof factoryValue !== 'function') throw new TypeError('nativeFactory must be a function.')
+    const factory = factoryValue as ComputerUseNativeFactory
+    return createLazyWindowsNativePort(() => {
+      const port: unknown = factory(screenshots.saveAttachment)
+      if (!isNativePort(port)) throw new TypeError('nativeFactory must return a NativeCuaPort.')
+      return port
+    })
+  }
+  return createLazyWindowsNativePort(() =>
+    createWindowsNativeCuaPort({ saveAttachment: screenshots.saveAttachment }),
+  )
+}
+
+/**
  * Assemble the production read-only computer-use runtime for an explicit
  * opt-in host. Construction validates options and builds the gated host,
  * presenter adapter and filtered tool package without calling any native
@@ -399,17 +540,13 @@ export function createReadOnlyComputerUseRuntime(
   options: ReadOnlyComputerUseRuntimeOptions,
 ): ReadOnlyComputerUseRuntime {
   if (!isObject(options)) throw new TypeError('Computer-use runtime options must be an object.')
-  const nativeValue = safeGet(options, 'native')
   const presentValue = safeGet(options, 'presentApplicationAccess')
   if (typeof presentValue !== 'function') {
     throw new TypeError('presentApplicationAccess must be a function.')
   }
-  if (nativeValue !== undefined && !isNativePort(nativeValue)) {
-    throw new TypeError('native must implement the NativeCuaPort methods.')
-  }
   const present = presentValue as PresentApplicationAccess
-  const native: ComputerUseNativePort =
-    nativeValue === undefined ? createLazyWindowsNativePort() : nativeValue
+  const screenshots = new ScreenshotCapturePipeline()
+  const native = resolveReadOnlyNative(options, screenshots)
 
   let trackScope: (scope: ConsentScope) => void = () => {}
   const presenter: ComputerUsePresenter = {
@@ -427,7 +564,7 @@ export function createReadOnlyComputerUseRuntime(
     },
   }
 
-  const assembled = assembleReadOnlyRuntime(native, presenter)
+  const assembled = assembleReadOnlyRuntime(native, presenter, screenshots)
   const { host, sessionConversations } = assembled
   trackScope = assembled.trackScope
   const toolPackage = decorateToolPackage(assembled.toolPackage, false)
@@ -437,6 +574,9 @@ export function createReadOnlyComputerUseRuntime(
     enabled: true as const,
     mode: 'read' as const,
     toolPackage,
+    bindImagePublisher: (publisher: ComputerUseImagePublisher): void => {
+      screenshots.bindPublisher(publisher)
+    },
     getCapabilities: () => host.getCapabilities(),
     revoke(): void {
       for (const conversationId of [...sessionConversations]) {
@@ -450,6 +590,7 @@ export function createReadOnlyComputerUseRuntime(
     },
     close(): Promise<void> {
       if (closePromise === undefined) {
+        screenshots.close()
         closePromise = host.dispose().finally(() => {
           sessionConversations.clear()
         })
@@ -479,14 +620,12 @@ export async function createDesktopComputerUseRuntime(
   options: DesktopComputerUseRuntimeOptions,
 ): Promise<DesktopComputerUseRuntime> {
   if (!isObject(options)) throw new TypeError('Computer-use runtime options must be an object.')
-  const nativeValue = safeGet(options, 'native')
   const presentValue = safeGet(options, 'presentApplicationDecision')
   if (typeof presentValue !== 'function') {
     throw new TypeError('presentApplicationDecision must be a function.')
   }
-  if (nativeValue !== undefined && !isNativePort(nativeValue)) {
-    throw new TypeError('native must implement the NativeCuaPort methods.')
-  }
+  const screenshots = new ScreenshotCapturePipeline()
+  const native = resolveReadOnlyNative(options, screenshots)
   const grantsValue = safeGet(options, 'grants')
   let grantStore: ComputerUseGrantStore
   if (typeof grantsValue === 'string') {
@@ -505,8 +644,6 @@ export async function createDesktopComputerUseRuntime(
     throw new TypeError('grants must be a file path or a grant store with load and save.')
   }
   const present = presentValue as PresentApplicationDecision
-  const native: ComputerUseNativePort =
-    nativeValue === undefined ? createLazyWindowsNativePort() : nativeValue
 
   let initialSaved: readonly SavedDecision[] = []
   let grantStatus: GrantLoadStatus = 'unavailable'
@@ -587,7 +724,7 @@ export async function createDesktopComputerUseRuntime(
     },
   }
 
-  const assembled = assembleReadOnlyRuntime(native, presenter, store)
+  const assembled = assembleReadOnlyRuntime(native, presenter, screenshots, store)
   const { host, sessionConversations } = assembled
   trackScope = assembled.trackScope
   const toolPackage = decorateToolPackage(assembled.toolPackage, true)
@@ -597,6 +734,9 @@ export async function createDesktopComputerUseRuntime(
     enabled: true as const,
     mode: 'read' as const,
     toolPackage,
+    bindImagePublisher: (publisher: ComputerUseImagePublisher): void => {
+      screenshots.bindPublisher(publisher)
+    },
     getCapabilities: () => host.getCapabilities(),
     getGrantStatus: () => grantStatus,
     revoke(): void {
@@ -611,6 +751,7 @@ export async function createDesktopComputerUseRuntime(
     },
     close(): Promise<void> {
       if (closePromise === undefined) {
+        screenshots.close()
         closePromise = (async () => {
           try {
             await host.dispose()
