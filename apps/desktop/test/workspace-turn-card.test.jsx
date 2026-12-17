@@ -2,10 +2,10 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { LiveChanges, TurnChangeCard, TurnReviews } from '../src/TurnChanges.jsx'
+import { LiveChanges, TurnChangeCard, TurnReviewPanel, TurnReviews } from '../src/TurnChanges.jsx'
 import { displayRecord } from '../src/records.mjs'
 import { sidebarKey, sidebarTabs } from '../src/sidebar-tabs.mjs'
-import { changeRevision } from '../src/turn-locator.mjs'
+import { changeRevision, turnTab } from '../src/turn-locator.mjs'
 import { applyNotice, initialView, timelineRows } from '../src/view.mjs'
 
 vi.mock('../build/retained.mjs', () => ({
@@ -114,8 +114,9 @@ beforeEach(() => {
   root = createRoot(document.querySelector('main'))
   tabs = sidebarTabs(window.localStorage, sidebarKey({ workspace: 'sample', directoryId: 'project' }, sessionId))
   bridge = {
-    request: vi.fn(async (method) => {
+    request: vi.fn(async (method, { path } = {}) => {
       if (!['turn/changes', 'turn/changes-live'].includes(method)) throw Error(method)
+      if (path) return { version: summary.version, path, diff: '- a\n+ x' }
       return { ...summary }
     }),
   }
@@ -138,18 +139,42 @@ function render(view, content) {
 }
 
 it('shows the live chip for an active workspace turn and the card after it ends', async () => {
+  const cumulative = '依每次已記錄的編輯加總，非檔案最終淨變更'
   const live = replay(...start, request, result)
   await render(live, <LiveChanges turn={live.live} />)
   const chip = document.querySelector('button')
-  expect(chip.textContent).toMatch(/已變更 1 個檔案\s*\+1\s*−1/)
+  expect(chip.textContent).toMatch(/本回合記錄了 1 個檔案的編輯操作\s*\+1\s*−1/)
+  expect(chip.getAttribute('title')).toBe(cumulative)
+  expect(chip.querySelector('.neo-diff-stat').getAttribute('title')).toBe(cumulative)
   expect(bridge.request.mock.calls).toEqual([['turn/changes-live', query]])
 
   const finished = replay(...start, request, result, end)
   const changes = timelineRows(finished.records).find((row) => row.changes).changes
   await render(finished, <TurnChangeCard turn={changes} />)
-  const card = document.querySelector('[aria-label="本回合編輯"]')
-  expect(card.textContent).toMatch(/已編輯 1 個檔案\s*\+1\s*−1/)
+  const card = document.querySelector('[aria-label="本回合記錄的編輯"]')
+  expect(card.textContent).toMatch(/本回合記錄了 1 個檔案的編輯操作\s*\+1\s*−1/)
+  expect(card.textContent).toContain(cumulative)
+  expect(card.querySelector('.neo-diff-stat').getAttribute('title')).toBe(cumulative)
+  expect(card.querySelector('.neo-change-file .neo-diff-stat').getAttribute('title')).toBe(cumulative)
+  expect([...card.querySelectorAll('button')].some((button) => button.textContent === '查看編輯紀錄')).toBe(
+    true,
+  )
+  expect(card.textContent).not.toContain('查看變更')
   expect(card.textContent).toContain('src/a.ts')
   expect([...card.querySelectorAll('button')].some((button) => button.textContent.includes('復原'))).toBe(false)
   expect(bridge.request).toHaveBeenLastCalledWith('turn/changes', query)
+})
+
+it('labels the workspace review panel as recorded edits and explains the cumulative counts', async () => {
+  const cumulative = '依每次已記錄的編輯加總，非檔案最終淨變更'
+  const finished = replay(...start, request, result, end)
+  await render(finished, <TurnReviewPanel tab={turnTab({ birth, ...turn })} />)
+  const panel = document.querySelector('[aria-label="本回合記錄的編輯"]')
+  expect(panel.textContent).toContain('本回合記錄的編輯 · 1 個檔案')
+  expect(panel.textContent).toContain(cumulative)
+  expect(panel.querySelector('.neo-turn-stat-note').getAttribute('role')).toBe('note')
+  expect(panel.querySelector('.neo-reviewed-diff pre').textContent).toBe('- a\n+ x')
+  expect(panel.querySelector('header .neo-diff-stat').getAttribute('title')).toBe(cumulative)
+  expect(panel.querySelector('button.neo-icon').getAttribute('aria-label')).toBe('重新整理本回合記錄的編輯')
+  expect(panel.querySelector('.neo-change-file .neo-diff-stat').getAttribute('title')).toBe(cumulative)
 })

@@ -37,6 +37,7 @@ import { FileComposer } from './FileComposer.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
 import { CompactionNotice } from './CompactionNotice.jsx'
 import { compactionStatus } from './compaction-status.mjs'
+import { manualCompactOutcome } from './manual-compact-result.mjs'
 import { AttachedImages, useImageActivity, createImageActivity } from './ImageAttachments.jsx'
 import { ConversationPermissions } from './ConversationPermissions.jsx'
 import { useVideoLibrary, VideoAttachment } from './RecordingFrames.jsx'
@@ -1044,13 +1045,9 @@ function Workbench({ location, tree, videoFor, images }) {
         },
       })
       if (scope.current !== here) return
-      if (result?.status === 'completed') {
-        if (result.applied) setCompactionDone('已壓縮較舊的上下文。')
-        else setIssue('摘要已完成，但歷史已變更，未自動套用。')
-      } else if (result?.status === 'nothing') setCompactionDone('沒有可壓縮的較舊內容。')
-      else if (result?.status === 'busy') setIssue('已有摘要工作正在進行。')
-      else if (result?.status === 'stopped') setIssue('壓縮已停止。')
-      else setIssue('壓縮未完成。')
+      const outcome = manualCompactOutcome(result)
+      if (outcome.done) setCompactionDone(outcome.done)
+      if (outcome.issue) setIssue(outcome.issue)
     } catch (e) {
       if (scope.current === here) setIssue(e.message)
     } finally {

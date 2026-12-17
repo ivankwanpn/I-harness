@@ -11,6 +11,10 @@ export function useReviewRefresh() {
   return useContext(Reviews)?.reviewRefresh ?? noRefresh
 }
 const format = (n) => n.toLocaleString()
+// Workspace turns keep their step-by-step edit receipts; proposal turns diff
+// the first parent against the last revision. Label the two truthfully.
+const isRecordedEdits = (data) => data?.source === 'workspace'
+const recordedEditsHint = () => uiText('依每次已記錄的編輯加總，非檔案最終淨變更')
 
 // The chip, a mounted historical row and its open sidebar share one in-flight proof.
 // Drop obsolete work when a long virtual list is scrolled or a new write arrives.
@@ -174,17 +178,24 @@ function useSummary(turn) {
   return { ctx, anchor, live, method, data, error: current?.error, retry, canRewind }
 }
 
-function Counts({ value }) {
+function Counts({ value, hint }) {
   const { insertions, deletions, binary } = value
   if (insertions === null || deletions === null) return <small>二進位</small>
   return (
-    <span className="neo-diff-stat" title={binary ? '另含 ' + format(binary) + ' 個二進位檔案' : undefined}>
+    <span
+      className="neo-diff-stat"
+      title={
+        binary
+          ? '另含 ' + format(binary) + ' 個二進位檔案' + (hint ? ' · ' + hint : '')
+          : hint
+      }
+    >
       <b>+{format(insertions)}</b> <em>−{format(deletions)}</em>
       {binary > 0 && <small>　{format(binary)} 個二進位檔</small>}
     </span>
   )
 }
-function ChangeFile({ file, choose, selected }) {
+function ChangeFile({ file, choose, selected, hint }) {
   const split = file.path.lastIndexOf('/') + 1
   const label = { A: '新增', D: '刪除', M: '修改', T: '類型變更' }[file.status]
   return (
@@ -199,7 +210,7 @@ function ChangeFile({ file, choose, selected }) {
         <bdi>{file.path.slice(0, split)}</bdi>
         <bdi>{file.path.slice(split)}</bdi>
       </span>
-      <Counts value={file} />
+      <Counts value={file} hint={hint} />
     </button>
   )
 }
@@ -214,10 +225,18 @@ export function LiveChanges({ turn }) {
       </button>
     )
   if (!live || !data?.statistics?.files) return null
+  const recorded = isRecordedEdits(data)
+  const hint = recorded ? recordedEditsHint() : undefined
   return (
-    <button type="button" className="neo-live-changes" onClick={() => ctx.open(anchor)}>
-      <span>{uiText('已變更 {count} 個檔案', { count: format(data.statistics.files) })}</span>
-      <Counts value={data.statistics} />
+    <button type="button" className="neo-live-changes" onClick={() => ctx.open(anchor)} title={hint}>
+      <span>
+        {recorded
+          ? uiText('本回合記錄了 {count} 個檔案的編輯操作', {
+              count: format(data.statistics.files),
+            })
+          : uiText('已變更 {count} 個檔案', { count: format(data.statistics.files) })}
+      </span>
+      <Counts value={data.statistics} hint={hint} />
     </button>
   )
 }
@@ -251,15 +270,27 @@ export function TurnChangeCard({ turn }) {
   )
   if (!data.statistics?.files) return note
   const files = data.files
+  const recorded = isRecordedEdits(data)
+  const hint = recorded ? recordedEditsHint() : undefined
   return (
-    <section className="neo-turn-changes" aria-label="本回合編輯">
+    <section
+      className="neo-turn-changes"
+      aria-label={recorded ? uiText('本回合記錄的編輯') : uiText('本回合編輯')}
+    >
       <header>
         <span className="neo-turn-file-icon">
           <FileDiff size={20} />
         </span>
         <div>
-          <strong>{uiText('已編輯 {count} 個檔案', { count: format(data.statistics.files) })}</strong>
-          <Counts value={data.statistics} />
+          <strong>
+            {recorded
+              ? uiText('本回合記錄了 {count} 個檔案的編輯操作', {
+                  count: format(data.statistics.files),
+                })
+              : uiText('已編輯 {count} 個檔案', { count: format(data.statistics.files) })}
+          </strong>
+          <Counts value={data.statistics} hint={hint} />
+          {recorded && <small className="neo-turn-stat-note">{hint}</small>}
         </div>
         {canRewind && (
           <button type="button" title="預覽復原本回合編輯" onClick={() => ctx.rewind(data)}>
@@ -267,12 +298,17 @@ export function TurnChangeCard({ turn }) {
           </button>
         )}
         <button type="button" className="neo-change-detail" onClick={() => ctx.open(anchor)}>
-          查看變更
+          {recorded ? uiText('查看編輯紀錄') : uiText('查看變更')}
         </button>
       </header>
       <div className="neo-turn-files">
         {files.slice(0, expanded ? undefined : 3).map((file) => (
-          <ChangeFile file={file} key={file.path} choose={(path) => ctx.open(anchor, path)} />
+          <ChangeFile
+            file={file}
+            key={file.path}
+            hint={hint}
+            choose={(path) => ctx.open(anchor, path)}
+          />
         ))}
       </div>
       {files.length > 3 && (
@@ -330,18 +366,33 @@ function TurnReview({ turn, focus }) {
     return <p role="status">此回合的變更來源已無法存取。</p>
   if (data?.partial && !data.statistics)
     return <p role="status">舊改名紀錄無法確認所屬回合，請從「檢閱」查看完整提案。</p>
+  const recorded = isRecordedEdits(data)
+  const hint = recorded ? recordedEditsHint() : undefined
   return (
-    <section className="neo-reviewed-file neo-turn-review" aria-label="本回合變更">
+    <section
+      className="neo-reviewed-file neo-turn-review"
+      aria-label={recorded ? uiText('本回合記錄的編輯') : uiText('本回合變更')}
+    >
       <header>
         <span>
-          {live ? '進行中' : '本回合'}
+          {live ? '進行中' : recorded ? uiText('本回合記錄的編輯') : '本回合'}
           {data && ' · ' + uiText('{count} 個檔案', { count: format(data.statistics.files) })}
         </span>
-        {data && <Counts value={data.statistics} />}
-        <button type="button" className="neo-icon" aria-label="重新整理本回合變更" onClick={retry}>
+        {data && <Counts value={data.statistics} hint={hint} />}
+        <button
+          type="button"
+          className="neo-icon"
+          aria-label={recorded ? uiText('重新整理本回合記錄的編輯') : '重新整理本回合變更'}
+          onClick={retry}
+        >
           <RefreshCw size={14} />
         </button>
       </header>
+      {recorded && (
+        <p className="neo-turn-stat-note" role="note">
+          <small>{hint}</small>
+        </p>
+      )}
       {error ? (
         <p role="alert">{error}</p>
       ) : !data ? (
@@ -353,6 +404,7 @@ function TurnReview({ turn, focus }) {
               <ChangeFile
                 key={f.path}
                 file={f}
+                hint={hint}
                 selected={path === f.path}
                 choose={(path) => {
                   choose(path)

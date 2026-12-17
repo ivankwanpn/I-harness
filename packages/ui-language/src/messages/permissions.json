@@ -65,6 +65,7 @@
   "已壓縮較舊的上下文。": ["已压缩较旧的上下文。", "Older context compacted."],
   "摘要已完成，但歷史已變更，未自動套用。": ["摘要已完成，但历史记录已更改，未自动应用。", "The summary is ready, but the history changed, so it was not applied automatically."],
   "沒有可壓縮的較舊內容。": ["没有可压缩的较旧内容。", "There is no older content to compact."],
+  "較舊內容太少或無法切成可摘要的範圍，未產生摘要；已保留完整歷史。": ["较旧内容太少或无法切成可摘要的范围，未生成摘要；已保留完整历史。", "The older content is too small or can’t be split into a worthwhile summary range, so no summary was generated; the full history was kept."],
   "已有摘要工作正在進行。": ["已有摘要任务正在进行。", "A summary job is already running."],
   "壓縮已停止。": ["压缩已停止。", "Compaction stopped."],
   "壓縮未完成。": ["压缩未完成。", "Compaction did not finish."],
@@ -308,5 +309,10 @@
   "本回合": ["本轮", "This turn"],
   "重新整理本回合變更": ["刷新本轮更改", "Refresh changes for this turn"],
   "這個回合沒有檔案差異。": ["本轮没有文件差异。", "No file differences in this turn."],
-  "正在核對提案…": ["正在核对提案…", "Verifying proposal…"]
+  "正在核對提案…": ["正在核对提案…", "Verifying proposal…"],
+  "本回合記錄了 {count} 個檔案的編輯操作": ["本回合记录了 {count} 个文件的编辑操作", "This turn recorded edit operations on {count} {count|file|files}"],
+  "依每次已記錄的編輯加總，非檔案最終淨變更": ["按每次已记录的编辑汇总，非文件最终净变更", "Summed from each recorded edit, not the final net change to the files"],
+  "本回合記錄的編輯": ["本回合记录的编辑", "Edits recorded in this turn"],
+  "查看編輯紀錄": ["查看编辑记录", "View recorded edits"],
+  "重新整理本回合記錄的編輯": ["刷新本回合记录的编辑", "Refresh edits recorded in this turn"]
 }

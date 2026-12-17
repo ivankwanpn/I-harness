@@ -13,7 +13,7 @@ const summaryText = '## Goal\nKeep the invoice reconcilable.'
 
 afterEach(() => vi.unstubAllEnvs())
 
-async function seed(work, home, count) {
+async function seed(work, home, count, answer) {
   await withResource(await localWorkspace(work, { home, runtime }), async (ws) => {
     await withResource(await ws.location(sessionId).writer(false), async (log) => {
       for (let i = 0; i < count; i++) {
@@ -22,7 +22,12 @@ async function seed(work, home, count) {
         for (const fact of [
           { type: 'input/admitted', inputId, text: `Review ledger ${i}` },
           { type: 'turn/start', inputId },
-          { type: 'turn/end', inputId, start, answer: `Invoice ${i} ` + 'amounts '.repeat(3500) },
+          {
+            type: 'turn/end',
+            inputId,
+            start,
+            answer: answer ? answer(i) : `Invoice ${i} ` + 'amounts '.repeat(3500),
+          },
         ])
           await log.append({ ops: [{ kind: 'meta', patch: { neoTextFact: fact } }] })
       }
@@ -30,7 +35,7 @@ async function seed(work, home, count) {
   })
 }
 
-async function rig() {
+async function rig({ count = 6, answer } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-desktop-compact-'))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const work = path.join(root, 'books'),
@@ -50,7 +55,7 @@ async function rig() {
   vi.stubEnv('IH_NEO_MODEL', 'fixture')
   vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
   vi.stubEnv('IH_NEO_API_KEY', 'synthetic-desktop-compact')
-  await seed(work, home, 6)
+  await seed(work, home, count, answer)
   const host = await createDesktopHost({ runtime, workspace: work, home }, (event) => events.push(event))
   await host.request('open', { sessionId })
   const req = (kind, params = {}) => host.request(kind, { sessionId, ...params })
@@ -121,6 +126,23 @@ it.skipIf(!runtime)(
       expect(f.requests).toHaveLength(2)
     } finally {
       held.release()
+      await f.close()
+    }
+  },
+  30000,
+)
+
+it.skipIf(!runtime)(
+  'reports that older content is too small for a manual compact without calling the model',
+  async () => {
+    const f = await rig({ count: 2, answer: (index) => `Short answer ${index}` })
+    try {
+      const result = await f.req('model-work/compact', {
+        request: { operationId: 'desktop-compact-short', selection },
+      })
+      expect(result).toEqual({ status: 'nothing', reason: 'too-small' })
+      expect(f.requests).toHaveLength(0)
+    } finally {
       await f.close()
     }
   },
