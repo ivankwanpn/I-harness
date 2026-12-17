@@ -1,7 +1,5 @@
 import { realpath } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { localFailure } from './resource.mjs'
 import { createPackageHost } from '@ih-neo/package-host'
 import legacyRuntimeDebt from './legacy-runtime-debt.json' with { type: 'json' }
@@ -22,7 +20,11 @@ export const runtimeEntries = Object.freeze(
 /** @typedef {(typeof runtimeEntries)[number]} RuntimeEntry */
 /** @typedef {{load(entry: RuntimeEntry, scope: import('@ih-neo/package-host').PackageScope): object | undefined | Promise<object | undefined>}} RuntimeServices */
 
-/** A development host and a portable resolve the same public entries.
+/**
+ * A development host and a portable resolve the same public entries. The
+ * registry is empty after P5: no legacy protocol adapter or gateway package is
+ * loaded from disk or from an injected loader. The directory string remains
+ * accepted for host compatibility and must still name a real directory.
  * @param {string | RuntimeServices} directory
  */
 export async function openRuntime(directory) {
@@ -30,24 +32,10 @@ export async function openRuntime(directory) {
     localFailure('RUNTIME_UNAVAILABLE', 'Select an IH gateway runtime containing the required public entry.')
   const injected = typeof directory === 'object' && directory !== null && typeof directory.load === 'function'
   if (!injected && typeof directory !== 'string') throw unavailable()
-  const root = injected
-    ? undefined
-    : await realpath(path.resolve(directory)).catch(() => {
-        throw unavailable()
-      })
-  const from = root && createRequire(path.join(root, 'cli', 'package.json'))
-  async function legacyModule(id) {
-    let entry
-    try {
-      entry = await realpath(from.resolve('@i-harness/' + id))
-    } catch {
+  if (!injected)
+    await realpath(path.resolve(directory)).catch(() => {
       throw unavailable()
-    }
-    const relative = path.relative(root, entry)
-    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))
-      throw unavailable()
-    return import(pathToFileURL(entry).href)
-  }
+    })
   const host = createPackageHost(
     runtimeEntries.map((id) => ({
       id,
@@ -57,7 +45,7 @@ export async function openRuntime(directory) {
           if (!entry) throw unavailable()
           return entry
         }
-        return legacyModule(id)
+        throw unavailable()
       },
     })),
   )
@@ -75,23 +63,6 @@ export async function openRuntime(directory) {
       throw cause
     }
   }
-  // Transitional cleanup only. Protocol adapters still loaded from the gateway
-  // import their own process-wide legacy @i-harness/http-transport singleton.
-  // Hosts close that singleton through this hook until P5 removes the adapters.
-  // It is not part of runtimeEntries and new consumers must not fetch through it.
-  async function closeLegacyTransport() {
-    let entry
-    try {
-      if (injected) {
-        entry = await directory.load.call(directory, 'http-transport')
-      } else {
-        entry = await legacyModule('http-transport')
-      }
-    } catch {
-      return
-    }
-    await entry?.closeSystemFetch?.()
-  }
   const lifetime = new AbortController()
   return Object.assign(load, {
     signal: lifetime.signal,
@@ -99,13 +70,5 @@ export async function openRuntime(directory) {
       lifetime.abort()
       return host.close().finally(() => closeModelRuntimeHosts(load))
     },
-    closeLegacyHttpTransport: closeLegacyTransport,
   })
-}
-
-/** Transitional host cleanup hook for the legacy gateway transport singleton.
- * Only closes infrastructure still used by gateway-loaded protocol adapters; it
- * does not expose that transport to Neo callers. */
-export async function closeLegacyHttpTransport(load) {
-  await load?.closeLegacyHttpTransport?.()
 }

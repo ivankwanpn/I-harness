@@ -3,17 +3,17 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { createRequire } from 'node:module'
-import { pathToFileURL } from 'node:url'
+import { tmpdir } from 'node:os'
 import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { systemFetch, closeSystemFetch } from '@ih-neo/http-transport'
 
 const gateway = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!gateway)(
   'drains the mounted tool package without closing another owner’s live HTTP response',
   async () => {
     const base = await mkdtemp(
-        path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-mounted-tool-'),
+        path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT ?? tmpdir(), 'neo-mounted-tool-'),
       ),
       workspace = path.join(base, 'repo')
     await mkdir(workspace)
@@ -85,15 +85,13 @@ it.skipIf(!gateway)(
     })
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
-    const load = createRequire(path.join(gateway, 'cli/package.json')),
-      http = await import(pathToFileURL(load.resolve('@i-harness/http-transport')).href)
     try {
       const end = Promise.withResolvers()
       ends.set('one', end)
       await host.request('submit', { sessionId: 'main', inputId: 'one', text: 'Use the mounted stamp tool.' })
       expect(await end.promise).toBe('Recorded selected package/stamp')
       expect(offered[0]).toContain('stamp')
-      const independent = await http.systemFetch('http://127.0.0.1:' + server.address().port)
+      const independent = await systemFetch('http://127.0.0.1:' + server.address().port)
       const body = independent.text()
       void body.catch(() => {})
       await host.close()
@@ -104,7 +102,7 @@ it.skipIf(!gateway)(
     } finally {
       continueBody.resolve()
       await host.close()
-      await http.closeSystemFetch()
+      await closeSystemFetch()
       server.closeAllConnections()
       await new Promise((r) => server.close(r))
       await peer.close()

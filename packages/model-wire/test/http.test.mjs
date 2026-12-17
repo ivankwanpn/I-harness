@@ -643,6 +643,29 @@ describe("prepared payloads and injected HTTP terminal", () => {
     assertNoSecret(abortFailure, secret)
     expect(abortedSignal.aborted).toBe(true)
 
+    // A platform DOMException AbortError is the host's own cancellation
+    // identity (core compares cause === controller.signal.reason); it stays
+    // identical while custom abort reasons above remain fixed and masked.
+    const platformController = new AbortController()
+    const platformFetch = (_url, init) => {
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(init.signal.reason), { once: true })
+      })
+    }
+    const { prepared: platformAbortable } = makePayload({
+      request: { messages: [], tools: [], systemPrompt: "", signal: platformController.signal },
+      fetch: platformFetch,
+    })
+    const platformPending = Array.fromAsync(platformAbortable.stream())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    platformController.abort()
+    const platformFailure = await platformPending.then(
+      () => null,
+      (error) => error,
+    )
+    expect(platformFailure).toBe(platformController.signal.reason)
+    expect(platformFailure).toMatchObject({ name: "AbortError" })
+
     const preAborted = new AbortController()
     preAborted.abort(new Error(`pre-abort reason ${secret}`))
     const { prepared: cancelled } = makePayload({

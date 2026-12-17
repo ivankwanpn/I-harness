@@ -36,7 +36,6 @@ import {
   historyByteBudget,
   readImageFiles,
   readForkHistory,
-  closeLegacyHttpTransport,
 } from '@ih-neo/local-session'
 import { requestPriceLines } from './request-prices.mjs'
 import { terminalText as display, turnOutput } from './turn-output.mjs'
@@ -872,11 +871,7 @@ async function dispatchWorkspace(
       throw failure('IMAGE_INPUT_UNSUPPORTED', 'The selected route does not declare image input.')
     const closeTransport = client
       ? async () => {
-          try {
-            await closeSystemFetch()
-          } finally {
-            await closeLegacyHttpTransport(load)
-          }
+          await closeSystemFetch()
         }
       : undefined
     completion = await withResource(

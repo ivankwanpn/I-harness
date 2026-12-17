@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
-import { closeLegacyHttpTransport, localWorkspace, withResource, localFailure } from '@ih-neo/local-session'
+import { localWorkspace, withResource, localFailure } from '@ih-neo/local-session'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 
 export const workflowHelp = `ih-neo workflow status|start|continue|recover|retry|cancel --run-id ID [--workspace DIR] [--session ID]
@@ -60,11 +60,7 @@ export async function runWorkflow([action, ...args]) {
       return withResource(
         {
           close: async () => {
-            try {
-              await closeSystemFetch()
-            } finally {
-              await closeLegacyHttpTransport(ws.load)
-            }
+            await closeSystemFetch()
           },
         },
         () =>

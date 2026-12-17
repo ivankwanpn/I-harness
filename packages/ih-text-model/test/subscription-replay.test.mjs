@@ -1,11 +1,8 @@
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ihTextModel } from '@ih-neo/ih-text-model'
+import { createOpenAIClient } from '@ih-neo/model-openai-responses'
 
-const gateway = process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY
 const ignore = () => {}
 const original = '{"path":"demo","offset":null,"maxBytes":null,"version":null,"inline":null}'
 const normalized = '{"path":"demo"}'
@@ -49,13 +46,13 @@ async function fixture(...outputs) {
     vi.unstubAllGlobals()
     vi.unstubAllEnvs()
   })
-  const from = createRequire(join(gateway, 'cli', 'package.json'))
-  const { createOpenAIClient } = await import(pathToFileURL(from.resolve('@i-harness/llm-openai')).href)
   const client = createOpenAIClient({
     model: 'gpt-6.2-astra',
     apiKey: '',
     codexSubscription: true,
     resolveCodexAuth: async () => ({ accountId: 'fixture', accessToken: 'fixture' }),
+    // The test stubs global fetch; the Neo adapter only uses this host-injected transport.
+    fetch: (input, init) => globalThis.fetch(input, init),
   })
   const route = { ...client, protocol: 'openai-responses', billingKind: 'subscription' }
   const createModel = (options) =>
@@ -75,7 +72,7 @@ async function fixture(...outputs) {
   return { model: createModel(), request, bodies, controller, route, createModel }
 }
 
-describe.skipIf(!gateway)('Gateway subscription tool replay', () => {
+describe('Neo subscription tool replay', () => {
   it.each(['replay', 'between', 'public', 'below'])('limits subscription replay (%s)', async (limit) => {
     const { model, request, bodies, route, createModel } = await fixture(
       [call('a', original)],
@@ -236,7 +233,13 @@ describe.skipIf(!gateway)('Gateway subscription tool replay', () => {
     }
     const { model, request, controller, bodies } = await fixture([call('a', original), message])
     const stop = new Error('cancelled')
-    await expect(model.generate(request, () => controller.abort(stop))).rejects.toBe(stop)
+    // Neo adapters mask caller-supplied abort reasons behind one fixed safe
+    // AbortError; the provisional tool call must still be discarded.
+    await expect(model.generate(request, () => controller.abort(stop))).rejects.toMatchObject({
+      name: 'AbortError',
+      code: 'ABORTED',
+      message: 'Model request aborted',
+    })
     const fresh = follow(
       { ...request, signal: new AbortController().signal },
       { calls: [{ id: 'a', name: 'read_file', argumentsJson: normalized }] },

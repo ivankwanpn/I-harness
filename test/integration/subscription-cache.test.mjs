@@ -1,10 +1,8 @@
 import { afterEach, it, expect, vi } from 'vitest'
-import { createRequire } from 'node:module'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { modelInput } from '@ih-neo/contracts'
 import { selectModel } from '@ih-neo/local-session'
+import { createOpenAIClient } from '@ih-neo/model-openai-responses'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 afterEach(() => {
@@ -14,8 +12,6 @@ afterEach(() => {
 it.skipIf(!runtime)(
   'retains the root subscription affinity across turns and the opaque server token only in its owning live turn',
   async () => {
-    const from = createRequire(path.join(runtime, 'cli/package.json'))
-    const { createOpenAIClient } = await import(pathToFileURL(from.resolve('@i-harness/llm-openai')).href)
     const packets = []
     let account = 'synthetic-account-a'
     // No network connection or account files. Validate the adapter's real subscription request before generating a fixture response.
@@ -48,6 +44,8 @@ it.skipIf(!runtime)(
       model: 'gpt-6.2-astra',
       codexSubscription: true,
       resolveCodexAuth: async () => ({ accessToken: 'synthetic-unusable', accountId: account }),
+      // The test stubs global fetch; the Neo adapter only uses this host-injected transport.
+      fetch: (input, init) => globalThis.fetch(input, init),
     })
     const model = ihTextModel(native, 'Stable workspace instructions', undefined, {
       namespace: 'workspace-one',

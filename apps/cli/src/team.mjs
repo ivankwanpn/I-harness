@@ -1,6 +1,6 @@
 import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
-import { closeLegacyHttpTransport, localWorkspace, localFailure, withResource } from '@ih-neo/local-session'
+import { localWorkspace, localFailure, withResource } from '@ih-neo/local-session'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 
 export const teamHelp = `ih-neo team preview --file PLAN.json [--workspace DIR] [--session ID]
@@ -64,11 +64,7 @@ export async function runTeam([action, ...args]) {
       return withResource(
         {
           close: async () => {
-            try {
-              await closeSystemFetch()
-            } finally {
-              await closeLegacyHttpTransport(ws.load)
-            }
+            await closeSystemFetch()
           },
         },
         async () => {

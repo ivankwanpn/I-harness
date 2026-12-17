@@ -700,6 +700,9 @@ importers:
       '@ih-neo/model-openai-compatible':
         specifier: workspace:*
         version: link:../model-openai-compatible
+      '@ih-neo/model-openai-responses':
+        specifier: workspace:*
+        version: link:../model-openai-responses
       '@ih-neo/model-runtime':
         specifier: workspace:*
         version: link:../model-runtime
@@ -1525,12 +1528,12 @@ packages:
     resolution: {integrity: sha512-YnVzxDxLaqL0t7Q4wfcgHZjg55Wm6y5EaO7Bhu3q9J7wq/8iw3PhsnWiOQhYekx4VexnbkgWpTT6n+QIV7kczw==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
-  '@aws-sdk/client-bedrock@3.1123.0':
-    resolution: {integrity: sha512-GsZCRUkFR6DdNA6JinRKUk44WrCyDfwey3S79lOIjZwHbXCqo1kPRRLbPHgJ2KyQDphf/4DJfpwFarhSQ4p60Q==}
-    engines: {node: '>=20.0.0'}
-
   '@aws-sdk/client-bedrock-runtime@3.1123.0':
     resolution: {integrity: sha512-eXRTxNIhgZ2js/1f0j29uu9v5H8DIAzg0acjBdbehK9vFIu9Vv1WPGYXLijz2auN9dzLvKMcpWmrBJJ1DFrGEw==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/client-bedrock@3.1123.0':
+    resolution: {integrity: sha512-GsZCRUkFR6DdNA6JinRKUk44WrCyDfwey3S79lOIjZwHbXCqo1kPRRLbPHgJ2KyQDphf/4DJfpwFarhSQ4p60Q==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/core@3.981.4':
@@ -1579,7 +1582,7 @@ packages:
 
   '@aws-sdk/middleware-websocket@3.972.52':
     resolution: {integrity: sha512-vsPPM+nMbKJlUCFU+eoGZbdxdxDIAX9LbpjSXaR5Ufpmqgp8TdYQnoExhLu4T3umW/JIIPny1ydbhWidZZYokQ==}
-    engines: {node: '>=20.0.0'}
+    engines: {node: '>= 14.0.0'}
 
   '@aws-sdk/nested-clients@3.998.7':
     resolution: {integrity: sha512-1YANVxJzu2OZaHNf5T/BtR0daiaGpoJTmA2d0dUs6U8deiDQytUC/IlZNT8uzby9PZ4QeSY7Bnv7k8WoO8bU+g==}
@@ -3096,10 +3099,13 @@ snapshots:
       is-potential-custom-element-name: 1.0.1
       lru-cache: 11.6.0
 
-  '@aws-sdk/client-bedrock@3.1123.0':
+  '@aws-sdk/client-bedrock-runtime@3.1123.0':
     dependencies:
       '@aws-sdk/core': 3.981.4
       '@aws-sdk/credential-provider-node': 3.972.102
+      '@aws-sdk/eventstream-handler-node': 3.972.34
+      '@aws-sdk/middleware-eventstream': 3.972.29
+      '@aws-sdk/middleware-websocket': 3.972.52
       '@aws-sdk/token-providers': 3.1123.0
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.1
@@ -3108,13 +3114,10 @@ snapshots:
       '@smithy/types': 4.21.0
       tslib: 2.9.1
 
-  '@aws-sdk/client-bedrock-runtime@3.1123.0':
+  '@aws-sdk/client-bedrock@3.1123.0':
     dependencies:
       '@aws-sdk/core': 3.981.4
       '@aws-sdk/credential-provider-node': 3.972.102
-      '@aws-sdk/eventstream-handler-node': 3.972.34
-      '@aws-sdk/middleware-eventstream': 3.972.29
-      '@aws-sdk/middleware-websocket': 3.972.52
       '@aws-sdk/token-providers': 3.1123.0
       '@aws-sdk/types': 3.975.2
       '@smithy/core': 3.42.1

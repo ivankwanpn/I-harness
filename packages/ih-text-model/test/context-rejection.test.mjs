@@ -1,8 +1,10 @@
 import { expect, it, vi } from 'vitest'
-import { createRequire } from 'node:module'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { ihTextModel, MODEL_CONTEXT_REJECTED_BEFORE_OUTPUT } from '@ih-neo/ih-text-model'
+import { createOpenAIClient } from '@ih-neo/model-openai-responses'
+import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { createGeminiClient } from '@ih-neo/model-gemini'
+import { createBedrockClient } from '@ih-neo/model-bedrock'
 
 const request = () => ({
   sessionId: 'session',
@@ -222,22 +224,16 @@ it('leaves local preparation and observer errors outside provider rejection clas
   ).rejects.toBe(cause)
 })
 
-const gateway = process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY
-it.skipIf(!gateway)(
-  'checks the installed Gateway HTTP, SSE and SDK public error shapes with in-memory fixtures',
+it(
+  'checks the Neo HTTP, SSE and SDK public error shapes with in-memory fixtures',
   async () => {
-    const from = createRequire(path.join(gateway, 'cli', 'package.json'))
-    const load = (entry) => import(pathToFileURL(from.resolve('@i-harness/' + entry)).href)
-    const [
-      { createOpenAIClient },
-      { createOpenAICompatibleClient },
-      { createAnthropicClient },
-      { createGeminiClient },
-      { createBedrockClient },
-    ] = await Promise.all(
-      ['llm-openai', 'llm-openai-compatible', 'llm-anthropic', 'llm-gemini', 'llm-bedrock'].map(load),
-    )
-    const config = { apiKey: 'fixture', baseUrl: 'https://fixture.invalid', model: 'fixture' }
+    const transportFetch = (input, init) => globalThis.fetch(input, init)
+    const config = {
+      apiKey: 'fixture',
+      baseUrl: 'https://fixture.invalid',
+      model: 'fixture',
+      fetch: transportFetch,
+    }
     const http = (status, error) => () => Response.json({ error }, { status })
     const sse =
       (...events) =>
@@ -257,6 +253,7 @@ it.skipIf(!gateway)(
         async send() {
           throw awsError
         },
+        destroy() {},
       },
     )
     const cases = [
@@ -265,7 +262,7 @@ it.skipIf(!gateway)(
         'openai-responses',
         createOpenAIClient(config),
         sse({ type: 'response.failed', response: { error: overflow } }),
-        'context_length_exceeded',
+        'CONTEXT_WINDOW_EXCEEDED',
       ],
       [
         'openai-responses',
@@ -278,7 +275,7 @@ it.skipIf(!gateway)(
           },
           { type: 'response.failed', response: { error: overflow } },
         ),
-        'context_length_exceeded',
+        'CONTEXT_WINDOW_EXCEEDED',
       ],
       [
         'openai-responses',
@@ -298,7 +295,7 @@ it.skipIf(!gateway)(
           },
           { type: 'error', ...overflow },
         ),
-        'context_length_exceeded',
+        'CONTEXT_WINDOW_EXCEEDED',
       ],
       [
         'openai-responses',
@@ -312,7 +309,7 @@ it.skipIf(!gateway)(
           },
           { type: 'error', ...overflow },
         ),
-        'context_length_exceeded',
+        'CONTEXT_WINDOW_EXCEEDED',
       ],
       [
         'openai-compatible',
@@ -331,7 +328,7 @@ it.skipIf(!gateway)(
         'anthropic-messages',
         createAnthropicClient(config),
         sse({ type: 'error', error: { type: 'invalid_request_error', message: prompt } }),
-        'invalid_request_error',
+        'CONTEXT_WINDOW_EXCEEDED',
       ],
       [
         'gemini',
@@ -356,10 +353,7 @@ it.skipIf(!gateway)(
         const model = ihTextModel({ ...client, protocol })
         const prepared = await model.prepare(request())
         expect(fetch).not.toHaveBeenCalled()
-        await expect(prepared.generate(ignore)).rejects.toMatchObject({
-          code: expected,
-          ...(original && { cause: { code: original } }),
-        })
+        await expect(prepared.generate(ignore)).rejects.toMatchObject({ code: expected })
         expect(fetch).toHaveBeenCalledTimes(reply ? 1 : 0)
       }
     } finally {

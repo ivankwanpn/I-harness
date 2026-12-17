@@ -83,12 +83,12 @@ DSH 的 profile 列出功能套件與依賴項。原生工具註冊套件宣告�
 | 直接路由 | 公開協定套件 | 供應商的工具結果表示 |
 |---|---|---|
 | `chat` | `@ih-neo/model-openai-compatible`（舊 `llm-openai-compatible` 已退役） | 帶 `tool_call_id` 的 tool 訊息 |
-| `responses` | `@i-harness/llm-openai` | `function_call_output` |
+| `responses` | `@ih-neo/model-openai-responses`（舊 `llm-openai` 已退役） | `function_call_output` |
 | `messages` | `@ih-neo/model-anthropic`（舊 `llm-anthropic` 已退役） | `tool_result` |
 | `gemini` | `@ih-neo/model-gemini`（舊 `llm-gemini` 已退役） | `functionResponse` |
 | `bedrock` | `@ih-neo/model-bedrock`（舊 `llm-bedrock` 已退役） | ConverseStream 的 `toolResult` |
 
-五條路由都從 Neo 的 `{role:'tool', callId, content}` 建立各自的表示。落盤使用 Neo 的 `tool/request`、`tool/result`、`turn/end` 等事實。新模型套件也可直接實作 `TextModel.generate` 與選用的 `prepare`，交給本機會話。既有 IH 的 SDK、ACP 屬於應用對外通訊，保留各自的接入審查。[共用格式](../packages/contracts/src/index.ts) · [直接路由選擇](../packages/local-session/src/model.mjs) · [換協定續聊](../apps/cli/test/protocol-interchange.test.mjs)
+五條路由都從 Neo 的 `{role:'tool', callId, content}` 建立各自的表示，且五個 production protocol adapter 全部為 Neo 套件（legacy runtime debt 0、`runtimeEntries`／`protocolAdapters` 為空；舊 `llm-openai` 等僅保留在 baseline／舊 gateway fixture 作歷史對照，未刪除、無 production caller，待 dormant P6 清理）。落盤使用 Neo 的 `tool/request`、`tool/result`、`turn/end` 等事實。新模型套件也可直接實作 `TextModel.generate` 與選用的 `prepare`，交給本機會話。既有 IH 的 SDK、ACP 屬於應用對外通訊，保留各自的接入審查。[共用格式](../packages/contracts/src/index.ts) · [直接路由選擇](../packages/local-session/src/model.mjs) · [換協定續聊](../apps/cli/test/protocol-interchange.test.mjs)
 
 Gemini 可使用已設定的 profile，或指定 `IH_NEO_PROTOCOL=gemini`、模型及 API key。直接路由預設使用 Google Developer API，亦可指定 `IH_NEO_BASE_URL`。Bedrock 直接路由與 profile builder 均使用 Neo `@ih-neo/model-bedrock` 與真正的 AWS SDK（不是 host `systemFetch`／global fetch）：區域與憑證鏈沿用 AWS SDK，`runtimeOptions.endpoint` 或 `IH_NEO_BASE_URL` 可選擇明確的自訂端點；host-owned SDK client 在每次選定操作完成、abort／error、放棄或重建時 disposed。由 SDK 動態決定端點的直接路由對冷啟動的待送輸入回報原綁定無法核實。一般新輸入照常使用當前路由。Bedrock 的 SDK 命令大小屬於估計值。[Google generateContent](https://ai.google.dev/api/generate-content) · [AWS ConverseStream](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStream.html)
 

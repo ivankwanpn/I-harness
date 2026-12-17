@@ -2,7 +2,7 @@
 
 Neo 自有的 OpenAI-compatible Chat Completions 協議 adapter。它把舊 `@i-harness/llm-openai-compatible` 的 15 個來源檔行為移植到共用 Neo 契約 [`@ih-neo/model-wire`](../model-wire/README.md) 上：Chat body／messages／tools／images／reasoning、DeepSeek 與 XAI 官方路由、串流折疊、usage、validation、measurement 與 prepared evidence。不新增 provider 或 auth 廣度，也不選 profile、讀 settings／金鑰或管理帳號。
 
-**交付狀態（2026-12-17，P5 第一 production 接線）：** 本套件已可獨立建置、測試、打包及從公開入口使用，執行時唯一依賴 Neo `@ih-neo/model-wire`（transitive 使用 Neo `image-validation`）；沒有任何 `@i-harness/*` 依賴。**已接入** `local-session`：`model-runtime-host.mjs` 把 host 共用的 Neo `@ih-neo/http-transport` `systemFetch` 注入 `legacy-model-bridge.mjs` 的 profile builder，`model.mjs` 的 direct Chat 路由也直接注入 `systemFetch`（測試可注入 host fetch）；adapter 本身仍要求顯式 `fetch`，永不回退 global fetch。`llm-openai-compatible` 已列入 legacy `retiredEntryIds` 並自 `runtimeEntries`／`protocolAdapters` 移除，legacy debt 由 5 降至 4；其後 P5 Messages production 接線把 `@ih-neo/model-anthropic` 接入 Messages 並將 debt 再降至 3，P5 Gemini production 接線再把 `@ih-neo/model-gemini` 接入 Gemini 並降至 2，P5 Bedrock production 接線再把 `@ih-neo/model-bedrock` 接入 Bedrock 並降至 **1**（僅 Responses 仍沿用舊 bridge）；`ih-text-model` 經 local-session 模型組裝取得 prepared client。本套件不持有或關閉 transport，也不自行建立 system fetch。
+**交付狀態（2026-12-17，P5 第一 production 接線）：** 本套件已可獨立建置、測試、打包及從公開入口使用，執行時唯一依賴 Neo `@ih-neo/model-wire`（transitive 使用 Neo `image-validation`）；沒有任何 `@i-harness/*` 依賴。**已接入** `local-session`：`model-runtime-host.mjs` 把 host 共用的 Neo `@ih-neo/http-transport` `systemFetch` 注入 `legacy-model-bridge.mjs` 的 profile builder，`model.mjs` 的 direct Chat 路由也直接注入 `systemFetch`（測試可注入 host fetch）；adapter 本身仍要求顯式 `fetch`，永不回退 global fetch。`llm-openai-compatible` 已列入 legacy `retiredEntryIds` 並自 `runtimeEntries`／`protocolAdapters` 移除，legacy debt 由 5 降至 4；其後 P5 Messages production 接線把 `@ih-neo/model-anthropic` 接入 Messages 並將 debt 再降至 3，P5 Gemini production 接線再把 `@ih-neo/model-gemini` 接入 Gemini 並降至 2，P5 Bedrock production 接線再把 `@ih-neo/model-bedrock` 接入 Bedrock 並降至 **1**，P5 Responses production 接線以 Neo `@ih-neo/model-openai-responses` 接入 profile／direct Responses 並退役 `llm-openai` 後降至 **0**（`runtimeEntries`／`protocolAdapters` 為空；舊 gateway 檔案僅 archived／dormant P6 清理）；`ih-text-model` 經 local-session 模型組裝取得 prepared client。本套件不持有或關閉 transport，也不自行建立 system fetch。
 
 ## 安裝、建置與入口
 
@@ -109,7 +109,7 @@ adapter 透過 `createPreparedHttpPayload` 固定每次 prepared request：
 - **強制注入 fetch**：舊 adapter 在 `fetch` 缺省時使用 process fetch（或舊 llm-seam 的 systemFetch）；Neo 版本改為 construction 時 fail-closed，永遠不解析 global fetch。這是產品邊界要求，不是 wire 行為差異。
 - 不含舊 `@i-harness/llm-seam`／`token-meter`／`http-transport`／`image-validation`／`core-session`；shared 子集由 `@ih-neo/model-wire` 擁有，圖片驗證呼叫 Neo `@ih-neo/image-validation`。
 - 不移植 passive observation、owned terminal、舊 generation admission、Session log 驗證與舊 provider runtime；`fetch` 已注入時 generation control 一律不支援。
-- 不新增 provider／auth／模型探索；不把 Gemini 或 OpenAI Responses 的 provider 行為帶進此套件（Gemini 由獨立 `@ih-neo/model-gemini` 承接；Responses 仍為 legacy adapter）。
+- 不新增 provider／auth／模型探索；不把 Gemini 或 OpenAI Responses 的 provider 行為帶進此套件（Gemini 由獨立 `@ih-neo/model-gemini` 承接；Responses 由 `@ih-neo/model-openai-responses` 承接）。
 
 ## 驗證
 

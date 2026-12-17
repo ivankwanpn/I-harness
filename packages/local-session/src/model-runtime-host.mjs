@@ -16,8 +16,9 @@ let testFactory
 /**
  * Narrow test seam: production always uses createFileModelRuntime with the
  * host-owned Neo transport injected into the protocol builder (Neo Chat,
- * Messages, Gemini and Bedrock plus only the Responses lazy legacy adapter). Tests may replace the factory only
- * through this internal module (never through runtime.load).
+ * Responses, Messages, Gemini and Bedrock; no legacy protocol adapter is
+ * loaded). Tests may replace the factory only through this internal module
+ * (never through runtime.load).
  */
 export function setModelRuntimeFactoryForTest(factory) {
   const prior = testFactory

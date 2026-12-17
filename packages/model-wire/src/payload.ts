@@ -243,6 +243,18 @@ export interface HttpTerminal<State, Body> {
 }
 
 /**
+ * Caller abort errors are fixed and payload-free. A platform DOMException
+ * AbortError is the host's own cancellation identity (for example core's
+ * session turn controller) and must stay identical so callers can recognise
+ * their cancellation; custom reasons remain masked behind the fixed error.
+ */
+function callerAbortFailure(signal: AbortSignal | undefined, message: string): Error {
+  const reason = signal?.reason
+  if (reason instanceof DOMException && reason.name === "AbortError") return reason
+  return modelAbortError(message)
+}
+
+/**
  * Fixed HTTP composition over a caller-injected transport. This package never
  * resolves a process-global fetch: without an injected fetch the terminal is
  * rejected, and generation capabilities are unsupported on this standalone
@@ -266,7 +278,7 @@ export function createPreparedHttpPayload<Body, State>(
         request = await terminal.prepare(body, serialized, control)
       } catch (error) {
         if (control.signal?.aborted)
-          throw modelAbortError(`${terminal.label} request aborted by the caller`)
+          throw callerAbortFailure(control.signal, `${terminal.label} request aborted by the caller`)
         if (isGenerationError(error) || isExecutionControlError(error)) throw error
         yield {
           type: "error",
@@ -294,7 +306,7 @@ export function createPreparedHttpPayload<Body, State>(
         response = await terminal.fetch(request.url, init)
       } catch (error) {
         if (control.signal?.aborted)
-          throw modelAbortError(`${terminal.label} request aborted by the caller`)
+          throw callerAbortFailure(control.signal, `${terminal.label} request aborted by the caller`)
         if (isGenerationError(error) || isExecutionControlError(error)) throw error
         yield {
           type: "error",
@@ -310,7 +322,7 @@ export function createPreparedHttpPayload<Body, State>(
           }
         } catch (error) {
           if (control.signal?.aborted)
-            throw modelAbortError(`${terminal.label} request aborted by the caller`)
+            throw callerAbortFailure(control.signal, `${terminal.label} request aborted by the caller`)
           yield {
             type: "error",
             error: await describeTransportError(terminal.label, request.url, error),

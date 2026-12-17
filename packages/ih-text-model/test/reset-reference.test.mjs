@@ -1,9 +1,8 @@
 import { createHash } from 'node:crypto'
-import { createRequire } from 'node:module'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { expect, it, vi } from 'vitest'
 import { ihTextModel } from '@ih-neo/ih-text-model'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { createGeminiClient } from '@ih-neo/model-gemini'
 
 const ignore = () => {}
 const unverified = { code: 'MODEL_ACTIVE_CONTEXT_RESET_UNVERIFIED' }
@@ -312,16 +311,9 @@ it('checks original payload identity again when issuing a selected prepared hand
   expect(referenceStream).not.toHaveBeenCalled()
 })
 
-const gateway = process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY
-it.skipIf(!gateway)(
-  'matches both packaged encoders and rejects ambiguous same-gap packets from the real Gateway',
+it(
+  'matches both packaged Neo encoders and rejects ambiguous same-gap packets',
   async () => {
-    const from = createRequire(path.join(gateway, 'cli', 'package.json'))
-    const load = (entry) => import(pathToFileURL(from.resolve('@i-harness/' + entry)).href)
-    const [{ createAnthropicClient }, { createGeminiClient }] = await Promise.all([
-      load('llm-anthropic'),
-      load('llm-gemini'),
-    ])
     const dispatch = vi.fn(() => {
       throw new Error('Dry fixture must not dispatch')
     })
@@ -342,7 +334,7 @@ it.skipIf(!gateway)(
         ],
       ]) {
         // The reference owns the public options decision. Forward only the approved ordinary cap.
-        const reference = factory(config)
+        const reference = factory({ ...config, fetch: dispatch })
         const prepareActiveContextReference = vi.fn((wire) =>
           reference.prepare({ ...wire, maxOutputTokens: 512 }),
         )
@@ -355,7 +347,7 @@ it.skipIf(!gateway)(
             prepareActiveContextReference,
           })
         const req = current()
-        const safe = factory(config)
+        const safe = factory({ ...config, fetch: dispatch })
         await expect(wrap(safe).prepare(req)).resolves.toMatchObject({
           measurement: { coverage: 'complete', effectiveOutputCap: 512 },
         })
@@ -386,7 +378,7 @@ it.skipIf(!gateway)(
           prepareActiveContextReference: (wire) => reference.prepare({ ...wire, maxOutputTokens: 513 }),
         })
         await expect(differentCap.prepare(req)).rejects.toMatchObject(unverified)
-        const changed = factory({ ...config, options: hostile })
+        const changed = factory({ ...config, options: hostile, fetch: dispatch })
         const wire = { ...prepareActiveContextReference.mock.calls[0][0], maxOutputTokens: 512 }
         const [normal, opaque] = await Promise.all([safe.prepare(wire), changed.prepare(wire)])
         expect([...normal.validation.gaps].sort()).toEqual([...opaque.validation.gaps].sort())
@@ -394,7 +386,11 @@ it.skipIf(!gateway)(
         expect(normal.measurement.payloadIdentity.id).not.toBe(opaque.measurement.payloadIdentity.id)
         await expect(wrap(changed).generate(req, ignore)).rejects.toMatchObject(unverified)
         if (protocol === 'gemini') {
-          const remote = factory({ ...config, options: { cachedContent: 'cachedContents/fixture' } })
+          const remote = factory({
+            ...config,
+            options: { cachedContent: 'cachedContents/fixture' },
+            fetch: dispatch,
+          })
           await expect(wrap(remote).generate(req, ignore)).rejects.toMatchObject(unverified)
         }
       }

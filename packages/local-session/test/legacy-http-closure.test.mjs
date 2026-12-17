@@ -1,12 +1,11 @@
-import { expect, it, vi } from 'vitest'
+import { expect, it } from 'vitest'
 import { mkdir, mkdtempDisposable, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-import { closeLegacyHttpTransport } from '@ih-neo/local-session'
 import { openRuntime } from '../src/runtime-modules.mjs'
+import * as localSession from '@ih-neo/local-session'
 
-it('closes the legacy gateway http-transport singleton through the separate transition hook', async () => {
+it('opens and closes a runtime without loading any legacy gateway module, even when the fixture directory stores old packages', async () => {
   const root = await mkdtempDisposable(path.join(tmpdir(), 'neo-legacy-http-closure-'))
   try {
     const directory = path.join(root.path, 'node_modules', '@i-harness', 'http-transport')
@@ -18,39 +17,36 @@ it('closes the legacy gateway http-transport singleton through the separate tran
     await writeFile(
       path.join(directory, 'index.mjs'),
       [
-        'export let closed = 0',
-        'export function closeSystemFetch() { closed += 1 }',
+        'globalThis.__neoLegacyTransportLoaded = true',
+        'export function closeSystemFetch() { throw new Error("legacy transport must never be closed by the host") }',
         'export function systemFetch() { throw new Error("legacy transport must not serve new consumers") }',
       ].join('\n'),
     )
+    delete globalThis.__neoLegacyTransportLoaded
     const load = await openRuntime(root.path)
-    await closeLegacyHttpTransport(load)
-    const legacy = await import(pathToFileURL(path.join(directory, 'index.mjs')).href)
-    expect(legacy.closed).toBe(1)
-    await closeLegacyHttpTransport(load)
-    expect(legacy.closed).toBe(2)
-    await closeLegacyHttpTransport(undefined)
-    expect(legacy.closed).toBe(2)
+    expect(Object.keys(localSession)).not.toContain('closeLegacyHttpTransport')
+    for (const id of ['http-transport', 'llm-openai', 'llm-openai-compatible', 'llm-anthropic', 'llm-gemini', 'llm-bedrock'])
+      await expect(load(id)).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+    expect(globalThis.__neoLegacyTransportLoaded).toBeUndefined()
     await load.close()
+    expect(globalThis.__neoLegacyTransportLoaded).toBeUndefined()
+    expect('closeLegacyHttpTransport' in load).toBe(false)
   } finally {
+    delete globalThis.__neoLegacyTransportLoaded
     await root.remove()
   }
 })
 
-it('delegates the hook to injected runtimes and tolerates a runtime without the legacy module', async () => {
-  const closed = vi.fn()
+it('never delegates http-transport to an injected legacy loader on open, load or close', async () => {
+  const requested = []
   const load = await openRuntime({
-    load: (id) => (id === 'http-transport' ? { closeSystemFetch: closed } : undefined),
-  })
-  await closeLegacyHttpTransport(load)
-  expect(closed).toHaveBeenCalledTimes(1)
-  await load.close()
-
-  const missing = await openRuntime({
-    load: () => {
-      throw new Error('entry unavailable')
+    load: async (id) => {
+      requested.push(id)
+      return { closeSystemFetch() { throw new Error('legacy close must not run') } }
     },
   })
-  await expect(closeLegacyHttpTransport(missing)).resolves.toBeUndefined()
-  await missing.close()
+  await expect(load('http-transport')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+  await load.close()
+  expect(requested).toEqual([])
+  expect('closeLegacyHttpTransport' in load).toBe(false)
 })

@@ -333,10 +333,11 @@ function resetReferenceRequest() {
   }
 }
 
-test('runtimeEntries and runtime.load reject retired llm-gemini even though the gateway fixture still stores it', async () => {
-  expect(runtimeEntries).toEqual(['llm-openai'])
+test('runtimeEntries is empty and runtime.load rejects retired llm-gemini and llm-openai even though the gateway fixture still stores them', async () => {
+  expect(runtimeEntries).toEqual([])
   expect(runtimeEntries).not.toContain('llm-gemini')
   expect(runtimeEntries).not.toContain('llm-bedrock')
+  expect(runtimeEntries).not.toContain('llm-openai')
   const requested = []
   const injected = await openRuntime({
     load: async (id) => {
@@ -347,12 +348,15 @@ test('runtimeEntries and runtime.load reject retired llm-gemini even though the 
   onTestFinished(() => injected.close())
   await expect(injected('llm-gemini')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   expect(requested).toEqual([])
-  await expect(injected('llm-openai')).resolves.toEqual({ marker: 'llm-openai' })
-  expect(requested).toEqual(['llm-openai'])
+  await expect(injected('llm-openai')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+  expect(requested).toEqual([])
   if (process.env.IH_AUDIT_GATEWAY) {
     const gatewayLoad = await openRuntime(process.env.IH_AUDIT_GATEWAY)
     onTestFinished(() => gatewayLoad.close())
     await expect(gatewayLoad('llm-gemini')).rejects.toMatchObject({
+      code: 'RUNTIME_ENTRY_UNQUALIFIED',
+    })
+    await expect(gatewayLoad('llm-openai')).rejects.toMatchObject({
       code: 'RUNTIME_ENTRY_UNQUALIFIED',
     })
   }

@@ -58,7 +58,6 @@ import {
   submittedInput,
   historyByteBudget,
   withResource,
-  closeLegacyHttpTransport,
 } from '@ih-neo/local-session'
 import {
   asidesAfter,
@@ -609,17 +608,9 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
   }
   async function openActor(id, location, existing, client, recheck) {
     if (onProcessTransport && !transportRegistered) {
-      // The host owns closing both process-wide singletons at worker shutdown:
-      // the Neo transport used by direct callers and the legacy gateway transport
-      // that gateway-loaded protocol adapters still use until P5.
+      // The host owns closing the process-wide Neo transport at worker shutdown.
       onProcessTransport({
-        closeSystemFetch: async () => {
-          try {
-            await closeSystemFetch()
-          } finally {
-            await closeLegacyHttpTransport(ws.load)
-          }
-        },
+        closeSystemFetch,
       })
       transportRegistered = true
     }

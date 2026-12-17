@@ -30,6 +30,7 @@
     "@ih-neo/model-gemini": "workspace:*",
     "@ih-neo/model-catalog": "workspace:*",
     "@ih-neo/model-openai-compatible": "workspace:*",
+    "@ih-neo/model-openai-responses": "workspace:*",
     "@ih-neo/model-runtime": "workspace:*",
     "@ih-neo/responses-video": "workspace:*",
     "@ih-neo/mcp-authorization": "workspace:*",

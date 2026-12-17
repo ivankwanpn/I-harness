@@ -8,8 +8,8 @@ import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
 import { createGeminiClient } from '@ih-neo/model-gemini'
 import { createBedrockClient } from '@ih-neo/model-bedrock'
+import { createOpenAIClient as createOpenAIResponsesClient } from '@ih-neo/model-openai-responses'
 import { snapshotModelData } from '@ih-neo/model-runtime'
-import { protocolAdapters } from './runtime-modules.mjs'
 import { createProfileModelRuntime } from './model-runtime-host.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
 import qualifiedEfforts from './reasoning-protocols.json' with { type: 'json' }
@@ -17,26 +17,22 @@ const invalid = (code, message, cause) =>
   Object.assign(new Error(message, { cause }), { code, publicMessage: message })
 const hostedProfile = /^codex-sub-[0-9a-f]{16}$/
 
-// Production protocol table: Chat, Messages, Gemini and Bedrock are the
-// Neo-owned adapters (Bedrock uses the real AWS SDK directly, never a host
-// fetch); only Responses remains on its registered legacy runtime module. The
-// retired llm-openai-compatible, llm-anthropic, llm-gemini and llm-bedrock
-// entries are neither listed nor loadable.
-const legacyProtocols = Object.freeze(
-  Object.fromEntries(
-    Object.entries(protocolAdapters).map(([key, adapter]) => [
-      key,
-      Object.freeze({ kind: 'legacy', ...adapter }),
-    ]),
-  ),
-)
+// Production protocol table: all five protocols are Neo-owned adapters.
+// Chat, Responses, Messages and Gemini receive the host-owned systemFetch;
+// Bedrock uses the real AWS SDK directly and never a host/global fetch. Every
+// legacy protocol entry is retired and not loadable; the plugin legacy debt
+// registry is empty.
 const productionProtocols = Object.freeze({
   chat: Object.freeze({
     kind: 'neo',
     protocol: 'openai-compatible',
     factory: createOpenAICompatibleClient,
   }),
-  responses: legacyProtocols.responses,
+  responses: Object.freeze({
+    kind: 'neo',
+    protocol: 'openai-responses',
+    factory: createOpenAIResponsesClient,
+  }),
   messages: Object.freeze({
     kind: 'neo',
     protocol: 'anthropic-messages',
@@ -373,19 +369,14 @@ export async function selectModel(
     checkEffort(reasoningEffort, controls(adapter.protocol).reasoningEfforts)
     effort = reasoningEffort
     fingerprint = conf.fingerprint
-    if (adapter.kind === 'neo') {
-      const directConfig =
-        adapter.protocol === 'bedrock'
-          ? { ...conf.config }
-          : { ...conf.config, fetch: systemFetch }
-      const buildDirect = () =>
-        directClient(adapter.factory, { protocol: conf.protocol, config: { ...directConfig } })
-      client = buildDirect()
-      buildFreshClient = async () => buildDirect()
-    } else {
-      const { entry, factory } = adapter
-      client = directClient((await load(entry))[factory], conf)
-    }
+    const directConfig =
+      adapter.protocol === 'bedrock'
+        ? { ...conf.config }
+        : { ...conf.config, fetch: systemFetch }
+    const buildDirect = () =>
+      directClient(adapter.factory, { protocol: conf.protocol, config: { ...directConfig } })
+    client = buildDirect()
+    buildFreshClient = async () => buildDirect()
     activeContextReset = activeContextResetForGateway({
       source: 'direct',
       protocol: adapter.protocol,

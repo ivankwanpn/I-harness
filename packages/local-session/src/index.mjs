@@ -154,7 +154,7 @@ import { sessionImageStore, inspectInputImages } from './images.mjs'
 export { readImageFiles, checkImagePayloads } from './images.mjs'
 export { historyByteBudget }
 export { selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
-export { runtimeEntries, closeLegacyHttpTransport } from './runtime-modules.mjs'
+export { runtimeEntries } from './runtime-modules.mjs'
 export { verifyNativeRelocation } from './relocation/verify.mjs'
 export { relocateNativeSession } from './relocation/transfer.mjs'
 export { readForkHistory } from './fork-history.mjs'

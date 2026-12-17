@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path'
 import * as checkpoints from '@ih-neo/cache-checkpoints'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
+import { createOpenAIClient } from '@ih-neo/model-openai-responses'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
 
@@ -76,7 +77,7 @@ function noPrivateOutput(value, batches) {
 }
 
 // The fixture starts after profile selection. Keep the real encoder even when varying route evidence.
-function selectedClient(createOpenAIClient, selection) {
+function selectedClient(selection) {
   const { model: name = model, profile: id = profile, fingerprint: pin = fingerprint, ...route } = selection
   return {
     ...createOpenAIClient({
@@ -84,6 +85,9 @@ function selectedClient(createOpenAIClient, selection) {
       apiKey: '',
       codexSubscription: true,
       resolveCodexAuth: async () => ({ accountId: account, accessToken: token }),
+      // The fixture stubs global fetch per test; the Neo adapter only uses this
+      // host-injected transport and never resolves process-global fetch itself.
+      fetch: (input, init) => globalThis.fetch(input, init),
     }),
     binding: { version: 1, profile: id, model: name, fingerprint: pin },
     protocol: 'openai-responses',
@@ -178,8 +182,7 @@ async function fixture() {
     const notices = []
     const observe = (event) => notices.push(event)
     return withResource(await localWorkspace(project, { home, runtime }), async (ws) => {
-      const { createOpenAIClient } = await ws.load('llm-openai')
-      const gateway = selectedClient(createOpenAIClient, route)
+      const gateway = selectedClient(route)
       // A host can also accept an already assembled adapter. Use that entry only to observe routing hooks.
       const client = routing
         ? { ...gateway, ...ihTextModel(gateway, '', undefined, { namespace: ws.sessionScope, ...routing }) }
@@ -204,7 +207,7 @@ async function fixture() {
           const detach = actor.session.subscribe(observe)
           try {
             for (const input of turns) {
-              const chosen = input.route ? selectedClient(createOpenAIClient, input.route) : client
+              const chosen = input.route ? selectedClient(input.route) : client
               await submit(actor, chosen, input)
             }
           } finally {

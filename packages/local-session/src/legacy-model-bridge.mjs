@@ -10,7 +10,7 @@ import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
 import { createGeminiClient } from '@ih-neo/model-gemini'
 import { createBedrockClient } from '@ih-neo/model-bedrock'
-import { protocolAdapters } from './runtime-modules.mjs'
+import { createOpenAIClient as createOpenAIResponsesClient } from '@ih-neo/model-openai-responses'
 
 const TERMINAL_CODES = new Set([
   'ABORTED',
@@ -967,7 +967,7 @@ function adapterConfig(profile, model, extra, fetch) {
   switch (profile.protocol) {
     case 'openai-responses':
       return {
-        kind: 'legacy',
+        kind: 'neo',
         key: 'responses',
         config: {
           ...shared,
@@ -979,6 +979,8 @@ function adapterConfig(profile, model, extra, fetch) {
             : {}),
           ...(profile.promptCache !== undefined ? { promptCache: profile.promptCache } : {}),
           ...(headers !== undefined ? { headers } : {}),
+          // Host-owned Neo transport; the adapter never resolves global fetch.
+          fetch,
         },
       }
     case 'openai-compatible':
@@ -1040,21 +1042,19 @@ function adapterConfig(profile, model, extra, fetch) {
 }
 
 /**
- * Transitional builder: Chat, Messages, Gemini and Bedrock use Neo adapters
- * (OpenAI-compatible, Anthropic, Gemini and the real AWS SDK Bedrock adapter);
- * only Responses lazily loads the remaining registered legacy adapter. It maps the
- * Neo profile to the public factory config, then owns the waiting/retry
- * wrappers the old provider buildModelClient supplied.
+ * Production builder: Chat, Responses, Messages, Gemini and Bedrock all use
+ * Neo adapters (OpenAI-compatible, Responses, Anthropic, Gemini and the real
+ * AWS SDK Bedrock adapter). It maps the Neo profile to the public factory
+ * config, then owns the waiting/retry wrappers the old provider buildModelClient
+ * supplied. The legacy `load` argument is accepted for caller compatibility but
+ * is never consulted: no legacy protocol adapter is loadable.
  */
-export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {}) {
+export function createLegacyModelClientBuilder(_load, { fetch = systemFetch } = {}) {
   return function buildClient(profile, model, extra) {
     if (profile.codexSubscription && profile.protocol !== 'openai-responses')
       throw new Error('Codex subscription credentials require the Responses protocol')
     validatePromptCacheConfig(profile.promptCache)
-    const { kind, key, config } = adapterConfig(profile, model, extra, fetch)
-    const adapter = kind === 'legacy' ? protocolAdapters[key] : undefined
-    if (kind === 'legacy' && !adapter)
-      throw new Error(`unknown provider protocol: ${String(profile.protocol)}`)
+    const { key, config } = adapterConfig(profile, model, extra, fetch)
     for (const value of profile.modelWait
       ? [profile.modelWait.firstResponseMs, profile.modelWait.progressMs]
       : []) {
@@ -1064,34 +1064,21 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
     const retryPolicy =
       profile.retryPolicy !== undefined ? resolveRetryPolicy(profile.retryPolicy) : undefined
     let built
-    let rawClient
-    if (kind === 'neo') {
-      rawClient =
-        key === 'messages'
+    const rawClient =
+      key === 'responses'
+        ? createOpenAIResponsesClient(config)
+        : key === 'messages'
           ? createAnthropicClient(config)
           : key === 'gemini'
             ? createGeminiClient(config)
             : key === 'bedrock'
               ? createBedrockClient(config)
               : createOpenAICompatibleClient(config)
-    }
     async function resolveClient() {
       if (built) return built
-      let raw
-      if (kind === 'neo') {
-        raw = rawClient
-      } else {
-        const entry = await load(adapter.entry)
-        const factory = entry?.[adapter.factory]
-        if (typeof factory !== 'function')
-          throw new Error(`Runtime entry "${adapter.entry}" does not export ${adapter.factory}`)
-        raw = factory(config)
-      }
-      if (!raw || typeof raw.stream !== 'function')
-        throw new Error(
-          `Protocol adapter "${adapter?.entry ?? key}" did not return a model client`,
-        )
-      let client = profile.modelWait ? createWaitingGuard(raw, profile.modelWait) : raw
+      if (!rawClient || typeof rawClient.stream !== 'function')
+        throw new Error(`Protocol adapter "${key}" did not return a model client`)
+      let client = profile.modelWait ? createWaitingGuard(rawClient, profile.modelWait) : rawClient
       if (retryPolicy !== undefined) {
         client = createRetryingClient(client, retryPolicy, {
           providerId: profile.name,
@@ -1117,14 +1104,14 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
         yield* client.stream(request)
       },
     }
-    if (kind === 'neo' && typeof rawClient.validateBeforeSnapshot === 'function')
+    if (typeof rawClient.validateBeforeSnapshot === 'function')
       Object.defineProperty(builder, 'validateBeforeSnapshot', {
         value: (request) => rawClient.validateBeforeSnapshot(request),
         enumerable: false,
         configurable: false,
         writable: false,
       })
-    if (kind === 'neo' && typeof rawClient.dispose === 'function')
+    if (typeof rawClient.dispose === 'function')
       Object.defineProperty(builder, 'dispose', {
         value: () => rawClient.dispose(),
         enumerable: false,

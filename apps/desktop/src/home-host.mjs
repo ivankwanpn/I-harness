@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import {
-  closeLegacyHttpTransport,
   codingSubscriptions,
   localFailure,
   openLocalSettings,
@@ -56,13 +55,7 @@ export async function createHomeHost(config, emit, onProcessTransport) {
   let ownsLogin = false
   let catalog, transport, closing
   const transportClosure = {
-    closeSystemFetch: async () => {
-      try {
-        await closeSystemFetch()
-      } finally {
-        await closeLegacyHttpTransport(local.load)
-      }
-    },
+    closeSystemFetch,
   }
   const finder = conversationFinder(config, null, { list: () => request('navigation/list') }, emit)
   async function request(kind, params = {}) {

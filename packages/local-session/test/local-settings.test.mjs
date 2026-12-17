@@ -103,26 +103,23 @@ it('checks the selected directory identity before workspace settings operations'
   expect((await readdir(root)).sort()).toEqual(['original', 'project'])
 })
 
-it('aborts the loader and waits for mounted services to close, including a failed cleanup retry', async () => {
+it('rejects every retired legacy service without mounting it and aborts the runtime lifetime on close', async () => {
   const home = await scratch()
-  const release = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(undefined)
-  const runtime = {
-    load(id, scope) {
-      if (id !== 'llm-openai') throw new Error('Unexpected service')
-      scope.onDispose(release)
-      return { signal: scope.signal }
-    },
-  }
+  const runtimeLoad = vi.fn((id) => {
+      throw new Error('Retired legacy services must never be mounted: ' + id)
+  })
+  const runtime = { load: runtimeLoad }
   const settings = await openLocalSettings({ home, runtime })
   await withResource(settings, async ({ load, close }) => {
-    const service = await load('llm-openai')
-    await expect(close()).rejects.toMatchObject({ code: 'PACKAGE_CLEANUP_FAILED' })
+    for (const id of ['llm-openai', 'llm-openai-compatible', 'llm-anthropic', 'llm-gemini', 'llm-bedrock', 'http-transport'])
+      await expect(load(id)).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+    expect(load.signal.aborted).toBe(false)
+    await close()
     expect(load.signal.aborted).toBe(true)
-    expect(service.signal.aborted).toBe(true)
     await expect(settings.providerSettings.list()).rejects.toMatchObject({ code: 'PACKAGE_HOST_CLOSED' })
   })
   await settings.close()
-  expect(release).toHaveBeenCalledTimes(2)
+  expect(runtimeLoad).not.toHaveBeenCalled()
 })
 
 it('rejects malformed injected commit-log storage instead of forging paths or retaining a settings host', async () => {

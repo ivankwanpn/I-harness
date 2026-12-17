@@ -5,11 +5,13 @@ import { expect, test } from 'vitest'
 import {
   createLegacyModelClientBuilder,
   createLegacyProtocolRegistry,
+  createRetryingClient,
+  createWaitingGuard,
   resolveRetryPolicy,
   retryErrorCode,
 } from '../src/legacy-model-bridge.mjs'
 
-const gateway = process.env.IH_AUDIT_GATEWAY
+const legacyOracle = process.env.IH_LEGACY_ORACLE === '1' ? process.env.IH_AUDIT_GATEWAY : undefined
 
 const identity = Object.freeze({
   version: 1,
@@ -19,34 +21,6 @@ const identity = Object.freeze({
   scope: 'binding-credential',
   coldCompatible: false,
 })
-
-function fakeAdapter(captured, streamFactory) {
-  return new Proxy(
-    {},
-    {
-      get(_target, property) {
-        if (typeof property !== 'string' || !property.startsWith('create')) return undefined
-        return (config) => {
-          captured.push({ factory: property, config })
-          return {
-            async prepare(request) {
-              return {
-                measurement: { marker: 'measurement' },
-                validation: { marker: 'validation' },
-                retryPolicy: { mode: 'off', maxRetries: 0 },
-                withOutputCap(cap) {
-                  return this
-                },
-                stream: (control) => streamFactory(control ?? request, config),
-              }
-            },
-            stream: (request) => streamFactory(request, config),
-          }
-        }
-      },
-    },
-  )
-}
 
 function chatResponse(text = 'neo-ok', usage) {
   const frames = [
@@ -63,6 +37,48 @@ function chatResponse(text = 'neo-ok', usage) {
     { status: 200, headers: { 'content-type': 'text/event-stream' } },
   )
 }
+
+function responsesSse(frames) {
+  return frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')
+}
+
+function responsesTextResponse(text = 'done', usage = { input_tokens: 11, output_tokens: 3 }) {
+  const item = {
+    id: 'msg_1',
+    type: 'message',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text, annotations: [] }],
+  }
+  return new Response(
+    responsesSse([
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        output_index: 0,
+        content_index: 0,
+        delta: text,
+      },
+      {
+        type: 'response.output_text.done',
+        item_id: 'msg_1',
+        output_index: 0,
+        content_index: 0,
+        text,
+      },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { status: 'completed', output: [item], usage } },
+    ]),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } },
+  )
+}
+
+const responsesRequest = () => ({
+  messages: [{ role: 'user', content: 'hello' }],
+  tools: [],
+  systemPrompt: 'system',
+  signal: new AbortController().signal,
+})
 
 test('chat profiles use the Neo OpenAI-compatible adapter with injected host fetch and never load the retired legacy entry', async () => {
   const loads = []
@@ -265,70 +281,98 @@ test('Neo chat executionIdentity survives wait and retry wrappers, with retries 
   expect(events.filter((event) => event.type !== 'activity').at(-1)).toEqual({ type: 'end' })
 })
 
-test('registry is empty, the builder loads only the remaining Responses legacy adapter, and Bedrock uses the Neo AWS SDK adapter', async () => {
+test('registry is empty, the builder maps Responses to the Neo adapter with injected fetch without loading legacy, and Bedrock uses the Neo AWS SDK adapter', async () => {
   const registry = createLegacyProtocolRegistry()
   expect(registry.list()).toEqual([])
   expect(registry.get('anything')).toBeUndefined()
   const captured = []
   const loads = []
-  const resolveCodexAuth = async () => ({ accessToken: 'token', accountId: 'account' })
-  const adapter = fakeAdapter(captured, async function* () {
-    yield { type: 'end' }
-  })
-  const load = async (entry) => {
-    loads.push(entry)
-    return adapter
+  const fetch = async (url, init) => {
+    captured.push({
+      url: String(url),
+      init,
+      headers: new Headers(init.headers),
+      body: JSON.parse(init.body),
+    })
+    return responsesTextResponse('neo-responses-ok')
   }
-  const build = createLegacyModelClientBuilder(load)
-  const base = {
+  const build = createLegacyModelClientBuilder(async (entry) => {
+    loads.push(entry)
+    throw new Error('Responses must not load a legacy adapter: ' + entry)
+  }, { fetch })
+  const profile = {
     name: 'route',
     displayName: 'Route',
-    baseUrl: 'https://fixture.invalid/v1',
+    protocol: 'openai-responses',
+    baseUrl: 'https://gateway.example.test/v1',
     apiKey: 'key',
     executionIdentity: identity,
     inputModalities: ['text', 'image'],
     promptCache: { mode: 'automatic', retention: '5m' },
     headers: { 'x-fixture': 'yes' },
   }
-  const cases = [
-    [
-      'responses',
-      {
-        ...base,
-        protocol: 'openai-responses',
-        codexSubscription: true,
-        resolveCodexAuth,
-      },
-      'llm-openai',
-      'createOpenAIClient',
-    ],
-  ]
-  for (const [label, profile, entry, factory] of cases) {
-    const before = loads.length
-    const client = build(profile, 'model-x', { reasoning: 'high' })
-    expect(loads).toHaveLength(before)
-    const prepared = await client.prepare({ signal: new AbortController().signal })
-    expect(prepared.measurement).toEqual({ marker: 'measurement' })
-    expect(loads).toHaveLength(before + 1)
-    expect(loads.at(-1)).toBe(entry)
-    const last = captured.at(-1)
-    expect(last.factory).toBe(factory)
-    expect(last.config).toMatchObject({
-      apiKey: 'key',
-      baseUrl: base.baseUrl,
-      model: 'model-x',
-      providerId: 'route',
-      executionIdentity: identity,
-      options: { reasoning: 'high' },
-      inputModalities: ['text', 'image'],
-      promptCache: profile.promptCache,
-      headers: profile.headers,
-    })
-    if (label === 'responses') {
-      expect(last.config.codexSubscription).toBe(true)
-      expect(last.config.resolveCodexAuth).toBe(resolveCodexAuth)
-    }
-  }
+  const client = build(profile, 'model-x', { temperature: 0.2, reasoning: { effort: 'high' } })
+  expect(client.executionIdentity).toBeUndefined()
+  const prepared = await client.prepare({
+    ...responsesRequest(),
+    maxOutputTokens: 123,
+    reasoningEffort: 'low',
+  })
+  expect(client.executionIdentity).toBe(identity)
+  expect(loads).toEqual([])
+  expect(captured).toHaveLength(0)
+  expect(prepared.validation).toMatchObject({
+    version: 1,
+    route: 'openai-responses',
+    contract: 'responses-v1',
+    coverage: 'final-protocol',
+  })
+  expect(prepared.measurement.input).toMatchObject({
+    protocol: 'openai-responses',
+    modelId: 'model-x',
+    providerId: 'route',
+  })
+  expect(prepared.measurement.output).toMatchObject({
+    capSupport: 'supported',
+    effectiveCap: 123,
+    configuredCap: 123,
+  })
+  const confirmations = []
+  const events = []
+  for await (const event of prepared.stream({
+    confirmExecution(confirmation) {
+      confirmations.push(confirmation)
+    },
+  }))
+    events.push(event)
+  expect(loads).toEqual([])
+  expect(captured).toHaveLength(1)
+  const call = captured[0]
+  expect(call.url).toBe('https://gateway.example.test/v1/responses')
+  expect(call.init.method).toBe('POST')
+  expect(call.init.redirect).toBeUndefined()
+  expect(call.headers.get('authorization')).toBe('Bearer key')
+  expect(call.headers.get('x-fixture')).toBe('yes')
+  expect(call.headers.get('content-type')).toBe('application/json')
+  expect(call.body).toMatchObject({
+    model: 'model-x',
+    instructions: 'system',
+    input: [{ role: 'user', content: 'hello' }],
+    stream: true,
+    temperature: 0.2,
+    reasoning: { effort: 'low', summary: 'auto' },
+    max_output_tokens: 123,
+    tools: [],
+  })
+  expect(confirmations).toHaveLength(1)
+  expect(confirmations[0].identity).toEqual(identity)
+  expect(events.find((event) => event.type === 'text/chunk')?.text).toBe('neo-responses-ok')
+  expect(events.find((event) => event.type === 'usage')?.usage).toMatchObject({
+    inputTokens: 11,
+    outputTokens: 3,
+  })
+  expect(events.at(-1)).toEqual({ type: 'end' })
+
   const runtimeOptions = {
     endpoint: 'https://bedrock.invalid',
     credentials: { accessKeyId: 'test-access', secretAccessKey: 'test-secret' },
@@ -353,19 +397,19 @@ test('registry is empty, the builder loads only the remaining Responses legacy a
     'claude',
   )
   const beforeBedrock = loads.length
-  const prepared = await bedrock.prepare({ messages: [], tools: [], systemPrompt: '', signal: new AbortController().signal })
+  const preparedBedrock = await bedrock.prepare({ messages: [], tools: [], systemPrompt: '', signal: new AbortController().signal })
   expect(loads).toHaveLength(beforeBedrock)
-  expect(prepared.validation).toMatchObject({
+  expect(preparedBedrock.validation).toMatchObject({
     route: 'bedrock',
     contract: 'bedrock-v1',
   })
-  expect(prepared.measurement.packet.sizeKind).toBe('sdk-command-estimate')
-  expect(prepared.measurement.input).toMatchObject({
+  expect(preparedBedrock.measurement.packet.sizeKind).toBe('sdk-command-estimate')
+  expect(preparedBedrock.measurement.input).toMatchObject({
     protocol: 'bedrock',
     modelId: 'claude',
     providerId: 'aws',
   })
-  expect(prepared.measurement.output.capSupport).toBe('supported')
+  expect(preparedBedrock.measurement.output.capSupport).toBe('supported')
   expect(Object.getOwnPropertyDescriptor(bedrock, 'dispose')).toMatchObject({
     enumerable: false,
     configurable: false,
@@ -374,25 +418,28 @@ test('registry is empty, the builder loads only the remaining Responses legacy a
   await bedrock.dispose()
 })
 
-test('owns modelWait timeout and activity behavior without importing the legacy seam', async () => {
+test('owns modelWait timeout and activity behavior around the real Neo Responses adapter without importing the legacy seam', async () => {
   const loads = []
-  const adapter = fakeAdapter([], () => (async function* () {
-    await new Promise(() => {})
-  })())
-  const load = async (entry) => {
+  const fetch = async (_url, init) =>
+    new Promise((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    })
+  const client = createLegacyModelClientBuilder(async (entry) => {
     loads.push(entry)
-    return adapter
-  }
-  const client = createLegacyModelClientBuilder(load)(
+    throw new Error('Responses must not load a legacy adapter: ' + entry)
+  }, { fetch })(
     {
       name: 'wait',
       displayName: 'Wait',
       protocol: 'openai-responses',
+      baseUrl: 'https://gateway.example.test/v1',
+      apiKey: 'synthetic',
       modelWait: { firstResponseMs: 25, progressMs: 25 },
     },
     'model',
   )
-  const prepared = await client.prepare({ signal: new AbortController().signal })
+  const prepared = await client.prepare(responsesRequest())
+  expect(prepared.validation).toMatchObject({ route: 'openai-responses', contract: 'responses-v1' })
   const events = []
   let failure
   try {
@@ -400,28 +447,32 @@ test('owns modelWait timeout and activity behavior without importing the legacy 
   } catch (error) {
     failure = error
   }
-  expect(loads).toEqual(['llm-openai'])
+  expect(loads).toEqual([])
   expect(failure).toMatchObject({ code: 'TIMEOUT', phase: 'first-response' })
   expect(failure.message).toBe('Model request timed out waiting for first response')
   expect(events.some((event) => event.type === 'activity' && event.activity.phase === 'connecting')).toBe(true)
 })
 
-test('retries retryable failures with the configured policy and preserves prepared fields', async () => {
+test('retries retryable Neo Responses failures with the configured policy and preserves prepared fields', async () => {
   let attempts = 0
-  const adapter = fakeAdapter([], () => (async function* () {
+  const fetch = async () => {
     attempts += 1
-    if (attempts === 1) {
-      yield { type: 'error', error: Object.assign(new Error('rate limited'), { code: 'RATE_LIMIT' }) }
-      return
-    }
-    yield { type: 'text/chunk', text: 'retried' }
-    yield { type: 'end' }
-  })())
-  const client = createLegacyModelClientBuilder(async () => adapter)(
+    if (attempts === 1)
+      return new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
+        status: 429,
+        headers: { 'content-type': 'application/json' },
+      })
+    return responsesTextResponse('retried')
+  }
+  const client = createLegacyModelClientBuilder(async () => {
+    throw new Error('Responses must not load a legacy adapter')
+  }, { fetch })(
     {
       name: 'retry',
       displayName: 'Retry',
       protocol: 'openai-responses',
+      baseUrl: 'https://gateway.example.test/v1',
+      apiKey: 'synthetic',
       retryPolicy: {
         mode: 'normal',
         maxRetries: 1,
@@ -431,37 +482,39 @@ test('retries retryable failures with the configured policy and preserves prepar
     },
     'model',
   )
-  const prepared = await client.prepare({ signal: new AbortController().signal })
-  expect(prepared.validation).toEqual({ marker: 'validation' })
+  const prepared = await client.prepare(responsesRequest())
+  expect(prepared.validation).toMatchObject({
+    version: 1,
+    route: 'openai-responses',
+    contract: 'responses-v1',
+    coverage: 'final-protocol',
+  })
   expect(prepared.retryPolicy).toEqual({ mode: 'normal', maxRetries: 1 })
   const events = []
   for await (const event of prepared.stream()) events.push(event)
   expect(attempts).toBe(2)
-  expect(events.map((event) => event.type)).toEqual(['retry', 'retry', 'retry', 'text/chunk', 'end'])
+  expect(events.map((event) => event.type)).toEqual([
+    'retry',
+    'retry',
+    'retry',
+    'text/chunk',
+    'usage',
+    'end',
+  ])
   expect(events[0].retry).toMatchObject({ phase: 'waiting', attempt: 1, maxRetries: 1, code: 'RATE_LIMIT' })
   expect(events[1].retry).toMatchObject({ phase: 'attempting', attempt: 1 })
   expect(events[2].retry).toMatchObject({ phase: 'recovered', attempt: 1 })
   expect(events[3].text).toBe('retried')
 })
 
-test('stream-only clients get a fallback prepared request and enforce wait timeout', async () => {
+test('stream-only clients get a fallback prepared request and enforce wait timeout through the focused waiting wrapper', async () => {
   const raw = {
     async *stream() {
       await new Promise(() => {})
     },
   }
-  const client = createLegacyModelClientBuilder(async () => ({
-    createOpenAIClient: () => raw,
-  }))(
-    {
-      name: 'stream-only-wait',
-      displayName: 'Stream only wait',
-      protocol: 'openai-responses',
-      modelWait: { firstResponseMs: 25, progressMs: 25 },
-    },
-    'model',
-  )
-  const prepared = await client.prepare({ messages: [], signal: new AbortController().signal })
+  const guarded = createWaitingGuard(raw, { firstResponseMs: 25, progressMs: 25 })
+  const prepared = await guarded.prepare({ messages: [], signal: new AbortController().signal })
   expect(prepared.measurement.input.coverage).toBe('neutral-only')
   expect(typeof prepared.withOutputCap).toBe('function')
   let failure
@@ -473,7 +526,7 @@ test('stream-only clients get a fallback prepared request and enforce wait timeo
   expect(failure).toMatchObject({ code: 'TIMEOUT', phase: 'first-response' })
 })
 
-test('stream-only clients retry through fallback prepared requests and waiting guard', async () => {
+test('stream-only clients retry through fallback prepared requests and the focused waiting guard', async () => {
   let attempts = 0
   const raw = {
     async *stream() {
@@ -486,24 +539,17 @@ test('stream-only clients retry through fallback prepared requests and waiting g
       yield { type: 'end' }
     },
   }
-  const client = createLegacyModelClientBuilder(async () => ({
-    createOpenAIClient: () => raw,
-  }))(
-    {
-      name: 'stream-only-retry',
-      displayName: 'Stream only retry',
-      protocol: 'openai-responses',
-      modelWait: { firstResponseMs: 1000, progressMs: 1000 },
-      retryPolicy: {
-        mode: 'normal',
-        maxRetries: 1,
-        retryableCodes: ['RATE_LIMIT'],
-        backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
-      },
-    },
-    'model',
+  const guarded = createWaitingGuard(raw, { firstResponseMs: 1000, progressMs: 1000 })
+  const retrying = createRetryingClient(
+    guarded,
+    resolveRetryPolicy({
+      mode: 'normal',
+      maxRetries: 1,
+      retryableCodes: ['RATE_LIMIT'],
+      backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+    }),
   )
-  const prepared = await client.prepare({ messages: [], signal: new AbortController().signal })
+  const prepared = await retrying.prepare({ messages: [], signal: new AbortController().signal })
   expect(prepared.measurement.input.coverage).toBe('neutral-only')
   const events = []
   for await (const event of prepared.stream()) events.push(event)
@@ -516,28 +562,25 @@ test('stream-only clients retry through fallback prepared requests and waiting g
   expect(events.find((event) => event.type === 'text/chunk')?.text).toBe('stream-only-retried')
 })
 
-test('cancellation during retry backoff stops without another attempt', async () => {
+test('cancellation during retry backoff stops without another attempt through the focused retrying wrapper', async () => {
   let attempts = 0
-  const adapter = fakeAdapter([], () => (async function* () {
-    attempts += 1
-    yield { type: 'error', error: Object.assign(new Error('rate limited'), { code: 'RATE_LIMIT' }) }
-  })())
-  const client = createLegacyModelClientBuilder(async () => adapter)(
-    {
-      name: 'retry-cancel',
-      displayName: 'Retry cancel',
-      protocol: 'openai-responses',
-      retryPolicy: {
-        mode: 'normal',
-        maxRetries: 2,
-        retryableCodes: ['RATE_LIMIT'],
-        backoff: { initialDelayMs: 1000, maxDelayMs: 1000, jitterRatio: 0 },
-      },
+  const raw = {
+    async *stream() {
+      attempts += 1
+      yield { type: 'error', error: Object.assign(new Error('rate limited'), { code: 'RATE_LIMIT' }) }
     },
-    'model',
+  }
+  const retrying = createRetryingClient(
+    raw,
+    resolveRetryPolicy({
+      mode: 'normal',
+      maxRetries: 2,
+      retryableCodes: ['RATE_LIMIT'],
+      backoff: { initialDelayMs: 1000, maxDelayMs: 1000, jitterRatio: 0 },
+    }),
   )
   const controller = new AbortController()
-  const prepared = await client.prepare({ signal: controller.signal })
+  const prepared = await retrying.prepare({ signal: controller.signal })
   const events = []
   let failure
   try {
@@ -554,32 +597,84 @@ test('cancellation during retry backoff stops without another attempt', async ()
   expect(events[0].retry.delayMs).toBe(1000)
 })
 
-if (gateway) {
-  const oldSeam = async () => {
-    const from = createRequire(path.join(path.resolve(gateway), 'cli', 'package.json'))
-    return import(pathToFileURL(from.resolve('@i-harness/llm-seam')).href)
-  }
-  const callbackControl = (seam, onExecute) =>
-    seam.preparedModelClient(async (request) => {
-      const prepared = {
-        measurement: { input: {}, output: {}, packet: {} },
-        retryPolicy: { mode: 'off', maxRetries: 0 },
-        withOutputCap() {
-          return prepared
-        },
-        async *stream(control) {
-          const actual = seam.preparedControls(request, control)
-          yield* onExecute(actual)
-        },
-      }
-      return prepared
+test.each([
+  ['wait', { modelWait: { firstResponseMs: 1000, progressMs: 1000 } }],
+  [
+    'wait+retry',
+    {
+      modelWait: { firstResponseMs: 1000, progressMs: 1000 },
+      retryPolicy: {
+        mode: 'normal',
+        maxRetries: 1,
+        retryableCodes: ['RATE_LIMIT'],
+        backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+      },
+    },
+  ],
+])(
+  'Neo Responses request and control callbacks execute once through new %s wrappers',
+  async (_label, wrapperProfile) => {
+    const counts = { validate: [], issue: [], confirm: [] }
+    const callbacks = (side) => ({
+      validateBeforeTransport: () => counts.validate.push(side),
+      onTransportIssue: () => counts.issue.push(side),
+      confirmExecution: () => counts.confirm.push(side),
     })
-
-  test.each([
-    ['wait', { modelWait: { firstResponseMs: 1000, progressMs: 1000 } }],
-    [
-      'wait+retry',
+    const calls = []
+    const loads = []
+    const fetch = async (url, init) => {
+      calls.push({ url: String(url), init })
+      return responsesTextResponse('ok')
+    }
+    const client = createLegacyModelClientBuilder(
+      async (entry) => {
+        loads.push(entry)
+        throw new Error('Responses must not load a legacy adapter: ' + entry)
+      },
+      { fetch },
+    )(
       {
+        name: 'callbacks',
+        displayName: 'Callbacks',
+        protocol: 'openai-responses',
+        baseUrl: 'https://gateway.example.test/v1',
+        apiKey: 'synthetic',
+        ...wrapperProfile,
+      },
+      'model',
+    )
+    const prepared = await client.prepare({
+      ...responsesRequest(),
+      ...callbacks('request'),
+    })
+    const events = []
+    for await (const event of prepared.stream(callbacks('control'))) events.push(event)
+    expect(events.filter((event) => event.type !== 'activity').at(-1)).toEqual({ type: 'end' })
+    expect(counts).toEqual({
+      validate: ['request', 'control'],
+      issue: ['request', 'control'],
+      confirm: ['request', 'control'],
+    })
+    expect(loads).toEqual([])
+    expect(calls).toHaveLength(1)
+    expect(String(calls[0].url)).toBe('https://gateway.example.test/v1/responses')
+  },
+)
+
+test('Neo Responses wrappers preserve callback isolation and validation throw semantics', async () => {
+  const makeClient = async (requestCallbacks, controlCallbacks, fetch) => {
+    const client = createLegacyModelClientBuilder(
+      async () => {
+        throw new Error('Responses must not load a legacy adapter')
+      },
+      { fetch },
+    )(
+      {
+        name: 'callbacks-edge',
+        displayName: 'Callbacks edge',
+        protocol: 'openai-responses',
+        baseUrl: 'https://gateway.example.test/v1',
+        apiKey: 'synthetic',
         modelWait: { firstResponseMs: 1000, progressMs: 1000 },
         retryPolicy: {
           mode: 'normal',
@@ -588,124 +683,67 @@ if (gateway) {
           backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
         },
       },
-    ],
-  ])(
-    'real legacy preparedControls callbacks execute once through new %s wrappers',
-    async (_label, wrapperProfile) => {
-      const seam = await oldSeam()
-      const counts = { validate: [], issue: [], confirm: [] }
-      const callbacks = (side) => ({
-        validateBeforeTransport: () => counts.validate.push(side),
-        onTransportIssue: () => counts.issue.push(side),
-        confirmExecution: () => counts.confirm.push(side),
-      })
-      const raw = callbackControl(seam, async function* (control) {
-        control.validateBeforeTransport?.()
-        control.onTransportIssue?.()
-        control.confirmExecution?.({})
-        yield { type: 'end' }
-      })
-      const client = createLegacyModelClientBuilder(async () => ({
-        createOpenAIClient: () => raw,
-      }))(
-        {
-          name: 'callbacks',
-          displayName: 'Callbacks',
-          protocol: 'openai-responses',
-          ...wrapperProfile,
-        },
-        'model',
-      )
-      const prepared = await client.prepare({
-        messages: [],
-        signal: new AbortController().signal,
-        ...callbacks('request'),
-      })
-      const events = []
-      for await (const event of prepared.stream(callbacks('control'))) events.push(event)
-      expect(events.at(-1)).toEqual({ type: 'end' })
-      expect(counts).toEqual({
-        validate: ['request', 'control'],
-        issue: ['request', 'control'],
-        confirm: ['request', 'control'],
-      })
+      'model',
+    )
+    const prepared = await client.prepare({
+      ...responsesRequest(),
+      ...requestCallbacks,
+    })
+    return prepared.stream(controlCallbacks)
+  }
+  // A throwing liveness observer is isolated and does not suppress the other observer or execution.
+  const isolated = []
+  const isolatedFetch = async () => {
+    isolated.push('executed')
+    return responsesTextResponse('isolated-ok')
+  }
+  const isolatedStream = makeClient(
+    {
+      onTransportIssue: () => {
+        isolated.push('request')
+        throw new Error('observer failure')
+      },
     },
+    { onTransportIssue: () => isolated.push('control') },
+    isolatedFetch,
   )
+  const isolatedEvents = []
+  for await (const event of await isolatedStream) isolatedEvents.push(event)
+  expect(isolated).toEqual(['request', 'control', 'executed'])
+  expect(isolatedEvents.filter((event) => event.type !== 'activity').at(-1)).toEqual({ type: 'end' })
+  expect(isolatedEvents.find((event) => event.type === 'text/chunk')?.text).toBe('isolated-ok')
+  // A validation throw is not isolated: it stops before the other validator and before execution.
+  const validation = []
+  const marker = Object.assign(new Error('validation rejected'), { code: 'INVALID_ARGUMENT' })
+  const validationFetch = async () => {
+    validation.push('executed')
+    return responsesTextResponse('must-not-run')
+  }
+  const validationStream = makeClient(
+    {
+      validateBeforeTransport: () => {
+        validation.push('request')
+        throw marker
+      },
+    },
+    { validateBeforeTransport: () => validation.push('control') },
+    validationFetch,
+  )
+  let failure
+  try {
+    for await (const event of await validationStream) void event
+  } catch (error) {
+    failure = error
+  }
+  expect(failure).toBe(marker)
+  expect(validation).toEqual(['request'])
+})
 
-  test('real legacy preparedControls preserves callback isolation and validation throw semantics', async () => {
-    const seam = await oldSeam()
-    const makeClient = async (requestCallbacks, controlCallbacks, execute) => {
-      const raw = callbackControl(seam, execute)
-      const client = createLegacyModelClientBuilder(async () => ({
-        createOpenAIClient: () => raw,
-      }))(
-        {
-          name: 'callbacks-edge',
-          displayName: 'Callbacks edge',
-          protocol: 'openai-responses',
-          modelWait: { firstResponseMs: 1000, progressMs: 1000 },
-          retryPolicy: {
-            mode: 'normal',
-            maxRetries: 1,
-            retryableCodes: ['RATE_LIMIT'],
-            backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
-          },
-        },
-        'model',
-      )
-      const prepared = await client.prepare({
-        messages: [],
-        signal: new AbortController().signal,
-        ...requestCallbacks,
-      })
-      return prepared.stream(controlCallbacks)
-    }
-    // A throwing liveness observer is isolated and does not suppress the other observer or execution.
-    const isolated = []
-    const isolatedStream = makeClient(
-      {
-        onTransportIssue: () => {
-          isolated.push('request')
-          throw new Error('observer failure')
-        },
-      },
-      { onTransportIssue: () => isolated.push('control') },
-      async function* (control) {
-        control.onTransportIssue?.()
-        isolated.push('executed')
-        yield { type: 'end' }
-      },
-    )
-    const isolatedEvents = []
-    for await (const event of await isolatedStream) isolatedEvents.push(event)
-    expect(isolated).toEqual(['request', 'control', 'executed'])
-    expect(isolatedEvents.filter((event) => event.type !== 'activity')).toEqual([{ type: 'end' }])
-    // A validation throw is not isolated: it stops before the other validator and before execution.
-    const validation = []
-    const marker = Object.assign(new Error('validation rejected'), { code: 'INVALID_ARGUMENT' })
-    const validationStream = makeClient(
-      {
-        validateBeforeTransport: () => {
-          validation.push('request')
-          throw marker
-        },
-      },
-      { validateBeforeTransport: () => validation.push('control') },
-      async function* (control) {
-        control.validateBeforeTransport?.()
-        validation.push('executed')
-        yield { type: 'end' }
-      },
-    )
-    let failure
-    try {
-      for await (const event of await validationStream) void event
-    } catch (error) {
-      failure = error
-    }
-    expect(failure).toBe(marker)
-    expect(validation).toEqual(['request'])
-  })
+if (legacyOracle) {
+  const oldSeam = async () => {
+    const from = createRequire(path.join(path.resolve(legacyOracle), 'cli', 'package.json'))
+    return import(pathToFileURL(from.resolve('@i-harness/llm-seam')).href)
+  }
 
   test('retry classification and policy resolution match the old llm-seam implementation', async () => {
     const seam = await oldSeam()

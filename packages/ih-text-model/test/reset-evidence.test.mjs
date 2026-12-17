@@ -1,8 +1,11 @@
-import { createRequire } from 'node:module'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { expect, it, vi } from 'vitest'
 import { activeContextResetForGateway, ihTextModel } from '@ih-neo/ih-text-model'
+import { describeRouteBudgetCapability } from '@ih-neo/model-wire'
+import { createOpenAIClient } from '@ih-neo/model-openai-responses'
+import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { createGeminiClient } from '@ih-neo/model-gemini'
+import { createBedrockClient } from '@ih-neo/model-bedrock'
 
 const request = () => ({
   sessionId: 's',
@@ -248,25 +251,13 @@ it('requires evidence at both entry points for a stateless projection without a 
   ).rejects.toMatchObject({ code: 'MODEL_ACTIVE_CONTEXT_WINDOW_INVALID' })
 })
 
-const gateway = process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY
-it.skipIf(!gateway)(
-  'validates the exact prepared input using all five installed Gateway adapters',
+it(
+  'validates the exact prepared input using all five Neo adapters',
   async () => {
-    const from = createRequire(path.join(gateway, 'cli', 'package.json'))
-    const load = (entry) => import(pathToFileURL(from.resolve('@i-harness/' + entry)).href)
-    const [
-      { createOpenAIClient },
-      { createOpenAICompatibleClient },
-      { createAnthropicClient },
-      { createGeminiClient },
-      { createBedrockClient },
-    ] = await Promise.all(
-      ['llm-openai', 'llm-openai-compatible', 'llm-anthropic', 'llm-gemini', 'llm-bedrock'].map(load),
-    )
     const send = vi.fn(),
       fetch = vi.fn()
-    const sdk = { send }
-    const config = { apiKey: 'fixture', model: 'fixture' }
+    const sdk = { send, destroy() {} }
+    const config = { apiKey: 'fixture', model: 'fixture', fetch }
     const req = request()
     const local = localProjection()
     const payload = { messages: req.messages, signal: req.signal, systemPrompt: '', tools: [] }
@@ -359,12 +350,11 @@ it.skipIf(!gateway)(
         sdk,
       )
       await expect(model(promptArn, 'bedrock').generate(req, ignore)).rejects.toMatchObject(unverified)
-      const { describeRouteBudgetCapability } = await load('llm-seam')
       const profile = { protocol: 'openai-responses', codexSubscription: true }
       const budgetBinding = { version: 1, capability: describeRouteBudgetCapability(profile) }
       const scoped = ihTextModel({
         // Prepare only. This client has no credential resolver and the stream is never opened.
-        ...createOpenAIClient({ apiKey: '', model: 'gpt-6.2-astra', codexSubscription: true }),
+        ...createOpenAIClient({ apiKey: '', model: 'gpt-6.2-astra', codexSubscription: true, fetch }),
         protocol: profile.protocol,
         activeContextReset: activeContextResetForGateway({
           source: 'named-profile',
