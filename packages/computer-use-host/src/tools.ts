@@ -1,0 +1,422 @@
+import type { ConsentScope } from '@ih-neo/computer-use'
+import { ComputerUseHostError, HOST_ERROR_MESSAGES } from './errors.ts'
+import { brandedHost } from './host.ts'
+import type {
+  ComputerUseHost,
+  ComputerUseSession,
+  ComputerUseToolContext,
+  ComputerUseToolMetadata,
+  ComputerUseToolOutput,
+  ComputerUseToolPackage,
+  ComputerUseToolPackageOptions,
+  ComputerUseToolScope,
+  ComputerUseToolService,
+  ToolCommand,
+} from './types.ts'
+import { copyConsentScope, validateToolArgs } from './validation.ts'
+
+const TARGET_SCHEMA = {
+  oneOf: [
+    {
+      type: 'object',
+      properties: { elementId: { type: 'string', minLength: 1 } },
+      required: ['elementId'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
+        x: { type: 'number' },
+        y: { type: 'number' },
+        relative: { type: 'boolean' },
+      },
+      required: ['x', 'y'],
+      additionalProperties: false,
+    },
+  ],
+} as const
+
+const DELTA_SCHEMA = {
+  type: 'object',
+  properties: { x: { type: 'number' }, y: { type: 'number' } },
+  required: ['x', 'y'],
+  additionalProperties: false,
+} as const
+
+const OBSERVE_ACTION_VALUES = [
+  'getCapabilities',
+  'listApps',
+  'findApps',
+  'getApp',
+  'listWindows',
+  'getAccessibilityTree',
+  'getScreenshot',
+] as const
+
+const OBSERVE_METADATA: ComputerUseToolMetadata = {
+  definition: {
+    name: 'cua_observe',
+    description:
+      'Experimental host-gated computer-use observation (not registered by the default workspace or desktop). ' +
+      'Requires live admission and an explicitly injected host provider; request access with action getApp, which ' +
+      'may prompt the operator. Supports getCapabilities, listApps, findApps, getApp, listWindows, ' +
+      'getAccessibilityTree and getScreenshot. Screenshots are returned only as host attachment references ' +
+      '{attachment,width,height}; pixel data is never sent inline. Use the returned opaque appHandle/windowId ' +
+      'tokens in later calls.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: { type: 'string', enum: [...OBSERVE_ACTION_VALUES] },
+        query: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        selector: { type: 'string', minLength: 1 },
+        appHandle: { type: 'string', minLength: 1 },
+        windowId: { type: 'string', minLength: 1 },
+        maxElements: { type: 'integer', minimum: 1 },
+        maxDepth: { type: 'integer', minimum: 1 },
+        showDiff: { type: 'boolean' },
+      },
+    },
+  },
+  effect: 'read',
+  requiresLiveAdmission: true,
+}
+
+const CLICK_METADATA: ComputerUseToolMetadata = {
+  definition: {
+    name: 'cua_click',
+    description:
+      'Experimental host-gated computer-use click on an application window (not registered by the default ' +
+      'workspace or desktop). Requires live admission and per-call confirmation. The request is serialized on ' +
+      'the session queue and may be refused by consent, capability, system-input settings or the host input gate. ' +
+      'The result is dispatch evidence only; observe the desktop again before the next action. Targets an element ' +
+      'from the latest accessibility observation or screenshot pixels (or relative integers 0..999).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['appHandle', 'windowId', 'target'],
+      properties: {
+        appHandle: { type: 'string', minLength: 1 },
+        windowId: { type: 'string', minLength: 1 },
+        target: TARGET_SCHEMA,
+        button: { type: 'string', enum: ['left', 'right', 'middle'] },
+        count: { type: 'integer', enum: [1, 2] },
+        modifiers: {
+          type: 'array',
+          items: { type: 'string', enum: ['ctrl', 'control', 'alt', 'shift', 'win'] },
+        },
+        holdMs: { type: 'integer', minimum: 0 },
+        useSystemInput: { type: 'boolean' },
+      },
+    },
+  },
+  effect: 'execute',
+  confirmEachCall: true,
+  requiresLiveAdmission: true,
+}
+
+const TYPE_TEXT_METADATA: ComputerUseToolMetadata = {
+  definition: {
+    name: 'cua_type_text',
+    description:
+      'Experimental host-gated computer-use text typing into an application window (not registered by the ' +
+      'default workspace or desktop). Requires live admission and per-call confirmation. This host treats ' +
+      'typeText as system keyboard input: it is refused unless the host explicitly enables system input and ' +
+      'the operator approves for the session, and it passes through the host input gate. The result is dispatch ' +
+      'evidence only.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['appHandle', 'windowId', 'text'],
+      properties: {
+        appHandle: { type: 'string', minLength: 1 },
+        windowId: { type: 'string', minLength: 1 },
+        text: { type: 'string' },
+      },
+    },
+  },
+  effect: 'execute',
+  confirmEachCall: true,
+  requiresLiveAdmission: true,
+}
+
+const PRESS_KEY_METADATA: ComputerUseToolMetadata = {
+  definition: {
+    name: 'cua_press_key',
+    description:
+      'Experimental host-gated computer-use key chord on an application window (not registered by the default ' +
+      'workspace or desktop). Requires live admission and per-call confirmation. useSystemInput:true requests ' +
+      'explicit system keyboard input, which is refused unless the host enables system input and the operator ' +
+      'approves for the session; every dispatch is submitted to the host input gate. The result is dispatch ' +
+      'evidence only.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['appHandle', 'windowId', 'key'],
+      properties: {
+        appHandle: { type: 'string', minLength: 1 },
+        windowId: { type: 'string', minLength: 1 },
+        key: { type: 'string', minLength: 1 },
+        modifiers: {
+          type: 'array',
+          items: { type: 'string', enum: ['ctrl', 'control', 'alt', 'shift'] },
+        },
+        useSystemInput: { type: 'boolean' },
+      },
+    },
+  },
+  effect: 'execute',
+  confirmEachCall: true,
+  requiresLiveAdmission: true,
+}
+
+const SCROLL_METADATA: ComputerUseToolMetadata = {
+  definition: {
+    name: 'cua_scroll',
+    description:
+      'Experimental host-gated computer-use scrolling at a window target (not registered by the default ' +
+      'workspace or desktop). Requires live admission and per-call confirmation. This host treats scroll as ' +
+      'system input: it is refused unless the host explicitly enables system input and the operator approves ' +
+      'for the session, and it passes through the host input gate. The target uses the same rules as click. ' +
+      'The result is dispatch evidence only.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['appHandle', 'windowId', 'target', 'delta'],
+      properties: {
+        appHandle: { type: 'string', minLength: 1 },
+        windowId: { type: 'string', minLength: 1 },
+        target: TARGET_SCHEMA,
+        delta: DELTA_SCHEMA,
+      },
+    },
+  },
+  effect: 'execute',
+  confirmEachCall: true,
+  requiresLiveAdmission: true,
+}
+
+export const COMPUTER_USE_TOOLS: readonly ComputerUseToolMetadata[] = Object.freeze([
+  OBSERVE_METADATA,
+  CLICK_METADATA,
+  TYPE_TEXT_METADATA,
+  PRESS_KEY_METADATA,
+  SCROLL_METADATA,
+])
+
+function errorOutput(code: keyof typeof HOST_ERROR_MESSAGES): ComputerUseToolOutput {
+  const message = HOST_ERROR_MESSAGES[code]
+  if (code === 'TOOL_EXECUTION_OUTCOME_UNKNOWN') {
+    return {
+      errorCode: code,
+      outcomeUnknown: true,
+      content: JSON.stringify({ status: 'outcome-unknown', errorCode: code, message }),
+    }
+  }
+  return {
+    errorCode: code,
+    content: JSON.stringify({ status: 'error', errorCode: code, message }),
+  }
+}
+
+function outputFor(error: unknown): ComputerUseToolOutput {
+  if (error instanceof ComputerUseHostError) return errorOutput(error.code)
+  return errorOutput('CUA_PROVIDER_ERROR')
+}
+
+function scopeSignalAborted(scope: ComputerUseToolScope): boolean {
+  try {
+    return scope.signal?.aborted === true
+  } catch {
+    return true
+  }
+}
+
+function contextSignal(context: ComputerUseToolContext): AbortSignal | undefined {
+  try {
+    const value = context.signal
+    return value === undefined || value === null ? undefined : value
+  } catch {
+    return undefined
+  }
+}
+
+function aborted(signal: AbortSignal | undefined): boolean {
+  if (signal === undefined) return false
+  try {
+    return signal.aborted === true
+  } catch {
+    return true
+  }
+}
+
+async function runCommand(
+  session: ComputerUseSession,
+  command: ToolCommand,
+  signal: AbortSignal | undefined,
+): Promise<unknown> {
+  switch (command.tool) {
+    case 'cua_observe': {
+      const observe = command.command
+      switch (observe.action) {
+        case 'getCapabilities':
+          return session.getCapabilities(signal)
+        case 'listApps':
+          return session.listApps(signal)
+        case 'findApps':
+          return session.findApps(observe.query, signal)
+        case 'getApp':
+          return session.getApp(observe.selector, signal)
+        case 'listWindows':
+          return session.listWindows(observe.appHandle, signal)
+        case 'getAccessibilityTree':
+          return session.getAccessibilityTree(observe.input, signal)
+        case 'getScreenshot':
+          return session.getScreenshot(observe.input, signal)
+      }
+    }
+    case 'cua_click':
+      return session.click(command.input, signal)
+    case 'cua_type_text':
+      return session.typeText(command.input, signal)
+    case 'cua_press_key':
+      return session.pressKey(command.input, signal)
+    case 'cua_scroll':
+      return session.scroll(command.input, signal)
+  }
+}
+
+function createToolService(
+  host: ComputerUseHost,
+  scopeFor: ((context: ComputerUseToolContext) => ConsentScope) | undefined,
+  scope: ComputerUseToolScope,
+): ComputerUseToolService {
+  const sessions = new Map<string, Promise<ComputerUseSession>>()
+  let disposed = false
+  let closePromise: Promise<void> | undefined
+
+  function closeOwnedSessions(): Promise<void> {
+    if (closePromise !== undefined) return closePromise
+    disposed = true
+    const pending = [...sessions.values()]
+    sessions.clear()
+    closePromise = (async () => {
+      await Promise.allSettled(
+        pending.map(async (opening) => {
+          try {
+            const session = await opening
+            await session.close()
+          } catch {
+            // A failed open owns nothing; a closed session is idempotent.
+          }
+        }),
+      )
+    })()
+    return closePromise
+  }
+
+  scope.onDispose(closeOwnedSessions)
+  if (scopeSignalAborted(scope)) void closeOwnedSessions()
+
+  function active(): boolean {
+    return !disposed && !scopeSignalAborted(scope)
+  }
+
+  function openFor(context: ComputerUseToolContext, sessionId: string): Promise<ComputerUseSession> {
+    const existing = sessions.get(sessionId)
+    if (existing !== undefined) return existing
+    let scopeValue: unknown
+    try {
+      scopeValue = scopeFor === undefined ? { conversationId: sessionId } : scopeFor(context)
+    } catch {
+      throw new ComputerUseHostError('CUA_SCOPE_UNAVAILABLE')
+    }
+    let consentScope: ConsentScope
+    try {
+      consentScope = copyConsentScope(scopeValue)
+    } catch {
+      throw new ComputerUseHostError('CUA_SCOPE_UNAVAILABLE')
+    }
+    let opening: Promise<ComputerUseSession>
+    try {
+      opening = host.openSession({ ...consentScope, sessionId })
+    } catch {
+      throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+    }
+    sessions.set(sessionId, opening)
+    void opening.catch(() => {
+      if (sessions.get(sessionId) === opening) sessions.delete(sessionId)
+    })
+    return opening
+  }
+
+  return {
+    async execute(name, args, context): Promise<ComputerUseToolOutput> {
+      try {
+        if (!active()) return errorOutput('CUA_PACKAGE_DISPOSED')
+        const command = validateToolArgs(name, args)
+        let sessionId: unknown
+        try {
+          sessionId = context?.sessionId
+        } catch {
+          sessionId = undefined
+        }
+        if (typeof sessionId !== 'string' || sessionId.length === 0) {
+          return errorOutput('CUA_INVALID_CONTEXT')
+        }
+        const signal = contextSignal(context)
+        if (aborted(signal)) return errorOutput('CUA_CANCELLED')
+        const session = await openFor(context, sessionId)
+        const result = await runCommand(session, command, signal)
+        let content: string | undefined
+        try {
+          content = JSON.stringify(result)
+        } catch {
+          content = undefined
+        }
+        if (typeof content !== 'string') return errorOutput('CUA_PROVIDER_ERROR')
+        return { content }
+      } catch (error) {
+        return outputFor(error)
+      }
+    },
+  }
+}
+
+/**
+ * Create the gated SessionTool package for a computer-use host. Returns
+ * undefined when the host has no injected native provider or no presenter
+ * with requestApplicationAccess. Creation calls no native method and shows no
+ * prompt. Mounting does not register the package anywhere.
+ */
+export function createComputerUseToolPackage(
+  options: ComputerUseToolPackageOptions,
+): ComputerUseToolPackage | undefined {
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) return undefined
+  let hostValue: unknown
+  let scopeForValue: unknown
+  try {
+    hostValue = (options as { host?: unknown }).host
+    scopeForValue = (options as { scopeFor?: unknown }).scopeFor
+  } catch {
+    return undefined
+  }
+  const host = brandedHost(hostValue)
+  if (host === undefined) return undefined
+  if (scopeForValue !== undefined && typeof scopeForValue !== 'function') return undefined
+  const scopeFor =
+    scopeForValue === undefined
+      ? undefined
+      : (scopeForValue as (context: ComputerUseToolContext) => ConsentScope)
+  return {
+    id: 'computer-use',
+    tools: COMPUTER_USE_TOOLS,
+    async mount(scope: ComputerUseToolScope): Promise<ComputerUseToolService> {
+      if (scope === null || typeof scope !== 'object' || typeof scope.onDispose !== 'function') {
+        throw new TypeError('A tool package scope with onDispose is required.')
+      }
+      return createToolService(host, scopeFor, scope)
+    },
+  }
+}

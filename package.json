@@ -25,6 +25,8 @@
     "@ih-neo/git-workspace": "workspace:*",
     "@ih-neo/commit-log-journal": "workspace:*",
     "@ih-neo/computer-use": "workspace:*",
+    "@ih-neo/computer-use-host": "workspace:*",
+    "@ih-neo/computer-use-windows": "workspace:*",
     "@ih-neo/ih-text-model": "workspace:*",
     "@ih-neo/image-validation": "workspace:*",
     "@ih-neo/http-transport": "workspace:*",

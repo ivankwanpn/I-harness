@@ -6,7 +6,7 @@
 
 本候選版本將它作為獨立 `@ih-neo/computer-use` 套件納入，並由 [`@ih-neo/local-session`](../local-session/README.md) 靜態重新匯出公開入口，作為未來主機接線的契約邊界。匯入或重新匯出**不會**註冊提供者、啟動原生程式或新增工具；既有 Desktop／CLI 會話、工具集與權限流程沒有改變。這不是已經可用的桌面自動化功能。
 
-目前已有一個真正呼叫核心的 CLI 邊界：`ih-neo computer-use status [--json]`（[apps/cli/src/computer-use.mjs](../../apps/cli/src/computer-use.mjs)）經由 `@ih-neo/local-session` 呼叫 `createComputerUseRegistry()` 與 `normalizeInputGap()`，只回報 experimental policy core、`nativeProvider: false`、`toolsEnabled: false`、`automationAvailable: false` 與輸入間隔預設值。此命令不註冊提供者、不開工作區、不載入 Gateway／runtime 環境、不做 OS 呼叫；portable worker／CLI 的 esbuild 輸出現在會保留這兩個核心函式與狀態程式碼（不再被 tree-shake），但仍是 **foundation only**，沒有桌面自動化。CLI 驗收見 [computer-use.test.mjs](../../apps/cli/test/computer-use.test.mjs)。
+目前已有一個真正呼叫核心與主機邊界的 CLI 狀態命令：`ih-neo computer-use status [--json]`（[apps/cli/src/computer-use.mjs](../../apps/cli/src/computer-use.mjs)）經由 `@ih-neo/local-session` 呼叫 `createComputerUseRegistry()` 與 `normalizeInputGap()`，另呼叫 `createComputerUseHost()`（無 provider）與 `createComputerUseToolPackage({ host })`（必為 `undefined`），dispose 該探測 host，回報 `hostAvailable: true`、`providerAvailable: false`、`presenterAvailable: false`、`toolPackageOffered: false`、`nativeProvider: false`、`toolsEnabled: false`、`automationAvailable: false` 與輸入間隔預設值。此命令不註冊提供者、不建立 session、不開工作區、不載入 Gateway／runtime 環境、不做 OS 呼叫；它仍只是 **foundation only**，沒有桌面自動化或 production 工具接線。CLI 驗收見 [computer-use.test.mjs](../../apps/cli/test/computer-use.test.mjs)。
 
 ## 這個套件提供什麼
 
@@ -39,7 +39,7 @@
 ih-neo computer-use status [--json]
 ```
 
-`status` 以 `@ih-neo/local-session` 重新匯出的 `createComputerUseRegistry()` 建立全新的單一提供者槽位並讀取目前狀態（必定是未註冊），另呼叫 `normalizeInputGap()` 取得純決策預設值；輸出固定包含 `experimental: true`、`nativeProvider: false`、`registeredProvider: null`、`toolsEnabled: false`、`replEnabled: false`、`uiEnabled: false`、`automationAvailable: false`。它不建立 façade、不 `getCapabilities()`、不註冊 provider、不呼叫任何原生方法、不寫入檔案或狀態目錄。未知動作或選項以 `INVALID_ARGUMENT` 拒絕。這是唯一新增的 CLI 入口；其他既有命令的行為不變。 portable bundle 的實證與限制見 [套件審核](../../docs/package-audit.md) 與 [套件說明](../../docs/packages.md)。
+`status` 以 `@ih-neo/local-session` 重新匯出的 `createComputerUseRegistry()` 建立全新的單一提供者槽位並讀取目前狀態（必定是未註冊），另呼叫 `normalizeInputGap()` 取得純決策預設值，並建立無 provider 的探測 host `createComputerUseHost()`、呼叫 `createComputerUseToolPackage({ host })` 確認目前不提供工具套件、`await host.dispose()`；輸出固定包含 `hostAvailable: true`、`providerAvailable: false`、`presenterAvailable: false`、`toolPackageOffered: false`、`experimental: true`、`nativeProvider: false`、`registeredProvider: null`、`toolsEnabled: false`、`replEnabled: false`、`uiEnabled: false`、`automationAvailable: false`。它不建立 façade／session、不 `getCapabilities()`、不註冊 provider、不呼叫任何原生方法、不寫入檔案或狀態目錄。未知動作或選項以 `INVALID_ARGUMENT` 拒絕。這是唯一新增的 CLI 入口；其他既有命令的行為不變。 portable bundle 的實證與限制見 [套件審核](../../docs/package-audit.md) 與 [套件說明](../../docs/packages.md)。
 
 ## 安全與已知限制（必讀）
 

@@ -56,6 +56,10 @@ it('reports the computer-use foundation as status JSON without a gateway, worksp
       package: '@ih-neo/computer-use',
       foundation: 'policy-core',
       experimental: true,
+      hostAvailable: true,
+      providerAvailable: false,
+      presenterAvailable: false,
+      toolPackageOffered: false,
       nativeProvider: false,
       registeredProvider: null,
       toolsEnabled: false,
@@ -74,6 +78,7 @@ it('shows honest human status and registers help for computer-use', async () => 
   const status = await runCli(['computer-use', 'status'], process.cwd())
   expect(status.code, status.stderr).toBe(0)
   expect(status.stdout).toContain('experimental policy core (foundation only)')
+  expect(status.stdout).toContain('host boundary: available · provider: none · presenter: none · tool package offered: no')
   expect(status.stdout).toContain('native provider: none')
   expect(status.stdout).toContain('automation: unavailable')
   const help = await runCli(['--help'], process.cwd())

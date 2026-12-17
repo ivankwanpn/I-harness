@@ -1,5 +1,9 @@
 # @ih-neo/local-session
 
+## Computer Use host boundary（實驗性）
+
+`local-session` 只靜態重新匯出 `@ih-neo/computer-use-host` 的 `createComputerUseHost`、`createComputerUseToolPackage`、`ComputerUseHostError`、`CuaHostError`、`COMPUTER_USE_TOOLS`、`HOST_ERROR_MESSAGES`、`MAX_SESSION_TOKENS` 與 `sanitizeComputerUseHostError`，作為可注入主機邊界的公開契約。匯入不會建立 host、呼叫任何 native／OS API、註冊工具套件或把 computer-use 接入既有工作區會話；Desktop／CLI 工具清單不變，五個 `cua_*` 工具未在實際工作區或桌面提供。原生 Windows／macOS provider、核准 UI 與 production 接線仍不存在。套件目前只以 in-process fake `NativeCuaPort` 驗證，詳細安全不變量與限制見 [computer-use-host README](../computer-use-host/README.md)。
+
 在指定工作區組裝會話、模型、工具和持久化。可直接傳入 Neo 的 `TextModel`，也可選擇既有 IH 模型 client。持久化、設定與模型協議直接使用靜態匯入的 Neo `@ih-neo/*` 套件，不需要舊 Gateway 目錄或 `IH_NEO_RUNTIME`。
 
 ```js

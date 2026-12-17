@@ -1634,6 +1634,64 @@ export const publicTypeExamples = new Map([
     void [capabilities, decision, point, modifiers, invalidPolicy, invalidAnswer]
   `,
   ],
+  [
+    'computer-use-host',
+    `
+    declare const native: api.ComputerUseNativePort
+    const presenter: api.ComputerUsePresenter = {
+      async requestApplicationAccess(input: api.ApplicationAccessRequest) {
+        void [input.selector, input.scope]
+        return { decision: 'allow', remember: false }
+      },
+      async requestSystemInput(input: api.SystemInputRequest) {
+        void input.scope
+        return 'denied'
+      },
+    }
+    const hostOptions: api.ComputerUseHostOptions = {
+      native,
+      presenter,
+      allowSystemInput: false,
+      maxClickHoldMs: 500,
+      inputGate: {
+        async beforeInput(request) {
+          void [request.method, request.useSystemInput]
+          return 'proceed' as const
+        },
+      },
+    }
+    const host: api.ComputerUseHost = api.createComputerUseHost(hostOptions)
+    const report: Promise<api.ComputerUseCapabilitiesReport> = host.getCapabilities()
+    const toolPackage: api.ComputerUseToolPackage | undefined = api.createComputerUseToolPackage({ host })
+    if (toolPackage) {
+      const metadata: readonly api.ComputerUseToolMetadata[] = toolPackage.tools
+      void metadata
+    }
+    // @ts-expect-error allowSystemInput is a boolean, not a string.
+    const invalidOptions: api.ComputerUseHostOptions = { allowSystemInput: 'yes' }
+    void [report, toolPackage, invalidOptions]
+  `,
+  ],
+  [
+    'computer-use-windows',
+    `
+    const port: api.WindowsNativeCuaPort = api.createWindowsNativeCuaPort({
+      requestTimeoutMs: 5000,
+      screenshotTimeoutMs: 10000,
+      saveAttachment: async (input: api.WindowsScreenshotInput): Promise<string> => {
+        const [png, width, height]: [Uint8Array, number, number] = [input.png, input.width, input.height]
+        void [png, width, height]
+        return 'attachment-id'
+      },
+    })
+    const options: api.WindowsNativeCuaPortOptions = { requestTimeoutMs: 1000 }
+    const save: api.WindowsSaveAttachment = ({ width, height }) => 'a-' + width + 'x' + height
+    const disposed: Promise<void> = port.dispose()
+    // @ts-expect-error requestTimeoutMs must be a number.
+    const invalidOptions: api.WindowsNativeCuaPortOptions = { requestTimeoutMs: 'fast' }
+    void [options, save, disposed, invalidOptions]
+  `,
+  ],
 ])
 
 export async function checkPackages(output) {

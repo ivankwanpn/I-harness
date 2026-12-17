@@ -62,6 +62,19 @@ export {
   resolveWindowPoint,
   systemInputAvailable,
 } from '@ih-neo/computer-use'
+// Injectable host boundary and gated SessionTool package for computer-use.
+// Static re-export only: local-session does not create a host, register tools,
+// attach a native provider, or wire any of this into production.
+export {
+  COMPUTER_USE_TOOLS,
+  ComputerUseHostError,
+  CuaHostError,
+  HOST_ERROR_MESSAGES,
+  MAX_SESSION_TOKENS,
+  createComputerUseHost,
+  createComputerUseToolPackage,
+  sanitizeError as sanitizeComputerUseHostError,
+} from '@ih-neo/computer-use-host'
 export { readRepeatNotice, committedRepeatNotice } from './tool-repetition.mjs'
 export { workspaceFileChange } from './workspace-turn-changes.mjs'
 export { isGoalInput } from './goal-run-store.mjs'

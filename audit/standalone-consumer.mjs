@@ -19,6 +19,8 @@ const readOnly = [
   'code-mode',
   'compaction',
   'computer-use',
+  'computer-use-host',
+  'computer-use-windows',
   'hooks',
   'http-transport',
   'image-validation',
@@ -4946,6 +4948,160 @@ switch (name) {
       inputGap: true,
       nativeProvider: false,
     }
+    break
+  }
+  case 'computer-use-host': {
+    // Injectable host boundary and gated SessionTool package over a pure
+    // in-process fake native port. No OS or desktop API is touched.
+    let nativeDisposals = 0
+    const dispatched = []
+    const native = {
+      async getCapabilities() {
+        return {
+          platform: 'fixture',
+          methods: ['listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot', 'click', 'scroll', 'typeText', 'paste', 'pressKey'],
+          appLevelAccessibility: false,
+          systemInput: true,
+          keyboard: ['window'],
+          browser: false,
+          coordinateSpace: 'screenshot-pixels',
+          sessionLocked: false,
+        }
+      },
+      async listApps() {
+        return [{ id: 'app-demo', name: 'Demo', identity: null, isRunning: true }]
+      },
+      async findApps() {
+        return []
+      },
+      async resolveApp() {
+        return { id: 'app-demo', name: 'Demo' }
+      },
+      async selectApp() {
+        return 'fixture-raw-handle'
+      },
+      async launchApp() {
+        return { dispatched: true }
+      },
+      async activate() {
+        return { dispatched: true }
+      },
+      async show() {
+        return { dispatched: true }
+      },
+      async listWindows() {
+        return [{ windowId: 'fixture-window', title: 'Demo' }]
+      },
+      async windowSize() {
+        return { width: 1000, height: 500 }
+      },
+      async readAccessibility() {
+        return { nodes: [{ id: 'el-1', role: 'button', name: 'Save' }] }
+      },
+      async screenshot() {
+        return { attachment: 'fixture-attachment', width: 500, height: 250, pixels: ['must-not-leak'] }
+      },
+      async dispatch(appHandle, windowId, call) {
+        dispatched.push({ appHandle, windowId, call })
+        return { dispatched: true }
+      },
+      async dispose() {
+        nativeDisposals += 1
+      },
+    }
+    let prompts = 0
+    const host = api.createComputerUseHost({
+      native,
+      presenter: {
+        async requestApplicationAccess() {
+          prompts += 1
+          return { decision: 'allow', remember: false }
+        },
+        async requestSystemInput() {
+          return 'denied'
+        },
+      },
+      inputGate: { beforeInput: () => 'proceed' },
+    })
+    assert.equal(host.providerAvailable, true)
+    assert.equal(nativeDisposals, 0)
+    const pkg = api.createComputerUseToolPackage({ host })
+    assert.ok(pkg)
+    assert.equal(pkg.id, 'computer-use')
+    assert.equal(pkg.tools.length, 5)
+    const disposers = []
+    const service = await pkg.mount({
+      signal: new AbortController().signal,
+      onDispose: (release) => disposers.push(release),
+    })
+    const context = { sessionId: 'consumer-session', signal: new AbortController().signal }
+    const observe = async (args) => {
+      const output = await service.execute('cua_observe', args, context)
+      assert.equal(output.errorCode, undefined)
+      return JSON.parse(output.content)
+    }
+    const capabilities = await observe({ action: 'getCapabilities' })
+    assert.equal(capabilities.available, true)
+    const app = await observe({ action: 'getApp', selector: 'Demo' })
+    assert.match(app.appHandle, /^app_/)
+    assert.notEqual(app.appHandle, 'fixture-raw-handle')
+    const windows = await observe({ action: 'listWindows', appHandle: app.appHandle })
+    assert.match(windows[0].windowId, /^win_/)
+    assert.notEqual(windows[0].windowId, 'fixture-window')
+    await observe({ action: 'getAccessibilityTree', appHandle: app.appHandle, windowId: windows[0].windowId })
+    const screenshot = await observe({ action: 'getScreenshot', appHandle: app.appHandle, windowId: windows[0].windowId })
+    assert.deepEqual(screenshot, { attachment: 'fixture-attachment', width: 500, height: 250 })
+    assert.equal(JSON.stringify(screenshot).includes('must-not-leak'), false)
+    const clicked = await service.execute(
+      'cua_click',
+      { appHandle: app.appHandle, windowId: windows[0].windowId, target: { elementId: 'el-1' } },
+      context,
+    )
+    assert.equal(clicked.errorCode, undefined)
+    assert.deepEqual(JSON.parse(clicked.content), { dispatched: true })
+    const blocked = await service.execute(
+      'cua_type_text',
+      { appHandle: app.appHandle, windowId: windows[0].windowId, text: 'blocked by default' },
+      context,
+    )
+    assert.equal(blocked.errorCode, 'SYSTEM_INPUT_DISABLED')
+    assert.equal(blocked.outcomeUnknown, undefined)
+    assert.equal(JSON.parse(blocked.content).status, 'error')
+    assert.equal(dispatched.length, 1)
+    assert.equal(prompts, 1)
+    await Promise.all(disposers.map((release) => release()))
+    assert.equal(nativeDisposals, 0)
+    await host.dispose()
+    assert.equal(nativeDisposals, 1)
+    checks = {
+      hostProvider: true,
+      toolPackage: true,
+      metadataOnlyScreenshot: true,
+      systemInputDisabled: true,
+      nativeDisposeOnce: true,
+    }
+    break
+  }
+  case 'computer-use-windows': {
+    // Construction is synchronous and spawns no worker until the first
+    // operation, so this audit only checks the public read-only port surface.
+    const port = api.createWindowsNativeCuaPort({ requestTimeoutMs: 1000 })
+    for (const method of [
+      'getCapabilities',
+      'listApps',
+      'findApps',
+      'resolveApp',
+      'selectApp',
+      'listWindows',
+      'windowSize',
+      'readAccessibility',
+      'screenshot',
+      'dispatch',
+      'dispose',
+    ]) {
+      assert.equal(typeof port[method], 'function', method)
+    }
+    checks = { readOnlyPortSurface: true, workerStarted: false }
     break
   }
   default:

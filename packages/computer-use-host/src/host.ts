@@ -1,0 +1,1141 @@
+import { randomUUID } from 'node:crypto'
+import {
+  ConsentStore,
+  KEYBOARD_METHODS,
+  createCua,
+  type ActionResult,
+  type ApplicationSelector,
+  type Authorization,
+  type AxNode,
+  type AxReadOptions,
+  type AxSnapshot,
+  type ClickOptions,
+  type ConsentAnswer,
+  type ConsentScope,
+  type Cua,
+  type CuaApp,
+  type CuaAppInfo,
+  type CuaCapabilities,
+  type CuaConsent,
+  type CuaMethod,
+  type CuaScreenshot,
+  type CuaWindow,
+  type CuaWindowInfo,
+  type InputGateResult,
+  type InputOptions,
+  type KeyboardScope,
+  type NativeCall,
+  type NativeCuaPort,
+  type PermissionAttributes,
+  type SystemInputAnswer,
+  type WindowSize,
+} from '@ih-neo/computer-use'
+import { ComputerUseHostError, sanitizeError as mapError } from './errors.ts'
+import type {
+  AccessibilityTreeInput,
+  ClickInput,
+  ComputerUseCapabilitiesReport,
+  ComputerUseHost,
+  ComputerUseHostOptions,
+  ComputerUseInputGate,
+  ComputerUseNativePort,
+  ComputerUsePresenter,
+  ComputerUseSession,
+  HostApp,
+  HostSessionScope,
+  HostWindowInfo,
+  PressKeyInput,
+  ScrollInput,
+  TypeTextInput,
+} from './types.ts'
+import {
+  copyConsentScope,
+  validateAccessibilityTreeInput,
+  validateClickInput,
+  validateFindAppsQuery,
+  validateGetAppSelector,
+  validatePressKeyInput,
+  validateScrollInput,
+  validateTypeTextInput,
+  validateWindowReference,
+} from './validation.ts'
+
+const REQUIRED_NATIVE_METHODS = [
+  'getCapabilities',
+  'listApps',
+  'findApps',
+  'resolveApp',
+  'selectApp',
+  'listWindows',
+  'windowSize',
+  'readAccessibility',
+  'screenshot',
+  'dispatch',
+] as const
+
+const ALL_CUA_METHODS: readonly CuaMethod[] = [
+  'listApps',
+  'findApps',
+  'getApp',
+  'launchApp',
+  'activate',
+  'show',
+  'listWindows',
+  'getState',
+  'screenshot',
+  'invoke',
+  'performAction',
+  'setValue',
+  'selectText',
+  'mouseMove',
+  'click',
+  'toggleMouse',
+  'drag',
+  'scroll',
+  'typeText',
+  'paste',
+  'pressKey',
+  'sendKeyEvent',
+]
+const METHOD_SET = new Set<string>(ALL_CUA_METHODS)
+
+/** DSH Windows semantics: these calls always use system input even though the core facade treats them as implicit. */
+const ALWAYS_SYSTEM_INPUT_METHODS: ReadonlySet<CuaMethod> = new Set<CuaMethod>([
+  'typeText',
+  'paste',
+  'scroll',
+])
+
+/** Bound for host-issued app/window tokens held by one session. */
+export const MAX_SESSION_TOKENS = 256
+
+interface HostBrand {
+  readonly providerAvailable: boolean
+  readonly presenterAvailable: boolean
+}
+
+const hostBrands = new WeakMap<object, HostBrand>()
+
+/** Internal: only hosts created by createComputerUseHost are accepted by the tool package factory. */
+export function brandedHost(host: unknown): ComputerUseHost | undefined {
+  if (typeof host !== 'object' || host === null) return undefined
+  const brand = hostBrands.get(host)
+  if (!brand || brand.providerAvailable !== true || brand.presenterAvailable !== true) return undefined
+  return host as ComputerUseHost
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function safeGet(source: unknown, key: string): unknown {
+  if (typeof source !== 'object' || source === null) return undefined
+  try {
+    return (source as Record<string, unknown>)[key]
+  } catch {
+    return undefined
+  }
+}
+
+function isNativePort(value: unknown): value is ComputerUseNativePort {
+  if (!isObject(value)) return false
+  for (const method of REQUIRED_NATIVE_METHODS) {
+    if (typeof safeGet(value, method) !== 'function') return false
+  }
+  return true
+}
+
+function isConsentStore(value: unknown): value is ConsentStore {
+  if (!isObject(value)) return false
+  return (
+    typeof safeGet(value, 'authorize') === 'function' &&
+    typeof safeGet(value, 'decide') === 'function' &&
+    typeof safeGet(value, 'closeConversation') === 'function'
+  )
+}
+
+function providerFailure(): never {
+  throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+}
+
+function normalizeCapabilities(value: unknown): CuaCapabilities {
+  try {
+    if (!isObject(value)) providerFailure()
+    const raw = value as Record<string, unknown>
+    if (typeof raw.platform !== 'string' || raw.platform.length === 0) providerFailure()
+    if (!Array.isArray(raw.methods)) providerFailure()
+    const methods: CuaMethod[] = []
+    for (const method of raw.methods) {
+      if (typeof method !== 'string') providerFailure()
+      if (METHOD_SET.has(method) && !methods.includes(method as CuaMethod)) methods.push(method as CuaMethod)
+    }
+    if (typeof raw.appLevelAccessibility !== 'boolean') providerFailure()
+    if (typeof raw.systemInput !== 'boolean') providerFailure()
+    if (!Array.isArray(raw.keyboard)) providerFailure()
+    const keyboard: KeyboardScope[] = []
+    for (const scope of raw.keyboard) {
+      if (scope !== 'app' && scope !== 'window') providerFailure()
+      if (!keyboard.includes(scope)) keyboard.push(scope)
+    }
+    if (typeof raw.browser !== 'boolean') providerFailure()
+    if (raw.coordinateSpace !== 'screenshot-pixels') providerFailure()
+    // Fail closed: only an explicit false means unlocked.
+    const sessionLocked = raw.sessionLocked !== false
+    return {
+      platform: raw.platform,
+      methods,
+      appLevelAccessibility: raw.appLevelAccessibility,
+      systemInput: raw.systemInput,
+      keyboard,
+      browser: raw.browser,
+      coordinateSpace: 'screenshot-pixels',
+      sessionLocked,
+    }
+  } catch {
+    providerFailure()
+  }
+}
+
+function normalizeAppInfo(value: unknown): CuaAppInfo {
+  try {
+    if (!isObject(value)) providerFailure()
+    const raw = value as Record<string, unknown>
+    if (typeof raw.id !== 'string' || raw.id.length === 0) providerFailure()
+    if (typeof raw.name !== 'string' || raw.name.length === 0) providerFailure()
+    if (raw.identity !== null && typeof raw.identity !== 'string') providerFailure()
+    if (typeof raw.isRunning !== 'boolean') providerFailure()
+    if (raw.pid !== undefined && (typeof raw.pid !== 'number' || !Number.isFinite(raw.pid))) providerFailure()
+    return {
+      id: raw.id,
+      name: raw.name,
+      identity: raw.identity,
+      isRunning: raw.isRunning,
+      ...(raw.pid === undefined ? {} : { pid: raw.pid }),
+    }
+  } catch {
+    providerFailure()
+  }
+}
+
+function normalizeAppList(value: unknown): CuaAppInfo[] {
+  if (!Array.isArray(value)) providerFailure()
+  return value.map(normalizeAppInfo)
+}
+
+function normalizeAttributes(value: unknown): PermissionAttributes | undefined {
+  if (value === undefined) return undefined
+  if (!isObject(value)) providerFailure()
+  const raw = value as Record<string, unknown>
+  const result: { aumid?: readonly string[]; executable?: readonly string[] } = {}
+  if (raw.aumid !== undefined) {
+    if (!Array.isArray(raw.aumid) || raw.aumid.some((item) => typeof item !== 'string')) providerFailure()
+    result.aumid = [...(raw.aumid as string[])]
+  }
+  if (raw.executable !== undefined) {
+    if (!Array.isArray(raw.executable) || raw.executable.some((item) => typeof item !== 'string')) providerFailure()
+    result.executable = [...(raw.executable as string[])]
+  }
+  return result
+}
+
+function normalizeApplicationSelector(value: unknown): ApplicationSelector {
+  if (!isObject(value)) providerFailure()
+  const raw = value as Record<string, unknown>
+  if (typeof raw.id !== 'string' || raw.id.length === 0) providerFailure()
+  if (typeof raw.name !== 'string' || raw.name.length === 0) providerFailure()
+  const attributes = normalizeAttributes(raw.attributes)
+  return {
+    id: raw.id,
+    name: raw.name,
+    ...(attributes === undefined ? {} : { attributes }),
+  }
+}
+
+function normalizeWindowList(value: unknown): CuaWindowInfo[] {
+  if (!Array.isArray(value)) providerFailure()
+  return value.map((item) => {
+    if (!isObject(item)) providerFailure()
+    const raw = item as Record<string, unknown>
+    if (typeof raw.windowId !== 'string' || raw.windowId.length === 0) providerFailure()
+    if (raw.title !== undefined && typeof raw.title !== 'string') providerFailure()
+    return {
+      windowId: raw.windowId,
+      ...(raw.title === undefined ? {} : { title: raw.title }),
+    }
+  })
+}
+
+function normalizeWindowSize(value: unknown): WindowSize {
+  if (!isObject(value)) providerFailure()
+  const raw = value as Record<string, unknown>
+  if (
+    typeof raw.width !== 'number' ||
+    !Number.isFinite(raw.width) ||
+    raw.width <= 0 ||
+    typeof raw.height !== 'number' ||
+    !Number.isFinite(raw.height) ||
+    raw.height <= 0
+  ) {
+    providerFailure()
+  }
+  return { width: raw.width, height: raw.height }
+}
+
+function normalizeAxNode(value: unknown, depth: number): AxNode {
+  if (depth > 256 || !isObject(value)) providerFailure()
+  const raw = value as Record<string, unknown>
+  if (typeof raw.id !== 'string' || typeof raw.role !== 'string' || typeof raw.name !== 'string') {
+    providerFailure()
+  }
+  if (raw.children !== undefined && !Array.isArray(raw.children)) providerFailure()
+  const children =
+    raw.children === undefined ? undefined : raw.children.map((child) => normalizeAxNode(child, depth + 1))
+  return {
+    id: raw.id,
+    role: raw.role,
+    name: raw.name,
+    ...(children === undefined ? {} : { children }),
+  }
+}
+
+function normalizeSnapshot(value: unknown): AxSnapshot {
+  if (!isObject(value)) providerFailure()
+  const raw = value as Record<string, unknown>
+  if (!Array.isArray(raw.nodes)) providerFailure()
+  if (raw.hasUnreadableElements !== undefined && typeof raw.hasUnreadableElements !== 'boolean') providerFailure()
+  if (raw.truncated !== undefined && typeof raw.truncated !== 'boolean') providerFailure()
+  return {
+    nodes: raw.nodes.map((node) => normalizeAxNode(node, 0)),
+    ...(raw.hasUnreadableElements === undefined ? {} : { hasUnreadableElements: raw.hasUnreadableElements }),
+    ...(raw.truncated === undefined ? {} : { truncated: raw.truncated }),
+  }
+}
+
+function normalizeScreenshot(value: unknown): CuaScreenshot {
+  if (!isObject(value)) providerFailure()
+  const raw = value as Record<string, unknown>
+  if (typeof raw.attachment !== 'string' || raw.attachment.length === 0) providerFailure()
+  if (
+    typeof raw.width !== 'number' ||
+    !Number.isFinite(raw.width) ||
+    raw.width <= 0 ||
+    typeof raw.height !== 'number' ||
+    !Number.isFinite(raw.height) ||
+    raw.height <= 0
+  ) {
+    providerFailure()
+  }
+  return { attachment: raw.attachment, width: raw.width, height: raw.height }
+}
+
+function normalizeActionResult(value: unknown): ActionResult {
+  if (!isObject(value)) providerFailure()
+  const raw = value as Record<string, unknown>
+  if (typeof raw.dispatched !== 'boolean') providerFailure()
+  const result: {
+    dispatched: boolean
+    foregroundChanged?: boolean | null
+    windowId?: string
+    hoverRoute?: string
+    systemPointerMoved?: boolean
+  } = { dispatched: raw.dispatched }
+  if (raw.foregroundChanged !== undefined) {
+    if (raw.foregroundChanged !== null && typeof raw.foregroundChanged !== 'boolean') providerFailure()
+    result.foregroundChanged = raw.foregroundChanged
+  }
+  if (raw.windowId !== undefined) {
+    if (typeof raw.windowId !== 'string') providerFailure()
+    result.windowId = raw.windowId
+  }
+  if (raw.hoverRoute !== undefined) {
+    if (typeof raw.hoverRoute !== 'string') providerFailure()
+    result.hoverRoute = raw.hoverRoute
+  }
+  if (raw.systemPointerMoved !== undefined) {
+    if (typeof raw.systemPointerMoved !== 'boolean') providerFailure()
+    result.systemPointerMoved = raw.systemPointerMoved
+  }
+  return result
+}
+
+function validConsentAnswer(value: unknown): ConsentAnswer | undefined {
+  if (!isObject(value)) return undefined
+  const raw = value as Record<string, unknown>
+  const keys = Object.keys(raw)
+  if (raw.decision === 'dismissed') {
+    return keys.length === 1 ? { decision: 'dismissed' } : undefined
+  }
+  if (raw.decision === 'allow' || raw.decision === 'deny') {
+    if (keys.length !== 2 || typeof raw.remember !== 'boolean') return undefined
+    return { decision: raw.decision, remember: raw.remember }
+  }
+  return undefined
+}
+
+function copySelector(selector: ApplicationSelector): ApplicationSelector {
+  const attributes = selector.attributes
+  if (attributes === undefined) return { id: selector.id, name: selector.name }
+  return {
+    id: selector.id,
+    name: selector.name,
+    attributes: {
+      ...(attributes.aumid === undefined ? {} : { aumid: [...attributes.aumid] }),
+      ...(attributes.executable === undefined ? {} : { executable: [...attributes.executable] }),
+    },
+  }
+}
+
+function copyScope(scope: ConsentScope): ConsentScope {
+  return {
+    conversationId: scope.conversationId,
+    ...(scope.rootConversationId === undefined ? {} : { rootConversationId: scope.rootConversationId }),
+    ...(scope.delegated === undefined ? {} : { delegated: scope.delegated }),
+  }
+}
+
+function parseHostScope(value: unknown): { sessionId: string; scope: ConsentScope } {
+  try {
+    if (!isObject(value)) throw new TypeError('scope')
+    const raw = value as Record<string, unknown>
+    if (typeof raw.sessionId !== 'string' || raw.sessionId.length === 0) throw new TypeError('sessionId')
+    const scope = copyConsentScope({
+      conversationId: raw.conversationId,
+      ...(raw.rootConversationId === undefined ? {} : { rootConversationId: raw.rootConversationId }),
+      ...(raw.delegated === undefined ? {} : { delegated: raw.delegated }),
+    })
+    return { sessionId: raw.sessionId, scope }
+  } catch {
+    throw new ComputerUseHostError('INVALID_ARGUMENT')
+  }
+}
+
+function axOptions(input: AccessibilityTreeInput): AxReadOptions {
+  const options: { maxElements?: number; maxDepth?: number; showDiff?: boolean } = {}
+  if (input.maxElements !== undefined) options.maxElements = input.maxElements
+  if (input.maxDepth !== undefined) options.maxDepth = input.maxDepth
+  if (input.showDiff !== undefined) options.showDiff = input.showDiff
+  return options
+}
+
+function signalAborted(signal: AbortSignal | undefined): boolean {
+  if (signal === undefined) return false
+  try {
+    return signal.aborted === true
+  } catch {
+    return true
+  }
+}
+
+interface SessionRecord {
+  readonly session: ComputerUseSession
+  readonly close: () => Promise<void>
+}
+
+type TokenEntry =
+  | { readonly kind: 'app'; readonly app: CuaApp }
+  | {
+      readonly kind: 'window'
+      readonly appToken: string
+      readonly rawWindowId: string
+      readonly rawKey: string
+      readonly window: CuaWindow
+    }
+
+interface QueueJob {
+  state: 'queued' | 'active' | 'done'
+  readonly operation: () => Promise<unknown>
+  readonly resolve: (value: unknown) => void
+  readonly reject: (error: unknown) => void
+  cleanup?: (() => void) | undefined
+  settled?: Promise<void>
+}
+
+export function createComputerUseHost(options?: ComputerUseHostOptions): ComputerUseHost {
+  if (options !== undefined && !isObject(options)) {
+    throw new TypeError('Computer-use host options must be an object.')
+  }
+  const source = options ?? {}
+  const maxClickHoldRaw = safeGet(source, 'maxClickHoldMs')
+  if (
+    maxClickHoldRaw !== undefined &&
+    (typeof maxClickHoldRaw !== 'number' || !Number.isSafeInteger(maxClickHoldRaw) || maxClickHoldRaw < 0)
+  ) {
+    throw new TypeError('maxClickHoldMs must be a non-negative safe integer.')
+  }
+  const maxClickHoldMs = maxClickHoldRaw === undefined ? 5000 : maxClickHoldRaw
+  const allowSystemRaw = safeGet(source, 'allowSystemInput')
+  if (allowSystemRaw !== undefined && typeof allowSystemRaw !== 'boolean') {
+    throw new TypeError('allowSystemInput must be a boolean.')
+  }
+  const allowSystemInput = allowSystemRaw === true
+
+  const nativeValue = safeGet(source, 'native')
+  const native: ComputerUseNativePort | undefined = isNativePort(nativeValue) ? nativeValue : undefined
+  const providerAvailable = native !== undefined
+  const disposeValue = native === undefined ? undefined : safeGet(native, 'dispose')
+  const nativeDispose =
+    typeof disposeValue === 'function' ? (disposeValue as (this: unknown) => unknown) : undefined
+
+  const presenterValue = safeGet(source, 'presenter')
+  const presenterObject = isObject(presenterValue) ? presenterValue : undefined
+  const appPresenterValue = presenterObject === undefined ? undefined : safeGet(presenterObject, 'requestApplicationAccess')
+  const appPresenter =
+    typeof appPresenterValue === 'function'
+      ? (appPresenterValue as (this: unknown, input: unknown) => Promise<unknown>)
+      : undefined
+  const systemPresenterValue =
+    presenterObject === undefined ? undefined : safeGet(presenterObject, 'requestSystemInput')
+  const systemPresenter =
+    typeof systemPresenterValue === 'function'
+      ? (systemPresenterValue as (this: unknown, input: unknown) => Promise<unknown>)
+      : undefined
+  const presenterAvailable = appPresenter !== undefined
+
+  const storeValue = safeGet(source, 'consentStore')
+  let store: ConsentStore
+  if (storeValue === undefined) store = new ConsentStore()
+  else if (isConsentStore(storeValue)) store = storeValue
+  else throw new TypeError('consentStore must be a ConsentStore.')
+
+  const gateValue = safeGet(source, 'inputGate')
+  const gateObject = isObject(gateValue) ? gateValue : undefined
+  const gateFunctionValue = gateObject === undefined ? undefined : safeGet(gateObject, 'beforeInput')
+  const gateFunction =
+    typeof gateFunctionValue === 'function'
+      ? (gateFunctionValue as (this: unknown, request: unknown) => unknown)
+      : undefined
+
+  const consent: CuaConsent = {
+    authorize(selector, scope): Authorization {
+      let result: Authorization
+      try {
+        result = store.authorize(selector, scope)
+      } catch {
+        return { decision: 'unavailable' }
+      }
+      if (!result || typeof result !== 'object') return { decision: 'unavailable' }
+      if (result.decision === 'ask') {
+        return appPresenter === undefined ? { decision: 'unavailable' } : result
+      }
+      if (result.decision === 'allow' || result.decision === 'deny' || result.decision === 'unavailable') {
+        return result
+      }
+      return { decision: 'unavailable' }
+    },
+    async ask(selector, scope): Promise<ConsentAnswer> {
+      if (appPresenter === undefined || presenterObject === undefined) {
+        return { decision: 'deny', remember: false }
+      }
+      let raw: unknown
+      try {
+        raw = await appPresenter.call(presenterObject, {
+          selector: copySelector(selector),
+          scope: copyScope(scope),
+        })
+      } catch {
+        raw = undefined
+      }
+      return validConsentAnswer(raw) ?? { decision: 'deny', remember: false }
+    },
+    record(selector, scope, answer): void {
+      const valid = validConsentAnswer(answer)
+      if (valid === undefined || valid.decision === 'dismissed') return
+      try {
+        store.decide(selector, scope, valid.decision, valid.remember)
+      } catch {
+        // Fail closed: an unrecorded answer can only cause another prompt later.
+      }
+    },
+  }
+
+  const beforeInput = async (request: {
+    readonly method: CuaMethod
+    readonly useSystemInput: boolean
+  }): Promise<InputGateResult> => {
+    const effectiveUseSystemInput =
+      request.useSystemInput === true || ALWAYS_SYSTEM_INPUT_METHODS.has(request.method)
+    if (gateFunction === undefined || gateObject === undefined) return 'INPUT_GAP_TIMEOUT'
+    let raw: unknown
+    try {
+      raw = await gateFunction.call(gateObject, {
+        method: request.method,
+        useSystemInput: effectiveUseSystemInput,
+      })
+    } catch {
+      return 'INPUT_GAP_TIMEOUT'
+    }
+    if (
+      raw === 'proceed' ||
+      raw === 'USER_ACTIVE' ||
+      raw === 'INPUT_GAP_TIMEOUT' ||
+      raw === 'DESKTOP_QUEUE_TIMEOUT'
+    ) {
+      return raw
+    }
+    return 'INPUT_GAP_TIMEOUT'
+  }
+
+  let hostState: 'open' | 'disposing' | 'disposed' = 'open'
+  let disposePromise: Promise<void> | undefined
+  const records = new Map<string, SessionRecord>()
+  const openingIds = new Set<string>()
+  const pendingOpens = new Set<Promise<unknown>>()
+
+  async function readNormalizedCapabilities(): Promise<CuaCapabilities> {
+    if (native === undefined) throw new ComputerUseHostError('PROVIDER_UNAVAILABLE')
+    let raw: unknown
+    try {
+      raw = await native.getCapabilities()
+    } catch {
+      throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+    }
+    try {
+      return normalizeCapabilities(raw)
+    } catch {
+      throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+    }
+  }
+
+  async function getCapabilities(): Promise<ComputerUseCapabilitiesReport> {
+    if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
+    if (!providerAvailable) return { available: false, reason: 'PROVIDER_UNAVAILABLE' }
+    const capabilities = await readNormalizedCapabilities()
+    return { available: true, ...capabilities }
+  }
+
+  function createSessionRecord(sessionId: string, scope: ConsentScope): SessionRecord {
+    if (native === undefined) throw new ComputerUseHostError('PROVIDER_UNAVAILABLE')
+    const rawNative = native
+    const scopedConsent: ConsentScope = copyScope(scope)
+    const tokens = new Map<string, TokenEntry>()
+    const rawWindowTokens = new Map<string, string>()
+    let sessionClosed = false
+    let closePromise: Promise<void> | undefined
+    let systemInputAnswer: SystemInputAnswer | undefined
+    const queue: QueueJob[] = []
+    let active: QueueJob | undefined
+    let scheduled = false
+
+    async function readProvider<T>(call: () => Promise<unknown>, normalize: (value: unknown) => T): Promise<T> {
+      let raw: unknown
+      try {
+        raw = await call()
+      } catch {
+        throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+      }
+      try {
+        return normalize(raw)
+      } catch {
+        throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+      }
+    }
+
+    async function requestSystemApproval(): Promise<SystemInputAnswer> {
+      if (systemInputAnswer !== undefined) return systemInputAnswer
+      let normalized: SystemInputAnswer = 'denied'
+      if (systemPresenter !== undefined && presenterObject !== undefined) {
+        let raw: unknown
+        try {
+          raw = await systemPresenter.call(presenterObject, { scope: copyScope(scopedConsent) })
+        } catch {
+          raw = undefined
+        }
+        if (raw === 'granted' || raw === 'denied' || raw === 'dismissed') normalized = raw
+      }
+      systemInputAnswer = normalized
+      return normalized
+    }
+
+    const wrappedNative: NativeCuaPort = {
+      getCapabilities: () => readProvider(() => rawNative.getCapabilities(), normalizeCapabilities),
+      listApps: () => readProvider(() => rawNative.listApps(), normalizeAppList),
+      findApps: (query) => readProvider(() => rawNative.findApps(query), normalizeAppList),
+      resolveApp: (selector) =>
+        readProvider(() => rawNative.resolveApp(selector), normalizeApplicationSelector),
+      selectApp: (appId) =>
+        readProvider(
+          () => rawNative.selectApp(appId),
+          (value) => {
+            if (typeof value !== 'string' || value.length === 0) providerFailure()
+            return value
+          },
+        ),
+      launchApp: (appId) => readProvider(() => rawNative.launchApp(appId), normalizeActionResult),
+      activate: (appHandle, windowId) =>
+        readProvider(
+          () => rawNative.activate(appHandle, windowId),
+          normalizeActionResult,
+        ),
+      show: (appHandle, windowId) =>
+        readProvider(
+          () => rawNative.show(appHandle, windowId),
+          normalizeActionResult,
+        ),
+      listWindows: (appHandle) =>
+        readProvider(() => rawNative.listWindows(appHandle), normalizeWindowList),
+      windowSize: (appHandle, windowId) =>
+        readProvider(() => rawNative.windowSize(appHandle, windowId), normalizeWindowSize),
+      readAccessibility: (appHandle, windowId, readOptions) =>
+        readProvider(
+          () => rawNative.readAccessibility(appHandle, windowId, readOptions),
+          normalizeSnapshot,
+        ),
+      screenshot: (appHandle, windowId) =>
+        readProvider(() => rawNative.screenshot(appHandle, windowId), normalizeScreenshot),
+      async dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
+        if (ALWAYS_SYSTEM_INPUT_METHODS.has(call.method)) {
+          if (allowSystemInput !== true) throw new ComputerUseHostError('SYSTEM_INPUT_DISABLED')
+          if (scopedConsent.delegated === true) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+          if (systemInputAnswer !== 'granted') throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+        }
+        let rawResult: unknown
+        try {
+          rawResult = await rawNative.dispatch(appHandle, windowId, call)
+        } catch {
+          throw new ComputerUseHostError('TOOL_EXECUTION_OUTCOME_UNKNOWN')
+        }
+        try {
+          return normalizeActionResult(rawResult)
+        } catch {
+          // The raw dispatch was entered: malformed evidence cannot be treated as a pre-dispatch refusal.
+          throw new ComputerUseHostError('TOOL_EXECUTION_OUTCOME_UNKNOWN')
+        }
+      },
+    }
+
+    const cua: Cua = createCua({
+      native: wrappedNative,
+      consent,
+      session: scopedConsent,
+      policy: {
+        blockSystemInput: allowSystemInput !== true,
+        maxClickHoldMs,
+      },
+      beforeInput,
+      requestSystemInput: requestSystemApproval,
+    })
+
+    function dropToken(token: string): void {
+      const entry = tokens.get(token)
+      if (entry === undefined) return
+      tokens.delete(token)
+      if (entry.kind === 'window') {
+        if (rawWindowTokens.get(entry.rawKey) === token) rawWindowTokens.delete(entry.rawKey)
+        return
+      }
+      for (const [key, other] of [...tokens]) {
+        if (other.kind === 'window' && other.appToken === token) {
+          tokens.delete(key)
+          if (rawWindowTokens.get(other.rawKey) === key) rawWindowTokens.delete(other.rawKey)
+        }
+      }
+    }
+
+    function issueToken(prefix: 'app' | 'win', entry: TokenEntry): string {
+      if (tokens.size >= MAX_SESSION_TOKENS) {
+        let victim: string | undefined
+        for (const [key, candidate] of tokens) {
+          if (candidate.kind === 'window') {
+            victim = key
+            break
+          }
+        }
+        if (victim === undefined) victim = tokens.keys().next().value
+        if (victim !== undefined) dropToken(victim)
+      }
+      let token = prefix + '_' + randomUUID()
+      while (tokens.has(token)) token = prefix + '_' + randomUUID()
+      tokens.set(token, entry)
+      return token
+    }
+
+    function requireApp(appHandle: string): Extract<TokenEntry, { kind: 'app' }> {
+      const entry = tokens.get(appHandle)
+      if (entry === undefined || entry.kind !== 'app') {
+        throw new ComputerUseHostError('CUA_INVALID_HANDLE')
+      }
+      return entry
+    }
+
+    function requireWindow(appHandle: string, windowId: string): Extract<TokenEntry, { kind: 'window' }> {
+      const entry = tokens.get(windowId)
+      if (entry === undefined || entry.kind !== 'window' || entry.appToken !== appHandle) {
+        throw new ComputerUseHostError('CUA_INVALID_HANDLE')
+      }
+      return entry
+    }
+
+    async function requireUnlocked(): Promise<CuaCapabilities> {
+      if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
+      if (sessionClosed) throw new ComputerUseHostError('CUA_SESSION_CLOSED')
+      const capabilities = await readNormalizedCapabilities()
+      if (capabilities.sessionLocked !== false) throw new ComputerUseHostError('SESSION_LOCKED')
+      return capabilities
+    }
+
+    async function ensureImplicitSystemInput(
+      method: 'typeText' | 'scroll',
+      capabilities: CuaCapabilities,
+    ): Promise<void> {
+      if (!capabilities.methods.includes(method)) throw new ComputerUseHostError('UNSUPPORTED_METHOD')
+      if (KEYBOARD_METHODS.includes(method) && capabilities.keyboard.length === 0) {
+        throw new ComputerUseHostError('KEYBOARD_UNSUPPORTED')
+      }
+      if (allowSystemInput !== true) throw new ComputerUseHostError('SYSTEM_INPUT_DISABLED')
+      if (!capabilities.systemInput) throw new ComputerUseHostError('SYSTEM_INPUT_UNAVAILABLE')
+      if (scopedConsent.delegated === true) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+      const answer = await requestSystemApproval()
+      if (answer !== 'granted') throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+    }
+
+    function pump(): void {
+      if (sessionClosed || active !== undefined || scheduled || queue.length === 0) return
+      scheduled = true
+      queueMicrotask(() => {
+        scheduled = false
+        if (sessionClosed || active !== undefined) return
+        while (queue.length > 0 && queue[0]!.state !== 'queued') queue.shift()
+        const job = queue.shift()
+        if (job === undefined) return
+        job.state = 'active'
+        job.cleanup?.()
+        job.cleanup = undefined
+        active = job
+        let settle!: () => void
+        job.settled = new Promise<void>((resolve) => {
+          settle = resolve
+        })
+        void (async () => {
+          try {
+            const value = await job.operation()
+            job.resolve(value)
+          } catch (error) {
+            job.reject(error instanceof ComputerUseHostError ? error : sanitizeUnknown(error))
+          } finally {
+            job.state = 'done'
+            active = undefined
+            settle()
+            pump()
+          }
+        })()
+      })
+    }
+
+    function sanitizeUnknown(error: unknown): ComputerUseHostError {
+      // Deferred import cycle avoidance: errors.ts owns the mapping.
+      return mapError(error)
+    }
+
+    function enqueue<T>(operation: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+      return new Promise<T>((resolvePromise, rejectPromise) => {
+        if (hostState !== 'open') {
+          rejectPromise(new ComputerUseHostError('CUA_HOST_DISPOSED'))
+          return
+        }
+        if (sessionClosed) {
+          rejectPromise(new ComputerUseHostError('CUA_SESSION_CLOSED'))
+          return
+        }
+        if (signalAborted(signal)) {
+          rejectPromise(new ComputerUseHostError('CUA_CANCELLED'))
+          return
+        }
+        const job: QueueJob = {
+          state: 'queued',
+          operation: operation as () => Promise<unknown>,
+          resolve: resolvePromise as (value: unknown) => void,
+          reject: rejectPromise,
+        }
+        if (signal !== undefined) {
+          try {
+            const onAbort = (): void => {
+              if (job.state !== 'queued') return
+              job.state = 'done'
+              const index = queue.indexOf(job)
+              if (index >= 0) queue.splice(index, 1)
+              job.cleanup?.()
+              job.cleanup = undefined
+              rejectPromise(new ComputerUseHostError('CUA_CANCELLED'))
+            }
+            signal.addEventListener('abort', onAbort, { once: true })
+            job.cleanup = () => {
+              try {
+                signal.removeEventListener('abort', onAbort)
+              } catch {
+                // Ignore cleanup failures from embedder-provided signal objects.
+              }
+            }
+          } catch {
+            rejectPromise(new ComputerUseHostError('CUA_CANCELLED'))
+            return
+          }
+        }
+        queue.push(job)
+        pump()
+      })
+    }
+
+    function close(): Promise<void> {
+      if (closePromise !== undefined) return closePromise
+      sessionClosed = true
+      const dropped = queue.splice(0)
+      for (const job of dropped) {
+        if (job.state !== 'queued') continue
+        job.state = 'done'
+        job.cleanup?.()
+        job.cleanup = undefined
+        job.reject(new ComputerUseHostError('CUA_CANCELLED'))
+      }
+      closePromise = (async () => {
+        if (active !== undefined) await active.settled
+        tokens.clear()
+        rawWindowTokens.clear()
+        if (scopedConsent.delegated !== true) {
+          try {
+            store.closeConversation(scopedConsent.conversationId)
+          } catch {
+            // Closing still succeeds if the injected store throws.
+          }
+        }
+        if (records.get(sessionId)?.close === close) records.delete(sessionId)
+      })()
+      return closePromise
+    }
+
+    const session: ComputerUseSession = {
+      sessionId,
+      get closed() {
+        return sessionClosed || hostState !== 'open'
+      },
+
+      getCapabilities(signal?: AbortSignal) {
+        return enqueue(async () => {
+          if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
+          if (sessionClosed) throw new ComputerUseHostError('CUA_SESSION_CLOSED')
+          return getCapabilities()
+        }, signal)
+      },
+
+      listApps(signal?: AbortSignal) {
+        return enqueue(async () => {
+          await requireUnlocked()
+          return cua.listApps()
+        }, signal)
+      },
+
+      async findApps(query: string | null, signal?: AbortSignal) {
+        const normalized = validateFindAppsQuery(query)
+        return enqueue(async () => {
+          await requireUnlocked()
+          return cua.findApps(normalized)
+        }, signal)
+      },
+
+      async getApp(selector: string, signal?: AbortSignal) {
+        const normalized = validateGetAppSelector(selector)
+        return enqueue(async (): Promise<HostApp> => {
+          await requireUnlocked()
+          const app = await cua.getApp(normalized)
+          const appHandle = issueToken('app', { kind: 'app', app })
+          return { appHandle, appId: app.appId, name: app.name }
+        }, signal)
+      },
+
+      async listWindows(appHandle: string, signal?: AbortSignal) {
+        if (typeof appHandle !== 'string' || appHandle.length === 0) {
+          throw new ComputerUseHostError('INVALID_ARGUMENT')
+        }
+        return enqueue(async (): Promise<HostWindowInfo[]> => {
+          const appEntry = requireApp(appHandle)
+          await requireUnlocked()
+          const windows = await appEntry.app.getWindows()
+          const result: HostWindowInfo[] = []
+          for (const info of windows) {
+            const rawKey = appHandle + '\u0000' + info.windowId
+            let windowToken = rawWindowTokens.get(rawKey)
+            let existing = windowToken === undefined ? undefined : tokens.get(windowToken)
+            if (existing === undefined || existing.kind !== 'window') {
+              const window = appEntry.app.getWindow(info.windowId)
+              const entry: TokenEntry = {
+                kind: 'window',
+                appToken: appHandle,
+                rawWindowId: info.windowId,
+                rawKey,
+                window,
+              }
+              windowToken = issueToken('win', entry)
+              rawWindowTokens.set(rawKey, windowToken)
+              existing = entry
+            }
+            if (windowToken === undefined) throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+            result.push({
+              windowId: windowToken,
+              ...(info.title === undefined ? {} : { title: info.title }),
+            })
+          }
+          return result
+        }, signal)
+      },
+
+      async getAccessibilityTree(input: AccessibilityTreeInput, signal?: AbortSignal) {
+        const normalized = validateAccessibilityTreeInput(input)
+        return enqueue(async () => {
+          const appEntry = requireApp(normalized.appHandle)
+          let windowEntry: Extract<TokenEntry, { kind: 'window' }> | undefined
+          if (normalized.windowId !== undefined) {
+            windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          }
+          await requireUnlocked()
+          const options = axOptions(normalized)
+          if (windowEntry !== undefined) {
+            return windowEntry.window.getAccessibilityTree(options)
+          }
+          return appEntry.app.getAccessibilityTree(options)
+        }, signal)
+      },
+
+      async getScreenshot(input: { appHandle: string; windowId: string }, signal?: AbortSignal) {
+        const normalized = validateWindowReference(input)
+        return enqueue(async () => {
+          const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          await requireUnlocked()
+          const shot = await windowEntry.window.getScreenshot()
+          return { attachment: shot.attachment, width: shot.width, height: shot.height }
+        }, signal)
+      },
+
+      async click(input: ClickInput, signal?: AbortSignal) {
+        const normalized = validateClickInput(input)
+        return enqueue(async () => {
+          const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          await requireUnlocked()
+          const options: ClickOptions = {
+            ...(normalized.button === undefined ? {} : { button: normalized.button }),
+            ...(normalized.count === undefined ? {} : { count: normalized.count }),
+            ...(normalized.modifiers === undefined ? {} : { modifiers: normalized.modifiers }),
+            ...(normalized.holdMs === undefined ? {} : { holdMs: normalized.holdMs }),
+            ...(normalized.useSystemInput === undefined ? {} : { useSystemInput: normalized.useSystemInput }),
+          }
+          return windowEntry.window.click(normalized.target, options)
+        }, signal)
+      },
+
+      async typeText(input: TypeTextInput, signal?: AbortSignal) {
+        const normalized = validateTypeTextInput(input)
+        return enqueue(async () => {
+          const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          const capabilities = await requireUnlocked()
+          await ensureImplicitSystemInput('typeText', capabilities)
+          return windowEntry.window.typeText(normalized.text)
+        }, signal)
+      },
+
+      async pressKey(input: PressKeyInput, signal?: AbortSignal) {
+        const normalized = validatePressKeyInput(input)
+        return enqueue(async () => {
+          const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          await requireUnlocked()
+          const options: InputOptions | undefined =
+            normalized.useSystemInput === undefined ? undefined : { useSystemInput: normalized.useSystemInput }
+          return windowEntry.window.pressKey(
+            normalized.key,
+            normalized.modifiers === undefined ? undefined : [...normalized.modifiers],
+            options,
+          )
+        }, signal)
+      },
+
+      async scroll(input: ScrollInput, signal?: AbortSignal) {
+        const normalized = validateScrollInput(input)
+        return enqueue(async () => {
+          const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
+          const capabilities = await requireUnlocked()
+          await ensureImplicitSystemInput('scroll', capabilities)
+          return windowEntry.window.scroll(normalized.target, normalized.delta)
+        }, signal)
+      },
+
+      close(): Promise<void> {
+        return close()
+      },
+    }
+
+    return { session, close }
+  }
+
+  async function openSession(scopeInput: HostSessionScope): Promise<ComputerUseSession> {
+    if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
+    if (!providerAvailable) throw new ComputerUseHostError('PROVIDER_UNAVAILABLE')
+    const parsed = parseHostScope(scopeInput)
+    if (records.has(parsed.sessionId) || openingIds.has(parsed.sessionId)) {
+      throw new ComputerUseHostError('CUA_SESSION_ALREADY_OPEN')
+    }
+    openingIds.add(parsed.sessionId)
+    const pending = (async (): Promise<ComputerUseSession> => {
+      try {
+        const capabilities = await readNormalizedCapabilities()
+        if (capabilities.sessionLocked !== false) throw new ComputerUseHostError('SESSION_LOCKED')
+        if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
+        const record = createSessionRecord(parsed.sessionId, parsed.scope)
+        records.set(parsed.sessionId, record)
+        return record.session
+      } finally {
+        openingIds.delete(parsed.sessionId)
+      }
+    })()
+    pendingOpens.add(pending)
+    try {
+      return await pending
+    } finally {
+      pendingOpens.delete(pending)
+    }
+  }
+
+  async function closeSession(sessionId: string): Promise<void> {
+    if (typeof sessionId !== 'string') return
+    const record = records.get(sessionId)
+    if (record === undefined) return
+    await record.close()
+  }
+
+  function dispose(): Promise<void> {
+    if (disposePromise !== undefined) return disposePromise
+    hostState = 'disposing'
+    disposePromise = (async () => {
+      await Promise.allSettled([...records.values()].map((record) => record.close()))
+      const opens = [...pendingOpens]
+      if (opens.length > 0) await Promise.allSettled(opens)
+      if (records.size > 0) {
+        await Promise.allSettled([...records.values()].map((record) => record.close()))
+      }
+      hostState = 'disposed'
+      if (nativeDispose !== undefined) {
+        try {
+          await nativeDispose.call(native)
+        } catch {
+          throw new ComputerUseHostError('CUA_DISPOSE_FAILED')
+        }
+      }
+    })().catch((error: unknown) => {
+      throw error instanceof ComputerUseHostError ? error : new ComputerUseHostError('CUA_DISPOSE_FAILED')
+    })
+    return disposePromise
+  }
+
+  const host: ComputerUseHost = {
+    get providerAvailable() {
+      return providerAvailable
+    },
+    get presenterAvailable() {
+      return presenterAvailable
+    },
+    consentStore: store,
+    consent,
+    getCapabilities,
+    openSession,
+    closeSession,
+    dispose,
+  }
+  hostBrands.set(host, { providerAvailable, presenterAvailable })
+  return host
+}

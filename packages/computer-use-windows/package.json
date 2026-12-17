@@ -1,0 +1,38 @@
+{
+  "name": "@ih-neo/computer-use-windows",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Experimental read-only Windows native computer-use provider: bounded PowerShell worker for application and window discovery, window-scoped accessibility snapshots and PNG screenshots. No input, launch or activation.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node scripts/copy-worker.mjs",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "dependencies": {
+    "@ih-neo/computer-use": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}
