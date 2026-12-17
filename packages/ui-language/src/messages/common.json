@@ -396,5 +396,16 @@
   "複製差異": ["复制差异","Copy diff"],
   "差異已截斷": ["差异已截断","Diff truncated"],
   "複製指令": ["复制命令","Copy command"],
-  "沒有輸出": ["没有输出","No output"]
+  "沒有輸出": ["没有输出","No output"],
+  "複製摘要（非完整指令）": ["复制摘要（非完整命令）","Copy summary (not the full command)"],
+  "沒有可複製的指令": ["没有可复制的命令","No command to copy"],
+  "僅顯示指令摘要，非完整指令": ["仅显示命令摘要，非完整命令","Showing a command summary, not the full command"],
+  "完整指令不在這筆預覽中": ["完整命令不在此预览中","The full command isn’t in this preview"],
+  "僅顯示摘要（可能只有第一行且已截斷），非完整指令。": ["仅显示摘要（可能只有第一行且已截断），非完整命令。","Showing a summary only (possibly just the first line and truncated), not the full command."],
+  "完整指令不在這筆紀錄的預覽中。": ["完整命令不在此记录的预览中。","The full command isn’t in this record’s preview."],
+  "當時尚未收到輸出": ["当时尚未收到输出","No output had been received at that time"],
+  "收到結果當時已轉入背景；這裡只保留當時的部分輸出，最新狀態不會在此更新": ["收到结果时已转入后台；这里只保留当时的部分输出，最新状态不会在此更新","It had moved to the background when this result was recorded; only the partial output captured then is shown, and the latest status isn’t updated here"],
+  "收到結果當時已轉入背景；當時尚未收到輸出，最新狀態不會在此更新": ["收到结果时已转入后台；当时尚未收到输出，最新状态不会在此更新","It had moved to the background when this result was recorded; no output had been received then, and the latest status isn’t updated here"],
+  "僅顯示摘要，非完整指令": ["仅显示摘要，非完整命令","Showing a summary, not the full command"],
+  "已省略部分內容，展開查看": ["已省略部分内容，展开查看","Some content was shortened; expand to view"]
 }

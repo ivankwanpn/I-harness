@@ -62,3 +62,41 @@ it('reports an unknown outcome and a null exit code from the recorded status', (
     status: 'outcome-unknown',
   })
 })
+
+it('keeps the background job id and running status of a promoted command', () => {
+  const jobId = 'a'.repeat(32)
+  const output = JSON.stringify({
+    status: 'running',
+    jobId,
+    timeoutMs: 120000,
+    exitCode: null,
+    stdout: 'partial\n',
+    stderr: '',
+    truncated: false,
+    note: 'Command is still running as a background job.',
+  })
+  expect(shellResult(output)).toEqual({
+    exitCode: null,
+    stdout: 'partial\n',
+    stderr: '',
+    truncated: false,
+    status: 'running',
+    jobId,
+  })
+})
+
+it('recovers the job id and running status from a cut preview', () => {
+  const jobId = 'b'.repeat(32)
+  const full = JSON.stringify({
+    status: 'running',
+    jobId,
+    exitCode: null,
+    stdout: 'x'.repeat(5000),
+    stderr: '',
+    truncated: false,
+  })
+  const result = shellResult(full.slice(0, 4096) + '…')
+  expect(result).toMatchObject({ status: 'running', jobId, exitCode: null, truncated: false })
+  expect(result.stdout.length).toBeGreaterThan(3000)
+  expect(result.stdout.endsWith('…')).toBe(false)
+})

@@ -275,5 +275,6 @@
   "允許直接修改工作區檔案嗎？": ["允许直接修改工作区文件吗？", "Allow editing a file in the workspace?"],
   "這次操作會直接寫入工作區。既有檔案的內容如有變動，修改將會停止。": ["这次操作会直接写入工作区。如果已有文件的内容发生变化，修改将会停止。", "This writes directly to the workspace. If the file has changed since it was read, the edit will stop."],
   "寫入前詢問": ["写入前询问", "Ask before writing"],
-  "核准後直接寫入工作區": ["批准后直接写入工作区", "Write directly to the workspace after approval"]
+  "核准後直接寫入工作區": ["批准后直接写入工作区", "Write directly to the workspace after approval"],
+  "已轉入背景": ["已转入后台", "Moved to background"]
 }

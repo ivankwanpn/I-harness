@@ -3,6 +3,7 @@ import { failureExplanation } from './failure-message.mjs'
 import { asidesAfter, steerLabels, steeringAfter, verificationPhase } from './records.mjs'
 import { choiceOf } from './model-choice.mjs'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
+import { shellResult } from './shell-result.mjs'
 export const phaseText = {
   requesting: '等待模型回應',
   receiving: '模型已開始回應',
@@ -571,6 +572,14 @@ export function timelineRows(records, steering = [], historical = false, pending
           }
         row.groupScope = id
       }
+      // A foreground command promoted to a background job (or started with
+      // run_in_background) returns a running result without an error code. It is
+      // an active background job, not a completed call.
+      const backgroundRunning =
+        !f.errorCode &&
+        row.name === 'run_local_command' &&
+        typeof f.outputPreview === 'string' &&
+        shellResult(f.outputPreview)?.status === 'running'
       Object.assign(row, {
         resultReceived: true,
         ...(f.errorCode && { errorCode: f.errorCode }),
@@ -579,7 +588,13 @@ export function timelineRows(records, steering = [], historical = false, pending
         ...(fileChange && { change: fileChange }),
         ...(durationMs !== undefined && { durationMs }),
         output: f.errorCode ? f.errorCode + ' · ' + f.outputPreview : f.outputPreview,
-        ...(waitState ? { waitState } : f.errorCode ? { isError: true } : {}),
+        ...(waitState
+          ? { waitState }
+          : f.errorCode
+            ? { isError: true }
+            : backgroundRunning
+              ? { waitState: 'running' }
+              : {}),
       })
       steps.set(f.inputId, revision)
     }

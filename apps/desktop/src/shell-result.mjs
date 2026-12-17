@@ -65,12 +65,17 @@ function recover(text) {
     const value = readString(text, statusAt)
     if (value !== undefined) result.status = value
   }
+  const jobIdAt = fieldAt(text, 'jobId')
+  if (jobIdAt !== undefined) {
+    const value = readString(text, jobIdAt)
+    if (value !== undefined) result.jobId = value
+  }
   return result
 }
 
 /**
  * @param {unknown} output recorded tool output text
- * @returns {{ exitCode?: number | null, stdout: string, stderr: string, truncated: boolean, status?: string, errorCode?: string } | undefined}
+ * @returns {{ exitCode?: number | null, stdout: string, stderr: string, truncated: boolean, status?: string, jobId?: string, errorCode?: string } | undefined}
  */
 export function shellResult(output) {
   if (typeof output !== 'string') return undefined
@@ -92,6 +97,7 @@ export function shellResult(output) {
   const exitCode = typeof parsed.exitCode === 'number' ? parsed.exitCode : parsed.exitCode === null ? null : undefined
   const stdout = typeof parsed.stdout === 'string' ? parsed.stdout : ''
   const stderr = typeof parsed.stderr === 'string' ? parsed.stderr : ''
+  const jobId = typeof parsed.jobId === 'string' && parsed.jobId ? parsed.jobId : undefined
   if (exitCode === undefined && !stdout && !stderr && typeof parsed.status !== 'string') return undefined
   return {
     ...(exitCode !== undefined && { exitCode }),
@@ -99,6 +105,7 @@ export function shellResult(output) {
     stderr,
     truncated: parsed.truncated === true,
     ...(typeof parsed.status === 'string' && { status: parsed.status }),
+    ...(jobId !== undefined && { jobId }),
     ...(errorCode && { errorCode }),
   }
 }

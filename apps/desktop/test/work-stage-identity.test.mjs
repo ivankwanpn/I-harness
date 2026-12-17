@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { groupActivities } from '../../../baseline/packages/desktop/src/renderer/session/activity-groups.ts'
 import { workStageIdOf, workStages } from '../../../baseline/packages/desktop/src/renderer/session/work-stages.ts'
+import { reasoningRows } from '../src/ModelPresentation.jsx'
 
 // A completed Turn folds its whole work into one 「工作過程」 group, like DSH's
 // turn process and ZCode's 已工作 group. Rows that stand outside the group — an
@@ -85,4 +86,83 @@ it('resolves a row inside a grouped activity to the stage that folds the group',
   expect(workStageIdOf(grouped, 'tool:3:read_b')).toBe(stage)
   expect(workStageIdOf(grouped, 'tool:4:call_2')).toBe(stage)
   expect(workStageIdOf(grouped, 'approval:3')).toBeUndefined()
+})
+
+it('keeps failed, unconfirmed, not-dispatched and running tool rows outside the collapsed work stage', () => {
+  const completed = { id: 'turn-r', complete: true }
+  const rows = [
+    { id: 'message:1', kind: 'message', role: 'user', text: 'run', seqs: [1], turn: completed },
+    { id: 'reasoning:2:2', kind: 'other', label: 'reasoning', title: '思考過程', detail: 'check', turn: completed },
+    { id: 'tool:2:read_a', kind: 'tool', name: 'read_file', turn: completed, groupScope: 'turn-r' },
+    { id: 'tool:2:read_b', kind: 'tool', name: 'read_file', turn: completed, groupScope: 'turn-r' },
+    { id: 'tool:2:next', kind: 'tool', name: 'read_file', turn: completed, groupScope: 'turn-r', notDispatched: true },
+    {
+      id: 'tool:2:edit_fail',
+      kind: 'tool',
+      name: 'edit_file',
+      turn: completed,
+      groupScope: 'turn-r',
+      isError: true,
+      resultReceived: true,
+    },
+    {
+      id: 'tool:2:cmd_unknown',
+      kind: 'tool',
+      name: 'run_local_command',
+      turn: completed,
+      groupScope: 'turn-r',
+      waitState: 'unknown',
+      resultReceived: true,
+    },
+    {
+      id: 'tool:2:bg',
+      kind: 'tool',
+      name: 'run_local_command',
+      turn: completed,
+      groupScope: 'turn-r',
+      waitState: 'running',
+      resultReceived: true,
+    },
+    { id: 'message:3', kind: 'message', role: 'assistant', text: 'done', seqs: [3], turn: completed },
+  ]
+  const presented = reasoningRows(rows, new Map())
+  expect(presented.map((row) => row.id)).toEqual(rows.map((row) => row.id))
+  const disclosures = ['tool:2:next', 'tool:2:edit_fail', 'tool:2:cmd_unknown', 'tool:2:bg']
+  for (const id of disclosures) {
+    const row = presented.find((item) => item.id === id)
+    expect(row.turn).toBeUndefined()
+    expect(row.groupScope).toBe(id)
+  }
+  // Ordinary successful reads still share an activity and fold into the stage.
+  const grouped = groupActivities(presented)
+  expect(grouped.some((row) => row.kind === 'activity-group' && row.id === 'activity:tool:2:read_a')).toBe(true)
+
+  const collapsed = workStages(grouped, new Map())
+  expect(collapsed.map((row) => [row.kind, row.id])).toEqual([
+    ['message', 'message:1'],
+    ['work-stage', 'work:turn-r'],
+    ['tool', 'tool:2:next'],
+    ['tool', 'tool:2:edit_fail'],
+    ['tool', 'tool:2:cmd_unknown'],
+    ['tool', 'tool:2:bg'],
+    ['message', 'message:3'],
+  ])
+  expect(collapsed.find((row) => row.kind === 'work-stage')).toMatchObject({ count: 2 })
+  expect(collapsed.some((row) => ['tool:2:read_a', 'tool:2:read_b', 'reasoning:2:2'].includes(row.id))).toBe(false)
+  expect(workStageIdOf(grouped, 'tool:2:read_a')).toBe('work:turn-r')
+  expect(workStageIdOf(grouped, 'tool:2:read_b')).toBe('work:turn-r')
+  for (const id of disclosures) expect(workStageIdOf(grouped, id)).toBeUndefined()
+
+  const open = workStages(grouped, new Map([['work:turn-r', true]]))
+  expect(open.map((row) => row.id)).toEqual([
+    'message:1',
+    'work:turn-r',
+    'reasoning:2:2',
+    'activity:tool:2:read_a',
+    'tool:2:next',
+    'tool:2:edit_fail',
+    'tool:2:cmd_unknown',
+    'tool:2:bg',
+    'message:3',
+  ])
 })

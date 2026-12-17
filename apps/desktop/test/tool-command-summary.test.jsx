@@ -3,7 +3,7 @@ import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { displayRecord } from '../src/records.mjs'
 import { timelineRows } from '../src/view.mjs'
-import { ToolActivity, toolLabel } from '../src/RecordedTool.jsx'
+import { ToolActivity, recordedCommand, toolLabel } from '../src/RecordedTool.jsx'
 
 function request(name, args, text = JSON.stringify(args)) {
   return displayRecord({
@@ -114,4 +114,107 @@ it('leaves other tools and their argument summaries unchanged', async () => {
   expect(main.querySelector('.neo-recorded-name').textContent).toBe(toolLabel('read_file') + 'src/a.ts')
   const plain = await render({ name: 'read_official_docs', args: { url: 'https://example.com' } })
   expect(plain.querySelector('.neo-recorded-name').textContent).toBe(toolLabel('read_official_docs'))
+})
+
+it('treats only parsed arguments with a command string as the full command', () => {
+  expect(recordedCommand({ command: 'echo hi' }, 'short summary')).toEqual({ text: 'echo hi', complete: true })
+  expect(recordedCommand({ command: 'echo hi', timeoutMs: 1000 }, undefined)).toEqual({
+    text: 'echo hi',
+    complete: true,
+  })
+  expect(recordedCommand('{"command":"Write-Output \\"hi\\"","timeou…', 'Write-Output "hi"')).toEqual({
+    text: 'Write-Output "hi"',
+    complete: false,
+  })
+  expect(recordedCommand({ path: 'src/a.ts' }, 'summary text')).toEqual({ text: 'summary text', complete: false })
+  expect(recordedCommand(null, undefined)).toEqual({ text: '', complete: false })
+})
+
+it('shows the trusted summary instead of a cut argument preview and copies only that command text', async () => {
+  const writeText = vi.fn(async () => {})
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const command = 'Write-Output "' + 'y'.repeat(6000) + '"\nGet-ChildItem'
+  const record = request('run_local_command', { command, timeoutMs: 120000 })
+  const result = displayRecord({
+    revision: 2,
+    fact: {
+      type: 'tool/result',
+      inputId: 'i',
+      start: 2,
+      request: 1,
+      callId: 'c',
+      content: JSON.stringify({ exitCode: 0, stdout: 'STDOUT-ONLY\n', stderr: 'STDERR-ONLY\n', truncated: false }),
+    },
+  })
+  const [row] = timelineRows([record, result])
+  expect(typeof row.args).toBe('string')
+  expect(row.args.startsWith('{"command":"Write-Output')).toBe(true)
+  expect(row.args.endsWith('…')).toBe(true)
+  expect(row.summary).toBe('Write-Output "' + 'y'.repeat(145) + '…')
+
+  const main = await render({ ...row, expanded: true })
+  const shell = main.querySelector('.neo-recorded-shell')
+  expect(shell.textContent).not.toContain('{"command"')
+  expect(shell.textContent).not.toContain(row.args)
+  const shown = shell.querySelector('.neo-recorded-shell-command')
+  expect(shown.textContent).toBe(row.summary)
+  expect(shown.getAttribute('data-command-complete')).toBe('false')
+  expect(shown.getAttribute('title')).toContain('非完整指令')
+  expect(shell.querySelector('.neo-recorded-shell-command-note').textContent).toContain('非完整指令')
+  expect(main.querySelector('.neo-recorded-name strong').textContent).toBe(row.summary)
+  expect(main.querySelector('.neo-recorded-name strong').getAttribute('title')).toContain('非完整指令')
+  // The cut preview stays available only behind the raw disclosure.
+  expect(main.querySelector('details.neo-recorded-raw pre')).toBeNull()
+
+  const button = shell.querySelector('[aria-label="複製指令"]')
+  await act(async () => button.click())
+  expect(writeText).toHaveBeenCalledTimes(1)
+  expect(writeText).toHaveBeenCalledWith(row.summary)
+  expect(writeText.mock.calls[0][0]).not.toContain('STDOUT-ONLY')
+  expect(writeText.mock.calls[0][0]).not.toContain('STDERR-ONLY')
+  expect(writeText.mock.calls[0][0]).not.toContain('{"command"')
+})
+
+it('never shows or copies a malformed fragment when no summary was recorded', async () => {
+  const writeText = vi.fn(async () => {})
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const main = await render({
+    name: 'run_local_command',
+    args: '{"command":"echo partial-fragment',
+    expanded: true,
+    output: JSON.stringify({ exitCode: 0, stdout: 'done\n', stderr: '', truncated: false }),
+  })
+  const shell = main.querySelector('.neo-recorded-shell')
+  expect(shell.textContent).not.toContain('{"command"')
+  expect(shell.textContent).not.toContain('partial-fragment')
+  expect(shell.querySelector('.neo-recorded-shell-command').textContent).toBe('')
+  expect(shell.querySelector('.neo-recorded-shell-command-note').textContent).toContain('完整指令')
+  const button = shell.querySelector('[aria-label="複製指令"]')
+  expect(button.disabled).toBe(true)
+  await act(async () => button.click())
+  expect(writeText).not.toHaveBeenCalled()
+})
+
+it('copies only the full parsed command and never stdout, stderr or the prompt', async () => {
+  const writeText = vi.fn(async () => {})
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const command = 'Write-Output "' + 'q'.repeat(300) + '"'
+  const main = await render({
+    name: 'run_local_command',
+    args: { command },
+    expanded: true,
+    output: JSON.stringify({ exitCode: 0, stdout: 'STDOUT-ONLY\n', stderr: 'STDERR-ONLY\n', truncated: false }),
+  })
+  const shell = main.querySelector('.neo-recorded-shell')
+  const shown = shell.querySelector('.neo-recorded-shell-command')
+  expect(shown.textContent).toBe('$ ' + command)
+  expect(shown.getAttribute('data-command-complete')).toBe('true')
+  expect(shell.querySelector('.neo-recorded-shell-command-note')).toBeNull()
+  const button = shell.querySelector('[aria-label="複製指令"]')
+  await act(async () => button.click())
+  expect(writeText).toHaveBeenCalledTimes(1)
+  expect(writeText).toHaveBeenCalledWith(command)
+  expect(writeText.mock.calls[0][0]).not.toContain('STDOUT-ONLY')
+  expect(writeText.mock.calls[0][0]).not.toContain('STDERR-ONLY')
+  expect(writeText.mock.calls[0][0].startsWith('$ ')).toBe(false)
 })

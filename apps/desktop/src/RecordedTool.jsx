@@ -101,6 +101,7 @@ function commandLine(value, limit = commandLimit) {
 }
 const states = {
   success: ['已完成', Check],
+  running: ['已轉入背景', Clock3],
   failed: ['執行失敗', CircleAlert],
   unknown: ['結果未知', CircleHelp],
   'timed-out': ['等待逾時', Clock3],
@@ -132,7 +133,9 @@ function durationText(ms) {
   return rest ? minutes + 'm ' + rest + 's' : minutes + 'm'
 }
 
-function changeText(change) {
+// The copied patch is plain unified diff text. EOL markers are display-only
+// decorations on the rows and never enter the clipboard.
+export function changeText(change) {
   const lines = [`--- a/${change.path}`, `+++ b/${change.path}`]
   for (const hunk of change.hunks) {
     lines.push(`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`)
@@ -142,22 +145,44 @@ function changeText(change) {
   return lines.join('\n') + '\n'
 }
 
-function changeRows(change) {
+// One gutter of new-file (addition-side) line numbers. Context lines advance
+// with the inserted lines; a deletion keeps the position where it sat in the
+// new file instead of showing its old-file number.
+export function changeRows(change) {
   const rows = []
   for (const hunk of change.hunks) {
-    let oldLine = hunk.oldStart,
-      newLine = hunk.newStart
+    let newLine = hunk.newStart
     for (const line of hunk.lines) {
-      if (line.kind === 'add') rows.push({ kind: 'add', text: line.text, number: newLine++ })
-      else if (line.kind === 'delete') rows.push({ kind: 'delete', text: line.text, number: oldLine++ })
-      else {
-        rows.push({ kind: 'context', text: line.text, number: oldLine })
-        oldLine++
-        newLine++
-      }
+      const kind = line.kind === 'add' ? 'add' : line.kind === 'delete' ? 'delete' : 'context'
+      const row = { kind, text: line.text, number: newLine }
+      if (line.marker) row.marker = line.marker
+      rows.push(row)
+      if (kind !== 'delete') newLine++
     }
   }
   return rows
+}
+
+// A recorded command comes from the parsed tool arguments when they are a real
+// object. A cut arguments preview stays a raw string and is never a command;
+// the trusted, bounded recorded summary is the fallback and is marked partial.
+export function recordedCommand(args, summary) {
+  if (args && typeof args === 'object' && !Array.isArray(args) && typeof args.command === 'string')
+    return { text: args.command, complete: true }
+  if (typeof summary === 'string' && summary) return { text: summary, complete: false }
+  return { text: '', complete: false }
+}
+
+// Stopped/timed-out/error outcomes keep their explicit state. Only a result
+// that would otherwise be a plain success is refined into a background-job
+// promotion receipt, so it can never borrow the completed check mark.
+export function toolRowState({ resultReceived, isError, waitState, meta = {}, running = false }) {
+  if (meta.notDispatched) return 'disabled'
+  const waiting = waitState ?? meta.waitState
+  if (waiting !== undefined && waiting !== null) return waiting
+  if (isError) return 'failed'
+  if (resultReceived) return running ? 'running' : 'success'
+  return meta.closed ? 'interrupted' : meta.awaiting ? 'pending' : 'waiting'
 }
 
 function Highlighted({ language, text }) {
@@ -202,7 +227,11 @@ function FileChange({ change }) {
             <span className="neo-recorded-diffnum" aria-hidden="true">
               {row.number}
             </span>
-            <code>{row.text ? <Highlighted language={language} text={row.text} /> : ' '}</code>
+            <code>
+              {row.text ? <Highlighted language={language} text={row.text} /> : null}
+              {row.marker ? <span className="neo-recorded-diffmarker">{row.marker}</span> : null}
+              {!row.text && !row.marker ? ' ' : null}
+            </code>
           </div>
         ))}
       </div>
@@ -211,19 +240,34 @@ function FileChange({ change }) {
   )
 }
 
-function ShellCard({ command, result, output, resultReceived, truncated, status, Mark }) {
+function resultHeading(isError, waitState, meta) {
+  const waiting = waitState ?? meta.waitState
+  return isError || (waiting && waiting !== 'running') ? '錯誤詳情' : '結果'
+}
+
+function ShellCard({
+  command,
+  commandComplete,
+  result,
+  output,
+  resultReceived,
+  truncated,
+  status,
+  Mark,
+}) {
   const t = useText()
   const [copied, setCopied] = useState(false)
+  const running = result?.status === 'running'
+  const hasOutput = Boolean(result && (result.stdout || result.stderr))
   const copy = () => {
+    if (!command) return
     const done = () => {
       setCopied(true)
       setTimeout(() => setCopied(false), 1600)
     }
-    const lines = ['$ ' + command]
-    if (result) lines.push(...[result.stdout, result.stderr].filter(Boolean))
-    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(lines.join('\n')).then(done, () => {})
+    // Copy only the command itself; stdout and stderr stay out of the clipboard.
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(command).then(done, () => {})
   }
-  const hasOutput = Boolean(result && (result.stdout || result.stderr))
   return (
     <section className="neo-recorded-shell" aria-label="Shell">
       <header>
@@ -233,16 +277,48 @@ function ShellCard({ command, result, output, resultReceived, truncated, status,
             {t('結束碼')} {result.exitCode}
           </span>
         )}
-        <button type="button" className="neo-recorded-copy" aria-label="複製指令" title="複製指令" onClick={copy}>
+        <button
+          type="button"
+          className="neo-recorded-copy"
+          aria-label={t('複製指令')}
+          title={
+            command
+              ? commandComplete
+                ? t('複製指令')
+                : t('複製摘要（非完整指令）')
+              : t('沒有可複製的指令')
+          }
+          disabled={!command}
+          onClick={copy}
+        >
           {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
         </button>
       </header>
-      <pre className="neo-recorded-shell-command">
-        <span className="neo-recorded-shell-prompt" aria-hidden="true">
-          ${' '}
-        </span>
+      <pre
+        className="neo-recorded-shell-command"
+        data-command-complete={commandComplete}
+        title={
+          commandComplete
+            ? undefined
+            : command
+              ? t('僅顯示指令摘要，非完整指令')
+              : t('完整指令不在這筆預覽中')
+        }
+      >
+        {commandComplete && (
+          <span className="neo-recorded-shell-prompt" aria-hidden="true">
+            ${' '}
+          </span>
+        )}
         {command}
       </pre>
+      {!commandComplete && (
+        <p className="neo-recorded-shell-empty neo-recorded-shell-command-note" role="note">
+          {command
+            ? t('僅顯示摘要（可能只有第一行且已截斷），非完整指令。')
+            : t('完整指令不在這筆紀錄的預覽中。')}
+        </p>
+      )}
       {result ? (
         <>
           {result.stdout ? (
@@ -255,12 +331,28 @@ function ShellCard({ command, result, output, resultReceived, truncated, status,
               {result.stderr}
             </pre>
           ) : null}
-          {!hasOutput && <p className="neo-recorded-shell-empty">{t('沒有輸出')}</p>}
+          {!hasOutput && (
+            <p className="neo-recorded-shell-empty">{running ? t('當時尚未收到輸出') : t('沒有輸出')}</p>
+          )}
         </>
       ) : (
         resultReceived && output && <pre className="neo-recorded-shell-output">{output}</pre>
       )}
       <footer className="neo-recorded-shell-foot">
+        {running && (
+          <>
+            {result.jobId && (
+              <span className="neo-recorded-shell-job">
+                {t('背景工作')} <code title={result.jobId}>{result.jobId}</code>
+              </span>
+            )}
+            <span className="neo-recorded-shell-partial">
+              {hasOutput
+                ? t('收到結果當時已轉入背景；這裡只保留當時的部分輸出，最新狀態不會在此更新')
+                : t('收到結果當時已轉入背景；當時尚未收到輸出，最新狀態不會在此更新')}
+            </span>
+          </>
+        )}
         {truncated && <span>{t(' · 節錄')}</span>}
         <span className="neo-recorded-shell-state">
           <Mark size={12} aria-hidden="true" />
@@ -293,7 +385,7 @@ function RawDetails({ name, args, output, resultReceived, isError, waitState, me
             <>
               <div>
                 <small>
-                  {isError || waitState || meta.waitState ? '錯誤詳情' : '結果'}
+                  {resultHeading(isError, waitState, meta)}
                   {meta.truncated ? ' · 節錄' : ''}
                 </small>
               </div>
@@ -322,38 +414,31 @@ export function ToolActivity({
 }) {
   const id = useId()
   const t = useText()
-  const state = meta.notDispatched
-    ? 'disabled'
-    : (waitState ??
-      meta.waitState ??
-      (isError
-        ? 'failed'
-        : resultReceived
-          ? 'success'
-          : meta.closed
-            ? 'interrupted'
-            : meta.awaiting
-              ? 'pending'
-              : 'waiting'))
-  const [status, Mark] = states[state] ?? states.waiting
   const [label, Icon, field] = names.get(name) ?? [name, Wrench]
   const fieldValue = field && typeof args?.[field] === 'string' ? args[field] : null
   const raw = typeof recordedSummary === 'string' && recordedSummary ? recordedSummary : fieldValue
   const arg = field === 'command' && raw !== null ? commandLine(raw) : raw
-  const expectUnknown = state === 'unknown'
-  // run_local_command records { exitCode, stdout, stderr, truncated } as JSON;
-  // the expanded row reads that recorded result as a shell transcript.
+  const commandInfo = field === 'command' ? recordedCommand(args, recordedSummary) : null
+  const argTitle =
+    typeof arg === 'string'
+      ? commandInfo && !commandInfo.complete
+        ? arg + ' · ' + t('僅顯示摘要，非完整指令')
+        : arg !== raw
+          ? arg + ' · ' + t('已省略部分內容，展開查看')
+          : arg
+      : undefined
   const shell = name === 'run_local_command'
-  const command = !shell
-    ? ''
-    : typeof args?.command === 'string'
-      ? args.command
-      : typeof args === 'string'
-        ? args
-        : typeof recordedSummary === 'string'
-          ? recordedSummary
-          : ''
+  const command = shell ? commandInfo.text : ''
   const shellOutput = shell && resultReceived ? shellResult(output) : undefined
+  const state = toolRowState({
+    resultReceived,
+    isError,
+    waitState,
+    meta,
+    running: shellOutput?.status === 'running',
+  })
+  const [status, Mark] = states[state] ?? states.waiting
+  const expectUnknown = state === 'unknown'
   return (
     <div className="tool-activity neo-recorded-tool" data-tool-state={state}>
       <button
@@ -367,7 +452,7 @@ export function ToolActivity({
         <Icon size={15} aria-hidden="true" />
         <span className="neo-recorded-name">
           {label}
-          {arg && <strong title={arg}>{arg}</strong>}
+          {arg && <strong title={argTitle}>{arg}</strong>}
         </span>
         <span className="neo-recorded-status">
           {durationMs !== undefined && (
@@ -399,6 +484,7 @@ export function ToolActivity({
             <>
               <ShellCard
                 command={command}
+                commandComplete={commandInfo.complete}
                 result={shellOutput}
                 output={output}
                 resultReceived={resultReceived}
@@ -427,7 +513,7 @@ export function ToolActivity({
                 <>
                   <div>
                     <small>
-                      {isError || waitState || meta.waitState ? '錯誤詳情' : '結果'}
+                      {resultHeading(isError, waitState, meta)}
                       {meta.truncated ? ' · 節錄' : ''}
                     </small>
                   </div>

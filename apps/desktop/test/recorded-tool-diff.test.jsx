@@ -3,7 +3,7 @@ import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { displayRecord } from '../src/records.mjs'
 import { timelineRows } from '../src/view.mjs'
-import { ToolActivity, toolLabel } from '../src/RecordedTool.jsx'
+import { ToolActivity, changeRows, changeText, toolLabel, toolRowState } from '../src/RecordedTool.jsx'
 
 const change = {
   path: 'src/app.ts',
@@ -229,4 +229,360 @@ it('keeps a shell message when the command produced no result record', async () 
   expect(shell.querySelector('.neo-recorded-shell-command').textContent).toBe('$ echo pending')
   expect(shell.querySelector('.neo-recorded-shell-output')).toBeNull()
   expect(shell.querySelector('.neo-recorded-shell-exit')).toBeNull()
+})
+
+it('numbers an unequal hunk on the new-file side so context after an insertion stays aligned', () => {
+  const hunk = {
+    oldStart: 10,
+    oldLines: 2,
+    newStart: 10,
+    newLines: 3,
+    lines: [
+      { kind: 'add', text: 'x' },
+      { kind: 'context', text: 'a' },
+      { kind: 'context', text: 'b' },
+    ],
+  }
+  expect(changeRows({ hunks: [hunk] })).toEqual([
+    { kind: 'add', text: 'x', number: 10 },
+    { kind: 'context', text: 'a', number: 11 },
+    { kind: 'context', text: 'b', number: 12 },
+  ])
+  const deletion = {
+    oldStart: 10,
+    oldLines: 3,
+    newStart: 10,
+    newLines: 2,
+    lines: [
+      { kind: 'context', text: 'a' },
+      { kind: 'delete', text: 'b' },
+      { kind: 'context', text: 'c' },
+    ],
+  }
+  expect(changeRows({ hunks: [deletion] })).toEqual([
+    { kind: 'context', text: 'a', number: 10 },
+    { kind: 'delete', text: 'b', number: 11 },
+    { kind: 'context', text: 'c', number: 11 },
+  ])
+  // Equal-length hunks keep their existing numbers.
+  expect(changeRows(change).map((row) => [row.kind, row.number])).toEqual([
+    ['context', 7],
+    ['delete', 8],
+    ['add', 8],
+    ['context', 9],
+  ])
+})
+
+it('renders new-file line numbers in the inline diff after an inserted line', async () => {
+  const shifted = {
+    ...change,
+    added: 1,
+    deleted: 0,
+    hunks: [
+      {
+        oldStart: 10,
+        oldLines: 2,
+        newStart: 10,
+        newLines: 3,
+        lines: [
+          { kind: 'add', text: 'x' },
+          { kind: 'context', text: 'a' },
+          { kind: 'context', text: 'b' },
+        ],
+      },
+    ],
+  }
+  const main = await render({ name: 'edit_workspace_file', args: { path: shifted.path }, change: shifted })
+  const rows = [...main.querySelectorAll('.neo-recorded-diffrow')]
+  expect(
+    rows.map((row) => [
+      row.dataset.kind,
+      row.querySelector('.neo-recorded-diffnum').textContent,
+      row.querySelector('code').textContent,
+    ]),
+  ).toEqual([
+    ['add', '10', 'x'],
+    ['context', '11', 'a'],
+    ['context', '12', 'b'],
+  ])
+})
+
+const crlfChange = {
+  path: 'src/eol.txt',
+  status: 'M',
+  added: 2,
+  deleted: 2,
+  hunks: [
+    {
+      oldStart: 1,
+      oldLines: 2,
+      newStart: 1,
+      newLines: 2,
+      lines: [
+        { kind: 'delete', text: 'a', marker: '␍␊' },
+        { kind: 'delete', text: 'b', marker: '␍␊' },
+        { kind: 'add', text: 'a', marker: '␊' },
+        { kind: 'add', text: 'b', marker: '␊' },
+      ],
+    },
+  ],
+}
+const trailingNewlineChange = {
+  path: 'src/last.txt',
+  status: 'M',
+  added: 1,
+  deleted: 1,
+  hunks: [
+    {
+      oldStart: 1,
+      oldLines: 1,
+      newStart: 1,
+      newLines: 1,
+      lines: [
+        { kind: 'delete', text: 'last line' },
+        { kind: 'add', text: 'last line', marker: '␊' },
+      ],
+    },
+  ],
+}
+
+it('carries optional EOL markers on display rows and leaves ordinary rows unchanged', () => {
+  expect(changeRows(crlfChange)).toEqual([
+    { kind: 'delete', text: 'a', number: 1, marker: '␍␊' },
+    { kind: 'delete', text: 'b', number: 1, marker: '␍␊' },
+    { kind: 'add', text: 'a', number: 1, marker: '␊' },
+    { kind: 'add', text: 'b', number: 2, marker: '␊' },
+  ])
+  expect(changeRows(trailingNewlineChange)).toEqual([
+    { kind: 'delete', text: 'last line', number: 1 },
+    { kind: 'add', text: 'last line', number: 1, marker: '␊' },
+  ])
+  for (const row of changeRows(change)) expect('marker' in row).toBe(false)
+})
+
+it('renders EOL markers for CRLF and newline-only changes without altering plain diff text', async () => {
+  const crlf = await render({ name: 'edit_workspace_file', args: { path: crlfChange.path }, change: crlfChange })
+  const crlfRows = [...crlf.querySelectorAll('.neo-recorded-diffrow')]
+  expect(
+    crlfRows.map((row) => [
+      row.dataset.kind,
+      row.querySelector('.neo-recorded-diffnum').textContent,
+      row.querySelector('code').textContent,
+      row.querySelector('.neo-recorded-diffmarker')?.textContent,
+    ]),
+  ).toEqual([
+    ['delete', '1', 'a␍␊', '␍␊'],
+    ['delete', '1', 'b␍␊', '␍␊'],
+    ['add', '1', 'a␊', '␊'],
+    ['add', '2', 'b␊', '␊'],
+  ])
+  const trailing = await render({
+    name: 'edit_workspace_file',
+    args: { path: trailingNewlineChange.path },
+    change: trailingNewlineChange,
+  })
+  const trailingRows = [...trailing.querySelectorAll('.neo-recorded-diffrow')]
+  expect(
+    trailingRows.map((row) => [
+      row.dataset.kind,
+      row.querySelector('code').textContent,
+      row.querySelector('.neo-recorded-diffmarker')?.textContent ?? null,
+    ]),
+  ).toEqual([
+    ['delete', 'last line', null],
+    ['add', 'last line␊', '␊'],
+  ])
+  // Ordinary diffs keep the plain text and add no marker decorations.
+  const plain = await render({ name: 'edit_workspace_file', args: { path: change.path }, change })
+  expect(plain.querySelector('.neo-recorded-diffmarker')).toBeNull()
+  expect(
+    [...plain.querySelectorAll('.neo-recorded-diffrow code')].map((code) => code.textContent),
+  ).toEqual(['a', 'b', 'x', 'c'])
+})
+
+it('copies a plain unified diff without EOL display markers', async () => {
+  const expected =
+    '--- a/src/eol.txt\n+++ b/src/eol.txt\n@@ -1,2 +1,2 @@\n-a\n-b\n+a\n+b\n'
+  expect(changeText(crlfChange)).toBe(expected)
+  expect(changeText(crlfChange)).not.toMatch(/[␍␊]/)
+  expect(changeText(trailingNewlineChange)).toBe(
+    '--- a/src/last.txt\n+++ b/src/last.txt\n@@ -1,1 +1,1 @@\n-last line\n+last line\n',
+  )
+  expect(changeText(trailingNewlineChange)).not.toMatch(/[␍␊]/)
+
+  const writeText = vi.fn(async () => {})
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const main = await render({ name: 'edit_workspace_file', args: { path: crlfChange.path }, change: crlfChange })
+  const button = main.querySelector('[aria-label="複製差異"]')
+  await act(async () => button.click())
+  expect(writeText).toHaveBeenCalledTimes(1)
+  expect(writeText).toHaveBeenCalledWith(expected)
+  expect(writeText.mock.calls[0][0]).not.toMatch(/[␍␊]/)
+})
+
+const runningJobId = 'c'.repeat(32)
+const runningOutput = JSON.stringify({
+  status: 'running',
+  jobId: runningJobId,
+  timeoutMs: 120000,
+  exitCode: null,
+  stdout: 'building...\n',
+  stderr: '',
+  truncated: false,
+  note: 'Command is still running as a background job.',
+})
+
+it('marks a running background command result on the tool row without an error', () => {
+  const request = displayRecord({
+    revision: 1,
+    fact: {
+      type: 'tool/request',
+      inputId: 'i',
+      start: 2,
+      text: '',
+      calls: [{ id: 'c', name: 'run_local_command', argumentsJson: JSON.stringify({ command: 'slow-build' }) }],
+    },
+  })
+  const result = displayRecord({
+    revision: 2,
+    fact: { type: 'tool/result', inputId: 'i', start: 2, request: 1, callId: 'c', content: runningOutput },
+  })
+  const [row] = timelineRows([request, result])
+  expect(row).toMatchObject({
+    kind: 'tool',
+    name: 'run_local_command',
+    resultReceived: true,
+    waitState: 'running',
+    output: result.fact.outputPreview,
+  })
+  expect(row.isError).toBeFalsy()
+})
+
+it('keeps ordinary command outcomes out of the running state', () => {
+  const request = displayRecord({
+    revision: 1,
+    fact: {
+      type: 'tool/request',
+      inputId: 'i',
+      start: 2,
+      text: '',
+      calls: [{ id: 'c', name: 'run_local_command', argumentsJson: JSON.stringify({ command: 'task' }) }],
+    },
+  })
+  const rowFor = (content, errorCode) =>
+    timelineRows([
+      request,
+      displayRecord({
+        revision: 2,
+        fact: {
+          type: 'tool/result',
+          inputId: 'i',
+          start: 2,
+          request: 1,
+          callId: 'c',
+          content,
+          ...(errorCode && { errorCode }),
+        },
+      }),
+    ]).find((row) => row.kind === 'tool')
+  const success = rowFor(JSON.stringify({ exitCode: 0, stdout: 'ok\n', stderr: '', truncated: false }))
+  expect(success).toMatchObject({ resultReceived: true })
+  expect(success.waitState).toBeUndefined()
+  expect(success.isError).toBeFalsy()
+  const failed = rowFor(JSON.stringify({ exitCode: 1, stdout: '', stderr: 'bad\n', truncated: false }), 'COMMAND_FAILED')
+  expect(failed).toMatchObject({ isError: true })
+  expect(failed.waitState).toBeUndefined()
+  const timedOut = rowFor(
+    JSON.stringify({ status: 'timed-out', exitCode: null, stdout: '', stderr: '', truncated: false }),
+    'TOOL_TIMEOUT',
+  )
+  expect(timedOut).toMatchObject({ waitState: 'timed-out' })
+  expect(timedOut.isError).toBeFalsy()
+  const cancelled = rowFor(
+    JSON.stringify({ status: 'cancelled', exitCode: null, stdout: '', stderr: '', truncated: false }),
+    'TOOL_CANCELLED',
+  )
+  expect(cancelled).toMatchObject({ waitState: 'cancelled' })
+  expect(cancelled.isError).toBeFalsy()
+  const stopped = rowFor(
+    JSON.stringify({ status: 'stopped', exitCode: null, stdout: '', stderr: '', truncated: false }),
+    'COMMAND_STOPPED',
+  )
+  expect(stopped).toMatchObject({ isError: true })
+  expect(stopped.waitState).toBeUndefined()
+})
+
+it('resolves row states without ever turning a running result into success', () => {
+  expect(toolRowState({ resultReceived: true, running: true })).toBe('running')
+  expect(toolRowState({ resultReceived: true })).toBe('success')
+  expect(toolRowState({ resultReceived: true, isError: true })).toBe('failed')
+  expect(toolRowState({ resultReceived: true, isError: true, running: true })).toBe('failed')
+  expect(toolRowState({ resultReceived: true, waitState: 'timed-out', running: true })).toBe('timed-out')
+  expect(toolRowState({ resultReceived: true, waitState: 'cancelled' })).toBe('cancelled')
+  expect(toolRowState({ meta: { notDispatched: true }, resultReceived: true, running: true })).toBe('disabled')
+  expect(toolRowState({ meta: { closed: true }, running: true })).toBe('interrupted')
+  expect(toolRowState({ meta: { awaiting: true } })).toBe('pending')
+  expect(toolRowState({})).toBe('waiting')
+})
+
+it('renders a promoted background command as a receipt-time record with a clock, job id and partial output', async () => {
+  const main = await render({ name: 'run_local_command', args: { command: 'slow-build' }, output: runningOutput })
+  const tool = main.querySelector('.neo-recorded-tool')
+  expect(tool.dataset.toolState).toBe('running')
+  const status = main.querySelector('.neo-recorded-status')
+  expect(status.textContent).toBe('已轉入背景')
+  expect(status.textContent).not.toContain('已完成')
+  expect(status.textContent).not.toContain('背景執行中')
+  expect(status.querySelector('svg.lucide-clock3')).toBeTruthy()
+  expect(status.querySelector('svg.lucide-check')).toBeNull()
+  const shell = main.querySelector('.neo-recorded-shell')
+  expect(shell.querySelector('.neo-recorded-shell-state').textContent).toBe('已轉入背景')
+  expect(shell.querySelector('.neo-recorded-shell-state svg.lucide-check')).toBeNull()
+  expect(shell.querySelector('.neo-recorded-shell-state svg.lucide-clock3')).toBeTruthy()
+  expect(shell.querySelector('.neo-recorded-shell-exit')).toBeNull()
+  expect(shell.querySelector('[aria-label="標準輸出"]').textContent).toBe('building...\n')
+  const footer = shell.querySelector('.neo-recorded-shell-foot')
+  expect(footer.textContent).toContain(runningJobId)
+  expect(footer.textContent).toContain('收到結果當時已轉入背景')
+  expect(footer.textContent).toContain('部分輸出')
+  expect(footer.textContent).toContain('最新狀態不會在此更新')
+  expect(footer.textContent).not.toContain('已完成')
+  expect(footer.textContent).not.toContain('仍在')
+  expect(footer.textContent).not.toContain('背景執行中')
+  const raw = main.querySelector('details.neo-recorded-raw')
+  await act(async () => {
+    raw.open = true
+    raw.dispatchEvent(new dom.window.Event('toggle'))
+  })
+  expect([...raw.querySelectorAll('small')].map((label) => label.textContent)).toEqual(['工具參數', '結果'])
+})
+
+it('shows a promoted background command without receipt-time output as a historical record rather than running or completed', async () => {
+  const jobId = 'd'.repeat(32)
+  const output = JSON.stringify({
+    status: 'running',
+    jobId,
+    exitCode: null,
+    stdout: '',
+    stderr: '',
+    truncated: false,
+  })
+  const main = await render({ name: 'run_local_command', args: { command: 'quiet-task' }, output })
+  expect(main.querySelector('.neo-recorded-tool').dataset.toolState).toBe('running')
+  const status = main.querySelector('.neo-recorded-status').textContent
+  expect(status).toBe('已轉入背景')
+  expect(status).not.toContain('已完成')
+  expect(status).not.toContain('背景執行中')
+  const shell = main.querySelector('.neo-recorded-shell')
+  expect(shell.querySelector('.neo-recorded-shell-output')).toBeNull()
+  expect(shell.querySelector('.neo-recorded-shell-empty').textContent).toBe('當時尚未收到輸出')
+  expect(shell.querySelector('.neo-recorded-shell-exit')).toBeNull()
+  const footer = shell.querySelector('.neo-recorded-shell-foot').textContent
+  expect(footer).toContain(jobId)
+  expect(footer).toContain('收到結果當時已轉入背景')
+  expect(footer).toContain('當時尚未收到輸出')
+  expect(footer).toContain('最新狀態不會在此更新')
+  expect(footer).not.toContain('仍在')
+  expect(footer).not.toContain('已完成')
+  expect(shell.querySelector('.neo-recorded-shell-state').textContent).toBe('已轉入背景')
 })

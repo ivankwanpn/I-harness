@@ -61,13 +61,15 @@ export function reasoningRows(rows, blocks) {
 // The retained virtual list folds a completed turn's work into one work group,
 // as DSH's turn process and ZCode's 已工作 group do. Operator questions and
 // goal round inputs are inputs rather than work, so they keep their place
-// outside the fold. An unsettled tool keeps its own row so a failed or
-// unconfirmed call never merges into a grouped summary. Source IDs never change.
+// outside the fold. An unsettled tool keeps its own row so a failed,
+// unconfirmed, not-dispatched or still-running call neither folds into a work
+// stage nor merges into an activity group. Source IDs never change.
 function keepDisclosuresVisible(rows) {
   return rows.map((r) => {
     if (!r.turn?.complete) return r
     if (r.label === 'goal' || r.id.startsWith('question:')) return { ...r, turn: undefined }
-    if (r.kind === 'tool' && (r.isError || r.waitState || r.notDispatched)) return { ...r, groupScope: r.id }
+    if (r.kind === 'tool' && (r.isError || r.waitState || r.notDispatched))
+      return { ...r, turn: undefined, groupScope: r.id }
     return r
   })
 }
