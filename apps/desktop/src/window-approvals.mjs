@@ -206,6 +206,17 @@ export function windowApprovals({ scope, runner, lifetime }) {
 
   const background = createLocalBackground({ lifetime })
   const canBackground = available && typeof runner?.start === 'function'
+  const cancelledBeforeDispatch = () => ({
+    errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
+    content: 'The local command was cancelled before dispatch.',
+  })
+  const backgroundLimit = Object.freeze({
+    errorCode: 'LOCAL_COMMAND_BACKGROUND_LIMIT',
+    content:
+      'Too many background local commands are already running. ' +
+      `The limit is ${background.maxActive} active background commands. Nothing was started. ` +
+      'Wait for a running background command to finish or stop one with stop_local_command before starting another.',
+  })
 
   function localTools(id, birth) {
     if (!available) return []
@@ -213,10 +224,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
 
     async function runInBackgroundCapable(request, args, ctx, validate) {
       if (lifetime.aborted || ctx.signal.aborted)
-        return {
-          errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
-          content: 'The local command was cancelled before dispatch.',
-        }
+        return cancelledBeforeDispatch()
       const controller = new AbortController()
       const hostAbort = () => controller.abort(lifetime.reason ?? Error('Desktop host closed'))
       const turnAbort = () => controller.abort(ctx.signal.reason)
@@ -228,9 +236,31 @@ export function windowApprovals({ scope, runner, lifetime }) {
         detachTurn()
       }
       let handle
+      let reservation
+      if (args.run_in_background === true) {
+        if (background.closed || lifetime.aborted || ctx.signal.aborted) {
+          detachAll()
+          return cancelledBeforeDispatch()
+        }
+        // Hold the slot before runner.start can spawn a real shell. A full
+        // background queue must refuse this call without creating a process.
+        reservation = background.reserve({
+          sessionId: owner.sessionId,
+          birth: owner.birth,
+          command: request.command,
+          timeoutMs: undefined,
+        })
+        if (!reservation) {
+          detachAll()
+          if (background.closed || lifetime.aborted || ctx.signal.aborted)
+            return cancelledBeforeDispatch()
+          return backgroundLimit
+        }
+      }
       try {
         handle = await runner.start(request, controller.signal, validate)
       } catch {
+        if (reservation) background.release(reservation)
         detachAll()
         return { errorCode: 'COMMAND_START_FAILED', content: 'Could not start the local shell.' }
       }
@@ -255,25 +285,38 @@ export function windowApprovals({ scope, runner, lifetime }) {
           timeoutMs,
           handle,
         })
+      const stopDetached = async () => {
+        try {
+          if (!handle.finished()) await handle.stop('stopped')
+        } catch {
+          // The host is already closing; prefer the handle's final result when one exists.
+        }
+        const result = await handle.done.catch(() => undefined)
+        detachAll()
+        return (
+          result ?? {
+            errorCode: 'COMMAND_STOPPED',
+            content: JSON.stringify({
+              status: 'stopped',
+              stdout: '',
+              stderr: '',
+              truncated: false,
+            }),
+          }
+        )
+      }
       if (args.run_in_background === true) {
         detachTurn()
         if (handle.finished()) {
-          const result = await handle.done
-          detachAll()
-          return result
+          background.release(reservation)
+          try {
+            return await handle.done
+          } finally {
+            detachAll()
+          }
         }
-        const job = promote(undefined)
-        if (!job) {
-          await handle.stop('stopped')
-          const result = await handle.done.catch(() => undefined)
-          detachAll()
-          return (
-            result ?? {
-              errorCode: 'LOCAL_COMMAND_BACKGROUND_LIMIT',
-              content: 'Too many background local commands are already running.',
-            }
-          )
-        }
+        const job = background.attach(reservation, handle)
+        if (!job) return stopDetached()
         return running(job)
       }
       const timeoutMs = request.timeoutMs ?? 120_000

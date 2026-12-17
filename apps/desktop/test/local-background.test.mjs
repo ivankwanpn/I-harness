@@ -138,6 +138,70 @@ describe('local background commands', () => {
     await background.close()
   })
 
+  it('reserves capacity before attaching a handle and releases an abandoned reservation', async () => {
+    const lifetime = new AbortController()
+    const background = createLocalBackground({ lifetime: lifetime.signal, maxActive: 1 })
+    expect(background.closed).toBe(false)
+    expect(background.maxActive).toBe(1)
+
+    const first = background.reserve({ ...owner, command: 'first' })
+    expect(first).toBeDefined()
+    expect(background.list(owner)).toEqual([])
+    expect(background.reserve({ ...owner, command: 'second' })).toBeUndefined()
+    expect(background.start({ ...owner, command: 'third', handle: fakeHandle() })).toBeUndefined()
+    expect(background.attach({}, fakeHandle())).toBeUndefined()
+
+    expect(background.release(first)).toBe(true)
+    expect(background.release(first)).toBe(false)
+    expect(background.attach(first, fakeHandle())).toBeUndefined()
+
+    const handle = fakeHandle({ output: 'accepted\n' })
+    const job = background.start({ ...owner, command: 'fourth', handle })
+    expect(job).toMatchObject({ command: 'fourth', timeoutMs: null })
+    expect(background.attach(first, fakeHandle())).toBeUndefined()
+    expect(background.reserve({ ...owner, command: 'fifth' })).toBeUndefined()
+
+    handle.finish(0, 'done\n')
+    await Promise.resolve()
+    const fifth = background.reserve({ ...owner, command: 'fifth', timeoutMs: 25 })
+    expect(fifth).toBeDefined()
+    const fifthJob = background.attach(fifth, fakeHandle({ output: 'fifth\n' }))
+    expect(fifthJob).toMatchObject({ command: 'fifth', timeoutMs: 25 })
+    expect(background.attach(fifth, fakeHandle())).toBeUndefined()
+    expect(background.list(owner)).toHaveLength(2)
+    await background.close()
+  })
+
+  it('invalidates pending reservations when the host closes or its lifetime aborts', async () => {
+    const lifetime = new AbortController()
+    const background = createLocalBackground({ lifetime: lifetime.signal, maxActive: 1 })
+    const pending = background.reserve({ ...owner, command: 'pending' })
+    expect(pending).toBeDefined()
+    const closing = background.close()
+    expect(background.closed).toBe(true)
+    expect(background.reserve({ ...owner, command: 'late-reserve' })).toBeUndefined()
+    expect(background.attach(pending, fakeHandle())).toBeUndefined()
+    expect(background.start({ ...owner, command: 'late-start', handle: fakeHandle() })).toBeUndefined()
+    await closing
+    expect(background.list(owner)).toEqual([])
+
+    const aborted = new AbortController()
+    const second = createLocalBackground({ lifetime: aborted.signal })
+    const held = second.reserve({ ...owner, command: 'in-flight' })
+    expect(held).toBeDefined()
+    aborted.abort()
+    expect(second.closed).toBe(true)
+    expect(second.attach(held, fakeHandle())).toBeUndefined()
+    await second.close()
+    expect(second.list(owner)).toEqual([])
+
+    const alreadyAborted = new AbortController()
+    alreadyAborted.abort()
+    const third = createLocalBackground({ lifetime: alreadyAborted.signal })
+    expect(third.closed).toBe(true)
+    expect(third.reserve({ ...owner, command: 'never' })).toBeUndefined()
+  })
+
   it('never splits a UTF-16 surrogate pair across output pages', () => {
     const lifetime = new AbortController()
     const background = createLocalBackground({ lifetime: lifetime.signal })

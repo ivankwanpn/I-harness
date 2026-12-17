@@ -38,24 +38,52 @@ function statusOf(job) {
  */
 export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 24 } = {}) {
   const jobs = new Map()
+  const reservations = new Set()
   let closing
+  let closed = false
   function prune() {
     const terminal = [...jobs.values()]
       .filter((job) => job.outcome)
       .sort((a, b) => a.finishedAt - b.finishedAt)
     while (terminal.length > maxTerminal) jobs.delete(terminal.shift().id)
   }
-  function start({ sessionId, birth, command, timeoutMs, handle }) {
-    if (closing) return undefined
-    if ([...jobs.values()].filter((job) => !job.outcome).length >= maxActive) return undefined
-    prune()
-    const id = randomBytes(16).toString('hex')
-    const job = {
-      id,
+  function unavailable() {
+    return closed || lifetime?.aborted === true
+  }
+  function activeCount() {
+    let count = reservations.size
+    for (const job of jobs.values()) if (!job.outcome) count += 1
+    return count
+  }
+  // A reservation claims one active slot before a caller spawns a process.
+  // attach() turns that claim into a visible job without rechecking capacity;
+  // release() returns the slot when the process was refused, finished, or the
+  // host closed before it could be attached.
+  function reserve({ sessionId, birth, command, timeoutMs } = {}) {
+    if (unavailable() || activeCount() >= maxActive) return undefined
+    const reservation = Object.freeze({
       sessionId,
       birth,
       command,
       timeoutMs: timeoutMs ?? null,
+    })
+    reservations.add(reservation)
+    return reservation
+  }
+  function release(reservation) {
+    return reservations.delete(reservation)
+  }
+  function attach(reservation, handle) {
+    if (!reservations.delete(reservation)) return undefined
+    if (unavailable()) return undefined
+    prune()
+    const id = randomBytes(16).toString('hex')
+    const job = {
+      id,
+      sessionId: reservation.sessionId,
+      birth: reservation.birth,
+      command: reservation.command,
+      timeoutMs: reservation.timeoutMs,
       startedAt: Date.now(),
       finishedAt: null,
       outcome: null,
@@ -78,6 +106,10 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       },
     )
     return job
+  }
+  function start({ sessionId, birth, command, timeoutMs, handle } = {}) {
+    const reservation = reserve({ sessionId, birth, command, timeoutMs })
+    return reservation ? attach(reservation, handle) : undefined
   }
   function owned(job, owner) {
     return (
@@ -147,7 +179,10 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
     return summary(job)
   }
   function close() {
-    return (closing ??= (async () => {
+    if (closing) return closing
+    closed = true
+    reservations.clear()
+    closing = (async () => {
       const active = [...jobs.values()].filter((job) => !job.outcome)
       await Promise.allSettled(
         active.map(async (job) => {
@@ -155,8 +190,26 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
           await job.handle.done.catch(() => {})
         }),
       )
-    })())
+    })()
+    return closing
   }
   lifetime?.addEventListener('abort', () => void close(), { once: true })
-  return { start, get, list, read, stop, close, summary }
+  return {
+    start,
+    reserve,
+    attach,
+    release,
+    get,
+    list,
+    read,
+    stop,
+    close,
+    summary,
+    get closed() {
+      return unavailable()
+    },
+    get maxActive() {
+      return maxActive
+    },
+  }
 }

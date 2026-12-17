@@ -35,17 +35,31 @@ function handleFixture(initial = { stdout: 'partial\n', stderr: '', exitCode: nu
   }
 }
 
-function setup() {
+function liveHandle(handles, signal) {
+  const item = handleFixture()
+  handles.push(item)
+  if (signal) signal.addEventListener('abort', () => void item.stop('cancelled'), { once: true })
+  return item.handle
+}
+
+function resolvedHandle(result) {
+  return {
+    done: Promise.resolve(result),
+    partial: () => ({ stdout: '', stderr: '', exitCode: null, truncated: false }),
+    finished: () => true,
+    stop: vi.fn(async () => {}),
+  }
+}
+
+function setup({ start } = {}) {
   const lifetime = new AbortController()
   const handles = []
   const runner = {
     shell: 'powershell',
     run: vi.fn(),
-    start: vi.fn(async (_request, signal) => {
-      const item = handleFixture()
-      handles.push(item)
-      signal.addEventListener('abort', () => void item.stop('cancelled'), { once: true })
-      return item.handle
+    start: vi.fn(async (request, signal, validate) => {
+      if (start) return start({ request, signal, validate, handles })
+      return liveHandle(handles, signal)
     }),
   }
   const owner = windowApprovals({ scope: 'workspace-fixture', runner, lifetime: lifetime.signal })
@@ -83,6 +97,13 @@ function setup() {
     owner.localTools(id, birth).map((tool) => [tool.definition.name, tool]),
   )
   return { lifetime, owner, runner, handles, id, birth, grant, ctx, turn, source, audit, decide, tools }
+}
+
+async function startBackground(f, command, callId = command) {
+  const args = { command, run_in_background: true }
+  const ctx = { ...f.ctx, callId }
+  expect(await f.decide('run_local_command', args, ctx)).toBe('allow')
+  return f.tools.run_local_command.execute(args, ctx)
 }
 
 it('keeps a foreground command alive as a background job at its timeout and exposes check and stop tools', async () => {
@@ -201,5 +222,301 @@ it('rejects malformed background command requests without touching a job', async
     errorCode: 'LOCAL_COMMAND_NOT_FOUND',
   })
   expect(f.tools.stop_local_command.execute({}, f.ctx).errorCode).toBe('INVALID_LOCAL_COMMAND_ID')
+  await f.owner.close()
+})
+
+it('rejects the 25th immediate background command before spawning with a plain capacity limit', async () => {
+  const f = setup()
+  const jobIds = []
+  for (let index = 0; index < 24; index += 1) {
+    const result = await startBackground(f, `job-${index}`, `start-${index}`)
+    const payload = JSON.parse(result.content)
+    expect(payload.status).toBe('running')
+    expect(payload.jobId).toMatch(/^[0-9a-f]{32}$/)
+    jobIds.push(payload.jobId)
+  }
+  expect(new Set(jobIds).size).toBe(24)
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+  expect(f.handles).toHaveLength(24)
+  expect(
+    JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands,
+  ).toHaveLength(24)
+
+  const limited = await startBackground(f, 'job-25', 'start-25')
+  expect(limited.errorCode).toBe('LOCAL_COMMAND_BACKGROUND_LIMIT')
+  expect(limited.errorCode).not.toBe('COMMAND_STOPPED')
+  expect(limited).not.toHaveProperty('jobId')
+  expect(typeof limited.content).toBe('string')
+  expect(limited.content).toContain('Too many background local commands are already running.')
+  expect(limited.content).toContain('limit is 24 active background commands')
+  expect(limited.content).toContain('Nothing was started.')
+  expect(limited.content).not.toMatch(/^\{/)
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+  expect(f.handles).toHaveLength(24)
+  expect(f.handles.every((item) => item.stop.mock.calls.length === 0)).toBe(true)
+  const listed = JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands
+  expect(listed).toHaveLength(24)
+  expect(listed.every((item) => item.running)).toBe(true)
+  await f.owner.close()
+})
+
+it('frees capacity after a background command finishes or is stopped', async () => {
+  const f = setup()
+  for (let index = 0; index < 24; index += 1)
+    expect((await startBackground(f, `wave-${index}`, `wave-${index}`)).errorCode).toBeUndefined()
+  expect((await startBackground(f, 'overflow-1', 'overflow-1')).errorCode).toBe(
+    'LOCAL_COMMAND_BACKGROUND_LIMIT',
+  )
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+
+  f.handles[0].finish(0)
+  await Promise.resolve()
+  const nextResult = await startBackground(f, 'job-25', 'job-25')
+  const next = JSON.parse(nextResult.content)
+  expect(nextResult.errorCode).toBeUndefined()
+  expect(next.status).toBe('running')
+  expect(next.jobId).toMatch(/^[0-9a-f]{32}$/)
+  expect(f.runner.start).toHaveBeenCalledTimes(25)
+  expect(
+    JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands.filter(
+      (item) => item.running,
+    ),
+  ).toHaveLength(24)
+
+  expect((await startBackground(f, 'overflow-2', 'overflow-2')).errorCode).toBe(
+    'LOCAL_COMMAND_BACKGROUND_LIMIT',
+  )
+  expect(f.runner.start).toHaveBeenCalledTimes(25)
+
+  const stopArgs = { id: next.jobId }
+  const stopCtx = { ...f.ctx, callId: 'stop-25' }
+  expect(await f.decide('stop_local_command', stopArgs, stopCtx)).toBe('allow')
+  const stopped = JSON.parse((await f.tools.stop_local_command.execute(stopArgs, stopCtx)).content)
+  expect(stopped).toMatchObject({
+    id: next.jobId,
+    status: 'stopped',
+    errorCode: 'COMMAND_STOPPED',
+  })
+  expect(f.handles.at(-1).stop).toHaveBeenCalledWith('stopped')
+
+  const afterStop = await startBackground(f, 'job-26', 'job-26')
+  expect(afterStop.errorCode).toBeUndefined()
+  expect(JSON.parse(afterStop.content).status).toBe('running')
+  expect(f.runner.start).toHaveBeenCalledTimes(26)
+  expect(
+    JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands.filter(
+      (item) => item.running,
+    ),
+  ).toHaveLength(24)
+  await f.owner.close()
+})
+
+it('reserves capacity across awaited starts so racing background calls cannot exceed the limit', async () => {
+  const pending = []
+  const f = setup({
+    start: ({ signal }) => {
+      const deferred = Promise.withResolvers()
+      pending.push({ deferred, signal })
+      return deferred.promise
+    },
+  })
+  const calls = []
+  for (let index = 0; index < 30; index += 1) {
+    const args = { command: `race-${index}`, run_in_background: true }
+    const ctx = { ...f.ctx, callId: `race-${index}` }
+    expect(await f.decide('run_local_command', args, ctx)).toBe('allow')
+    calls.push({ args, ctx })
+  }
+  const results = calls.map(({ args, ctx }) => f.tools.run_local_command.execute(args, ctx))
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+  expect(pending).toHaveLength(24)
+  expect(JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands).toEqual([])
+
+  for (const item of pending) item.deferred.resolve(liveHandle(f.handles, item.signal))
+  const settled = await Promise.all(results)
+  const running = settled.filter((result) => result.errorCode === undefined)
+  const limited = settled.filter(
+    (result) => result.errorCode === 'LOCAL_COMMAND_BACKGROUND_LIMIT',
+  )
+  expect(running).toHaveLength(24)
+  expect(limited).toHaveLength(6)
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+  expect(new Set(running.map((result) => JSON.parse(result.content).jobId)).size).toBe(24)
+  for (const result of running) expect(JSON.parse(result.content)).toMatchObject({ status: 'running' })
+  for (const result of limited) {
+    expect(result).not.toHaveProperty('jobId')
+    expect(result.content).toMatch(/too many background local commands are already running/i)
+  }
+  const listed = JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands
+  expect(listed).toHaveLength(24)
+  expect(listed.every((item) => item.running)).toBe(true)
+  await f.owner.close()
+})
+
+it('releases reserved capacity when runner.start throws or refuses to start', async () => {
+  const refusal = {
+    errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED',
+    content: 'Local command access expired.',
+  }
+  const f = setup({
+    start: ({ request, signal, handles }) => {
+      if (request.command === 'throws') throw Error('fixture start failure')
+      if (request.command === 'refuses') return resolvedHandle(refusal)
+      return liveHandle(handles, signal)
+    },
+  })
+  for (let index = 0; index < 23; index += 1)
+    expect((await startBackground(f, `job-${index}`, `job-${index}`)).errorCode).toBeUndefined()
+  expect(f.runner.start).toHaveBeenCalledTimes(23)
+
+  const thrown = await startBackground(f, 'throws', 'throws')
+  expect(thrown).toEqual({
+    errorCode: 'COMMAND_START_FAILED',
+    content: 'Could not start the local shell.',
+  })
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+
+  const refused = await startBackground(f, 'refuses', 'refuses')
+  expect(refused).toEqual(refusal)
+  expect(f.runner.start).toHaveBeenCalledTimes(25)
+
+  const twentyFourth = await startBackground(f, 'job-23', 'job-23')
+  expect(JSON.parse(twentyFourth.content)).toMatchObject({ status: 'running' })
+  expect(f.runner.start).toHaveBeenCalledTimes(26)
+  expect(
+    JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands.filter(
+      (item) => item.running,
+    ),
+  ).toHaveLength(24)
+
+  const limited = await startBackground(f, 'overflow', 'overflow')
+  expect(limited.errorCode).toBe('LOCAL_COMMAND_BACKGROUND_LIMIT')
+  expect(f.runner.start).toHaveBeenCalledTimes(26)
+  await f.owner.close()
+})
+
+it('releases reserved capacity when a background command finishes immediately before attach', async () => {
+  const f = setup({
+    start: ({ request, signal, handles }) => {
+      if (request.command === 'quick') {
+        const item = handleFixture({
+          stdout: 'quick\n',
+          stderr: '',
+          exitCode: null,
+          truncated: false,
+        })
+        item.finish(0)
+        return item.handle
+      }
+      return liveHandle(handles, signal)
+    },
+  })
+  for (let index = 0; index < 23; index += 1)
+    expect((await startBackground(f, `job-${index}`, `job-${index}`)).errorCode).toBeUndefined()
+
+  const quick = await startBackground(f, 'quick', 'quick')
+  expect(quick.errorCode).toBeUndefined()
+  expect(JSON.parse(quick.content)).toMatchObject({ stdout: 'quick\n', exitCode: 0 })
+  expect(quick.content).not.toContain('jobId')
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+  expect(JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands).toHaveLength(
+    23,
+  )
+
+  const twentyFourth = await startBackground(f, 'job-23', 'job-23')
+  expect(JSON.parse(twentyFourth.content)).toMatchObject({ status: 'running' })
+  expect(f.runner.start).toHaveBeenCalledTimes(25)
+  expect(
+    JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands.filter(
+      (item) => item.running,
+    ),
+  ).toHaveLength(24)
+  const limited = await startBackground(f, 'overflow', 'overflow')
+  expect(limited.errorCode).toBe('LOCAL_COMMAND_BACKGROUND_LIMIT')
+  expect(f.runner.start).toHaveBeenCalledTimes(25)
+  await f.owner.close()
+})
+
+it('stops a late handle without creating a job when the host closes during start', async () => {
+  const deferred = Promise.withResolvers()
+  const f = setup({
+    start: ({ request, signal, handles }) => {
+      if (request.command === 'slow-start') return deferred.promise
+      return liveHandle(handles, signal)
+    },
+  })
+  for (let index = 0; index < 23; index += 1)
+    expect((await startBackground(f, `job-${index}`, `job-${index}`)).errorCode).toBeUndefined()
+  const pending = startBackground(f, 'slow-start', 'slow-start')
+  await expect.poll(() => f.runner.start.mock.calls.length).toBe(24)
+  expect(f.handles).toHaveLength(23)
+
+  // The in-flight reservation already occupies the last slot.
+  const overflow = await startBackground(f, 'overflow', 'overflow')
+  expect(overflow.errorCode).toBe('LOCAL_COMMAND_BACKGROUND_LIMIT')
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+
+  await f.owner.close()
+  const late = handleFixture()
+  deferred.resolve(late.handle)
+  const result = await pending
+  expect(result.errorCode).toBe('COMMAND_STOPPED')
+  expect(JSON.parse(result.content)).toMatchObject({ status: 'stopped' })
+  expect(result.content).not.toContain('jobId')
+  expect(late.stop).toHaveBeenCalledTimes(1)
+  expect(late.stop).toHaveBeenCalledWith('stopped')
+  const listed = JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands
+  expect(listed.filter((item) => item.running)).toEqual([])
+  expect(listed.some((item) => item.command === 'slow-start')).toBe(false)
+
+  const afterClose = await startBackground(f, 'after-close', 'after-close')
+  expect(afterClose.errorCode).toBe('TOOL_CANCELLED_BEFORE_DISPATCH')
+  expect(f.runner.start).toHaveBeenCalledTimes(24)
+})
+
+it('stops in-flight starts and clears reservations when the host lifetime aborts', async () => {
+  const deferred = Promise.withResolvers()
+  const f = setup({
+    start: ({ request, signal, handles }) => {
+      if (request.command === 'slow-start') return deferred.promise
+      return liveHandle(handles, signal)
+    },
+  })
+  const existing = await startBackground(f, 'existing', 'existing')
+  expect(JSON.parse(existing.content)).toMatchObject({ status: 'running' })
+  const pending = startBackground(f, 'slow-start', 'slow-start')
+  await expect.poll(() => f.runner.start.mock.calls.length).toBe(2)
+
+  f.lifetime.abort()
+  const late = handleFixture()
+  deferred.resolve(late.handle)
+  const result = await pending
+  expect(result.errorCode).toBe('COMMAND_STOPPED')
+  expect(result.content).not.toContain('jobId')
+  expect(late.stop).toHaveBeenCalledExactlyOnceWith('stopped')
+  await f.owner.close()
+  const listed = JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands
+  expect(listed.filter((item) => item.running)).toEqual([])
+  expect(listed.some((item) => item.command === 'slow-start')).toBe(false)
+})
+
+it('keeps the truthful timeout fallback when foreground promotion has no background capacity', async () => {
+  const f = setup()
+  for (let index = 0; index < 24; index += 1)
+    expect((await startBackground(f, `job-${index}`, `job-${index}`)).errorCode).toBeUndefined()
+  const args = { command: 'foreground-slow', timeoutMs: 10 }
+  const ctx = { ...f.ctx, callId: 'foreground-slow' }
+  expect(await f.decide('run_local_command', args, ctx)).toBe('allow')
+  const result = await f.tools.run_local_command.execute(args, ctx)
+  expect(result.errorCode).toBe('TOOL_TIMEOUT')
+  expect(result.errorCode).not.toBe('LOCAL_COMMAND_BACKGROUND_LIMIT')
+  expect(JSON.parse(result.content)).toMatchObject({ status: 'timed-out', timeoutMs: 10 })
+  expect(f.runner.start).toHaveBeenCalledTimes(25)
+  expect(f.handles).toHaveLength(25)
+  expect(f.handles[24].stop).toHaveBeenCalledExactlyOnceWith('timeout', 10)
+  const listed = JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands
+  expect(listed).toHaveLength(24)
+  expect(listed.filter((item) => item.running)).toHaveLength(24)
+  expect(listed.some((item) => item.command === 'foreground-slow')).toBe(false)
   await f.owner.close()
 })
