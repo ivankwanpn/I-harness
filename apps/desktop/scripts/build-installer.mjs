@@ -31,11 +31,16 @@ const releaseVersionPattern =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/
 export const installerHashLimitBytes = 32 * 1024 * 1024
 
-/** Parse a semver release string into its display, numeric core and Windows quad forms. */
-export function parseReleaseVersion(version) {
+function matchReleaseVersion(version) {
   assert.equal(typeof version, 'string', 'Expected a release version string')
   const match = releaseVersionPattern.exec(version)
   assert(match, 'Expected x.y.z with an optional semantic prerelease suffix: ' + version)
+  return match
+}
+
+/** Parse a semver release string into its display, numeric core and Windows quad forms. */
+export function parseReleaseVersion(version) {
+  const match = matchReleaseVersion(version)
   const parts = [match[1], match[2], match[3]]
   assert(
     parts.every((part) => Number(part) <= 65535),
@@ -49,6 +54,47 @@ export function compareReleaseCores(left, right) {
   const a = left.split('.').map(Number)
   const b = right.split('.').map(Number)
   for (let i = 0; i < 3; i += 1) if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1
+  return 0
+}
+
+/**
+ * Compare two release versions using semantic-version precedence, including
+ * numeric prerelease identifiers (rc.2 < rc.3, rc.9 < rc.10) and the rule that
+ * a stable release is newer than a prerelease with the same numeric core.
+ */
+export function compareReleaseVersions(left, right) {
+  const a = matchReleaseVersion(left)
+  const b = matchReleaseVersion(right)
+  for (let i = 1; i <= 3; i += 1) {
+    const x = Number(a[i])
+    const y = Number(b[i])
+    if (x !== y) return x < y ? -1 : 1
+  }
+  const aPre = a[4]
+  const bPre = b[4]
+  if (aPre === undefined || bPre === undefined) {
+    if (aPre === bPre) return 0
+    return aPre === undefined ? 1 : -1
+  }
+  const aParts = aPre.split('.')
+  const bParts = bPre.split('.')
+  for (let i = 0; i < Math.max(aParts.length, bParts.length); i += 1) {
+    const x = aParts[i]
+    const y = bParts[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    const xNumeric = /^\d+$/.test(x)
+    const yNumeric = /^\d+$/.test(y)
+    if (xNumeric && yNumeric) {
+      const nx = BigInt(x)
+      const ny = BigInt(y)
+      if (nx !== ny) return nx < ny ? -1 : 1
+    } else if (xNumeric !== yNumeric) {
+      return xNumeric ? -1 : 1
+    } else if (x !== y) {
+      return x < y ? -1 : 1
+    }
+  }
   return 0
 }
 
@@ -338,12 +384,11 @@ export function sameVersionUpdate(app) {
   return upgrades
 }
 
-// The official v0.2.0 portable ZIP is the only cross-version upgrade source.
-// Its complete receipt is pinned here, so the installer can derive every file
-// that must be validated and retired without trusting the installed marker or
-// guessing the contents of rebuilt variants published under the same version.
-// Earlier prereleases (for example v0.2.1-neo-rc.1) are intentionally not
-// upgrade baselines: their users must uninstall or migrate separately.
+// Every published release supported for in-place upgrade has its complete raw
+// portable receipt pinned here. The installer derives every path that must be
+// validated, overwritten or retired from these immutable receipts, never from
+// files discovered inside the installation folder. Add a new pin for every
+// official or prerelease publication; never edit or remove an old pin.
 export const officialV020 = Object.freeze({
   version: '0.2.0',
   sourceCommit: 'a6101b8074ef345172c6dc4f3c893859db0e06ec',
@@ -354,25 +399,64 @@ export const officialV020 = Object.freeze({
   receiptFile: 'official-v0.2.0-receipt.json',
 })
 
-export async function loadOfficialPortableReceipt(spec = officialV020) {
-  const raw = await readFile(path.join(desktop, 'installer', spec.receiptFile))
-  assert.equal(sha(raw), spec.receiptSha256, 'Pinned official v0.2.0 receipt changed')
-  const receipt = JSON.parse(raw)
+export const neoRc1Baseline = Object.freeze({
+  version: '0.2.1-neo-rc.1',
+  sourceCommit: '653ae8d85129ac0fcf8882bac759133617432ce8',
+  layout: '6f9101c4bf11b8630e15790370fec7c3024aff13ac3c147828f075746cf4c984',
+  payload: 'b4a8a5ab94c1264bb8581b291dd5a5d6e969225edbaef0f297f50563700eec9e',
+  receiptSha256: 'f7c3775b6d08b39e04e64d0ce0cfb9f08010c5b5629cae3c62e6680c9dd48426',
+  payloadFiles: 936,
+  receiptFile: 'baselines/v0.2.1-neo-rc.1-receipt.json',
+})
+
+export const neoRc2Baseline = Object.freeze({
+  version: '0.2.1-neo-rc.2',
+  sourceCommit: 'ab26ddbbcb50ff2244646ecc468e9b4bf2de92f4',
+  layout: '8ab3d3816d693212067fef3bd8d2034a5a4005456485ee73f284c921a5d36a5c',
+  payload: '396c2678cd94108b4317cae5627a5e3e9b37fc1106241d063fbfe00515cce356',
+  receiptSha256: '32ab25454143932b625ad00553be10b5e04db56f4204aabc9ebb35c02800ea23',
+  payloadFiles: 940,
+  receiptFile: 'baselines/v0.2.1-neo-rc.2-receipt.json',
+})
+
+// Chronological order of all supported previous releases. Every future
+// official or prerelease publication must append its clean final receipt.
+export const upgradeBaselines = Object.freeze([
+  officialV020,
+  neoRc1Baseline,
+  neoRc2Baseline,
+])
+
+function baselineLabel(spec) {
+  return spec.version === officialV020.version ? 'official v0.2.0' : spec.version
+}
+
+export async function loadPortableBaselineReceipt(spec, root = path.join(desktop, 'installer')) {
+  assert(spec && typeof spec === 'object', 'Expected a pinned upgrade baseline receipt')
+  assert.equal(typeof spec.receiptFile, 'string', 'Expected a pinned receipt file name')
+  const raw = await readFile(path.join(root, spec.receiptFile))
+  assert.equal(sha(raw), spec.receiptSha256, 'Pinned ' + baselineLabel(spec) + ' receipt changed')
+  let receipt
+  try {
+    receipt = JSON.parse(raw)
+  } catch {
+    assert.fail('Pinned ' + baselineLabel(spec) + ' receipt is not valid JSON')
+  }
   assert.equal(receipt.format, 1)
   assert.equal(receipt.version, spec.version)
-  assert.equal(receipt.source.version, spec.version)
-  assert.equal(receipt.source.commit, spec.sourceCommit)
-  assert.equal(receipt.source.dirty, false)
+  assert.equal(receipt.source?.version, spec.version)
+  assert.equal(receipt.source?.commit, spec.sourceCommit)
+  assert.equal(receipt.source?.dirty, false)
   assert.equal(receipt.payloadSha256, spec.payload)
-  assert.equal(receipt.payloadSha256, sha(JSON.stringify(receipt.files)))
   assert(Array.isArray(receipt.files))
+  assert.equal(receipt.payloadSha256, sha(JSON.stringify(receipt.files)))
   assert.equal(receipt.files.length, spec.payloadFiles)
   const files = new Map()
   let bytes = 0
   for (const item of receipt.files) {
     validateName(item.path)
     const key = item.path.toLowerCase()
-    assert(!files.has(key) && key !== receiptName, 'Duplicate official receipt path')
+    assert(!files.has(key) && key !== receiptName, 'Duplicate ' + baselineLabel(spec) + ' receipt path')
     assert(Number.isSafeInteger(item.bytes) && item.bytes >= 0)
     assert.match(item.sha256, /^[a-f0-9]{64}$/)
     files.set(key, item)
@@ -384,38 +468,62 @@ export async function loadOfficialPortableReceipt(spec = officialV020) {
   return { ...spec, receipt, files, payloadPaths: payload }
 }
 
+/** Backwards-compatible loader for the official v0.2.0 receipt pin. */
+export async function loadOfficialPortableReceipt(spec = officialV020, root) {
+  return loadPortableBaselineReceipt(spec, root)
+}
+
 /**
- * Plan an in-place upgrade from the pinned official v0.2.0 installation to a
- * numerically newer candidate. Added and retired paths are the complete set
- * difference; common paths are overwritten normally by Setup.
+ * Plan an in-place upgrade from one pinned previous release to a strictly newer
+ * candidate. Every path, retired digest and old directory comes from the pinned
+ * receipt; the installed files are never used to build a whitelist.
  */
-export function officialUpgrade(app, previous, candidateVersion) {
-  const candidateCore = parseReleaseVersion(candidateVersion).core
-  const previousCore = parseReleaseVersion(previous.version).core
-  if (compareReleaseCores(candidateCore, previousCore) <= 0) return
+export function baselineUpgrade(app, previous, candidateVersion, baseline) {
+  if (compareReleaseVersions(candidateVersion, baseline.version) <= 0) return
+  const label = baselineLabel(baseline)
   assert.equal(
     previous.version,
-    officialV020.version,
-    'Only the official v0.2.0 installation can upgrade in place; uninstall or migrate earlier prereleases separately',
+    baseline.version,
+    'Only the ' + label + ' installation can upgrade in place; uninstall or migrate other builds separately',
   )
-  assert.equal(previous.layout, officialV020.layout)
-  assert.equal(previous.payload, officialV020.payload)
+  assert.equal(previous.layout, baseline.layout)
+  assert.equal(previous.payload, baseline.payload)
+  if (previous.receiptSha256 !== undefined)
+    assert.equal(previous.receiptSha256, baseline.receiptSha256, 'Upgrade source receipt mismatch')
+  // The fourth argument may be a pinned spec or its loaded receipt. Derive
+  // paths and digest metadata only from that pinned receipt, never from the
+  // installed directory or a caller-supplied inventory.
+  const pinned = baseline.files && baseline.payloadPaths ? baseline : previous
+  assert(pinned.files instanceof Map && Array.isArray(pinned.payloadPaths), 'Expected a loaded pinned receipt')
+  assert.equal(pinned.version, baseline.version)
+  assert.equal(pinned.layout, baseline.layout)
+  assert.equal(pinned.payload, baseline.payload)
+  assert.equal(pinned.receiptSha256, baseline.receiptSha256)
   const current = new Set(app.payload.map((name) => name.toLowerCase()))
   assert.equal(current.size, app.payload.length, 'Duplicate current payload path')
-  const oldPaths = new Map(previous.payloadPaths.map((name) => [name.toLowerCase(), name]))
+  const oldPaths = new Map(pinned.payloadPaths.map((name) => [name.toLowerCase(), name]))
   const added = app.payload.filter((name) => !oldPaths.has(name.toLowerCase())).sort()
   const addedKeys = new Set(added.map((name) => name.toLowerCase()))
-  const retired = previous.payloadPaths.filter((name) => !current.has(name.toLowerCase())).sort()
+  const retired = pinned.payloadPaths.filter((name) => !current.has(name.toLowerCase())).sort()
   const rebuilt = [...app.payload.filter((name) => !addedKeys.has(name.toLowerCase())), ...retired].sort()
-  assert.equal(sha(JSON.stringify(rebuilt)), previous.layout, 'Upgrade source layout mismatch')
-  assert.notEqual(app.payloadId, previous.payload, 'Candidate payload is unchanged from v0.2.0')
+  assert.equal(sha(JSON.stringify(rebuilt)), pinned.layout, 'Upgrade source layout mismatch')
+  assert.notEqual(app.payloadId, pinned.payload, 'Candidate payload is unchanged from ' + baseline.version)
   const hashes = new Map()
   for (const name of retired) {
-    const file = previous.files.get(name.toLowerCase())
-    assert(file, 'Retired official file is not in the pinned receipt: ' + name)
+    const file = pinned.files.get(name.toLowerCase())
+    assert(file, 'Retired file is not in the pinned receipt: ' + name)
     assert(file.bytes <= installerHashLimitBytes, 'Review the installer hash limit for retired file ' + name)
     hashes.set(name, file.sha256)
   }
+  const changed = []
+  for (const name of app.payload) {
+    if (name === receiptName) continue
+    const old = pinned.files.get(name.toLowerCase())
+    if (!old) continue
+    const next = app.files?.get(name)
+    if (next && next.sha256 !== old.sha256) changed.push(name)
+  }
+  changed.sort()
   const parentDirectories = (files) => {
     const directories = new Set()
     for (const file of files) {
@@ -425,7 +533,7 @@ export function officialUpgrade(app, previous, candidateVersion) {
     return directories
   }
   const currentDirectories = new Set(app.directories)
-  const removedDirectories = [...parentDirectories(previous.payloadPaths)]
+  const removedDirectories = [...parentDirectories(pinned.payloadPaths)]
     .filter((directory) => !currentDirectories.has(directory))
     .sort(
       (a, b) =>
@@ -433,16 +541,32 @@ export function officialUpgrade(app, previous, candidateVersion) {
     )
   return [
     {
-      version: previous.version,
-      layout: previous.layout,
-      payload: previous.payload,
+      version: baseline.version,
+      layout: baseline.layout,
+      payload: baseline.payload,
       retired,
       added,
+      changed,
       removedDirectories,
       hashes,
       strictRetired: true,
     },
   ]
+}
+
+/** Backwards-compatible official v0.2.0 upgrade plan. */
+export function officialUpgrade(app, previous, candidateVersion) {
+  if (compareReleaseVersions(candidateVersion, officialV020.version) <= 0) return
+  assert.equal(
+    previous.version,
+    officialV020.version,
+    'Only the official v0.2.0 installation can upgrade in place; uninstall or migrate other builds separately',
+  )
+  assert.equal(previous.layout, officialV020.layout)
+  assert.equal(previous.payload, officialV020.payload)
+  if (previous.receiptSha256 !== undefined)
+    assert.equal(previous.receiptSha256, officialV020.receiptSha256, 'Upgrade source receipt mismatch')
+  return baselineUpgrade(app, previous, candidateVersion, previous)
 }
 
 export async function updatePlan(app, version) {
@@ -451,9 +575,11 @@ export async function updatePlan(app, version) {
     const same = sameVersionUpdate(app)
     if (same?.length) updates.push(...same)
   }
-  const previous = await loadOfficialPortableReceipt()
-  const official = officialUpgrade(app, previous, version)
-  if (official) updates.push(...official)
+  for (const baseline of upgradeBaselines) {
+    const previous = await loadPortableBaselineReceipt(baseline)
+    const upgrade = baselineUpgrade(app, previous, version, previous)
+    if (upgrade) updates.push(...upgrade)
+  }
   return updates.length ? updates : undefined
 }
 
@@ -506,15 +632,33 @@ export function includeLists(app, update) {
     if (upgrades?.length) {
       const { bytes, sha256 } = app.files.get(file)
       assert(bytes <= installerHashLimitBytes, 'Review the installer hash limit for ' + file)
-      const condition = upgrades.map(
-        ({ layout }, i) => (i ? '${OrIf}' : '${If}') + ' $FromLayout == "' + layout + '"',
+      for (const { layout, payload } of upgrades) {
+        additions.push(
+          '${If} $FromLayout == "' + layout + '"',
+          '${AndIf} $FromPayload == "' + payload + '"',
+          '!insertmacro CheckAddition "' + runtime(file) + '" "' + leaf + '" "' + source + '" "' + sha256 + '"',
+          '${EndIf}',
+        )
+      }
+      // Multiple pinned releases (including same-layout releases with
+      // different payloads) may each own this addition. Match both origin
+      // fields with an ElseIf chain instead of combining AndIf and OrIf.
+      install.push(
+        ...upgrades.map(
+          ({ layout, payload }, i) =>
+            (i ? '${ElseIf}' : '${If}') +
+            ' $FromLayout == "' +
+            layout +
+            '"\n${AndIf} $FromPayload == "' +
+            payload +
+            '"\n!insertmacro InstallAddition "' +
+            leaf +
+            '" "' +
+            sha256 +
+            '"',
+        ),
+        '${Else}',
       )
-      additions.push(
-        ...condition,
-        '!insertmacro CheckAddition "' + runtime(file) + '" "' + leaf + '" "' + source + '" "' + sha256 + '"',
-        '${EndIf}',
-      )
-      install.push(...condition, '!insertmacro InstallAddition "' + leaf + '" "' + sha256 + '"', '${Else}')
     }
     install.push('File "/oname=' + leaf + '" "' + source + '"', '!insertmacro CheckError')
     if (upgrades?.length) install.push('${EndIf}')

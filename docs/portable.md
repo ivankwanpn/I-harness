@@ -1,6 +1,6 @@
 # Windows x64 可攜版
 
-**v0.2.1-neo-rc.2**　[發佈說明與下載](releases/v0.2.1-neo-rc.2.md) · [從乾淨原始碼建置](build.md)。Neo 可攜版直接由原始碼與 `@ih-neo/*` 套件建置，不需要舊 IH Gateway 或 `IH_NEO_RUNTIME`。發佈檔的 `release-manifest.json` 和 `SHA256SUMS.txt` 可用來核對公開版本。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
+**v0.2.1-neo-rc.3**　[發佈說明與下載](releases/v0.2.1-neo-rc.3.md) · [從乾淨原始碼建置](build.md)。Neo 可攜版直接由原始碼與 `@ih-neo/*` 套件建置，不需要舊 IH Gateway 或 `IH_NEO_RUNTIME`。發佈檔的 `release-manifest.json` 和 `SHA256SUMS.txt` 可用來核對公開版本。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
 
 ## 本機開發與歷史驗收
 
@@ -40,7 +40,7 @@ $env:IH_NEO_QUALIFY_NODE = 'C:/runtimes/node-linux/bin/node'
 node scripts/test-env.mjs node --no-experimental-sqlite audit/probe-portable.mjs
 ```
 
-這種目錄包適合本機驗證。現行 [Windows 安裝程式](../apps/desktop/installer/README.md)以同一份可攜版檔案建置，未附程式碼簽章或自動更新。Git、已設定模型的憑證、WSL 發行版及選用的 Linux 測試執行檔均由使用者環境提供。
+這種目錄包適合本機驗證。現行 [Windows 安裝程式](../apps/desktop/installer/README.md)以同一份可攜版檔案建置，未附程式碼簽章或自動更新。安裝程式以 `upgradeBaselines` 固定的完整原始收據支援從官方 v0.2.0、`v0.2.1-neo-rc.1` 與 `v0.2.1-neo-rc.2` 原地升級（每次新發佈都會追加其乾淨收據）；未知或私人重建的同版本變體仍會 fail-closed 拒絕。Git、已設定模型的憑證、WSL 發行版及選用的 Linux 測試執行檔均由使用者環境提供。
 
 ## 2026-12-14 本機預覽
 

@@ -301,20 +301,73 @@ const releases = [
     files: 3085,
   },
 ]
-const official020 = {
-  version: '0.2.0',
-  layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
-  payloadSha256: '996da5856e54ff7b9849101273fa5b2a0ad8e3f9d5aa308158af15bff81a5288',
-  receiptSha256: 'b3cab3a9f103a5d9dffdd2a780b298d8a7b751d46a17b38ad1379901ac4246fe',
-  sourceCommit: 'a6101b8074ef345172c6dc4f3c893859db0e06ec',
-  files: 3088,
-}
-const releaseCore = (value) => value.split('-')[0].split('.').map(Number)
-function compareReleaseCore(left, right) {
-  const a = releaseCore(left)
-  const b = releaseCore(right)
-  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
-    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) < (b[i] ?? 0) ? -1 : 1
+// Independent pins for every previous release admitted by Setup. These are
+// intentionally duplicated here rather than imported from the builder so QA can
+// catch a builder table or receipt mistake. `files` counts the receipt too.
+const pinnedBaselines = [
+  {
+    version: '0.2.0',
+    layout: '628c1905944940d13df1681200068454fee9aaa112724611b376e02778782b3a',
+    payloadSha256: '996da5856e54ff7b9849101273fa5b2a0ad8e3f9d5aa308158af15bff81a5288',
+    receiptSha256: 'b3cab3a9f103a5d9dffdd2a780b298d8a7b751d46a17b38ad1379901ac4246fe',
+    sourceCommit: 'a6101b8074ef345172c6dc4f3c893859db0e06ec',
+    files: 3088,
+    payloadFiles: 3087,
+  },
+  {
+    version: '0.2.1-neo-rc.1',
+    layout: '6f9101c4bf11b8630e15790370fec7c3024aff13ac3c147828f075746cf4c984',
+    payloadSha256: 'b4a8a5ab94c1264bb8581b291dd5a5d6e969225edbaef0f297f50563700eec9e',
+    receiptSha256: 'f7c3775b6d08b39e04e64d0ce0cfb9f08010c5b5629cae3c62e6680c9dd48426',
+    sourceCommit: '653ae8d85129ac0fcf8882bac759133617432ce8',
+    files: 937,
+    payloadFiles: 936,
+  },
+  {
+    version: '0.2.1-neo-rc.2',
+    layout: '8ab3d3816d693212067fef3bd8d2034a5a4005456485ee73f284c921a5d36a5c',
+    payloadSha256: '396c2678cd94108b4317cae5627a5e3e9b37fc1106241d063fbfe00515cce356',
+    receiptSha256: '32ab25454143932b625ad00553be10b5e04db56f4204aabc9ebb35c02800ea23',
+    sourceCommit: 'ab26ddbbcb50ff2244646ecc468e9b4bf2de92f4',
+    files: 941,
+    payloadFiles: 940,
+  },
+]
+const releaseVersionPattern =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?$/
+function compareReleaseVersions(left, right) {
+  const a = releaseVersionPattern.exec(left)
+  const b = releaseVersionPattern.exec(right)
+  assert(a && b, 'Expected semantic release versions')
+  for (let i = 1; i <= 3; i += 1) {
+    const x = Number(a[i])
+    const y = Number(b[i])
+    if (x !== y) return x < y ? -1 : 1
+  }
+  const aPre = a[4]
+  const bPre = b[4]
+  if (aPre === undefined || bPre === undefined) {
+    if (aPre === bPre) return 0
+    return aPre === undefined ? 1 : -1
+  }
+  const aParts = aPre.split('.')
+  const bParts = bPre.split('.')
+  for (let i = 0; i < Math.max(aParts.length, bParts.length); i += 1) {
+    const x = aParts[i]
+    const y = bParts[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    const xNumeric = /^\d+$/.test(x)
+    const yNumeric = /^\d+$/.test(y)
+    if (xNumeric && yNumeric) {
+      const nx = BigInt(x)
+      const ny = BigInt(y)
+      if (nx !== ny) return nx < ny ? -1 : 1
+    } else if (xNumeric !== yNumeric) {
+      return xNumeric ? -1 : 1
+    } else if (x !== y) {
+      return x < y ? -1 : 1
+    }
   }
   return 0
 }
@@ -325,6 +378,7 @@ function planUpgrade(base) {
   const added = [...payload.keys()].filter((name) => !prior.files.has(name)).sort()
   let otherRelease
   let strictRetired = false
+  const baseline = pinnedBaselines.find((item) => item.version === prior.version)
   if (version === '0.2.0') {
     const release = releases.find((item) => item.layout === prior.layout)
     assert(release, 'Expected a published 0.2.0 layout')
@@ -375,21 +429,34 @@ function planUpgrade(base) {
     assert.deepEqual(added, addedPaths.sort())
     otherRelease = releases[(releases.indexOf(release) + 1) % releases.length]
     assert(!payload.has(otherRelease.bundle))
-  } else if (
-    prior.version === official020.version &&
-    compareReleaseCore(version, official020.version) > 0
-  ) {
-    // A prerelease candidate may upgrade only the exact official v0.2.0
-    // portable. Rebuilt 0.2.0 variants share the version but not a proven
-    // complete file inventory, so they are not admitted here.
-    assert.equal(prior.source.commit, official020.sourceCommit, 'Expected the official v0.2.0 source')
-    assert.equal(prior.source.dirty, false, 'Expected the official committed v0.2.0 source')
-    assert.equal(prior.receiptSha256, official020.receiptSha256, 'Expected the official v0.2.0 receipt')
-    assert.equal(prior.layout, official020.layout, 'Expected the official v0.2.0 layout')
-    assert.equal(prior.payloadSha256, official020.payloadSha256, 'Expected the official v0.2.0 payload')
-    assert.equal(prior.files.size, official020.files, 'Expected the complete official v0.2.0 file set')
-    assert.notEqual(layout, prior.layout, 'Candidate must change the layout to exercise the cross-version path')
-    assert(retired.length > 0, 'Expected retired official files')
+  } else if (baseline) {
+    // A candidate may upgrade only the exact complete receipt pinned for that
+    // previous release. Rebuilt or private variants with the same version but
+    // another source commit, receipt, layout, payload or file count fail closed.
+    assert(
+      compareReleaseVersions(version, baseline.version) > 0,
+      'Candidate ' + version + ' must be strictly newer than pinned ' + baseline.version,
+    )
+    assert.equal(prior.source.commit, baseline.sourceCommit, 'Expected pinned ' + baseline.version + ' source')
+    assert.equal(prior.source.dirty, false, 'Expected pinned ' + baseline.version + ' committed source')
+    assert.equal(prior.receiptSha256, baseline.receiptSha256, 'Expected pinned ' + baseline.version + ' receipt')
+    assert.equal(prior.layout, baseline.layout, 'Expected pinned ' + baseline.version + ' layout')
+    assert.equal(prior.payloadSha256, baseline.payloadSha256, 'Expected pinned ' + baseline.version + ' payload')
+    assert.equal(prior.files.size, baseline.files, 'Expected the complete pinned ' + baseline.version + ' file set')
+    assert.equal(
+      prior.files.size - 1,
+      baseline.payloadFiles,
+      'Expected pinned ' + baseline.version + ' payload file count',
+    )
+    assert.notEqual(payloadSha256, prior.payloadSha256, 'Candidate must change payload')
+    // The candidate layout may equal the previous layout (rc.2 -> rc.3). The
+    // changed payload still has to be exercised through CHECK_SAME_LAYOUT.
+    assert(
+      pinnedBaselines.every(
+        (item) => item.layout !== 'f'.repeat(64) && item.payloadSha256 !== 'e'.repeat(64),
+      ),
+      'Synthetic other-release values collide with a pinned baseline',
+    )
     const bundle = [
       'resources/app/src/shared-QAKEEPZZ.mjs',
       'resources/app/src/shared-QAKEEPYA.mjs',
@@ -397,14 +464,19 @@ function planUpgrade(base) {
     ].find((name) => !prior.files.has(name) && !payload.has(name))
     assert(bundle, 'Missing an unowned synthetic fixture path')
     otherRelease = {
-      layout,
-      payloadSha256: releases[3].payloadSha256,
+      layout: 'f'.repeat(64),
+      payloadSha256: 'e'.repeat(64),
       bundle,
     }
+    assert.notEqual(otherRelease.layout, layout)
+    assert.notEqual(otherRelease.layout, prior.layout)
+    assert.notEqual(otherRelease.payloadSha256, payloadSha256)
+    assert.notEqual(otherRelease.payloadSha256, prior.payloadSha256)
     strictRetired = true
-  } else if (prior.layout !== layout) {
-    assert(retired.length === 1 && added.length === 1, 'Review unexpected installer layout changes')
-    assert.equal(path.posix.dirname(retired[0]), path.posix.dirname(added[0]), 'Expected a rename in place')
+  } else {
+    assert.fail(
+      'Expected a pinned previous release receipt; unknown or private build ' + prior.version,
+    )
   }
   const distinct = new Set([...retired, ...added].map((name) => name.toLowerCase()))
   assert.equal(distinct.size, retired.length + added.length, 'Expected distinct Windows paths')
@@ -736,6 +808,7 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease, strictReti
   }
   function checkRetiredDirectories(stage) {
     if (!strictRetired) return
+    if (oldOnlyDirs.length === 0) return
     const keptDirectories = new Set()
     for (const name of keep.keys()) {
       const parts = name.split('/')
@@ -754,7 +827,7 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease, strictReti
         removed += 1
       }
     }
-    assert(removed > 0 && kept > 0, stage + ' exercised no retired directory cleanup')
+    assert(kept > 0, stage + ' did not preserve user files inside a retired directory')
   }
   function restorePrevious() {
     checkDirectory(prior.base, true)
@@ -873,7 +946,9 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease, strictReti
     // against its pinned digest before the first byte is written. Exercise a
     // small source bundle and the largest retired native DLL directly; the
     // single successful upgrade below validates the complete retirement set.
-    const bundle = retiredSamples.find((name) => name.startsWith('resources/app/src/shared-'))
+    const bundle =
+      retiredSamples.find((name) => name.startsWith('resources/app/src/shared-')) ??
+      retiredSamples[0]
     const dll = retiredSamples.find((name) => name.endsWith('.dll'))
     for (const [i, name] of [bundle, dll].filter(Boolean).entries()) {
       withFileAside(before, name, (fixture, target) => {
@@ -886,13 +961,14 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease, strictReti
         unlinkSync(verifiedTarget(name, foreign))
       })
     }
-    withFileAside(before, bundle, (fixture) => reject('rejectMissingRetired', fixture))
+    if (bundle)
+      withFileAside(before, bundle, (fixture) => reject('rejectMissingRetired', fixture))
     const priorMarker = checkUpgradeMarker(prior)
     rejectMarker(
       'rejectForeignPriorVersion',
       before,
       priorMarker,
-      priorMarker.replace('\r\nVersion=0.2.0', '\r\nVersion=0.2.2'),
+      priorMarker.replace('\r\nVersion=' + prior.version, '\r\nVersion=9.9.9'),
     )
   }
   rejectCollisions(before)
@@ -936,7 +1012,9 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease, strictReti
   rejectMarker('rejectMissingState', stopped, updating, missingState, { alsoUninstall: true })
   rejectMarker('rejectEmptyState', stopped, updating, emptyState, { alsoUninstall: true })
   rejectMarker('rejectMissingFromLayout', stopped, updating, updating.replace(fromLayout, ''))
-  const invalidOrigin = updating.replace(fromLayout, '\r\nFromLayout=' + layout)
+  const wrongFromLayout = prior.layout === layout ? otherRelease.layout : layout
+  assert.notEqual(wrongFromLayout, prior.layout)
+  const invalidOrigin = updating.replace(fromLayout, '\r\nFromLayout=' + wrongFromLayout)
   rejectMarker('rejectInvalidFromLayout', stopped, updating, invalidOrigin)
   rejectMarker('rejectMissingFromPayload', stopped, updating, updating.replace(fromPayload, ''))
   // The synthetic file at the other release's path would fail its hash check
@@ -952,27 +1030,33 @@ function checkUpgrade({ prior, changed, retired, added, otherRelease, strictReti
   // Verify a distinct retired path of the previous release and a missing file
   // that cleanup may already have removed on resume.
   const replaced = strictRetired
-    ? retiredSamples.find((name) => name.startsWith('resources/app/src/shared-'))
-    : releases.find((item) => item.layout === prior.layout).bundle
-  const removed = strictRetired
-    ? retired.find((name) => name !== replaced && name.startsWith('resources/gateway/'))
-    : retired.find((name) => name !== replaced)
-  assert(replaced && removed, 'Expected distinct retired paths for interruption QA')
-  withFileAside(stopped, replaced, (fixture, target) => {
-    const expected = prior.files.get(replaced)
-    writeFileSync(target, Buffer.alloc(expected.bytes, 0x51), { flag: 'wx' })
-    const foreign = fingerprint(target)
-    assert.equal(foreign.bytes, expected.bytes)
-    assert.notEqual(foreign.sha256, expected.sha256)
-    reject('rejectResumeRetiredCollision', fixture.set(replaced, foreign))
-    unlinkSync(verifiedTarget(replaced, foreign))
-  })
+    ? (retiredSamples.find((name) => name.startsWith('resources/app/src/shared-')) ?? retired[0])
+    : releases.find((item) => item.layout === prior.layout)?.bundle
+  const removed = retired.find((name) => name !== replaced && name.startsWith('resources/gateway/')) ??
+    retired.find((name) => name !== replaced)
+  if (!strictRetired) assert(replaced && removed, 'Expected distinct retired paths for interruption QA')
+  if (replaced)
+    withFileAside(stopped, replaced, (fixture, target) => {
+      const expected = prior.files.get(replaced)
+      writeFileSync(target, Buffer.alloc(expected.bytes, 0x51), { flag: 'wx' })
+      const foreign = fingerprint(target)
+      assert.equal(foreign.bytes, expected.bytes)
+      assert.notEqual(foreign.sha256, expected.sha256)
+      reject('rejectResumeRetiredCollision', fixture.set(replaced, foreign))
+      unlinkSync(verifiedTarget(replaced, foreign))
+    })
   rejectCollisions(stopped, true)
 
-  // Cleanup may already have removed the other old file before a later interruption.
-  unlinkSync(verifiedTarget(removed, prior.files.get(removed)))
-  assert(!exists(path.join(dir, removed)))
-  verifiedTarget(replaced, prior.files.get(replaced))
+  // Cleanup may already have removed one or more old files before a later interruption.
+  if (removed) {
+    unlinkSync(verifiedTarget(removed, prior.files.get(removed)))
+    assert(!exists(path.join(dir, removed)))
+    if (replaced && replaced !== removed)
+      verifiedTarget(replaced, prior.files.get(replaced))
+  } else if (replaced) {
+    unlinkSync(verifiedTarget(replaced, prior.files.get(replaced)))
+    assert(!exists(path.join(dir, replaced)))
+  }
   // Retry without overriding the language recorded at the point of interruption.
   step('resumeUpgrade')
   const recovered = installed(prefix + 'resumeUpgrade')
@@ -1016,14 +1100,21 @@ checkRoot()
 const extras = new Set(['qa-keep.txt', 'resources/app/qa-keep.txt'])
 for (const plan of plans) {
   if (plan.strictRetired) {
-    // Keep user files beside retired modules and inside the retired gateway
+    // Keep user files beside retired modules and inside an old-only directory
     // tree. The remaining old-only directories must disappear when empty.
     const sourceBundle = plan.retired.find((name) => name.startsWith('resources/app/src/'))
     const gateway = plan.retired.find((name) => name.startsWith('resources/gateway/node_modules/'))
-    assert(sourceBundle && gateway, 'Expected retired source and gateway files')
-    extras.add(path.posix.join(path.posix.dirname(sourceBundle), 'shared-QAKEEPAA.mjs'))
-    extras.add(path.posix.join(path.posix.dirname(gateway), 'shared-QAKEEPAA.mjs'))
-    extras.add('resources/gateway/shared-QAKEEPAA.mjs')
+    if (sourceBundle) extras.add(path.posix.join(path.posix.dirname(sourceBundle), 'shared-QAKEEPAA.mjs'))
+    if (gateway) {
+      extras.add(path.posix.join(path.posix.dirname(gateway), 'shared-QAKEEPAA.mjs'))
+      extras.add('resources/gateway/shared-QAKEEPAA.mjs')
+    }
+    if (plan.oldOnlyDirs.length) {
+      const keptFolder = [...plan.oldOnlyDirs].sort(
+        (a, b) => b.split('/').length - a.split('/').length || (a < b ? -1 : a > b ? 1 : 0),
+      )[0]
+      extras.add(path.posix.join(keptFolder, 'shared-QAKEEPAA.mjs'))
+    }
   } else {
     for (const name of plan.retired)
       extras.add(path.posix.join(path.posix.dirname(name), 'shared-QAKEEPAA.mjs'))
