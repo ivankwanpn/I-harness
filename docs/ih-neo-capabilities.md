@@ -1,5 +1,7 @@
 # 舊 IH 與 Neo 功能及套件對照
 
+> **歷史紀錄提示**　本頁保留各開發階段的當時結論，不是目前能力清單；舊表所述的「待接入」可能已被後續提交取代。現況請以 [套件用途](neo-package-roles.md)、[舊套件對照](legacy-package-inventory.md) 與分支原始碼為準。
+
 **v0.2.0 發佈版**　[下載與更新說明](releases/v0.2.0.md) · [從原始碼建置](build.md) · [各套件的用途](neo-package-roles.md)。舊版的完整目錄盤點及開發階段版本號保留在下方，公開版本只附上執行和建置所需的保留來源。
 
 **2026-12-14 本機預覽**　`3da5f3d8` 有 66 個獨立套件與兩個應用。舊 IH 的 81 個套件已逐項比對。核准模式可在回合中切換，Windows 原生專案隔離仍在驗證。請以[套件現況](legacy-package-inventory.md)、[執行權限](sandbox-and-approval.md)和[本機預覽驗收](portable.md#2026-12-14-本機預覽)核對目前的範圍。下文保留各階段當時的結論。
@@ -31,7 +33,7 @@ Neo 有 31 個可獨立安裝的套件。新增的工具防護留在原回合的
 
 最新逐包盤點以 v0.1.18 與 Neo 的 Git 原始碼為準。10 項尚缺入口，9 項部分完成。另有測試替身與依產品決定不提供的項目各 1 項。這些項目用於比較與取捨。以下分組提供架構背景，個別狀態、沿用範圍與兩端來源請看[81 項套件對照表](legacy-package-inventory.md)。
 
-舊目錄各列一次。右欄列出從 Neo 的 CLI、桌面或公開主機實際可用的功能，並指出各組仍待接入的範圍。目前有十二個直接選取的舊 runtime 入口，包括 `fs-lock`、`coding-plans`、五個協定 adapter、`provider-runtime/file`、`http-transport`、`settings`、`image-validation`、`session-commit-log`。間接隨包安裝的依賴，其可用範圍取決於主機提供的入口。[執行時清單](../packages/local-session/src/runtime-modules.mjs)
+舊目錄各列一次。右欄列出從 Neo 的 CLI、桌面或公開主機實際可用的功能，並指出各組仍待接入的範圍。此階段當時列有十三個直接選取的舊 runtime 入口；其後 P1 已把 `http-transport` 換成 Neo 自有套件，現行註冊表為十二項：`fs-lock`、`coding-plans`、五個協定 adapter、`provider-runtime/file`、`settings`、`image-validation`、`session-commit-log`、`credentials`。實際清單與退場階段見 `packages/local-session/src/legacy-runtime-debt.json`。間接隨包安裝的依賴，其可用範圍取決於主機提供的入口。[執行時清單](../packages/local-session/src/runtime-modules.mjs)
 
 | 能力 | 舊 IH 套件目錄 | Neo 現況 |
 |---|---|---|

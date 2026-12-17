@@ -15,7 +15,7 @@ Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.0-windows-x64-portable.zip
 
 ## 安裝與更新
 
-1. **已有 0.2.0**　先前的四批 0.2.0 都可原地升級，無須先解除安裝。請關閉 I-Harness 和使用其檔案的程式。
+1. **已有 0.2.0**　安裝器允許清單內的先前 0.2.0 建置可原地升級，無須先解除安裝（清單以 `apps/desktop/scripts/build-installer.mjs` 為準）。請關閉 I-Harness 和使用其檔案的程式。
 2. 執行新下載的 `I-Harness-Setup-0.2.0.exe`，選擇繁體中文、简体中文或 English。程式會安裝到目前使用者的 `%LOCALAPPDATA%\Programs\I-Harness`，通常無須系統管理員權限。
 3. 從開始功能表開啟 I-Harness 即可進入工作台。可先從左下角「設定」連接模型，再按「專案 → 建立」加入多個資料夾，或按「開啟工作區」選一個資料夾。
 
@@ -39,7 +39,7 @@ Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.0-windows-x64-portable.zip
 
 ### Install or update
 
-1. **Update in place** from any of the four earlier 0.2.0 builds. Close I-Harness and any programs using its files. No uninstall is needed.
+1. **Update in place** from earlier 0.2.0 builds admitted by the installer allowlist (see `apps/desktop/scripts/build-installer.mjs`). Close I-Harness and any programs using its files. No uninstall is needed.
 2. After verifying the download, run `I-Harness-Setup-0.2.0.exe` and choose English, Traditional Chinese or Simplified Chinese. Setup installs to `%LOCALAPPDATA%\Programs\I-Harness` for the current user. You usually do not need administrator rights.
 3. Launch I-Harness from the Start menu to open the workbench. You can connect a model in **Settings** before choosing a folder. Choose **Projects → Create** for multiple folders or **Open workspace** for one.
 

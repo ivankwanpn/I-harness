@@ -49,7 +49,7 @@ Expand the activity in a reply to see which files the agent read and which tools
 - **Long conversations.** Steer the current turn, queue another request or branch from a message. Goals track progress and budgets across turns.
 - **Side-by-side review.** Keep files, diffs, tasks and sources in tabs alongside your conversation. Hover over the ring next to the model for context usage or click for a detailed view.
 - **Optional collaboration.** You can work with one agent, ask it to review the system architecture and any applicable `AGENTS.md` instructions, or delegate read-only tasks to multiple agents. Under **Settings → General**, choose a model and reasoning effort for each role. Approval covers all tasks in a delegation request. Check the models and possible charges before accepting.
-- **Tools and extensions.** Type `/` for commands or `@` to reference a file. Manage skills, plugins, MCP servers and language services in Settings. The desktop supports English, Traditional Chinese, Simplified Chinese, and light and dark themes.
+- **Tools and extensions.** Type `/` for commands or `@` to reference a file. Manage skills, MCP servers and language services in Settings, and review the pinned versions and grants of plugin catalog entries. Catalog plugins are not installed, loaded or executed automatically; approved plugin scripts run only when you manually run isolated verification in a proposal workspace. The desktop supports English, Traditional Chinese, Simplified Chinese, and light and dark themes.
 
 ## Models and usage
 
