@@ -117,6 +117,34 @@ export function windowApprovals({ scope, runner, lifetime }) {
   const selected = new Map()
   const issued = new WeakMap()
   const available = typeof runner?.run === 'function' && ['powershell', 'sh'].includes(runner.shell)
+  const background = createLocalBackground({ lifetime })
+  const stopping = new Set()
+  // Per session-birth revocation generations. Only an actual withdrawal of a
+  // full-access grant advances the generation; same-birth full-access rotation
+  // keeps it unchanged. Foreground commands capture it when they start so a
+  // revoke followed by a re-grant cannot revive the old command at promotion.
+  const revocations = new Map()
+  function revocationGeneration(id, birth) {
+    return revocations.get(id)?.get(birth) ?? 0
+  }
+  function markRevoked(id, birth) {
+    let byBirth = revocations.get(id)
+    if (!byBirth) {
+      byBirth = new Map()
+      revocations.set(id, byBirth)
+    }
+    byBirth.set(birth, (byBirth.get(birth) ?? 0) + 1)
+  }
+  function stopOwner(sessionId, birth) {
+    const task = background.stopOwner(sessionId, birth).catch(() => undefined)
+    stopping.add(task)
+    const forget = () => stopping.delete(task)
+    task.then(forget, forget)
+    return task
+  }
+  async function whenStopped() {
+    while (stopping.size) await Promise.allSettled([...stopping])
+  }
   function current(id, birth) {
     const entry = selected.get(id)
     if (!lifetime.aborted && birth && entry?.birth === birth) return entry
@@ -125,8 +153,29 @@ export function windowApprovals({ scope, runner, lifetime }) {
     return !!grant && grant.policy === 'full-access' && current(id, birth) === grant
   }
   function select(id, entry) {
-    if (lifetime.aborted || !entry.birth || (entry.policy === 'full-access' && !available)) return
-    selected.set(id, Object.freeze({ policy: entry.policy, birth: entry.birth, revisionId: randomUUID() }))
+    if (lifetime.aborted) return
+    const prior = selected.get(id)
+    // A full-access request without an available local runner is refused and
+    // keeps any existing non-full selection, as before. Every other selection
+    // replaces the prior record for this window's session id; an absent or
+    // unusable entry withdraws it.
+    if (entry && entry.policy === 'full-access' && !available) return
+    const next =
+      entry && entry.birth
+        ? Object.freeze({ policy: entry.policy, birth: entry.birth, revisionId: randomUUID() })
+        : undefined
+    if (next) selected.set(id, next)
+    else selected.delete(id)
+    // Rotation of a full-access grant for the same session birth keeps access
+    // active. Only withdrawing it, switching to another policy or replacing
+    // it with another birth revokes the old owner's background commands.
+    if (
+      prior?.policy === 'full-access' &&
+      (!next || next.policy !== 'full-access' || next.birth !== prior.birth)
+    ) {
+      markRevoked(id, prior.birth)
+      return stopOwner(id, prior.birth)
+    }
   }
   lifetime.addEventListener('abort', () => selected.clear(), { once: true })
 
@@ -204,7 +253,6 @@ export function windowApprovals({ scope, runner, lifetime }) {
     return decision
   }
 
-  const background = createLocalBackground({ lifetime })
   const canBackground = available && typeof runner?.start === 'function'
   const cancelledBeforeDispatch = () => ({
     errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
@@ -225,6 +273,12 @@ export function windowApprovals({ scope, runner, lifetime }) {
     async function runInBackgroundCapable(request, args, ctx, validate) {
       if (lifetime.aborted || ctx.signal.aborted)
         return cancelledBeforeDispatch()
+      if (!validate())
+        return {
+          errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED',
+          content: 'Local command access is no longer granted.',
+        }
+      const revocation = revocationGeneration(owner.sessionId, owner.birth)
       const controller = new AbortController()
       const hostAbort = () => controller.abort(lifetime.reason ?? Error('Desktop host closed'))
       const turnAbort = () => controller.abort(ctx.signal.reason)
@@ -347,6 +401,15 @@ export function windowApprovals({ scope, runner, lifetime }) {
         return await handle.done
       }
       detachTurn()
+      // Revocation during the foreground wait must not let the old command
+      // become an unattended background job, even if full access was granted
+      // again for the same birth before the timeout. Rotation within the same
+      // birth keeps the generation and still promotes.
+      if (
+        current(id, birth)?.policy !== 'full-access' ||
+        revocationGeneration(id, birth) !== revocation
+      )
+        return stopDetached()
       const job = promote(timeoutMs)
       if (!job) {
         // No background slot: stop the process and report a normal timeout result.
@@ -573,5 +636,15 @@ export function windowApprovals({ scope, runner, lifetime }) {
     return localTools(id, birth)[0]
   }
 
-  return { available, current, select, decide, localTool, localTools, close: () => background.close() }
+  return {
+    available,
+    current,
+    select,
+    decide,
+    localTool,
+    localTools,
+    stopOwner,
+    whenStopped,
+    close: () => Promise.all([background.close(), whenStopped()]).then(() => undefined),
+  }
 }

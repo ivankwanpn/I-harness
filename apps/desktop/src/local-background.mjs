@@ -74,6 +74,12 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
   function release(reservation) {
     return reservations.delete(reservation)
   }
+  function settle(job, result) {
+    if (job.outcome) return
+    job.outcome = result
+    job.finishedAt = now()
+    prune()
+  }
   function attach(reservation, handle, startedAt) {
     if (!reservations.delete(reservation)) return undefined
     if (unavailable()) return undefined
@@ -91,21 +97,19 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       finishedAt: null,
       outcome: null,
       handle,
+      stopping: undefined,
+      settled: undefined,
     }
     jobs.set(id, job)
-    handle.done.then(
+    job.settled = handle.done.then(
       (result) => {
-        job.outcome = result
-        job.finishedAt = now()
-        prune()
+        settle(job, result)
       },
       () => {
-        job.outcome = {
+        settle(job, {
           errorCode: 'COMMAND_EXECUTION_FAILED',
           content: JSON.stringify({ status: 'failed', stdout: '', stderr: '', truncated: false }),
-        }
-        job.finishedAt = now()
-        prune()
+        })
       },
     )
     return job
@@ -174,12 +178,57 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       text: page,
     }
   }
-  async function stop(job) {
-    if (!job.outcome) {
-      await job.handle.stop('stopped')
+  // A job has at most one termination request. Explicit stops, owner-wide
+  // revocation and host shutdown share it so racing callers never signal the
+  // same process twice, and a job that already finished is only awaited.
+  function requestStop(job) {
+    if (job.outcome) return Promise.resolve()
+    if (job.stopping) return job.stopping
+    const stopping = (async () => {
+      let signalled = false
+      try {
+        if (!job.outcome && job.handle.finished?.() !== true) await job.handle.stop('stopped')
+        signalled = true
+      } catch {
+        // The handle's final result still decides the job outcome.
+      }
+      // A failed stop request must not leave close() or revocation waiting
+      // forever for a handle that is still running; a later done still settles it.
+      if (!signalled && !job.outcome && job.handle.finished?.() !== true) return
       await job.handle.done.catch(() => {})
+      await job.settled
+    })()
+    job.stopping = stopping
+    // Keep sharing this attempt while it is in flight. If it ends without
+    // stopping or settling the job (for example handle.stop rejected while the
+    // process is still running), forget it so a later stop/stopOwner/close retries.
+    const clear = () => {
+      if (job.stopping === stopping && !job.outcome) job.stopping = undefined
     }
+    stopping.then(clear, clear)
+    return stopping
+  }
+  async function stop(job) {
+    await requestStop(job)
     return summary(job)
+  }
+  // Withdrawing a grant stops the active jobs and pending launches owned by
+  // exactly that session birth. Work attached after this call (for example
+  // under a later grant) is not part of the snapshot and keeps running.
+  function stopOwner(sessionId, birth) {
+    if (typeof sessionId !== 'string' || !sessionId || typeof birth !== 'string' || !birth)
+      return Promise.resolve([])
+    for (const reservation of [...reservations]) {
+      if (reservation.sessionId === sessionId && reservation.birth === birth)
+        reservations.delete(reservation)
+    }
+    const owned = [...jobs.values()].filter(
+      (job) => !job.outcome && job.sessionId === sessionId && job.birth === birth,
+    )
+    if (!owned.length) return Promise.resolve([])
+    return Promise.allSettled(owned.map((job) => requestStop(job))).then(() =>
+      owned.map((job) => summary(job)),
+    )
   }
   function close() {
     if (closing) return closing
@@ -187,12 +236,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
     reservations.clear()
     closing = (async () => {
       const active = [...jobs.values()].filter((job) => !job.outcome)
-      await Promise.allSettled(
-        active.map(async (job) => {
-          await job.handle.stop('stopped')
-          await job.handle.done.catch(() => {})
-        }),
-      )
+      await Promise.allSettled(active.map((job) => requestStop(job)))
     })()
     return closing
   }
@@ -206,6 +250,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
     list,
     read,
     stop,
+    stopOwner,
     close,
     summary,
     get closed() {
