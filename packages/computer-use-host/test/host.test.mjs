@@ -807,6 +807,174 @@ describe('session FIFO, cancellation and outcome classification', () => {
   })
 })
 
+describe('cross-session desktop action serialization', () => {
+  it('serializes full input actions across sessions without blocking reads in another session', async () => {
+    const { host, fake, gateKit } = makeHost()
+    const first = await prepareWindow(host, { sessionId: 's1', conversationId: 'c1' })
+    const second = await prepareWindow(host, { sessionId: 's2', conversationId: 'c2' })
+    const reader = await host.openSession({ sessionId: 's3', conversationId: 'c3' })
+    const blocker = deferred()
+    const started = []
+    let activeDispatches = 0
+    let maxActiveDispatches = 0
+    fake.state.hooks.dispatch = {
+      impl: async (_appHandle, _windowId, call) => {
+        activeDispatches += 1
+        maxActiveDispatches = Math.max(maxActiveDispatches, activeDispatches)
+        started.push(call.key)
+        try {
+          if (call.key === 'A') await blocker.promise
+          return { dispatched: true }
+        } finally {
+          activeDispatches -= 1
+        }
+      },
+    }
+    const firstAction = first.session.pressKey({
+      appHandle: first.appHandle,
+      windowId: first.windowId,
+      key: 'A',
+    })
+    await waitFor(() => started.length === 1, 'first session dispatch')
+    expect(started).toEqual(['A'])
+    expect(gateKit.requests).toHaveLength(1)
+
+    const secondAction = second.session.pressKey({
+      appHandle: second.appHandle,
+      windowId: second.windowId,
+      key: 'B',
+    })
+    let secondSettled = false
+    secondAction.then(
+      () => {
+        secondSettled = true
+      },
+      () => {
+        secondSettled = true
+      },
+    )
+    await delay(15)
+    expect(started).toEqual(['A'])
+    expect(secondSettled).toBe(false)
+    expect(fake.calls('dispatch')).toHaveLength(1)
+    expect(gateKit.requests).toHaveLength(1)
+
+    // Reads in another session do not take the desktop action turn.
+    await expect(reader.listApps()).resolves.toHaveLength(1)
+    await expect(reader.getCapabilities()).resolves.toMatchObject({ available: true, sessionLocked: false })
+    expect(secondSettled).toBe(false)
+    expect(fake.calls('dispatch')).toHaveLength(1)
+
+    blocker.resolve()
+    await expect(Promise.all([firstAction, secondAction])).resolves.toEqual([
+      { dispatched: true },
+      { dispatched: true },
+    ])
+    expect(started).toEqual(['A', 'B'])
+    expect(maxActiveDispatches).toBe(1)
+    expect(fake.calls('dispatch')).toHaveLength(2)
+    expect(gateKit.requests).toEqual([
+      { method: 'pressKey', useSystemInput: false },
+      { method: 'pressKey', useSystemInput: false },
+    ])
+    await reader.close()
+  })
+
+  it('cancels an action waiting for the desktop turn but never abandons entered dispatch', async () => {
+    const { host, fake } = makeHost()
+    const first = await prepareWindow(host, { sessionId: 's1', conversationId: 'c1' })
+    const second = await prepareWindow(host, { sessionId: 's2', conversationId: 'c2' })
+    const blocker = deferred()
+    const started = []
+    fake.state.hooks.dispatch = {
+      impl: async (_appHandle, _windowId, call) => {
+        started.push(call.key)
+        if (call.key === 'A') await blocker.promise
+        return { dispatched: true }
+      },
+    }
+    const firstController = new AbortController()
+    const firstAction = first.session.pressKey(
+      { appHandle: first.appHandle, windowId: first.windowId, key: 'A' },
+      firstController.signal,
+    )
+    await waitFor(() => started.length === 1, 'first session dispatch')
+    const waitingController = new AbortController()
+    const waitingAction = second.session.pressKey(
+      { appHandle: second.appHandle, windowId: second.windowId, key: 'B' },
+      waitingController.signal,
+    )
+    await delay(15)
+    expect(started).toEqual(['A'])
+    waitingController.abort()
+    await expect(waitingAction).rejects.toMatchObject({ code: 'CUA_CANCELLED', outcomeUnknown: false })
+    expect(started).toEqual(['A'])
+    expect(fake.calls('dispatch')).toHaveLength(1)
+
+    firstController.abort()
+    let firstSettled = false
+    firstAction.then(
+      () => {
+        firstSettled = true
+      },
+      () => {
+        firstSettled = true
+      },
+    )
+    await delay(15)
+    expect(firstSettled).toBe(false)
+    blocker.resolve({ dispatched: true })
+    await expect(firstAction).resolves.toEqual({ dispatched: true })
+    expect(started).toEqual(['A'])
+    expect(fake.calls('dispatch')).toHaveLength(1)
+  })
+
+  it('close waits without deadlock and a waiting action never dispatches after close', async () => {
+    const { host, fake } = makeHost()
+    const first = await prepareWindow(host, { sessionId: 's1', conversationId: 'c1' })
+    const second = await prepareWindow(host, { sessionId: 's2', conversationId: 'c2' })
+    const blocker = deferred()
+    const started = []
+    fake.state.hooks.dispatch = {
+      impl: async (_appHandle, _windowId, call) => {
+        started.push(call.key)
+        if (call.key === 'A') await blocker.promise
+        return { dispatched: true }
+      },
+    }
+    const firstAction = first.session.pressKey({
+      appHandle: first.appHandle,
+      windowId: first.windowId,
+      key: 'A',
+    })
+    await waitFor(() => started.length === 1, 'first session dispatch')
+    const waitingAction = second.session.pressKey({
+      appHandle: second.appHandle,
+      windowId: second.windowId,
+      key: 'B',
+    })
+    await delay(15)
+    expect(started).toEqual(['A'])
+    let closed = false
+    const closing = second.session.close().then(() => {
+      closed = true
+    })
+    await delay(15)
+    expect(closed).toBe(false)
+    expect(fake.calls('dispatch')).toHaveLength(1)
+
+    blocker.resolve({ dispatched: true })
+    await expect(firstAction).resolves.toEqual({ dispatched: true })
+    await expect(waitingAction).rejects.toMatchObject({ code: 'CUA_SESSION_CLOSED', outcomeUnknown: false })
+    await closing
+    expect(closed).toBe(true)
+    expect(started).toEqual(['A'])
+    expect(fake.calls('dispatch')).toHaveLength(1)
+    await expect(host.dispose()).resolves.toBeUndefined()
+    expect(fake.state.disposeCalls).toBe(1)
+  })
+})
+
 describe('opaque handles', () => {
   it('exchanges provider handles for session-scoped tokens, rejects foreign tokens and clears them on close', async () => {
     const { host, fake, presenterKit } = makeHost()
@@ -948,16 +1116,9 @@ describe('close and dispose lifecycle', () => {
 
   it('dispose rejects new work, drains active sessions, and calls native.dispose exactly once', async () => {
     const dispatchA = deferred()
-    const dispatchB = deferred()
-    let index = 0
     const fake = createFakeNative()
     fake.state.hooks.dispatch = {
-      impl: () => {
-        index += 1
-        if (index === 1) return dispatchA.promise
-        if (index === 2) return dispatchB.promise
-        return { dispatched: true }
-      },
+      impl: () => dispatchA.promise,
     }
     const host = createComputerUseHost({
       native: fake.native,
@@ -970,7 +1131,7 @@ describe('close and dispose lifecycle', () => {
     await b.session.getAccessibilityTree({ appHandle: b.appHandle, windowId: b.windowId })
     const activeA = a.session.click({ appHandle: a.appHandle, windowId: a.windowId, target: { elementId: 'el-1' } })
     const activeB = b.session.click({ appHandle: b.appHandle, windowId: b.windowId, target: { elementId: 'el-1' } })
-    await waitFor(() => fake.calls('dispatch').length === 2, 'both active dispatches')
+    await waitFor(() => fake.calls('dispatch').length === 1, 'first active dispatch')
     const queuedA = a.session.click({ appHandle: a.appHandle, windowId: a.windowId, target: { elementId: 'el-1' } })
     const first = host.dispose()
     const second = host.dispose()
@@ -989,13 +1150,10 @@ describe('close and dispose lifecycle', () => {
     await delay(15)
     expect(disposed).toBe(false)
     expect(fake.state.disposeCalls).toBe(0)
+    expect(fake.calls('dispatch')).toHaveLength(1)
     dispatchA.resolve({ dispatched: true })
     await expect(activeA).resolves.toEqual({ dispatched: true })
-    await delay(10)
-    expect(disposed).toBe(false)
-    expect(fake.state.disposeCalls).toBe(0)
-    dispatchB.resolve({ dispatched: true })
-    await expect(activeB).resolves.toEqual({ dispatched: true })
+    await expect(activeB).rejects.toMatchObject({ code: 'CUA_HOST_DISPOSED', outcomeUnknown: false })
     await first
     expect(disposed).toBe(true)
     expect(fake.state.disposeCalls).toBe(1)
@@ -1007,7 +1165,7 @@ describe('close and dispose lifecycle', () => {
       outcomeUnknown: false,
     })
     await expect(host.closeSession('sa')).resolves.toBeUndefined()
-    expect(fake.calls('dispatch')).toHaveLength(2)
+    expect(fake.calls('dispatch')).toHaveLength(1)
   })
 
   it('calls native.dispose exactly once and reports a sanitized failure on repeated dispose calls', async () => {

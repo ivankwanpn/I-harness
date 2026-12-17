@@ -1,4 +1,6 @@
 export { createComputerUseHost, MAX_SESSION_TOKENS } from './host.ts'
+export { createComputerUseInputGate } from './input-gate.ts'
+export type { QuietInputGate, QuietInputGateOptions } from './input-gate.ts'
 export { createComputerUseToolPackage, COMPUTER_USE_TOOLS } from './tools.ts'
 export {
   ComputerUseHostError,

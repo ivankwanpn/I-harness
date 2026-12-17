@@ -1692,6 +1692,36 @@ export const publicTypeExamples = new Map([
     void [options, save, disposed, invalidOptions]
   `,
   ],
+  [
+    'computer-use-runtime',
+    `
+    declare const native: NonNullable<api.ReadOnlyComputerUseRuntimeOptions['native']>
+    const presenter: api.PresentApplicationAccess = async (
+      info: api.ApplicationAccessInfo,
+    ): Promise<boolean> => {
+      const name: string = info.name
+      const paths: readonly string[] = info.executablePaths
+      void [name, paths]
+      return true
+    }
+    const options: api.ReadOnlyComputerUseRuntimeOptions = {
+      native,
+      presentApplicationAccess: presenter,
+    }
+    const runtime: api.ReadOnlyComputerUseRuntime = api.createReadOnlyComputerUseRuntime(options)
+    const enabled: true = runtime.enabled
+    const mode: 'read' = runtime.mode
+    const actions: readonly string[] = api.READ_ONLY_OBSERVE_ACTIONS
+    const screenshotCode: 'CUA_SCREENSHOT_UNAVAILABLE' = api.CUA_SCREENSHOT_UNAVAILABLE
+    const packageId: 'computer-use' = runtime.toolPackage.id
+    const capabilities: Promise<api.ComputerUseCapabilitiesReport> = runtime.getCapabilities()
+    const closing: Promise<void> = runtime.close()
+    runtime.revoke()
+    // @ts-expect-error Only an exact boolean true allows; "remember" is not a supported answer.
+    const invalidPresenter: api.PresentApplicationAccess = async () => 'remember'
+    void [enabled, mode, actions, screenshotCode, packageId, capabilities, closing, invalidPresenter]
+  `,
+  ],
 ])
 
 export async function checkPackages(output) {

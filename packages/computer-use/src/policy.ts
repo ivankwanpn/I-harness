@@ -11,6 +11,12 @@ export const SYSTEM_INPUT_METHODS: readonly CuaMethod[] = [
   'sendKeyEvent',
 ]
 
+/**
+ * Methods that always use system keyboard/mouse input on Windows even though
+ * their API has no `useSystemInput` option (DSH always-system semantics).
+ */
+export const ALWAYS_SYSTEM_INPUT_METHODS: readonly CuaMethod[] = ['typeText', 'paste', 'scroll']
+
 /** Methods that need at least one keyboard scope declared by the provider. */
 export const KEYBOARD_METHODS: readonly CuaMethod[] = ['typeText', 'paste', 'pressKey', 'sendKeyEvent']
 
@@ -32,10 +38,21 @@ export function systemInputAvailable(policy: SystemInputPolicy): boolean {
  * 1 system input, 2 foreground activation, 3 background window restore, 4 no interruption.
  */
 export function disruptionLevel(method: CuaMethod, options?: { readonly useSystemInput?: boolean }): 1 | 2 | 3 | 4 {
-  if (options?.useSystemInput === true) return 1
+  if (isSystemInputMethod(method, options?.useSystemInput)) return 1
   if (method === 'activate') return 2
   if (method === 'show') return 3
   return 4
+}
+
+/**
+ * Whether a method is routed through system input. The always-system methods
+ * (`typeText`, `paste`, `scroll`) are always true. The six explicit methods
+ * are true only for an explicit `useSystemInput: true`; `false` and omitted
+ * stay on the provider's background route.
+ */
+export function isSystemInputMethod(method: CuaMethod, requested?: boolean): boolean {
+  if (ALWAYS_SYSTEM_INPUT_METHODS.includes(method)) return true
+  return SYSTEM_INPUT_METHODS.includes(method) && requested === true
 }
 
 /** Reject a method the provider does not offer, and keyboard input when the provider declares no keyboard scope. */

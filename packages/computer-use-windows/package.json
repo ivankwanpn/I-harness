@@ -2,7 +2,7 @@
   "name": "@ih-neo/computer-use-windows",
   "version": "0.1.0-dev.0",
   "private": true,
-  "description": "Experimental read-only Windows native computer-use provider: bounded PowerShell worker for application and window discovery, window-scoped accessibility snapshots and PNG screenshots. No input, launch or activation.",
+  "description": "Experimental Windows native computer-use provider: bounded PowerShell worker for read-only discovery, lock probe, accessibility snapshots and PNG screenshots; opt-in allowInput adds guarded, system-only SendInput pointer, keyboard and Unicode text input. No clipboard, launch, activation, window mutation or background input.",
   "type": "module",
   "engines": {
     "node": ">=24"

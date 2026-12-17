@@ -46,6 +46,7 @@ import { localToolBatchPolicy } from './tool-repetition.mjs'
 // package is a static re-export only: no native port, approval port or tool is
 // registered by local-session. Hosts must inject them explicitly.
 export {
+  ALWAYS_SYSTEM_INPUT_METHODS,
   CuaError,
   NativeError,
   ConsentStore,
@@ -57,6 +58,7 @@ export {
   createCua,
   decideInputGap,
   disruptionLevel,
+  isSystemInputMethod,
   normalizeInputGap,
   normalizeModifiers,
   resolveWindowPoint,
@@ -72,6 +74,7 @@ export {
   HOST_ERROR_MESSAGES,
   MAX_SESSION_TOKENS,
   createComputerUseHost,
+  createComputerUseInputGate,
   createComputerUseToolPackage,
   sanitizeError as sanitizeComputerUseHostError,
 } from '@ih-neo/computer-use-host'

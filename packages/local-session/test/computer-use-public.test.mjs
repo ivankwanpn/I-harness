@@ -1,8 +1,11 @@
 import { expect, test } from 'vitest'
 import * as core from '@ih-neo/computer-use'
 import * as host from '@ih-neo/local-session'
+import * as computerUseHost from '@ih-neo/computer-use-host'
 
 const publicNames = [
+  'ALWAYS_SYSTEM_INPUT_METHODS',
+  'isSystemInputMethod',
   'CuaError',
   'NativeError',
   'ConsentStore',
@@ -24,6 +27,7 @@ test('re-exports the computer-use public core boundary through local-session', (
   for (const name of publicNames) {
     expect(host[name], name).toBe(core[name])
   }
+  expect(host.createComputerUseInputGate).toBe(computerUseHost.createComputerUseInputGate)
 })
 
 test('importing the host boundary registers no provider and requires injected native and consent ports', async () => {

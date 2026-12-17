@@ -20,6 +20,7 @@ const readOnly = [
   'compaction',
   'computer-use',
   'computer-use-host',
+  'computer-use-runtime',
   'computer-use-windows',
   'hooks',
   'http-transport',
@@ -5078,6 +5079,113 @@ switch (name) {
       toolPackage: true,
       metadataOnlyScreenshot: true,
       systemInputDisabled: true,
+      nativeDisposeOnce: true,
+    }
+    break
+  }
+  case 'computer-use-runtime': {
+    // Explicit opt-in read-only runtime over an in-process fake native port.
+    let nativeCalls = 0
+    let disposeCalls = 0
+    const prompts = []
+    const counted = async (value) => {
+      nativeCalls += 1
+      return value()
+    }
+    const native = {
+      getCapabilities: () =>
+        counted(async () => ({
+          platform: 'fixture',
+          methods: ['listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot'],
+          appLevelAccessibility: false,
+          systemInput: false,
+          keyboard: [],
+          browser: false,
+          coordinateSpace: 'screenshot-pixels',
+          sessionLocked: false,
+        })),
+      listApps: () => counted(async () => [{ id: 'app-demo', name: 'Demo', identity: null, isRunning: true }]),
+      findApps: () => counted(async () => []),
+      resolveApp: () =>
+        counted(async () => ({
+          id: 'app-demo',
+          name: 'Demo',
+          attributes: { executable: ['C:\\Apps\\Demo.exe'] },
+        })),
+      selectApp: () => counted(async () => 'raw-provider-handle'),
+      launchApp: () => counted(async () => ({ dispatched: true })),
+      listWindows: () => counted(async () => []),
+      windowSize: () => counted(async () => ({ width: 800, height: 600 })),
+      activate: () => counted(async () => ({ dispatched: true })),
+      show: () => counted(async () => ({ dispatched: true })),
+      readAccessibility: () => counted(async () => ({ nodes: [] })),
+      screenshot: () => counted(async () => ({ attachment: 'never', width: 1, height: 1 })),
+      dispatch: () => counted(async () => ({ dispatched: true })),
+      dispose: async () => {
+        disposeCalls += 1
+      },
+    }
+    const runtime = api.createReadOnlyComputerUseRuntime({
+      native,
+      presentApplicationAccess: async (info) => {
+        prompts.push(info)
+        return true
+      },
+    })
+    assert.equal(runtime.enabled, true)
+    assert.equal(runtime.mode, 'read')
+    assert.equal(nativeCalls, 0)
+    assert.equal(prompts.length, 0)
+    assert.equal(runtime.toolPackage.id, 'computer-use')
+    assert.deepEqual(
+      runtime.toolPackage.tools.map((tool) => tool.definition.name),
+      ['cua_observe'],
+    )
+    assert.equal(runtime.toolPackage.tools[0].effect, 'read')
+    assert.equal(runtime.toolPackage.tools[0].requiresLiveAdmission, true)
+    assert.deepEqual([...runtime.toolPackage.tools[0].definition.inputSchema.properties.action.enum], [
+      'getCapabilities',
+      'listApps',
+      'findApps',
+      'getApp',
+      'listWindows',
+      'getAccessibilityTree',
+    ])
+    const disposers = []
+    const service = await runtime.toolPackage.mount({
+      signal: new AbortController().signal,
+      onDispose: (release) => disposers.push(release),
+    })
+    const context = { sessionId: 'consumer-runtime', signal: new AbortController().signal }
+    const click = await service.execute(
+      'cua_click',
+      { appHandle: 'app_x', windowId: 'win_x', target: { elementId: 'el-1' } },
+      context,
+    )
+    assert.equal(click.errorCode, 'CUA_UNKNOWN_TOOL')
+    const screenshot = await service.execute('cua_observe', { action: 'getScreenshot' }, context)
+    assert.equal(screenshot.errorCode, 'CUA_SCREENSHOT_UNAVAILABLE')
+    assert.equal(nativeCalls, 0)
+    const capabilities = await service.execute('cua_observe', { action: 'getCapabilities' }, context)
+    assert.equal(capabilities.errorCode, undefined)
+    assert.equal(JSON.parse(capabilities.content).systemInput, false)
+    const appOutput = await service.execute('cua_observe', { action: 'getApp', selector: 'Demo' }, context)
+    assert.equal(appOutput.errorCode, undefined)
+    const app = JSON.parse(appOutput.content)
+    assert.match(app.appHandle, /^app_/)
+    assert.notEqual(app.appHandle, 'raw-provider-handle')
+    assert.equal(prompts.length, 1)
+    assert.deepEqual(prompts[0], { name: 'Demo', executablePaths: ['C:\\Apps\\Demo.exe'] })
+    assert.equal(nativeCalls > 0, true)
+    await Promise.all(disposers.map((release) => release()))
+    assert.equal(disposeCalls, 0)
+    await runtime.close()
+    assert.equal(disposeCalls, 1)
+    checks = {
+      readOnlyRuntime: true,
+      toolPackage: true,
+      observeOnly: true,
+      applicationPrompt: true,
       nativeDisposeOnce: true,
     }
     break

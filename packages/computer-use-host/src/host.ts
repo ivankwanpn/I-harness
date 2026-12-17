@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import {
+  ALWAYS_SYSTEM_INPUT_METHODS,
   ConsentStore,
   KEYBOARD_METHODS,
   createCua,
+  isSystemInputMethod,
   type ActionResult,
   type ApplicationSelector,
   type Authorization,
@@ -98,13 +100,6 @@ const ALL_CUA_METHODS: readonly CuaMethod[] = [
   'sendKeyEvent',
 ]
 const METHOD_SET = new Set<string>(ALL_CUA_METHODS)
-
-/** DSH Windows semantics: these calls always use system input even though the core facade treats them as implicit. */
-const ALWAYS_SYSTEM_INPUT_METHODS: ReadonlySet<CuaMethod> = new Set<CuaMethod>([
-  'typeText',
-  'paste',
-  'scroll',
-])
 
 /** Bound for host-issued app/window tokens held by one session. */
 export const MAX_SESSION_TOKENS = 256
@@ -443,11 +438,18 @@ type TokenEntry =
 
 interface QueueJob {
   state: 'queued' | 'active' | 'done'
-  readonly operation: () => Promise<unknown>
+  readonly operation: (signal: AbortSignal | undefined) => Promise<unknown>
+  readonly signal: AbortSignal | undefined
   readonly resolve: (value: unknown) => void
   readonly reject: (error: unknown) => void
   cleanup?: (() => void) | undefined
   settled?: Promise<void>
+}
+
+interface DesktopWaiter {
+  state: 'waiting' | 'granted' | 'cancelled'
+  cleanup?: (() => void) | undefined
+  readonly resolve: (release: () => void) => void
 }
 
 export function createComputerUseHost(options?: ComputerUseHostOptions): ComputerUseHost {
@@ -552,8 +554,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     readonly method: CuaMethod
     readonly useSystemInput: boolean
   }): Promise<InputGateResult> => {
-    const effectiveUseSystemInput =
-      request.useSystemInput === true || ALWAYS_SYSTEM_INPUT_METHODS.has(request.method)
+    const effectiveUseSystemInput = isSystemInputMethod(request.method, request.useSystemInput)
     if (gateFunction === undefined || gateObject === undefined) return 'INPUT_GAP_TIMEOUT'
     let raw: unknown
     try {
@@ -573,6 +574,78 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       return raw
     }
     return 'INPUT_GAP_TIMEOUT'
+  }
+
+  // Host-wide FIFO turn for input actions across all sessions. Each session
+  // still serializes all facade work on its own queue first; only the final
+  // action (preflight, approval, gate and native dispatch) takes this turn.
+  // Reads never wait here.
+  const desktopWaiters: DesktopWaiter[] = []
+  let desktopBusy = false
+
+  function grantNextDesktopTurn(): void {
+    if (desktopBusy) return
+    while (desktopWaiters.length > 0) {
+      const waiter = desktopWaiters.shift()!
+      if (waiter.state !== 'waiting') continue
+      waiter.state = 'granted'
+      waiter.cleanup?.()
+      waiter.cleanup = undefined
+      desktopBusy = true
+      let released = false
+      waiter.resolve(() => {
+        if (released) return
+        released = true
+        desktopBusy = false
+        grantNextDesktopTurn()
+      })
+      return
+    }
+  }
+
+  function acquireDesktopTurn(signal: AbortSignal | undefined): Promise<() => void> {
+    if (signalAborted(signal)) return Promise.reject(new ComputerUseHostError('CUA_CANCELLED'))
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter: DesktopWaiter = { state: 'waiting', resolve }
+      const cancel = (): void => {
+        if (waiter.state !== 'waiting') return
+        waiter.state = 'cancelled'
+        const index = desktopWaiters.indexOf(waiter)
+        if (index >= 0) desktopWaiters.splice(index, 1)
+        waiter.cleanup?.()
+        waiter.cleanup = undefined
+        reject(new ComputerUseHostError('CUA_CANCELLED'))
+      }
+      desktopWaiters.push(waiter)
+      if (signal !== undefined) {
+        try {
+          signal.addEventListener('abort', cancel, { once: true })
+          waiter.cleanup = () => {
+            try {
+              signal.removeEventListener('abort', cancel)
+            } catch {
+              // Ignore cleanup failures from embedder-provided signal objects.
+            }
+          }
+        } catch {
+          cancel()
+          return
+        }
+      }
+      if (waiter.state === 'waiting') grantNextDesktopTurn()
+    })
+  }
+
+  async function withDesktopTurn<T>(
+    signal: AbortSignal | undefined,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const release = await acquireDesktopTurn(signal)
+    try {
+      return await operation()
+    } finally {
+      release()
+    }
   }
 
   let hostState: 'open' | 'disposing' | 'disposed' = 'open'
@@ -683,7 +756,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       screenshot: (appHandle, windowId) =>
         readProvider(() => rawNative.screenshot(appHandle, windowId), normalizeScreenshot),
       async dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
-        if (ALWAYS_SYSTEM_INPUT_METHODS.has(call.method)) {
+        if (ALWAYS_SYSTEM_INPUT_METHODS.includes(call.method)) {
           if (allowSystemInput !== true) throw new ComputerUseHostError('SYSTEM_INPUT_DISABLED')
           if (scopedConsent.delegated === true) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
           if (systemInputAnswer !== 'granted') throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
@@ -807,7 +880,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         })
         void (async () => {
           try {
-            const value = await job.operation()
+            const value = await job.operation(job.signal)
             job.resolve(value)
           } catch (error) {
             job.reject(error instanceof ComputerUseHostError ? error : sanitizeUnknown(error))
@@ -826,7 +899,10 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       return mapError(error)
     }
 
-    function enqueue<T>(operation: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    function enqueue<T>(
+      operation: (signal: AbortSignal | undefined) => Promise<T>,
+      signal: AbortSignal | undefined,
+    ): Promise<T> {
       return new Promise<T>((resolvePromise, rejectPromise) => {
         if (hostState !== 'open') {
           rejectPromise(new ComputerUseHostError('CUA_HOST_DISPOSED'))
@@ -842,7 +918,8 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         }
         const job: QueueJob = {
           state: 'queued',
-          operation: operation as () => Promise<unknown>,
+          operation: operation as (signal: AbortSignal | undefined) => Promise<unknown>,
+          signal,
           resolve: resolvePromise as (value: unknown) => void,
           reject: rejectPromise,
         }
@@ -1006,7 +1083,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
 
       async click(input: ClickInput, signal?: AbortSignal) {
         const normalized = validateClickInput(input)
-        return enqueue(async () => {
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
           const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
           await requireUnlocked()
           const options: ClickOptions = {
@@ -1017,22 +1094,22 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
             ...(normalized.useSystemInput === undefined ? {} : { useSystemInput: normalized.useSystemInput }),
           }
           return windowEntry.window.click(normalized.target, options)
-        }, signal)
+        }), signal)
       },
 
       async typeText(input: TypeTextInput, signal?: AbortSignal) {
         const normalized = validateTypeTextInput(input)
-        return enqueue(async () => {
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
           const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
           const capabilities = await requireUnlocked()
           await ensureImplicitSystemInput('typeText', capabilities)
           return windowEntry.window.typeText(normalized.text)
-        }, signal)
+        }), signal)
       },
 
       async pressKey(input: PressKeyInput, signal?: AbortSignal) {
         const normalized = validatePressKeyInput(input)
-        return enqueue(async () => {
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
           const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
           await requireUnlocked()
           const options: InputOptions | undefined =
@@ -1042,17 +1119,17 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
             normalized.modifiers === undefined ? undefined : [...normalized.modifiers],
             options,
           )
-        }, signal)
+        }), signal)
       },
 
       async scroll(input: ScrollInput, signal?: AbortSignal) {
         const normalized = validateScrollInput(input)
-        return enqueue(async () => {
+        return enqueue((jobSignal) => withDesktopTurn(jobSignal, async () => {
           const windowEntry = requireWindow(normalized.appHandle, normalized.windowId)
           const capabilities = await requireUnlocked()
           await ensureImplicitSystemInput('scroll', capabilities)
           return windowEntry.window.scroll(normalized.target, normalized.delta)
-        }, signal)
+        }), signal)
       },
 
       close(): Promise<void> {

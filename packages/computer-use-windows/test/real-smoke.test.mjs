@@ -72,6 +72,8 @@ it.skipIf(!enabled)('reads back its own WinForms fixture through the real PowerS
 
     const caps = await port.getCapabilities()
     expect(caps.platform).toBe('windows')
+    // The real worker probes the active input desktop; only a boolean is returned, never a name.
+    expect(caps.sessionLocked).toBe(false)
     expect(caps.systemInput).toBe(false)
     expect(caps.methods).toEqual(['listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot'])
     const apps = await port.listApps()
@@ -152,7 +154,7 @@ it.skipIf(!enabled)('reads back its own WinForms fixture through the real PowerS
     await expect(port.dispatch(handle, win.windowId, { method: 'typeText', text: 'x' })).rejects.toMatchObject({ name: 'NativeError', code: 'UNSUPPORTED_METHOD' })
     expect(fixtureExit).toBeNull()
     await port.dispose()
-    console.log('[cua-windows-smoke] apps=' + apps.length + ' fixtureWindows=' + windows.length + ' bounds=' + size.width + 'x' + size.height + ' axNodes=' + nodes.length + ' axRoles=' + roles.join('/') + ' ownButton=' + String(ownButton !== undefined) + ' bounded=' + collectNodes(bounded.nodes).length + ' pngBytes=' + png.length + ' screenshot=' + shot.width + 'x' + shot.height + ' pngSamples=' + decoded[2] + ' pngDistinctColors=' + decoded[3])
+    console.log('[cua-windows-smoke] sessionLocked=' + String(caps.sessionLocked) + ' apps=' + apps.length + ' fixtureWindows=' + windows.length + ' bounds=' + size.width + 'x' + size.height + ' axNodes=' + nodes.length + ' axRoles=' + roles.join('/') + ' ownButton=' + String(ownButton !== undefined) + ' bounded=' + collectNodes(bounded.nodes).length + ' pngBytes=' + png.length + ' screenshot=' + shot.width + 'x' + shot.height + ' pngSamples=' + decoded[2] + ' pngDistinctColors=' + decoded[3])
   } finally {
     await port.dispose().catch(() => {})
     if (fixture !== undefined && fixture.exitCode === null && fixture.signalCode === null) {

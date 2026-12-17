@@ -25,6 +25,9 @@ importers:
       '@ih-neo/computer-use-host':
         specifier: workspace:*
         version: link:packages/computer-use-host
+      '@ih-neo/computer-use-runtime':
+        specifier: workspace:*
+        version: link:packages/computer-use-runtime
       '@ih-neo/computer-use-windows':
         specifier: workspace:*
         version: link:packages/computer-use-windows
@@ -121,6 +124,9 @@ importers:
       '@ih-neo/commit-log-journal':
         specifier: workspace:*
         version: link:../../packages/commit-log-journal
+      '@ih-neo/computer-use-runtime':
+        specifier: workspace:*
+        version: link:../../packages/computer-use-runtime
       '@ih-neo/core':
         specifier: workspace:*
         version: link:../../packages/core
@@ -427,6 +433,28 @@ importers:
       '@ih-neo/computer-use':
         specifier: workspace:*
         version: link:../computer-use
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
+  packages/computer-use-runtime:
+    dependencies:
+      '@ih-neo/computer-use':
+        specifier: workspace:*
+        version: link:../computer-use
+      '@ih-neo/computer-use-host':
+        specifier: workspace:*
+        version: link:../computer-use-host
+      '@ih-neo/computer-use-windows':
+        specifier: workspace:*
+        version: link:../computer-use-windows
     devDependencies:
       '@types/node':
         specifier: 24.13.3

@@ -21,6 +21,7 @@ it('builds an executable ESM entry and declarations with only the core public de
   const built = await import(pathToFileURL(join(packageRoot, 'dist', 'index.js')).href)
   for (const name of [
     'createComputerUseHost',
+    'createComputerUseInputGate',
     'createComputerUseToolPackage',
     'ComputerUseHostError',
     'CuaHostError',
@@ -56,6 +57,7 @@ it('builds an executable ESM entry and declarations with only the core public de
   }
   const declarations = readFileSync(join(packageRoot, 'dist', 'index.d.ts'), 'utf8')
   expect(declarations).toContain('createComputerUseHost')
+  expect(declarations).toContain('createComputerUseInputGate')
   expect(declarations).toContain('createComputerUseToolPackage')
   expect(declarations).toContain('ComputerUseSession')
   expect(declarations).toContain('ComputerUseHostError')

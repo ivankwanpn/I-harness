@@ -17,6 +17,7 @@ import type {
   WindowSize,
 } from '@ih-neo/computer-use'
 import {
+  DEFAULT_INPUT_TIMEOUT_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
   DEFAULT_SCREENSHOT_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
@@ -25,6 +26,7 @@ import {
   windowsError,
   type WindowsWorkerLaunch,
 } from './worker-client.ts'
+import { WINDOWS_INPUT_METHODS, mapInputCall } from './input.ts'
 
 const READ_METHODS: readonly CuaMethod[] = Object.freeze([
   'listApps',
@@ -35,15 +37,40 @@ const READ_METHODS: readonly CuaMethod[] = Object.freeze([
   'screenshot',
 ] as const)
 
-const CAPABILITIES: CuaCapabilities = Object.freeze({
-  platform: 'windows',
-  methods: READ_METHODS,
-  appLevelAccessibility: false,
-  systemInput: false,
-  keyboard: Object.freeze([]),
-  browser: false,
-  coordinateSpace: 'screenshot-pixels',
-  sessionLocked: null,
+function makeCapabilities(
+  allowInput: boolean,
+  sessionLocked: boolean | null,
+): CuaCapabilities {
+  return Object.freeze({
+    platform: 'windows',
+    methods: allowInput ? Object.freeze([...READ_METHODS, ...WINDOWS_INPUT_METHODS]) : READ_METHODS,
+    appLevelAccessibility: false,
+    systemInput: allowInput,
+    keyboard: allowInput ? Object.freeze(['window'] as const) : Object.freeze([] as const),
+    browser: false,
+    coordinateSpace: 'screenshot-pixels',
+    sessionLocked,
+  })
+}
+
+type LockKey = 'unknown' | 'unlocked' | 'locked'
+
+function lockKey(sessionLocked: boolean | null): LockKey {
+  return sessionLocked === null ? 'unknown' : sessionLocked ? 'locked' : 'unlocked'
+}
+
+/** Frozen capability objects per mode and observed lock state. `getCapabilities` re-probes every call. */
+const CAPABILITIES: Readonly<Record<'read' | 'input', Readonly<Record<LockKey, CuaCapabilities>>>> = Object.freeze({
+  read: Object.freeze({
+    unknown: makeCapabilities(false, null),
+    unlocked: makeCapabilities(false, false),
+    locked: makeCapabilities(false, true),
+  }),
+  input: Object.freeze({
+    unknown: makeCapabilities(true, null),
+    unlocked: makeCapabilities(true, false),
+    locked: makeCapabilities(true, true),
+  }),
 })
 
 const DEFAULT_MAX_ELEMENTS = 250
@@ -79,11 +106,18 @@ export interface WindowsNativeCuaPortOptions {
   readonly requestTimeoutMs?: number
   /** Timeout for window capture requests in milliseconds. Default 15000. */
   readonly screenshotTimeoutMs?: number
+  /**
+   * Opt in to guarded, system-only real input. Default false keeps the provider strictly
+   * read-only: only discovery, accessibility reads and screenshots are advertised or accepted.
+   */
+  readonly allowInput?: boolean
+  /** Timeout for one input dispatch in milliseconds. Default 30000. On expiry the worker is killed. */
+  readonly inputTimeoutMs?: number
   /** Host sink that stores screenshot PNG bytes and resolves to a durable attachment ID. */
   readonly saveAttachment?: WindowsSaveAttachment
 }
 
-/** The read-only Windows port. `dispose` stops the worker; every NativeCuaPort method matches the core contract. */
+/** The Windows port. `dispose` stops the worker; every NativeCuaPort method matches the core contract. */
 export interface WindowsNativeCuaPort extends NativeCuaPort {
   dispose(): Promise<void>
 }
@@ -128,12 +162,13 @@ function optionalPath(value: string | undefined, name: string): string | undefin
   return value
 }
 
-function workerLaunch(options: WindowsNativeCuaPortOptions): WindowsWorkerLaunch {
+function workerLaunch(options: WindowsNativeCuaPortOptions, allowInput: boolean): WindowsWorkerLaunch {
   const workerScript = optionalPath(options.workerScript, 'workerScript')
   const script = workerScript === undefined
     ? fileURLToPath(new URL('./worker.ps1', import.meta.url))
     : resolve(workerScript)
   const powershellPath = optionalPath(options.powershellPath, 'powershellPath')
+  const mode = allowInput ? 'input' : 'read-only'
   if (/\.ps1$/i.test(script)) {
     return {
       command: powershellPath ?? 'powershell.exe',
@@ -146,10 +181,12 @@ function workerLaunch(options: WindowsNativeCuaPortOptions): WindowsWorkerLaunch
         '-Sta',
         '-File',
         script,
+        '-Mode',
+        mode,
       ]),
     }
   }
-  return { command: powershellPath ?? process.execPath, args: Object.freeze([script]) }
+  return { command: powershellPath ?? process.execPath, args: Object.freeze([script, '--mode', mode]) }
 }
 
 function appToken(session: number, path: string): string {
@@ -303,7 +340,8 @@ function decodeScreenshot(base64: unknown, reportedWidth: unknown, reportedHeigh
 }
 
 /**
- * Create a read-only Windows native port backed by a bounded PowerShell worker.
+ * Create a Windows native port backed by a bounded PowerShell worker. Read-only by default.
+ * With `allowInput: true` the port additionally advertises guarded, system-only input.
  * The factory is synchronous and spawns nothing until the first operation. On any platform
  * other than Windows every operation rejects with `WINDOWS_ONLY`.
  */
@@ -313,13 +351,18 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
   }
   const requestTimeoutMs = boundedTimeout(options.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS, 'requestTimeoutMs')
   const screenshotTimeoutMs = boundedTimeout(options.screenshotTimeoutMs, DEFAULT_SCREENSHOT_TIMEOUT_MS, 'screenshotTimeoutMs')
+  if (options.allowInput !== undefined && typeof options.allowInput !== 'boolean') {
+    throw new TypeError('allowInput must be a boolean.')
+  }
+  const allowInput = options.allowInput === true
+  const inputTimeoutMs = boundedTimeout(options.inputTimeoutMs, DEFAULT_INPUT_TIMEOUT_MS, 'inputTimeoutMs')
   if (options.saveAttachment !== undefined && typeof options.saveAttachment !== 'function') {
     throw new TypeError('saveAttachment must be a function.')
   }
   const saveAttachment = options.saveAttachment
   const platform = process.platform
-  const launch = workerLaunch(options)
-  const client = new WindowsWorkerClient({ launch, requestTimeoutMs })
+  const launch = workerLaunch(options, allowInput)
+  const client = new WindowsWorkerClient({ launch, requestTimeoutMs, inputEnabled: allowInput })
 
   let boundSession = 0
   const discovered = new Map<string, AppRecord>()
@@ -390,11 +433,39 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
     throw windowsError('UNSUPPORTED_METHOD')
   }
 
+  async function dispatchInput(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
+    assertWindows()
+    // Reject unsupported methods, background-only routes and malformed arguments before the worker.
+    const mapped = mapInputCall(call)
+    return client.task(async () => {
+      syncSession()
+      const handle = requireHandle(appHandle)
+      const record = requireWindow(appHandle, windowId)
+      const raw = await client.call(
+        mapped.method,
+        { hwnd: record.hwnd, path: handle.path, ...mapped.params },
+        inputTimeoutMs,
+      )
+      if (!isRecord(raw) || raw.dispatched !== true) throw malformed()
+      const events = raw.events
+      if (events !== undefined && (typeof events !== 'number' || !Number.isSafeInteger(events) || events <= 0)) {
+        throw malformed()
+      }
+      return { dispatched: true }
+    })
+  }
+
   return {
     async getCapabilities(): Promise<CuaCapabilities> {
       assertWindows()
-      await client.ready()
-      return CAPABILITIES
+      const locked = await client.task(async () => {
+        const raw = await client.call('lockState', {}, requestTimeoutMs)
+        if (!isRecord(raw)) throw malformed()
+        const value = raw.locked
+        if (value !== null && typeof value !== 'boolean') throw malformed()
+        return value
+      })
+      return CAPABILITIES[allowInput ? 'input' : 'read'][lockKey(locked)]
     },
 
     async listApps(): Promise<readonly CuaAppInfo[]> {
@@ -567,8 +638,9 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
       return { attachment, width: capture.width, height: capture.height }
     },
 
-    dispatch(_appHandle: string, _windowId: string, _call: NativeCall): Promise<ActionResult> {
-      return unsupported()
+    dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
+      if (!allowInput) return unsupported()
+      return dispatchInput(appHandle, windowId, call)
     },
 
     dispose(): Promise<void> {

@@ -29,6 +29,7 @@ it('builds a dependency-free executable ESM entry with declarations', async () =
     'createCua',
     'decideInputGap',
     'disruptionLevel',
+    'isSystemInputMethod',
     'normalizeInputGap',
     'normalizeModifiers',
     'resolveWindowPoint',
@@ -45,6 +46,10 @@ it('builds a dependency-free executable ESM entry with declarations', async () =
     'pressKey',
     'sendKeyEvent',
   ])
+  expect(built.ALWAYS_SYSTEM_INPUT_METHODS).toEqual(['typeText', 'paste', 'scroll'])
+  expect(built.isSystemInputMethod('typeText')).toBe(true)
+  expect(built.isSystemInputMethod('click')).toBe(false)
+  expect(built.isSystemInputMethod('click', true)).toBe(true)
 
   // Importing and using the pure core creates no provider, approval or OS side effect.
   const registry = built.createComputerUseRegistry()
@@ -65,6 +70,8 @@ it('builds a dependency-free executable ESM entry with declarations', async () =
   const declarations = readFileSync(join(packageRoot, 'dist', 'index.d.ts'), 'utf8')
   expect(declarations).toContain('createCua')
   expect(declarations).toContain('NativeCuaPort')
+  expect(declarations).toContain('ALWAYS_SYSTEM_INPUT_METHODS')
+  expect(declarations).toContain('isSystemInputMethod')
   const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
   expect(manifest.dependencies).toBeUndefined()
   expect(manifest.files).toEqual(['dist', 'LICENSE-DSH'])

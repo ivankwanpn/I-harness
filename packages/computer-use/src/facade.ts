@@ -1,7 +1,12 @@
 import type { Authorization, ConsentScope, CuaConsent } from './consent.ts'
 import { resolveWindowPoint, type ScreenshotFrame, type WindowGeometryState } from './coordinates.ts'
 import { CuaError } from './errors.ts'
-import { assertMethod, normalizeModifiers, SYSTEM_INPUT_METHODS } from './policy.ts'
+import {
+  ALWAYS_SYSTEM_INPUT_METHODS,
+  assertMethod,
+  normalizeModifiers,
+  SYSTEM_INPUT_METHODS,
+} from './policy.ts'
 import type {
   ActionResult,
   ApplicationSelector,
@@ -249,8 +254,12 @@ export function createCua(host: CuaHost): Cua {
   }
 
   async function requireUnlocked(caps: CuaCapabilities): Promise<void> {
-    if (caps.sessionLocked === true) {
-      throw new CuaError('SESSION_LOCKED', 'The desktop session is locked. Ask the operator to unlock it before continuing.')
+    // Fail closed: only an explicit false confirms an unlocked desktop.
+    if (caps.sessionLocked !== false) {
+      throw new CuaError(
+        'SESSION_LOCKED',
+        'The desktop session is locked or its lock state could not be confirmed. Ask the operator to unlock it before continuing.',
+      )
     }
   }
 
@@ -259,9 +268,12 @@ export function createCua(host: CuaHost): Cua {
     method: CuaMethod,
     requested: boolean | undefined,
   ): Promise<boolean> {
-    if (requested === undefined || requested === false) return false
-    if (requested !== true) invalid('useSystemInput must be a boolean.')
-    if (!SYSTEM_INPUT_METHODS.includes(method)) invalid(method + ' does not accept useSystemInput.')
+    if (requested !== undefined && typeof requested !== 'boolean') invalid('useSystemInput must be a boolean.')
+    const alwaysSystemInput = ALWAYS_SYSTEM_INPUT_METHODS.includes(method)
+    if (!alwaysSystemInput) {
+      if (requested !== true) return false
+      if (!SYSTEM_INPUT_METHODS.includes(method)) invalid(method + ' does not accept useSystemInput.')
+    }
     if (policy.blockSystemInput === true) {
       throw new CuaError('SYSTEM_INPUT_DISABLED', 'System mouse and keyboard input is disabled in Computer Use settings.')
     }
@@ -272,8 +284,18 @@ export function createCua(host: CuaHost): Cua {
       throw new CuaError('SYSTEM_INPUT_DENIED', 'A delegated subagent cannot request system mouse or keyboard input.')
     }
     if (systemInput === 'granted') return true
-    if (requestSystemInput === undefined) return true
-    if (systemInput === 'unknown') systemInput = await requestSystemInput()
+    if (requestSystemInput === undefined) {
+      throw new CuaError('SYSTEM_INPUT_DENIED', 'The operator did not allow system mouse or keyboard input for this session.')
+    }
+    if (systemInput === 'unknown') {
+      let answer: unknown
+      try {
+        answer = await requestSystemInput()
+      } catch {
+        answer = 'denied'
+      }
+      systemInput = answer === 'granted' || answer === 'denied' || answer === 'dismissed' ? answer : 'denied'
+    }
     if (systemInput !== 'granted') {
       throw new CuaError('SYSTEM_INPUT_DENIED', 'The operator did not allow system mouse or keyboard input for this session.')
     }
@@ -281,13 +303,18 @@ export function createCua(host: CuaHost): Cua {
   }
 
   async function gateInput(method: CuaMethod, useSystemInput: boolean): Promise<void> {
-    if (beforeInput === undefined) return
-    const result = await beforeInput({ method, useSystemInput })
+    if (beforeInput === undefined) throw new CuaError('INPUT_GAP_TIMEOUT', GATE_MESSAGES.INPUT_GAP_TIMEOUT)
+    let result: unknown
+    try {
+      result = await beforeInput({ method, useSystemInput })
+    } catch {
+      result = undefined
+    }
     if (result === 'proceed') return
     if (result === 'USER_ACTIVE' || result === 'INPUT_GAP_TIMEOUT' || result === 'DESKTOP_QUEUE_TIMEOUT') {
       throw new CuaError(result, GATE_MESSAGES[result])
     }
-    invalid('The input gate returned an unknown result: ' + String(result))
+    throw new CuaError('INPUT_GAP_TIMEOUT', GATE_MESSAGES.INPUT_GAP_TIMEOUT)
   }
 
   function windowState(appHandle: string, windowId: string): WindowState {
@@ -646,6 +673,7 @@ export function createCua(host: CuaHost): Cua {
     async listApps() {
       const caps = await capabilities()
       assertMethod(caps, 'listApps')
+      await requireUnlocked(caps)
       return native.listApps()
     },
 
@@ -653,6 +681,7 @@ export function createCua(host: CuaHost): Cua {
       if (query !== null && typeof query !== 'string') invalid('The query must be a string or null.')
       const caps = await capabilities()
       assertMethod(caps, 'findApps')
+      await requireUnlocked(caps)
       return native.findApps(query)
     },
 
@@ -719,6 +748,7 @@ export function createCua(host: CuaHost): Cua {
     async getState() {
       const caps = await capabilities()
       assertMethod(caps, 'listApps')
+      await requireUnlocked(caps)
       const apps = await native.listApps()
       return { apps, browsers: [] }
     },

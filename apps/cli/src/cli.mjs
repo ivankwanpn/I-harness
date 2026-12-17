@@ -22,6 +22,7 @@ import { runRewind, rewindHelp } from './rewind.mjs'
 import { runCommand, commandHelp } from './project-commands.mjs'
 import { runGoal, goalHelp } from './goal.mjs'
 import { runComputerUse, computerUseHelp } from './computer-use.mjs'
+import { computerUseAskHelp, prepareAskComputerUse, resolveComputerUseMode } from './ask/computer-use.mjs'
 import path from 'node:path'
 import { readForkTicket, saveForkTicket } from '@ih-neo/session-fork/tickets'
 import { isToolDeadlineMs } from '@ih-neo/tool-deadline'
@@ -45,7 +46,7 @@ import { commitLogJournal, openTextEventHistory, readTextJournal } from '@ih-neo
 import { openGitProposal } from '@ih-neo/git-workspace'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 
-const help = `ih-neo ask [--workspace DIR] [--session ID] [--input-id ID] [--propose] [--ih-profile ID] [--model ID] [--json | --stream-json] "question"
+const help = `ih-neo ask [--workspace DIR] [--session ID] [--input-id ID] [--propose] [--computer-use read] [--ih-profile ID] [--model ID] [--json | --stream-json] "question"
 ih-neo history [--workspace DIR] [--session ID] [--json] [--events [--limit N] [--before CURSOR]]
 ih-neo usage-cache status|enable|disable|clear|retry-erasure [--workspace DIR] [--json]
 ih-neo usage [--workspace DIR] [--session ID | --all-sessions] [--json]
@@ -100,7 +101,8 @@ Tools run until the task ends or you stop it. --max-tool-calls N opts into a per
 --stream-json emits live NDJSON on stdout and a final result after cleanup.
 --history-bytes N sets the byte budget for prior conversation messages. The current turn stays intact.
 --request-bytes N sets a hard limit on the whole prepared HTTP JSON body.
---verify-node FILE enables isolated Node tests for an explicitly selected Git proposal, using a trusted Linux Node binary.`
+--verify-node FILE enables isolated Node tests for an explicitly selected Git proposal, using a trusted Linux Node binary.
+${computerUseAskHelp}`
 
 async function getPrompt(positionals, hasImages) {
   if (positionals.length > 1)
@@ -194,57 +196,69 @@ async function run() {
     ].includes(command)
   )
     throw failure('INVALID_COMMAND', help)
-  const { values, positionals } = parseArgs({
-    args,
-    allowPositionals: true,
-    options: {
-      workspace: { type: 'string' },
-      'service-id': { type: 'string' },
-      'timeout-ms': { type: 'string' },
-      file: { type: 'string' },
-      line: { type: 'string' },
-      column: { type: 'string' },
-      directory: { type: 'string' },
-      skill: { type: 'string' },
-      revision: { type: 'string' },
-      tsconfig: { type: 'string' },
-      ticket: { type: 'string' },
-      'source-ticket': { type: 'string' },
-      'before-input': { type: 'string' },
-      'through-input': { type: 'string' },
-      recover: { type: 'boolean' },
-      session: { type: 'string' },
-      'all-sessions': { type: 'boolean' },
-      requests: { type: 'boolean' },
-      prices: { type: 'boolean' },
-      'public-prices': { type: 'string' },
-      purpose: { type: 'string' },
-      'input-id': { type: 'string' },
-      request: { type: 'string' },
-      'call-id': { type: 'string' },
-      'job-id': { type: 'string' },
-      start: { type: 'string' },
-      json: { type: 'boolean' },
-      'stream-json': { type: 'boolean' },
-      events: { type: 'boolean' },
-      limit: { type: 'string' },
-      before: { type: 'string' },
-      propose: { type: 'boolean' },
-      path: { type: 'string', multiple: true },
-      all: { type: 'boolean' },
-      show: { type: 'string' },
-      confirm: { type: 'string' },
-      receipt: { type: 'string' },
-      original: { type: 'string' },
-      'verify-node': { type: 'string' },
-      'ih-profile': { type: 'string' },
-      model: { type: 'string' },
-      image: { type: 'string', multiple: true },
-      'max-tool-calls': { type: 'string' },
-      'history-bytes': { type: 'string' },
-      'request-bytes': { type: 'string' },
-      'max-output-tokens': { type: 'string' },
-    },
+  let parsed
+  try {
+    parsed = parseArgs({
+      args,
+      allowPositionals: true,
+      options: {
+        workspace: { type: 'string' },
+        'service-id': { type: 'string' },
+        'timeout-ms': { type: 'string' },
+        file: { type: 'string' },
+        line: { type: 'string' },
+        column: { type: 'string' },
+        directory: { type: 'string' },
+        skill: { type: 'string' },
+        revision: { type: 'string' },
+        tsconfig: { type: 'string' },
+        ticket: { type: 'string' },
+        'source-ticket': { type: 'string' },
+        'before-input': { type: 'string' },
+        'through-input': { type: 'string' },
+        recover: { type: 'boolean' },
+        session: { type: 'string' },
+        'all-sessions': { type: 'boolean' },
+        requests: { type: 'boolean' },
+        prices: { type: 'boolean' },
+        'public-prices': { type: 'string' },
+        purpose: { type: 'string' },
+        'input-id': { type: 'string' },
+        request: { type: 'string' },
+        'call-id': { type: 'string' },
+        'job-id': { type: 'string' },
+        start: { type: 'string' },
+        json: { type: 'boolean' },
+        'stream-json': { type: 'boolean' },
+        events: { type: 'boolean' },
+        limit: { type: 'string' },
+        before: { type: 'string' },
+        propose: { type: 'boolean' },
+        path: { type: 'string', multiple: true },
+        all: { type: 'boolean' },
+        show: { type: 'string' },
+        confirm: { type: 'string' },
+        receipt: { type: 'string' },
+        original: { type: 'string' },
+        'verify-node': { type: 'string' },
+        'ih-profile': { type: 'string' },
+        model: { type: 'string' },
+        image: { type: 'string', multiple: true },
+        'max-tool-calls': { type: 'string' },
+        'history-bytes': { type: 'string' },
+        'request-bytes': { type: 'string' },
+        'max-output-tokens': { type: 'string' },
+        'computer-use': { type: 'string' },
+      },
+    })
+  } catch {
+    throw failure('INVALID_ARGUMENT', help)
+  }
+  const { values, positionals } = parsed
+  const computerUseMode = resolveComputerUseMode({
+    command,
+    value: values['computer-use'],
+    help,
   })
   if (
     (command !== 'ask' && (positionals.length || values.image !== undefined)) ||
@@ -356,8 +370,29 @@ async function run() {
     requestRevision: positive('request'),
     historyLimit: positive('limit'),
   }
-  const ws = await localWorkspace(values.workspace ?? process.cwd())
-  return withResource(ws, (services) => dispatchWorkspace(request, services))
+  let computerUse
+  let failed
+  try {
+    // Explicit opt-in only: mode is undefined for every default invocation and
+    // prepareAskComputerUse then loads no runtime, provider or tool package.
+    computerUse = await prepareAskComputerUse({ mode: computerUseMode })
+    const ws = await localWorkspace(
+      values.workspace ?? process.cwd(),
+      computerUse === undefined ? undefined : { toolPackages: computerUse.toolPackages },
+    )
+    return await withResource(ws, (services) => dispatchWorkspace(request, services))
+  } catch (error) {
+    failed = error
+    throw error
+  } finally {
+    if (computerUse !== undefined) {
+      try {
+        await computerUse.close()
+      } catch (error) {
+        if (failed === undefined) throw error
+      }
+    }
+  }
 }
 async function dispatchWorkspace(
   {

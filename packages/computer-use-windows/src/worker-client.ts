@@ -7,6 +7,7 @@ export const WINDOWS_WORKER_PROTOCOL = 1
 export const MAX_WORKER_FRAME_BYTES = 16 * 1024 * 1024
 export const DEFAULT_REQUEST_TIMEOUT_MS = 8000
 export const DEFAULT_SCREENSHOT_TIMEOUT_MS = 15000
+export const DEFAULT_INPUT_TIMEOUT_MS = 30000
 export const MAX_TIMEOUT_MS = 600_000
 const GRACEFUL_EXIT_MS = 500
 const FORCE_EXIT_MS = 2000
@@ -38,6 +39,13 @@ const MESSAGES = {
   WORKER_PROTOCOL: 'The Windows worker exchanged an invalid protocol frame.',
   WORKER_CLEANUP: 'The Windows worker did not exit during cleanup.',
   NATIVE_OPERATION: 'The Windows worker could not complete the request.',
+  INPUT_ROUTE_UNSUPPORTED:
+    'This Windows provider supports only system input for this method; retry with useSystemInput: true. typeText and scroll always use system input.',
+  TARGET_NOT_FOREGROUND:
+    'The target window is not the foreground window; no input was sent. This provider does not activate windows.',
+  WINDOW_MINIMIZED: 'The target window is minimized; no input was sent.',
+  INPUT_FAILED: 'Windows did not accept the system input event.',
+  UNSUPPORTED_INPUT: 'The requested key, modifier, button, wheel value or input target is not supported.',
 } as const
 
 export type WindowsErrorCode = keyof typeof MESSAGES
@@ -50,6 +58,10 @@ const WORKER_ERROR_CODES: ReadonlySet<string> = new Set<WindowsErrorCode>([
   'ACCESSIBILITY_UNAVAILABLE',
   'SCREENSHOT_UNAVAILABLE',
   'NATIVE_OPERATION',
+  'TARGET_NOT_FOREGROUND',
+  'WINDOW_MINIMIZED',
+  'INPUT_FAILED',
+  'UNSUPPORTED_INPUT',
 ])
 
 export function windowsError(code: WindowsErrorCode, message?: string): NativeError {
@@ -70,6 +82,8 @@ export interface WindowsWorkerLaunch {
 export interface WindowsWorkerClientOptions {
   readonly launch: WindowsWorkerLaunch
   readonly requestTimeoutMs: number
+  /** Whether this client's launch asked for the input worker mode. Checked on the ready frame. */
+  readonly inputEnabled: boolean
 }
 
 interface Handshake {
@@ -108,6 +122,7 @@ function waitForExit(exited: Promise<void>, timeoutMs: number): Promise<boolean>
 export class WindowsWorkerClient {
   private readonly launch: WindowsWorkerLaunch
   private readonly requestTimeoutMs: number
+  private readonly inputEnabled: boolean
   private readonly queue: { tail: Promise<void> }
   private child: ChildProcessWithoutNullStreams | undefined
   private workerReady = false
@@ -122,6 +137,7 @@ export class WindowsWorkerClient {
   constructor(options: WindowsWorkerClientOptions) {
     this.launch = options.launch
     this.requestTimeoutMs = options.requestTimeoutMs
+    this.inputEnabled = options.inputEnabled
     this.queue = { tail: Promise.resolve() }
   }
 
@@ -296,7 +312,12 @@ export class WindowsWorkerClient {
     }
     if (!this.workerReady) {
       const handshake = this.handshake
-      if (frame.event === 'ready' && frame.protocol === WINDOWS_WORKER_PROTOCOL && handshake !== undefined) {
+      if (
+        frame.event === 'ready' &&
+        frame.protocol === WINDOWS_WORKER_PROTOCOL &&
+        frame.input === this.inputEnabled &&
+        handshake !== undefined
+      ) {
         this.handshake = undefined
         clearTimeout(handshake.timer)
         this.workerReady = true

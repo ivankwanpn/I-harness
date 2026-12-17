@@ -115,8 +115,8 @@ function makeCua(options = {}) {
     consent: consent.consent,
     session: options.session ?? { conversationId: 'c1' },
     policy: options.policy,
-    beforeInput: options.beforeInput,
-    requestSystemInput: options.requestSystemInput,
+    beforeInput: 'beforeInput' in options ? options.beforeInput : async () => 'proceed',
+    requestSystemInput: 'requestSystemInput' in options ? options.requestSystemInput : async () => 'granted',
   })
   return { cua, state: fake.state, consent }
 }
@@ -514,4 +514,332 @@ test('refuses a malformed operator answer without storing or selecting the appli
   assert.equal(callsNamed(malformed.state, 'selectApp').length, 0)
   assert.equal(malformed.consent.store.saved().length, 0)
   assert.deepEqual(malformed.consent.store.snapshot().sessions, [])
+})
+
+test('typeText, paste and scroll are always system input even without a useSystemInput option', async () => {
+  let prompts = 0
+  const gateRequests = []
+  const blocked = makeCua({
+    policy: { blockSystemInput: true },
+    requestSystemInput: async () => {
+      prompts += 1
+      return 'granted'
+    },
+    beforeInput: async (request) => {
+      gateRequests.push(request)
+      return 'proceed'
+    },
+  })
+  const { window } = await openWindow(blocked.cua)
+  await window.getAccessibilityTree()
+  for (const attempt of [
+    () => window.typeText('x'),
+    () => window.paste('x'),
+    () => window.scroll({ elementId: 'e1' }, { x: 0, y: 1 }),
+  ]) {
+    await code('SYSTEM_INPUT_DISABLED', attempt)
+  }
+  assert.equal(prompts, 0)
+  assert.deepEqual(gateRequests, [])
+  assert.equal(dispatches(blocked.state).length, 0)
+
+  // Explicit six keep their background route when the option is omitted or false.
+  await window.click({ elementId: 'e1' })
+  await window.click({ elementId: 'e1' }, { useSystemInput: false })
+  await window.pressKey('A')
+  assert.deepEqual(
+    dispatches(blocked.state).map((call) => [call.method, call.useSystemInput]),
+    [
+      ['click', false],
+      ['click', false],
+      ['pressKey', false],
+    ],
+  )
+  assert.deepEqual(gateRequests, [
+    { method: 'click', useSystemInput: false },
+    { method: 'click', useSystemInput: false },
+    { method: 'pressKey', useSystemInput: false },
+  ])
+  await code('SYSTEM_INPUT_DISABLED', () => window.click({ elementId: 'e1' }, { useSystemInput: true }))
+  assert.equal(prompts, 0)
+
+  let unsupportedPrompts = 0
+  const unsupported = makeCua({
+    native: { capabilities: { systemInput: false } },
+    requestSystemInput: async () => {
+      unsupportedPrompts += 1
+      return 'granted'
+    },
+  })
+  const other = await openWindow(unsupported.cua)
+  await other.window.getAccessibilityTree()
+  for (const attempt of [
+    () => other.window.typeText('x'),
+    () => other.window.paste('x'),
+    () => other.window.scroll({ elementId: 'e1' }, { x: 0, y: 1 }),
+  ]) {
+    await code('SYSTEM_INPUT_UNAVAILABLE', attempt)
+  }
+  assert.equal(unsupportedPrompts, 0)
+  assert.equal(dispatches(unsupported.state).length, 0)
+})
+
+test('always-system methods ask once, pass useSystemInput true to the gate, and keep native call shapes', async () => {
+  let prompts = 0
+  const gateRequests = []
+  const { cua, state } = makeCua({
+    requestSystemInput: async () => {
+      prompts += 1
+      return 'granted'
+    },
+    beforeInput: async (request) => {
+      gateRequests.push(request)
+      return 'proceed'
+    },
+  })
+  const { window } = await openWindow(cua)
+  await window.getAccessibilityTree()
+  await window.typeText('hi')
+  await window.paste('p')
+  await window.scroll({ elementId: 'e1' }, { x: 0, y: 3 })
+  await window.click({ elementId: 'e1' })
+  await window.click({ elementId: 'e1' }, { useSystemInput: true })
+  await window.click({ elementId: 'e1' }, { useSystemInput: false })
+  assert.equal(prompts, 1)
+  assert.deepEqual(gateRequests, [
+    { method: 'typeText', useSystemInput: true },
+    { method: 'paste', useSystemInput: true },
+    { method: 'scroll', useSystemInput: true },
+    { method: 'click', useSystemInput: false },
+    { method: 'click', useSystemInput: true },
+    { method: 'click', useSystemInput: false },
+  ])
+  const sent = dispatches(state)
+  assert.deepEqual(sent.slice(0, 3), [
+    { method: 'typeText', text: 'hi' },
+    { method: 'paste', text: 'p' },
+    { method: 'scroll', target: { elementId: 'e1' }, delta: { x: 0, y: 3 } },
+  ])
+  assert.deepEqual(sent.slice(3).map((call) => call.useSystemInput), [false, true, false])
+})
+
+test('missing, throwing or malformed system-input approval fails closed and caches the denial', async () => {
+  const missing = makeCua({ requestSystemInput: undefined })
+  const missingWindow = await openWindow(missing.cua)
+  await missingWindow.window.getAccessibilityTree()
+  await code('SYSTEM_INPUT_DENIED', () => missingWindow.window.typeText('x'))
+  await code('SYSTEM_INPUT_DENIED', () => missingWindow.window.click({ elementId: 'e1' }, { useSystemInput: true }))
+  assert.equal(dispatches(missing.state).length, 0)
+
+  for (const answer of ['dismissed', 'approved', { granted: true }, undefined, null, 1]) {
+    let prompts = 0
+    const made = makeCua({
+      requestSystemInput: async () => {
+        prompts += 1
+        return answer
+      },
+    })
+    const opened = await openWindow(made.cua)
+    await opened.window.getAccessibilityTree()
+    await code('SYSTEM_INPUT_DENIED', () => opened.window.typeText('x'))
+    await code('SYSTEM_INPUT_DENIED', () => opened.window.click({ elementId: 'e1' }, { useSystemInput: true }))
+    await code('SYSTEM_INPUT_DENIED', () => opened.window.paste('x'))
+    assert.equal(prompts, 1, 'a refusal is cached for this facade')
+    assert.equal(dispatches(made.state).length, 0)
+  }
+
+  let prompts = 0
+  const throwing = makeCua({
+    requestSystemInput: async () => {
+      prompts += 1
+      throw new Error('APPROVAL-SECRET-TOKEN')
+    },
+  })
+  const throwingWindow = await openWindow(throwing.cua)
+  await throwingWindow.window.getAccessibilityTree()
+  const error = await throwingWindow.window.typeText('x').then(
+    () => null,
+    (reason) => reason,
+  )
+  assert.ok(error instanceof CuaError)
+  assert.equal(error.code, 'SYSTEM_INPUT_DENIED')
+  assert.equal(error.message.includes('APPROVAL-SECRET-TOKEN'), false)
+  await code('SYSTEM_INPUT_DENIED', () => throwingWindow.window.click({ elementId: 'e1' }, { useSystemInput: true }))
+  assert.equal(prompts, 1)
+  assert.equal(dispatches(throwing.state).length, 0)
+})
+
+test('system-input approval is requested only after block, capability and delegation checks', async () => {
+  let blockedPrompts = 0
+  const blocked = makeCua({
+    policy: { blockSystemInput: true },
+    requestSystemInput: async () => {
+      blockedPrompts += 1
+      return 'granted'
+    },
+  })
+  const blockedWindow = await openWindow(blocked.cua)
+  await blockedWindow.window.getAccessibilityTree()
+  await code('SYSTEM_INPUT_DISABLED', () => blockedWindow.window.typeText('x'))
+  await code('SYSTEM_INPUT_DISABLED', () => blockedWindow.window.click({ elementId: 'e1' }, { useSystemInput: true }))
+  assert.equal(blockedPrompts, 0)
+
+  let unsupportedPrompts = 0
+  const unsupported = makeCua({
+    native: { capabilities: { systemInput: false } },
+    requestSystemInput: async () => {
+      unsupportedPrompts += 1
+      return 'granted'
+    },
+  })
+  const unsupportedWindow = await openWindow(unsupported.cua)
+  await unsupportedWindow.window.getAccessibilityTree()
+  await code('SYSTEM_INPUT_UNAVAILABLE', () => unsupportedWindow.window.typeText('x'))
+  await code('SYSTEM_INPUT_UNAVAILABLE', () =>
+    unsupportedWindow.window.click({ elementId: 'e1' }, { useSystemInput: true }),
+  )
+  assert.equal(unsupportedPrompts, 0)
+
+  let delegatedPrompts = 0
+  const consent = consentWith([])
+  consent.store.decide(
+    { id: 'app-1', name: 'Notepad', attributes: { aumid: ['NOTEPAD'] } },
+    { conversationId: 'root' },
+    'allow',
+    true,
+  )
+  const delegated = makeCua({
+    consent,
+    session: { conversationId: 'child', rootConversationId: 'root', delegated: true },
+    requestSystemInput: async () => {
+      delegatedPrompts += 1
+      return 'granted'
+    },
+  })
+  const delegatedWindow = await openWindow(delegated.cua)
+  await delegatedWindow.window.getAccessibilityTree()
+  await code('SYSTEM_INPUT_DENIED', () => delegatedWindow.window.typeText('x'))
+  await code('SYSTEM_INPUT_DENIED', () =>
+    delegatedWindow.window.click({ elementId: 'e1' }, { useSystemInput: true }),
+  )
+  assert.equal(delegatedPrompts, 0)
+  assert.equal(dispatches(delegated.state).length, 0)
+})
+
+test('missing, throwing or unknown input gates fail closed with a fixed INPUT_GAP_TIMEOUT', async () => {
+  const expectedMessage =
+    'The input-gap check could not confirm a quiet desktop by its deadline; the action was not dispatched.'
+  const missing = makeCua({ beforeInput: undefined })
+  const missingWindow = await openWindow(missing.cua)
+  await missingWindow.window.getAccessibilityTree()
+  for (const attempt of [
+    () => missingWindow.window.invoke('e1'),
+    () => missingWindow.window.click({ elementId: 'e1' }),
+    () => missingWindow.window.typeText('x'),
+  ]) {
+    const error = await attempt().then(
+      () => null,
+      (reason) => reason,
+    )
+    assert.ok(error instanceof CuaError)
+    assert.equal(error.code, 'INPUT_GAP_TIMEOUT')
+    assert.equal(error.message, expectedMessage)
+  }
+  assert.equal(dispatches(missing.state).length, 0)
+
+  const throwing = makeCua({
+    beforeInput: async () => {
+      throw new Error('GATE-SECRET-TOKEN')
+    },
+  })
+  const throwingWindow = await openWindow(throwing.cua)
+  await throwingWindow.window.getAccessibilityTree()
+  const thrown = await throwingWindow.window.click({ elementId: 'e1' }).then(
+    () => null,
+    (reason) => reason,
+  )
+  assert.ok(thrown instanceof CuaError)
+  assert.equal(thrown.code, 'INPUT_GAP_TIMEOUT')
+  assert.equal(thrown.message, expectedMessage)
+  assert.equal(thrown.message.includes('GATE-SECRET-TOKEN'), false)
+  assert.equal(dispatches(throwing.state).length, 0)
+
+  for (const result of [undefined, null, true, 1, 'PROCEED', ' proceed', { decision: 'proceed' }]) {
+    const made = makeCua({ beforeInput: async () => result })
+    const opened = await openWindow(made.cua)
+    await opened.window.getAccessibilityTree()
+    const error = await opened.window.click({ elementId: 'e1' }).then(
+      () => null,
+      (reason) => reason,
+    )
+    assert.ok(error instanceof CuaError)
+    assert.equal(error.code, 'INPUT_GAP_TIMEOUT')
+    assert.equal(error.message, expectedMessage)
+    assert.equal(dispatches(made.state).length, 0)
+  }
+
+  for (const refusal of ['USER_ACTIVE', 'INPUT_GAP_TIMEOUT', 'DESKTOP_QUEUE_TIMEOUT']) {
+    const made = makeCua({ beforeInput: async () => refusal })
+    const opened = await openWindow(made.cua)
+    await opened.window.getAccessibilityTree()
+    await code(refusal, () => opened.window.click({ elementId: 'e1' }))
+    assert.equal(dispatches(made.state).length, 0)
+  }
+})
+
+test('only an explicit false sessionLocked permits desktop operations while getCapabilities reports raw truth', async () => {
+  for (const locked of [null, undefined, 'false', 0, 'unknown']) {
+    const { cua, state } = makeCua({ native: { capabilities: { sessionLocked: locked } } })
+    assert.equal((await cua.getCapabilities()).sessionLocked, locked)
+    await code('SESSION_LOCKED', () => cua.listApps())
+    await code('SESSION_LOCKED', () => cua.findApps(null))
+    await code('SESSION_LOCKED', () => cua.getState())
+    await code('SESSION_LOCKED', () => cua.getApp('notepad'))
+    assert.equal(callsNamed(state, 'listApps').length, 0)
+    assert.equal(callsNamed(state, 'findApps').length, 0)
+    assert.equal(callsNamed(state, 'resolveApp').length, 0)
+    assert.equal(callsNamed(state, 'selectApp').length, 0)
+  }
+
+  const fake = fakeNative()
+  delete fake.state.capabilities.sessionLocked
+  const missingField = createCua({
+    native: fake.native,
+    consent: consentWith([]).consent,
+    session: { conversationId: 'c1' },
+    beforeInput: async () => 'proceed',
+  })
+  assert.equal((await missingField.getCapabilities()).sessionLocked, undefined)
+  await code('SESSION_LOCKED', () => missingField.listApps())
+
+  const { cua, state } = makeCua()
+  const { app, window } = await openWindow(cua)
+  await window.getAccessibilityTree()
+  await window.getScreenshot()
+  const baselineCalls = state.calls.length
+  for (const locked of [null, undefined, 'false', 0, 'unknown']) {
+    state.capabilities.sessionLocked = locked
+    assert.equal((await cua.getCapabilities()).sessionLocked, locked)
+    await code('SESSION_LOCKED', () => cua.listApps())
+    await code('SESSION_LOCKED', () => cua.findApps(null))
+    await code('SESSION_LOCKED', () => cua.getState())
+    await code('SESSION_LOCKED', () => cua.getApp('notepad'))
+    await code('SESSION_LOCKED', () => app.launch())
+    await code('SESSION_LOCKED', () => app.activate())
+    await code('SESSION_LOCKED', () => app.show())
+    await code('SESSION_LOCKED', () => app.getWindows())
+    await code('SESSION_LOCKED', () => app.getAccessibilityTree())
+    await code('SESSION_LOCKED', () => window.getAccessibilityTree())
+    await code('SESSION_LOCKED', () => window.getScreenshot())
+    await code('SESSION_LOCKED', () => window.invoke('e1'))
+    await code('SESSION_LOCKED', () => window.mouseMove({ elementId: 'e1' }))
+    await code('SESSION_LOCKED', () => window.click({ elementId: 'e1' }))
+    await code('SESSION_LOCKED', () => window.typeText('x'))
+    await code('SESSION_LOCKED', () => window.pressKey('A'))
+    await code('SESSION_LOCKED', () => window.scroll({ elementId: 'e1' }, { x: 0, y: 1 }))
+  }
+  assert.equal(state.calls.length, baselineCalls)
+  state.capabilities.sessionLocked = false
+  await window.click({ elementId: 'e1' })
+  assert.equal(dispatches(state).length, 1)
 })

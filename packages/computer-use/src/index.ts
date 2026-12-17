@@ -18,10 +18,12 @@ export type {
 } from './consent.ts'
 
 export {
+  ALWAYS_SYSTEM_INPUT_METHODS,
   KEYBOARD_METHODS,
   SYSTEM_INPUT_METHODS,
   assertMethod,
   disruptionLevel,
+  isSystemInputMethod,
   normalizeModifiers,
   systemInputAvailable,
 } from './policy.ts'

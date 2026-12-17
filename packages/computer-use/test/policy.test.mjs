@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
+  ALWAYS_SYSTEM_INPUT_METHODS,
   CuaError,
   KEYBOARD_METHODS,
   SYSTEM_INPUT_METHODS,
   assertMethod,
   disruptionLevel,
+  isSystemInputMethod,
   normalizeModifiers,
   systemInputAvailable,
 } from '../src/index.ts'
@@ -30,12 +32,35 @@ function code(expected, fn) {
 
 test('exposes the system-input methods and keyboard methods of the DSH contract', () => {
   assert.deepEqual(SYSTEM_INPUT_METHODS, ['mouseMove', 'toggleMouse', 'click', 'drag', 'pressKey', 'sendKeyEvent'])
+  assert.deepEqual(ALWAYS_SYSTEM_INPUT_METHODS, ['typeText', 'paste', 'scroll'])
   assert.deepEqual(KEYBOARD_METHODS, ['typeText', 'paste', 'pressKey', 'sendKeyEvent'])
+})
+
+test('classifies always-system and explicit system-input methods', () => {
+  for (const method of ['typeText', 'paste', 'scroll']) {
+    assert.equal(isSystemInputMethod(method), true, method)
+    assert.equal(isSystemInputMethod(method, false), true, method)
+    assert.equal(isSystemInputMethod(method, true), true, method)
+  }
+  for (const method of SYSTEM_INPUT_METHODS) {
+    assert.equal(isSystemInputMethod(method), false, method)
+    assert.equal(isSystemInputMethod(method, false), false, method)
+    assert.equal(isSystemInputMethod(method, true), true, method)
+  }
+  for (const method of ['invoke', 'performAction', 'setValue', 'selectText', 'activate', 'listApps']) {
+    assert.equal(isSystemInputMethod(method), false, method)
+    assert.equal(isSystemInputMethod(method, false), false, method)
+    assert.equal(isSystemInputMethod(method, true), false, method)
+  }
 })
 
 test('maps actions to the four disruption levels', () => {
   assert.equal(disruptionLevel('click'), 4)
   assert.equal(disruptionLevel('click', { useSystemInput: true }), 1)
+  assert.equal(disruptionLevel('click', { useSystemInput: false }), 4)
+  assert.equal(disruptionLevel('typeText'), 1)
+  assert.equal(disruptionLevel('paste'), 1)
+  assert.equal(disruptionLevel('scroll'), 1)
   assert.equal(disruptionLevel('activate'), 2)
   assert.equal(disruptionLevel('show'), 3)
   assert.equal(disruptionLevel('show', { useSystemInput: false }), 3)
