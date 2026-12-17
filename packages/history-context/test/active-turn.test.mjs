@@ -17,7 +17,16 @@ const result = (revision, callId, content, errorCode, originalResult) =>
     },
     originalResult,
   )
-const bytes = (messages) => Buffer.byteLength(JSON.stringify(messages))
+const bytes = (messages) =>
+  Buffer.byteLength(JSON.stringify(messages)) +
+  messages.reduce(
+    (n, m) =>
+      n +
+      (m.role === 'assistant' || m.imageDelivery === 'reference'
+        ? 0
+        : (m.images ?? []).reduce((a, i) => a + 4 * Math.ceil(i.bytes / 3), 0)),
+    0,
+  )
 const read = (request, field, options) => ({ kind: 'read', request, field, ...options })
 const list = (fromBatch, throughBatch, options) => ({ kind: 'list', fromBatch, throughBatch, ...options })
 const long = '始😀'.repeat(900)

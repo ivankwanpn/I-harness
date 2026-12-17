@@ -70,6 +70,7 @@ import { GoalBar, GoalProvider } from './GoalDock.jsx'
 import { displayBridge } from './display-bridge.mjs'
 import { BranchDialog, InheritedConversation } from './SessionBranch.jsx'
 import { ApprovalRequest, ApprovalSelect, activeApprovalPolicy, useApprovalPolicy } from './ToolApproval.jsx'
+import { ComputerUseConsent } from './ComputerUseConsent.jsx'
 import { preferenceKey, bindPreferences } from './workspace-preferences.mjs'
 import './workbench.css'
 import './usage.css'
@@ -2344,6 +2345,7 @@ function Workbench({ location, tree, videoFor, images }) {
           })}
         />
       )}
+      {!withoutWorkspace && <ComputerUseConsent bridge={bridge} />}
     </div>
   )
 }

@@ -41,13 +41,18 @@ it('builds an executable ESM entry and declarations from public dependencies onl
   expect(distFiles.length).toBeGreaterThan(0)
   for (const file of distFiles) {
     const source = readFileSync(join(packageRoot, 'dist', file), 'utf8')
-    expect(source, file).not.toMatch(/@i-harness|@ih-neo\/local-session|@ih-neo\/contracts|node:fs|node:child_process|koffi|electron/)
+    expect(source, file).not.toMatch(
+      /@i-harness|@ih-neo\/local-session|@ih-neo\/contracts|node:child_process|koffi|electron|node:fs(?!\/promises)/,
+    )
     const specifiers = [...source.matchAll(/(?:from|import)\s*['"]([^'"]+)['"]/g)].map((match) => match[1])
     for (const specifier of specifiers) {
       expect(
         specifier === '@ih-neo/computer-use-host' ||
           specifier === '@ih-neo/computer-use-windows' ||
           specifier === '@ih-neo/computer-use' ||
+          specifier === 'node:crypto' ||
+          specifier === 'node:path' ||
+          specifier === 'node:fs/promises' ||
           specifier.startsWith('./'),
         specifier,
       ).toBe(true)
@@ -58,6 +63,8 @@ it('builds an executable ESM entry and declarations from public dependencies onl
   expect(declarations).toContain('ReadOnlyComputerUseRuntime')
   expect(declarations).toContain('ApplicationAccessInfo')
   expect(declarations).toContain('PresentApplicationAccess')
+  expect(declarations).toContain('createDesktopComputerUseRuntime')
+  expect(declarations).toContain('createFileComputerUseGrantStore')
   const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
   expect(manifest.dependencies).toEqual({
     '@ih-neo/computer-use': 'workspace:*',

@@ -31,13 +31,18 @@ function publicMessage(m) {
       }).calls
     return Object.freeze({ role: 'assistant', content: m.content, ...(calls && { toolCalls: calls }) })
   }
-  if (m.role === 'tool' && validId(m.callId))
+  if (m.role === 'tool' && validId(m.callId)) {
+    const images = m.images === undefined ? undefined : inputImages(m.images)
+    if (images && typeof m.errorCode === 'string') throw invalid()
     return Object.freeze({
       role: 'tool',
       content: m.content,
       callId: m.callId,
       ...(typeof m.errorCode === 'string' && { errorCode: m.errorCode, isError: true }),
+      // Forked histories keep only references; original bytes stay with their source session.
+      ...(images && { images, imageDelivery: 'reference' }),
     })
+  }
   throw invalid()
 }
 function publicTurn(t) {

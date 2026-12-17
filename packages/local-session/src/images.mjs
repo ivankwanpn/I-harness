@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open, mkdir, readdir, realpath, rename, unlink } from 'node:fs/promises'
 import path from 'node:path'
-import { imageLimits, inputImages, replayTextHistory } from '@ih-neo/core'
+import { imageLimits, inputImages } from '@ih-neo/core'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { InvalidImageError, validateImage } from '@ih-neo/image-validation'
 
@@ -61,6 +61,28 @@ export async function inspectInputImages(load, payloads, signal) {
   }
   inputImages(checked.map((x) => x.ref))
   return checked
+}
+
+/** Validate host-generated tool images through the same decoder and limits as user attachments.
+ * Accepts either the canonical payload shape or a Buffer/Uint8Array with `{mediaType, bytes, name?}`. */
+export async function inspectToolImages(payloads, signal) {
+  if (!Array.isArray(payloads)) throw invalid()
+  const normalized = payloads.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return item
+    const keys = Object.keys(item)
+    if (keys.every((key) => ['mediaType', 'dataBase64', 'name'].includes(key))) return item
+    if (
+      keys.every((key) => ['mediaType', 'bytes', 'name'].includes(key)) &&
+      (Buffer.isBuffer(item.bytes) || item.bytes instanceof Uint8Array)
+    )
+      return {
+        mediaType: item.mediaType,
+        dataBase64: Buffer.from(item.bytes).toString('base64'),
+        ...(item.name !== undefined && { name: item.name }),
+      }
+    return item
+  })
+  return inspectInputImages(null, normalized, signal)
 }
 
 export function checkImagePayloads(refs, payloads) {
@@ -172,8 +194,11 @@ export function sessionImageStore(directory, ownsWriter) {
     }
     if (!files.length) return
     const retained = new Set()
-    for (const input of replayTextHistory(readTextJournal(log)).inputs)
-      for (const ref of input.images ?? []) retained.add(ref.sha256 + '.bin')
+    for (const record of readTextJournal(log)) {
+      const fact = record.fact
+      if (fact.type !== 'input/admitted' && fact.type !== 'tool/result') continue
+      for (const ref of fact.images ?? []) retained.add(ref.sha256 + '.bin')
+    }
     for (const item of files)
       if (
         item.isFile() &&

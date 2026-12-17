@@ -52,7 +52,12 @@ export interface ActiveTurnSnapshot {
 export const integer = (value: unknown, min: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= min
 
-export const messageBytes = (message: Message) => Buffer.byteLength(JSON.stringify(message)) + 1
+const imageCost = (message: Message) =>
+  message.role === 'assistant' || message.imageDelivery === 'reference'
+    ? 0
+    : (message.images ?? []).reduce((n, image) => n + 4 * Math.ceil(image.bytes / 3), 0)
+export const messageBytes = (message: Message) =>
+  Buffer.byteLength(JSON.stringify(message)) + 1 + imageCost(message)
 
 const nonblank = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
 const errorCode = (value: unknown) =>
@@ -62,17 +67,54 @@ function copyImage(image: InputImage): InputImage | undefined {
   if (
     !image ||
     typeof image.sha256 !== 'string' ||
-    !/^[a-f0-9]{64}$/i.test(image.sha256) ||
+    !/^[a-f0-9]{64}$/.test(image.sha256) ||
     !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(image.mediaType) ||
     !integer(image.bytes, 1) ||
+    image.bytes > 10 * 1024 * 1024 ||
     !integer(image.width, 1) ||
     !integer(image.height, 1) ||
-    (image.name !== undefined && typeof image.name !== 'string')
+    image.width > 8192 ||
+    image.height > 8192 ||
+    image.width * image.height > 16 * 1024 * 1024 ||
+    (image.name !== undefined &&
+      (typeof image.name !== 'string' ||
+        !image.name.length ||
+        image.name.length > 256 ||
+        /[\x00-\x1f\x7f/\\]/u.test(image.name)))
   )
     return
   const { sha256, mediaType, bytes, width, height, name } = image
   return Object.freeze({ sha256, mediaType, bytes, width, height, ...(name !== undefined && { name }) })
 }
+
+/** Own a bounded image list. An explicitly present empty or oversized list is invalid. */
+function copyImageList(value: unknown): InputImage[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > 10) return
+  const copies: InputImage[] = []
+  let total = 0
+  for (const image of value) {
+    const copy = copyImage(image)
+    if (!copy) return
+    total += copy.bytes
+    if (total > 20 * 1024 * 1024) return
+    copies.push(copy)
+  }
+  return copies
+}
+
+const sameImageList = (a: readonly InputImage[], b: readonly InputImage[]) =>
+  a.length === b.length &&
+  a.every((x, i) => {
+    const y = b[i]!
+    return (
+      x.sha256 === y.sha256 &&
+      x.mediaType === y.mediaType &&
+      x.bytes === y.bytes &&
+      x.width === y.width &&
+      x.height === y.height &&
+      x.name === y.name
+    )
+  })
 
 function copyUser(message: User): User | undefined {
   const { content, images, imageInputId, imageDelivery, source } = message
@@ -83,17 +125,15 @@ function copyUser(message: User): User | undefined {
     (images !== undefined && !Array.isArray(images))
   )
     return
-  const copies: InputImage[] = []
-  for (const image of images ?? []) {
-    const copy = copyImage(image)
-    if (!copy) return
-    copies.push(copy)
+  let copies: InputImage[] | undefined
+  if (images !== undefined) {
+    if ((copies = copyImageList(images)) === undefined) return
   }
   return Object.freeze({
     role: 'user',
     content,
     ...(source !== undefined && { source }),
-    ...(images !== undefined && { images: Object.freeze(copies) }),
+    ...(copies !== undefined && { images: Object.freeze(copies) }),
     ...(imageInputId !== undefined && { imageInputId }),
     ...(imageDelivery !== undefined && { imageDelivery }),
   })
@@ -134,15 +174,24 @@ function copyResult(message: Result, callId: string): Result | undefined {
   if (
     message.callId !== callId ||
     (message.isError !== undefined && message.isError !== true) ||
-    !errorCode(message.errorCode)
+    !errorCode(message.errorCode) ||
+    (message.imageDelivery !== undefined && message.imageDelivery !== 'reference')
   )
     return
+  let images: InputImage[] | undefined
+  if (message.images !== undefined) {
+    // Refusals and held error results never carry tool images.
+    if (message.isError === true || message.errorCode !== undefined) return
+    if ((images = copyImageList(message.images)) === undefined) return
+  }
   return Object.freeze({
     role: 'tool',
     callId,
     content: message.content,
     ...(message.isError === true && { isError: true as const }),
     ...(message.errorCode !== undefined && { errorCode: message.errorCode }),
+    ...(images !== undefined && { images: Object.freeze(images) }),
+    ...(message.imageDelivery !== undefined && { imageDelivery: message.imageDelivery }),
   })
 }
 
@@ -200,6 +249,13 @@ export function captureActiveTurn(input: ActiveTurnInput, start: number): Active
           originalResult.errorCode !== copy.errorCode)
       )
         return
+      if (originalResult !== undefined && originalResult.images !== undefined) {
+        const images = copyImageList(originalResult.images)
+        if (!images || (copy.images !== undefined && !sameImageList(copy.images, images))) return
+        // A paged/native view may have omitted the image references; restore them from original evidence.
+        if (copy.images === undefined)
+          copy = Object.freeze({ ...copy, images: Object.freeze(images) })
+      }
       const record = Object.freeze({
         batch: batches.length + 1,
         request: batch.request,

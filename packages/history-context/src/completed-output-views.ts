@@ -182,7 +182,7 @@ export function createCompletedOutputViews(lookup: CompletedOutputLookup) {
     let bytes = 0
     for (const message of turn.messages) {
       bytes += 1 + Buffer.byteLength(JSON.stringify(message))
-      if (message.role === 'user' && message.imageDelivery !== 'reference')
+      if (message.role !== 'assistant' && message.imageDelivery !== 'reference')
         for (const image of message.images ?? []) bytes += 4 * Math.ceil(image.bytes / 3)
     }
     fullPrices.set(turn, bytes)

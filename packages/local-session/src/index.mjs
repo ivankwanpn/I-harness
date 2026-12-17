@@ -101,7 +101,7 @@ import { createUsageSummary, meteredModel } from '@ih-neo/model-usage'
 import { jobMeasurements } from './model-job-usage.mjs'
 import { usageReporter } from './usage-reporter.mjs'
 import { createUsageRequestReader } from './usage-requests.mjs'
-import { openTextSession, sameImages } from '@ih-neo/core'
+import { inputImages, openTextSession, sameImages } from '@ih-neo/core'
 import {
   assertTextJournalHeader,
   readTextJournal,
@@ -186,8 +186,8 @@ import { projectTests } from './project-tests.mjs'
 import { projectCommands } from './project-commands.mjs'
 import { projectConfigBrowser } from './reference-projects.mjs'
 import { typeCheckTool } from './typecheck.mjs'
-import { sessionImageStore, inspectInputImages } from './images.mjs'
-export { readImageFiles, checkImagePayloads } from './images.mjs'
+import { sessionImageStore, inspectInputImages, inspectToolImages } from './images.mjs'
+export { readImageFiles, checkImagePayloads, inspectToolImages } from './images.mjs'
 export { historyByteBudget }
 export { selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
 export { verifyNativeRelocation } from './relocation/verify.mjs'
@@ -636,6 +636,7 @@ export async function localWorkspace(directory, options = {}) {
     return read(alternateRoot, matches)
   }
   const writers = new WeakMap()
+  const activeToolImages = new Map()
   const search = (source, args, signal, progress) =>
     runSourceSearch({ workspace, dev: info.dev, ino: info.ino, ...source }, args, signal, progress)
   const images = (sessionId) =>
@@ -1051,6 +1052,10 @@ export async function localWorkspace(directory, options = {}) {
         )
       const imageStore = images(sessionId)
       await imageStore.reconcile(log)
+      const toolImageSession = { log, store: imageStore }
+      const releaseToolImages = () => {
+        if (activeToolImages.get(sessionId) === toolImageSession) activeToolImages.delete(sessionId)
+      }
       const ledger = usageStore(log)
       const goalBirth = log.records()[0].digest,
         goalDomain = goalFor(sessionId, log)
@@ -1229,6 +1234,7 @@ export async function localWorkspace(directory, options = {}) {
             signal: signal ? AbortSignal.any([load.signal, signal]) : load.signal,
           })
         }
+        activeToolImages.set(sessionId, toolImageSession)
         session = await openTextSession(commitLogJournal(log), fallback, {
           completedContext,
           separateApprovalSignal: true,
@@ -1326,6 +1332,7 @@ export async function localWorkspace(directory, options = {}) {
           maxToolCalls,
         })
       } catch (cause) {
+        releaseToolImages()
         hooks?.dispose()
         await argumentHistory.close()
         await disposeSelectedModels()
@@ -1476,6 +1483,7 @@ export async function localWorkspace(directory, options = {}) {
             closing = undefined
             throw cause
           } finally {
+            releaseToolImages()
             await disposeSelectedModels()
           }
         })())
@@ -1492,6 +1500,7 @@ export async function localWorkspace(directory, options = {}) {
         close,
       }
       } catch (error) {
+        releaseToolImages()
         await disposeSelectedModels()
         throw error
       }
@@ -2187,6 +2196,31 @@ export async function localWorkspace(directory, options = {}) {
     storage,
     images,
     inspectImages: (payloads, signal) => inspectInputImages(load, payloads, signal),
+    /**
+     * Trusted host-only seam for generated tool images. Validates raw pixels through the
+     * same decoder and limits as user attachments, writes them content-addressed into the
+     * active session's image store, and returns InputImage refs for ToolOutput.images.
+     */
+    async publishToolImages(sessionId, payloads, signal = load.signal) {
+      safeSessionId(sessionId)
+      await assertWorkspace()
+      signal?.throwIfAborted()
+      const checked = await inspectToolImages(payloads, signal)
+      signal?.throwIfAborted()
+      const active = activeToolImages.get(sessionId)
+      if (
+        !active ||
+        !active.log.open ||
+        active.log.mode !== 'write' ||
+        writers.get(active.log) !== sessionId
+      )
+        throw localFailure(
+          'IMAGE_WRITER_REQUIRED',
+          'Generated tool images require the active session writer.',
+        )
+      await active.store.publish(active.log, checked)
+      return inputImages(checked.map((item) => item.ref))
+    },
     /** @param {string} id @param {import('./session-diagnostics.mjs').DiagnosticOptions} [options] @param {()=>import('./session-diagnostics.mjs').DiagnosticOwner|undefined} [observeLocalOwner] @returns {Promise<import('@ih-neo/session-diagnostics').SessionDiagnosticsReport>} */
     diagnostics(id, options = {}, observeLocalOwner) {
       return takeSessionDiagnostics(
@@ -2353,6 +2387,13 @@ export function checkInputSelection(input, text, selection, images, approval) {
 
 export function submittedInput(log, inputId, text, selection, images, approval) {
   return checkInputSelection(findTextJournalInput(log, inputId), text, selection, images, approval)
+}
+
+/** Publish generated tool images through a workspace created by localWorkspace. */
+export function publishToolImages(workspace, sessionId, payloads, signal) {
+  if (!workspace || typeof workspace.publishToolImages !== 'function')
+    throw localFailure('INVALID_WORKSPACE', 'A local workspace with an active session writer is required.')
+  return workspace.publishToolImages(sessionId, payloads, signal)
 }
 
 export async function proposalStatus(workspace, binding, proposal) {

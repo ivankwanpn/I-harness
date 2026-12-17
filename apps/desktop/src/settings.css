@@ -307,3 +307,5 @@
 .neo-web-search :is(small, [role=status]) { line-height:1.55; color:var(--ih-muted); overflow-wrap:anywhere; }
 .neo-web-search [role=alert] { margin:0; color:var(--ih-danger); overflow-wrap:anywhere; }
 .neo-web-search button svg { vertical-align:middle; margin-inline-end:5px; }
+
+.neo-computer-use-note {display:block;line-height:1.55;color:var(--ih-muted);overflow-wrap:anywhere;}

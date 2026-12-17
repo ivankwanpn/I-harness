@@ -164,6 +164,8 @@ export async function collectSnapshot({ storage, home, work, sessionId, lockRoot
     if (f.type === 'input/admitted') {
       pending.add(f.inputId)
       inputs.add(f.inputId)
+    }
+    if (f.type === 'input/admitted' || f.type === 'tool/result') {
       for (const im of f.images ?? []) {
         if (!hex(im.sha256)) fail('TRANSFER_INVALID_IMAGE', '圖片引用格式不符。')
         refs.set(im.sha256, im)

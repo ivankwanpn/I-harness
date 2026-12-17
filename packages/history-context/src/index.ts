@@ -102,7 +102,7 @@ export function boundedHistory(bytes?: number, options: { stablePrefix?: boolean
       const cost = 1 + Buffer.byteLength(JSON.stringify(turn.messages[i]))
       full += cost
       const msg = turn.messages[i]!
-      if (msg.role === 'user' && msg.imageDelivery !== 'reference')
+      if (msg.role !== 'assistant' && msg.imageDelivery !== 'reference')
         for (const image of msg.images ?? []) full += 4 * Math.ceil(image.bytes / 3)
       const kept = dialogueMessage(turn, i)
       if (kept) dialogue += kept === msg ? cost : 1 + Buffer.byteLength(JSON.stringify(kept))

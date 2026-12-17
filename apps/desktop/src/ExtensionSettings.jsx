@@ -73,14 +73,16 @@ export function InstalledExtensions({ bridge, useSkill }) {
             <label className="neo-setting-row" key={r.id}>
               <span>
                 {r.label === r.id ? r.label : ui(r.label)}
-                <small>
-                  {r.id === 'code-mode'
-                    ? '允許模型按需合併搜尋和讀檔。關閉後仍可逐次讀取。'
-                    : r.kind === 'core'
-                      ? '內建必要功能'
-                      : r.enabled
-                        ? '已啟用'
-                        : '已停用'}
+                <small className={r.id === 'computer-use' ? 'neo-computer-use-note' : undefined}>
+                  {r.description
+                    ? r.description + ' · ' + (r.enabled ? '已啟用' : '尚未啟用')
+                    : r.id === 'code-mode'
+                      ? '允許模型按需合併搜尋和讀檔。關閉後仍可逐次讀取。'
+                      : r.kind === 'core'
+                        ? '內建必要功能'
+                        : r.enabled
+                          ? '已啟用'
+                          : '已停用'}
                 </small>
               </span>
               <input

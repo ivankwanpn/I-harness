@@ -26,7 +26,13 @@ import {
   windowsError,
   type WindowsWorkerLaunch,
 } from './worker-client.ts'
-import { WINDOWS_INPUT_METHODS, mapInputCall } from './input.ts'
+import {
+  WINDOWS_ELEMENT_METHODS,
+  WINDOWS_INPUT_METHODS,
+  WINDOWS_LIFECYCLE_METHODS,
+  mapElementCall,
+  mapInputCall,
+} from './input.ts'
 
 const READ_METHODS: readonly CuaMethod[] = Object.freeze([
   'listApps',
@@ -43,7 +49,11 @@ function makeCapabilities(
 ): CuaCapabilities {
   return Object.freeze({
     platform: 'windows',
-    methods: allowInput ? Object.freeze([...READ_METHODS, ...WINDOWS_INPUT_METHODS]) : READ_METHODS,
+    methods: allowInput
+      ? Object.freeze(
+          [...READ_METHODS, ...WINDOWS_INPUT_METHODS, ...WINDOWS_ELEMENT_METHODS, ...WINDOWS_LIFECYCLE_METHODS],
+        )
+      : READ_METHODS,
     appLevelAccessibility: false,
     systemInput: allowInput,
     keyboard: allowInput ? Object.freeze(['window'] as const) : Object.freeze([] as const),
@@ -143,6 +153,31 @@ interface WindowRecord {
   readonly appToken: string
   readonly hwnd: string
 }
+
+interface WindowListEntry {
+  readonly windowId: string
+  readonly hwnd: string
+  readonly title?: string
+  readonly minimized: boolean
+}
+
+interface SnapshotRecord {
+  readonly session: number
+  readonly appHandle: string
+  readonly windowId: string
+  readonly snapshotId: string
+  readonly elements: ReadonlyMap<string, number>
+}
+
+interface ParsedSnapshot {
+  readonly snapshot: AxSnapshot
+  readonly snapshotId: string
+  readonly elements: ReadonlyMap<string, number>
+}
+
+const ELEMENT_METHOD_SET: ReadonlySet<string> = new Set(WINDOWS_ELEMENT_METHODS)
+const MAX_SNAPSHOT_ID_LENGTH = 128
+const SNAPSHOT_ID_PATTERN = /^[A-Za-z0-9._-]+$/
 
 function malformed(): never {
   throw windowsError('NATIVE_OPERATION', 'The Windows worker returned malformed data.')
@@ -252,8 +287,17 @@ function parseSnapshot(
   serial: number,
   maxElements: number,
   maxDepth: number,
-): AxSnapshot {
+): ParsedSnapshot {
   if (!isRecord(raw) || !Array.isArray(raw.nodes)) throw malformed()
+  const snapshotId = raw.snapshotId
+  if (
+    typeof snapshotId !== 'string' ||
+    snapshotId.length === 0 ||
+    snapshotId.length > MAX_SNAPSHOT_ID_LENGTH ||
+    !SNAPSHOT_ID_PATTERN.test(snapshotId)
+  ) {
+    throw malformed()
+  }
   let flaggedTruncated = false
   let unreadable = false
   if (raw.truncated !== undefined) {
@@ -266,6 +310,8 @@ function parseSnapshot(
   }
   const state = { count: 0, truncated: false }
   const prefix = 'ax.' + session + '.' + serial + '.'
+  const elements = new Map<string, number>()
+  const providerIndexes = new Set<number>()
 
   function visit(value: unknown, depth: number): AxNode | undefined {
     if (!isRecord(value) || typeof value.role !== 'string' || typeof value.name !== 'string') throw malformed()
@@ -273,6 +319,17 @@ function parseSnapshot(
       state.truncated = true
       return undefined
     }
+    const providerIndex = value.index
+    if (
+      typeof providerIndex !== 'number' ||
+      !Number.isSafeInteger(providerIndex) ||
+      providerIndex < 0 ||
+      providerIndex >= MAX_ELEMENTS ||
+      providerIndexes.has(providerIndex)
+    ) {
+      throw malformed()
+    }
+    providerIndexes.add(providerIndex)
     let role = value.role.trim()
     if (role.length === 0) role = 'element'
     if (role.length > MAX_AX_ROLE_LENGTH) {
@@ -306,6 +363,9 @@ function parseSnapshot(
       }
     }
     const id = prefix + index
+    // The worker index is the provider's pre-order position in its retained element list.
+    // It can differ from the Node-visible index when depth truncation skipped provider subtrees.
+    elements.set(id, providerIndex)
     return children === undefined ? { id, role, name } : { id, role, name, children }
   }
 
@@ -318,7 +378,11 @@ function parseSnapshot(
     const parsed = visit(item, 0)
     if (parsed !== undefined) nodes.push(parsed)
   }
-  return { nodes, truncated: flaggedTruncated || state.truncated, hasUnreadableElements: unreadable }
+  return {
+    snapshot: { nodes, truncated: flaggedTruncated || state.truncated, hasUnreadableElements: unreadable },
+    snapshotId,
+    elements,
+  }
 }
 
 /** Validate base64 PNG framing and IHDR dimensions, and require the worker's size to agree. */
@@ -372,6 +436,7 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
   let handleSerial = 0
   let windowSerial = 0
   let snapshotSerial = 0
+  let activeSnapshot: SnapshotRecord | undefined
 
   function assertWindows(): void {
     if (platform !== 'win32') throw windowsError('WINDOWS_ONLY')
@@ -389,6 +454,7 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
     handleSerial = 0
     windowSerial = 0
     snapshotSerial = 0
+    activeSnapshot = undefined
   }
 
   async function refreshApps(): Promise<readonly AppRecord[]> {
@@ -433,6 +499,50 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
     throw windowsError('UNSUPPORTED_METHOD')
   }
 
+  function parseActionAck(raw: unknown): ActionResult {
+    if (!isRecord(raw) || raw.dispatched !== true) throw malformed()
+    const events = raw.events
+    if (events !== undefined && (typeof events !== 'number' || !Number.isSafeInteger(events) || events <= 0)) {
+      throw malformed()
+    }
+    return { dispatched: true }
+  }
+
+  async function refreshWindows(appHandle: string, handle: HandleRecord): Promise<readonly WindowListEntry[]> {
+    const raw = await client.call('listWindows', { path: handle.path }, requestTimeoutMs)
+    if (!isRecord(raw) || !Array.isArray(raw.windows)) throw malformed()
+    const previous = windowsByHandle.get(appHandle) ?? new Map<string, string>()
+    const next = new Map<string, string>()
+    const entries: WindowListEntry[] = []
+    for (const item of raw.windows) {
+      if (!isRecord(item) || typeof item.hwnd !== 'string' || !/^[0-9a-fA-F]{1,16}$/.test(item.hwnd)) throw malformed()
+      if (typeof item.title !== 'string' || item.title.length > MAX_TITLE_LENGTH) throw malformed()
+      if (item.minimized !== undefined && typeof item.minimized !== 'boolean') throw malformed()
+      const hwnd = item.hwnd.toLowerCase()
+      if (next.has(hwnd)) continue
+      let token = previous.get(hwnd)
+      if (token === undefined) {
+        token = 'winwindow.' + client.session + '.' + (++windowSerial) + '.' + randomBytes(6).toString('hex')
+        windows.set(token, { appHandle, appToken: handle.appToken, hwnd })
+      }
+      next.set(hwnd, token)
+      const minimized = item.minimized === true
+      entries.push(
+        item.title.length > 0
+          ? { windowId: token, hwnd, title: item.title, minimized }
+          : { windowId: token, hwnd, minimized },
+      )
+    }
+    for (const [hwnd, token] of previous) {
+      if (!next.has(hwnd)) {
+        windows.delete(token)
+        if (activeSnapshot?.windowId === token) activeSnapshot = undefined
+      }
+    }
+    windowsByHandle.set(appHandle, next)
+    return entries
+  }
+
   async function dispatchInput(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
     assertWindows()
     // Reject unsupported methods, background-only routes and malformed arguments before the worker.
@@ -446,12 +556,69 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
         { hwnd: record.hwnd, path: handle.path, ...mapped.params },
         inputTimeoutMs,
       )
-      if (!isRecord(raw) || raw.dispatched !== true) throw malformed()
-      const events = raw.events
-      if (events !== undefined && (typeof events !== 'number' || !Number.isSafeInteger(events) || events <= 0)) {
-        throw malformed()
+      return parseActionAck(raw)
+    })
+  }
+
+  async function dispatchElement(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
+    assertWindows()
+    // Unknown actions and malformed arguments are rejected before the worker or token lookup.
+    const mapped = mapElementCall(call)
+    return client.task(async () => {
+      syncSession()
+      const handle = requireHandle(appHandle)
+      const record = requireWindow(appHandle, windowId)
+      const snapshot = activeSnapshot
+      if (
+        snapshot === undefined ||
+        snapshot.session !== client.session ||
+        snapshot.appHandle !== appHandle ||
+        snapshot.windowId !== windowId
+      ) {
+        throw windowsError('STALE_SNAPSHOT')
       }
-      return { dispatched: true }
+      const index = snapshot.elements.get(mapped.elementId)
+      if (index === undefined) throw windowsError('STALE_SNAPSHOT')
+      const raw = await client.call(
+        mapped.method,
+        { hwnd: record.hwnd, path: handle.path, snapshotId: snapshot.snapshotId, index, ...mapped.params },
+        inputTimeoutMs,
+      )
+      return parseActionAck(raw)
+    })
+  }
+
+  async function dispatchLifecycle(
+    kind: 'activate' | 'show',
+    appHandle: string,
+    windowId: string | undefined,
+  ): Promise<ActionResult> {
+    assertWindows()
+    if (windowId !== undefined && (typeof windowId !== 'string' || windowId.length === 0)) {
+      throw windowsError('INVALID_ARGUMENT')
+    }
+    return client.task(async () => {
+      syncSession()
+      const handle = requireHandle(appHandle)
+      let record: WindowRecord
+      let token: string
+      if (windowId !== undefined) {
+        record = requireWindow(appHandle, windowId)
+        token = windowId
+      } else {
+        const entries = await refreshWindows(appHandle, handle)
+        const candidate = kind === 'activate' ? entries.find((entry) => !entry.minimized) : entries[0]
+        if (candidate === undefined) throw windowsError('WINDOW_NOT_FOUND')
+        const found = windows.get(candidate.windowId)
+        if (found === undefined) throw malformed()
+        record = found
+        token = candidate.windowId
+      }
+      const raw = await client.call(kind, { hwnd: record.hwnd, path: handle.path }, inputTimeoutMs)
+      if (!isRecord(raw) || raw.dispatched !== true) throw malformed()
+      const foregroundChanged = raw.foregroundChanged
+      if (foregroundChanged !== true && foregroundChanged !== false && foregroundChanged !== null) throw malformed()
+      return { dispatched: true, foregroundChanged, windowId: token }
     })
   }
 
@@ -542,29 +709,10 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
       return client.task(async () => {
         syncSession()
         const handle = requireHandle(appHandle)
-        const raw = await client.call('listWindows', { path: handle.path }, requestTimeoutMs)
-        if (!isRecord(raw) || !Array.isArray(raw.windows)) throw malformed()
-        const previous = windowsByHandle.get(appHandle) ?? new Map<string, string>()
-        const next = new Map<string, string>()
-        const result: CuaWindowInfo[] = []
-        for (const item of raw.windows) {
-          if (!isRecord(item) || typeof item.hwnd !== 'string' || !/^[0-9a-fA-F]{1,16}$/.test(item.hwnd)) throw malformed()
-          if (typeof item.title !== 'string' || item.title.length > MAX_TITLE_LENGTH) throw malformed()
-          const hwnd = item.hwnd.toLowerCase()
-          if (next.has(hwnd)) continue
-          let token = previous.get(hwnd)
-          if (token === undefined) {
-            token = 'winwindow.' + client.session + '.' + (++windowSerial) + '.' + randomBytes(6).toString('hex')
-            windows.set(token, { appHandle, appToken: handle.appToken, hwnd })
-          }
-          next.set(hwnd, token)
-          result.push(item.title.length > 0 ? { windowId: token, title: item.title } : { windowId: token })
-        }
-        for (const [hwnd, token] of previous) {
-          if (!next.has(hwnd)) windows.delete(token)
-        }
-        windowsByHandle.set(appHandle, next)
-        return result
+        const entries = await refreshWindows(appHandle, handle)
+        return entries.map((entry): CuaWindowInfo =>
+          entry.title !== undefined ? { windowId: entry.windowId, title: entry.title } : { windowId: entry.windowId },
+        )
       })
     },
 
@@ -582,12 +730,14 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
       })
     },
 
-    activate(_appHandle: string, _windowId?: string): Promise<ActionResult> {
-      return unsupported()
+    activate(appHandle: string, windowId?: string): Promise<ActionResult> {
+      if (!allowInput) return unsupported()
+      return dispatchLifecycle('activate', appHandle, windowId)
     },
 
-    show(_appHandle: string, _windowId?: string): Promise<ActionResult> {
-      return unsupported()
+    show(appHandle: string, windowId?: string): Promise<ActionResult> {
+      if (!allowInput) return unsupported()
+      return dispatchLifecycle('show', appHandle, windowId)
     },
 
     async readAccessibility(
@@ -598,6 +748,8 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
       assertWindows()
       return client.task(async () => {
         syncSession()
+        // A new read attempt invalidates the previous observation, even when it fails.
+        activeSnapshot = undefined
         if (windowId === undefined) {
           throw windowsError('UNSUPPORTED_METHOD', 'Accessibility is available only for an explicit window.')
         }
@@ -609,7 +761,17 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
           { hwnd: record.hwnd, path: handle.path, maxElements: limits.maxElements, maxDepth: limits.maxDepth },
           requestTimeoutMs,
         )
-        return parseSnapshot(raw, client.session, ++snapshotSerial, limits.maxElements, limits.maxDepth)
+        const parsed = parseSnapshot(raw, client.session, ++snapshotSerial, limits.maxElements, limits.maxDepth)
+        if (allowInput) {
+          activeSnapshot = Object.freeze({
+            session: client.session,
+            appHandle,
+            windowId,
+            snapshotId: parsed.snapshotId,
+            elements: parsed.elements,
+          })
+        }
+        return parsed.snapshot
       })
     },
 
@@ -638,8 +800,12 @@ export function createWindowsNativeCuaPort(options: WindowsNativeCuaPortOptions 
       return { attachment, width: capture.width, height: capture.height }
     },
 
-    dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
+    async dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
       if (!allowInput) return unsupported()
+      assertWindows()
+      if (isRecord(call) && typeof call.method === 'string' && ELEMENT_METHOD_SET.has(call.method)) {
+        return dispatchElement(appHandle, windowId, call)
+      }
       return dispatchInput(appHandle, windowId, call)
     },
 

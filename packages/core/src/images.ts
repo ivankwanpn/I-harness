@@ -47,6 +47,13 @@ export function inputImages(value: unknown): readonly InputImage[] {
   if (total > imageLimits.total) return invalid()
   return Object.freeze(result)
 }
+/** Optional image references attached to a validated tool result. An empty list carries no images. */
+export function toolOutputImages(value: unknown): readonly InputImage[] | undefined {
+  if (value === undefined) return
+  if (!Array.isArray(value)) return invalid()
+  if (!value.length) return
+  return inputImages(value)
+}
 export function sameImages(a?: readonly InputImage[], b?: readonly InputImage[]) {
   return (
     (a?.length ?? 0) === (b?.length ?? 0) &&

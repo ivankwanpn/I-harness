@@ -13,9 +13,17 @@ const inputResult = process.env.FAKE_INPUT_RESULT
 const logPath = process.env.FAKE_WORKER_LOG
 const delayMethod = process.env.FAKE_DELAY_METHOD
 const delayMs = Number(process.env.FAKE_DELAY_MS ?? '0')
+const minimizedHwnds = new Set(String(process.env.FAKE_MINIMIZED_HWND ?? '').split(',').filter(Boolean))
+const lifecycleResult = process.env.FAKE_LIFECYCLE_RESULT
+const axShape = process.env.FAKE_AX_SHAPE
 const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
 const SECRET = 'C:\\Users\\SecretOwner\\private-notes.txt'
 const inputMethods = new Set(['mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey'])
+const elementMethods = new Set(['invoke', 'performAction', 'setValue', 'selectText'])
+const lifecycleMethods = new Set(['activate', 'show'])
+const elementActions = new Set([
+  'invoke', 'toggle', 'expand', 'collapse', 'select', 'addToSelection', 'removeFromSelection', 'scrollIntoView',
+])
 
 const apps = [
   { path: 'C:\\Apps\\Alpha\\alpha.exe', name: 'Alpha Tool', pid: 101 },
@@ -30,6 +38,8 @@ const windowsByPath = new Map([
 const sizes = new Map([['a1b2', 640], ['c3d4', 200], ['b001', 800]])
 let active = 0
 let lockAlternate = 0
+let snapshotSerial = 0
+let currentSnapshot = null
 
 function log(entry) {
   if (logPath) appendFileSync(logPath, JSON.stringify(entry) + '\n')
@@ -49,6 +59,11 @@ function alphaTree() {
       { role: 'button', name: 'Cancel' },
     ],
   }
+}
+function indexTree(node, counter) {
+  const indexed = { ...node, index: counter.next++ }
+  if (Array.isArray(node.children)) indexed.children = node.children.map((child) => indexTree(child, counter))
+  return indexed
 }
 function lockState() {
   switch (lockSetting) {
@@ -109,6 +124,45 @@ function fakeInputResult() {
   }
 }
 
+function fakeLifecycleResult() {
+  switch (lifecycleResult) {
+    case 'unchanged': return { ok: true, result: { dispatched: true, foregroundChanged: false } }
+    case 'unknown-foreground': return { ok: true, result: { dispatched: true, foregroundChanged: null } }
+    case 'missing-foreground': return { ok: true, result: { dispatched: true } }
+    case 'string-foreground': return { ok: true, result: { dispatched: true, foregroundChanged: 'yes' } }
+    case 'missing-dispatched': return { ok: true, result: { foregroundChanged: true } }
+    case 'false-dispatched': return { ok: true, result: { dispatched: false, foregroundChanged: false } }
+    case 'null-result': return { ok: true, result: null }
+    case 'array-result': return { ok: true, result: [] }
+    default: return { ok: true, result: { dispatched: true, foregroundChanged: true } }
+  }
+}
+
+function hasWindow(path, hwnd) {
+  return (windowsByPath.get(path) ?? []).some((entry) => entry.hwnd === hwnd)
+}
+
+function snapshotFailure(params) {
+  if (currentSnapshot === null || params.snapshotId !== currentSnapshot.id || params.hwnd !== currentSnapshot.hwnd) {
+    return 'STALE_SNAPSHOT'
+  }
+  if (!Number.isInteger(params.index) || params.index < 0 || params.index >= currentSnapshot.count) return 'STALE_SNAPSHOT'
+  return null
+}
+
+function validElement(method, params) {
+  if (snapshotFailure(params) !== null) return false
+  switch (method) {
+    case 'invoke': return true
+    case 'performAction': return typeof params.action === 'string' && elementActions.has(params.action)
+    case 'setValue': return typeof params.value === 'string' && params.value.length <= 4096
+    case 'selectText':
+      return typeof params.text === 'string' && params.text.length > 0 && params.text.length <= 4096 &&
+        (params.mode === 'select' || params.mode === 'before' || params.mode === 'after')
+    default: return false
+  }
+}
+
 async function handle(request) {
   const { id, method, params } = request
   active++
@@ -143,6 +197,26 @@ async function handle(request) {
     process.stdout.write('x'.repeat(16 * 1024 * 1024 + 2048))
     return
   }
+  if (elementMethods.has(method) || lifecycleMethods.has(method)) {
+    if (!inputEnabled) return finish({ ok: false, code: 'INVALID_ARGUMENT' })
+    log({ event: 'input', id, method, pid: process.pid, params })
+    if (mode === 'input-crash') {
+      active--
+      process.stderr.write('fatal while sending ' + SECRET + '\n')
+      process.exit(6)
+    }
+    if (lockSetting !== 'unlocked') return finish({ ok: false, code: 'SESSION_LOCKED', message: SECRET })
+    if (inputError) return finish({ ok: false, code: inputError, message: SECRET })
+    if (lifecycleMethods.has(method)) {
+      if (!hasWindow(params.path, params.hwnd)) return finish({ ok: false, code: 'WINDOW_NOT_FOUND', message: SECRET })
+      return finish(fakeLifecycleResult())
+    }
+    const failure = snapshotFailure(params)
+    if (failure !== null) return finish({ ok: false, code: failure, message: SECRET })
+    if (!validElement(method, params)) return finish({ ok: false, code: 'INVALID_ARGUMENT', message: SECRET })
+    if (inputResult) return finish(fakeInputResult())
+    return finish({ ok: true, result: { dispatched: true, events: 1 } })
+  }
   if (inputMethods.has(method)) {
     if (!inputEnabled) return finish({ ok: false, code: 'INVALID_ARGUMENT' })
     log({ event: 'input', id, method, pid: process.pid, params })
@@ -166,7 +240,10 @@ async function handle(request) {
     case 'listWindows': {
       if (mode === 'unknown-code') return finish({ ok: false, code: SECRET, message: SECRET })
       if (mode === 'bad-hwnd') return finish({ ok: true, result: { windows: [{ hwnd: 'not-a-handle', title: 'x' }] } })
-      const windows = windowsByPath.get(params.path) ?? []
+      const windows = (windowsByPath.get(params.path) ?? []).map((entry) => ({
+        ...entry,
+        minimized: minimizedHwnds.has(entry.hwnd),
+      }))
       return finish({ ok: true, result: { windows } })
     }
     case 'windowSize': {
@@ -178,13 +255,46 @@ async function handle(request) {
     case 'readAccessibility': {
       if (mode === 'errors') return finish({ ok: false, code: SECRET, message: SECRET })
       if (mode === 'bad-ax') return finish({ ok: true, result: { nodes: [{ role: 7, name: 'bad' }] } })
+      snapshotSerial++
+      const snapshotId = 'fake-snapshot-' + snapshotSerial
+      const counter = { next: 0 }
       if (params.hwnd === 'c3d4') {
-        return finish({ ok: true, result: { nodes: [{ role: 'window', name: 'Blank' }], truncated: true, hasUnreadableElements: true } })
+        const blank = indexTree({ role: 'window', name: 'Blank' }, counter)
+        if (inputEnabled) currentSnapshot = { id: snapshotId, hwnd: params.hwnd, count: counter.next }
+        log({ event: 'ax', id, snapshotId, hwnd: params.hwnd })
+        return finish({ ok: true, result: { nodes: [blank], truncated: true, hasUnreadableElements: true, snapshotId } })
       }
-      const tree = alphaTree()
+      const tree = indexTree(alphaTree(), counter)
+      if (inputEnabled) currentSnapshot = { id: snapshotId, hwnd: params.hwnd, count: counter.next }
+      log({ event: 'ax', id, snapshotId, hwnd: params.hwnd })
+      if (axShape === 'missing-snapshot') {
+        return finish({ ok: true, result: { nodes: [tree], truncated: false, hasUnreadableElements: false } })
+      }
+      if (axShape === 'missing-index') {
+        const { index, ...withoutIndex } = tree
+        return finish({ ok: true, result: { nodes: [withoutIndex], truncated: false, hasUnreadableElements: false, snapshotId } })
+      }
+      if (axShape === 'fractional-index') {
+        return finish({
+          ok: true,
+          result: { nodes: [{ ...tree, index: 0.5 }], truncated: false, hasUnreadableElements: false, snapshotId },
+        })
+      }
+      if (axShape === 'negative-index') {
+        return finish({
+          ok: true,
+          result: { nodes: [{ ...tree, index: -1 }], truncated: false, hasUnreadableElements: false, snapshotId },
+        })
+      }
+      if (axShape === 'string-index') {
+        return finish({
+          ok: true,
+          result: { nodes: [{ ...tree, index: '0' }], truncated: false, hasUnreadableElements: false, snapshotId },
+        })
+      }
       return finish({
         ok: true,
-        result: { nodes: [tree], truncated: params.maxElements < 4 || params.maxDepth < 2, hasUnreadableElements: false },
+        result: { nodes: [tree], truncated: params.maxElements < 4 || params.maxDepth < 2, hasUnreadableElements: false, snapshotId },
       })
     }
     case 'screenshot': {

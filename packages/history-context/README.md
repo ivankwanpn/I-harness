@@ -54,7 +54,7 @@ const candidate = prepared?.project(2, 'exchanges')
 // 呼叫方可用 candidate.messages 和 reader 組裝及計量投影請求。
 ```
 
-每個 `entries` 項目提供 `{ revision, message, originalResult? }`，按對話順序排列，起點是最初 operator 訊息的 admission。保留所有 steer 和圖片，並傳入成對的 assistant request 和依該 request 順序提交的工具結果。Steer 使用自己的 admission revision，所以對話順序可以跨越 revision 的先後。若原生 tool message 已經過分頁或加入顯示資料，請在該項目提供正規歷史中的 `originalResult: { request, callId, content, errorCode? }`。省略時使用該 tool message 的內容及錯誤狀態。`request` 是配對的 assistant revision，結果 revision 來自項目本身。`step` 必須涵蓋所有傳入的 revision。
+每個 `entries` 項目提供 `{ revision, message, originalResult? }`，按對話順序排列，起點是最初 operator 訊息的 admission。保留所有 steer 和圖片，並傳入成對的 assistant request 和依該 request 順序提交的工具結果。工具結果的 `images` 會保留在投影訊息中；以參照交付的 `imageDelivery: 'reference'` 不重複計入像素成本，其餘圖片以 Base64 長度計入歷史與進行中回合的位元組預算。Steer 使用自己的 admission revision，所以對話順序可以跨越 revision 的先後。若原生 tool message 已經過分頁或加入顯示資料，請在該項目提供正規歷史中的 `originalResult: { request, callId, content, errorCode?, images? }`；省略 `images` 時沿用訊息中的參照，訊息缺少時可從原始證據補回。省略時使用該 tool message 的內容及錯誤狀態。`request` 是配對的 assistant revision，結果 revision 來自項目本身。`step` 必須涵蓋所有傳入的 revision。
 
 `prepare` 成功時回傳 `{ step, batchCount, maxCoveredBatches, project }`。批次從 1 起算，每批包含一則 assistant 工具請求及其全部結果。`batchCount` 計入所有完整批次，`maxCoveredBatches` 是保護規則允許的前綴上限。資料破損、配對未完成、沒有配對完整的歷史，或找不到能縮減的前綴時回傳 `undefined`。
 

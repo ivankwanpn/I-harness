@@ -1627,6 +1627,12 @@ class Session implements TextSession {
       }
       const contextForModel = composeResultContext(result.modelContext, staged?.notice)
       if (!this.journal.supportsResultContext) liveContext = contextForModel
+      // Provider-generated refusals and unconfirmed outcomes cannot carry images.
+      // The executing tool's validated references are copied only for a confirmed success.
+      const images =
+        !outcomeUnknown && result.errorCode === undefined && result.images?.length
+          ? inputImages(result.images)
+          : undefined
       fact = {
         type: 'tool/result',
         inputId: id,
@@ -1637,6 +1643,7 @@ class Session implements TextSession {
         ...(this.journal.supportsResultContext &&
           contextForModel !== undefined && { modelContext: contextForModel }),
         ...(result.errorCode !== undefined && { errorCode: result.errorCode }),
+        ...(images && { images }),
       }
     } catch (cause) {
       if (!controller.signal.aborted || cause !== controller.signal.reason)

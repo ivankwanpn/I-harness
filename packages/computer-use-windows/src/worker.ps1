@@ -3,8 +3,9 @@
 # Requests: {"id":<number>,"method":<name>,"params":{...}}.
 # Responses: {"id":<number>,"ok":true,"result":{...}} or {"id":<number>,"ok":false,"code":"..."}.
 # Mode "read-only" (default): enumeration, bounds, UI Automation reads, PrintWindow capture and a
-# lock-state probe only. Mode "input" (explicit -Mode input): also guarded system input via SendInput.
-# No clipboard, launch, activation, show, foreground change or window mutation exists in this file.
+# lock-state probe only. Mode "input" (explicit -Mode input): also guarded system input via SendInput,
+# retained-snapshot UI Automation element actions and guarded show/activate window lifecycle calls.
+# No clipboard, launch or background message input exists in this file.
 param(
   [ValidateSet('read-only', 'input')]
   [string]$Mode = 'read-only'
@@ -48,12 +49,14 @@ namespace NeoCuaReadOnly
     {
         public string hwnd;
         public string title;
+        public bool minimized;
     }
 
     public sealed class AxNode
     {
         public string role;
         public string name;
+        public int index;
         public List<AxNode> children;
     }
 
@@ -62,6 +65,48 @@ namespace NeoCuaReadOnly
         public List<AxNode> nodes;
         public bool truncated;
         public bool hasUnreadableElements;
+        public string snapshotId;
+    }
+
+    // Holds AutomationElement references only for the latest input-mode snapshot. The read-only
+    // worker never populates this store; its snapshot IDs are opaque and never exposed by Node.
+    public static class SnapshotStore
+    {
+        private static string currentId = null;
+        private static List<AutomationElement> currentElements = new List<AutomationElement>();
+        private static string currentHwnd = null;
+        private static string currentPath = null;
+
+        public static void Clear()
+        {
+            currentId = null;
+            currentElements = new List<AutomationElement>();
+            currentHwnd = null;
+            currentPath = null;
+        }
+
+        public static void Retain(string snapshotId, List<AutomationElement> elements, string hwndHex, string path)
+        {
+            Clear();
+            if (string.IsNullOrEmpty(snapshotId) || elements == null || string.IsNullOrEmpty(hwndHex) || string.IsNullOrWhiteSpace(path)) return;
+            currentId = snapshotId;
+            currentElements = new List<AutomationElement>(elements);
+            currentHwnd = hwndHex;
+            currentPath = path;
+        }
+
+        public static AutomationElement Resolve(string snapshotId, int index, string hwndHex, string path)
+        {
+            if (currentId == null || snapshotId == null || !string.Equals(currentId, snapshotId, StringComparison.Ordinal))
+                throw new WorkerFailure("STALE_SNAPSHOT");
+            if (currentHwnd == null || !string.Equals(currentHwnd, hwndHex, StringComparison.OrdinalIgnoreCase)
+                || currentPath == null || !string.Equals(currentPath, path, StringComparison.OrdinalIgnoreCase))
+                throw new WorkerFailure("STALE_SNAPSHOT");
+            if (currentElements == null || index < 0 || index >= currentElements.Count) throw new WorkerFailure("STALE_SNAPSHOT");
+            AutomationElement element = currentElements[index];
+            if (element == null) throw new WorkerFailure("STALE_SNAPSHOT");
+            return element;
+        }
     }
 
     public sealed class WindowSizeInfo
@@ -224,6 +269,13 @@ namespace NeoCuaReadOnly
                 throw new WorkerFailure("WINDOW_NOT_FOUND");
         }
 
+        public static void RequireOwnedWindow(string hwndHex, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) throw new WorkerFailure("INVALID_ARGUMENT");
+            IntPtr hwnd = ParseHwnd(hwndHex);
+            RequireOwned(hwnd, path);
+        }
+
         private static string DesktopName(IntPtr desktop)
         {
             if (desktop == IntPtr.Zero) return null;
@@ -329,6 +381,7 @@ namespace NeoCuaReadOnly
                 WindowEntry entry = new WindowEntry();
                 entry.hwnd = hwnd.ToInt64().ToString("x", CultureInfo.InvariantCulture);
                 entry.title = WindowTitle(hwnd);
+                entry.minimized = IsIconic(hwnd);
                 result.Add(entry);
             }
             return result.ToArray();
@@ -370,6 +423,8 @@ namespace NeoCuaReadOnly
             public int Count;
             public bool Truncated;
             public bool Unreadable;
+            public bool Retain;
+            public List<AutomationElement> Elements;
 
             public AxNode Visit(AutomationElement element, int depth, bool isRoot)
             {
@@ -402,6 +457,8 @@ namespace NeoCuaReadOnly
                 AxNode node = new AxNode();
                 node.role = role;
                 node.name = name;
+                node.index = Count - 1;
+                if (Retain && Elements != null) Elements.Add(element);
                 AutomationElement child = null;
                 try { child = TreeWalker.ControlViewWalker.GetFirstChild(element); }
                 catch (Exception) { Unreadable = true; }
@@ -435,8 +492,10 @@ namespace NeoCuaReadOnly
             }
         }
 
-        public static AxSnapshot ReadAccessibility(string hwndHex, string path, int maxElements, int maxDepth)
+        public static AxSnapshot ReadAccessibility(string hwndHex, string path, int maxElements, int maxDepth, bool retain)
         {
+            // Every read attempt invalidates the previously retained snapshot, even if it fails.
+            SnapshotStore.Clear();
             IntPtr hwnd = ParseHwnd(hwndHex);
             RequireOwned(hwnd, path);
             if (maxElements < 1) maxElements = 1;
@@ -450,6 +509,8 @@ namespace NeoCuaReadOnly
             Walker walker = new Walker();
             walker.MaxElements = maxElements;
             walker.MaxDepth = maxDepth;
+            walker.Retain = retain;
+            walker.Elements = retain ? new List<AutomationElement>() : null;
             AxNode top = walker.Visit(root, 0, true);
             if (top == null) throw new WorkerFailure("ACCESSIBILITY_UNAVAILABLE");
             AxSnapshot snapshot = new AxSnapshot();
@@ -457,6 +518,8 @@ namespace NeoCuaReadOnly
             snapshot.nodes.Add(top);
             snapshot.truncated = walker.Truncated;
             snapshot.hasUnreadableElements = walker.Unreadable;
+            snapshot.snapshotId = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
+            if (retain) SnapshotStore.Retain(snapshot.snapshotId, walker.Elements, hwndHex, path);
             return snapshot;
         }
 
@@ -1098,6 +1161,299 @@ namespace NeoCuaInput
 }
 '@
 
+# Compiled only when the worker was explicitly launched with -Mode input.
+# Guarded UI Automation element actions and window lifecycle methods. No SendInput here.
+$actionsSource = @'
+namespace NeoCuaInput
+{
+    using System;
+    using System.Runtime.InteropServices;
+    using System.Windows.Automation;
+    using System.Windows.Automation.Text;
+
+    public static class Actions
+    {
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        private const int MaxValueUnits = 4096;
+        private const int MaxSelectTextUnits = 4096;
+        private const int MaxTextScanUnits = 65536;
+        private const int MaxFindAttempts = 4096;
+        private const int SwShowNoActivate = 4;
+        private const int SwRestore = 9;
+
+        private static NeoCuaReadOnly.WorkerFailure Fail(string code)
+        {
+            return new NeoCuaReadOnly.WorkerFailure(code);
+        }
+
+        private static void RequireUnlocked()
+        {
+            if (NeoCuaReadOnly.Native.LockState() != 0) throw Fail("SESSION_LOCKED");
+        }
+
+        private static IntPtr ParseHwnd(string hex)
+        {
+            if (string.IsNullOrEmpty(hex) || hex.Length > 16) throw Fail("INVALID_ARGUMENT");
+            long value;
+            if (!long.TryParse(hex, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out value) || value <= 0)
+                throw Fail("INVALID_ARGUMENT");
+            return new IntPtr(value);
+        }
+
+        private static AutomationElement Element(string hwndHex, string path, string snapshotId, int index)
+        {
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrEmpty(hwndHex) || string.IsNullOrEmpty(snapshotId) || index < 0)
+                throw Fail("INVALID_ARGUMENT");
+            NeoCuaReadOnly.Native.RequireOwnedWindow(hwndHex, path);
+            return NeoCuaReadOnly.SnapshotStore.Resolve(snapshotId, index, hwndHex, path);
+        }
+
+        private static T Pattern<T>(AutomationElement element, AutomationPattern pattern) where T : BasePattern
+        {
+            object value = null;
+            bool supported;
+            try { supported = element.TryGetCurrentPattern(pattern, out value); }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+            if (!supported || value == null) throw Fail("UNSUPPORTED_PATTERN");
+            T typed = value as T;
+            if (typed == null) throw Fail("UNSUPPORTED_PATTERN");
+            return typed;
+        }
+
+        private static void Run(Action operation)
+        {
+            try { operation(); }
+            catch (NeoCuaReadOnly.WorkerFailure) { throw; }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+        }
+
+        private static int ForegroundState(IntPtr before, IntPtr after)
+        {
+            if (before == IntPtr.Zero || after == IntPtr.Zero) return -1;
+            return before == after ? 0 : 1;
+        }
+
+        // Primary action: Invoke, else SelectionItem.Select, else Toggle.Toggle.
+        public static int Invoke(string hwndHex, string path, string snapshotId, int index)
+        {
+            AutomationElement element = Element(hwndHex, path, snapshotId, index);
+            RequireUnlocked();
+            object value = null;
+            bool supported;
+            try { supported = element.TryGetCurrentPattern(InvokePattern.Pattern, out value); }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+            if (supported && value is InvokePattern)
+            {
+                InvokePattern pattern = (InvokePattern)value;
+                Run(delegate { pattern.Invoke(); });
+                return 1;
+            }
+            value = null;
+            try { supported = element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out value); }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+            if (supported && value is SelectionItemPattern)
+            {
+                SelectionItemPattern pattern = (SelectionItemPattern)value;
+                Run(delegate { pattern.Select(); });
+                return 1;
+            }
+            value = null;
+            try { supported = element.TryGetCurrentPattern(TogglePattern.Pattern, out value); }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+            if (supported && value is TogglePattern)
+            {
+                TogglePattern pattern = (TogglePattern)value;
+                Run(delegate { pattern.Toggle(); });
+                return 1;
+            }
+            throw Fail("UNSUPPORTED_PATTERN");
+        }
+
+        public static int PerformAction(string hwndHex, string path, string snapshotId, int index, string action)
+        {
+            if (string.IsNullOrEmpty(action)) throw Fail("INVALID_ARGUMENT");
+            AutomationElement element = Element(hwndHex, path, snapshotId, index);
+            RequireUnlocked();
+            switch (action)
+            {
+                case "invoke":
+                {
+                    InvokePattern pattern = Pattern<InvokePattern>(element, InvokePattern.Pattern);
+                    Run(delegate { pattern.Invoke(); });
+                    return 1;
+                }
+                case "toggle":
+                {
+                    TogglePattern pattern = Pattern<TogglePattern>(element, TogglePattern.Pattern);
+                    Run(delegate { pattern.Toggle(); });
+                    return 1;
+                }
+                case "expand":
+                {
+                    ExpandCollapsePattern pattern = Pattern<ExpandCollapsePattern>(element, ExpandCollapsePattern.Pattern);
+                    Run(delegate { pattern.Expand(); });
+                    return 1;
+                }
+                case "collapse":
+                {
+                    ExpandCollapsePattern pattern = Pattern<ExpandCollapsePattern>(element, ExpandCollapsePattern.Pattern);
+                    Run(delegate { pattern.Collapse(); });
+                    return 1;
+                }
+                case "select":
+                {
+                    SelectionItemPattern pattern = Pattern<SelectionItemPattern>(element, SelectionItemPattern.Pattern);
+                    Run(delegate { pattern.Select(); });
+                    return 1;
+                }
+                case "addToSelection":
+                {
+                    SelectionItemPattern pattern = Pattern<SelectionItemPattern>(element, SelectionItemPattern.Pattern);
+                    Run(delegate { pattern.AddToSelection(); });
+                    return 1;
+                }
+                case "removeFromSelection":
+                {
+                    SelectionItemPattern pattern = Pattern<SelectionItemPattern>(element, SelectionItemPattern.Pattern);
+                    Run(delegate { pattern.RemoveFromSelection(); });
+                    return 1;
+                }
+                case "scrollIntoView":
+                {
+                    ScrollItemPattern pattern = Pattern<ScrollItemPattern>(element, ScrollItemPattern.Pattern);
+                    Run(delegate { pattern.ScrollIntoView(); });
+                    return 1;
+                }
+                default:
+                    throw Fail("UNSUPPORTED_ACTION");
+            }
+        }
+
+        public static int SetValue(string hwndHex, string path, string snapshotId, int index, string value)
+        {
+            if (value == null || value.Length > MaxValueUnits) throw Fail("INVALID_ARGUMENT");
+            AutomationElement element = Element(hwndHex, path, snapshotId, index);
+            RequireUnlocked();
+            ValuePattern pattern = Pattern<ValuePattern>(element, ValuePattern.Pattern);
+            bool readOnly;
+            try { readOnly = pattern.Current.IsReadOnly; }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+            if (readOnly) throw Fail("READ_ONLY");
+            Run(delegate { pattern.SetValue(value); });
+            return 1;
+        }
+
+        private static TextPatternRange FindRange(TextPatternRange document, string text, int expectedStart)
+        {
+            TextPatternRange search = document.Clone();
+            for (int attempt = 0; attempt < MaxFindAttempts; attempt++)
+            {
+                TextPatternRange found = search.FindText(text, false, false);
+                if (found == null) return null;
+                TextPatternRange before = document.Clone();
+                before.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start);
+                string prefix = before.GetText(MaxTextScanUnits + 1);
+                string candidate = found.GetText(text.Length + 1);
+                if (prefix != null && prefix.Length == expectedStart
+                    && candidate != null && string.Equals(candidate, text, StringComparison.Ordinal))
+                    return found;
+                TextPatternRange oldStart = search.Clone();
+                search.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.Start);
+                search.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, 1);
+                if (search.CompareEndpoints(TextPatternRangeEndpoint.Start, oldStart, TextPatternRangeEndpoint.Start) <= 0) return null;
+            }
+            return null;
+        }
+
+        public static int SelectText(string hwndHex, string path, string snapshotId, int index, string text, string mode)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length > MaxSelectTextUnits) throw Fail("INVALID_ARGUMENT");
+            if (mode != "select" && mode != "before" && mode != "after") throw Fail("INVALID_ARGUMENT");
+            AutomationElement element = Element(hwndHex, path, snapshotId, index);
+            RequireUnlocked();
+            TextPattern pattern = Pattern<TextPattern>(element, TextPattern.Pattern);
+            TextPatternRange selected = null;
+            try
+            {
+                SupportedTextSelection supported = pattern.SupportedTextSelection;
+                if (supported == SupportedTextSelection.None) throw Fail("UNSUPPORTED_PATTERN");
+                TextPatternRange document = pattern.DocumentRange;
+                if (document == null) throw Fail("ACTION_FAILED");
+                string content = document.GetText(MaxTextScanUnits + 1);
+                if (content == null) content = "";
+                if (content.Length > MaxTextScanUnits) throw Fail("TEXT_TOO_LONG");
+                int expectedStart = content.IndexOf(text, StringComparison.Ordinal);
+                if (expectedStart < 0) throw Fail("TEXT_NOT_FOUND");
+                selected = FindRange(document, text, expectedStart);
+                if (selected == null) throw Fail("TEXT_NOT_FOUND");
+                if (mode == "before")
+                    selected.MoveEndpointByRange(TextPatternRangeEndpoint.End, selected, TextPatternRangeEndpoint.Start);
+                else if (mode == "after")
+                    selected.MoveEndpointByRange(TextPatternRangeEndpoint.Start, selected, TextPatternRangeEndpoint.End);
+            }
+            catch (NeoCuaReadOnly.WorkerFailure) { throw; }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+            Run(delegate { selected.Select(); });
+            return 1;
+        }
+
+        // Foreground activation: restore a minimized window, then require the target to become
+        // foreground. Never uses SendInput. Returns -1 unknown, 0 unchanged, 1 changed.
+        public static int Activate(string hwndHex, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrEmpty(hwndHex)) throw Fail("INVALID_ARGUMENT");
+            RequireUnlocked();
+            IntPtr hwnd = ParseHwnd(hwndHex);
+            NeoCuaReadOnly.Native.RequireOwnedWindow(hwndHex, path);
+            IntPtr before = GetForegroundWindow();
+            bool iconic;
+            try { iconic = IsIconic(hwnd); }
+            catch (Exception) { throw Fail("ACTION_FAILED"); }
+            if (iconic)
+            {
+                try { ShowWindowAsync(hwnd, SwRestore); }
+                catch (Exception) { throw Fail("ACTION_FAILED"); }
+            }
+            if (GetForegroundWindow() != hwnd)
+            {
+                bool raised;
+                try { raised = SetForegroundWindow(hwnd); }
+                catch (Exception) { throw Fail("FOREGROUND_DENIED"); }
+                if (!raised) throw Fail("FOREGROUND_DENIED");
+            }
+            IntPtr after = GetForegroundWindow();
+            if (after != hwnd) throw Fail("FOREGROUND_DENIED");
+            return ForegroundState(before, after);
+        }
+
+        // Background show/restore without requesting foreground: SW_SHOWNOACTIVATE via the
+        // asynchronous window call. Returns -1 unknown, 0 unchanged, 1 changed.
+        public static int Show(string hwndHex, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrEmpty(hwndHex)) throw Fail("INVALID_ARGUMENT");
+            RequireUnlocked();
+            IntPtr hwnd = ParseHwnd(hwndHex);
+            NeoCuaReadOnly.Native.RequireOwnedWindow(hwndHex, path);
+            IntPtr before = GetForegroundWindow();
+            bool shown;
+            try { shown = ShowWindowAsync(hwnd, SwShowNoActivate); }
+            catch (Exception) { throw Fail("SHOW_FAILED"); }
+            if (!shown) throw Fail("SHOW_FAILED");
+            IntPtr after = GetForegroundWindow();
+            return ForegroundState(before, after);
+        }
+    }
+}
+'@
+
 function Write-Frame($frame) {
   # Depth 64 leaves room for the frame wrapper plus the maximum AX depth of 32.
   $outputWriter.WriteLine(($frame | ConvertTo-Json -Depth 64 -Compress))
@@ -1133,8 +1489,8 @@ function Invoke-WorkerMethod([string]$method, $params) {
       $maxDepth = 8
       if ($null -ne $params.maxElements) { $maxElements = [int]$params.maxElements }
       if ($null -ne $params.maxDepth) { $maxDepth = [int]$params.maxDepth }
-      $snap = [NeoCuaReadOnly.Native]::ReadAccessibility([string]$params.hwnd, [string]$params.path, $maxElements, $maxDepth)
-      return @{ nodes = $snap.nodes; truncated = [bool]$snap.truncated; hasUnreadableElements = [bool]$snap.hasUnreadableElements }
+      $snap = [NeoCuaReadOnly.Native]::ReadAccessibility([string]$params.hwnd, [string]$params.path, $maxElements, $maxDepth, [bool]$script:inputEnabled)
+      return @{ nodes = $snap.nodes; truncated = [bool]$snap.truncated; hasUnreadableElements = [bool]$snap.hasUnreadableElements; snapshotId = [string]$snap.snapshotId }
     }
     'screenshot' {
       $shot = [NeoCuaReadOnly.Native]::Capture([string]$params.hwnd, [string]$params.path)
@@ -1182,6 +1538,34 @@ function Invoke-InputWorkerMethod([string]$method, $params) {
       $events = [NeoCuaInput.Input]::PressKey([string]$params.hwnd, [string]$params.path, [int]$params.vk, $mods)
       return @{ dispatched = $true; events = [int]$events }
     }
+    'invoke' {
+      [void][NeoCuaInput.Actions]::Invoke([string]$params.hwnd, [string]$params.path, [string]$params.snapshotId, [int]$params.index)
+      return @{ dispatched = $true; events = 1 }
+    }
+    'performAction' {
+      [void][NeoCuaInput.Actions]::PerformAction([string]$params.hwnd, [string]$params.path, [string]$params.snapshotId, [int]$params.index, [string]$params.action)
+      return @{ dispatched = $true; events = 1 }
+    }
+    'setValue' {
+      [void][NeoCuaInput.Actions]::SetValue([string]$params.hwnd, [string]$params.path, [string]$params.snapshotId, [int]$params.index, [string]$params.value)
+      return @{ dispatched = $true; events = 1 }
+    }
+    'selectText' {
+      [void][NeoCuaInput.Actions]::SelectText([string]$params.hwnd, [string]$params.path, [string]$params.snapshotId, [int]$params.index, [string]$params.text, [string]$params.mode)
+      return @{ dispatched = $true; events = 1 }
+    }
+    'activate' {
+      $state = [NeoCuaInput.Actions]::Activate([string]$params.hwnd, [string]$params.path)
+      $changed = $null
+      if ($state -eq 0) { $changed = $false } elseif ($state -eq 1) { $changed = $true }
+      return @{ dispatched = $true; foregroundChanged = $changed }
+    }
+    'show' {
+      $state = [NeoCuaInput.Actions]::Show([string]$params.hwnd, [string]$params.path)
+      $changed = $null
+      if ($state -eq 0) { $changed = $false } elseif ($state -eq 1) { $changed = $true }
+      return @{ dispatched = $true; foregroundChanged = $changed }
+    }
     default {
       throw (New-Object NeoCuaReadOnly.WorkerFailure('INVALID_ARGUMENT'))
     }
@@ -1194,7 +1578,7 @@ try {
   Add-Type -AssemblyName UIAutomationTypes
   Add-Type -AssemblyName System.Drawing
   if ($script:inputEnabled) {
-    Add-Type -TypeDefinition ($nativeSource + "`n" + $inputSource) -ReferencedAssemblies @('UIAutomationClient', 'UIAutomationTypes', 'System.Drawing')
+    Add-Type -TypeDefinition ($nativeSource + "`n" + $inputSource + "`n" + $actionsSource) -ReferencedAssemblies @('UIAutomationClient', 'UIAutomationTypes', 'System.Drawing')
   } else {
     Add-Type -TypeDefinition $nativeSource -ReferencedAssemblies @('UIAutomationClient', 'UIAutomationTypes', 'System.Drawing')
   }

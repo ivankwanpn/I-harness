@@ -51,3 +51,7 @@ if (current) {
 切換後的 `tool/approval` 記錄實際 `policy` 與 `source`。`responder` 表示主機回答，`policy` 表示核心按模式免問放行。未切換的回合沿用舊格式。這些控制紀錄不改寫入列內容、模型步驟或完成回合的訊息。
 
 啟用 `openActiveTurnWindow` 時，核心可為已結算的工具批次準備較短的模型輸入。[單一回合的工具上下文](../../docs/active-turn-context.md)說明預算、恢復及原始證據。
+
+## 工具結果圖片
+
+可信工具可在 `ToolOutput.images` 回傳驗證過的 `InputImage` 參照；`content` 字串保持不變。核心在工具回傳邊界驗證參照的數量、大小、格式與尺寸並複製所有資料。只有確認成功的工具結果能附帶圖片：拒絕、提供者錯誤、核准撤銷與 `outcomeUnknown` 結果即使帶有 `images` 也不會進入日誌。`tool/result` 日誌事實新增選填的 `images`；舊日誌沒有此欄位仍可重讀，工具事實仍使用既有 schema 2/3，不需要版本遷移。重播、completed turn、分頁視圖、active-turn `originalResult` 與模型請求訊息都保留同一組已驗證參照；偽造的 `images`、空清單或與 `errorCode` 同時出現的歷史事實會被拒絕。

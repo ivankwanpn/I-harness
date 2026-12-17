@@ -12,6 +12,15 @@ const stock = [
   ['model-work', '經核準的子會話及歷史摘要'],
 ]
 export function workspaceExtensions(storage, root, id, authorize, extra = []) {
+  const optionalText = (value, max) => {
+    if (typeof value !== 'string') return undefined
+    const trimmed = value.trim()
+    if (!trimmed) return undefined
+    return trimmed.length > max ? trimmed.slice(0, max) : trimmed
+  }
+  // Packages marked workspaceExtension:false are injected for one explicit
+  // run (for example CLI ask --computer-use read) and must bypass preferences.
+  const extensionPackages = extra.filter((p) => p?.workspaceExtension !== false)
   const definitions = [
     ...stock.map(([id, label, kind = 'optional']) => ({
       id,
@@ -19,17 +28,31 @@ export function workspaceExtensions(storage, root, id, authorize, extra = []) {
       kind,
       defaultEnabled: kind === 'optional',
     })),
-    ...extra.map((p) => ({
-      id: p.id,
-      label: p.id,
-      kind: 'optional',
-      defaultEnabled: true,
-      requires: (p.requires ?? []).filter(
-        (k) => extra.some((p) => p.id === k) || stock.some((s) => s[0] === k),
-      ),
-    })),
+    ...extensionPackages.map((p) => {
+      const label = optionalText(p.label, 120) ?? p.id
+      const description = optionalText(p.description, 800)
+      return {
+        id: p.id,
+        label,
+        ...(description === undefined ? {} : { description }),
+        kind: 'optional',
+        // Existing extra tool packages stay enabled by default; a package must
+        // explicitly opt out with defaultEnabled: false to start disabled.
+        defaultEnabled: p.defaultEnabled !== false,
+        requires: (p.requires ?? []).filter(
+          (k) => extensionPackages.some((q) => q.id === k) || stock.some((s) => s[0] === k),
+        ),
+      }
+    }),
   ]
-  const catalog = createExtensionCatalog(definitions),
+  const catalog = createExtensionCatalog(
+      definitions.map(({ id, kind, requires, defaultEnabled }) => ({
+        id,
+        kind,
+        ...(requires === undefined ? {} : { requires }),
+        defaultEnabled,
+      })),
+    ),
     journal = featureJournal(storage, root, id, {
       kind: 'ih-neo/extension-preferences',
       schema: 1,
@@ -38,9 +61,17 @@ export function workspaceExtensions(storage, root, id, authorize, extra = []) {
   const fold = (rows, decode) => ({ ...createExtensionPreferences(id), operations: rows.map(decode) })
   const view = (p) => {
     const v = catalog.inspect(p)
+    const metadata = new Map(definitions.map((d) => [d.id, d]))
     return {
       ...v,
-      entries: v.entries.map((r) => ({ ...r, label: definitions.find((d) => d.id === r.id).label })),
+      entries: v.entries.map((r) => {
+        const definition = metadata.get(r.id)
+        return {
+          ...r,
+          label: definition.label,
+          ...(definition.description === undefined ? {} : { description: definition.description }),
+        }
+      }),
     }
   }
   async function change(op) {

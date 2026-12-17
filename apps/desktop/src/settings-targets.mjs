@@ -22,7 +22,7 @@ const operations = new Set([
 
 // Shared by the empty workbench and a conversation window. Only the main process
 // can supply a physical directory. The UI receives a short-lived settings handle.
-export function settingsTargets(config, local, emit) {
+export function settingsTargets(config, local, emit, toolPackages = []) {
   let draft
   let selected
   let switching = Promise.resolve()
@@ -34,7 +34,7 @@ export function settingsTargets(config, local, emit) {
 
   async function directory({ workspace, directoryId, folderId }) {
     if (!path.isAbsolute(workspace ?? '') || !directoryId) throw changed()
-    const ws = await localWorkspace(workspace, { home: config.home, storage: local.storage })
+    const ws = await localWorkspace(workspace, { home: config.home, storage: local.storage, toolPackages })
     if (
       ws.storageId !== local.storageId ||
       ws.directoryId !== directoryId ||

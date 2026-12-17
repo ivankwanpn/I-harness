@@ -65,6 +65,8 @@ it.skipIf(!enabled)('sends guarded system input to its own explicitly foreground
     expect(caps.methods).toEqual([
       'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
       'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+      'invoke', 'performAction', 'setValue', 'selectText',
+      'activate', 'show',
     ])
     const selector = await waitFor(async () => {
       if (fixtureExit !== null) throw new Error('Input fixture exited before its window appeared: ' + JSON.stringify(fixtureExit))

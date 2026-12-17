@@ -11,6 +11,10 @@ const outcome = await model.generate(request, text => process.stdout.write(text)
 
 第四個參數可提供 `{ namespace, disabled }`。同一工作區及會話的原生請求使用穩定路由 key，每個活回合有獨立的暫態作用域。用量以 `request.onUsage` 傳回實際嘗試。`client` 由主機傳入。供應商專屬的簽章及續接資訊保存在原 adapter 的活回合內。
 
+## 使用者與工具圖片投影
+
+`ihTextModel(client, systemPrompt, loadImage)` 會在 `client.imageInput === true` 且有 `loadImage` 時，把目前使用者輸入與工具結果的 `InputImage` 參照載入為原生圖片內容。工具結果保留原始文字；adapter 依各協議將圖片放在 `tool_result`、`function_call_output`、`functionResponse` 或其後的具名圖片訊息。文字模型、沒有載入器、`imageDelivery: 'reference'`、錯誤結果及逾時／拒絕結果只會看到不含位元組的歷史圖片參照文字。每次請求依「目前輸入、最新工具結果優先」的固定順序套用 200 張與 200 MiB 投影預算，同一 SHA-256 只傳送一次，其餘出現位置標成參照；`imageInputs` 分別回報 `sent`、`references` 與 `unavailable`。模型與歷史中的原始訊息不會被改寫。
+
 ## Responses 訂閱的工具參數
 
 當 `client.protocol === 'openai-responses'` 且 `client.billingKind === 'subscription'`，轉接器會將支援的可省略欄位投影為可填 `null` 的必填欄位。交給工具執行和記錄的 `calls[].argumentsJson` 只省略這些欄位的 `null`，保留原本就允許的 `null` 和其他值。

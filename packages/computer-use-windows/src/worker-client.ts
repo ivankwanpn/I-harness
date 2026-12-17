@@ -19,7 +19,7 @@ const FORCE_EXIT_MS = 2000
  */
 const MESSAGES = {
   WINDOWS_ONLY: 'The Windows native computer-use provider is available only on Windows.',
-  UNSUPPORTED_METHOD: 'The read-only Windows provider does not implement this method.',
+  UNSUPPORTED_METHOD: 'The Windows provider does not implement this method.',
   INVALID_ARGUMENT: 'The request arguments are invalid.',
   DISPOSED: 'The Windows computer-use port has been disposed.',
   APP_NOT_FOUND: 'No running application matches the selector.',
@@ -46,6 +46,17 @@ const MESSAGES = {
   WINDOW_MINIMIZED: 'The target window is minimized; no input was sent.',
   INPUT_FAILED: 'Windows did not accept the system input event.',
   UNSUPPORTED_INPUT: 'The requested key, modifier, button, wheel value or input target is not supported.',
+  STALE_SNAPSHOT:
+    'The accessibility element belongs to an earlier or different snapshot; read the accessibility tree again.',
+  UNSUPPORTED_PATTERN: 'The target element does not expose the required UI Automation pattern.',
+  UNSUPPORTED_ACTION: 'The requested UI Automation action is not supported by the Windows provider.',
+  READ_ONLY: 'The target element value is read-only.',
+  TEXT_NOT_FOUND: 'The requested literal text was not found in the target element.',
+  TEXT_TOO_LONG: 'The target element text exceeds the bounded text scan limit.',
+  ACTION_FAILED: 'The UI Automation action could not be completed.',
+  FOREGROUND_DENIED: 'Windows refused foreground access to the target window.',
+  SHOW_FAILED: 'Windows refused to show or restore the target window.',
+  SESSION_LOCKED: 'The desktop session is locked or its lock state could not be confirmed; no action was taken.',
 } as const
 
 export type WindowsErrorCode = keyof typeof MESSAGES
@@ -62,6 +73,16 @@ const WORKER_ERROR_CODES: ReadonlySet<string> = new Set<WindowsErrorCode>([
   'WINDOW_MINIMIZED',
   'INPUT_FAILED',
   'UNSUPPORTED_INPUT',
+  'STALE_SNAPSHOT',
+  'UNSUPPORTED_PATTERN',
+  'UNSUPPORTED_ACTION',
+  'READ_ONLY',
+  'TEXT_NOT_FOUND',
+  'TEXT_TOO_LONG',
+  'ACTION_FAILED',
+  'FOREGROUND_DENIED',
+  'SHOW_FAILED',
+  'SESSION_LOCKED',
 ])
 
 export function windowsError(code: WindowsErrorCode, message?: string): NativeError {

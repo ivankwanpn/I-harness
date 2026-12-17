@@ -10,6 +10,7 @@
     "@ih-neo/session-title": "workspace:*",
     "@ih-neo/approval-policy": "workspace:*",
     "@ih-neo/commit-log-journal": "workspace:*",
+    "@ih-neo/computer-use-runtime": "workspace:*",
     "@ih-neo/core": "workspace:*",
     "@ih-neo/history-context": "workspace:*",
     "@ih-neo/http-transport": "workspace:*",

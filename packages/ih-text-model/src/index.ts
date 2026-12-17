@@ -17,7 +17,7 @@ import type {
   ToolDefinition,
 } from '@ih-neo/contracts'
 import { modelSize, type NativeMeasurement, type RouteLimits } from './measurement.ts'
-import { imageProjection, type WireImage, type LoadImage } from './wire-images.ts'
+import { imageProjection, type ImageContent, type WireImage, type LoadImage } from './wire-images.ts'
 import { activeContextRouting, protocolError, type ActiveContextReset } from './active-context.ts'
 import { contextRejection, isContextRejection } from './context-rejection.ts'
 import {
@@ -46,7 +46,7 @@ type WireCall = { id: string; name: string; args: unknown }
 type WireMessage =
   | {
       role: 'user'
-      content: string | ({ type: 'text'; text: string } | { type: 'image'; image: WireImage })[]
+      content: string | ImageContent
     }
   | {
       role: 'assistant'
@@ -55,7 +55,7 @@ type WireMessage =
       thinkingBlocks?: unknown[]
       providerContinuation?: unknown
     }
-  | { role: 'tool'; content: string; toolCallId: string; isError?: true }
+  | { role: 'tool'; content: string | ImageContent; toolCallId: string; isError?: true }
 
 interface WireRequest {
   sessionId?: string
@@ -124,14 +124,24 @@ function encodeArguments(args: unknown): string {
   }
 }
 
+function toolWireMessage(
+  message: Extract<Message, { role: 'tool' }>,
+  content: string | ImageContent,
+): Extract<WireMessage, { role: 'tool' }> {
+  const projected = message.errorCode
+    ? typeof content === 'string'
+      ? message.errorCode + ': ' + content
+      : [{ type: 'text' as const, text: message.errorCode + ':' }, ...content]
+    : content
+  return {
+    role: 'tool',
+    content: projected,
+    toolCallId: message.callId,
+    ...(message.isError && { isError: true }),
+  }
+}
 function wireMessage(message: Message): WireMessage {
-  if (message.role === 'tool')
-    return {
-      role: 'tool',
-      content: message.errorCode ? message.errorCode + ': ' + message.content : message.content,
-      toolCallId: message.callId,
-      ...(message.isError && { isError: true }),
-    }
+  if (message.role === 'tool') return toolWireMessage(message, message.content)
   if (message.role === 'assistant' && message.toolCalls) {
     return {
       role: 'assistant',
@@ -341,11 +351,13 @@ export function ihTextModel(
     const needsResetEvidence = route.needsResetEvidence || previousWitness !== undefined
     const epochOwner = route.flight.epoch === undefined ? undefined : route.flight
     const { originals, usage } = await projectImages(request)
-    const messages: WireMessage[] = input.messages.map((message) =>
-      message.role === 'user' && originals.has(message)
-        ? { role: 'user', content: originals.get(message)! }
-        : wireMessage(message),
-    )
+    const messages: WireMessage[] = input.messages.map((message) => {
+      const projected = originals.get(message)
+      if (projected === undefined) return wireMessage(message)
+      if (message.role === 'user') return { role: 'user', content: projected }
+      if (message.role === 'tool') return toolWireMessage(message, projected)
+      return wireMessage(message)
+    })
     signal.throwIfAborted()
     const fields =
       client.billingKind === 'subscription' && client.protocol === 'openai-responses'

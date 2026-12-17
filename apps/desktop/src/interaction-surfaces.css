@@ -233,3 +233,21 @@
 .neo-video-attachment span{min-width:0;flex:1;overflow-wrap:anywhere;}
 .neo-video-attachment b{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--ih-text);font-weight:550;}
 .neo-video-attachment small{font-size:12px;line-height:1.5;}
+
+.neo-computer-consent-backdrop {position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:24px;background:color-mix(in srgb,var(--ih-bg,#181818) 58%,transparent);}
+.neo-computer-consent {width:min(640px,100%);max-height:86vh;overflow:auto;border:1px solid var(--ih-divider,#333);border-radius:16px;background:var(--ih-bg,#181818);box-shadow:0 24px 70px rgba(0,0,0,.4);}
+.neo-computer-consent .neo-permission-heading {padding:16px 16px 8px;}
+.neo-computer-consent .neo-permission-body {display:grid;gap:10px;padding:0 16px 12px;font-size:13px;line-height:1.55;}
+.neo-computer-consent .neo-permission-body p {margin:0;}
+.neo-computer-consent .neo-approval-source {margin:0;}
+.neo-computer-consent .neo-approval-source dd {margin:0;min-width:0;overflow-wrap:anywhere;}
+.neo-computer-consent .neo-approval-source code {display:block;font-size:12px;overflow-wrap:anywhere;}
+.neo-computer-consent footer {display:flex;padding:12px 16px;border-top:1px solid var(--ih-divider,#333);}
+.neo-computer-consent footer>div {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:7px;margin-inline-start:auto;}
+.neo-computer-consent footer button {padding:6px 12px;border:1px solid var(--ih-divider,#333);border-radius:8px;background:var(--ih-field,transparent);color:inherit;cursor:pointer;}
+.neo-computer-consent footer button.neo-permission-allow {background:var(--ih-text,#eee);color:var(--ih-bg,#181818);font-weight:550;}
+.neo-computer-consent footer button:disabled {opacity:.55;cursor:default;}
+.neo-computer-consent [role=alert] {color:var(--ih-danger,#e66);font-weight:500;}
+
+.neo-computer-consent-error {position:fixed;inset-inline:0;bottom:24px;z-index:91;margin-inline:auto;width:max-content;max-width:min(620px,92vw);display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--ih-divider,#333);border-radius:10px;background:var(--ih-bg,#181818);color:var(--ih-danger,#e66);box-shadow:0 12px 36px rgba(0,0,0,.35);font-size:13px;}
+.neo-computer-consent-error button {padding:4px 10px;border:1px solid var(--ih-divider,#333);border-radius:7px;background:transparent;color:var(--ih-text,#eee);cursor:pointer;}

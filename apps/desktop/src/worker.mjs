@@ -29,6 +29,10 @@ async function request(state, { kind, id, params }) {
   }
   if (kind === 'services/login')
     params = { ...params, openExternal: (url, signal) => openAuthorization(state, id, url, signal) }
+  // Routes to the workspace host that owns this channel's runtime and pending
+  // prompts; the host accepts only a still-pending requestId and sessionId.
+  if (kind === 'computer-use/pending' || kind === 'computer-use/answer')
+    return (await state.host).request(kind, params)
   return (await state.host).request(kind, params)
 }
 

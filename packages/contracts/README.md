@@ -1,6 +1,6 @@
 # @ih-neo/contracts
 
-Neo 的模型輸入格式是 `ih-neo/model` v1。訊息使用 `user`、`assistant`、`tool` 三種角色。助理保留原工具呼叫的 ID、名稱和 JSON 參數字串，工具結果以 `callId` 對回該呼叫。模型、工具與歷史套件可以直接依賴這裡的公開型別。
+Neo 的模型輸入格式是 `ih-neo/model` v1。訊息使用 `user`、`assistant`、`tool` 三種角色。助理保留原工具呼叫的 ID、名稱和 JSON 參數字串，工具結果以 `callId` 對回該呼叫。`ToolOutput` 與 `tool` 訊息可選填 `images?: readonly InputImage[]`，文字 `content` 維持不變；`tool` 訊息也可用 `imageDelivery: 'reference'` 表示只保留繼承歷史的圖片參照。模型、工具與歷史套件可以直接依賴這裡的公開型別。
 
 ```js
 import { modelInput } from '@ih-neo/contracts'

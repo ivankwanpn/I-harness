@@ -133,6 +133,7 @@ export type TurnFact =
       readonly content: string
       readonly modelContext?: string
       readonly errorCode?: string
+      readonly images?: readonly InputImage[]
     }
 
 export interface Committed {

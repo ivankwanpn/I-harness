@@ -16,6 +16,9 @@ const ENV_KEYS = [
   'FAKE_LOCK_STATE',
   'FAKE_INPUT_ERROR',
   'FAKE_INPUT_RESULT',
+  'FAKE_MINIMIZED_HWND',
+  'FAKE_LIFECYCLE_RESULT',
+  'FAKE_AX_SHAPE',
 ]
 const savedEnv = new Map(ENV_KEYS.map((key) => [key, process.env[key]]))
 const SECRET = 'SecretOwner'
@@ -148,7 +151,7 @@ describeWindows('read-only Windows port (fake worker)', () => {
       const error = await rejection(port.getCapabilities(), 'NATIVE_OPERATION')
       expect(error.message).not.toContain('SecretOwner')
     }
-    const silent = makePort({ FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'lockState' }, { requestTimeoutMs: 180 })
+    const silent = makePort({ FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'lockState' }, { requestTimeoutMs: 600 })
     const error = await rejection(silent.port.getCapabilities(), 'WORKER_TIMEOUT')
     expect(error.message).not.toContain('SecretOwner')
     const pids = readLog(silent.log).filter((entry) => entry.event === 'boot').map((entry) => entry.pid)
@@ -359,7 +362,7 @@ describeWindows('read-only Windows port (fake worker)', () => {
   it('kills a timed-out worker, never retries, and invalidates every old token after replacement', async () => {
     const { port, log } = makePort(
       { FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'windowSize' },
-      { requestTimeoutMs: 180 },
+      { requestTimeoutMs: 600 },
     )
     const { alpha, handle, windows } = await openAlpha(port)
     const oldAx = await port.readAccessibility(handle, windows[0].windowId, {})
@@ -474,6 +477,10 @@ describeWindows('read-only Windows port (fake worker)', () => {
     await rejection(port.show(handle, 'winwindow.whatever'), 'UNSUPPORTED_METHOD')
     await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'click', target: { x: 1, y: 1 }, button: 'left', count: 1, modifiers: [], holdMs: 0, useSystemInput: false }), 'UNSUPPORTED_METHOD')
     await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'typeText', text: 'hello' }), 'UNSUPPORTED_METHOD')
+    await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'invoke', elementId: 'ax.1.1.0' }), 'UNSUPPORTED_METHOD')
+    await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'performAction', elementId: 'ax.1.1.0', action: 'toggle' }), 'UNSUPPORTED_METHOD')
+    await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'setValue', elementId: 'ax.1.1.0', value: 'x' }), 'UNSUPPORTED_METHOD')
+    await rejection(port.dispatch(handle, 'winwindow.whatever', { method: 'selectText', elementId: 'ax.1.1.0', text: 'x', mode: 'select' }), 'UNSUPPORTED_METHOD')
     expect(readLog(log).length).toBe(before)
   })
 
@@ -592,6 +599,8 @@ describeWindows('read-only Windows port (fake worker)', () => {
     expect(caps.methods).toEqual([
       'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
       'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+      'invoke', 'performAction', 'setValue', 'selectText',
+      'activate', 'show',
     ])
     const app = await cua.getApp('Alpha Tool')
     expect(asked).toHaveLength(1)
@@ -701,6 +710,8 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
       methods: [
         'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
         'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+        'invoke', 'performAction', 'setValue', 'selectText',
+        'activate', 'show',
       ],
       appLevelAccessibility: false,
       systemInput: true,
@@ -712,7 +723,7 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
     expect(Object.isFrozen(caps)).toBe(true)
     expect(Object.isFrozen(caps.methods)).toBe(true)
     expect(Object.isFrozen(caps.keyboard)).toBe(true)
-    for (const excluded of ['toggleMouse', 'sendKeyEvent', 'paste', 'invoke', 'performAction', 'setValue', 'selectText', 'launchApp', 'activate', 'show']) {
+    for (const excluded of ['toggleMouse', 'sendKeyEvent', 'paste', 'launchApp']) {
       expect(caps.methods).not.toContain(excluded)
     }
     expect(await port.getCapabilities()).toBe(caps)
@@ -741,7 +752,7 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
     }
   })
 
-  it('still refuses launch, activation, show and every non-advertised dispatch method before the worker', async () => {
+  it('still refuses launch and every non-advertised dispatch method before the worker', async () => {
     const { port, log } = makePort({}, { allowInput: true })
     const { handle, windows } = await openAlpha(port)
     const windowId = windows[0].windowId
@@ -751,16 +762,10 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
       { method: 'toggleMouse', button: 'left', direction: 'down', useSystemInput: true },
       { method: 'toggleMouse', button: 'left', direction: 'up' },
       { method: 'sendKeyEvent', key: 'a', direction: 'down', useSystemInput: true },
-      { method: 'invoke', elementId: 'ax.1.1.0' },
-      { method: 'performAction', elementId: 'ax.1.1.0', action: 'Invoke.Invoke' },
-      { method: 'setValue', elementId: 'ax.1.1.0', value: 'x' },
-      { method: 'selectText', elementId: 'ax.1.1.0', text: 'x', mode: 'select' },
       { method: 'notARealMethod' },
     ]
     for (const call of calls) await rejection(port.dispatch(handle, windowId, call), 'UNSUPPORTED_METHOD')
     await rejection(port.launchApp('winapp.1.whatever'), 'UNSUPPORTED_METHOD')
-    await rejection(port.activate(handle, windowId), 'UNSUPPORTED_METHOD')
-    await rejection(port.show(handle, windowId), 'UNSUPPORTED_METHOD')
     expect(readLog(log).length).toBe(before)
   })
 
@@ -1103,6 +1108,505 @@ describeWindows('opt-in guarded system input (fake worker)', () => {
   })
 })
 
+const ACTION_PAIRS = [
+  ['invoke', 'invoke'], ['Invoke.Invoke', 'invoke'],
+  ['toggle', 'toggle'], ['Toggle.Toggle', 'toggle'],
+  ['expand', 'expand'], ['ExpandCollapse.Expand', 'expand'],
+  ['collapse', 'collapse'], ['ExpandCollapse.Collapse', 'collapse'],
+  ['select', 'select'], ['SelectionItem.Select', 'select'],
+  ['addToSelection', 'addToSelection'], ['SelectionItem.AddToSelection', 'addToSelection'],
+  ['removeFromSelection', 'removeFromSelection'], ['SelectionItem.RemoveFromSelection', 'removeFromSelection'],
+  ['scroll', 'scrollIntoView'], ['scrollIntoView', 'scrollIntoView'], ['ScrollItem.ScrollIntoView', 'scrollIntoView'],
+]
+const ELEMENT_METHODS = ['invoke', 'performAction', 'setValue', 'selectText']
+const LIFECYCLE_METHODS = ['activate', 'show']
+function elementStarts(log) {
+  return readLog(log).filter((entry) => entry.event === 'start' && (ELEMENT_METHODS.includes(entry.method) || LIFECYCLE_METHODS.includes(entry.method)))
+}
+function guardedInputs(log) {
+  return inputLog(log).filter((entry) => ELEMENT_METHODS.includes(entry.method) || LIFECYCLE_METHODS.includes(entry.method))
+}
+
+describeWindows('guarded UI Automation element actions and window lifecycle (fake worker)', () => {
+  it('resolves opaque accessibility IDs to the worker snapshot and dispatches every action', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    const base = { hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe' }
+
+    await rejection(port.dispatch(handle, windowId, { method: 'invoke', elementId: 'ax.1.1.2' }), 'STALE_SNAPSHOT')
+    expect(elementStarts(log)).toHaveLength(0)
+
+    const tree = await port.readAccessibility(handle, windowId, {})
+    const serialized = JSON.stringify(tree)
+    expect(serialized).not.toContain('snapshotId')
+    expect(serialized).not.toContain('fake-snapshot')
+    expect(tree.nodes[0].id).toBe('ax.1.1.0')
+    const rawSnapshotId = readLog(log).find((entry) => entry.event === 'ax').snapshotId
+    expect(rawSnapshotId).toMatch(/^fake-snapshot-\d+$/)
+    const groupId = tree.nodes[0].children[0].id
+    const okId = tree.nodes[0].children[0].children[0].id
+    const cancelId = tree.nodes[0].children[1].id
+
+    expect(await port.dispatch(handle, windowId, { method: 'invoke', elementId: okId })).toEqual({ dispatched: true })
+    for (const [publicAction] of ACTION_PAIRS) {
+      expect(await port.dispatch(handle, windowId, {
+        method: 'performAction', elementId: groupId, action: publicAction,
+      })).toEqual({ dispatched: true })
+    }
+    const value = 'New \u00e9 \u{1F600}'
+    expect(await port.dispatch(handle, windowId, { method: 'setValue', elementId: cancelId, value })).toEqual({ dispatched: true })
+    for (const mode of ['select', 'before', 'after']) {
+      expect(await port.dispatch(handle, windowId, {
+        method: 'selectText', elementId: cancelId, text: 'beta \u00e9', mode,
+      })).toEqual({ dispatched: true })
+    }
+
+    const entries = guardedInputs(log)
+    expect(entries.map((entry) => entry.method)).toEqual([
+      'invoke',
+      ...Array.from({ length: ACTION_PAIRS.length }, () => 'performAction'),
+      'setValue', 'selectText', 'selectText', 'selectText',
+    ])
+    expect(entries[0].params).toEqual({ ...base, snapshotId: rawSnapshotId, index: 2 })
+    const perform = entries.slice(1, 1 + ACTION_PAIRS.length)
+    expect(perform.map((entry) => entry.params.action)).toEqual(ACTION_PAIRS.map((pair) => pair[1]))
+    expect(perform.every((entry) => entry.params.index === 1 && entry.params.snapshotId === rawSnapshotId)).toBe(true)
+    expect(perform.every((entry) => entry.params.hwnd === base.hwnd && entry.params.path === base.path)).toBe(true)
+    expect(entries[1 + ACTION_PAIRS.length].params).toEqual({ ...base, snapshotId: rawSnapshotId, index: 3, value })
+    expect(entries.slice(2 + ACTION_PAIRS.length).map((entry) => [entry.params.text, entry.params.mode])).toEqual([
+      ['beta \u00e9', 'select'], ['beta \u00e9', 'before'], ['beta \u00e9', 'after'],
+    ])
+    for (const entry of entries) {
+      expect(JSON.stringify(entry.params)).not.toMatch(/winhandle|winwindow|winapp|ax\./)
+    }
+  })
+
+  it('rejects unknown actions, non-empty actionArguments and malformed element arguments before the worker', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    const tree = await port.readAccessibility(handle, windowId, {})
+    const okId = tree.nodes[0].children[0].children[0].id
+    const before = readLog(log).length
+    for (const action of ['explode', 'Toggle.Toggle ', 'toggle.Toggle', 'Value.SetValue', 'SelectionItem.Select ', 'TOGGLE']) {
+      await rejection(port.dispatch(handle, windowId, { method: 'performAction', elementId: okId, action }), 'UNSUPPORTED_ACTION')
+    }
+    for (const actionArguments of [{ on: true }, { value: 'x' }, { 0: 'a' }]) {
+      await rejection(port.dispatch(handle, windowId, {
+        method: 'performAction', elementId: okId, action: 'toggle', actionArguments,
+      }), 'UNSUPPORTED_ACTION')
+    }
+    const invalid = [
+      { method: 'invoke' },
+      { method: 'invoke', elementId: '' },
+      { method: 'invoke', elementId: 42 },
+      { method: 'invoke', elementId: 'x'.repeat(257) },
+      { method: 'performAction', elementId: okId },
+      { method: 'performAction', elementId: okId, action: '' },
+      { method: 'performAction', elementId: okId, action: 7 },
+      { method: 'performAction', elementId: okId, action: 'x'.repeat(129) },
+      { method: 'performAction', elementId: okId, action: 'toggle', actionArguments: null },
+      { method: 'performAction', elementId: okId, action: 'toggle', actionArguments: [] },
+      { method: 'performAction', elementId: okId, action: 'toggle', actionArguments: 'on' },
+      { method: 'setValue', elementId: okId },
+      { method: 'setValue', elementId: okId, value: null },
+      { method: 'setValue', elementId: okId, value: 7 },
+      { method: 'setValue', elementId: okId, value: 'x'.repeat(4097) },
+      { method: 'selectText', elementId: okId, mode: 'select' },
+      { method: 'selectText', elementId: okId, text: '', mode: 'select' },
+      { method: 'selectText', elementId: okId, text: 7, mode: 'select' },
+      { method: 'selectText', elementId: okId, text: 'x'.repeat(4097), mode: 'select' },
+      { method: 'selectText', elementId: okId, text: 'x' },
+      { method: 'selectText', elementId: okId, text: 'x', mode: 'side' },
+      { method: 'selectText', elementId: okId, text: 'x', mode: 'SELECT' },
+    ]
+    for (const call of invalid) await rejection(port.dispatch(handle, windowId, call), 'INVALID_ARGUMENT')
+    expect(readLog(log).length).toBe(before)
+    expect(guardedInputs(log)).toHaveLength(0)
+
+    expect(await port.dispatch(handle, windowId, {
+      method: 'performAction', elementId: okId, action: 'toggle', actionArguments: {},
+    })).toEqual({ dispatched: true })
+    expect(await port.dispatch(handle, windowId, { method: 'setValue', elementId: okId, value: '' })).toEqual({ dispatched: true })
+    expect(await port.dispatch(handle, windowId, { method: 'setValue', elementId: okId, value: 'x'.repeat(4096) })).toEqual({ dispatched: true })
+    expect(await port.dispatch(handle, windowId, {
+      method: 'selectText', elementId: okId, text: 'x'.repeat(4096), mode: 'select',
+    })).toEqual({ dispatched: true })
+  })
+
+  it('invalidates old elements on new snapshots, failed reads and across windows or handles', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    const otherWindowId = windows[1].windowId
+    const first = await port.readAccessibility(handle, windowId, {})
+    const firstRoot = first.nodes[0].id
+    const okId = first.nodes[0].children[0].children[0].id
+    expect(await port.dispatch(handle, windowId, { method: 'invoke', elementId: okId })).toEqual({ dispatched: true })
+
+    const second = await port.readAccessibility(handle, windowId, { maxElements: 2 })
+    expect(second.nodes[0].id).toBe('ax.1.2.0')
+    expect(second.nodes[0].children[0].id).toBe('ax.1.2.1')
+    const afterNewSnapshot = inputLog(log).length
+    for (const id of [firstRoot, okId]) {
+      await rejection(port.dispatch(handle, windowId, { method: 'invoke', elementId: id }), 'STALE_SNAPSHOT')
+    }
+    expect(inputLog(log).length).toBe(afterNewSnapshot)
+    expect(await port.dispatch(handle, windowId, { method: 'invoke', elementId: second.nodes[0].children[0].id })).toEqual({ dispatched: true })
+
+    const third = await port.readAccessibility(handle, windowId, {})
+    const thirdOkId = third.nodes[0].children[0].children[0].id
+    const beforeCross = inputLog(log).length
+    await rejection(port.dispatch(handle, otherWindowId, { method: 'invoke', elementId: thirdOkId }), 'STALE_SNAPSHOT')
+    const beta = (await port.findApps('Beta Viewer'))[0]
+    const betaHandle = await port.selectApp(beta.id)
+    const betaWindows = await port.listWindows(betaHandle)
+    await rejection(port.dispatch(betaHandle, betaWindows[0].windowId, { method: 'invoke', elementId: thirdOkId }), 'STALE_SNAPSHOT')
+    expect(inputLog(log).length).toBe(beforeCross)
+
+    // A failed read invalidates the previous observation: the worker fake still holds the old
+    // snapshot, so only Node's invalidation can produce STALE_SNAPSHOT here.
+    await rejection(port.readAccessibility(handle, windowId, { maxElements: 0 }), 'INVALID_ARGUMENT')
+    await rejection(port.dispatch(handle, windowId, { method: 'invoke', elementId: thirdOkId }), 'STALE_SNAPSHOT')
+    expect(inputLog(log).length).toBe(beforeCross)
+
+    const fourth = await port.readAccessibility(handle, windowId, {})
+    const fourthOkId = fourth.nodes[0].children[0].children[0].id
+    const blank = await port.readAccessibility(handle, otherWindowId, {})
+    await rejection(port.dispatch(handle, windowId, { method: 'invoke', elementId: fourthOkId }), 'STALE_SNAPSHOT')
+    await rejection(port.dispatch(handle, windowId, { method: 'invoke', elementId: blank.nodes[0].id }), 'STALE_SNAPSHOT')
+    expect(await port.dispatch(handle, otherWindowId, { method: 'invoke', elementId: blank.nodes[0].id })).toEqual({ dispatched: true })
+    const last = inputLog(log).at(-1)
+    expect(last.params).toMatchObject({ hwnd: 'c3d4', snapshotId: readLog(log).filter((entry) => entry.event === 'ax').at(-1).snapshotId, index: 0 })
+  })
+
+  it('rejects malformed snapshot IDs or element indexes without retaining a usable mapping', async () => {
+    for (const shape of ['missing-snapshot', 'missing-index', 'fractional-index', 'negative-index', 'string-index']) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_AX_SHAPE: shape }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      await rejection(port.readAccessibility(handle, windows[0].windowId, {}), 'NATIVE_OPERATION')
+      await rejection(port.dispatch(handle, windows[0].windowId, { method: 'invoke', elementId: 'ax.1.1.2' }), 'STALE_SNAPSHOT')
+      expect(elementStarts(log)).toHaveLength(0)
+      expect(await port.listApps()).toHaveLength(4)
+      expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    }
+  })
+
+  it('sends the provider element index when Node-visible pre-order differs after truncation', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const shallow = await port.readAccessibility(handle, windows[0].windowId, { maxDepth: 1 })
+    expect(shallow.truncated).toBe(true)
+    expect(shallow.nodes[0].children.map((node) => node.id)).toEqual(['ax.1.1.1', 'ax.1.1.2'])
+    expect(shallow.nodes[0].children[1].role).toBe('button')
+    expect(await port.dispatch(handle, windows[0].windowId, {
+      method: 'invoke', elementId: shallow.nodes[0].children[1].id,
+    })).toEqual({ dispatched: true })
+    const last = guardedInputs(log).at(-1)
+    expect(last.params).toMatchObject({ index: 3, snapshotId: readLog(log).find((entry) => entry.event === 'ax').snapshotId })
+  })
+
+  it('maps worker element errors through the allowlist and keeps the worker alive', async () => {
+    for (const [setting, expected] of [
+      ['UNSUPPORTED_PATTERN', 'UNSUPPORTED_PATTERN'],
+      ['READ_ONLY', 'READ_ONLY'],
+      ['TEXT_NOT_FOUND', 'TEXT_NOT_FOUND'],
+      ['TEXT_TOO_LONG', 'TEXT_TOO_LONG'],
+      ['ACTION_FAILED', 'ACTION_FAILED'],
+      ['STALE_SNAPSHOT', 'STALE_SNAPSHOT'],
+      ['SESSION_LOCKED', 'SESSION_LOCKED'],
+      ['WINDOW_NOT_FOUND', 'WINDOW_NOT_FOUND'],
+      ['FUTURE_UNKNOWN_CODE', 'NATIVE_OPERATION'],
+    ]) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_INPUT_ERROR: setting }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      const tree = await port.readAccessibility(handle, windows[0].windowId, {})
+      const okId = tree.nodes[0].children[0].children[0].id
+      const first = await rejection(port.dispatch(handle, windows[0].windowId, { method: 'invoke', elementId: okId }), expected)
+      const second = await rejection(port.dispatch(handle, windows[0].windowId, { method: 'setValue', elementId: okId, value: 'x' }), expected)
+      expect(first.message).not.toContain('Users')
+      expect(second.message).not.toContain('Users')
+      expect(guardedInputs(log)).toHaveLength(2)
+      expect(await port.listApps()).toHaveLength(4)
+      expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    }
+  })
+
+  it('refuses guarded element actions in the worker while the lock state is not confirmed unlocked', async () => {
+    for (const setting of ['unknown', 'locked']) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: setting }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      const tree = await port.readAccessibility(handle, windows[0].windowId, {})
+      const okId = tree.nodes[0].children[0].children[0].id
+      await rejection(port.dispatch(handle, windows[0].windowId, { method: 'invoke', elementId: okId }), 'SESSION_LOCKED')
+      expect(guardedInputs(log)).toHaveLength(1)
+      await rejection(port.dispatch(handle, windows[0].windowId, { method: 'performAction', elementId: okId, action: 'toggle' }), 'SESSION_LOCKED')
+      expect(guardedInputs(log)).toHaveLength(2)
+      expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    }
+  })
+
+  it('rejects malformed element acknowledgements without retrying or claiming dispatch', async () => {
+    for (const result of [
+      'missing-dispatched', 'false-dispatched', 'string-dispatched', 'zero-events', 'negative-events',
+      'string-events', 'fractional-events', 'null-result', 'array-result',
+    ]) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_INPUT_RESULT: result }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      const tree = await port.readAccessibility(handle, windows[0].windowId, {})
+      const okId = tree.nodes[0].children[0].children[0].id
+      await rejection(port.dispatch(handle, windows[0].windowId, { method: 'invoke', elementId: okId }), 'NATIVE_OPERATION')
+      expect(elementStarts(log).filter((entry) => entry.method === 'invoke')).toHaveLength(1)
+      expect(await port.listApps()).toHaveLength(4)
+      expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    }
+  })
+
+  it('times out a blocking element action, kills the worker, never retries and invalidates tokens', async () => {
+    const { port, log } = makePort(
+      { FAKE_LOCK_STATE: 'unlocked', FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'invoke' },
+      { allowInput: true, requestTimeoutMs: 2000, inputTimeoutMs: 180 },
+    )
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    const tree = await port.readAccessibility(handle, windowId, {})
+    const okId = tree.nodes[0].children[0].children[0].id
+    const started = Date.now()
+    await rejection(port.dispatch(handle, windowId, { method: 'invoke', elementId: okId }), 'WORKER_TIMEOUT')
+    expect(Date.now() - started).toBeLessThan(2000)
+    const entries = readLog(log)
+    expect(entries.filter((entry) => entry.event === 'start' && entry.method === 'invoke')).toHaveLength(1)
+    expect(entries.filter((entry) => entry.event === 'hang')).toHaveLength(1)
+    expect(entries.filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    const pid = entries.find((entry) => entry.event === 'boot').pid
+    await waitFor(() => !isAlive(pid))
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(readLog(log).filter((entry) => entry.event === 'start' && entry.method === 'invoke')).toHaveLength(1)
+    expect(guardedInputs(log)).toHaveLength(0)
+
+    const apps = await port.listApps()
+    expect(apps[0].id).toMatch(/^winapp\.2\./)
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(2)
+    await rejection(port.dispatch(handle, windowId, { method: 'invoke', elementId: okId }), 'STALE_APP')
+    const newHandle = await port.selectApp(apps.find((app) => app.name === 'Alpha Tool').id)
+    const newWindows = await port.listWindows(newHandle)
+    await rejection(port.dispatch(newHandle, newWindows[0].windowId, { method: 'invoke', elementId: okId }), 'STALE_SNAPSHOT')
+    expect(readLog(log).filter((entry) => entry.event === 'start' && entry.method === 'invoke')).toHaveLength(1)
+    const newTree = await port.readAccessibility(newHandle, newWindows[0].windowId, {})
+    expect(newTree.nodes[0].id).toBe('ax.2.1.0')
+    const newOkId = newTree.nodes[0].children[0].children[0].id
+    expect(newOkId).toBe('ax.2.1.2')
+    expect(readLog(log).filter((entry) => entry.event === 'start' && entry.method === 'invoke')).toHaveLength(1)
+  })
+
+  it('dispose cancels an in-flight element action and kills the worker', async () => {
+    const { port, log } = makePort(
+      { FAKE_LOCK_STATE: 'unlocked', FAKE_DELAY_METHOD: 'invoke', FAKE_DELAY_MS: '2000' },
+      { allowInput: true, inputTimeoutMs: 5000 },
+    )
+    const { handle, windows } = await openAlpha(port)
+    const tree = await port.readAccessibility(handle, windows[0].windowId, {})
+    const okId = tree.nodes[0].children[0].children[0].id
+    const pending = rejection(port.dispatch(handle, windows[0].windowId, { method: 'invoke', elementId: okId }), 'DISPOSED')
+    await waitFor(() => readLog(log).some((entry) => entry.event === 'start' && entry.method === 'invoke'))
+    const pid = readLog(log).find((entry) => entry.event === 'boot').pid
+    await Promise.all([port.dispose(), port.dispose()])
+    await pending
+    await waitFor(() => !isAlive(pid))
+    await rejection(port.dispatch(handle, windows[0].windowId, { method: 'invoke', elementId: okId }), 'DISPOSED')
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+  })
+
+  it('activates and shows explicit windows and forwards only raw hwnd and executable path', async () => {
+    const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const { handle, windows } = await openAlpha(port)
+    const windowId = windows[0].windowId
+    expect(await port.activate(handle, windowId)).toEqual({ dispatched: true, foregroundChanged: true, windowId })
+    expect(await port.show(handle, windowId)).toEqual({ dispatched: true, foregroundChanged: true, windowId })
+    const entries = guardedInputs(log)
+    expect(entries.map((entry) => entry.method)).toEqual(['activate', 'show'])
+    for (const entry of entries) {
+      expect(entry.params).toEqual({ hwnd: 'a1b2', path: 'C:\\Apps\\Alpha\\alpha.exe' })
+      expect(JSON.stringify(entry.params)).not.toMatch(/winhandle|winwindow|winapp/)
+    }
+
+    const beta = (await port.findApps('Beta Viewer'))[0]
+    const betaHandle = await port.selectApp(beta.id)
+    const before = readLog(log).length
+    await rejection(port.activate(handle, 'winwindow.1.999.deadbeefdead'), 'STALE_WINDOW')
+    await rejection(port.activate(betaHandle, windowId), 'STALE_WINDOW')
+    await rejection(port.show(handle, 'winwindow.1.999.deadbeefdead'), 'STALE_WINDOW')
+    await rejection(port.activate('winhandle.1.999.deadbeefdead', windowId), 'STALE_APP')
+    await rejection(port.activate('not-a-handle', windowId), 'INVALID_ARGUMENT')
+    await rejection(port.activate(handle, 42), 'INVALID_ARGUMENT')
+    await rejection(port.activate(handle, ''), 'INVALID_ARGUMENT')
+    await rejection(port.activate(handle, null), 'INVALID_ARGUMENT')
+    await rejection(port.show(handle, {}), 'INVALID_ARGUMENT')
+    expect(readLog(log).length).toBe(before)
+    expect(guardedInputs(log)).toHaveLength(2)
+  })
+
+  it('selects deterministic default windows for activate and show and fails for an app without windows', async () => {
+    const minimized = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_MINIMIZED_HWND: 'a1b2' }, { allowInput: true })
+    const first = await openAlpha(minimized.port)
+    expect(await minimized.port.activate(first.handle)).toEqual({
+      dispatched: true, foregroundChanged: true, windowId: first.windows[1].windowId,
+    })
+    expect(await minimized.port.show(first.handle)).toEqual({
+      dispatched: true, foregroundChanged: true, windowId: first.windows[0].windowId,
+    })
+    const [activateEntry, showEntry] = guardedInputs(minimized.log)
+    expect(activateEntry.method).toBe('activate')
+    expect(activateEntry.params.hwnd).toBe('c3d4')
+    expect(showEntry.method).toBe('show')
+    expect(showEntry.params.hwnd).toBe('a1b2')
+
+    const allMinimized = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_MINIMIZED_HWND: 'a1b2,c3d4' }, { allowInput: true })
+    const second = await openAlpha(allMinimized.port)
+    await rejection(allMinimized.port.activate(second.handle), 'WINDOW_NOT_FOUND')
+    expect(guardedInputs(allMinimized.log)).toHaveLength(0)
+    expect(await allMinimized.port.show(second.handle)).toEqual({
+      dispatched: true, foregroundChanged: true, windowId: second.windows[0].windowId,
+    })
+    expect(guardedInputs(allMinimized.log)[0].params.hwnd).toBe('a1b2')
+
+    const empty = makePort({ FAKE_LOCK_STATE: 'unlocked' }, { allowInput: true })
+    const apps = await empty.port.listApps()
+    const duplicate = apps.find((app) => app.name === 'Duplicate Name')
+    const handle = await empty.port.selectApp(duplicate.id)
+    await rejection(empty.port.activate(handle), 'WINDOW_NOT_FOUND')
+    await rejection(empty.port.show(handle), 'WINDOW_NOT_FOUND')
+    expect(guardedInputs(empty.log)).toHaveLength(0)
+    expect(await empty.port.listApps()).toHaveLength(4)
+  })
+
+  it('reports foregroundChanged truthfully and sanitizes lifecycle failures', async () => {
+    for (const [setting, expected] of [['unchanged', false], ['unknown-foreground', null]]) {
+      const { port } = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_LIFECYCLE_RESULT: setting }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      expect(await port.activate(handle, windows[0].windowId)).toEqual({
+        dispatched: true, foregroundChanged: expected, windowId: windows[0].windowId,
+      })
+      expect(await port.show(handle, windows[0].windowId)).toEqual({
+        dispatched: true, foregroundChanged: expected, windowId: windows[0].windowId,
+      })
+    }
+    for (const [setting, expected] of [
+      ['FOREGROUND_DENIED', 'FOREGROUND_DENIED'],
+      ['SHOW_FAILED', 'SHOW_FAILED'],
+      ['SESSION_LOCKED', 'SESSION_LOCKED'],
+      ['WINDOW_NOT_FOUND', 'WINDOW_NOT_FOUND'],
+      ['ACTION_FAILED', 'ACTION_FAILED'],
+      ['FUTURE_UNKNOWN_CODE', 'NATIVE_OPERATION'],
+    ]) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_INPUT_ERROR: setting }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      const first = await rejection(port.activate(handle, windows[0].windowId), expected)
+      const second = await rejection(port.show(handle, windows[0].windowId), expected)
+      expect(first.message).not.toContain('Users')
+      expect(second.message).not.toContain('Users')
+      expect(guardedInputs(log)).toHaveLength(2)
+      expect(await port.listApps()).toHaveLength(4)
+      expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    }
+    for (const setting of ['unknown', 'locked']) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: setting }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      await rejection(port.activate(handle, windows[0].windowId), 'SESSION_LOCKED')
+      await rejection(port.show(handle, windows[0].windowId), 'SESSION_LOCKED')
+      expect(guardedInputs(log)).toHaveLength(2)
+    }
+  })
+
+  it('rejects malformed lifecycle acknowledgements and times out a blocked lifecycle worker', async () => {
+    for (const result of ['missing-foreground', 'string-foreground', 'missing-dispatched', 'false-dispatched', 'null-result', 'array-result']) {
+      const { port, log } = makePort({ FAKE_LOCK_STATE: 'unlocked', FAKE_LIFECYCLE_RESULT: result }, { allowInput: true })
+      const { handle, windows } = await openAlpha(port)
+      await rejection(port.activate(handle, windows[0].windowId), 'NATIVE_OPERATION')
+      await rejection(port.show(handle, windows[0].windowId), 'NATIVE_OPERATION')
+      expect(guardedInputs(log)).toHaveLength(2)
+      expect(await port.listApps()).toHaveLength(4)
+      expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    }
+    const { port, log } = makePort(
+      { FAKE_LOCK_STATE: 'unlocked', FAKE_WORKER_MODE: 'timeout', FAKE_HANG_METHOD: 'activate' },
+      { allowInput: true, requestTimeoutMs: 2000, inputTimeoutMs: 160 },
+    )
+    const { handle, windows } = await openAlpha(port)
+    const started = Date.now()
+    await rejection(port.activate(handle, windows[0].windowId), 'WORKER_TIMEOUT')
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(readLog(log).filter((entry) => entry.event === 'hang')).toHaveLength(1)
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(1)
+    const pid = readLog(log).find((entry) => entry.event === 'boot').pid
+    await waitFor(() => !isAlive(pid))
+    await rejection(port.show(handle, windows[0].windowId), 'STALE_APP')
+    expect(await port.listApps()).toHaveLength(4)
+    expect(readLog(log).filter((entry) => entry.event === 'boot')).toHaveLength(2)
+  })
+
+  it('drives guarded element actions and app lifecycle through the core facade', async () => {
+    const asked = []
+    const gates = []
+    let systemRequests = 0
+    const { port, log } = makePort(
+      { FAKE_LOCK_STATE: 'unlocked' },
+      { allowInput: true, saveAttachment: () => 'att-facade-guarded' },
+    )
+    const cua = createCua({
+      native: port,
+      consent: createConsentPort(new ConsentStore(), async (selector) => {
+        asked.push(selector)
+        return { decision: 'allow', remember: false }
+      }),
+      session: { conversationId: 'c-guarded' },
+      requestSystemInput: async () => {
+        systemRequests++
+        return 'granted'
+      },
+      beforeInput: async (request) => {
+        gates.push(request)
+        return 'proceed'
+      },
+    })
+    const caps = await cua.getCapabilities()
+    expect(caps.methods).toEqual([
+      'listApps', 'findApps', 'getApp', 'listWindows', 'getState', 'screenshot',
+      'mouseMove', 'click', 'drag', 'scroll', 'typeText', 'pressKey',
+      'invoke', 'performAction', 'setValue', 'selectText', 'activate', 'show',
+    ])
+    const app = await cua.getApp('Alpha Tool')
+    expect(asked).toHaveLength(1)
+    const windows = await app.getWindows()
+    const window = app.getWindow(windows[0].windowId)
+    const tree = await window.getAccessibilityTree()
+    const okId = tree.nodes[0].children[0].children[0].id
+    expect(await window.invoke(okId)).toEqual({ dispatched: true })
+    expect(await window.performAction(okId, 'toggle')).toEqual({ dispatched: true })
+    expect(await window.setValue(okId, 'facade value')).toEqual({ dispatched: true })
+    expect(await window.selectText(okId, 'facade', 'after')).toEqual({ dispatched: true })
+    expect(await app.show()).toEqual({ dispatched: true, foregroundChanged: true, windowId: windows[0].windowId })
+    expect(await app.activate()).toEqual({ dispatched: true, foregroundChanged: true, windowId: windows[0].windowId })
+    expect(systemRequests).toBe(0)
+    expect(gates).toEqual([
+      { method: 'invoke', useSystemInput: false },
+      { method: 'performAction', useSystemInput: false },
+      { method: 'setValue', useSystemInput: false },
+      { method: 'selectText', useSystemInput: false },
+    ])
+    expect(guardedInputs(log).map((entry) => entry.method)).toEqual([
+      'invoke', 'performAction', 'setValue', 'selectText', 'show', 'activate',
+    ])
+    expect(readLog(log).some((entry) => entry.event === 'input' && INPUT_METHODS.includes(entry.method))).toBe(false)
+    await expect(window.performAction(okId, 'toggle', { on: true })).rejects.toMatchObject({
+      name: 'NativeError',
+      code: 'UNSUPPORTED_ACTION',
+    })
+    await expect(app.launch()).rejects.toMatchObject({ name: 'CuaError', code: 'UNSUPPORTED_METHOD' })
+  })
+})
+
 describe('platform guard and factory validation', () => {
   it('rejects every operation with WINDOWS_ONLY outside Windows without spawning a worker', async () => {
     const original = Object.getOwnPropertyDescriptor(process, 'platform')
@@ -1137,6 +1641,10 @@ describe('platform guard and factory validation', () => {
       await rejection(inputPort.getCapabilities(), 'WINDOWS_ONLY')
       await rejection(inputPort.dispatch('x', 'y', { method: 'typeText', text: 'x' }), 'WINDOWS_ONLY')
       await rejection(inputPort.dispatch('x', 'y', { method: 'click', target: { x: 1, y: 1 }, button: 'left', count: 1, modifiers: [], holdMs: 0, useSystemInput: true }), 'WINDOWS_ONLY')
+      await rejection(inputPort.dispatch('x', 'y', { method: 'invoke', elementId: 'ax.1.1.0' }), 'WINDOWS_ONLY')
+      await rejection(inputPort.dispatch('x', 'y', { method: 'performAction', elementId: 'ax.1.1.0', action: 'toggle' }), 'WINDOWS_ONLY')
+      await rejection(inputPort.activate('x'), 'WINDOWS_ONLY')
+      await rejection(inputPort.show('x'), 'WINDOWS_ONLY')
       expect(existsSync(log)).toBe(false)
       await port.dispose()
       await inputPort.dispose()

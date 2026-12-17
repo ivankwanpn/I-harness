@@ -10,13 +10,28 @@ export const WINDOWS_INPUT_METHODS = Object.freeze([
   'pressKey',
 ] as const)
 
+/** Guarded UI Automation element actions advertised only when `allowInput: true`. */
+export const WINDOWS_ELEMENT_METHODS = Object.freeze([
+  'invoke',
+  'performAction',
+  'setValue',
+  'selectText',
+] as const)
+
+/** Guarded window lifecycle methods advertised only when `allowInput: true`. */
+export const WINDOWS_LIFECYCLE_METHODS = Object.freeze(['activate', 'show'] as const)
+
 export const MAX_CLICK_HOLD_MS = 5000
 export const MAX_TYPE_TEXT_UNITS = 4096
+export const MAX_SET_VALUE_UNITS = 4096
+export const MAX_SELECT_TEXT_UNITS = 4096
 export const MAX_WHEEL_STEPS = 100
 export const WHEEL_DELTA = 120
 const MAX_WINDOW_COORDINATE = 65535
 const MAX_KEY_NAME_LENGTH = 64
 const MAX_MODIFIERS = 16
+const MAX_ELEMENT_ID_LENGTH = 256
+const MAX_ACTION_LENGTH = 128
 
 // Virtual-key codes sent to the worker. The worker keeps an independent allowlist.
 const VK_SHIFT = 0xa0
@@ -38,6 +53,34 @@ export interface ValidatedInputCall {
   readonly method: (typeof WINDOWS_INPUT_METHODS)[number]
   readonly params: Readonly<Record<string, unknown>>
 }
+
+export interface ValidatedElementCall {
+  readonly method: (typeof WINDOWS_ELEMENT_METHODS)[number]
+  readonly elementId: string
+  readonly params: Readonly<Record<string, unknown>>
+}
+
+// Bounded, case-sensitive action allowlist. The keys are the public action names accepted by
+// performAction; the values are the canonical tokens sent to the input worker.
+const ELEMENT_ACTIONS: ReadonlyMap<string, string> = new Map<string, string>([
+  ['invoke', 'invoke'],
+  ['Invoke.Invoke', 'invoke'],
+  ['toggle', 'toggle'],
+  ['Toggle.Toggle', 'toggle'],
+  ['expand', 'expand'],
+  ['ExpandCollapse.Expand', 'expand'],
+  ['collapse', 'collapse'],
+  ['ExpandCollapse.Collapse', 'collapse'],
+  ['select', 'select'],
+  ['SelectionItem.Select', 'select'],
+  ['addToSelection', 'addToSelection'],
+  ['SelectionItem.AddToSelection', 'addToSelection'],
+  ['removeFromSelection', 'removeFromSelection'],
+  ['SelectionItem.RemoveFromSelection', 'removeFromSelection'],
+  ['scroll', 'scrollIntoView'],
+  ['scrollIntoView', 'scrollIntoView'],
+  ['ScrollItem.ScrollIntoView', 'scrollIntoView'],
+])
 
 function invalid(): never {
   throw windowsError('INVALID_ARGUMENT')
@@ -246,6 +289,58 @@ export function mapInputCall(call: unknown): ValidatedInputCall {
       const vk = keyToVirtualKey(call.key)
       const modifiers = modifierVks(call.modifiers, KEYBOARD_MODIFIERS)
       return { method: 'pressKey', params: { vk, modifiers } }
+    }
+    default:
+      throw windowsError('UNSUPPORTED_METHOD', 'This method is not supported by the Windows provider.')
+  }
+}
+
+function elementId(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_ELEMENT_ID_LENGTH) return invalid()
+  return value
+}
+
+/**
+ * Validate a UI Automation element action and map it to a worker request. The opaque element ID
+ * is returned separately: only the port can resolve it to the retained worker snapshot/index.
+ * Unknown actions and malformed arguments are rejected here, before any worker request.
+ */
+export function mapElementCall(call: unknown): ValidatedElementCall {
+  if (!isRecord(call) || typeof call.method !== 'string') return invalid()
+  switch (call.method) {
+    case 'invoke': {
+      return { method: 'invoke', elementId: elementId(call.elementId), params: {} }
+    }
+    case 'performAction': {
+      const id = elementId(call.elementId)
+      const action = call.action
+      if (typeof action !== 'string' || action.length === 0 || action.length > MAX_ACTION_LENGTH) return invalid()
+      const mapped = ELEMENT_ACTIONS.get(action)
+      if (mapped === undefined) {
+        throw windowsError('UNSUPPORTED_ACTION', 'This UI Automation action is not supported by the Windows provider.')
+      }
+      const actionArguments = call.actionArguments
+      if (actionArguments !== undefined) {
+        if (!isRecord(actionArguments)) return invalid()
+        if (Object.keys(actionArguments).length > 0) {
+          throw windowsError('UNSUPPORTED_ACTION', 'This UI Automation action does not accept arguments on the Windows provider.')
+        }
+      }
+      return { method: 'performAction', elementId: id, params: { action: mapped } }
+    }
+    case 'setValue': {
+      const id = elementId(call.elementId)
+      const value = call.value
+      if (typeof value !== 'string' || value.length > MAX_SET_VALUE_UNITS) return invalid()
+      return { method: 'setValue', elementId: id, params: { value } }
+    }
+    case 'selectText': {
+      const id = elementId(call.elementId)
+      const text = call.text
+      if (typeof text !== 'string' || text.length === 0 || text.length > MAX_SELECT_TEXT_UNITS) return invalid()
+      const mode = call.mode
+      if (mode !== 'select' && mode !== 'before' && mode !== 'after') return invalid()
+      return { method: 'selectText', elementId: id, params: { text, mode } }
     }
     default:
       throw windowsError('UNSUPPORTED_METHOD', 'This method is not supported by the Windows provider.')

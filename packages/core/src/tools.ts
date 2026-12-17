@@ -1,4 +1,5 @@
 import { isApprovalPolicy, readToolContext } from '@ih-neo/contracts'
+import { toolOutputImages } from './images.ts'
 import type {
   ApprovalPolicy,
   HistorySelector,
@@ -146,7 +147,7 @@ function freezeSchema(value: unknown): void {
 }
 
 function copyToolOutput(result: ToolOutput): ToolOutput {
-  const { content, modelContext, errorCode, inline, outcomeUnknown } = result ?? {}
+  const { content, modelContext, errorCode, inline, outcomeUnknown, images } = result ?? {}
   if (
     typeof content !== 'string' ||
     (errorCode !== undefined && !validCode(errorCode)) ||
@@ -155,12 +156,23 @@ function copyToolOutput(result: ToolOutput): ToolOutput {
   ) {
     throw Object.assign(Error('Invalid tool result'), { code: 'INVALID_TOOL_RESULT' })
   }
+  // A refusal or an unconfirmed outcome never carries pixels. Only a confirmed,
+  // successful result from the executing tool may attach validated references.
+  let copiedImages
+  if (images !== undefined && !outcomeUnknown && errorCode === undefined) {
+    try {
+      copiedImages = toolOutputImages(images)
+    } catch (cause) {
+      throw Object.assign(Error('Invalid tool result', { cause }), { code: 'INVALID_TOOL_RESULT' })
+    }
+  }
   return {
     content,
     ...(readToolContext(modelContext) && { modelContext }),
     ...(errorCode !== undefined && { errorCode }),
     ...(inline && { inline }),
     ...(outcomeUnknown && { outcomeUnknown }),
+    ...(copiedImages && { images: copiedImages }),
   }
 }
 

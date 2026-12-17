@@ -107,6 +107,25 @@ function readOutputs(log, signal) {
   return readForkOutputRecords(log.header(), log.records()[0].digest, signal)
 }
 
+it('keeps committed tool-result images as validated reference-only history across a fork snapshot', async (t) => {
+  const f = await fixture(t)
+  const { born } = await withResource(await f.create(sourceId), async (log) => {
+    const result = await turn(log, 'pictured', [{ content: 'captured', images: [image] }])
+    return { born: await f.capture(log, result.end) }
+  })
+  const encoded = JSON.parse(born.snapshot.content)
+  const tool = encoded.turns[0].messages.find((message) => message.role === 'tool')
+  expect(tool).toEqual({
+    role: 'tool',
+    callId: 'call-0',
+    content: 'captured',
+    images: [image],
+    imageDelivery: 'reference',
+  })
+  const history = readForkHistory(born.header)
+  expect(history.turns[0].messages.find((message) => message.role === 'tool')).toEqual(tool)
+})
+
 it(
   'preserves exact native outputs and old model bytes across a cold fork and a nested fork with deleted sources',
   async (t) => {

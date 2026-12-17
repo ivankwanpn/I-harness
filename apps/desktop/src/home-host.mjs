@@ -9,6 +9,7 @@ import { closeSystemFetch } from '@ih-neo/http-transport'
 import { projectCatalog } from './project-navigation.mjs'
 import { settingsTargets } from './settings-targets.mjs'
 import { conversationFinder } from './conversation-search.mjs'
+import { COMPUTER_USE_EXTENSION_PACKAGE } from './computer-use.mjs'
 
 // The same profile is used before and after choosing a folder. Neither route needs a session.
 export function connectionRequests(local, emit, invalidate = () => {}) {
@@ -48,7 +49,9 @@ export function connectionRequests(local, emit, invalidate = () => {}) {
 export async function createHomeHost(config, emit, onProcessTransport) {
   const local = await openLocalSettings(config)
   const windowId = randomUUID()
-  const targets = settingsTargets(config, local, emit)
+  // Settings for another workspace still list the computer-use opt-in; enabling
+  // it only takes effect when a real session host opens that workspace.
+  const targets = settingsTargets(config, local, emit, [COMPUTER_USE_EXTENSION_PACKAGE])
   const { subscriptions, routes } = connectionRequests(local, emit, targets.invalidateModels)
   const pending = new Set()
   const changes = new Set()

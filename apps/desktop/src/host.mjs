@@ -39,6 +39,7 @@ import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
 import { createApprovalReviewer } from './approval-reviewer.mjs'
 import { windowApprovals } from './window-approvals.mjs'
+import { COMPUTER_USE_EXTENSION_PACKAGE, createDesktopComputerUse } from './computer-use.mjs'
 import {
   localWorkspace,
   publicJobReceipt,
@@ -137,20 +138,44 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
     const catalog = projectCatalog(ws.storage, config.desktopHome, ws.storageId)
     return conversationSources(await catalog.list(), owner)
   }
-  const ws = await localWorkspace(config.workspace, {
-    ...config,
-    launchChoice,
-    lookupProject: config.desktopHome ? lookupProject : undefined,
+  const computerUse = await createDesktopComputerUse({
+    workspace: config.workspace,
+    home: config.home,
+    emit,
+    ...(config.computerUseNative === undefined ? {} : { native: config.computerUseNative }),
+    ...(config.computerUseGrantsPath === undefined ? {} : { grantsPath: config.computerUseGrantsPath }),
   })
+  let ws
   try {
-    return await hostForWorkspace(ws, config, emit, onProcessTransport, historyBytes, launchChoice)
-  } catch (cause) {
-    return withResource(ws, () => {
-      throw cause
+    ws = await localWorkspace(config.workspace, {
+      ...config,
+      launchChoice,
+      lookupProject: config.desktopHome ? lookupProject : undefined,
+      toolPackages: [...(config.toolPackages ?? []), computerUse.toolPackage],
     })
+  } catch (cause) {
+    await computerUse.close().catch(() => {})
+    throw cause
+  }
+  try {
+    return await hostForWorkspace(ws, config, emit, onProcessTransport, historyBytes, launchChoice, computerUse)
+  } catch (cause) {
+    return withResource(ws, () =>
+      withResource(computerUse, () => {
+        throw cause
+      }),
+    )
   }
 }
-async function hostForWorkspace(ws, config, emit, onProcessTransport, historyBytes, launchChoice) {
+async function hostForWorkspace(
+  ws,
+  config,
+  emit,
+  onProcessTransport,
+  historyBytes,
+  launchChoice,
+  computerUse,
+) {
   if (config.expectedDirectoryId && config.expectedDirectoryId !== ws.directoryId)
     reject('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
   const navigation =
@@ -160,7 +185,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
     })
   const finder = conversationFinder(config, ws, navigation, emit)
   const hostLifetime = new AbortController()
-  const targets = settingsTargets(config, ws, emit)
+  const targets = settingsTargets(config, ws, emit, [COMPUTER_USE_EXTENSION_PACKAGE])
   const originBySnapshot = new WeakMap()
   const approvalOrigins = new WeakMap()
   let goalDriver
@@ -1732,6 +1757,13 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
     }
     if (connections.has(kind)) return connections.get(kind)(p)
     if (targets.handles(kind)) return targets.request(kind, p)
+    if (kind === 'computer-use/pending') return { items: computerUse.pending() }
+    if (kind === 'computer-use/answer') return computerUse.answer(p)
+    if (kind === 'extensions/change') {
+      const state = await preferences(kind, p)
+      if (p?.bundleId === 'computer-use' && p?.action === 'disable') computerUse.revoke()
+      return state
+    }
     if (isWorkspacePreference(kind)) return preferences(kind, p)
     if (kind.startsWith('search/')) return finder.request(kind, p)
     if (kind === 'approval/sessions') return approvals.sessions()
@@ -3152,6 +3184,13 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
   function close() {
     if (closing) return closing
     closed = true
+    // Pending application-access prompts belong to this host; a closing host
+    // dismisses them and refuses new prompts so no tool call waits on a
+    // vanished renderer. Closing the broker is synchronous.
+    let computerUseError
+    const computerUseClosed = computerUse.close().catch((error) => {
+      computerUseError = error
+    })
     // Stop claiming queued inputs before waiting for an in-flight cancel. The
     // actor still needs its original writer to acknowledge the current turn.
     hostLifetime.abort()
@@ -3223,6 +3262,12 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         } finally {
           await withResource(ws, () => targets.close())
         }
+      } catch (error) {
+        errors.push(error)
+      }
+      try {
+        await computerUseClosed
+        if (computerUseError !== undefined) errors.push(computerUseError)
       } catch (error) {
         errors.push(error)
       }

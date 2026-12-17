@@ -9,6 +9,7 @@ import { ProjectLibrary } from '../src/ProjectLibrary.jsx'
 import { ApprovalSelect } from '../src/ToolApproval.jsx'
 import { WorkbenchSettings } from '../src/WorkbenchSettings.jsx'
 import { ScriptGrants } from '../src/ScriptGrants.jsx'
+import { InstalledExtensions } from '../src/ExtensionSettings.jsx'
 
 // The menu's desktop Escape listener normally comes from the generated bundle.
 vi.mock('../build/retained.mjs', () => ({ listenForegroundEscape: () => () => {} }))
@@ -124,6 +125,44 @@ it('toggles Code Mode in workspace tools without changing required readers', asy
   await act(async () => named(label).click())
   expect(named(label).checked).toBe(true)
   expect(update.mock.calls.map(([p]) => p.action)).toEqual(['disable', 'enable'])
+})
+
+it('shows computer-use as a default-off read-only warning in workspace tools', async () => {
+  const label = '電腦使用 · 唯讀觀察'
+  const description =
+    '允許模型在授權後讀取指定應用的視窗清單與無障礙文字（不會取得畫面截圖）。模型不能點擊、輸入、啟動或切換應用。'
+  let enabled = false,
+    revision = 5
+  const update = vi.fn(({ bundleId, expectedRevision, action }) => {
+    expect(bundleId).toBe('computer-use')
+    expect(expectedRevision).toBe(revision)
+    enabled = action === 'enable'
+    revision++
+  })
+  const bridge = bridgeFor({
+    'extensions/list': () => ({
+      snapshot: { revision },
+      entries: [
+        { id: 'core', kind: 'core', label: '會話與必要檔案工具', enabled: true },
+        { id: 'computer-use', kind: 'optional', label, description, enabled },
+      ],
+    }),
+    'extensions/scripts': () => ({ revision: 0, entries: [] }),
+    'market/installed': () => [],
+    'extensions/change': update,
+  })
+  await render(<InstalledExtensions bridge={bridge} useSkill={null} />)
+  const toggle = named(label)
+  expect(toggle.checked).toBe(false)
+  expect(find('.neo-computer-use-note').textContent).toContain(description)
+  expect(find('.neo-computer-use-note').textContent).toContain('尚未啟用')
+  await act(async () => toggle.click())
+  expect(update.mock.calls.map(([p]) => [p.bundleId, p.action])).toEqual([['computer-use', 'enable']])
+  expect(named(label).checked).toBe(true)
+  expect(find('.neo-computer-use-note').textContent).toContain('已啟用')
+  await act(async () => named(label).click())
+  expect(update.mock.calls.map(([p]) => p.action)).toEqual(['enable', 'disable'])
+  expect(named(label).checked).toBe(false)
 })
 
 it('shows the desktop release in the existing About tag and accepts older build metadata', async () => {

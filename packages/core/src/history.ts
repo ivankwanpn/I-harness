@@ -11,7 +11,7 @@ import type {
   TurnFact,
 } from './ports.ts'
 import { copyCalls, isApprovalPolicy, validCode, type SessionOptions, type ToolCall } from './tools.ts'
-import { inputImages, sameImages } from './images.ts'
+import { inputImages, sameImages, toolOutputImages } from './images.ts'
 import { renderToolContent, readToolContext } from '@ih-neo/contracts'
 
 function bad(): never {
@@ -234,6 +234,17 @@ export function copyFact(value: unknown): TurnFact {
       ) {
         if ('errorCode' in value && !validCode(value.errorCode)) return bad()
         if ('modelContext' in value && !readToolContext(value.modelContext)) return bad()
+        let images
+        if ('images' in value) {
+          // Refusals, provider errors and held unknown outcomes never carry images.
+          if ('errorCode' in value) return bad()
+          try {
+            images = toolOutputImages(value.images)
+          } catch {
+            return bad()
+          }
+          if (!images) return bad()
+        }
         return owned(value, {
           type,
           inputId,
@@ -243,6 +254,7 @@ export function copyFact(value: unknown): TurnFact {
           content: value.content,
           ...('modelContext' in value && { modelContext: value.modelContext as string }),
           ...('errorCode' in value && { errorCode: value.errorCode as string }),
+          ...(images && { images }),
         })
       }
       if (type === 'turn/stopped' || type === 'turn/interrupted')
@@ -313,6 +325,18 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
       })
     )
   }
+  if (a.type === 'tool/result' && b.type === 'tool/result') {
+    return (
+      a.inputId === b.inputId &&
+      a.start === b.start &&
+      a.request === b.request &&
+      a.callId === b.callId &&
+      a.content === b.content &&
+      a.modelContext === b.modelContext &&
+      a.errorCode === b.errorCode &&
+      sameImages(a.images, b.images)
+    )
+  }
   const left: Readonly<Record<string, unknown>> = a,
     right: Readonly<Record<string, unknown>> = b
   const keys = Object.keys(left)
@@ -325,6 +349,7 @@ export function toolMessage(fact: Extract<TurnFact, { type: 'tool/result' }>, co
     content: renderToolContent(content, fact.modelContext),
     callId: fact.callId,
     ...(fact.errorCode !== undefined && { isError: true as const, errorCode: fact.errorCode }),
+    ...(fact.images?.length && { images: fact.images }),
   })
 }
 
@@ -448,6 +473,7 @@ export class TextHistory {
               callId: fact.callId,
               content: fact.content,
               ...(fact.errorCode && { errorCode: fact.errorCode }),
+              ...(fact.images?.length && { images: fact.images }),
             },
           }),
       }
