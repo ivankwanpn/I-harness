@@ -247,7 +247,10 @@ function verifyPortable(base) {
   const pkg = 'resources/app/package.json'
   for (const file of [desktop, node, cli, pkg]) assert(files.get(file)?.bytes, 'Missing runtime: ' + file)
   assert.equal(JSON.parse(readFileSync(path.join(base, pkg), 'utf8')).version, receipt.version)
-  if (receipt.version.split('-')[0] !== '0.2.0') {
+  // Only the candidate must ship the bundled computer-use worker. Historical
+  // pinned baselines (for example v0.2.1-neo-rc.1) predate that asset and are
+  // verified against their complete pinned receipts instead.
+  if (base === portable) {
     const worker = 'resources/app/src/worker.ps1'
     assert(files.get(worker)?.bytes, 'Missing bundled computer-use worker: ' + worker)
     const source = fingerprint(path.join(repo, 'packages/computer-use-windows/src/worker.ps1'))
