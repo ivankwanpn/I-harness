@@ -35,6 +35,30 @@ const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const fail = (code, message) => {
   throw localFailure(code, message)
 }
+async function disposeQuietly(client) {
+  try {
+    await client?.dispose?.()
+  } catch {
+    /* Preserve the primary error when cleanup also fails. */
+  }
+}
+// Transfer ownership to the background runner only when jobs.start actually
+// invokes it. Early aborts, duplicate-job returns, stage setup failures and
+// throws from jobs.start all leave ownership here and dispose the client.
+async function startOwnedJob(client, ownership, start, runner) {
+  try {
+    return await start(async (...args) => {
+      ownership.transferred = true
+      try {
+        return await runner(...args)
+      } finally {
+        await client?.dispose?.()
+      }
+    })
+  } finally {
+    if (!ownership.transferred) await disposeQuietly(client)
+  }
+}
 const cutOf = (t, id) => ({ sourceSessionId: t.sourceSessionId ?? id, inputId: t.inputId, end: t.end })
 const nonblank = (v) => typeof v === 'string' && v.trim().length > 0
 const only = (v, names) =>
@@ -399,30 +423,34 @@ export function createModelWork({
       id = ctx.sessionId
     const signal = defaults.approvalSignal ?? ctx.signal
     const client = await resolveModel(input.selection, defaults.maxOutputTokens, signal)
-    return withResource(await location(id).read(), async (log) => {
-      const birth = log.records()[0].digest
-      const evidence =
-        kind === 'review'
-          ? await reviewSource(log.header(), input, signal, defaults.maxRequestBytes)
-          : undefined
-      const summary =
-        kind === 'summary' ? summaryFor(id, birth, await turnsOf(log), input, client, operationId) : undefined
-      signal.throwIfAborted()
-      approvals.set(ctx, { birth, client, evidence, summary, requestDigest: hash(input) })
-      return {
-        kind,
-        model: client.binding.model,
-        fingerprint: client.binding.fingerprint,
-        profile: client.binding.profile,
-        protocol: client.protocol,
-        ...(evidence && { revision: evidence.revision, files: evidence.files.map((f) => f.source) }),
-        ...(summary && {
-          through: summary.source.through,
-          turnCount: summary.source.turnCount,
-          sourceDigest: summary.source.sha256,
-        }),
-      }
-    })
+    try {
+      return await withResource(await location(id).read(), async (log) => {
+        const birth = log.records()[0].digest
+        const evidence =
+          kind === 'review'
+            ? await reviewSource(log.header(), input, signal, defaults.maxRequestBytes)
+            : undefined
+        const summary =
+          kind === 'summary' ? summaryFor(id, birth, await turnsOf(log), input, client, operationId) : undefined
+        signal.throwIfAborted()
+        approvals.set(ctx, { birth, evidence, summary, requestDigest: hash(input) })
+        return {
+          kind,
+          model: client.binding.model,
+          fingerprint: client.binding.fingerprint,
+          profile: client.binding.profile,
+          protocol: client.protocol,
+          ...(evidence && { revision: evidence.revision, files: evidence.files.map((f) => f.source) }),
+          ...(summary && {
+            through: summary.source.through,
+            turnCount: summary.source.turnCount,
+            sourceDigest: summary.source.sha256,
+          }),
+        }
+      })
+    } finally {
+      await client.dispose?.()
+    }
   }
   async function context(id, before, signal) {
     const log = await location(id).read(true)
@@ -501,15 +529,25 @@ export function createModelWork({
       if (input.kind !== 'review' || input.revision)
         fail('MODEL_WORK_SESSION_MISSING', '請先選擇有原始資料的會話。')
       chosen = await resolveModel(input.selection, outputLimit, signal)
-      signal.throwIfAborted()
       try {
-        await withResource(await loc.writer(false), (log) => loc.check(log.header()))
-      } catch (cause) {
-        if (!(cause instanceof storage.CommitLogConflictError)) throw cause
+        signal.throwIfAborted()
+        try {
+          await withResource(await loc.writer(false), (log) => loc.check(log.header()))
+        } catch (cause) {
+          if (!(cause instanceof storage.CommitLogConflictError)) throw cause
+        }
+        reader = await loc.read()
+      } catch (error) {
+        await disposeQuietly(chosen)
+        chosen = undefined
+        throw error
       }
-      reader = await loc.read()
     }
-    return withResource(reader, async (log) => {
+    try {
+      return await withResource(reader, async (log) => {
+        let client
+        const ownership = { transferred: false }
+        try {
       const birth = log.records()[0].digest,
         header = log.header()
       if (team && (birth !== team.birth || scope !== team.scope)) throw teamChanged()
@@ -542,12 +580,15 @@ export function createModelWork({
         active.throwIfAborted()
       }
       if (coding) await confirmSource(signal)
-      const client =
+      client =
           automatic?.client ??
-          authorized?.client ??
           chosen ??
-          (await resolveModel(input.selection, outputLimit, signal)),
-        binding = client.binding,
+          (await resolveModel(input.selection, outputLimit, signal))
+      if (chosen) {
+        if (client !== chosen) await disposeQuietly(chosen)
+        chosen = undefined
+      }
+      const binding = client.binding,
         protocol = client.protocol
       if (team && !sameRoute(routeProof(client), team.route)) throw teamChanged()
       if (
@@ -631,8 +672,10 @@ export function createModelWork({
               files: files.map(({ source, content }) => ({ ...source, content })),
             }))
         const text = team ? JSON.stringify({ ...JSON.parse(body), handoff: JSON.parse(team.data) }) : body
-        return jobs.start(
-          origin,
+        return await startOwnedJob(
+          client,
+          ownership,
+          (runner) => jobs.start(origin, runner, signal),
           async (active, stage, events) => {
             await stage('running')
             const children = createDelegatedSessions({
@@ -729,7 +772,6 @@ export function createModelWork({
               active.removeEventListener('abort', stop)
             }
           },
-          signal,
         )
       }
       const prepared =
@@ -760,15 +802,22 @@ export function createModelWork({
         })
         active.throwIfAborted()
       }
-      return jobs.start(
-        {
+      return await startOwnedJob(
+        client,
+        ownership,
+        (runner) =>
+          jobs.start(
+            {
           ...base,
           revision: source.sha256,
           sourceKind: 'history',
           through: source.through,
           summaryKey: prepared.key,
           ...(input.maxSummaryBytes !== undefined && { maxSummaryBytes: input.maxSummaryBytes }),
-        },
+            },
+            runner,
+            signal,
+          ),
         async (active, stage, events) => {
           await stage('running')
           try {
@@ -802,9 +851,19 @@ export function createModelWork({
             }
           }
         },
-        signal,
       )
-    })
+        } catch (error) {
+          if (!ownership.transferred) await disposeQuietly(client)
+          throw error
+        }
+      })
+    } finally {
+      if (chosen) {
+        const pending = chosen
+        chosen = undefined
+        await disposeQuietly(pending)
+      }
+    }
   }
   async function select(id, version, key) {
     return withResource(await location(id).read(), async (log) => {
@@ -1194,8 +1253,14 @@ export function createModelWork({
         birth,
         revision,
         choices,
-        resolveRoute: async (selection, active) =>
-          routeProof(await resolveModel(selection, limits.maxOutputTokens, active)),
+        resolveRoute: async (selection, active) => {
+          const client = await resolveModel(selection, limits.maxOutputTokens, active)
+          try {
+            return routeProof(client)
+          } finally {
+            await client.dispose?.()
+          }
+        },
         async inspect(request, active) {
           const input = intent(request)
           if (input.purpose === 'coding' && (!revision || restricted))
@@ -1231,7 +1296,9 @@ export function createModelWork({
       if (!job) {
         await check()
         const client = await resolveModel(selection, limits.maxOutputTokens, signal)
-        const origin = {
+        const ownership = { transferred: false }
+        try {
+          const origin = {
           trigger: 'operator',
           kind: 'review',
           sessionId: id,
@@ -1244,24 +1311,29 @@ export function createModelWork({
           sources: [],
           binding: client.binding,
           protocol: client.protocol,
-        }
-        const invoke = modelCaller(client, {
+          }
+          const invoke = modelCaller(client, {
           ...origin,
           scope,
           maxRequestBytes: limits.maxRequestBytes,
           systemText: request.instructions,
-        })
-        job = await jobs.start(
-          origin,
-          async (active, stage, events) => {
-            await stage('running')
-            await check()
-            active.throwIfAborted()
-            const text = await invoke(events, active, request.messages[0].content)
-            return { status: 'completed', result: { status: 'completed', text, sources: [] } }
-          },
-          signal,
-        )
+          })
+          job = await startOwnedJob(
+            client,
+            ownership,
+            (runner) => jobs.start(origin, runner, signal),
+            async (active, stage, events) => {
+              await stage('running')
+              await check()
+              active.throwIfAborted()
+              const text = await invoke(events, active, request.messages[0].content)
+              return { status: 'completed', result: { status: 'completed', text, sources: [] } }
+            }
+          )
+        } catch (error) {
+          if (!ownership.transferred) await disposeQuietly(client)
+          throw error
+        }
       }
       const cancel = () => {
         if (job.owned) void jobs.cancel(id, job.id).catch(() => {})
@@ -1297,9 +1369,11 @@ export function createModelWork({
       if (!job) {
         await authorize('reserve')
         const client = await resolveModel(selection, maxOutputTokens, signal)
-        if (!fingerprint || client.binding.fingerprint !== fingerprint)
-          fail('GOAL_MODEL_CHANGED', '目標核對所用的模型路由已變更。')
-        const origin = {
+        const ownership = { transferred: false }
+        try {
+          if (!fingerprint || client.binding.fingerprint !== fingerprint)
+            fail('GOAL_MODEL_CHANGED', '目標核對所用的模型路由已變更。')
+          const origin = {
           trigger: 'goal-review',
           kind: 'review',
           sessionId: id,
@@ -1313,27 +1387,32 @@ export function createModelWork({
           sources: [],
           binding: client.binding,
           protocol: client.protocol,
-        }
-        const call = modelCaller(client, {
+          }
+          const call = modelCaller(client, {
           ...origin,
           scope,
           maxRequestBytes,
           systemText: goalReviewPrompt,
-        })
-        job = await jobs.start(
-          origin,
-          async (active, stage, events) => {
-            await stage('running')
-            await authorize('dispatch')
-            active.throwIfAborted()
-            const text = await call(events, active, JSON.stringify(packet))
-            const result = readGoalRoundReport(text.trim())
-            return result
-              ? { status: 'completed', result: { report: result } }
-              : { status: 'incomplete', code: 'GOAL_REVIEW_INVALID', result: { status: 'invalid' } }
-          },
-          signal,
-        )
+          })
+          job = await startOwnedJob(
+            client,
+            ownership,
+            (runner) => jobs.start(origin, runner, signal),
+            async (active, stage, events) => {
+              await stage('running')
+              await authorize('dispatch')
+              active.throwIfAborted()
+              const text = await call(events, active, JSON.stringify(packet))
+              const result = readGoalRoundReport(text.trim())
+              return result
+                ? { status: 'completed', result: { report: result } }
+                : { status: 'incomplete', code: 'GOAL_REVIEW_INVALID', result: { status: 'invalid' } }
+            }
+          )
+        } catch (error) {
+          if (!ownership.transferred) await disposeQuietly(client)
+          throw error
+        }
       }
       const cancel = () => {
         if (job.owned) void jobs.cancel(id, job.id).catch(() => {})
@@ -1362,9 +1441,11 @@ export function createModelWork({
       let job = await jobs.prior(id, birth, operationId, digest, 'review', 'approval-review')
       if (!job) {
         const client = await resolveModel(selection, 512, signal)
-        if (!fingerprint || client.binding.fingerprint !== fingerprint)
-          fail('REVIEW_ROUTE_CHANGED', '原代審模型路由已變更。')
-        const origin = {
+        const ownership = { transferred: false }
+        try {
+          if (!fingerprint || client.binding.fingerprint !== fingerprint)
+            fail('REVIEW_ROUTE_CHANGED', '原代審模型路由已變更。')
+          const origin = {
           trigger: 'approval-review',
           sessionId: id,
           birth,
@@ -1378,37 +1459,42 @@ export function createModelWork({
           parentCall,
           binding: client.binding,
           protocol: client.protocol,
-        }
-        const call = modelCaller(client, {
+          }
+          const call = modelCaller(client, {
           ...origin,
           scope,
           systemText: permissionPrompt,
-        })
-        job = await jobs.start(
-          origin,
-          async (active, stage, events) => {
-            await stage('running')
-            const text = await call(events, active, JSON.stringify(description))
-            let value
-            try {
-              value = JSON.parse(text.trim())
-            } catch {}
-            const valid =
-              value &&
-              ['allow', 'deny', 'ask'].includes(value.decision) &&
-              typeof value.reason === 'string' &&
-              value.reason.trim() &&
-              value.reason.length <= 1000
-            return {
-              status: 'completed',
-              result: {
-                decision: valid ? value.decision : 'ask',
-                reason: valid ? value.reason : '代審沒有傳回可核對的決定。',
-              },
+          })
+          job = await startOwnedJob(
+            client,
+            ownership,
+            (runner) => jobs.start(origin, runner, signal),
+            async (active, stage, events) => {
+              await stage('running')
+              const text = await call(events, active, JSON.stringify(description))
+              let value
+              try {
+                value = JSON.parse(text.trim())
+              } catch {}
+              const valid =
+                value &&
+                ['allow', 'deny', 'ask'].includes(value.decision) &&
+                typeof value.reason === 'string' &&
+                value.reason.trim() &&
+                value.reason.length <= 1000
+              return {
+                status: 'completed',
+                result: {
+                  decision: valid ? value.decision : 'ask',
+                  reason: valid ? value.reason : '代審沒有傳回可核對的決定。',
+                },
+              }
             }
-          },
-          signal,
-        )
+          )
+        } catch (error) {
+          if (!ownership.transferred) await disposeQuietly(client)
+          throw error
+        }
       }
       const stop = () => {
         if (job.owned) void jobs.cancel(id, job.id).catch(() => {})

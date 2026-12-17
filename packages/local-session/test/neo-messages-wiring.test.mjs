@@ -152,7 +152,7 @@ async function collect(stream) {
 }
 
 test('runtimeEntries and runtime.load reject retired llm-anthropic and llm-gemini even though the gateway fixture still stores them', async () => {
-  expect(runtimeEntries).toEqual(['llm-openai', 'llm-bedrock'])
+  expect(runtimeEntries).toEqual(['llm-openai'])
   expect(runtimeEntries).not.toContain('llm-anthropic')
   expect(runtimeEntries).not.toContain('llm-gemini')
   const requested = []
@@ -166,8 +166,10 @@ test('runtimeEntries and runtime.load reject retired llm-anthropic and llm-gemin
   await expect(injected('llm-anthropic')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   await expect(injected('llm-gemini')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
   expect(requested).toEqual([])
-  await expect(injected('llm-bedrock')).resolves.toEqual({ marker: 'llm-bedrock' })
-  expect(requested).toEqual(['llm-bedrock'])
+  await expect(injected('llm-bedrock')).rejects.toMatchObject({ code: 'RUNTIME_ENTRY_UNQUALIFIED' })
+  expect(requested).toEqual([])
+  await expect(injected('llm-openai')).resolves.toEqual({ marker: 'llm-openai' })
+  expect(requested).toEqual(['llm-openai'])
   if (process.env.IH_AUDIT_GATEWAY) {
     const gatewayLoad = await openRuntime(process.env.IH_AUDIT_GATEWAY)
     onTestFinished(() => gatewayLoad.close())

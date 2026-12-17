@@ -685,6 +685,9 @@ importers:
       '@ih-neo/model-anthropic':
         specifier: workspace:*
         version: link:../model-anthropic
+      '@ih-neo/model-bedrock':
+        specifier: workspace:*
+        version: link:../model-bedrock
       '@ih-neo/model-catalog':
         specifier: workspace:*
         version: link:../model-catalog

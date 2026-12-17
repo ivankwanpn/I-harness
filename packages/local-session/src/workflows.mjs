@@ -166,24 +166,28 @@ export function workflows({ location, root, storage, load, assertWorkspace }) {
           : (saved ?? receipt?.binding)
       if (recovering && !original) throw changed()
       const client = await clientFor(load, selection, original, log.header().preset?.model, signal)
-      signal.throwIfAborted()
-      if (!recovering) await append(planned, client.binding)
-      const input = state.latest
-      await assertWorkspace()
-      const data = {
-        input,
-        log,
-        location: loc,
-        client,
-        queued: recovering && receipt?.status === 'queued',
-        signal,
+      try {
+        signal.throwIfAborted()
+        if (!recovering) await append(planned, client.binding)
+        const input = state.latest
+        await assertWorkspace()
+        const data = {
+          input,
+          log,
+          location: loc,
+          client,
+          queued: recovering && receipt?.status === 'queued',
+          signal,
+        }
+        if (!dispatch) return settle(await executeStep(data))
+        // External hosts can supply their own execution, but cannot invent receipts.
+        await dispatch(data)
+        const actual = openTextEventHistory(log).inputs.find((i) => i.inputId === input.inputId)
+        if (!actual || actual.binding?.fingerprint !== client.binding.fingerprint) throw changed()
+        return settle(actual)
+      } finally {
+        await client.dispose?.()
       }
-      if (!dispatch) return settle(await executeStep(data))
-      // External hosts can supply their own execution, but cannot invent receipts.
-      await dispatch(data)
-      const actual = openTextEventHistory(log).inputs.find((i) => i.inputId === input.inputId)
-      if (!actual || actual.binding?.fingerprint !== client.binding.fingerprint) throw changed()
-      return settle(actual)
     })
   }
 }

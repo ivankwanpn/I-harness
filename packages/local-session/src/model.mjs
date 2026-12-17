@@ -7,6 +7,8 @@ import { systemFetch } from '@ih-neo/http-transport'
 import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
 import { createGeminiClient } from '@ih-neo/model-gemini'
+import { createBedrockClient } from '@ih-neo/model-bedrock'
+import { snapshotModelData } from '@ih-neo/model-runtime'
 import { protocolAdapters } from './runtime-modules.mjs'
 import { createProfileModelRuntime } from './model-runtime-host.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
@@ -15,11 +17,11 @@ const invalid = (code, message, cause) =>
   Object.assign(new Error(message, { cause }), { code, publicMessage: message })
 const hostedProfile = /^codex-sub-[0-9a-f]{16}$/
 
-// Production protocol table: Chat, Messages and Gemini are the Neo-owned
-// adapters with an explicit host transport; Responses and Bedrock stay on
-// their registered legacy runtime modules until they are ported. The retired
-// llm-openai-compatible, llm-anthropic and llm-gemini entries are neither
-// listed nor loadable for chat, messages or gemini.
+// Production protocol table: Chat, Messages, Gemini and Bedrock are the
+// Neo-owned adapters (Bedrock uses the real AWS SDK directly, never a host
+// fetch); only Responses remains on its registered legacy runtime module. The
+// retired llm-openai-compatible, llm-anthropic, llm-gemini and llm-bedrock
+// entries are neither listed nor loadable.
 const legacyProtocols = Object.freeze(
   Object.fromEntries(
     Object.entries(protocolAdapters).map(([key, adapter]) => [
@@ -45,7 +47,11 @@ const productionProtocols = Object.freeze({
     protocol: 'gemini',
     factory: createGeminiClient,
   }),
-  bedrock: legacyProtocols.bedrock,
+  bedrock: Object.freeze({
+    kind: 'neo',
+    protocol: 'bedrock',
+    factory: createBedrockClient,
+  }),
 })
 
 function controls(protocol) {
@@ -251,6 +257,7 @@ export async function selectModel(
     directCacheMode,
     fingerprint,
     imageInput = false
+  let buildFreshClient
   if (profile !== undefined) {
     if (typeof profile !== 'string' || !profile.trim())
       throw invalid('INVALID_PROFILE', 'Select a named IH provider profile.')
@@ -317,6 +324,46 @@ export async function selectModel(
       fingerprint = await subscriptionFingerprint(runtime, before, bound, contextLimits)
       if (!fingerprint) throw invalid('SUBSCRIPTION_CHANGED', '訂閱帳號或可用模型已變更，請重新整理。')
     }
+    buildFreshClient = async () => {
+      const freshState = await runtime.resolveModel({
+        sessionSelection: {
+          provider: profile,
+          model,
+          ...(reasoningEffort !== undefined && { reasoningEffort }),
+        },
+      })
+      if (freshState.status !== 'ready')
+        throw invalid('PROFILE_MODEL_UNAVAILABLE', 'The requested IH profile and model could not be resolved.', freshState)
+      const fresh = freshState.binding
+      const boundMeta = bound.contextMetadata
+      const freshMeta = fresh.contextMetadata
+      const completeVerified =
+        boundMeta?.identityCoverage === 'complete' &&
+        typeof boundMeta.bindingConfigFingerprint === 'string' &&
+        /^[0-9a-f]{64}$/.test(boundMeta.bindingConfigFingerprint) &&
+        freshMeta?.identityCoverage === 'complete' &&
+        freshMeta.bindingConfigFingerprint === boundMeta.bindingConfigFingerprint
+      // A partial/undefined metadata fingerprint must not let a changed
+      // Bedrock region/profile/runtimeOptions/executionIdentity silently pass.
+      // Require the destination-critical route identity captured by the
+      // runtime, and require complete metadata fingerprints to agree when present.
+      const routeVerified =
+        typeof bound.routeIdentity === 'string' &&
+        bound.routeIdentity.length > 0 &&
+        fresh.routeIdentity === bound.routeIdentity
+      const sameBinding =
+        fresh.providerId === bound.providerId &&
+        fresh.modelId === bound.modelId &&
+        fresh.protocol === bound.protocol &&
+        fresh.reasoningEffort === bound.reasoningEffort &&
+        routeVerified &&
+        (boundMeta?.identityCoverage !== 'complete' || completeVerified)
+      if (!sameBinding) {
+        await fresh.client.dispose?.()
+        throw invalid('MODEL_BINDING_CHANGED', 'The configured route differs from the selected model binding.')
+      }
+      return fresh.client
+    }
   } else {
     const conf = configuration(model)
     const adapter = productionProtocols[conf.protocol]
@@ -327,10 +374,14 @@ export async function selectModel(
     effort = reasoningEffort
     fingerprint = conf.fingerprint
     if (adapter.kind === 'neo') {
-      client = directClient(adapter.factory, {
-        protocol: conf.protocol,
-        config: { ...conf.config, fetch: systemFetch },
-      })
+      const directConfig =
+        adapter.protocol === 'bedrock'
+          ? { ...conf.config }
+          : { ...conf.config, fetch: systemFetch }
+      const buildDirect = () =>
+        directClient(adapter.factory, { protocol: conf.protocol, config: { ...directConfig } })
+      client = buildDirect()
+      buildFreshClient = async () => buildDirect()
     } else {
       const { entry, factory } = adapter
       client = directClient((await load(entry))[factory], conf)
@@ -360,15 +411,16 @@ export async function selectModel(
         throw error
       yield { type: 'error', error }
     })()
-  return {
-    binding: Object.freeze({
-      version: reasoningEffort === undefined ? 1 : 2,
-      ...(reasoningEffort !== undefined && { reasoningEffort }),
-      profile: profile ?? null,
-      model,
-      fingerprint,
-      ...(maxOutputTokens !== undefined && { maxOutputTokens }),
-    }),
+  const bindingInfo = Object.freeze({
+    version: reasoningEffort === undefined ? 1 : 2,
+    ...(reasoningEffort !== undefined && { reasoningEffort }),
+    profile: profile ?? null,
+    model,
+    fingerprint,
+    ...(maxOutputTokens !== undefined && { maxOutputTokens }),
+  })
+  const baseResult = {
+    binding: bindingInfo,
     contextLimits,
     effectiveGeneration: Object.freeze({
       ...(effort !== undefined && { reasoningEffort: effort }),
@@ -379,21 +431,243 @@ export async function selectModel(
     ...(billingKind && { billingKind }),
     protocol,
     imageInput,
-    stream: (request) => {
-      try {
-        validate(request)
-      } catch (error) {
-        return rejectedStream(error, request)
-      }
-      return client.stream(options(request))
-    },
-    ...(typeof client.prepare === 'function' && {
-      async prepare(request) {
-        validate(request)
-        return client.prepare(options(request))
+  }
+  if (typeof client.dispose !== 'function') {
+    return {
+      ...baseResult,
+      stream: (request) => {
+        try {
+          validate(request)
+        } catch (error) {
+          return rejectedStream(error, request)
+        }
+        return client.stream(options(request))
       },
+      ...(typeof client.prepare === 'function' && {
+        async prepare(request) {
+          validate(request)
+          return client.prepare(options(request))
+        },
+      }),
+    }
+  }
+
+  // Host-owned resource lifecycle for selectable clients (currently the real
+  // AWS SDK Bedrock adapter). The initial client is reserved for the first
+  // operation; every stream/finalized prepared operation disposes its owner
+  // exactly once, and later operations transparently build a fresh owner from
+  // the same captured route rather than touching a disposed SDK.
+  let closed = false
+  let closing
+  const liveOwners = new Set([client])
+  const unusedReservations = new Set()
+  const activeOperations = new Set()
+  let idleOwner = client
+  const disposedError = () =>
+    invalid('MODEL_CLIENT_DISPOSED', 'The selected model client has been disposed.')
+  function beginOperation() {
+    let resolve
+    const gate = { done: new Promise((done) => { resolve = done }), resolve: undefined }
+    gate.resolve = resolve
+    activeOperations.add(gate)
+    return () => {
+      activeOperations.delete(gate)
+      gate.resolve()
+    }
+  }
+  async function acquireOwner() {
+    if (closed) throw disposedError()
+    if (idleOwner) {
+      const owner = idleOwner
+      idleOwner = null
+      return owner
+    }
+    // A prepared request that was inspected but never streamed no longer owns
+    // a live SDK once the next operation begins. Its old handle can still be
+    // streamed later by transparently re-preparing on a fresh owner.
+    if (unusedReservations.size) {
+      const stale = [...unusedReservations]
+      unusedReservations.clear()
+      for (const reservation of stale) {
+        const owner = reservation.owner
+        reservation.owner = null
+        reservation.basePrepared = null
+        if (owner) await releaseOwner(owner)
+      }
+    }
+    const owner = await buildFreshClient()
+    if (closed) {
+      await owner.dispose?.()
+      throw disposedError()
+    }
+    liveOwners.add(owner)
+    return owner
+  }
+  async function releaseOwner(owner) {
+    liveOwners.delete(owner)
+    await owner.dispose?.()
+  }
+  function applyCap(prepared, capOverride) {
+    if (!capOverride || typeof prepared.withOutputCap !== 'function') return prepared
+    return prepared.withOutputCap(capOverride.value)
+  }
+  function wrapOwnedPrepared(prepared, capturedRequest, capOverride, reservation) {
+    const api = {
+      async *stream(control) {
+        if (closed) throw disposedError()
+        let activeOwner, activePrepared, endOperation
+        if (reservation.owner) {
+          unusedReservations.delete(reservation)
+          activeOwner = reservation.owner
+          reservation.owner = null
+          const base = reservation.basePrepared
+          reservation.basePrepared = null
+          activePrepared = applyCap(base, capOverride)
+          endOperation = beginOperation()
+        } else {
+          activeOwner = await acquireOwner()
+          if (closed) {
+            await releaseOwner(activeOwner).catch(() => {})
+            throw disposedError()
+          }
+          endOperation = beginOperation()
+          try {
+            activeOwner.validateBeforeSnapshot?.(capturedRequest)
+            const base = await activeOwner.prepare(capturedRequest)
+            if (closed) throw disposedError()
+            activePrepared = applyCap(base, capOverride)
+          } catch (error) {
+            await releaseOwner(activeOwner).catch(() => {})
+            endOperation()
+            throw error
+          }
+        }
+        try {
+          yield* activePrepared.stream(control)
+        } finally {
+          try {
+            await releaseOwner(activeOwner)
+          } finally {
+            endOperation()
+          }
+        }
+      },
+      withOutputCap(nextCap) {
+        const derived =
+          typeof prepared.withOutputCap === 'function'
+            ? prepared.withOutputCap(nextCap)
+            : prepared
+        return wrapOwnedPrepared(derived, capturedRequest, { value: nextCap }, reservation)
+      },
+    }
+    const wrapped = Object.create(Object.getPrototypeOf(prepared))
+    for (const key of Reflect.ownKeys(prepared)) {
+      if (key === 'stream' || key === 'withOutputCap') continue
+      const descriptor = Object.getOwnPropertyDescriptor(prepared, key)
+      if (descriptor) Object.defineProperty(wrapped, key, descriptor)
+    }
+    Object.defineProperty(wrapped, 'stream', {
+      value: api.stream,
+      enumerable: true,
+      configurable: false,
+      writable: false,
+    })
+    if (typeof prepared.withOutputCap === 'function')
+      Object.defineProperty(wrapped, 'withOutputCap', {
+        value: api.withOutputCap,
+        enumerable: true,
+        configurable: false,
+        writable: false,
+      })
+    return wrapped
+  }
+  async function createOwnedPrepared(request) {
+    if (!buildFreshClient) throw disposedError()
+    if (closed) throw disposedError()
+    const owner = await acquireOwner()
+    if (closed) {
+      await releaseOwner(owner).catch(() => {})
+      throw disposedError()
+    }
+    const endOperation = beginOperation()
+    let captured
+    try {
+      owner.validateBeforeSnapshot?.(request)
+      captured = snapshotModelData(options(request))
+      const prepared = await owner.prepare(captured)
+      if (closed) throw disposedError()
+      const reservation = {
+        owner,
+        basePrepared: prepared,
+      }
+      unusedReservations.add(reservation)
+      return wrapOwnedPrepared(prepared, captured, undefined, reservation)
+    } catch (error) {
+      await releaseOwner(owner).catch(() => {})
+      throw error
+    } finally {
+      endOperation()
+    }
+  }
+  async function* streamOwned(request) {
+    if (closed) throw disposedError()
+    const owner = await acquireOwner()
+    if (closed) {
+      await releaseOwner(owner).catch(() => {})
+      throw disposedError()
+    }
+    const endOperation = beginOperation()
+    try {
+      try {
+        owner.validateBeforeSnapshot?.(request)
+      } catch (error) {
+        if (request?.signal?.aborted || !(error instanceof Error) || !error.legacyErrorEvent)
+          throw error
+        yield { type: 'error', error }
+        return
+      }
+      yield* owner.stream(options(request))
+    } finally {
+      try {
+        await releaseOwner(owner)
+      } finally {
+        endOperation()
+      }
+    }
+  }
+  async function disposeSelected() {
+    if (closing) return closing
+    closed = true
+    idleOwner = null
+    closing = (async () => {
+      while (activeOperations.size) {
+        await Promise.allSettled([...activeOperations].map((operation) => operation.done))
+      }
+      const owners = [...liveOwners]
+      const results = await Promise.allSettled(
+        owners.map((owner) => Promise.resolve().then(() => owner.dispose?.())),
+      )
+      const failures = results.filter((result) => result.status === 'rejected').map((result) => result.reason)
+      if (failures.length === 1) throw failures[0]
+      if (failures.length > 1) throw new AggregateError(failures, 'Selected model cleanup failed')
+    })()
+    closing.catch(() => {})
+    return closing
+  }
+  const selected = {
+    ...baseResult,
+    stream: (request) => streamOwned(request),
+    ...(typeof client.prepare === 'function' && {
+      prepare: (request) => createOwnedPrepared(request),
     }),
   }
+  Object.defineProperty(selected, 'dispose', {
+    value: disposeSelected,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  })
+  return selected
 }
 
 export async function restoreInputModel(load, binding, signal) {
@@ -409,11 +683,16 @@ export async function restoreInputModel(load, binding, signal) {
     maxOutputTokens: binding.maxOutputTokens,
     reasoningEffort: binding.reasoningEffort,
   })
-  signal.throwIfAborted()
-  if (client.binding.fingerprint !== binding.fingerprint)
-    throw invalid(
-      'MODEL_BINDING_CHANGED',
-      'The configured route differs from the route saved with this input.',
-    )
-  return client
+  try {
+    signal.throwIfAborted()
+    if (client.binding.fingerprint !== binding.fingerprint)
+      throw invalid(
+        'MODEL_BINDING_CHANGED',
+        'The configured route differs from the route saved with this input.',
+      )
+    return client
+  } catch (error) {
+    await client.dispose?.().catch(() => {})
+    throw error
+  }
 }

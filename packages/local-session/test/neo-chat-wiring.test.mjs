@@ -71,9 +71,10 @@ async function collect(prepared) {
 }
 
 test('runtimeEntries and runtime.load reject retired Chat, Messages and Gemini adapters even though the gateway fixture still stores them', async () => {
-  expect(runtimeEntries).toEqual(['llm-openai', 'llm-bedrock'])
+  expect(runtimeEntries).toEqual(['llm-openai'])
   expect(runtimeEntries).not.toContain('llm-openai-compatible')
   expect(runtimeEntries).not.toContain('llm-anthropic')
+  expect(runtimeEntries).not.toContain('llm-bedrock')
   expect(runtimeEntries).not.toContain('llm-gemini')
 
   const requested = []

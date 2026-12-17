@@ -26,6 +26,7 @@
     "@ih-neo/agent-team": "workspace:*",
     "@aws-sdk/client-bedrock": "3.1123.0",
     "@ih-neo/model-anthropic": "workspace:*",
+    "@ih-neo/model-bedrock": "workspace:*",
     "@ih-neo/model-gemini": "workspace:*",
     "@ih-neo/model-catalog": "workspace:*",
     "@ih-neo/model-openai-compatible": "workspace:*",

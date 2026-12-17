@@ -816,6 +816,14 @@ export async function localWorkspace(directory, options = {}) {
         signal,
       } = {},
     ) {
+      const selectedModels = new Set()
+      if (typeof client?.dispose === 'function') selectedModels.add(client)
+      const disposeSelectedModels = async () => {
+        const models = [...selectedModels]
+        selectedModels.clear()
+        await Promise.allSettled(models.map((model) => model.dispose?.()))
+      }
+      try {
       await assertWorkspace()
       check(log.header())
       await comparisons.prime()
@@ -1042,6 +1050,7 @@ export async function localWorkspace(directory, options = {}) {
         disabled: cacheDisabled,
       })
       const adapter = (selected) => {
+        if (typeof selected?.dispose === 'function') selectedModels.add(selected)
         const inputDetails = turnInputDetails(onPresentation, selected.binding)
         const meterRoute = { ...selected.binding, protocol: selected.protocol }
         const model =
@@ -1289,6 +1298,7 @@ export async function localWorkspace(directory, options = {}) {
       } catch (cause) {
         hooks?.dispose()
         await argumentHistory.close()
+        await disposeSelectedModels()
         return withResource(ledger, () =>
           withResource(packages, () => {
             throw cause
@@ -1334,6 +1344,13 @@ export async function localWorkspace(directory, options = {}) {
         video,
         interactive = false,
       ) {
+        const originalSelected = selected
+        const externalSelected =
+          selected !== client && typeof originalSelected?.dispose === 'function'
+            ? originalSelected
+            : undefined
+        let adoptedExternal = externalSelected === undefined
+        try {
         if (isGoalInput(id)) {
           const owner = goalRuns.local(sessionId, goalBirth)
           if (
@@ -1383,17 +1400,35 @@ export async function localWorkspace(directory, options = {}) {
         if (checked?.length) await imageStore.publish(log, checked)
         if (interactive && !goalTicket && !video && !session.input(id))
           delegation?.admit(id, selected.binding, onTeamIssue)
-        return session.submit(id, text, {
-          allowLiveTools,
-          approval,
-          ...(refs?.length && { images: refs }),
-          ...(selected.binding && {
-            selected: {
-              binding: selected.binding,
-              model: selected === client ? fallback : adapter(selected),
-            },
-          }),
-        })
+        const selectedModel = selected === client ? fallback : adapter(selected)
+        if (externalSelected) {
+          selectedModels.add(externalSelected)
+          adoptedExternal = true
+        }
+        try {
+          return await session.submit(id, text, {
+            allowLiveTools,
+            approval,
+            ...(refs?.length && { images: refs }),
+            ...(selected.binding && {
+              selected: {
+                binding: selected.binding,
+                model: selectedModel,
+              },
+            }),
+          })
+        } catch (error) {
+          if (externalSelected) {
+            selectedModels.delete(externalSelected)
+            await externalSelected.dispose?.().catch(() => {})
+            adoptedExternal = true
+          }
+          throw error
+        }
+        } catch (error) {
+          if (!adoptedExternal && externalSelected) await externalSelected.dispose?.().catch(() => {})
+          throw error
+        }
       }
       let closing
       const close = () =>
@@ -1410,6 +1445,8 @@ export async function localWorkspace(directory, options = {}) {
           } catch (cause) {
             closing = undefined
             throw cause
+          } finally {
+            await disposeSelectedModels()
           }
         })())
       return {
@@ -1423,6 +1460,10 @@ export async function localWorkspace(directory, options = {}) {
         webFetchBilling: web.fetchBilling,
         ...(hooks && { hooks: { pending: hooks.pending } }),
         close,
+      }
+      } catch (error) {
+        await disposeSelectedModels()
+        throw error
       }
     }
     async function pricedUsage(log) {

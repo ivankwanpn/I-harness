@@ -635,6 +635,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       const receipt = recheck(log)
       if (receipt) {
         await log.close()
+        await client?.dispose?.().catch(() => {})
         return { receipt }
       }
       const actorBirth = log.records()[0].digest
@@ -825,13 +826,17 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       actors.set(id, actor)
       return { actor }
     } catch (cause) {
-      return withResource(log, async () => {
-        if (execution)
-          await withResource(execution, () => {
-            throw cause
-          })
-        throw cause
-      })
+      try {
+        return await withResource(log, async () => {
+          if (execution)
+            await withResource(execution, () => {
+              throw cause
+            })
+          throw cause
+        })
+      } finally {
+        await client?.dispose?.().catch(() => {})
+      }
     }
   }
 
@@ -879,14 +884,20 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       }))
       if (seen.input.status !== 'queued') return summary(seen.input)
       const client = await selectedClient(choiceOf(seen.input.binding), Boolean(seen.input.images?.length))
-      checkView()
-      const location = ws.location(id, { verifyNode: seen.proposal ? config.verifyNode : undefined })
-      const attached = await openActor(id, location, true, client, (log) => {
-        const input = ready(log)
-        return input.status === 'queued' ? undefined : input
-      })
-      // Opening the execution wakes its original queue. A recovered input keeps its cold-admission grants.
-      return summary(attached.receipt ?? attached.actor.session.input(expectedId))
+      let handed = false
+      try {
+        checkView()
+        const location = ws.location(id, { verifyNode: seen.proposal ? config.verifyNode : undefined })
+        const attached = await openActor(id, location, true, client, (log) => {
+          const input = ready(log)
+          return input.status === 'queued' ? undefined : input
+        })
+        handed = true
+        // Opening the execution wakes its original queue. A recovered input keeps its cold-admission grants.
+        return summary(attached.receipt ?? attached.actor.session.input(expectedId))
+      } finally {
+        if (!handed) await client.dispose?.().catch(() => {})
+      }
     })
   }
 
@@ -1092,6 +1103,8 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         selection ?? choiceOf(previous?.input?.binding),
         Boolean(refs?.length),
       )
+      let handed = false
+      try {
       if (scheduled && client.binding?.fingerprint !== scheduled.fingerprint)
         reject('SCHEDULE_MODEL_CHANGED', '原排程模型連線已變更。')
       let checked
@@ -1129,6 +1142,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         })
         if (attached.receipt) return summary(attached.receipt)
         actor = attached.actor
+        handed = true
       }
       try {
         if (videoId !== undefined && actor.session.snapshot().inputs.some(unfinished))
@@ -1151,6 +1165,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         }
         if (approval === 'delegate') reviewer.admit(id, inputId, actor.log.records()[0].digest)
         goalTicket?.check()
+        handed = true
         const input = await actor.submit(
           inputId,
           text,
@@ -1173,6 +1188,9 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         )
           await release(id, actor)
         throw cause
+      }
+      } finally {
+        if (!handed) await client.dispose?.().catch(() => {})
       }
     })
   }
@@ -1832,12 +1850,16 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       if (p.input?.kind === 'coding-request') {
         if (!p.selection?.model) reject('MODEL_NOT_CONFIGURED', '請明確選擇排程使用的模型。')
         const client = await selectedClient(p.selection, false)
-        if (!client.binding?.fingerprint)
-          reject('SCHEDULE_MODEL_UNVERIFIABLE', '這條模型路由無法在下次啟動時核對。')
-        Object.assign(anchor, {
-          fingerprint: client.binding.fingerprint,
-          selection: choiceOf(client.binding),
-        })
+        try {
+          if (!client.binding?.fingerprint)
+            reject('SCHEDULE_MODEL_UNVERIFIABLE', '這條模型路由無法在下次啟動時核對。')
+          Object.assign(anchor, {
+            fingerprint: client.binding.fingerprint,
+            selection: choiceOf(client.binding),
+          })
+        } finally {
+          await client.dispose?.().catch(() => {})
+        }
       }
       const saved = await ws.automations.create(
         { id: p.id, scope: { sessionId: id }, timing: p.timing, input: p.input },
@@ -3231,9 +3253,13 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       if (mode === 'proposal' && !writesAllowed(id))
         reject('PROPOSAL_PERMISSION_REQUIRED', '請先授權此會話的提案編輯。')
       const client = await selectedClient(choice, false)
-      return {
-        ...client.binding,
-        reviewPolicy: approval === 'delegate' ? (await ws.reviewerSettings.read()).revision : null,
+      try {
+        return {
+          ...client.binding,
+          reviewPolicy: approval === 'delegate' ? (await ws.reviewerSettings.read()).revision : null,
+        }
+      } finally {
+        await client.dispose?.().catch(() => {})
       }
     },
     async submit(id, round, anchor, ticket) {
@@ -3265,21 +3291,27 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
         ticket.check()
         if (actors.has(id)) return
         const client = await selectedClient(anchor.selection, false)
-        if (client.binding?.fingerprint !== anchor.fingerprint)
-          reject('GOAL_MODEL_CHANGED', '佇列中的目標模型路由已變更。')
-        const loc = ws.location(id, {
-          propose: anchor.mode === 'proposal',
-          verifyNode: anchor.mode === 'proposal' ? config.verifyNode : undefined,
-        })
-        await openActor(id, loc, true, client, (log) => {
-          ticket.check()
-          if (log.records()[0].digest !== anchor.birth) reject('GOAL_SOURCE_CHANGED', '原會話已變更。')
-          const inputs = openTextEventHistory(log).inputs,
-            own = inputs.find((i) => i.inputId === round.inputId)
-          checkInputSelection(own, round.text, anchor.selection, undefined, anchor.approval)
-          if (!own || own.status !== 'queued' || inputs.some((i) => i !== own && unfinished(i)))
-            reject('GOAL_USER_INPUT_FIRST', '請先處理原有的訊息。')
-        })
+        let handed = false
+        try {
+          if (client.binding?.fingerprint !== anchor.fingerprint)
+            reject('GOAL_MODEL_CHANGED', '佇列中的目標模型路由已變更。')
+          const loc = ws.location(id, {
+            propose: anchor.mode === 'proposal',
+            verifyNode: anchor.mode === 'proposal' ? config.verifyNode : undefined,
+          })
+          await openActor(id, loc, true, client, (log) => {
+            ticket.check()
+            if (log.records()[0].digest !== anchor.birth) reject('GOAL_SOURCE_CHANGED', '原會話已變更。')
+            const inputs = openTextEventHistory(log).inputs,
+              own = inputs.find((i) => i.inputId === round.inputId)
+            checkInputSelection(own, round.text, anchor.selection, undefined, anchor.approval)
+            if (!own || own.status !== 'queued' || inputs.some((i) => i !== own && unfinished(i)))
+              reject('GOAL_USER_INPUT_FIRST', '請先處理原有的訊息。')
+          })
+          handed = true
+        } finally {
+          if (!handed) await client.dispose?.().catch(() => {})
+        }
       })
     },
     async cancelOwned(id, inputId) {

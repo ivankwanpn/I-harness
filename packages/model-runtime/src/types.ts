@@ -127,6 +127,8 @@ export interface PreparedModelRequest {
 
 export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
+  /** Release adapter-owned resources (for example a real SDK client). Idempotent. */
+  dispose?(): Promise<void> | void
   stream(request: ModelRequest): AsyncIterable<ModelStreamEvent>
   prepare?(request: ModelRequest): Promise<PreparedModelRequest>
   /** Pure adapter ingress check run against the caller's original request before any snapshot. */
@@ -183,6 +185,14 @@ export interface ProviderModelContext {
 export interface ProviderProfile {
   executionIdentity?: LiveExecutionIdentity
   name: string
+  /** Bedrock-family route settings mapped structurally by the host bridge. */
+  region?: string
+  profile?: string
+  runtimeOptions?: {
+    credentials?: unknown
+    endpoint?: unknown
+    requestHandler?: unknown
+  }
   catalog?: string
   displayName: string
   protocol: ProviderProtocol
@@ -310,6 +320,8 @@ export interface SessionModelBinding {
   contextWindow?: number
   maxOutputTokens?: number
   imageInput?: true
+  /** Hash of destination-critical route settings used to guard facade reacquisition. */
+  readonly routeIdentity?: string
 }
 
 export type ModelResolutionState =

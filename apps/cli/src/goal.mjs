@@ -42,11 +42,13 @@ function cliHost(ws, options, notify) {
       model: anchor.selection.model,
       reasoningEffort: anchor.selection.reasoningEffort,
     })
-    if (!anchor.fingerprint || anchor.fingerprint !== client.binding.fingerprint)
-      throw localFailure('GOAL_MODEL_CHANGED', 'The selected route has changed.')
-    const log = await loc.writer(true)
-    let ex
+    let adopted = false
     try {
+      if (!anchor.fingerprint || anchor.fingerprint !== client.binding.fingerprint)
+        throw localFailure('GOAL_MODEL_CHANGED', 'The selected route has changed.')
+      const log = await loc.writer(true)
+      let ex
+      try {
       if (log.records()[0].digest !== anchor.birth)
         throw localFailure('GOAL_SOURCE_CHANGED', 'The original session was replaced.')
       const inputs = openTextEventHistory(log).inputs,
@@ -108,16 +110,25 @@ function cliHost(ws, options, notify) {
             await log.close()
           }
         })
-        .finally(() => {
-          if (actors.get(id) === actor) actors.delete(id)
-          driver.wake(id)
+        .finally(async () => {
+          try {
+            await client.dispose?.().catch(() => {})
+          } finally {
+            if (actors.get(id) === actor) actors.delete(id)
+            driver.wake(id)
+          }
         })
       void actor.done.catch(() => {})
+      adopted = true
       return { inputId: r.inputId }
-    } catch (e) {
-      if (ex) await ex.close().catch(() => {})
-      await log.close().catch(() => {})
-      throw e
+      } catch (e) {
+        if (ex) await ex.close().catch(() => {})
+        await log.close().catch(() => {})
+        throw e
+      }
+    } catch (error) {
+      if (!adopted) await client.dispose?.().catch(() => {})
+      throw error
     }
   }
   driver = createGoalRunner(ws, {
@@ -128,13 +139,16 @@ function cliHost(ws, options, notify) {
         (mode === 'proposal' && !options.propose)
       )
         invalid()
-      return (
-        await selectModel(ws.load, {
-          profile: c.profile ?? undefined,
-          model: c.model,
-          reasoningEffort: c.reasoningEffort,
-        })
-      ).binding
+      const client = await selectModel(ws.load, {
+        profile: c.profile ?? undefined,
+        model: c.model,
+        reasoningEffort: c.reasoningEffort,
+      })
+      try {
+        return client.binding
+      } finally {
+        await client.dispose?.()
+      }
     },
     submit: open,
     recoverQueued: (id, r, a, t) => open(id, r, a, t, true),

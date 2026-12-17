@@ -139,6 +139,16 @@ function generationError(code: string): Error {
   return Object.assign(new Error(code), { code })
 }
 
+function throwIfAborted(signal: AbortSignal | undefined): void {
+  if (!signal?.aborted) return
+  if (signal.reason instanceof DOMException && signal.reason.name === "AbortError")
+    throw signal.reason
+  throw Object.assign(new Error("Model request aborted"), {
+    name: "AbortError",
+    code: "ABORTED",
+  })
+}
+
 function validateOutputCap(cap: number | undefined, minimum = 1): void {
   if (
     !Number.isSafeInteger(minimum) ||
@@ -314,7 +324,7 @@ async function prepareModelRequestCompat(
   client: ModelClient,
   request: ModelRequest,
 ): Promise<PreparedModelRequest> {
-  request.signal?.throwIfAborted()
+  throwIfAborted(request.signal)
   if (typeof client.prepare === "function") return await client.prepare(request)
   return createFallbackPrepared(client, request)
 }
@@ -324,6 +334,44 @@ export interface BindingClientOptions {
   initialLimit: number
   readWait: () => Promise<ModelWaitSettings>
   readLimit: () => Promise<number>
+}
+
+interface OwnedState {
+  client: ModelClient
+  active: number
+  retired: boolean
+  disposing: boolean
+  disposed: boolean
+  disposal?: Promise<void>
+  waiters: { resolve: () => void; reject: (error: unknown) => void }[]
+}
+
+function disposedBindingError(): Error {
+  return Object.assign(new Error("Model binding client is disposed"), {
+    code: "MODEL_CLIENT_DISPOSED",
+  })
+}
+
+function disposeOwnedState(state: OwnedState): Promise<void> {
+  if (state.disposal) return state.disposal
+  state.disposing = true
+  const run = Promise.resolve()
+    .then(() => state.client.dispose?.())
+    .then(
+      () => undefined,
+      (error) => {
+        throw error
+      },
+    )
+    .finally(() => {
+      state.disposing = false
+      state.disposed = true
+    })
+  // Background retirement can finish without a waiter; keep rejection handling
+  // attached while preserving the rejecting promise for explicit dispose().
+  run.catch(() => {})
+  state.disposal = run
+  return run
 }
 
 /** One binding owns its active client and policies. Reads stay live per stream. */
@@ -342,18 +390,167 @@ export async function createBindingClient(
   }
   let activeWait: ModelWaitSettings = { ...initialWait }
   let activeClient = buildClient(profile, modelId)
+  const ownsResources = typeof activeClient.dispose === "function"
+  let closed = false
+  let ending: Promise<void> | undefined
+  const states: OwnedState[] = []
+  function stateFor(client: ModelClient): OwnedState {
+    const state: OwnedState = {
+      client,
+      active: 0,
+      retired: false,
+      disposing: false,
+      disposed: false,
+      waiters: [],
+    }
+    if (ownsResources) states.push(state)
+    return state
+  }
+  let activeState = stateFor(activeClient)
+  function retireState(state: OwnedState): Promise<void> {
+    state.retired = true
+    if (state.active === 0) return disposeOwnedState(state)
+    return new Promise<void>((resolve, reject) => {
+      state.waiters.push({ resolve, reject })
+    })
+  }
+  async function releaseState(state: OwnedState): Promise<void> {
+    state.active--
+    if (!state.retired || state.active !== 0) return
+    try {
+      await disposeOwnedState(state)
+      const waiters = state.waiters.splice(0)
+      for (const waiter of waiters) waiter.resolve()
+    } catch (error) {
+      const waiters = state.waiters.splice(0)
+      for (const waiter of waiters) waiter.reject(error)
+      throw error
+    }
+  }
+  function wrapOwnedPrepared(
+    prepared: PreparedModelRequest,
+    state: OwnedState,
+    captured: ModelRequest,
+    cap: number | undefined,
+    capSpecified: boolean,
+  ): PreparedModelRequest {
+    const usable = (candidate: OwnedState): boolean =>
+      !closed &&
+      !candidate.retired &&
+      !candidate.disposing &&
+      !candidate.disposed &&
+      candidate.disposal === undefined
+    const api = {
+      async *stream(control?: PreparedStreamControl): AsyncIterable<ModelStreamEvent> {
+        if (closed) throw disposedBindingError()
+        let chosenState: OwnedState
+        let chosenPrepared: PreparedModelRequest
+        if (usable(state)) {
+          // No await between this check and the reservation: a rebuild or
+          // binding disposal cannot interleave and destroy the client.
+          state.active++
+          chosenState = state
+          chosenPrepared = prepared
+        } else {
+          for (;;) {
+            if (closed) throw disposedBindingError()
+            const next = activeState
+            if (next.retired || next.disposing || next.disposed || next.disposal) {
+              if (closed) throw disposedBindingError()
+              throw disposedBindingError()
+            }
+            // Hold a reservation before awaiting prepare so a concurrent
+            // rebuild/dispose waits for this preparation instead of destroying
+            // the client underneath it.
+            next.active++
+            let nextPrepared: PreparedModelRequest
+            try {
+              throwIfAborted(captured.signal)
+              nextPrepared = await prepareModelRequestCompat(
+                next.client,
+                snapshotModelData(captured),
+              )
+              if (capSpecified && typeof nextPrepared.withOutputCap === "function")
+                nextPrepared = nextPrepared.withOutputCap(cap)
+            } catch (error) {
+              await releaseState(next).catch(() => {})
+              if (closed) throw disposedBindingError()
+              throw error
+            }
+            if (closed) {
+              await releaseState(next).catch(() => {})
+              throw disposedBindingError()
+            }
+            if (
+              next !== activeState ||
+              next.retired ||
+              next.disposing ||
+              next.disposed ||
+              next.disposal !== undefined
+            ) {
+              // The generation changed or closed during prepare. Never yield
+              // from it; release and reacquire the current live generation.
+              await releaseState(next).catch(() => {})
+              if (closed) throw disposedBindingError()
+              continue
+            }
+            chosenState = next
+            chosenPrepared = nextPrepared
+            break
+          }
+        }
+        try {
+          yield* chosenPrepared.stream(control)
+        } finally {
+          await releaseState(chosenState)
+        }
+      },
+      withOutputCap(nextCap: number | undefined): PreparedModelRequest {
+        const derived = typeof prepared.withOutputCap === "function"
+          ? prepared.withOutputCap(nextCap)
+          : prepared
+        return wrapOwnedPrepared(derived, state, captured, nextCap, true)
+      },
+    }
+    // A prepared request from the public adapters is often frozen. Return a
+    // shallow descriptor copy instead of a Proxy that would violate immutable
+    // property invariants when overriding stream/withOutputCap.
+    const wrapped = Object.create(Object.getPrototypeOf(prepared)) as PreparedModelRequest
+    for (const key of Reflect.ownKeys(prepared)) {
+      if (key === "stream" || key === "withOutputCap") continue
+      const descriptor = Object.getOwnPropertyDescriptor(prepared, key)
+      if (descriptor) Object.defineProperty(wrapped, key, descriptor)
+    }
+    Object.defineProperty(wrapped, "stream", {
+      value: api.stream,
+      enumerable: true,
+      configurable: false,
+      writable: false,
+    })
+    if (typeof prepared.withOutputCap === "function")
+      Object.defineProperty(wrapped, "withOutputCap", {
+        value: api.withOutputCap,
+        enumerable: true,
+        configurable: false,
+        writable: false,
+      })
+    return wrapped
+  }
   let activeLimit = options.initialLimit
   const validateIngress = (request: ModelRequest) => activeClient.validateBeforeSnapshot?.(request)
   const client = preparedModelClient(async (originalRequest) => {
+    if (closed) throw disposedBindingError()
     validateIngress(originalRequest)
     const request = snapshotModelData(originalRequest)
-    request.signal?.throwIfAborted()
+    throwIfAborted(request.signal)
     const wait = normalizeModelWait(await options.readWait())
+    if (closed) throw disposedBindingError()
     const limit =
       view.template?.retryPolicy !== undefined
         ? activeLimit
         : normalizeModelRetryLimit(await options.readLimit())
-    request.signal?.throwIfAborted()
+    throwIfAborted(request.signal)
+    if (closed) throw disposedBindingError()
     if (
       limit !== activeLimit ||
       wait.firstResponseSeconds !== activeWait.firstResponseSeconds ||
@@ -368,15 +565,82 @@ export async function createBindingClient(
         maxRetries: limit,
       }
       const candidate = buildClient({ ...profile, modelWait, retryPolicy }, modelId)
+      const candidateState = stateFor(candidate)
       // Validate the candidate before publishing any rebuilt state. A rejected
       // rebuild must leave the previous client, wait and retry limit coherent.
-      candidate.validateBeforeSnapshot?.(originalRequest)
+      try {
+        candidate.validateBeforeSnapshot?.(originalRequest)
+      } catch (error) {
+        await disposeOwnedState(candidateState)
+        throw error
+      }
+      if (closed) {
+        await disposeOwnedState(candidateState)
+        throw disposedBindingError()
+      }
+      const previousState = activeState
       activeClient = candidate
+      activeState = candidateState
       activeWait = wait
       activeLimit = limit
+      previousState.retired = true
+      // Existing prepared streams may still be reading from the previous
+      // client. Its disposal is completed by releaseState (or by an explicit
+      // binding dispose), never mid-stream.
+      if (previousState.active === 0) await disposeOwnedState(previousState)
     }
-    const current = activeClient
-    return prepareModelRequestCompat(current, request)
+    for (;;) {
+      if (closed) throw disposedBindingError()
+      const currentState = activeState
+      const current = currentState.client
+      if (
+        currentState.retired ||
+        currentState.disposing ||
+        currentState.disposed ||
+        currentState.disposal !== undefined
+      )
+        throw disposedBindingError()
+      // Reserve the generation before awaiting an injected prepare. A
+      // concurrent rebuild retires this state but must wait for this
+      // reservation; binding.dispose also waits before destroying the client.
+      currentState.active++
+      let prepared: PreparedModelRequest
+      try {
+        prepared = await prepareModelRequestCompat(current, request)
+      } catch (error) {
+        await releaseState(currentState).catch(() => {})
+        if (closed) throw disposedBindingError()
+        throw error
+      }
+      if (closed) {
+        await releaseState(currentState).catch(() => {})
+        throw disposedBindingError()
+      }
+      if (
+        currentState !== activeState ||
+        currentState.retired ||
+        currentState.disposing ||
+        currentState.disposed ||
+        currentState.disposal !== undefined
+      ) {
+        // A rebuild or disposal changed the generation while prepare was
+        // pending. Never publish a prepared request from the stale client.
+        await releaseState(currentState).catch(() => {})
+        if (closed) throw disposedBindingError()
+        continue
+      }
+      await releaseState(currentState)
+      if (closed) throw disposedBindingError()
+      if (typeof current.dispose === "function")
+        return wrapOwnedPrepared(
+          prepared,
+          currentState,
+          request,
+          request.maxOutputTokens,
+          false,
+        )
+      return prepared
+    }
   })
   Object.defineProperty(client, "validateBeforeSnapshot", {
     value: validateIngress,
@@ -384,6 +648,30 @@ export async function createBindingClient(
     configurable: false,
     writable: false,
   })
+  async function disposeBinding(): Promise<void> {
+    if (ending) return ending
+    closed = true
+    ending = (async () => {
+      const failures: unknown[] = []
+      const pending = states.map((state) =>
+        retireState(state).catch((error) => {
+          failures.push(error)
+        }),
+      )
+      await Promise.all(pending)
+      if (failures.length === 1) throw failures[0]
+      if (failures.length > 1) throw new AggregateError(failures, "Model binding cleanup failed")
+    })()
+    ending.catch(() => {})
+    return ending
+  }
+  if (ownsResources)
+    Object.defineProperty(client, "dispose", {
+      value: disposeBinding,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
   return Object.assign(
     client,
     profile.executionIdentity !== undefined

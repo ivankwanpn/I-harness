@@ -866,21 +866,27 @@ async function dispatchWorkspace(
           maxOutputTokens,
         })
       : undefined
-  if (refs?.length && !client?.imageInput)
-    throw failure('IMAGE_INPUT_UNSUPPORTED', 'The selected route does not declare image input.')
-  const closeTransport = client
-    ? async () => {
-        try {
-          await closeSystemFetch()
-        } finally {
-          await closeLegacyHttpTransport(load)
+  let completion
+  try {
+    if (refs?.length && !client?.imageInput)
+      throw failure('IMAGE_INPUT_UNSUPPORTED', 'The selected route does not declare image input.')
+    const closeTransport = client
+      ? async () => {
+          try {
+            await closeSystemFetch()
+          } finally {
+            await closeLegacyHttpTransport(load)
+          }
         }
-      }
-    : undefined
-  const completion = await withResource(
+      : undefined
+    completion = await withResource(
     {
       close: async () => {
-        await closeTransport?.()
+        try {
+          await client?.dispose?.()
+        } finally {
+          await closeTransport?.()
+        }
       },
     },
     async () => {
@@ -965,7 +971,11 @@ async function dispatchWorkspace(
         })
       })
     },
-  )
+    )
+  } catch (error) {
+    await client?.dispose?.().catch(() => {})
+    throw error
+  }
   if (completion) finish(completion.input, completion.proposal)
 }
 

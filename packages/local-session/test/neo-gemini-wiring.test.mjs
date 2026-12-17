@@ -334,8 +334,9 @@ function resetReferenceRequest() {
 }
 
 test('runtimeEntries and runtime.load reject retired llm-gemini even though the gateway fixture still stores it', async () => {
-  expect(runtimeEntries).toEqual(['llm-openai', 'llm-bedrock'])
+  expect(runtimeEntries).toEqual(['llm-openai'])
   expect(runtimeEntries).not.toContain('llm-gemini')
+  expect(runtimeEntries).not.toContain('llm-bedrock')
   const requested = []
   const injected = await openRuntime({
     load: async (id) => {

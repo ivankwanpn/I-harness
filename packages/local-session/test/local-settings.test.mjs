@@ -108,14 +108,14 @@ it('aborts the loader and waits for mounted services to close, including a faile
   const release = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValue(undefined)
   const runtime = {
     load(id, scope) {
-      if (id !== 'llm-bedrock') throw new Error('Unexpected service')
+      if (id !== 'llm-openai') throw new Error('Unexpected service')
       scope.onDispose(release)
       return { signal: scope.signal }
     },
   }
   const settings = await openLocalSettings({ home, runtime })
   await withResource(settings, async ({ load, close }) => {
-    const service = await load('llm-bedrock')
+    const service = await load('llm-openai')
     await expect(close()).rejects.toMatchObject({ code: 'PACKAGE_CLEANUP_FAILED' })
     expect(load.signal.aborted).toBe(true)
     expect(service.signal.aborted).toBe(true)

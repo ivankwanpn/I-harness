@@ -11,6 +11,7 @@ import {
   selectModel,
 } from "./choice.ts"
 import { describeSelectionFromSnapshot } from "./metadata.ts"
+import { bindingConfigFingerprint } from "./evidence.ts"
 import { createMutations, type Serialize } from "./mutations.ts"
 import {
   authRef,
@@ -30,6 +31,7 @@ import type {
   ModelRequest,
   ModelResolutionState,
   ModelRuntime,
+  ProviderProfile,
   ProviderRuntimeEntry,
   ProviderRuntimeAuth,
   ResolveModelInput,
@@ -78,6 +80,66 @@ function validateOptions(options: CreateModelRuntimeOptions): void {
   ) {
     throw new TypeError("createModelRuntime requires a protocol registry with list and get")
   }
+}
+
+const routeObjectIds = new WeakMap<object, number>()
+let nextRouteObjectId = 1
+function routeObjectId(value: object): number {
+  let id = routeObjectIds.get(value)
+  if (id === undefined) {
+    id = nextRouteObjectId++
+    routeObjectIds.set(value, id)
+  }
+  return id
+}
+
+function routeIdentityValue(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (typeof value === "function") return `fn:${routeObjectId(value)}`
+  if (value === null || typeof value !== "object") return value
+  const previous = seen.get(value)
+  if (previous !== undefined) return previous
+  if (Array.isArray(value)) {
+    const copy: unknown[] = []
+    seen.set(value, copy)
+    for (const item of value) copy.push(routeIdentityValue(item, seen))
+    return copy
+  }
+  const copy: Record<string, unknown> = {}
+  seen.set(value, copy)
+  for (const key of Object.keys(value).sort())
+    copy[key] = routeIdentityValue((value as Record<string, unknown>)[key], seen)
+  return copy
+}
+
+/** Destination-critical settings only: never wait/retry policy or secret-bearing raw objects. */
+function routeIdentityOf(
+  profile: ProviderProfile,
+  modelId: string,
+  declaredIdentity?: ProviderProfile["executionIdentity"],
+): string {
+  return bindingConfigFingerprint({
+    modelId,
+    name: profile.name,
+    protocol: profile.protocol,
+    baseUrl: profile.baseUrl,
+    region: profile.region,
+    profile: profile.profile,
+    runtimeOptions:
+      profile.runtimeOptions === undefined ? null : routeIdentityValue(profile.runtimeOptions),
+    headers: profile.headers,
+    inputModalities: profile.inputModalities,
+    maxTokensField: profile.maxTokensField,
+    usageInStream: profile.usageInStream,
+    promptCache: profile.promptCache,
+    // API-key resolution generates a fresh random bindingLifetimeId/authEpoch
+    // per resolve. Only a fixed identity declared by the route template is
+    // part of the stable destination identity.
+    executionIdentity: declaredIdentity ?? null,
+    codexSubscription: profile.codexSubscription,
+    catalog: profile.catalog,
+    models: profile.models,
+    defaultModel: profile.defaultModel,
+  })
 }
 
 /** Pure injected model runtime: no process environment, filesystem or network access. */
@@ -289,9 +351,7 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
         view,
         modelId,
       )
-      return {
-        status: "ready",
-        binding: {
+      const binding = {
           ...(described
             ? { contextMetadata: described.metadata, budgetBinding: described.budgetBinding }
             : {}),
@@ -308,7 +368,20 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
           ...(contextWindow !== undefined ? { contextWindow } : {}),
           ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
           ...(profile.inputModalities?.includes("image") ? { imageInput: true as const } : {}),
-        },
+      }
+      Object.defineProperty(binding, "routeIdentity", {
+        value: routeIdentityOf(
+          profile,
+          modelId,
+          resolvedAuth.kind === "ambient" ? view.template?.executionIdentity : undefined,
+        ),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      })
+      return {
+        status: "ready",
+        binding,
       }
     } catch (error) {
       return invalidState(

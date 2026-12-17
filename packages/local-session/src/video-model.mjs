@@ -63,7 +63,10 @@ export async function videoTransport(load, selected, subscriptions) {
   const route = await resolve()
   return async (body, signal) => {
     signal.throwIfAborted()
-    if (binding.fingerprint) await restoreInputModel(load, binding, signal)
+    if (binding.fingerprint) {
+      const restored = await restoreInputModel(load, binding, signal)
+      await restored.dispose?.()
+    }
     if (!isDeepStrictEqual(route, await resolve())) throw changed()
     const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream' }
     if (hosted) {

@@ -265,7 +265,7 @@ test('Neo chat executionIdentity survives wait and retry wrappers, with retries 
   expect(events.filter((event) => event.type !== 'activity').at(-1)).toEqual({ type: 'end' })
 })
 
-test('registry is empty and the builder loads only the selected remaining legacy adapter with the legacy config shape', async () => {
+test('registry is empty, the builder loads only the remaining Responses legacy adapter, and Bedrock uses the Neo AWS SDK adapter', async () => {
   const registry = createLegacyProtocolRegistry()
   expect(registry.list()).toEqual([])
   expect(registry.get('anything')).toBeUndefined()
@@ -329,7 +329,16 @@ test('registry is empty and the builder loads only the selected remaining legacy
       expect(last.config.resolveCodexAuth).toBe(resolveCodexAuth)
     }
   }
-  const runtimeOptions = { endpoint: 'https://bedrock.invalid' }
+  const runtimeOptions = {
+    endpoint: 'https://bedrock.invalid',
+    credentials: { accessKeyId: 'test-access', secretAccessKey: 'test-secret' },
+    requestHandler: {
+      async handle() {
+        throw new Error('unexpected transport')
+      },
+      destroy() {},
+    },
+  }
   const bedrock = build(
     {
       name: 'aws',
@@ -343,20 +352,26 @@ test('registry is empty and the builder loads only the selected remaining legacy
     },
     'claude',
   )
-  await bedrock.prepare({})
-  expect(loads.at(-1)).toBe('llm-bedrock')
-  expect(captured.at(-1)).toMatchObject({
-    factory: 'createBedrockClient',
-    config: {
-      model: 'claude',
-      providerId: 'aws',
-      executionIdentity: identity,
-      inputModalities: ['text'],
-      region: 'us-west-2',
-      profile: 'fixture-profile',
-      runtimeOptions,
-    },
+  const beforeBedrock = loads.length
+  const prepared = await bedrock.prepare({ messages: [], tools: [], systemPrompt: '', signal: new AbortController().signal })
+  expect(loads).toHaveLength(beforeBedrock)
+  expect(prepared.validation).toMatchObject({
+    route: 'bedrock',
+    contract: 'bedrock-v1',
   })
+  expect(prepared.measurement.packet.sizeKind).toBe('sdk-command-estimate')
+  expect(prepared.measurement.input).toMatchObject({
+    protocol: 'bedrock',
+    modelId: 'claude',
+    providerId: 'aws',
+  })
+  expect(prepared.measurement.output.capSupport).toBe('supported')
+  expect(Object.getOwnPropertyDescriptor(bedrock, 'dispose')).toMatchObject({
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  })
+  await bedrock.dispose()
 })
 
 test('owns modelWait timeout and activity behavior without importing the legacy seam', async () => {

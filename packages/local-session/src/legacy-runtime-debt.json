@@ -1,8 +1,8 @@
 {
   "version": 1,
   "description": "Approved direct legacy runtime debt for @ih-neo/local-session. This registry is the single source of truth for runtime-modules.mjs and scripts/check-boundaries.mjs. Debt may only decrease: migrate an entry to its Neo owner and remove it from this list; never add a new entry.",
-  "debtCeiling": 2,
-  "retiredEntryIds": ["http-transport", "image-validation", "fs-lock", "session-commit-log", "credentials", "coding-plans", "settings", "provider-runtime/file", "llm-openai-compatible", "llm-anthropic", "llm-gemini"],
+  "debtCeiling": 1,
+  "retiredEntryIds": ["http-transport", "image-validation", "fs-lock", "session-commit-log", "credentials", "coding-plans", "settings", "provider-runtime/file", "llm-openai-compatible", "llm-anthropic", "llm-gemini", "llm-bedrock"],
   "entries": [
     {
       "id": "llm-openai",
@@ -14,18 +14,6 @@
         "key": "responses",
         "factory": "createOpenAIClient",
         "protocol": "openai-responses"
-      }
-    },
-    {
-      "id": "llm-bedrock",
-      "owner": "@ih-neo/model-bedrock",
-      "reason": "Bedrock ConverseStream wire client still comes from the legacy adapter until the Neo protocol port in P5.",
-      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/legacy-model-bridge.mjs"],
-      "phase": "P5",
-      "adapter": {
-        "key": "bedrock",
-        "factory": "createBedrockClient",
-        "protocol": "bedrock"
       }
     }
   ],

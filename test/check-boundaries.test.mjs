@@ -93,10 +93,10 @@ it('keeps the preserved source outside the guard and makes a violation fail the 
   expect(run.stderr).toContain('packages/core/src/index.ts:1')
 })
 
-it('reports the current repository as zero violations with 2 registered legacy runtime debts', () => {
+it('reports the current repository as zero violations with 1 registered legacy runtime debt', () => {
   const result = checkBoundaries(repoRoot)
   expect(result.issues).toEqual([])
-  expect(result.legacyDebt).toBe(2)
+  expect(result.legacyDebt).toBe(1)
   expect(result.packages).toBe(82)
 }, 30000)
 
@@ -104,15 +104,15 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   const registry = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'packages/local-session/src/legacy-runtime-debt.json'), 'utf8'),
   )
-  expect(registry.entries).toHaveLength(2)
-  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(2)
-  expect(registry.debtCeiling).toBe(2)
+  expect(registry.entries).toHaveLength(1)
+  expect(new Set(registry.entries.map(entry => entry.id)).size).toBe(1)
+  expect(registry.debtCeiling).toBe(1)
   expect(registry.retiredEntryIds).toContain('provider-runtime/file')
   expect(registry.retiredEntryIds).toContain('llm-openai-compatible')
   expect(registry.retiredEntryIds).toContain('llm-anthropic')
   expect(registry.retiredEntryIds).toContain('llm-gemini')
+  expect(registry.retiredEntryIds).toContain('llm-bedrock')
   expect(registry.retiredEntryIds).not.toContain('llm-openai')
-  expect(registry.retiredEntryIds).not.toContain('llm-bedrock')
   for (const entry of registry.entries) {
     expect(entry.owner).toMatch(/^@ih-neo\//)
     expect(entry.reason.length).toBeGreaterThan(0)
@@ -123,15 +123,14 @@ it('derives runtimeEntries and protocolAdapters from the shared legacy debt regi
   expect(runtimeEntries).toEqual(registry.entries.map(entry => entry.id))
   expect(runtimeEntries).toEqual([
     'llm-openai',
-    'llm-bedrock',
   ])
   expect(protocolAdapters).toEqual({
     responses: { entry: 'llm-openai', factory: 'createOpenAIClient', protocol: 'openai-responses' },
-    bedrock: { entry: 'llm-bedrock', factory: 'createBedrockClient', protocol: 'bedrock' },
   })
   expect(protocolAdapters).not.toHaveProperty('chat')
   expect(protocolAdapters).not.toHaveProperty('messages')
   expect(protocolAdapters).not.toHaveProperty('gemini')
+  expect(protocolAdapters).not.toHaveProperty('bedrock')
   expect(Object.isFrozen(runtimeEntries)).toBe(true)
   expect(Object.isFrozen(protocolAdapters)).toBe(true)
 })
@@ -241,8 +240,8 @@ it('rejects a fake protocol adapter entry added to the legacy registry', () => {
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(3)
-  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 2 to 3'))
+  expect(result.legacyDebt).toBe(2)
+  expect(result.issues).toContainEqual(expect.stringContaining('Legacy runtime debt increased from 1 to 2'))
 })
 
 it('allows registered legacy runtime debt to decrease without new violations', () => {
@@ -262,13 +261,13 @@ it('allows registered legacy runtime debt to decrease without new violations', (
   const registry = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'packages/local-session/src/legacy-runtime-debt.json'), 'utf8'),
   )
-  registry.entries = registry.entries.filter(entry => entry.id !== 'llm-bedrock')
+  registry.entries = registry.entries.filter(entry => entry.id !== 'llm-openai')
   fs.writeFileSync(
     path.join(root, 'packages/local-session/src/legacy-runtime-debt.json'),
     JSON.stringify(registry),
   )
   const result = checkBoundaries(root)
-  expect(result.legacyDebt).toBe(1)
+  expect(result.legacyDebt).toBe(0)
   expect(result.issues).toEqual([])
 })
 

@@ -66,9 +66,13 @@ export function workspacePreferences(ws, { signal, emit, selectedClient, fullAcc
       let selected = null
       if (p.selection) {
         const client = await selectedClient(p.selection, false)
-        if (!client.binding?.fingerprint)
-          reject('REVIEW_ROUTE_UNVERIFIABLE', '代審模型需使用能核對的固定路由。')
-        selected = { selection: choiceOf(client.binding), fingerprint: client.binding.fingerprint }
+        try {
+          if (!client.binding?.fingerprint)
+            reject('REVIEW_ROUTE_UNVERIFIABLE', '代審模型需使用能核對的固定路由。')
+          selected = { selection: choiceOf(client.binding), fingerprint: client.binding.fingerprint }
+        } finally {
+          await client.dispose?.().catch(() => {})
+        }
       }
       const result = await ws.reviewerSettings.save(p.revision, selected)
       emit({ type: 'reviewer/changed' })

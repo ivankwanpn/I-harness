@@ -9,6 +9,7 @@ import { systemFetch } from '@ih-neo/http-transport'
 import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
 import { createAnthropicClient } from '@ih-neo/model-anthropic'
 import { createGeminiClient } from '@ih-neo/model-gemini'
+import { createBedrockClient } from '@ih-neo/model-bedrock'
 import { protocolAdapters } from './runtime-modules.mjs'
 
 const TERMINAL_CODES = new Set([
@@ -220,6 +221,19 @@ export function createLegacyProtocolRegistry() {
 
 function validationError(message, code = 'INVALID_ARGUMENT') {
   return Object.assign(new Error(message), { code, legacyErrorEvent: true })
+}
+
+function abortError(message = 'Model request aborted') {
+  return Object.assign(new Error(message), { name: 'AbortError', code: 'ABORTED' })
+}
+
+function throwIfAborted(signal, message) {
+  if (!signal?.aborted) return
+  // Preserve the platform AbortError identity that core's turn cancellation
+  // matches against controller.signal.reason; custom caller reasons stay
+  // masked behind a fixed safe AbortError.
+  if (signal.reason instanceof DOMException && signal.reason.name === 'AbortError') throw signal.reason
+  throw abortError(message)
 }
 
 function normalizeCode(code) {
@@ -732,7 +746,7 @@ export function createWaitingGuard(client, policy) {
   async function prepare(request) {
     validateIngress?.(request)
     const captured = snapshotModelData(request)
-    captured.signal?.throwIfAborted()
+    throwIfAborted(captured.signal)
     const prepared = await prepareCompatible(client, captured)
     const retryPolicy = prepared.retryPolicy ?? Object.freeze({ mode: 'off', maxRetries: 0 })
     return derivePrepared(
@@ -771,6 +785,14 @@ export function createWaitingGuard(client, policy) {
       configurable: false,
       writable: false,
     })
+  const dispose = client.dispose
+  if (typeof dispose === 'function')
+    Object.defineProperty(wrapped, 'dispose', {
+      value: dispose.bind(client),
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
   return wrapped
 }
 
@@ -780,9 +802,9 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
     let attemptNo = 0
     let recovery
     while (true) {
-      request.signal?.throwIfAborted()
+      throwIfAborted(request.signal)
       if (recovery) yield { type: 'retry', retry: { ...recovery, phase: 'attempting' } }
-      request.signal?.throwIfAborted()
+      throwIfAborted(request.signal)
       let produced = false
       let failure
       let failed = false
@@ -791,7 +813,7 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
       try {
         for await (const ev of innerStream({ ...control, signal: request.signal })) {
           if (ev.type === 'usage') pendingUsage.push(ev)
-          request.signal?.throwIfAborted()
+          throwIfAborted(request.signal)
           const output =
             ev.type === 'tool_call' ||
             ((ev.type === 'text/chunk' || ev.type === 'reasoning') && ev.text.length > 0)
@@ -809,11 +831,11 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
           }
           if (ev.type === 'end') {
             yield* pendingUsage.splice(0)
-            request.signal?.throwIfAborted()
+            throwIfAborted(request.signal)
             yield ev
             return
           }
-          request.signal?.throwIfAborted()
+          throwIfAborted(request.signal)
           yield ev
         }
       } catch (error) {
@@ -821,7 +843,7 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
         failed = true
       }
       yield* pendingUsage.splice(0)
-      request.signal?.throwIfAborted()
+      throwIfAborted(request.signal)
       if (!failed) {
         if (recovery) yield { type: 'retry', retry: { ...recovery, phase: 'recovered' } }
         return
@@ -863,7 +885,7 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
           ...(request.retryOutput === 'discard' ? { discardOutput: true } : {}),
         }
         yield { type: 'retry', retry: recovery }
-        request.signal?.throwIfAborted()
+        throwIfAborted(request.signal)
         await delay(Math.max(0, recovery.nextAttemptAt - Date.now()), undefined, { signal: request.signal })
         continue
       }
@@ -885,7 +907,7 @@ export function createRetryingClient(client, policy, metadata) {
   async function prepare(request) {
     validateIngress?.(request)
     const captured = snapshotModelData(request)
-    captured.signal?.throwIfAborted()
+    throwIfAborted(captured.signal)
     const prepared = await prepareCompatible(client, captured)
     return derivePrepared(
       prepared,
@@ -916,6 +938,14 @@ export function createRetryingClient(client, policy, metadata) {
   if (validateIngress)
     Object.defineProperty(wrapped, 'validateBeforeSnapshot', {
       value: validateIngress,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  const dispose = client.dispose
+  if (typeof dispose === 'function')
+    Object.defineProperty(wrapped, 'dispose', {
+      value: dispose.bind(client),
       enumerable: false,
       configurable: false,
       writable: false,
@@ -991,7 +1021,7 @@ function adapterConfig(profile, model, extra, fetch) {
       }
     case 'bedrock':
       return {
-        kind: 'legacy',
+        kind: 'neo',
         key: 'bedrock',
         config: {
           model,
@@ -1010,9 +1040,9 @@ function adapterConfig(profile, model, extra, fetch) {
 }
 
 /**
- * Transitional builder: Chat, Messages and Gemini use host-injected Neo
- * adapters (OpenAI-compatible, Anthropic and Gemini); Responses and Bedrock
- * lazily load only the two remaining registered legacy adapters. It maps the
+ * Transitional builder: Chat, Messages, Gemini and Bedrock use Neo adapters
+ * (OpenAI-compatible, Anthropic, Gemini and the real AWS SDK Bedrock adapter);
+ * only Responses lazily loads the remaining registered legacy adapter. It maps the
  * Neo profile to the public factory config, then owns the waiting/retry
  * wrappers the old provider buildModelClient supplied.
  */
@@ -1041,7 +1071,9 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
           ? createAnthropicClient(config)
           : key === 'gemini'
             ? createGeminiClient(config)
-            : createOpenAICompatibleClient(config)
+            : key === 'bedrock'
+              ? createBedrockClient(config)
+              : createOpenAICompatibleClient(config)
     }
     async function resolveClient() {
       if (built) return built
@@ -1077,7 +1109,7 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
         const client = await resolveClient()
         client.validateBeforeSnapshot?.(request)
         const captured = snapshotModelData(request)
-        captured.signal?.throwIfAborted()
+        throwIfAborted(captured.signal)
         return prepareCompatible(client, captured)
       },
       async *stream(request) {
@@ -1088,6 +1120,13 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
     if (kind === 'neo' && typeof rawClient.validateBeforeSnapshot === 'function')
       Object.defineProperty(builder, 'validateBeforeSnapshot', {
         value: (request) => rawClient.validateBeforeSnapshot(request),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      })
+    if (kind === 'neo' && typeof rawClient.dispose === 'function')
+      Object.defineProperty(builder, 'dispose', {
+        value: () => rawClient.dispose(),
         enumerable: false,
         configurable: false,
         writable: false,

@@ -9,6 +9,6 @@ it.skipIf(!gateway)('consumes all shipped Neo model adapters and isolates an inc
   expect(run.error).toBeUndefined()
   expect(run.status, run.stderr).toBe(0)
   expect(JSON.parse(run.stdout)).toMatchObject({
-    calls: ['chat', 'messages', 'gemini', 'messages', 'chat'], missingTerminalRejected: true, otherAdapterRecovered: true,
+    calls: ['chat', 'messages', 'gemini', 'bedrock', 'messages', 'chat'], missingTerminalRejected: true, otherAdapterRecovered: true,
   })
 }, 50_000)

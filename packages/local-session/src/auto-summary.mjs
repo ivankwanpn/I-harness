@@ -169,8 +169,13 @@ export function automaticSummaries({
         Object.keys(choice).some((k) => !['profile', 'model', 'reasoningEffort'].includes(k))
       )
         fail('AUTO_BINDING_REQUIRED', '請選擇會話要使用的摘要模型。')
-      selected = routeProof(await resolveModel(choice, undefined, signal))
-      if (!selected) fail('AUTO_BINDING_REQUIRED', '這條模型路由沒有可在重開後核對的身分。')
+      const selectedClient = await resolveModel(choice, undefined, signal)
+      try {
+        selected = routeProof(selectedClient)
+        if (!selected) fail('AUTO_BINDING_REQUIRED', '這條模型路由沒有可在重開後核對的身分。')
+      } finally {
+        await selectedClient.dispose?.()
+      }
     }
     signal.throwIfAborted()
     const control = autoSummaryControl(storage, path.join(root, birth), id, birth, async () => {
@@ -330,51 +335,55 @@ export function automaticSummaries({
     const preflight = new AbortController()
     const route = cleanChoice(policy.selection)
     const resolved = await resolveModel(route, defaults.maxOutputTokens, preflight.signal)
-    if (!sameRoute(routeProof(resolved), policy.selection)) {
-      note(id, 'foreground-route-changed')
-      return
+    try {
+      if (!sameRoute(routeProof(resolved), policy.selection)) {
+        note(id, 'foreground-route-changed')
+        return
+      }
+      const operation = automaticSummaryOperationId(id, trigger.birth, plan.evidence.turn.end),
+        jobId = operatorJobId(id, trigger.birth, operation)
+      const fit = await fitAutomaticPacket(
+        plan,
+        (c) =>
+          inspectPacket(
+            id,
+            trigger.birth,
+            resolved,
+            jobId,
+            c.prepared,
+            c.outputBytes,
+            defaults.maxRequestBytes,
+            preflight.signal,
+            c.requireKnownCapacity,
+          ),
+        preflight.signal,
+      )
+      if (fit.kind !== 'plan' || closing) {
+        if (!closing) note(id, fit.reason)
+        return
+      }
+      const intent = {
+        sessionBirth: trigger.birth,
+        selection: policy.selection,
+        manualSelectionVersion: plan.manualVersion,
+        priorSummaryKey: plan.prior?.key ?? null,
+        through: fit.through,
+        evidence: { ...fit.evidence, turn: { ...fit.evidence.turn, digest: plan.triggerDigest } },
+        pressure: fit.pressure,
+        budget: {
+          historyBytes: plan.historyBytes,
+          outputBytes: fit.outputBytes,
+          ...(defaults.maxRequestBytes && { maxRequestBytes: defaults.maxRequestBytes }),
+          ...(defaults.maxOutputTokens && { maxOutputTokens: defaults.maxOutputTokens }),
+        },
+      }
+      if (!(await control.reserve(policy.policyVersion, intent))) return
+      const current = (await control.read()).pending
+      if (!current || current.operationId !== operation || closing) return
+      await handoff(id, control, current, jobs, defaults, resolved, fit.prepared)
+    } finally {
+      await resolved.dispose?.().catch(noop)
     }
-    const operation = automaticSummaryOperationId(id, trigger.birth, plan.evidence.turn.end),
-      jobId = operatorJobId(id, trigger.birth, operation)
-    const fit = await fitAutomaticPacket(
-      plan,
-      (c) =>
-        inspectPacket(
-          id,
-          trigger.birth,
-          resolved,
-          jobId,
-          c.prepared,
-          c.outputBytes,
-          defaults.maxRequestBytes,
-          preflight.signal,
-          c.requireKnownCapacity,
-        ),
-      preflight.signal,
-    )
-    if (fit.kind !== 'plan' || closing) {
-      if (!closing) note(id, fit.reason)
-      return
-    }
-    const intent = {
-      sessionBirth: trigger.birth,
-      selection: policy.selection,
-      manualSelectionVersion: plan.manualVersion,
-      priorSummaryKey: plan.prior?.key ?? null,
-      through: fit.through,
-      evidence: { ...fit.evidence, turn: { ...fit.evidence.turn, digest: plan.triggerDigest } },
-      pressure: fit.pressure,
-      budget: {
-        historyBytes: plan.historyBytes,
-        outputBytes: fit.outputBytes,
-        ...(defaults.maxRequestBytes && { maxRequestBytes: defaults.maxRequestBytes }),
-        ...(defaults.maxOutputTokens && { maxOutputTokens: defaults.maxOutputTokens }),
-      },
-    }
-    if (!(await control.reserve(policy.policyVersion, intent))) return
-    const current = (await control.read()).pending
-    if (!current || current.operationId !== operation || closing) return
-    await handoff(id, control, current, jobs, defaults, resolved, fit.prepared)
   }
   async function resumeUnclaimed(id, control, current, jobs, liveLimits, trigger) {
     if (closing || !current.budget) {
@@ -451,20 +460,25 @@ export function automaticSummaries({
       note(id, 'route-unavailable')
       return
     }
-    if (!sameRoute(routeProof(client), current.selection)) return supersede('foreground-route-changed')
-    const allowed = await inspectPacket(
-      id,
-      current.sessionBirth,
-      client,
-      current.jobId,
-      packet.prepared,
-      budget.outputBytes,
-      limits.maxRequestBytes,
-      signal,
-      packet.requireKnownCapacity,
-    )
-    if (allowed !== 'fits') return supersede('current-budget')
-    await handoff(id, control, current, jobs, limits, client, packet.prepared)
+    try {
+      if (!sameRoute(routeProof(client), current.selection))
+        return await supersede('foreground-route-changed')
+      const allowed = await inspectPacket(
+        id,
+        current.sessionBirth,
+        client,
+        current.jobId,
+        packet.prepared,
+        budget.outputBytes,
+        limits.maxRequestBytes,
+        signal,
+        packet.requireKnownCapacity,
+      )
+      if (allowed !== 'fits') return await supersede('current-budget')
+      await handoff(id, control, current, jobs, limits, client, packet.prepared)
+    } finally {
+      await client.dispose?.().catch(noop)
+    }
   }
   async function handoff(id, control, current, jobs, defaults, resolved, prepared) {
     const active = new AbortController()
@@ -557,6 +571,7 @@ export function automaticSummaries({
     } finally {
       active.signal.removeEventListener('abort', stop)
       controllers.delete(current.operationId)
+      await resolved.dispose?.().catch(noop)
     }
   }
   function afterTurn(id, trigger, jobs, defaults = {}) {

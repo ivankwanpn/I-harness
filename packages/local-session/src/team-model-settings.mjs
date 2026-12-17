@@ -25,9 +25,14 @@ export async function checkedRoleModel(value, choices, resolveModel, signal) {
     signal,
   })
   const selection = { ...resolved.selection, protocol: resolved.protocol }
-  const route = routeProof(await resolveModel(resolved.selection, undefined, signal))
-  if (!route || route.protocol !== resolved.protocol) throw unverified()
-  return { selection, route }
+  const client = await resolveModel(resolved.selection, undefined, signal)
+  try {
+    const route = routeProof(client)
+    if (!route || route.protocol !== resolved.protocol) throw unverified()
+    return { selection, route }
+  } finally {
+    await client.dispose?.()
+  }
 }
 
 // Preferences are workspace data owned by the operator. Plans and system prompts
