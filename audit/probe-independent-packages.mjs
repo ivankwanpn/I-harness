@@ -1136,6 +1136,73 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'model-runtime',
+    `
+    declare const configStore: api.ModelConfigStore
+    declare const credentials: api.CredentialStore
+    const registry: api.ProtocolRegistry = {
+      list: (): readonly api.ProviderProfile[] => [],
+      get: (_name: string): api.ProviderProfile | undefined => undefined,
+    }
+    const buildClient: api.BuildModelClient = (
+      profile: api.ProviderProfile,
+      model: string,
+    ): api.ModelClient => ({
+      async *stream(request: api.ModelRequest): AsyncIterable<api.ModelStreamEvent> {
+        const effort: api.ReasoningEffort | undefined = request.reasoningEffort
+        void [profile.protocol, model, effort]
+        yield { type: 'text/chunk', text: 'ok' }
+        yield { type: 'end' }
+      },
+    })
+    const runtime: api.ModelRuntime = api.createModelRuntime({
+      configStore,
+      credentials,
+      registry,
+      buildClient,
+      modelWait: { firstResponseSeconds: 300, progressSeconds: 300 },
+      modelRetryLimit: 5,
+    })
+    const pending: Promise<api.ModelResolutionState> = runtime.resolveModel({
+      sessionSelection: { provider: 'alpha', model: 'demo', reasoningEffort: 'high' },
+    })
+    const state: api.ModelResolutionState = await pending
+    if (state.status === 'ready') {
+      const binding: api.SessionModelBinding = state.binding
+      const metadata: api.ContextBindingMetadata | undefined = binding.contextMetadata
+      const evidence: api.ModelBudgetBinding | undefined = binding.budgetBinding
+      const evidenceId: string | undefined = evidence?.capability.evidenceId
+      const efforts: api.ReasoningEffort[] | undefined = binding.reasoningEfforts
+      const missingClient: api.ModelClient = binding.client
+      // @ts-expect-error A binding has no API key material.
+      const leakedKey: string = binding.apiKey
+      void [metadata, evidenceId, efforts, missingClient, leakedKey]
+    } else if (state.status === 'invalid') {
+      const providerId: string | undefined = state.providerId
+      // @ts-expect-error Only ready states carry a model binding.
+      void state.binding
+      void providerId
+    }
+    const rows: api.ProviderRuntimeEntry[] = await runtime.directory()
+    const first: api.ProviderRuntimeEntry | undefined = rows[0]
+    void [first?.cardFamily, first?.auth.writable, rows.length]
+    const provider: api.ProviderConfig = { protocol: 'openai-completions', models: [{ id: 'demo' }] }
+    const patch: api.ProviderPatch = { displayName: 'Example' }
+    await runtime.upsertProvider('alpha', provider)
+    await runtime.patchProvider('alpha', patch)
+    await runtime.setDefaultModel({ provider: 'alpha', model: 'demo' })
+    const file: api.ModelRuntime = api.createFileModelRuntime({
+      settingsPath: '/tmp/settings.json',
+      credentialsPath: '/tmp/credentials.json',
+      registry,
+    })
+    await file.setApiKey('alpha', 'example')
+    await file.close?.()
+    // @ts-expect-error Legacy analyzeVideoAudio is intentionally not part of the Neo runtime.
+    void runtime.analyzeVideoAudio
+    `,
+  ],
+  [
     'image-validation',
     `
     const input: api.ImageInput = { mediaType: 'image/png', dataBase64: 'AA==' }

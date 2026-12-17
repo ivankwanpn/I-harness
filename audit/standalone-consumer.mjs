@@ -773,6 +773,122 @@ switch (name) {
     }
     break
   }
+  case 'model-runtime': {
+    const configDir = path.join(workspace, 'config')
+    await fs.mkdir(configDir, { recursive: true })
+    const settingsPath = path.join(configDir, 'settings.json')
+    const credentialsPath = path.join(configDir, 'credentials.json')
+    const comment = '// audit model-runtime comment'
+    const settings = {
+      customTop: { keep: true },
+      llm: {
+        futureLlm: 'keep',
+        providers: {
+          alpha: {
+            displayName: 'Audit Alpha',
+            protocol: 'openai-completions',
+            baseURL: 'https://audit.example.test/v1',
+            apiKeyEnv: 'ALPHA_API_KEY',
+            models: [{ id: 'audit-model', contextWindow: 65536, maxTokens: 2048 }],
+            futureProvider: 'keep',
+          },
+        },
+        defaultModel: { provider: 'alpha', model: 'audit-model' },
+      },
+      _revision: { llm: 1 },
+    }
+    await fs.writeFile(settingsPath, comment + '\n' + JSON.stringify(settings, null, 2))
+    await fs.writeFile(credentialsPath, JSON.stringify({ refs: { ALPHA_API_KEY: 'audit-secret-value' } }))
+    const built = []
+    const registry = { list: () => [], get: () => undefined }
+    const buildClient = (profile, model) => {
+      built.push({ profile, model })
+      return {
+        async *stream(request) {
+          assert.deepEqual(request.messages, [])
+          yield { type: 'text/chunk', text: answer }
+          yield { type: 'end' }
+        },
+      }
+    }
+    let codexClosed = 0
+    const codex = {
+      async state() {
+        return { status: 'disconnected' }
+      },
+      async token() {
+        throw new Error('No token expected')
+      },
+      async close() {
+        codexClosed++
+      },
+    }
+    const runtime = api.createFileModelRuntime({
+      settingsPath,
+      credentialsPath,
+      registry,
+      buildClient,
+      codex,
+      credentialOptions: { env: {}, warn: () => {} },
+    })
+    const rows = await runtime.directory()
+    assert.equal(rows.length, 1)
+    assert.equal(rows[0].auth.source, 'file')
+    assert.equal(rows[0].auth.writable, true)
+    assert.equal(JSON.stringify(rows).includes('audit-secret-value'), false)
+    await runtime.setApiKey('alpha', 'audit-rotated-secret')
+    assert.equal(
+      JSON.parse(await fs.readFile(credentialsPath, 'utf8')).refs.ALPHA_API_KEY,
+      'audit-rotated-secret',
+    )
+    const text = await fs.readFile(settingsPath, 'utf8')
+    assert(text.includes(comment))
+    const disk = JSON.parse(
+      text
+        .split('\n')
+        .filter((line) => !line.trim().startsWith('//'))
+        .join('\n'),
+    )
+    assert.equal(disk.llm.providers.alpha.baseURL, 'https://audit.example.test')
+    assert.equal(disk.llm.providers.alpha.futureProvider, 'keep')
+    assert.equal(disk.customTop.keep, true)
+    assert.equal(disk._revision.llm, 2)
+    assert.equal(api.providerApiKeyRef('7neo-alpha'), 'PROVIDER_7NEO_ALPHA_API_KEY')
+    const state = await runtime.resolveModel({})
+    assert.equal(state.status, 'ready')
+    assert.equal(state.binding.protocol, 'openai-compatible')
+    assert.equal(state.binding.contextWindow, 65536)
+    assert.equal(state.binding.maxOutputTokens, 2048)
+    assert.match(state.binding.contextMetadata.bindingConfigFingerprint, /^[0-9a-f]{64}$/)
+    assert.equal(state.binding.budgetBinding.capability.evidenceId, 'adapter-budget-v1:openai-compatible')
+    assert.equal(state.binding.budgetBinding.generation.outputCap.value, 2048)
+    assert.equal(state.binding.client.executionIdentity.scope, 'binding-credential')
+    assert.equal(built.length, 1)
+    assert.equal(built[0].model, 'audit-model')
+    assert.equal(built[0].profile.apiKey, 'audit-rotated-secret')
+    assert.equal(JSON.stringify(await runtime.directory()).includes('audit-rotated-secret'), false)
+    assert.equal(
+      JSON.stringify({ ...state.binding, client: undefined }).includes('audit-rotated-secret'),
+      false,
+    )
+    let streamed = ''
+    for await (const event of state.binding.client.stream({ messages: [], tools: [], systemPrompt: '' })) {
+      if (event.type === 'text/chunk') streamed += event.text
+    }
+    assert.equal(streamed, answer)
+    await runtime.close()
+    assert.equal(codexClosed, 0)
+    checks = {
+      rows: rows.length,
+      protocol: state.binding.protocol,
+      fingerprint: true,
+      budget: state.binding.budgetBinding.capability.evidenceId,
+      streamed: true,
+      keyRotated: true,
+      unknownPreserved: true,
+    }
+    break
+  }
   case 'session-commit-log': {
     const root = path.join(workspace, 'store')
     const sessionId = 'audit-session'

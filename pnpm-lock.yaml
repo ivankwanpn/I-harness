@@ -46,6 +46,9 @@ importers:
       '@ih-neo/local-session':
         specifier: workspace:*
         version: link:packages/local-session
+      '@ih-neo/model-runtime':
+        specifier: workspace:*
+        version: link:packages/model-runtime
       '@ih-neo/private-files':
         specifier: workspace:*
         version: link:packages/private-files
@@ -688,12 +691,12 @@ importers:
       '@ih-neo/project-skills':
         specifier: workspace:*
         version: link:../project-skills
-      '@ih-neo/provider-config':
-        specifier: workspace:*
-        version: link:../provider-config
       '@ih-neo/proposal-verifier':
         specifier: workspace:*
         version: link:../proposal-verifier
+      '@ih-neo/provider-config':
+        specifier: workspace:*
+        version: link:../provider-config
       '@ih-neo/repeat-tool-guard':
         specifier: workspace:*
         version: link:../repeat-tool-guard
@@ -820,6 +823,31 @@ importers:
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
 
   packages/model-catalog:
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
+  packages/model-runtime:
+    dependencies:
+      '@ih-neo/codex-subscription':
+        specifier: workspace:*
+        version: link:../codex-subscription
+      '@ih-neo/credential-refs':
+        specifier: workspace:*
+        version: link:../credential-refs
+      '@ih-neo/fs-lock':
+        specifier: workspace:*
+        version: link:../fs-lock
+      '@ih-neo/provider-config':
+        specifier: workspace:*
+        version: link:../provider-config
     devDependencies:
       '@types/node':
         specifier: 24.13.3

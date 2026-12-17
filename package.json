@@ -33,6 +33,7 @@
     "@ih-neo/credential-refs": "workspace:*",
     "@ih-neo/codex-subscription": "workspace:*",
     "@ih-neo/provider-config": "workspace:*",
+    "@ih-neo/model-runtime": "workspace:*",
     "@ih-neo/session-commit-log": "workspace:*",
     "@ih-neo/workspace-tools": "workspace:*",
     "@types/node": "24.13.3",
