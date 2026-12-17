@@ -1,6 +1,6 @@
 # Neo 開發樹套件與用途
 
-`packages/` 下有 **73 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
+`packages/` 下有 **74 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
 
 ## 兩個應用程式（另計）
 
@@ -90,13 +90,13 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
-| [fs-lock](../packages/fs-lock/README.md) | [`acquireSessionLock`](../packages/fs-lock/src/index.ts)、[`lockPathFor`](../packages/fs-lock/src/index.ts)、[`LeaseRetirement`](../packages/fs-lock/src/index.ts) | 以 Windows LockFileEx 或 Linux flock 提供非阻塞的跨程序共享／獨佔會話租約、衝突期限與退役契約；其他平台 fail-closed，鎖路徑與舊 runtime 相容。 | [已啟用](../packages/local-session/src/provider-settings.mjs)。local-session 的連線設定、[Coding Plan 同步](../packages/local-session/src/coding-subscriptions.mjs)與[團隊租約](../packages/local-session/src/team-work.mjs)直接靜態匯入 Neo 套件；Neo [session-commit-log](../packages/session-commit-log/README.md) 的 writer／snapshot 租約也使用同一公開契約，舊 `@i-harness/session-commit-log` 已不再由 Neo production caller 載入。 | [真實鎖與跨程序](../packages/fs-lock/test/fs-lock.test.mjs)、[租約退役](../packages/fs-lock/test/lease-retirement.test.mjs)、[local-session 接入](../packages/local-session/test/fs-lock-migration.test.mjs) |
+| [fs-lock](../packages/fs-lock/README.md) | [`acquireSessionLock`](../packages/fs-lock/src/index.ts)、[`lockPathFor`](../packages/fs-lock/src/index.ts)、[`LeaseRetirement`](../packages/fs-lock/src/index.ts) | 以 Windows LockFileEx 或 Linux flock 提供非阻塞的跨程序共享／獨佔會話租約、衝突期限與退役契約；其他平台 fail-closed，鎖路徑與舊 runtime 相容。 | [已啟用](../packages/local-session/src/provider-settings.mjs)。local-session 的連線設定、[Coding Plan 同步](../packages/local-session/src/coding-subscriptions.mjs)與[團隊租約](../packages/local-session/src/team-work.mjs)直接靜態匯入 Neo 套件；Neo [session-commit-log](../packages/session-commit-log/README.md) 的 writer／snapshot 租約及 P3 [codex-subscription](../packages/codex-subscription/README.md) 的 `management.lock`（90 秒期限）也使用同一公開契約，舊 `@i-harness/session-commit-log` 已不再由 Neo production caller 載入。 | [真實鎖與跨程序](../packages/fs-lock/test/fs-lock.test.mjs)、[租約退役](../packages/fs-lock/test/lease-retirement.test.mjs)、[local-session 接入](../packages/local-session/test/fs-lock-migration.test.mjs) |
 
 ## 私有檔案（1）
 
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
-| [private-files](../packages/private-files/README.md) | [`writeFileAtomic`](../packages/private-files/src/index.ts)、[`protectWindowsPath`](../packages/private-files/src/index.ts)、[`ensurePrivateDirectory`](../packages/private-files/src/index.ts) | 以同目錄獨占 mode-0600 暫存檔、`fsync` 後原子 rename 寫入檔案；拒絕符號連結目的，Windows rename 暫時錯誤有界重試。Windows 以 koffi 設定目前使用者專用受保護 DACL（POSIX 不載入），另提供 POSIX 0600／0700 私有檔與目錄輔助函式。 | [尚未接入 production（P4 再接線）](package-audit.md)；目前唯一直接呼叫者是同批 Neo [credential-refs](../packages/credential-refs/src/store.ts)。P3 先交付可獨立安裝的套件；舊 gateway runtime 與 `local-session` caller 未切換，legacy debt 不變。 | [真實原子寫入與清理](../packages/private-files/test/atomic.test.mjs)、[故障注入重試與清除](../packages/private-files/test/failures.test.mjs)、[Windows 實際 DACL](../packages/private-files/test/windows-protection.test.mjs) |
+| [private-files](../packages/private-files/README.md) | [`writeFileAtomic`](../packages/private-files/src/index.ts)、[`protectWindowsPath`](../packages/private-files/src/index.ts)、[`ensurePrivateDirectory`](../packages/private-files/src/index.ts) | 以同目錄獨占 mode-0600 暫存檔、`fsync` 後原子 rename 寫入檔案；拒絕符號連結目的，Windows rename 暫時錯誤有界重試。Windows 以 koffi 設定目前使用者專用受保護 DACL（POSIX 不載入），另提供 POSIX 0600／0700 私有檔與目錄輔助函式。 | [尚未接入 production（P4 再接線）](package-audit.md)；直接呼叫者是同批 Neo [credential-refs](../packages/credential-refs/src/store.ts)、[provider-config](../packages/provider-config/src/store.ts) 與 [codex-subscription](../packages/codex-subscription/src/codex-subscription.ts)。P3 先交付可獨立安裝的套件；舊 gateway runtime 與 `local-session` caller 未切換，legacy debt 不變。 | [真實原子寫入與清理](../packages/private-files/test/atomic.test.mjs)、[故障注入重試與清除](../packages/private-files/test/failures.test.mjs)、[Windows 實際 DACL](../packages/private-files/test/windows-protection.test.mjs) |
 
 ## 憑證參照（1）
 
@@ -109,6 +109,12 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
 | [provider-config](../packages/provider-config/README.md) | [`createProviderConfig`](../packages/provider-config/src/index.ts)、[`resolveSettingsPath`](../packages/provider-config/src/index.ts)、[`ProviderConfigStore`](../packages/provider-config/src/index.ts) | 自有 `settings.json` 的 `llm` 設定切片：相容 `IH_CONFIG_DIR` 路徑解析、與舊 normalize 對齊的 effective／canonical 檢視、唯讀 legacy `tui.providers` fallback 與單列 CAS 移除；`_revision.llm` 守衛、逐檔共享佇列、外部編輯戳記與原子寫入。保留未知頂層／llm／provider／model 欄位與完整行註解；不含憑證值或其他 legacy 設定區段。 | [尚未接入 production（P4 再接線）](package-audit.md)。P3 交付可獨立安裝的 Neo 套件；`local-session` 的 provider-settings、model、coding-subscriptions caller 仍由舊 gateway 的 `settings` 入口服務，legacy debt 維持 9，本批不改 production caller。 | [舊格式 oracle 與路徑讀取](../packages/provider-config/test/read-and-normalize.test.mjs)、[CAS、未知欄位、並行與失敗](../packages/provider-config/test/mutations.test.mjs)、[legacy tui fallback／移除](../packages/provider-config/test/legacy-tui.test.mjs)、[原始與 dist 入口](../packages/provider-config/test/entrypoints.test.mjs) |
+
+## Codex 訂閱帳戶（1）
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [codex-subscription](../packages/codex-subscription/README.md) | [`createCodexSubscription`](../packages/codex-subscription/src/index.ts)、[`createCodexManagement`](../packages/codex-subscription/src/index.ts)（P4 過渡別名） | Neo 自有的安全 Codex 訂閱帳戶服務：保留 `management.json` v1 格式、未知欄位與未修改的 `redemptions`；以 Neo `private-files`／`fs-lock`／`http-transport` 與固定 `jose` 實作私有原子保存、90 秒跨程序鎖、靜態 OAuth issuer／client、裝置登入、refresh 輪替、安全用量投影、遠端撤銷＋本機登出與短效 `authorize()` 能力。只回安全 allowlist state；token 僅供受信任模型傳輸。明確不移植 reset-card 兌換（redeem／consume／pendingRedemption／outcome）與舊 `models()` 目錄變更端點。 | [尚未接入 production（P4 再接線）](package-audit.md)。P3 最後一個獨立套件；`local-session` 的 [coding-subscriptions](../packages/local-session/src/coding-subscriptions.mjs) 仍經舊 gateway `coding-plans` 入口，legacy debt 維持 9，本批不改 production caller 或 registry。 | [裝置登入與生命週期](../packages/codex-subscription/test/login.test.mjs)、[ID token 與 JWKS 核對](../packages/codex-subscription/test/identity.test.mjs)、[refresh 與安全用量](../packages/codex-subscription/test/refresh.test.mjs)、[登出撤銷](../packages/codex-subscription/test/signout.test.mjs)、[v1 相容、權限與並行鎖](../packages/codex-subscription/test/persistence.test.mjs)、[raw Node 24 與 dist 入口](../packages/codex-subscription/test/entrypoints.test.mjs) |
 
 ## 執行與隔離（13）
 

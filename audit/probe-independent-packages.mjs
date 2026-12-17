@@ -1100,6 +1100,42 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'codex-subscription',
+    `
+    const options: api.CodexSubscriptionOptions = {
+      directory: '/tmp/codex-profile',
+      trustedTestDependencies: { now: () => 0, pollIntervalMs: 1, attemptTimeoutMs: 1000 },
+    }
+    const service: api.CodexSubscription = api.createCodexSubscription(options)
+    const legacy: api.CodexManagement = api.createCodexManagement({ directory: '/tmp/codex-profile' })
+    const starting: Promise<void> = service.start()
+    await starting
+    const state: api.CodexSubscriptionState = await service.state()
+    const status: api.CodexSubscriptionStatus = state.status
+    const login: api.CodexLogin | undefined = state.login
+    const windows: readonly api.CodexUsageWindow[] | undefined = state.windows
+    const balance: api.CodexCreditBalance | undefined = state.creditBalance
+    const credits: readonly api.CodexCredit[] | undefined = state.credits
+    const authorized: api.CodexAuthorizeResult = await service.authorize('account', new AbortController().signal)
+    const accessToken: string = authorized.accessToken
+    const epoch: string | undefined = authorized.authEpoch
+    const token: api.CodexAuthorizeResult = await service.token('account')
+    const active: boolean = service.hasActiveLogin()
+    await service.cancel()
+    await service.refresh()
+    await service.signOut('account')
+    await service.close()
+    const failure: api.CodexSubscriptionError = new api.CodexSubscriptionError('example')
+    void [legacy, status, login, windows, balance, credits, accessToken, epoch, token, active, failure.message]
+    // @ts-expect-error Bearer capabilities are only returned by authorize/token, never safe state.
+    void state.accessToken
+    // @ts-expect-error Workspace credentials are never exposed in safe state.
+    void state.workspaceId
+    // @ts-expect-error Login state exposes only usercode and verification URL.
+    void state.login?.verificationUrl.raw
+  `,
+  ],
+  [
     'image-validation',
     `
     const input: api.ImageInput = { mediaType: 'image/png', dataBase64: 'AA==' }

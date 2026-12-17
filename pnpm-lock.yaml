@@ -13,6 +13,9 @@ importers:
 
   .:
     devDependencies:
+      '@ih-neo/codex-subscription':
+        specifier: workspace:*
+        version: link:packages/codex-subscription
       '@ih-neo/commit-log-journal':
         specifier: workspace:*
         version: link:packages/commit-log-journal
@@ -313,6 +316,31 @@ importers:
 
   packages/code-retrieval:
     devDependencies:
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
+  packages/codex-subscription:
+    dependencies:
+      '@ih-neo/fs-lock':
+        specifier: workspace:*
+        version: link:../fs-lock
+      '@ih-neo/http-transport':
+        specifier: workspace:*
+        version: link:../http-transport
+      '@ih-neo/private-files':
+        specifier: workspace:*
+        version: link:../private-files
+      jose:
+        specifier: 6.2.10
+        version: 6.2.10
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
       vitest:
         specifier: 3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
@@ -2297,6 +2325,9 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
+  jose@6.2.10:
+    resolution: {integrity: sha512-iiW7J9qRFlGxvCOIBDBDxFePQSn7ZMAnrYGhrrOo6siO/MIqwfyilLR27pkfDgUk+raLuzADS8A3S/KLBisc0g==}
+
   js-tokens@9.0.1:
     resolution: {integrity: sha512-mxa9E9ITFOt0ban3j6L5MpjwegGz6lBQmM1IJkWeBZGcMxto50+eWdjC/52xDbS2vy0k7vIMK0Fe2wfL9OQSpQ==}
 
@@ -3722,6 +3753,8 @@ snapshots:
   is-potential-custom-element-name@1.0.1: {}
 
   isexe@2.0.0: {}
+
+  jose@6.2.10: {}
 
   js-tokens@9.0.1: {}
 

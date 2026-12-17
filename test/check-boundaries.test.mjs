@@ -97,7 +97,7 @@ it('reports the current repository as zero violations with 9 registered legacy r
   const result = checkBoundaries(repoRoot)
   expect(result.issues).toEqual([])
   expect(result.legacyDebt).toBe(9)
-  expect(result.packages).toBe(75)
+  expect(result.packages).toBe(76)
 }, 30000)
 
 it('derives runtimeEntries and protocolAdapters from the shared legacy debt registry', async () => {

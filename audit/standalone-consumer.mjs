@@ -3684,6 +3684,71 @@ switch (name) {
     }
     break
   }
+  case 'codex-subscription': {
+    const directory = path.join(workspace, 'openai-codex')
+    const calls = []
+    const injectedFetch = async (url, init) => {
+      calls.push(String(url))
+      assert.equal(init.redirect, 'error')
+      assert(init.signal instanceof AbortSignal)
+      if (String(url) === 'https://auth.openai.com/api/accounts/deviceauth/usercode')
+        return Response.json({
+          device_auth_id: 'audit-device',
+          user_code: 'AUDIT-CODE',
+          expires_in: 60,
+          interval: 1,
+        })
+      if (String(url) === 'https://auth.openai.com/api/accounts/deviceauth/token')
+        return new Response(null, { status: 403 })
+      throw new Error('Unexpected audit request: ' + String(url))
+    }
+    injectedFetch.close = () => {
+      throw new Error('Injected fetch must not be closed by the package')
+    }
+    const service = api.createCodexSubscription({
+      directory,
+      fetch: injectedFetch,
+      now: () => 1_800_000_000_000,
+      pollIntervalMs: 1000,
+      attemptTimeoutMs: 60000,
+    })
+    try {
+      assert.deepEqual(await service.state(), { status: 'disconnected' })
+      assert.equal(api.createCodexManagement, api.createCodexSubscription)
+      await service.start()
+      let state
+      for (let attempt = 0; attempt < 100; attempt++) {
+        state = await service.state()
+        if (state.login) break
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      assert.equal(state.status, 'pending')
+      assert.deepEqual(state.login, {
+        userCode: 'AUDIT-CODE',
+        verificationUrl: 'https://auth.openai.com/codex/device',
+      })
+      assert.equal(JSON.stringify(state).includes('audit-device'), false)
+      for (const key of ['accessToken', 'refreshToken', 'idToken', 'subject', 'workspaceId', 'sessionId', 'expiresAt'])
+        assert.equal(key in state, false)
+      await service.cancel()
+      assert.equal(service.hasActiveLogin(), false)
+      assert.deepEqual(await service.state(), { status: 'disconnected' })
+      assert.deepEqual(JSON.parse(await fs.readFile(path.join(directory, 'management.json'), 'utf8')), {
+        version: 1,
+        redemptions: [],
+      })
+      assert.ok(calls.length >= 1)
+      checks = {
+        status: 'disconnected',
+        pendingCodeFlow: true,
+        cancelledLocally: true,
+        offlineFetchOnly: true,
+      }
+    } finally {
+      await service.close()
+    }
+    break
+  }
   default:
     throw Error('Add an independent public-use example for ' + name)
 }
