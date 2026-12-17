@@ -506,6 +506,104 @@ switch (name) {
     checks = { lockPath: path.basename(lockPath), conflict: true, shared: true, released: true, retirement: true }
     break
   }
+  case 'private-files': {
+    const target = path.join(workspace, 'nested', 'secret.txt')
+    await api.writeFileAtomic(target, 'audit private payload 🦊', { mode: 0o600 })
+    assert.equal(await fs.readFile(target, 'utf8'), 'audit private payload 🦊')
+    await api.writeFileAtomic(target, 'replacement', 0o600)
+    assert.equal(await fs.readFile(target, 'utf8'), 'replacement')
+    const binary = Uint8Array.from([0, 1, 2, 127, 128, 255])
+    const binaryPath = path.join(workspace, 'binary.dat')
+    await api.writeFileAtomic(binaryPath, binary, { mode: 0o600 })
+    assert.deepEqual(new Uint8Array(await fs.readFile(binaryPath)), binary)
+    if (process.platform === 'win32') {
+      await api.protectWindowsPath(target)
+      const sid = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value'],
+        { encoding: 'utf8', windowsHide: true },
+      ).trim()
+      const sddl = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '[System.IO.FileInfo]::new($env:NEO_ACL_TARGET).GetAccessControl().GetSecurityDescriptorSddlForm("Access")',
+        ],
+        { encoding: 'utf8', windowsHide: true, env: { ...process.env, NEO_ACL_TARGET: target } },
+      ).trim()
+      assert.equal(sddl, `D:P(A;;FA;;;${sid})`)
+    } else {
+      assert.equal((await fs.stat(target)).mode & 0o777, 0o600)
+      const refusal = await api.protectWindowsPath(target).then(() => null, (error) => error)
+      assert(refusal instanceof Error)
+    }
+    checks = { atomic: true, binary: true, windowsProtected: process.platform === 'win32' }
+    break
+  }
+  case 'credential-refs': {
+    const documentPath = path.join(workspace, 'credentials.json')
+    const warnings = []
+    const secret = 'audit-secret-value-🦊'
+    const store = api.createCredentialStore(documentPath, { env: {}, warn: (message) => warnings.push(message) })
+    assert.deepEqual(store.describe(['AUDIT_KEY']), {
+      AUDIT_KEY: { configured: false, source: 'file', writable: true },
+    })
+    assert.equal(store.resolve('AUDIT_KEY'), undefined)
+    await store.set('AUDIT_KEY', secret)
+    const described = store.describe(['AUDIT_KEY'])
+    assert.deepEqual(described, { AUDIT_KEY: { configured: true, source: 'file', writable: true } })
+    assert.equal(JSON.stringify(described).includes(secret), false)
+    assert.equal(store.resolve('AUDIT_KEY'), secret)
+    assert.deepEqual(JSON.parse(await fs.readFile(documentPath, 'utf8')), { refs: { AUDIT_KEY: secret } })
+    if (process.platform === 'win32') {
+      const sid = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Command', '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value'],
+        { encoding: 'utf8', windowsHide: true },
+      ).trim()
+      const sddl = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          '[System.IO.FileInfo]::new($env:NEO_ACL_TARGET).GetAccessControl().GetSecurityDescriptorSddlForm("Access")',
+        ],
+        { encoding: 'utf8', windowsHide: true, env: { ...process.env, NEO_ACL_TARGET: documentPath } },
+      ).trim()
+      assert.equal(sddl, `D:P(A;;FA;;;${sid})`)
+    } else {
+      assert.equal((await fs.stat(documentPath)).mode & 0o777, 0o600)
+    }
+    const shadowed = api.createCredentialStore(documentPath, {
+      env: { AUDIT_KEY: 'environment-secret' },
+      warn: (message) => warnings.push(message),
+    })
+    assert.equal(shadowed.describe(['AUDIT_KEY']).AUDIT_KEY.source, 'env')
+    const rejected = await shadowed.set('AUDIT_KEY', 'ignored-secret').then(() => null, (error) => error)
+    assert(rejected instanceof api.CredentialShadowedError)
+    assert.equal(rejected.code, 'credential-rejected')
+    assert.equal(rejected.message.includes('ignored-secret'), false)
+    assert.equal(shadowed.resolve('AUDIT_KEY'), 'environment-secret')
+    const invalid = await store.set('bad-ref', 'hidden-secret').then(() => null, (error) => error)
+    assert(invalid instanceof api.CredentialRefError)
+    assert.equal(invalid.code, 'credential-invalid-ref')
+    assert.equal(invalid.message.includes('hidden-secret'), false)
+    const resolver = api.createProviderAuthResolver(store)
+    const context = { providerId: 'audit', purpose: 'discovery' }
+    assert.deepEqual(await resolver.describe({ kind: 'ambient' }), { configured: true, source: 'ambient', writable: false })
+    assert.deepEqual(await resolver.resolve({ kind: 'ambient' }, context), { kind: 'ambient' })
+    assert.deepEqual(await resolver.resolve({ kind: 'api-key-ref', ref: 'AUDIT_KEY' }, context), { kind: 'api-key', value: secret })
+    assert.equal(await resolver.resolve({ kind: 'oauth-account-ref', accountId: 'audit' }, context), undefined)
+    await store.unset('AUDIT_KEY')
+    assert.equal(store.resolve('AUDIT_KEY'), undefined)
+    assert.deepEqual(JSON.parse(await fs.readFile(documentPath, 'utf8')), { refs: {} })
+    assert.deepEqual(warnings, [])
+    checks = { redactedDescribe: true, shadowRejected: true, atomicPersistence: true, unset: true, providerAuth: true }
+    break
+  }
   case 'session-commit-log': {
     const root = path.join(workspace, 'store')
     const sessionId = 'audit-session'

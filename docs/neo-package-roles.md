@@ -1,6 +1,6 @@
 # Neo 開發樹套件與用途
 
-`packages/` 下有 **70 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
+`packages/` 下有 **72 個獨立套件**。表內省略 `@ih-neo/` 前綴。套件名連到 README，主要入口連到 `package.json` 的 `exports` 指定的原始碼。主機接入欄可查實際呼叫處，驗收欄可查對應測試。
 
 ## 兩個應用程式（另計）
 
@@ -91,6 +91,18 @@ Google Gemini 只使用一般 API。Neo 不提供 Google 訂閱登入，也不�
 | Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
 | --- | --- | --- | --- | --- |
 | [fs-lock](../packages/fs-lock/README.md) | [`acquireSessionLock`](../packages/fs-lock/src/index.ts)、[`lockPathFor`](../packages/fs-lock/src/index.ts)、[`LeaseRetirement`](../packages/fs-lock/src/index.ts) | 以 Windows LockFileEx 或 Linux flock 提供非阻塞的跨程序共享／獨佔會話租約、衝突期限與退役契約；其他平台 fail-closed，鎖路徑與舊 runtime 相容。 | [已啟用](../packages/local-session/src/provider-settings.mjs)。local-session 的連線設定、[Coding Plan 同步](../packages/local-session/src/coding-subscriptions.mjs)與[團隊租約](../packages/local-session/src/team-work.mjs)直接靜態匯入 Neo 套件；Neo [session-commit-log](../packages/session-commit-log/README.md) 的 writer／snapshot 租約也使用同一公開契約，舊 `@i-harness/session-commit-log` 已不再由 Neo production caller 載入。 | [真實鎖與跨程序](../packages/fs-lock/test/fs-lock.test.mjs)、[租約退役](../packages/fs-lock/test/lease-retirement.test.mjs)、[local-session 接入](../packages/local-session/test/fs-lock-migration.test.mjs) |
+
+## 私有檔案（1）
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [private-files](../packages/private-files/README.md) | [`writeFileAtomic`](../packages/private-files/src/index.ts)、[`protectWindowsPath`](../packages/private-files/src/index.ts)、[`ensurePrivateDirectory`](../packages/private-files/src/index.ts) | 以同目錄獨占 mode-0600 暫存檔、`fsync` 後原子 rename 寫入檔案；拒絕符號連結目的，Windows rename 暫時錯誤有界重試。Windows 以 koffi 設定目前使用者專用受保護 DACL（POSIX 不載入），另提供 POSIX 0600／0700 私有檔與目錄輔助函式。 | [尚未接入 production（P4 再接線）](package-audit.md)；目前唯一直接呼叫者是同批 Neo [credential-refs](../packages/credential-refs/src/store.ts)。P3 先交付可獨立安裝的套件；舊 gateway runtime 與 `local-session` caller 未切換，legacy debt 不變。 | [真實原子寫入與清理](../packages/private-files/test/atomic.test.mjs)、[故障注入重試與清除](../packages/private-files/test/failures.test.mjs)、[Windows 實際 DACL](../packages/private-files/test/windows-protection.test.mjs) |
+
+## 憑證參照（1）
+
+| Neo 包 | 主要入口 | 套件職責 | 主機接入 | 驗收指向 |
+| --- | --- | --- | --- | --- |
+| [credential-refs](../packages/credential-refs/README.md) | [`createCredentialStore`](../packages/credential-refs/src/index.ts)、[`createProviderAuthResolver`](../packages/credential-refs/src/index.ts) | 自有具名憑證 refs 文件契約：env 優先於檔案、空值視為未設定、`describe` 永不回值、`resolve` 供內部 builder、遮蔽寫入拒絕、同程序逐文件交易佇列、corrupt 降級警告不洩值；以 `@ih-neo/private-files` 原子私有保存，Windows 在暫存檔寫入秘密前套用 DACL。 | [尚未接入 production（P4 再接線）](package-audit.md)。P3 先交付獨立套件與測試；舊 gateway 的 `credentials` 入口仍由 legacy runtime 載入且列入 9 項 debt，本批不改任何 production caller。 | [儲存契約、警告、權限與 provider auth](../packages/credential-refs/test/store.test.mjs)、[佇列失敗不卡住](../packages/credential-refs/test/queue.test.mjs) |
 
 ## 執行與隔離（13）
 

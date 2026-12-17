@@ -2,6 +2,8 @@
 
 **可保留工作台與個別套件。舊核心的行為需要拆分與重寫。** 在 Windows、Node 24.22.3 的現有 IH 工作區上，82 個套件全數跑完。68 包綠、14 包紅。共 2,081 個測試檔，17,371 例通過、454 例失敗、69 例略過。session-executor 另有 1 個未處理錯誤。以下專指這個受測組態。這 14 包的紅燈尚需個別處理，完整 agent 的組裝留待核心與接入套件通過對應驗收。[各包原生退出碼及原始 log 雜湊](evidence/package-runs-2026-12-02.json)
 
+**目前狀態（2026-12-17，P3 第一交付）：** Neo 原始碼樹現有 **72 個獨立套件**（桌面與 CLI 兩個應用另計）。新增的 `@ih-neo/private-files`（原子私有寫入、Windows 目前使用者受保護 DACL、私有目錄／檔案限制）與 `@ih-neo/credential-refs`（憑證 refs 契約、env 優先於檔案、唯讀 describe、原子私有保存與 provider auth 投影）已可獨立建置、測試及打包，前者只依賴 `koffi` 3.1.6，後者只依賴前者。本批不切換 production caller：舊 gateway 直接選取的 9 個 legacy 入口與 debt 9 不變，其中 `credentials` 仍列 legacy debt，待 P4 由 Neo 接線。下方目錄與首次接入矩陣保留歷史審核內容，不代表目前完整套件數。
+
 ## 接入前的目錄盤點
 
 2026-12-04 逐一讀取舊 IH 的 `packages/*/package.json`、公開入口和 `src/`。舊 IH 與盤點時的完整開發快照各有 **81** 個直接子目錄，每個都有 manifest 及原始碼。下方歷史測試矩陣的第 82 包是 `apps/cli`。首次盤點 Neo 自己的 `packages/` 有 8 個。後續新增 `contracts`、`package-host`、`model-usage`、`session-fork` 與 `project-instructions`，當時共 13 個。七個新套件接入後，可用版本共 20 個。再加入四個已獨立驗收的套件後，原始碼共有 **24** 個套件。MCP、LSP、唯讀委派子會話與歷史摘要均已接到主機，24 個套件都有產品入口。[委派與摘要的操作範圍](desktop.md#子會話與歷史摘要)CLI 和 Desktop 都放在 `apps/`。[舊套件目錄](https://github.com/ivankwanpn/I-harness/tree/v0.1.18/packages) · [Neo 套件目錄](../packages) · [應用入口](../apps)

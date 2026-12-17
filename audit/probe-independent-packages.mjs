@@ -88,7 +88,7 @@ function offlineOverrides(root) {
   return overrides
 }
 
-const publicTypeExamples = new Map([
+export const publicTypeExamples = new Map([
   [
     'acp',
     `
@@ -973,6 +973,58 @@ const publicTypeExamples = new Map([
     // @ts-expect-error Commit log writer modes are read or write.
     const invalidMode: api.CommitLogMode = 'append'
     void [mode, generation, view, entry, decoded.digest, digest, canonical, frozen, scan.records.length, bytes, entries, cleanup.code, io, unsafe, invalidMode]
+  `,
+  ],
+  [
+    'private-files',
+    `
+    const options: api.WriteFileAtomicOptions = {
+      mode: 0o600,
+      encoding: 'utf8',
+      prepareTemp: async (tempPath: string): Promise<void> => {
+        await api.protectWindowsPath(tempPath)
+      },
+    }
+    const pending: Promise<void> = api.writeFileAtomic('/tmp/example', 'text', options)
+    await pending
+    await api.writeFileAtomic('/tmp/raw', new Uint8Array([1, 2]), 0o600)
+    await api.ensurePrivateDirectory('/tmp/private')
+    await api.restrictPrivateDirectory('/tmp/private')
+    await api.restrictPrivateFile('/tmp/private/example')
+    await api.protectWindowsPath('/tmp/private/example')
+    // @ts-expect-error Atomic writes accept only string or Uint8Array content.
+    await api.writeFileAtomic('/tmp/example', { unsupported: true })
+  `,
+  ],
+  [
+    'credential-refs',
+    `
+    const document: api.CredentialDocument = { refs: { AUDIT_KEY: 'example' } }
+    const options: api.CredentialStoreOptions = {
+      env: { PATH: '' },
+      warn: (message: string): void => {
+        void message
+      },
+    }
+    const store: api.CredentialStore = api.createCredentialStore('/tmp/credentials.json', options)
+    const source: api.CredentialSource = 'file'
+    const info: api.CredentialInfo = store.describe(['AUDIT_KEY']).AUDIT_KEY!
+    const writable: boolean = info.writable
+    const pending: Promise<void> = store.set('AUDIT_KEY', 'example')
+    await pending
+    await store.unset('AUDIT_KEY')
+    const value: string | undefined = store.resolve('AUDIT_KEY')
+    const resolver: api.ProviderAuthResolver = api.createProviderAuthResolver(store)
+    const authRef: api.ProviderAuthRef = { kind: 'api-key-ref', ref: 'AUDIT_KEY' }
+    const context: api.ProviderAuthResolverContext = { providerId: 'audit', purpose: 'inference' }
+    const resolved: api.ResolvedProviderAuth | undefined = await resolver.resolve(authRef, context)
+    void [document, source, writable, value, resolved]
+    // @ts-expect-error Only environment or file credential sources exist.
+    const badSource: api.CredentialSource = 'keychain'
+    const invalid = new api.CredentialRefError('example')
+    const shadowed = new api.CredentialShadowedError('example')
+    const code: 'credential-rejected' = shadowed.code
+    void [badSource, invalid.code, code]
   `,
   ],
   [
