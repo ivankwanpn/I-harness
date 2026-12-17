@@ -3,6 +3,7 @@ import { openTextSession, replayTextHistory } from '@ih-neo/core'
 import { boundedHistory, DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { projectGuidance } from '../src/project-instructions.mjs'
 import { ihTextModel } from '@ih-neo/ih-text-model'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -320,14 +321,31 @@ it('checks an independent text-only floor when a partial history lacks reset evi
 })
 
 it.skipIf(!process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY).each([
-  ['gemini', 'llm-gemini', 'createGeminiClient', 'gemini-2.5-flash'],
-  ['anthropic-messages', 'llm-anthropic', 'createAnthropicClient', 'qa-local'],
+  [
+    'gemini',
+    async () => {
+      const from = createRequire(join(process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY, 'cli/package.json'))
+      return (await import(pathToFileURL(from.resolve('@i-harness/llm-gemini')).href)).createGeminiClient
+    },
+    'gemini-2.5-flash',
+    'http://127.0.0.1:1/v1',
+  ],
+  ['anthropic-messages', async () => createAnthropicClient, 'qa-local', 'http://127.0.0.1:1'],
 ])(
-  'verifies a text-only fallback and a live steer with the %s gateway encoder',
-  async (protocol, entry, factory, id) => {
-    const from = createRequire(join(process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY, 'cli/package.json'))
-    const adapter = (await import(pathToFileURL(from.resolve('@i-harness/' + entry)).href))[factory]
-    const config = { model: id, apiKey: 'fixture', baseUrl: 'http://127.0.0.1:1/v1' }
+  'verifies a text-only fallback and a live steer with the %s encoder',
+  async (protocol, loadFactory, id, baseUrl) => {
+    const blocked = vi.fn(() => {
+      throw Error('No network in this test')
+    })
+    vi.stubGlobal('fetch', blocked)
+    onTestFinished(() => vi.unstubAllGlobals())
+    const adapter = await loadFactory()
+    const config = {
+      model: id,
+      apiKey: 'fixture',
+      baseUrl,
+      ...(protocol === 'anthropic-messages' && { fetch: blocked }),
+    }
     const client = adapter(config),
       reference = adapter(config)
     const sent = [],
@@ -364,11 +382,6 @@ it.skipIf(!process.env.IH_TEXT_MODEL_FIXTURE_GATEWAY).each([
           : { providerType: 'invalid_request_error' }),
       },
     })
-    const blocked = vi.fn(() => {
-      throw Error('No network in this test')
-    })
-    vi.stubGlobal('fetch', blocked)
-    onTestFinished(() => vi.unstubAllGlobals())
     const model = ihTextModel(
       {
         protocol,

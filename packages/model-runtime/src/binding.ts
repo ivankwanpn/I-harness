@@ -343,7 +343,9 @@ export async function createBindingClient(
   let activeWait: ModelWaitSettings = { ...initialWait }
   let activeClient = buildClient(profile, modelId)
   let activeLimit = options.initialLimit
+  const validateIngress = (request: ModelRequest) => activeClient.validateBeforeSnapshot?.(request)
   const client = preparedModelClient(async (originalRequest) => {
+    validateIngress(originalRequest)
     const request = snapshotModelData(originalRequest)
     request.signal?.throwIfAborted()
     const wait = normalizeModelWait(await options.readWait())
@@ -365,12 +367,22 @@ export async function createBindingClient(
         mode: "normal",
         maxRetries: limit,
       }
-      activeClient = buildClient({ ...profile, modelWait, retryPolicy }, modelId)
+      const candidate = buildClient({ ...profile, modelWait, retryPolicy }, modelId)
+      // Validate the candidate before publishing any rebuilt state. A rejected
+      // rebuild must leave the previous client, wait and retry limit coherent.
+      candidate.validateBeforeSnapshot?.(originalRequest)
+      activeClient = candidate
       activeWait = wait
       activeLimit = limit
     }
     const current = activeClient
     return prepareModelRequestCompat(current, request)
+  })
+  Object.defineProperty(client, "validateBeforeSnapshot", {
+    value: validateIngress,
+    enumerable: false,
+    configurable: false,
+    writable: false,
   })
   return Object.assign(
     client,

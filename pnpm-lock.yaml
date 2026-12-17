@@ -676,6 +676,9 @@ importers:
       '@ih-neo/mcp-client':
         specifier: workspace:*
         version: link:../mcp-client
+      '@ih-neo/model-anthropic':
+        specifier: workspace:*
+        version: link:../model-anthropic
       '@ih-neo/model-catalog':
         specifier: workspace:*
         version: link:../model-catalog

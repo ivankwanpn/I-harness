@@ -82,9 +82,9 @@ DSH 的 profile 列出功能套件與依賴項。原生工具註冊套件宣告�
 
 | 直接路由 | 公開協定套件 | 供應商的工具結果表示 |
 |---|---|---|
-| `chat` | `@i-harness/llm-openai-compatible` | 帶 `tool_call_id` 的 tool 訊息 |
+| `chat` | `@ih-neo/model-openai-compatible`（舊 `llm-openai-compatible` 已退役） | 帶 `tool_call_id` 的 tool 訊息 |
 | `responses` | `@i-harness/llm-openai` | `function_call_output` |
-| `messages` | `@i-harness/llm-anthropic` | `tool_result` |
+| `messages` | `@ih-neo/model-anthropic`（舊 `llm-anthropic` 已退役） | `tool_result` |
 | `gemini` | `@i-harness/llm-gemini` | `functionResponse` |
 | `bedrock` | `@i-harness/llm-bedrock` | ConverseStream 的 `toolResult` |
 

@@ -5,6 +5,7 @@ import { managed, onlyAccount, subscriptionFingerprint, subscriptionSelection } 
 import { activeContextResetForGateway } from '@ih-neo/ih-text-model'
 import { systemFetch } from '@ih-neo/http-transport'
 import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
 import { protocolAdapters } from './runtime-modules.mjs'
 import { createProfileModelRuntime } from './model-runtime-host.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
@@ -13,22 +14,33 @@ const invalid = (code, message, cause) =>
   Object.assign(new Error(message, { cause }), { code, publicMessage: message })
 const hostedProfile = /^codex-sub-[0-9a-f]{16}$/
 
-// Production protocol table: Chat is the Neo-owned adapter with an explicit
-// host transport; the remaining four protocols stay on their registered legacy
-// runtime modules until they are ported. The retired llm-openai-compatible
-// entry is neither listed nor loadable for chat.
+// Production protocol table: Chat and Messages are the Neo-owned adapters with
+// an explicit host transport; Responses, Gemini and Bedrock stay on their
+// registered legacy runtime modules until they are ported. The retired
+// llm-openai-compatible and llm-anthropic entries are neither listed nor
+// loadable for chat or messages.
+const legacyProtocols = Object.freeze(
+  Object.fromEntries(
+    Object.entries(protocolAdapters).map(([key, adapter]) => [
+      key,
+      Object.freeze({ kind: 'legacy', ...adapter }),
+    ]),
+  ),
+)
 const productionProtocols = Object.freeze({
   chat: Object.freeze({
     kind: 'neo',
     protocol: 'openai-compatible',
     factory: createOpenAICompatibleClient,
   }),
-  ...Object.fromEntries(
-    Object.entries(protocolAdapters).map(([key, adapter]) => [
-      key,
-      Object.freeze({ kind: 'legacy', ...adapter }),
-    ]),
-  ),
+  responses: legacyProtocols.responses,
+  messages: Object.freeze({
+    kind: 'neo',
+    protocol: 'anthropic-messages',
+    factory: createAnthropicClient,
+  }),
+  gemini: legacyProtocols.gemini,
+  bedrock: legacyProtocols.bedrock,
 })
 
 function controls(protocol) {

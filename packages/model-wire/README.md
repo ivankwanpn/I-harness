@@ -2,7 +2,7 @@
 
 Neo 自有的模型協議共用介面與執行期工具。這個套件把舊 `llm-seam`、`token-meter` 投影子集、SSE 框架、HTTP 失敗分類、等待／重試 wrapper 與官方路由判斷整理成沒有舊 `@i-harness/*` 依賴的公開契約，供 Neo 協議 adapter 使用。它**不**讀取設定、憑證、provider 目錄或網路；HTTP 必須由主機注入。
 
-**交付狀態（2026-12-17，P5 第一 production 接線＋Anthropic 獨立移植）：** 此套件已可獨立建置、測試、打包與從公開入口使用；[`@ih-neo/model-openai-compatible`](../model-openai-compatible/README.md) 已於 production 接線：`local-session` 的 profile Chat builder 與 direct Chat 路由使用該 adapter，舊 `llm-openai-compatible` 已退出 `runtimeEntries` 與 legacy debt registry（debt 5→4；Responses／Messages／Gemini／Bedrock 四個 legacy adapter 仍在 bridge）。第二個使用者 [`@ih-neo/model-anthropic`](../model-anthropic/README.md) 已移植 Messages 協議並共用本套件的 prepared／transport／SSE／錯誤邊界；**該 adapter 尚未接線 production caller，legacy debt 維持 4**。`local-session` bridge 目前仍保留自有等價 waiting／retry wrapper，其他 production caller 尚未接入。
+**交付狀態（2026-12-17，P5 Chat 與 Messages production 接線）：** 此套件已可獨立建置、測試、打包與從公開入口使用；[`@ih-neo/model-openai-compatible`](../model-openai-compatible/README.md) 與 [`@ih-neo/model-anthropic`](../model-anthropic/README.md) 已於 production 接線：`local-session` 的 profile Chat／Messages builder 與 direct `chat`／`messages` 路由使用這兩個 adapter（host 注入 `systemFetch`），舊 `llm-openai-compatible`、`llm-anthropic` 已退出 `runtimeEntries`／`protocolAdapters` 並列入 legacy `retiredEntryIds`（debt 5→4→3；Responses／Gemini／Bedrock 三個 legacy adapter 仍在 bridge）。`model-runtime` binding 與 `local-session` bridge 仍保留自有等價 waiting／retry wrapper，均會把 adapter 的 `validateBeforeSnapshot` hook 在快照前轉送並以不可列舉唯讀屬性保留（`model-wire` 的 `withPreparedRequests`／waiting／retrying wrapper 契約同步保留）；其他 production caller 尚未接入。
 
 ## 安裝、建置與入口
 

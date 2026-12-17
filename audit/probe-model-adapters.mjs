@@ -1,15 +1,8 @@
 import assert from 'node:assert/strict'
 import { startLocalModels } from './local-model-server.mjs'
-import { createRequire } from 'node:module'
-import path from 'node:path'
-import { pathToFileURL } from 'node:url'
-
-const gateway = path.resolve(process.argv[2])
-const fromGateway = createRequire(path.join(gateway, 'cli', 'package.json'))
-const load = name => import(pathToFileURL(fromGateway.resolve(name)).href)
-const { createOpenAICompatibleClient } = await load('@i-harness/llm-openai-compatible')
-const { createAnthropicClient } = await load('@i-harness/llm-anthropic')
-const { closeSystemFetch } = await load('@i-harness/http-transport')
+import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { closeSystemFetch, systemFetch } from '@ih-neo/http-transport'
 
 const peer = await startLocalModels()
 
@@ -26,7 +19,7 @@ async function consume(model) {
 }
 
 try {
-  const config = { apiKey: 'local-fixture', model: 'local', baseUrl: peer.baseUrl }
+  const config = { apiKey: 'local-fixture', model: 'local', baseUrl: peer.baseUrl, fetch: systemFetch }
   const chat = createOpenAICompatibleClient(config), messages = createAnthropicClient(config)
   const ok = { text: 'adapter-ok', ends: 1 }
   assert.deepEqual(await consume(chat), ok)

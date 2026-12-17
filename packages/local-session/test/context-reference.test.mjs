@@ -1,10 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import { contextReference } from '../src/context-reference.mjs'
 
-it.each([
-  ['gemini', 'llm-gemini', 'createGeminiClient'],
-  ['anthropic-messages', 'llm-anthropic', 'createAnthropicClient'],
-])('uses only the local %s encoder to identify a candidate body', async (protocol, pkg, name) => {
+it('uses only the local gemini encoder to identify a candidate body', async () => {
   const issue = vi.fn(() => {
     throw Error('The reference has no right to send')
   })
@@ -13,10 +10,10 @@ it.each([
   const prepare = vi.fn(async () => ({ measurement, validation, stream: issue }))
   const factory = vi.fn(() => ({ prepare, stream: issue }))
   const load = vi.fn(async (id) => {
-    expect(id).toBe(pkg)
-    return { [name]: factory }
+    expect(id).toBe('llm-gemini')
+    return { createGeminiClient: factory }
   })
-  const proof = contextReference(load, protocol, 'selected-model', 500, 'off'),
+  const proof = contextReference(load, 'gemini', 'selected-model', 500, 'off'),
     signal = new AbortController().signal
   const request = {
     signal,
@@ -45,6 +42,43 @@ it.each([
   await proof(request)
   expect(factory).toHaveBeenCalledTimes(1)
   expect(issue).not.toHaveBeenCalled()
+})
+it('uses the Neo Anthropic encoder for local anthropic-messages references without loading a legacy adapter', async () => {
+  const issue = vi.fn(() => {
+    throw Error('The reference has no right to send')
+  })
+  const load = vi.fn(async (id) => {
+    throw Error('anthropic-messages must not load a legacy adapter: ' + id)
+  })
+  const proof = contextReference(load, 'anthropic-messages', 'selected-model', 500, 'off')
+  const signal = new AbortController().signal
+  const result = await proof({
+    signal,
+    systemPrompt: 'S',
+    messages: [{ role: 'user', content: 'original' }],
+    tools: [],
+    onTransportIssue: issue,
+  })
+  expect(load).not.toHaveBeenCalled()
+  expect(issue).not.toHaveBeenCalled()
+  expect(result.validation).toMatchObject({
+    version: 1,
+    route: 'anthropic-messages',
+    contract: 'anthropic-v1',
+    coverage: 'final-protocol',
+  })
+  expect(result.measurement.input.protocol).toBe('anthropic-messages')
+  expect(result.measurement.output).toMatchObject({
+    capSupport: 'supported',
+    effectiveCap: 500,
+    configuredCap: 500,
+  })
+  await expect(
+    contextReference(load, 'anthropic-messages', 'selected-model')({
+      signal: AbortSignal.abort(new Error('stopped')),
+    }),
+  ).rejects.toThrow('stopped')
+  expect(load).not.toHaveBeenCalled()
 })
 it('does not open a client for an unknown route or a cancelled calculation', async () => {
   const load = vi.fn()

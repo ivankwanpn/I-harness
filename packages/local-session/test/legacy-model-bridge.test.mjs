@@ -302,12 +302,6 @@ test('registry is empty and the builder loads only the selected remaining legacy
       'llm-openai',
       'createOpenAIClient',
     ],
-    [
-      'messages',
-      { ...base, protocol: 'anthropic-messages' },
-      'llm-anthropic',
-      'createAnthropicClient',
-    ],
     ['gemini', { ...base, protocol: 'gemini' }, 'llm-gemini', 'createGeminiClient'],
   ]
   for (const [label, profile, entry, factory] of cases) {
@@ -379,7 +373,7 @@ test('owns modelWait timeout and activity behavior without importing the legacy 
     {
       name: 'wait',
       displayName: 'Wait',
-      protocol: 'anthropic-messages',
+      protocol: 'gemini',
       modelWait: { firstResponseMs: 25, progressMs: 25 },
     },
     'model',
@@ -392,7 +386,7 @@ test('owns modelWait timeout and activity behavior without importing the legacy 
   } catch (error) {
     failure = error
   }
-  expect(loads).toEqual(['llm-anthropic'])
+  expect(loads).toEqual(['llm-gemini'])
   expect(failure).toMatchObject({ code: 'TIMEOUT', phase: 'first-response' })
   expect(failure.message).toBe('Model request timed out waiting for first response')
   expect(events.some((event) => event.type === 'activity' && event.activity.phase === 'connecting')).toBe(true)
@@ -413,7 +407,7 @@ test('retries retryable failures with the configured policy and preserves prepar
     {
       name: 'retry',
       displayName: 'Retry',
-      protocol: 'anthropic-messages',
+      protocol: 'gemini',
       retryPolicy: {
         mode: 'normal',
         maxRetries: 1,
@@ -443,12 +437,12 @@ test('stream-only clients get a fallback prepared request and enforce wait timeo
     },
   }
   const client = createLegacyModelClientBuilder(async () => ({
-    createAnthropicClient: () => raw,
+    createGeminiClient: () => raw,
   }))(
     {
       name: 'stream-only-wait',
       displayName: 'Stream only wait',
-      protocol: 'anthropic-messages',
+      protocol: 'gemini',
       modelWait: { firstResponseMs: 25, progressMs: 25 },
     },
     'model',
@@ -479,12 +473,12 @@ test('stream-only clients retry through fallback prepared requests and waiting g
     },
   }
   const client = createLegacyModelClientBuilder(async () => ({
-    createAnthropicClient: () => raw,
+    createGeminiClient: () => raw,
   }))(
     {
       name: 'stream-only-retry',
       displayName: 'Stream only retry',
-      protocol: 'anthropic-messages',
+      protocol: 'gemini',
       modelWait: { firstResponseMs: 1000, progressMs: 1000 },
       retryPolicy: {
         mode: 'normal',
@@ -518,7 +512,7 @@ test('cancellation during retry backoff stops without another attempt', async ()
     {
       name: 'retry-cancel',
       displayName: 'Retry cancel',
-      protocol: 'anthropic-messages',
+      protocol: 'gemini',
       retryPolicy: {
         mode: 'normal',
         maxRetries: 2,
@@ -598,12 +592,12 @@ if (gateway) {
         yield { type: 'end' }
       })
       const client = createLegacyModelClientBuilder(async () => ({
-        createAnthropicClient: () => raw,
+        createGeminiClient: () => raw,
       }))(
         {
           name: 'callbacks',
           displayName: 'Callbacks',
-          protocol: 'anthropic-messages',
+          protocol: 'gemini',
           ...wrapperProfile,
         },
         'model',
@@ -629,12 +623,12 @@ if (gateway) {
     const makeClient = async (requestCallbacks, controlCallbacks, execute) => {
       const raw = callbackControl(seam, execute)
       const client = createLegacyModelClientBuilder(async () => ({
-        createAnthropicClient: () => raw,
+        createGeminiClient: () => raw,
       }))(
         {
           name: 'callbacks-edge',
           displayName: 'Callbacks edge',
-          protocol: 'anthropic-messages',
+          protocol: 'gemini',
           modelWait: { firstResponseMs: 1000, progressMs: 1000 },
           retryPolicy: {
             mode: 'normal',

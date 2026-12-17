@@ -14,6 +14,9 @@ import {
   textJournalHeader,
 } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
+import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import { closeSystemFetch, systemFetch } from '@ih-neo/http-transport'
 import { startLocalModels } from './local-model-server.mjs'
 
 const gateway = process.env.IH_AUDIT_GATEWAY
@@ -56,11 +59,8 @@ async function run() {
     preflightWrite: (view) => assertTextJournalHeader(sessionId, view.header),
   }
   const journalFile = path.join(root, sessionId, 'session.v' + storage.COMMIT_LOG_GENERATION + '.jsonl')
-  const { createOpenAICompatibleClient } = await load('@i-harness/llm-openai-compatible')
-  const { createAnthropicClient } = await load('@i-harness/llm-anthropic')
-  const { closeSystemFetch } = await load('@i-harness/http-transport')
   const peer = await startLocalModels()
-  const config = { apiKey: 'local-fixture', model: 'local', baseUrl: peer.baseUrl }
+  const config = { apiKey: 'local-fixture', model: 'local', baseUrl: peer.baseUrl, fetch: systemFetch }
   const cuts = [],
     journalCalls = []
   try {

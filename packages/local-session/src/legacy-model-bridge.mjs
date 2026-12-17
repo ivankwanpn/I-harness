@@ -7,6 +7,7 @@ import {
 } from '@ih-neo/model-runtime'
 import { systemFetch } from '@ih-neo/http-transport'
 import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
+import { createAnthropicClient } from '@ih-neo/model-anthropic'
 import { protocolAdapters } from './runtime-modules.mjs'
 
 const TERMINAL_CODES = new Set([
@@ -722,11 +723,13 @@ async function prepareCompatible(client, captured) {
 
 export function createWaitingGuard(client, policy) {
   const capturedPolicy = { firstResponseMs: policy.firstResponseMs, progressMs: policy.progressMs }
+  const validateIngress = client.validateBeforeSnapshot?.bind(client)
   for (const value of [capturedPolicy.firstResponseMs, capturedPolicy.progressMs]) {
     if (!Number.isFinite(value) || value < 0)
       throw new Error('Model wait deadlines must be non-negative finite milliseconds')
   }
   async function prepare(request) {
+    validateIngress?.(request)
     const captured = snapshotModelData(request)
     captured.signal?.throwIfAborted()
     const prepared = await prepareCompatible(client, captured)
@@ -738,7 +741,7 @@ export function createWaitingGuard(client, policy) {
       retryPolicy,
     )
   }
-  return {
+  const wrapped = {
     get executionIdentity() {
       return client.executionIdentity
     },
@@ -760,6 +763,14 @@ export function createWaitingGuard(client, policy) {
       yield* prepared.stream()
     },
   }
+  if (validateIngress)
+    Object.defineProperty(wrapped, 'validateBeforeSnapshot', {
+      value: validateIngress,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  return wrapped
 }
 
 function retryingExecution(innerStream, request, control, policy, metadata) {
@@ -869,7 +880,9 @@ export function createRetryingClient(client, policy, metadata) {
     mode: policy.mode,
     maxRetries: policy.mode === 'normal' ? policy.maxRetries : 5,
   })
+  const validateIngress = client.validateBeforeSnapshot?.bind(client)
   async function prepare(request) {
+    validateIngress?.(request)
     const captured = snapshotModelData(request)
     captured.signal?.throwIfAborted()
     const prepared = await prepareCompatible(client, captured)
@@ -882,7 +895,7 @@ export function createRetryingClient(client, policy, metadata) {
       retryPolicy,
     )
   }
-  return {
+  const wrapped = {
     get executionIdentity() {
       return client.executionIdentity
     },
@@ -899,6 +912,14 @@ export function createRetryingClient(client, policy, metadata) {
       yield* prepared.stream()
     },
   }
+  if (validateIngress)
+    Object.defineProperty(wrapped, 'validateBeforeSnapshot', {
+      value: validateIngress,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  return wrapped
 }
 
 function adapterConfig(profile, model, extra, fetch) {
@@ -945,12 +966,14 @@ function adapterConfig(profile, model, extra, fetch) {
       }
     case 'anthropic-messages':
       return {
-        kind: 'legacy',
+        kind: 'neo',
         key: 'messages',
         config: {
           ...shared,
           ...(profile.promptCache !== undefined ? { promptCache: profile.promptCache } : {}),
           ...(headers !== undefined ? { headers } : {}),
+          // Host-owned Neo transport; the adapter never resolves global fetch.
+          fetch,
         },
       }
     case 'gemini':
@@ -984,11 +1007,11 @@ function adapterConfig(profile, model, extra, fetch) {
 }
 
 /**
- * Transitional builder: Chat uses the host-injected Neo OpenAI-compatible
- * adapter; Responses, Messages, Gemini and Bedrock lazily load only the four
- * remaining registered legacy adapters. It maps the Neo profile to the public
- * factory config, then owns the waiting/retry wrappers the old provider
- * buildModelClient supplied.
+ * Transitional builder: Chat and Messages use host-injected Neo adapters
+ * (OpenAI-compatible and Anthropic); Responses, Gemini and Bedrock lazily load
+ * only the three remaining registered legacy adapters. It maps the Neo profile
+ * to the public factory config, then owns the waiting/retry wrappers the old
+ * provider buildModelClient supplied.
  */
 export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {}) {
   return function buildClient(profile, model, extra) {
@@ -1008,11 +1031,18 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
     const retryPolicy =
       profile.retryPolicy !== undefined ? resolveRetryPolicy(profile.retryPolicy) : undefined
     let built
+    let rawClient
+    if (kind === 'neo') {
+      rawClient =
+        key === 'messages'
+          ? createAnthropicClient(config)
+          : createOpenAICompatibleClient(config)
+    }
     async function resolveClient() {
       if (built) return built
       let raw
       if (kind === 'neo') {
-        raw = createOpenAICompatibleClient(config)
+        raw = rawClient
       } else {
         const entry = await load(adapter.entry)
         const factory = entry?.[adapter.factory]
@@ -1022,7 +1052,7 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
       }
       if (!raw || typeof raw.stream !== 'function')
         throw new Error(
-          `Protocol adapter "${adapter?.entry ?? 'openai-compatible'}" did not return a model client`,
+          `Protocol adapter "${adapter?.entry ?? key}" did not return a model client`,
         )
       let client = profile.modelWait ? createWaitingGuard(raw, profile.modelWait) : raw
       if (retryPolicy !== undefined) {
@@ -1034,12 +1064,13 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
       built = client
       return built
     }
-    return {
+    const builder = {
       get executionIdentity() {
         return built?.executionIdentity
       },
       async prepare(request) {
         const client = await resolveClient()
+        client.validateBeforeSnapshot?.(request)
         const captured = snapshotModelData(request)
         captured.signal?.throwIfAborted()
         return prepareCompatible(client, captured)
@@ -1049,5 +1080,13 @@ export function createLegacyModelClientBuilder(load, { fetch = systemFetch } = {
         yield* client.stream(request)
       },
     }
+    if (kind === 'neo' && typeof rawClient.validateBeforeSnapshot === 'function')
+      Object.defineProperty(builder, 'validateBeforeSnapshot', {
+        value: (request) => rawClient.validateBeforeSnapshot(request),
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      })
+    return builder
   }
 }

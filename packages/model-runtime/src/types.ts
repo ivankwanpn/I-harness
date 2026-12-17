@@ -129,6 +129,8 @@ export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
   stream(request: ModelRequest): AsyncIterable<ModelStreamEvent>
   prepare?(request: ModelRequest): Promise<PreparedModelRequest>
+  /** Pure adapter ingress check run against the caller's original request before any snapshot. */
+  validateBeforeSnapshot?(request: ModelRequest): void
 }
 
 export type BuildModelClient = (
