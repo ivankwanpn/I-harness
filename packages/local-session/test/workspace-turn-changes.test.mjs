@@ -124,8 +124,8 @@ test('combines several edits of the same file in call order', async () => {
   turn.end()
 
   const summary = await turn.read()
-  expect(summary.files).toEqual([{ path: target, status: 'M', insertions: 2, deletions: 1 }])
-  expect(summary.statistics).toEqual({ files: 1, insertions: 2, deletions: 1, binary: 0 })
+  expect(summary.files).toEqual([{ path: target, status: 'M', insertions: 3, deletions: 2 }])
+  expect(summary.statistics).toEqual({ files: 1, insertions: 3, deletions: 2, binary: 0 })
   const detail = await turn.read({ path: target, version: summary.version })
   expect(detail.diff).toBe(
     [
@@ -136,7 +136,8 @@ test('combines several edits of the same file in call order', async () => {
       ' c',
       '@@ -1,2 +1,3 @@',
       ' x',
-      ' y',
+      '-y',
+      '+y␊',
       '+z',
     ].join('\n') + '\n',
   )
@@ -303,4 +304,279 @@ test('bounds the inline change and marks it truncated', () => {
   expect(change.added).toBe(2300)
   expect(change.hunks[0].lines).toHaveLength(2000)
   expect(change.truncated).toBe(true)
+})
+
+test('counts and marks trailing newline additions and removals', () => {
+  const receipt = JSON.stringify({ path: target, version: 'v2', totalBytes: 10 })
+  const added = workspaceFileChange(
+    'edit_workspace_file',
+    JSON.stringify({ path: target, oldText: 'last line', newText: 'last line\n' }),
+    receipt,
+  )
+  expect(added).toEqual({
+    path: target,
+    status: 'M',
+    added: 1,
+    deleted: 1,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 1,
+        newStart: 1,
+        newLines: 1,
+        lines: [
+          { kind: 'delete', text: 'last line' },
+          { kind: 'add', text: 'last line', marker: '␊' },
+        ],
+      },
+    ],
+  })
+  const removed = workspaceFileChange(
+    'edit_workspace_file',
+    JSON.stringify({ path: target, oldText: 'a\nlast line\n', newText: 'a\nlast line' }),
+    receipt,
+  )
+  expect(removed).toEqual({
+    path: target,
+    status: 'M',
+    added: 1,
+    deleted: 1,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 2,
+        lines: [
+          { kind: 'context', text: 'a' },
+          { kind: 'delete', text: 'last line', marker: '␊' },
+          { kind: 'add', text: 'last line' },
+        ],
+      },
+    ],
+  })
+})
+
+test('counts and marks CRLF and LF line-ending changes without changing ordinary diffs', () => {
+  const receipt = JSON.stringify({ path: target, version: 'v2', totalBytes: 8 })
+  const toLf = workspaceFileChange(
+    'edit_workspace_file',
+    JSON.stringify({ path: target, oldText: 'a\r\nb\r\n', newText: 'a\nb\n' }),
+    receipt,
+  )
+  expect(toLf).toEqual({
+    path: target,
+    status: 'M',
+    added: 2,
+    deleted: 2,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 2,
+        lines: [
+          { kind: 'delete', text: 'a', marker: '␍␊' },
+          { kind: 'delete', text: 'b', marker: '␍␊' },
+          { kind: 'add', text: 'a', marker: '␊' },
+          { kind: 'add', text: 'b', marker: '␊' },
+        ],
+      },
+    ],
+  })
+  const toCrlf = workspaceFileChange(
+    'edit_workspace_file',
+    JSON.stringify({ path: target, oldText: 'a\nb\n', newText: 'a\r\nb\r\n' }),
+    receipt,
+  )
+  expect(toCrlf).toEqual({
+    path: target,
+    status: 'M',
+    added: 2,
+    deleted: 2,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 2,
+        lines: [
+          { kind: 'delete', text: 'a', marker: '␊' },
+          { kind: 'delete', text: 'b', marker: '␊' },
+          { kind: 'add', text: 'a', marker: '␍␊' },
+          { kind: 'add', text: 'b', marker: '␍␊' },
+        ],
+      },
+    ],
+  })
+
+  const ordinary = workspaceFileChange(
+    'edit_workspace_file',
+    JSON.stringify({ path: target, oldText: 'a\r\nb\r\n', newText: 'a\r\nB\r\n' }),
+    receipt,
+  )
+  expect(ordinary).toEqual({
+    path: target,
+    status: 'M',
+    added: 1,
+    deleted: 1,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 2,
+        newStart: 1,
+        newLines: 2,
+        lines: [
+          { kind: 'context', text: 'a' },
+          { kind: 'delete', text: 'b' },
+          { kind: 'add', text: 'B' },
+        ],
+      },
+    ],
+  })
+  const mixed = workspaceFileChange(
+    'edit_workspace_file',
+    JSON.stringify({
+      path: target,
+      oldText: 'a\r\nb\r\nc\r\n',
+      newText: 'a\r\nB\nc\r\n',
+    }),
+    receipt,
+  )
+  expect(mixed).toEqual({
+    path: target,
+    status: 'M',
+    added: 1,
+    deleted: 1,
+    hunks: [
+      {
+        oldStart: 1,
+        oldLines: 3,
+        newStart: 1,
+        newLines: 3,
+        lines: [
+          { kind: 'context', text: 'a' },
+          { kind: 'delete', text: 'b', marker: '␍␊' },
+          { kind: 'add', text: 'B', marker: '␊' },
+          { kind: 'context', text: 'c' },
+        ],
+      },
+    ],
+  })
+  for (const change of [toLf, toCrlf, ordinary, mixed])
+    for (const line of change.hunks[0].lines) {
+      expect(line.text).not.toMatch(/[␍␊]/)
+      if (line.kind === 'context') expect(line.marker).toBeUndefined()
+    }
+})
+
+test('reports line-ending-only edits in the turn summary and detail', async () => {
+  const j = journal()
+  const turn = j.begin()
+  const batch = turn.batch(
+    call('eol', 'edit_workspace_file', {
+      path: target,
+      oldText: 'a\r\nb\r\n',
+      newText: 'a\nb\n',
+    }),
+  )
+  batch.result('eol', { path: target, version: 'v2', totalBytes: 4 })
+  turn.end()
+
+  const summary = await turn.read()
+  expect(summary.files).toEqual([{ path: target, status: 'M', insertions: 2, deletions: 2 }])
+  expect(summary.statistics).toEqual({ files: 1, insertions: 2, deletions: 2, binary: 0 })
+  const detail = await turn.read({ path: target, version: summary.version })
+  expect(detail.diff).toBe(
+    ['@@ -1,2 +1,2 @@', '-a␍␊', '-b␍␊', '+a␊', '+b␊'].join('\n') + '\n',
+  )
+})
+
+test('summarizes a large edit through the bounded fallback path', async () => {
+  const j = journal()
+  const turn = j.begin()
+  const oldText = Array.from({ length: 2000 }, (_, i) => 'old ' + i).join('\n') + '\n'
+  const newText = Array.from({ length: 2000 }, (_, i) => 'new ' + i).join('\n') + '\n'
+  const batch = turn.batch(
+    call('large', 'edit_workspace_file', { path: target, version: 'v1', oldText, newText }),
+  )
+  batch.result('large', { path: target, version: 'v2', totalBytes: newText.length })
+  turn.end()
+
+  const summary = await turn.read()
+  expect(summary.files).toEqual([{ path: target, status: 'M', insertions: 2000, deletions: 2000 }])
+  expect(summary.statistics).toEqual({
+    files: 1,
+    insertions: 2000,
+    deletions: 2000,
+    binary: 0,
+  })
+  const detail = await turn.read({ path: target, version: summary.version })
+  expect(detail.truncated).toBe(true)
+  expect(detail.diff.startsWith('@@ -1,2000 +1,0 @@\n-old 0\n')).toBe(true)
+  expect(detail.diff.endsWith('-old 1999\n… (truncated)\n')).toBe(true)
+  expect(detail.diff).not.toContain('+new')
+})
+
+test('bounds huge unchanged context in turn detail with one middle edit', async () => {
+  const j = journal()
+  const turn = j.begin()
+  const before = 'a\n'.repeat(500000)
+  const after = 'a\n'.repeat(499999)
+  const oldText = before + 'old\n' + after
+  const newText = before + 'new\n' + after
+  expect(oldText.length).toBeLessThanOrEqual(2 * 1024 * 1024)
+  expect(newText.length).toBeLessThanOrEqual(2 * 1024 * 1024)
+  const batch = turn.batch(
+    call('middle', 'edit_workspace_file', { path: target, version: 'v1', oldText, newText }),
+  )
+  batch.result('middle', { path: target, version: 'v2', totalBytes: newText.length })
+  turn.end()
+
+  const started = performance.now()
+  const summary = await turn.read()
+  const detail = await turn.read({ path: target, version: summary.version })
+  const elapsed = performance.now() - started
+
+  expect(summary.files).toEqual([{ path: target, status: 'M', insertions: 1, deletions: 1 }])
+  expect(summary.statistics).toEqual({ files: 1, insertions: 1, deletions: 1, binary: 0 })
+  expect(detail.truncated).toBe(true)
+  expect(detail.diff).toBe(
+    [
+      '@@ -499998,7 +499998,7 @@',
+      ' a',
+      ' a',
+      ' a',
+      '-old',
+      '+new',
+      ' a',
+      ' a',
+      ' a',
+      '… (truncated)',
+    ].join('\n') + '\n',
+  )
+  expect(elapsed).toBeLessThan(2000)
+})
+
+test('handles a 130k-line fallback in turn summary and detail without argument spread errors', async () => {
+  const j = journal()
+  const turn = j.begin()
+  const oldText = 'a\n'.repeat(130000)
+  const newText = 'b\n'
+  const batch = turn.batch(
+    call('fallback', 'edit_workspace_file', { path: target, version: 'v1', oldText, newText }),
+  )
+  batch.result('fallback', { path: target, version: 'v2', totalBytes: newText.length })
+  turn.end()
+
+  const started = performance.now()
+  const summary = await turn.read()
+  const detail = await turn.read({ path: target, version: summary.version })
+  const elapsed = performance.now() - started
+
+  expect(summary.files).toEqual([{ path: target, status: 'M', insertions: 1, deletions: 130000 }])
+  expect(detail.truncated).toBe(true)
+  expect(detail.diff.startsWith('@@ -1,2000 +1,0 @@\n-a\n-a\n')).toBe(true)
+  expect(detail.diff.endsWith('-a\n… (truncated)\n')).toBe(true)
+  expect(elapsed).toBeLessThan(2000)
 })

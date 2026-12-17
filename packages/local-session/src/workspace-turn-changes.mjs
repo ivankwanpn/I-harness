@@ -12,105 +12,398 @@ const unconfirmed = () => localFailure('TURN_REVIEW_UNCONFIRMED', '無法核對�
 const changed = () => localFailure('REVIEW_CHANGED', '請重新整理此回合的檢閱清單。')
 const terminal = new Set(['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'])
 const workspaceWrites = new Set(['create_workspace_file', 'edit_workspace_file'])
-// Above this many line pairs the shortest edit script is not attempted; the
-// replacement is shown as one removed block followed by one added block.
-const lineBudget = 4_000_000
 
-/** Lines of a text block. A single trailing line break does not add an empty line. */
-function textLines(text) {
-  if (text === '') return []
-  const body = text.endsWith('\n') ? text.slice(0, -1) : text
-  return body.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
+// The shortest edit script is searched only for small, balanced middle regions.
+// The Hirschberg search below keeps linear memory; these two limits also bound
+// its cell work, so no edit within the 2 MiB argument limit can allocate a full
+// Myers trace or block the host. Larger regions fall back deterministically to
+// one removed block followed by one added block.
+export const workspaceDiffLimits = Object.freeze({ maxLines: 4_000, maxPairs: 1_000_000 })
+
+const EOL_NONE = 0
+const EOL_LF = 1
+const EOL_CRLF = 2
+const EOL_CR = 3
+const eolMarkers = ['', '␊', '␍␊', '␍']
+
+// Display bounds shared by the inline change and the turn review detail. They
+// cap rendered rows, rendered bytes, and individual line lengths; omitted rows
+// are reported through `truncated` and a visible marker in the detail diff.
+const displayLines = 2000
+const displayBytes = 200_000
+const displayLine = 2000
+const previewContext = 3
+const truncationMarker = '… (truncated)'
+const hunkSign = { add: '+', delete: '-', context: ' ' }
+
+/**
+ * Lines of a text block with their original terminators, stored as offsets so
+ * large unchanged files never allocate one object per line. A single trailing
+ * line break does not add an empty line.
+ */
+function parseLines(text) {
+  if (text === '')
+    return {
+      text,
+      count: 0,
+      starts: new Int32Array(0),
+      ends: new Int32Array(0),
+      eols: new Uint8Array(0),
+    }
+  let feeds = 0
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) feeds++
+  const count = feeds + (text.charCodeAt(text.length - 1) === 10 ? 0 : 1)
+  const starts = new Int32Array(count)
+  const ends = new Int32Array(count)
+  const eols = new Uint8Array(count)
+  let line = 0
+  let start = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) !== 10) continue
+    const carriage = i > start && text.charCodeAt(i - 1) === 13
+    starts[line] = start
+    ends[line] = carriage ? i - 1 : i
+    eols[line] = carriage ? EOL_CRLF : EOL_LF
+    line++
+    start = i + 1
+  }
+  if (start < text.length) {
+    const carriage = text.charCodeAt(text.length - 1) === 13
+    starts[line] = start
+    ends[line] = carriage ? text.length - 1 : text.length
+    eols[line] = carriage ? EOL_CR : EOL_NONE
+  }
+  return { text, count, starts, ends, eols }
 }
 
-function backtrack(trace, before, after, offset, distance) {
-  const edits = []
-  let x = before.length,
-    y = after.length
-  for (let step = distance; step > 0; step--) {
-    const v = trace[step]
-    const k = x - y
-    const prevK =
-      k === -step || (k !== step && v[offset + k - 1] < v[offset + k + 1]) ? k + 1 : k - 1
-    const prevX = v[offset + prevK]
-    const prevY = prevX - prevK
-    while (x > prevX && y > prevY) {
-      edits.push({ kind: 'same', text: before[x - 1] })
-      x--
-      y--
-    }
-    if (x > prevX) {
-      edits.push({ kind: 'removed', text: before[x - 1] })
-      x--
-    } else {
-      edits.push({ kind: 'added', text: after[y - 1] })
-      y--
-    }
+function sameAt(left, leftIndex, right, rightIndex) {
+  if (left.eols[leftIndex] !== right.eols[rightIndex]) return false
+  const leftStart = left.starts[leftIndex]
+  const rightStart = right.starts[rightIndex]
+  const length = left.ends[leftIndex] - leftStart
+  if (length !== right.ends[rightIndex] - rightStart) return false
+  for (let i = 0; i < length; i++) {
+    if (left.text.charCodeAt(leftStart + i) !== right.text.charCodeAt(rightStart + i)) return false
   }
-  while (x > 0 && y > 0) {
-    edits.push({ kind: 'same', text: before[x - 1] })
-    x--
-    y--
-  }
-  while (x > 0) {
-    edits.push({ kind: 'removed', text: before[x - 1] })
-    x--
-  }
-  while (y > 0) {
-    edits.push({ kind: 'added', text: after[y - 1] })
-    y--
-  }
-  return edits.reverse()
+  return true
 }
 
-/** Myers shortest edit script for two line arrays. */
-function middleEdits(before, after) {
-  const n = before.length,
-    m = after.length
-  if (n === 0) return after.map((text) => ({ kind: 'added', text }))
-  if (m === 0) return before.map((text) => ({ kind: 'removed', text }))
-  if (n * m > lineBudget)
-    return [
-      ...before.map((text) => ({ kind: 'removed', text })),
-      ...after.map((text) => ({ kind: 'added', text })),
-    ]
-  const max = n + m,
-    offset = max
-  const v = new Int32Array(2 * max + 1)
-  const trace = []
-  for (let d = 0; d <= max; d++) {
-    trace.push(v.slice())
-    for (let k = -d; k <= d; k += 2) {
-      let x
-      if (k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])) x = v[offset + k + 1]
-      else x = v[offset + k - 1] + 1
-      let y = x - k
-      while (x < n && y < m && before[x] === after[y]) {
-        x++
-        y++
+function lineAt(source, index) {
+  return { text: source.text.slice(source.starts[index], source.ends[index]), eol: source.eols[index] }
+}
+
+function materializeLines(source, from, count) {
+  const lines = new Array(count)
+  for (let i = 0; i < count; i++) lines[i] = lineAt(source, from + i)
+  return lines
+}
+
+const sameLine = (left, right) => left.text === right.text && left.eol === right.eol
+
+// Leave ordinary lines untouched. A marker only appears on a delete/add line
+// whose terminator differs from the line paired with it in the same change.
+function markLineEndings(edits) {
+  let start = 0
+  while (start < edits.length) {
+    if (edits[start].kind === 'same') {
+      start++
+      continue
+    }
+    const removed = []
+    const added = []
+    let end = start
+    while (end < edits.length && edits[end].kind !== 'same') {
+      if (edits[end].kind === 'removed') removed.push(edits[end])
+      else added.push(edits[end])
+      end++
+    }
+    const paired = Math.min(removed.length, added.length)
+    for (let i = 0; i < paired; i++) {
+      if (removed[i].line.eol === added[i].line.eol) continue
+      removed[i].marker = eolMarkers[removed[i].line.eol]
+      added[i].marker = eolMarkers[added[i].line.eol]
+    }
+    start = end
+  }
+}
+
+function lcsForward(before, beforeStart, beforeEnd, after, afterStart, afterEnd) {
+  const width = afterEnd - afterStart
+  let previous = new Int32Array(width + 1)
+  let current = new Int32Array(width + 1)
+  for (let i = beforeStart; i < beforeEnd; i++) {
+    const line = before[i]
+    for (let j = 1; j <= width; j++) {
+      if (sameLine(line, after[afterStart + j - 1])) current[j] = previous[j - 1] + 1
+      else {
+        const up = previous[j]
+        const left = current[j - 1]
+        current[j] = up >= left ? up : left
       }
-      v[offset + k] = x
-      if (x >= n && y >= m) return backtrack(trace, before, after, offset, d)
     }
+    const swap = previous
+    previous = current
+    current = swap
   }
-  return []
+  return previous
 }
 
-/** Line edit script after trimming the shared prefix and suffix. */
-function lineEdits(before, after) {
+function lcsBackward(before, beforeStart, beforeEnd, after, afterStart, afterEnd) {
+  const width = afterEnd - afterStart
+  let below = new Int32Array(width + 1)
+  let current = new Int32Array(width + 1)
+  for (let i = beforeEnd - 1; i >= beforeStart; i--) {
+    const line = before[i]
+    current[width] = 0
+    for (let j = width - 1; j >= 0; j--) {
+      if (sameLine(line, after[afterStart + j])) current[j] = below[j + 1] + 1
+      else {
+        const down = below[j]
+        const right = current[j + 1]
+        current[j] = down >= right ? down : right
+      }
+    }
+    const swap = below
+    below = current
+    current = swap
+  }
+  return below
+}
+
+function splitEdit(before, beforeStart, beforeEnd, after, afterStart, afterEnd) {
+  const middle = beforeStart + ((beforeEnd - beforeStart) >> 1)
+  const left = lcsForward(before, beforeStart, middle, after, afterStart, afterEnd)
+  const right = lcsBackward(before, middle, beforeEnd, after, afterStart, afterEnd)
+  const width = afterEnd - afterStart
+  let split = 0
+  let best = left[0] + right[0]
+  for (let k = 1; k <= width; k++) {
+    const length = left[k] + right[k]
+    if (length > best) {
+      best = length
+      split = k
+    }
+  }
+  return [middle, afterStart + split]
+}
+
+/** Hirschberg shortest edit script for two line arrays, using O(m) working memory. */
+function shortestEdits(before, beforeStart, beforeEnd, after, afterStart, afterEnd, edits) {
+  const n = beforeEnd - beforeStart,
+    m = afterEnd - afterStart
+  if (n === 0) {
+    for (let j = afterStart; j < afterEnd; j++) edits.push({ kind: 'added', line: after[j] })
+    return
+  }
+  if (m === 0) {
+    for (let i = beforeStart; i < beforeEnd; i++) edits.push({ kind: 'removed', line: before[i] })
+    return
+  }
+  if (n === 1) {
+    const line = before[beforeStart]
+    let match = -1
+    for (let j = afterStart; j < afterEnd; j++) {
+      if (sameLine(line, after[j])) {
+        match = j
+        break
+      }
+    }
+    if (match === -1) {
+      edits.push({ kind: 'removed', line })
+      for (let j = afterStart; j < afterEnd; j++) edits.push({ kind: 'added', line: after[j] })
+      return
+    }
+    for (let j = afterStart; j < match; j++) edits.push({ kind: 'added', line: after[j] })
+    edits.push({ kind: 'same', line })
+    for (let j = match + 1; j < afterEnd; j++) edits.push({ kind: 'added', line: after[j] })
+    return
+  }
+  const [middle, split] = splitEdit(before, beforeStart, beforeEnd, after, afterStart, afterEnd)
+  shortestEdits(before, beforeStart, middle, after, afterStart, split, edits)
+  shortestEdits(before, middle, beforeEnd, after, split, afterEnd, edits)
+}
+
+/**
+ * Analyze one recorded write: full counts, unchanged prefix/suffix lengths, and
+ * either the small exact middle script or a descriptor for the deterministic
+ * fallback block. No full-file edit or display row list is materialized here.
+ */
+function analyzeStep(step) {
+  if (step.kind === 'create') {
+    const before = parseLines('')
+    const after = parseLines(step.content)
+    return {
+      kind: 'create',
+      before,
+      after,
+      start: 0,
+      newStart: 1,
+      oldCount: 0,
+      newCount: after.count,
+      head: 0,
+      tail: 0,
+      endBefore: 0,
+      mode: 'create',
+      edits: null,
+      middleBefore: 0,
+      middleAfter: after.count,
+      middleRows: after.count,
+      insertions: after.count,
+      deletions: 0,
+      totalRows: after.count,
+    }
+  }
+  const before = parseLines(step.oldText)
+  const after = parseLines(step.newText)
   let head = 0
-  while (head < before.length && head < after.length && before[head] === after[head]) head++
-  let endBefore = before.length,
-    endAfter = after.length
-  while (endBefore > head && endAfter > head && before[endBefore - 1] === after[endAfter - 1]) {
+  while (head < before.count && head < after.count && sameAt(before, head, after, head)) head++
+  let endBefore = before.count
+  let endAfter = after.count
+  while (
+    endBefore > head &&
+    endAfter > head &&
+    sameAt(before, endBefore - 1, after, endAfter - 1)
+  ) {
     endBefore--
     endAfter--
   }
+  const tail = before.count - endBefore
+  const middleBefore = endBefore - head
+  const middleAfter = endAfter - head
+  const start = step.line ?? 1
+  const base = {
+    kind: 'edit',
+    before,
+    after,
+    start,
+    newStart: start,
+    oldCount: before.count,
+    newCount: after.count,
+    head,
+    tail,
+    endBefore,
+    middleBefore,
+    middleAfter,
+  }
+  if (
+    middleBefore + middleAfter > workspaceDiffLimits.maxLines ||
+    middleBefore * middleAfter > workspaceDiffLimits.maxPairs
+  ) {
+    return {
+      ...base,
+      mode: 'fallback',
+      edits: null,
+      middleRows: middleBefore + middleAfter,
+      insertions: middleAfter,
+      deletions: middleBefore,
+      totalRows: head + middleBefore + middleAfter + tail,
+    }
+  }
+  const oldMiddle = materializeLines(before, head, middleBefore)
+  const newMiddle = materializeLines(after, head, middleAfter)
   const edits = []
-  for (let i = 0; i < head; i++) edits.push({ kind: 'same', text: before[i] })
-  edits.push(...middleEdits(before.slice(head, endBefore), after.slice(head, endAfter)))
-  for (let i = endBefore; i < before.length; i++) edits.push({ kind: 'same', text: before[i] })
-  return edits
+  shortestEdits(oldMiddle, 0, middleBefore, newMiddle, 0, middleAfter, edits)
+  markLineEndings(edits)
+  let insertions = 0
+  let deletions = 0
+  for (const edit of edits) {
+    if (edit.kind === 'added') insertions++
+    else if (edit.kind === 'removed') deletions++
+  }
+  return {
+    ...base,
+    mode: 'exact',
+    edits,
+    middleRows: edits.length,
+    insertions,
+    deletions,
+    totalRows: head + edits.length + tail,
+  }
+}
+
+function rowAtSource(source, index, kind, marker, limit) {
+  const start = source.starts[index]
+  const end = source.ends[index]
+  let text
+  let clipped = false
+  if (end - start > limit) {
+    text = source.text.slice(start, start + limit) + '…'
+    clipped = true
+  } else text = source.text.slice(start, end)
+  return { kind, text, marker, clipped }
+}
+
+function rowAtEdit(info, offset, limit) {
+  const edit = info.edits[offset]
+  const kind = edit.kind === 'added' ? 'add' : edit.kind === 'removed' ? 'delete' : 'context'
+  const clipped = edit.line.text.length > limit
+  return {
+    kind,
+    text: clipped ? edit.line.text.slice(0, limit) + '…' : edit.line.text,
+    marker: kind === 'context' ? '' : (edit.marker ?? ''),
+    clipped,
+  }
+}
+
+function rowAtFallback(info, offset, limit) {
+  if (offset < info.middleBefore) {
+    const index = info.head + offset
+    let marker = ''
+    if (offset < info.middleAfter) {
+      const other = info.head + offset
+      if (info.before.eols[index] !== info.after.eols[other])
+        marker = eolMarkers[info.before.eols[index]]
+    }
+    return rowAtSource(info.before, index, 'delete', marker, limit)
+  }
+  const added = offset - info.middleBefore
+  const index = info.head + added
+  let marker = ''
+  if (added < info.middleBefore) {
+    const other = info.head + added
+    if (info.before.eols[other] !== info.after.eols[index])
+      marker = eolMarkers[info.after.eols[index]]
+  }
+  return rowAtSource(info.after, index, 'add', marker, limit)
+}
+
+function middleRowAt(info, offset, limit) {
+  if (info.mode === 'create') return rowAtSource(info.after, offset, 'add', '', limit)
+  if (info.mode === 'exact') return rowAtEdit(info, offset, limit)
+  return rowAtFallback(info, offset, limit)
+}
+
+/**
+ * Visit only the selected edit rows. Full mode yields prefix, middle, suffix in
+ * order; preview mode keeps a few context lines around the changed region and
+ * skips the rest of a huge unchanged prefix/suffix. Emission stops as soon as
+ * the consumer returns false.
+ */
+function forEachStepRow(info, preview, limit, emit) {
+  if (!preview) {
+    for (let i = 0; i < info.head; i++) {
+      if (emit(rowAtSource(info.before, i, 'context', '', limit)) === false) return
+    }
+    for (let i = 0; i < info.middleRows; i++) {
+      if (emit(middleRowAt(info, i, limit)) === false) return
+    }
+    for (let i = 0; i < info.tail; i++) {
+      if (emit(rowAtSource(info.before, info.endBefore + i, 'context', '', limit)) === false) return
+    }
+    return
+  }
+  const beforeContext = Math.min(info.head, previewContext)
+  const afterContext = Math.min(info.tail, previewContext)
+  const prefixStart = info.head - beforeContext
+  for (let i = 0; i < beforeContext; i++) {
+    if (emit(rowAtSource(info.before, prefixStart + i, 'context', '', limit)) === false) return
+  }
+  for (let i = 0; i < info.middleRows; i++) {
+    if (emit(middleRowAt(info, i, limit)) === false) return
+  }
+  for (let i = 0; i < afterContext; i++) {
+    if (emit(rowAtSource(info.before, info.endBefore + i, 'context', '', limit)) === false) return
+  }
 }
 
 function readWorkspaceStep(call, result) {
@@ -140,57 +433,11 @@ function readWorkspaceStep(call, result) {
   }
 }
 
-function stepDiff(step) {
-  const before = step.kind === 'create' ? [] : textLines(step.oldText),
-    after = step.kind === 'create' ? textLines(step.content) : textLines(step.newText)
-  const edits =
-    step.kind === 'create'
-      ? after.map((text) => ({ kind: 'added', text }))
-      : lineEdits(before, after)
-  let insertions = 0,
-    deletions = 0
-  const lines = []
-  for (const edit of edits) {
-    if (edit.kind === 'added') {
-      insertions++
-      lines.push({ kind: 'add', text: edit.text })
-    } else if (edit.kind === 'removed') {
-      deletions++
-      lines.push({ kind: 'delete', text: edit.text })
-    } else lines.push({ kind: 'context', text: edit.text })
-  }
-  const start = step.kind === 'create' ? 0 : (step.line ?? 1)
-  return {
-    oldStart: start,
-    oldLines: before.length,
-    newStart: step.kind === 'create' ? 1 : start,
-    newLines: after.length,
-    lines,
-    insertions,
-    deletions,
-  }
-}
-
-const hunkSign = { add: '+', delete: '-', context: ' ' }
-function stepHunk(step) {
-  const hunk = stepDiff(step)
-  return {
-    insertions: hunk.insertions,
-    deletions: hunk.deletions,
-    lines: [
-      `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`,
-      ...hunk.lines.map(({ kind, text }) => hunkSign[kind] + text),
-    ],
-  }
-}
-
-const displayLines = 2000,
-  displayBytes = 200_000,
-  displayLine = 2000
-
 /**
  * File diff for one workspace edit, shaped for the tool row's inline preview.
  * `read_file` and result receipts remain the only evidence; nothing is read from disk.
+ * Rows carry plain `text`; EOL decorations are returned separately as `marker`
+ * on add/delete rows so copied patches never contain display glyphs.
  * @param name - tool name from the admitted request.
  * @param argumentsJson - the admitted tool arguments.
  * @param resultContent - the committed tool result content.
@@ -204,32 +451,53 @@ export function workspaceFileChange(name, argumentsJson, resultContent) {
   } catch {
     return undefined
   }
-  const hunk = stepDiff(step)
-  let bytes = 0,
-    truncated = false
-  const lines = []
-  for (const [index, raw] of hunk.lines.entries()) {
-    if (index >= displayLines || bytes > displayBytes) {
-      truncated = true
-      break
-    }
-    const text = raw.text.length > displayLine ? raw.text.slice(0, displayLine) + '…' : raw.text
-    if (text !== raw.text) truncated = true
-    bytes += text.length
-    lines.push({ kind: raw.kind, text })
-    if (bytes > displayBytes) truncated = true
+  const info = analyzeStep(step)
+  const preview = info.totalRows > displayLines
+  let oldStart = info.start
+  let newStart = info.newStart
+  let oldLines = info.oldCount
+  let newLines = info.newCount
+  if (preview) {
+    const beforeContext = Math.min(info.head, previewContext)
+    oldStart = info.start + (info.head - beforeContext)
+    newStart = info.newStart + (info.head - beforeContext)
+    oldLines = 0
+    newLines = 0
   }
+  let bytes = 0
+  let truncated = preview
+  const lines = []
+  forEachStepRow(info, preview, displayLine, (row) => {
+    if (lines.length >= displayLines || bytes > displayBytes) {
+      truncated = true
+      return false
+    }
+    if (row.clipped) truncated = true
+    const line = { kind: row.kind, text: row.text }
+    if (row.kind !== 'context' && row.marker) line.marker = row.marker
+    lines.push(line)
+    bytes += row.text.length + row.marker.length
+    if (preview) {
+      if (row.kind === 'context') {
+        oldLines++
+        newLines++
+      } else if (row.kind === 'delete') oldLines++
+      else newLines++
+    }
+    if (bytes > displayBytes) truncated = true
+    return true
+  })
   return {
     path: step.path,
     status: step.kind === 'create' ? 'A' : 'M',
-    added: hunk.insertions,
-    deleted: hunk.deletions,
+    added: info.insertions,
+    deleted: info.deletions,
     hunks: [
       {
-        oldStart: hunk.oldStart,
-        oldLines: hunk.oldLines,
-        newStart: hunk.newStart,
-        newLines: hunk.newLines,
+        oldStart,
+        oldLines,
+        newStart,
+        newLines,
         lines,
       },
     ],
@@ -238,8 +506,102 @@ export function workspaceFileChange(name, argumentsJson, resultContent) {
 }
 
 /**
+ * Bounded unified preview for one reviewed file. Small edits keep the full
+ * per-step hunk; large edits render a preview window around the changed region
+ * with accurate hunk coordinates and a visible truncation marker. The returned
+ * diff is display text: EOL glyphs are decorations, not file content.
+ */
+function renderFileDetail(steps, path) {
+  const lines = []
+  let rows = 0
+  let bytes = 0
+  let truncated = false
+  let stopped = false
+  const contentLimit = displayBytes - truncationMarker.length - 8
+  for (const step of steps) {
+    if (step.path !== path) continue
+    if (stopped || rows >= displayLines) {
+      truncated = true
+      stopped = true
+      continue
+    }
+    const info = analyzeStep(step)
+    const remainingRows = displayLines - rows
+    const preview = info.totalRows > remainingRows
+    const beforeContext = preview ? Math.min(info.head, previewContext) : 0
+    if (preview) {
+      if (contentLimit - bytes < 96 + beforeContext * (displayLine + 40)) {
+        truncated = true
+        stopped = true
+        continue
+      }
+    } else if (contentLimit - bytes < 256) {
+      truncated = true
+      stopped = true
+      continue
+    }
+    let oldStart = info.start
+    let newStart = info.newStart
+    let oldLines = info.oldCount
+    let newLines = info.newCount
+    if (preview) {
+      oldStart = info.start + (info.head - beforeContext)
+      newStart = info.newStart + (info.head - beforeContext)
+      oldLines = 0
+      newLines = 0
+    }
+    const hunkRows = []
+    let hunkBytes = 0
+    let emitted = 0
+    let stepStopped = false
+    forEachStepRow(info, preview, displayLine, (row) => {
+      if (emitted >= remainingRows) {
+        truncated = true
+        stepStopped = true
+        return false
+      }
+      const text = hunkSign[row.kind] + row.text + (row.kind === 'context' ? '' : row.marker)
+      const cost = text.length + 1
+      if (bytes + 80 + hunkBytes + cost > contentLimit) {
+        truncated = true
+        stepStopped = true
+        return false
+      }
+      if (row.clipped) truncated = true
+      hunkRows.push(text)
+      hunkBytes += cost
+      emitted++
+      if (preview) {
+        if (row.kind === 'context') {
+          oldLines++
+          newLines++
+        } else if (row.kind === 'delete') oldLines++
+        else newLines++
+      }
+      return true
+    })
+    if (preview) truncated = true
+    if (emitted === 0) {
+      truncated = true
+      stopped = true
+      continue
+    }
+    const header = `@@ -${oldStart},${oldLines} +${newStart},${newLines} @@`
+    lines.push(header)
+    for (const row of hunkRows) lines.push(row)
+    rows += emitted
+    bytes += header.length + 1 + hunkBytes
+    if (stepStopped) stopped = true
+  }
+  if (truncated && bytes + truncationMarker.length + 1 <= displayBytes) lines.push(truncationMarker)
+  return { diff: lines.join('\n') + '\n', truncated }
+}
+
+/**
  * Review one turn of a workspace chat. Returns the same summary and detail
  * shapes the proposal review returns for the turn card and the review panel.
+ * Detail `diff` is bounded display text; it carries EOL markers for visibility
+ * and a truncation marker when unchanged context or rows were omitted.
  * @param log - read handle positioned on the session's text journal.
  * @param request - validated turn review request.
  * @param live - whether the turn is still running.
@@ -278,24 +640,6 @@ export async function workspaceTurnChanges(log, request, live, signal) {
     steps.push(readWorkspaceStep(call, f))
   }
   if (!live && !ended) throw invalid()
-  const files = new Map()
-  for (const step of steps) {
-    let file = files.get(step.path)
-    if (!file) {
-      file = {
-        path: step.path,
-        status: step.kind === 'create' ? 'A' : 'M',
-        insertions: 0,
-        deletions: 0,
-        hunks: [],
-      }
-      files.set(step.path, file)
-    }
-    const hunk = stepHunk(step)
-    file.insertions += hunk.insertions
-    file.deletions += hunk.deletions
-    file.hunks.push(...hunk.lines)
-  }
   const version = createHash('sha256')
     .update(
       JSON.stringify([
@@ -310,18 +654,41 @@ export async function workspaceTurnChanges(log, request, live, signal) {
     )
     .digest('hex')
   if (path !== undefined) {
-    if (files.size === 0) throw unconfirmed()
-    const file = files.get(path)
-    if (!file || version !== requested) throw changed()
-    return { version, path, diff: file.hunks.join('\n') + '\n' }
+    if (steps.length === 0) throw unconfirmed()
+    if (!steps.some((step) => step.path === path) || version !== requested) throw changed()
+    const detail = renderFileDetail(steps, path)
+    return {
+      version,
+      path,
+      diff: detail.diff,
+      ...(detail.truncated && { truncated: true }),
+    }
   }
-  if (files.size === 0) return null
-  const rows = [...files.values()].map(({ path: filePath, status, insertions, deletions }) => ({
-    path: filePath,
-    status,
-    insertions,
-    deletions,
-  }))
+  if (steps.length === 0) return null
+  const files = new Map()
+  for (const step of steps) {
+    let file = files.get(step.path)
+    if (!file) {
+      file = {
+        path: step.path,
+        status: step.kind === 'create' ? 'A' : 'M',
+        insertions: 0,
+        deletions: 0,
+      }
+      files.set(step.path, file)
+    }
+    const info = analyzeStep(step)
+    file.insertions += info.insertions
+    file.deletions += info.deletions
+  }
+  const rows = []
+  for (const file of files.values())
+    rows.push({
+      path: file.path,
+      status: file.status,
+      insertions: file.insertions,
+      deletions: file.deletions,
+    })
   let insertions = 0,
     deletions = 0
   for (const row of rows) {
