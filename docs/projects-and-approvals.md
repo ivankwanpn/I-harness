@@ -14,7 +14,7 @@ I-Harness 在一個工作台管理多個專案。左側「專案」與「設定 
 | --- | --- |
 | 建立或編輯專案 | 一個來源只屬於一個專案。沒有本機來源時可先整理清單，從專案新增對話時再加入資料夾。 |
 | 開啟工作區 | 選取本機實體資料夾後在原視窗切換，取消或讀取失敗會留在原頁。執行中的其他對話仍由原主機處理。 |
-| 選擇會話 | 合併顯示各來源的對話，草稿、核准和 Git 提案各有自己的歸屬。重新指定主要資料夾只改變未來新對話的起點。 |
+| 選擇會話 | 合併顯示各來源的對話，核准和 Git 提案各有自己的歸屬。重新指定主要資料夾只改變未來新對話的起點。 |
 | 封存對話 | 隱藏選中的紀錄。從「⋯ → 封存對話 → 已封存」可以還原。 |
 | 移除專案或來源 | 從清單撤下，不刪除檔案或對話紀錄。再次選取資料夾可找回原有會話。 |
 | 設定側欄會話順序 | 此桌面設定檔的顯示偏好。會話目錄和已提交的訊息維持各自的時間順序。 |
@@ -50,13 +50,13 @@ Git 是可選的外部工具。當 Git 可用且對話的起始資料夾是儲�
 
 專案目錄沿用已有的本機 commit-log 元件。註冊工作區使用主機實際開啟的目錄，編輯專案時比對使用者看到的版本。選回已移動或被替換的工作區會要求重新選取。新舊會話都優先使用原本的儲存位置。當該位置的會話同名而目錄身分不同，新會話才使用獨立位置。舊版 Neo 對此獨立位置及含核準紀錄的會話沒有向前相容保證。[專案目錄](../apps/desktop/src/project-navigation.mjs) · [工作區綁定](../packages/local-session/src/index.mjs)
 
-有舊會話紀錄可核對時，桌面會將對應的草稿和偏好綁回原工作區。只留下文字草稿而從未送出的舊資料，可以在「設定 → 一般 → 取回未歸屬的文字草稿」按原路徑及會話名稱手動取回。檢視這些文字不會送出訊息。[草稿的相容處理](../apps/desktop/src/workspace-preferences.mjs)
+有舊會話紀錄可核對時，桌面會將對應的偏好綁回原工作區，不會匯入舊版本的本機草稿；未送出的輸入只存在目前視窗的目前對話。[偏好的相容處理](../apps/desktop/src/workspace-preferences.mjs)
 
 ## 左側導覽與設定
 
-收合專案樹後，最左側仍有 48 px 寬的主導覽列。可從這裡開啟會話、專案、搜尋、擴充管理和用量統計，設定固定在底部。首頁可以固定或收合專案樹。寬視窗收合時，把滑鼠移到首頁能暫時查看工作區。窄視窗從首頁打開抽屜。專案樹內可以篩選名稱，固定列的放大鏡可搜尋對話原文及會話 ID。Esc 關閉搜尋。從另一個工作區返回時，原會話仍保留草稿和進行中的工作。[舊 IH 主導覽](../baseline/packages/desktop/src/renderer/shell/NavigationRail.tsx) · [Neo 專案樹](../apps/desktop/src/ProjectSidebar.jsx)
+收合專案樹後，最左側仍有 48 px 寬的主導覽列。可從這裡開啟會話、專案、搜尋、擴充管理和用量統計，設定固定在底部。首頁可以固定或收合專案樹。寬視窗收合時，把滑鼠移到首頁能暫時查看工作區。窄視窗從首頁打開抽屜。專案樹內可以篩選名稱，固定列的放大鏡可搜尋對話原文及會話 ID。Esc 關閉搜尋。從另一個工作區返回時，原會話仍保留進行中的工作。[舊 IH 主導覽](../baseline/packages/desktop/src/renderer/shell/NavigationRail.tsx) · [Neo 專案樹](../apps/desktop/src/ProjectSidebar.jsx)
 
-[設定](workbench-settings.md)依偏好設定、模型與用量、代理設定分組。輸入框的「核准模式 → 會話權限」列出檔案來源、模型寫入範圍與沙箱設定。開啟設定、專案或會話搜尋時，左側圖示列與視窗控制持續可用。按首頁會返回原會話、還原專案樹先前的展開狀態，並保留草稿與右側工具分頁。返回按鈕或 Esc 會把鍵盤焦點交回對應的導覽按鈕。左側拼圖按鈕直達擴充管理，市集和 MCP 服務都在此頁。[設定](../apps/desktop/src/WorkbenchSettings.jsx) · [導覽操作驗收](../audit/probe-project-navigation.cjs)
+[設定](workbench-settings.md)依偏好設定、模型與用量、代理設定分組。輸入框的「核准模式 → 會話權限」列出檔案來源、模型寫入範圍與沙箱設定。開啟設定、專案或會話搜尋時，左側圖示列與視窗控制持續可用。按首頁會返回原會話、還原專案樹先前的展開狀態，並保留目前輸入與右側工具分頁。返回按鈕或 Esc 會把鍵盤焦點交回對應的導覽按鈕。左側拼圖按鈕直達擴充管理，市集和 MCP 服務都在此頁。[設定](../apps/desktop/src/WorkbenchSettings.jsx) · [導覽操作驗收](../audit/probe-project-navigation.cjs)
 
 ## 沙箱與核準的執行次序
 
@@ -92,4 +92,4 @@ Git 是可選的外部工具。當 Git 可用且對話的起始資料夾是儲�
 | ZCode | 專案儲存負責導覽歸屬，會話的執行目錄有獨立約束。遠端與本地專案的 roots 規則不同。 | 對話有固定的起始目錄，額外來源需在建立專案時明確選取。[專案儲存](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/services/src/project-storage/project-repository.ts) · [已整合的規則](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/docs/superpowers/specs/2026-10-10-session-manage-upstream-integration.md) |
 | Codex | 設定信任用規範化的 cwd 及 repo 路徑查找，工作區的可寫 roots 另有執行測試。 | 分開保存導覽身分、實體目錄與實際寫入授權。[ProjectTrust](https://github.com/openai/codex/blob/4321dc5d261b8e331186fee4b468a0ec04f7b918/codex-rs/config/src/project_trust.rs) · [執行範圍測試](https://github.com/openai/codex/blob/4321dc5d261b8e331186fee4b468a0ec04f7b918/codex-rs/core/tests/suite/workspace_roots.rs) |
 | DSH | 主機提供可用預設目錄，沙箱與核準各自執行。代審選項需要已組裝的服務。 | 只顯示可執行的核準方式，沙箱狀態由主機回報。[預設契約](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/interaction/permission-presets/src/types.ts) · [沙箱與核準](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/subsystems/permission-presets.md) |
-| Pi | 會話可以按 cwd 尋找，設定有獨立的全域與專案來源。 | 導覽顯示偏好放在桌面設定檔，會話與草稿綁回原工作區。[會話來源](https://github.com/earendil-works/pi/blob/9f9eb42d977966e375cc42ec8cf432b32012dab3/packages/coding-agent/src/core/session-manager.ts) · [設定來源](https://github.com/earendil-works/pi/blob/9f9eb42d977966e375cc42ec8cf432b32012dab3/packages/coding-agent/src/core/settings-manager.ts) |
+| Pi | 會話可以按 cwd 尋找，設定有獨立的全域與專案來源。 | 導覽顯示偏好放在桌面設定檔，會話與偏好綁回原工作區。[會話來源](https://github.com/earendil-works/pi/blob/9f9eb42d977966e375cc42ec8cf432b32012dab3/packages/coding-agent/src/core/session-manager.ts) · [設定來源](https://github.com/earendil-works/pi/blob/9f9eb42d977966e375cc42ec8cf432b32012dab3/packages/coding-agent/src/core/settings-manager.ts) |

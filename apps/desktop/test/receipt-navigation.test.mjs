@@ -138,6 +138,7 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
       recordedLine: 42,
       reloadedSameLocation: true,
       archivePreserved: true,
+      composerCleared: true,
     })
   },
   90000,

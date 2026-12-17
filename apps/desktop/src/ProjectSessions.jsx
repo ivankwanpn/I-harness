@@ -3,7 +3,6 @@ import { MessageSquare, ShieldAlert, X, SquarePen } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { folderLabel } from './project-rows.mjs'
 import { preferenceKey } from './workspace-preferences.mjs'
-import { usePendingDrafts } from './use-pending-drafts.mjs'
 import { uiText } from './ui-language.mjs'
 
 const identity = (f, s) => JSON.stringify([f.id, s.id, s.birth])
@@ -106,7 +105,6 @@ export function useSessionLists(bridge, folders, omit) {
 
 export function sessionRows(project, data, { scope, local, unavailableSessions, label, order, query = '' }) {
   const rows = [],
-    draftSources = [],
     issues = []
   const matches = (value) => value.toLocaleLowerCase().includes(query)
   const all = !query || matches(project.name)
@@ -130,7 +128,6 @@ export function sessionRows(project, data, { scope, local, unavailableSessions, 
         folder,
         message: uiText('有 {count} 份會話紀錄暫時無法讀取。', { count: catalog.unavailable }),
       })
-    else if (!query && (!active || !unavailableSessions)) draftSources.push({ folder, sessions: catalog.sessions })
     for (const s of catalog.sessions) {
       if (hidden(folder, s)) continue
       const name = active ? label(s.id) : s.title || titleFor(catalog.names, s.id)
@@ -140,7 +137,7 @@ export function sessionRows(project, data, { scope, local, unavailableSessions, 
   }
   if (order === 'name') rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   else rows.sort((a, b) => (b.s.updatedAt ?? 0) - (a.s.updatedAt ?? 0))
-  return { rows, draftSources, issues, loading, matched: matched || rows.length > 0 }
+  return { rows, issues, loading, matched: matched || rows.length > 0 }
 }
 
 export function ProjectSessions(props) {
@@ -163,28 +160,9 @@ export function SessionList({
   list,
   retry,
 }) {
-  const { rows, draftSources, issues, loading } = list
-  const pending = usePendingDrafts(draftSources, nav.tree, current)
+  const { rows, issues, loading } = list
   return (
     <nav className="neo-nav-sessions" aria-label="會話">
-      {pending.map(({ folder, id }) => (
-        <button
-          type="button"
-          key={JSON.stringify([folder.id, id])}
-          disabled={nav.opening}
-          data-folder-id={folder.id}
-          data-session-id={id}
-          onClick={() => {
-            close()
-            void nav.pickConversation(folder, id, { draft: true })
-          }}
-        >
-          <SquarePen size={13} />
-          <span>
-            {id === 'main' ? '主對話' : '新對話'} · {'草稿'}
-          </span>
-        </button>
-      ))}
       {rows.map(({ folder, s, active, name }) => {
         const selected = active && s.id === current
         const waiting = nav.tree.waiting?.get(folder.id)?.get(s.id)
@@ -233,7 +211,7 @@ export function SessionList({
         )
       })}
       {!query && loading && <small role="status">正在讀取會話…</small>}
-      {!rows.length && !pending.length && !loading && !issues.length && !query && project.primary && (
+      {!rows.length && !loading && !issues.length && !query && project.primary && (
         <button
           type="button"
           disabled={nav.opening}

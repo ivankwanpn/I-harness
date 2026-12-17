@@ -377,7 +377,6 @@
   "僅適用於 Git 提案對話": ["仅适用于 Git 提案对话","Git proposal chats only"],
   "使用 Linux 或 WSL2 的唯讀提案副本，隔離網路。實際狀態以工作收據為準。": ["在 Linux 或 WSL2 中使用只读的提案副本，网络隔离。实际状态请查看任务回执。","Runs on a read-only proposal copy under Linux or WSL2 with network isolation. Check the job receipt for the actual runtime."],
   "手動終端機與完整存取權的本機指令在沙箱外執行。": ["手动终端和完全访问权限的本地命令在沙箱外执行。","Manual terminals and local commands under full access run outside this sandbox."],
-  "已切換會話。圖片草稿無法更新，請重新選取圖片。": ["已切换对话。图片草稿无法更新，请重新选择图片。","The chat changed before the image draft could be saved. Select the images again."],
   "其他來源資料夾": ["其他来源文件夹","Other source folders"],
   "正在核對來源…": ["正在检查来源…","Checking sources…"],
   "工作區唯讀": ["工作区只读","Read-only workspace"],

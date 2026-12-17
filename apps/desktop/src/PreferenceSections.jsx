@@ -1,10 +1,9 @@
-import React, { useState } from 'react'
+import React from 'react'
 import { Activity, GitBranch, Layers, Monitor } from 'lucide-react'
 import { QuestionWaitSetting } from './QuestionWaitSetting.jsx'
 import { FollowUpSetting } from './FollowUpSetting.jsx'
 import { WorkModelPreference, useWorkModelChoices } from './WorkControls.jsx'
 import { RoleModelSettings } from './RoleModels.jsx'
-import { unboundDrafts } from './workspace-preferences.mjs'
 import { ReviewerSetting } from './ReviewerSetting.jsx'
 
 export function Group({ title, action, children }) {
@@ -34,16 +33,6 @@ function WorkPreferences({ bridge, scope }) {
   )
 }
 export function GeneralSettings({ bridge, scope, sort, setSort, targetPicker }) {
-  const [drafts, setDrafts] = useState(null)
-  const [error, issue] = useState('')
-  function inspect(open) {
-    issue('')
-    try {
-      setDrafts(open ? unboundDrafts(localStorage) : null)
-    } catch {
-      issue('無法讀取這台裝置上的草稿。')
-    }
-  }
   return (
     <>
       <Group title="對話">
@@ -64,32 +53,6 @@ export function GeneralSettings({ bridge, scope, sort, setSort, targetPicker }) 
       )}
       {scope && <WorkPreferences key={scope} bridge={bridge} scope={scope} />}
 
-      <Group title="草稿">
-        <details
-          className="neo-legacy-drafts"
-          onToggle={(e) => {
-            if (e.currentTarget === e.target) inspect(e.currentTarget.open)
-          }}
-        >
-          <summary>取回未歸屬的文字草稿</summary>
-          <p>只顯示這台裝置上尚未對應到會話的草稿，開啟時不會送出訊息。</p>
-          {error && <p role="alert">{error}</p>}
-          {drafts?.length === 0 && <small>目前沒有未歸屬的草稿。</small>}
-          {drafts?.map((row) => (
-            <details key={row.key}>
-              <summary>
-                {row.workspace} · {row.session}
-              </summary>
-              <textarea
-                readOnly
-                aria-label="舊草稿文字"
-                value={row.text}
-                onFocus={(e) => e.currentTarget.select()}
-              />
-            </details>
-          ))}
-        </details>
-      </Group>
     </>
   )
 }

@@ -3,11 +3,8 @@ import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectSidebar } from '../src/ProjectSidebar.jsx'
 import { ArchiveConversations } from '../src/ProjectSessions.jsx'
-import { composerDrafts } from '../src/composer-drafts.mjs'
-import { readImageDraft, watchImageDrafts } from '../src/image-drafts.mjs'
 import { preferenceKey } from '../src/workspace-preferences.mjs'
 
-vi.mock('../src/image-drafts.mjs', () => ({ readImageDraft: vi.fn(), watchImageDrafts: vi.fn() }))
 vi.mock('../build/retained.mjs', () => ({
   SearchInput: ({ clearLabel, onClear, ...input }) => (
     <>
@@ -48,7 +45,7 @@ function type(value) {
   })
 }
 
-let dom, root, nav, listeners, read, imageListeners
+let dom, root, nav, listeners, read
 beforeEach(async () => {
   dom = new JSDOM('<main></main>', { url: 'https://sidebar.test/' })
   vi.stubGlobal('window', dom.window)
@@ -59,12 +56,6 @@ beforeEach(async () => {
   const { createRoot } = await import('react-dom/client')
   root = createRoot(find('main'))
   listeners = new Set()
-  imageListeners = new Set()
-  readImageDraft.mockReset().mockResolvedValue([])
-  watchImageDrafts.mockImplementation((fn) => {
-    imageListeners.add(fn)
-    return () => imageListeners.delete(fn)
-  })
   read = vi.fn(lists)
   nav = {
     state: catalog,
@@ -86,7 +77,6 @@ afterEach(async () => {
   try {
     await act(async () => root.unmount())
     expect(listeners.size).toBe(0)
-    expect(imageListeners.size).toBe(0)
     expect(nav.open).not.toHaveBeenCalled()
     expect(nav.compose).not.toHaveBeenCalled()
     expect(nav.bridge.request.mock.calls).toStrictEqual(
@@ -105,290 +95,6 @@ const render = (props = {}) =>
       <ProjectSidebar info={{ mode: 'home' }} navigation={nav} sessions={[]} close={() => {}} {...props} />,
     )
   })
-
-const inBeta = {
-  info: { sessionScope: b.id },
-  current: second.id,
-  sessions: [second],
-  label: () => second.title,
-}
-const mainDraft = preferenceKey(a.id, 'draft', 'main')
-const alphaChat = () => find('[data-folder-id="a"][data-session-id]')
-const newChat = {
-  info: { sessionScope: a.id },
-  current: 'new',
-  sessions: [{ id: 'new', title: 'New', updatedAt: 1 }],
-  label: () => 'New',
-}
-const imageFolder = { ...a, directoryId: 'physical-a' }
-const imageKey = JSON.stringify(['neo-images', a.path, imageFolder.directoryId, 'main'])
-const imageChanged = (key) =>
-  act(async () => {
-    for (const notify of imageListeners) notify(key)
-  })
-
-it('returns to an unsent main draft from another folder only on selection, without exposing its text', async () => {
-  const drafts = composerDrafts(localStorage)
-  const readDraft = vi.spyOn(drafts, 'read')
-  nav.tree.drafts = drafts
-  const draft = { text: '  only in the Alpha composer  ' }
-  const storedName = 'Private saved name'
-  localStorage.setItem(preferenceKey(a.id, 'titles'), JSON.stringify({ main: storedName }))
-  read.mockReturnValue({ sessions: [] })
-  const inAlpha = {
-    info: { sessionScope: a.id },
-    current: 'main',
-    sessions: [{ id: 'main' }],
-    label: () => '主對話',
-  }
-  await render(inAlpha)
-  expect(drafts.write(mainDraft, draft)).toBe(true)
-  await click(find('[aria-label="專案 Alpha"]'))
-  await render(inBeta)
-  expect(chats()).toEqual([second.title])
-  await click(find('[aria-label="專案 Alpha"]'))
-  expect(chats()).toEqual(['主對話 · 草稿', second.title])
-  expect(alphaChat().dataset.sessionId).toBe('main')
-  expect(find('[aria-current="page"]').dataset.folderId).toBe(b.id)
-  expect(document.body.innerHTML).not.toContain(draft.text.trim())
-  expect(document.body.innerHTML).not.toContain(storedName)
-  expect(document.body.textContent).not.toContain('開始對話')
-  await type(draft.text)
-  await tick()
-  expect(projects()).toEqual([])
-  await clear()
-  expect(nav.pickConversation).not.toHaveBeenCalled()
-  await click(alphaChat())
-  expect(nav.pickConversation.mock.calls).toStrictEqual([[a, 'main', { draft: true }]])
-  expect(readDraft).not.toHaveBeenCalled()
-  expect(JSON.parse(localStorage.getItem(mainDraft))).toEqual(draft)
-  await render(inAlpha)
-  expect(chats()).toEqual(['主對話'])
-  expect(drafts.write(mainDraft, { text: '' })).toBe(true)
-  await render(inBeta)
-  expect(alphaChat()).toBeNull()
-  expect(document.body.textContent).toContain('開始對話')
-})
-
-it('keeps initial drafts reachable after a new chat replaces the same folder selection', async () => {
-  nav.tree.drafts = composerDrafts(localStorage)
-  nav.tree.initialSessions = new Map([[a.id, 'first']])
-  nav.tree.drafts.write(mainDraft, { text: 'old main' })
-  nav.tree.drafts.write(preferenceKey(a.id, 'draft', 'first'), { text: 'old first' })
-  localStorage.setItem(preferenceKey(a.id, 'selected'), JSON.stringify('new'))
-  await render(newChat)
-  expect(chats()).toEqual(['主對話 · 草稿', '新對話 · 草稿', 'New'])
-  await click(alphaChat())
-  expect(nav.pickConversation).toHaveBeenCalledWith(a, 'main', { draft: true })
-  await render({ ...newChat, unavailableSessions: 1 })
-  expect(chats()).toEqual(['New'])
-})
-
-it.each(['restored', 'direct'])('retains --session review after restart and %s New chat', async (visit) => {
-  const key = preferenceKey(a.id, 'draft', 'review')
-  const selection = preferenceKey(a.id, 'selected')
-  const text = '  unfinished review\n'
-  localStorage.setItem(key, JSON.stringify({ text }))
-  localStorage.setItem(selection, JSON.stringify('review'))
-  // Reopening without --session restores the former selection, not the former initialSession.
-  nav.tree.drafts = composerDrafts(localStorage)
-  nav.tree.initialSessions = new Map([[a.id, 'main']])
-  if (visit === 'restored') {
-    nav.recordedSessions = []
-    await render({ ...newChat, current: 'review', sessions: [{ id: 'review' }], label: () => 'Review' })
-    expect(chats()).toEqual(['Review'])
-    localStorage.setItem(selection, JSON.stringify('new'))
-  }
-  nav.recordedSessions = newChat.sessions
-  await render(newChat)
-  if (visit === 'direct') localStorage.setItem(selection, JSON.stringify('new'))
-  expect(chats()).toEqual(['新對話 · 草稿', 'New'])
-  expect(JSON.parse(localStorage.getItem(preferenceKey(a.id, 'draft-ids')))).toEqual(['review'])
-  expect(document.body.innerHTML).not.toContain(text.trim())
-  await click(alphaChat())
-  expect(nav.pickConversation).toHaveBeenCalledWith(a, 'review', { draft: true })
-  expect(nav.tree.drafts.read(key)).toEqual({ text })
-
-  await act(async () => root.render(null))
-  nav.tree.drafts = composerDrafts(localStorage)
-  nav.tree.initialSessions = new Map()
-  nav.recordedSessions = inBeta.sessions
-  read.mockReturnValue({ sessions: newChat.sessions })
-  await render(inBeta)
-  expect(chats()).toEqual(['新對話 · 草稿', 'New', second.title])
-  await click(alphaChat())
-  expect(nav.pickConversation.mock.calls).toEqual(Array(2).fill([a, 'review', { draft: true }]))
-  expect(nav.tree.drafts.read(key)).toEqual({ text })
-  expect(localStorage.getItem(preferenceKey(b.id, 'draft-ids'))).toBeNull()
-})
-
-it('finds image-only main after New chat and across projects by the original IndexedDB key', async () => {
-  nav.state = { ...catalog, folders: [imageFolder, b] }
-  nav.tree.drafts = composerDrafts(localStorage)
-  nav.recordedSessions = []
-  const items = [{ id: 'only-image', ref: { name: 'private-photo.png' } }]
-  readImageDraft.mockImplementation(async (key) => (key === imageKey ? items : []))
-  await render({ ...newChat, current: 'main', sessions: [{ id: 'main' }], label: () => '主對話' })
-  expect(readImageDraft).not.toHaveBeenCalled()
-  localStorage.setItem(preferenceKey(a.id, 'selected'), JSON.stringify('new'))
-  nav.recordedSessions = newChat.sessions
-  await render(newChat)
-  expect(readImageDraft.mock.calls).toEqual([[imageKey]])
-  expect(chats()).toEqual(['主對話 · 草稿', 'New'])
-  expect(document.body.innerHTML).not.toContain(items[0].ref.name)
-  await click(alphaChat())
-  expect(nav.pickConversation).toHaveBeenCalledWith(imageFolder, 'main', { draft: true })
-  await act(async () => root.render(null))
-  nav.recordedSessions = inBeta.sessions
-  read.mockReturnValue({ sessions: newChat.sessions })
-  await render(inBeta)
-  expect(chats()).toEqual(['主對話 · 草稿', 'New', second.title])
-  await click(alphaChat())
-  expect(nav.pickConversation.mock.calls).toEqual(Array(2).fill([imageFolder, 'main', { draft: true }]))
-  expect(localStorage.getItem(mainDraft)).toBeNull()
-  await imageChanged(JSON.stringify(['neo-images', a.path, 'different-directory', 'main']))
-  expect(readImageDraft.mock.calls).toEqual([[imageKey], [imageKey]])
-  readImageDraft.mockResolvedValueOnce([])
-  await imageChanged(imageKey)
-  expect(chats()).toEqual(['New', second.title])
-  await imageChanged(imageKey)
-  expect(chats()).toEqual(['主對話 · 草稿', 'New', second.title])
-  readImageDraft.mockRejectedValueOnce(Error('unreadable'))
-  await imageChanged(imageKey)
-  expect(chats()).toEqual(['New', second.title])
-})
-
-it('ignores stale image reads, attempts, unavailable lists and archived IDs', async () => {
-  nav.tree.drafts = composerDrafts(localStorage)
-  nav.state = { ...catalog, folders: [imageFolder, b] }
-  const late = Promise.withResolvers()
-  readImageDraft.mockReturnValueOnce(late.promise)
-  await render(newChat)
-  await imageChanged(imageKey)
-  await act(async () => late.resolve([{ id: 'removed' }]))
-  expect(chats()).toEqual(['New'])
-  readImageDraft.mockResolvedValue([{ id: 'attachment' }])
-  await act(async () => {
-    nav.tree.drafts.write(mainDraft, { text: '', inputId: 'pending' })
-  })
-  await imageChanged(imageKey)
-  expect(chats()).toEqual(['New'])
-  await render({ ...newChat, unavailableSessions: 1 })
-  nav.tree.drafts.write(mainDraft, { text: '' })
-  await imageChanged(imageKey)
-  expect(chats()).toEqual(['New'])
-  nav.state = { ...catalog, folders: [{ ...imageFolder, archived: [first] }, b] }
-  await render(newChat)
-  expect(chats()).toEqual(['New'])
-  expect(readImageDraft).toHaveBeenCalledTimes(2)
-})
-
-it('does not reread other drafts or folders while typing in the current composer', async () => {
-  const getItem = vi.fn((key) => localStorage.getItem(key))
-  const storage = { getItem, setItem: (key, value) => localStorage.setItem(key, value) }
-  const drafts = composerDrafts(storage)
-  nav.tree.drafts = drafts
-  nav.state = { ...catalog, folders: [imageFolder, b] }
-  nav.tree.expanded.add('alpha')
-  read.mockReturnValue({ sessions: [] })
-  await render(inBeta)
-  getItem.mockClear()
-  const key = preferenceKey(b.id, 'draft', inBeta.current)
-  for (const text of ['o', 'on', 'one']) {
-    expect(drafts.write(key, { text })).toBe(true)
-    await render(inBeta)
-  }
-  expect(getItem.mock.calls.every(([k]) => k === key)).toBe(true)
-  expect(readImageDraft.mock.calls).toEqual([[imageKey]])
-  expect(read.mock.calls).toEqual([[a.id]])
-})
-
-it('checks indexed IDs against the owning folder, the journal and live storage changes', async () => {
-  const index = preferenceKey(a.id, 'draft-ids')
-  const key = preferenceKey(a.id, 'draft', 'review')
-  const ids = [null, '../outside', 'NUL', 'review', 'review', 'new']
-  localStorage.setItem(index, JSON.stringify(ids))
-  for (const id of ids) localStorage.setItem(preferenceKey(a.id, 'draft', id), '{"text":"private"}')
-  localStorage.setItem(preferenceKey(b.id, 'draft-ids'), '["other"]')
-  localStorage.setItem(preferenceKey(a.id, 'draft', 'other'), '{"text":"wrong scope"}')
-  nav.tree.drafts = composerDrafts(localStorage)
-  await render(newChat)
-  expect(chats()).toEqual(['新對話 · 草稿', 'New'])
-  expect(alphaChat().dataset.sessionId).toBe('review')
-  localStorage.setItem(key, JSON.stringify({ text: '', asideId: 'attempt' }))
-  await act(async () => window.dispatchEvent(new window.StorageEvent('storage', { key })))
-  expect(chats()).toEqual(['New'])
-  expect(JSON.parse(localStorage.getItem(index))).toEqual(['review'])
-})
-
-it('checks the selected local draft without changing the editor conflict baseline', async () => {
-  const id = 'selected'
-  const key = preferenceKey(a.id, 'draft', id)
-  localStorage.setItem(preferenceKey(a.id, 'selected'), JSON.stringify(id))
-  const drafts = composerDrafts(localStorage)
-  nav.tree.drafts = drafts
-  nav.tree.expanded.add('alpha')
-  read.mockReturnValue({ sessions: [] })
-  drafts.write(key, { text: 'first edit' })
-  const other = composerDrafts(localStorage)
-  other.write(key, { text: '' })
-  await render(inBeta)
-  expect(alphaChat()).toBeNull()
-  await act(async () => {
-    expect(drafts.write(key, { text: 'in memory only' })).toBe(false)
-  })
-  expect(alphaChat().textContent).toBe('新對話 · 草稿')
-  expect(document.body.innerHTML).not.toContain('in memory only')
-  await click(alphaChat())
-  expect(nav.pickConversation.mock.calls).toStrictEqual([[a, id, { draft: true }]])
-  expect(JSON.parse(localStorage.getItem(key))).toEqual({ text: '' })
-  other.write(key, { text: 'newer edit' })
-  await act(async () => {
-    expect(drafts.write(key, { text: '' })).toBe(false)
-  })
-  expect(alphaChat()).toBeNull()
-})
-
-it('replaces the draft with its journal and never revives an archived row', async () => {
-  nav.tree.drafts = composerDrafts(localStorage)
-  nav.tree.drafts.write(mainDraft, { text: 'draft' })
-  nav.tree.expanded.add('alpha')
-  read.mockReturnValueOnce({ sessions: [] })
-  await render(inBeta)
-  expect(chats()).toEqual(['主對話 · 草稿', second.title])
-  await act(async () => {
-    for (const notify of listeners)
-      notify({ type: 'navigation/activity', folderId: a.id, event: 'input/admitted' })
-  })
-  expect(chats()).toEqual([first.title, second.title])
-  await click(alphaChat())
-  expect(nav.pickConversation.mock.calls).toStrictEqual([[a, first.id]])
-  nav.state = { ...catalog, folders: [{ ...a, archived: [first] }, b] }
-  await render(inBeta)
-  expect(chats()).toEqual([second.title])
-})
-
-it('skips blank, malformed and already attempted drafts and incomplete catalogs', async () => {
-  nav.tree.drafts = composerDrafts(localStorage)
-  nav.tree.expanded.add('alpha')
-  read.mockReturnValue({ sessions: [] })
-  for (const value of ['{', { text: ' \n ' }, { text: 7 }, { text: 'pending', inputId: 'sent' }]) {
-    localStorage.setItem(mainDraft, typeof value === 'string' ? value : JSON.stringify(value))
-    await render(inBeta)
-    await act(async () => window.dispatchEvent(new window.StorageEvent('storage', { key: mainDraft })))
-    expect(alphaChat()).toBeNull()
-  }
-  await click(find('[aria-label="專案 Alpha"]'))
-  localStorage.setItem(mainDraft, JSON.stringify({ text: 'no verified list' }))
-  const pending = Promise.withResolvers()
-  read.mockReturnValueOnce(pending.promise)
-  await click(find('[aria-label="專案 Alpha"]'))
-  expect(find('[role="status"]')).not.toBeNull()
-  expect(alphaChat()).toBeNull()
-  await act(async () => pending.resolve({ sessions: [], unavailable: 1 }))
-  expect(find('[role="alert"]')).not.toBeNull()
-  expect(alphaChat()).toBeNull()
-})
 
 it('searches unopened projects from home after a pause and only visits an explicit selection', async () => {
   const pending = Promise.withResolvers()

@@ -409,10 +409,6 @@ textarea:focus-visible {
 .neo-settings-layout h3 { margin: 0 0 18px; font-size: 15px; font-weight: 600; }
 .neo-setting-path { display: grid; gap: 5px; margin-bottom: 12px; }
 .neo-setting-path small, .neo-setting-values dt, .neo-setting-row > span { color: var(--ih-muted); }
-.neo-legacy-drafts { margin-top: 20px; color: var(--ih-muted); font-size: 12px; }
-.neo-legacy-drafts summary { cursor: pointer; overflow-wrap: anywhere; }
-.neo-legacy-drafts details { margin: 7px 0; }
-.neo-legacy-drafts textarea { width: 100%; min-height: 80px; color: var(--ih-text); background: var(--ih-field); border: 1px solid var(--ih-divider); border-radius: var(--ih-radius-control); padding: 6px; }
 .neo-setting-path strong { font-size: 13px; font-weight: 500; overflow-wrap: anywhere; user-select: text; }
 .neo-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; font-size: 13px; }
 .neo-settings-layout select, .neo-project-form input, .neo-project-form button, .neo-setting-actions button {

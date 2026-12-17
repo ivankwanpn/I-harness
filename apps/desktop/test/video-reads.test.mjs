@@ -7,7 +7,7 @@ import path from 'node:path'
 import { json } from 'node:stream/consumers'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
-import { returnedDraft } from '../src/composer-receipt.mjs'
+import { refusedBeforeAdmission } from '../src/composer-delivery.mjs'
 
 const sessionId = 'screen'
 const videoId = randomUUID()
@@ -472,10 +472,9 @@ it('removes the refused live video id when sending the same text without media',
   try{await f.request('submit',{...submission,selection:{profile:null,model:'a-text-model'}})}
   catch(e){refusal=e}
   expect(refusal.code).toBe('VIDEO_ROUTE_UNAVAILABLE')
-  expect(returnedDraft('submit',submission,{ok:false,error:{code:'TRANSPORT_LOST'}})).toBeUndefined()
-  const draft=returnedDraft('submit',submission,{ok:false,error:refusal})
-  expect(draft).toEqual({text})
-  await f.request('submit',{text:draft.text,inputId:draft.retryInputId??'new-plain',selection:{profile:null,model:'a-text-model'}})
+  expect(refusedBeforeAdmission('submit',{ok:false,error:{code:'TRANSPORT_LOST'}})).toBe(false)
+  expect(refusedBeforeAdmission('submit',{ok:false,error:refusal})).toBe(true)
+  await f.request('submit',{text,inputId:'new-plain',selection:{profile:null,model:'a-text-model'}})
   expect(await f.next('turn/end')).toMatchObject({inputId:'new-plain',answer:'Text only.'})
   expect(f.requests).toHaveLength(1)
   expect(JSON.stringify(f.requests[0].input)).not.toMatch(/input_video_reference/)

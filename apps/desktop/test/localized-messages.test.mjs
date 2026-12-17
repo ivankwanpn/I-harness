@@ -15,8 +15,7 @@ const entry = `
   export { initializeLanguage, setLanguage, useLanguage } from './ui-language.mjs'
   export { displayBridge } from './display-bridge.mjs'
   export { applyNotice, timelineRows } from './view.mjs'
-  export { returnedDraft } from './composer-receipt.mjs'
-  export { resolveDelivery } from './composer-delivery.mjs'
+  export { refusedBeforeAdmission, resolveDelivery } from './composer-delivery.mjs'
   export { matchingSlash } from './SlashMenu.jsx'
   export { ApprovalRequest } from './ToolApproval.jsx'
   export { ToolActivity, toolLabel } from './RecordedTool.jsx'
@@ -147,7 +146,7 @@ test('localizes native request and delivery failures without changing codes or r
       ok: false,
       error: { code: 'MODEL_CHOICE_UNAVAILABLE', message, cleanupCode: 'CLEANUP_FAILED' },
     })
-    expect(ui.returnedDraft('submit', pending, response)).toEqual({ text: reviewer, retryInputId: 'draft' })
+    expect(ui.refusedBeforeAdmission('submit', response)).toBe(true)
     expect(port.request).toHaveBeenLastCalledWith('approval/change', change)
     expect(port.deliver).toHaveBeenLastCalledWith('submit', { sessionId: 's', ...pending })
     expect(JSON.stringify(response)).not.toContain('private-')

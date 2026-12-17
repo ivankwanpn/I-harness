@@ -26,25 +26,23 @@ import { InputMeterPanel } from './InputMeter.jsx'
 import { ContextIndicator } from './ContextIndicator.jsx'
 import { LanguageStatus, useServiceStatus } from './LanguageStatus.jsx'
 import { useFollowUp } from './FollowUpSetting.jsx'
-import { editDraft, pendingSubmission, resolveDelivery, slashDelivery } from './composer-delivery.mjs'
-import { composerDrafts, sameAttempt, hasAttempt } from './composer-drafts.mjs'
-import { returnedDraft, restoreForEditing, admissionMatches, recoveryMessage } from './composer-receipt.mjs'
+import {
+  editDraft,
+  resolveDelivery,
+  slashDelivery,
+  refusedBeforeAdmission,
+  admissionMatches,
+} from './composer-delivery.mjs'
 import { FileComposer } from './FileComposer.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
 import { CompactionNotice } from './CompactionNotice.jsx'
 import { compactionStatus } from './compaction-status.mjs'
-import { DraftImages, useImageActivity, useImageDraft, createImageActivity } from './ImageAttachments.jsx'
+import { AttachedImages, useImageActivity, createImageActivity } from './ImageAttachments.jsx'
 import { ConversationPermissions } from './ConversationPermissions.jsx'
 import { useVideoLibrary, VideoAttachment } from './RecordingFrames.jsx'
 import { SessionTitle } from './SessionTitle.jsx'
-import {
-  imagePayload,
-  addToImageDraft,
-  restoreForkImages,
-  removeFromImageDraft,
-  readImageDraft,
-} from './image-drafts.mjs'
-import { sameImages, imageLimits } from '@ih-neo/core'
+import { imagePayload, forkImageItems } from './image-input.mjs'
+import { imageLimits } from '@ih-neo/core'
 import { choiceOf, effortText, sameModel, sameSelection } from './model-choice.mjs'
 import { SideQuestions } from './SideQuestions.jsx'
 import { SessionProgress } from './SessionProgress.jsx'
@@ -79,8 +77,7 @@ import './interaction-surfaces.css'
 import './turn-changes.css'
 
 const productName = 'I-Harness'
-const key = (scope, id) => preferenceKey(scope, 'draft', id)
-const mediaKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
+const imageActivityKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
 function saved(k, fallback) {
   try {
     return JSON.parse(localStorage.getItem(k)) ?? fallback
@@ -92,7 +89,7 @@ function save(k, value) {
   try {
     localStorage.setItem(k, JSON.stringify(value))
   } catch {
-    /* The current draft remains in memory. */
+    /* The current value remains in memory. */
   }
 }
 const short = (text) =>
@@ -210,7 +207,7 @@ function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
   )
 }
 
-function Workbench({ location, drafts, tree, videoFor, images }) {
+function Workbench({ location, tree, videoFor, images }) {
   const withoutWorkspace = location.home
   const bridge = useMemo(() => displayBridge(window.neo.forWorkspace(location.visit)), [location.visit])
   const chromeBridge = useMemo(
@@ -225,10 +222,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     void bridge.request('window/language', { language }).catch(() => {})
   }, [language])
   const followUp = useFollowUp()
-  const [unsaved, markUnsaved] = useState(false)
-  const [checkingReceipt, checkReceipt] = useState(false)
-  const [draftObservation, showObservation] = useState(null)
-  const verifying = useRef()
+  const [attempt, setAttempt] = useState(null)
   const [desktop, setInfo] = useState(),
     [catalog, setCatalog] = useState([]),
     [id, select] = useState(),
@@ -238,7 +232,8 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
   const [nonce, reload] = useState(0),
     [issue, setIssue] = useState(''),
     [offline, setOffline] = useState(false),
-    [draft, setDraft] = useState({ text: '' })
+    [draft, setDraft] = useState({ text: '' }),
+    [attachments, setAttachments] = useState([])
   const [progressOpen, setProgressOpen] = useState(true)
   const [sending, setSending] = useState(false),
     [creating, setCreating] = useState(false),
@@ -442,11 +437,9 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
   const fileInput = useRef(null)
   const videos = videoFor(info?.sessionScope, id)
   const recording = videos.draft
-  const imageKey = info && id ? mediaKey(info, id) : null
+  const imageKey = info && id ? imageActivityKey(info, id) : null
   const imageActivity = useImageActivity(imageKey, images, view && bridge)
   const imageBusy = imageActivity.pending
-  const imageDraft = useImageDraft(imageKey),
-    attachments = imageDraft?.items ?? []
   const modelTrigger = useRef(null)
   const effortTrigger = useRef(null)
   const [panel, setPanel] = useState(null),
@@ -485,9 +478,9 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     navDrawer.close()
     void navigation.open(folder, { create: true })
   }
-  navigation.pickConversation = (folder, sessionId, options) => {
+  navigation.pickConversation = (folder, sessionId) => {
     if (folder.id === info?.sessionScope) chooseSession(sessionId)
-    else void navigation.open(folder, { sessionId, ...(options?.draft && { draft: true }) })
+    else void navigation.open(folder, { sessionId })
   }
   const relationReturn = useRef(null)
   const modelRequest = useRef(0)
@@ -540,54 +533,13 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     sendingLock = useRef(),
     pageLock = useRef(),
     draftRef = useRef({ text: '' }),
-    draftOwnerKey = useRef(null),
+    attemptRef = useRef(null),
+    prefill = useRef(new Map()),
+    composerOwner = useRef(null),
     editor = useRef()
   const selectKey = info && preferenceKey(info.sessionScope, 'selected'),
     titleKey = info && preferenceKey(info.sessionScope, 'titles')
   const titles = useRef({})
-  const settleDraft = useCallback(
-    async (k, submission, here, imagesKey, replacement) => {
-      const cleanup =
-        imagesKey && submission.imageIds?.length
-          ? () => removeFromImageDraft(imagesKey, submission.imageIds)
-          : undefined
-      const stillHere = () =>
-        scope.current?.id === here.id &&
-        draftOwnerKey.current === k &&
-        sameAttempt(draftRef.current, submission)
-      try {
-        const next = replacement ?? { text: '' }
-        const done = await drafts.settle(k, submission, next, cleanup)
-        if (!stillHere()) return done
-        const local = done ? next : drafts.read(k)
-        if (!done && sameAttempt(local, submission)) {
-          setIssue(
-            replacement
-              ? '暫時無法更新草稿，請核對後再繼續。'
-              : '已受理，暫時無法清理本機草稿。請勿重複送出。',
-          )
-          return false
-        }
-        draftRef.current = local
-        setDraft(local)
-        markUnsaved(drafts.isUnsaved(k))
-        showObservation(null)
-        if (sendingLock.current?.attempt === submission) {
-          sendingLock.current = null
-          setSending(false)
-        }
-        if (!replacement) setIssue('')
-        return done
-      } catch {
-        if (stillHere())
-          setIssue(
-            replacement ? '無法寫回草稿，原文仍在。' : '已受理，附件或文字草稿尚待清理。請勿重複送出。',
-          )
-        return false
-      }
-    },
-    [drafts],
-  )
   const rememberTitle = useCallback(
     (session, text, replace = false) => {
       if (!titleKey || (!replace && Object.hasOwn(titles.current, session)) || !text) return
@@ -668,9 +620,6 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     if (!info || !id) return
     const current = { id }
     scope.current = current
-    verifying.current = null
-    checkReceipt(false)
-    showObservation(null)
     save(selectKey, id)
     setIssue('')
     setView(null)
@@ -694,12 +643,18 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     sendingLock.current = null
     changingPolicy.current = null
     applyPolicy(false)
-    const k = key(info.sessionScope, id),
-      local = drafts.read(k)
-    markUnsaved(drafts.isUnsaved(k))
-    draftOwnerKey.current = k
-    draftRef.current = local
-    setDraft(local)
+    const owner = info.sessionScope + '\u0000' + id
+    if (composerOwner.current !== owner) {
+      composerOwner.current = owner
+      const initial = prefill.current.get(id)
+      prefill.current.delete(id)
+      attemptRef.current = null
+      setAttempt(null)
+      const local = { text: initial?.text ?? '' }
+      draftRef.current = local
+      setDraft(local)
+      setAttachments(initial?.attachments ?? [])
+    }
     let buffer = [],
       ready = false
     const off = bridge.onEvent((notice) => {
@@ -715,21 +670,6 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
         notice.type === 'workspace/file-hint'
       )
         return
-      if (
-        notice.type === 'committed' &&
-        (notice.record.fact.type === 'steer/admitted' || notice.record.fact.type === 'aside/admitted')
-      ) {
-        const fact = notice.record.fact,
-          d = draftRef.current
-        const field = fact.type === 'steer/admitted' ? 'steerId' : 'asideId'
-        if (
-          (!d.attemptBirth || d.attemptBirth === notice.birth) &&
-          d[field] === fact[field] &&
-          admissionMatches(d, fact)
-        ) {
-          void settleDraft(k, d, current)
-        }
-      }
       if (notice.type === 'committed' && notice.record.fact.type === 'input/admitted') {
         rememberTitle(
           id,
@@ -740,14 +680,6 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
             '圖片',
         )
         setCatalog((rows) => (rows.some((r) => r.id === id) ? rows : [{ id }, ...rows]))
-        const fact = notice.record.fact
-        if (
-          (!draftRef.current.attemptBirth || draftRef.current.attemptBirth === notice.birth) &&
-          draftRef.current.inputId &&
-          admissionMatches(draftRef.current, fact)
-        ) {
-          void settleDraft(k, draftRef.current, current, mediaKey(info, id))
-        }
       }
       if (!ready) buffer.push(notice)
       else setView((previous) => previous && applyNotice(previous, notice))
@@ -760,27 +692,11 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
           revealSequence: jump.sequence,
           expectedBirth: jump.expectedBirth,
         }),
-        ...((local.inputId || local.steerId || local.asideId) && { draft: local }),
       })
       .then((data) => {
         if (scope.current !== current) return
         const first = buffer.reduce(applyNotice, initialView(data))
         tree.questions.sync(info.sessionScope, id, first.question ?? null)
-        if (
-          ((data.draftReceipt?.inputId && data.draftReceipt.inputId === draftRef.current.inputId) ||
-            (data.draftReceipt?.steerId && data.draftReceipt.steerId === draftRef.current.steerId) ||
-            (data.draftReceipt?.asideId && data.draftReceipt.asideId === draftRef.current.asideId)) &&
-          sameAttempt(draftRef.current, local)
-        ) {
-          if (data.draftReceipt.matched) {
-            void settleDraft(k, local, current, local.inputId ? mediaKey(info, id) : undefined)
-          } else
-            setIssue(
-              data.draftReceipt.reason === 'different-generation'
-                ? '這份送出嘗試屬於另一份會話紀錄。草稿已保留，可另存為本會話草稿。'
-                : '原收據的內容或模型選擇不同，已保留這筆嘗試。',
-            )
-        }
         ready = true
         buffer = []
         setView(first)
@@ -813,7 +729,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       if (scope.current === current) scope.current = null
       off()
     }
-  }, [info, id, nonce, jump, selectKey, rememberTitle, settleDraft, drafts])
+  }, [info, id, nonce, jump, selectKey, rememberTitle])
   useEffect(() => {
     if (view?.gap) reload((n) => n + 1)
   }, [view?.gap])
@@ -858,17 +774,14 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
         : attachments.length
           ? '這次請單獨傳送影片。'
           : recording.error || (!recording.media ? '正在本機讀取影片資料…' : null))) ||
-    (draft.images?.length && imageDraft?.error) ||
     (attachments.length && !imageCapable ? '此模型未宣告圖片輸入。請選擇支援圖片的模型，或移除附件。' : '')
   const changeDraft = (value) => {
-    if (hasAttempt(draftRef.current) || sendingLock.current) return false
+    if (attemptRef.current || sendingLock.current) return false
     draftRef.current = value
     setDraft(value)
-    markUnsaved(!drafts.write(key(info.sessionScope, id), value))
   }
   const updateImages = (operation) => {
-    if (!view || !imageKey || imageActivity.busy() || sendingLock.current || hasAttempt(draftRef.current))
-      return
+    if (!view || !imageKey || imageActivity.busy() || sendingLock.current || attemptRef.current) return
     setIssue('')
     return imageActivity.run(operation)
   }
@@ -878,6 +791,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       setIssue('這次請單獨傳送影片。')
       return
     }
+    const owner = scope.current
     return updateImages(async () => {
       if (
         attachments.length + files.length > imageLimits.count ||
@@ -886,15 +800,18 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       )
         throw Error('每筆最多 10 張圖片，合計 20 MiB。')
       const items = await imageActivity.inspect(id, files)
-      await addToImageDraft(imageKey, items)
+      if (scope.current === owner) setAttachments((current) => [...current, ...items])
     })
   }
-  const removeImage = (uid) => updateImages(() => removeFromImageDraft(imageKey, [uid]))
+  const removeImage = (uid) =>
+    updateImages(() =>
+      setAttachments((current) => current.filter((item) => item.id !== uid)),
+    )
   const pasteImages = (e) => {
     const files = Array.from(e.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'))
     if (!files.length) return
     e.preventDefault()
-    if (!view || !imageKey || imageActivity.busy() || sendingLock.current || hasAttempt(draftRef.current)) {
+    if (!view || !imageKey || imageActivity.busy() || sendingLock.current || attemptRef.current) {
       setIssue('上一個操作尚未完成。這次沒有貼上圖文，請稍後再試。')
       return
     }
@@ -911,73 +828,89 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     }
     void addImages(files)
   }
-  async function submitDraft(kind, original, bound, prepare) {
-    if (
-      !view ||
-      !scope.current ||
-      hasAttempt(original) ||
-      sendingLock.current ||
-      draftRef.current !== original
-    )
-      return
-    if (original.attemptBirth && original.attemptBirth !== view.birth) {
-      setIssue('原會話已變更。請先核對原文並編輯草稿。')
-      return
-    }
-    const here = scope.current,
-      k = key(info.sessionScope, id)
-    const pending = kind === 'submit' ? pendingSubmission(original, bound) : bound
-    const lock = { here, attempt: pending }
-    const active = () => scope.current === here && draftOwnerKey.current === k && sendingLock.current === lock
+  async function deliverAttempt(attempt, prepare, fresh) {
+    const here = scope.current
+    if (!view || !here || attemptRef.current !== attempt || sendingLock.current) return
+    const lock = { here, attempt }
     sendingLock.current = lock
     setSending(true)
     setIssue('')
     setCompactionDone('')
-    showObservation(null)
+    let delivered = false
     try {
       const imageData = await prepare?.()
-      if (!active() || draftRef.current !== original) return
-      const saved = await drafts.begin(k, original, pending, () => active() && draftRef.current === original)
-      if (!saved) {
-        if (active()) {
-          markUnsaved(drafts.isUnsaved(k))
-          setIssue('未送出。無法保存這筆嘗試，請確認儲存空間或其他視窗的草稿。')
-        }
-        return
-      }
-      if (!active() || draftRef.current !== original) {
-        await drafts.settle(k, pending, original)
-        return
-      }
-      draftRef.current = pending
-      setDraft(pending)
-      markUnsaved(false)
-      if (bound.videoId) videos.bind(bound.videoId)
-      const result = await bridge.deliver(kind, { sessionId: id, ...bound, ...(imageData && { imageData }) })
+      if (scope.current !== here || sendingLock.current !== lock || attemptRef.current !== attempt) return
+      const { kind, payload } = attempt
+      // A retry reuses the lease bound by the first delivery.
+      if (payload.videoId && fresh) videos.bind(payload.videoId)
+      delivered = true
+      const result = await bridge.deliver(kind, { sessionId: id, ...payload, ...(imageData && { imageData }) })
+      if (scope.current !== here || sendingLock.current !== lock || attemptRef.current !== attempt) return
       if (!result?.ok) {
-        if (bound.videoId && returnedDraft(kind, pending, result)) videos.release(bound.videoId)
-        const ready = returnedDraft(kind, pending, result)
         const hint = result?.error?.message || result?.error?.code || '主機沒有傳回收據。'
-        if (ready) {
-          const restored = await settleDraft(k, pending, here, undefined, ready)
-          if (restored && scope.current === here && draftRef.current === ready) setIssue('未送出。' + hint)
-        } else if (active() && draftRef.current === pending) setIssue(hint)
+        if (refusedBeforeAdmission(kind, result)) {
+          if (payload.videoId) videos.release(payload.videoId)
+          attemptRef.current = null
+          setAttempt(null)
+          setIssue('未送出。' + hint)
+          return
+        }
+        setIssue(hint)
         return
       }
-      if (!admissionMatches(pending, result.value)) throw Error('無法核對這筆訊息的收據。')
-      await settleDraft(k, pending, here, kind === 'submit' ? imageKey : undefined)
-      if (scope.current === here && kind === 'submit') {
-        rememberTitle(id, bound.text || bound.images?.[0]?.name || '圖片')
-        if (!draftRef.current.text) editor.current?.focus()
+      if (!admissionMatches(attempt, result.value)) throw Error('無法核對這筆訊息的收據。')
+      attemptRef.current = null
+      setAttempt(null)
+      draftRef.current = { text: '' }
+      setDraft({ text: '' })
+      if (kind === 'submit') setAttachments([])
+      setIssue('')
+      if (kind === 'submit') {
+        rememberTitle(id, payload.text || payload.images?.[0]?.name || '圖片')
+        editor.current?.focus()
       }
     } catch (e) {
-      if (active()) setIssue(e.message)
+      if (scope.current === here && sendingLock.current === lock) {
+        if (fresh && !delivered) {
+          attemptRef.current = null
+          setAttempt(null)
+        }
+        setIssue(e.message)
+      }
     } finally {
       if (sendingLock.current === lock) {
         sendingLock.current = null
         setSending(false)
       }
     }
+  }
+  async function submitDraft(kind, original, payload, prepare) {
+    if (
+      !view ||
+      !scope.current ||
+      attemptRef.current ||
+      sendingLock.current ||
+      draftRef.current !== original
+    )
+      return
+    if (payload.attemptBirth && payload.attemptBirth !== view.birth) {
+      setIssue('原會話已變更。請先核對原文後再送出。')
+      return
+    }
+    const field = kind === 'submit' ? 'inputId' : kind === 'steer' ? 'steerId' : 'asideId'
+    const attempt = { kind, id: payload[field], payload }
+    attemptRef.current = attempt
+    setAttempt(attempt)
+    return deliverAttempt(attempt, prepare, true)
+  }
+  const retryAttempt = async () => {
+    const current = attemptRef.current
+    if (!current || sendingLock.current || !view || offline || scope.current?.id !== id) return
+    const prepare =
+      current.kind === 'submit'
+        ? () => (attachments.length ? Promise.all(attachments.map((i) => imagePayload(i.blob, i.ref))) : undefined)
+        : undefined
+    return deliverAttempt(current, prepare, false)
   }
   const send = async () => {
     const original = draftRef.current
@@ -987,10 +920,9 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       offline ||
       modeBusy ||
       sendingLock.current ||
-      !imageDraft ||
       imageBusy ||
       imageProblem ||
-      hasAttempt(original) ||
+      attemptRef.current ||
       (!original.text.trim() && !attachments.length)
     )
       return
@@ -1021,26 +953,15 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       original,
       {
         text: original.text,
-        inputId: recording ? 'video:' + recording.id : (original.retryInputId ?? crypto.randomUUID()),
+        inputId: recording ? 'video:' + recording.id : crypto.randomUUID(),
         ...(recording && { videoId: recording.id }),
         selection: choiceOf(selectedModel),
-        ...(refs.length && { images: refs, imageIds: attachments.map((i) => i.id) }),
+        ...(refs.length && { images: refs }),
         mode: view.workspaceEdits ? 'workspace' : view.writable ? 'proposal' : 'read',
         approval,
         ...(view.birth && { attemptBirth: view.birth }),
       },
       async () => {
-        if (!imageDraft.error) {
-          const savedImages = await readImageDraft(imageKey)
-          if (
-            !sameImages(
-              savedImages.map((i) => i.ref),
-              refs,
-            ) ||
-            savedImages.some((i, index) => i.id !== attachments[index]?.id)
-          )
-            throw Error('圖片草稿已更新，請核對目前的附件再送出。')
-        }
         if (refs.length) return Promise.all(attachments.map((i) => imagePayload(i.blob, i.ref)))
       },
     )
@@ -1063,14 +984,15 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       imageBusy ||
       view.unconfirmed ||
       offline ||
+      attemptRef.current ||
+      sendingLock.current ||
       !original.text.trim()
     )
       return
     return submitDraft(kind, original, {
       text: original.text,
-      ifStartedAt: original.ifStartedAt ?? view.live.start,
-      [kind === 'steer' ? 'steerId' : 'asideId']:
-        (kind === 'steer' ? original.retrySteerId : original.retryAsideId) ?? crypto.randomUUID(),
+      ifStartedAt: view.live.start,
+      [kind === 'steer' ? 'steerId' : 'asideId']: crypto.randomUUID(),
       ...(view.birth && { attemptBirth: view.birth }),
     })
   }
@@ -1087,7 +1009,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
   // package choose the cut and keep the recent turns, use the selected model,
   // and apply the checkpoint to the following requests without a second step.
   const runCompact = async (instructions = '') => {
-    if (!view || offline || sendingLock.current || compacting || hasAttempt(draftRef.current)) return
+    if (!view || offline || sendingLock.current || compacting || attemptRef.current) return
     if (!selectedModel || !available) {
       setIssue('請先選擇模型。')
       return
@@ -1219,16 +1141,11 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
     })
     if (result.status !== 'ready' || result.sessionId !== 'fork-' + intentId)
       throw Error('無法核對分支收據。')
-    const draftKey = key(info.sessionScope, result.sessionId)
-    if (result.draft && !drafts.isUnsaved(draftKey) && localStorage.getItem(draftKey) === null) {
-      if (result.draft.images?.length)
-        await restoreForkImages(
-          mediaKey(info, result.sessionId),
-          intentId,
-          result.draft.images,
-          result.draftImages,
-        )
-      localStorage.setItem(draftKey, JSON.stringify({ text: result.draft.content }))
+    if (result.draft && !prefill.current.has(result.sessionId)) {
+      const attachments = result.draft.images?.length
+        ? forkImageItems(result.draft.images, result.draftImages)
+        : []
+      prefill.current.set(result.sessionId, { text: result.draft.content, attachments })
     }
     if (selectedModel)
       save(modelKey(info.sessionScope, result.sessionId), {
@@ -1259,7 +1176,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
   const [workShortcut, setWorkShortcut] = useState(null)
   const [sandboxFocus, setSandboxFocus] = useState(null)
   function runSlash(key) {
-    if (sendingLock.current || hasAttempt(draftRef.current)) return
+    if (sendingLock.current || attemptRef.current) return
     if (['btw', 'steer', 'queue'].includes(key)) {
       if (!view?.live) {
         setIssue('這個指令需要進行中的回合。')
@@ -1379,68 +1296,17 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
   const sessions = catalog.some((item) => item.id === id) || !id ? catalog : [{ id }, ...catalog]
   const routing = resolveDelivery(draft, Boolean(active), followUp)
   const delivery = routing.hint
-  const pendingAttempt = hasAttempt(draft)
-  const waitingForReceipt = draftObservation?.attempt === draft ? draftObservation.result : null
-  const verifyAttempt = async () => {
-    const here = scope.current,
-      attempt = draftRef.current,
-      k = draftOwnerKey.current
-    if (!view || offline || verifying.current || !hasAttempt(attempt) || !here || !k) return
-    if (!attempt.attemptBirth) {
-      showObservation({ attempt, result: 'unbound' })
-      return
-    }
-    const token = {}
-    verifying.current = token
-    const same = () =>
-      scope.current === here &&
-      draftOwnerKey.current === k &&
-      verifying.current === token &&
-      draftRef.current === attempt
-    checkReceipt(true)
-    showObservation(null)
-    try {
-      const request = rendererDiagnosticInput(attempt, view.birth)
-      const report = await bridge.request('diagnostics/read', {
-        sessionId: id,
-        birth: view.birth,
-        ...request,
-      })
-      if (!same()) return
-      if (report?.draftReceipt === 'matched') {
-        const done = await settleDraft(k, attempt, here, attempt.inputId ? imageKey : undefined)
-        if (done && scope.current === here) reload((n) => n + 1)
-      } else showObservation({ attempt, result: report?.draftReceipt ?? 'unknown' })
-    } catch {
-      if (same()) showObservation({ attempt, result: 'unknown' })
-    } finally {
-      if (verifying.current === token) {
-        verifying.current = null
-        checkReceipt(false)
-      }
-    }
-  }
-  const restoreAttempt = async () => {
-    const here = scope.current,
-      attempt = draftRef.current
-    if (!view || checkingReceipt || sendingLock.current || !here || attempt !== draft || !hasAttempt(attempt))
-      return
-    const next = restoreForEditing(attempt, view.birth, waitingForReceipt)
-    if (
-      (await settleDraft(draftOwnerKey.current, attempt, here, undefined, next)) &&
-      scope.current === here
-    ) {
-      setIssue('已保留為草稿。原操作仍可能已受理，請先核對原紀錄。')
-      requestAnimationFrame(() => editor.current?.focus())
-    }
+  const pendingAttempt = Boolean(attempt)
+  const discardAttempt = () => {
+    if (!attemptRef.current || sendingLock.current) return
+    attemptRef.current = null
+    setAttempt(null)
+    setIssue('')
+    requestAnimationFrame(() => editor.current?.focus())
   }
   const clearDelivery = () => {
-    if (!view || offline || sendingLock.current || hasAttempt(draftRef.current) || draftRef.current !== draft)
+    if (!view || offline || sendingLock.current || attemptRef.current || draftRef.current !== draft)
       return
-    if (draft.retrySteerId || draft.retryAsideId) {
-      setIssue('先前的投遞結果待核對，請先編輯原文再切換投遞方式。')
-      return
-    }
     const { delivery: _, ...rest } = draft
     changeDraft({ ...rest, text: routing.typed ? routing.text : draft.text })
     setIssue('')
@@ -1454,13 +1320,12 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       !modeBusy &&
       !applyingPolicy &&
       !view.unconfirmed &&
-      imageDraft &&
       !imageProblem &&
       !imageBusy &&
       available,
   )
   const routeDraft = async () => {
-    if (sendingLock.current || hasAttempt(draftRef.current)) return
+    if (sendingLock.current || attemptRef.current) return
     const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/u.exec(draftRef.current.text.trim())
     if (compactCommand) {
       changeDraft({ ...draftRef.current, text: '' })
@@ -1474,7 +1339,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
       return
     }
     if (recording && active) {
-      setIssue('請等目前回合結束再送出影片。影片仍在草稿中。')
+      setIssue('請等目前回合結束再送出影片。影片仍在附件中。')
       return
     }
     if (route.typed) {
@@ -1703,9 +1568,8 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                   useSkill={
                     view && !pendingAttempt && !sending
                       ? (s) => {
-                          if (scope.current?.id !== id || sendingLock.current) return
+                          if (scope.current?.id !== id || sendingLock.current || attemptRef.current) return
                           const old = draftRef.current
-                          if (hasAttempt(old)) return
                           changeDraft({
                             ...old,
                             text: [
@@ -1867,9 +1731,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                     view?.issue ||
                     view?.unconfirmed ||
                     queued.length > 0 ||
-                    draft.inputId ||
-                    draft.steerId ||
-                    draft.asideId) && (
+                    attempt) && (
                     <div className="neo-diagnostics-shortcuts">
                       <button type="button" onClick={showDiagnostics}>
                         查看會話診斷
@@ -2065,7 +1927,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                   disabled={pendingAttempt || sending}
                   remove={videos.clear}
                 />
-                <DraftImages
+                <AttachedImages
                   items={attachments}
                   remove={removeImage}
                   disabled={sending || pendingAttempt || imageBusy}
@@ -2079,53 +1941,40 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                     </button>
                   </div>
                 )}
-                {unsaved && view && (
-                  <div className="neo-delivery-hint" role="alert">
-                    草稿只暫存在這個視窗。關閉或重新整理前，請先複製原文。
-                  </div>
-                )}
-                {pendingAttempt && view && (
+                {attempt && view && (
                   <section className="neo-pending-receipt" aria-label="核對訊息收據">
                     <div>
                       <span role="status">
-                        {checkingReceipt
-                          ? '核對中…'
-                          : sending
-                            ? '等待主機受理…'
-                            : (recoveryMessage[waitingForReceipt] ??
-                              '訊息是否已受理仍待確認。核對只會讀取本機紀錄。')}
+                        {sending
+                          ? '等待主機受理…'
+                          : '未確認主機是否受理這筆訊息。重新送出沿用同一訊息身分，不會重複入列。'}
                       </span>
                       <button
                         type="button"
                         className="neo-action"
-                        disabled={offline || checkingReceipt}
-                        onClick={verifyAttempt}
+                        disabled={offline || sending}
+                        onClick={retryAttempt}
                       >
-                        核對收據
+                        重新送出
                       </button>
-                      {!draft.attemptBirth && !sending && (
-                        <button type="button" className="neo-action" onClick={() => reload((n) => n + 1)}>
-                          重新讀取會話
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="neo-action"
+                        disabled={offline || sending}
+                        onClick={() => reload((n) => n + 1)}
+                      >
+                        重新讀取會話
+                      </button>
                     </div>
-                    {!sending &&
-                      (waitingForReceipt || (draft.attemptBirth && draft.attemptBirth !== view.birth)) && (
-                        <details>
-                          <summary>恢復編輯</summary>
-                          <p>先前的操作可能已執行。修改後再送會建立新訊息，可能重複執行及計費。</p>
-                          <button
-                            type="button"
-                            className="neo-action"
-                            disabled={checkingReceipt}
-                            onClick={restoreAttempt}
-                          >
-                            {draft.attemptBirth && draft.attemptBirth !== view.birth
-                              ? '另存為本會話草稿'
-                              : '保留原文並恢復編輯'}
-                          </button>
-                        </details>
-                      )}
+                    {!sending && (
+                      <details>
+                        <summary>放棄這筆嘗試</summary>
+                        <p>先前的操作可能已執行。放棄後可修改原文再送出，可能重複執行及計費。</p>
+                        <button type="button" className="neo-action" onClick={discardAttempt}>
+                          放棄並編輯原文
+                        </button>
+                      </details>
+                    )}
                   </section>
                 )}
                 {delivery && view && !pendingAttempt && (
@@ -2170,13 +2019,8 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                   <ComposerSurface
                     onSubmit={routeDraft}
                     error={
-                      (issue || imageProblem || imageDraft?.error || view?.issue) && (
-                        <span role="alert">
-                          {issue ||
-                            imageProblem ||
-                            (imageDraft?.error && '圖片草稿無法讀取，目前只能送出純文字。') ||
-                            view?.issue}
-                        </span>
+                      (issue || imageProblem || view?.issue) && (
+                        <span role="alert">{issue || imageProblem || view?.issue}</span>
                       )
                     }
                     editor={
@@ -2222,7 +2066,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                           className="neo-icon composer-add"
                           title="附加圖片或影片"
                           aria-label="附加圖片"
-                          disabled={!view || offline || pendingAttempt || sending || imageBusy || !imageDraft}
+                          disabled={!view || offline || pendingAttempt || sending || imageBusy}
                           onClick={() => fileInput.current?.click()}
                         >
                           <Paperclip size={16} />
@@ -2370,11 +2214,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
                 useObjective={
                   !pendingAttempt && !draft.text.trim() && !sending
                     ? (text) => {
-                        if (
-                          hasAttempt(draftRef.current) ||
-                          draftRef.current.text.trim() ||
-                          sendingLock.current
-                        )
+                        if (attemptRef.current || draftRef.current.text.trim() || sendingLock.current)
                           return
                         changeDraft({ ...draftRef.current, text })
                         editor.current?.focus()
@@ -2474,13 +2314,7 @@ function Workbench({ location, drafts, tree, videoFor, images }) {
           capture={() => ({
             sessionId: info && id ? id : undefined,
             birth: view?.birth,
-            ...rendererDiagnosticInput(
-              info && id && draftOwnerKey.current === key(info.sessionScope, id)
-                ? draftRef.current
-                : undefined,
-              view?.birth,
-              attachments.length,
-            ),
+            ...rendererDiagnosticInput(draftRef.current.text, attachments.length),
           })}
         />
       )}
@@ -2495,7 +2329,6 @@ function Desktop() {
   const videoFor = useVideoLibrary(window.neo.media)
   const [location, setLocation] = useState(null)
   const [failure, report] = useState('')
-  const drafts = useMemo(() => composerDrafts(localStorage), [])
   const tree = useMemo(
     () => ({
       expanded: new Set(),
@@ -2503,11 +2336,10 @@ function Desktop() {
       collapsed: new Set(),
       activity: new Map(),
       waiting: new Map(),
-      drafts,
       dates: new Map(),
       questions: createQuestionDrafts(),
     }),
-    [drafts],
+    [],
   )
   useEffect(() => {
     const off = window.neo.onWorkspace(setLocation)
@@ -2521,7 +2353,6 @@ function Desktop() {
     <Workbench
       key={location.visit}
       location={location}
-      drafts={drafts}
       tree={tree}
       videoFor={videoFor}
       images={images}

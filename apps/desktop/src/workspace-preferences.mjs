@@ -37,27 +37,6 @@ export function rememberedPolicy(local, logged, workspaceEdits = false) {
   return local?.policy ?? logged?.policy ?? fallback
 }
 
-// Opened explicitly in profile settings. Never submit or change ownership of an unbound draft.
-export function unboundDrafts(storage) {
-  const rows = []
-  for (let i = 0; i < storage.length; i++) {
-    try {
-      const key = storage.key(i)
-      if (!key?.startsWith('["neo-draft",')) continue
-      const parts = JSON.parse(key)
-      if (parts.length !== 3 || parts.some((s) => typeof s !== 'string')) continue
-      const [, workspace, session] = parts
-      if (storage.getItem(JSON.stringify(['neo-legacy-preferences', workspace, session])) !== null) continue
-      const value = JSON.parse(storage.getItem(key))
-      if (typeof value?.text === 'string' && value.text.trim())
-        rows.push({ key, workspace, session, text: value.text })
-    } catch {
-      /* An unrelated or malformed local preference cannot supply a text draft. */
-    }
-  }
-  return rows
-}
-
 /** The legacy cache named only a path. Import only sessions whose original journal the host verified. */
 export function bindPreferences(storage, info, catalog) {
   const { sessionScope: scope, workspace } = info
@@ -83,7 +62,6 @@ export function bindPreferences(storage, info, catalog) {
       put(claim, scope)
       if (Object.hasOwn(labels, id) && typeof labels[id] === 'string') names[id] = labels[id]
       if (selected === id) put(preferenceKey(scope, 'selected'), id)
-      put(preferenceKey(scope, 'draft', id), read(JSON.stringify(['neo-draft', workspace, id])))
       put(preferenceKey(scope, 'model', id), read(JSON.stringify(['neo-model', workspace, id])))
     }
     put(preferenceKey(scope, 'titles'), names)

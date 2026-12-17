@@ -130,12 +130,12 @@ export function InstalledExtensions({ bridge, useSkill }) {
                           v.pin?.pinSha256 !== s.pin?.pinSha256
                         )
                           throw Error('技能版本已變更。')
-                        if (!activeDraft.current) throw Error('會話已切換，請重新選擇要加入的草稿。')
+                        if (!activeDraft.current) throw Error('會話已切換，請重新選擇要加入的內容。')
                         activeDraft.current(v)
                       })
                     }
                   >
-                    加入草稿
+                    加入輸入框
                   </button>
                   <button
                     disabled={busy}

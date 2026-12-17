@@ -167,7 +167,7 @@ const wait = async (fn, ms, n) => {
           await wait(() => ui("!!document.querySelector('.neo-pref-review .neo-pref-note')"),4000,'Review model')
           assert.equal(await ui("document.querySelectorAll('.neo-settings-menu button').length"),9)
           assert.equal(await ui("document.querySelector('.neo-pref-review').previousElementSibling.querySelector('h4').textContent"),'子代理的模型偏好')
-          assert.equal(await ui("document.querySelector('.neo-pref-review').nextElementSibling.querySelector('h4').textContent"),'草稿')
+          assert.equal(await ui("document.querySelector('.neo-pref-review').nextElementSibling === null"),true)
           await ui("document.querySelector('.neo-pref-review').scrollIntoView({block:'center'})")
           await capture('reviewer')
           await tap('.neo-settings nav button', '關於 I-Harness')

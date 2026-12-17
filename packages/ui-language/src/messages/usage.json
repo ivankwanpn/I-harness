@@ -228,7 +228,7 @@
   "管理工作區裡的技能、外部工具與語言服務。": ["管理工作区中的技能、外部工具和语言服务。", "Manage skills, external tools, and language services in this workspace."],
   "查看目前版本和這台裝置的會話診斷。": ["查看当前版本和此设备上的会话诊断信息。", "View the current version and session diagnostics for this device."],
   "一般": ["常规", "General"],
-  "問題 略過 追問 佇列 引導 順序 背景工作 草稿": ["问题 跳过 追问 队列 引导 顺序 后台任务 草稿", "question skip follow-up queue steer order background job draft"],
+  "問題 略過 追問 佇列 引導 順序 背景工作": ["问题 跳过 追问 队列 引导 顺序 后台任务", "question skip follow-up queue steer order background job"],
   "外觀與主題": ["外观和主题", "Appearance and theme"],
   "深色 淺色 配色 跟隨系統": ["深色 浅色 配色 跟随系统", "dark light color scheme system theme"],
   "資料夾 分組 目錄": ["文件夹 分组 目录", "folder group directory"],

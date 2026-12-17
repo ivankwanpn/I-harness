@@ -26,14 +26,14 @@ const hold = {
   unknown: '未能確認',
 }
 const composer = {
-  empty: '沒有待送草稿',
-  editing: '有本機草稿，未標記送出',
+  empty: '沒有未送出的輸入',
+  editing: '有尚未送出的輸入',
   attempted: '本機有一筆送出嘗試',
   unknown: '未檢查輸入框',
 }
 const receipt = {
-  matched: '找到與草稿相符的收據',
-  mismatch: '同一筆身分的收據與草稿不符',
+  matched: '找到與送出相符的收據',
+  mismatch: '同一筆身分的收據與送出內容不符',
   'no-admission-observed': '此會話的已提交紀錄中未找到這筆嘗試',
   unknown: '未能核對送出收據',
 }
@@ -62,30 +62,8 @@ const faults = {
   unknown: '未觀測到可核對的故障類別',
 }
 
-export function rendererDiagnosticInput(draft, birth, attachmentCount = 0) {
-  if (!draft) return { composer: 'unknown' }
-  const ids = ['inputId', 'steerId', 'asideId'].filter(
-    (k) => typeof draft[k] === 'string' && draft[k].length > 0,
-  )
-  if (!ids.length)
-    return { composer: draft.text?.length || attachmentCount || draft.images?.length ? 'editing' : 'empty' }
-  if (ids.length !== 1 || !birth || draft.attemptBirth !== birth) return { composer: 'attempted' }
-  // Only the selected local worker may compare these values. The serializer never receives these fields.
-  const key = ids[0]
-  return {
-    composer: 'attempted',
-    draft: {
-      [key]: draft[key],
-      text: draft.text,
-      attemptBirth: birth,
-      ...(key !== 'inputId' && draft.ifStartedAt !== undefined && { ifStartedAt: draft.ifStartedAt }),
-      ...(key === 'inputId' && {
-        images: draft.images,
-        selection: draft.selection,
-        approval: draft.approval,
-      }),
-    },
-  }
+export function rendererDiagnosticInput(text, attachmentCount = 0) {
+  return { composer: text?.length || attachmentCount ? 'editing' : 'empty' }
 }
 
 export function SessionDiagnostics({ bridge, capture, close }) {
@@ -177,7 +155,7 @@ export function SessionDiagnostics({ bridge, capture, close }) {
               <dt>送出收據</dt>
               <dd>
                 {report.draftReceipt === 'unknown' && report.composer === 'empty'
-                  ? '目前沒有待核對的草稿'
+                  ? '目前沒有待核對的送出嘗試'
                   : report.draftReceipt === 'unknown' && report.composer === 'editing'
                     ? '尚無可比對的送出嘗試'
                     : receipt[report.draftReceipt]}
@@ -202,7 +180,7 @@ export function SessionDiagnostics({ bridge, capture, close }) {
             </dl>
             {report.active === 'tool-result-pending' && <p>僅從請求紀錄，無法得知工具是否仍在執行。</p>}
             {report.observer === 'unavailable' && (
-              <p>無法判定訊息是否已送達。重新核對不會重送草稿或啟動佇列。</p>
+              <p>無法判定訊息是否已送達。重新核對不會重送訊息或啟動佇列。</p>
             )}
             <p>
               {report.active === 'idle' && count === 0 ? '目前沒有排隊或執行中的前景回合。' : ''}

@@ -298,7 +298,7 @@ export function SessionGoal({ bridge, sessionId, writable, approval, useObjectiv
             <div className="neo-price-actions">
               {goal.status === 'active' && !active && (
                 <button disabled={!useObjective} onClick={() => useObjective(goal.objective)}>
-                  帶入訊息草稿
+                  帶入輸入框
                 </button>
               )}
               {goal.status === 'paused' && (

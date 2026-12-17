@@ -43,7 +43,7 @@ const fixture = `
     return <section id="preview">
       <input aria-label="介面語言" readOnly value={value} />
       <code title="檔名">{file}</code>
-      <textarea aria-label="草稿" readOnly value={draft} />
+      <textarea aria-label="訊息" readOnly value={draft} />
       <output>{reply}</output>
     </section>
   }

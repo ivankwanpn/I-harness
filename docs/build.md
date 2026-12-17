@@ -35,7 +35,7 @@ The second command reads an existing session called `review`. To send requests, 
 | 環境變數 · Variable | 預設目錄 · Default | 用途 · Contents |
 | --- | --- | --- |
 | `IH_NEO_HOME` | `~/.ih-neo` | 會話、工作區狀態和全域指引 · Sessions, workspace state and user instructions |
-| `IH_NEO_DESKTOP_HOME` | `~/.ih-neo/desktop` | 視窗資料、桌面偏好和草稿 · Desktop preferences and drafts |
+| `IH_NEO_DESKTOP_HOME` | `~/.ih-neo/desktop` | 視窗資料、桌面偏好和視窗狀態 · Desktop preferences and window state |
 | `IH_CONFIG_DIR` | `~/.i-harness` | 供應商和登入設定 · Provider connections and sign-in settings |
 
 ## 驗證 · Verification

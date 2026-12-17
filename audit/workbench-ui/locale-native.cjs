@@ -212,7 +212,7 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
     if (page === 'general') {
       expect(one('.neo-pref-review button.neo-pref-primary'), 'review preference', ['儲存代審模型','保存代审模型','Save review model'][index])
       requireMatch(!!one('.neo-pref-review')?.previousElementSibling?.querySelector('.neo-role-settings') &&
-        !!one('.neo-pref-review')?.nextElementSibling?.querySelector('.neo-legacy-drafts'), 'independent reviewer section between roles and drafts')
+        !one('.neo-pref-review')?.nextElementSibling, 'independent reviewer section follows roles')
     }
     }
     if (page === 'appearance') {

@@ -457,7 +457,7 @@ async function openGeneral(handlers) {
   return bridge
 }
 
-it('keeps the review model between role preferences and drafts with its own selection and revision', async () => {
+it('keeps the review model after role preferences with its own selection and revision', async () => {
   const role = { profile: 'team', model: 'role-model' }
   const models = vi.fn(() => ({ choices: [role, choice] }))
   const read = vi.fn(() => ({ revision: 7, reviewer: null }))
@@ -478,7 +478,6 @@ it('keeps the review model between role preferences and drafts with its own sele
     '背景工作',
     '子代理的模型偏好',
     '代審模型',
-    '草稿',
   ])
   const [roles, reviewer] = groups.slice(3, 5)
   const roleModel = () =>
@@ -563,13 +562,13 @@ it('discards a pending skill read on session change without writing to either dr
   const first = vi.fn()
   const second = vi.fn()
   await show('one', first)
-  await click('加入草稿')
+  await click('加入輸入框')
   expect(read.mock.calls).toStrictEqual([[{ id: skill.id }]])
   await show('two', second)
   await act(async () => pending.resolve(result))
   expect(first).not.toHaveBeenCalled()
   expect(second).not.toHaveBeenCalled()
-  await click('加入草稿')
+  await click('加入輸入框')
   expect(second.mock.calls).toStrictEqual([[result]])
   expect(first).not.toHaveBeenCalled()
 })

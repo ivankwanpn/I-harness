@@ -2,11 +2,11 @@
 
 在 Neo 的會話標題列按「建立會話分支」。預設保留到最近完成的回答。選「在選定的提問之前」會帶入那則提問以前已完成的對話，原提問和可核對的附件放回新會話輸入框。選「到選定回合的回答」則包含該輪答案。產生分支時模型呼叫數為零，下一筆訊息由使用者決定何時送出。[桌面操作](../apps/desktop/src/SessionBranch.jsx) · [實際工作台與 CLI 對照](evidence/session-fork-2026-12-04.json)
 
-子會話在「繼承的對話」可查閱來源問答。已提交的工具請求與結果保留原角色及數值，模型可從已授權快照查閱。每一個來源有獨立的 revision 範圍。子會話產生的輸入、核準、待辦、程序、費用和 Git 提案各自獨立。來源中的圖片在繼承歷史中保留紀錄參照。選定作為新草稿的那則提問另保留原始圖片位元組，能在編輯後重新送出。[歷史快照](../packages/local-session/src/fork-history.mjs) · [來源內查閱](../packages/history-context/src/recall.ts)
+子會話在「繼承的對話」可查閱來源問答。已提交的工具請求與結果保留原角色及數值，模型可從已授權快照查閱。每一個來源有獨立的 revision 範圍。子會話產生的輸入、核準、待辦、程序、費用和 Git 提案各自獨立。來源中的圖片在繼承歷史中保留紀錄參照。選定要帶回輸入框的那則提問另保留原始圖片位元組，開啟新會話後可編輯再送出。[歷史快照](../packages/local-session/src/fork-history.mjs) · [來源內查閱](../packages/history-context/src/recall.ts)
 
 ## 來源選擇與持久化
 
-工作區先以讀者取得指定的 `revision.digest`。選取必須精確對應使用者輸入或完成事件。有其他回合工作中時，可選擇較早的穩定切點。來源的工具、writer 和進行中的模型請求仍屬原會話。只有完成於切點內的回合進入新會話的模型歷史。草稿另存，出生紀錄中的本地待執行輸入數為零。任意工具事件的切點可另行設計。[來源選取](../packages/local-session/src/fork-sessions.mjs) · [並行來源與首筆 prompt](../test/integration/session-fork.test.mjs)
+工作區先以讀者取得指定的 `revision.digest`。選取必須精確對應使用者輸入或完成事件。有其他回合工作中時，可選擇較早的穩定切點。來源的工具、writer 和進行中的模型請求仍屬原會話。只有完成於切點內的回合進入新會話的模型歷史。帶回的提問只存在視窗記憶體的輸入框，出生紀錄中的本地待執行輸入數為零。任意工具事件的切點可另行設計。[來源選取](../packages/local-session/src/fork-sessions.mjs) · [並行來源與首筆 prompt](../test/integration/session-fork.test.mjs)
 
 新建普通 Neo 會話在出生標頭記載 `historyFork: independent-v1`，表示此工作區可以從其已提交的歷史另建獨立會話。這項設定只描述複製歷史的能力。普通會話的建立及續聊沿用既有 writer 流程。由既有 fork 再分支時，建立端還要提供該來源分支的證明。既有未標示此契約的普通會話繼續提供 history 與 prompt，fork、原地轉換或收養不得透過讀取取得權限。本機工作區只提供新目標建立和原操作的承接。
 
@@ -35,7 +35,7 @@ pnpm neo fork --workspace C:/work/app --recover --ticket D:/Private/branch.ticke
 |---|---|---|
 | ZCode | 穩定來源選取和新身分規劃完成後，以一次 store 交易發布 bundle。側聊只保留已落盤的使用者輸入，可排除生成中的助理與工具增量、佇列及阻塞狀態。一般 stable fork 對模型、規則及 Goal 快照另有自己的繼承政策。[交易邊界](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/apps/zcode-cli/packages/core/src/runtime/session-fork-commit/CONTRACT.md) · [側聊](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/apps/zcode-cli/packages/core/src/runtime/methods/session-fork.ts#L50) | 一次發布子會話，把複製的歷史和新工作區的實際執行分開。 |
 | DSH | `buildForkSeed` 複製包含所選 seq 的前綴，加入 end-seed，並在子序列以 forked 結算未完成的尾端。普通 fork 與委派子代理分開建模，普通 fork 不永久保存 creator 關係。側聊有自己的來源規則。[種子建構](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/core/session/src/fork.ts#L24) · [普通分支決定](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/.agents/notes/implemented/architecture/2026-10-23-independent-session-forks.md) | 一般分支獨立出現在會話清單。來源座標只用於核對快照，沒有父程序控制或子代理生命週期。 |
-| OpenCode | 一般整段分支開啟空白輸入框；從提問分支使用 before 邊界，選中文字回到輸入框。資料投影對 before 使用嚴格小於、對 through 使用小於等於，並篩除進行中的 shell 等投影。[介面](https://github.com/anomalyco/opencode/blob/c19affec88e088670dfcb60da01168a28ca16ca7/packages/app/src/session/fork.ts#L27) · [資料投影](https://github.com/anomalyco/opencode/blob/c19affec88e088670dfcb60da01168a28ca16ca7/packages/core/src/session/projector.ts#L133) | 工作台直接提供 before 與 through，草稿保持未送出。 |
+| OpenCode | 一般整段分支開啟空白輸入框；從提問分支使用 before 邊界，選中文字回到輸入框。資料投影對 before 使用嚴格小於、對 through 使用小於等於，並篩除進行中的 shell 等投影。[介面](https://github.com/anomalyco/opencode/blob/c19affec88e088670dfcb60da01168a28ca16ca7/packages/app/src/session/fork.ts#L27) · [資料投影](https://github.com/anomalyco/opencode/blob/c19affec88e088670dfcb60da01168a28ca16ca7/packages/core/src/session/projector.ts#L133) | 工作台直接提供 before 與 through，帶回的提問保持未送出。 |
 | Pi | 互動 fork 預設取所選 user entry 的父節點，回傳所選文字；at 模式保留所選節點。SessionManager 複製從 root 到 leaf 的路徑，支線外的訊息不會混入。替換進行中的 runtime 另有 teardown 行為。[互動操作](https://github.com/earendil-works/pi/blob/203feefb97725c489576acdab3669b173778442d/packages/coding-agent/src/core/agent-session-runtime.ts#L288) · [JSONL 路徑](https://github.com/earendil-works/pi/blob/203feefb97725c489576acdab3669b173778442d/packages/coding-agent/src/core/session-manager.ts#L1671) | 保留被選中的對話路徑，來源前景工作由原會話繼續。 |
 | Codex | `lastTurnId` 是包含該回合的邊界，指定的回合須已結束。另有實驗性 `beforeTurnId`。整段 fork 可把活躍尾端在新歷史中標為中斷，分頁儲存可按參照繼承歷史。[協議](https://github.com/openai/codex/blob/8e5955ebab2f6a9d8a7d531cd2791d478d44b5ac/codex-rs/app-server-protocol/src/protocol/v2/thread.rs#L592) · [分頁及中斷驗收](https://github.com/openai/codex/blob/8e5955ebab2f6a9d8a7d531cd2791d478d44b5ac/codex-rs/app-server/tests/suite/v2/thread_fork.rs#L1930) | 使用核對過的穩定事件當切點。可獨立重開的內容先物化在出生紀錄，大型歷史的參照式儲存另有實作空間。 |
 

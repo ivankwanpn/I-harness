@@ -855,7 +855,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
       expected !== undefined &&
       (typeof expected !== 'string' || !log || log.records()[0]?.digest !== expected)
     )
-      reject('DRAFT_SESSION_CHANGED', '草稿所屬的會話紀錄已變更。未送出訊息。')
+      reject('DRAFT_SESSION_CHANGED', '送出嘗試所屬的會話紀錄已變更。未送出訊息。')
   }
   // A team result may return only to its initiating conversation and model.
   // It never interrupts a newer turn or acquires a fresh delegation grant.
@@ -1067,7 +1067,7 @@ async function hostForWorkspace(ws, config, emit, onProcessTransport, historyByt
               checked.map((item) => item.ref),
             )
           )
-            reject('IMAGE_ATTACHMENT_CHANGED', '圖片與草稿收據不符。')
+            reject('IMAGE_ATTACHMENT_CHANGED', '圖片與送出收據不符。')
         }
       }
       if (!actor) {

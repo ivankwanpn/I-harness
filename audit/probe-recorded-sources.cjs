@@ -136,7 +136,7 @@ async function run(win) {
       ),
     'renderer reload reopened the exact historical receipt',
   )
-  assert.equal(await ui('document.querySelector(".neo-conversation textarea").value'), draft)
+  assert.equal(await ui('document.querySelector(".neo-conversation textarea").value'), '')
   assert.equal(await selectedTab(), 'rates.ts:42')
   return {
     historicalAnswer: true,
@@ -144,6 +144,7 @@ async function run(win) {
     recordedLine: 42,
     reloadedSameLocation: true,
     archivePreserved: true,
+    composerCleared: true,
     turnTab,
   }
 }

@@ -311,8 +311,8 @@ async function verifyPendingNavigation(win, peer) {
   await captureNavigation(win, 'multiple-sources')
   await click(win, '.neo-chat-permissions [aria-label=關閉]')
   assert.equal(peer.calls.length, count)
-  // An unsent main draft has no journal yet. It still needs a way back
-  // after switching to a different project in the same window.
+  // An empty project has no session rows and does not keep unsent text after
+  // switching to a different project; a fresh conversation starts blank.
   const folderC = path.join(path.dirname(folderB), 'folder-c')
   await fs.mkdir(folderC)
   choice = folderC
@@ -336,20 +336,31 @@ async function verifyPendingNavigation(win, peer) {
   if (!(await ui(win, 'document.querySelector(' + JSON.stringify(c) + ')?.ariaExpanded==="true"')))
     await click(win, c)
   assert.equal(await ui(win, 'document.body.innerText.includes(' + JSON.stringify(draft) + ')'), false)
-  const main = '.neo-nav-folder:has(' + c + ') [data-session-id=main]'
-  await click(win, main, '主對話 · 草稿')
+  const sessionsC = '.neo-nav-folder:has(' + c + ') .neo-nav-sessions'
+  assert.equal(
+    await ui(win, 'document.querySelectorAll(' + JSON.stringify(sessionsC + ' [data-session-id]') + ').length'),
+    0,
+  )
+  const start = sessionsC + ' button'
+  await until(() => ui(win, elementVisible(start)), 'empty project offers a start')
+  assert.equal(
+    await ui(win, 'document.querySelector(' + JSON.stringify(start) + ')?.textContent.includes(' + JSON.stringify('開始對話') + ')'),
+    true,
+  )
+  await click(win, start, '開始對話')
   await until(
     () =>
       ui(
         win,
-        `document.querySelector(${JSON.stringify(main)})?.getAttribute('aria-current') === 'page'
-          && document.querySelector('.session-composer textarea:enabled')?.value === ${JSON.stringify(draft)}`,
+        "document.querySelector('.neo-empty-title')?.textContent.includes('folder-c') && document.querySelector('.session-composer textarea:enabled')?.value === ''",
       ),
-    'returned to unsent draft',
+    'fresh conversation starts blank',
   )
+  const started = await ui(win, "window.neo.request('list')")
+  assert.equal(started.length, 1)
+  assert.notEqual(started[0].id, 'main')
   assert.equal(peer.calls.length, count)
-  assert.deepEqual(await ui(win, "window.neo.request('list')"), [])
-  return { question: true, approval: true, newChatAtPrimary: true, unsentDraft: true }
+  return { question: true, approval: true, newChatAtPrimary: true, unsentDraft: false }
 }
 
 async function verifyStreamingNavigation(win, peer) {
@@ -380,13 +391,13 @@ async function verifyStreamingNavigation(win, peer) {
     assert.equal(await occurrences(), 0)
     await selectConversation(win, 'folder-a')
     await until(streaming, 'original workspace reattached without submitting twice')
-    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), draft)
+    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), '')
     assert.equal(await ui(win, 'window.__ihFirstDocument'), 'unchanged')
     const loaded = new Promise((resolve) => win.webContents.once('did-finish-load', resolve))
     win.reload()
     await loaded
     await until(streaming, 'renderer reload reattached to the same live turn')
-    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), draft)
+    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), '')
     assert.equal(gate.expired(), false)
   } finally {
     gate.release()
@@ -410,7 +421,7 @@ async function verifyStreamingNavigation(win, peer) {
   )
   assert.equal(turn[2].answer, answer)
   assert.deepEqual(peer.calls, ['chat'])
-  return { modelRequests: peer.calls.length, terminalRecords: 1, draftPreserved: true }
+  return { modelRequests: peer.calls.length, terminalRecords: 1 }
 }
 async function run(a, peer) {
   const rail = '.navigation-rail'
@@ -507,7 +518,7 @@ async function run(a, peer) {
   await click(a, btn('首頁'))
   await until(() => opened(a), 'pinned workspace')
   await selectConversation(a, 'folder-a')
-  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
   assert.equal(peer.calls.length, 0)
   await pressRail(a, '設定')
   await until(async () => !(await opened(a)), 'settings temporarily covers pinned project tree')
@@ -585,7 +596,7 @@ async function run(a, peer) {
   assert.equal(BrowserWindow.getAllWindows().length, 1)
   assert.equal(a.webContents.id, webId)
   assert.equal(loads, 0)
-  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
   await captureNavigation(a, 'multiple-workspaces')
   choice = null
   await click(a, by('開啟工作區'))
@@ -612,10 +623,10 @@ async function run(a, peer) {
   await pressRail(a, '首頁')
   await until(
     () => ui(a, '!!document.querySelector(".neo-conversation textarea")?.offsetWidth'),
-    'narrow home returned to draft',
+    'narrow home returned to composer',
   )
   assert.equal(await opened(a), false)
-  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
   assert.equal(await width(a), 48)
   await click(a, btn('搜尋會話'))
   const field = by('搜尋對話原文或會話 ID')
@@ -670,7 +681,7 @@ async function run(a, peer) {
     'returned to latest actual answer',
   )
   await selectConversation(a, 'folder-a')
-  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
   assert.equal(loads, 0)
   assert.equal(a.webContents.id, webId)
   assert.equal(BrowserWindow.getAllWindows().length, 1)
@@ -692,7 +703,7 @@ async function run(a, peer) {
       groupedFolders: 2,
       switchedPrimary: true,
       archivedAndRestored: true,
-      draftPreserved: true,
+      draftDiscarded: true,
       sameWindow: true,
       historicalHit: 3,
       singleRenderer: true,

@@ -588,17 +588,24 @@ it.skipIf(!runtime)(
     }
   },
 )
-it('restores path-only preferences solely for host-verified historical sessions and preserves unbound originals', () => {
+it('restores path-only preferences solely for host-verified historical sessions and never imports drafts', () => {
   const data = new Map()
   const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v) }
   const info = { workspace: 'work', sessionScope: 'original' }
-  const legacy = JSON.stringify(['neo-draft', 'work', 'main'])
-  storage.setItem(legacy, JSON.stringify({ text: 'an original draft' }))
+  const legacyDraft = JSON.stringify(['neo-draft', 'work', 'main'])
+  const legacyModel = JSON.stringify(['neo-model', 'work', 'main'])
+  storage.setItem(legacyDraft, JSON.stringify({ text: 'an original draft' }))
+  storage.setItem(legacyModel, JSON.stringify({ choice: { profile: 'p', model: 'm' } }))
   bindPreferences(storage, { ...info, sessionScope: 'other' }, [{ id: 'main' }])
   expect(storage.getItem(preferenceKey('other', 'draft', 'main'))).toBeNull()
+  expect(storage.getItem(preferenceKey('other', 'model', 'main'))).toBeNull()
   bindPreferences(storage, info, [{ id: 'main', legacyLocation: true }])
-  expect(storage.getItem(preferenceKey('original', 'draft', 'main'))).toBe(storage.getItem(legacy))
-  storage.setItem(preferenceKey('original', 'draft', 'main'), JSON.stringify({ text: '' }))
+  expect(storage.getItem(preferenceKey('original', 'draft', 'main'))).toBeNull()
+  expect(storage.getItem(legacyDraft)).toBe(JSON.stringify({ text: 'an original draft' }))
+  expect(JSON.parse(storage.getItem(preferenceKey('original', 'model', 'main')))).toEqual({
+    choice: { profile: 'p', model: 'm' },
+  })
+  storage.setItem(preferenceKey('original', 'model', 'main'), JSON.stringify({ choice: { profile: 'kept', model: 'm' } }))
   bindPreferences(storage, info, [{ id: 'main', legacyLocation: true }])
-  expect(JSON.parse(storage.getItem(preferenceKey('original', 'draft', 'main'))).text).toBe('')
+  expect(JSON.parse(storage.getItem(preferenceKey('original', 'model', 'main'))).choice.profile).toBe('kept')
 })

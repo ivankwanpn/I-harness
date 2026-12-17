@@ -1,10 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { SettingsDialog } from '../build/retained.mjs'
-import { inspectFiles, readImageDraft, watchImageDrafts } from './image-drafts.mjs'
+import { inspectFiles } from './image-input.mjs'
 
 // Desktop owns one of these across workspace visits. Only pending work and
-// notices live here. IndexedDB still owns the verified images.
+// notices live here. Selected images stay in the current window's composer.
 export function createImageActivity() {
   const states = new Map(),
     listeners = new Set()
@@ -28,7 +28,7 @@ export function createImageActivity() {
       }
     },
     // FileReader can finish after a round trip. Resolve the port only when
-    // inspectFiles actually requests validation, and only for the same draft.
+    // inspectFiles actually requests validation, and only for the same session.
     inspect(key, sessionId, files) {
       const port = {
         request(kind, params) {
@@ -59,7 +59,7 @@ export function useImageActivity(key, images, bridge) {
       store.update(key, null)
       return true
     } catch (error) {
-      const retry = '圖片草稿無法更新，請重新選取圖片。'
+      const retry = '圖片無法更新，請重新選取圖片。'
       const replaced = error?.code === 'VIEW_REPLACED' || /^VIEW_REPLACED(?: · |$)/.test(error?.message)
       store.update(key, { error: replaced ? ['已切換會話。', retry].join(' ') : error?.message || retry })
       return false
@@ -77,34 +77,7 @@ export function useImageActivity(key, images, bridge) {
   }
 }
 
-export function useImageDraft(key) {
-  const [current, setCurrent] = useState(null)
-  useEffect(() => {
-    if (!key) return
-    let alive = true,
-      ticket = 0
-    const reload = () => {
-      const version = ++ticket
-      void readImageDraft(key)
-        .then((items) => {
-          if (alive && version === ticket) setCurrent({ key, items })
-        })
-        .catch(() => {
-          if (alive && version === ticket) setCurrent({ key, items: [], error: '無法讀取本機圖片草稿。' })
-        })
-    }
-    const off = watchImageDrafts((changed) => {
-      if (changed === key) reload()
-    })
-    reload()
-    return () => {
-      alive = false
-      off()
-    }
-  }, [key])
-  return current?.key === key ? current : null
-}
-function DraftImage({ item, remove, disabled }) {
+function AttachedImage({ item, remove, disabled }) {
   const [url, setUrl] = useState('')
   const [preview, setPreview] = useState(false),
     [digest, setDigest] = useState(null)
@@ -173,7 +146,7 @@ function DraftImage({ item, remove, disabled }) {
               <code>{digest}</code>
             ) : (
               <span role={digest ? 'alert' : 'status'}>
-                {digest ? '無法核對草稿原圖。' : '正在核對原圖…'}
+                {digest ? '無法核對原圖。' : '正在核對原圖…'}
               </span>
             )}
           </details>
@@ -182,12 +155,12 @@ function DraftImage({ item, remove, disabled }) {
     </div>
   )
 }
-export function DraftImages({ items, remove, disabled }) {
+export function AttachedImages({ items, remove, disabled }) {
   if (!items.length) return null
   return (
     <div className="neo-draft-images" aria-label="待送出的圖片">
       {items.map((item) => (
-        <DraftImage key={item.id} item={item} remove={remove} disabled={disabled} />
+        <AttachedImage key={item.id} item={item} remove={remove} disabled={disabled} />
       ))}
     </div>
   )

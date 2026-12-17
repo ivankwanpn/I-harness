@@ -1,26 +1,46 @@
-// Only explicit intent is stored in a draft. The busy-Enter preference is a live
-// default. An already issued operation always wins over newly selected defaults.
+import { sameImages } from '@ih-neo/core'
+import { sameSelection } from './model-choice.mjs'
+
+// Only explicit intent to queue, steer or ask aside stays with the in-memory
+// composer text. The busy-Enter preference is a live default.
+const deliveries = ['queue', 'aside', 'steer']
+
+// Only explicit refusals raised before admission give up the attempt identity.
+// Transport errors and unknown codes keep it so a retry cannot send twice.
+const refused = {
+  submit: new Set([
+    'MODEL_NOT_CONFIGURED',
+    'MODEL_CHOICE_UNAVAILABLE',
+    'REASONING_EFFORT_UNAVAILABLE',
+    'IMAGE_INPUT_UNSUPPORTED',
+    'IMAGE_DATA_REQUIRED',
+    'IMAGE_ATTACHMENT_CHANGED',
+    'VIDEO_ROUTE_UNAVAILABLE',
+    'VIDEO_SOURCE_MISSING',
+    'VIDEO_TURN_BUSY',
+    'PROPOSAL_PERMISSION_REQUIRED',
+    'INVALID_SESSION_MODE',
+    'FULL_ACCESS_UNAVAILABLE',
+    'INVALID_APPROVAL_POLICY',
+    'INVALID_INPUT',
+  ]),
+  aside: new Set([
+    'ASIDE_NO_ACTIVE_TURN',
+    'JOURNAL_ASIDE_UNAVAILABLE',
+    'ASIDE_MODEL_NOT_READY',
+    'INVALID_ASIDE',
+  ]),
+  steer: new Set(['STEER_TARGET_CLOSED', 'JOURNAL_STEERING_UNAVAILABLE', 'INVALID_STEER']),
+}
+
 export function draftDelivery(draft) {
-  if (draft.inputId || draft.retryInputId) return 'queue'
-  if (draft.steerId || draft.retrySteerId) return 'steer'
-  if (draft.asideId || draft.retryAsideId) return 'aside'
-  return ['queue', 'aside', 'steer'].includes(draft.delivery) ? draft.delivery : undefined
+  return deliveries.includes(draft?.delivery) ? draft.delivery : undefined
 }
 
 export function editDraft(draft, text) {
   if (text === draft.text) return draft
-  return freshDraft(draft, text)
-}
-
-export function freshDraft(draft, text = draft.text) {
-  const delivery = draft.inputId || draft.retryInputId ? draft.delivery : draftDelivery(draft)
+  const delivery = draftDelivery(draft)
   return delivery ? { text, delivery } : { text }
-}
-
-// An ordinary RPC is always a submit. The explicit override is a local editing
-// preference for a rejected draft and never becomes a field of the RPC.
-export function pendingSubmission(draft, bound) {
-  return draft.delivery === 'queue' ? { ...bound, delivery: 'queue' } : bound
 }
 
 export const slashDelivery = (name) => (name === 'btw' ? 'aside' : name)
@@ -47,6 +67,27 @@ export function resolveDelivery(draft, active, preference) {
     label,
     text: command ? (command[2] ?? '') : draft.text,
     typed: Boolean(command),
-    hint: draft.inputId || (draft.retryInputId && !draft.delivery) ? undefined : explicit,
+    hint: explicit,
   }
+}
+
+/** Whether the host refused the delivery before it could be admitted. */
+export function refusedBeforeAdmission(kind, result) {
+  return result?.ok === false && Boolean(refused[kind]?.has(result.error?.code))
+}
+
+/** Check a delivery receipt against the exact in-memory attempt it answers. */
+export function admissionMatches(attempt, receipt) {
+  if (!receipt) return false
+  const field = attempt.kind === 'submit' ? 'inputId' : attempt.kind === 'steer' ? 'steerId' : 'asideId'
+  if (receipt[field] !== attempt.id) return false
+  const { payload } = attempt
+  if (receipt.text !== payload.text) return false
+  if (attempt.kind === 'submit') {
+    if ((receipt.approval ?? 'scoped') !== (payload.approval ?? 'scoped')) return false
+    if (!sameImages(receipt.images, payload.images)) return false
+    return !payload.selection || sameSelection(payload.selection, receipt.selection ?? receipt.binding)
+  }
+  if (!receipt.inputId || !Number.isSafeInteger(receipt.start)) return false
+  return payload.ifStartedAt === undefined || receipt.start === payload.ifStartedAt
 }

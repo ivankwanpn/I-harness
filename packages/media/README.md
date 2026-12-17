@@ -103,11 +103,11 @@ try {
 
 純 Node 24 主機可傳入自己的 `MediaDecoder`。這是接收 `(source: Blob, lifetime: AbortSignal)` 的非同步函式，每次開啟回傳獨立的 `{ info, frame? }`。影片的 `frame(atMs, signal)` 回傳 `Promise<Uint8Array | Blob>`，內容為該位置的單張 PNG。解碼器應停止已取消的工作，在 `lifetime` 中止時釋放所持資源。套件不搜尋或啟動外部程式，Node 本身需由主機提供解碼能力。
 
-## 權限與草稿
+## 權限與附件
 
-主機只傳入使用者授權的本機普通檔內容，負責來源大小、離線隔離、解碼器信任與資源限制。套件不開啟路徑或遠端網址，不上傳、不呼叫模型，也不存取草稿。預覽檔名為 `frame-<毫秒>ms.png`，不含來源檔名。
+主機只傳入使用者授權的本機普通檔內容，負責來源大小、離線隔離、解碼器信任與資源限制。套件不開啟路徑或遠端網址，不上傳、不呼叫模型，也不存取輸入框附件。預覽檔名為 `frame-<毫秒>ms.png`，不含來源檔名。
 
-主機先讓使用者檢視並明確確認，重新核對目前會話和選取後，只把確認的 `File[]` 送入既有圖片檢查與追加流程（Desktop 的 `inspectFiles` 和 `addToImageDraft`），保留原文字和其他圖片。拒絕、取消或驗證失敗時放棄預覽，不更新草稿。已交給主機的檔案由主機管理。
+主機先讓使用者檢視並明確確認，重新核對目前會話和選取後，只把確認的 `File[]` 送入既有圖片檢查與追加流程（Desktop 的 `inspectFiles`），保留原文字和其他圖片。拒絕、取消或驗證失敗時放棄預覽，不更新附件。已交給主機的檔案由主機管理。
 
 `MediaError.code` 區分 `INVALID_SOURCE`、`DECODER_UNAVAILABLE`、`DECODE_FAILED`、`INVALID_METADATA`、`INVALID_SELECTION`、`NO_VIDEO`、`NO_AUDIO`、`AUDIO_TOO_SHORT`、`INVALID_PNG`、`LIMIT_EXCEEDED`、`BUSY`、`CANCELLED`、`TIMEOUT` 和 `CLOSED`。
 
