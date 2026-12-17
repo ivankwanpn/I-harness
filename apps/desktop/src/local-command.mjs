@@ -153,6 +153,17 @@ function collect(child, signal, timeoutMs) {
   const closedPromise = new Promise((resolveClosed) => {
     notifyClosed = resolveClosed
   })
+  function closeWithinGrace() {
+    if (closed) return Promise.resolve(true)
+    return new Promise((resolve) => {
+      const grace = setTimeout(() => resolve(false), terminationGraceMs)
+      grace.unref?.()
+      closedPromise.then(() => {
+        clearTimeout(grace)
+        resolve(true)
+      })
+    })
+  }
   let timeout
   if (timeoutMs !== undefined) timeout = setTimeout(() => stop('timeout', timeoutMs), timeoutMs)
   const abort = () => stop('cancelled')
@@ -183,25 +194,19 @@ function collect(child, signal, timeoutMs) {
     if (!finalize()) return
     resolveDone({ content: JSON.stringify(output), ...(errorCode && { errorCode }) })
   }
+  function finishClosed(code) {
+    if (code === null) {
+      finish({ ...result(), status: 'failed', cleanup: 'unconfirmed' }, 'TOOL_EXECUTION_FAILED')
+      return
+    }
+    finish(result(), code !== 0 && 'COMMAND_FAILED')
+  }
   async function stop(reason, deadline) {
     if (settled || stopReason) return
     stopReason = reason
     if (deadline !== undefined) stopTimeoutMs = deadline
     clearTimeout(timeout)
     clearTimeout(drain)
-    const shellExited = child.exitCode !== null || child.signalCode !== null
-    let terminated = false
-    let closedInTime = closed
-    if (!shellExited) {
-      const termination = terminateLocalTree(child)
-      const closeGrace = new Promise((resolveGrace) => {
-        const grace = setTimeout(() => resolveGrace(false), terminationGraceMs)
-        grace.unref?.()
-      })
-      closedInTime = closed || (await Promise.race([closedPromise.then(() => true), closeGrace]))
-      terminated = await termination
-    }
-    if (settled) return
     // Reference projects (Pi, DSH, ZCode, Codex) return a tool result when a
     // shell reaches its deadline or is stopped, and the model continues. They
     // never ask the operator to confirm a command the host stopped itself.
@@ -221,6 +226,37 @@ function collect(child, signal, timeoutMs) {
           : reason === 'cancelled'
             ? 'TOOL_CANCELLED'
             : 'TOOL_EXECUTION_FAILED'
+    const shellExited = child.exitCode !== null || child.signalCode !== null
+    if (shellExited) {
+      // The shell had already exited before this stop request. Do not signal or
+      // report a kill: let its pipes drain to the natural close within a bounded
+      // grace so buffered output and the real exit result settle truthfully.
+      if (!closed) await closeWithinGrace()
+      if (settled) return
+      if (closed) {
+        finishClosed(closedCode)
+        return
+      }
+      // The shell exited, but inherited pipes stayed open past the grace. No
+      // termination was attempted; only descendant cleanup remains unconfirmed.
+      finish(
+        {
+          ...result(),
+          status,
+          cleanup: 'unconfirmed',
+          ...(stopTimeoutMs !== undefined && { timeoutMs: stopTimeoutMs }),
+          note: 'The shell exited, but its output pipes did not close in time. Descendant processes could not be confirmed stopped. Check for remaining processes before retrying.',
+        },
+        code,
+      )
+      return
+    }
+    let terminated = false
+    let closedInTime = closed
+    const termination = terminateLocalTree(child)
+    closedInTime = await closeWithinGrace()
+    terminated = await termination
+    if (settled) return
     const confirmed = terminated && closedInTime
     finish(
       {
@@ -241,11 +277,7 @@ function collect(child, signal, timeoutMs) {
     clearTimeout(drain)
     notifyClosed()
     if (stopReason) return
-    if (code === null) {
-      finish({ ...result(), status: 'failed', cleanup: 'unconfirmed' }, 'TOOL_EXECUTION_FAILED')
-      return
-    }
-    finish(result(), code !== 0 && 'COMMAND_FAILED')
+    finishClosed(code)
   }
   function onExit() {
     if (stopReason || closed) return
@@ -275,6 +307,7 @@ function resolvedHandle(value) {
 
 function invalidRequest(request, signal) {
   const { command, timeoutMs = 120_000 } = request ?? {}
+  const background = request?.run_in_background === true
   return (
     !(signal instanceof AbortSignal) ||
     typeof command !== 'string' ||
@@ -283,11 +316,10 @@ function invalidRequest(request, signal) {
     !command.trim() ||
     /[\0\p{Cs}]/u.test(command) ||
     Buffer.byteLength(command) > 16384 ||
-    !Number.isSafeInteger(timeoutMs) ||
-    timeoutMs < 1 ||
-    timeoutMs > 600_000 ||
-    (request.run_in_background !== undefined && typeof request.run_in_background !== 'boolean') ||
-    Object.keys(request).some((key) => !['command', 'timeoutMs', 'run_in_background'].includes(key))
+    (!background &&
+      (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 600_000)) ||
+    (request?.run_in_background !== undefined && typeof request.run_in_background !== 'boolean') ||
+    Object.keys(request ?? {}).some((key) => !['command', 'timeoutMs', 'run_in_background'].includes(key))
   )
 }
 
@@ -349,11 +381,13 @@ export async function openLocalRunner({ workspace, directoryId }) {
     }
     // Attach pipe and error listeners in the same tick as spawn so an
     // asynchronous spawn failure is never emitted without a listener.
-    return { handle: collect(child, signal, timeoutMs) }
+    return { handle: collect(child, signal, request.run_in_background === true ? undefined : timeoutMs) }
   }
 
   async function run(request, signal, validate) {
-    const launched = await launch(request, signal, validate, request?.timeoutMs ?? 120_000)
+    const timeoutMs =
+      request?.run_in_background === true ? undefined : (request?.timeoutMs ?? 120_000)
+    const launched = await launch(request, signal, validate, timeoutMs)
     if (launched.refusal) return launched.refusal
     return launched.handle.done
   }

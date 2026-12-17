@@ -112,6 +112,12 @@ it('rejects invalid requests and requires a synchronous true grant immediately b
     { command: '界'.repeat(6000) },
     { timeoutMs: 0 },
     { timeoutMs: 600_001 },
+    { timeoutMs: -1 },
+    { timeoutMs: 1.5 },
+    { timeoutMs: '1000' },
+    { timeoutMs: null },
+    { timeoutMs: 0, run_in_background: false },
+    { timeoutMs: 0, run_in_background: 'yes' },
     { cwd: 'elsewhere' },
     { env: {} },
   ]) {
@@ -138,6 +144,27 @@ it('rejects invalid requests and requires a synchronous true grant immediately b
   expect(check).not.toHaveBeenCalled()
   expect(spawn).not.toHaveBeenCalled()
   await expect(stat(path.join(workspace, 'marker'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('ignores timeoutMs for background requests and starts no timer, while foreground still validates it', async () => {
+  const { runner, signal } = await fixture()
+  // Background starts accept any timeoutMs value and ignore it completely.
+  for (const timeoutMs of [0, 600_001, -1, 1.5, 'soon', null]) {
+    const handle = await runner.start({ command: write, run_in_background: true, timeoutMs }, signal, allow)
+    const result = await handle.done
+    expect(result.errorCode).toBeUndefined()
+    expect(JSON.parse(result.content)).toMatchObject({ exitCode: 0 })
+  }
+  // Even a 1ms foreground-wait value must not arm a timer for a background run.
+  const wait = windows ? 'Start-Sleep -Milliseconds 150' : 'sleep 0.15'
+  const result = await runner.run({ command: wait, run_in_background: true, timeoutMs: 1 }, signal, allow)
+  expect(result.errorCode).toBeUndefined()
+  expect(JSON.parse(result.content)).toMatchObject({ exitCode: 0 })
+  // Foreground validation is unchanged.
+  for (const timeoutMs of [0, 600_001, -1, 1.5, 'soon', null]) {
+    const failure = await runner.run({ command: write, timeoutMs }, signal, allow)
+    expect(failure.errorCode).toBe('COMMAND_REQUEST_INVALID')
+  }
 })
 
 it('handles a failed launch before any pipes exist without exposing the host error', async () => {
@@ -259,6 +286,125 @@ it('exposes a start handle with live partial output, completion, and an explicit
     await handle.stop('stopped')
   }
 }, 12000)
+
+function exitedShellFixture() {
+  const child = new EventEmitter()
+  const stream = () => {
+    const value = new EventEmitter()
+    value.destroy = vi.fn()
+    return value
+  }
+  child.pid = 424242
+  child.exitCode = null
+  child.signalCode = null
+  child.stdout = stream()
+  child.stderr = stream()
+  child.kill = vi.fn()
+  child.unref = vi.fn()
+  return child
+}
+
+it('drains an already exited shell to its natural result when stopped before close', async () => {
+  const { runner, signal } = await fixture()
+  const child = exitedShellFixture()
+  const taskkillBefore = execFile.mock.calls.length
+  spawn.mockImplementationOnce(() => child)
+  const handle = await runner.start({ command: 'fixture' }, signal, allow)
+  expect(handle.finished()).toBe(false)
+  child.exitCode = 0
+  child.emit('exit', 0, null)
+  const stopping = handle.stop('stopped')
+  await Promise.resolve()
+  expect(handle.finished()).toBe(false)
+  expect(child.kill).not.toHaveBeenCalled()
+  expect(execFile.mock.calls.length).toBe(taskkillBefore)
+  expect(child.stdout.destroy).not.toHaveBeenCalled()
+  expect(child.stderr.destroy).not.toHaveBeenCalled()
+  child.stdout.emit('data', Buffer.from('early '))
+  child.stderr.emit('data', Buffer.from('warning'))
+  child.stdout.emit('data', Buffer.from('late'))
+  await Promise.resolve()
+  expect(handle.finished()).toBe(false)
+  expect(child.stdout.destroy).not.toHaveBeenCalled()
+  child.emit('close', 0, null)
+  await stopping
+  const result = await handle.done
+  expect(result).toEqual({ content: expect.any(String) })
+  expect(result.errorCode).toBeUndefined()
+  const output = JSON.parse(result.content)
+  expect(output).toEqual({
+    exitCode: 0,
+    stdout: 'early late',
+    stderr: 'warning',
+    truncated: false,
+  })
+  expect(output).not.toHaveProperty('status')
+  expect(output).not.toHaveProperty('cleanup')
+  expect(output).not.toHaveProperty('note')
+  expect(output).not.toHaveProperty('timeoutMs')
+  expect(handle.finished()).toBe(true)
+  expect(child.stdout.destroy).toHaveBeenCalledTimes(1)
+  expect(child.stderr.destroy).toHaveBeenCalledTimes(1)
+  expect(child.unref).toHaveBeenCalledTimes(1)
+})
+
+it('reports a natural nonzero exit after timeout is requested when the shell already exited', async () => {
+  const { runner, signal } = await fixture()
+  const child = exitedShellFixture()
+  spawn.mockImplementationOnce(() => child)
+  const handle = await runner.start({ command: 'fixture', timeoutMs: 25 }, signal, allow)
+  child.exitCode = 7
+  child.emit('exit', 7, null)
+  const stopping = handle.stop('timeout', 25)
+  await Promise.resolve()
+  expect(handle.finished()).toBe(false)
+  child.stdout.emit('data', Buffer.from('buffered after exit'))
+  child.emit('close', 7, null)
+  await stopping
+  const result = await handle.done
+  expect(result.errorCode).toBe('COMMAND_FAILED')
+  const output = JSON.parse(result.content)
+  expect(output).toEqual({
+    exitCode: 7,
+    stdout: 'buffered after exit',
+    stderr: '',
+    truncated: false,
+  })
+  expect(output).not.toHaveProperty('status')
+  expect(output).not.toHaveProperty('cleanup')
+  expect(output).not.toHaveProperty('timeoutMs')
+  expect(child.kill).not.toHaveBeenCalled()
+})
+
+it('bounds the natural-close wait for inherited pipes that never close', async () => {
+  const { runner, signal } = await fixture()
+  const child = exitedShellFixture()
+  spawn.mockImplementationOnce(() => child)
+  const handle = await runner.start({ command: 'fixture' }, signal, allow)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    child.exitCode = 0
+    child.emit('exit', 0, null)
+    const stopping = handle.stop('timeout', 50)
+    await vi.advanceTimersByTimeAsync(5_000)
+    await stopping
+    const result = await handle.done
+    expect(result).toMatchObject({ errorCode: 'TOOL_TIMEOUT' })
+    const output = JSON.parse(result.content)
+    expect(output).toMatchObject({
+      exitCode: 0,
+      status: 'timed-out',
+      cleanup: 'unconfirmed',
+      timeoutMs: 50,
+    })
+    expect(output.note).toMatch(/output pipes did not close/)
+    expect(output.note).not.toMatch(/termination could not be confirmed/i)
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(handle.finished()).toBe(true)
+  } finally {
+    vi.useRealTimers()
+  }
+})
 
 it('reports invalid start requests through a settled handle without spawning', async () => {
   const { runner, signal } = await fixture()

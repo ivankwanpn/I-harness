@@ -42,38 +42,88 @@ export function activeApprovalPolicy(selected, fullAccessActive, workspaceEdits 
 }
 export function useApprovalPolicy(info, id, workspaceEdits = false, remembered) {
   const key = info && id && preferenceKey(info.sessionScope, 'approval', id)
+  const logged = loggedApproval(remembered)
+  const loggedSnapshot = logged ? JSON.stringify([logged.policy, logged.at]) : ''
   const [, render] = useState(0)
+  // Choices whose preference write failed stay active in this window. Entries
+  // are scoped to one conversation and remember which stored value and session
+  // log snapshot they were made against, so key, log or external storage
+  // changes supersede them instead of resurrecting an old selection.
+  const [choices, setChoices] = useState(() => new Map())
   useEffect(() => {
     const change = (e) => {
-      if (e.key === key || e.key === null) render((n) => n + 1)
+      if (e.key !== key && e.key !== null) return
+      if (e.key === null) setChoices((previous) => (previous.size ? new Map() : previous))
+      else
+        setChoices((previous) => {
+          if (!previous.has(key)) return previous
+          const next = new Map(previous)
+          next.delete(key)
+          return next
+        })
+      render((n) => n + 1)
     }
     window.addEventListener('storage', change)
     return () => window.removeEventListener('storage', change)
   }, [key])
+  // Once the conversation's recorded policy moves to another snapshot, drop
+  // its window-local fallback so returning to an older snapshot (S -> T -> S)
+  // cannot resurrect a selection superseded by the log. Keep the same map when
+  // nothing is stale so this effect never causes an update loop.
+  useEffect(() => {
+    if (!key) return
+    setChoices((previous) => {
+      const entry = previous.get(key)
+      if (!entry || entry.logged === loggedSnapshot) return previous
+      const next = new Map(previous)
+      next.delete(key)
+      return next
+    })
+  }, [key, loggedSnapshot])
   // Restore the last mode chosen in this conversation: an explicit choice made
-  // here (saved with its time), else the last mode the session log recorded,
-  // else the default for this kind of conversation.
+  // here (saved with its time, or kept in memory when storage rejected it),
+  // else the last mode the session log recorded, else the default for this kind
+  // of conversation.
   let stored
   if (key) {
     try {
       stored = localStorage.getItem(key)
     } catch {
-      /* The conversation's recorded policy and the default still apply. */
+      /* The in-memory choice, recorded policy and default still apply. */
     }
   }
-  const policy = rememberedPolicy(savedApproval(stored), loggedApproval(remembered), workspaceEdits)
+  const chosen = key ? choices.get(key) : undefined
+  const storageUnchanged =
+    chosen &&
+    (chosen.written !== null
+      ? stored === chosen.written
+      : stored === undefined || stored === chosen.baseline)
+  const memory =
+    chosen && chosen.logged === loggedSnapshot && storageUnchanged
+      ? { policy: chosen.policy, at: chosen.at }
+      : undefined
+  const policy = rememberedPolicy(memory ?? savedApproval(stored), logged, workspaceEdits)
   return [
     policy,
     (value) => {
       if (!key || !isApprovalPolicy(value)) throw Error('請選擇有效的核準方式。')
       // Remember the selected mode, including full access. Native full-access
       // consent itself is still confirmed for each window before it is used.
+      // If storage is full or disabled, the choice remains a window-local
+      // preference until the key, session log or stored value changes.
+      const at = Date.now()
+      const raw = JSON.stringify({ policy: value, at })
+      let written = null
       try {
-        localStorage.setItem(key, JSON.stringify({ policy: value, at: Date.now() }))
+        localStorage.setItem(key, raw)
+        written = raw
       } catch {
-        /* The chosen mode still applies to this window. */
+        /* Keep the chosen mode active in memory for this window. */
       }
-      render((n) => n + 1)
+      const baseline = stored === undefined ? null : stored
+      setChoices((previous) =>
+        new Map(previous).set(key, { policy: value, at, logged: loggedSnapshot, written, baseline }),
+      )
     },
   ]
 }
