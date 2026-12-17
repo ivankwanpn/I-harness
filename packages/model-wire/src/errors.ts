@@ -61,12 +61,76 @@ export function errorRecord(value: unknown): Record<string, unknown> | undefined
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined
 }
 
+/** Read one property of an untrusted rejection without letting a getter or
+ * Proxy trap escape classification. Classifiers never call instanceof here:
+ * that can itself invoke a hostile getPrototypeOf trap. */
+function safeRead(value: unknown, key: PropertyKey): { ok: boolean; value?: unknown } {
+  if (value === null || (typeof value !== "object" && typeof value !== "function"))
+    return { ok: true, value: undefined }
+  try {
+    return { ok: true, value: (value as Record<PropertyKey, unknown>)[key] }
+  } catch {
+    return { ok: false }
+  }
+}
+
+function readAny(value: unknown, key: PropertyKey): unknown {
+  const read = safeRead(value, key)
+  return read.ok ? read.value : undefined
+}
+
+function readRecord(value: unknown, key: PropertyKey): Record<string, unknown> | undefined {
+  return errorRecord(readAny(value, key))
+}
+
+function safeLocalValidationRejection(value: unknown) {
+  try {
+    return localValidationRejection(value)
+  } catch {
+    return undefined
+  }
+}
+
+/** Detect getter/Proxy rejection values without letting any trap escape. */
+function isHostileRejection(value: unknown, seen = new Set<object>()): boolean {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return false
+  const object = value as object
+  if (seen.has(object)) return false
+  seen.add(object)
+  for (const key of [
+    "name",
+    "message",
+    "code",
+    "cause",
+    "httpStatus",
+    "status",
+    "retryAfterAt",
+    "capacityLimited",
+    "modelFailure",
+    "data",
+    "$metadata",
+  ]) {
+    const read = safeRead(object, key)
+    if (!read.ok) return true
+  }
+  try {
+    Object.getPrototypeOf(object)
+    Reflect.ownKeys(object)
+    Object.getOwnPropertyDescriptor(object, "name")
+  } catch {
+    return true
+  }
+  const cause = safeRead(object, "cause")
+  return cause.ok ? isHostileRejection(cause.value, seen) : true
+}
+
 export function errorChain(error: unknown): Record<string, unknown>[] {
   const result: Record<string, unknown>[] = []
   let value = errorRecord(error)
   for (let index = 0; index < 5 && value && !result.includes(value); index++) {
     result.push(value)
-    value = errorRecord(value.cause)
+    const cause = safeRead(value, "cause")
+    value = cause.ok ? errorRecord(cause.value) : undefined
   }
   return result
 }
@@ -166,30 +230,37 @@ export function contextMessage(message: string): boolean {
 export function retryErrorCode(error: unknown): string | undefined {
   const chain = errorChain(error)
   const candidates = chain.map((value) => {
-    const metadata = errorRecord(value.$metadata)
-    const status = value.httpStatus ?? metadata?.httpStatusCode
-    const attached = errorRecord(value.modelFailure) ?? errorRecord(errorRecord(value.data)?.modelFailure)
+    const metadata = readRecord(value, "$metadata")
+    const httpStatus = readAny(value, "httpStatus")
+    const metadataStatus = metadata === undefined ? undefined : readAny(metadata, "httpStatusCode")
+    const status = httpStatus ?? metadataStatus
+    const attached =
+      readRecord(value, "modelFailure") ?? readRecord(readRecord(value, "data"), "modelFailure")
+    const rawCode = readAny(value, "code")
+    const rawName = readAny(value, "name")
     const identity =
-      typeof value.code === "string"
-        ? normalizedCode(value.code)
-        : typeof value.name === "string" && normalizedCode(value.name) !== value.name
-          ? normalizedCode(value.name)
+      typeof rawCode === "string"
+        ? normalizedCode(rawCode)
+        : typeof rawName === "string" && normalizedCode(rawName) !== rawName
+          ? normalizedCode(rawName)
           : undefined
+    const attachedCode = attached === undefined ? undefined : readAny(attached, "code")
     const code =
-      value.name === "AbortError"
+      rawName === "AbortError"
         ? "ABORTED"
-        : value.name === "SSEParseError" || value.name === "SyntaxError"
+        : rawName === "SSEParseError" || rawName === "SyntaxError"
           ? "MALFORMED_RESPONSE"
           : identity && ["ABORTED", "AUTH", "INVALID_API_KEY", "QUOTA", "TLS"].includes(identity)
             ? identity
-            : typeof attached?.code === "string" && canonicalErrorCodes.has(attached.code)
-              ? attached.code
+            : typeof attachedCode === "string" && canonicalErrorCodes.has(attachedCode)
+              ? attachedCode
               : identity
+    const rawMessage = readAny(value, "message")
     return {
       code,
       status,
-      local: localValidationRejection(attached),
-      message: typeof value.message === "string" ? value.message.slice(0, 8192) : "",
+      local: safeLocalValidationRejection(attached),
+      message: typeof rawMessage === "string" ? rawMessage.slice(0, 8192) : "",
     }
   })
   // Cancellation, credentials, quota and TLS cannot be overridden by body text.
@@ -232,12 +303,13 @@ export function retryErrorCode(error: unknown): string | undefined {
 }
 
 export function isModelCapacityError(error: unknown): boolean {
-  return errorChain(error).some(
-    (value) =>
-      value.capacityLimited === true ||
-      (typeof value.code === "string" && capacityCode.test(value.code)) ||
-      (typeof value.message === "string" && capacityMessage.test(value.message)),
-  )
+  return errorChain(error).some((value) => {
+    if (readAny(value, "capacityLimited") === true) return true
+    const code = readAny(value, "code")
+    if (typeof code === "string" && capacityCode.test(code)) return true
+    const message = readAny(value, "message")
+    return typeof message === "string" && capacityMessage.test(message)
+  })
 }
 
 const providerNames =
@@ -300,6 +372,14 @@ const requestId = (value: unknown): value is string =>
 
 /** Revalidate at every process/storage boundary; never trust an incoming message. */
 export function safeModelFailureFacts(value: unknown): ModelFailureFacts | undefined {
+  try {
+    return safeModelFailureFactsImpl(value)
+  } catch {
+    return undefined
+  }
+}
+
+function safeModelFailureFactsImpl(value: unknown): ModelFailureFacts | undefined {
   const source = errorRecord(value)
   if (!source || typeof source.code !== "string" || !canonicalErrorCodes.has(source.code)) return undefined
   const reason: NonNullable<ModelFailureFacts["reason"]> =
@@ -344,30 +424,39 @@ export function modelFailureFacts(error: unknown): ModelFailureFacts | undefined
   }
   if (code === "INVALID_ARGUMENT") {
     for (const source of chain) {
+      const data = readRecord(source, "data")
       const local =
-        localValidationRejection(source.modelFailure) ??
-        localValidationRejection(errorRecord(source.data)?.modelFailure)
+        safeLocalValidationRejection(readAny(source, "modelFailure")) ??
+        safeLocalValidationRejection(data === undefined ? undefined : readAny(data, "modelFailure"))
       if (local) return safeModelFailureFacts({ code, reason: local.reason, validation: local.report })
     }
   }
   for (const source of chain) {
+    const data = readRecord(source, "data")
     const attached =
-      safeModelFailureFacts(source.modelFailure) ??
-      safeModelFailureFacts(errorRecord(source.data)?.modelFailure)
+      safeModelFailureFacts(readAny(source, "modelFailure")) ??
+      safeModelFailureFacts(data === undefined ? undefined : readAny(data, "modelFailure"))
     if (attached) return safeModelFailureFacts({ ...attached, code })
-    const metadata = errorRecord(source.$metadata)
-    const status = source.httpStatus ?? metadata?.httpStatusCode
+    const metadata = readRecord(source, "$metadata")
+    const status =
+      readAny(source, "httpStatus") ??
+      (metadata === undefined ? undefined : readAny(metadata, "httpStatusCode"))
     const parsed = providerFailureFacts(source, code, numeric(status) ? status : undefined)
     if (result.reason === "unknown" && parsed.reason !== "unknown") result.reason = parsed.reason
     for (const key of ["inputTokens", "contextLimit", "outputLimit"] as const)
       result[key] ??= parsed[key]
     if (numeric(status) && result.httpStatus === undefined) result.httpStatus = status
-    if (result.requestId === undefined && requestId(source.requestId ?? metadata?.requestId))
-      result.requestId = (source.requestId ?? metadata?.requestId) as string
-    if (typeof source.code === "string" && providerNames.test(source.code) && normalizedCode(source.code) === code)
-      result.providerCode ??= source.code
-    if (typeof source.name === "string" && providerNames.test(source.name))
-      result.providerType ??= source.name
+    const rawRequestId =
+      readAny(source, "requestId") ??
+      (metadata === undefined ? undefined : readAny(metadata, "requestId"))
+    if (result.requestId === undefined && requestId(rawRequestId))
+      result.requestId = rawRequestId as string
+    const rawCode = readAny(source, "code")
+    if (typeof rawCode === "string" && providerNames.test(rawCode) && normalizedCode(rawCode) === code)
+      result.providerCode ??= rawCode
+    const rawName = readAny(source, "name")
+    if (typeof rawName === "string" && providerNames.test(rawName))
+      result.providerType ??= rawName
   }
   return safeModelFailureFacts(result)
 }
@@ -375,6 +464,22 @@ export function modelFailureFacts(error: unknown): ModelFailureFacts | undefined
 /** The provider's recognized message is used only to select a reason or parse
  * numeric limits. It is never copied to the facts message. */
 export function providerFailureFacts(
+  source: Record<string, unknown>,
+  code: string,
+  httpStatus?: number,
+  id?: string,
+): ModelFailureFacts {
+  try {
+    return providerFailureFactsImpl(source, code, httpStatus, id)
+  } catch {
+    return safeModelFailureFacts({
+      code: canonicalErrorCodes.has(code) ? code : "UNKNOWN",
+      reason: "unknown",
+    })!
+  }
+}
+
+function providerFailureFactsImpl(
   source: Record<string, unknown>,
   code: string,
   httpStatus?: number,
@@ -444,8 +549,12 @@ export function providerFailureFacts(
 
 function safeErrorStatus(error: unknown): number | undefined {
   for (const source of errorChain(error)) {
-    const metadata = errorRecord(source.$metadata)
-    for (const candidate of [source.httpStatus, source.status, metadata?.httpStatusCode]) {
+    const metadata = readRecord(source, "$metadata")
+    for (const candidate of [
+      readAny(source, "httpStatus"),
+      readAny(source, "status"),
+      metadata === undefined ? undefined : readAny(metadata, "httpStatusCode"),
+    ]) {
       if (
         typeof candidate === "number" &&
         Number.isSafeInteger(candidate) &&
@@ -460,7 +569,7 @@ function safeErrorStatus(error: unknown): number | undefined {
 
 function safeRetryAfterAt(error: unknown): number | undefined {
   for (const source of errorChain(error)) {
-    const candidate = source.retryAfterAt
+    const candidate = readAny(source, "retryAfterAt")
     if (typeof candidate === "number" && Number.isFinite(candidate) && candidate >= 0)
       return candidate
   }
@@ -494,16 +603,22 @@ export function normalizeStreamError(
   error: unknown,
   fallbackCode: "TRANSPORT" | "MALFORMED_RESPONSE" | "UNKNOWN" = "TRANSPORT",
 ): Error {
-  if (error instanceof Error && safeBoundaryErrors.has(error)) return error
-  if (error instanceof SSEParseError || errorRecord(error)?.name === "SSEParseError")
+  if (
+    error !== null &&
+    (typeof error === "object" || typeof error === "function") &&
+    safeBoundaryErrors.has(error)
+  )
+    return error as Error
+  const rawName = readAny(error, "name")
+  if (rawName === "SSEParseError")
     return new SSEParseError("")
   const rawCode = retryErrorCode(error)
-  if (rawCode === "ABORTED" || errorRecord(error)?.name === "AbortError")
+  if (rawCode === "ABORTED" || rawName === "AbortError")
     return modelAbortError("Model request aborted")
   const code =
     rawCode && canonicalErrorCodes.has(rawCode)
       ? rawCode
-      : error instanceof SyntaxError
+      : rawName === "SyntaxError"
         ? "MALFORMED_RESPONSE"
         : fallbackCode
   const httpStatus = safeErrorStatus(error)
@@ -657,25 +772,37 @@ export async function describeHttpError(
  * classifier and diagnostic redaction as HTTP, without inventing a status or
  * retaining the provider payload in the Error/cause chain. */
 export function describeChatStreamError(value: unknown): Error {
-  const source =
-    value !== null && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : {}
-  const message = typeof source.message === "string" ? source.message.slice(0, 8192) : ""
+  let source: Record<string, unknown> = {}
+  if (value !== null && typeof value === "object") {
+    try {
+      if (!Array.isArray(value)) source = value as Record<string, unknown>
+    } catch {
+      /* A revoked or hostile Proxy has no readable provider diagnostic. */
+    }
+  }
+  const rawMessage = readAny(source, "message")
+  const rawCode = readAny(source, "code")
+  const rawType = readAny(source, "type")
+  const message = typeof rawMessage === "string" ? rawMessage.slice(0, 8192) : ""
   const providerCode =
-    typeof source.code === "string"
-      ? source.code.slice(0, 256)
-      : typeof source.type === "string"
-        ? source.type.slice(0, 256)
+    typeof rawCode === "string"
+      ? rawCode.slice(0, 256)
+      : typeof rawType === "string"
+        ? rawType.slice(0, 256)
         : undefined
   const malformed = !message.trim() && !providerCode?.trim()
   const classified = malformed ? "MALFORMED_RESPONSE" : retryErrorCode({ message, code: providerCode })
   const code = classified && canonicalErrorCodes.has(classified) ? classified : "UNKNOWN"
+  const rawRequestId = readAny(source, "request_id")
   const modelFailure = providerFailureFacts(
-    { ...source, message },
+    {
+      message,
+      ...(typeof rawCode === "string" ? { code: rawCode.slice(0, 256) } : {}),
+      ...(typeof rawType === "string" ? { type: rawType.slice(0, 256) } : {}),
+    },
     code,
     undefined,
-    typeof source.request_id === "string" ? source.request_id : undefined,
+    typeof rawRequestId === "string" ? rawRequestId : undefined,
   )
   return markSafeModelError(
     Object.assign(new Error(modelFailure.message), {
@@ -702,18 +829,28 @@ export async function describeTransportError(
   // A caller-initiated abort is NOT a transport fault; naming it as one sends
   // the operator hunting a network problem that does not exist. Never retain
   // the original abort error/reason as a cause.
-  if (error instanceof Error && error.name === "AbortError")
+  // Every diagnostic read is guarded: a rejected Error/Proxy may expose
+  // throwing name/message/code/cause getters or prototype traps.
+  const rawName = readAny(error, "name")
+  if (rawName === "AbortError")
     return modelAbortError(`${label} request aborted by the caller`)
-  const classified = retryErrorCode(error)
+  const hostile = isHostileRejection(error)
+  let classified: string | undefined
+  try {
+    classified = retryErrorCode(error)
+  } catch {
+    classified = undefined
+  }
   if (classified === "ABORTED") return modelAbortError(`${label} request aborted by the caller`)
 
   // Classification may inspect the private cause chain, but the public error
   // carries only a fixed message, safe canonical code and allowlisted facts.
-  const publicCode =
+  const classifiedCode =
     classified &&
     (canonicalErrorCodes.has(classified) || /^[A-Z][A-Z0-9_]{0,63}$/.test(classified))
       ? classified
       : undefined
+  const publicCode = hostile ? "TRANSPORT" : classifiedCode
   let parsed: URL | undefined
   try {
     parsed = new URL(url)
@@ -734,7 +871,24 @@ export async function describeTransportError(
           " CA bundle. Those two process-start settings apply only to plain Node fetch.",
   )
   if (publicCode !== undefined) Object.assign(err, { code: publicCode })
-  const modelFailure = modelFailureFacts(error)
+  if (hostile) {
+    Object.assign(err, {
+      modelFailure: safeModelFailureFacts({ code: "TRANSPORT", reason: "unknown" })!,
+    })
+    return markSafeModelError(err)
+  }
+  let modelFailure: ModelFailureFacts | undefined
+  try {
+    modelFailure = modelFailureFacts(error)
+  } catch {
+    modelFailure = undefined
+  }
+  if (modelFailure === undefined && publicCode !== undefined) {
+    modelFailure = safeModelFailureFacts({
+      code: publicCode,
+      reason: publicCode === "CONTEXT_WINDOW_EXCEEDED" ? "context-limit" : "unknown",
+    })
+  }
   if (modelFailure) Object.assign(err, { modelFailure })
   const httpStatus = safeErrorStatus(error)
   if (httpStatus !== undefined) Object.assign(err, { httpStatus })

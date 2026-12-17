@@ -1324,6 +1324,66 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'model-openai-responses',
+    `
+    const config: api.OpenAIConfig = {
+      apiKey: 'sk-synthetic',
+      baseUrl: 'https://chatgpt.com/backend-api/codex',
+      model: 'gpt-5.1-codex',
+      providerId: 'route',
+      codexSubscription: true,
+      resolveCodexAuth: async () => ({ accessToken: 'synthetic-access', accountId: 'synthetic-account', authEpoch: 'synthetic-epoch' }),
+      inputModalities: ['text', 'image'],
+      options: { temperature: 0.2 },
+      promptCache: { mode: 'automatic' },
+      headers: { 'x-extra': 'one' },
+      fetch: async (_input, _init) => new Response('data: [DONE]\\n\\n'),
+    }
+    const client = api.createOpenAIClient(config)
+    const request = {
+      messages: [{ role: 'user' as const, content: 'hello' }],
+      tools: [],
+      systemPrompt: 'You are concise.',
+      reasoningEffort: 'high' as const,
+      maxOutputTokens: 128,
+      signal: new AbortController().signal,
+    }
+    const prepared = await client.prepare!(request)
+    const runtimeLoose = { model: 'gpt-5.1-codex', messages: [] as unknown[], requestScope: { opaque: true } }
+    const loosePrepared = await client.prepare!(runtimeLoose)
+    const looseEvents: AsyncIterable<unknown> = client.stream(runtimeLoose)
+    const facts: unknown = prepared.measurement
+    const validation: unknown = prepared.validation
+    const capped = prepared.withOutputCap(64)
+    const streamed: AsyncIterable<{ type: string }> = client.stream(request)
+    for await (const event of client.stream(request)) {
+      if (event.type === 'text/chunk') {
+        const text: string = event.text
+        void text
+      }
+      if (event.type === 'reasoning') {
+        const text: string = event.text
+        void text
+      }
+      if (event.type === 'tool_call') {
+        const call: { id?: string; name: string; args: unknown } = event.call
+        void call
+      }
+    }
+    const translated: ReturnType<typeof api.translateReasoning> = api.translateReasoning('gpt-5.2', 'high')
+    const frames: Record<string, unknown>[] = api.parseSSE('data: [DONE]\\n\\n')
+    // @ts-expect-error Input modalities are closed to text and image.
+    const badModality: api.OpenAIConfig['inputModalities'] = ['audio']
+    // @ts-expect-error The injected fetch must be callable.
+    const badFetch: api.OpenAIConfig = { apiKey: 'k', model: 'm', fetch: 'fetch' }
+    // @ts-expect-error OpenAI Responses config requires a model id.
+    const badConfig: api.OpenAIConfig = { apiKey: 'k' }
+    // @ts-expect-error The Codex resolver requires string accessToken and accountId.
+    const badResolver: api.OpenAIConfig = { apiKey: '', model: 'm', resolveCodexAuth: async () => ({ accessToken: 1 }) }
+    void [facts, validation, capped, streamed, loosePrepared, looseEvents, translated, frames, badModality, badFetch, badConfig, badResolver]
+  `,
+  ],
+  [
     'model-anthropic',
     `
     const config: api.AnthropicConfig = {

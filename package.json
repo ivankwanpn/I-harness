@@ -36,6 +36,7 @@
     "@ih-neo/model-runtime": "workspace:*",
     "@ih-neo/model-wire": "workspace:*",
     "@ih-neo/model-openai-compatible": "workspace:*",
+    "@ih-neo/model-openai-responses": "workspace:*",
     "@ih-neo/model-anthropic": "workspace:*",
     "@ih-neo/model-bedrock": "workspace:*",
     "@ih-neo/model-gemini": "workspace:*",

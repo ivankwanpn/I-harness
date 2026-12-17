@@ -1,0 +1,1667 @@
+{
+  "client": {
+    "baseUrl": "https://chatgpt.com/backend-api/codex",
+    "model": "gpt-5.1-codex",
+    "providerId": "codex-sub",
+    "promptCache": {
+      "mode": "automatic"
+    }
+  },
+  "steps": [
+    {
+      "label": "root-t1-first",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a1"
+      },
+      "responseHeader": "turn-state-a1",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step root-t1-first"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step root-t1-first\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step root-t1-first"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-root-t1-first"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a1"
+          }
+        ]
+      }
+    },
+    {
+      "label": "root-t1-repeat-keeps-first-token",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a1"
+      },
+      "responseHeader": "ignored-second-token",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step root-t1-repeat-keeps-first-token"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "x-codex-turn-state": "turn-state-a1"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step root-t1-repeat-keeps-first-token\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step root-t1-repeat-keeps-first-token"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-root-t1-repeat-keeps-first-token"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a1"
+          }
+        ]
+      }
+    },
+    {
+      "label": "root-t2-new-turn",
+      "scopeKey": "rootT2",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-2"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a1"
+      },
+      "responseHeader": "turn-state-a2",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step root-t2-new-turn"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-2"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step root-t2-new-turn\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step root-t2-new-turn"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-root-t2-new-turn"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a1"
+          }
+        ]
+      }
+    },
+    {
+      "label": "root-t2-repeat",
+      "scopeKey": "rootT2",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-2"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a1"
+      },
+      "responseHeader": "",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step root-t2-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-2"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "x-codex-turn-state": "turn-state-a2"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step root-t2-repeat\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step root-t2-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-root-t2-repeat"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a1"
+          }
+        ]
+      }
+    },
+    {
+      "label": "account-b-isolated",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-b-synthetic",
+        "accountId": "acct-b",
+        "authEpoch": "epoch-b1"
+      },
+      "responseHeader": "turn-state-b1",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step account-b-isolated"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-b-synthetic",
+          "ChatGPT-Account-Id": "acct-b",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step account-b-isolated\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step account-b-isolated"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-account-b-isolated"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-b-synthetic",
+            "accountId": "acct-b",
+            "authEpoch": "epoch-b1"
+          }
+        ]
+      }
+    },
+    {
+      "label": "account-b-repeat",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-b-synthetic",
+        "accountId": "acct-b",
+        "authEpoch": "epoch-b1"
+      },
+      "responseHeader": "",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step account-b-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-b-synthetic",
+          "ChatGPT-Account-Id": "acct-b",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "x-codex-turn-state": "turn-state-b1"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step account-b-repeat\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step account-b-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-account-b-repeat"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-b-synthetic",
+            "accountId": "acct-b",
+            "authEpoch": "epoch-b1"
+          }
+        ]
+      }
+    },
+    {
+      "label": "child-subagent",
+      "scopeKey": "child",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-child",
+        "isSubagent": true
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a2"
+      },
+      "responseHeader": "turn-state-child",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step child-subagent"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-child",
+            "isSubagent": true
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "session-root"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step child-subagent\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step child-subagent"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-child-subagent"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a2"
+          }
+        ]
+      }
+    },
+    {
+      "label": "child-repeat",
+      "scopeKey": "child",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-child",
+        "isSubagent": true
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a2"
+      },
+      "responseHeader": "",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step child-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-child",
+            "isSubagent": true
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "session-root",
+          "x-codex-turn-state": "turn-state-child"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step child-repeat\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step child-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-child-repeat"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a2"
+          }
+        ]
+      }
+    },
+    {
+      "label": "account-a-again-no-resurrection",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a3"
+      },
+      "responseHeader": "turn-state-a3",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step account-a-again-no-resurrection"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step account-a-again-no-resurrection\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step account-a-again-no-resurrection"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-account-a-again-no-resurrection"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a3"
+          }
+        ]
+      }
+    },
+    {
+      "label": "account-a-repeat",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a3"
+      },
+      "responseHeader": "",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step account-a-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "x-codex-turn-state": "turn-state-a3"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step account-a-repeat\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step account-a-repeat"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-account-a-repeat"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a3"
+          }
+        ]
+      }
+    },
+    {
+      "label": "cache-off-request",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a3"
+      },
+      "responseHeader": "",
+      "promptCache": {
+        "mode": "off"
+      },
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step cache-off-request"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          },
+          "promptCache": {
+            "mode": "off"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "x-codex-turn-state": "turn-state-a3"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step cache-off-request\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step cache-off-request"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-cache-off-request"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a3"
+          }
+        ]
+      }
+    },
+    {
+      "label": "unscoped",
+      "scopeKey": null,
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a3"
+      },
+      "responseHeader": "ignored-unscoped",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step unscoped"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity"
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step unscoped\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step unscoped"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-unscoped"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a3"
+          }
+        ]
+      }
+    },
+    {
+      "label": "scoped-after-unscoped",
+      "scopeKey": "rootT1",
+      "scope": {
+        "sessionId": "session-root",
+        "turnId": "turn-1"
+      },
+      "auth": {
+        "accessToken": "token-a-synthetic",
+        "accountId": "acct-a",
+        "authEpoch": "epoch-a3"
+      },
+      "responseHeader": "",
+      "oracle": {
+        "request": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "step scoped-after-unscoped"
+            }
+          ],
+          "tools": [
+            {
+              "name": "read",
+              "description": "Read file",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              }
+            }
+          ],
+          "systemPrompt": "Affinity",
+          "requestScope": {
+            "sessionId": "session-root",
+            "turnId": "turn-1"
+          }
+        },
+        "url": "https://chatgpt.com/backend-api/codex/responses",
+        "method": "POST",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer token-a-synthetic",
+          "ChatGPT-Account-Id": "acct-a",
+          "originator": "i-harness",
+          "User-Agent": "I-harness",
+          "Accept": "text/event-stream",
+          "thread-id": "session-root",
+          "session-id": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "x-codex-turn-state": "turn-state-a3"
+        },
+        "redirect": "error",
+        "serialized": "{\"model\":\"gpt-5.1-codex\",\"instructions\":\"Affinity\",\"input\":[{\"role\":\"user\",\"content\":\"step scoped-after-unscoped\"}],\"tools\":[{\"type\":\"namespace\",\"name\":\"ih\",\"description\":\"I-harness local tools\",\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"Read file\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"stream\":true,\"prompt_cache_key\":\"ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753\",\"store\":false,\"tool_choice\":\"auto\",\"parallel_tool_calls\":true,\"include\":[\"reasoning.encrypted_content\"]}",
+        "body": {
+          "model": "gpt-5.1-codex",
+          "instructions": "Affinity",
+          "input": [
+            {
+              "role": "user",
+              "content": "step scoped-after-unscoped"
+            }
+          ],
+          "tools": [
+            {
+              "type": "namespace",
+              "name": "ih",
+              "description": "I-harness local tools",
+              "tools": [
+                {
+                  "type": "function",
+                  "name": "read",
+                  "description": "Read file",
+                  "parameters": {
+                    "type": "object",
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "path"
+                    ]
+                  }
+                }
+              ]
+            }
+          ],
+          "stream": true,
+          "prompt_cache_key": "ih_f939d995ede81b801aa6d319a30ffb3de18d73b3cd558753",
+          "store": false,
+          "tool_choice": "auto",
+          "parallel_tool_calls": true,
+          "include": [
+            "reasoning.encrypted_content"
+          ]
+        },
+        "events": [
+          {
+            "type": "text/chunk",
+            "text": "ok-scoped-after-unscoped"
+          },
+          {
+            "type": "usage",
+            "usage": {
+              "inputTokens": 7,
+              "outputTokens": 2,
+              "inputTokenSemantics": "includes-cache"
+            }
+          },
+          {
+            "type": "end"
+          }
+        ],
+        "resolverCalls": [
+          {
+            "accessToken": "token-a-synthetic",
+            "accountId": "acct-a",
+            "authEpoch": "epoch-a3"
+          }
+        ]
+      }
+    }
+  ]
+}

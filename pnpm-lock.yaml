@@ -58,6 +58,9 @@ importers:
       '@ih-neo/model-openai-compatible':
         specifier: workspace:*
         version: link:packages/model-openai-compatible
+      '@ih-neo/model-openai-responses':
+        specifier: workspace:*
+        version: link:packages/model-openai-responses
       '@ih-neo/model-runtime':
         specifier: workspace:*
         version: link:packages/model-runtime
@@ -916,6 +919,22 @@ importers:
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
 
   packages/model-openai-compatible:
+    dependencies:
+      '@ih-neo/model-wire':
+        specifier: workspace:*
+        version: link:../model-wire
+    devDependencies:
+      '@types/node':
+        specifier: 24.13.3
+        version: 24.13.3
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
+  packages/model-openai-responses:
     dependencies:
       '@ih-neo/model-wire':
         specifier: workspace:*

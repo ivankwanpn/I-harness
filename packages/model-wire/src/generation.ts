@@ -65,7 +65,13 @@ export function generationError(code: GenerationErrorCode): Error {
 }
 
 export function isGenerationError(error: unknown): error is Error {
-  return error instanceof Error && errors.has(error)
+  // WeakSet membership is the authority; instanceof would invoke a hostile
+  // Proxy getPrototypeOf trap from a rejected fetch during error handling.
+  return (
+    error !== null &&
+    (typeof error === "object" || typeof error === "function") &&
+    errors.has(error)
+  )
 }
 
 /** Only composition owners construct this capability; adapters consume it. */

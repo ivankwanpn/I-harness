@@ -28,6 +28,7 @@ const readOnly = [
   'model-bedrock',
   'model-gemini',
   'model-openai-compatible',
+  'model-openai-responses',
   'model-wire',
   'model-usage',
   'responses-video',
@@ -1219,6 +1220,202 @@ switch (name) {
       streamedReasoningTextToolsUsage: true,
       redactedFailure: true,
       cappedDerivative: true,
+    }
+    break
+  }
+  case 'model-openai-responses': {
+    const frames = [
+      { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: 'audit ' },
+      { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 0, content_index: 0, delta: 'answer' },
+      { type: 'response.output_text.done', item_id: 'msg_1', output_index: 0, content_index: 0, text: 'audit answer' },
+      {
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: {
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          status: 'completed',
+          content: [{ type: 'output_text', text: 'audit answer', annotations: [] }],
+        },
+      },
+      {
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          usage: { input_tokens: 10, output_tokens: 4, input_tokens_details: { cached_tokens: 3 } },
+        },
+      },
+    ]
+    const sse = frames.map((frame) => 'data: ' + JSON.stringify(frame) + '\n\n').join('')
+    const calls = []
+    const injectedFetch = async (url, init) => {
+      calls.push({
+        url: String(url),
+        headers: { ...init.headers },
+        body: JSON.parse(init.body),
+        serialized: init.body,
+        redirect: init.redirect,
+      })
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    const client = api.createOpenAIClient({
+      apiKey: 'sk-synthetic-audit',
+      baseUrl: 'https://audit.example.test/v1',
+      model: 'audit-model',
+      providerId: 'audit',
+      inputModalities: ['text', 'image'],
+      headers: { 'X-Audit': 'yes', authorization: 'must-not-win' },
+      fetch: injectedFetch,
+    })
+    const request = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ name: 'read', description: 'Read', inputSchema: { type: 'object' } }],
+      systemPrompt: 'system',
+      reasoningEffort: 'high',
+      maxOutputTokens: 40,
+      signal,
+    }
+    const prepared = await client.prepare(request)
+    assert.equal(calls.length, 0)
+    assert.equal(prepared.validation.status, 'partial')
+    assert(prepared.validation.gaps.includes('limit-unverified'))
+    assert.equal(prepared.validation.coverage, 'final-protocol')
+    assert.equal(prepared.validation.native, 'absent')
+    assert.equal(prepared.measurement.input.coverage, 'complete')
+    assert.equal(prepared.measurement.output.effectiveCap, 40)
+    assert.equal(prepared.measurement.output.minimumCap, 1)
+    assert.deepEqual(prepared.textOutput, { status: 'allowed', reason: 'ordinary-text' })
+    assert.equal(prepared.measurement.packet.sizeKind, 'http-json-body')
+    const events = []
+    for await (const event of prepared.stream()) events.push(event)
+    assert.deepEqual(events.map((event) => event.type), ['text/chunk', 'text/chunk', 'usage', 'end'])
+    assert.equal(events[0].text + events[1].text, 'audit answer')
+    assert.deepEqual(events[2].usage, {
+      inputTokens: 10,
+      outputTokens: 4,
+      cacheReadTokens: 3,
+      inputTokenSemantics: 'includes-cache',
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, 'https://audit.example.test/v1/responses')
+    assert.equal(calls[0].headers.Authorization, 'Bearer sk-synthetic-audit')
+    assert.equal(calls[0].headers['x-audit'], 'yes')
+    assert.equal(calls[0].headers['Content-Type'], 'application/json')
+    assert.equal(calls[0].redirect, undefined)
+    assert.equal(calls[0].body.model, 'audit-model')
+    assert.equal(calls[0].body.max_output_tokens, 40)
+    assert.deepEqual(calls[0].body.reasoning, { effort: 'high', summary: 'auto' })
+    assert.equal(calls[0].body.tools[0].name, 'read')
+    assert.equal(prepared.measurement.packet.bodyBytes, Buffer.byteLength(calls[0].serialized))
+    assert.equal(prepared.measurement.payloadIdentity.kind, 'http-json-body')
+    assert.equal(prepared.measurement.payloadIdentity.id.length, 64)
+    const capped = prepared.withOutputCap(20)
+    assert.equal(capped.measurement.output.effectiveCap, 20)
+    await Array.fromAsync(capped.stream())
+    assert.equal(calls[1].body.max_output_tokens, 20)
+    assert.notEqual(
+      capped.measurement.payloadIdentity.id,
+      prepared.measurement.payloadIdentity.id,
+    )
+    const failing = api.createOpenAIClient({
+      apiKey: 'sk-synthetic-audit',
+      baseUrl: 'https://audit.example.test',
+      model: 'audit-model',
+      fetch: async () =>
+        Response.json(
+          { error: { message: 'audit body leaks sk-synthetic-audit', code: 'invalid_api_key' } },
+          { status: 401 },
+        ),
+    })
+    const failures = []
+    for await (const event of failing.stream({ messages: [{ role: 'user', content: 'hi' }], tools: [], systemPrompt: '' }))
+      failures.push(event)
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].type, 'error')
+    assert.equal(failures[0].error.code, 'AUTH')
+    assert.equal(failures[0].error.httpStatus, 401)
+    assert.equal(JSON.stringify(failures[0].error).includes('sk-synthetic-audit'), false)
+    const missingFetch = errorName(() =>
+      api.createOpenAIClient({ apiKey: 'sk-synthetic-audit', model: 'audit-model' }),
+    )
+    assert.equal(missingFetch, 'TypeError')
+    assert.deepEqual(api.parseSSE('data: [DONE]\n\n'), [{ type: '[DONE]' }])
+    assert.deepEqual(api.translateReasoning('audit-model', 'off'), { reasoning: { effort: 'none' } })
+
+    const subCalls = []
+    const subTokens = ['audit-access-1', 'audit-access-2', 'audit-access-3']
+    let authSeq = 0
+    let account = 'acct-audit'
+    const subFetch = async (url, init) => {
+      subCalls.push({
+        url: String(url),
+        headers: { ...init.headers },
+        body: JSON.parse(init.body),
+        redirect: init.redirect,
+      })
+      return new Response(sse, {
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream',
+          ...(subCalls.length === 1 ? { 'x-codex-turn-state': 'audit-turn-token' } : {}),
+        },
+      })
+    }
+    const subscription = api.createOpenAIClient({
+      apiKey: '',
+      codexSubscription: true,
+      model: 'gpt-5.1-codex',
+      providerId: 'audit-codex',
+      baseUrl: 'https://chatgpt.com/backend-api/codex',
+      promptCache: { mode: 'automatic' },
+      fetch: subFetch,
+      resolveCodexAuth: async () => ({
+        accessToken: subTokens[authSeq++],
+        accountId: account,
+        authEpoch: 'epoch-audit',
+      }),
+    })
+    const scope = { sessionId: 'audit-session', turnId: 'turn-1' }
+    const subRequest = {
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [{ name: 'read', description: 'Read', inputSchema: { type: 'object' } }],
+      systemPrompt: 'sys',
+      requestScope: scope,
+    }
+    await Array.fromAsync(subscription.stream(subRequest))
+    await Array.fromAsync(subscription.stream(subRequest))
+    assert.equal(authSeq, 2)
+    assert.equal(subCalls.length, 2)
+    assert.equal(subCalls[0].url, 'https://chatgpt.com/backend-api/codex/responses')
+    assert.equal(subCalls[0].redirect, 'error')
+    assert.equal(subCalls[0].headers.Authorization, 'Bearer audit-access-1')
+    assert.equal(subCalls[0].headers['ChatGPT-Account-Id'], 'acct-audit')
+    assert.equal(subCalls[0].headers['thread-id'], 'audit-session')
+    assert.match(subCalls[0].headers['session-id'], /^ih_[0-9a-f]{48}$/)
+    assert.match(subCalls[0].body.prompt_cache_key, /^ih_[0-9a-f]{48}$/)
+    assert.equal(subCalls[0].headers['x-codex-turn-state'], undefined)
+    assert.equal(subCalls[0].body.tools[0].type, 'namespace')
+    assert.equal(subCalls[0].body.tools[0].name, 'ih')
+    assert.equal(subCalls[0].body.store, false)
+    assert(subCalls[0].body.include.includes('reasoning.encrypted_content'))
+    assert.equal(subCalls[1].headers.Authorization, 'Bearer audit-access-2')
+    assert.equal(subCalls[1].headers['x-codex-turn-state'], 'audit-turn-token')
+    assert.equal(subCalls[1].body.prompt_cache_key, subCalls[0].body.prompt_cache_key)
+    account = 'acct-other'
+    await Array.fromAsync(subscription.stream(subRequest))
+    assert.equal(subCalls[2].headers['ChatGPT-Account-Id'], 'acct-other')
+    assert.equal(subCalls[2].headers.Authorization, 'Bearer audit-access-3')
+    assert.equal(subCalls[2].headers['x-codex-turn-state'], undefined)
+    assert.equal(JSON.stringify(prepared.measurement).includes('audit-access'), false)
+    checks = {
+      preparedEvidence: true,
+      injectedFetchOnly: true,
+      streamedTextAndUsage: true,
+      redactedFailure: true,
+      cappedDerivative: true,
+      subscriptionAuthPerRequest: true,
+      affinityTurnCaptureAndAccountIsolation: true,
     }
     break
   }

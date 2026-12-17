@@ -681,6 +681,75 @@ describe("prepared payloads and injected HTTP terminal", () => {
     })
   })
 
+  it("turns hostile rejected Error getters and Proxy traps into fixed safe TRANSPORT errors", async () => {
+    const secret = "sk-canary-hostile-rejection-5a7c"
+    const getterError = new Error("placeholder")
+    for (const key of [
+      "name",
+      "message",
+      "code",
+      "cause",
+      "httpStatus",
+      "status",
+      "retryAfterAt",
+      "capacityLimited",
+      "modelFailure",
+      "data",
+      "$metadata",
+    ]) {
+      Object.defineProperty(getterError, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`hostile getter ${secret}`)
+        },
+      })
+    }
+    const hostileProxy = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error(`proxy get ${secret}`)
+        },
+        getPrototypeOf() {
+          throw new Error(`proxy prototype ${secret}`)
+        },
+        getOwnPropertyDescriptor() {
+          throw new Error(`proxy descriptor ${secret}`)
+        },
+        ownKeys() {
+          throw new Error(`proxy keys ${secret}`)
+        },
+      },
+    )
+    for (const rejected of [getterError, hostileProxy]) {
+      const { prepared } = makePayload({
+        request: { messages: [], tools: [], systemPrompt: "" },
+        fetch: async () => {
+          throw rejected
+        },
+      })
+      const events = await Array.fromAsync(prepared.stream())
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        type: "error",
+        error: {
+          code: "TRANSPORT",
+          message: expect.stringContaining(
+            "demo transport failure reaching demo.example.test (TRANSPORT)",
+          ),
+          modelFailure: { code: "TRANSPORT", message: "Model transport failed." },
+        },
+      })
+      expect(events[0].error.cause).toBeUndefined()
+      expect(events[0].error.httpStatus).toBeUndefined()
+      expect(events[0].error.capacityLimited).toBeUndefined()
+      assertNoSecret(events[0].error, secret)
+      assertNoSecret(events[0], secret)
+      expect(JSON.stringify(events[0])).not.toContain(secret)
+    }
+  })
+
   it("requires an injected fetch and handles terminal preparation and HTTP errors as events", async () => {
     const secret = "sk-canary-http-error-body-91c2"
     expect(() =>

@@ -641,4 +641,89 @@ describe("validation reports and safe failures", () => {
     assertNoSecret(unsafeCode, secret)
     expect(api.modelFailureFacts(transport)?.code).toBe("TRANSPORT")
   })
+
+  it("keeps hostile rejected Error getters and Proxy traps inside every shared classifier", async () => {
+    const secret = "sk-canary-hostile-classifier-9e3b"
+    const getterError = new Error("placeholder")
+    for (const key of [
+      "name",
+      "message",
+      "code",
+      "cause",
+      "httpStatus",
+      "status",
+      "retryAfterAt",
+      "capacityLimited",
+      "modelFailure",
+      "data",
+      "$metadata",
+    ]) {
+      Object.defineProperty(getterError, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          throw new Error(`hostile getter ${key} ${secret}`)
+        },
+      })
+    }
+    const hostileProxy = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error(`proxy get ${secret}`)
+        },
+        getPrototypeOf() {
+          throw new Error(`proxy prototype ${secret}`)
+        },
+        getOwnPropertyDescriptor() {
+          throw new Error(`proxy descriptor ${secret}`)
+        },
+        ownKeys() {
+          throw new Error(`proxy keys ${secret}`)
+        },
+      },
+    )
+    for (const rejected of [getterError, hostileProxy]) {
+      expect(api.retryErrorCode(rejected)).toBeUndefined()
+      expect(api.isModelCapacityError(rejected)).toBe(false)
+      expect(api.modelFailureFacts(rejected)).toBeUndefined()
+      expect(api.errorChain(rejected)).toHaveLength(1)
+      expect(api.providerFailureFacts(rejected, "TRANSPORT")).toMatchObject({
+        code: "TRANSPORT",
+        message: "Model transport failed.",
+      })
+
+      const transport = await api.describeTransportError(
+        "demo",
+        "https://gateway.example.test/v1/chat/completions",
+        rejected,
+      )
+      expect(transport).toMatchObject({
+        code: "TRANSPORT",
+        message:
+          "demo transport failure reaching gateway.example.test (TRANSPORT) — the host-provided transport could not complete the request; check its proxy and TLS trust configuration. A plain Node global fetch ignores HTTP(S)_PROXY unless the process is started with NODE_USE_ENV_PROXY=1 (--use-env-proxy); behind a TLS-inspecting gateway it also needs NODE_EXTRA_CA_CERTS pointing to the approved CA bundle. Those two process-start settings apply only to plain Node fetch.",
+        modelFailure: { code: "TRANSPORT", message: "Model transport failed." },
+      })
+      expect(transport.cause).toBeUndefined()
+      assertNoSecret(transport, secret)
+      assertNoSecret(transport.modelFailure, secret)
+      expect(JSON.stringify(transport)).not.toContain(secret)
+
+      const normalized = api.normalizeStreamError(rejected, "TRANSPORT")
+      expect(normalized).toMatchObject({
+        code: "TRANSPORT",
+        message: "Model transport failed.",
+        modelFailure: { code: "TRANSPORT", message: "Model transport failed." },
+      })
+      expect(normalized.cause).toBeUndefined()
+      assertNoSecret(normalized, secret)
+      expect(JSON.stringify(normalized)).not.toContain(secret)
+
+      const chatError = api.describeChatStreamError(rejected)
+      expect(chatError).toMatchObject({ code: "MALFORMED_RESPONSE" })
+      expect(chatError.cause).toBeUndefined()
+      assertNoSecret(chatError, secret)
+      expect(JSON.stringify(chatError)).not.toContain(secret)
+    }
+  })
 })
