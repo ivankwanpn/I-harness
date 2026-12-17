@@ -21,6 +21,25 @@ const manualWitness = (overrides = {}) => ({
   interleaving: "enabled",
   ...overrides,
 })
+const bedrockWitness = (overrides = {}) => ({
+  version: 1,
+  messagesPrefixId: hex("1"),
+  inputSurfaceId: hex("2"),
+  callsId: hex("3"),
+  callCount: 0,
+  ...overrides,
+})
+const bedrockContinuation = () => ({
+  kind: "bedrock",
+  model: "anthropic.claude-sonnet-4-6",
+  providerId: "route",
+  reasoningBlocks: [{ reasoningText: { text: "think", signature: "sig" } }],
+  contentOrder: [
+    { kind: "reasoning", index: 0 },
+    { kind: "text", text: "history" },
+  ],
+  producerWitness: bedrockWitness(),
+})
 
 describe("native producer witness contracts", () => {
   it("fixes the Anthropic output budget fallback used by route evidence and adapters", () => {
@@ -646,6 +665,206 @@ describe("raw native request ingress gate", () => {
       "gemini",
     )
   })
+
+  it("rejects stateful nested continuation getters without invoking them", () => {
+    const requests = (continuation) => ({
+      messages: [
+        { role: "user", content: "q" },
+        { role: "assistant", content: "history", providerContinuation: continuation },
+      ],
+    })
+    let reasoningReads = 0
+    const reasoningGetter = bedrockContinuation()
+    Object.defineProperty(reasoningGetter, "reasoningBlocks", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        reasoningReads++
+        return reasoningReads === 1
+          ? [{ reasoningText: { text: "think", signature: "sig" } }]
+          : []
+      },
+    })
+    expectNativeReplayFailure(
+      () => api.assertNativeRequestIngress(requests(reasoningGetter), "bedrock"),
+      "bedrock",
+    )
+    expect(reasoningReads).toBe(0)
+
+    let orderReads = 0
+    const orderGetter = bedrockContinuation()
+    Object.defineProperty(orderGetter, "contentOrder", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        orderReads++
+        return orderReads === 1
+          ? [
+              { kind: "reasoning", index: 0 },
+              { kind: "text", text: "history" },
+            ]
+          : []
+      },
+    })
+    expectNativeReplayFailure(
+      () => api.assertNativeRequestIngress(requests(orderGetter), "bedrock"),
+      "bedrock",
+    )
+    expect(orderReads).toBe(0)
+
+    let signatureReads = 0
+    const signed = { text: "think" }
+    Object.defineProperty(signed, "signature", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        signatureReads++
+        return signatureReads === 1 ? "sig" : ""
+      },
+    })
+    const nestedGetter = bedrockContinuation()
+    nestedGetter.reasoningBlocks = [{ reasoningText: signed }]
+    expectNativeReplayFailure(
+      () => api.assertNativeRequestIngress(requests(nestedGetter), "bedrock"),
+      "bedrock",
+    )
+    expect(signatureReads).toBe(0)
+  })
+
+  it("rejects accessors, inherited, non-enumerable, symbol, custom-prototype and sparse nested native data", () => {
+    const requests = (continuation) => ({
+      messages: [
+        { role: "user", content: "q" },
+        { role: "assistant", content: "history", providerContinuation: continuation },
+      ],
+    })
+    const variants = []
+    {
+      const continuation = bedrockContinuation()
+      const block = continuation.reasoningBlocks[0]
+      let reads = 0
+      Object.defineProperty(block, "reasoningText", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          reads++
+          return { text: "think", signature: "sig" }
+        },
+      })
+      variants.push(["nested-accessor", continuation, () => reads === 0])
+    }
+    {
+      const continuation = bedrockContinuation()
+      const block = continuation.reasoningBlocks[0]
+      delete block.reasoningText
+      block.reasoningText = Object.assign(Object.create({ text: "think", signature: "sig" }), {})
+      variants.push(["nested-inherited-object", continuation])
+    }
+    {
+      const continuation = bedrockContinuation()
+      Object.defineProperty(continuation.reasoningBlocks[0], "hidden", {
+        value: "x",
+        enumerable: false,
+      })
+      variants.push(["nested-non-enumerable", continuation])
+    }
+    {
+      const continuation = bedrockContinuation()
+      continuation[Symbol("extra")] = "x"
+      variants.push(["symbol-key", continuation])
+    }
+    {
+      const continuation = bedrockContinuation()
+      const customPrototype = [
+        { kind: "reasoning", index: 0 },
+        { kind: "text", text: "history" },
+      ]
+      Object.setPrototypeOf(customPrototype, {})
+      continuation.contentOrder = customPrototype
+      variants.push(["custom-array-prototype", continuation])
+    }
+    {
+      const continuation = bedrockContinuation()
+      const sparse = []
+      sparse.length = 2
+      sparse[0] = { kind: "reasoning", index: 0 }
+      continuation.contentOrder = sparse
+      variants.push(["sparse-array-hole", continuation])
+    }
+    {
+      const continuation = bedrockContinuation()
+      Object.defineProperty(continuation.contentOrder, "0", {
+        enumerable: true,
+        configurable: true,
+        get() {
+          throw new Error("array element getter must not run")
+        },
+      })
+      variants.push(["array-element-accessor", continuation])
+    }
+    {
+      const continuation = bedrockContinuation()
+      Object.defineProperty(continuation.producerWitness, "callsId", {
+        enumerable: false,
+        value: hex("3"),
+      })
+      variants.push(["nested-non-enumerable-witness", continuation])
+    }
+    {
+      const continuation = bedrockContinuation()
+      Object.setPrototypeOf(continuation, { kind: "bedrock" })
+      variants.push(["custom-object-prototype", continuation])
+    }
+    for (const [name, continuation, check] of variants) {
+      const failure = expectNativeReplayFailure(
+        () => api.assertNativeRequestIngress(requests(continuation), "bedrock"),
+        "bedrock",
+      )
+      expect(failure.message, name).toBe("Model request rejected locally: native-replay")
+      if (check) expect(check(), name).toBe(true)
+    }
+  })
+
+  it("preserves frozen, plain and cyclic valid native continuation data", () => {
+    const continuation = bedrockContinuation()
+    continuation.self = continuation
+    continuation.reasoningBlocks[0].self = continuation.reasoningBlocks
+    expect(() =>
+      api.assertNativeRequestIngress(
+        {
+          messages: [
+            { role: "user", content: "q" },
+            { role: "assistant", content: "history", providerContinuation: continuation },
+          ],
+        },
+        "bedrock",
+      ),
+    ).not.toThrow()
+    const frozen = Object.freeze({
+      ...bedrockContinuation(),
+      reasoningBlocks: Object.freeze([
+        Object.freeze({
+          reasoningText: Object.freeze({ text: "think", signature: "sig" }),
+        }),
+      ]),
+      contentOrder: Object.freeze([
+        Object.freeze({ kind: "reasoning", index: 0 }),
+        Object.freeze({ kind: "text", text: "history" }),
+      ]),
+      producerWitness: Object.freeze(bedrockWitness()),
+    })
+    expect(() =>
+      api.assertNativeRequestIngress(
+        {
+          messages: [
+            { role: "user", content: "q" },
+            { role: "assistant", content: "history", providerContinuation: frozen },
+          ],
+        },
+        "bedrock",
+      ),
+    ).not.toThrow()
+  })
 })
 
 describe("client ingress validation hook", () => {
@@ -780,6 +999,55 @@ describe("client ingress validation hook", () => {
     )
     expect(events.at(-1)).toEqual({ type: "end" })
     expect(executed.some((request) => request.messages?.[0]?.content === "valid")).toBe(true)
+  })
+})
+
+describe("client dispose propagation", () => {
+  it("binds immutable dispose through prepared, waiting and retry wrappers", async () => {
+    let disposed = 0
+    const raw = {
+      async *stream() {
+        yield { type: "text/chunk", text: "ok" }
+        yield { type: "end" }
+      },
+      async dispose() {
+        disposed++
+        await Promise.resolve()
+      },
+    }
+    const wrapped = api.withPreparedRequests(raw, (inner) => inner)
+    const guarded = api.createWaitingGuard(raw, { firstResponseMs: 1000, progressMs: 1000 })
+    const retrying = api.createRetryingClient(
+      guarded,
+      api.resolveRetryPolicy({ mode: "normal", maxRetries: 1 }),
+    )
+    for (const [name, client] of [
+      ["wrapped", wrapped],
+      ["guarded", guarded],
+      ["retrying", retrying],
+    ]) {
+      const descriptor = Object.getOwnPropertyDescriptor(client, "dispose")
+      expect(descriptor, name).toMatchObject({
+        enumerable: false,
+        configurable: false,
+        writable: false,
+      })
+      expect(typeof descriptor.value, name).toBe("function")
+      expect(() => {
+        client.dispose = () => {}
+      }, name).toThrow(TypeError)
+      const detached = client.dispose
+      await detached()
+    }
+    expect(disposed).toBe(3)
+    const plain = {
+      async *stream() {
+        yield { type: "end" }
+      },
+    }
+    const plainGuarded = api.createWaitingGuard(plain, { firstResponseMs: 1000, progressMs: 1000 })
+    expect(Object.prototype.hasOwnProperty.call(plainGuarded, "dispose")).toBe(false)
+    expect("dispose" in plainGuarded).toBe(false)
   })
 })
 

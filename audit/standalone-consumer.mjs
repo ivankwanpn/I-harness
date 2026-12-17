@@ -25,6 +25,7 @@ const readOnly = [
   'media',
   'model-catalog',
   'model-anthropic',
+  'model-bedrock',
   'model-gemini',
   'model-openai-compatible',
   'model-wire',
@@ -1579,6 +1580,190 @@ switch (name) {
       redactedFailure: true,
       thinkingTranslation: true,
       signatureContinuation: true,
+    }
+    break
+  }
+  case 'model-bedrock': {
+    const streamEvents = [
+      {
+        contentBlockDelta: {
+          contentBlockIndex: 0,
+          delta: { reasoningContent: { text: 'audit thought', signature: 'audit-sig' } },
+        },
+      },
+      { contentBlockStop: { contentBlockIndex: 0 } },
+      { contentBlockDelta: { contentBlockIndex: 1, delta: { text: 'audit answer' } } },
+      { contentBlockStop: { contentBlockIndex: 1 } },
+      {
+        contentBlockStart: {
+          contentBlockIndex: 2,
+          start: { toolUse: { toolUseId: 'audit_call', name: 'read' } },
+        },
+      },
+      {
+        contentBlockDelta: {
+          contentBlockIndex: 2,
+          delta: { toolUse: { input: '{"path":"a"}' } },
+        },
+      },
+      { contentBlockStop: { contentBlockIndex: 2 } },
+      { messageStop: { stopReason: 'tool_use' } },
+      {
+        metadata: {
+          usage: {
+            inputTokens: 7,
+            outputTokens: 4,
+            cacheReadInputTokens: 2,
+            totalTokens: 13,
+          },
+        },
+      },
+    ]
+    const calls = []
+    let destroyed = 0
+    const runtime = {
+      async send(command, options) {
+        calls.push({
+          command: command?.constructor?.name,
+          input: command?.input,
+          abortSignal: options?.abortSignal,
+          hasAbortSignal: options?.abortSignal instanceof AbortSignal,
+        })
+        return {
+          stream: (async function* () {
+            for (const event of streamEvents) yield event
+          })(),
+        }
+      },
+      destroy() {
+        destroyed++
+      },
+    }
+    const client = api.createBedrockClient(
+      {
+        model: 'anthropic.claude-sonnet-4-6',
+        providerId: 'audit',
+        region: 'us-east-1',
+        inputModalities: ['text', 'image'],
+        runtimeOptions: {
+          endpoint: 'https://audit.example.test',
+          credentials: { accessKeyId: 'audit-access', secretAccessKey: 'audit-secret' },
+        },
+      },
+      runtime,
+    )
+    const request = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ name: 'read', description: 'Read', inputSchema: { type: 'object' } }],
+      systemPrompt: 'system',
+      reasoningEffort: 'high',
+      maxOutputTokens: 400,
+      signal,
+    }
+    const prepared = await client.prepare(request)
+    assert.equal(calls.length, 0)
+    assert.equal(prepared.validation.status, 'partial')
+    assert(prepared.validation.gaps.includes('limit-unverified'))
+    assert.equal(prepared.validation.coverage, 'final-protocol')
+    assert.equal(prepared.validation.native, 'absent')
+    assert.equal(prepared.measurement.input.coverage, 'complete')
+    assert.equal(prepared.measurement.output.effectiveCap, 400)
+    assert.equal(prepared.measurement.packet.sizeKind, 'sdk-command-estimate')
+    assert.equal(prepared.measurement.payloadIdentity.kind, 'sdk-command-estimate')
+    assert(prepared.measurement.packet.sdkCommandBytesEstimate > 0)
+    assert.equal(prepared.measurement.packet.bodyBytes, undefined)
+    assert.deepEqual(prepared.textOutput, { status: 'allowed', reason: 'ordinary-text' })
+    const events = []
+    for await (const event of prepared.stream()) events.push(event)
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ['reasoning', 'text/chunk', 'tool_call', 'usage', 'end'],
+    )
+    assert.equal(events[0].text, 'audit thought')
+    assert.equal(events[1].text, 'audit answer')
+    assert.deepEqual(events[2].call, { id: 'audit_call', name: 'read', args: { path: 'a' } })
+    assert.deepEqual(events[3].usage, {
+      inputTokens: 7,
+      outputTokens: 4,
+      cacheReadTokens: 2,
+      inputTokenSemantics: 'excludes-cache',
+    })
+    assert.equal(events[4].providerContinuation.kind, 'bedrock')
+    assert.deepEqual(events[4].providerContinuation.reasoningBlocks, [
+      { reasoningText: { text: 'audit thought', signature: 'audit-sig' } },
+    ])
+    assert.equal(events[4].providerContinuation.producerWitness.version, 1)
+    assert.equal(events[4].providerContinuation.producerWitness.callCount, 1)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].command, 'ConverseStreamCommand')
+    assert.equal(calls[0].hasAbortSignal, true)
+    assert.equal(calls[0].abortSignal.aborted, false)
+    assert.equal(calls[0].input.modelId, 'anthropic.claude-sonnet-4-6')
+    assert.deepEqual(calls[0].input.system, [{ text: 'system' }])
+    assert.deepEqual(calls[0].input.messages[0], {
+      role: 'user',
+      content: [{ text: 'hello' }],
+    })
+    assert.deepEqual(calls[0].input.additionalModelRequestFields, {
+      thinking: { type: 'adaptive' },
+      output_config: { effort: 'high' },
+    })
+    assert.deepEqual(calls[0].input.inferenceConfig, { maxTokens: 400 })
+    const capped = prepared.withOutputCap(200)
+    assert.equal(capped.measurement.output.effectiveCap, 200)
+    assert.equal(capped.measurement.payloadIdentity.kind, 'sdk-command-estimate')
+    assert.notEqual(capped.measurement.payloadIdentity.id, prepared.measurement.payloadIdentity.id)
+    assert.equal(destroyed, 0)
+    await client.dispose()
+    await client.dispose()
+    assert.equal(destroyed, 0)
+
+    const failingRuntime = {
+      async send() {
+        throw Object.assign(new Error('audit body leaks sk-bedrock-synthetic-audit'), {
+          name: 'UnrecognizedClientException',
+          code: 'UnrecognizedClientException',
+          $metadata: { httpStatusCode: 403 },
+          cause: new Error('raw cause sk-bedrock-synthetic-audit'),
+        })
+      },
+      destroy() {},
+    }
+    const failing = api.createBedrockClient(
+      { model: 'anthropic.claude-sonnet-4-6', providerId: 'audit', region: 'us-east-1' },
+      failingRuntime,
+    )
+    const failures = []
+    for await (const event of failing.stream({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      systemPrompt: '',
+    }))
+      failures.push(event)
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].type, 'error')
+    assert.equal(failures[0].error.code, 'AUTH')
+    assert.equal(failures[0].error.httpStatus, 403)
+    assert.equal(failures[0].error.message, 'bedrock request failed (AUTH)')
+    assert.equal(failures[0].error.cause, undefined)
+    assert.equal(
+      JSON.stringify(failures[0].error).includes('sk-bedrock-synthetic-audit'),
+      false,
+    )
+    assert.equal(api.resolveBedrockRegion(undefined, {}), 'us-east-1')
+    assert.equal(api.resolveBedrockRegion(undefined, { AWS_REGION: 'eu-west-1' }), 'eu-west-1')
+    assert.deepEqual(api.translateReasoning('anthropic.claude-sonnet-4-6', 'high'), {
+      thinking: { type: 'adaptive' },
+      output_config: { effort: 'high' },
+    })
+    checks = {
+      preparedEvidence: true,
+      injectedRuntimeOnly: true,
+      streamedReasoningTextToolsUsage: true,
+      redactedFailure: true,
+      providerWitnessContinuation: true,
+      cappedDerivative: true,
+      disposeLifecycle: true,
     }
     break
   }

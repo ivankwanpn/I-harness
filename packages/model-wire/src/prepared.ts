@@ -300,6 +300,14 @@ export function withPreparedRequests(
       configurable: false,
       writable: false,
     })
+  const dispose = client.dispose
+  if (typeof dispose === "function")
+    Object.defineProperty(wrapped, "dispose", {
+      value: dispose.bind(client),
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
   return wrapped
 }
 

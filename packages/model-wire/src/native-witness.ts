@@ -180,12 +180,102 @@ function inspectRawCarrier(container: object, key: string): RawCarrier {
   return { status: "absent" }
 }
 
-function inspectContinuationCarriers(continuation: object, route: NativeRoute): void {
-  if (
-    inspectRawCarrier(continuation, "kind").status === "unsafe" ||
-    inspectRawCarrier(continuation, "producerWitness").status === "unsafe"
-  )
+/**
+ * Clone and validate the complete native continuation data graph using raw
+ * property descriptors only. No getter is ever invoked. Every object must be
+ * plain data, every array dense own-enumerable data, and every own key a
+ * string enumerable data property (no accessors, inherited carriers,
+ * non-enumerable properties, symbols, holes or custom prototypes). Repeated
+ * and cyclic references keep their shared identity in the safe clone.
+ */
+function cloneNativeData(
+  value: unknown,
+  route: NativeRoute,
+  seen: Map<object, unknown>,
+): unknown {
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "function" || typeof value === "symbol") throwNativeReplay(route)
+    return value
+  }
+  const existing = seen.get(value)
+  if (existing !== undefined) return existing
+  let prototype: object | null
+  let keys: (string | symbol)[]
+  try {
+    prototype = Object.getPrototypeOf(value)
+    keys = Reflect.ownKeys(value)
+  } catch {
     throwNativeReplay(route)
+  }
+  if (Array.isArray(value)) {
+    if (prototype !== Array.prototype) throwNativeReplay(route)
+    let length = 0
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(value, "length")
+      if (
+        !descriptor ||
+        !Object.hasOwn(descriptor, "value") ||
+        !Number.isSafeInteger(descriptor.value) ||
+        descriptor.value < 0
+      )
+        throwNativeReplay(route)
+      length = descriptor.value as number
+    } catch {
+      throwNativeReplay(route)
+    }
+    if (keys.length !== length + 1) throwNativeReplay(route)
+    for (const key of keys)
+      if (
+        typeof key !== "string" ||
+        (key !== "length" && !/^(?:0|[1-9][0-9]*)$/.test(key))
+      )
+        throwNativeReplay(route)
+    const copy: unknown[] = new Array(length)
+    seen.set(value, copy)
+    for (let index = 0; index < length; index++) {
+      let descriptor: PropertyDescriptor | undefined
+      try {
+        descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+      } catch {
+        throwNativeReplay(route)
+      }
+      if (
+        !descriptor ||
+        descriptor.enumerable !== true ||
+        !Object.hasOwn(descriptor, "value")
+      )
+        throwNativeReplay(route)
+      copy[index] = cloneNativeData(descriptor.value, route, seen)
+    }
+    return copy
+  }
+  if (prototype !== Object.prototype && prototype !== null) throwNativeReplay(route)
+  const copy: Record<string, unknown> =
+    prototype === null ? Object.create(null) : {}
+  seen.set(value, copy)
+  for (const key of keys) {
+    if (typeof key !== "string") throwNativeReplay(route)
+    let descriptor: PropertyDescriptor | undefined
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(value, key)
+    } catch {
+      throwNativeReplay(route)
+    }
+    if (
+      !descriptor ||
+      descriptor.enumerable !== true ||
+      !Object.hasOwn(descriptor, "value")
+    )
+      throwNativeReplay(route)
+    const child = cloneNativeData(descriptor.value, route, seen)
+    Object.defineProperty(copy, key, {
+      value: child,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+  }
+  return copy
 }
 
 /**
@@ -239,18 +329,15 @@ export function assertNativeRequestIngress(
       providerContinuation.status === "unsafe"
     )
       throwNativeReplay(route)
-    if (
-      providerContinuation.status === "data" &&
-      providerContinuation.value !== null &&
-      (typeof providerContinuation.value === "object" ||
-        typeof providerContinuation.value === "function")
-    )
-      inspectContinuationCarriers(providerContinuation.value as object, route)
+    const safeContinuation =
+      providerContinuation.status === "data"
+        ? cloneNativeData(providerContinuation.value, route, new Map())
+        : undefined
     safeMessages.push({
       role: role.status === "data" ? role.value : undefined,
       content: content.status === "data" ? content.value : undefined,
       ...(providerContinuation.status === "data"
-        ? { providerContinuation: providerContinuation.value }
+        ? { providerContinuation: safeContinuation }
         : {}),
     } as LLMMessage)
   }

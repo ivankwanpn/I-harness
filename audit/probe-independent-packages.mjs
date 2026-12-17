@@ -1444,6 +1444,74 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'model-bedrock',
+    `
+    const config: api.BedrockConfig = {
+      model: 'anthropic.claude-sonnet-4-6',
+      providerId: 'route',
+      region: 'us-east-1',
+      options: { temperature: 0.2 },
+      inputModalities: ['text', 'image'],
+      runtimeOptions: {
+        endpoint: 'https://bedrock.example.test',
+        credentials: { accessKeyId: 'synthetic-access', secretAccessKey: 'synthetic-secret' },
+      },
+    }
+    const runtime = {
+      async send() {
+        return {
+          stream: (async function* () {
+            yield { messageStop: { stopReason: 'end_turn' } }
+          })(),
+        }
+      },
+      destroy() {},
+    } as unknown as api.BedrockRuntimeFace
+    const client = api.createBedrockClient(config, runtime)
+    const request = {
+      messages: [{ role: 'user' as const, content: 'hello' }],
+      tools: [],
+      systemPrompt: 'You are concise.',
+      reasoningEffort: 'high' as const,
+      maxOutputTokens: 256,
+      signal: new AbortController().signal,
+    }
+    const prepared = await client.prepare!(request)
+    const runtimeLoose = { model: 'anthropic.claude-sonnet-4-6', messages: [] as unknown[], requestScope: { opaque: true } }
+    const loosePrepared = await client.prepare!(runtimeLoose)
+    const looseEvents: AsyncIterable<unknown> = client.stream(runtimeLoose)
+    const maybeDispose: (() => Promise<void> | void) | undefined = client.dispose
+    const facts: unknown = prepared.measurement
+    const validation: unknown = prepared.validation
+    const capped = prepared.withOutputCap(128)
+    const streamed: AsyncIterable<{ type: string }> = client.stream(request)
+    for await (const event of client.stream(request)) {
+      if (event.type === 'text/chunk') {
+        const text: string = event.text
+        void text
+      }
+      if (event.type === 'reasoning') {
+        const text: string = event.text
+        void text
+      }
+      if (event.type === 'tool_call') {
+        const call: { id?: string; name: string; args: unknown } = event.call
+        void call
+      }
+    }
+    const translated: ReturnType<typeof api.translateReasoning> = api.translateReasoning('anthropic.claude-sonnet-4-6', 'high')
+    const reasoning: api.BedrockReasoningFields | undefined = translated
+    const region: string = api.resolveBedrockRegion(undefined, { AWS_REGION: 'us-east-1' })
+    // @ts-expect-error Input modalities are closed to text and image.
+    const badModality: api.BedrockConfig['inputModalities'] = ['audio']
+    // @ts-expect-error The injected runtime must expose send and destroy.
+    const badRuntime: api.BedrockRuntimeFace = { send: 'send', destroy() {} }
+    // @ts-expect-error Bedrock config requires a model id.
+    const badConfig: api.BedrockConfig = { providerId: 'route' }
+    void [facts, validation, capped, streamed, loosePrepared, looseEvents, maybeDispose, reasoning, region, badModality, badRuntime, badConfig]
+  `,
+  ],
+  [
     'history-context',
     `
     declare const scope: api.RecordedOutputScope

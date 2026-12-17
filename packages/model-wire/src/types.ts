@@ -306,6 +306,12 @@ export interface PreparedModelRequest {
 export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
   /**
+   * Optional lifecycle hook for resources owned by the adapter (for example
+   * an internally constructed SDK client). Hosts that build a client must call
+   * dispose when finished. Injected caller-owned resources remain untouched.
+   */
+  dispose?(): Promise<void> | void
+  /**
    * Optional pure adapter ingress check that must observe the caller's original
    * object before a waiting/retry wrapper snapshots it. Protocol adapters use
    * this for metadata whose property descriptors or prototype are significant

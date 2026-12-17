@@ -303,5 +303,13 @@ export function createWaitingGuard(client: ModelClient, policy: ModelWaitPolicy)
       configurable: false,
       writable: false,
     })
+  const dispose = wrapped.dispose ?? client.dispose
+  if (typeof dispose === "function")
+    Object.defineProperty(outer, "dispose", {
+      value: dispose.bind(wrapped),
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
   return outer
 }

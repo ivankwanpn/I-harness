@@ -1,0 +1,33 @@
+{
+  "name": "@ih-neo/model-bedrock",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Neo-owned AWS Bedrock ConverseStream protocol adapter over the shared @ih-neo/model-wire contract with an injectable SDK runtime.",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": { ".": "./src/index.ts" },
+  "files": ["dist"],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run test"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "3.1123.0",
+    "@ih-neo/model-wire": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "24.13.3",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}
