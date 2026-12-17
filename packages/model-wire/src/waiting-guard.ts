@@ -295,5 +295,13 @@ export function createWaitingGuard(client: ModelClient, policy: ModelWaitPolicy)
     enumerable: true,
     configurable: true,
   })
+  const validateIngress = wrapped.validateBeforeSnapshot ?? client.validateBeforeSnapshot?.bind(client)
+  if (validateIngress)
+    Object.defineProperty(outer, "validateBeforeSnapshot", {
+      value: validateIngress,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
   return outer
 }

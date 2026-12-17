@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { InvalidImageError, validateImage } from "@ih-neo/image-validation"
+import { modelAbortError, throwIfAborted } from "./errors.ts"
 import type {
   LLMContentPart,
   LLMMessage,
@@ -217,7 +218,7 @@ export async function projectImagesForProvider(
         content.push(part)
         continue
       }
-      signal?.throwIfAborted()
+      throwIfAborted(signal)
       try {
         count++
         bytes +=
@@ -229,6 +230,10 @@ export async function projectImagesForProvider(
         await validateImage(part.image, { signal })
         content.push(part)
       } catch (error) {
+        // Image validation can reject with the caller's raw AbortSignal.reason.
+        // That is private caller data, so cross the public boundary with one
+        // fixed safe abort error instead of rethrowing it.
+        if (signal?.aborted) throw modelAbortError()
         if (!(error instanceof InvalidImageError)) throw error
         const data = typeof part.image?.dataBase64 === "string" ? part.image.dataBase64 : ""
         const hash = createHash("sha256").update(data).digest("hex").slice(0, 16)

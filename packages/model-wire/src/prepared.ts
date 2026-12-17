@@ -269,7 +269,9 @@ export function withPreparedRequests(
   ) => ModelClient,
   retryPolicy?: import("./generation.ts").GenerationRetry,
 ): ModelClient {
+  const validateIngress = client.validateBeforeSnapshot?.bind(client)
   const wrapped = preparedModelClient(async (request) => {
+    validateIngress?.(request)
     const captured = normalizeModelRequest(snapshotModelData(request))
     const prepared = await prepareModelRequest(client, captured)
     throwIfAborted(captured.signal)
@@ -291,6 +293,13 @@ export function withPreparedRequests(
     enumerable: true,
     configurable: true,
   })
+  if (validateIngress)
+    Object.defineProperty(wrapped, "validateBeforeSnapshot", {
+      value: validateIngress,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
   return wrapped
 }
 
@@ -303,6 +312,7 @@ export async function prepareModelRequest(
   request: ModelRequestInput,
 ): Promise<PreparedModelRequest> {
   throwIfAborted(request.signal)
+  client.validateBeforeSnapshot?.(request)
   if (client.prepare) return await client.prepare(request)
   const captured = normalizeModelRequest(snapshotModelData(request))
   const counter = new ProjectionCounter()

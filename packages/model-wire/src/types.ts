@@ -39,6 +39,26 @@ export type ProviderThinkingBlock =
   | { type: "thinking"; thinking: string; signature: string }
   | { type: "redacted_thinking"; data: string }
 
+/** Data-only identity for the wire facts that produced an Anthropic thinking continuation. */
+export type AnthropicProducerWitnessV1 = {
+  version: 1
+  thinkingConfigId: string
+  effortConfigId: string
+  interleavedBeta: boolean
+  mode: "absent" | "disabled" | "manual" | "adaptive" | "between_tools" | "unknown"
+  budgetTokens?: number
+  interleaving: "enabled" | "disabled" | "unknown"
+}
+
+/** Data-only identity for the wire facts that produced a Bedrock reasoning continuation. */
+export type BedrockProducerWitnessV1 = {
+  version: 1
+  messagesPrefixId: string
+  inputSurfaceId: string
+  callsId: string
+  callCount: number
+}
+
 export type ProviderBlockOrderEntry =
   | { kind: "reasoning"; index: number }
   | { kind: "tool"; index: number; id?: string }
@@ -53,7 +73,7 @@ export type ProviderContinuation =
       contentOrder?: ProviderBlockOrderEntry[]
       prefixFingerprint?: string
       toolBindings?: { id?: string; name: string; inputJson: string }[]
-      producerWitness?: unknown
+      producerWitness?: AnthropicProducerWitnessV1
       [key: string]: unknown
     }
   | { kind: "openai-compatible"; reasoningContent: string; model?: string; providerId?: string; [key: string]: unknown }
@@ -89,7 +109,7 @@ export type ProviderContinuation =
       model?: string
       providerId?: string
       contentOrder?: ProviderBlockOrderEntry[]
-      producerWitness?: unknown
+      producerWitness?: BedrockProducerWitnessV1
       [key: string]: unknown
     }
 
@@ -285,6 +305,14 @@ export interface PreparedModelRequest {
 
 export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
+  /**
+   * Optional pure adapter ingress check that must observe the caller's original
+   * object before a waiting/retry wrapper snapshots it. Protocol adapters use
+   * this for metadata whose property descriptors or prototype are significant
+   * to fail-closed validation. Wrappers invoke it before snapshotting and keep
+   * forwarding the same check through every layer.
+   */
+  validateBeforeSnapshot?(request: ModelRequestInput): void
   stream(request: ModelRequestInput): AsyncIterable<LLMStreamEvent>
   prepare?(request: ModelRequestInput): Promise<PreparedModelRequest>
 }

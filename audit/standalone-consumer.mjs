@@ -24,6 +24,7 @@ const readOnly = [
   'mcp-authorization',
   'media',
   'model-catalog',
+  'model-anthropic',
   'model-openai-compatible',
   'model-wire',
   'model-usage',
@@ -1216,6 +1217,171 @@ switch (name) {
       streamedReasoningTextToolsUsage: true,
       redactedFailure: true,
       cappedDerivative: true,
+    }
+    break
+  }
+  case 'model-anthropic': {
+    const frames = [
+      {
+        type: 'message_start',
+        message: {
+          usage: { input_tokens: 7, output_tokens: 1, cache_read_input_tokens: 2 },
+        },
+      },
+      {
+        type: 'content_block_start',
+        index: 0,
+        content_block: { type: 'thinking', thinking: 'audit thought', signature: '' },
+      },
+      {
+        type: 'content_block_delta',
+        index: 0,
+        delta: { type: 'signature_delta', signature: 'audit-sig' },
+      },
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'text', text: 'audit answer' },
+      },
+      { type: 'content_block_stop', index: 1 },
+      {
+        type: 'content_block_start',
+        index: 2,
+        content_block: {
+          type: 'tool_use',
+          id: 'audit_call',
+          name: 'read',
+          input: { path: 'a' },
+        },
+      },
+      { type: 'content_block_stop', index: 2 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'tool_use' },
+        usage: { output_tokens: 4 },
+      },
+      { type: 'message_stop' },
+    ]
+    const sse = frames
+      .map((frame) => 'event: ' + frame.type + '\ndata: ' + JSON.stringify(frame) + '\n\n')
+      .join('')
+    const calls = []
+    const injectedFetch = async (url, init) => {
+      calls.push({
+        url: String(url),
+        headers: { ...init.headers },
+        body: JSON.parse(init.body),
+        serialized: init.body,
+      })
+      return new Response(sse, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    }
+    const client = api.createAnthropicClient({
+      apiKey: 'sk-ant-synthetic-audit',
+      baseUrl: 'https://audit.example.test',
+      model: 'claude-sonnet-4-6',
+      providerId: 'audit',
+      inputModalities: ['text', 'image'],
+      promptCache: { mode: 'automatic', retention: '1h' },
+      headers: { 'X-Audit': 'yes', 'x-api-key': 'must-not-win' },
+      fetch: injectedFetch,
+    })
+    const request = {
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ name: 'read', description: 'Read', inputSchema: { type: 'object' } }],
+      systemPrompt: 'system',
+      reasoningEffort: 'high',
+      maxOutputTokens: 40,
+      signal,
+    }
+    const prepared = await client.prepare(request)
+    assert.equal(calls.length, 0)
+    assert.equal(prepared.validation.status, 'partial')
+    assert(prepared.validation.gaps.includes('limit-unverified'))
+    assert.equal(prepared.validation.coverage, 'final-protocol')
+    assert.equal(prepared.validation.native, 'absent')
+    assert.equal(prepared.measurement.input.coverage, 'complete')
+    assert.equal(prepared.measurement.output.effectiveCap, 40)
+    assert.deepEqual(prepared.textOutput, { status: 'allowed', reason: 'ordinary-text' })
+    const events = []
+    for await (const event of prepared.stream()) events.push(event)
+    assert.deepEqual(
+      events.map((event) => event.type),
+      ['usage', 'reasoning', 'text/chunk', 'tool_call', 'usage', 'end'],
+    )
+    assert.equal(events[0].usage.inputTokens, 7)
+    assert.equal(events[0].usage.cacheReadTokens, 2)
+    assert.equal(events[1].text, 'audit thought')
+    assert.equal(events[2].text, 'audit answer')
+    assert.deepEqual(events[3].call, {
+      id: 'audit_call',
+      name: 'read',
+      args: { path: 'a' },
+    })
+    assert.equal(events[5].thinkingBlocks[0].signature, 'audit-sig')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, 'https://audit.example.test/v1/messages')
+    assert.equal(calls[0].headers['x-api-key'], 'sk-ant-synthetic-audit')
+    assert.equal(calls[0].headers['anthropic-version'], '2023-06-01')
+    assert.equal(calls[0].headers['Content-Type'], 'application/json')
+    assert.equal(calls[0].headers['x-audit'], 'yes')
+    assert.equal(calls[0].headers['X-Audit'], undefined)
+    assert.equal(calls[0].body.model, 'claude-sonnet-4-6')
+    assert.deepEqual(calls[0].body.thinking, { type: 'adaptive' })
+    assert.deepEqual(calls[0].body.output_config, { effort: 'high' })
+    assert.equal(calls[0].body.max_tokens, 40)
+    assert.equal(calls[0].body.system[0].cache_control.ttl, '1h')
+    assert.equal(prepared.measurement.packet.bodyBytes, Buffer.byteLength(calls[0].serialized))
+    assert.equal(prepared.measurement.payloadIdentity.kind, 'http-json-body')
+    assert.equal(prepared.measurement.payloadIdentity.id.length, 64)
+    const failing = api.createAnthropicClient({
+      apiKey: 'sk-ant-synthetic-audit',
+      baseUrl: 'https://audit.example.test',
+      model: 'claude-sonnet-4-6',
+      fetch: async () =>
+        Response.json(
+          {
+            error: {
+              message: 'audit body leaks sk-ant-synthetic-audit',
+              type: 'authentication_error',
+            },
+          },
+          { status: 401 },
+        ),
+    })
+    const failures = []
+    for await (const event of failing.stream({
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      systemPrompt: '',
+    }))
+      failures.push(event)
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].type, 'error')
+    assert.equal(failures[0].error.code, 'AUTH')
+    assert.equal(failures[0].error.httpStatus, 401)
+    assert.equal(JSON.stringify(failures[0].error).includes('sk-ant-synthetic-audit'), false)
+    assert.equal(
+      errorName(() =>
+        api.createAnthropicClient({ apiKey: 'sk-ant-synthetic-audit', model: 'audit-model' }),
+      ),
+      'TypeError',
+    )
+    assert.deepEqual(api.parseSSE('data: [DONE]\n\n'), [{ type: '[DONE]' }])
+    assert.deepEqual(api.translateReasoning('claude-sonnet-4-6', 'high'), {
+      thinking: { type: 'adaptive' },
+      output_config: { effort: 'high' },
+    })
+    checks = {
+      preparedEvidence: true,
+      injectedFetchOnly: true,
+      streamedThinkingTextToolsUsage: true,
+      redactedFailure: true,
+      adaptiveThinking: true,
+      cacheMarker: true,
     }
     break
   }

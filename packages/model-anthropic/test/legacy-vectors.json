@@ -1,0 +1,2272 @@
+{
+  "adaptivePromptCache": {
+    "config": {
+      "apiKey": "sk-ant-synthetic-key",
+      "model": "claude-sonnet-4-6",
+      "providerId": "route",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "promptCache": {
+        "mode": "automatic",
+        "retention": "5m"
+      },
+      "headers": {
+        "X-Gateway-Feature": "one",
+        "x-api-key": "must-not-win",
+        "anthropic-version": "1999-01-01"
+      },
+      "options": {
+        "temperature": 0.2,
+        "metadata": {
+          "user_id": "acct_123"
+        },
+        "max_tokens": 4096
+      }
+    },
+    "request": {
+      "systemPrompt": "You are concise.",
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ],
+      "reasoningEffort": "high",
+      "maxOutputTokens": 2048,
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello 世界"
+            },
+            {
+              "type": "image",
+              "image": {
+                "mediaType": "image/png",
+                "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "x-gateway-feature": "one",
+      "Content-Type": "application/json",
+      "x-api-key": "sk-ant-synthetic-key",
+      "anthropic-version": "2023-06-01"
+    },
+    "serialized": "{\"temperature\":0.2,\"metadata\":{\"user_id\":\"acct_123\"},\"max_tokens\":2048,\"model\":\"claude-sonnet-4-6\",\"system\":[{\"type\":\"text\",\"text\":\"You are concise.\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"}}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello 世界\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC\"},\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"}}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read file\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}},\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"}}],\"stream\":true,\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"high\"}}",
+    "body": {
+      "temperature": 0.2,
+      "metadata": {
+        "user_id": "acct_123"
+      },
+      "max_tokens": 2048,
+      "model": "claude-sonnet-4-6",
+      "system": [
+        {
+          "type": "text",
+          "text": "You are concise.",
+          "cache_control": {
+            "type": "ephemeral",
+            "ttl": "5m"
+          }
+        }
+      ],
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello 世界"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC"
+              },
+              "cache_control": {
+                "type": "ephemeral",
+                "ttl": "5m"
+              }
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          },
+          "cache_control": {
+            "type": "ephemeral",
+            "ttl": "5m"
+          }
+        }
+      ],
+      "stream": true,
+      "thinking": {
+        "type": "adaptive"
+      },
+      "output_config": {
+        "effort": "high"
+      }
+    },
+    "events": [
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 120,
+          "outputTokens": 1,
+          "cacheReadTokens": 30,
+          "cacheCreationTokens": 20,
+          "inputTokenSemantics": "excludes-cache"
+        }
+      },
+      {
+        "type": "reasoning",
+        "blockId": "0",
+        "text": ""
+      },
+      {
+        "type": "reasoning",
+        "blockId": "0",
+        "text": "Let me "
+      },
+      {
+        "type": "reasoning",
+        "blockId": "0",
+        "text": "check."
+      },
+      {
+        "type": "tool_call",
+        "call": {
+          "id": "toolu_1",
+          "name": "read",
+          "args": {
+            "path": "b.txt"
+          }
+        }
+      },
+      {
+        "type": "text/chunk",
+        "text": "Hel"
+      },
+      {
+        "type": "text/chunk",
+        "text": "lo world"
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "outputTokens": 45
+        }
+      },
+      {
+        "type": "end",
+        "thinkingBlocks": [
+          {
+            "type": "thinking",
+            "thinking": "Let me check.",
+            "signature": "sig_new_1"
+          }
+        ],
+        "providerContinuation": {
+          "kind": "anthropic",
+          "model": "claude-sonnet-4-6",
+          "providerId": "route",
+          "contentOrder": [
+            {
+              "kind": "reasoning",
+              "index": 0
+            },
+            {
+              "kind": "tool",
+              "index": 0
+            },
+            {
+              "kind": "text",
+              "text": "Hello world"
+            }
+          ],
+          "prefixFingerprint": "d900a44e211129a1e1a6ad52c0303f0bf70c6020f31ed0e89c81a3c7014a9760",
+          "producerWitness": {
+            "version": 1,
+            "thinkingConfigId": "3f9ed5f50bc9521029e783f4cd0a72b15c6f87829f87560f6f99e88652d0e9f4",
+            "effortConfigId": "8dabac5487b6ab1503b18643e54c8b59c284e1598f797ceb4a4979ca06906e3a",
+            "interleavedBeta": false,
+            "mode": "adaptive",
+            "interleaving": "disabled"
+          },
+          "toolBindings": [
+            {
+              "id": "toolu_1",
+              "name": "read",
+              "inputJson": "{\"path\":\"b.txt\"}"
+            }
+          ]
+        }
+      }
+    ],
+    "validation": {
+      "version": 1,
+      "route": "anthropic-messages",
+      "contract": "anthropic-v1",
+      "status": "partial",
+      "coverage": "final-protocol",
+      "native": "absent",
+      "issues": [],
+      "gaps": [
+        "limit-unverified"
+      ],
+      "omittedIssueCount": 0
+    },
+    "textOutput": {
+      "status": "allowed",
+      "reason": "ordinary-text"
+    },
+    "retryPolicy": {
+      "mode": "off",
+      "maxRetries": 0
+    },
+    "measurement": {
+      "projectionId": "d7b4c1706c4630f01e7781dbdb1557cfab497af4a7336e972b50dd3a5ea97a46",
+      "input": {
+        "version": 1,
+        "protocol": "anthropic-messages",
+        "providerId": "route",
+        "modelId": "claude-sonnet-4-6",
+        "expectedModelId": "claude-sonnet-4-6",
+        "bindingFingerprint": "fdf5be5b655295783cf104b54b8ba3c13bd1f0f74e85e82cf1b1263168e52154",
+        "shapeFingerprint": "7ec17aa4c61532a4a7427f050234cc982b02da8e61590c1759fe7c23a89deafe",
+        "inputFingerprint": "d7b4c1706c4630f01e7781dbdb1557cfab497af4a7336e972b50dd3a5ea97a46",
+        "semanticIdentity": {
+          "version": 2,
+          "schema": "projected-input-v2",
+          "pricingVersion": "projected-pricing-v2",
+          "bindingId": "31237c6293f5385631f3a72144e062ced901d8304f472df32b3361abf36df2e5",
+          "shapeId": "d7a94268dbebe9dbee8e0b8af2763563a32b4f236530f66b7b5c22ee2591bdc7",
+          "semanticId": "d7b4c1706c4630f01e7781dbdb1557cfab497af4a7336e972b50dd3a5ea97a46"
+        },
+        "lastUnpricedUnit": 0,
+        "units": [
+          {
+            "fingerprint": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+            "semanticId": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+            "role": "user",
+            "heuristicTokens": 2068
+          }
+        ],
+        "components": {
+          "system": {
+            "textUtf8Bytes": 16,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 10
+          },
+          "toolSchemas": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 116,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 43
+          },
+          "visibleText": {
+            "textUtf8Bytes": 12,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 8
+          },
+          "toolArguments": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "toolResults": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "replayedReasoning": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "opaqueContinuation": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "images": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 69,
+            "imageCount": 1,
+            "blockCount": 1,
+            "heuristicTokens": 2048
+          },
+          "otherInput": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 118,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 44
+          },
+          "framing": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 12
+          }
+        },
+        "coverage": "complete",
+        "uncertainties": [
+          "image-token-cost"
+        ],
+        "overriddenInputFields": []
+      },
+      "output": {
+        "capSupport": "supported",
+        "configuredCap": 2048,
+        "effectiveCap": 2048,
+        "minimumCap": 1,
+        "source": "request"
+      },
+      "payloadIdentity": {
+        "version": 2,
+        "kind": "http-json-body",
+        "id": "5385ba32f1c61b60248c37f1a1a658e604c3bf37de5b3b0fc20cfe38485c8d8d"
+      },
+      "packet": {
+        "sizeKind": "http-json-body",
+        "inlineBinaryBytes": 69,
+        "cacheMetadataBytes": 93,
+        "signatureBytes": 0,
+        "bodyBytes": 750
+      }
+    },
+    "capped": {
+      "validation": {
+        "version": 1,
+        "route": "anthropic-messages",
+        "contract": "anthropic-v1",
+        "status": "partial",
+        "coverage": "final-protocol",
+        "native": "absent",
+        "issues": [],
+        "gaps": [
+          "limit-unverified"
+        ],
+        "omittedIssueCount": 0
+      },
+      "measurement": {
+        "projectionId": "d7b4c1706c4630f01e7781dbdb1557cfab497af4a7336e972b50dd3a5ea97a46",
+        "input": {
+          "version": 1,
+          "protocol": "anthropic-messages",
+          "providerId": "route",
+          "modelId": "claude-sonnet-4-6",
+          "expectedModelId": "claude-sonnet-4-6",
+          "bindingFingerprint": "fdf5be5b655295783cf104b54b8ba3c13bd1f0f74e85e82cf1b1263168e52154",
+          "shapeFingerprint": "7ec17aa4c61532a4a7427f050234cc982b02da8e61590c1759fe7c23a89deafe",
+          "inputFingerprint": "d7b4c1706c4630f01e7781dbdb1557cfab497af4a7336e972b50dd3a5ea97a46",
+          "semanticIdentity": {
+            "version": 2,
+            "schema": "projected-input-v2",
+            "pricingVersion": "projected-pricing-v2",
+            "bindingId": "31237c6293f5385631f3a72144e062ced901d8304f472df32b3361abf36df2e5",
+            "shapeId": "d7a94268dbebe9dbee8e0b8af2763563a32b4f236530f66b7b5c22ee2591bdc7",
+            "semanticId": "d7b4c1706c4630f01e7781dbdb1557cfab497af4a7336e972b50dd3a5ea97a46"
+          },
+          "lastUnpricedUnit": 0,
+          "units": [
+            {
+              "fingerprint": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+              "semanticId": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+              "role": "user",
+              "heuristicTokens": 2068
+            }
+          ],
+          "components": {
+            "system": {
+              "textUtf8Bytes": 16,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 10
+            },
+            "toolSchemas": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 116,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 43
+            },
+            "visibleText": {
+              "textUtf8Bytes": 12,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 8
+            },
+            "toolArguments": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "toolResults": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "replayedReasoning": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "opaqueContinuation": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "images": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 69,
+              "imageCount": 1,
+              "blockCount": 1,
+              "heuristicTokens": 2048
+            },
+            "otherInput": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 118,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 44
+            },
+            "framing": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 12
+            }
+          },
+          "coverage": "complete",
+          "uncertainties": [
+            "image-token-cost"
+          ],
+          "overriddenInputFields": []
+        },
+        "output": {
+          "capSupport": "supported",
+          "configuredCap": 12000,
+          "effectiveCap": 12000,
+          "minimumCap": 1,
+          "source": "request"
+        },
+        "payloadIdentity": {
+          "version": 2,
+          "kind": "http-json-body",
+          "id": "4a33331ed8fd0353bede93efa0efe938faef04afe93de41d91bbb2dca0cd0e4d"
+        },
+        "packet": {
+          "sizeKind": "http-json-body",
+          "inlineBinaryBytes": 69,
+          "cacheMetadataBytes": 93,
+          "signatureBytes": 0,
+          "bodyBytes": 751
+        }
+      }
+    }
+  },
+  "nativeReplay": {
+    "config": {
+      "apiKey": "sk-ant-synthetic-key",
+      "model": "claude-sonnet-4-6",
+      "providerId": "route",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "promptCache": {
+        "mode": "automatic",
+        "retention": "5m"
+      },
+      "headers": {
+        "X-Gateway-Feature": "one",
+        "x-api-key": "must-not-win",
+        "anthropic-version": "1999-01-01"
+      },
+      "options": {
+        "temperature": 0.2,
+        "metadata": {
+          "user_id": "acct_123"
+        },
+        "max_tokens": 4096
+      }
+    },
+    "request": {
+      "systemPrompt": "You are concise.",
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ],
+      "reasoningEffort": "high",
+      "maxOutputTokens": 2048,
+      "promptCache": {
+        "mode": "off"
+      },
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello 世界"
+            },
+            {
+              "type": "image",
+              "image": {
+                "mediaType": "image/png",
+                "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Hello world",
+          "thinkingBlocks": [
+            {
+              "type": "thinking",
+              "thinking": "Let me check.",
+              "signature": "sig_new_1"
+            }
+          ],
+          "toolCalls": [
+            {
+              "id": "toolu_1",
+              "name": "read",
+              "args": {
+                "path": "b.txt"
+              }
+            }
+          ],
+          "providerContinuation": {
+            "kind": "anthropic",
+            "model": "claude-sonnet-4-6",
+            "providerId": "route",
+            "contentOrder": [
+              {
+                "kind": "reasoning",
+                "index": 0
+              },
+              {
+                "kind": "tool",
+                "index": 0
+              },
+              {
+                "kind": "text",
+                "text": "Hello world"
+              }
+            ],
+            "prefixFingerprint": "d900a44e211129a1e1a6ad52c0303f0bf70c6020f31ed0e89c81a3c7014a9760",
+            "producerWitness": {
+              "version": 1,
+              "thinkingConfigId": "3f9ed5f50bc9521029e783f4cd0a72b15c6f87829f87560f6f99e88652d0e9f4",
+              "effortConfigId": "8dabac5487b6ab1503b18643e54c8b59c284e1598f797ceb4a4979ca06906e3a",
+              "interleavedBeta": false,
+              "mode": "adaptive",
+              "interleaving": "disabled"
+            },
+            "toolBindings": [
+              {
+                "id": "toolu_1",
+                "name": "read",
+                "inputJson": "{\"path\":\"b.txt\"}"
+              }
+            ]
+          }
+        },
+        {
+          "role": "tool",
+          "toolCallId": "toolu_1",
+          "content": [
+            {
+              "type": "text",
+              "text": "file body"
+            },
+            {
+              "type": "image",
+              "image": {
+                "mediaType": "image/png",
+                "dataBase64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "x-gateway-feature": "one",
+      "Content-Type": "application/json",
+      "x-api-key": "sk-ant-synthetic-key",
+      "anthropic-version": "2023-06-01"
+    },
+    "serialized": "{\"temperature\":0.2,\"metadata\":{\"user_id\":\"acct_123\"},\"max_tokens\":2048,\"model\":\"claude-sonnet-4-6\",\"system\":\"You are concise.\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Hello 世界\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC\"}}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Let me check.\",\"signature\":\"sig_new_1\"},{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read\",\"input\":{\"path\":\"b.txt\"}},{\"type\":\"text\",\"text\":\"Hello world\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_1\",\"content\":[{\"type\":\"text\",\"text\":\"file body\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC\"}}]}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read file\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}}],\"stream\":true,\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"high\"}}",
+    "body": {
+      "temperature": 0.2,
+      "metadata": {
+        "user_id": "acct_123"
+      },
+      "max_tokens": 2048,
+      "model": "claude-sonnet-4-6",
+      "system": "You are concise.",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "Hello 世界"
+            },
+            {
+              "type": "image",
+              "source": {
+                "type": "base64",
+                "media_type": "image/png",
+                "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC"
+              }
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "thinking",
+              "thinking": "Let me check.",
+              "signature": "sig_new_1"
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_1",
+              "name": "read",
+              "input": {
+                "path": "b.txt"
+              }
+            },
+            {
+              "type": "text",
+              "text": "Hello world"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_1",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "file body"
+                },
+                {
+                  "type": "image",
+                  "source": {
+                    "type": "base64",
+                    "media_type": "image/png",
+                    "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgljAAAABtAEyjrQGtAAAAAElFTkSuQmCC"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      ],
+      "stream": true,
+      "thinking": {
+        "type": "adaptive"
+      },
+      "output_config": {
+        "effort": "high"
+      }
+    },
+    "events": [
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 200,
+          "outputTokens": 1,
+          "cacheReadTokens": 50,
+          "inputTokenSemantics": "excludes-cache"
+        }
+      },
+      {
+        "type": "text/chunk",
+        "text": "Done."
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "outputTokens": 7
+        }
+      },
+      {
+        "type": "end"
+      }
+    ],
+    "validation": {
+      "version": 1,
+      "route": "anthropic-messages",
+      "contract": "anthropic-v1",
+      "status": "partial",
+      "coverage": "final-protocol",
+      "native": "preserved",
+      "issues": [],
+      "gaps": [
+        "limit-unverified"
+      ],
+      "omittedIssueCount": 0
+    },
+    "textOutput": {
+      "status": "allowed",
+      "reason": "ordinary-text"
+    },
+    "retryPolicy": {
+      "mode": "off",
+      "maxRetries": 0
+    },
+    "measurement": {
+      "projectionId": "e54fb02fe071e37ebe4dd587d9b086dc3f18e0168e762476f642d07f1ea0224b",
+      "input": {
+        "version": 1,
+        "protocol": "anthropic-messages",
+        "providerId": "route",
+        "modelId": "claude-sonnet-4-6",
+        "expectedModelId": "claude-sonnet-4-6",
+        "bindingFingerprint": "fdf5be5b655295783cf104b54b8ba3c13bd1f0f74e85e82cf1b1263168e52154",
+        "shapeFingerprint": "7ec17aa4c61532a4a7427f050234cc982b02da8e61590c1759fe7c23a89deafe",
+        "inputFingerprint": "e54fb02fe071e37ebe4dd587d9b086dc3f18e0168e762476f642d07f1ea0224b",
+        "semanticIdentity": {
+          "version": 2,
+          "schema": "projected-input-v2",
+          "pricingVersion": "projected-pricing-v2",
+          "bindingId": "31237c6293f5385631f3a72144e062ced901d8304f472df32b3361abf36df2e5",
+          "shapeId": "d7a94268dbebe9dbee8e0b8af2763563a32b4f236530f66b7b5c22ee2591bdc7",
+          "semanticId": "e54fb02fe071e37ebe4dd587d9b086dc3f18e0168e762476f642d07f1ea0224b"
+        },
+        "lastUnpricedUnit": 2,
+        "units": [
+          {
+            "fingerprint": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+            "semanticId": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+            "role": "user",
+            "heuristicTokens": 2068
+          },
+          {
+            "fingerprint": "6cfc9ea14a9e1faafc8ccedda5b753f6c87ef1b7323a1b90015e39c2d6dc1dad",
+            "semanticId": "6cfc9ea14a9e1faafc8ccedda5b753f6c87ef1b7323a1b90015e39c2d6dc1dad",
+            "role": "assistant",
+            "heuristicTokens": 61,
+            "sourceAssistantOrdinal": 0,
+            "replayedReasoningTokens": 9
+          },
+          {
+            "fingerprint": "7951f8aa81b89f2a291503a322fe918ce8466c548291837dc561f18b719f1e24",
+            "semanticId": "7951f8aa81b89f2a291503a322fe918ce8466c548291837dc561f18b719f1e24",
+            "role": "tool",
+            "heuristicTokens": 2080
+          }
+        ],
+        "components": {
+          "system": {
+            "textUtf8Bytes": 16,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 10
+          },
+          "toolSchemas": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 116,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 43
+          },
+          "visibleText": {
+            "textUtf8Bytes": 23,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 2,
+            "heuristicTokens": 16
+          },
+          "toolArguments": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 55,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 23
+          },
+          "toolResults": {
+            "textUtf8Bytes": 9,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 7
+          },
+          "replayedReasoning": {
+            "textUtf8Bytes": 13,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 9
+          },
+          "opaqueContinuation": {
+            "textUtf8Bytes": 9,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 9
+          },
+          "images": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 138,
+            "imageCount": 2,
+            "blockCount": 2,
+            "heuristicTokens": 4096
+          },
+          "otherInput": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 118,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 44
+          },
+          "framing": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 25,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 4,
+            "heuristicTokens": 49
+          }
+        },
+        "coverage": "complete",
+        "uncertainties": [
+          "image-token-cost",
+          "signature-token-cost"
+        ],
+        "overriddenInputFields": []
+      },
+      "output": {
+        "capSupport": "supported",
+        "configuredCap": 2048,
+        "effectiveCap": 2048,
+        "minimumCap": 1,
+        "source": "request"
+      },
+      "payloadIdentity": {
+        "version": 2,
+        "kind": "http-json-body",
+        "id": "484ad90f06eb05a4a4716ff87d2c05daf1b9bb0b989d874f53a09b706593aae4"
+      },
+      "packet": {
+        "sizeKind": "http-json-body",
+        "inlineBinaryBytes": 138,
+        "cacheMetadataBytes": 0,
+        "signatureBytes": 9,
+        "bodyBytes": 1089
+      }
+    },
+    "capped": {
+      "validation": {
+        "version": 1,
+        "route": "anthropic-messages",
+        "contract": "anthropic-v1",
+        "status": "partial",
+        "coverage": "final-protocol",
+        "native": "preserved",
+        "issues": [],
+        "gaps": [
+          "limit-unverified"
+        ],
+        "omittedIssueCount": 0
+      },
+      "measurement": {
+        "projectionId": "e54fb02fe071e37ebe4dd587d9b086dc3f18e0168e762476f642d07f1ea0224b",
+        "input": {
+          "version": 1,
+          "protocol": "anthropic-messages",
+          "providerId": "route",
+          "modelId": "claude-sonnet-4-6",
+          "expectedModelId": "claude-sonnet-4-6",
+          "bindingFingerprint": "fdf5be5b655295783cf104b54b8ba3c13bd1f0f74e85e82cf1b1263168e52154",
+          "shapeFingerprint": "7ec17aa4c61532a4a7427f050234cc982b02da8e61590c1759fe7c23a89deafe",
+          "inputFingerprint": "e54fb02fe071e37ebe4dd587d9b086dc3f18e0168e762476f642d07f1ea0224b",
+          "semanticIdentity": {
+            "version": 2,
+            "schema": "projected-input-v2",
+            "pricingVersion": "projected-pricing-v2",
+            "bindingId": "31237c6293f5385631f3a72144e062ced901d8304f472df32b3361abf36df2e5",
+            "shapeId": "d7a94268dbebe9dbee8e0b8af2763563a32b4f236530f66b7b5c22ee2591bdc7",
+            "semanticId": "e54fb02fe071e37ebe4dd587d9b086dc3f18e0168e762476f642d07f1ea0224b"
+          },
+          "lastUnpricedUnit": 2,
+          "units": [
+            {
+              "fingerprint": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+              "semanticId": "0f0dda6aec7ef14a936b511e5f080830017bb8a7e432b3008e1b13264a9e47e5",
+              "role": "user",
+              "heuristicTokens": 2068
+            },
+            {
+              "fingerprint": "6cfc9ea14a9e1faafc8ccedda5b753f6c87ef1b7323a1b90015e39c2d6dc1dad",
+              "semanticId": "6cfc9ea14a9e1faafc8ccedda5b753f6c87ef1b7323a1b90015e39c2d6dc1dad",
+              "role": "assistant",
+              "heuristicTokens": 61,
+              "sourceAssistantOrdinal": 0,
+              "replayedReasoningTokens": 9
+            },
+            {
+              "fingerprint": "7951f8aa81b89f2a291503a322fe918ce8466c548291837dc561f18b719f1e24",
+              "semanticId": "7951f8aa81b89f2a291503a322fe918ce8466c548291837dc561f18b719f1e24",
+              "role": "tool",
+              "heuristicTokens": 2080
+            }
+          ],
+          "components": {
+            "system": {
+              "textUtf8Bytes": 16,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 10
+            },
+            "toolSchemas": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 116,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 43
+            },
+            "visibleText": {
+              "textUtf8Bytes": 23,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 2,
+              "heuristicTokens": 16
+            },
+            "toolArguments": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 55,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 23
+            },
+            "toolResults": {
+              "textUtf8Bytes": 9,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 7
+            },
+            "replayedReasoning": {
+              "textUtf8Bytes": 13,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 9
+            },
+            "opaqueContinuation": {
+              "textUtf8Bytes": 9,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 9
+            },
+            "images": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 138,
+              "imageCount": 2,
+              "blockCount": 2,
+              "heuristicTokens": 4096
+            },
+            "otherInput": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 118,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 44
+            },
+            "framing": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 25,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 4,
+              "heuristicTokens": 49
+            }
+          },
+          "coverage": "complete",
+          "uncertainties": [
+            "image-token-cost",
+            "signature-token-cost"
+          ],
+          "overriddenInputFields": []
+        },
+        "output": {
+          "capSupport": "supported",
+          "configuredCap": 12000,
+          "effectiveCap": 12000,
+          "minimumCap": 1,
+          "source": "request"
+        },
+        "payloadIdentity": {
+          "version": 2,
+          "kind": "http-json-body",
+          "id": "73800e4154c86d5fae22fee2af148efb93f016da8a0ea378ff7117df5a603590"
+        },
+        "packet": {
+          "sizeKind": "http-json-body",
+          "inlineBinaryBytes": 138,
+          "cacheMetadataBytes": 0,
+          "signatureBytes": 9,
+          "bodyBytes": 1090
+        }
+      }
+    }
+  },
+  "manualReorderedTools": {
+    "config": {
+      "apiKey": "sk-ant-synthetic-key",
+      "model": "claude-sonnet-4-5",
+      "providerId": "manual-route",
+      "inputModalities": [
+        "text"
+      ],
+      "headers": {
+        "Anthropic-Beta": "interleaved-thinking-2025-05-14"
+      },
+      "options": {
+        "max_tokens": 10000,
+        "service_tier": "auto",
+        "stop_sequences": [
+          "STOP"
+        ]
+      }
+    },
+    "request": {
+      "systemPrompt": "System manual.",
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "write",
+          "description": "Write file",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      ],
+      "reasoningEffort": "medium",
+      "messages": [
+        {
+          "role": "user",
+          "content": "tools please"
+        }
+      ]
+    },
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "anthropic-beta": "interleaved-thinking-2025-05-14",
+      "Content-Type": "application/json",
+      "x-api-key": "sk-ant-synthetic-key",
+      "anthropic-version": "2023-06-01"
+    },
+    "serialized": "{\"max_tokens\":10000,\"service_tier\":\"auto\",\"stop_sequences\":[\"STOP\"],\"model\":\"claude-sonnet-4-5\",\"system\":\"System manual.\",\"messages\":[{\"role\":\"user\",\"content\":\"tools please\"}],\"tools\":[{\"name\":\"read\",\"description\":\"Read file\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},{\"name\":\"write\",\"description\":\"Write file\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"value\":{\"type\":\"number\"}}}}],\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192}}",
+    "body": {
+      "max_tokens": 10000,
+      "service_tier": "auto",
+      "stop_sequences": [
+        "STOP"
+      ],
+      "model": "claude-sonnet-4-5",
+      "system": "System manual.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "tools please"
+        }
+      ],
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "write",
+          "description": "Write file",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      ],
+      "stream": true,
+      "thinking": {
+        "type": "enabled",
+        "budget_tokens": 8192
+      }
+    },
+    "events": [
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 50,
+          "outputTokens": 1,
+          "measurementValidity": "invalid",
+          "inputTokenSemantics": "excludes-cache"
+        }
+      },
+      {
+        "type": "text/chunk",
+        "text": "after tools"
+      },
+      {
+        "type": "tool_call",
+        "call": {
+          "id": "toolu_a",
+          "name": "write",
+          "args": {
+            "path": "c.txt",
+            "value": 2
+          }
+        }
+      },
+      {
+        "type": "tool_call",
+        "call": {
+          "id": "toolu_b",
+          "name": "read",
+          "args": {
+            "path": "d.txt"
+          }
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "outputTokens": 33
+        }
+      },
+      {
+        "type": "end",
+        "thinkingBlocks": [
+          {
+            "type": "redacted_thinking",
+            "data": "opaque-redacted"
+          }
+        ],
+        "providerContinuation": {
+          "kind": "anthropic",
+          "model": "claude-sonnet-4-5",
+          "providerId": "manual-route",
+          "contentOrder": [
+            {
+              "kind": "reasoning",
+              "index": 0
+            },
+            {
+              "kind": "tool",
+              "index": 1,
+              "id": "toolu_b"
+            },
+            {
+              "kind": "tool",
+              "index": 0,
+              "id": "toolu_a"
+            },
+            {
+              "kind": "text",
+              "text": "after tools"
+            }
+          ],
+          "prefixFingerprint": "84b0aadc0489a78352f4b1121bc09aec3c40b2f7e0674123e392ad20bec6e4ac",
+          "producerWitness": {
+            "version": 1,
+            "thinkingConfigId": "8f5aaaeacbf7aeec99dad2c74f561fafc66a155df30c3e3e66f25241bad0b66e",
+            "effortConfigId": "9a272a9d758ee0493b0948b07db3dced24780437011445f7bd2d761841870baf",
+            "interleavedBeta": true,
+            "mode": "manual",
+            "budgetTokens": 8192,
+            "interleaving": "enabled"
+          },
+          "toolBindings": [
+            {
+              "id": "toolu_a",
+              "name": "write",
+              "inputJson": "{\"path\":\"c.txt\",\"value\":2}"
+            },
+            {
+              "id": "toolu_b",
+              "name": "read",
+              "inputJson": "{\"path\":\"d.txt\"}"
+            }
+          ]
+        }
+      }
+    ],
+    "validation": {
+      "version": 1,
+      "route": "anthropic-messages",
+      "contract": "anthropic-v1",
+      "status": "partial",
+      "coverage": "final-protocol",
+      "native": "absent",
+      "issues": [],
+      "gaps": [
+        "limit-unverified"
+      ],
+      "omittedIssueCount": 0
+    },
+    "textOutput": {
+      "status": "allowed",
+      "reason": "ordinary-text"
+    },
+    "retryPolicy": {
+      "mode": "off",
+      "maxRetries": 0
+    },
+    "measurement": {
+      "projectionId": "87f4c126ca139e1d122c4f67828a8facde867c5f2ec6a4766d134e57b0654e3b",
+      "input": {
+        "version": 1,
+        "protocol": "anthropic-messages",
+        "providerId": "manual-route",
+        "modelId": "claude-sonnet-4-5",
+        "expectedModelId": "claude-sonnet-4-5",
+        "bindingFingerprint": "0b177b20e2400e87db17c9fce3d9bc062857582c1e6c2640984a06b65f4e9bb8",
+        "shapeFingerprint": "e28994e9ea314348336435157e10a8899c641564718d3ca516b3435738aa2266",
+        "inputFingerprint": "87f4c126ca139e1d122c4f67828a8facde867c5f2ec6a4766d134e57b0654e3b",
+        "semanticIdentity": {
+          "version": 2,
+          "schema": "projected-input-v2",
+          "pricingVersion": "projected-pricing-v2",
+          "bindingId": "f4cee8f6207f77d83e056c077e2827a79ae5608318c2b00bbefd9dd06ea59529",
+          "shapeId": "fd3d2517e557c26c8fafe8265d7b27600b12ce564991a64cb4692fbe33b86c47",
+          "semanticId": "87f4c126ca139e1d122c4f67828a8facde867c5f2ec6a4766d134e57b0654e3b"
+        },
+        "units": [
+          {
+            "fingerprint": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+            "semanticId": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+            "role": "user",
+            "heuristicTokens": 20
+          }
+        ],
+        "components": {
+          "system": {
+            "textUtf8Bytes": 14,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 9
+          },
+          "toolSchemas": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 259,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 91
+          },
+          "visibleText": {
+            "textUtf8Bytes": 12,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 8
+          },
+          "toolArguments": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "toolResults": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "replayedReasoning": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "opaqueContinuation": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "images": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "otherInput": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 100,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 38
+          },
+          "framing": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 12
+          }
+        },
+        "coverage": "complete",
+        "uncertainties": [],
+        "overriddenInputFields": []
+      },
+      "output": {
+        "capSupport": "supported",
+        "configuredCap": 10000,
+        "effectiveCap": 10000,
+        "minimumCap": 1025,
+        "reasoningBudget": 8192,
+        "source": "route"
+      },
+      "payloadIdentity": {
+        "version": 2,
+        "kind": "http-json-body",
+        "id": "2cd5a5f17d9fcef5671b6016888f8c8cce7c5e00c0fec15032cb0b27c5c6272b"
+      },
+      "packet": {
+        "sizeKind": "http-json-body",
+        "inlineBinaryBytes": 0,
+        "cacheMetadataBytes": 0,
+        "signatureBytes": 0,
+        "bodyBytes": 509
+      }
+    },
+    "capped": {
+      "validation": {
+        "version": 1,
+        "route": "anthropic-messages",
+        "contract": "anthropic-v1",
+        "status": "partial",
+        "coverage": "final-protocol",
+        "native": "absent",
+        "issues": [],
+        "gaps": [
+          "limit-unverified"
+        ],
+        "omittedIssueCount": 0
+      },
+      "measurement": {
+        "projectionId": "87f4c126ca139e1d122c4f67828a8facde867c5f2ec6a4766d134e57b0654e3b",
+        "input": {
+          "version": 1,
+          "protocol": "anthropic-messages",
+          "providerId": "manual-route",
+          "modelId": "claude-sonnet-4-5",
+          "expectedModelId": "claude-sonnet-4-5",
+          "bindingFingerprint": "0b177b20e2400e87db17c9fce3d9bc062857582c1e6c2640984a06b65f4e9bb8",
+          "shapeFingerprint": "e28994e9ea314348336435157e10a8899c641564718d3ca516b3435738aa2266",
+          "inputFingerprint": "87f4c126ca139e1d122c4f67828a8facde867c5f2ec6a4766d134e57b0654e3b",
+          "semanticIdentity": {
+            "version": 2,
+            "schema": "projected-input-v2",
+            "pricingVersion": "projected-pricing-v2",
+            "bindingId": "f4cee8f6207f77d83e056c077e2827a79ae5608318c2b00bbefd9dd06ea59529",
+            "shapeId": "fd3d2517e557c26c8fafe8265d7b27600b12ce564991a64cb4692fbe33b86c47",
+            "semanticId": "87f4c126ca139e1d122c4f67828a8facde867c5f2ec6a4766d134e57b0654e3b"
+          },
+          "units": [
+            {
+              "fingerprint": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+              "semanticId": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+              "role": "user",
+              "heuristicTokens": 20
+            }
+          ],
+          "components": {
+            "system": {
+              "textUtf8Bytes": 14,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 9
+            },
+            "toolSchemas": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 259,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 91
+            },
+            "visibleText": {
+              "textUtf8Bytes": 12,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 8
+            },
+            "toolArguments": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "toolResults": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "replayedReasoning": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "opaqueContinuation": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "images": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "otherInput": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 100,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 38
+            },
+            "framing": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 12
+            }
+          },
+          "coverage": "complete",
+          "uncertainties": [],
+          "overriddenInputFields": []
+        },
+        "output": {
+          "capSupport": "supported",
+          "configuredCap": 12000,
+          "effectiveCap": 12000,
+          "minimumCap": 1025,
+          "reasoningBudget": 8192,
+          "source": "request"
+        },
+        "payloadIdentity": {
+          "version": 2,
+          "kind": "http-json-body",
+          "id": "70929ed406d859dad25c9c83318db183360f570d9107d48390888d265cc9be11"
+        },
+        "packet": {
+          "sizeKind": "http-json-body",
+          "inlineBinaryBytes": 0,
+          "cacheMetadataBytes": 0,
+          "signatureBytes": 0,
+          "bodyBytes": 509
+        }
+      }
+    }
+  },
+  "manualReplay": {
+    "config": {
+      "apiKey": "sk-ant-synthetic-key",
+      "model": "claude-sonnet-4-5",
+      "providerId": "manual-route",
+      "inputModalities": [
+        "text"
+      ],
+      "headers": {
+        "Anthropic-Beta": "interleaved-thinking-2025-05-14"
+      },
+      "options": {
+        "max_tokens": 10000,
+        "service_tier": "auto",
+        "stop_sequences": [
+          "STOP"
+        ]
+      }
+    },
+    "request": {
+      "systemPrompt": "System manual.",
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "write",
+          "description": "Write file",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      ],
+      "reasoningEffort": "medium",
+      "maxOutputTokens": 10000,
+      "messages": [
+        {
+          "role": "user",
+          "content": "tools please"
+        },
+        {
+          "role": "assistant",
+          "content": "after tools",
+          "thinkingBlocks": [
+            {
+              "type": "redacted_thinking",
+              "data": "opaque-redacted"
+            }
+          ],
+          "toolCalls": [
+            {
+              "id": "toolu_a",
+              "name": "write",
+              "args": {
+                "path": "c.txt",
+                "value": 2
+              }
+            },
+            {
+              "id": "toolu_b",
+              "name": "read",
+              "args": {
+                "path": "d.txt"
+              }
+            }
+          ],
+          "providerContinuation": {
+            "kind": "anthropic",
+            "model": "claude-sonnet-4-5",
+            "providerId": "manual-route",
+            "contentOrder": [
+              {
+                "kind": "reasoning",
+                "index": 0
+              },
+              {
+                "kind": "tool",
+                "index": 1,
+                "id": "toolu_b"
+              },
+              {
+                "kind": "tool",
+                "index": 0,
+                "id": "toolu_a"
+              },
+              {
+                "kind": "text",
+                "text": "after tools"
+              }
+            ],
+            "prefixFingerprint": "84b0aadc0489a78352f4b1121bc09aec3c40b2f7e0674123e392ad20bec6e4ac",
+            "producerWitness": {
+              "version": 1,
+              "thinkingConfigId": "8f5aaaeacbf7aeec99dad2c74f561fafc66a155df30c3e3e66f25241bad0b66e",
+              "effortConfigId": "9a272a9d758ee0493b0948b07db3dced24780437011445f7bd2d761841870baf",
+              "interleavedBeta": true,
+              "mode": "manual",
+              "budgetTokens": 8192,
+              "interleaving": "enabled"
+            },
+            "toolBindings": [
+              {
+                "id": "toolu_a",
+                "name": "write",
+                "inputJson": "{\"path\":\"c.txt\",\"value\":2}"
+              },
+              {
+                "id": "toolu_b",
+                "name": "read",
+                "inputJson": "{\"path\":\"d.txt\"}"
+              }
+            ]
+          }
+        },
+        {
+          "role": "tool",
+          "toolCallId": "toolu_a",
+          "content": "written"
+        },
+        {
+          "role": "tool",
+          "toolCallId": "toolu_b",
+          "content": "read body"
+        }
+      ]
+    },
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "anthropic-beta": "interleaved-thinking-2025-05-14",
+      "Content-Type": "application/json",
+      "x-api-key": "sk-ant-synthetic-key",
+      "anthropic-version": "2023-06-01"
+    },
+    "serialized": "{\"max_tokens\":10000,\"service_tier\":\"auto\",\"stop_sequences\":[\"STOP\"],\"model\":\"claude-sonnet-4-5\",\"system\":\"System manual.\",\"messages\":[{\"role\":\"user\",\"content\":\"tools please\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"redacted_thinking\",\"data\":\"opaque-redacted\"},{\"type\":\"tool_use\",\"id\":\"toolu_b\",\"name\":\"read\",\"input\":{\"path\":\"d.txt\"}},{\"type\":\"tool_use\",\"id\":\"toolu_a\",\"name\":\"write\",\"input\":{\"path\":\"c.txt\",\"value\":2}},{\"type\":\"text\",\"text\":\"after tools\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_a\",\"content\":\"written\"},{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_b\",\"content\":\"read body\"}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read file\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}},{\"name\":\"write\",\"description\":\"Write file\",\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"value\":{\"type\":\"number\"}}}}],\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192}}",
+    "body": {
+      "max_tokens": 10000,
+      "service_tier": "auto",
+      "stop_sequences": [
+        "STOP"
+      ],
+      "model": "claude-sonnet-4-5",
+      "system": "System manual.",
+      "messages": [
+        {
+          "role": "user",
+          "content": "tools please"
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "redacted_thinking",
+              "data": "opaque-redacted"
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_b",
+              "name": "read",
+              "input": {
+                "path": "d.txt"
+              }
+            },
+            {
+              "type": "tool_use",
+              "id": "toolu_a",
+              "name": "write",
+              "input": {
+                "path": "c.txt",
+                "value": 2
+              }
+            },
+            {
+              "type": "text",
+              "text": "after tools"
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_a",
+              "content": "written"
+            },
+            {
+              "type": "tool_result",
+              "tool_use_id": "toolu_b",
+              "content": "read body"
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "read",
+          "description": "Read file",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "name": "write",
+          "description": "Write file",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "value": {
+                "type": "number"
+              }
+            }
+          }
+        }
+      ],
+      "stream": true,
+      "thinking": {
+        "type": "enabled",
+        "budget_tokens": 8192
+      }
+    },
+    "events": [
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 80,
+          "outputTokens": 1,
+          "inputTokenSemantics": "excludes-cache"
+        }
+      },
+      {
+        "type": "text/chunk",
+        "text": "ok"
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "outputTokens": 2
+        }
+      },
+      {
+        "type": "end"
+      }
+    ],
+    "validation": {
+      "version": 1,
+      "route": "anthropic-messages",
+      "contract": "anthropic-v1",
+      "status": "partial",
+      "coverage": "final-protocol",
+      "native": "preserved",
+      "issues": [],
+      "gaps": [
+        "limit-unverified"
+      ],
+      "omittedIssueCount": 0
+    },
+    "textOutput": {
+      "status": "allowed",
+      "reason": "ordinary-text"
+    },
+    "retryPolicy": {
+      "mode": "off",
+      "maxRetries": 0
+    },
+    "measurement": {
+      "projectionId": "189fa8f7bbda9c11662319114921b9446c87641217475bd660b22ad0d0d8a040",
+      "input": {
+        "version": 1,
+        "protocol": "anthropic-messages",
+        "providerId": "manual-route",
+        "modelId": "claude-sonnet-4-5",
+        "expectedModelId": "claude-sonnet-4-5",
+        "bindingFingerprint": "0b177b20e2400e87db17c9fce3d9bc062857582c1e6c2640984a06b65f4e9bb8",
+        "shapeFingerprint": "e28994e9ea314348336435157e10a8899c641564718d3ca516b3435738aa2266",
+        "inputFingerprint": "189fa8f7bbda9c11662319114921b9446c87641217475bd660b22ad0d0d8a040",
+        "semanticIdentity": {
+          "version": 2,
+          "schema": "projected-input-v2",
+          "pricingVersion": "projected-pricing-v2",
+          "bindingId": "f4cee8f6207f77d83e056c077e2827a79ae5608318c2b00bbefd9dd06ea59529",
+          "shapeId": "fd3d2517e557c26c8fafe8265d7b27600b12ce564991a64cb4692fbe33b86c47",
+          "semanticId": "189fa8f7bbda9c11662319114921b9446c87641217475bd660b22ad0d0d8a040"
+        },
+        "lastUnpricedUnit": 1,
+        "units": [
+          {
+            "fingerprint": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+            "semanticId": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+            "role": "user",
+            "heuristicTokens": 20
+          },
+          {
+            "fingerprint": "dec29d6acbde3ec075ba968f3c426edd2d4355c796a23811ce03fd37e8bee5a5",
+            "semanticId": "dec29d6acbde3ec075ba968f3c426edd2d4355c796a23811ce03fd37e8bee5a5",
+            "role": "assistant",
+            "heuristicTokens": 81
+          },
+          {
+            "fingerprint": "21c04e1fbe3369f72dc0b6979cebe477d40be4b6645aaa9c82d501a0f7a96c81",
+            "semanticId": "21c04e1fbe3369f72dc0b6979cebe477d40be4b6645aaa9c82d501a0f7a96c81",
+            "role": "tool",
+            "heuristicTokens": 52
+          }
+        ],
+        "components": {
+          "system": {
+            "textUtf8Bytes": 14,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 9
+          },
+          "toolSchemas": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 259,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 91
+          },
+          "visibleText": {
+            "textUtf8Bytes": 23,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 2,
+            "heuristicTokens": 16
+          },
+          "toolArguments": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 121,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 2,
+            "heuristicTokens": 49
+          },
+          "toolResults": {
+            "textUtf8Bytes": 16,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 2,
+            "heuristicTokens": 14
+          },
+          "replayedReasoning": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "opaqueContinuation": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 15,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 12
+          },
+          "images": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 0,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 0,
+            "heuristicTokens": 0
+          },
+          "otherInput": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 100,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 1,
+            "heuristicTokens": 38
+          },
+          "framing": {
+            "textUtf8Bytes": 0,
+            "structuredBytes": 50,
+            "binaryBytes": 0,
+            "imageCount": 0,
+            "blockCount": 5,
+            "heuristicTokens": 62
+          }
+        },
+        "coverage": "complete",
+        "uncertainties": [
+          "opaque-continuation-token-cost"
+        ],
+        "overriddenInputFields": []
+      },
+      "output": {
+        "capSupport": "supported",
+        "configuredCap": 10000,
+        "effectiveCap": 10000,
+        "minimumCap": 1025,
+        "reasoningBudget": 8192,
+        "source": "request"
+      },
+      "payloadIdentity": {
+        "version": 2,
+        "kind": "http-json-body",
+        "id": "171a8d63bfdaed972f30c5471654b970f2f9dd0051b35d9dbf700e8e784c449e"
+      },
+      "packet": {
+        "sizeKind": "http-json-body",
+        "inlineBinaryBytes": 0,
+        "cacheMetadataBytes": 0,
+        "signatureBytes": 0,
+        "bodyBytes": 956
+      }
+    },
+    "capped": {
+      "validation": {
+        "version": 1,
+        "route": "anthropic-messages",
+        "contract": "anthropic-v1",
+        "status": "partial",
+        "coverage": "final-protocol",
+        "native": "preserved",
+        "issues": [],
+        "gaps": [
+          "limit-unverified"
+        ],
+        "omittedIssueCount": 0
+      },
+      "measurement": {
+        "projectionId": "189fa8f7bbda9c11662319114921b9446c87641217475bd660b22ad0d0d8a040",
+        "input": {
+          "version": 1,
+          "protocol": "anthropic-messages",
+          "providerId": "manual-route",
+          "modelId": "claude-sonnet-4-5",
+          "expectedModelId": "claude-sonnet-4-5",
+          "bindingFingerprint": "0b177b20e2400e87db17c9fce3d9bc062857582c1e6c2640984a06b65f4e9bb8",
+          "shapeFingerprint": "e28994e9ea314348336435157e10a8899c641564718d3ca516b3435738aa2266",
+          "inputFingerprint": "189fa8f7bbda9c11662319114921b9446c87641217475bd660b22ad0d0d8a040",
+          "semanticIdentity": {
+            "version": 2,
+            "schema": "projected-input-v2",
+            "pricingVersion": "projected-pricing-v2",
+            "bindingId": "f4cee8f6207f77d83e056c077e2827a79ae5608318c2b00bbefd9dd06ea59529",
+            "shapeId": "fd3d2517e557c26c8fafe8265d7b27600b12ce564991a64cb4692fbe33b86c47",
+            "semanticId": "189fa8f7bbda9c11662319114921b9446c87641217475bd660b22ad0d0d8a040"
+          },
+          "lastUnpricedUnit": 1,
+          "units": [
+            {
+              "fingerprint": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+              "semanticId": "d78b1bdc708f398ec1058d58f29ab0aa0eb725ed002d6d647fceef087a659254",
+              "role": "user",
+              "heuristicTokens": 20
+            },
+            {
+              "fingerprint": "dec29d6acbde3ec075ba968f3c426edd2d4355c796a23811ce03fd37e8bee5a5",
+              "semanticId": "dec29d6acbde3ec075ba968f3c426edd2d4355c796a23811ce03fd37e8bee5a5",
+              "role": "assistant",
+              "heuristicTokens": 81
+            },
+            {
+              "fingerprint": "21c04e1fbe3369f72dc0b6979cebe477d40be4b6645aaa9c82d501a0f7a96c81",
+              "semanticId": "21c04e1fbe3369f72dc0b6979cebe477d40be4b6645aaa9c82d501a0f7a96c81",
+              "role": "tool",
+              "heuristicTokens": 52
+            }
+          ],
+          "components": {
+            "system": {
+              "textUtf8Bytes": 14,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 9
+            },
+            "toolSchemas": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 259,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 91
+            },
+            "visibleText": {
+              "textUtf8Bytes": 23,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 2,
+              "heuristicTokens": 16
+            },
+            "toolArguments": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 121,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 2,
+              "heuristicTokens": 49
+            },
+            "toolResults": {
+              "textUtf8Bytes": 16,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 2,
+              "heuristicTokens": 14
+            },
+            "replayedReasoning": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "opaqueContinuation": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 15,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 12
+            },
+            "images": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 0,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 0,
+              "heuristicTokens": 0
+            },
+            "otherInput": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 100,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 1,
+              "heuristicTokens": 38
+            },
+            "framing": {
+              "textUtf8Bytes": 0,
+              "structuredBytes": 50,
+              "binaryBytes": 0,
+              "imageCount": 0,
+              "blockCount": 5,
+              "heuristicTokens": 62
+            }
+          },
+          "coverage": "complete",
+          "uncertainties": [
+            "opaque-continuation-token-cost"
+          ],
+          "overriddenInputFields": []
+        },
+        "output": {
+          "capSupport": "supported",
+          "configuredCap": 12000,
+          "effectiveCap": 12000,
+          "minimumCap": 1025,
+          "reasoningBudget": 8192,
+          "source": "request"
+        },
+        "payloadIdentity": {
+          "version": 2,
+          "kind": "http-json-body",
+          "id": "27e2e19b9909c6f604db9d524113ac3bbb68ab8f5d1e5dfbd64379112211b502"
+        },
+        "packet": {
+          "sizeKind": "http-json-body",
+          "inlineBinaryBytes": 0,
+          "cacheMetadataBytes": 0,
+          "signatureBytes": 0,
+          "bodyBytes": 956
+        }
+      }
+    }
+  }
+}

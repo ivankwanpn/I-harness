@@ -6,6 +6,8 @@
 export type {
   ExecutionConfirmation,
   ExecutionReceipt,
+  AnthropicProducerWitnessV1,
+  BedrockProducerWitnessV1,
   GenerationRetry,
   ImageInput,
   ImageMediaType,
@@ -172,6 +174,7 @@ export {
 } from "./usage.ts"
 export {
   deepSeekCallFingerprint,
+  ANTHROPIC_MAX_TOKENS_FALLBACK,
   isOfficialDeepSeekApi,
   isOfficialOpenAIResponses,
   officialXaiRoute,
@@ -179,6 +182,10 @@ export {
   responsesEndpoint,
   responsesEndpointFingerprint,
 } from "./routes.ts"
+export {
+  assertNativeProducerWitnesses,
+  validNativeProducerWitness,
+} from "./native-witness.ts"
 export {
   bindVisibleToolIds,
   canReplayContinuation,

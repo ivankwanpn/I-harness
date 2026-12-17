@@ -67,11 +67,14 @@ it("exposes the built dist entry with declarations, public behavior and no legac
     "describeChatStreamError",
     "projectImagesForProvider",
     "decodeModelSse",
+    "assertNativeProducerWitnesses",
+    "validNativeProducerWitness",
     "officialXaiRoute",
     "resolvePromptCacheMode",
   ]) {
     expect(typeof built[name], name).toBe("function")
   }
+  expect(built.ANTHROPIC_MAX_TOKENS_FALLBACK).toBe(128_000)
   expect(built.officialXaiRoute("https://api.x.ai/v1")).toEqual({
     origin: "xai-api",
     url: "https://api.x.ai",

@@ -89,3 +89,6 @@ export function responsesEndpointFingerprint(endpoint: string, subscription: boo
     return null
   return projectionFingerprint(["responses-endpoint-v1", subscription, url.origin, url.pathname])
 }
+
+/** Adapter fallback output budget for Messages when neither request nor route supplies max_tokens. */
+export const ANTHROPIC_MAX_TOKENS_FALLBACK = 128_000
