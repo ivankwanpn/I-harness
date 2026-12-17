@@ -3,10 +3,13 @@ import path from 'node:path'
 import { isBuiltin } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
-import { moduleImports } from './module-imports.mjs'
+import { moduleCoupling, moduleImports } from './module-imports.mjs'
+import legacyRuntimeDebt from '../packages/local-session/src/legacy-runtime-debt.json' with { type: 'json' }
 
 const ignored = new Set(['node_modules', 'test', 'tests', '__tests__', 'fixtures', 'dist', 'build', 'out', 'coverage'])
 const hostIO = new Set(['fs', 'net', 'tls', 'http', 'https', 'http2', 'dgram', 'child_process', 'worker_threads'])
+const LEGACY_PREFIX = '@i-harness/'
+const LEGACY_REGISTRY = 'packages/local-session/src/legacy-runtime-debt.json'
 
 function sourceFiles(dir) {
   const result = []
@@ -77,9 +80,84 @@ function resolutionOptions(dir, root, cache) {
   return options
 }
 
+function loadLegacyDebt(root) {
+  const filename = path.join(root, LEGACY_REGISTRY)
+  const fromRoot = fs.existsSync(filename)
+  let raw = legacyRuntimeDebt
+  if (fromRoot) {
+    try {
+      raw = JSON.parse(fs.readFileSync(filename, 'utf8'))
+    } catch (error) {
+      throw Error('Cannot read legacy runtime debt registry ' + LEGACY_REGISTRY + ': ' + error.message)
+    }
+  }
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.entries))
+    throw Error('Invalid legacy runtime debt registry: entries must be an array')
+  const entries = new Map()
+  const adapterKeys = new Set()
+  for (const entry of raw.entries) {
+    if (!entry || typeof entry.id !== 'string' || !entry.id.trim())
+      throw Error('Invalid legacy runtime debt registry: every entry needs a non-empty id')
+    if (entries.has(entry.id)) throw Error('Duplicate legacy runtime debt entry: ' + entry.id)
+    if (entry.adapter !== undefined) {
+      const { key, factory, protocol } = entry.adapter ?? {}
+      if (
+        typeof key !== 'string' ||
+        typeof factory !== 'string' ||
+        typeof protocol !== 'string' ||
+        adapterKeys.has(key)
+      )
+        throw Error('Invalid legacy protocol adapter entry: ' + entry.id)
+      adapterKeys.add(key)
+    }
+    entries.set(entry.id, entry)
+  }
+  const existingReferences = new Map()
+  for (const ref of raw.existingReferences ?? []) {
+    if (
+      !ref ||
+      typeof ref.file !== 'string' ||
+      typeof ref.kind !== 'string' ||
+      typeof ref.target !== 'string' ||
+      !Number.isInteger(ref.count) ||
+      ref.count < 1
+    )
+      throw Error('Invalid legacy runtime debt registry reference')
+    const key = ref.file + '\0' + ref.kind + '\0' + ref.target
+    existingReferences.set(key, (existingReferences.get(key) ?? 0) + ref.count)
+  }
+  const debtCeiling =
+    Number.isInteger(raw.debtCeiling) && raw.debtCeiling >= 0 ? raw.debtCeiling : entries.size
+  return {
+    ids: new Set(entries.keys()),
+    existingReferences,
+    debtCeiling,
+    fromRoot,
+  }
+}
+
+function isPathLikeModuleExpression(expression) {
+  if (/^(?:\.\.?\/|\/|`\.\.?\/)/.test(expression)) return true
+  return /\b(?:pathToFileURL|fileURLToPath|createRequire)\b|new\s+URL\b|\bpath\.(?:join|resolve|dirname|normalize)\b|\.href\b/.test(
+    expression,
+  )
+}
+
 export function checkBoundaries(root) {
   const packages = workspacePackages(root), issues = new Set(), graph = new Map(), settings = new Map()
   const location = p => path.relative(root, p).split(path.sep).join('/')
+  const legacy = loadLegacyDebt(root)
+  const knownLegacyIds = new Set([...legacyRuntimeDebt.entries.map(entry => entry.id), ...legacy.ids])
+  const legacyDebt = legacy.fromRoot ? legacy.ids.size : 0
+  if (legacy.ids.size > legacy.debtCeiling)
+    issues.add(
+      LEGACY_REGISTRY +
+        ': Legacy runtime debt increased from ' +
+        legacy.debtCeiling +
+        ' to ' +
+        legacy.ids.size +
+        '. Existing debt may only decrease; remove migrated entries instead of adding new ones.',
+    )
   for (const pkg of packages.values()) {
     const edges = new Set(), constrained = pkg.role === 'core' || pkg.role === 'contracts'
     graph.set(pkg.name, edges)
@@ -121,9 +199,57 @@ export function checkBoundaries(root) {
       if (reason) issues.add(location(pkg.dir) + '/package.json: ' + dependency + '. ' + reason)
       if (target && dependency !== pkg.name) edges.add(dependency)
     }
+    for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+      for (const dependency of Object.keys(pkg[field] ?? {})) {
+        if (!dependency.startsWith(LEGACY_PREFIX)) continue
+        issues.add(
+          location(path.join(pkg.dir, 'package.json')) +
+            ': ' +
+            dependency +
+            '. Legacy @i-harness manifest dependencies are forbidden; declare a Neo public contract or inject the service.',
+        )
+      }
+    }
     for (const file of sourceFiles(pkg.dir)) {
-      for (const ref of moduleImports(file, fs.readFileSync(file, 'utf8'))) {
+      const text = fs.readFileSync(file, 'utf8')
+      for (const ref of moduleImports(file, text)) {
         inspect(ref.specifier, file, ref.line, ref.typeOnly)
+      }
+      const site = location(file)
+      const { legacyReferences, computedLoads } = moduleCoupling(file, text, knownLegacyIds)
+      const observed = new Map()
+      for (const ref of legacyReferences) {
+        const key = site + '\0' + ref.kind + '\0' + ref.target
+        const count = (observed.get(key) ?? 0) + 1
+        observed.set(key, count)
+        const retiredOrUnknown = ref.kind === 'runtime-load' && !legacy.ids.has(ref.target)
+        const allowed = !retiredOrUnknown && legacy.fromRoot ? (legacy.existingReferences.get(key) ?? 0) : 0
+        if (!retiredOrUnknown && count <= allowed) continue
+        issues.add(
+          site +
+            ':' +
+            ref.line +
+            ': Unregistered legacy runtime reference (' +
+            ref.kind +
+            ' ' +
+            ref.detail +
+            '). Legacy @i-harness runtime debt may only decrease; use a Neo public contract or inject the service.',
+        )
+      }
+      for (const ref of computedLoads) {
+        if (ref.legacy || pkg.role !== 'feature') continue
+        const expression = ref.expression.trim()
+        if (isPathLikeModuleExpression(expression)) continue
+        issues.add(
+          site +
+            ':' +
+            ref.line +
+            ': Computed module load (' +
+            ref.kind +
+            ' ' +
+            expression +
+            ') must be a statically declared public dependency; inject implementations at the app.',
+        )
       }
     }
   }
@@ -142,12 +268,17 @@ export function checkBoundaries(root) {
     complete.add(name)
   }
   for (const name of packages.keys()) visit(name)
-  return { packages: packages.size, corePresent: [...packages.values()].some(p => p.role === 'core'), issues: [...issues].sort() }
+  return {
+    packages: packages.size,
+    corePresent: [...packages.values()].some(p => p.role === 'core'),
+    issues: [...issues].sort(),
+    legacyDebt,
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const result = checkBoundaries(path.resolve(process.argv[2] ?? '.'))
   for (const issue of result.issues) console.error(issue)
-  console.log(`Neo workspace packages: ${result.packages}. Core present: ${result.corePresent}. Violations: ${result.issues.length}.`)
+  console.log(`Neo workspace packages: ${result.packages}. Core present: ${result.corePresent}. Violations: ${result.issues.length}. Legacy runtime debt: ${result.legacyDebt}.`)
   process.exitCode = result.issues.length ? 1 : 0
 }

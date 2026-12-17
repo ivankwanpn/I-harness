@@ -1,0 +1,196 @@
+{
+  "version": 1,
+  "description": "Approved direct legacy runtime debt for @ih-neo/local-session. This registry is the single source of truth for runtime-modules.mjs and scripts/check-boundaries.mjs. Debt may only decrease: migrate an entry to its Neo owner and remove it from this list; never add a new entry.",
+  "debtCeiling": 13,
+  "entries": [
+    {
+      "id": "session-commit-log",
+      "owner": "@ih-neo/session-commit-log",
+      "reason": "Version 15 session storage, digest and writer lease still come from the legacy commit log until the Neo store lands in P2.",
+      "consumers": [
+        "packages/local-session/src/index.mjs",
+        "packages/local-session/src/relocation/transfer.mjs",
+        "packages/local-session/src/relocation/verify.mjs",
+        "apps/desktop/src/home-host.mjs",
+        "apps/desktop/src/host.mjs",
+        "apps/desktop/src/settings-targets.mjs"
+      ],
+      "phase": "P2"
+    },
+    {
+      "id": "fs-lock",
+      "owner": "@ih-neo/fs-lock",
+      "reason": "Cross-process file leases still use the legacy lock implementation until the Neo fs-lock package replaces it in P2.",
+      "consumers": [
+        "packages/local-session/src/coding-subscriptions.mjs",
+        "packages/local-session/src/index.mjs",
+        "packages/local-session/src/provider-settings.mjs"
+      ],
+      "phase": "P2"
+    },
+    {
+      "id": "image-validation",
+      "owner": "@ih-neo/image-validation",
+      "reason": "Image byte validation still comes from the legacy package until the Neo validator replaces it in P1.",
+      "consumers": ["packages/local-session/src/images.mjs"],
+      "phase": "P1"
+    },
+    {
+      "id": "settings",
+      "owner": "@ih-neo/provider-config",
+      "reason": "LLM settings and settings-path resolution still use the legacy settings package; Neo provider-config is delivered in P3 and callers switch by P4.",
+      "consumers": [
+        "packages/local-session/src/coding-subscriptions.mjs",
+        "packages/local-session/src/model.mjs",
+        "packages/local-session/src/provider-settings.mjs",
+        "packages/local-session/src/video-model.mjs",
+        "packages/local-session/src/web-credentials.mjs"
+      ],
+      "phase": "P4"
+    },
+    {
+      "id": "credentials",
+      "owner": "@ih-neo/credential-refs",
+      "reason": "Credential references and provider auth resolution still use the legacy credentials file store; Neo credential-refs is delivered in P3 and callers switch by P4.",
+      "consumers": [
+        "packages/local-session/src/catalog-transport.mjs",
+        "packages/local-session/src/provider-settings.mjs",
+        "packages/local-session/src/video-model.mjs",
+        "packages/local-session/src/web-credentials.mjs"
+      ],
+      "phase": "P4"
+    },
+    {
+      "id": "coding-plans",
+      "owner": "@ih-neo/codex-subscription",
+      "reason": "Codex subscription management still lives in legacy coding-plans; Neo codex-subscription is delivered in P3 and callers switch by P4.",
+      "consumers": ["packages/local-session/src/coding-subscriptions.mjs"],
+      "phase": "P4"
+    },
+    {
+      "id": "provider-runtime/file",
+      "owner": "@ih-neo/model-runtime",
+      "reason": "The file provider runtime and model binding still come from legacy provider-runtime until Neo model-runtime owns routing in P4.",
+      "consumers": ["packages/local-session/src/model.mjs"],
+      "phase": "P4"
+    },
+    {
+      "id": "http-transport",
+      "owner": "@ih-neo/http-transport",
+      "reason": "System HTTP fetch, proxy and close still come from the legacy transport until the Neo transport is injected in P1.",
+      "consumers": [
+        "packages/local-session/src/catalog-transport.mjs",
+        "packages/local-session/src/coding-subscriptions.mjs",
+        "packages/local-session/src/video-model.mjs",
+        "apps/cli/src/cli.mjs",
+        "apps/cli/src/team.mjs",
+        "apps/cli/src/workflow.mjs",
+        "apps/desktop/src/home-host.mjs",
+        "apps/desktop/src/host.mjs"
+      ],
+      "phase": "P1"
+    },
+    {
+      "id": "llm-openai-compatible",
+      "owner": "@ih-neo/model-openai-compatible",
+      "reason": "OpenAI-compatible Chat Completions wire client still comes from the legacy adapter until the Neo protocol port in P5.",
+      "consumers": ["packages/local-session/src/model.mjs"],
+      "phase": "P5",
+      "adapter": {
+        "key": "chat",
+        "factory": "createOpenAICompatibleClient",
+        "protocol": "openai-compatible"
+      }
+    },
+    {
+      "id": "llm-openai",
+      "owner": "@ih-neo/model-openai",
+      "reason": "OpenAI Responses wire client still comes from the legacy adapter until the Neo protocol port in P5.",
+      "consumers": ["packages/local-session/src/model.mjs"],
+      "phase": "P5",
+      "adapter": {
+        "key": "responses",
+        "factory": "createOpenAIClient",
+        "protocol": "openai-responses"
+      }
+    },
+    {
+      "id": "llm-anthropic",
+      "owner": "@ih-neo/model-anthropic",
+      "reason": "Anthropic Messages wire client still comes from the legacy adapter until the Neo protocol port in P5.",
+      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/context-reference.mjs"],
+      "phase": "P5",
+      "adapter": {
+        "key": "messages",
+        "factory": "createAnthropicClient",
+        "protocol": "anthropic-messages"
+      }
+    },
+    {
+      "id": "llm-gemini",
+      "owner": "@ih-neo/model-gemini",
+      "reason": "Gemini wire client still comes from the legacy adapter until the Neo protocol port in P5.",
+      "consumers": ["packages/local-session/src/model.mjs", "packages/local-session/src/context-reference.mjs"],
+      "phase": "P5",
+      "adapter": {
+        "key": "gemini",
+        "factory": "createGeminiClient",
+        "protocol": "gemini"
+      }
+    },
+    {
+      "id": "llm-bedrock",
+      "owner": "@ih-neo/model-bedrock",
+      "reason": "Bedrock ConverseStream wire client still comes from the legacy adapter until the Neo protocol port in P5.",
+      "consumers": ["packages/local-session/src/model.mjs"],
+      "phase": "P5",
+      "adapter": {
+        "key": "bedrock",
+        "factory": "createBedrockClient",
+        "protocol": "bedrock"
+      }
+    }
+  ],
+  "existingReferences": [
+    { "file": "apps/cli/src/cli.mjs", "kind": "runtime-load", "target": "http-transport", "count": 1 },
+    { "file": "apps/cli/src/team.mjs", "kind": "runtime-load", "target": "http-transport", "count": 1 },
+    { "file": "apps/cli/src/workflow.mjs", "kind": "runtime-load", "target": "http-transport", "count": 1 },
+    { "file": "apps/desktop/scripts/portable-runtime.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 2 },
+    { "file": "apps/desktop/scripts/portable-runtime.mjs", "kind": "legacy-prefix", "target": "@i-harness/", "count": 3 },
+    { "file": "apps/desktop/scripts/portable.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 3 },
+    { "file": "apps/desktop/scripts/portable.mjs", "kind": "legacy-prefix", "target": "@i-harness/", "count": 1 },
+    { "file": "apps/desktop/src/home-host.mjs", "kind": "runtime-load", "target": "http-transport", "count": 1 },
+    { "file": "apps/desktop/src/home-host.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 1 },
+    { "file": "apps/desktop/src/host.mjs", "kind": "runtime-load", "target": "http-transport", "count": 1 },
+    { "file": "apps/desktop/src/host.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 2 },
+    { "file": "apps/desktop/src/settings-targets.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 1 },
+    { "file": "packages/local-session/src/catalog-transport.mjs", "kind": "runtime-load", "target": "credentials", "count": 1 },
+    { "file": "packages/local-session/src/catalog-transport.mjs", "kind": "runtime-load", "target": "http-transport", "count": 2 },
+    { "file": "packages/local-session/src/coding-subscriptions.mjs", "kind": "runtime-load", "target": "coding-plans", "count": 1 },
+    { "file": "packages/local-session/src/coding-subscriptions.mjs", "kind": "runtime-load", "target": "fs-lock", "count": 1 },
+    { "file": "packages/local-session/src/coding-subscriptions.mjs", "kind": "runtime-load", "target": "http-transport", "count": 1 },
+    { "file": "packages/local-session/src/coding-subscriptions.mjs", "kind": "runtime-load", "target": "settings", "count": 2 },
+    { "file": "packages/local-session/src/context-reference.mjs", "kind": "adapter-surface", "target": "protocolAdapters", "count": 3 },
+    { "file": "packages/local-session/src/context-reference.mjs", "kind": "protocol-adapter-load", "target": "protocolAdapters", "count": 1 },
+    { "file": "packages/local-session/src/images.mjs", "kind": "runtime-load", "target": "image-validation", "count": 1 },
+    { "file": "packages/local-session/src/index.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 1 },
+    { "file": "packages/local-session/src/index.mjs", "kind": "runtime-load", "target": "fs-lock", "count": 1 },
+    { "file": "packages/local-session/src/index.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 2 },
+    { "file": "packages/local-session/src/model.mjs", "kind": "adapter-surface", "target": "protocolAdapters", "count": 8 },
+    { "file": "packages/local-session/src/model.mjs", "kind": "protocol-adapter-load", "target": "protocolAdapters", "count": 1 },
+    { "file": "packages/local-session/src/model.mjs", "kind": "runtime-load", "target": "provider-runtime/file", "count": 1 },
+    { "file": "packages/local-session/src/model.mjs", "kind": "runtime-load", "target": "settings", "count": 1 },
+    { "file": "packages/local-session/src/provider-settings.mjs", "kind": "runtime-load", "target": "credentials", "count": 1 },
+    { "file": "packages/local-session/src/provider-settings.mjs", "kind": "runtime-load", "target": "fs-lock", "count": 1 },
+    { "file": "packages/local-session/src/provider-settings.mjs", "kind": "runtime-load", "target": "settings", "count": 6 },
+    { "file": "packages/local-session/src/relocation/transfer.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 1 },
+    { "file": "packages/local-session/src/relocation/verify.mjs", "kind": "runtime-load", "target": "session-commit-log", "count": 1 },
+    { "file": "packages/local-session/src/runtime-modules.mjs", "kind": "adapter-surface", "target": "runtimeEntries", "count": 2 },
+    { "file": "packages/local-session/src/runtime-modules.mjs", "kind": "legacy-prefix", "target": "@i-harness/", "count": 1 },
+    { "file": "packages/local-session/src/video-model.mjs", "kind": "runtime-load", "target": "credentials", "count": 1 },
+    { "file": "packages/local-session/src/video-model.mjs", "kind": "runtime-load", "target": "http-transport", "count": 1 },
+    { "file": "packages/local-session/src/video-model.mjs", "kind": "runtime-load", "target": "settings", "count": 1 },
+    { "file": "packages/local-session/src/web-credentials.mjs", "kind": "runtime-load", "target": "credentials", "count": 1 },
+    { "file": "packages/local-session/src/web-credentials.mjs", "kind": "runtime-load", "target": "settings", "count": 1 }
+  ]
+}

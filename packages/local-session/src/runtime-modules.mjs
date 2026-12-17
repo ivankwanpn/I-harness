@@ -4,33 +4,18 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { localFailure } from './resource.mjs'
 import { createPackageHost } from '@ih-neo/package-host'
+import legacyRuntimeDebt from './legacy-runtime-debt.json' with { type: 'json' }
 
 export const protocolAdapters = Object.freeze(
-  /** @type {const} */ ({
-    chat: {
-      entry: 'llm-openai-compatible',
-      factory: 'createOpenAICompatibleClient',
-      protocol: 'openai-compatible',
-    },
-    responses: { entry: 'llm-openai', factory: 'createOpenAIClient', protocol: 'openai-responses' },
-    messages: { entry: 'llm-anthropic', factory: 'createAnthropicClient', protocol: 'anthropic-messages' },
-    gemini: { entry: 'llm-gemini', factory: 'createGeminiClient', protocol: 'gemini' },
-    bedrock: { entry: 'llm-bedrock', factory: 'createBedrockClient', protocol: 'bedrock' },
-  }),
+  Object.fromEntries(
+    legacyRuntimeDebt.entries
+      .filter((entry) => entry.adapter)
+      .map(({ id, adapter: { key, factory, protocol } }) => [key, { entry: id, factory, protocol }]),
+  ),
 )
 /** Named public entry points that must resolve inside a portable worker's own runtime. */
 export const runtimeEntries = Object.freeze(
-  /** @type {const} */ ([
-    'session-commit-log',
-    'fs-lock',
-    'image-validation',
-    'settings',
-    'credentials',
-    'coding-plans',
-    'provider-runtime/file',
-    'http-transport',
-    ...Object.values(protocolAdapters).map((adapter) => adapter.entry),
-  ]),
+  /** @type {const} */ (legacyRuntimeDebt.entries.map(({ id }) => id)),
 )
 
 /** @typedef {(typeof runtimeEntries)[number]} RuntimeEntry */
