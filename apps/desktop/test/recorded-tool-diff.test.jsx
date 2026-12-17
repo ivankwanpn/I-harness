@@ -5,6 +5,9 @@ import { displayRecord } from '../src/records.mjs'
 import { timelineRows } from '../src/view.mjs'
 import { ToolActivity, changeRows, changeText, toolLabel, toolRowState } from '../src/RecordedTool.jsx'
 
+const durationTitle =
+  '從送出工具請求到收到結果的時間，包含核准等待、同批前面呼叫的排隊時間與工具執行；不是單純的工具執行時間。'
+
 const change = {
   path: 'src/app.ts',
   status: 'M',
@@ -96,7 +99,9 @@ it('labels workspace edits and renders the inline diff with counts, lines and th
     durationMs: 13000,
   })
   expect(main.querySelector('.neo-recorded-name').textContent).toBe(toolLabel('edit_workspace_file') + 'src/app.ts')
-  expect(main.querySelector('.neo-recorded-status .neo-recorded-duration').textContent).toBe('耗時 13s')
+  const duration = main.querySelector('.neo-recorded-status .neo-recorded-duration')
+  expect(duration.textContent).toBe('請求至結果 13s')
+  expect(duration.getAttribute('title')).toBe(durationTitle)
   expect(main.querySelector('.neo-recorded-diff').getAttribute('aria-label')).toBe('檔案差異 src/app.ts')
   expect(main.querySelector('.neo-recorded-diffhead code').textContent).toBe('src/app.ts')
   expect(main.querySelector('.neo-recorded-diffstat').textContent).toBe('+1−1')
@@ -123,9 +128,35 @@ it('labels workspace edits and renders the inline diff with counts, lines and th
 
 it('formats minutes and sub-second durations', async () => {
   await render({ name: 'edit_workspace_file', args: { path: 'src/app.ts' }, change, durationMs: 101000 })
-  expect(dom.window.document.querySelector('.neo-recorded-duration').textContent).toBe('耗時 1m 41s')
+  expect(dom.window.document.querySelector('.neo-recorded-duration').textContent).toBe('請求至結果 1m 41s')
   await render({ name: 'edit_workspace_file', args: { path: 'src/app.ts' }, change, durationMs: 420 })
-  expect(dom.window.document.querySelector('.neo-recorded-duration').textContent).toBe('耗時 0.4s')
+  expect(dom.window.document.querySelector('.neo-recorded-duration').textContent).toBe('請求至結果 0.4s')
+})
+
+it('labels the duration as request-to-result and explains the span in its tooltip', async () => {
+  const main = await render({
+    name: 'read_file',
+    args: { path: 'src/app.ts' },
+    output: 'contents',
+    durationMs: 13000,
+  })
+  const duration = main.querySelector('.neo-recorded-status .neo-recorded-duration')
+  expect(duration.textContent).toBe('請求至結果 13s')
+  expect(duration.textContent).not.toContain('耗時')
+  const title = duration.getAttribute('title')
+  expect(title).toBe(durationTitle)
+  expect(title).toContain('送出工具請求到收到結果')
+  expect(title).toContain('核准等待')
+  expect(title).toContain('同批前面呼叫')
+  expect(title).toContain('工具執行')
+  expect(title).toContain('不是單純的工具執行時間')
+
+  const withoutDuration = await render({
+    name: 'read_file',
+    args: { path: 'src/app.ts' },
+    output: 'contents',
+  })
+  expect(withoutDuration.querySelector('.neo-recorded-duration')).toBeNull()
 })
 
 it('keeps the raw argument and result blocks for tools without a recorded change', async () => {
@@ -209,7 +240,7 @@ it('renders a recorded local command as a shell transcript', async () => {
   expect(main.querySelector('details.neo-recorded-raw pre')).toBeNull()
   // The summary row still shows the command and the duration.
   expect(main.querySelector('.neo-recorded-name').textContent).toBe(toolLabel('run_local_command') + 'echo hello')
-  expect(main.querySelector('.neo-recorded-duration').textContent).toBe('耗時 13s')
+  expect(main.querySelector('.neo-recorded-duration').textContent).toBe('請求至結果 13s')
 })
 
 it('shows a failed command with its exit code and no output note', async () => {

@@ -36,7 +36,7 @@ function statusOf(job) {
  * returned. Like DSH's promoted bash jobs, they belong to the current desktop
  * host: closing the window stops them and a later process cannot address them.
  */
-export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 24 } = {}) {
+export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 24, now = Date.now } = {}) {
   const jobs = new Map()
   const reservations = new Set()
   let closing
@@ -59,13 +59,14 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
   // attach() turns that claim into a visible job without rechecking capacity;
   // release() returns the slot when the process was refused, finished, or the
   // host closed before it could be attached.
-  function reserve({ sessionId, birth, command, timeoutMs } = {}) {
+  function reserve({ sessionId, birth, command, timeoutMs, startedAt } = {}) {
     if (unavailable() || activeCount() >= maxActive) return undefined
     const reservation = Object.freeze({
       sessionId,
       birth,
       command,
       timeoutMs: timeoutMs ?? null,
+      startedAt: Number.isFinite(startedAt) ? startedAt : null,
     })
     reservations.add(reservation)
     return reservation
@@ -73,7 +74,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
   function release(reservation) {
     return reservations.delete(reservation)
   }
-  function attach(reservation, handle) {
+  function attach(reservation, handle, startedAt) {
     if (!reservations.delete(reservation)) return undefined
     if (unavailable()) return undefined
     prune()
@@ -84,7 +85,9 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       birth: reservation.birth,
       command: reservation.command,
       timeoutMs: reservation.timeoutMs,
-      startedAt: Date.now(),
+      // Keep the caller's launch time when a process was spawned before it was
+      // reserved or attached; otherwise use the reservation's stamp or the clock.
+      startedAt: Number.isFinite(startedAt) ? startedAt : (reservation.startedAt ?? now()),
       finishedAt: null,
       outcome: null,
       handle,
@@ -93,7 +96,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
     handle.done.then(
       (result) => {
         job.outcome = result
-        job.finishedAt = Date.now()
+        job.finishedAt = now()
         prune()
       },
       () => {
@@ -101,14 +104,14 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
           errorCode: 'COMMAND_EXECUTION_FAILED',
           content: JSON.stringify({ status: 'failed', stdout: '', stderr: '', truncated: false }),
         }
-        job.finishedAt = Date.now()
+        job.finishedAt = now()
         prune()
       },
     )
     return job
   }
-  function start({ sessionId, birth, command, timeoutMs, handle } = {}) {
-    const reservation = reserve({ sessionId, birth, command, timeoutMs })
+  function start({ sessionId, birth, command, timeoutMs, handle, startedAt } = {}) {
+    const reservation = reserve({ sessionId, birth, command, timeoutMs, startedAt })
     return reservation ? attach(reservation, handle) : undefined
   }
   function owned(job, owner) {
@@ -131,7 +134,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       exitCode: Number.isSafeInteger(payload.exitCode) ? payload.exitCode : null,
       timeoutMs: job.timeoutMs,
       startedAt: new Date(job.startedAt).toISOString(),
-      durationMs: (job.finishedAt ?? Date.now()) - job.startedAt,
+      durationMs: (job.finishedAt ?? now()) - job.startedAt,
       command: commandPreview(job.command),
       truncated: payload.truncated === true,
       stdout: { length: stdout.length, tail: tail(stdout, tailChars) },

@@ -237,6 +237,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
       }
       let handle
       let reservation
+      let launchedAt
       if (args.run_in_background === true) {
         if (background.closed || lifetime.aborted || ctx.signal.aborted) {
           detachAll()
@@ -258,6 +259,9 @@ export function windowApprovals({ scope, runner, lifetime }) {
         }
       }
       try {
+        // Stamp the launch immediately before runner.start can spawn the shell.
+        // A promoted job keeps this time as its start across the foreground wait.
+        launchedAt = Date.now()
         handle = await runner.start(request, controller.signal, validate)
       } catch {
         if (reservation) background.release(reservation)
@@ -284,6 +288,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
           command: request.command,
           timeoutMs,
           handle,
+          startedAt: launchedAt,
         })
       const stopDetached = async () => {
         try {
@@ -315,7 +320,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
             detachAll()
           }
         }
-        const job = background.attach(reservation, handle)
+        const job = background.attach(reservation, handle, launchedAt)
         if (!job) return stopDetached()
         return running(job)
       }

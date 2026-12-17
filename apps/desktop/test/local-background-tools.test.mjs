@@ -1,5 +1,9 @@
-import { expect, it, vi } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { windowApprovals } from '../src/window-approvals.mjs'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 function handleFixture(initial = { stdout: 'partial\n', stderr: '', exitCode: null, truncated: false }) {
   const done = Promise.withResolvers()
@@ -518,5 +522,103 @@ it('keeps the truthful timeout fallback when foreground promotion has no backgro
   expect(listed).toHaveLength(24)
   expect(listed.filter((item) => item.running)).toHaveLength(24)
   expect(listed.some((item) => item.command === 'foreground-slow')).toBe(false)
+  await f.owner.close()
+})
+
+it('keeps the original launch time when a foreground command is promoted to a background job', async () => {
+  let time = Date.UTC(2026, 0, 1, 0, 0, 0)
+  vi.spyOn(Date, 'now').mockImplementation(() => time)
+  const launchTimes = []
+  const f = setup({
+    start: ({ signal, handles }) => {
+      launchTimes.push(Date.now())
+      return liveHandle(handles, signal)
+    },
+  })
+  const args = { command: 'slow-build', timeoutMs: 25 }
+  expect(await f.decide('run_local_command', args)).toBe('allow')
+  const launchedAt = time
+  const pending = f.tools.run_local_command.execute(args, f.ctx)
+  // The runner is invoked before execute yields control back to this test.
+  expect(f.handles).toHaveLength(1)
+  expect(launchTimes).toEqual([launchedAt])
+  // The foreground wait runs for five seconds before promotion.
+  time = launchedAt + 5_000
+  const payload = JSON.parse((await pending).content)
+  expect(payload).toMatchObject({ status: 'running', timeoutMs: 25 })
+  expect(payload.jobId).toMatch(/^[0-9a-f]{32}$/)
+  expect(f.handles[0].stop).not.toHaveBeenCalled()
+
+  const promoted = JSON.parse(
+    f.tools.check_local_command.execute({ id: payload.jobId }, f.ctx).content,
+  )
+  expect(promoted).toMatchObject({
+    id: payload.jobId,
+    status: 'running',
+    running: true,
+    startedAt: new Date(launchedAt).toISOString(),
+    durationMs: 5_000,
+  })
+
+  // 1.5 seconds of background runtime after the promotion add to the wait.
+  time = launchedAt + 6_500
+  f.handles[0].finish(0)
+  await Promise.resolve()
+  const finished = JSON.parse(
+    f.tools.check_local_command.execute({ id: payload.jobId }, f.ctx).content,
+  )
+  expect(finished).toMatchObject({
+    id: payload.jobId,
+    status: 'completed',
+    running: false,
+    startedAt: new Date(launchedAt).toISOString(),
+    durationMs: 6_500,
+  })
+  await f.owner.close()
+})
+
+it('stamps an immediate background job at launch rather than at attach', async () => {
+  let time = Date.UTC(2026, 0, 1, 1, 0, 0)
+  vi.spyOn(Date, 'now').mockImplementation(() => time)
+  const launchTimes = []
+  const f = setup({
+    start: ({ signal, handles }) => {
+      launchTimes.push(Date.now())
+      // Handing back the live handle takes 40 ms after the launch call.
+      time += 40
+      return liveHandle(handles, signal)
+    },
+  })
+  const launchedAt = time
+  const started = await startBackground(f, 'long-job', 'long-job')
+  expect(JSON.parse(started.content)).toMatchObject({ status: 'running' })
+  expect(launchTimes).toEqual([launchedAt])
+  expect(time).toBe(launchedAt + 40)
+
+  let listed = JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands
+  expect(listed).toMatchObject([
+    {
+      command: 'long-job',
+      status: 'running',
+      running: true,
+      startedAt: new Date(launchedAt).toISOString(),
+      durationMs: 40,
+    },
+  ])
+
+  time = launchedAt + 1_500
+  f.handles[0].finish(0)
+  await Promise.resolve()
+  listed = JSON.parse(f.tools.check_local_command.execute({}, f.ctx).content).commands
+  expect(listed).toMatchObject([
+    {
+      command: 'long-job',
+      status: 'completed',
+      running: false,
+      exitCode: 0,
+      startedAt: new Date(launchedAt).toISOString(),
+      durationMs: 1_500,
+    },
+  ])
   await f.owner.close()
 })

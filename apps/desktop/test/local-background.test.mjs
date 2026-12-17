@@ -220,4 +220,74 @@ describe('local background commands', () => {
     await background.close()
     expect(background.start({ ...owner, command: 'late', handle: fakeHandle() })).toBeUndefined()
   })
+
+  it('keeps a launch timestamp across promotion and measures elapsed time from it', async () => {
+    const lifetime = new AbortController()
+    let time = 10_000
+    const background = createLocalBackground({ lifetime: lifetime.signal, now: () => time })
+    const handle = fakeHandle()
+    // Spawned at t=10_000; the foreground wait ended and promotion ran at t=40_000.
+    const job = background.start({
+      ...owner,
+      command: 'promoted',
+      timeoutMs: 30_000,
+      handle,
+      startedAt: 10_000,
+    })
+    expect(job.startedAt).toBe(10_000)
+    expect(background.summary(job)).toMatchObject({
+      running: true,
+      startedAt: new Date(10_000).toISOString(),
+      durationMs: 0,
+    })
+    time = 40_000
+    expect(background.summary(job)).toMatchObject({
+      running: true,
+      startedAt: new Date(10_000).toISOString(),
+      durationMs: 30_000,
+    })
+    time = 42_500
+    handle.finish(0, 'done\n')
+    await Promise.resolve()
+    expect(background.summary(job)).toMatchObject({
+      status: 'completed',
+      running: false,
+      startedAt: new Date(10_000).toISOString(),
+      durationMs: 32_500,
+    })
+    expect(background.get(owner, job.id)).toBe(job)
+    await background.close()
+  })
+
+  it('carries a reserved launch timestamp into attach and defaults to the clock', async () => {
+    const lifetime = new AbortController()
+    let time = 5_000
+    const background = createLocalBackground({ lifetime: lifetime.signal, now: () => time })
+    const reserved = background.reserve({ ...owner, command: 'reserved', startedAt: 5_000 })
+    time = 5_400
+    const attached = background.attach(reserved, fakeHandle())
+    expect(attached.startedAt).toBe(5_000)
+    expect(background.summary(attached).durationMs).toBe(400)
+
+    const plain = background.reserve({ ...owner, command: 'plain' })
+    time = 6_000
+    const defaulted = background.attach(plain, fakeHandle())
+    expect(defaulted.startedAt).toBe(6_000)
+    expect(background.summary(defaulted).durationMs).toBe(0)
+
+    const early = background.reserve({ ...owner, command: 'early' })
+    time = 7_000
+    const stamped = background.attach(early, fakeHandle(), 6_500)
+    expect(stamped.startedAt).toBe(6_500)
+    expect(background.summary(stamped).durationMs).toBe(500)
+
+    time = 8_000
+    const direct = background.start({ ...owner, command: 'direct', handle: fakeHandle() })
+    expect(direct.startedAt).toBe(8_000)
+    expect(background.summary(direct)).toMatchObject({
+      startedAt: new Date(8_000).toISOString(),
+      durationMs: 0,
+    })
+    await background.close()
+  })
 })

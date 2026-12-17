@@ -456,8 +456,13 @@ export function ToolActivity({
         </span>
         <span className="neo-recorded-status">
           {durationMs !== undefined && (
-            <span className="neo-recorded-duration">
-              {t('耗時 {duration}', { duration: durationText(durationMs) })}
+            <span
+              className="neo-recorded-duration"
+              title={t(
+                '從送出工具請求到收到結果的時間，包含核准等待、同批前面呼叫的排隊時間與工具執行；不是單純的工具執行時間。',
+              )}
+            >
+              {t('請求至結果 {duration}', { duration: durationText(durationMs) })}
             </span>
           )}
           <Mark size={13} aria-hidden="true" />
