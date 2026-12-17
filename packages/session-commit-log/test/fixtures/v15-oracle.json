@@ -1,0 +1,48 @@
+{
+  "provenance": "Frozen from legacy @i-harness/session-commit-log 0.1.0 and @i-harness/core-session in the local gateway build. Package tests never import the legacy runtime.",
+  "generation": 15,
+  "genesisPrev": "0000000000000000000000000000000000000000000000000000000000000000",
+  "sessionId": "s-1",
+  "times": [
+    "2026-01-02T03:04:05.678Z",
+    "2026-01-02T03:04:06.001Z",
+    "2026-01-02T03:04:07.999Z",
+    "2026-01-02T03:04:08.250Z"
+  ],
+  "header": {
+    "kind": "document-store",
+    "schema": 1,
+    "sessionId": "ledger",
+    "workspace": "D:\\工作區",
+    "flags": {
+      "z": true,
+      "a": null
+    }
+  },
+  "sidecars": [
+    {
+      "content": "sidecar bytes 🧾\nline2",
+      "digest": "eee236baec1eeba7e4f239b5fd76008542bffe65f7edaadf5f64fcea38525927",
+      "bytes": 24
+    },
+    {
+      "content": "other sidecar",
+      "digest": "5827e628a866133caf41430ea017391ab83b8bf59d21a5c1b470c7c17536dd6f",
+      "bytes": 13
+    }
+  ],
+  "lines": [
+    "{\"at\":\"2026-01-02T03:04:05.678Z\",\"digest\":\"f30536ed18e29f32dc59c62c7dc8cd4918923b6f9fe74de767909b82538293c7\",\"entries\":[{\"nested\":{\"a\":[1,null,0,null],\"b\":2},\"seq\":0,\"text\":\"貨運 🧾 \\\"quote\\\" \\\\ slash\\nline\",\"type\":\"user/message\"}],\"ops\":[{\"kind\":\"header\",\"value\":{\"flags\":{\"a\":null,\"z\":true},\"kind\":\"document-store\",\"schema\":1,\"sessionId\":\"ledger\",\"workspace\":\"D:\\\\工作區\"}},{\"kind\":\"meta\",\"patch\":{\"count\":0,\"title\":\"Ledger\"}}],\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"seq\":1,\"v\":15}",
+    "{\"at\":\"2026-01-02T03:04:06.001Z\",\"digest\":\"7aef2a8e460e2e6cc33ad918329d3f44ffeb513e1e543a6bce89b9bf5c31e8d3\",\"entries\":[{\"seq\":1,\"text\":\"回覆 🦊\",\"type\":\"assistant/message\"},{\"args\":{\"n\":0},\"callId\":\"c\",\"name\":\"t\",\"type\":\"tool/call\"}],\"ops\":[{\"kind\":\"meta\",\"patch\":{\"10\":10,\"2\":2,\"title\":\"Ledger 2\"}},{\"key\":\"k1\",\"kind\":\"doc\",\"side\":{\"bytes\":24,\"digest\":\"eee236baec1eeba7e4f239b5fd76008542bffe65f7edaadf5f64fcea38525927\"}},{\"id\":\"i1\",\"intent\":{\"cell\":\"c1\",\"writes\":[\"a\"]},\"kind\":\"intent\"},{\"cut\":1,\"digest\":\"19b25856e1c150ca834cffc8b59b23adbd0ec0389e58eb22b3b64768098d002b\",\"kind\":\"seed\",\"parent\":\"parent\"},{\"id\":\"b1\",\"kind\":\"batch\",\"prefixDigest\":\"4bb24efc9641afc5ded1ca77eabb6e2fcf062d2112ccd61bd8bd6acd89180bae\"}],\"prev\":\"f30536ed18e29f32dc59c62c7dc8cd4918923b6f9fe74de767909b82538293c7\",\"seq\":2,\"v\":15}",
+    "{\"at\":\"2026-01-02T03:04:07.999Z\",\"digest\":\"01cf2637de3ad1941b50d8deb5166ab156a80d857ee23415076348a43004ceea\",\"entries\":[{\"seq\":2,\"type\":\"rewound\"},{\"seq\":3,\"type\":\"tail\"}],\"ops\":[{\"kind\":\"rewind\",\"toSeq\":2},{\"id\":\"i1\",\"kind\":\"intent-done\",\"outcome\":\"failed\"},{\"key\":\"k1\",\"kind\":\"doc-clear\"},{\"key\":\"k2\",\"kind\":\"doc\",\"side\":{\"bytes\":13,\"digest\":\"5827e628a866133caf41430ea017391ab83b8bf59d21a5c1b470c7c17536dd6f\"}}],\"prev\":\"7aef2a8e460e2e6cc33ad918329d3f44ffeb513e1e543a6bce89b9bf5c31e8d3\",\"seq\":3,\"v\":15}",
+    "{\"at\":\"2026-01-02T03:04:08.250Z\",\"digest\":\"1c64ee9bfd1ce2cf8d47ae45be3dab6ca3b9fd9ff65affc1fafaa6943411ed83\",\"entries\":[{\"seq\":3,\"type\":\"deleted\"}],\"ops\":[{\"kind\":\"delete\"}],\"prev\":\"01cf2637de3ad1941b50d8deb5166ab156a80d857ee23415076348a43004ceea\",\"seq\":4,\"v\":15}"
+  ],
+  "digests": [
+    "f30536ed18e29f32dc59c62c7dc8cd4918923b6f9fe74de767909b82538293c7",
+    "7aef2a8e460e2e6cc33ad918329d3f44ffeb513e1e543a6bce89b9bf5c31e8d3",
+    "01cf2637de3ad1941b50d8deb5166ab156a80d857ee23415076348a43004ceea",
+    "1c64ee9bfd1ce2cf8d47ae45be3dab6ca3b9fd9ff65affc1fafaa6943411ed83"
+  ],
+  "fileSha256": "5d4b307dc299ba0b965c0b10c261f8283d06d88c10308a7db9fdb5663e6bed6e",
+  "byteLength": 2106
+}

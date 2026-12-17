@@ -924,6 +924,58 @@ const publicTypeExamples = new Map([
   `,
   ],
   [
+    'session-commit-log',
+    `
+    const options: api.CommitLogOptions = {
+      root: '/tmp/store',
+      sessionId: 'example',
+      now: () => new Date(0),
+      lease: { retryMs: 5, deadlineMs: 50 },
+    }
+    const first: api.CreateInput = {
+      header: { kind: 'neo-example', schema: 1 },
+      entries: [{ type: 'input/admitted', inputId: 'one', text: 'hello' }],
+      ops: [{ kind: 'meta', patch: { phase: 'ready' } }],
+    }
+    const pending: Promise<api.CommitLog> = api.createCommitLog(options, first)
+    const writer: api.CommitLog = await pending
+    const mode: api.CommitLogMode = writer.mode
+    const generation: number = api.COMMIT_LOG_GENERATION
+    const record: api.CommitRecord = await writer.append({
+      entries: [{ type: 'turn/end', inputId: 'one', answer: 'done' }],
+      ops: [{ kind: 'meta', patch: { completed: true } }],
+    })
+    const view: api.CommitView = writer.view()
+    const entry: api.CommitEntry | undefined = writer.entryAt(0)
+    const payload: api.CommitPayload = {
+      v: api.COMMIT_FORMAT_VERSION,
+      seq: 1,
+      prev: api.GENESIS_PREV,
+      at: record.at,
+      entries: [],
+      ops: [{ kind: 'header', value: { kind: 'neo-example' } }],
+    }
+    const line: string = api.encodeCommit(payload)
+    const decoded: api.CommitRecord = api.decodeCommit(line)
+    const digest: string = api.commitDigest(payload)
+    const canonical: string = api.canonicalJsonData({ b: 1, a: [undefined, -0, Infinity] })
+    const frozen: api.JsonObject = api.freezeJsonData({ a: [1, 'two'] })
+    const scan: api.CommitScan = api.scanCommitLog(new TextEncoder().encode(line + '\\n'))
+    const document: api.CommitDocument = await writer.writeSidecar(new Uint8Array([1, 2]))
+    const bytes: Uint8Array = await writer.readSidecar(document.digest)
+    const reader: api.CommitLog = await api.openCommitLog({ root: '/tmp/store', sessionId: 'example' }, 'read')
+    const entries: number = reader.entryCount()
+    const cleanup: api.CommitLogCleanupError = new api.CommitLogCleanupError([new Error('example')], { async close() {} })
+    const io: api.CommitLogIo = api.nodeIo
+    const unsafe: (id: string) => void = api.assertSafeSessionId
+    await reader.close()
+    await writer.close()
+    // @ts-expect-error Commit log writer modes are read or write.
+    const invalidMode: api.CommitLogMode = 'append'
+    void [mode, generation, view, entry, decoded.digest, digest, canonical, frozen, scan.records.length, bytes, entries, cleanup.code, io, unsafe, invalidMode]
+  `,
+  ],
+  [
     'image-validation',
     `
     const input: api.ImageInput = { mediaType: 'image/png', dataBase64: 'AA==' }

@@ -506,6 +506,107 @@ switch (name) {
     checks = { lockPath: path.basename(lockPath), conflict: true, shared: true, released: true, retirement: true }
     break
   }
+  case 'session-commit-log': {
+    const root = path.join(workspace, 'store')
+    const sessionId = 'audit-session'
+    assert.equal(api.COMMIT_LOG_GENERATION, 15)
+    assert.equal(api.COMMIT_FORMAT_VERSION, 15)
+    const createdAt = '2026-05-06T07:08:09.010Z'
+    const writer = await api.createCommitLog(
+      { root, sessionId, now: () => new Date(createdAt), lease: { retryMs: 5, deadlineMs: 60 } },
+      {
+        header: { kind: 'audit-log', schema: 1, sessionId },
+        entries: [{ type: 'note', text: 'first 🦊', values: [undefined, -0, NaN] }],
+        ops: [{ kind: 'meta', patch: { phase: 'open', b: 2, a: 1 } }],
+      },
+    )
+    let sidecarDigest
+    let thirdDigest
+    try {
+      assert.equal(writer.open, true)
+      assert.equal(writer.mode, 'write')
+      assert.equal(writer.sessionId, sessionId)
+      assert.equal(writer.header().kind, 'audit-log')
+      assert.equal(writer.entryCount(), 1)
+      assert.deepEqual(writer.entryAt(0).values, [null, 0, null])
+      assert.equal(writer.metadata().phase, 'open')
+      const sidecar = await writer.writeSidecar(Buffer.from('audit sidecar 🧾'))
+      sidecarDigest = sidecar.digest
+      const generation = `session.v${api.COMMIT_LOG_GENERATION}.jsonl`
+      const second = await writer.append({
+        entries: [{ type: 'note', text: 'second' }],
+        ops: [
+          { kind: 'doc', key: 'evidence', side: sidecar },
+          { kind: 'batch', id: 'audit-batch', prefixDigest: sidecarDigest },
+          { kind: 'meta', patch: { phase: 'updated' } },
+        ],
+      })
+      assert.equal(second.seq, 2)
+      assert.equal(second.prev, writer.records()[0].digest)
+      assert.equal(writer.lastBatchDigest(), sidecarDigest)
+      assert.equal(Buffer.from(await writer.readSidecar(sidecarDigest)).toString('utf8'), 'audit sidecar 🧾')
+      assert.equal(writer.view().documents.get('evidence').digest, sidecarDigest)
+      const stored = await fs.readFile(path.join(root, sessionId, generation), 'utf8')
+      assert.equal(
+        stored,
+        api.encodeCommit({
+          v: 15, seq: 1, prev: api.GENESIS_PREV, at: createdAt, entries: writer.records()[0].entries, ops: writer.records()[0].ops,
+        }) + '\n' + api.encodeCommit({
+          v: 15, seq: 2, prev: writer.records()[0].digest, at: second.at, entries: second.entries, ops: second.ops,
+        }) + '\n',
+      )
+      const digest = createHash('sha256')
+        .update(api.canonicalJsonData({ v: second.v, seq: second.seq, prev: second.prev, at: second.at, entries: second.entries, ops: second.ops }))
+        .digest('hex')
+      assert.equal(digest, second.digest)
+
+      const reader = await api.openCommitLog({ root, sessionId, lease: { retryMs: 5, deadlineMs: 60 } }, 'read')
+      try {
+        assert.equal(reader.mode, 'read')
+        assert.equal(reader.entryCount(), 2)
+        assert.equal(reader.metadata().phase, 'updated')
+        const readOnly = await reader.append({ entries: [] }).then(() => null, (error) => error)
+        assert(readOnly instanceof api.CommitLogReadOnlyError)
+        assert.equal(readOnly.code, 'COMMIT_LOG_READ_ONLY')
+        const third = await writer.append({ entries: [{ type: 'note', text: 'third' }] })
+        thirdDigest = third.digest
+        assert.equal(reader.entryCount(), 2)
+        await reader.refresh()
+        assert.equal(reader.entryCount(), 3)
+        assert.equal(reader.records()[2].digest, thirdDigest)
+        assert.equal(reader.lastBatchDigest(), sidecarDigest)
+      } finally {
+        await reader.close()
+      }
+      await reader.close()
+      assert.equal(reader.open, false)
+      const closed = await reader.refresh().then(() => null, (error) => error)
+      assert(closed instanceof api.CommitLogClosedError)
+      assert.equal(closed.code, 'COMMIT_LOG_CLOSED')
+    } finally {
+      await writer.close()
+    }
+    const reopened = await api.openCommitLog({ root, sessionId, lease: { retryMs: 5, deadlineMs: 60 } }, 'write')
+    try {
+      assert.equal(reopened.mode, 'write')
+      assert.equal(reopened.entryCount(), 3)
+      assert.equal(reopened.records()[2].digest, thirdDigest)
+      assert.equal(reopened.metadata().phase, 'updated')
+      assert.equal(reopened.lastBatchDigest(), sidecarDigest)
+      assert.equal(Buffer.from(await reopened.readSidecar(sidecarDigest)).toString('utf8'), 'audit sidecar 🧾')
+      const fourth = await reopened.append({ entries: [{ type: 'note', text: 'fourth' }], ops: [{ kind: 'doc-clear', key: 'evidence' }] })
+      assert.equal(fourth.seq, 4)
+      assert.equal(reopened.entryAt(3).text, 'fourth')
+      assert.equal(reopened.view().documents.size, 0)
+    } finally {
+      await reopened.close()
+    }
+    const missing = await api.openCommitLog({ root, sessionId: 'absent' }, 'read').then(() => null, (error) => error)
+    assert(missing instanceof api.CommitLogNotFoundError)
+    assert.equal(missing.code, 'COMMIT_LOG_NOT_FOUND')
+    checks = { generation: api.COMMIT_LOG_GENERATION, entries: 4, sidecar: sidecarDigest, canonical: true, closed: true }
+    break
+  }
   case 'image-validation': {
     const validInput = { mediaType: 'image/png', dataBase64: pngBase64 }
     const info = await api.validateImage(validInput, { signal })
