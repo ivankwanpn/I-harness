@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { NativeError } from '@ih-neo/computer-use'
 import {
   COMPUTER_USE_CONTROL_TOOLS,
   ComputerUseHostError,
@@ -12,7 +13,9 @@ import {
   createFakeNative,
   createGate,
   createPresenter,
+  deferred,
   prepareWindow,
+  waitFor,
 } from './helpers.mjs'
 
 function makeHost(overrides = {}) {
@@ -514,6 +517,17 @@ describe('controlled host tool package', () => {
       context,
     )
     expect(refusedRoute.errorCode).toBe('INVALID_ARGUMENT')
+    for (const pointerArgs of [
+      { action: 'click', appHandle: 'app_x', windowId: 'win_x', target: { elementId: 'el-1' } },
+      { action: 'mouseMove', appHandle: 'app_x', windowId: 'win_x', target: { elementId: 'el-1' } },
+      { action: 'scroll', appHandle: 'app_x', windowId: 'win_x', target: { elementId: 'el-1' }, delta: { x: 0, y: -120 } },
+      { action: 'drag', appHandle: 'app_x', windowId: 'win_x', from: { elementId: 'el-1' }, to: { x: 2, y: 2 } },
+      { action: 'drag', appHandle: 'app_x', windowId: 'win_x', from: { x: 1, y: 1 }, to: { elementId: 'el-1' } },
+    ]) {
+      const pointerOutput = await service.execute('cua_control', pointerArgs, context)
+      expect(pointerOutput.errorCode, pointerArgs.action).toBe('INVALID_ARGUMENT')
+      expect(pointerOutput.outcomeUnknown, pointerArgs.action).toBeUndefined()
+    }
     expect(fake.state.calls).toHaveLength(0)
 
     const app = parse(await service.execute('cua_observe', { action: 'getApp', selector: 'Demo' }, context))
@@ -522,12 +536,16 @@ describe('controlled host tool package', () => {
     await service.execute('cua_observe', { action: 'getAccessibilityTree', appHandle: app.appHandle, windowId }, context)
     const clicked = await service.execute(
       'cua_control',
-      { action: 'click', appHandle: app.appHandle, windowId, target: { elementId: 'el-1' } },
+      { action: 'click', appHandle: app.appHandle, windowId, target: { x: 500, y: 500, relative: true } },
       context,
     )
     expect(clicked.errorCode).toBeUndefined()
     expect(parse(clicked)).toEqual({ status: 'dispatched', action: 'click', result: { dispatched: true } })
-    expect(fake.calls('dispatch')[0].args[2]).toMatchObject({ method: 'click', useSystemInput: true })
+    expect(fake.calls('dispatch')[0].args[2]).toMatchObject({
+      method: 'click',
+      target: { x: 500, y: 250 },
+      useSystemInput: true,
+    })
     expect(presenterKit.systemRequests).toHaveLength(1)
 
     fake.state.hooks.dispatch = {
@@ -548,5 +566,198 @@ describe('controlled host tool package', () => {
     const disposed = await service.execute('cua_observe', { action: 'listApps' }, context)
     expect(disposed.errorCode).toBe('CUA_PACKAGE_DISPOSED')
     await host.dispose()
+  })
+})
+
+describe('host dispose safety errors', () => {
+  it('preserves only exact INPUT_RELEASE_FAILED as a fixed host-owned warning without raw cause', async () => {
+    for (const makeError of [
+      () => new NativeError('INPUT_RELEASE_FAILED', 'RAW-RELEASE-SECRET'),
+      () => Object.assign(new Error('RAW-RELEASE-SECRET'), { code: 'INPUT_RELEASE_FAILED' }),
+    ]) {
+      const fake = createFakeNative()
+      fake.state.hooks.dispose = {
+        impl: () => {
+          throw makeError()
+        },
+      }
+      const host = createComputerUseHost({ native: fake.native })
+      const first = host.dispose()
+      const second = host.dispose()
+      for (const promise of [first, second]) {
+        const error = await promise.then(
+          () => null,
+          (reason) => reason,
+        )
+        expect(error).toBeInstanceOf(ComputerUseHostError)
+        expect(error.code).toBe('INPUT_RELEASE_FAILED')
+        expect(error.message).toBe(HOST_ERROR_MESSAGES.INPUT_RELEASE_FAILED)
+        expect(error.message).toContain('keys or mouse buttons may remain pressed')
+        expect(error.message).not.toContain('RAW-RELEASE-SECRET')
+        expect(error.cause).toBeUndefined()
+        expect(error.outcomeUnknown).toBe(false)
+      }
+      expect(fake.state.disposeCalls).toBe(1)
+    }
+  })
+
+  it('keeps arbitrary, near-match and hostile dispose errors generic without leaking secrets', async () => {
+    for (const thrown of [
+      new Error('RAW-DISPOSE-SECRET'),
+      'raw-string-secret',
+      Object.assign(new Error('RAW-NEAR-MATCH'), { code: 'input_release_failed' }),
+      Object.assign(new Error('RAW-NEAR-MATCH'), { code: 'INPUT_RELEASE_FAILED_EXTRA' }),
+      {
+        get code() {
+          throw new Error('RAW-GETTER-SECRET')
+        },
+      },
+    ]) {
+      const fake = createFakeNative()
+      fake.state.hooks.dispose = {
+        impl: () => {
+          throw thrown
+        },
+      }
+      const host = createComputerUseHost({ native: fake.native })
+      const error = await host.dispose().then(
+        () => null,
+        (reason) => reason,
+      )
+      expect(error).toBeInstanceOf(ComputerUseHostError)
+      expect(error.code).toBe('CUA_DISPOSE_FAILED')
+      expect(error.message).toBe(HOST_ERROR_MESSAGES.CUA_DISPOSE_FAILED)
+      expect(error.message).not.toContain('SECRET')
+      expect(error.cause).toBeUndefined()
+      expect(error.outcomeUnknown).toBe(false)
+      expect(fake.state.disposeCalls).toBe(1)
+    }
+  })
+})
+
+describe('hard stop while an action awaits system approval or the quiet gate', () => {
+  async function pendingApproval(mode) {
+    const answer = deferred()
+    let requested
+    const requestedPromise = new Promise((resolve) => {
+      requested = resolve
+    })
+    const fake = createFakeNative()
+    const gateKit = createGate()
+    const host = createComputerUseHost({
+      native: fake.native,
+      presenter: {
+        requestApplicationAccess: async () => ({ decision: 'allow', remember: false }),
+        requestSystemInput: () => {
+          requested()
+          return answer.promise
+        },
+      },
+      inputGate: gateKit.gate,
+      allowSystemInput: true,
+    })
+    const { session, appHandle, windowId } = await prepareWindow(host, { sessionId: 's', conversationId: 'c' })
+    await session.getAccessibilityTree({ appHandle, windowId })
+    const action = session.invoke('el-1')
+    await requestedPromise
+    let stopping
+    let expected
+    if (mode === 'close') {
+      stopping = session.close()
+      expected = 'CUA_SESSION_CLOSED'
+    } else if (mode === 'dispose') {
+      stopping = host.dispose()
+      expected = 'CUA_HOST_DISPOSED'
+    } else {
+      host.revokeSystemInput()
+      stopping = Promise.resolve()
+      expected = 'SYSTEM_INPUT_DENIED'
+    }
+    answer.resolve('granted')
+    const error = await action.then(
+      () => null,
+      (reason) => reason,
+    )
+    expect(error).toBeInstanceOf(ComputerUseHostError)
+    expect(error.code, mode).toBe(expected)
+    expect(error.outcomeUnknown, mode).toBe(false)
+    await expect(stopping, mode).resolves.toBeUndefined()
+    expect(gateKit.requests, mode).toHaveLength(0)
+    expect(fake.calls('dispatch'), mode).toHaveLength(0)
+    if (mode === 'dispose') expect(fake.state.disposeCalls).toBe(1)
+    else await host.dispose()
+  }
+
+  it.each(['close', 'dispose', 'revoke'])('stops a pending system approval on %s before gate or native dispatch', async (mode) => {
+    await pendingApproval(mode)
+  })
+
+  async function pendingGate(mode, actionKind) {
+    const gateResult = deferred()
+    let entered
+    const enteredPromise = new Promise((resolve) => {
+      entered = resolve
+    })
+    const inputGate = {
+      beforeInput: () => {
+        entered()
+        return gateResult.promise
+      },
+    }
+    const fake = createFakeNative()
+    const host = createComputerUseHost({
+      native: fake.native,
+      presenter: {
+        requestApplicationAccess: async () => ({ decision: 'allow', remember: false }),
+        requestSystemInput: async () => 'granted',
+      },
+      inputGate,
+      allowSystemInput: true,
+    })
+    const { session, appHandle, windowId } = await prepareWindow(host, { sessionId: 's', conversationId: 'c' })
+    await session.getAccessibilityTree({ appHandle, windowId })
+    let action
+    if (actionKind === 'click') {
+      action = session.click({ appHandle, windowId, target: { elementId: 'el-1' }, useSystemInput: true })
+    } else if (actionKind === 'invoke') {
+      action = session.invoke('el-1')
+    } else {
+      action = session.show(appHandle, windowId)
+    }
+    await enteredPromise
+    let stopping
+    let expected
+    if (mode === 'close') {
+      stopping = session.close()
+      expected = 'CUA_SESSION_CLOSED'
+    } else if (mode === 'dispose') {
+      stopping = host.dispose()
+      expected = 'CUA_HOST_DISPOSED'
+    } else {
+      host.revokeSystemInput()
+      stopping = Promise.resolve()
+      expected = 'SYSTEM_INPUT_DENIED'
+    }
+    gateResult.resolve('proceed')
+    const error = await action.then(
+      () => null,
+      (reason) => reason,
+    )
+    expect(error).toBeInstanceOf(ComputerUseHostError)
+    expect(error.code, mode + ':' + actionKind).toBe(expected)
+    expect(error.outcomeUnknown, mode + ':' + actionKind).toBe(false)
+    await expect(stopping, mode + ':' + actionKind).resolves.toBeUndefined()
+    expect(fake.calls('dispatch'), mode + ':' + actionKind).toHaveLength(0)
+    expect(fake.calls('show'), mode + ':' + actionKind).toHaveLength(0)
+    if (mode === 'dispose') expect(fake.state.disposeCalls).toBe(1)
+    else await host.dispose()
+  }
+
+  it('stops click, invoke and lifecycle actions that were waiting in the gate on close, dispose or revoke', async () => {
+    for (const mode of ['close', 'dispose', 'revoke']) {
+      for (const actionKind of ['click', 'invoke', 'show']) {
+        await pendingGate(mode, actionKind)
+      }
+    }
   })
 })

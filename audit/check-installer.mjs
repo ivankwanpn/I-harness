@@ -247,6 +247,12 @@ function verifyPortable(base) {
   const pkg = 'resources/app/package.json'
   for (const file of [desktop, node, cli, pkg]) assert(files.get(file)?.bytes, 'Missing runtime: ' + file)
   assert.equal(JSON.parse(readFileSync(path.join(base, pkg), 'utf8')).version, receipt.version)
+  if (receipt.version.split('-')[0] !== '0.2.0') {
+    const worker = 'resources/app/src/worker.ps1'
+    assert(files.get(worker)?.bytes, 'Missing bundled computer-use worker: ' + worker)
+    const source = fingerprint(path.join(repo, 'packages/computer-use-windows/src/worker.ps1'))
+    assert.equal(files.get(worker).sha256, source.sha256, 'Bundled computer-use worker differs from source')
+  }
   for (const name of files.keys())
     assert(path.join(dir, name).length < 260, 'Choose a shorter QA directory for ' + name)
   // NSIS Layout includes the receipt. Payload is the digest of its file list only.

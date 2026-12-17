@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import {
-  ALWAYS_SYSTEM_INPUT_METHODS,
   ConsentStore,
   KEYBOARD_METHODS,
   createCua,
@@ -167,6 +166,24 @@ function isConsentStore(value: unknown): value is ConsentStore {
 
 function providerFailure(): never {
   throw new ComputerUseHostError('CUA_PROVIDER_ERROR')
+}
+
+/**
+ * Preserve only the provider's exact, sanitized "held input could not be
+ * released" code across disposal; every other dispose failure stays generic.
+ * The raw error message and cause are never copied.
+ */
+function disposeErrorFor(error: unknown): ComputerUseHostError {
+  if (typeof error === 'object' && error !== null) {
+    try {
+      if ((error as { code?: unknown }).code === 'INPUT_RELEASE_FAILED') {
+        return new ComputerUseHostError('INPUT_RELEASE_FAILED')
+      }
+    } catch {
+      // Fall through to the generic sanitized dispose failure.
+    }
+  }
+  return new ComputerUseHostError('CUA_DISPOSE_FAILED')
 }
 
 function normalizeCapabilities(value: unknown): CuaCapabilities {
@@ -705,6 +722,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
     let sessionClosed = false
     let closePromise: Promise<void> | undefined
     let systemInputAnswer: SystemInputAnswer | undefined
+    let revocationEpoch = 0
     const queue: QueueJob[] = []
     let active: QueueJob | undefined
     let scheduled = false
@@ -729,6 +747,10 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
      * malformed result is conservatively reported as an unknown outcome.
      */
     async function mutationProvider<T>(call: () => Promise<unknown>, normalize: (value: unknown) => T): Promise<T> {
+      // Lifecycle mutations require session system-input approval and must not
+      // start if the host/session closed or consent was revoked while waiting
+      // for approval or the quiet-input gate above this call.
+      assertCanDispatch(true)
       let raw: unknown
       try {
         raw = await call()
@@ -744,6 +766,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
 
     async function requestSystemApproval(): Promise<SystemInputAnswer> {
       if (systemInputAnswer !== undefined) return systemInputAnswer
+      const epoch = revocationEpoch
       let normalized: SystemInputAnswer = 'denied'
       if (systemPresenter !== undefined && presenterObject !== undefined) {
         let raw: unknown
@@ -754,8 +777,26 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
         }
         if (raw === 'granted' || raw === 'denied' || raw === 'dismissed') normalized = raw
       }
+      // The operator may answer after close/dispose/revoke began. Never cache or
+      // act on an approval that outlived the session or its revocation.
+      if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
+      if (sessionClosed) throw new ComputerUseHostError('CUA_SESSION_CLOSED')
+      if (epoch !== revocationEpoch) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
       systemInputAnswer = normalized
       return normalized
+    }
+
+    /**
+     * Recheck the live host/session state immediately before entering any raw
+     * native mutation, after every awaited approval, gate or sampler. Revoked
+     * system-input consent fails closed without dispatch.
+     */
+    function assertCanDispatch(requiresSystemApproval: boolean): void {
+      if (hostState !== 'open') throw new ComputerUseHostError('CUA_HOST_DISPOSED')
+      if (sessionClosed) throw new ComputerUseHostError('CUA_SESSION_CLOSED')
+      if (requiresSystemApproval && systemInputAnswer !== 'granted') {
+        throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
+      }
     }
 
     const wrappedNative: NativeCuaPort = {
@@ -795,14 +836,16 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       screenshot: (appHandle, windowId) =>
         readProvider(() => rawNative.screenshot(appHandle, windowId), normalizeScreenshot),
       async dispatch(appHandle: string, windowId: string, call: NativeCall): Promise<ActionResult> {
-        if (
-          ALWAYS_SYSTEM_INPUT_METHODS.includes(call.method) ||
-          UIA_MUTATION_METHODS.includes(call.method)
-        ) {
+        const requiresSystemApproval =
+          isSystemInputMethod(
+            call.method,
+            'useSystemInput' in call ? call.useSystemInput : undefined,
+          ) || UIA_MUTATION_METHODS.includes(call.method)
+        if (requiresSystemApproval) {
           if (allowSystemInput !== true) throw new ComputerUseHostError('SYSTEM_INPUT_DISABLED')
           if (scopedConsent.delegated === true) throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
-          if (systemInputAnswer !== 'granted') throw new ComputerUseHostError('SYSTEM_INPUT_DENIED')
         }
+        assertCanDispatch(requiresSystemApproval)
         let rawResult: unknown
         try {
           rawResult = await rawNative.dispatch(appHandle, windowId, call)
@@ -1395,6 +1438,7 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       close,
       revokeSystemInput: () => {
         systemInputAnswer = undefined
+        revocationEpoch += 1
       },
     }
   }
@@ -1448,8 +1492,8 @@ export function createComputerUseHost(options?: ComputerUseHostOptions): Compute
       if (nativeDispose !== undefined) {
         try {
           await nativeDispose.call(native)
-        } catch {
-          throw new ComputerUseHostError('CUA_DISPOSE_FAILED')
+        } catch (error) {
+          throw disposeErrorFor(error)
         }
       }
     })().catch((error: unknown) => {

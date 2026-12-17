@@ -4,17 +4,21 @@ import { mkdtemp, mkdir, readFile, readdir, writeFile, access, cp, realpath } fr
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
+import { createRequire, isBuiltin } from 'node:module'
 import { promisify } from 'node:util'
+import { buildDesktop } from '../scripts/build.mjs'
 import {
+  buildPortableWorkers,
   includeModuleFile,
   makePortable,
   nodeLicense,
   portableCliEntry,
   portableManifest,
+  stageWindowsNativeWorker,
   stageNodeModule,
   verifyStagedLock,
   workerExternalModules,
+  windowsNativeWorkerSource,
 } from '../scripts/portable.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -56,6 +60,179 @@ it('keeps the Neo worker externals staged and generates a plain CLI launcher wit
     code: 'ENOENT',
   })
 })
+
+it('stages the Windows native computer-use worker beside every referencing chunk and fails closed without one', async () => {
+  const root = await mkdtemp(path.join(evidenceRoot, 'neo-portable-worker-'))
+  const emitted = path.join(root, 'emitted')
+  await mkdir(path.join(emitted, 'nested'), { recursive: true })
+  await writeFile(path.join(emitted, 'worker.mjs'), 'export {}\n')
+  await writeFile(
+    path.join(emitted, 'shared-FLAT0001.mjs'),
+    'export const worker = fileURLToPath(new URL("./worker.ps1", import.meta.url))\n',
+  )
+  await writeFile(
+    path.join(emitted, 'nested', 'shared-NEST0001.mjs'),
+    "export const worker = new URL( './worker.ps1' , import.meta.url )\n",
+  )
+  const staged = await stageWindowsNativeWorker(emitted)
+  expect(staged.map((file) => path.relative(emitted, file).split(path.sep).join('/'))).toEqual([
+    'nested/worker.ps1',
+    'worker.ps1',
+  ])
+  const canonical = await readFile(path.join(repoRoot, windowsNativeWorkerSource))
+  expect(await readFile(path.join(emitted, 'worker.ps1'))).toEqual(canonical)
+  expect(await readFile(path.join(emitted, 'nested', 'worker.ps1'))).toEqual(canonical)
+
+  const absent = path.join(root, 'absent')
+  await mkdir(absent, { recursive: true })
+  await writeFile(path.join(absent, 'worker.mjs'), 'const note = "./worker.ps1"\nexport {}\n')
+  await expect(stageWindowsNativeWorker(absent)).rejects.toThrow('did not reference its worker.ps1')
+  await expect(access(path.join(absent, 'worker.ps1'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it(
+  'bundles production computer-use chunks with worker.ps1 staged and only node builtins or staged externals',
+  async () => {
+    const root = await mkdtemp(path.join(evidenceRoot, 'neo-portable-cua-bundle-'))
+    const src = path.join(root, 'resources', 'app', 'src')
+    await mkdir(src, { recursive: true })
+    const result = await buildPortableWorkers(src)
+    const canonical = await readFile(path.join(repoRoot, windowsNativeWorkerSource))
+    expect(result.windowsWorkerAssets).toEqual([path.join(src, 'worker.ps1')])
+    expect(await readFile(path.join(src, 'worker.ps1'))).toEqual(canonical)
+
+    const outputs = new Map(
+      Object.entries(result.metafile.outputs).map(([name, info]) => [
+        path.posix.basename(name.replaceAll('\\', '/')),
+        info,
+      ]),
+    )
+    const entryPoints = new Map(
+      Object.entries(result.metafile.outputs).map(([name, info]) => [info.entryPoint, path.posix.basename(name.replaceAll('\\', '/'))]),
+    )
+    expect(entryPoints.get('apps/desktop/src/worker.mjs')).toBe('worker.mjs')
+    expect(entryPoints.get('apps/cli/src/cli.mjs')).toBe('cli-engine.mjs')
+    const reachable = (start) => {
+      const seen = new Set()
+      const visit = (name) => {
+        if (seen.has(name)) return
+        seen.add(name)
+        const info = outputs.get(name)
+        if (!info) return
+        for (const imported of info.imports)
+          if (!imported.external) visit(path.posix.basename(imported.path.replaceAll('\\', '/')))
+      }
+      visit(start)
+      return seen
+    }
+    const emittedText = new Map()
+    for (const name of outputs.keys())
+      if (name.endsWith('.mjs')) emittedText.set(name, await readFile(path.join(src, name), 'utf8'))
+    const referencing = [...emittedText]
+      .filter(([, text]) => text.includes('new URL("./worker.ps1", import.meta.url)'))
+      .map(([name]) => name)
+    expect(referencing.length).toBeGreaterThan(0)
+    for (const workerChunk of referencing) {
+      expect(workerChunk).toMatch(/^shared-[A-Z0-9]+\.mjs$/)
+      expect(emittedText.get(workerChunk)).toContain('fileURLToPath(new URL("./worker.ps1", import.meta.url))')
+    }
+    const workerReaches = (name) => referencing.some((chunk) => reachable(name).has(chunk))
+    expect(workerReaches('worker.mjs')).toBe(true)
+    expect(workerReaches('cli-engine.mjs')).toBe(true)
+
+    const inputs = new Set(Object.keys(result.metafile.inputs).map((name) => name.replaceAll('\\', '/')))
+    for (const input of [
+      'packages/computer-use/src/facade.ts',
+      'packages/computer-use-host/src/host.ts',
+      'packages/computer-use-host/src/input-gate.ts',
+      'packages/computer-use-runtime/src/runtime.ts',
+      'packages/computer-use-runtime/src/screenshots.ts',
+      'packages/computer-use-windows/src/port.ts',
+      'packages/computer-use-windows/src/worker-client.ts',
+      'apps/desktop/src/computer-use.mjs',
+      'apps/cli/src/ask/computer-use.mjs',
+    ])
+      expect(inputs.has(input), input).toBe(true)
+
+    const worker = emittedText.get('worker.mjs')
+    const cli = emittedText.get('cli-engine.mjs')
+    const chunks = [...emittedText.values()].join('\n')
+    for (const marker of [
+      'createControlledComputerUseRuntime',
+      'createDesktopControlledComputerUseRuntime',
+      'CUA_SCREENSHOT_PUBLISH_UNAVAILABLE',
+      'bindImagePublisher',
+      'getScreenshot',
+      'createWindowsNativeCuaPort',
+      'INPUT_RELEASE_FAILED',
+      'powershell.exe',
+      '-NoLogo',
+      'getInputActivity',
+      'createControlledComputerUseToolPackage',
+      'createComputerUseInputGate',
+      'USER_ACTIVE',
+      'INPUT_GAP_TIMEOUT',
+      'cua_control',
+      'cua_observe',
+      'computer-use-control',
+      'allowSystemInput',
+    ])
+      expect(chunks, marker).toContain(marker)
+    for (const marker of [
+      'createDesktopComputerUseControl',
+      'computer-use/pending',
+      'computer-use/answer',
+      'grants-control.json',
+      'publishToolImages',
+    ])
+      expect(worker, marker).toContain(marker)
+    for (const marker of [
+      '--computer-use',
+      'COMPUTER_USE_TTY_REQUIRED',
+      'prepareAskComputerUse',
+      'formatControlApplicationAccessPrompt',
+      'formatSystemInputAccessPrompt',
+      'formatToolApprovalPrompt',
+    ])
+      expect(cli, marker).toContain(marker)
+
+    const allowedExternal = (name) =>
+      isBuiltin(name) ||
+      workerExternalModules.some((external) => name === external || name.startsWith(external + '/'))
+    const unexpected = new Set()
+    for (const info of Object.values(result.metafile.outputs))
+      for (const imported of info.imports)
+        if (imported.external && !allowedExternal(imported.path)) unexpected.add(imported.path)
+    expect([...unexpected].sort()).toEqual([])
+  },
+  120000,
+)
+
+it(
+  'retains Desktop computer-use consent and controlled tool-approval UI in the built renderer',
+  async () => {
+    const renderer = await buildDesktop()
+    const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    expect(renderer.source.version).toBe(version)
+    const rendererText = await readFile(path.join(renderer.out, 'workbench.js'), 'utf8')
+    for (const marker of [
+      'function ComputerUseConsent',
+      'neo-computer-consent-backdrop',
+      'computer-use/pending',
+      'computer-use/answer',
+      'allow-always',
+      'deny-always',
+      'system-input',
+      'onceOnly',
+      'truncateControlValue',
+      'boundedControlTree',
+      'cua_control',
+      'neo-computer-use-note',
+    ])
+      expect(rendererText, marker).toContain(marker)
+  },
+  120000,
+)
 
 it('records a Neo portable receipt with no runtime entries, dependencies or gateway bytes', () => {
   const files = [

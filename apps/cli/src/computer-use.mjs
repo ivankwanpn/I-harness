@@ -8,7 +8,7 @@ import {
 } from '@ih-neo/local-session'
 
 export const computerUseHelp = `ih-neo computer-use status [--json]
-Reports the experimental computer-use policy core and injectable host boundary. No native provider, tool package, REPL, UI or automation is enabled.`
+Reports this default-off status probe only. This command starts no native provider or tools. Opt-in modes: ih-neo ask --computer-use read|control on an interactive TTY, or Desktop Settings → workspace tools (read-only observation/screenshots; separate controlled operations requiring per-call approval).`
 
 export async function runComputerUse(args) {
   if (args.includes('--help')) return console.log(computerUseHelp)
@@ -42,6 +42,15 @@ export async function runComputerUse(args) {
     package: '@ih-neo/computer-use',
     foundation: 'policy-core',
     experimental: true,
+    statusProbeOnly: true,
+    productionModes: {
+      read: { cli: 'ih-neo ask --computer-use read', desktopExtension: 'computer-use', requiresTtyForCli: true },
+      control: {
+        cli: 'ih-neo ask --computer-use control',
+        desktopExtension: 'computer-use-control',
+        requiresTtyForCli: true,
+      },
+    },
     hostAvailable: typeof host.openSession === 'function' && typeof host.dispose === 'function',
     providerAvailable: host.providerAvailable,
     presenterAvailable: host.presenterAvailable,
@@ -60,10 +69,11 @@ export async function runComputerUse(args) {
   } else {
     console.log(
       [
-        'computer-use: experimental policy core (foundation only)',
+        'computer-use: status probe only (this command starts no provider or tools)',
         'host boundary: available · provider: none · presenter: none · tool package offered: no',
         'native provider: ' + (report.nativeProvider ? registeredProvider : 'none'),
-        'tools: disabled · REPL: disabled · UI: disabled · automation: unavailable',
+        'this probe: no tools · opt-in CLI: ih-neo ask --computer-use read|control (TTY)',
+        'Desktop opt-in: Settings → workspace tools → read-only observation/screenshots; separate controlled operations require per-call approval',
         'input gap defaults: quiet ' + inputGap.quietForMs + ' ms · max wait ' + inputGap.maxWaitMs + ' ms · events ' + inputGap.events,
       ].join('\n'),
     )

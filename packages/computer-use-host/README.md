@@ -80,7 +80,7 @@ const host = createComputerUseHost({
 
 同一個 session 的所有 facade 操作（包含 `getApp` 的 resolve／同意提示／selectApp、觀察、截圖與動作）都在單一 FIFO 佇列中完整執行，因此並行 observe／click 不會交錯快照或幾何狀態，首次系統輸入同意也只會問一次。不同 session 的讀取／觀察（`getCapabilities`、`listApps`、`findApps`、`getApp`、`listWindows`、AX、截圖）仍各自在自己的 session 佇列執行，不等待其他 session。
 
-所有輸入動作（`click`、`typeText`、`pressKey`、`scroll`）在 session 佇列開始後，必須再取得 host-wide FIFO 的 desktop action turn；持有期間涵蓋完整動作（token 驗證、即時鎖定查詢、系統輸入同意提示、核心政策與 input gate、`native.dispatch`），直到原生 dispatch settle 或動作拒絕才釋放。因此不同 session 的輸入動作不會同時或交錯進入原生發送，核准提示與 gate 也不會重疊。跨 session 讀取不經過 desktop turn；等待 turn 的動作被 AbortSignal 中止時回 `CUA_CANCELLED`（尚未進入原生）。`close()`／`dispose()` 不會死鎖：它們等待 active 動作；若等待中的動作之後才取得 turn，preflight 會看到 session／host 已關閉而以 `CUA_SESSION_CLOSED`／`CUA_HOST_DISPOSED` 拒絕，不會呼叫 native。
+所有輸入動作（`click`、`typeText`、`pressKey`、`scroll`）在 session 佇列開始後，必須再取得 host-wide FIFO 的 desktop action turn；持有期間涵蓋完整動作（token 驗證、即時鎖定查詢、系統輸入同意提示、核心政策與 input gate、`native.dispatch`），直到原生 dispatch settle 或動作拒絕才釋放。因此不同 session 的輸入動作不會同時或交錯進入原生發送，核准提示與 gate 也不會重疊。跨 session 讀取不經過 desktop turn；等待 turn 的動作被 AbortSignal 中止時回 `CUA_CANCELLED`（尚未進入原生）。`close()`／`dispose()` 不會死鎖：它們等待 active 動作；若等待中的動作之後才取得 turn，preflight 會看到 session／host 已關閉而以 `CUA_SESSION_CLOSED`／`CUA_HOST_DISPOSED` 拒絕，不會呼叫 native。若 active 動作正在等待系統輸入核准或 quiet gate，`close()`／`dispose()`／`revokeSystemInput()` 也是硬停止：核准或 gate 解決後、進入任何原生變更方法前會重新檢查 host/session 狀態與系統核准快取，分別以 `CUA_HOST_DISPOSED`／`CUA_SESSION_CLOSED`／`SYSTEM_INPUT_DENIED` 拒絕，零 native 派送，close／dispose 隨後正常完成。
 
 ### 錯誤分類
 
@@ -97,7 +97,7 @@ const host = createComputerUseHost({
 ### 關閉與 dispose
 
 - `session.close()`／`host.closeSession(id)`：立即拒絕新工作（`CUA_SESSION_CLOSED`），丟棄未開始的佇列工作（`CUA_CANCELLED`），等待 active 工作完成，清除 token，移除非 delegated 的 session grants。並行／重複呼叫 idempotent。
-- `host.dispose()`：立即拒絕新 open／呼叫（`CUA_HOST_DISPOSED`），關閉並 drain 所有 session（等待 active，丟棄佇列），然後呼叫注入的 `native.dispose()` **恰好一次**。並行／重複呼叫回傳同一 promise；native dispose 拋錯時以固定的 `CUA_DISPOSE_FAILED` 拒絕，不再重試或洩漏原因。工具的 unmount 只關閉自己開啟的 session，**不會**呼叫 `host.dispose()` 或 native dispose。
+- `host.dispose()`：立即拒絕新 open／呼叫（`CUA_HOST_DISPOSED`），關閉並 drain 所有 session（等待 active，丟棄佇列），然後呼叫注入的 `native.dispose()` **恰好一次**。並行／重複呼叫回傳同一 promise；native dispose 拋錯時不再重試或洩漏原因。唯一保留的 exact provider code 是 `INPUT_RELEASE_FAILED`（native 回報關閉時無法確認釋放按住的輸入）：host 以自己的固定訊息 `HOST_ERROR_MESSAGES.INPUT_RELEASE_FAILED` 拒絕，明載無法確認原生輸入已釋放、按鍵或滑鼠按鈕可能仍按住，不複製原始訊息或 `cause`，`outcomeUnknown:false`。其他任何 dispose 錯誤（包含近似但不同的 code、拋錯字串或惡意 getter）仍一律為固定訊息 `CUA_DISPOSE_FAILED`。工具的 unmount 只關閉自己開啟的 session，**不會**呼叫 `host.dispose()` 或 native dispose。
 
 ## SessionTool 套件（五個工具）
 
@@ -157,7 +157,7 @@ UIA 與生命週期方法**只在 host `allowSystemInput === true` 時**可能�
 | `cua_observe` | `read` | 未設定 | `true` | 無 |
 | `cua_control` | `execute` | `true` | `true` | 無 |
 
-`cua_control` 每次只執行一個 action，封閉集合 `CONTROL_ACTIONS`：`activate`、`show`、`click`、`drag`、`mouseMove`、`scroll`、`typeText`、`pressKey`、`invoke`、`performAction`、`setValue`、`selectText`。不提供 `launch`、`toggleMouse`、`sendKeyEvent`、`paste`。參數是扁平物件，**不接受 `useSystemInput` 鍵（true 或 false 都拒絕）**；`click`／`drag`／`mouseMove`／`pressKey` 由驗證器內部固定建構 `useSystemInput: true`。`performAction` 的 UIA 動作字串放在 `actionName`（因為最外層 `action` 是控制動作），可帶選填 `actionArguments` JSON 物件；`selectText` 的 `mode` 只能是 `select`／`before`／`after`。驗證會拒絕未知鍵、缺少必填、錯誤型別、非有限座標、超出 `0..65535` 的絕對座標、relative 非 0..999 整數、`holdMs` 超過 5000、wheel delta 超出 ±12000 或為零、過長文字／key／elementId／actionName 等。
+`cua_control` 每次只執行一個 action，封閉集合 `CONTROL_ACTIONS`：`activate`、`show`、`click`、`drag`、`mouseMove`、`scroll`、`typeText`、`pressKey`、`invoke`、`performAction`、`setValue`、`selectText`。不提供 `launch`、`toggleMouse`、`sendKeyEvent`、`paste`。參數是扁平物件，**不接受 `useSystemInput` 鍵（true 或 false 都拒絕）**；`click`／`drag`／`mouseMove`／`pressKey` 由驗證器內部固定建構 `useSystemInput: true`。**指標動作的 target／from／to 只接受視窗本地座標物件 `{x,y}`（可加 `relative:true` 的 0..999 整數）；不接受 `{elementId}`，也不接受同時帶 `elementId` 與座標**：Windows 原生系統輸入不支援元素目標，`cua_control` 會在開 session／提示／native 前以 `INVALID_ARGUMENT` 拒絕。只有 UIA 動作 `invoke`／`performAction`／`setValue`／`selectText` 使用 `elementId`。`performAction` 的 UIA 動作字串放在 `actionName`（因為最外層 `action` 是控制動作），可帶選填 `actionArguments` JSON 物件；`selectText` 的 `mode` 只能是 `select`／`before`／`after`。驗證會拒絕未知鍵、缺少必填、錯誤型別、非有限座標、超出 `0..65535` 的絕對座標、relative 非 0..999 整數、`holdMs` 超過 5000、wheel delta 超出 ±12000 或為零、過長文字／key／elementId／actionName 等。
 
 成功時 `cua_control` 的 ToolOutput `content` 為 `{"status":"dispatched","action":"<action>","result":{...}}`；派送前拒絕沿用 `{status:"error",errorCode,message}` 且不帶 `outcomeUnknown`；派送後結果不明為 `{status:"outcome-unknown",errorCode:"TOOL_EXECUTION_OUTCOME_UNKNOWN",message}` 並帶 `outcomeUnknown: true`。處理器永不拋出。`cua_observe` 的 schema／七個唯讀 action 不變。
 
@@ -170,11 +170,11 @@ pnpm --filter @ih-neo/computer-use-host test
 
 套件原始碼依賴 `@ih-neo/computer-use` 的公開入口；Node ≥ 24。`dist` 是 ESM + `.d.ts`，publication 欄位指向 `dist/index.js`。
 
-測試共 **84 個／6 個檔案**，全部只使用 in-process fake `NativeCuaPort` 與注入的 fake sampler／clock／sleep，沒有 OS 呼叫：
+測試共 **90 個／6 個檔案**，全部只使用 in-process fake `NativeCuaPort` 與注入的 fake sampler／clock／sleep，沒有 OS 呼叫：
 
 - `test/host.test.mjs`：可用性／零 native 呼叫、能力鎖定 fail-closed、動態鎖定、系統輸入預設封鎖與 opt-in、typeText／scroll 系統分類、同意 fail-closed／複本／saved 持久化／session grants 清理／delegated root grant、完整 FIFO（同意與 observe/click/observe 幾何）、取消、outcome-unknown 與佇列恢復、非派送失敗、token 隔離與上限、跨 session desktop action turn（不重疊 native、其他 session 讀取可並行、等待中可取消、已進入 dispatch 不拋棄、close／dispose 無死鎖且不再派送）、close／dispose 生命週期與 dispose 失敗。
 - `test/input-gate.test.mjs`：`createComputerUseInputGate` 選項與 policy 驗證、無活動立即放行、`off` 不取樣、安靜期滿放行、持續輸入 `USER_ACTIVE`、不可讀樣本到 deadline `INPUT_GAP_TIMEOUT`、keyboard/all 與部分覆寫、畸形樣本／時鐘／睡眠／abort fail-closed、預設 timer（fake timers）、與 host 組合後才 native dispatch 及 `USER_ACTIVE` 不派送。
 - `test/tools.test.mjs`：工具套件 gate 與中繼資料、七個 observe action、execute 工具、嚴格驗證表、ToolOutput 映射、跨 session token 拒絕、`scopeFor` delegated。
 - `test/mount.test.mjs`：惰性 mount／重用、session 獨立、remount 不繼承、unmount 等待 active 且不 dispose host、host.dispose drain／一次 dispose、scope 介面。
 - `test/entrypoints.test.mjs`：strict build、公開宣告、dist 匯入限制與 fresh Node 執行。
-- `test/control-host.test.mjs`：受控 session 方法的預設封鎖、逐動作路由與強制系統輸入、系統核准 sticky 失敗、能力／delegated 檢查、元素歸屬與快照失效／token 驗證、gate 拒絕、進入 native 後的 `TOOL_EXECUTION_OUTCOME_UNKNOWN`、`revokeSystemInput()`、session／跨 session 序列化，以及 `createControlledComputerUseToolPackage` 的兩工具形狀、未知工具／顯式 `useSystemInput` 拒絕、成功信封與錯誤 sanitization。
+- `test/control-host.test.mjs`：受控 session 方法的預設封鎖、逐動作路由與強制系統輸入、系統核准 sticky 失敗、能力／delegated 檢查、元素歸屬與快照失效／token 驗證、gate 拒絕、進入 native 後的 `TOOL_EXECUTION_OUTCOME_UNKNOWN`、`revokeSystemInput()`、session／跨 session 序列化，`createControlledComputerUseToolPackage` 的兩工具形狀、未知工具／顯式 `useSystemInput`／指標元素目標拒絕、成功信封與錯誤 sanitization；另含 dispose exact `INPUT_RELEASE_FAILED` 保留與近似／惡意錯誤維持 `CUA_DISPOSE_FAILED`，以及延遲系統 presenter／gate 時 close、dispose、revoke 的硬停止零派送測試。

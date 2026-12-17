@@ -3,7 +3,8 @@ import { mkdtempDisposable, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { CONTROL_ACTIONS } from '@ih-neo/computer-use-host'
+import { NativeError } from '@ih-neo/computer-use'
+import { CONTROL_ACTIONS, HOST_ERROR_MESSAGES } from '@ih-neo/computer-use-host'
 import {
   COMPUTER_USE_CONTROL_EXTENSION_DESCRIPTION,
   COMPUTER_USE_CONTROL_EXTENSION_ID,
@@ -14,6 +15,7 @@ import {
   READ_ONLY_OBSERVE_ACTIONS,
   createControlledComputerUseRuntime,
   createDesktopControlledComputerUseRuntime,
+  createReadOnlyComputerUseRuntime,
 } from '../src/index.ts'
 import {
   PNG_BASE64,
@@ -27,8 +29,26 @@ import {
 
 const PNG_BYTES = Buffer.from(PNG_BASE64, 'base64')
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
 const RAW_HANDLE = 'raw-provider-app-handle-DO-NOT-EXPOSE'
 const RAW_WINDOW = 'raw-provider-window-1'
+// cua_control pointer actions accept window-local coordinates only. After an
+// accessibility observation, relative 0..999 targets resolve against the
+// fake window's 1000x500 size.
+const COORD_TARGET = Object.freeze({ x: 500, y: 500, relative: true })
+const COORD_POINT = Object.freeze({ x: 500, y: 250 })
+const DRAG_FROM_TARGET = Object.freeze({ x: 100, y: 100, relative: true })
+const DRAG_TO_TARGET = Object.freeze({ x: 900, y: 800, relative: true })
+const DRAG_FROM_POINT = Object.freeze({ x: 100, y: 50 })
+const DRAG_TO_POINT = Object.freeze({ x: 900, y: 400 })
 
 async function scratch() {
   const directory = await mkdtempDisposable(path.join(tmpdir(), 'neo-cua-control-'))
@@ -150,8 +170,20 @@ describe('controlled runtime construction and tool surface', () => {
     expect(controlTool.definition.inputSchema.additionalProperties).toBe(false)
     expect(controlTool.definition.inputSchema.required).toEqual(['action'])
     expect(controlTool.definition.inputSchema.properties).not.toHaveProperty('useSystemInput')
+    for (const pointerField of ['target', 'from', 'to']) {
+      const pointerSchema = controlTool.definition.inputSchema.properties[pointerField]
+      expect(pointerSchema).toMatchObject({
+        type: 'object',
+        required: ['x', 'y'],
+        additionalProperties: false,
+      })
+      expect(pointerSchema.oneOf, pointerField).toBeUndefined()
+      expect(pointerSchema.properties, pointerField).not.toHaveProperty('elementId')
+    }
     expect(controlTool.definition.description).toContain('actionName')
     expect(controlTool.definition.description).toContain('ONE action')
+    expect(controlTool.definition.description).toContain('window-local coordinate objects')
+    expect(controlTool.definition.description).toContain('elementId is not accepted for pointer actions')
     for (const excluded of ['launch', 'toggleMouse', 'sendKeyEvent', 'paste']) {
       expect(controlTool.definition.inputSchema.properties.action.enum).not.toContain(excluded)
     }
@@ -309,6 +341,46 @@ describe('controlled observe capability and screenshot publication', () => {
     await unmount(kit)
     await runtime.close()
   })
+
+  it('rejects element-targeted pointer actions before opening a session or contacting native', async () => {
+    const { fake, runtime, appPrompts, systemPrompts } = makeRuntime()
+    const { service, kit } = await mount(runtime)
+    const context = toolContext('pointer-element-reject')
+    const base = { appHandle: 'app_x', windowId: 'win_x' }
+    for (const args of [
+      { action: 'click', ...base, target: { elementId: 'el-1' } },
+      { action: 'mouseMove', ...base, target: { elementId: 'el-1' } },
+      { action: 'scroll', ...base, target: { elementId: 'el-1' }, delta: { x: 0, y: -120 } },
+      { action: 'drag', ...base, from: { elementId: 'el-1' }, to: { x: 2, y: 2 } },
+      { action: 'drag', ...base, from: { x: 1, y: 1 }, to: { elementId: 'el-2' } },
+    ]) {
+      const output = await control(service, args, context)
+      expect(output.errorCode, JSON.stringify(args)).toBe('INVALID_ARGUMENT')
+      expect(output.outcomeUnknown, JSON.stringify(args)).toBeUndefined()
+      expect(parse(output)).toMatchObject({ status: 'error', errorCode: 'INVALID_ARGUMENT' })
+    }
+    expect(fake.state.calls).toHaveLength(0)
+    expect(appPrompts).toHaveLength(0)
+    expect(systemPrompts).toHaveLength(0)
+
+    // Coordinate pointer actions and element-targeted UIA actions remain available.
+    const validContext = toolContext('pointer-element-reject-valid')
+    const { appHandle, windowId } = await prepare(service, validContext)
+    const clicked = await control(service, { action: 'click', appHandle, windowId, target: COORD_TARGET }, validContext)
+    expectDispatched(clicked, 'click')
+    expect(fake.calls('dispatch')[0].args[2]).toEqual({
+      method: 'click',
+      target: { ...COORD_POINT },
+      button: 'left',
+      count: 1,
+      modifiers: [],
+      holdMs: 0,
+      useSystemInput: true,
+    })
+    expectDispatched(await control(service, { action: 'invoke', elementId: 'el-1' }, validContext), 'invoke')
+    await unmount(kit)
+    await runtime.close()
+  })
 })
 
 describe('controlled action routing', () => {
@@ -319,23 +391,23 @@ describe('controlled action routing', () => {
     const { appHandle, windowId } = await prepare(service, context)
     const base = { appHandle, windowId }
 
-    expectDispatched(await control(service, { action: 'mouseMove', ...base, target: { elementId: 'el-1' } }, context), 'mouseMove')
+    expectDispatched(await control(service, { action: 'mouseMove', ...base, target: COORD_TARGET }, context), 'mouseMove')
     expectDispatched(
       await control(
         service,
-        { action: 'click', ...base, target: { elementId: 'el-1' }, button: 'right', count: 2, modifiers: ['ctrl'], holdMs: 10 },
+        { action: 'click', ...base, target: COORD_TARGET, button: 'right', count: 2, modifiers: ['ctrl'], holdMs: 10 },
         context,
       ),
       'click',
     )
     expectDispatched(
-      await control(service, { action: 'drag', ...base, from: { elementId: 'el-1' }, to: { elementId: 'el-2' }, modifiers: ['win'] }, context),
+      await control(service, { action: 'drag', ...base, from: DRAG_FROM_TARGET, to: DRAG_TO_TARGET, modifiers: ['win'] }, context),
       'drag',
     )
     expectDispatched(await control(service, { action: 'pressKey', ...base, key: 'a', modifiers: ['ctrl'] }, context), 'pressKey')
     expectDispatched(await control(service, { action: 'typeText', ...base, text: 'hello' }, context), 'typeText')
     expectDispatched(
-      await control(service, { action: 'scroll', ...base, target: { elementId: 'el-1' }, delta: { x: 0, y: -120 } }, context),
+      await control(service, { action: 'scroll', ...base, target: COORD_TARGET, delta: { x: 0, y: -120 } }, context),
       'scroll',
     )
     expectDispatched(await control(service, { action: 'invoke', elementId: 'el-2' }, context), 'invoke')
@@ -362,10 +434,10 @@ describe('controlled action routing', () => {
     const dispatches = fake.calls('dispatch')
     expect(dispatches).toHaveLength(10)
     for (const call of dispatches) expect(call.args.slice(0, 2)).toEqual([RAW_HANDLE, RAW_WINDOW])
-    expect(dispatches[0].args[2]).toEqual({ method: 'mouseMove', target: { elementId: 'el-1' }, useSystemInput: true })
+    expect(dispatches[0].args[2]).toEqual({ method: 'mouseMove', target: { ...COORD_POINT }, useSystemInput: true })
     expect(dispatches[1].args[2]).toEqual({
       method: 'click',
-      target: { elementId: 'el-1' },
+      target: { ...COORD_POINT },
       button: 'right',
       count: 2,
       modifiers: ['ctrl'],
@@ -374,8 +446,8 @@ describe('controlled action routing', () => {
     })
     expect(dispatches[2].args[2]).toEqual({
       method: 'drag',
-      from: { elementId: 'el-1' },
-      to: { elementId: 'el-2' },
+      from: { ...DRAG_FROM_POINT },
+      to: { ...DRAG_TO_POINT },
       button: 'left',
       modifiers: ['win'],
       useSystemInput: true,
@@ -384,7 +456,7 @@ describe('controlled action routing', () => {
     expect(dispatches[4].args[2]).toEqual({ method: 'typeText', text: 'hello' })
     expect(dispatches[5].args[2]).toEqual({
       method: 'scroll',
-      target: { elementId: 'el-1' },
+      target: { ...COORD_POINT },
       delta: { x: 0, y: -120 },
     })
     expect(dispatches[6].args[2]).toEqual({ method: 'invoke', elementId: 'el-2' })
@@ -456,6 +528,11 @@ describe('controlled action routing', () => {
       { action: 'click', ...base, target: { x: 1.5, y: 1, relative: true } },
       { action: 'click', ...base, target: { x: 70000, y: 1 } },
       { action: 'click', ...base, target: { elementId: 'el-1', x: 1, y: 1 } },
+      { action: 'click', ...base, target: { elementId: 'el-1' } },
+      { action: 'mouseMove', ...base, target: { elementId: 'el-1' } },
+      { action: 'scroll', ...base, target: { elementId: 'el-1' }, delta: { x: 0, y: -120 } },
+      { action: 'drag', ...base, from: { elementId: 'el-1' }, to: { x: 2, y: 2 } },
+      { action: 'drag', ...base, from: { x: 1, y: 1 }, to: { elementId: 'el-2' } },
       { action: 'click', ...base, button: 'back' },
       { action: 'click', ...base, count: 3 },
       { action: 'click', ...base, modifiers: ['meta'] },
@@ -521,7 +598,7 @@ describe('controlled action routing', () => {
     const validHandles = await prepare(service, validContext)
     const valid = await control(
       service,
-      { action: 'click', ...validHandles, target: { elementId: 'el-1' } },
+      { action: 'click', ...validHandles, target: COORD_TARGET },
       validContext,
     )
     expect(valid.errorCode).toBeUndefined()
@@ -557,7 +634,7 @@ describe('system-input consent and token validation through tools', () => {
     const { appHandle, windowId } = await prepare(service, context)
     const before = fake.state.calls.length
     for (const args of [
-      { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } },
+      { action: 'click', appHandle, windowId, target: COORD_TARGET },
       { action: 'invoke', elementId: 'el-1' },
       { action: 'activate', appHandle, windowId },
       { action: 'show', appHandle },
@@ -584,7 +661,7 @@ describe('system-input consent and token validation through tools', () => {
     expect(staleBefore.errorCode).toBe('STALE_SNAPSHOT')
     expect(systemPrompts).toHaveLength(0)
     const { appHandle, windowId } = await prepare(service, context)
-    const unknownHandle = await control(service, { action: 'click', appHandle: 'app_unknown', windowId, target: { elementId: 'el-1' } }, context)
+    const unknownHandle = await control(service, { action: 'click', appHandle: 'app_unknown', windowId, target: COORD_TARGET }, context)
     expect(unknownHandle.errorCode).toBe('CUA_INVALID_HANDLE')
     const unknownWindow = await control(service, { action: 'activate', appHandle, windowId: 'win_unknown' }, context)
     expect(unknownWindow.errorCode).toBe('CUA_INVALID_HANDLE')
@@ -594,12 +671,12 @@ describe('system-input consent and token validation through tools', () => {
 
     expectDispatched(await control(service, { action: 'invoke', elementId: 'el-1' }, context), 'invoke')
     expect(systemPrompts).toHaveLength(1)
-    expectDispatched(await control(service, { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } }, context), 'click')
+    expectDispatched(await control(service, { action: 'click', appHandle, windowId, target: COORD_TARGET }, context), 'click')
     expect(systemPrompts).toHaveLength(1)
 
     // Tokens are session-scoped; a second session cannot reuse them.
     const otherContext = toolContext('other-session')
-    const foreign = await control(service, { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } }, otherContext)
+    const foreign = await control(service, { action: 'click', appHandle, windowId, target: COORD_TARGET }, otherContext)
     expect(foreign.errorCode).toBe('CUA_INVALID_HANDLE')
     expect(foreign.outcomeUnknown).toBeUndefined()
     expect(systemPrompts).toHaveLength(1)
@@ -631,7 +708,7 @@ describe('quiet-input gate policy for controlled actions', () => {
     const { appHandle, windowId } = await prepare(service, context)
     const output = await control(
       service,
-      { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } },
+      { action: 'click', appHandle, windowId, target: COORD_TARGET },
       context,
     )
     expectDispatched(output, 'click')
@@ -671,7 +748,7 @@ describe('quiet-input gate policy for controlled actions', () => {
     const { appHandle, windowId } = await prepare(service, context)
     const refused = await control(
       service,
-      { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } },
+      { action: 'click', appHandle, windowId, target: COORD_TARGET },
       context,
     )
     expect(refused.errorCode).toBe('USER_ACTIVE')
@@ -686,7 +763,7 @@ describe('quiet-input gate policy for controlled actions', () => {
     fake.state.activity = {}
     const retried = await control(
       service,
-      { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } },
+      { action: 'click', appHandle, windowId, target: COORD_TARGET },
       context,
     )
     expectDispatched(retried, 'click')
@@ -790,13 +867,13 @@ describe('controlled serialization, lifecycle and revocation', () => {
     let sameSessionDone = false
     const sameSessionNext = control(
       service,
-      { action: 'mouseMove', ...first, target: { elementId: 'el-1' } },
+      { action: 'mouseMove', ...first, target: COORD_TARGET },
       firstContext,
     ).then((result) => { sameSessionDone = true; return result })
     let otherSessionDone = false
     const otherSessionNext = control(
       service,
-      { action: 'mouseMove', ...second, target: { elementId: 'el-1' } },
+      { action: 'mouseMove', ...second, target: COORD_TARGET },
       secondContext,
     ).then((result) => { otherSessionDone = true; return result })
     await new Promise((resolve) => setTimeout(resolve, 15))
@@ -855,10 +932,10 @@ describe('controlled serialization, lifecycle and revocation', () => {
     const context = toolContext('revoke-session')
     const { appHandle, windowId } = await prepare(service, context)
     expect(appPrompts).toHaveLength(1)
-    expectDispatched(await control(service, { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } }, context), 'click')
+    expectDispatched(await control(service, { action: 'click', appHandle, windowId, target: COORD_TARGET }, context), 'click')
     expect(systemPrompts).toHaveLength(1)
     runtime.revoke()
-    const denied = await control(service, { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } }, context)
+    const denied = await control(service, { action: 'click', appHandle, windowId, target: COORD_TARGET }, context)
     expect(denied.errorCode).toBe('SYSTEM_INPUT_DENIED')
     expect(systemPrompts).toHaveLength(2)
     expect(fake.calls('dispatch')).toHaveLength(1)
@@ -1065,7 +1142,7 @@ describe('Desktop controlled runtime', () => {
     const { appHandle, windowId } = await prepare(mounted.service, context)
     for (const args of [
       { action: 'invoke', elementId: 'el-1' },
-      { action: 'mouseMove', appHandle, windowId, target: { elementId: 'el-1' } },
+      { action: 'mouseMove', appHandle, windowId, target: COORD_TARGET },
       { action: 'show', appHandle },
     ]) {
       const output = await control(mounted.service, args, context)
@@ -1090,7 +1167,7 @@ describe('Desktop controlled runtime', () => {
     const grantedContext = toolContext('desktop-granted')
     const handles = await prepare(grantedMounted.service, grantedContext)
     expectDispatched(
-      await control(grantedMounted.service, { action: 'click', ...handles, target: { elementId: 'el-1' } }, grantedContext),
+      await control(grantedMounted.service, { action: 'click', ...handles, target: COORD_TARGET }, grantedContext),
       'click',
     )
     expectDispatched(
@@ -1125,11 +1202,11 @@ describe('Desktop controlled runtime', () => {
     const { service, kit } = await mount(runtime)
     const context = toolContext('desktop-lifecycle')
     const { appHandle, windowId } = await prepare(service, context)
-    expectDispatched(await control(service, { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } }, context), 'click')
+    expectDispatched(await control(service, { action: 'click', appHandle, windowId, target: COORD_TARGET }, context), 'click')
     expect(systemPrompts).toHaveLength(1)
     runtime.revoke()
     // Host approval cache cleared; the Desktop presenter will be asked again.
-    const next = await control(service, { action: 'click', appHandle, windowId, target: { elementId: 'el-1' } }, context)
+    const next = await control(service, { action: 'click', appHandle, windowId, target: COORD_TARGET }, context)
     expect(next.errorCode).toBeUndefined()
     expect(systemPrompts).toHaveLength(2)
     await runtime.close()
@@ -1138,5 +1215,216 @@ describe('Desktop controlled runtime', () => {
     const after = await control(service, { action: 'show', appHandle }, context)
     expect(after.errorCode).toBe('CUA_HOST_DISPOSED')
     await unmount(kit)
+  })
+
+  it('rejects a pending Desktop system prompt dismissed at close with zero dispatch', async () => {
+    const pendingAnswer = deferred()
+    let enteredResolve
+    const entered = new Promise((resolve) => {
+      enteredResolve = resolve
+    })
+    let promptCalls = 0
+    const { fake, runtime } = await makeDesktop({
+      systemReply: () => {
+        promptCalls += 1
+        enteredResolve()
+        return pendingAnswer.promise
+      },
+    })
+    const { service, kit } = await mount(runtime)
+    const context = toolContext('desktop-close-pending')
+    const { appHandle, windowId } = await prepare(service, context)
+    const action = control(
+      service,
+      { action: 'click', appHandle, windowId, target: COORD_TARGET },
+      context,
+    )
+    await entered
+    const closing = runtime.close()
+    // Simulates the Desktop broker dismissing its pending prompt when close begins.
+    pendingAnswer.resolve('dismissed')
+    const output = await action
+    expect(output.errorCode).toBe('CUA_HOST_DISPOSED')
+    expect(output.outcomeUnknown).toBeUndefined()
+    await expect(closing).resolves.toBeUndefined()
+    await expect(runtime.close()).resolves.toBeUndefined()
+    expect(promptCalls).toBe(1)
+    expect(fake.calls('dispatch')).toHaveLength(0)
+    expect(fake.state.disposeCalls).toBe(1)
+    await unmount(kit)
+  })
+})
+
+describe('controlled hard stop and dispose safety', () => {
+  it('stops a pending system approval and a pending gate at close with zero native dispatch', async () => {
+    // Pending system-input presenter: close begins before the operator's grant resolves.
+    const pendingAnswer = deferred()
+    let approvalEntered
+    const enteredApproval = new Promise((resolve) => {
+      approvalEntered = resolve
+    })
+    let approvalCalls = 0
+    const approvalSetup = makeRuntime({
+      presentSystemInputAccess: () => {
+        approvalCalls += 1
+        approvalEntered()
+        return pendingAnswer.promise
+      },
+    })
+    const mountedApproval = await mount(approvalSetup.runtime)
+    const approvalContext = toolContext('close-during-approval')
+    const approvalHandles = await prepare(mountedApproval.service, approvalContext)
+    const approvalAction = control(
+      mountedApproval.service,
+      { action: 'click', ...approvalHandles, target: COORD_TARGET },
+      approvalContext,
+    )
+    await enteredApproval
+    const closingApproval = approvalSetup.runtime.close()
+    pendingAnswer.resolve('granted')
+    const approvalOutput = await approvalAction
+    expect(approvalOutput.errorCode).toBe('CUA_HOST_DISPOSED')
+    expect(approvalOutput.outcomeUnknown).toBeUndefined()
+    await expect(closingApproval).resolves.toBeUndefined()
+    expect(approvalCalls).toBe(1)
+    expect(approvalSetup.fake.calls('dispatch')).toHaveLength(0)
+    expect(approvalSetup.fake.calls('getInputActivity')).toHaveLength(0)
+    expect(approvalSetup.fake.state.disposeCalls).toBe(1)
+    await unmount(mountedApproval.kit)
+
+    // Pending quiet gate: close begins while the gate's beforeInput is unresolved.
+    const gateResult = deferred()
+    let gateEntered
+    const enteredGate = new Promise((resolve) => {
+      gateEntered = resolve
+    })
+    const fake = createControlledFakeNative()
+    const runtime = createControlledComputerUseRuntime({
+      native: fake.native,
+      presentApplicationAccess: async () => true,
+      presentSystemInputAccess: async () => 'granted',
+      inputGate: {
+        beforeInput: () => {
+          gateEntered()
+          return gateResult.promise
+        },
+      },
+    })
+    const mountedGate = await mount(runtime)
+    const gateContext = toolContext('close-during-gate')
+    const gateHandles = await prepare(mountedGate.service, gateContext)
+    const gateAction = control(
+      mountedGate.service,
+      { action: 'activate', ...gateHandles },
+      gateContext,
+    )
+    await enteredGate
+    const closingGate = runtime.close()
+    gateResult.resolve('proceed')
+    const gateOutput = await gateAction
+    expect(gateOutput.errorCode).toBe('CUA_HOST_DISPOSED')
+    expect(gateOutput.outcomeUnknown).toBeUndefined()
+    await expect(closingGate).resolves.toBeUndefined()
+    expect(fake.calls('dispatch')).toHaveLength(0)
+    expect(fake.calls('activate')).toHaveLength(0)
+    expect(fake.state.disposeCalls).toBe(1)
+    await unmount(mountedGate.kit)
+  })
+
+  it('propagates only exact INPUT_RELEASE_FAILED from controlled, Desktop and read runtime close', async () => {
+    const secret = 'RAW-RUNTIME-RELEASE-SECRET'
+    // Controlled CLI runtime.
+    {
+      const { fake, runtime } = makeRuntime()
+      fake.state.hooks.dispose = {
+        impl: () => {
+          throw new NativeError('INPUT_RELEASE_FAILED', secret)
+        },
+      }
+      const first = runtime.close()
+      const second = runtime.close()
+      for (const promise of [first, second]) {
+        const error = await promise.then(
+          () => null,
+          (reason) => reason,
+        )
+        expect(error.code).toBe('INPUT_RELEASE_FAILED')
+        expect(error.message).toBe(HOST_ERROR_MESSAGES.INPUT_RELEASE_FAILED)
+        expect(error.message).not.toContain(secret)
+        expect(error.cause).toBeUndefined()
+        expect(error.outcomeUnknown).toBe(false)
+      }
+      expect(fake.state.disposeCalls).toBe(1)
+    }
+    // Desktop controlled runtime.
+    {
+      const root = await scratch()
+      const fake = createControlledFakeNative()
+      const runtime = await createDesktopControlledComputerUseRuntime({
+        native: fake.native,
+        grants: path.join(root, 'grants-control.json'),
+        presentApplicationDecision: async () => 'allow',
+        presentSystemInputDecision: async () => 'granted',
+      })
+      fake.state.hooks.dispose = {
+        impl: () => {
+          throw Object.assign(new Error(secret), { code: 'INPUT_RELEASE_FAILED' })
+        },
+      }
+      const error = await runtime.close().then(
+        () => null,
+        (reason) => reason,
+      )
+      expect(error.code).toBe('INPUT_RELEASE_FAILED')
+      expect(error.message).toBe(HOST_ERROR_MESSAGES.INPUT_RELEASE_FAILED)
+      expect(error.message).not.toContain(secret)
+      expect(error.cause).toBeUndefined()
+      expect(error.outcomeUnknown).toBe(false)
+      expect(fake.state.disposeCalls).toBe(1)
+    }
+    // Read-only runtime shares the host dispose behavior; arbitrary errors stay generic.
+    {
+      const root = await scratch()
+      const fake = createControlledFakeNative()
+      fake.state.hooks.dispose = {
+        impl: () => {
+          throw new NativeError('INPUT_RELEASE_FAILED', secret)
+        },
+      }
+      const runtime = createReadOnlyComputerUseRuntime({
+        native: fake.native,
+        presentApplicationAccess: async () => true,
+      })
+      const error = await runtime.close().then(
+        () => null,
+        (reason) => reason,
+      )
+      expect(error.code).toBe('INPUT_RELEASE_FAILED')
+      expect(error.message).toBe(HOST_ERROR_MESSAGES.INPUT_RELEASE_FAILED)
+      expect(error.message).not.toContain(secret)
+      expect(error.cause).toBeUndefined()
+      expect(fake.state.disposeCalls).toBe(1)
+
+      const arbitrary = createControlledFakeNative()
+      arbitrary.state.hooks.dispose = {
+        impl: () => {
+          throw new Error('RAW-RUNTIME-DISPOSE-SECRET')
+        },
+      }
+      const failing = createControlledComputerUseRuntime({
+        native: arbitrary.native,
+        presentApplicationAccess: async () => true,
+        presentSystemInputAccess: async () => 'granted',
+      })
+      const generic = await failing.close().then(
+        () => null,
+        (reason) => reason,
+      )
+      expect(generic.code).toBe('CUA_DISPOSE_FAILED')
+      expect(generic.message).toBe(HOST_ERROR_MESSAGES.CUA_DISPOSE_FAILED)
+      expect(generic.message).not.toContain('RAW-RUNTIME-DISPOSE-SECRET')
+      expect(generic.cause).toBeUndefined()
+      expect(arbitrary.state.disposeCalls).toBe(1)
+    }
   })
 })

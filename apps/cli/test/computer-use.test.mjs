@@ -56,6 +56,15 @@ it('reports the computer-use foundation as status JSON without a gateway, worksp
       package: '@ih-neo/computer-use',
       foundation: 'policy-core',
       experimental: true,
+      statusProbeOnly: true,
+      productionModes: {
+        read: { cli: 'ih-neo ask --computer-use read', desktopExtension: 'computer-use', requiresTtyForCli: true },
+        control: {
+          cli: 'ih-neo ask --computer-use control',
+          desktopExtension: 'computer-use-control',
+          requiresTtyForCli: true,
+        },
+      },
       hostAvailable: true,
       providerAvailable: false,
       presenterAvailable: false,
@@ -77,10 +86,11 @@ it('reports the computer-use foundation as status JSON without a gateway, worksp
 it('shows honest human status and registers help for computer-use', async () => {
   const status = await runCli(['computer-use', 'status'], process.cwd())
   expect(status.code, status.stderr).toBe(0)
-  expect(status.stdout).toContain('experimental policy core (foundation only)')
+  expect(status.stdout).toContain('status probe only (this command starts no provider or tools)')
   expect(status.stdout).toContain('host boundary: available · provider: none · presenter: none · tool package offered: no')
   expect(status.stdout).toContain('native provider: none')
-  expect(status.stdout).toContain('automation: unavailable')
+  expect(status.stdout).toContain('opt-in CLI: ih-neo ask --computer-use read|control (TTY)')
+  expect(status.stdout).toContain('separate controlled operations require per-call approval')
   const help = await runCli(['--help'], process.cwd())
   expect(help.code, help.stderr).toBe(0)
   expect(help.stdout).toContain('ih-neo computer-use status [--json]')

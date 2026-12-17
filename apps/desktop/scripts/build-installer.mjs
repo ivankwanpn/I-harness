@@ -89,6 +89,7 @@ export async function inspectApplication(appDir, version) {
     'I-Harness.exe',
     'resources/app/package.json',
     'resources/app/cli.mjs',
+    'resources/app/src/worker.ps1',
     'resources/node/node.exe',
   ])
     assert(files.get(file)?.bytes, 'Missing required file ' + file)
@@ -341,6 +342,8 @@ export function sameVersionUpdate(app) {
 // Its complete receipt is pinned here, so the installer can derive every file
 // that must be validated and retired without trusting the installed marker or
 // guessing the contents of rebuilt variants published under the same version.
+// Earlier prereleases (for example v0.2.1-neo-rc.1) are intentionally not
+// upgrade baselines: their users must uninstall or migrate separately.
 export const officialV020 = Object.freeze({
   version: '0.2.0',
   sourceCommit: 'a6101b8074ef345172c6dc4f3c893859db0e06ec',
@@ -390,6 +393,11 @@ export function officialUpgrade(app, previous, candidateVersion) {
   const candidateCore = parseReleaseVersion(candidateVersion).core
   const previousCore = parseReleaseVersion(previous.version).core
   if (compareReleaseCores(candidateCore, previousCore) <= 0) return
+  assert.equal(
+    previous.version,
+    officialV020.version,
+    'Only the official v0.2.0 installation can upgrade in place; uninstall or migrate earlier prereleases separately',
+  )
   assert.equal(previous.layout, officialV020.layout)
   assert.equal(previous.payload, officialV020.payload)
   const current = new Set(app.payload.map((name) => name.toLowerCase()))

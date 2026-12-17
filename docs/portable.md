@@ -1,6 +1,6 @@
 # Windows x64 可攜版
 
-**v0.2.0**　[發佈說明與下載](releases/v0.2.0.md) · [從乾淨原始碼建置](build.md)。Neo 可攜版直接由原始碼與 `@ih-neo/*` 套件建置，不需要舊 IH Gateway 或 `IH_NEO_RUNTIME`。發佈檔的 `release-manifest.json` 和 `SHA256SUMS.txt` 可用來核對公開版本。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
+**v0.2.1-neo-rc.2**　[發佈說明與下載](releases/v0.2.1-neo-rc.2.md) · [從乾淨原始碼建置](build.md)。Neo 可攜版直接由原始碼與 `@ih-neo/*` 套件建置，不需要舊 IH Gateway 或 `IH_NEO_RUNTIME`。發佈檔的 `release-manifest.json` 和 `SHA256SUMS.txt` 可用來核對公開版本。下方的本機對照包和歷史 SHA-256 保存開發階段的驗收資料。
 
 ## 本機開發與歷史驗收
 
@@ -28,7 +28,7 @@ pnpm local:portable --out "D:/IH Neo local"
 
 ## 組裝與驗證
 
-建置器在同層暫存目錄組裝，完成後才將它移到指定位置；既有目的目錄會明確拒絕。Neo 可攜版直接以 esbuild 打包五種 Neo 模型協議，並暫存 `node-pty`、`koffi`、`@primno/dpapi`、`yaml`、`vscode-languageserver-protocol` 與編譯後的 `@ih-neo/typescript-check`。打包後的 CLI 入口直接啟動隨包 Neo CLI engine，不設定 `IH_NEO_RUNTIME`。打包結束前先以隨包 Node 驗證版本、staged FFI 與 CLI help；不會建立或複製 `resources/gateway`。[建置器](../apps/desktop/scripts/portable.mjs)
+建置器在同層暫存目錄組裝，完成後才將它移到指定位置；既有目的目錄會明確拒絕。Neo 可攜版直接以 esbuild 打包五種 Neo 模型協議，並暫存 `node-pty`、`koffi`、`@primno/dpapi`、`yaml`、`vscode-languageserver-protocol` 與編譯後的 `@ih-neo/typescript-check`。Windows 電腦使用原生 provider 的 `worker.ps1` 會複製到每個參照它的 bundled ESM chunk 旁（`resources/app/src/worker.ps1`）並列入收據。打包後的 CLI 入口直接啟動隨包 Neo CLI engine，不設定 `IH_NEO_RUNTIME`。打包結束前先以隨包 Node 驗證版本、staged FFI 與 CLI help；不會建立或複製 `resources/gateway`。[建置器](../apps/desktop/scripts/portable.mjs)
 
 `portable-receipt.json` 保留既有欄位格式，包含建置來源、Node 與 Electron 版本、`runtimeEntries: []`、`dependencies: []`、`runtimeBytes: 0`，以及每個 payload 檔案的大小和 SHA-256。來源提交取自最近變動程式或建置輸入的 commit，工作區若有尚未提交的來源差異也會標示。Electron、Node、Neo 與 renderer 套件的授權文件隨包保存。
 

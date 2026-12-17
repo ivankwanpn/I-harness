@@ -427,8 +427,12 @@ export function validateToolArgs(name: string, value: unknown): ToolCommand {
 }
 
 function controlTarget(value: unknown): WindowTarget {
+  // Windows system input accepts only window-local pixel coordinates (or
+  // relative integers); element-targeted pointer input is rejected by the
+  // native provider, so cua_control never advertises or forwards it.
+  if (isObject(value) && 'elementId' in value) invalid()
   const target = validateTarget(value)
-  if ('elementId' in target) return target
+  if ('elementId' in target) invalid()
   if (target.x > MAX_CONTROL_COORDINATE || target.y > MAX_CONTROL_COORDINATE) invalid()
   return target
 }

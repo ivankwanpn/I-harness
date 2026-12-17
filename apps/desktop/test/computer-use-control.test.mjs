@@ -404,7 +404,6 @@ it('asks system-input consent once per session and dispatches only after granted
     sessionA,
   )
   expect(tree.errorCode).toBeUndefined()
-  const elementId = parse(tree).nodes[0].id
   expect(bus.log.filter(isPrompt)).toHaveLength(beforeObservePrompts)
   expect(control.pending()).toEqual([])
   expect(dispatchCalls(fake)).toHaveLength(0)
@@ -412,7 +411,7 @@ it('asks system-input consent once per session and dispatches only after granted
   // First control action: a system-input prompt appears before any native dispatch.
   const first = mounted.service.execute(
     'cua_control',
-    { action: 'click', appHandle, windowId, target: { elementId } },
+    { action: 'click', appHandle, windowId, target: { x: 500, y: 500, relative: true } },
     sessionA,
   )
   const systemPrompt = await bus.wait((notice) => isPrompt(notice) && notice.item.kind === 'system-input')
@@ -475,10 +474,15 @@ it('asks system-input consent once per session and dispatches only after granted
     { action: 'getAccessibilityTree', appHandle: otherHandle, windowId: otherWindowId },
     sessionB,
   )
-  const otherElementId = parse(otherTree).nodes[0].id
+  expect(otherTree.errorCode).toBeUndefined()
   const dismissedRun = mounted.service.execute(
     'cua_control',
-    { action: 'click', appHandle: otherHandle, windowId: otherWindowId, target: { elementId: otherElementId } },
+    {
+      action: 'click',
+      appHandle: otherHandle,
+      windowId: otherWindowId,
+      target: { x: 500, y: 500, relative: true },
+    },
     sessionB,
   )
   const dismissedPrompt = await bus.wait(
@@ -500,7 +504,12 @@ it('asks system-input consent once per session and dispatches only after granted
   const afterDismissPrompts = bus.log.filter(isPrompt).length
   const retry = await mounted.service.execute(
     'cua_control',
-    { action: 'click', appHandle: otherHandle, windowId: otherWindowId, target: { elementId: otherElementId } },
+    {
+      action: 'click',
+      appHandle: otherHandle,
+      windowId: otherWindowId,
+      target: { x: 500, y: 500, relative: true },
+    },
     sessionB,
   )
   expect(retry.errorCode).toBeDefined()
@@ -527,10 +536,15 @@ it('asks system-input consent once per session and dispatches only after granted
     { action: 'getAccessibilityTree', appHandle: thirdHandle, windowId: thirdWindowId },
     sessionC,
   )
-  const thirdElementId = parse(thirdTree).nodes[0].id
+  expect(thirdTree.errorCode).toBeUndefined()
   const denyRun = mounted.service.execute(
     'cua_control',
-    { action: 'click', appHandle: thirdHandle, windowId: thirdWindowId, target: { elementId: thirdElementId } },
+    {
+      action: 'click',
+      appHandle: thirdHandle,
+      windowId: thirdWindowId,
+      target: { x: 500, y: 500, relative: true },
+    },
     sessionC,
   )
   const denyPrompt = await bus.wait(
@@ -563,10 +577,15 @@ it('asks system-input consent once per session and dispatches only after granted
     { action: 'getAccessibilityTree', appHandle: fourthHandle, windowId: fourthWindowId },
     sessionD,
   )
-  const fourthElementId = parse(fourthTree).nodes[0].id
+  expect(fourthTree.errorCode).toBeUndefined()
   const pendingRun = mounted.service.execute(
     'cua_control',
-    { action: 'click', appHandle: fourthHandle, windowId: fourthWindowId, target: { elementId: fourthElementId } },
+    {
+      action: 'click',
+      appHandle: fourthHandle,
+      windowId: fourthWindowId,
+      target: { x: 500, y: 500, relative: true },
+    },
     sessionD,
   )
   await bus.wait(
@@ -608,10 +627,10 @@ it('revokes session-only system consent so the next control action asks again', 
     { action: 'getAccessibilityTree', appHandle, windowId },
     session,
   )
-  const elementId = parse(tree).nodes[0].id
+  expect(tree.errorCode).toBeUndefined()
   const firstRun = mounted.service.execute(
     'cua_control',
-    { action: 'click', appHandle, windowId, target: { elementId } },
+    { action: 'click', appHandle, windowId, target: { x: 500, y: 500, relative: true } },
     session,
   )
   const firstPrompt = await bus.wait((notice) => isPrompt(notice) && notice.item.kind === 'system-input')
@@ -622,7 +641,7 @@ it('revokes session-only system consent so the next control action asks again', 
   control.revoke()
   const secondRun = mounted.service.execute(
     'cua_control',
-    { action: 'click', appHandle, windowId, target: { elementId } },
+    { action: 'click', appHandle, windowId, target: { x: 500, y: 500, relative: true } },
     session,
   )
   const secondPrompt = await bus.wait(
@@ -635,6 +654,63 @@ it('revokes session-only system consent so the next control action asks again', 
   control.answer({ requestId: secondPrompt.item.requestId, sessionId: 'revoke-session', decision: 'denied' })
   expect((await secondRun).errorCode).toBeDefined()
   expect(dispatchCalls(fake)).toHaveLength(1)
+  await control.close()
+  await mounted.release()
+})
+
+it('rejects elementId targets for pointer actions before system consent or native dispatch', async () => {
+  const { workspace, home } = await fixture()
+  const fake = controlledNative()
+  const bus = events()
+  const control = await createDesktopComputerUseControl({
+    workspace,
+    home,
+    emit: bus.emit,
+    native: fake.native,
+  })
+  const mounted = await mountPackage(control)
+  const session = context('pointer-reject')
+  const appRun = mounted.service.execute('cua_observe', { action: 'getApp', selector: 'Demo' }, session)
+  const appPrompt = await bus.wait(isPrompt)
+  control.answer({
+    requestId: appPrompt.item.requestId,
+    sessionId: 'pointer-reject',
+    decision: 'allow-always',
+  })
+  const appHandle = parse(await appRun).appHandle
+  const windows = await mounted.service.execute(
+    'cua_observe',
+    { action: 'listWindows', appHandle },
+    session,
+  )
+  const windowId = parse(windows)[0].windowId
+  const pointerCalls = [
+    { action: 'click', appHandle, windowId, target: { elementId: 'n1' } },
+    { action: 'mouseMove', appHandle, windowId, target: { elementId: 'n1' } },
+    {
+      action: 'drag',
+      appHandle,
+      windowId,
+      from: { x: 10, y: 10 },
+      to: { elementId: 'n1' },
+    },
+    {
+      action: 'scroll',
+      appHandle,
+      windowId,
+      target: { elementId: 'n1' },
+      delta: { x: 0, y: 1 },
+    },
+  ]
+  for (const args of pointerCalls) {
+    const output = await mounted.service.execute('cua_control', args, session)
+    expect(output.errorCode, args.action).toBe('INVALID_ARGUMENT')
+  }
+  expect(dispatchCalls(fake)).toHaveLength(0)
+  expect(bus.log.filter((notice) => isPrompt(notice) && notice.item.kind === 'system-input')).toEqual(
+    [],
+  )
+  expect(control.pending()).toEqual([])
   await control.close()
   await mounted.release()
 })
@@ -755,7 +831,7 @@ it('asks per-call cua_control approval each time under ask-changes and dispatche
   const readFake = controlledNative()
   const controlFake = controlledNative()
   const bus = events()
-  let appHandle, windowId, elementId
+  let appHandle, windowId, observedTree = false
   const controlResults = []
   const offered = []
   const { peer, host } = await startHost(
@@ -781,12 +857,18 @@ it('asks per-call cua_control approval each time under ask-changes and dispatche
           args: { action: 'getAccessibilityTree', appHandle, windowId },
         }
       }
-      if (!elementId) {
-        elementId = JSON.parse(result.content).nodes[0].id
+      if (!observedTree) {
+        observedTree = true
+        expect(result.content).toContain('nodes')
         return {
           tool: 'cua_control',
           id: 'control-click-1',
-          args: { action: 'click', appHandle, windowId, target: { elementId } },
+          args: {
+            action: 'click',
+            appHandle,
+            windowId,
+            target: { x: 500, y: 500, relative: true },
+          },
         }
       }
       controlResults.push(result)
@@ -794,7 +876,12 @@ it('asks per-call cua_control approval each time under ask-changes and dispatche
         return {
           tool: 'cua_control',
           id: 'control-click-2',
-          args: { action: 'click', appHandle, windowId, target: { elementId } },
+          args: {
+            action: 'click',
+            appHandle,
+            windowId,
+            target: { x: 500, y: 500, relative: true },
+          },
         }
       if (controlResults.length === 2)
         return {

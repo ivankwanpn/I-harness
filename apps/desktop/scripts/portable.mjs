@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
+import { constants, createReadStream } from 'node:fs'
 import {
   copyFile,
   cp,
@@ -33,6 +33,12 @@ export const workerExternalModules = Object.freeze([
   'vscode-languageserver-protocol',
   'koffi',
 ])
+/** Canonical Windows computer-use provider worker copied beside its emitted bundle. */
+export const windowsNativeWorkerSource = 'packages/computer-use-windows/src/worker.ps1'
+// esbuild preserves new URL('./worker.ps1', import.meta.url) in the emitted ESM
+// chunk, so the asset must live next to every emitted chunk that references it.
+const windowsNativeWorkerReference =
+  /new URL\(\s*(['"])\.\/worker\.ps1\1\s*,\s*import\.meta\.url\s*\)/g
 /** The portable CLI starts the bundled Neo CLI engine directly; no legacy gateway env is injected. */
 export const portableCliEntry = "await import('./src/cli-engine.mjs')\n"
 
@@ -293,6 +299,75 @@ export async function stageNodeModule(
     await stageNodeModule(source, dep, modules, new Set(ancestry).add(source), true)
 }
 
+/**
+ * Copy the Windows native computer-use worker next to every emitted ESM chunk
+ * that resolves `new URL('./worker.ps1', import.meta.url)`. Fail the portable
+ * build when the bundled provider no longer references the worker, so a missing
+ * asset cannot silently ship.
+ */
+export async function stageWindowsNativeWorker(outdir) {
+  const targets = new Set()
+  async function visit(folder) {
+    for (const entry of await readdir(folder, { withFileTypes: true })) {
+      const file = path.join(folder, entry.name)
+      if (entry.isDirectory()) await visit(file)
+      else if (entry.isFile() && /\.(?:mjs|js)$/i.test(entry.name)) {
+        const text = await readFile(file, 'utf8')
+        for (const _match of text.matchAll(windowsNativeWorkerReference))
+          targets.add(path.resolve(path.dirname(file), 'worker.ps1'))
+      }
+    }
+  }
+  await visit(outdir)
+  if (targets.size === 0)
+    throw Error('The bundled computer-use Windows provider did not reference its worker.ps1 asset.')
+  const source = path.join(repo, windowsNativeWorkerSource)
+  const staged = []
+  for (const target of [...targets].sort()) {
+    if (!inside(path.resolve(outdir), target))
+      throw Error('The bundled computer-use worker target escaped the emitted chunks: ' + target)
+    await mkdir(path.dirname(target), { recursive: true })
+    await copyFile(source, target, constants.COPYFILE_EXCL)
+    staged.push(target)
+  }
+  return staged
+}
+
+/** Bundled worker entry points and options shared by the portable and its release probe. */
+export function portableWorkerBuildOptions(outdir) {
+  return {
+    absWorkingDir: repo,
+    entryPoints: {
+      worker: 'apps/desktop/src/worker.mjs',
+      'cli-engine': 'apps/cli/src/cli.mjs',
+      'stdio-writer': 'packages/acp/src/stdio-writer.ts',
+      'conversation-search-worker': 'apps/desktop/src/conversation-search-worker.mjs',
+      'source-search-worker': 'packages/local-session/src/source-search-worker.mjs',
+      'related-worker': 'packages/local-session/src/related-worker.mjs',
+    },
+    outdir,
+    outExtension: { '.js': '.mjs' },
+    chunkNames: 'shared-[hash]',
+    mainFields: workerMainFields,
+    external: [...workerExternalModules],
+    format: 'esm',
+    platform: 'node',
+    target: 'node24',
+    bundle: true,
+    splitting: true,
+    legalComments: 'eof',
+    metafile: true,
+    logLevel: 'warning',
+  }
+}
+
+/** Bundle the portable worker/CLI chunks and stage the Windows computer-use worker asset. */
+export async function buildPortableWorkers(outdir) {
+  const result = await build(portableWorkerBuildOptions(outdir))
+  const windowsWorkerAssets = await stageWindowsNativeWorker(outdir)
+  return { ...result, windowsWorkerAssets }
+}
+
 // The compiler worker loads sibling modules and TypeScript's declaration files by relative path.
 async function stageTypeChecker(application) {
   const source = path.join(repo, 'packages', 'typescript-check')
@@ -427,30 +502,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       'koffi',
       path.join(application, 'node_modules'),
     )
-    const workerBuild = await build({
-      absWorkingDir: repo,
-      entryPoints: {
-        worker: 'apps/desktop/src/worker.mjs',
-        'cli-engine': 'apps/cli/src/cli.mjs',
-        'stdio-writer': 'packages/acp/src/stdio-writer.ts',
-        'conversation-search-worker': 'apps/desktop/src/conversation-search-worker.mjs',
-        'source-search-worker': 'packages/local-session/src/source-search-worker.mjs',
-        'related-worker': 'packages/local-session/src/related-worker.mjs',
-      },
-      outdir: src,
-      outExtension: { '.js': '.mjs' },
-      chunkNames: 'shared-[hash]',
-      mainFields: workerMainFields,
-      external: [...workerExternalModules],
-      format: 'esm',
-      platform: 'node',
-      target: 'node24',
-      bundle: true,
-      splitting: true,
-      legalComments: 'eof',
-      metafile: true,
-      logLevel: 'warning',
-    })
+    const workerBuild = await buildPortableWorkers(src)
     for (const file of ['guest.py', 'reporter.mjs', 'vitest-guest.py', 'shell-guest.py'])
       await copyFile(path.join(repo, 'packages/proposal-verifier/src', file), path.join(src, file))
     await writeFile(

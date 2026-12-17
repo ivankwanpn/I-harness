@@ -53,6 +53,66 @@ export function computerUseSubmitApproval(computerUse) {
     : undefined
 }
 
+/** Fixed operator warning for a failed release of held system input during cleanup. */
+export const COMPUTER_USE_INPUT_RELEASE_FAILED_MESSAGE =
+  'The Windows worker could not confirm releasing held input during disposal; keys or buttons may remain pressed.'
+
+/**
+ * Safely format a computer-use runtime cleanup failure. Only the exact
+ * INPUT_RELEASE_FAILED code selects its fixed warning; every other error uses
+ * a fixed generic sentence. Raw error messages, causes, arguments, getter
+ * output and control characters are never included.
+ */
+export function formatComputerUseCleanupFailure(error) {
+  let code
+  try {
+    code = error?.code
+  } catch {
+    code = undefined
+  }
+  if (code === 'INPUT_RELEASE_FAILED') {
+    return (
+      '[computer-use] cleanup failed: INPUT_RELEASE_FAILED · ' +
+      COMPUTER_USE_INPUT_RELEASE_FAILED_MESSAGE
+    )
+  }
+  return '[computer-use] cleanup failed: The computer-use runtime could not be closed cleanly; desktop input state may be unknown.'
+}
+
+/**
+ * Write one sanitized cleanup failure line to stderr. Reporting failures are
+ * swallowed so they can never replace the original ask or cleanup error.
+ */
+export function reportComputerUseCleanupFailure(error, { stderr = process.stderr } = {}) {
+  const line = formatComputerUseCleanupFailure(error)
+  try {
+    if (typeof stderr?.write === 'function') stderr.write(line + '\n')
+  } catch {
+    // Best effort only: the caller still preserves the original error.
+  }
+  return line
+}
+
+/**
+ * Close a prepared computer-use runtime without losing failures.
+ * - When the ask already failed, report the cleanup failure safely on stderr
+ *   and let the original ask error propagate.
+ * - When the ask succeeded, report the cleanup failure and rethrow it so the
+ *   command still fails with the close error.
+ */
+export async function closeAskComputerUse(
+  computerUse,
+  { failed = false, stderr = process.stderr } = {},
+) {
+  if (computerUse === undefined) return
+  try {
+    await computerUse.close()
+  } catch (error) {
+    reportComputerUseCleanupFailure(error, { stderr })
+    if (!failed) throw error
+  }
+}
+
 function isInteractive(stream) {
   try {
     return stream?.isTTY === true

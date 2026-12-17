@@ -1,22 +1,22 @@
 # Windows x64 安裝與移除 · Windows setup and removal
 
-[v0.2.1-neo-rc.1 預先發佈版 · Prerelease](https://github.com/ivankwanpn/I-harness/releases/tag/v0.2.1-neo-rc.1) · [安裝程式 · Setup](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1-neo-rc.1/I-Harness-Setup-0.2.1-neo-rc.1.exe) · [免安裝版 · Portable ZIP](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1-neo-rc.1/I-Harness-0.2.1-neo-rc.1-windows-x64-portable.zip) · [SHA256SUMS.txt](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1-neo-rc.1/SHA256SUMS.txt) · [English](#english)
+[v0.2.1-neo-rc.2 預先發佈版 · Prerelease](https://github.com/ivankwanpn/I-harness/releases/tag/v0.2.1-neo-rc.2) · [安裝程式 · Setup](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1-neo-rc.2/I-Harness-Setup-0.2.1-neo-rc.2.exe) · [免安裝版 · Portable ZIP](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1-neo-rc.2/I-Harness-0.2.1-neo-rc.2-windows-x64-portable.zip) · [SHA256SUMS.txt](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1-neo-rc.2/SHA256SUMS.txt) · [English](#english)
 
 ## 核對下載檔 · Verify your download
 
-`v0.2.1-neo-rc.1` 是 Windows x64 的預先發佈候選版，尚未合併 `main`。Windows 執行檔**未簽章**，請從發佈頁下載安裝程式或 ZIP 與對應的 `SHA256SUMS.txt`。在下載資料夾開啟 PowerShell，執行對應指令，確認 SHA-256 相符後再安裝或解壓。
+`v0.2.1-neo-rc.2` 是 Windows x64 的預先發佈候選版，尚未合併 `main`。Windows 執行檔**未簽章**，請從發佈頁下載安裝程式或 ZIP 與對應的 `SHA256SUMS.txt`。在下載資料夾開啟 PowerShell，執行對應指令，確認 SHA-256 相符後再安裝或解壓。舊的 `v0.2.1-neo-rc.1` 標籤、資產與說明保持原樣，不是本版的原地升級來源。
 
-`v0.2.1-neo-rc.1` is an unsigned Windows x64 prerelease candidate, not yet merged into `main`. Download Setup or the ZIP together with its `SHA256SUMS.txt`; compare the SHA-256 value before installing or extracting.
+`v0.2.1-neo-rc.2` is an unsigned Windows x64 prerelease candidate, not yet merged into `main`. Download Setup or the ZIP together with its `SHA256SUMS.txt`; compare the SHA-256 value before installing or extracting. The older `v0.2.1-neo-rc.1` tag, assets and notes remain separate and unchanged; it is not an in-place upgrade source for this release.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\I-Harness-Setup-0.2.1-neo-rc.1.exe
-Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.1-neo-rc.1-windows-x64-portable.zip
+Get-FileHash -Algorithm SHA256 .\I-Harness-Setup-0.2.1-neo-rc.2.exe
+Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.1-neo-rc.2-windows-x64-portable.zip
 ```
 
 ## 安裝與更新
 
-1. **已有官方 v0.2.0 安裝版**　先關閉 I-Harness 和使用其檔案的程式。執行 `I-Harness-Setup-0.2.1-neo-rc.1.exe` 即可原地升級，無須先解除安裝。安裝程式只接受官方下載的 v0.2.0（完整檔案收據指紋固定於 `apps/desktop/scripts/build-installer.mjs`）：它會先核對每個不再沿用的官方檔案雜湊，再安裝新檔案，最後才移除舊檔與變空的舊目錄。會話、設定與安裝目錄內其他個人檔案會保留。其他同版本但重新建置的變體、被修改的檔案、來源不明或較新的安裝會遭拒絕；請保留個人檔案，先使用原本的安裝程式處理。
-2. 選擇 **繁體中文、简体中文或 English**。程式會安裝到目前使用者的 `%LOCALAPPDATA%\Programs\I-Harness`，通常無須系統管理員權限。完成後安裝標記、解除安裝程式與 Windows 登記項目都記錄 `0.2.1-neo-rc.1`。
+1. **已有官方 v0.2.0 安裝版**　先關閉 I-Harness 和使用其檔案的程式。執行 `I-Harness-Setup-0.2.1-neo-rc.2.exe` 即可原地升級，無須先解除安裝。安裝程式只接受官方下載的 v0.2.0（完整檔案收據指紋固定於 `apps/desktop/scripts/build-installer.mjs`）：它會先核對每個不再沿用的官方檔案雜湊，再安裝新檔案，最後才移除舊檔與變空的舊目錄。會話、設定與安裝目錄內其他個人檔案會保留。其他同版本但重新建置的變體、被修改的檔案、來源不明或較新的安裝會遭拒絕；請保留個人檔案，先使用原本的安裝程式處理。**已安裝 `v0.2.1-neo-rc.1` 或其他舊預先發佈版者不在原地升級範圍**：請關閉 I-Harness，從 Windows「已安裝的應用程式」或其 `Uninstall.exe` 移除舊版，再執行 rc.2 安裝程式全新安裝；或將 rc.2 免安裝 ZIP 解壓到新資料夾使用。舊版標籤與下載資產保持不變。
+2. 選擇 **繁體中文、简体中文或 English**。程式會安裝到目前使用者的 `%LOCALAPPDATA%\Programs\I-Harness`，通常無須系統管理員權限。完成後安裝標記、解除安裝程式與 Windows 登記項目都記錄 `0.2.1-neo-rc.2`。
 3. 從開始功能表開啟 I-Harness 即可進入工作台。可先從左下角「設定」連接模型，再按「專案 → 建立」加入多個資料夾，或按「開啟工作區」選一個資料夾。
 
 **免安裝版**　將 ZIP **完整解壓到新資料夾**，請勿覆蓋舊目錄。將 `resources` 留在執行檔旁，執行 `I-Harness.exe`。免安裝版不會升級既有的安裝版。
@@ -31,7 +31,7 @@ Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.1-neo-rc.1-windows-x64-portable.z
 
 專案檔案、對話和設定會保留。對話與桌面偏好預設存放在 `~/.ih-neo`，供應商設定預設沿用 `~/.i-harness`。如需分開管理，請在啟動前指定 `IH_NEO_HOME`、`IH_NEO_DESKTOP_HOME` 或 `IH_CONFIG_DIR`。v0.1.x 與本版分開安裝，舊版對話仍須用舊版開啟。
 
-[發行說明與系統需求](../../../docs/releases/v0.2.1-neo-rc.1.md) · [從原始碼建置](../../../docs/build.md)
+[發行說明與系統需求](../../../docs/releases/v0.2.1-neo-rc.2.md) · [從原始碼建置](../../../docs/build.md)
 
 ---
 
@@ -39,8 +39,8 @@ Get-FileHash -Algorithm SHA256 .\I-Harness-0.2.1-neo-rc.1-windows-x64-portable.z
 
 ### Install or update
 
-1. **Official v0.2.0 installed with Setup.** Close I-Harness and any program using its files, then run `I-Harness-Setup-0.2.1-neo-rc.1.exe`. No uninstall is needed. Setup admits only the officially downloaded v0.2.0 installation (its complete receipt fingerprint is pinned in `apps/desktop/scripts/build-installer.mjs`). It hash-checks every official file the candidate no longer ships, installs the new files, and only then removes the retired files and directories that became empty. Chats, settings and other personal files in the installation folder are preserved. Other same-version rebuilt variants, modified files, unknown sources and newer installations are refused; keep personal files and use the original installer for those cases.
-2. Choose **English, Traditional Chinese or Simplified Chinese**. Setup installs for the current user at `%LOCALAPPDATA%\Programs\I-Harness`; administrator rights are usually unnecessary. The installation marker, uninstaller and Windows registration record `0.2.1-neo-rc.1`.
+1. **Official v0.2.0 installed with Setup.** Close I-Harness and any program using its files, then run `I-Harness-Setup-0.2.1-neo-rc.2.exe`. No uninstall is needed. Setup admits only the officially downloaded v0.2.0 installation (its complete receipt fingerprint is pinned in `apps/desktop/scripts/build-installer.mjs`). It hash-checks every official file the candidate no longer ships, installs the new files, and only then removes the retired files and directories that became empty. Chats, settings and other personal files in the installation folder are preserved. Other same-version rebuilt variants, modified files, unknown sources and newer installations are refused; keep personal files and use the original installer for those cases. **An installed `v0.2.1-neo-rc.1` or other earlier prerelease is outside the in-place upgrade scope:** close I-Harness, remove the older version from Windows Installed apps or its `Uninstall.exe`, then run rc.2 Setup as a fresh install, or extract the rc.2 portable ZIP into a new folder. Older tags and downloaded assets remain unchanged.
+2. Choose **English, Traditional Chinese or Simplified Chinese**. Setup installs for the current user at `%LOCALAPPDATA%\Programs\I-Harness`; administrator rights are usually unnecessary. The installation marker, uninstaller and Windows registration record `0.2.1-neo-rc.2`.
 3. Launch I-Harness from the Start menu. You can connect a model in **Settings** before choosing a folder. Choose **Projects → Create** for multiple folders or **Open workspace** for one.
 
 For the **portable ZIP**, extract the entire archive into a **new folder**. Keep `resources` beside `I-Harness.exe` and run the executable. The ZIP does not upgrade an installed copy.
@@ -55,7 +55,7 @@ Close I-Harness, then remove it from Windows **Installed apps** or run `Uninstal
 
 Your projects, chats and settings remain in place. Chats and desktop preferences default to `~/.ih-neo`. Provider settings default to `~/.i-harness`. Set `IH_NEO_HOME`, `IH_NEO_DESKTOP_HOME` or `IH_CONFIG_DIR` before launch to keep them separate. Version 0.1.x stays installed separately. Use it to open legacy chats.
 
-[Release notes and requirements](../../../docs/releases/v0.2.1-neo-rc.1.md#english) · [Build from source](../../../docs/build.md)
+[Release notes and requirements](../../../docs/releases/v0.2.1-neo-rc.2.md#english) · [Build from source](../../../docs/build.md)
 
 ## 隔離驗收 · Isolated setup check
 
@@ -68,4 +68,6 @@ node audit/check-installer.mjs .tmp/desktop --out "$env:TEMP\ih-setup-check"
 node audit/check-installer.mjs <clean-portable> --previous <official-v0.2.0-extracted\I-Harness> --out <fresh-qa-folder>
 ```
 
-The script checks files against the receipt, runs the bundled CLI, and checks fresh installs in all three languages, file locks and unrelated-file preservation. The release assets can be packaged from a clean, already-built portable with `node apps/desktop/scripts/release.mjs --portable <clean-portable> --out <fresh-assets-folder> --notes docs/releases/v0.2.1-neo-rc.1.md`.
+The script checks files against the receipt, runs the bundled CLI, and checks fresh installs in all three languages, file locks and unrelated-file preservation. The release assets can be packaged from a clean, already-built portable with `node apps/desktop/scripts/release.mjs --portable <clean-portable> --out <fresh-assets-folder> --notes docs/releases/v0.2.1-neo-rc.2.md`.
+
+電腦使用封裝驗收可執行 `node audit/check-portable-computer-use.mjs <clean-portable> --worker-handshake`，核對 bundled `worker.ps1`、收據項目、emitted chunk／renderer 的電腦使用與核准程式碼、external 清單、可攜版 CLI，以及從解壓目錄載入的唯讀 Windows worker 握手。For the computer-use packaging check, run `node audit/check-portable-computer-use.mjs <clean-portable> --worker-handshake` to verify the bundled `worker.ps1`, its receipt entry, emitted chunk/renderer computer-use and approval code, externals, the portable CLI, and a read-only Windows worker handshake loaded from the extracted portable.

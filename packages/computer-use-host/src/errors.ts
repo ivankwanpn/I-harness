@@ -14,6 +14,8 @@ export const HOST_ERROR_MESSAGES = Object.freeze({
   CUA_UNKNOWN_TOOL: 'The requested computer-use tool is not available.',
   CUA_INVALID_CONTEXT: 'The computer-use tool call did not include a valid session context.',
   CUA_DISPOSE_FAILED: 'The computer-use host could not finish disposing its provider.',
+  INPUT_RELEASE_FAILED:
+    'The computer-use host could not confirm that native input was released during disposal; keys or mouse buttons may remain pressed. Check the desktop before continuing.',
   TOOL_EXECUTION_OUTCOME_UNKNOWN:
     'The computer-use action was dispatched, but its outcome could not be confirmed. Observe the desktop state before continuing.',
   SESSION_LOCKED:

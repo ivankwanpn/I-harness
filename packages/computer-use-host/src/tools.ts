@@ -39,6 +39,18 @@ const TARGET_SCHEMA = {
   ],
 } as const
 
+/** Controlled pointer targets are window-local coordinates only; no element targets. */
+const CONTROL_TARGET_SCHEMA = {
+  type: 'object',
+  properties: {
+    x: { type: 'number' },
+    y: { type: 'number' },
+    relative: { type: 'boolean' },
+  },
+  required: ['x', 'y'],
+  additionalProperties: false,
+} as const
+
 const DELTA_SCHEMA = {
   type: 'object',
   properties: { x: { type: 'number' }, y: { type: 'number' } },
@@ -212,7 +224,9 @@ export const CONTROL_METADATA: ComputerUseToolMetadata = {
       'mouseMove and pressKey always use system input; typeText and scroll are system input; invoke, ' +
       'performAction, setValue, selectText, activate and show require the session system-input approval. ' +
       'Use cua_observe first for opaque appHandle/windowId tokens and element IDs from the latest accessibility ' +
-      'observation. invoke/setValue/selectText take elementId; performAction takes elementId, actionName ' +
+      'observation. Pointer actions (click, drag, mouseMove, scroll) accept only window-local coordinate objects ' +
+      '{x,y} (optionally relative:true integers 0..999) for target/from/to; elementId is not accepted for pointer ' +
+      'actions. UI Automation actions invoke/setValue/selectText take elementId; performAction takes elementId, actionName ' +
       '(a UI Automation action token such as "toggle", "expand", "collapse", "select" or a pattern name) and ' +
       'optional actionArguments. The result is dispatch evidence only; observe the desktop again before continuing.',
     inputSchema: {
@@ -223,9 +237,9 @@ export const CONTROL_METADATA: ComputerUseToolMetadata = {
         action: { type: 'string', enum: [...CONTROL_ACTIONS] },
         appHandle: { type: 'string', minLength: 1 },
         windowId: { type: 'string', minLength: 1 },
-        target: TARGET_SCHEMA,
-        from: TARGET_SCHEMA,
-        to: TARGET_SCHEMA,
+        target: CONTROL_TARGET_SCHEMA,
+        from: CONTROL_TARGET_SCHEMA,
+        to: CONTROL_TARGET_SCHEMA,
         button: { type: 'string', enum: ['left', 'right', 'middle'] },
         count: { type: 'integer', enum: [1, 2] },
         modifiers: {

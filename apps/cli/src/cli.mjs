@@ -23,6 +23,7 @@ import { runCommand, commandHelp } from './project-commands.mjs'
 import { runGoal, goalHelp } from './goal.mjs'
 import { runComputerUse, computerUseHelp } from './computer-use.mjs'
 import {
+  closeAskComputerUse,
   computerUseAskHelp,
   computerUseExecutionOptions,
   computerUseSubmitApproval,
@@ -377,7 +378,7 @@ async function run() {
     historyLimit: positive('limit'),
   }
   let computerUse
-  let failed
+  let failed = false
   try {
     // Explicit opt-in only: mode is undefined for every default invocation and
     // prepareAskComputerUse then loads no runtime, provider or tool package.
@@ -391,16 +392,10 @@ async function run() {
     if (computerUse !== undefined) computerUse.bindWorkspace(ws)
     return await withResource(ws, (services) => dispatchWorkspace(request, services, computerUse))
   } catch (error) {
-    failed = error
+    failed = true
     throw error
   } finally {
-    if (computerUse !== undefined) {
-      try {
-        await computerUse.close()
-      } catch (error) {
-        if (failed === undefined) throw error
-      }
-    }
+    await closeAskComputerUse(computerUse, { failed, stderr: process.stderr })
   }
 }
 async function dispatchWorkspace(
