@@ -228,3 +228,7 @@ Neo 編譯保留下來的 IH 標題列、虛擬時間線、Markdown、工具活�
 請參閱[工作台互動](workbench-interactions.md)、[沙箱與核準範圍](sandbox-and-approval.md)和[35 項原始介面盤點](workbench-ui-inventory.md)。
 
 在「工具 → 會話目標」可選擇僅儲存或開始持續工作。輸入框上方的目標列可查看時間、暫停、恢復、修改或移除目標。執行期間仍可送出一般訊息。[工作優先順序、用量與重開行為](goal-continuation.md)
+
+## 操作者啟用的 confined snapshot checks（R1）
+
+Desktop workspace host 支援操作者啟動時透過環境變數 `IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE` 指向絕對路徑 JSON 檔，針對 pinned committed Git revision 快照啟用受限的 `run_confined_snapshot_check` 工具。它與 unconfined `run_workspace_check` 的 runtime、角色清單、核准與工具名完全分開；未設定時不提供工具，設定但檔案缺失或格式不合法時 host 啟動失敗。schema 與執行政策見 [local-session README](../packages/local-session/README.md) 的 confined snapshot check 章節。此入口只讀 host 程序環境，renderer RPC、模型參數或設定頁都不能開啟或修改，本次也沒有新增 renderer UI 或核准卡。

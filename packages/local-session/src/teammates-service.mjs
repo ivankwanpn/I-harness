@@ -201,6 +201,7 @@ export async function createTeammatesService(options) {
     authorize,
     taskBoard,
     workspaceChecks,
+    confinedSnapshotChecks,
     stateRoot,
   } = options
   if (!isRecord(workspace) || typeof workspace.location !== 'function' || !workspace.storage)
@@ -510,6 +511,7 @@ export async function createTeammatesService(options) {
     ...(approveTool !== undefined ? { approveTool } : {}),
     ...(taskBoard !== undefined ? { taskBoard } : {}),
     ...(workspaceChecks !== undefined ? { workspaceChecks } : {}),
+    ...(confinedSnapshotChecks !== undefined ? { confinedSnapshotChecks } : {}),
     ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
 

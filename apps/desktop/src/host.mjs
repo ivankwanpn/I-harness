@@ -70,6 +70,8 @@ import {
   TEAM_BOARD_READ_TOOL_NAMES,
   TEAMMATE_ACTOR_CAPABILITIES,
   TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
+  CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
+  createConfinedSnapshotCheckRuntimeFromEnv,
   teammatesMode,
   ptcMode,
   TEAMMATES_POLICY_PROMPT,
@@ -349,11 +351,37 @@ async function hostForWorkspace(
           }),
       })
   }
+  // Operator-only Desktop opt-in for confined snapshot checks. Read exclusively from the trusted
+  // host process environment at startup; renderer RPCs, model calls and Desktop config fields can
+  // never enable it. It is a separate runtime/catalog/role list from the unconfined pilot above.
+  const confinedSnapshotChecksFile = process.env.IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE
+  let confinedSnapshotCheckRuntime
+  if (confinedSnapshotChecksFile !== undefined && confinedSnapshotChecksFile !== '') {
+    if (typeof confinedSnapshotChecksFile !== 'string' || !path.isAbsolute(confinedSnapshotChecksFile))
+      throw new TypeError(
+        'IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE must be an absolute operator file path.',
+      )
+    try {
+      const loaded = await createConfinedSnapshotCheckRuntimeFromEnv({
+        env: { IH_NEO_CONFINED_SNAPSHOT_CHECK_CONFIG: confinedSnapshotChecksFile },
+        workspace: ws.workspace,
+      })
+      confinedSnapshotCheckRuntime = Object.freeze({
+        runner: loaded.runtime,
+        roles: Object.freeze([...loaded.roles]),
+      })
+    } catch (cause) {
+      throw new Error(
+        `Confined snapshot checks startup config is invalid (IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE): ${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause },
+      )
+    }
+  }
   // Only capabilities with concrete, enforced child tools are advertised.
-  // testExecute is added only for an explicit Desktop workspaceChecks config.
+  // testExecute is added only for an explicit Desktop workspaceChecks or confined snapshot config.
   const teammateCapabilities = [
     ...TEAMMATE_ACTOR_CAPABILITIES,
-    ...(workspaceCheckRuntime ? ['testExecute'] : []),
+    ...(workspaceCheckRuntime || confinedSnapshotCheckRuntime?.roles.length ? ['testExecute'] : []),
   ]
   const workspaceCheckPending = new Map()
   const guideReports = new Map()
@@ -945,6 +973,14 @@ async function hostForWorkspace(
   })
   async function desktopTeammateApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
+    if (call.name === CONFINED_SNAPSHOT_CHECK_TOOL_NAME)
+      return effect === 'execute' &&
+        confinedSnapshotCheckRuntime &&
+        info?.confinedSnapshotCheck &&
+        info.capabilities?.includes('testExecute') &&
+        confinedSnapshotCheckRuntime.roles.includes(info.role)
+        ? 'allow'
+        : 'deny'
     if (call.name === WORKSPACE_CHECK_TOOL_NAME)
       return effect === 'execute' &&
         workspaceCheckRuntime &&
@@ -1034,6 +1070,12 @@ async function hostForWorkspace(
           roles: [...workspaceCheckRuntime.roles],
         }
       : undefined
+    const confinedSnapshotChecks = confinedSnapshotCheckRuntime
+      ? {
+          runner: confinedSnapshotCheckRuntime.runner,
+          roles: [...confinedSnapshotCheckRuntime.roles],
+        }
+      : undefined
     const service = await createTeammatesService({
       workspace: ws,
       stateRoot: ws.stateRoot,
@@ -1059,7 +1101,9 @@ async function hostForWorkspace(
           },
         },
       ),
-      ...(workspaceChecks ? { workspaceChecks, approveTool: desktopTeammateApprove } : {}),
+      ...(workspaceChecks ? { workspaceChecks } : {}),
+      ...(confinedSnapshotChecks ? { confinedSnapshotChecks } : {}),
+      ...(workspaceChecks || confinedSnapshotChecks ? { approveTool: desktopTeammateApprove } : {}),
     })
     const entry = {
       birth,
