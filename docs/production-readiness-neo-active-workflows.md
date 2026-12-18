@@ -122,7 +122,11 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 - 真 OS confinement 未實作：workspace checks 明確永久列為 **operator-only preview**，不算 GA sandbox。新 startup config 必須 `acknowledgeUnconfinedPreview:true`，缺少／false／非 true 拒絕；保留每次 fresh native consent、fixed argv、bounded receipts。詳見 [unconfined preview threat gate](unconfined-workspace-checks-preview-threat-gate.md)。
 - PTC Desktop production 繼續 **read-only**；host-programmatic nested writes 只 operator-only advanced API，冇 production Desktop UI／outer blanket；QuickJS engine isolation 不是 OS sandbox。此為書面 risk gate，不假稱已完成 OS 隔離。
 
-## 8. Review／驗收指引
+## 8. GA3 public protocols 正式處置
+
+見 [GA3 public provider protocol disposition](ga3-public-protocol-disposition.md)。GA 只廣告已實作／驗證嘅 OpenAI Responses hosted tool search（eligible direct API route、default-off、double gate）及所有供應商共用嘅 canonical host tool discovery／host PTC。OpenAI client-executed tool search、OpenAI hosted programmatic calling、Anthropic tool search／Programmatic Tool Calling 均**未實作**，唔會送相關 wire 或宣稱等價；清晰列明 protocol limits／fallback。OpenAI live account 與 Anthropic live 均未測，保留 honest untested。
+
+## 9. Review／驗收指引
 
 1. Read commits `c9ca45f59` → `05db4be68`（真實模型、root lifecycle、packaging fixes、child cap）；以及本報告 commit。
 2. 睇 [live-deepseek.md](live-deepseek.md) 的 opt-in 安全要求、實際結果／負面採用。Live harness 只在 env `DEEPSEEK_RESPONSES_API_KEY` 存在時 call API；不要承諾 deterministic rate。
