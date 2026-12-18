@@ -250,3 +250,32 @@ try {
 **這不是已啟用的桌面控制功能。** 匯入 `local-session` 不會註冊或啟動任何 computer-use 提供者，不會新增 CUA 工具、REPL、權限核准卡、設定頁或截圖管線，既有桌面與 CLI 會話行為不變。核心是 DSH 設計的衍生政策套件（著作權與授權見 [LICENSE-DSH](../computer-use/LICENSE-DSH)），不含原生 Windows／macOS 驅動。要使用其 API，呼叫者必須自行注入 `NativeCuaPort`（實作實際 OS 動作）、`CuaConsent`／核准 UI、`ConsentStore` 持久化、會話範圍與政策，以及 `beforeInput` 輸入閘門和 `requestSystemInput` 首次系統輸入同意。`beforeInput`／`requestSystemInput` 在核心 API 是選填，省略時不會有預設保護；快照、並行與其他已知限制見 [安全與已知限制](../computer-use/README.md#安全與已知限制必讀)。完整滑鼠、鍵盤、視窗操作與使用者可見的電腦使用自動化仍待原生提供者與主機接線。
 
 CLI 已提供一個誠實的狀態邊界：`ih-neo computer-use status [--json]`（[apps/cli/src/computer-use.mjs](../../apps/cli/src/computer-use.mjs)）透過本套件重新匯出的 `createComputerUseRegistry()` 檢查全新獨佔槽位，並呼叫 `normalizeInputGap()` 回報輸入間隔預設值；輸出明載 `experimental: true`、`nativeProvider: false`、`toolsEnabled: false`、`automationAvailable: false`。此命令不需要工作區、Gateway 或 runtime 環境，不註冊 provider、不執行任何 OS 動作。portable worker／CLI 的 esbuild 輸出已確認保留這兩個核心函式與 CLI 狀態程式碼，不再是只有 LICENSE 或被 tree-shake 的未用模組；仍沒有桌面自動化。驗收：`test/computer-use-public.test.mjs` 證明兩個公開邊界匯出同一組符號、匯入不註冊提供者，且建構 façade 必須有注入的 native 與 consent port；CLI 另見 [computer-use.test.mjs](../../apps/cli/test/computer-use.test.mjs)。
+
+## 受隔離的唯讀快照 Node 檢查（R1 adapter，尚未接入 production 工具）
+
+`local-session` 公開匯出與 unconfined workspace-checks 明確分開的 `runConfinedSnapshotCheck(input, signal?, onEvent?)`、`CONFINED_SNAPSHOT_CHECK_KIND`（`confined-snapshot-check-receipt`）與凍結的 `CONFINED_SNAPSHOT_CHECK_POLICY`：
+
+```js
+import { runConfinedSnapshotCheck } from '@ih-neo/local-session'
+
+const receipt = await runConfinedSnapshotCheck(
+  {
+    operationId,
+    revision,
+    entry: 'scripts/check-pinned-deps.mjs',
+    source,             // host 從不可變 Git revision 取得的 TestSource，不是 mutable workspace
+    archiveDirectory,   // 主機絕對暫存目錄，現有 exportTestSource 在此輸出 <sha256>.tar
+    workspace,          // 主機路徑，只用於 verifier 的 runtime-location 核對與身分，永不掛載
+    node,               // 操作者釘選的外部 Linux Node 主機路徑
+    expectedRuntimeSha256,
+    ...(distribution && { distribution }), // Windows/WSL2 明示發行版；不會猜測
+    ...(timeoutMs !== undefined && { timeoutMs }),
+  },
+  signal,
+  onEvent,              // 原樣傳給 runNodeScript 的 stage/output 事件
+)
+```
+
+Adapter 只呼叫既有的 `@ih-neo/test-artifacts` `exportTestSource` 與 `@ih-neo/proposal-verifier` `runNodeScript`（recipe `node:script-v1`），沒有新 bubblewrap／supervisor 實作。`source.revision` 必須等於 `revision`；完成匯出後把 tar 的 `file`／`sha256`／`bytes` 交給 verifier 重新核對。回傳收據保留 verifier 的全部觀察欄位（`runId`、`recipe`、`launched`、`exitCode`、`transportExit`、`stopRequested`、`treeDrained`、`streams`、`verdict`、`terminalReason`、`diagnostic`、`runtimeProfile` 等），另加 `kind: 'confined-snapshot-check-receipt'` 與 `confinement: { snapshotSource: 'committed-snapshot-tar', workspace: 'read-only', hostWorkspaceMounted: false, tmp: 'private-writable', network: 'isolated', stdin: 'closed' }`。`passed` 只代表腳本自然退出碼 0；逾時為 `incomplete`（實測 `treeDrained:true`、`exitCode:-9`），取消為 `stopped`（`stopRequested:true`、`treeDrained:true`）。啟動前取消回傳 `verdict:'stopped'`、`terminalReason:'stopped-before-start'`、`launched:false`、`treeDrained:false`；啟動前失敗（例如 `VERIFY_RUNTIME_CHANGED`、快照 revision 不符）回傳 `verdict:'unconfirmed'`、`terminalReason:'not-launched'`、`launched:false`，不會假裝成功或已啟動。
+
+這只是公開程式介面 adapter；**沒有**接入 mutable workspace、既有 unconfined `run_workspace_check` preview、tools、renderer UI 或 production 流程。真實 guest 測試位於 `test/confined-snapshot-check.test.mjs`，以 `IH_NEO_TRUSTED_LINUX_NODE` 啟用（Windows 另以 `IH_NEO_TRUSTED_LINUX_DISTRO` 明示 WSL2 發行版）；未設定時該組測試明確 skip。測試 fixtures 與 tar 只在 repo 內被忽略的 `.tmp` 建立，假 host secret 僅為隨機測試標記，不是真實憑證。

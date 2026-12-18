@@ -265,6 +265,11 @@ export {
   readStateRoot,
   stateRootManifestPath,
 } from './state-root.mjs'
+export {
+  CONFINED_SNAPSHOT_CHECK_KIND,
+  CONFINED_SNAPSHOT_CHECK_POLICY,
+  runConfinedSnapshotCheck,
+} from './confined-snapshot-check.mjs'
 export { readForkHistory } from './fork-history.mjs'
 export {
   PTC_RUN_RESULT_TYPE,
