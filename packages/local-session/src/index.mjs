@@ -117,6 +117,7 @@ import {
   readRecordedPtcRun,
   validatePtcToolDeclarations,
 } from './ptc-host.mjs'
+import { createPtcRunJournal } from './ptc-runs.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
 import { chatDelegation } from './chat-delegation.mjs'
@@ -243,6 +244,14 @@ export {
   PTC_RUN_RESULT_VERSION,
   readRecordedPtcRun,
 } from './ptc-host.mjs'
+export {
+  PTC_RUN_JOURNAL_ENTRY_KIND,
+  PTC_RUN_JOURNAL_ENTRY_VERSION,
+  PTC_RUN_JOURNAL_KIND,
+  PTC_RUN_JOURNAL_SCHEMA,
+  canonicalPtcRunRecord,
+  createPtcRunJournal,
+} from './ptc-runs.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
@@ -1428,12 +1437,23 @@ export async function localWorkspace(directory, options = {}) {
                   ptcConfig.writeTools.includes(tool.definition.name),
                 )
               : []
+            // F3 independent evidence journal, bound to this session birth.
+            // Construction is passive: the journal directory is created only
+            // when a real run is appended, never on workspace open/read.
+            const ptcRunRecorder = createPtcRunJournal(
+              storage,
+              path.join(stateRoot, 'ptc-runs', workspaceKey, directoryId),
+              sessionId,
+              goalBirth,
+              assertWorkspace,
+            )
             ptcMount = createPtcRunCodeTool({
               config: ptcConfig,
               createRuntime: ptcRuntimeFactory,
               tools: baseTools,
               hasDeferred: baseTools.some((tool) => tool.deferred === true),
               trustedWriteTools,
+              recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),
             })
             tools = [...baseTools, ptcMount.tool]
           }
@@ -2245,6 +2265,15 @@ export async function localWorkspace(directory, options = {}) {
   return Object.freeze({
     workspace,
     assertWorkspace,
+    /** Host-facing reader for independently recorded PTC run evidence (pure, no runtime/handler). */
+    ptcRuns: (sessionId, birth) =>
+      createPtcRunJournal(
+        storage,
+        path.join(stateRoot, 'ptc-runs', workspaceKey, directoryId),
+        sessionId,
+        birth,
+        assertWorkspace,
+      ),
     workspaceChatTools: () => [
       gitChangesTool(workspace, assertWorkspace),
       ...workspaceEditTools(workspace, info),

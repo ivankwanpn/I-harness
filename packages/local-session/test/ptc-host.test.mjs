@@ -2,10 +2,24 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { localWorkspace, ptcMode, readRecordedPtcRun, withResource } from '@ih-neo/local-session'
+import {
+  PTC_RUN_JOURNAL_KIND,
+  canonicalPtcRunRecord,
+  createPtcRunJournal,
+  localWorkspace,
+  ptcMode,
+  readRecordedPtcRun,
+  withResource,
+} from '@ih-neo/local-session'
 import { workspaceReadTool } from '@ih-neo/workspace-tools'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { createBoundedPtcScheduler } from '../src/ptc-host.mjs'
+import {
+  createBoundedPtcScheduler,
+  createPtcRunCodeTool,
+  loadPtcQuickJsRuntime,
+  normalizePtcConfig,
+} from '../src/ptc-host.mjs'
+import { featureJournal } from '../src/feature-journal.mjs'
 
 const binding = { version: 1, model: 'fixture-model', profile: null, fingerprint: 'f'.repeat(64) }
 const READ_DEFINITION = {
@@ -35,6 +49,16 @@ const tick = () => new Promise((resolve) => setImmediate(resolve))
 function gateFor(gates, id) {
   if (!gates.has(id)) gates.set(id, gate())
   return gates.get(id)
+}
+
+async function filesUnder(directory) {
+  const files = []
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name)
+    if (entry.isDirectory()) files.push(...(await filesUnder(full)))
+    else files.push(full)
+  }
+  return files
 }
 
 function fixturePackage({ read, gates = new Map() } = {}) {
@@ -1590,4 +1614,591 @@ it('keeps live tool allowlists authoritative: a filtered or non-live nested writ
     },
   )
   expect(editCalls).not.toHaveBeenCalled()
+})
+
+it('persists a real read/write PTC run in an independent journal and replays it after reopen without execution', async () => {
+  const { folder, home } = await setup('f3-pass')
+  const first = await localWorkspace(folder, {
+    home,
+    ptc: {
+      tools: ['read_file'],
+      writeTools: ['create_workspace_file', 'edit_workspace_file'],
+      limits: { maxCalls: 8 },
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  const code = [
+    'const journalSourceOnly = "F3-JOURNAL-SOURCE-MARKER-9f1c"',
+    'const created = await tools.create_workspace_file({ path: "journal.txt", content: "alpha\\nbeta\\n" })',
+    'const edited = await tools.edit_workspace_file({ path: "journal.txt", version: created.version, oldText: "beta", newText: "BETA" })',
+    'const read = await tools.read_file({ path: "journal.txt" })',
+    'return { created, edited, content: read.content }',
+  ].join('\n')
+  const sessionId = 'f3-pass'
+  let birth
+  let recorded
+  let originalContent
+  let resultFact
+  try {
+    const requests = []
+    const model = singleCallModel(requests, { code, description: 'F3 persisted read/write' })
+    await withActive(
+      first,
+      sessionId,
+      model,
+      {
+        operatorTools: () => first.workspaceChatTools(),
+        requestApproval: async () => 'allow',
+      },
+      async (run, log) => {
+        birth = log.records()[0].digest
+        await run.submit('f3-pass-input', 'Run and record the program.', model, true, undefined, undefined, 'ask-all')
+        expect((await run.session.settled('f3-pass-input')).status).toBe('completed')
+        const facts = toolFacts(run)
+        resultFact = facts.find((fact) => fact.type === 'tool/result')
+        expect(resultFact.errorCode).toBeUndefined()
+        originalContent = resultFact.content
+        recorded = readRecordedPtcRun(originalContent)
+        expect(recorded).toMatchObject({
+          status: 'completed',
+          partial: false,
+          value: {
+            created: { path: 'journal.txt', totalBytes: 11 },
+            edited: { path: 'journal.txt', totalBytes: 11, line: 2 },
+            content: 'alpha\nBETA\n',
+          },
+        })
+        expect(recorded.recording).toBeUndefined()
+        const journal = first.ptcRuns(sessionId, birth)
+        expect(journal.header).toEqual({ kind: PTC_RUN_JOURNAL_KIND, schema: 1, sessionId, birth })
+        const entries = await journal.list()
+        expect(entries).toHaveLength(1)
+        const [entry] = entries
+        expect(entry).toMatchObject({
+          version: 1,
+          kind: 'ih-neo/ptc-run',
+          binding: {
+            sessionId,
+            birth,
+            inputId: 'f3-pass-input',
+            start: resultFact.start,
+            request: resultFact.request,
+            callId: 'ptc-call-1',
+            runId: recorded.runId,
+            scriptDigest: recorded.scriptDigest,
+            scriptBytes: recorded.scriptBytes,
+            descriptorDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+            tools: ['read_file', 'create_workspace_file', 'edit_workspace_file'],
+          },
+        })
+        expect(entry.result).toEqual(recorded)
+        expect(await journal.read(recorded.runId)).toEqual(entry)
+        expect(await journal.replay(recorded.runId)).toEqual(recorded)
+        expect(await journal.read('run-absent')).toBeNull()
+        expect(await journal.replay('run-absent')).toBeNull()
+        // Nested calls stay out of top-level core facts; journal is additional evidence.
+        expect(facts.filter((fact) => fact.type === 'tool/request')).toHaveLength(1)
+        expect(facts.filter((fact) => fact.type === 'tool/approval')).toHaveLength(1)
+        expect(facts.filter((fact) => fact.type === 'tool/result')).toHaveLength(1)
+      },
+    )
+  } finally {
+    await first.close()
+  }
+  expect(birth).toMatch(/^[a-f0-9]{64}$/)
+  expect(await readFile(path.join(folder, 'journal.txt'), 'utf8')).toBe('alpha\nBETA\n')
+  // The independent commit-log stores digest/size and bounded nested evidence, never script source.
+  const journalFiles = await filesUnder(path.join(home, 'ptc-runs'))
+  expect(journalFiles.some((file) => file.endsWith('.jsonl'))).toBe(true)
+  const raw = (await Promise.all(journalFiles.map((file) => readFile(file, 'utf8')))).join('\n')
+  expect(raw).toContain(recorded.runId)
+  expect(raw).toContain(canonicalPtcRunRecord(recorded).scriptDigest)
+  expect(raw).not.toContain('F3-JOURNAL-SOURCE-MARKER-9f1c')
+  expect(raw).not.toContain('journalSourceOnly')
+  // Reopen the workspace without any PTC option: pure journal reads and outer
+  // history replay need no runtime or handler execution and return same outcomes.
+  const second = await localWorkspace(folder, { home })
+  try {
+    const reopened = second.ptcRuns(sessionId, birth)
+    expect(await reopened.list()).toEqual([entryFrom(recorded, resultFact, birth)])
+    expect(await reopened.read(recorded.runId)).toEqual(entryFrom(recorded, resultFact, birth))
+    expect(await reopened.replay(recorded.runId)).toEqual(recorded)
+    const requests = []
+    const follow = followupModel(requests)
+    const replayedHandler = vi.fn()
+    const operatorTools = () =>
+      second.workspaceChatTools().map((tool) => ({
+        ...tool,
+        async execute(args, ctx) {
+          replayedHandler(tool.definition.name)
+          return await tool.execute(args, ctx)
+        },
+      }))
+    await withActive(second, sessionId, follow, { operatorTools }, async (run) => {
+      await run.submit('f3-pass-followup', 'What did the recorded program return?', follow, true)
+      expect((await run.session.settled('f3-pass-followup')).status).toBe('completed')
+      const replayed = toolMessages(requests[0]).at(-1)
+      expect(replayed).toMatchObject({ callId: 'ptc-call-1', role: 'tool' })
+      expect(replayed.content).toBe(originalContent)
+      expect(readRecordedPtcRun(replayed.content)).toEqual(recorded)
+    }, true)
+    expect(replayedHandler).not.toHaveBeenCalled()
+    expect(await readFile(path.join(folder, 'journal.txt'), 'utf8')).toBe('alpha\nBETA\n')
+  } finally {
+    await second.close()
+  }
+})
+
+function entryFrom(record, fact, birth, sessionId = 'f3-pass', inputId = 'f3-pass-input') {
+  return {
+    version: 1,
+    kind: 'ih-neo/ptc-run',
+    binding: {
+      sessionId,
+      inputId,
+      start: fact.start,
+      request: fact.request,
+      callId: 'ptc-call-1',
+      descriptorDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+      tools: ['read_file', 'create_workspace_file', 'edit_workspace_file'],
+      birth,
+      runId: record.runId,
+      scriptDigest: record.scriptDigest,
+      scriptBytes: record.scriptBytes,
+    },
+    result: record,
+  }
+}
+
+it('journals timeout, cancel and approval-denied outcomes truthfully without rollback or late changes', async () => {
+  const { folder, home } = await setup('f3-outcomes')
+  await writeFile(path.join(folder, 'target.txt'), 'one\n')
+  await writeFile(path.join(folder, 'hold.txt'), 'hold\n')
+  const heldRead = gate()
+  const realRead = await workspaceReadTool(folder)
+  const fixture = fixturePackage({
+    read: async (args, ctx) => {
+      if (args.id === 'hold.txt') {
+        heldRead.started.resolve()
+        await heldRead.release.promise
+      }
+      return await realRead.execute({ path: args.id }, ctx)
+    },
+  })
+  const ws = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: {
+      tools: ['read_file', 'fixture_read'],
+      writeTools: ['edit_workspace_file'],
+      limits: { maxCalls: 12 },
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+
+  // Approval-denied write: recorded with a denied receipt and no target call.
+  const denyCode = [
+    'const target = await tools.read_file({ path: "target.txt" })',
+    'let caught',
+    'try { await tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "one", newText: "two" }) } catch (error) { caught = error.code }',
+    'const after = await tools.read_file({ path: "target.txt" })',
+    'return { caught, content: after.content }',
+  ].join('\n')
+  const denyApprovals = []
+  const denyModel = singleCallModel([], { code: denyCode })
+  await withActive(
+    ws,
+    'f3-deny',
+    denyModel,
+    {
+      operatorTools: () => ws.workspaceChatTools(),
+      requestApproval: async (nestedCall, _ctx, effect) => {
+        denyApprovals.push([nestedCall.name, effect])
+        return nestedCall.name === 'edit_workspace_file' ? 'deny' : 'allow'
+      },
+    },
+    async (run, log) => {
+      const birth = log.records()[0].digest
+      await run.submit('f3-deny-input', 'Deny the write.', denyModel, true, undefined, undefined, 'ask-changes')
+      expect((await run.session.settled('f3-deny-input')).status).toBe('completed')
+      const facts = toolFacts(run)
+      const resultFact = facts.find((fact) => fact.type === 'tool/result')
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record).toMatchObject({
+        status: 'completed',
+        partial: false,
+        value: { caught: 'denied', content: 'one\n' },
+      })
+      expect(record.calls.map((call) => [call.tool, call.status, call.outcome.kind, call.handlerInvoked])).toEqual([
+        ['read_file', 'settled', 'success', true],
+        ['edit_workspace_file', 'settled', 'denied', true],
+        ['read_file', 'settled', 'success', true],
+      ])
+      const journal = ws.ptcRuns('f3-deny', birth)
+      const entry = await journal.read(record.runId)
+      expect(entry.result).toEqual(record)
+      expect(entry.binding).toMatchObject({ sessionId: 'f3-deny', birth, inputId: 'f3-deny-input', callId: 'ptc-call-1', request: resultFact.request, start: resultFact.start })
+      expect(await journal.replay(record.runId)).toEqual(record)
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('one\n')
+    },
+  )
+  expect(denyApprovals).toEqual([
+    ['run_code', 'write'],
+    ['edit_workspace_file', 'write'],
+  ])
+
+  // Timeout with a write queued behind a running read: partial truth preserved.
+  const timeoutCode = [
+    'const target = await tools.fixture_read({ id: "target.txt" })',
+    'const slow = tools.fixture_read({ id: "hold.txt" })',
+    'const write = tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "one", newText: "two" })',
+    'return await Promise.all([slow, write])',
+  ].join('\n')
+  const timeoutModel = singleCallModel([], { code: timeoutCode, timeoutMs: 350, description: 'F3 timeout' })
+  await withActive(
+    ws,
+    'f3-timeout',
+    timeoutModel,
+    {
+      operatorTools: () => ws.workspaceChatTools(),
+      requestApproval: async () => 'allow',
+    },
+    async (run, log) => {
+      const birth = log.records()[0].digest
+      await run.submit('f3-timeout-input', 'Timeout the program.', timeoutModel, true, undefined, undefined, 'ask-changes')
+      await heldRead.started.promise
+      expect((await run.session.settled('f3-timeout-input')).status).toBe('completed')
+      const facts = toolFacts(run)
+      const resultFact = facts.find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBe('PTC_RUN_TIMEOUT')
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record).toMatchObject({ status: 'cancelled', reason: 'timeout', partial: true })
+      expect(record.calls.map((call) => [call.tool, call.status, call.dispatched, call.handlerInvoked, call.started, call.outcome.kind])).toEqual([
+        ['fixture_read', 'settled', true, true, true, 'success'],
+        ['fixture_read', 'abandoned', true, true, true, 'abandoned'],
+        ['edit_workspace_file', 'abandoned', true, false, false, 'abandoned'],
+      ])
+      const journal = ws.ptcRuns('f3-timeout', birth)
+      const entry = await journal.read(record.runId)
+      expect(entry.result).toEqual(record)
+      expect(entry.binding).toMatchObject({ sessionId: 'f3-timeout', birth, inputId: 'f3-timeout-input', callId: 'ptc-call-1' })
+      heldRead.release.resolve()
+      await tick()
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(await journal.replay(record.runId)).toEqual(record)
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('one\n')
+    },
+  )
+
+  // Cancel while awaiting per-call approval: recorded abandoned/partial, late allow ignored.
+  const heldApproval = gate()
+  const cancelCode = [
+    'const target = await tools.read_file({ path: "target.txt" })',
+    'return await tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "one", newText: "two" })',
+  ].join('\n')
+  const cancelModel = singleCallModel([], { code: cancelCode })
+  let cancelBirth
+  let cancelJournal
+  let cancelRecord
+  await withActive(
+    ws,
+    'f3-cancel',
+    cancelModel,
+    {
+      operatorTools: () => ws.workspaceChatTools(),
+      requestApproval: async (nestedCall) => {
+        if (nestedCall.name === 'edit_workspace_file') {
+          heldApproval.started.resolve()
+          await heldApproval.release.promise
+        }
+        return 'allow'
+      },
+    },
+    async (run, log) => {
+      cancelBirth = log.records()[0].digest
+      await run.submit('f3-cancel-input', 'Cancel the write.', cancelModel, true, undefined, undefined, 'ask-changes')
+      await heldApproval.started.promise
+      expect(['stopped', 'cancelled']).toContain((await run.session.cancel('f3-cancel-input')).status)
+      expect(['stopped', 'cancelled']).toContain((await run.session.settled('f3-cancel-input')).status)
+      const resultFact = toolFacts(run).find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBe('PTC_RUN_CANCELLED')
+      cancelRecord = readRecordedPtcRun(resultFact.content)
+      expect(cancelRecord).toMatchObject({ status: 'cancelled', reason: 'cancelled', partial: true })
+      expect(cancelRecord.calls.map((call) => [call.tool, call.status, call.handlerInvoked, call.outcome.kind])).toEqual([
+        ['read_file', 'settled', true, 'success'],
+        ['edit_workspace_file', 'abandoned', true, 'abandoned'],
+      ])
+      cancelJournal = ws.ptcRuns('f3-cancel', cancelBirth)
+      const entry = await cancelJournal.read(cancelRecord.runId)
+      expect(entry.result).toEqual(cancelRecord)
+      expect(entry.binding).toMatchObject({ sessionId: 'f3-cancel', birth: cancelBirth, inputId: 'f3-cancel-input', callId: 'ptc-call-1' })
+      heldApproval.release.resolve()
+      await tick()
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(await cancelJournal.replay(cancelRecord.runId)).toEqual(cancelRecord)
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('one\n')
+    },
+  )
+  expect(cancelRecord).toBeTruthy()
+})
+
+it('enforces idempotent exact append, conflict rejection and fail-closed tamper/identity checks in the run journal', async () => {
+  const { root, folder, home } = await setup('f3-journal')
+  const ws = await localWorkspace(folder, { home })
+  onTestFinished(() => ws.close())
+  const journalRoot = path.join(root, 'ptc-evidence-root')
+  const sessionId = 'f3-module-session'
+  const birth = 'b'.repeat(64)
+  const metadata = {
+    sessionId,
+    inputId: 'input-1',
+    start: 1,
+    request: 0,
+    callId: 'outer-call-1',
+    descriptorDigest: 'sha256:' + '2'.repeat(64),
+    tools: ['read_file', 'edit_workspace_file'],
+  }
+  const record = (overrides = {}) => ({
+    type: 'ptc/run',
+    version: 1,
+    runId: 'run-f3-unit-1',
+    scriptDigest: 'sha256:' + '1'.repeat(64),
+    scriptBytes: 42,
+    status: 'completed',
+    value: { ok: true },
+    partial: false,
+    calls: [
+      {
+        callId: 'c1',
+        tool: 'read_file',
+        args: { path: 'a.txt' },
+        effect: 'read',
+        concurrencySafe: true,
+        status: 'settled',
+        dispatched: true,
+        outcome: { kind: 'success', value: { content: 'hi' } },
+        ignoredSettlement: false,
+        handlerInvoked: true,
+        started: true,
+      },
+    ],
+    ...overrides,
+  })
+  const journal = createPtcRunJournal(ws.storage, journalRoot, sessionId, birth, ws.assertWorkspace)
+  const firstEntry = await journal.append(record(), metadata)
+  expect(firstEntry).toMatchObject({
+    version: 1,
+    kind: 'ih-neo/ptc-run',
+    binding: { sessionId, birth, inputId: 'input-1', callId: 'outer-call-1', runId: 'run-f3-unit-1', scriptDigest: record().scriptDigest, scriptBytes: 42, descriptorDigest: metadata.descriptorDigest, tools: metadata.tools },
+    result: record(),
+  })
+  // Same runId + canonically identical record/metadata is idempotent and writes no second row.
+  const duplicate = await journal.append(record({ calls: [{ ...record().calls[0], args: { path: 'a.txt' } }] }), { ...metadata, tools: [...metadata.tools] })
+  expect(duplicate).toEqual(firstEntry)
+  expect(await journal.list()).toHaveLength(1)
+  const storedFiles = await filesUnder(journalRoot)
+  const storedFile = storedFiles.find((file) => file.endsWith('.jsonl'))
+  expect(storedFile).toBeTruthy()
+  expect((await readFile(storedFile, 'utf8')).trimEnd().split('\n')).toHaveLength(2)
+  // Same runId with any changed evidence is rejected and never overwrites the first row.
+  for (const [changedRecord, changedMeta] of [
+    [record({ value: { ok: false } }), metadata],
+    [record({ partial: true }), metadata],
+    [record({ runId: 'run-f3-unit-1', value: { ok: true } }), { ...metadata, inputId: 'input-2' }],
+    [record({ runId: 'run-f3-unit-1', value: { ok: true } }), { ...metadata, descriptorDigest: 'sha256:' + '3'.repeat(64) }],
+  ]) {
+    await expect(journal.append(changedRecord, changedMeta)).rejects.toMatchObject({ code: 'PTC_RUN_JOURNAL_CONFLICT' })
+  }
+  // Invalid canonical records/metadata are rejected before touching the journal.
+  for (const [badRecord, badMeta] of [
+    [record({ runId: 'run-invalid' }), { ...metadata, sessionId: 'other-session' }],
+    [{ ...record({ runId: 'run-invalid' }), extra: true }, metadata],
+    [{ ...record({ runId: 'run-invalid' }), calls: [{ ...record().calls[0], handlerInvoked: false, started: true }] }, metadata],
+    [{ ...record({ runId: 'run-invalid' }), calls: [{ ...record().calls[0], outcome: { kind: 'denied', extra: true } }] }, metadata],
+    [{ ...record({ runId: 'run-invalid' }), status: 'failed', error: { code: 'bad', message: 'x' } }, metadata],
+    [record({ runId: 'run-invalid', calls: [{ ...record().calls[0], outcome: { kind: 'success', value: { n: Infinity } } }] }), metadata],
+    [record({ runId: 'run-invalid' }), { ...metadata, callId: 'bad id' }],
+    [record({ runId: 'run-invalid' }), { ...metadata, tools: [] }],
+  ]) {
+    await expect(journal.append(badRecord, badMeta)).rejects.toMatchObject({ code: 'PTC_RUN_JOURNAL_INVALID' })
+  }
+  expect(await journal.list()).toEqual([firstEntry])
+
+  // A structurally valid commit-log row with invalid canonical evidence fails closed.
+  const rootBadRow = path.join(root, 'ptc-bad-row')
+  const raw = featureJournal(ws.storage, rootBadRow, birth, { kind: PTC_RUN_JOURNAL_KIND, schema: 1, sessionId, birth })
+  await raw.append(0, { version: 1, kind: 'ih-neo/ptc-run', binding: {}, result: { type: 'ptc/run' } })
+  await expect(createPtcRunJournal(ws.storage, rootBadRow, sessionId, birth, ws.assertWorkspace).list()).rejects.toMatchObject({ code: 'PTC_RUN_JOURNAL_INVALID' })
+
+  // Valid commit-log checksum but a header bound to another birth is rejected.
+  const rootWrongBirth = path.join(root, 'ptc-wrong-birth')
+  const wrongBirth = 'c'.repeat(64)
+  const rawWrong = featureJournal(ws.storage, rootWrongBirth, birth, { kind: PTC_RUN_JOURNAL_KIND, schema: 1, sessionId, birth: wrongBirth })
+  await rawWrong.append(0, { version: 1 })
+  await expect(createPtcRunJournal(ws.storage, rootWrongBirth, sessionId, birth, ws.assertWorkspace).list()).rejects.toMatchObject({ code: 'FEATURE_JOURNAL_INVALID' })
+  await expect(createPtcRunJournal(ws.storage, rootWrongBirth, 'other-session', birth, ws.assertWorkspace).list()).rejects.toMatchObject({ code: 'FEATURE_JOURNAL_INVALID' })
+  // Wrong session/birth arguments cannot append over or read an existing bound journal.
+  await expect(createPtcRunJournal(ws.storage, journalRoot, 'other-session', birth, ws.assertWorkspace).list()).rejects.toMatchObject({ code: 'FEATURE_JOURNAL_INVALID' })
+  await expect(
+    createPtcRunJournal(ws.storage, journalRoot, 'other-session', birth, ws.assertWorkspace).append(
+      record({ runId: 'run-other' }),
+      { ...metadata, sessionId: 'other-session' },
+    ),
+  ).rejects.toMatchObject({ code: 'FEATURE_JOURNAL_INVALID' })
+
+  // Raw row tampering (payload changed without a valid commit-log digest) fails closed.
+  const tamperRoot = path.join(root, 'ptc-tampered')
+  const tampered = createPtcRunJournal(ws.storage, tamperRoot, sessionId, birth, ws.assertWorkspace)
+  await tampered.append(record({ runId: 'run-f3-tamper', value: { ok: true } }), metadata)
+  const tamperFile = (await filesUnder(tamperRoot)).find((file) => file.endsWith('.jsonl'))
+  const lines = (await readFile(tamperFile, 'utf8')).trimEnd().split('\n')
+  expect(lines).toHaveLength(2)
+  expect(lines[1]).toContain('"ok":true')
+  await writeFile(tamperFile, [lines[0], lines[1].replace('"ok":true', '"ok":false'), ''].join('\n'))
+  await expect(tampered.list()).rejects.toThrow()
+  await expect(tampered.read('run-f3-tamper')).rejects.toThrow()
+  await expect(tampered.append(record({ runId: 'run-f3-new', value: { ok: true } }), metadata)).rejects.toThrow()
+})
+
+it('surfaces PTC_RECORD_UNCONFIRMED when the recorder fails or declines without fabricating success', async () => {
+  const definition = {
+    name: 'fixture_read',
+    description: 'Read a fixture value by identifier.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: { id: { type: 'string' } },
+    },
+  }
+  const fixtureTool = {
+    definition,
+    effect: 'read',
+    concurrencySafe: true,
+    requiresLiveAdmission: false,
+    async execute() {
+      throw new Error('nested target handler must not run in this adapter-level test')
+    },
+  }
+  const config = normalizePtcConfig({ tools: ['fixture_read'], execution: { timeoutMs: 5000 }, maxTimeoutMs: 5000 })
+  const createRuntime = await loadPtcQuickJsRuntime()
+  const context = (invokeNestedTool) => ({
+    signal: new AbortController().signal,
+    sessionId: 'f3-recorder-session',
+    inputId: 'f3-recorder-input',
+    start: 7,
+    request: 3,
+    callId: 'outer-recorder-call',
+    invokeNestedTool,
+  })
+  const nestedResult = async (call, { signal } = {}) => {
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(call.name).toBe('fixture_read')
+    expect(JSON.parse(call.argumentsJson)).toEqual({ id: 'alpha' })
+    return { content: JSON.stringify({ id: 'alpha', ok: true }) }
+  }
+  const code = 'const value = await tools.fixture_read({ id: "alpha" }); return { value: value.ok }'
+  let captured
+  const failing = createPtcRunCodeTool({
+    config,
+    createRuntime,
+    tools: [fixtureTool],
+    hasDeferred: false,
+    recordRun: async (record, metadata) => {
+      captured = { record, metadata }
+      throw new Error('disk full while recording')
+    },
+  })
+  const output = await failing.tool.execute({ code }, context(nestedResult))
+  expect(output.errorCode).toBe('PTC_RECORD_UNCONFIRMED')
+  const content = JSON.parse(output.content)
+  const { recording, ...runtimeRecord } = content
+  expect(recording).toEqual({
+    status: 'unconfirmed',
+    errorCode: 'PTC_RECORD_UNCONFIRMED',
+    message: 'disk full while recording',
+  })
+  expect(runtimeRecord).toMatchObject({
+    type: 'ptc/run',
+    version: 1,
+    status: 'completed',
+    value: { value: true },
+    partial: false,
+  })
+  expect(runtimeRecord.calls).toHaveLength(1)
+  expect(runtimeRecord.calls[0]).toMatchObject({
+    tool: 'fixture_read',
+    args: { id: 'alpha' },
+    effect: 'read',
+    status: 'settled',
+    outcome: { kind: 'success', value: { id: 'alpha', ok: true } },
+    handlerInvoked: true,
+    started: true,
+  })
+  // The recorder saw the exact canonical runtime record (without any fabricated recording field).
+  expect(captured.record).toEqual(runtimeRecord)
+  expect(captured.metadata).toEqual({
+    sessionId: 'f3-recorder-session',
+    inputId: 'f3-recorder-input',
+    start: 7,
+    request: 3,
+    callId: 'outer-recorder-call',
+    descriptorDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+    tools: ['fixture_read'],
+  })
+  // A recorder explicitly returning false is also unconfirmed, never silently accepted.
+  const declined = createPtcRunCodeTool({
+    config,
+    createRuntime,
+    tools: [fixtureTool],
+    hasDeferred: false,
+    recordRun: async () => false,
+  })
+  const declinedOutput = await declined.tool.execute({ code }, context(nestedResult))
+  expect(declinedOutput.errorCode).toBe('PTC_RECORD_UNCONFIRMED')
+  expect(JSON.parse(declinedOutput.content).recording).toMatchObject({
+    status: 'unconfirmed',
+    errorCode: 'PTC_RECORD_UNCONFIRMED',
+    message: 'The PTC run could not be durably recorded.',
+  })
+})
+
+it('creates no PTC run journal for ordinary or unexecuted opt-in workspaces', async () => {
+  const { folder, home } = await setup('f3-no-files')
+  const ordinary = await localWorkspace(folder, { home })
+  try {
+    const requests = []
+    const model = followupModel(requests)
+    await withActive(ordinary, 'f3-ordinary', model, {}, async (run) => {
+      await run.submit('f3-ordinary-input', 'Ordinary turn.', model, true)
+      expect((await run.session.settled('f3-ordinary-input')).status).toBe('completed')
+    })
+    await expect(readdir(path.join(home, 'ptc-runs'))).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await ordinary.close()
+  }
+  const opted = await localWorkspace(folder, {
+    home,
+    ptc: { tools: ['read_file'], execution: { timeoutMs: 5000 }, maxTimeoutMs: 5000 },
+  })
+  try {
+    // Passive journal read for a missing journal creates nothing either.
+    const birth = 'd'.repeat(64)
+    const journal = opted.ptcRuns('f3-unrun', birth)
+    expect(await journal.list()).toEqual([])
+    expect(await journal.read('run-missing')).toBeNull()
+    await expect(readdir(path.join(home, 'ptc-runs'))).rejects.toMatchObject({ code: 'ENOENT' })
+    const requests = []
+    const model = followupModel(requests)
+    await withActive(opted, 'f3-unrun', model, {}, async (run) => {
+      await run.submit('f3-unrun-input', 'No PTC run here.', model, true)
+      expect((await run.session.settled('f3-unrun-input')).status).toBe('completed')
+    })
+    await expect(readdir(path.join(home, 'ptc-runs'))).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await opted.close()
+  }
 })

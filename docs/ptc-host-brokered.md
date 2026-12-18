@@ -299,7 +299,10 @@ Core records the outer exchange normally:
 Runtime failures/timeouts/cancellations return structured tool results with
 outer `errorCode` `PTC_RUN_FAILED`, `PTC_RUN_TIMEOUT`, `PTC_RUN_CANCELLED` or
 `PTC_RUNTIME_FAILED`; invalid outer requests return `PTC_INVALID_REQUEST`
-without starting a guest. The turn stays valid for subsequent inputs. On wall
+without starting a guest. With the F3 recorder, a persistence failure replaces
+the outer code with `PTC_RECORD_UNCONFIRMED` while keeping the actual runtime
+outcome in the content described above. The turn stays valid for subsequent
+inputs. On wall
 timeout or cancellation the QuickJS worker is terminated, in-flight dispatched
 calls are recorded `abandoned` with `partial: true` where applicable, and any
 late handler settlement is ignored by the runtime and never changes the durable
@@ -308,9 +311,84 @@ record.
 Replay is plain core history replay: reopening the workspace re-renders the
 stored `tool/request` and `tool/result` content without starting the PTC
 runtime or invoking any handler. `readRecordedPtcRun(content)` exported by
-`@ih-neo/local-session` is a pure reader for that stored evidence. Phase 1 does
-not add a separate nested run journal; structured nested receipts live in the
-durable outer result.
+`@ih-neo/local-session` is a pure reader for that stored evidence. F3 below
+adds an *additional*, independent evidence journal; the outer `ptc/run` result
+and its replay remain the primary model-visible record and stay compatible.
+
+## F3 independent durable PTC run journal
+
+Every `run_code` mounted by `localWorkspace` (read-only or F2 write-enabled)
+also records each structured `ptc/run` result after the runtime settles in a
+separate commit-log feature journal. This is host-wired automatically for the
+opt-in PTC mount; standalone `createPtcRunCodeTool` callers may omit the
+recorder, and injection for failure tests is via `recordRun`.
+
+- Module: `createPtcRunJournal(storage, root, sessionId, birth, assertWorkspace)`
+  exported from `@ih-neo/local-session` (implementation
+  `packages/local-session/src/ptc-runs.mjs`). `localWorkspace` exposes the
+  bound reader as `workspace.ptcRuns(sessionId, birth)`.
+- Storage: a real commit-log `featureJournal` (`kind: 'ih-neo/ptc-runs'`,
+  `schema: 1`, header binds `sessionId` and `birth`), journal id `birth`, under
+  `<home>/ptc-runs/<workspaceKey>/<directoryId>/<birth>/…`. It is completely
+  separate from the turn journal and from `tool/result`. Constructing the
+  journal or calling `read`/`list`/`replay` on a missing journal creates no
+  directory or file; only a confirmed `append` creates state. Ordinary
+  non-PTC sessions and opted-in workspaces with no executed `run_code` produce
+  no PTC run journal files.
+- Entry: `{ version: 1, kind: 'ih-neo/ptc-run', binding, result }`. `binding`
+  is `{ sessionId, birth, inputId, start, request, callId, descriptorDigest,
+  tools, runId, scriptDigest, scriptBytes }`: the outer core call coordinate,
+  the canonical descriptor/tool allowlist digest (names, descriptions,
+  effects, concurrency metadata and schemas), and the run's script digest/size.
+  `result` is the strict canonical `ptc/run` record with the exact same
+  `runId`, status/value/error/reason, `partial`, and nested call records
+  (including `args`, bounded outcomes, `handlerInvoked`/`started`) as the outer
+  result. The raw script source/argv is **not** stored in the journal—only its
+  digest and byte count; nested evidence is already bounded by the protocol
+  limits and contains workspace args/outputs, not a secret store. Callers must
+  not put secrets in tool args/outputs.
+- API: `append(record, metadata)` validates and canonically stores; `read(runId)`
+  returns the entry or `null`; `list()` returns all entries in append order;
+  `replay(runId)` returns the validated `result` or `null`. `read`/`list`/
+  `replay` are pure data reads: no QuickJS runtime, handler, approval or
+  authorization side effect, and no runtime module is loaded on reopen.
+- Integrity: append serializes through the `featureJournal` commit-log writer
+  lease and validates every existing row first. The same `runId` with a
+  canonically identical record and metadata is idempotent (no new row); the
+  same `runId` with any different evidence is rejected with
+  `PTC_RUN_JOURNAL_CONFLICT` and never overwrites. Malformed records/metadata
+  are `PTC_RUN_JOURNAL_INVALID`; wrong/tampered header identity is
+  `FEATURE_JOURNAL_INVALID`; modified rows or broken commit-log chains fail
+  closed on read/list/replay/append. Duplicate `runId` rows or binding/result
+  disagreement are rejected. `canonicalPtcRunRecord(record)` is exported as a
+  pure validator.
+- Persistence ordering and failure: after `runtime.run` returns its structured
+  outcome (completed, failed, cancelled/timeout, partial, denied or zero calls),
+  `ptc-host` awaits the recorder before returning the outer result. If the
+  recorder throws/rejects or returns `false`/`{confirmed:false}`, the outer
+  result carries `errorCode: 'PTC_RECORD_UNCONFIRMED'` and its content is the
+  actual `ptc/run` record verbatim plus
+  `recording: { status: 'unconfirmed', errorCode: 'PTC_RECORD_UNCONFIRMED',
+  message, runtimeErrorCode? }`. The actual runtime status/value/calls/partial
+  side effects are preserved and never relabelled as recorded or successful;
+  `readRecordedPtcRun` still parses the record and sees `recording`. A confirmed
+  append leaves the successful outer content byte-for-byte unchanged. Invalid
+  outer requests and infrastructure failures before a structured `runtime.run`
+  result exists are not appended.
+
+### Limits of F3
+
+The run journal is **additional evidence, not a transaction or rollback log**.
+It is appended only after the guest runtime has already executed tools and
+returned, so a crash (or failed append) between real file side effects and the
+append—or between append and the outer `tool/result` commit—can leave evidence
+missing/out of sync with the workspace or outer history. `partial` and
+`handlerInvoked`/`started` preserve what the runtime knew; they do not undo
+writes. No retention/rotation policy or relocation allowlist entry is added in
+this slice: PTC run journals are not migrated when a session/workspace is
+relocated, and no Desktop/CLI UI for browsing them is added (host programmatic
+API only). Desktop production PTC behavior remains read-only as documented
+above; recording applies to read-only runs too and adds no write capability.
 
 ## Limits and tests
 
@@ -346,3 +424,17 @@ invocation and no file effect; cancel while a write awaits approval with a late
 `allow` ignored and `partial:true`; write failure as structured receipts; a
 filtered live allowlist keeping the write unavailable; and reopen replay with
 zero handler executions.
+
+F3 tests in the same file use real QuickJS, real `localWorkspace`, real disk
+commit-log state and a real workspace file. They cover: a read/write run
+persisted independently with exact outer-call/descriptor/script binding and
+same nested records, raw journal containing digest/bytes but no script source;
+reopen without PTC config reading the stored entry and replaying outer history
+with zero runtime/handler execution; timeout, cancel and approval-denied runs
+stored truthfully including `partial:true`, abandoned receipts and denied
+outcomes; exact duplicate append idempotent with no second row and different
+evidence for the same `runId` rejected as conflict; malformed canonical rows,
+wrong birth/session headers and raw row tampering rejected fail-closed;
+injected failing/false recorder producing `PTC_RECORD_UNCONFIRMED` with the
+actual runtime record preserved and no fabricated recording success; and
+ordinary/unexecuted opt-in workspaces creating no `ptc-runs` files.

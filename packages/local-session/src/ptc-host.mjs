@@ -432,6 +432,22 @@ function scriptDigest(code) {
   return 'sha256:' + createHash('sha256').update(code, 'utf8').digest('hex')
 }
 
+/** Deterministic JSON for descriptor digests independent of object key insertion order. */
+function stableJson(value) {
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']'
+  if (isRecord(value)) {
+    return (
+      '{' +
+      Object.keys(value)
+        .sort()
+        .map((key) => JSON.stringify(key) + ':' + stableJson(value[key]))
+        .join(',') +
+      '}'
+    )
+  }
+  return JSON.stringify(value)
+}
+
 function baseRecord(code, fields) {
   return {
     type: PTC_RUN_RESULT_TYPE,
@@ -457,9 +473,19 @@ function baseRecord(code, fields) {
  *   tools: readonly any[],
  *   hasDeferred: boolean,
  *   trustedWriteTools?: readonly any[],
+ *   recordRun?: (record: object, metadata: object) => Promise<unknown> | unknown,
  * }} options
  */
-export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred, trustedWriteTools = [] }) {
+export function createPtcRunCodeTool({
+  config,
+  createRuntime,
+  tools,
+  hasDeferred,
+  trustedWriteTools = [],
+  recordRun,
+}) {
+  if (recordRun !== undefined && typeof recordRun !== 'function')
+    throw localFailure('INVALID_PTC_CONFIG', 'PTC run recorder must be a function when supplied.')
   const mounted = new Map()
   for (const tool of tools) {
     const name = tool?.definition?.name
@@ -506,6 +532,12 @@ export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred
     writeNames.push(name)
   }
   const descriptorByName = new Map(descriptors.map((descriptor) => [descriptor.name, descriptor]))
+  // Immutable descriptor/tool binding for independently recorded run evidence.
+  // It covers names, descriptions, effects, concurrency safety and schemas,
+  // never script source or nested arguments.
+  const descriptorDigest =
+    'sha256:' + createHash('sha256').update(stableJson(descriptors), 'utf8').digest('hex')
+  const descriptorTools = Object.freeze(descriptors.map((descriptor) => descriptor.name))
   const readAllowlistText = readNames.join(', ')
   const writeAllowlistText = writeNames.join(', ')
   const description =
@@ -677,14 +709,56 @@ export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred
               ? { status: 'failed', error: result.error, partial: result.partial, calls }
               : { status: 'cancelled', reason: result.reason, partial: result.partial, calls }
         const record = baseRecord(code, { runId: result.runId, description, rest })
-        return {
-          content: JSON.stringify(record),
-          ...(result.status === 'failed'
-            ? { errorCode: 'PTC_RUN_FAILED' }
+        const runtimeErrorCode =
+          result.status === 'failed'
+            ? 'PTC_RUN_FAILED'
             : result.status === 'cancelled'
-              ? { errorCode: result.reason === 'timeout' ? 'PTC_RUN_TIMEOUT' : 'PTC_RUN_CANCELLED' }
-              : {}),
+              ? result.reason === 'timeout'
+                ? 'PTC_RUN_TIMEOUT'
+                : 'PTC_RUN_CANCELLED'
+              : undefined
+        const runtimeOutput = {
+          content: JSON.stringify(record),
+          ...(runtimeErrorCode !== undefined && { errorCode: runtimeErrorCode }),
         }
+        if (recordRun !== undefined) {
+          // Persist the exact canonical runtime record before returning the
+          // outer result. Only a confirmed append (or an explicit idempotent
+          // duplicate) counts as recorded; a throw, rejection or false result
+          // is surfaced as PTC_RECORD_UNCONFIRMED with the runtime outcome kept
+          // verbatim in the content so side effects are never hidden.
+          let confirmed = false
+          let persistError
+          try {
+            const saved = await recordRun(record, {
+              sessionId: ctx.sessionId,
+              inputId: ctx.inputId,
+              start: ctx.start,
+              request: ctx.request,
+              callId: ctx.callId,
+              descriptorDigest,
+              tools: descriptorTools,
+            })
+            confirmed = saved !== false && saved?.confirmed !== false
+          } catch (error) {
+            persistError = error
+          }
+          if (!confirmed) {
+            return {
+              errorCode: 'PTC_RECORD_UNCONFIRMED',
+              content: JSON.stringify({
+                ...record,
+                recording: {
+                  status: 'unconfirmed',
+                  errorCode: 'PTC_RECORD_UNCONFIRMED',
+                  message: boundedMessage(persistError, 'The PTC run could not be durably recorded.'),
+                  ...(runtimeErrorCode !== undefined && { runtimeErrorCode }),
+                },
+              }),
+            }
+          }
+        }
+        return runtimeOutput
       } catch (error) {
         return {
           errorCode: 'PTC_RUNTIME_FAILED',
