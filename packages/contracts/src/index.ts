@@ -214,7 +214,13 @@ export type Message =
       readonly imageInputId?: string
       readonly imageDelivery?: 'reference'
     }
-  | { readonly role: 'assistant'; readonly content: string; readonly toolCalls?: readonly ToolCall[] }
+  | {
+      readonly role: 'assistant'
+      readonly content: string
+      readonly toolCalls?: readonly ToolCall[]
+      /** Opaque provider-owned replay metadata validated by the originating route. Never visible text. */
+      readonly providerContinuation?: unknown
+    }
   | {
       readonly role: 'tool'
       readonly content: string
@@ -411,8 +417,8 @@ export type ModelActivityPhase = (typeof modelActivityPhases)[number]
 export type AsidePhase = ModelActivityPhase | 'answering'
 
 export type ModelReply =
-  | { readonly type: 'end'; readonly continuation?: object }
-  | { readonly type: 'tools'; readonly calls: readonly ToolCall[]; readonly continuation?: object }
+  | { readonly type: 'end'; readonly continuation?: object; readonly providerContinuation?: unknown }
+  | { readonly type: 'tools'; readonly calls: readonly ToolCall[]; readonly continuation?: object; readonly providerContinuation?: unknown }
 
 export interface TextModel {
   /** Declared by a host-qualified adapter, never inferred from the model name. */

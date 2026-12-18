@@ -73,6 +73,7 @@ it('retains validated hosted native continuation on a text-only turn and replays
   const result = await model.generate({ ...req, tools }, () => {})
   expect(result.type).toBe('end')
   expect(result.continuation).toBeTypeOf('object')
+  expect(result.providerContinuation).toEqual(native)
   await model.generate({
     ...req,
     tools,

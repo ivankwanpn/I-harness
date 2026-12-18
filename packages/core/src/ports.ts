@@ -102,7 +102,14 @@ export type TurnFact =
       readonly start: number
       readonly asideId: string
     }
-  | { readonly type: 'turn/end'; readonly inputId: string; readonly start: number; readonly answer: string }
+  | {
+      readonly type: 'turn/end'
+      readonly inputId: string
+      readonly start: number
+      readonly answer: string
+      /** Versioned opaque native replay metadata; absent on legacy/portable-only turns. */
+      readonly providerContinuation?: unknown
+    }
   | {
       readonly type: 'turn/failed'
       readonly inputId: string
@@ -117,6 +124,8 @@ export type TurnFact =
       readonly start: number
       readonly text: string
       readonly calls: readonly ToolCall[]
+      /** Versioned opaque native replay metadata; absent on legacy/portable-only turns. */
+      readonly providerContinuation?: unknown
     }
   | {
       readonly type: 'tool/approval'

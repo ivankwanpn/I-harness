@@ -1536,10 +1536,23 @@ class Session implements TextSession {
           if (limit !== undefined) flight.toolCount += calls.length
           flight.sampledThrough = step
           flight.continuation = result.continuation
-          fact = { type: 'tool/request', inputId: id, start, text: chunks.join(''), calls }
+          fact = {
+            type: 'tool/request',
+            inputId: id,
+            start,
+            text: chunks.join(''),
+            calls,
+            ...(result.providerContinuation !== undefined && { providerContinuation: result.providerContinuation }),
+          }
         }
       } else if (result?.type === 'end') {
-        fact = { type: 'turn/end', inputId: id, start, answer: chunks.join('') }
+        fact = {
+          type: 'turn/end',
+          inputId: id,
+          start,
+          answer: chunks.join(''),
+          ...(result.providerContinuation !== undefined && { providerContinuation: result.providerContinuation }),
+        }
       } else throw Object.assign(new Error('No model terminal receipt'), { code: 'MODEL_END_MISSING' })
     } catch (cause) {
       if (toolBudgetExhausted && failureCode(cause, '') === 'TOOL_CALL_LIMIT') {

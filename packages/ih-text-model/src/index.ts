@@ -61,6 +61,7 @@ interface WireRequest {
   sessionId?: string
   requestScope?: Readonly<{ sessionId: string; turnId: string; isSubagent?: boolean }>
   promptCache?: { key: string; mode?: 'off' }
+  nativeToolSearch?: { mode: 'hosted'; candidates: readonly string[] }
   baseInstructions?: string
   systemPrompt: string
   messages: WireMessage[]
@@ -142,10 +143,14 @@ function toolWireMessage(
 }
 function wireMessage(message: Message): WireMessage {
   if (message.role === 'tool') return toolWireMessage(message, message.content)
-  if (message.role === 'assistant' && message.toolCalls) {
+  if (message.role === 'assistant') {
+    const continuation =
+      message.providerContinuation !== undefined ? { providerContinuation: message.providerContinuation } : {}
+    if (!message.toolCalls) return { role: 'assistant', content: message.content, ...continuation }
     return {
       role: 'assistant',
       content: message.content,
+      ...continuation,
       toolCalls: message.toolCalls.map((c) => ({
         id: c.id,
         name: c.name,
@@ -460,6 +465,7 @@ export function ihTextModel(
       messages: decorated,
       tools: fields?.tools ?? [...(input.tools ?? [])],
       ...promptParts(systemPrompt, { ...input, historyWindow: request.historyWindow }),
+      ...(request.nativeToolSearch !== undefined && { nativeToolSearch: request.nativeToolSearch }),
       signal,
       onStreamActivity(kind) {
         if (!issued || signal.aborted || ended || drained) return
@@ -527,6 +533,7 @@ export function ihTextModel(
       let provisionalOutput = false,
         completedAnswer: string | undefined,
         native: ReplayBlock['data'],
+        durableNative: unknown,
         originalArguments: Map<number, string> | undefined
       let retryStop: string | undefined
       let waiting = false
@@ -612,6 +619,14 @@ export function ihTextModel(
                     providerContinuation: frame.providerContinuation,
                   }),
                 })
+                const continuation = frame.providerContinuation as
+                  | { kind?: unknown; nativeToolSearch?: { mode?: unknown } }
+                  | undefined
+                if (
+                  continuation?.kind === 'openai-responses' &&
+                  continuation.nativeToolSearch?.mode === 'hosted'
+                )
+                  durableNative = structuredClone(frame.providerContinuation)
               }
               ended = true
               break
@@ -694,7 +709,11 @@ export function ihTextModel(
               prefix: [...request.messages],
               blocks,
             })
-            return { type: 'end', continuation: handle }
+            return {
+              type: 'end',
+              continuation: handle,
+              ...(durableNative !== undefined && { providerContinuation: durableNative }),
+            }
           }
           return { type: 'end' }
         }
@@ -767,7 +786,12 @@ export function ihTextModel(
           prefix: [...request.messages],
           blocks,
         })
-        return { type: 'tools', calls, continuation: handle }
+        return {
+          type: 'tools',
+          calls,
+          continuation: handle,
+          ...(durableNative !== undefined && { providerContinuation: durableNative }),
+        }
       } catch (cause) {
         // The loop awaits iterator.return() before reaching here. Cancellation during close takes priority.
         if (retryStop) signal.throwIfAborted()

@@ -43,6 +43,80 @@ function owned(original: object, fact: TurnFact): TurnFact {
   return Object.freeze(fact)
 }
 
+const MAX_CONTINUATION_DEPTH = 64
+const MAX_CONTINUATION_NODES = 50_000
+const MAX_CONTINUATION_CHARS = 16 * 1024 * 1024
+/** Own and freeze bounded plain JSON data for opaque provider continuation metadata. */
+function savedContinuation(value: unknown, present: boolean): unknown | undefined {
+  if (!present) return
+  const seen = new Set<object>()
+  const state = { nodes: 0, chars: 0 }
+  const copy = (input: unknown, depth: number): unknown => {
+    if (depth > MAX_CONTINUATION_DEPTH) return bad()
+    if (++state.nodes > MAX_CONTINUATION_NODES) return bad()
+    if (input === null || typeof input === 'boolean') return input
+    if (typeof input === 'number') return Number.isFinite(input) ? input : bad()
+    if (typeof input === 'string') {
+      state.chars += input.length
+      if (state.chars > MAX_CONTINUATION_CHARS) return bad()
+      return input
+    }
+    if (!input || typeof input !== 'object') return bad()
+    if (seen.has(input)) return bad()
+    seen.add(input)
+    try {
+      const prototype = Object.getPrototypeOf(input)
+      if (Array.isArray(input)) {
+        if (prototype !== Array.prototype) return bad()
+        const keys = Reflect.ownKeys(input)
+        if (keys.length !== input.length + 1) return bad()
+        const copyArray: unknown[] = []
+        for (let index = 0; index < input.length; index++) {
+          const descriptor = Object.getOwnPropertyDescriptor(input, String(index))
+          if (!descriptor || descriptor.enumerable !== true || !Object.hasOwn(descriptor, 'value')) return bad()
+          copyArray.push(copy(descriptor.value, depth + 1))
+        }
+        return Object.freeze(copyArray)
+      }
+      if (prototype !== Object.prototype && prototype !== null) return bad()
+      const output: Record<string, unknown> = {}
+      for (const key of Reflect.ownKeys(input)) {
+        if (typeof key !== 'string') return bad()
+        const descriptor = Object.getOwnPropertyDescriptor(input, key)
+        if (!descriptor || descriptor.enumerable !== true || !Object.hasOwn(descriptor, 'value')) return bad()
+        Object.defineProperty(output, key, {
+          value: copy(descriptor.value, depth + 1),
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        })
+      }
+      return Object.freeze(output)
+    } catch {
+      return bad()
+    } finally {
+      seen.delete(input)
+    }
+  }
+  const result = copy(value, 0)
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return bad()
+  return result
+}
+
+function samePlainData(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+      left.every((value, index) => samePlainData(value, right[index]))
+  }
+  const a = left as Record<string, unknown>
+  const b = right as Record<string, unknown>
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && samePlainData(a[key], b[key]))
+}
+
 function savedBinding(value: unknown): InputModelBinding {
   if (!value || typeof value !== 'object') return bad()
   const b = value as Record<string, unknown>
@@ -238,8 +312,20 @@ export function copyFact(value: unknown): TurnFact {
         const { policy, source } = value
         return owned(value, { type, inputId, start, request, callId, decision, policy, source })
       }
-      if (type === 'tool/request' && 'text' in value && typeof value.text === 'string' && 'calls' in value)
-        return owned(value, { type, inputId, start, text: value.text, calls: copyCalls(value.calls) })
+      if (type === 'tool/request' && 'text' in value && typeof value.text === 'string' && 'calls' in value) {
+        const providerContinuation = savedContinuation(
+          'providerContinuation' in value ? value.providerContinuation : undefined,
+          'providerContinuation' in value,
+        )
+        return owned(value, {
+          type,
+          inputId,
+          start,
+          text: value.text,
+          calls: copyCalls(value.calls),
+          ...(providerContinuation !== undefined && { providerContinuation }),
+        })
+      }
       if (
         type === 'tool/result' &&
         'request' in value &&
@@ -277,8 +363,19 @@ export function copyFact(value: unknown): TurnFact {
       }
       if (type === 'turn/stopped' || type === 'turn/interrupted')
         return owned(value, { type, inputId, start })
-      if (type === 'turn/end' && 'answer' in value && typeof value.answer === 'string')
-        return owned(value, { type, inputId, start, answer: value.answer })
+      if (type === 'turn/end' && 'answer' in value && typeof value.answer === 'string') {
+        const providerContinuation = savedContinuation(
+          'providerContinuation' in value ? value.providerContinuation : undefined,
+          'providerContinuation' in value,
+        )
+        return owned(value, {
+          type,
+          inputId,
+          start,
+          answer: value.answer,
+          ...(providerContinuation !== undefined && { providerContinuation }),
+        })
+      }
       if (type === 'turn/failed' && 'code' in value && typeof value.code === 'string' && value.code.length) {
         if ('component' in value && value.component !== 'tool' && value.component !== 'session') return bad()
         return owned(value, {
@@ -350,7 +447,8 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
       a.calls.every((call, i) => {
         const other = b.calls[i]!
         return call.id === other.id && call.name === other.name && call.argumentsJson === other.argumentsJson
-      })
+      }) &&
+      samePlainData(a.providerContinuation, b.providerContinuation)
     )
   }
   if (a.type === 'tool/result' && b.type === 'tool/result') {
@@ -368,7 +466,10 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
   const left: Readonly<Record<string, unknown>> = a,
     right: Readonly<Record<string, unknown>> = b
   const keys = Object.keys(left)
-  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key])
+  return keys.length === Object.keys(right).length &&
+    keys.every((key) => key === 'providerContinuation'
+      ? samePlainData(left[key], right[key])
+      : left[key] === right[key])
 }
 
 export function toolMessage(fact: Extract<TurnFact, { type: 'tool/result' }>, content = fact.content) {
@@ -796,7 +897,12 @@ export class TextHistory {
           this.activeRevisions?.push(revision)
           this.effectRevision = revision
           this.activeMessages.push(
-            Object.freeze({ role: 'assistant', content: fact.text, toolCalls: fact.calls }),
+            Object.freeze({
+              role: 'assistant',
+              content: fact.text,
+              toolCalls: fact.calls,
+              ...(fact.providerContinuation !== undefined && { providerContinuation: fact.providerContinuation }),
+            }),
           )
           updated = input
           break
@@ -849,7 +955,11 @@ export class TextHistory {
         if (fact.type === 'turn/end') {
           if (this.tools || this.pendingSteering.size) return bad()
           this.retainContext()
-          this.activeMessages.push(Object.freeze({ role: 'assistant', content: fact.answer }))
+          this.activeMessages.push(Object.freeze({
+            role: 'assistant',
+            content: fact.answer,
+            ...(fact.providerContinuation !== undefined && { providerContinuation: fact.providerContinuation }),
+          }))
           this.activeRevisions?.push(revision)
           for (const message of this.activeMessages) this.messages.push(message)
           if (this.completed && this.activeRevisions)
