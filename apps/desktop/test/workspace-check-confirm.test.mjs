@@ -6,9 +6,11 @@ const require = createRequire(import.meta.url)
 const {
   createWorkspaceCheckConfirmations,
   normalizeWorkspaceCheckRequest,
+  setWorkspaceCheckHashFactory,
   workspaceCheckDigest,
   workspaceCheckDialogText,
 } = require('../src/workspace-check-confirm.cjs')
+const nativeCreateHash = require('node:crypto').createHash
 
 const details = {
   checkId: 'unit',
@@ -29,6 +31,26 @@ function deferred() {
 }
 
 describe('main-process workspace check confirmation coordinator', () => {
+  it('uses the host-injected hash implementation so bundled workers avoid dynamic builtin require', () => {
+    const calls = []
+    try {
+      setWorkspaceCheckHashFactory((algorithm) => {
+        calls.push(algorithm)
+        return {
+          update(value) { calls.push(value); return this },
+          digest(encoding) { calls.push(encoding); return 'injected-digest' },
+        }
+      })
+      expect(workspaceCheckDigest(details)).toBe('injected-digest')
+      expect(calls[0]).toBe('sha256')
+      expect(calls.at(-1)).toBe('hex')
+      expect(() => setWorkspaceCheckHashFactory(null)).toThrow('hash factory must be a function')
+    } finally {
+      setWorkspaceCheckHashFactory(nativeCreateHash)
+    }
+    expect(workspaceCheckDigest(details)).toMatch(/^[a-f0-9]{64}$/)
+  })
+
   it('validates exact details, binds timeout/cwd/argv into the digest and formats the UNCONFINED dialog text', () => {
     const normalized = normalizeWorkspaceCheckRequest(details)
     expect(normalized).toEqual(details)

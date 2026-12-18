@@ -21,11 +21,13 @@ const { manualBrowser } = require('./manual-browser.cjs')
 const { showAccessDialog } = require('./access-dialog.cjs')
 const { desktopRequestKinds, homeRequestKinds } = require('./desktop-requests.cjs')
 const {
+  setWorkspaceCheckHashFactory,
   createWorkspaceCheckConfirmations,
   normalizeWorkspaceCheckRequest,
   workspaceCheckDigest,
   workspaceCheckDialogText,
 } = require('./workspace-check-confirm.cjs')
+setWorkspaceCheckHashFactory(createHash)
 const { readInstallMarker } = require('./setup-language.cjs')
 const { values } = parseArgs({
   args: process.argv.slice(process.defaultApp ? 2 : 1),

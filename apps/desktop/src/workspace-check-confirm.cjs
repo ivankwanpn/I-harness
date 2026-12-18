@@ -3,7 +3,15 @@
 // Trusted main-process confirmation state for the explicitly UNCONFINED ordinary-workspace
 // check pilot. Renderer IPC never reaches this module: only main notices/RPCs from the worker
 // host can open a prompt, and only main consumes the one-shot decision.
-const { createHash } = require('node:crypto')
+// Hosts inject their own node:crypto createHash implementation (main CJS require or bundled worker ESM import). Keeping this module free of top-level builtin require lets the portable ESM worker bundle it without esbuild's dynamic-require shim. Direct CommonJS callers keep the native lazy fallback.
+let injectedCreateHash
+function setWorkspaceCheckHashFactory(factory) {
+  if (typeof factory !== 'function') throw new TypeError('workspace check hash factory must be a function.')
+  injectedCreateHash = factory
+}
+function hashFactory() {
+  return injectedCreateHash ?? require('node:crypto').createHash
+}
 
 const REQUEST_KEYS = Object.freeze([
   'checkId',
@@ -56,7 +64,7 @@ function normalizeWorkspaceCheckRequest(value) {
 
 /** Stable SHA-256 of the normalized exact command/cwd/effective-timeout/warning fields. */
 function workspaceCheckDigest(request) {
-  return createHash('sha256').update(JSON.stringify(normalizeWorkspaceCheckRequest(request))).digest('hex')
+  return hashFactory()('sha256').update(JSON.stringify(normalizeWorkspaceCheckRequest(request))).digest('hex')
 }
 
 /** Format the native dialog payload; argv is shown verbatim as JSON so quoting is unambiguous. */
@@ -222,6 +230,7 @@ function createWorkspaceCheckConfirmations({ confirm, lifetime, timeoutMs = 120_
 }
 
 module.exports = {
+  setWorkspaceCheckHashFactory,
   normalizeWorkspaceCheckRequest,
   workspaceCheckDigest,
   workspaceCheckDialogText,

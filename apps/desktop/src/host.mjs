@@ -41,7 +41,9 @@ import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
 import { createApprovalReviewer } from './approval-reviewer.mjs'
 import { windowApprovals } from './window-approvals.mjs'
+import { createHash as createNodeHash } from 'node:crypto'
 import workspaceCheckConfirmation from './workspace-check-confirm.cjs'
+workspaceCheckConfirmation.setWorkspaceCheckHashFactory(createNodeHash)
 import { WORKSPACE_CHECK_TOOL_NAME, createWorkspaceCheckRunner } from '@ih-neo/workspace-checks'
 import {
   COMPUTER_USE_CONTROL_EXTENSION_PACKAGE,
