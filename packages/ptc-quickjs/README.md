@@ -1,0 +1,313 @@
+# @ih-neo/ptc-quickjs
+
+**D4b — hardened QuickJS guest runtime (independent package).** This package
+executes untrusted ECMAScript guest programs in a fresh QuickJS-ng WebAssembly
+context inside a dedicated Node `worker_threads` worker, while every tool call
+is brokered, validated and authorized by the host through
+`@ih-neo/ptc-protocol`'s `PtcRunBroker`.
+
+It is **not** wired into core or `local-session`, does **not** advertise or
+implement a model-facing `run_code` tool, and has no UI/model presentation.
+The host must construct the runtime and supply tool descriptors, handlers and a
+per-call `authorize` callback.
+
+Runtime dependency: `quickjs-emscripten@0.32.0` (MIT, pinned exact; brings in
+`quickjs-emscripten-core@0.32.0` and the `@jitl/quickjs-wasmfile-*@0.32.0`
+variants, all recorded with registry integrity hashes in `pnpm-lock.yaml`).
+Workspace dependency: `@ih-neo/ptc-protocol`. No other external dependencies.
+
+## Quick start
+
+```ts
+import { createQuickJsPtcRuntime } from '@ih-neo/ptc-quickjs'
+
+const tools = [
+  {
+    name: 'add',
+    description: 'Add two integers.',
+    effect: 'read',
+    concurrencySafe: true,
+    inputSchema: {
+      type: 'object',
+      properties: { a: { type: 'integer' }, b: { type: 'integer' } },
+      required: ['a', 'b'],
+    },
+    outputSchema: {
+      type: 'object',
+      properties: { sum: { type: 'integer' } },
+      required: ['sum'],
+    },
+  },
+] as const
+
+const runtime = createQuickJsPtcRuntime({
+  tools,
+  handlers: {
+    add: async ({ args }) => ({ sum: args.a + args.b }),
+  },
+  // Required. There is no implicit blanket approval; deny by default is yours to encode.
+  authorize: (request, signal) => (request.tool === 'add' ? 'allow' : 'deny'),
+  limits: { maxCalls: 8, maxOutputBytes: 16 * 1024, maxFrameBytes: 32 * 1024 },
+  execution: { timeoutMs: 2000, memoryLimitBytes: 16 * 1024 * 1024 },
+})
+
+const result = await runtime.run({
+  code: `
+    const first = await tools.add({ a: 20, b: 22 });
+    const second = await tools.add({ a: first.sum, b: 1 });
+    return { first: first.sum, second: second.sum };
+  `,
+})
+
+if (result.status === 'completed') {
+  // { first: 42, second: 43 }
+  console.log(result.value)
+}
+await runtime.dispose()
+```
+
+## Public surface
+
+Everything is exported from the package root (`@ih-neo/ptc-quickjs`):
+
+| Export | Description |
+| --- | --- |
+| `createQuickJsPtcRuntime(options)` | Creates a runtime. Each `run()` gets a fresh worker thread, QuickJS wasm module and broker. |
+| `QuickJsPtcRuntime` | `{ limits, execution, closed, run(options), dispose(), [Symbol.asyncDispose]() }` |
+| `QuickJsPtcRuntimeOptions` | `{ tools, handlers, authorize, limits?, execution?, scheduler? }` |
+| `QuickJsPtcRunOptions` | `{ code, description?, signal? }` |
+| `QuickJsExecutionLimits` / `DEFAULT_QUICKJS_EXECUTION_LIMITS` | Wall, script, QuickJS memory/stack and worker resource limits |
+| `QuickJsPtcToolHandler` | `(request: PtcCallRequest, signal: AbortSignal) => MaybePromise<PtcJsonValue>` |
+| `QuickJsPtcScheduler` | Optional `{ schedule(request, signal, task) }` host concurrency policy |
+
+`run()` resolves to the protocol's `PtcRunResult` (`@ih-neo/ptc-protocol`):
+`{ protocol: 1, runId, calls, partial, status, ... }`. Configuration mistakes
+(missing handlers, missing `authorize`, unknown options, invalid limits) throw
+`PtcValidationError`/`Error` before any worker starts; `run()` rejects for an
+invalid call (empty/non-string code, unknown fields, bad `description`,
+non-`AbortSignal` `signal`, script over `maxScriptBytes`, or a disposed runtime).
+Guest syntax/runtime errors never reject `run()`; they are structured results.
+
+### Guest program contract
+
+`code` is the body of an async guest function with `tools` in lexical scope:
+
+```js
+const reply = await tools.add({ a: 1, b: 2 });
+const [x, y] = await Promise.all([tools.echo({ text: 'a' }), tools.echo({ text: 'b' })]);
+return { sum: reply.sum, x: x.text, y: y.text };
+```
+
+- Only tools declared in `tools` descriptors exist on `tools.*`.
+- `return` supplies the result; falling off the end (or returning `undefined`)
+  completes with `null`.
+- Every tool call returns a Promise; rejection is a catchable
+  `PtcToolCallError` with `code`, `message`, `tool` and `callId`.
+- There are no timers, console, modules, `require`, `process`, `fetch`,
+  `TextEncoder`/`URL` or other host/Web APIs in the guest. Only ECMAScript
+  intrinsics from QuickJS (including `Object`, `Array`, `Promise`, `JSON`,
+  `Math`, `Date`, `Map`, `Set`, `TypedArray`, `eval`, `Function`, etc.) plus the
+  generated `tools` object exist.
+- `import`/`export` syntax is a compile error; dynamic `import('fs')` rejects
+  inside QuickJS because no module loader is registered.
+
+### Result semantics
+
+| Situation | `result.status` | Details |
+| --- | --- | --- |
+| Guest async function fulfills with JSON value | `completed` | `value` is strict validated JSON. Calls contain per-call records. |
+| Host wall deadline expires | `cancelled` | `reason: 'timeout'`. Pending calls were never dispatched; in-flight calls are `abandoned` with `partial: true` if any had been dispatched. |
+| `signal` aborted | `cancelled` | `reason: 'cancelled'` (or `'runtime-closed'` from `runtime.dispose()`). |
+| Guest syntax/compile error | `failed` | `error.code: 'compile-error'`. |
+| Guest throws / rejects / promise job fails | `failed` | `error.code: 'guest-error'` (or `'memory-limit'`, `'timeout'` from the soft interrupt backup). |
+| QuickJS memory limit exceeded | `failed` | `error.code: 'memory-limit'`. |
+| Result not JSON-serializable (cycle, BigInt, function) | `failed` | `error.code: 'invalid-result'`. |
+| Result exceeds output/frame/shape limits | `failed` | `error.code: 'output-limit'` (never truncated). |
+| Worker error/crash or invalid worker envelope/frame | `failed` or `cancelled` | `error.code: 'runtime-error'`/`'guest-error'`/`'internal-error'` if a fail frame could reach the broker; otherwise broker revoke reason `'runtime-failed'` (or `'timeout'` if the parent deadline won). |
+| Per-call policy denial / bad args / unknown tool / call limit / handler throw | inside a `completed` guest run | Each admitted call is a `calls` record (`denied`, `error` with protocol code, `success`); the guest sees a catchable `PtcToolCallError`. Invalid, unknown, duplicate and excess calls are rejected by the broker without running authorize/handler and (except admitted-limit errors) do not consume `maxCalls`. |
+
+A guest runtime error after some successful calls still returns `failed` with
+those call records preserved (`partial` is true only when a dispatched call was
+abandoned without a known outcome). A host handler's side effects are never
+rolled back.
+
+### `Promise.all` overlap and the bridge
+
+`quickjs-emscripten`'s Asyncify variant exposes `newAsyncifiedFunction`, which
+suspends the entire WebAssembly module until one host promise resolves. That
+serializes independent calls, so `Promise.all([tools.a(), tools.b()])` would
+not overlap. This package therefore uses the release **sync** QuickJS-ng wasm
+variant with a non-blocking host bridge:
+
+1. The generated SDK's `sendCall` callback is a host function created with
+   `context.newFunction` and passed only as an argument to the SDK factory
+   closure. It is never installed on `globalThis`.
+2. `sendCall` validates/encodes the request as a strict `call` frame, posts it
+   to the parent worker channel, creates a guest Promise via `context.newPromise()`
+   and returns its handle immediately. The guest continues to its next
+   `Promise.all` call, so all independent call frames reach the parent.
+3. The parent validates each frame, admits it through `PtcRunBroker` (concrete
+   argument schema validation, per-call authorize, handler dispatch), and sends
+   a validated `call-result` frame back.
+4. The worker decodes the host frame, copies the result into the guest as JSON
+   text (no live host object/proxy crosses the boundary), resolves the mapped
+   guest Promise, and pumps `runtime.executePendingJobs()` until the guest
+   settles. Replies are matched by `callId`; unknown or late replies are
+   ignored.
+
+An optional `scheduler` can deliberately restrict host-side concurrency; by
+default independent calls overlap.
+
+## Isolation and threat model
+
+**Trusted:** the host process, runtime options (`tools`, `handlers`,
+`authorize`, limits, scheduler), `@ih-neo/ptc-protocol`, and this package's
+parent/worker code. **Untrusted:** guest source code, its arguments, thrown
+values, computed results and any guest object inside QuickJS.
+
+Protected boundaries:
+
+- **Capability confinement.** Guest code runs only in the QuickJS wasm heap.
+  QuickJS is not Node and has no WASI/host imports for files, network, process
+  or environment. The worker's Node globals (`process`, `require`, `fs`,
+  `fetch`, env, handlers, secrets) live in the worker JS realm and are never
+  installed on the QuickJS global. No host function is handed to the guest
+  except the closure-private `sendCall` used by generated `tools.*`; no live
+  host object, Proxy or function is ever returned into the guest.
+- **Every call is concrete and authorized.** Guest → host frames are encoded
+  by the worker with `encodeFrame`, decoded again by the parent with
+  `decodeFrame`, then passed to `PtcRunBroker.receiveGuestFrame`. The broker
+  validates `args` against the trusted descriptor schema and protocol limits,
+  calls `authorize(request, signal)` for that exact call, and only then invokes
+  the host handler with frozen copied args. There is no blanket approval path
+  and authorization errors/denials fail closed.
+- **Data copied strictly.** Frames are JSON text only. Host results are copied
+  into the guest via guest `JSON.parse` of host-generated text; guest
+  requests/results are copied to host via host `JSON.parse` after byte-size
+  checks and strict protocol validation. Forbidden keys (`__proto__`,
+  `constructor`, `prototype`), accessors, symbols, cycles, non-finite numbers
+  and lone surrogates are rejected at the protocol boundary.
+- **Prototype pollution containment.** Guest builtins can be mutated by the
+  guest, but only inside its own QuickJS realm. Host handlers and the parent
+  process never receive guest prototypes; a guest polluting
+  `Object.prototype`/`Array.prototype` does not affect host objects. Guest
+  attempts to send forbidden keys or accessors are rejected before dispatch.
+- **Memory/time denial-of-service.** Parent-owned wall timer terminates the
+  worker on deadline even for a guest infinite loop or a wasm call that never
+  returns. QuickJS `setMemoryLimit`, `setMaxStackSize` and an interrupt handler
+  (soft deadline backup) bound guest heap, recursion and CPU. Node worker
+  `resourceLimits` bound the worker's V8 heap/native stack. Protocol
+  `maxCalls`, `maxFrameBytes`, `maxOutputBytes`, `maxStructuredDepth`,
+  `maxStructuredKeys`, `maxStructuredStringLength` bound calls, frames and
+  payloads; the worker also caps concurrently pending guest calls at
+  `maxCalls` so a tight loop cannot queue unbounded host messages.
+- **Settlement truthfulness.** Every run settles once. On timeout/cancel the
+  parent calls `broker.revoke(reason, { abandonInFlight: true })`, terminates
+  the worker, and ignores later handler settlements. Call records distinguish
+  `denied`, handler `error`, `success`, and `abandoned` (with `dispatched` and
+  `reason`); `partial` is true when a dispatched call was abandoned. Late
+  replies from the terminated worker are never admitted because the broker is
+  closing and the worker is gone.
+- **Lifecycle cleanup.** Each run disposes all QuickJS handles, pending guest
+  promises, the context and runtime in the worker, then the parent terminates
+  and awaits worker exit (bounded by `terminateGraceMs`). A debug-variant
+  (`DEBUG_SYNC` + `TestQuickJSWASMModule`) run during development reported no
+  allocated QuickJS handles on success, tool-error, compile-error, throw,
+  invalid-result and output-limit paths. A worker killed for a hard wall
+  timeout cannot run guest-side cleanup; the parent force-terminates the thread
+  and unrefs it, so its wasm memory is released with the thread. `dispose()`
+  cancels active runs, waits for them, and rejects new runs.
+
+### Limits and defaults
+
+`QuickJsExecutionLimits` defaults (overridable per runtime via `execution`):
+
+| Limit | Default | Enforced by |
+| --- | --- | --- |
+| `timeoutMs` | 5000 | Parent wall timer + worker terminate; worker interrupt handler has a +75 ms soft deadline backup |
+| `maxScriptBytes` | 131072 | Parent `run()` validation |
+| `memoryLimitBytes` | 33554432 (32 MiB) | QuickJS runtime `setMemoryLimit` |
+| `maxStackSizeBytes` | 524288 (512 KiB) | QuickJS runtime `setMaxStackSize` |
+| `workerMaxOldGenerationSizeMb` | 64 | Node worker `resourceLimits.maxOldGenerationSizeMb` |
+| `workerMaxYoungGenerationSizeMb` | 16 | Node worker `resourceLimits.maxYoungGenerationSizeMb` |
+| `workerStackSizeMb` | 4 | Node worker `resourceLimits.stackSizeMb` |
+| `terminateGraceMs` | 1000 | Upper bound on parent wait for worker termination/exit |
+
+Protocol limits (`limits`, merged with `DEFAULT_PTC_LIMITS`): `maxCalls: 32`,
+`maxFrameBytes: 262144`, `maxOutputBytes: 131072`, `maxStructuredDepth: 32`,
+`maxStructuredKeys: 2048`, `maxStructuredStringLength: 32768`.
+
+Error codes in fail frames are canonical protocol codes: `compile-error`,
+`guest-error`, `memory-limit`, `timeout`, `output-limit`, `invalid-result`,
+`runtime-error`, `internal-error`. Tool-level errors use protocol
+`TOOL_ERROR_CODES`.
+
+## Known gaps and non-goals
+
+- **Not a separate OS security boundary.** The worker thread shares the host
+  process, address space and privileges. QuickJS/wasm is the memory-safety
+  boundary against guest JS escape; a vulnerability in QuickJS, Emscripten or
+  V8 could potentially escape to worker Node code and then host capabilities.
+  Use OS-level sandboxing/least privilege if you need defense against engine
+  exploits. The worker does inherit the parent process environment at the OS
+  level, but that environment is never passed into the QuickJS context.
+- **No core integration yet.** No `run_code` advertisement, model prompt,
+  result presentation, session persistence, or UI. The host assembles this
+  runtime itself.
+- **No per-call cancel API or CPU-time accounting.** Run-level cancellation via
+  `AbortSignal`/`dispose()` and wall timeout exist; the worker understands
+  protocol `cancel`/`revoke` frames but the public API does not expose
+  `cancelCall`. There is no separate CPU-time or instruction-count limit beyond
+  wall timeout and QuickJS interrupt checks.
+- **Cancellation/timeout does not roll back side effects.** A submitted host
+  handler receives an aborted `AbortSignal`, is recorded as `abandoned` with
+  `dispatched: true`, and may finish later; its late settlement is ignored.
+- **No timers/console/modules/network.** Guest code gets ECMAScript + tools
+  only. There is no logging capture, no ESM loader, no `setTimeout`/`fetch`,
+  no snapshot/resume, and no SharedArrayBuffer/host shared memory bridge.
+  (QuickJS's `SharedArrayBuffer`/`Atomics` intrinsics can only share memory
+  within the guest's own wasm realm and cannot block the parent thread.)
+- **No determinism for Date/Math.random.** Guests may observe wall-clock time
+  and timing side channels; host handlers receive real AbortSignals and run
+  in real time.
+- **Error-message disclosure.** A tool error's message and successful values
+  are deliberately visible to the guest; host `authorize`/handlers must not
+  put secrets into returned values or error messages. Host `description` and
+  runtime configuration are never passed to the guest.
+- **Bounded, not synchronous, hard kill.** On wall timeout the worker is
+  assembled with normal termination; if `worker.terminate()` somehow exceeds
+  `terminateGraceMs`, the parent stops waiting (and the worker is unref'd) so
+  the run result stays bounded. The thread is expected to die immediately in
+  normal Node operation.
+- **Platform verification.** Tests were run on Windows with Node 24.22.3 and
+  the pinned wasm package; no Linux/macOS-specific behavior is implemented,
+  and source-mode tests require Node >= 24 (native TypeScript type stripping
+  for the worker entry). Packed builds compile worker/runtime to `.js`.
+
+## Testing and build
+
+From this package directory (Node >= 24; use the repo's pinned pnpm):
+
+```sh
+pnpm test                    # vitest run test — real QuickJS + real worker threads, no mocks
+pnpm run build               # tsc -p tsconfig.build.json -> dist/ (index.js, worker.js, envelopes.js)
+```
+
+From the repository root:
+
+```sh
+pnpm --filter @ih-neo/ptc-quickjs test
+pnpm --filter @ih-neo/ptc-quickjs run build
+pnpm typecheck
+pnpm check:boundaries
+pnpm check:packages
+```
+
+The suite uses real `quickjs-emscripten` wasm and real workers to cover:
+generated `tools.*` calls, loops/conditionals, overlap and mapping under
+`Promise.all`, per-call denial/authorization failure, schema-invalid args,
+handler errors, `maxCalls`, optional scheduler, hostile global/prototype/
+dynamic-import/forbidden-key attempts, wall-timeout of an infinite loop,
+memory bomb capping, huge output/frame/shape rejection, compile/runtime/
+non-JSON/stack failures, late handler settlement after timeout, cancellation
+before and during runs, disposal and configuration validation.
