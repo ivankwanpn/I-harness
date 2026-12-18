@@ -1,8 +1,9 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import * as defaultStorage from '@ih-neo/session-commit-log'
 import { COMMIT_LOG_GENERATION, acquireCommitLease, decodeCommit, generationFileName } from '@ih-neo/session-commit-log'
+import { durablePublish } from '@ih-neo/fs-lock'
 import { boundFeatureJournal, STATE_ROOT_BINDING_KIND } from './bound-journal.mjs'
 import { readStateRoot, STATE_ROOT_KIND, STATE_ROOT_MANIFEST, STATE_ROOT_SCHEMA } from './state-root.mjs'
 import { localFailure } from './resource.mjs'
@@ -286,16 +287,111 @@ const crashMarker = (point) => Object.assign(fail('STATE_MIGRATION_TEST_CRASH', 
 async function maybeTestCrash(point, options) {
   if (options.testCrashAt === point) throw crashMarker(point)
 }
-async function fsyncDirectory(dir) {
-  let handle
+const pathInfoOrNull = async (file) => {
   try {
-    handle = await open(dir, 'r')
-    await handle.sync()
-  } catch {
-    // Directory fsync is best effort across platforms/filesystems.
-  } finally {
-    await handle?.close().catch(() => {})
+    return await lstat(file)
+  } catch (cause) {
+    if (cause?.code === 'ENOENT') return null
+    throw cause
   }
+}
+
+/**
+ * Remove one file name. `@ih-neo/fs-lock` publicly exposes durablePublish
+ * (durable name publication) but no durable unlink/delete primitive, so a
+ * removal cannot claim an fs-lock-confirmed deletion barrier. On POSIX the
+ * parent directory is fsynced after unlink and open/sync/close failures
+ * propagate. Windows cannot fsync a directory handle (EPERM) and has no public
+ * write-through delete primitive here, so the unlink is the ordinary removal
+ * and is never described as durable; recovery is driven by the durable intent
+ * and receipt state instead.
+ */
+async function unlinkWithBestAvailableDurability(file) {
+  await unlink(file)
+  if (process.platform === 'win32') return
+  const handle = await open(path.dirname(file), 'r')
+  try {
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+/** Write a private new file and flush its bytes; fsync failures propagate. */
+async function writeFileSynced(file, bytes) {
+  const handle = await open(file, 'wx', 0o600)
+  try {
+    await handle.writeFile(bytes)
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Publish the fully staged tree under targetRoot (which must be absent).
+ * Windows uses fs-lock durablePublish (MoveFileExW write-through with
+ * replace:false) on the directory. On POSIX durablePublish only links single
+ * files and cannot publish a directory, so the atomic rename is kept with a
+ * strict parent directory fsync; failures propagate.
+ */
+async function publishTargetDirectoryDurable(stagingRoot, targetRoot) {
+  if (process.platform === 'win32') {
+    await durablePublish(stagingRoot, targetRoot, { replace: false })
+    return
+  }
+  await rename(stagingRoot, targetRoot)
+  const handle = await open(path.dirname(targetRoot), 'r')
+  try {
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Publish the source manifest under the recorded revoked marker name without
+ * replacing an unrelated marker. Windows MoveFileExW moves the name durably.
+ * POSIX durablePublish links the marker durably and leaves the manifest name
+ * in place, so the source manifest is then unlinked to make the source
+ * inactive (see unlinkWithBestAvailableDurability for the deletion boundary).
+ */
+async function revokeSourceManifest(sourceRoot, manifest, marker, { allowExistingMarker = false } = {}) {
+  const manifestInfo = await pathInfoOrNull(manifest)
+  if (!manifestInfo || manifestInfo.isSymbolicLink() || !manifestInfo.isFile())
+    throw fail('STATE_MIGRATION_UNSAFE_PATH', 'Source manifest must be a regular file.')
+  const markerPresent = (await pathInfoOrNull(marker)) !== null
+  if (!markerPresent || !allowExistingMarker)
+    await durablePublish(manifest, marker, { replace: false })
+  if (await pathInfoOrNull(manifest)) await unlinkWithBestAvailableDurability(manifest)
+}
+
+/**
+ * Restore an active source manifest from the recorded revoked marker without
+ * replacing an existing manifest. Any valid duplicate marker left by POSIX
+ * hard-link publication or an interrupted rollback is removed afterwards.
+ * Returns true only when this call restored an inactive source.
+ */
+async function restoreSourceManifest(sourceRoot, marker, expectedStateId) {
+  const manifest = path.join(sourceRoot, STATE_ROOT_MANIFEST)
+  const active = await pathInfoOrNull(manifest)
+  if (active) {
+    if (active.isSymbolicLink() || !active.isFile() || validManifestJson(await readFile(manifest, 'utf8'))?.stateId !== expectedStateId)
+      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Source manifest changed unexpectedly during rollback.')
+    if (await pathInfoOrNull(marker)) {
+      if (!(await markerMatches(marker, expectedStateId)))
+        throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Recorded revoked marker conflicts with the active source manifest.')
+      await unlinkWithBestAvailableDurability(marker)
+    }
+    return false
+  }
+  if (!(await markerMatches(marker, expectedStateId)))
+    throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Recorded revoked marker is missing/invalid; safe source rollback is impossible.')
+  await durablePublish(marker, manifest, { replace: false })
+  // POSIX no-replace publication links the marker; drop the leftover marker
+  // name once the active manifest is durably published (Windows already moved).
+  if (await pathInfoOrNull(marker)) await unlinkWithBestAvailableDurability(marker)
+  return true
 }
 const stagingNameAllowed = (stagingRoot, targetRoot) => {
   if (typeof stagingRoot !== 'string' || !path.isAbsolute(stagingRoot)) return false
@@ -368,22 +464,21 @@ function validateIntent(value, sourceRoot, targetRoot, journals) {
 async function writeIntentDurable(sourceRoot, value) {
   const intentPath = intentPathFor(sourceRoot)
   const temp = path.join(sourceRoot, `.ih-neo-state.migration-intent.${randomBytes(8).toString('hex')}.tmp`)
-  const handle = await open(temp, 'wx', 0o600)
   try {
-    await handle.writeFile(JSON.stringify(value) + '\n', 'utf8')
-    await handle.sync().catch(() => {})
-  } finally {
-    await handle.close()
-  }
-  try {
-    await link(temp, intentPath)
+    // Strict temp fsync: a failed flush must never be reported as a durable
+    // intent and must not proceed to publication.
+    await writeFileSynced(temp, JSON.stringify(value) + '\n')
+    // fs-lock durable no-replace publication is the intent commit point and
+    // includes the platform durability barrier; its failures propagate.
+    await durablePublish(temp, intentPath, { replace: false })
   } catch (cause) {
     await unlink(temp).catch(() => {})
     if (cause?.code === 'EEXIST') throw fail('STATE_MIGRATION_INTENT_EXISTS', 'A durable migration intent already exists; retry recovery.')
     throw cause
   }
+  // Cleanup of the temporary name (durablePublish leaves it on POSIX via
+  // link(2), Windows already moved it). It is not part of the published intent.
   await unlink(temp).catch(() => {})
-  await fsyncDirectory(sourceRoot)
 }
 
 async function removeIntentDurable(sourceRoot) {
@@ -395,8 +490,7 @@ async function removeIntentDurable(sourceRoot) {
   if (!info) return
   if (info.isSymbolicLink() || !info.isFile())
     throw fail('STATE_MIGRATION_INTENT_INVALID', 'Refusing to remove an unsafe migration intent path.')
-  await unlink(intentPath)
-  await fsyncDirectory(sourceRoot)
+  await unlinkWithBestAvailableDurability(intentPath)
 }
 
 async function assertExactStagingTree(stagingRoot, intent) {
@@ -539,20 +633,11 @@ async function rollbackRecoveredIntent(intent, reason) {
       throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Target is not inactive/empty; migration rollback refused.')
   }
   const manifest = path.join(intent.sourceRoot, STATE_ROOT_MANIFEST)
-  let sourceActive = await lstat(manifest).catch((cause) => {
-    if (cause?.code === 'ENOENT') return null
-    throw cause
-  })
-  if (sourceActive) {
-    if (sourceActive.isSymbolicLink() || !sourceActive.isFile() || validManifestJson(await readFile(manifest, 'utf8'))?.stateId !== intent.stateId)
-      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Source manifest changed unexpectedly during recovery rollback.')
-  } else {
-    if (!(await markerMatches(intent.revokedMarker, intent.stateId)))
-      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Recorded revoked marker is missing/invalid; safe source rollback is impossible.')
-    await rename(intent.revokedMarker, manifest)
-    await fsyncDirectory(intent.sourceRoot)
-    sourceActive = true
-  }
+  // Restore the source manifest through durable no-replace publication when it
+  // is inactive; validates the active manifest / recorded marker and cleans a
+  // valid duplicate marker left by POSIX hard-link publication or interrupted
+  // rollback. Failures propagate and leave the durable intent for retry.
+  await restoreSourceManifest(intent.sourceRoot, intent.revokedMarker, intent.stateId)
   await cleanupStagingSafe(intent.stagingRoot, intent.targetRoot)
   await removeIntentDurable(intent.sourceRoot)
   const error = fail('STATE_MIGRATION_RECOVERED_ROLLBACK', `Recovered migration could not complete (${reason}); source manifest restored active and staging/intent cleaned.`)
@@ -628,15 +713,18 @@ async function recoverIntent(sourceRoot, targetRoot, journals, storage, intent, 
     if (liveTargetInfo && (await readdir(targetRoot)).length > 0)
       throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Target became nonempty during recovery.')
     if (sourceManifest) {
-      if (await lstat(intent.revokedMarker).then(() => true).catch(() => false))
-        throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Recorded revoked marker already exists while source is still active.')
-      await rename(path.join(sourceRoot, STATE_ROOT_MANIFEST), intent.revokedMarker)
-      await fsyncDirectory(sourceRoot)
+      if (await pathInfoOrNull(intent.revokedMarker)) {
+        // Only a valid duplicate of this intent's marker (POSIX hard-link
+        // publication / interrupted rollback) is acceptable; any unrelated
+        // marker fails closed and is never overwritten.
+        if (!(await markerMatches(intent.revokedMarker, intent.stateId)))
+          throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Recorded revoked marker already exists while source is still active.')
+      }
+      await revokeSourceManifest(sourceRoot, path.join(sourceRoot, STATE_ROOT_MANIFEST), intent.revokedMarker, { allowExistingMarker: true })
     }
     try {
       if (liveTargetInfo) await rmdir(targetRoot)
-      await rename(intent.stagingRoot, intent.targetRoot)
-      await fsyncDirectory(path.dirname(intent.targetRoot))
+      await publishTargetDirectoryDurable(intent.stagingRoot, intent.targetRoot)
     } catch (cause) {
       await rollbackRecoveredIntent(intent, cause?.code ?? 'publish-failed')
     }
@@ -733,7 +821,6 @@ export async function migrateBoundStateJournals(input, options = {}) {
   let preserveStaging = false
   let leases = []
   let intentWritten = false
-  let revoked = false
   let published = false
   let intent
   try {
@@ -747,21 +834,14 @@ export async function migrateBoundStateJournals(input, options = {}) {
     await mkdir(stagingRoot, { mode: 0o700 })
     stagingCreated = true
     const manifestBody = JSON.stringify(sourceManifest)
-    const stagedManifest = await open(path.join(stagingRoot, STATE_ROOT_MANIFEST), 'wx', 0o600)
-    await stagedManifest.writeFile(manifestBody + '\n', 'utf8')
-    await stagedManifest.sync().catch(() => {})
-    await stagedManifest.close()
+    // Every staged file is flushed with a strict handle fsync; failures
+    // propagate and nothing is published.
+    await writeFileSynced(path.join(stagingRoot, STATE_ROOT_MANIFEST), manifestBody + '\n')
     for (const entry of entries) {
       const destinationDir = path.join(stagingRoot, ...entry.relativePath.split('/'))
       await mkdir(destinationDir, { recursive: true, mode: 0o700 })
       const destination = path.join(destinationDir, FILE)
-      const handle = await open(destination, 'wx', 0o600)
-      try {
-        await handle.writeFile(entry.bytes)
-        await handle.sync().catch(() => {})
-      } finally {
-        await handle.close()
-      }
+      await writeFileSynced(destination, entry.bytes)
       const stagedBytes = await readFile(destination)
       const stagedInfo = await stat(destination, { bigint: true })
       if (stagedInfo.size !== entry.size || sha(stagedBytes) !== entry.digest)
@@ -803,9 +883,9 @@ export async function migrateBoundStateJournals(input, options = {}) {
     intentWritten = true
     await maybeTestCrash('afterIntent', options)
     // Revoke source BEFORE target publish: no instant has both manifests active.
-    await rename(path.join(sourceRoot, STATE_ROOT_MANIFEST), intent.revokedMarker)
-    revoked = true
-    await fsyncDirectory(sourceRoot)
+    // No-replace durable publication to the recorded marker (never overwrites
+    // an existing marker); on POSIX the source manifest name is then unlinked.
+    await revokeSourceManifest(sourceRoot, path.join(sourceRoot, STATE_ROOT_MANIFEST), intent.revokedMarker)
     await maybeTestCrash('afterRevoke', options)
     if (options.testFailAt === 'publish')
       throw fail('STATE_MIGRATION_TEST_FAIL', 'Simulated in-process publish failure after source revoke.')
@@ -814,10 +894,11 @@ export async function migrateBoundStateJournals(input, options = {}) {
         throw fail('STATE_MIGRATION_TARGET_NOT_EMPTY', 'Target became nonempty before publish.')
       await rmdir(targetRoot)
     }
-    await rename(stagingRoot, targetRoot)
+    // Target is absent here; publish without replacement and only claim
+    // success after the platform durability barrier returns.
+    await publishTargetDirectoryDurable(stagingRoot, targetRoot)
     stagingCreated = false
     published = true
-    await fsyncDirectory(targetParent)
     await maybeTestCrash('afterPublish', options)
     await removeIntentDurable(sourceRoot)
     intentWritten = false
@@ -835,27 +916,33 @@ export async function migrateBoundStateJournals(input, options = {}) {
     }
     if (intentWritten) {
       if (!published) {
-        if (revoked) {
-          let targetActive = false
-          try {
-            targetActive = (await readStateRoot(targetRoot)) !== null
-          } catch {
-            targetActive = true
-          }
-          if (targetActive) {
-            const error = fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Publish failed with an active target; intent/staging left for truthful recovery.')
-            error.published = false
-            throw error
-          }
-          try {
-            await rename(intent.revokedMarker, path.join(sourceRoot, STATE_ROOT_MANIFEST))
-            revoked = false
-            await fsyncDirectory(sourceRoot)
-          } catch (rollbackCause) {
-            const error = fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'In-process source rollback failed; durable intent left for recovery.')
-            error.rollbackError = rollbackCause
-            throw error
-          }
+        // A reported failure does not prove the name is absent: check actual
+        // target state first and never restore/duplicate an active target.
+        let targetActive = false
+        try {
+          targetActive = (await readStateRoot(targetRoot)) !== null
+        } catch {
+          targetActive = true
+        }
+        if (targetActive) {
+          const error = fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Publish failed with an active target; intent/staging left for truthful recovery.')
+          error.published = false
+          throw error
+        }
+        try {
+          // Derive rollback from actual on-disk state (not just the last
+          // completed flag): restore the source manifest through durable
+          // no-replace publication whenever it is inactive, including when a
+          // revoke/rollback step reported failure after taking effect. Also
+          // removes a valid duplicate marker left by POSIX hard-link publish.
+          await restoreSourceManifest(sourceRoot, intent.revokedMarker, intent.stateId)
+        } catch (rollbackCause) {
+          // Keep the validated staging tree for truthful retry recovery; the
+          // durable intent and recorded marker remain authoritative.
+          preserveStaging = true
+          const error = fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'In-process source rollback failed; durable intent left for recovery.')
+          error.rollbackError = rollbackCause
+          throw error
         }
         try {
           await cleanupStagingSafe(stagingRoot, targetRoot)
@@ -1106,7 +1193,10 @@ export async function applyStateJournalRetention(input, options = {}) {
         const info = await lstat(source.file)
         if (info.isSymbolicLink() || !info.isFile())
           throw fail('STATE_RETENTION_CHANGED', 'Source journal is no longer a regular generation file.')
-        await unlink(source.file)
+        // No public durable-unlink primitive exists in fs-lock; on POSIX this
+        // unlinks and strictly fsyncs the parent directory, on Windows it is a
+        // plain unlink whose durability is not claimed (see helper contract).
+        await unlinkWithBestAvailableDurability(source.file)
         results.push(Object.freeze({ area: item.area, relativePath: item.relativePath, status: 'removed', sha256: item.sha256, bytes: item.bytes }))
       } catch (cause) {
         results.push(Object.freeze({

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
-import { mkdir, open, readFile } from 'node:fs/promises'
+import { mkdir, open, readFile, unlink } from 'node:fs/promises'
 import path from 'node:path'
+import { durablePublish } from '@ih-neo/fs-lock'
 import { localFailure } from './resource.mjs'
 
 export const STATE_ROOT_MANIFEST = '.ih-neo-state.json'
@@ -43,29 +44,47 @@ export async function readStateRoot(stateRoot) {
 }
 
 /**
- * Writable-only lazy identity. Exclusive create converges concurrent writers on
- * the first complete manifest; readers never call this.
+ * Writable-only lazy identity. Each attempt writes a private temporary file,
+ * flushes it with a strict handle fsync (failures propagate), then publishes it
+ * to the manifest name through @ih-neo/fs-lock durablePublish with
+ * `{replace:false}` (no-overwrite + platform durability barrier). Concurrent
+ * losers observe EEXIST and converge by reading the first complete manifest;
+ * an existing valid or invalid manifest is never replaced or repaired. Readers
+ * never call this.
  */
 export async function ensureStateRoot(stateRoot) {
   const existing = await readStateRoot(stateRoot)
   if (existing) return existing
   await mkdir(stateRoot, { recursive: true })
-  const body = JSON.stringify({
+  const manifestPath = stateRootManifestPath(stateRoot)
+  const value = {
     kind: STATE_ROOT_KIND,
     schema: STATE_ROOT_SCHEMA,
     stateId: randomBytes(32).toString('hex'),
-  })
+  }
+  const body = JSON.stringify(value) + '\n'
   for (let attempt = 0; attempt < 8; attempt++) {
+    const temp = path.join(stateRoot, `.ih-neo-state.${randomBytes(8).toString('hex')}.tmp`)
     let handle
     try {
-      handle = await open(stateRootManifestPath(stateRoot), 'wx', 0o600)
-      await handle.writeFile(body + '\n', 'utf8')
-      await handle.sync().catch(() => {})
-      await handle.close()
+      handle = await open(temp, 'wx', 0o600)
+      try {
+        await handle.writeFile(body, 'utf8')
+        await handle.sync()
+      } finally {
+        await handle.close()
+      }
       handle = undefined
-      return validate(JSON.parse(body))
+      await durablePublish(temp, manifestPath, { replace: false })
+      // durablePublish leaves the temporary name behind on POSIX (link(2));
+      // removing it is cleanup, not part of the published identity.
+      await unlink(temp).catch(() => {})
+      return validate(value)
     } catch (cause) {
       if (handle) await handle.close().catch(() => {})
+      // Removing the unpublished temporary name is cleanup, not a durability
+      // claim; the manifest itself is published only by durablePublish above.
+      await unlink(temp).catch(() => {})
       if (cause?.code !== 'EEXIST') throw cause
       const found = await readStateRoot(stateRoot)
       if (found) return found
