@@ -421,6 +421,8 @@ export type ModelReply =
   | { readonly type: 'tools'; readonly calls: readonly ToolCall[]; readonly continuation?: object; readonly providerContinuation?: unknown }
 
 export interface TextModel {
+  /** Host-attested explicit capability for provider-hosted tool search on this resolved model route. */
+  readonly nativeToolSearch?: { readonly mode: 'hosted' }
   /** Declared by a host-qualified adapter, never inferred from the model name. */
   readonly activeContextReset?: 'stateless' | 'request-scope'
   /** Attests a provider rejection known to precede any generated output; a string code alone is not proof. */

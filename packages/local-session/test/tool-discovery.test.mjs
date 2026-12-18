@@ -156,6 +156,7 @@ it('publishes discovery controls in real model frames and activates a searched t
   const results = []
   let step = 0
   const model = {
+    nativeToolSearch: { mode: 'hosted' },
     async generate(request, emit) {
       offered.push(request.tools.map((tool) => tool.name))
       if (step === 0) {
@@ -245,6 +246,7 @@ it('offers only the complete authorized native candidate subset and lets opted c
   const requests = []
   let step = 0
   const model = {
+    nativeToolSearch: { mode: 'hosted' },
     async generate(request, emit) {
       requests.push({
         tools: request.tools.map((tool) => tool.name),

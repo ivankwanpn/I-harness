@@ -91,6 +91,8 @@ export interface IhStreamClient {
   readonly billingKind?: 'subscription'
   /** Resolved protocol from the selected adapter. Gemini functionCall.id is optional. */
   readonly protocol?: string
+  /** Host-attested explicit provider-hosted tool search capability for this route. */
+  readonly nativeToolSearch?: { readonly mode: 'hosted' }
   /** Host attestation that the configured client can start an independent active context. */
   readonly activeContextReset?: ActiveContextReset
   /** Every output start, including opaque reasoning and partial tool calls, is signalled before failure. */
@@ -337,6 +339,7 @@ export function ihTextModel(
       .update(JSON.stringify(calls.map((c) => [c.id, c.name, c.argumentsJson])))
       .digest('hex')
   const reset = client.activeContextReset
+  const nativeToolSearch = client.nativeToolSearch?.mode === 'hosted' ? { mode: 'hosted' as const } : undefined
   const expectedResetRoute =
     typeof client.prepare === 'function' ? resetRoute(client.protocol, reset) : undefined
   const activeContextReset = expectedResetRoute ? reset : undefined
@@ -842,6 +845,7 @@ export function ihTextModel(
     return { payload, consume, usage, prepare, needsResetEvidence }
   }
   return {
+    ...(nativeToolSearch && { nativeToolSearch }),
     ...(activeContextReset && { activeContextReset }),
     isContextRejection,
     async generate(request, onText) {

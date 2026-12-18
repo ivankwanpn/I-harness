@@ -71,6 +71,14 @@ const PROVIDER_FIELDS: Record<string, FieldSpec> = {
     },
     required: ["mode"],
   },
+  nativeToolSearch: {
+    type: "object",
+    fields: {
+      mode: { type: "enum", enum: ["hosted"] },
+      models: { type: "array", items: { type: "string" } },
+    },
+    required: ["mode", "models"],
+  },
   models: { type: "array", items: { type: "object", fields: MODEL_FIELDS, required: ["id"] } },
 }
 
@@ -600,6 +608,16 @@ export function applyLlmOpsInPlace(
           provider.promptCache,
           `providers.${id}.promptCache`,
         )
+      }
+      if (isRecord(provider) && hasOwn(provider, "nativeToolSearch")) {
+        validateValue(
+          PROVIDER_FIELDS.nativeToolSearch as FieldSpec,
+          provider.nativeToolSearch,
+          `providers.${id}.nativeToolSearch`,
+        )
+        const value = provider.nativeToolSearch as { mode: string; models: string[] }
+        if (!value.models.length || new Set(value.models).size !== value.models.length)
+          invalid(`providers.${id}.nativeToolSearch.models: expected non-empty unique model ids`)
       }
     }
   }

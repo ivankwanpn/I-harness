@@ -2,6 +2,7 @@ import { observeTextOutput } from "./request/text-output.ts"
 import {
   createPreparedHttpPayload,
   isOfficialDeepSeekApi,
+  isOfficialOpenAIResponses,
   markSafeModelError,
   modelAbortError,
   normalizeModelRequest,
@@ -223,6 +224,20 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
     Object.defineProperty(client, "executionIdentity", {
       value: config.executionIdentity,
       enumerable: true,
+      configurable: false,
+      writable: false,
+    })
+  if (
+    !codexSubscription &&
+    isOfficialOpenAIResponses(baseUrl) &&
+    config.nativeToolSearch?.mode === "hosted" &&
+    Array.isArray(config.nativeToolSearch.models) &&
+    config.nativeToolSearch.models.every((value) => typeof value === "string" && value.length > 0) &&
+    config.nativeToolSearch.models.includes(config.model)
+  )
+    Object.defineProperty(client, "nativeToolSearch", {
+      value: Object.freeze({ mode: "hosted" as const }),
+      enumerable: false,
       configurable: false,
       writable: false,
     })

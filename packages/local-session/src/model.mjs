@@ -250,6 +250,7 @@ export async function selectModel(
     contextLimits,
     billingKind,
     activeContextReset,
+    nativeToolSearch,
     directCacheMode,
     fingerprint,
     imageInput = false
@@ -288,6 +289,7 @@ export async function selectModel(
     client = bound.client
     protocol = bound.protocol
     imageInput = bound.imageInput === true
+    nativeToolSearch = bound.nativeToolSearch?.mode === 'hosted' ? { mode: 'hosted' } : undefined
     const meta = bound.contextMetadata
     fingerprint =
       meta?.identityCoverage === 'complete' && /^[0-9a-f]{64}$/.test(meta.bindingConfigFingerprint)
@@ -422,6 +424,7 @@ export async function selectModel(
     ...(billingKind && { billingKind }),
     protocol,
     imageInput,
+    ...(nativeToolSearch && { nativeToolSearch }),
   }
   if (typeof client.dispose !== 'function') {
     return {

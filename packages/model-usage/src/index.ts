@@ -669,6 +669,7 @@ export function meteredModel(model: TextModel, options: MeterOptions): MeteredTe
   }
   return {
     ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
+    ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
     ...(model.isContextRejection && { isContextRejection: (e: unknown) => model.isContextRejection!(e) }),
     async generate(request, emit) {
       const call = measure(request)

@@ -33,6 +33,12 @@ export interface ProviderPromptCache {
   retention?: "5m" | "1h"
 }
 
+/** Explicit opt-in for provider-hosted native tool search on verified models. */
+export interface ProviderNativeToolSearch {
+  mode: "hosted"
+  models: string[]
+}
+
 /**
  * Normalized known fields of one `llm.providers.<id>` entry. `apiKeyEnv` and
  * `oauthAccountId` are reference names only; this package never resolves or
@@ -53,6 +59,7 @@ export interface ProviderConfig {
   maxTokensField?: MaxTokensField
   usageInStream?: boolean
   promptCache?: ProviderPromptCache
+  nativeToolSearch?: ProviderNativeToolSearch
 }
 
 export interface ProviderDefaultModel {

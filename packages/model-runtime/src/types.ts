@@ -15,6 +15,7 @@ import type {
   ProviderConfigSnapshot,
   ProviderDefaultModel,
   ProviderModel,
+  ProviderNativeToolSearch,
   ProviderPromptCache,
   ProviderProtocol as ConfigProtocol,
 } from "@ih-neo/provider-config"
@@ -209,6 +210,8 @@ export interface ProviderProfile {
   maxTokensField?: "max_tokens" | "max_completion_tokens"
   usageInStream?: boolean
   promptCache?: ProviderPromptCache
+  /** Explicit provider-hosted native tool search profile; omitted means unsupported. */
+  nativeToolSearch?: ProviderNativeToolSearch
   contextWindow?: number
   maxContextWindow?: number
   modelContexts?: Record<string, ProviderModelContext>
@@ -305,6 +308,7 @@ export interface ProviderPatch {
   modelsURL?: string | null
   apiKeyEnv?: string | null
   promptCache?: ProviderPromptCache | null
+  nativeToolSearch?: ProviderNativeToolSearch | null
 }
 
 export interface SessionModelBinding {
@@ -322,6 +326,8 @@ export interface SessionModelBinding {
   imageInput?: true
   /** Hash of destination-critical route settings used to guard facade reacquisition. */
   readonly routeIdentity?: string
+  /** Host-attested, explicitly configured native tool search capability for this resolved route. */
+  readonly nativeToolSearch?: { readonly mode: "hosted" }
 }
 
 export type ModelResolutionState =

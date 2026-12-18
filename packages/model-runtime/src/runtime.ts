@@ -131,6 +131,7 @@ function routeIdentityOf(
     maxTokensField: profile.maxTokensField,
     usageInStream: profile.usageInStream,
     promptCache: profile.promptCache,
+    ...(profile.nativeToolSearch !== undefined ? { nativeToolSearch: profile.nativeToolSearch } : {}),
     // API-key resolution generates a fresh random bindingLifetimeId/authEpoch
     // per resolve. Only a fixed identity declared by the route template is
     // part of the stable destination identity.
@@ -343,6 +344,14 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
     const budgetBinding = described?.budgetBinding
     const contextWindow = budgetBinding?.limits.contextTokens?.value
     const maxOutputTokens = budgetBinding?.generation.outputCap?.value
+    const nativeToolSearch =
+      profile.protocol === "openai-responses" &&
+      !profile.codexSubscription &&
+      profile.nativeToolSearch?.mode === "hosted" &&
+      profile.nativeToolSearch.models.includes(modelId) &&
+      (profile.baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(profile.baseUrl))
+        ? Object.freeze({ mode: "hosted" as const })
+        : undefined
     try {
       const client = await createBindingClient(
         { initialWait, initialLimit, readWait, readLimit },
@@ -351,6 +360,13 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
         view,
         modelId,
       )
+      if (nativeToolSearch)
+        Object.defineProperty(client, "nativeToolSearch", {
+          value: nativeToolSearch,
+          enumerable: false,
+          configurable: false,
+          writable: false,
+        })
       const binding = {
           ...(described
             ? { contextMetadata: described.metadata, budgetBinding: described.budgetBinding }
@@ -368,6 +384,7 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
           ...(contextWindow !== undefined ? { contextWindow } : {}),
           ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
           ...(profile.inputModalities?.includes("image") ? { imageInput: true as const } : {}),
+          ...(nativeToolSearch ? { nativeToolSearch } : {}),
       }
       Object.defineProperty(binding, "routeIdentity", {
         value: routeIdentityOf(

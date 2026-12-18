@@ -313,6 +313,8 @@ export interface PreparedModelRequest {
 
 export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
+  /** Explicit host-configured provider-native search capability for this resolved route. */
+  readonly nativeToolSearch?: { readonly mode: "hosted" }
   /**
    * Optional lifecycle hook for resources owned by the adapter (for example
    * an internally constructed SDK client). Hosts that build a client must call

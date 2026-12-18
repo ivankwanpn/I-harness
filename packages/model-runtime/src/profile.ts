@@ -1,4 +1,4 @@
-import { PROVIDER_PROTOCOLS, type ProviderConfig, type ProviderPromptCache } from "@ih-neo/provider-config"
+import { PROVIDER_PROTOCOLS, type ProviderConfig, type ProviderNativeToolSearch, type ProviderPromptCache } from "@ih-neo/provider-config"
 import type {
   ModelConfigStore,
   ModelDescriptor,
@@ -28,6 +28,7 @@ export interface ProviderView {
   maxTokensField?: "max_tokens" | "max_completion_tokens"
   usageInStream?: boolean
   promptCache?: ProviderPromptCache
+  nativeToolSearch?: ProviderNativeToolSearch
   models: ModelDescriptor[]
   defaultModel?: string
 }
@@ -70,6 +71,9 @@ export function cloneProviderConfig(config: ProviderConfig): ProviderConfig {
   return {
     ...config,
     ...(config.promptCache !== undefined ? { promptCache: { ...config.promptCache } } : {}),
+    ...(config.nativeToolSearch !== undefined
+      ? { nativeToolSearch: { mode: config.nativeToolSearch.mode, models: [...config.nativeToolSearch.models] } }
+      : {}),
     ...(config.models !== undefined
       ? {
           models: config.models.map((model) => ({
@@ -178,6 +182,11 @@ export function providerView(
       : template?.promptCache !== undefined
         ? { promptCache: { ...template.promptCache } }
         : {}),
+    ...(user?.nativeToolSearch !== undefined
+      ? { nativeToolSearch: { mode: user.nativeToolSearch.mode, models: [...user.nativeToolSearch.models] } }
+      : template?.nativeToolSearch !== undefined
+        ? { nativeToolSearch: { mode: template.nativeToolSearch.mode, models: [...template.nativeToolSearch.models] } }
+        : {}),
     models,
     ...(template?.defaultModel !== undefined ? { defaultModel: template.defaultModel } : {}),
   }
@@ -214,6 +223,9 @@ export function runtimeProfile(
     ...(view.maxTokensField !== undefined ? { maxTokensField: view.maxTokensField } : {}),
     ...(view.usageInStream !== undefined ? { usageInStream: view.usageInStream } : {}),
     ...(view.promptCache !== undefined ? { promptCache: { ...view.promptCache } } : {}),
+    ...(view.nativeToolSearch !== undefined
+      ? { nativeToolSearch: { mode: view.nativeToolSearch.mode, models: [...view.nativeToolSearch.models] } }
+      : {}),
     models: view.models.map((model) => model.id),
     ...(apiKey !== undefined ? { apiKey } : {}),
   }
@@ -327,5 +339,8 @@ export function directoryRow(
     cardFamily: cardFamilyOf(view),
     ...(view.catalog !== undefined ? { catalog: view.catalog } : {}),
     ...(view.promptCache !== undefined ? { promptCache: { ...view.promptCache } } : {}),
+    ...(view.nativeToolSearch !== undefined
+      ? { nativeToolSearch: { mode: view.nativeToolSearch.mode, models: [...view.nativeToolSearch.models] } }
+      : {}),
   }
 }

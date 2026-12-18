@@ -358,6 +358,7 @@ export function projectGuidance({
   function wrap(model, systemPrompt) {
     return {
       ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
+      ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
       ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
       async generate(req, emit) {
         const state = stateFor(req),

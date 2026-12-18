@@ -10,6 +10,7 @@ import {
   type ProviderDefaultModel,
   type ProviderModel,
   type ProviderPromptCache,
+  type ProviderNativeToolSearch,
   type ProviderProtocol,
 } from "./types.ts"
 
@@ -34,6 +35,7 @@ export const KNOWN_PROVIDER_KEYS: ReadonlySet<string> = new Set([
   "maxTokensField",
   "usageInStream",
   "promptCache",
+  "nativeToolSearch",
 ])
 
 export const KNOWN_MODEL_KEYS: ReadonlySet<string> = new Set([
@@ -150,6 +152,14 @@ export function normalizeProviderConfigEntry(raw: unknown): ProviderConfig | und
         ? { mode: raw.promptCache.mode }
         : { mode: raw.promptCache.mode, retention: raw.promptCache.retention }
     out.promptCache = promptCache
+  }
+  if (isRecord(raw.nativeToolSearch) && raw.nativeToolSearch.mode === "hosted") {
+    const models = raw.nativeToolSearch.models
+    if (Array.isArray(models) && models.length > 0 && models.every(isNonEmptyString)) {
+      const unique = [...new Set(models)]
+      const nativeToolSearch: ProviderNativeToolSearch = { mode: "hosted", models: unique }
+      out.nativeToolSearch = nativeToolSearch
+    }
   }
   if (isProviderProtocol(raw.protocol)) out.protocol = raw.protocol
   if (Object.keys(out).length === 0) return undefined

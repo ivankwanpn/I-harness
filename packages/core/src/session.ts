@@ -1128,20 +1128,6 @@ class Session implements TextSession {
             flight.tools,
           )
           flight.tools.setInputAliases(flight.discovery.inputAliases)
-          if (this.nativeToolSearch?.mode === 'hosted' && typeof flight.discovery.nativeCandidates === 'function') {
-            const candidates = flight.discovery.nativeCandidates()
-            if (candidates.length) {
-              // Register the authorized deferred handlers normally, but only
-              // advertise their full schemas through the explicit native
-              // capability. The canonical host fallback still hides them until
-              // selected; a native opt-in makes these same handlers reachable
-              // through the ordinary policy/dispatch path.
-              flight.tools = new SessionTools({ tools: candidates }, flight.tools)
-              flight.nativeToolSearchCandidates = Object.freeze(
-                candidates.map((tool) => tool.definition.name),
-              )
-            }
-          }
         }
       } else if (!toolBudgetExhausted && flight.discovery) {
         // All results from the preceding batch have committed before generate is reachable.
@@ -1169,6 +1155,24 @@ class Session implements TextSession {
             )
           }
         } else flight.model = this.model!
+      }
+      if (
+        first &&
+        this.nativeToolSearch?.mode === 'hosted' &&
+        flight.model?.nativeToolSearch?.mode === 'hosted' &&
+        flight.discovery &&
+        typeof flight.discovery.nativeCandidates === 'function'
+      ) {
+        const candidates = flight.discovery.nativeCandidates()
+        if (candidates.length) {
+          // Both the host session opt-in and the resolved provider-config
+          // capability are required before any deferred candidate is mounted
+          // or advertised. Non-opted routes keep the exact legacy tool list.
+          flight.tools = new SessionTools({ tools: candidates }, flight.tools)
+          flight.nativeToolSearchCandidates = Object.freeze(
+            candidates.map((tool) => tool.definition.name),
+          )
+        }
       }
       const selector = this.selectHistory
       const prefix = first && selector ? this.history.completedPrefix() : undefined

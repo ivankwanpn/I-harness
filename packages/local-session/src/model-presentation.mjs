@@ -256,6 +256,7 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
   }
   return {
     ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
+    ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
     ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
     async generate(r, emit) {
       const call = prepare(r)
