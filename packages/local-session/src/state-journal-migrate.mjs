@@ -6,19 +6,29 @@ import { COMMIT_LOG_GENERATION, decodeCommit, generationFileName } from '@ih-neo
 import { boundFeatureJournal, STATE_ROOT_BINDING_KIND } from './bound-journal.mjs'
 import { readStateRoot, STATE_ROOT_KIND, STATE_ROOT_MANIFEST, STATE_ROOT_SCHEMA } from './state-root.mjs'
 import { localFailure } from './resource.mjs'
+import { isDeepStrictEqual } from 'node:util'
+import { createTeammatesLedger, teammatesLedgerIds } from './teammates-ledger.mjs'
 
 export const STATE_JOURNAL_MIGRATION_AREAS = Object.freeze({
   'ptc-runs': 'ih-neo/ptc-runs',
   'goal-v3-runs': 'ih-neo/goal-v3-run',
   'ptc-mode': 'ih-neo/ptc-mode',
   'teammates-mode': 'ih-neo/teammate-mode',
+  'teammates-events': 'ih-neo/teammates',
+  'teammates-dispatch': 'ih-neo/teammates-dispatch',
+  'teammates-actor': 'ih-neo/teammates-actor',
 })
 const AREA_SPECS = Object.freeze({
   'ptc-runs': { kind: 'ih-neo/ptc-runs', pattern: ['ptc-runs', 'H', 'H', 'B'] },
   'goal-v3-runs': { kind: 'ih-neo/goal-v3-run', pattern: ['goal-v3-runs', 'H', 'H', 'B'] },
   'ptc-mode': { kind: 'ih-neo/ptc-mode', pattern: ['sessions', 'H', '.ptc-mode', 'B'] },
   'teammates-mode': { kind: 'ih-neo/teammate-mode', pattern: ['sessions', 'H', '.teammates-mode', 'B'] },
+  'teammates-events': { kind: 'ih-neo/teammates', pattern: ['sessions', 'H', '.teammates-service', 'S', 'ledger', 'H'] },
+  'teammates-dispatch': { kind: 'ih-neo/teammates-dispatch', pattern: ['sessions', 'H', '.teammates-service', 'S', 'ledger', 'H'] },
+  'teammates-actor': { kind: 'ih-neo/teammates-actor', pattern: ['sessions', 'H', '.teammates-service', 'S', 'actors', 'H'] },
 })
+const hex16 = /^[0-9a-f]{16}$/
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const fail = (code, message) => localFailure(code, message)
 const hex64 = /^[0-9a-f]{64}$/
 const FILE = generationFileName(COMMIT_LOG_GENERATION)
@@ -70,13 +80,15 @@ function validateLocators(journals) {
       parts.length !== spec.pattern.length ||
       !parts.every((part, index) => {
         const token = spec.pattern[index]
-        return token === 'H' || token === 'B' ? hex64.test(part) : token === part
+        return token === 'H' || token === 'B' ? hex64.test(part) : token === 'S' ? hex16.test(part) : token === part
       })
     )
       throw fail(
         'STATE_MIGRATION_INVALID_LOCATOR',
-        entry.area === 'ptc-mode' || entry.area === 'teammates-mode'
-          ? `relativePath for ${entry.area} must be sessions/<64hex workspaceKey>/.${entry.area}/<64hex birth>.`
+        spec.pattern[0] === 'sessions'
+          ? spec.pattern.includes('.teammates-service')
+            ? `relativePath for ${entry.area} must be sessions/<64hex workspaceKey>/.teammates-service/<16hex birthPrefix>/<ledger|actors>/<64hex journalId>.`
+            : `relativePath for ${entry.area} must be sessions/<64hex workspaceKey>/.${entry.area}/<64hex birth>.`
           : `relativePath for ${entry.area} must be <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>.`,
       )
     for (const other of seen) {
@@ -88,6 +100,8 @@ function validateLocators(journals) {
       area: entry.area,
       relativePath: entry.relativePath,
       birth: parts[parts.length - 1],
+      journalId: parts[parts.length - 1],
+      ...(spec.pattern.includes('S') ? { birth16: parts[3] } : {}),
       kind: STATE_JOURNAL_MIGRATION_AREAS[entry.area],
       sessionScoped: spec.pattern[0] === 'sessions',
     })
@@ -119,8 +133,31 @@ async function inspectSourceFile(sourceRoot, locator) {
   } catch {
     throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal header is not a valid digest-covered commit.')
   }
-  if (!header || header.kind !== locator.kind || header.schema !== 1 || header.birth !== locator.birth || typeof header.sessionId !== 'string' || !header.sessionId)
-    throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal header does not match the allowlisted area locator.')
+  const invalidHeader = () => fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal header does not match the allowlisted area locator.')
+  if (!header || header.kind !== locator.kind || header.schema !== 1) throw invalidHeader()
+  if (locator.area === 'teammates-events' || locator.area === 'teammates-dispatch') {
+    if (
+      typeof header.sessionId !== 'string' || !header.sessionId || typeof header.birth !== 'string' || !hex64.test(header.birth) ||
+      header.birth.slice(0, 16) !== locator.birth16 || !header.config || typeof header.config !== 'object' || header.config.rootSessionId !== header.sessionId ||
+      header.rootId !== header.config.rootId
+    )
+      throw invalidHeader()
+    let ids
+    try {
+      ids = teammatesLedgerIds(header.sessionId, header.birth)
+    } catch {
+      throw invalidHeader()
+    }
+    if (locator.journalId !== (locator.area === 'teammates-events' ? ids.events : ids.dispatches)) throw invalidHeader()
+    if (locator.area === 'teammates-dispatch' && !hex64.test(header.eventLedger ?? '')) throw invalidHeader()
+  } else if (locator.area === 'teammates-actor') {
+    if (
+      typeof header.rootSessionId !== 'string' || !header.rootSessionId || typeof header.rootBirth !== 'string' || !hex64.test(header.rootBirth) ||
+      header.rootBirth.slice(0, 16) !== locator.birth16 || typeof header.memberId !== 'string' || !header.memberId ||
+      hash(['ih-neo/teammates-actor-log/v1', header.rootSessionId, header.rootBirth, header.memberId]) !== locator.journalId
+    )
+      throw invalidHeader()
+  } else if (header.birth !== locator.birth || typeof header.sessionId !== 'string' || !header.sessionId) throw invalidHeader()
   if (header.stateBinding === undefined)
     throw fail('STATE_MIGRATION_LEGACY_UNBOUND', 'Legacy unbound journals are refused; migration never auto-adopts them.')
   const binding = header.stateBinding
@@ -131,7 +168,7 @@ async function inspectSourceFile(sourceRoot, locator) {
     Object.keys(binding).length !== 4 ||
     binding.kind !== STATE_ROOT_BINDING_KIND ||
     binding.schema !== 1 ||
-    binding.journalId !== locator.birth ||
+    binding.journalId !== locator.journalId ||
     !hex64.test(binding.stateId)
   )
     throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal state-root binding is malformed.')
@@ -142,9 +179,22 @@ async function validateStaged(storage, stagingRoot, entry) {
   const withoutBinding = { ...entry.header }
   delete withoutBinding.stateBinding
   const journalRoot = path.join(stagingRoot, ...entry.relativePath.split('/').slice(0, -1))
-  const id = entry.locator.birth
+  const id = entry.locator.journalId
   const wrapped = boundFeatureJournal(storage, journalRoot, id, withoutBinding, { stateRoot: stagingRoot })
-  await wrapped.read((rows, value) => rows.map((row) => value(row)))
+  const rows = await wrapped.read((rawRows, value) => rawRows.map((row) => value(row)))
+  if (entry.locator.area === 'teammates-events' || entry.locator.area === 'teammates-dispatch') {
+    const ledger = createTeammatesLedger(storage, journalRoot, {
+      sessionId: entry.header.sessionId,
+      birth: entry.header.birth,
+      config: entry.header.config,
+      stateRoot: stagingRoot,
+    })
+    if (entry.locator.area === 'teammates-events') await ledger.read()
+    else await ledger.readDispatches()
+  } else if (entry.locator.area === 'teammates-actor') {
+    if (rows.length === 0 || rows.some((row) => !isDeepStrictEqual(row, withoutBinding)))
+      throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Actor binding rows do not match the bound member identity.')
+  }
 }
 
 /**

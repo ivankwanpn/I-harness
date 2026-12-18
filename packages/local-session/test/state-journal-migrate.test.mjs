@@ -11,6 +11,9 @@ import {
   readStateRoot,
   stateRootManifestPath,
   teammatesMode,
+  createTeammateActorHost,
+  createTeammatesLedger,
+  teammatesLedgerIds,
 } from '@ih-neo/local-session'
 import { localWorkspace } from '@ih-neo/local-session'
 import { featureJournal } from '../src/feature-journal.mjs'
@@ -282,4 +285,100 @@ describe('offline bound state journal migration', () => {
       journals: [{ area: 'ptc-mode', relativePath: `sessions/${wKey}/.ptc-mode/${modeBirth}` }],
     })).rejects.toMatchObject({ code: 'STATE_MIGRATION_UNKNOWN_FILE' })
   })
+
+  it('migrates bound teammate service events, dispatch and actor binding journals with real readers and exact bytes', async () => {
+    const f = await setup()
+    const workspacePath = path.join(f.root, 'workspace-team')
+    await mkdir(workspacePath, { recursive: true })
+    const wsSource = await localWorkspace(workspacePath, { home: f.sourceRoot })
+    onTestFinished(() => wsSource.close())
+    const wKey = path.basename(wsSource.root)
+    const sessionId = 'session-team'
+    const birth = '9'.repeat(64)
+    const birth16 = birth.slice(0, 16)
+    const config = {
+      teamId: 'desktop-team:' + sessionId,
+      rootId: sessionId,
+      rootSessionId: sessionId,
+      rootAuthorizedCapabilities: ['read', 'search', 'edit'],
+      availableCapabilities: ['read', 'search', 'edit'],
+    }
+    const ledgerRoot = path.join(wsSource.root, '.teammates-service', birth16, 'ledger')
+    const actorRoot = path.join(wsSource.root, '.teammates-service', birth16, 'actors')
+    const ledger = createTeammatesLedger(wsSource.storage, ledgerRoot, { sessionId, birth, config, stateRoot: f.sourceRoot })
+    const applied = await ledger.apply({ kind: 'member', id: sessionId }, {
+      type: 'spawn', expectedRevision: 0, operationId: 'op-team-1', name: 'alpha', role: 'implementer', description: 'team fixture', brief: 'team brief', kind: 'fresh',
+    })
+    expect(applied.status).toBe('applied')
+    const memberId = applied.state.members.find((member) => member.name === 'alpha').id
+    const effect = { type: 'launch-member', operationId: 'op-team-1', memberId, name: 'alpha', role: 'implementer', description: 'team fixture', brief: 'team brief', kind: 'fresh' }
+    await ledger.claimDispatch(effect, 1)
+    const ids = teammatesLedgerIds(sessionId, birth)
+    const actorId = createHash('sha256').update(JSON.stringify(['ih-neo/teammates-actor-log/v1', sessionId, birth, memberId])).digest('hex')
+    const actorHost = createTeammateActorHost({
+      workspace: wsSource,
+      root: { sessionId, birth },
+      config,
+      actorRoot,
+      stateRoot: f.sourceRoot,
+      modelFactory: () => ({ binding: { version: 1, model: 'fixture', profile: null, fingerprint: 'f'.repeat(64) }, async generate() { return { type: 'end' } } }),
+      reportFact: async () => ({ status: 'applied' }),
+    })
+    onTestFinished(() => actorHost.close().catch(() => {}))
+    const launched = await actorHost.ports.launchMember({ ...effect })
+    expect(launched.sessionId).toMatch(/^teammates-/)
+    const eventsFile = path.join(ledgerRoot, ids.events, FILE)
+    const dispatchFile = path.join(ledgerRoot, ids.dispatches, FILE)
+    const actorFile = path.join(actorRoot, actorId, FILE)
+    const eventsBytes = await readFile(eventsFile)
+    const dispatchBytes = await readFile(dispatchFile)
+    const actorBytes = await readFile(actorFile)
+    // Sibling session history and another teammate birth subtree remain untouched source-only files.
+    const siblingFile = path.join(wsSource.root, 'session-sibling', FILE)
+    await mkdir(path.dirname(siblingFile), { recursive: true })
+    await writeFile(siblingFile, 'sibling-session-history\n')
+    const otherServiceFile = path.join(wsSource.root, '.teammates-service', 'dededededededede', 'ledger', ids.events, FILE)
+    await mkdir(path.dirname(otherServiceFile), { recursive: true })
+    await writeFile(otherServiceFile, 'other-birth-service\n')
+    const journals = [
+      { area: 'teammates-events', relativePath: `sessions/${wKey}/.teammates-service/${birth16}/ledger/${ids.events}` },
+      { area: 'teammates-dispatch', relativePath: `sessions/${wKey}/.teammates-service/${birth16}/ledger/${ids.dispatches}` },
+      { area: 'teammates-actor', relativePath: `sessions/${wKey}/.teammates-service/${birth16}/actors/${actorId}` },
+    ]
+    const result = await migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals })
+    expect(result.journals.map((entry) => entry.area)).toEqual(['teammates-events', 'teammates-dispatch', 'teammates-actor'])
+    expect(await readFile(path.join(f.targetRoot, journals[0].relativePath, FILE))).toEqual(eventsBytes)
+    expect(await readFile(path.join(f.targetRoot, journals[1].relativePath, FILE))).toEqual(dispatchBytes)
+    expect(await readFile(path.join(f.targetRoot, journals[2].relativePath, FILE))).toEqual(actorBytes)
+    expect(await readFile(eventsFile)).toEqual(eventsBytes)
+    expect(await readFile(dispatchFile)).toEqual(dispatchBytes)
+    expect(await readFile(actorFile)).toEqual(actorBytes)
+    expect(await readFile(siblingFile, 'utf8')).toBe('sibling-session-history\n')
+    expect(await readFile(otherServiceFile, 'utf8')).toBe('other-birth-service\n')
+    await expect(stat(path.join(f.targetRoot, 'sessions', wKey, 'session-sibling'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(path.join(f.targetRoot, 'sessions', wKey, '.teammates-service', 'dededededededede'))).rejects.toMatchObject({ code: 'ENOENT' })
+    // Target real services/operators read exact durable rows and binding under copied manifest.
+    const wsTarget = await localWorkspace(workspacePath, { home: f.targetRoot })
+    onTestFinished(() => wsTarget.close())
+    const targetLedger = createTeammatesLedger(wsTarget.storage, path.join(wsTarget.root, '.teammates-service', birth16, 'ledger'), {
+      sessionId, birth, config, stateRoot: wsTarget.stateRoot,
+    })
+    await expect(targetLedger.read()).resolves.toMatchObject({ state: { revision: 1, members: expect.arrayContaining([expect.objectContaining({ name: 'alpha' })]) } })
+    await expect(targetLedger.readDispatches()).resolves.toEqual([expect.objectContaining({ status: 'intent', effectType: 'launch-member', effectKey: 'op-team-1' })])
+    const targetActorHost = createTeammateActorHost({
+      workspace: wsTarget,
+      root: { sessionId, birth },
+      config,
+      actorRoot: path.join(wsTarget.root, '.teammates-service', birth16, 'actors'),
+      stateRoot: wsTarget.stateRoot,
+      modelFactory: () => { throw new Error('target actor binding read must not open model') },
+      reportFact: async () => ({ status: 'applied' }),
+    })
+    onTestFinished(() => targetActorHost.close().catch(() => {}))
+    await expect(targetActorHost.readBinding({ id: memberId, role: 'implementer' })).resolves.toMatchObject({ status: 'valid' })
+    // Source service journal cannot continue as active and original bytes remain.
+    await expect(ledger.read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    await expect(ledger.readDispatches()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    await expect(actorHost.readBinding({ id: memberId, role: 'implementer' })).resolves.toMatchObject({ status: 'invalid' })
+  }, 30000)
 })

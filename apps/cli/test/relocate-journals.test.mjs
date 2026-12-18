@@ -13,6 +13,8 @@ import {
   ptcMode,
   readStateRoot,
   teammatesMode,
+  createTeammatesLedger,
+  teammatesLedgerIds,
 } from '@ih-neo/local-session'
 import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commit-log'
 import { relocateHelp, runRelocateJournals } from '../src/relocate.mjs'
@@ -215,5 +217,31 @@ describe('ih-neo relocate journals CLI', () => {
     onTestFinished(() => wsTarget.close())
     await expect(ptcMode(wsTarget.storage, path.join(wsTarget.root, '.ptc-mode'), 's', b1, undefined, { stateRoot: targetRoot }).read()).resolves.toMatchObject({ enabled: true })
     await expect(teammatesMode(wsTarget.storage, path.join(wsTarget.root, '.teammates-mode'), 's', b2, undefined, { stateRoot: targetRoot }).read()).resolves.toMatchObject({ enabled: true })
+  })
+
+  it('accepts explicit teammate-service event journal locator through runRelocateJournals', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'neo-cli-team-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const workspace = path.join(root, 'workspace')
+    await mkdir(workspace)
+    const sourceRoot = path.join(root, 'source-home')
+    const targetRoot = path.join(root, 'target-home')
+    const wsSource = await localWorkspace(workspace, { home: sourceRoot })
+    onTestFinished(() => wsSource.close())
+    const wKey = path.basename(wsSource.root)
+    const sessionId = 'session-cli-team'
+    const birth = 'a'.repeat(64)
+    const config = { teamId: 'desktop-team:' + sessionId, rootId: sessionId, rootSessionId: sessionId, rootAuthorizedCapabilities: ['read', 'search', 'edit'], availableCapabilities: ['read', 'search', 'edit'] }
+    const ledger = createTeammatesLedger(wsSource.storage, path.join(wsSource.root, '.teammates-service', birth.slice(0, 16), 'ledger'), { sessionId, birth, config, stateRoot: sourceRoot })
+    await ledger.apply({ kind: 'member', id: sessionId }, { type: 'spawn', expectedRevision: 0, operationId: 'op-cli-team', name: 'alpha', role: 'implementer', description: 'cli team', brief: 'brief', kind: 'fresh' })
+    const ids = teammatesLedgerIds(sessionId, birth)
+    const relativePath = `sessions/${wKey}/.teammates-service/${birth.slice(0, 16)}/ledger/${ids.events}`
+    const receipt = await runRelocateJournals(['--source-home', sourceRoot, '--target-home', targetRoot, '--journal', `teammates-events:${relativePath}`])
+    expect(receipt.journals).toEqual([expect.objectContaining({ area: 'teammates-events', relativePath })])
+    expect(receipt.sourceRevoked).toBe(true)
+    const wsTarget = await localWorkspace(workspace, { home: targetRoot })
+    onTestFinished(() => wsTarget.close())
+    const target = createTeammatesLedger(wsTarget.storage, path.join(wsTarget.root, '.teammates-service', birth.slice(0, 16), 'ledger'), { sessionId, birth, config, stateRoot: targetRoot })
+    await expect(target.read()).resolves.toMatchObject({ state: { revision: 1, members: expect.arrayContaining([expect.objectContaining({ name: 'alpha' })]) } })
   })
 })
