@@ -40,7 +40,7 @@ $env:IH_NEO_QUALIFY_NODE = 'C:/runtimes/node-linux/bin/node'
 node scripts/test-env.mjs node --no-experimental-sqlite audit/probe-portable.mjs
 ```
 
-這種目錄包適合本機驗證。現行 [Windows 安裝程式](../apps/desktop/installer/README.md)以同一份可攜版檔案建置，未附程式碼簽章或自動更新。安裝程式以 `upgradeBaselines` 固定的完整原始收據支援從官方 v0.2.0、`v0.2.1-neo-rc.1` 與 `v0.2.1-neo-rc.2` 原地升級（每次新發佈都會追加其乾淨收據）；未知或私人重建的同版本變體仍會 fail-closed 拒絕。Git、已設定模型的憑證、WSL 發行版及選用的 Linux 測試執行檔均由使用者環境提供。
+這種目錄包適合本機驗證。現行 [Windows 安裝程式](../apps/desktop/installer/README.md)以同一份可攜版檔案建置，未附程式碼簽章或自動更新。安裝程式採用不受限制的原地 overlay 升級：任何既有、擁有者與位置符合的 I-Harness 安裝目錄（官方或重建版本、rc.1、rc.2、舊版、較新版、修改過的檔案或不同 layout／payload）都能直接覆蓋升級，不依賴舊版收據白名單；舊的 obsolete／未知／個人檔案保留，解除安裝只移除目前載荷。Git、已設定模型的憑證、WSL 發行版及選用的 Linux 測試執行檔均由使用者環境提供。
 
 ## 2026-12-14 本機預覽
 

@@ -1,4 +1,6 @@
 ; The builder supplies validated files and a list of directories. Never remove a tree recursively.
+; Setup is an unrestricted overlay: it replaces this build's current payload in
+; any owned installation and leaves unknown, old and user files untouched.
 Unicode true
 RequestExecutionLevel user
 ManifestDPIAware true
@@ -72,12 +74,7 @@ LangString WriteError ${LANG_SIMPCHINESE} "操作未完成。请检查可用空�
 Var SetupLock
 Var Prior
 Var NextMarker
-!ifdef CHECK_RETIRED
 Var Updating
-Var FromLayout
-Var FromPayload
-Var StagedFile
-!endif
 !macro Fail label code
   IfSilent +2
     MessageBox MB_ICONSTOP|MB_OK "$(${label})"
@@ -143,7 +140,7 @@ Function un.ChooseLanguage
 FunctionEnd
 
 ; Build the complete Unicode marker beside its destination. A failed write must
-; not truncate the last usable ownership record or strand a partial upgrade.
+; not truncate the last usable ownership record or strand a partial overlay.
 Function WriteMarker
   ClearErrors
   GetTempFileName $NextMarker "$INSTDIR"
@@ -159,13 +156,9 @@ Function WriteMarker
   WriteINIStr "$NextMarker" "Install" "Version" "${APP_VERSION}"
   WriteINIStr "$NextMarker" "Install" "Layout" "${LAYOUT_ID}"
   WriteINIStr "$NextMarker" "Install" "Payload" "${PAYLOAD_ID}"
-!ifdef CHECK_RETIRED
   ${If} $Updating != 0
     WriteINIStr "$NextMarker" "Install" "State" "Updating"
-    WriteINIStr "$NextMarker" "Install" "FromLayout" "$FromLayout"
-    WriteINIStr "$NextMarker" "Install" "FromPayload" "$FromPayload"
   ${EndIf}
-!endif
   !insertmacro CheckError
   ; Verify the completed file before replacing the marker with write-through.
   ReadINIStr $0 "$NextMarker" "Install" "Payload"
@@ -316,82 +309,27 @@ Function ${prefix}CheckOwnership
   Call ${prefix}CheckFile
   ReadINIStr $0 "$INSTDIR\${MARK}" "Install" "Owner"
   ReadINIStr $1 "$INSTDIR\${MARK}" "Install" "Location"
-  ReadINIStr $2 "$INSTDIR\${MARK}" "Install" "Layout"
   ${If} $0 != "${OWNER}"
   ${OrIf} $1 != $INSTDIR
     !insertmacro Fail OwnerError 3
   ${EndIf}
+  ; Version, Layout, Payload and old files are deliberately not gating an
+  ; overlay upgrade. Any completed version, downgrade or rebuild with this
+  ; owner and location is accepted, including modified or obsolete files.
   ReadINIStr $3 "$INSTDIR\${MARK}" "Install" "State"
-!ifdef CHECK_RETIRED
-  ; Never interpret an incomplete upgrade marker as a clean reinstall.
-  ${If} $3 != "Updating"
-    ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "FromLayout"
-    ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "FromPayload"
-    ${If} $4 != ""
-    ${OrIf} $5 != ""
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
-  ${EndIf}
-!endif
   ${If} $3 == "Preserved"
-    ; User-owned files remained after uninstall. Refuse all future payload collisions.
+    ; User-owned files remained after uninstall. Refuse payload collisions
+    ; instead of overwriting personal files.
     StrCpy $Prior 0
-  ${ElseIf} $2 != "${LAYOUT_ID}"
-!ifdef CHECK_RETIRED
+  ${ElseIf} $3 == "Updating"
 !if "${prefix}" == ""
-    ; The generated preflight accepts only pinned layout, payload and version
-    ; pairs. Upgraded candidates may come from a numerically older release.
-    ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
-    ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
-    ${If} $3 != ""
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
-!include "${CHECK_PRIOR}"
-    StrCpy $FromLayout $2
-    StrCpy $FromPayload $4
-    StrCpy $Updating 1
+    ; Resume an interrupted overlay with the same unlocked owner directory.
 !else
+    ; Never treat an interrupted installation as complete for uninstall.
+    StrCpy $Prior 0
+!endif
+  ${ElseIf} $3 != ""
     !insertmacro Fail OwnerError 3
-!endif
-!else
-    !insertmacro Fail OwnerError 3
-!endif
-!ifdef CHECK_RETIRED
-  ${Else}
-    ReadINIStr $4 "$INSTDIR\${MARK}" "Install" "Payload"
-    ReadINIStr $5 "$INSTDIR\${MARK}" "Install" "Version"
-!if "${prefix}" == ""
-    ${If} $4 == "${PAYLOAD_ID}"
-    ${AndIf} $5 == "${APP_VERSION}"
-      ${If} $3 == "Updating"
-!ifdef CHECK_RETIRED
-        ReadINIStr $FromLayout "$INSTDIR\${MARK}" "Install" "FromLayout"
-        ReadINIStr $FromPayload "$INSTDIR\${MARK}" "Install" "FromPayload"
-        StrCpy $Updating 2
-!else
-        !insertmacro Fail OwnerError 3
-!endif
-      ${ElseIf} $3 != ""
-        !insertmacro Fail OwnerError 3
-      ${EndIf}
-!ifdef CHECK_SAME_LAYOUT
-    ${ElseIf} $3 == ""
-!include "${CHECK_SAME_LAYOUT}"
-      StrCpy $FromLayout $2
-      StrCpy $FromPayload $4
-      StrCpy $Updating 1
-!endif
-    ${Else}
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
-!else
-    ${If} $4 != "${PAYLOAD_ID}"
-    ${OrIf} $5 != "${APP_VERSION}"
-    ${OrIf} $3 != ""
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
-!endif
-!endif
   ${EndIf}
 FunctionEnd
 !macroend
@@ -399,172 +337,21 @@ FunctionEnd
 !insertmacro Common "" ".onInit"
 !insertmacro Common "un." "un.onInit"
 
-!ifdef CHECK_RETIRED
-; Hash and optionally retire through the same open file. Deny writers and
-; replacement until CloseHandle. No later lookup by filename can delete a
-; different file if the old module was absent or the upgrade was interrupted.
-!macro CheckBundle file hash action
-  Push "${action}"
-  Push "${hash}"
-  Push "${file}"
-  Call CheckBundle
-!macroend
-
-Function CheckBundle
-  ; CheckFile checks the path type and lock state and leaves the path in $5.
-  Call CheckFile
-  Pop $7
-  Pop $8
-  ${IfNot} ${FileExists} "$5"
-    ; Only retired paths are optional. A module we chose to keep must exist.
-    ${If} $8 == "require"
-      !insertmacro Fail WriteError 5
-    ${EndIf}
-    ; Official v0.2.0 files absent from the candidate must all be present and
-    ; hash-checked on a clean upgrade. A resumed upgrade may find files already
-    ; removed by an earlier cleanup pass.
-    ${If} $8 == "verify"
-    ${OrIf} $8 == "remove"
-      ${If} $Updating == 1
-        !insertmacro Fail OwnerError 3
-      ${EndIf}
-    ${EndIf}
-    Return
-  ${EndIf}
-
-  ; GENERIC_READ | DELETE, FILE_SHARE_READ, OPEN_EXISTING, OPEN_REPARSE_POINT.
-  System::Call 'kernel32::CreateFileW(w r5, i 0x80010000, i 1, p 0, i 3, i 0x200080, p 0)p.r6'
-  ${If} $6 == -1
-    !insertmacro Fail BusyError 4
-  ${EndIf}
-  ; Pinned retired files and newly added modules are bounded by HASH_LIMIT.
-  ; Read one extra byte to reject overlong files without allocating based on
-  ; untrusted input. The fixed buffer covers the official v0.2.0 gateway DLLs
-  ; and the candidate's largest worker chunk.
-  System::Alloc ${HASH_LIMIT_PLUS_ONE}
-  Pop $1
-  System::Alloc 32
-  Pop $2
-  StrCpy $9 ""
-  ${If} $1 != 0
-  ${AndIf} $2 != 0
-    System::Call 'kernel32::ReadFile(p r6, p r1, i ${HASH_LIMIT_PLUS_ONE}, *i .r3, p 0)i.r0'
-    ${If} $0 != 0
-    ${AndIf} $3 <= ${HASH_LIMIT}
-      System::Call 'bcrypt::BCryptOpenAlgorithmProvider(*p .r4, w "SHA256", p 0, i 0)i.r0'
-      ${If} $0 == 0
-        System::Call 'bcrypt::BCryptHash(p r4, p 0, i 0, p r1, i r3, p r2, i 32)i.r0'
-        System::Call 'bcrypt::BCryptCloseAlgorithmProvider(p r4, i 0)'
-        ${If} $0 == 0
-          System::Call 'crypt32::CryptBinaryToStringW(p r2, i 32, i 0x4000000c, w .r9, *i 65)i.r0'
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
-  ${EndIf}
-  System::Free $2
-  System::Free $1
-  ${If} $9 != $7
-    System::Call 'kernel32::CloseHandle(p r6)'
-    !insertmacro Fail OwnerError 3
-  ${EndIf}
-  ${If} $8 == "retire"
-  ${OrIf} $8 == "remove"
-    ; FileDispositionInfo marks this handle for removal on close.
-    System::Call 'kernel32::SetFileInformationByHandle(p r6, i 4, *i 1, i 1)i.r0'
-    ${If} $0 == 0
-      System::Call 'kernel32::CloseHandle(p r6)'
-      !insertmacro Fail WriteError 5
-    ${EndIf}
-  ${EndIf}
-  System::Call 'kernel32::CloseHandle(p r6)'
-FunctionEnd
-
-; For a path not owned by the source installation, on retry an
-; already extracted file must match the exact bytes from this installer.
-!macro CheckAddition localFile leaf sourceFile hash
-  ${If} $Updating == 1
-    StrCpy $Prior 0
-    Push "$INSTDIR\${localFile}"
-    Call CheckFile
-    StrCpy $Prior 1
-  ${EndIf}
-  InitPluginsDir
-  ClearErrors
-  ; Stage by content digest, never by basename: different new directories
-  ; can contain files with the same leaf name (for example README.md).
-  File "/oname=$PLUGINSDIR\update-${hash}" "${sourceFile}"
-  !insertmacro CheckError
-  ${If} $Updating == 2
-  ${AndIf} ${FileExists} "$INSTDIR\${localFile}"
-    !insertmacro CheckBundle "$INSTDIR\${localFile}" "${hash}" "require"
-  ${EndIf}
-!macroend
-
-; Publish new paths with a same-directory move without replacement. A failed
-; copy cannot leave a partial module, or overwrite a file added after preflight.
-!macro InstallAddition leaf hash
-  ${If} ${FileExists} "$OUTDIR\${leaf}"
-    ${If} $Updating != 2
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
-    !insertmacro CheckBundle "$OUTDIR\${leaf}" "${hash}" "require"
-  ${Else}
-    ClearErrors
-    GetTempFileName $StagedFile "$OUTDIR"
-    !insertmacro CheckError
-    System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\update-${hash}", w "$StagedFile", i 0)i.r0'
-    ${If} $0 != 0
-      System::Call 'kernel32::MoveFileExW(w "$StagedFile", w "$OUTDIR\${leaf}", i 8)i.r0'
-    ${EndIf}
-    ${If} $0 == 0
-      Delete "$StagedFile"
-      !insertmacro Fail WriteError 5
-    ${EndIf}
-  ${EndIf}
-!macroend
-!endif
-
 Section "I-Harness" Main
   Call CheckLocation
   StrCpy $Prior 0
-!ifdef CHECK_RETIRED
   StrCpy $Updating 0
-  StrCpy $FromLayout ""
-!endif
   ${DirState} "$INSTDIR" $0
   ${If} $0 == 1
     Call CheckOwnership
-    ReadINIStr $1 "$INSTDIR\${MARK}" "Install" "Version"
-    ${If} $1 == ""
-      !insertmacro Fail OwnerError 3
-    ${EndIf}
-    ; Compare only the numeric core. The display version can carry a
-    ; prerelease suffix such as -neo-rc.1 that VersionCompare cannot parse.
-    StrCpy $9 ""
-    StrCpy $8 0
-    main_version_core_loop:
-      StrCpy $7 $1 1 $8
-      StrCmp $7 "" main_version_core_checked
-      StrCmp $7 "-" main_version_core_checked
-      StrCpy $9 $9$7
-      IntOp $8 $8 + 1
-      Goto main_version_core_loop
-    main_version_core_checked:
-    ${VersionCompare} "$9" "${APP_VERSION_CORE}" $2
-    ${If} $2 == 1
-      !insertmacro Fail OwnerError 3
+    ${If} $Prior == 1
+      StrCpy $Updating 1
     ${EndIf}
   ${EndIf}
   Call CheckShortcut
   Push "$INSTDIR\Uninstall.exe"
   Call CheckFile
   !include "${CHECK_INSTALL}"
-!ifdef CHECK_RETIRED
-  ${If} $Updating != 0
-    !include "${CHECK_RETIRED}"
-    !include "${CHECK_ADDITIONS}"
-  ${EndIf}
-!endif
   ClearErrors
   SetOutPath "$INSTDIR"
   !insertmacro CheckError
@@ -599,17 +386,11 @@ Section "I-Harness" Main
   WriteRegDWORD HKCU "${KEY}" "NoRepair" 1
 !endif
   !insertmacro CheckError
-!ifdef CHECK_RETIRED
   ${If} $Updating != 0
-    ; Retire only the matched layout's files after the new installation succeeds.
-    !include "${DELETE_RETIRED}"
-!ifdef DELETE_RETIRED_DIRECTORIES
-    !include "${DELETE_RETIRED_DIRECTORIES}"
-!endif
+    ; The overlay finished. Remove State=Updating from the completed marker.
     StrCpy $Updating 0
     Call WriteMarker
   ${EndIf}
-!endif
   SetErrorLevel 0
 SectionEnd
 
@@ -639,7 +420,7 @@ Section "Uninstall"
   !insertmacro CheckError
   !include "${DELETE_DIRECTORIES}"
   ; Never remove a folder recursively. Keep only a non-authorizing marker
-  ; beside any user files so a future install can leave those files in place.
+  ; beside any leftover old/user files so a later install leaves them alone.
   ClearErrors
   FindFirst $1 $0 "$INSTDIR\*.*"
   inspect_remaining:
