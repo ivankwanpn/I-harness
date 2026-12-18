@@ -5352,6 +5352,37 @@ switch (name) {
     assert.equal(runtime.closed, true)
     break
   }
+  case 'teammates': {
+    const options = {
+      teamId: 'standalone-team',
+      rootId: 'root',
+      rootSessionId: 'standalone-root-session',
+      rootAuthorizedCapabilities: ['read', 'search', 'edit'],
+      availableCapabilities: ['read', 'search', 'edit'],
+    }
+    const initial = api.createTeammates(options)
+    const rootActor = { kind: 'member', id: 'root' }
+    const hostActor = { kind: 'host' }
+    const events = []
+    let state = initial
+    const apply = (actor, fields) => {
+      const result = api.transitionTeammates(state, actor, { ...fields, expectedRevision: state.revision })
+      assert.equal(result.kind, 'applied')
+      events.push(result.event)
+      state = result.state
+      return result
+    }
+    apply(rootActor, { type: 'spawn', operationId: 'standalone-spawn', name: 'alpha', role: 'implementer', description: 'independent worker', kind: 'fresh' })
+    const alpha = state.members.find((member) => member.name === 'alpha')
+    assert.ok(alpha)
+    apply(hostActor, { type: 'member-launched', operationId: 'standalone-spawn', memberId: alpha.id, sessionId: 'standalone-child-session' })
+    apply(rootActor, { type: 'send', messageId: 'standalone-message', target: { kind: 'id', id: alpha.id }, body: 'hello from packed consumer' })
+    const effects = api.planTeammates(state)
+    assert.ok(effects.some((effect) => effect.type === 'deliver-message' && effect.toMemberId === alpha.id))
+    assert.deepEqual(JSON.parse(JSON.stringify(api.replayTeammates(initial, JSON.parse(JSON.stringify(events))))), JSON.parse(JSON.stringify(state)))
+    checks = { events: events.length, members: state.members.length, pendingDeliveries: effects.length }
+    break
+  }
   default:
     throw Error('Add an independent public-use example for ' + name)
 }
