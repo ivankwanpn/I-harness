@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
+import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import * as defaultStorage from '@ih-neo/session-commit-log'
 import { COMMIT_LOG_GENERATION, acquireCommitLease, decodeCommit, generationFileName } from '@ih-neo/session-commit-log'
@@ -278,6 +278,375 @@ async function releaseLeases(leases) {
   for (const lease of [...leases].reverse()) await lease.release().catch(() => {})
 }
 
+export const STATE_MIGRATION_INTENT_FILE = '.ih-neo-state.migration-intent.json'
+const INTENT_KIND = 'ih-neo/state-migration-intent'
+const INTENT_KEYS = ['version', 'kind', 'stateId', 'sourceRoot', 'targetRoot', 'stagingRoot', 'revokedMarker', 'journals']
+const intentPathFor = (sourceRoot) => path.join(sourceRoot, STATE_MIGRATION_INTENT_FILE)
+const crashMarker = (point) => Object.assign(fail('STATE_MIGRATION_TEST_CRASH', `Simulated crash at ${point}; recovery intent left durable.`), { testCrash: true, crashAt: point })
+async function maybeTestCrash(point, options) {
+  if (options.testCrashAt === point) throw crashMarker(point)
+}
+async function fsyncDirectory(dir) {
+  let handle
+  try {
+    handle = await open(dir, 'r')
+    await handle.sync()
+  } catch {
+    // Directory fsync is best effort across platforms/filesystems.
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+const stagingNameAllowed = (stagingRoot, targetRoot) => {
+  if (typeof stagingRoot !== 'string' || !path.isAbsolute(stagingRoot)) return false
+  const base = path.basename(targetRoot)
+  return samePath(path.dirname(stagingRoot), path.dirname(targetRoot)) &&
+    path.basename(stagingRoot).startsWith(`.${base}.staging-`) &&
+    /^[0-9a-f]{16}$/.test(path.basename(stagingRoot).slice(`.${base}.staging-`.length))
+}
+const revokedNameAllowed = (file, sourceRoot) =>
+  typeof file === 'string' && path.isAbsolute(file) && samePath(path.dirname(file), sourceRoot) &&
+  /^\.ih-neo-state\.revoked-[0-9a-f]{16}\.json$/.test(path.basename(file))
+
+async function readIntentRaw(sourceRoot) {
+  const intentPath = intentPathFor(sourceRoot)
+  let info
+  try {
+    info = await lstat(intentPath)
+  } catch (cause) {
+    if (cause?.code === 'ENOENT') return { exists: false, intentPath }
+    throw cause
+  }
+  if (info.isSymbolicLink() || !info.isFile())
+    throw fail('STATE_MIGRATION_INTENT_INVALID', 'Migration intent must be a regular non-symlink file.')
+  let value
+  try {
+    value = JSON.parse(await readFile(intentPath, 'utf8'))
+  } catch {
+    throw fail('STATE_MIGRATION_INTENT_INVALID', 'Migration intent is not valid JSON.')
+  }
+  return { exists: true, intentPath, value }
+}
+
+function validateIntent(value, sourceRoot, targetRoot, journals) {
+  if (
+    !value || typeof value !== 'object' || Array.isArray(value) ||
+    Object.keys(value).length !== INTENT_KEYS.length || INTENT_KEYS.some((key) => !Object.hasOwn(value, key)) ||
+    value.version !== 1 || value.kind !== INTENT_KIND || !hex64.test(value.stateId) ||
+    typeof value.sourceRoot !== 'string' || typeof value.targetRoot !== 'string' ||
+    !samePath(value.sourceRoot, sourceRoot) || !samePath(value.targetRoot, targetRoot) ||
+    !stagingNameAllowed(value.stagingRoot, targetRoot) || !revokedNameAllowed(value.revokedMarker, sourceRoot) ||
+    !Array.isArray(value.journals)
+  )
+    throw fail('STATE_MIGRATION_INTENT_INVALID', 'Migration intent is malformed, escaping containment or does not match source/target.')
+  if (value.journals.length !== journals.length)
+    throw fail('STATE_MIGRATION_INTENT_MISMATCH', 'Retry journals do not exactly match the durable migration intent.')
+  const expected = new Map(journals.map((locator) => [`${locator.area}:${locator.relativePath}`, locator]))
+  const seen = new Set()
+  const normalized = []
+  for (const item of value.journals) {
+    if (
+      !item || typeof item !== 'object' || Array.isArray(item) ||
+      Object.keys(item).some((key) => !['area', 'relativePath', 'sha256', 'bytes'].includes(key)) ||
+      typeof item.area !== 'string' || typeof item.relativePath !== 'string' || !hex64.test(item.sha256 ?? '') ||
+      !Number.isSafeInteger(item.bytes) || item.bytes <= 0
+    )
+      throw fail('STATE_MIGRATION_INTENT_INVALID', 'Migration intent journal metadata is malformed.')
+    const key = `${item.area}:${item.relativePath}`
+    if (!expected.has(key) || seen.has(key)) throw fail('STATE_MIGRATION_INTENT_MISMATCH', 'Retry journals do not exactly match the durable migration intent.')
+    seen.add(key)
+    normalized.push({ area: item.area, relativePath: item.relativePath, sha256: item.sha256, bytes: item.bytes })
+  }
+  if (seen.size !== expected.size) throw fail('STATE_MIGRATION_INTENT_MISMATCH', 'Retry journals do not exactly match the durable migration intent.')
+  normalized.sort((a, b) => `${a.area}:${a.relativePath}`.localeCompare(`${b.area}:${b.relativePath}`))
+  return Object.freeze({
+    ...value,
+    journals: Object.freeze(normalized.map((item) => Object.freeze(item))),
+  })
+}
+
+async function writeIntentDurable(sourceRoot, value) {
+  const intentPath = intentPathFor(sourceRoot)
+  const temp = path.join(sourceRoot, `.ih-neo-state.migration-intent.${randomBytes(8).toString('hex')}.tmp`)
+  const handle = await open(temp, 'wx', 0o600)
+  try {
+    await handle.writeFile(JSON.stringify(value) + '\n', 'utf8')
+    await handle.sync().catch(() => {})
+  } finally {
+    await handle.close()
+  }
+  try {
+    await link(temp, intentPath)
+  } catch (cause) {
+    await unlink(temp).catch(() => {})
+    if (cause?.code === 'EEXIST') throw fail('STATE_MIGRATION_INTENT_EXISTS', 'A durable migration intent already exists; retry recovery.')
+    throw cause
+  }
+  await unlink(temp).catch(() => {})
+  await fsyncDirectory(sourceRoot)
+}
+
+async function removeIntentDurable(sourceRoot) {
+  const intentPath = intentPathFor(sourceRoot)
+  const info = await lstat(intentPath).catch((cause) => {
+    if (cause?.code === 'ENOENT') return null
+    throw cause
+  })
+  if (!info) return
+  if (info.isSymbolicLink() || !info.isFile())
+    throw fail('STATE_MIGRATION_INTENT_INVALID', 'Refusing to remove an unsafe migration intent path.')
+  await unlink(intentPath)
+  await fsyncDirectory(sourceRoot)
+}
+
+async function assertExactStagingTree(stagingRoot, intent) {
+  const expectedFiles = new Set([STATE_ROOT_MANIFEST, ...intent.journals.map((item) => `${item.relativePath}/${FILE}`)])
+  const expectedDirs = new Set([''])
+  for (const file of expectedFiles) {
+    const parts = file.split('/')
+    for (let i = 1; i < parts.length; i++) expectedDirs.add(parts.slice(0, i).join('/'))
+  }
+  async function walk(relative) {
+    const dir = path.join(stagingRoot, ...(relative ? relative.split('/') : []))
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const rel = relative ? `${relative}/${entry.name}` : entry.name
+      const full = path.join(dir, entry.name)
+      const info = await lstat(full)
+      if (info.isSymbolicLink())
+        throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staging contains a symlink/reparse entry.')
+      if (info.isDirectory()) {
+        if (!expectedDirs.has(rel)) throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staging contains an unknown directory.')
+        await walk(rel)
+      } else if (info.isFile()) {
+        if (!expectedFiles.has(rel)) throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staging contains an unknown file.')
+      } else throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staging contains an unsupported entry.')
+    }
+  }
+  await walk('')
+  for (const rel of expectedFiles) {
+    const info = await lstat(path.join(stagingRoot, ...rel.split('/'))).catch(() => null)
+    if (!info || info.isSymbolicLink() || !info.isFile())
+      throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staging is missing an expected journal generation or manifest.')
+  }
+}
+
+async function validateStagingForIntent(storage, intent, journalsById) {
+  const stagingRoot = intent.stagingRoot
+  await checkedDirectory(stagingRoot, 'migration staging')
+  let stagedManifest
+  try {
+    stagedManifest = await readStateRoot(stagingRoot)
+  } catch {
+    throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staged state-root manifest is invalid.')
+  }
+  if (!stagedManifest || stagedManifest.stateId !== intent.stateId)
+    throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staged state-root manifest does not match intent.')
+  await assertExactStagingTree(stagingRoot, intent)
+  const lockRoot = path.join(path.dirname(intent.targetRoot), `.${path.basename(intent.targetRoot)}.recovery-locks-${randomBytes(8).toString('hex')}`)
+  const validatingStorage = {
+    ...storage,
+    openCommitLog: (commitOptions, mode, ...rest) =>
+      storage.openCommitLog({ ...commitOptions, lockRoot }, mode, ...rest),
+  }
+  try {
+    const entries = []
+    for (const item of intent.journals) {
+      const locator = journalsById.get(`${item.area}:${item.relativePath}`)
+      const entry = await inspectSourceFile(stagingRoot, locator)
+      if (entry.stateId !== intent.stateId || entry.digest !== item.sha256 || Number(entry.size) !== item.bytes)
+        throw fail('STATE_MIGRATION_STAGING_INVALID', 'Staged journal bytes do not match durable intent hashes.')
+      await validateStaged(validatingStorage, stagingRoot, entry)
+      entries.push(entry)
+    }
+    return entries
+  } finally {
+    await rm(lockRoot, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+async function validateTargetForIntent(storage, intent, journalsById) {
+  let targetManifest
+  try {
+    targetManifest = await readStateRoot(intent.targetRoot)
+  } catch {
+    return false
+  }
+  if (!targetManifest || targetManifest.stateId !== intent.stateId) return false
+  const lockRoot = path.join(path.dirname(intent.targetRoot), `.${path.basename(intent.targetRoot)}.recovery-locks-${randomBytes(8).toString('hex')}`)
+  const validatingStorage = {
+    ...storage,
+    openCommitLog: (commitOptions, mode, ...rest) =>
+      storage.openCommitLog({ ...commitOptions, lockRoot }, mode, ...rest),
+  }
+  try {
+    for (const item of intent.journals) {
+      const locator = journalsById.get(`${item.area}:${item.relativePath}`)
+      const entry = await inspectSourceFile(intent.targetRoot, locator)
+      if (entry.stateId !== intent.stateId || entry.digest !== item.sha256 || Number(entry.size) !== item.bytes) return false
+      await validateStaged(validatingStorage, intent.targetRoot, entry)
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    await rm(lockRoot, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+function intentReceipt(intent, recovery) {
+  return Object.freeze({
+    stateId: intent.stateId,
+    targetRoot: intent.targetRoot,
+    sourceRoot: intent.sourceRoot,
+    revokedManifest: intent.revokedMarker,
+    journals: Object.freeze(intent.journals.map((item) => Object.freeze({ ...item }))),
+    recovered: true,
+    recovery,
+  })
+}
+
+async function markerMatches(file, stateId) {
+  try {
+    const info = await lstat(file)
+    if (info.isSymbolicLink() || !info.isFile()) return false
+    return validManifestJson(await readFile(file, 'utf8'))?.stateId === stateId
+  } catch {
+    return false
+  }
+}
+
+async function cleanupStagingSafe(stagingRoot, targetRoot) {
+  if (!stagingNameAllowed(stagingRoot, targetRoot))
+    throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Intent staging path escapes owned target sibling containment.')
+  const info = await lstat(stagingRoot).catch((cause) => {
+    if (cause?.code === 'ENOENT') return null
+    throw cause
+  })
+  if (!info) return
+  if (info.isSymbolicLink() || !info.isDirectory())
+    throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Refusing to remove unsafe staging path.')
+  await rm(stagingRoot, { recursive: true, force: true })
+}
+
+async function rollbackRecoveredIntent(intent, reason) {
+  // Only rollback when target is verifiably inactive/empty; never overwrite an active target.
+  const targetInfo = await lstat(intent.targetRoot).catch((cause) => {
+    if (cause?.code === 'ENOENT') return null
+    throw cause
+  })
+  if (targetInfo) {
+    if (targetInfo.isSymbolicLink() || !targetInfo.isDirectory() || (await readdir(intent.targetRoot)).length > 0)
+      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Target is not inactive/empty; migration rollback refused.')
+  }
+  const manifest = path.join(intent.sourceRoot, STATE_ROOT_MANIFEST)
+  let sourceActive = await lstat(manifest).catch((cause) => {
+    if (cause?.code === 'ENOENT') return null
+    throw cause
+  })
+  if (sourceActive) {
+    if (sourceActive.isSymbolicLink() || !sourceActive.isFile() || validManifestJson(await readFile(manifest, 'utf8'))?.stateId !== intent.stateId)
+      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Source manifest changed unexpectedly during recovery rollback.')
+  } else {
+    if (!(await markerMatches(intent.revokedMarker, intent.stateId)))
+      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Recorded revoked marker is missing/invalid; safe source rollback is impossible.')
+    await rename(intent.revokedMarker, manifest)
+    await fsyncDirectory(intent.sourceRoot)
+    sourceActive = true
+  }
+  await cleanupStagingSafe(intent.stagingRoot, intent.targetRoot)
+  await removeIntentDurable(intent.sourceRoot)
+  const error = fail('STATE_MIGRATION_RECOVERED_ROLLBACK', `Recovered migration could not complete (${reason}); source manifest restored active and staging/intent cleaned.`)
+  error.recovered = true
+  error.rolledBack = true
+  error.diagnostic = reason
+  throw error
+}
+
+async function recoverIntent(sourceRoot, targetRoot, journals, storage, intent, options = {}) {
+  const journalsById = new Map(journals.map((locator) => [`${locator.area}:${locator.relativePath}`, locator]))
+  const targetInfo = await checkedDirectory(targetRoot, 'targetRoot', { allowMissing: true })
+  let targetManifest = null
+  let targetInvalid = false
+  if (targetInfo) {
+    try {
+      targetManifest = await readStateRoot(targetRoot)
+    } catch {
+      targetInvalid = true
+    }
+  }
+  let sourceManifest = null
+  try {
+    sourceManifest = await readStateRoot(sourceRoot)
+  } catch {
+    throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Source manifest is invalid during recovery.')
+  }
+  const markerValid = await markerMatches(intent.revokedMarker, intent.stateId)
+  if (targetInfo && targetManifest) {
+    if (targetManifest.stateId !== intent.stateId || sourceManifest !== null || !markerValid)
+      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Active target/source/revoked marker conflict during recovery.')
+    if (!(await validateTargetForIntent(storage, intent, journalsById)))
+      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Published target journals do not match durable intent hashes/bindings.')
+    await removeIntentDurable(sourceRoot)
+    return intentReceipt(intent, 'alreadyPublished')
+  }
+  if (targetInvalid) throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Target manifest is invalid during recovery.')
+  if (targetInfo && (await readdir(targetRoot)).length > 0)
+    throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Target is nonempty without an authoritative active manifest.')
+  if (sourceManifest && sourceManifest.stateId !== intent.stateId)
+    throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Source active manifest stateId conflicts with intent.')
+  if (!sourceManifest && !markerValid)
+    throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Source is inactive but recorded revoked marker is missing/invalid.')
+
+  let leases = []
+  try {
+    const leaseTargets = []
+    try {
+      for (const locator of journals) leaseTargets.push(await inspectLeaseTarget(sourceRoot, locator))
+    } catch (cause) {
+      if (cause?.code === 'STATE_MIGRATION_SOURCE_BUSY') throw cause
+      await rollbackRecoveredIntent(intent, cause?.code ?? 'source-inspect-failed')
+    }
+    leases = await acquireExclusiveLeases(leaseTargets, 'STATE_MIGRATION_SOURCE_BUSY', 'Source journal')
+    let stagedEntries
+    try {
+      stagedEntries = await validateStagingForIntent(storage, intent, journalsById)
+    } catch (cause) {
+      await rollbackRecoveredIntent(intent, cause?.code ?? 'staging-invalid')
+    }
+    for (const item of intent.journals) {
+      const locator = journalsById.get(`${item.area}:${item.relativePath}`)
+      let source
+      try {
+        source = await inspectSourceFile(sourceRoot, locator)
+      } catch (cause) {
+        await rollbackRecoveredIntent(intent, cause?.code ?? 'source-invalid')
+      }
+      if (source.stateId !== intent.stateId || source.digest !== item.sha256 || Number(source.size) !== item.bytes)
+        await rollbackRecoveredIntent(intent, 'source-hash-mismatch')
+    }
+    const liveTargetInfo = await checkedDirectory(targetRoot, 'targetRoot', { allowMissing: true })
+    if (liveTargetInfo && (await readdir(targetRoot)).length > 0)
+      throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Target became nonempty during recovery.')
+    if (sourceManifest) {
+      if (await lstat(intent.revokedMarker).then(() => true).catch(() => false))
+        throw fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Recorded revoked marker already exists while source is still active.')
+      await rename(path.join(sourceRoot, STATE_ROOT_MANIFEST), intent.revokedMarker)
+      await fsyncDirectory(sourceRoot)
+    }
+    try {
+      if (liveTargetInfo) await rmdir(targetRoot)
+      await rename(intent.stagingRoot, intent.targetRoot)
+      await fsyncDirectory(path.dirname(intent.targetRoot))
+    } catch (cause) {
+      await rollbackRecoveredIntent(intent, cause?.code ?? 'publish-failed')
+    }
+    await removeIntentDurable(sourceRoot)
+    return intentReceipt(intent, 'resumed')
+  } finally {
+    await releaseLeases(leases)
+  }
+}
+
 /**
  * Explicit offline migration of already-bound state-scoped journals.
  * Only bound ptc-runs and goal-v3-runs locators are accepted. Offline = caller
@@ -286,6 +655,24 @@ async function releaseLeases(leases) {
  * manifest revocation both roots may temporarily be active. After revocation
  * the source is no longer active; no rollback is attempted after publish.
  */
+export async function recoverStateJournalMigration(input, options = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'recoverStateJournalMigration requires {sourceRoot,targetRoot,journals}.')
+  if (Object.keys(input).some((key) => !['sourceRoot', 'targetRoot', 'journals'].includes(key)))
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'Only sourceRoot, targetRoot and journals are accepted.')
+  const sourceRoot = validateRoot(input.sourceRoot, 'sourceRoot')
+  const targetRoot = validateRoot(input.targetRoot, 'targetRoot')
+  if (samePath(sourceRoot, targetRoot) || within(sourceRoot, targetRoot) || within(targetRoot, sourceRoot))
+    throw fail('STATE_MIGRATION_OVERLAP', 'sourceRoot and targetRoot must not be equal or nested.')
+  const journals = validateLocators(input.journals)
+  const storage = options.storage ?? defaultStorage
+  await checkedDirectory(sourceRoot, 'sourceRoot')
+  const raw = await readIntentRaw(sourceRoot)
+  if (!raw.exists) return Object.freeze({ recovered: false, reason: 'no-intent' })
+  const intent = validateIntent(raw.value, sourceRoot, targetRoot, journals)
+  return recoverIntent(sourceRoot, targetRoot, journals, storage, intent, options)
+}
+
 export async function migrateBoundStateJournals(input, options = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw fail('STATE_MIGRATION_INVALID_INPUT', 'migrateBoundStateJournals requires {sourceRoot,targetRoot,journals}.')
@@ -301,7 +688,18 @@ export async function migrateBoundStateJournals(input, options = {}) {
     throw fail('STATE_MIGRATION_INVALID_INPUT', 'afterStage hook must be a function.')
   if (options.beforePublish !== undefined && typeof options.beforePublish !== 'function')
     throw fail('STATE_MIGRATION_INVALID_INPUT', 'beforePublish hook must be a function.')
+  if (options.testCrashAt !== undefined && !['afterIntent', 'afterRevoke', 'afterPublish'].includes(options.testCrashAt))
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'testCrashAt must be afterIntent, afterRevoke or afterPublish.')
+  if (options.testFailAt !== undefined && options.testFailAt !== 'publish')
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'testFailAt only supports publish.')
   await checkedDirectory(sourceRoot, 'sourceRoot')
+  // Retry recovery comes before active-manifest/empty-target checks: a crash
+  // can leave source revoked, target active, or target still absent.
+  const rawIntent = await readIntentRaw(sourceRoot)
+  if (rawIntent.exists) {
+    const intent = validateIntent(rawIntent.value, sourceRoot, targetRoot, journals)
+    return recoverIntent(sourceRoot, targetRoot, journals, storage, intent, options)
+  }
   let sourceManifest
   try {
     sourceManifest = await readStateRoot(sourceRoot)
@@ -313,8 +711,17 @@ export async function migrateBoundStateJournals(input, options = {}) {
   if (manifestInfo.isSymbolicLink() || !manifestInfo.isFile())
     throw fail('STATE_MIGRATION_UNSAFE_PATH', 'Source manifest must be a regular file.')
   const targetInfo = await checkedDirectory(targetRoot, 'targetRoot', { allowMissing: true })
-  if (targetInfo && (await readdir(targetRoot)).length !== 0)
+  if (targetInfo && (await readdir(targetRoot)).length !== 0) {
+    let targetManifest = null
+    try {
+      targetManifest = await readStateRoot(targetRoot)
+    } catch {
+      targetManifest = null
+    }
+    if (targetManifest && targetManifest.stateId === sourceManifest.stateId)
+      throw fail('RECOVERY_DUAL_ACTIVE', 'Both source and target are active with the same stateId and no migration intent; fail closed for manual recovery.')
     throw fail('STATE_MIGRATION_TARGET_NOT_EMPTY', 'Target must be absent or an empty fresh directory.')
+  }
   const targetParent = path.dirname(targetRoot)
   await checkedDirectory(targetParent, 'target parent')
 
@@ -323,8 +730,12 @@ export async function migrateBoundStateJournals(input, options = {}) {
   const stagingRoot = path.join(targetParent, `.${path.basename(targetRoot)}.staging-${randomBytes(8).toString('hex')}`)
   const lockRoot = path.join(targetParent, `.${path.basename(targetRoot)}.locks-${randomBytes(8).toString('hex')}`)
   let stagingCreated = false
-  let published = false
+  let preserveStaging = false
   let leases = []
+  let intentWritten = false
+  let revoked = false
+  let published = false
+  let intent
   try {
     // Hold native kernel writer leases for every source journal in stable sorted
     // path order before integrity copy/hash/reverification and through publish+revoke.
@@ -363,8 +774,6 @@ export async function migrateBoundStateJournals(input, options = {}) {
       if (info.isSymbolicLink() || !info.isFile() || info.size !== entry.size || sha(await readFile(staged)) !== entry.digest)
         throw fail('STATE_MIGRATION_STAGED_TAMPERED', 'Staged journal failed hash/size verification.')
     }
-    // Validate with the real bound reader against the copied target manifest;
-    // lock artifacts are directed outside the staged publication tree.
     const validatingStorage = {
       ...storage,
       openCommitLog: (commitOptions, mode, ...rest) =>
@@ -372,7 +781,6 @@ export async function migrateBoundStateJournals(input, options = {}) {
     }
     for (const entry of entries) await validateStaged(validatingStorage, stagingRoot, entry)
     await options.beforePublish?.({ stagingRoot, targetRoot, sourceRoot })
-    // Re-stat and re-hash source immediately before publish; source must be unchanged.
     for (const entry of entries) {
       const info = await lstat(entry.file, { bigint: true })
       if (
@@ -381,34 +789,98 @@ export async function migrateBoundStateJournals(input, options = {}) {
       )
         throw fail('STATE_MIGRATION_SOURCE_CHANGED', 'Source journal changed during staged copy; nothing published.')
     }
-    if (targetInfo) await rmdir(targetRoot)
+    intent = {
+      version: 1,
+      kind: INTENT_KIND,
+      stateId: sourceManifest.stateId,
+      sourceRoot,
+      targetRoot,
+      stagingRoot,
+      revokedMarker: path.join(sourceRoot, `.ih-neo-state.revoked-${randomBytes(8).toString('hex')}.json`),
+      journals: entries.map((entry) => ({ area: entry.locator.area, relativePath: entry.relativePath, sha256: entry.digest, bytes: Number(entry.size) })),
+    }
+    await writeIntentDurable(sourceRoot, intent)
+    intentWritten = true
+    await maybeTestCrash('afterIntent', options)
+    // Revoke source BEFORE target publish: no instant has both manifests active.
+    await rename(path.join(sourceRoot, STATE_ROOT_MANIFEST), intent.revokedMarker)
+    revoked = true
+    await fsyncDirectory(sourceRoot)
+    await maybeTestCrash('afterRevoke', options)
+    if (options.testFailAt === 'publish')
+      throw fail('STATE_MIGRATION_TEST_FAIL', 'Simulated in-process publish failure after source revoke.')
+    if (targetInfo) {
+      if ((await readdir(targetRoot)).length !== 0)
+        throw fail('STATE_MIGRATION_TARGET_NOT_EMPTY', 'Target became nonempty before publish.')
+      await rmdir(targetRoot)
+    }
     await rename(stagingRoot, targetRoot)
     stagingCreated = false
     published = true
-    const manifest = path.join(sourceRoot, STATE_ROOT_MANIFEST)
-    const revoked = path.join(sourceRoot, `.ih-neo-state.revoked-${randomBytes(8).toString('hex')}.json`)
-    try {
-      await rename(manifest, revoked)
-    } catch (cause) {
-      const error = fail('STATE_MIGRATION_REVOKE_FAILED', 'Target published but source manifest revocation failed.')
-      error.published = true
-      error.revoked = false
-      throw error
-    }
+    await fsyncDirectory(targetParent)
+    await maybeTestCrash('afterPublish', options)
+    await removeIntentDurable(sourceRoot)
+    intentWritten = false
     return Object.freeze({
       stateId: sourceManifest.stateId,
       targetRoot,
       sourceRoot,
-      revokedManifest: revoked,
+      revokedManifest: intent.revokedMarker,
       journals: Object.freeze(entries.map((entry) => Object.freeze({ area: entry.locator.area, relativePath: entry.relativePath, sha256: entry.digest, bytes: Number(entry.size) }))),
     })
+  } catch (cause) {
+    if (cause?.testCrash) {
+      preserveStaging = true
+      throw cause
+    }
+    if (intentWritten) {
+      if (!published) {
+        if (revoked) {
+          let targetActive = false
+          try {
+            targetActive = (await readStateRoot(targetRoot)) !== null
+          } catch {
+            targetActive = true
+          }
+          if (targetActive) {
+            const error = fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'Publish failed with an active target; intent/staging left for truthful recovery.')
+            error.published = false
+            throw error
+          }
+          try {
+            await rename(intent.revokedMarker, path.join(sourceRoot, STATE_ROOT_MANIFEST))
+            revoked = false
+            await fsyncDirectory(sourceRoot)
+          } catch (rollbackCause) {
+            const error = fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'In-process source rollback failed; durable intent left for recovery.')
+            error.rollbackError = rollbackCause
+            throw error
+          }
+        }
+        try {
+          await cleanupStagingSafe(stagingRoot, targetRoot)
+          stagingCreated = false
+          await removeIntentDurable(sourceRoot)
+          intentWritten = false
+        } catch (cleanupCause) {
+          const error = fail('STATE_MIGRATION_RECOVERY_CONFLICT', 'In-process rollback cleanup failed; durable intent left for recovery.')
+          error.cleanupError = cleanupCause
+          throw error
+        }
+        if (cause && typeof cause === 'object') cause.rolledBack = true
+        throw cause
+      }
+      const error = cause && typeof cause === 'object' ? cause : fail('STATE_MIGRATION_PUBLISHED_INTENT_PENDING', 'Target published but intent cleanup pending; retry migration for recovery.')
+      error.published = true
+      throw error
+    }
+    throw cause
   } finally {
-    if (stagingCreated) await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
+    if (stagingCreated && !preserveStaging) await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
     await rm(lockRoot, { recursive: true, force: true }).catch(() => {})
     await releaseLeases(leases)
   }
 }
-
 export const STATE_RETENTION_CONFIRM_TOKEN = 'apply-verified-retention'
 const REVOKED_PREFIX = '.ih-neo-state.revoked-'
 const validManifestJson = (text) => {

@@ -16,6 +16,7 @@ import {
   createTeammatesLedger,
   teammatesLedgerIds,
   sessionGoalV3,
+  migrateBoundStateJournals,
 } from '@ih-neo/local-session'
 import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commit-log'
 import { relocateHelp, runRelocateJournals } from '../src/relocate.mjs'
@@ -321,4 +322,37 @@ describe('ih-neo relocate journals CLI', () => {
     expect(again.code, again.stderr).toBe(0)
     expect(JSON.parse(again.stdout.trim())).toMatchObject({ ok: true, applied: false, results: [{ status: 'already-retained' }] })
   }, 30000)
+
+  it('spawned CLI rerun recovers crash checkpoints with recovered receipt and no duplicate work', async () => {
+    for (const point of ['afterRevoke', 'afterPublish']) {
+      const root = await mkdtemp(path.join(tmpdir(), `neo-cli-recover-${point}-`))
+      onTestFinished(() => rm(root, { recursive: true, force: true }))
+      const workspace = path.join(root, 'workspace')
+      await mkdir(workspace)
+      const ws = await localWorkspace(workspace, { home: path.join(root, 'home') })
+      onTestFinished(() => ws.close())
+      const sourceRoot = path.join(root, 'source-home')
+      const targetRoot = path.join(root, 'target-home')
+      await ensureStateRoot(sourceRoot)
+      const b = '9'.repeat(64)
+      const rel = `ptc-runs/${w}/${d}/${b}`
+      const journal = boundFeatureJournal(ws.storage, path.join(sourceRoot, 'ptc-runs', w, d), b, {
+        kind: 'ih-neo/ptc-runs', schema: 1, sessionId: 'cli-recover', birth: b,
+      }, { stateRoot: sourceRoot })
+      await journal.append(0, { run: 'recover-cli' })
+      const bytes = await readFile(path.join(sourceRoot, rel, FILE))
+      const input = { sourceRoot, targetRoot, journals: [{ area: 'ptc-runs', relativePath: rel }] }
+      await expect(migrateBoundStateJournals(input, { testCrashAt: point })).rejects.toMatchObject({ code: 'STATE_MIGRATION_TEST_CRASH' })
+      const result = await cliRun(['relocate', 'journals', '--source-home', sourceRoot, '--target-home', targetRoot, '--journal', `ptc-runs:${rel}`])
+      expect(result.code, result.stderr).toBe(0)
+      const receipt = JSON.parse(result.stdout.trim())
+      expect(receipt).toMatchObject({
+        ok: true, recovered: true, recovery: point === 'afterPublish' ? 'alreadyPublished' : 'resumed',
+        journals: [expect.objectContaining({ area: 'ptc-runs', relativePath: rel, sha256: sha(bytes), bytes: bytes.length })],
+      })
+      expect(await readStateRoot(targetRoot)).toMatchObject({ stateId: receipt.stateId })
+      await expect(readStateRoot(sourceRoot)).resolves.toBeNull()
+      expect(await readFile(path.join(targetRoot, rel, FILE))).toEqual(bytes)
+    }
+  }, 40000)
 })

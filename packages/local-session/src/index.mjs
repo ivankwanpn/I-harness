@@ -268,10 +268,12 @@ export {
 } from './state-root.mjs'
 export {
   STATE_JOURNAL_MIGRATION_AREAS,
+  STATE_MIGRATION_INTENT_FILE,
   STATE_RETENTION_CONFIRM_TOKEN,
   applyStateJournalRetention,
   migrateBoundStateJournals,
   planStateJournalRetention,
+  recoverStateJournalMigration,
 } from './state-journal-migrate.mjs'
 export {
   CONFINED_SNAPSHOT_CHECK_KIND,

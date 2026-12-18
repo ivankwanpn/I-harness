@@ -22,7 +22,7 @@ export const relocateHelp =
   '  Teammate service journals: sessions/<64hex workspaceKey>/.teammates-service/<16hex birthPrefix>/<ledger|actors>/<64hex journalId> (roles: teammates-events / teammates-dispatch use ledger, teammates-actor uses actors).\n' +
   '  Only the exact explicitly listed bound journal generation is copied; sibling session logs/history and unlisted teammate-service subtrees are never copied.\n' +
   '  Source must carry a valid state manifest and already-bound journals; target must be absent or an empty fresh directory.\n' +
-  '  Legacy unbound journals are refused. Stop all writers first; a brief dual-active window exists before source revocation fails/succeeds.'
+  '  Legacy unbound journals are refused. Stop all writers first (native leases block legitimate Neo writers; raw writers are not protected). Revoke-before-publish + durable source intent prevent transient dual-active; rerun the same command after a crash to auto-recover (receipt recovered:true, recovery resumed|alreadyPublished).'
   + '\nih-neo relocate journals-retain --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...] [--apply]\n' +
   '  Default is a read-only dry-run retention plan. --apply explicitly deletes ONLY verified duplicated source generation files.\n' +
   '  Requires valid revoked source marker matching active target stateId, exact bound source/target byte+size match; never deletes target, revoked marker, dirs or sibling logs. Repeated apply reports already-retained idempotently.\n' +
@@ -92,6 +92,7 @@ export async function runRelocateJournals(args) {
     source: result.sourceRoot,
     target: result.targetRoot,
     sourceRevoked: true,
+    ...(result.recovered ? { recovered: true, recovery: result.recovery } : {}),
     journals: result.journals.map(({ area, relativePath, sha256, bytes }) => ({
       area,
       relativePath,

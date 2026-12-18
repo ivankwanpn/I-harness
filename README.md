@@ -82,6 +82,8 @@ I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理
 
 **原生 writer lease 協調：** Neo 日誌本來已用 kernel writer leases 與 handle fsync；離線遷移及 retention apply 會先按排序取得所有來源 journal 的 exclusive `acquireCommitLease`，持有至 target publish／來源 manifest revoke 或全部 unlink 完成後 finally 釋放。合法 writer 持有鎖時 fail-closed `STATE_MIGRATION_SOURCE_BUSY`／`STATE_RETENTION_SOURCE_BUSY`，不發佈/不部分刪除；writer 退出後可重試成功。Retention dry-run plan 仍唯讀且不建立鎖；不保護繞過 lease 的 raw writers，亦不新增目錄 fsync 保證。
 
+**Crash-recoverable 遷移：** 完整驗證暫存後先持久化來源 `.ih-neo-state.migration-intent.json`，再先撤銷來源 manifest、最後才把 staging rename 成 target，任何 crash 點最多只有一個 active manifest。重跑相同 `relocate journals`／API 會自動恢復並輸出 `recovered:true,recovery:'resumed'|'alreadyPublished'`；若 target 未發佈且 staging 缺失/損壞會回滾來源並報 `STATE_MIGRATION_RECOVERED_ROLLBACK`。舊式無 intent 的雙 active 同 stateId 會被 `RECOVERY_DUAL_ACTIVE` 拒絕，需人工處理；目錄 fsync 仍屬 best effort。
+
 ## 開發與回報
 
 - [從原始碼建置桌面與 CLI](docs/build.md) · [套件索引](docs/neo-package-roles.md) · [核心設計](docs/core-design.md)
