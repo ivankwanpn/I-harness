@@ -91,6 +91,8 @@ export {
 } from './teammates-ledger.mjs'
 export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 export { createTeammateActorHost } from './teammates-actor-host.mjs'
+export { createTeammatesService } from './teammates-service.mjs'
+export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
 export {
   GOAL_V3_COORDINATOR_CODES,

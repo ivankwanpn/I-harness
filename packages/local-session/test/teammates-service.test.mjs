@@ -1,0 +1,534 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import {
+  TEAMMATE_TOOL_NAMES as PUBLIC_TOOL_NAMES,
+  createTeammatesService as publicCreateTeammatesService,
+  createTeammatesTools,
+  localWorkspace,
+} from '@ih-neo/local-session'
+import { createTeammatesService } from '../src/teammates-service.mjs'
+import { TEAMMATE_TOOL_NAMES } from '../src/teammates-tools.mjs'
+import {
+  BIRTH,
+  CONFIG,
+  SESSION,
+  teammatesConfig,
+} from './teammates-fixture.mjs'
+
+const binding = { version: 1, model: 'fixture', profile: null, fingerprint: 'f'.repeat(64) }
+const actorConfig = teammatesConfig({
+  limits: { ...CONFIG.limits, maxMessageChars: 2048, maxSummaryChars: 1024 },
+})
+
+async function waitFor(predicate, label = 'condition') {
+  for (let attempt = 0; attempt < 300; attempt++) {
+    if (await predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  throw new Error(`Timed out waiting for ${label}.`)
+}
+
+function createRootSink() {
+  const rootInputs = []
+  const rootTurns = []
+  let held = null
+  return {
+    rootInputs,
+    rootTurns,
+    get held() {
+      return held
+    },
+    holdNextDelivery() {
+      let release
+      const promise = new Promise((resolve) => {
+        release = resolve
+      })
+      const hold = { started: false, released: false, promise }
+      held = hold
+      onTestFinished(() => {
+        if (!hold.released) {
+          hold.released = true
+          release()
+        }
+      })
+      return () => {
+        if (hold.released) return
+        hold.released = true
+        release()
+      }
+    },
+    async deliverMessage(effect) {
+      if (held && !held.started) {
+        const active = held
+        active.started = true
+        await active.promise
+        if (held === active) held = null
+      }
+      const input = {
+        inputId: `root-input-${rootInputs.length + 1}`,
+        messageId: effect.messageId,
+        deliveryKey: effect.deliveryKey,
+        body: effect.body,
+        from: effect.fromMemberId,
+        committed: true,
+      }
+      rootInputs.push(input)
+      return { inputId: input.inputId }
+    },
+    async startTurn(effect) {
+      const turn = { turnId: `root-turn-${rootTurns.length + 1}`, memberId: effect.memberId }
+      rootTurns.push(turn)
+      return { turnId: turn.turnId }
+    },
+  }
+}
+
+async function setup() {
+  const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-c5-'))
+  onTestFinished(() => rm(directory, { recursive: true, force: true }))
+  const workspaceDir = path.join(directory, 'workspace')
+  await mkdir(workspaceDir)
+  await writeFile(path.join(workspaceDir, 'task.txt'), 'hello\n')
+  const ws = await localWorkspace(workspaceDir, { home: path.join(directory, 'home') })
+  onTestFinished(() => ws.close())
+  const ledgerRoot = path.join(directory, 'teammates-ledger')
+  const rootSink = createRootSink()
+  const frames = []
+  const approvals = []
+  const generateCalls = []
+  const promptsByInput = new Map()
+  let slowStarted = 0
+  let slowAborted = false
+  const modelFactory = ({ name, role }) => {
+    const steps = new Map()
+    return {
+      binding,
+      async generate(request, emit) {
+        generateCalls.push({ name, role, inputId: request.inputId })
+        if (!steps.has(request.inputId)) {
+          const last = request.messages.at(-1)
+          promptsByInput.set(request.inputId, last?.role === 'user' && typeof last.content === 'string' ? last.content : '')
+          steps.set(request.inputId, 0)
+        }
+        const step = steps.get(request.inputId) + 1
+        steps.set(request.inputId, step)
+        const prompt = promptsByInput.get(request.inputId) ?? ''
+        const tools = (request.tools ?? []).map((tool) => tool.name)
+        frames.push({ name, role, inputId: request.inputId, step, prompt, tools })
+        request.onUsage?.({
+          attempt: 1,
+          usage: { inputTokens: 10, outputTokens: 2, inputTokenSemantics: 'includes-cache' },
+        })
+        if (name === 'slow') {
+          if (step === 1) slowStarted++
+          return new Promise((resolve, reject) => {
+            const stop = () => {
+              slowAborted = true
+              reject(request.signal.reason ?? new Error('aborted'))
+            }
+            if (request.signal.aborted) stop()
+            else request.signal.addEventListener('abort', stop, { once: true })
+          })
+        }
+        if (role === 'implementer') {
+          const edits = prompt.includes('Edit task.txt')
+          if (edits && step === 1)
+            return {
+              type: 'tools',
+              calls: [{ id: 'alpha-read', name: 'read_file', argumentsJson: JSON.stringify({ path: 'task.txt' }) }],
+            }
+          if (edits && step === 2) {
+            const read = JSON.parse(request.messages.at(-1).content)
+            return {
+              type: 'tools',
+              calls: [
+                {
+                  id: 'alpha-edit',
+                  name: 'edit_workspace_file',
+                  argumentsJson: JSON.stringify({
+                    path: 'task.txt',
+                    version: read.version,
+                    oldText: 'hello',
+                    newText: 'world',
+                  }),
+                },
+              ],
+            }
+          }
+          emit(edits ? 'edited task.txt' : 'follow-up handled')
+          return { type: 'end' }
+        }
+        if (role === 'reviewer') {
+          const isReview = prompt.includes('Review the changed')
+          if (isReview && step === 1)
+            return {
+              type: 'tools',
+              calls: [
+                {
+                  id: 'beta-forbidden-edit',
+                  name: 'edit_workspace_file',
+                  argumentsJson: JSON.stringify({
+                    path: 'task.txt',
+                    version: 'forged',
+                    oldText: 'world',
+                    newText: 'hacked',
+                  }),
+                },
+              ],
+            }
+          emit(isReview ? 'findings: task.txt is world and approved' : 'reviewer ready')
+          return { type: 'end' }
+        }
+        emit('done')
+        return { type: 'end' }
+      },
+    }
+  }
+  const makeService = () =>
+    createTeammatesService({
+      workspace: ws,
+      root: { sessionId: SESSION, birth: BIRTH, memberId: SESSION },
+      config: actorConfig,
+      ledgerRoot,
+      modelFactory,
+      rootSink,
+      approveTool: async (call, ctx, effect, info) => {
+        ctx.signal.throwIfAborted()
+        approvals.push({ name: call.name, effect, role: info.role, canEdit: info.canEdit })
+        if (effect === 'read') return 'allow'
+        if (effect === 'write' && info.canEdit && ['create_workspace_file', 'edit_workspace_file'].includes(call.name))
+          return 'allow'
+        return 'deny'
+      },
+    })
+  const service = await makeService()
+  onTestFinished(() => service.close())
+  const tools = createTeammatesTools(service, {
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
+    pollMs: 5,
+  })
+  const byName = Object.fromEntries(tools.map((tool) => [tool.definition.name, tool]))
+  const ctx = (callId) => ({
+    sessionId: SESSION,
+    inputId: 'root-turn-1',
+    start: 1,
+    request: 1,
+    callId,
+    signal: new AbortController().signal,
+  })
+  async function run(name, args, callId, selected = byName, id = { service }) {
+    const result = await selected[name].execute(args, ctx(callId))
+    let value
+    try {
+      value = JSON.parse(result.content)
+    } catch {
+      value = undefined
+    }
+    return { result, value, service: id.service }
+  }
+  return {
+    directory,
+    workspaceDir,
+    ws,
+    ledgerRoot,
+    rootSink,
+    frames,
+    approvals,
+    generateCalls,
+    get slowStarted() {
+      return slowStarted
+    },
+    get slowAborted() {
+      return slowAborted
+    },
+    makeService,
+    service,
+    tools,
+    byName,
+    run,
+    ctx,
+  }
+}
+
+describe('C5a root-facing teammate service and model tools', () => {
+  it('runs the integrated root tool workflow over real child sessions, then rehydrates without duplicate effects', async () => {
+    expect(publicCreateTeammatesService).toBe(createTeammatesService)
+    expect(PUBLIC_TOOL_NAMES).toBe(TEAMMATE_TOOL_NAMES)
+    expect(TEAMMATE_TOOL_NAMES).toEqual(['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent'])
+    const f = await setup()
+    for (const name of TEAMMATE_TOOL_NAMES) expect(f.byName[name].definition.name).toBe(name)
+    expect(f.byName.subagent.definition.inputSchema).toMatchObject({
+      required: ['role', 'description', 'prompt'],
+      additionalProperties: false,
+    })
+    expect(Object.keys(f.byName.subagent.definition.inputSchema.properties)).toEqual([
+      'role',
+      'description',
+      'prompt',
+      'name',
+    ])
+    expect(f.byName.send_message.definition.inputSchema.properties).not.toHaveProperty('actor')
+    expect(f.byName.subagent.definition.description).toMatch(/acceptance only, not completion/i)
+
+    // Model-supplied identity/grant/owner fields are rejected before any command is built.
+    const spoof = await f.run(
+      'subagent',
+      { role: 'implementer', description: 'x', prompt: 'Edit task.txt', actor: { kind: 'member', id: 'forged' }, ownerId: 'forged', grants: ['edit'] },
+      'call-spoof',
+    )
+    expect(spoof.result.errorCode).toBe('INVALID_TEAMMATE_ARGUMENT')
+    const wrongSession = await f.byName.list_agents.execute({}, { ...f.ctx('wrong-session'), sessionId: 'someone-else' })
+    expect(wrongSession.errorCode).toBe('TEAMMATE_SESSION_MISMATCH')
+    expect((await f.service.listAgents()).agents).toHaveLength(1)
+
+    // 1. subagent: durable acceptance, real implementer edit via localWorkspace.
+    const spawned = await f.run(
+      'subagent',
+      { role: 'implementer', description: 'Implement the fixture edit', prompt: 'Edit task.txt by replacing hello with world.', name: 'alpha' },
+      'call-subagent-alpha',
+    )
+    expect(spawned.result.errorCode).toBeUndefined()
+    expect(spawned.value).toMatchObject({
+      accepted: true,
+      status: 'applied',
+      member: { name: 'alpha', role: 'implementer', isRoot: false },
+    })
+    expect(spawned.value.note).toMatch(/not a completion claim/i)
+    const waitedAlpha = await f.run('wait_agent', { targets: ['alpha'], timeoutMs: 1500 }, 'call-wait-alpha-initial')
+    expect(waitedAlpha.result.errorCode).toBeUndefined()
+    expect(waitedAlpha.value).toMatchObject({ timedOut: false, agents: [expect.objectContaining({ name: 'alpha', status: 'idle' })] })
+    await waitFor(() => f.rootSink.rootInputs.length === 1, 'alpha initial root ack')
+    expect(await readFile(path.join(f.workspaceDir, 'task.txt'), 'utf8')).toBe('world\n')
+    expect(f.frames.find((frame) => frame.name === 'alpha')?.tools).toEqual(
+      expect.arrayContaining(['read_file', 'edit_workspace_file', 'create_workspace_file']),
+    )
+    expect(f.approvals).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'edit_workspace_file', effect: 'write', role: 'implementer', canEdit: true }),
+      ]),
+    )
+    expect(f.rootSink.rootInputs).toHaveLength(1)
+    expect(f.rootSink.rootInputs[0]).toMatchObject({ committed: true, inputId: 'root-input-1', from: expect.stringMatching(/^~tm-m-/) })
+    expect(JSON.parse(f.rootSink.rootInputs[0].body)).toMatchObject({
+      status: 'completed',
+      answer: 'edited task.txt',
+      usage: { knownInputTokens: 30, outputTokens: 6, totalTokens: 36 },
+    })
+    let inspected = await f.service.inspect()
+    expect(inspected.state.messages.filter((message) => message.kind === 'completion' && message.from === spawned.value.member.id)).toEqual([
+      expect.objectContaining({ status: 'acknowledged', delivery: { inputId: 'root-input-1', turnId: null } }),
+    ])
+    expect(inspected.state.receipts).toEqual([
+      expect.objectContaining({ memberId: spawned.value.member.id, status: 'completed' }),
+    ])
+
+    // 2. list_agents: root plus idle child; read-only.
+    const listed = await f.run('list_agents', {}, 'call-list-1')
+    expect(listed.value).toMatchObject({
+      root: { id: SESSION, name: 'lead', role: 'coordinator', status: 'running', isRoot: true },
+      agents: expect.arrayContaining([expect.objectContaining({ name: 'alpha', role: 'implementer', status: 'idle' })]),
+    })
+    expect(listed.value.agents).toHaveLength(2)
+
+    // 3. send_message to alpha and wait for the follow-up turn completion.
+    const sentAlpha = await f.run(
+      'send_message',
+      { target: 'alpha', message: 'Follow up: confirm the task is complete.' },
+      'call-send-alpha-followup',
+    )
+    expect(sentAlpha.value).toMatchObject({
+      accepted: true,
+      status: 'applied',
+      messageId: expect.stringMatching(/^teammate-message-/),
+      target: expect.objectContaining({ name: 'alpha' }),
+    })
+    expect(sentAlpha.value.note).toMatch(/does not claim/i)
+    const waitedFollowup = await f.run('wait_agent', { targets: ['alpha'], timeoutMs: 1500 }, 'call-wait-alpha-followup')
+    expect(waitedFollowup.value).toMatchObject({ timedOut: false, agents: [expect.objectContaining({ name: 'alpha', status: 'idle' })] })
+    await waitFor(() => f.rootSink.rootInputs.length === 2, 'alpha follow-up root ack')
+    expect(f.rootSink.rootInputs).toHaveLength(2)
+    expect(JSON.parse(f.rootSink.rootInputs[1].body)).toMatchObject({ answer: 'follow-up handled' })
+    expect(f.frames.some((frame) => frame.prompt.startsWith('Follow up:') && frame.step === 1)).toBe(true)
+
+    // 4. Spawn reviewer, send the review task, observe findings and prove write tools were never offered.
+    const spawnedBeta = await f.run(
+      'subagent',
+      { role: 'reviewer', description: 'Review the fixture change', prompt: 'Wait for the review task.', name: 'beta' },
+      'call-subagent-beta',
+    )
+    expect(spawnedBeta.value).toMatchObject({ accepted: true, member: { name: 'beta', role: 'reviewer' } })
+    const waitedBetaReady = await f.run('wait_agent', { targets: ['beta'], timeoutMs: 1500 }, 'call-wait-beta-ready')
+    expect(waitedBetaReady.value).toMatchObject({ timedOut: false, agents: [expect.objectContaining({ name: 'beta', status: 'idle' })] })
+    await waitFor(() => f.rootSink.rootInputs.length === 3, 'beta ready root ack')
+    expect(f.rootSink.rootInputs).toHaveLength(3)
+    const sentBeta = await f.run(
+      'send_message',
+      { target: 'beta', message: 'Review the changed task.txt and report findings.' },
+      'call-send-beta-review',
+    )
+    expect(sentBeta.value).toMatchObject({ accepted: true, status: 'applied', target: expect.objectContaining({ name: 'beta' }) })
+    const waitedBetaReview = await f.run('wait_agent', { targets: ['beta'], timeoutMs: 1500 }, 'call-wait-beta-review')
+    expect(waitedBetaReview.value).toMatchObject({ timedOut: false, agents: [expect.objectContaining({ name: 'beta', status: 'idle' })] })
+    await waitFor(() => f.rootSink.rootInputs.length === 4, 'beta review root ack')
+    expect(f.rootSink.rootInputs).toHaveLength(4)
+    expect(JSON.parse(f.rootSink.rootInputs[3].body)).toMatchObject({
+      status: 'completed',
+      answer: 'findings: task.txt is world and approved',
+    })
+    const reviewerFrames = f.frames.filter((frame) => frame.name === 'beta')
+    expect(reviewerFrames.length).toBeGreaterThanOrEqual(3)
+    for (const frame of reviewerFrames) {
+      expect(frame.tools).not.toContain('edit_workspace_file')
+      expect(frame.tools).not.toContain('create_workspace_file')
+    }
+    expect(reviewerFrames.some((frame) => frame.prompt.includes('Review the changed') && frame.step === 1)).toBe(true)
+    expect(f.approvals.some((entry) => entry.role === 'reviewer' && entry.effect === 'write')).toBe(false)
+    expect(await readFile(path.join(f.workspaceDir, 'task.txt'), 'utf8')).toBe('world\n')
+
+    // 5. interrupt_agent through the root tool invokes real session.cancel and produces no duplicate facts.
+    const spawnedSlow = await f.run(
+      'subagent',
+      { role: 'architect', description: 'Slow child', prompt: 'Hold until interrupted.', name: 'slow' },
+      'call-subagent-slow',
+    )
+    expect(spawnedSlow.value.accepted).toBe(true)
+    await waitFor(() => f.slowStarted === 1, 'slow child model request')
+    const interrupted = await f.run('interrupt_agent', { target: 'slow' }, 'call-interrupt-slow')
+    expect(interrupted.result.errorCode).toBeUndefined()
+    expect(interrupted.value).toMatchObject({
+      accepted: true,
+      status: 'applied',
+      requestId: expect.stringMatching(/^teammate-interrupt-/),
+      target: expect.objectContaining({ name: 'slow', status: 'idle' }),
+      interrupt: expect.objectContaining({ status: 'interrupted' }),
+    })
+    expect(f.slowAborted).toBe(true)
+    expect(f.slowStarted).toBe(1)
+    expect(f.rootSink.rootInputs).toHaveLength(5)
+    inspected = await f.service.inspect()
+    const slow = inspected.state.members.find((member) => member.name === 'slow')
+    expect(inspected.state.receipts.filter((receipt) => receipt.memberId === slow.id)).toEqual([
+      expect.objectContaining({ status: 'interrupted', summary: 'Cancelled child actor turn.' }),
+    ])
+    expect(inspected.state.messages.filter((message) => message.kind === 'completion' && message.from === slow.id)).toHaveLength(1)
+    expect(inspected.dispatches.filter((entry) => entry.effectType === 'interrupt-turn')).toHaveLength(1)
+    expect(inspected.effects).toEqual([])
+    expect(inspected.unresolved).toEqual([])
+    expect(inspected.errors ?? []).toEqual([])
+
+    // 6. Restart/rehydration: rebuild from durable ledger and actor bindings without duplicate effects/dispatch.
+    const beforeRestart = await f.service.inspect()
+    const rootInputsBefore = f.rootSink.rootInputs.length
+    const rootTurnsBefore = f.rootSink.rootTurns.length
+    const generateBefore = f.generateCalls.length
+    const completionCountBefore = beforeRestart.state.messages.filter((message) => message.kind === 'completion').length
+    await f.service.close()
+    const service2 = await f.makeService()
+    onTestFinished(() => service2.close())
+    const tools2 = createTeammatesTools(service2, {
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 5))),
+      pollMs: 5,
+    })
+    const byName2 = Object.fromEntries(tools2.map((tool) => [tool.definition.name, tool]))
+    const run2 = (name, args, callId) => f.run(name, args, callId, byName2, { service: service2 })
+    expect(service2.restored.map((item) => item.sessionId).sort()).toEqual(
+      [spawned.value.member, spawnedBeta.value.member, spawnedSlow.value.member].map((member) => expect.stringMatching(/^teammates-/)).sort(),
+    )
+    const afterRestart = await service2.inspect()
+    expect(afterRestart.revision).toBe(beforeRestart.revision)
+    expect(afterRestart.dispatches).toHaveLength(beforeRestart.dispatches.length)
+    expect(afterRestart.state.receipts).toEqual(beforeRestart.state.receipts)
+    expect(afterRestart.state.messages.filter((message) => message.kind === 'completion')).toHaveLength(completionCountBefore)
+    expect(afterRestart.effects).toEqual([])
+    expect(afterRestart.unresolved).toEqual([])
+    expect(afterRestart.agents.map((agent) => [agent.name, agent.role, agent.status])).toEqual(
+      beforeRestart.agents.map((agent) => [agent.name, agent.role, agent.status]),
+    )
+    expect(afterRestart.root).toEqual(beforeRestart.root)
+    expect(f.rootSink.rootInputs).toHaveLength(rootInputsBefore)
+    expect(f.rootSink.rootTurns).toHaveLength(rootTurnsBefore)
+    expect(f.generateCalls).toHaveLength(generateBefore)
+    const listedAfterRestart = await run2('list_agents', {}, 'call-list-after-restart')
+    expect(listedAfterRestart.value).toMatchObject({
+      root: beforeRestart.root,
+      agents: expect.arrayContaining([
+        expect.objectContaining({ name: 'alpha', status: 'idle' }),
+        expect.objectContaining({ name: 'beta', status: 'idle' }),
+        expect.objectContaining({ name: 'slow', status: 'idle' }),
+      ]),
+    })
+
+    // Resumed actor still handles a new host-origin turn on the same durable child session.
+    const sentAfterRestart = await run2(
+      'send_message',
+      { target: 'alpha', message: 'Follow up after restart.' },
+      'call-send-alpha-after-restart',
+    )
+    expect(sentAfterRestart.value).toMatchObject({ accepted: true, status: 'applied' })
+    const waitedAfterRestart = await run2(
+      'wait_agent',
+      { targets: ['alpha'], timeoutMs: 1500 },
+      'call-wait-alpha-after-restart',
+    )
+    expect(waitedAfterRestart.value).toMatchObject({
+      timedOut: false,
+      agents: [expect.objectContaining({ name: 'alpha', status: 'idle' })],
+    })
+    await waitFor(() => f.rootSink.rootInputs.length === rootInputsBefore + 1, 'post-restart root ack')
+    expect(f.rootSink.rootInputs).toHaveLength(rootInputsBefore + 1)
+    expect(f.frames.some((frame) => frame.prompt === 'Follow up after restart.' && frame.name === 'alpha')).toBe(true)
+    expect(await readFile(path.join(f.workspaceDir, 'task.txt'), 'utf8')).toBe('world\n')
+    const final = await service2.inspect()
+    expect(final.revision).toBeGreaterThan(afterRestart.revision)
+    expect(final.effects).toEqual([])
+    expect(final.unresolved).toEqual([])
+    expect(final.state.receipts.at(-1)).toMatchObject({
+      memberId: spawned.value.member.id,
+      status: 'completed',
+    })
+  })
+
+  it('wait_agent returns timedOut and observes pending root mail without consuming it until the sink commits the ack', async () => {
+    const f = await setup()
+    const immediate = await f.run('wait_agent', { timeoutMs: 0 }, 'call-wait-empty')
+    expect(immediate.result.errorCode).toBeUndefined()
+    expect(immediate.value).toMatchObject({ timedOut: true, messages: [] })
+
+    const release = f.rootSink.holdNextDelivery()
+    const spawned = await f.run(
+      'subagent',
+      { role: 'implementer', description: 'Implement before ack', prompt: 'Edit task.txt by replacing hello with world.', name: 'alpha' },
+      'call-subagent-held',
+    )
+    expect(spawned.value.accepted).toBe(true)
+    await waitFor(() => f.rootSink.held?.started === true, 'held root delivery')
+    // The completion fact and pending root message are durable, while the root sink has not yet committed its ack.
+    const first = await f.service.waitAgent({ timeoutMs: 0 })
+    expect(first.timedOut).toBe(false)
+    expect(first.messages).toHaveLength(1)
+    expect(first.messages[0]).toMatchObject({ kind: 'completion', to: SESSION, status: 'pending', delivery: null })
+    expect(first.agents).toEqual([expect.objectContaining({ name: 'alpha', status: 'idle' })])
+    const second = await f.service.waitAgent({ timeoutMs: 0 })
+    expect(second.messages).toEqual(first.messages)
+    expect(second.revision).toBe(first.revision)
+    expect(f.rootSink.rootInputs).toHaveLength(0)
+
+    release()
+    await waitFor(() => f.rootSink.rootInputs.length === 1, 'committed root ack')
+    await waitFor(async () => {
+      const state = (await f.service.listAgents()).revision
+      return state >= first.revision && (await f.service.waitAgent({ timeoutMs: 0 })).messages.length === 0
+    }, 'supervisor message-acked')
+    const afterAck = await f.service.inspect()
+    const completion = afterAck.state.messages.find((message) => message.kind === 'completion')
+    expect(completion).toMatchObject({
+      status: 'acknowledged',
+      delivery: { inputId: 'root-input-1', turnId: null },
+    })
+    expect(afterAck.state.receipts).toHaveLength(1)
+    expect(afterAck.effects).toEqual([])
+    expect(afterAck.unresolved).toEqual([])
+  })
+})
