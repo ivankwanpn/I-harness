@@ -92,6 +92,21 @@ export interface TeammatesOptions {
 
 export type TeammateMemberStatus = 'accepted' | 'idle' | 'running' | 'offline' | 'dead'
 
+/** Host-attested reasons a running member is quarantined instead of treated as live. */
+export const TEAMMATE_RECOVERY_CODES = Object.freeze(['orphan-running', 'dispatch-ambiguous'] as const)
+
+export type TeammateRecoveryCode = (typeof TEAMMATE_RECOVERY_CODES)[number]
+
+/**
+ * Additive host-only quarantine marker. It never replaces `status: 'running'`
+ * or `activeTurnId`: the exact turn stays recorded so only a matching verified
+ * terminal fact can settle it. `turnId` always equals the member's active turn.
+ */
+export interface TeammateRecovery {
+  readonly code: TeammateRecoveryCode
+  readonly turnId: TurnId
+}
+
 export interface TeammateMember {
   readonly id: MemberId
   readonly name: string
@@ -108,6 +123,8 @@ export interface TeammateMember {
   readonly activeTurnId: TurnId | null
   /** Durable wake request; cleared only by turn-started or dispose. */
   readonly wakeId: TeammateWakeId | null
+  /** Null unless a host quarantined this running member; never changed by member commands. */
+  readonly recovery: TeammateRecovery | null
 }
 
 export type TeammateMessageKind = 'message' | 'initial' | 'completion'
@@ -269,6 +286,12 @@ export interface DisposeMemberCommand extends CommandBase {
   readonly memberId: MemberId
 }
 
+export interface RecoverQuarantineCommand extends CommandBase {
+  readonly type: 'recover-quarantine'
+  readonly memberId: MemberId
+  readonly code: TeammateRecoveryCode
+}
+
 export type TeammateCommand =
   | SpawnTeammateCommand
   | LaunchTeammateCommand
@@ -283,6 +306,7 @@ export type TeammateCommand =
   | InterruptCommand
   | InterruptResultCommand
   | DisposeMemberCommand
+  | RecoverQuarantineCommand
 
 export interface TeammateEvent {
   readonly version: 1
@@ -382,6 +406,9 @@ export type TeammateRejectionCode =
   | 'turn-not-active'
   | 'member-busy'
   | 'has-live-descendants'
+  | 'already-quarantined'
+  | 'member-quarantined'
+  | 'target-quarantined'
 
 export interface TeammateApplied {
   readonly kind: 'applied'
@@ -669,6 +696,22 @@ function readCommand(input: unknown): TeammateCommand | undefined {
     return Object.freeze({ type: 'dispose' as const, expectedRevision, memberId: input.memberId })
   }
 
+  if (type === 'recover-quarantine') {
+    if (
+      !record(input, ['type', 'expectedRevision', 'memberId', 'code']) ||
+      typeof input.memberId !== 'string' ||
+      typeof input.code !== 'string' ||
+      !(TEAMMATE_RECOVERY_CODES as readonly string[]).includes(input.code)
+    )
+      return undefined
+    return Object.freeze({
+      type: 'recover-quarantine' as const,
+      expectedRevision,
+      memberId: input.memberId,
+      code: input.code as TeammateRecoveryCode,
+    })
+  }
+
   return undefined
 }
 
@@ -769,7 +812,11 @@ function ancestorCheck(state: TeammateState, ancestorId: MemberId, descendantId:
 }
 
 function isLiveMember(member: TeammateMember | undefined): member is TeammateMember {
-  return member !== undefined && (member.status === 'idle' || member.status === 'running')
+  return (
+    member !== undefined &&
+    member.recovery === null &&
+    (member.status === 'idle' || member.status === 'running')
+  )
 }
 
 function pendingFor(state: { readonly messages: readonly TeammateMessage[] }, memberId: MemberId): TeammateMessage[] {
@@ -819,6 +866,7 @@ export function createTeammates(options: TeammatesOptions): TeammateState {
     status: 'idle',
     activeTurnId: null,
     wakeId: null,
+    recovery: null,
   })
   return snapshot({
     version: 1,
@@ -912,7 +960,7 @@ export function waitMessages(state: TeammateState, actorInput: TeammateActor): r
   const actor = readActor(actorInput)
   if (!actor || actor.kind !== 'member') return Object.freeze([])
   const member = state.members.find((item) => item.id === actor.id)
-  if (!member || member.status === 'dead') return Object.freeze([])
+  if (!member || member.status === 'dead' || member.recovery !== null) return Object.freeze([])
   return pendingMessages(state, actor.id)
 }
 
@@ -926,7 +974,12 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
   const effects: TeammateEffect[] = []
 
   for (const member of state.members) {
-    if (member.status !== 'accepted' || member.spawnOperationId === null) continue
+    if (
+      member.status !== 'accepted' ||
+      member.spawnOperationId === null ||
+      member.recovery !== null
+    )
+      continue
     effects.push(
       Object.freeze({
         type: 'launch-member' as const,
@@ -944,7 +997,13 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
   for (const message of state.messages) {
     if (message.status !== 'pending') continue
     const target = state.members.find((member) => member.id === message.to)
-    if (!target || target.sessionId === null || target.status === 'dead' || target.status === 'accepted')
+    if (
+      !target ||
+      target.sessionId === null ||
+      target.status === 'dead' ||
+      target.status === 'accepted' ||
+      target.recovery !== null
+    )
       continue
     effects.push(
       Object.freeze({
@@ -965,6 +1024,7 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
     if (
       member.wakeId === null ||
       member.sessionId === null ||
+      member.recovery !== null ||
       (member.status !== 'idle' && member.status !== 'offline')
     )
       continue
@@ -984,7 +1044,7 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
   for (const interrupt of state.interrupts) {
     if (interrupt.status !== 'pending') continue
     const target = state.members.find((member) => member.id === interrupt.targetId)
-    if (!target || target.sessionId === null) continue
+    if (!target || target.sessionId === null || target.recovery !== null) continue
     effects.push(
       Object.freeze({
         type: 'interrupt-turn' as const,
@@ -1044,6 +1104,7 @@ function appendTerminal(
     status: 'idle' as const,
     activeTurnId: null,
     wakeId: childWake,
+    recovery: null,
   })
 
   if (member.parentId !== null) {
@@ -1144,6 +1205,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if (actor.kind !== 'member') return rejected('unauthorized', 'Only a member actor can spawn')
     if (actor.id !== state.rootId) return rejected('root-required', 'Only the root lead may spawn teammates')
     const root = state.members.find((member) => member.id === state.rootId)
+    if (root && root.recovery !== null)
+      return rejected('member-quarantined', 'A quarantined root cannot spawn while recovery is pending')
     if (!isLiveMember(root)) return rejected('member-not-live', 'The root lead is not live')
     if (!isOpaqueId(command.operationId)) return rejected('invalid-operation', 'Invalid spawn operation id')
     if (!validChildName(command.name, state.limits.maxNameChars))
@@ -1187,6 +1250,7 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       status: 'accepted' as const,
       activeTurnId: null,
       wakeId: null,
+      recovery: null,
     })
     const members = Object.freeze([...state.members, member])
     let messages = state.messages
@@ -1239,6 +1303,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
   if (command.type === 'send') {
     if (actor.kind !== 'member') return rejected('unauthorized', 'Only a member actor can send')
     const sender = state.members.find((member) => member.id === actor.id)
+    if (sender && sender.recovery !== null)
+      return rejected('member-quarantined', 'A quarantined sender cannot issue commands')
     if (!isLiveMember(sender)) return rejected('member-not-live', 'Sender must be a live idle or running member')
     if (!isClientMessageId(command.messageId))
       return rejected('invalid-message', 'Message id must be opaque and outside the generated-id namespace')
@@ -1250,6 +1316,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if (!lookup.ok) return rejected(lookup.code, 'Target does not resolve to a non-dead member')
     const target = lookup.member
     if (target.id === actor.id) return rejected('self-message', 'Members cannot message themselves')
+    if (target.recovery !== null)
+      return rejected('target-quarantined', 'Target is quarantined and cannot receive new messages')
     if (target.status === 'accepted')
       return rejected('target-not-ready', 'Target has not been launched yet')
     if (target.sessionId === null) return rejected('target-not-ready', 'Target has no session')
@@ -1314,6 +1382,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     const member = state.members.find((item) => item.id === command.memberId)
     if (!member) return rejected('member-not-found', 'Member does not exist')
     if (member.status === 'dead') return rejected('member-not-live', 'Member is dead')
+    if (member.recovery !== null)
+      return rejected('member-quarantined', 'A quarantined member cannot start or resume a turn')
     if (member.status === 'accepted') return rejected('member-not-ready', 'Member is not launched')
     if (member.status === 'running') return rejected('turn-already-active', 'Member already has an active turn')
     if (
@@ -1365,6 +1435,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     const member = state.members.find((item) => item.id === command.memberId)
     if (!member) return rejected('member-not-found', 'Member does not exist')
     if (member.status === 'dead') return rejected('member-not-live', 'Member is dead')
+    if (member.recovery !== null)
+      return rejected('member-quarantined', 'Quarantine can only be cleared by a matching terminal settlement')
     if (member.status !== 'idle')
       return rejected('invalid-transition', 'Only an idle, non-running member can become offline')
     const updated = freezeMember({ ...member, status: 'offline' as const })
@@ -1375,6 +1447,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
   if (command.type === 'interrupt') {
     if (actor.kind !== 'member') return rejected('unauthorized', 'Only a member actor can request an interrupt')
     const requester = state.members.find((member) => member.id === actor.id)
+    if (requester && requester.recovery !== null)
+      return rejected('member-quarantined', 'A quarantined member cannot issue commands')
     if (!isLiveMember(requester)) return rejected('member-not-live', 'Requester must be a live idle or running member')
     if (!isOpaqueId(command.requestId)) return rejected('invalid-request', 'Invalid interrupt request id')
     const lookup = lookupTarget(state, command.target)
@@ -1382,6 +1456,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     const target = lookup.member
     if (!ancestorCheck(state, actor.id, target.id))
       return rejected('not-ancestor', 'Only a strict ancestor may interrupt a member')
+    if (target.recovery !== null)
+      return rejected('target-quarantined', 'Target is quarantined and cannot receive new interrupt requests')
     if (target.status !== 'running' || target.activeTurnId === null)
       return rejected('target-not-running', 'Target has no running turn')
     if (state.interrupts.some((interrupt) => interrupt.requestId === command.requestId))
@@ -1418,6 +1494,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if (!target || target.status !== 'running' || target.activeTurnId !== interrupt.turnId)
       return rejected('turn-not-active', 'Interrupt target turn is not active')
     if (command.outcome === 'not-interrupted') {
+      if (target.recovery !== null)
+        return rejected('member-quarantined', 'A quarantined target cannot resume; record the matching terminal receipt')
       if (command.summary !== undefined)
         return rejected('invalid-summary', 'A not-interrupted result cannot carry a terminal summary')
       const interrupts = Object.freeze(
@@ -1446,6 +1524,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     const member = state.members.find((item) => item.id === command.memberId)
     if (!member) return rejected('member-not-found', 'Member does not exist')
     if (member.status === 'dead') return rejected('member-not-live', 'Member is already dead')
+    if (member.recovery !== null)
+      return rejected('member-quarantined', 'Resolve quarantine through a matching terminal settlement before disposing')
     if (member.activeTurnId !== null || member.status === 'running')
       return rejected('member-busy', 'Interrupt and record the terminal turn receipt before disposing')
     if (state.members.some((item) => item.status !== 'dead' && ancestorCheck(state, member.id, item.id)))
@@ -1472,6 +1552,24 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       ),
     )
     return finish(state, actor, command, { members, messages, interrupts })
+  }
+
+  if (command.type === 'recover-quarantine') {
+    if (actor.kind !== 'host') return rejected('unauthorized', 'Only host facts can quarantine a running member')
+    if (!isOpaqueId(command.memberId)) return rejected('invalid-member', 'Invalid member id')
+    const member = state.members.find((item) => item.id === command.memberId)
+    if (!member) return rejected('member-not-found', 'Member does not exist')
+    if (member.status === 'dead') return rejected('member-not-live', 'Member is dead')
+    if (member.recovery !== null)
+      return rejected('already-quarantined', 'Member already has a quarantine marker')
+    if (member.status !== 'running' || member.activeTurnId === null)
+      return rejected('invalid-transition', 'Only a running member with an active turn can be quarantined')
+    const updated = freezeMember({
+      ...member,
+      recovery: Object.freeze({ code: command.code, turnId: member.activeTurnId }),
+    })
+    const members = Object.freeze(state.members.map((item) => (item.id === member.id ? updated : item)))
+    return finish(state, actor, command, { members, messages: state.messages })
   }
 
   return rejected('invalid-command', 'Unsupported command')
