@@ -279,3 +279,28 @@ const receipt = await runConfinedSnapshotCheck(
 Adapter 只呼叫既有的 `@ih-neo/test-artifacts` `exportTestSource` 與 `@ih-neo/proposal-verifier` `runNodeScript`（recipe `node:script-v1`），沒有新 bubblewrap／supervisor 實作。`source.revision` 必須等於 `revision`；完成匯出後把 tar 的 `file`／`sha256`／`bytes` 交給 verifier 重新核對。回傳收據保留 verifier 的全部觀察欄位（`runId`、`recipe`、`launched`、`exitCode`、`transportExit`、`stopRequested`、`treeDrained`、`streams`、`verdict`、`terminalReason`、`diagnostic`、`runtimeProfile` 等），另加 `kind: 'confined-snapshot-check-receipt'` 與 `confinement: { snapshotSource: 'committed-snapshot-tar', workspace: 'read-only', hostWorkspaceMounted: false, tmp: 'private-writable', network: 'isolated', stdin: 'closed' }`。`passed` 只代表腳本自然退出碼 0；逾時為 `incomplete`（實測 `treeDrained:true`、`exitCode:-9`），取消為 `stopped`（`stopRequested:true`、`treeDrained:true`）。啟動前取消回傳 `verdict:'stopped'`、`terminalReason:'stopped-before-start'`、`launched:false`、`treeDrained:false`；啟動前失敗（例如 `VERIFY_RUNTIME_CHANGED`、快照 revision 不符）回傳 `verdict:'unconfirmed'`、`terminalReason:'not-launched'`、`launched:false`，不會假裝成功或已啟動。
 
 這只是公開程式介面 adapter；**沒有**接入 mutable workspace、既有 unconfined `run_workspace_check` preview、tools、renderer UI 或 production 流程。真實 guest 測試位於 `test/confined-snapshot-check.test.mjs`，以 `IH_NEO_TRUSTED_LINUX_NODE` 啟用（Windows 另以 `IH_NEO_TRUSTED_LINUX_DISTRO` 明示 WSL2 發行版）；未設定時該組測試明確 skip。測試 fixtures 與 tar 只在 repo 內被忽略的 `.tmp` 建立，假 host secret 僅為隨機測試標記，不是真實憑證。
+
+## 操作者核准的 confined snapshot check：actor host 工具接線
+
+`@ih-neo/local-session` 另公開明確分開的模型工具 `CONFINED_SNAPSHOT_CHECK_TOOL_NAME = 'run_confined_snapshot_check'`、`createConfinedSnapshotCheckRuntime()`、`createConfinedSnapshotCheckRuntimeFromEnv()`、`loadConfinedSnapshotCheckOperatorConfig()` 與 `createConfinedTeammateActorHost()`。這條路徑只執行操作者啟動時釘選的 committed Git revision 快照，與 unconfined `run_workspace_check` 的工具名、runtime、catalog、角色清單及核准回呼完全分開，沒有 fallback。
+
+操作者只透過啟動環境變數 `IH_NEO_CONFINED_SNAPSHOT_CHECK_CONFIG` 指向主機絕對路徑 JSON 檔（不是模型參數）。檔案 schema（未知欄位一律拒絕）：
+
+```json
+{
+  "version": 1,
+  "runtime": {
+    "node": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\operator\\.cache\\node24\\bin\\node",
+    "sha256": "<pinned lowercase sha256 of that exact Linux Node binary>",
+    "distribution": "Ubuntu-24.04"
+  },
+  "source": { "kind": "git-committed-revision", "revision": "<fixed 40- or 64-hex committed Git revision>" },
+  "checks": [{ "id": "snapshot-fixture", "title": "Snapshot fixture", "entry": "checks/fixture.mjs", "sourceKind": "git-committed-revision", "description": "optional", "timeoutMs": 5000 }],
+  "archiveDirectory": "D:\\operator-scratch\\confined-archives",
+  "roles": ["test_engineer"]
+}
+```
+
+`createConfinedSnapshotCheckRuntime()` 在啟動時以 `@ih-neo/git-workspace` 的 `newProposalBinding`、`openGitProposal`、`contentSource(revision)` 真正捕獲不可變 `TestSource`（不是讀取 mutable workspace 檔案）；之後每次工具呼叫再由 adapter `exportTestSource` 輸出決定性 tar 並把 digest 交給 `runNodeScript` 重驗。工具 schema 只有 `{ "checkId": "<catalog enum>" }` 且 `additionalProperties: false`；模型不能提供 argv、env、cwd、path、runtime、timeout。actor host 只在 `confinedSnapshotChecks.roles` 包含該角色且有效能力含 `testExecute` 時注入工具，呼叫前要求新鮮核准（`confinedSnapshotChecks.approve` 或 host `approveTool`，預設拒絕），並把固定 entry/revision/runtime/confinement 而非命令交給核准者。
+
+`createConfinedTeammateActorHost(options)` 是操作者到 host 的接線：讀取上述環境檔，通過驗證才把 runtime 注入 `createTeammateActorHost`；核准回呼由 `options.confinedSnapshotApproval` 提供，catalog 角色由檔案 `roles` 決定。沒有設定環境檔時回傳沒有此工具的普通 actor host；有設定但檔案壞掉或欄位不合法時啟動失敗（fail closed）。runtime 檔案缺失、平台不符或 SHA-256 不符時工具回傳 `verdict:'unconfirmed'`、`launched:false`、`terminalReason:'not-launched'` 的收據，不會執行或退回 unconfined。未設定 WSL 時真實 guest 測試 skip；`test/teammates-confined-snapshot-checks.test.mjs` 用假 model adapter 擷取真實請求 frame，並在真實 WSL2 Ubuntu24.04 + 官方 Linux Node 24.22.3 下證明核准後工具回傳 `passed` 收據、mutable workspace 漂移未進入快照。此 slice **只有** local-session 程式介面與 actor host 接線；Desktop/CLI 尚未載入操作者檔或建立 runtime，renderer/核准卡/設定頁未變更，因此不宣稱桌面 production 已啟用。

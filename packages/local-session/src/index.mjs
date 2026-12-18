@@ -94,6 +94,7 @@ export {
   TEAMMATE_ACTOR_CAPABILITIES,
   TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   createTeammateActorHost,
+  createConfinedTeammateActorHost,
   normalizeTeammateMaxOutputTokens,
   normalizeTeammateMaxToolCalls,
 } from './teammates-actor-host.mjs'
@@ -270,6 +271,15 @@ export {
   CONFINED_SNAPSHOT_CHECK_POLICY,
   runConfinedSnapshotCheck,
 } from './confined-snapshot-check.mjs'
+export {
+  CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
+  CONFINED_SNAPSHOT_CHECK_CONFIG_ENV,
+  CONFINED_SNAPSHOT_CHECK_WARNING,
+  normalizeConfinedSnapshotCheckConfig,
+  loadConfinedSnapshotCheckOperatorConfig,
+  createConfinedSnapshotCheckRuntime,
+  createConfinedSnapshotCheckRuntimeFromEnv,
+} from './confined-snapshot-check-host.mjs'
 export { readForkHistory } from './fork-history.mjs'
 export {
   PTC_RUN_RESULT_TYPE,

@@ -8,6 +8,11 @@ import {
   WORKSPACE_CHECK_UNCONFINED_WARNING,
   validateCheckCatalog,
 } from '@ih-neo/workspace-checks'
+import {
+  CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
+  CONFINED_SNAPSHOT_CHECK_WARNING,
+  createConfinedSnapshotCheckRuntimeFromEnv,
+} from './confined-snapshot-check-host.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
@@ -109,6 +114,83 @@ function normalizeWorkspaceChecks(value, workspace) {
   const uniqueRoles = Object.freeze([...new Set(roles)])
   const enabled = catalog.length > 0 && uniqueRoles.length > 0
   return Object.freeze({ runner, catalog, roles: uniqueRoles, approve, enabled })
+}
+
+/**
+ * Normalize the separate, operator-approved confined snapshot check pilot. It has its own runtime,
+ * catalog and role list and never shares runner, approval or fallback with unconfined workspaceChecks.
+ */
+function normalizeConfinedSnapshotChecks(value) {
+  if (value === undefined || value === null) return undefined
+  if (!isRecord(value)) throw new TypeError('teammate actor host confinedSnapshotChecks must be an object.')
+  const allowed = new Set(['runner', 'roles', 'approve'])
+  for (const key of Object.keys(value))
+    if (!allowed.has(key)) throw new TypeError(`confinedSnapshotChecks contains unsupported field "${key}".`)
+  const { runner, roles: rawRoles, approve } = value
+  if (
+    !isRecord(runner) ||
+    runner.kind !== 'confined-snapshot-check-runtime' ||
+    runner.enabled !== true ||
+    typeof runner.catalog !== 'function' ||
+    typeof runner.run !== 'function' ||
+    typeof runner.approvalRequestFor !== 'function' ||
+    !isNonEmpty(runner.workspace)
+  )
+    throw new TypeError('confinedSnapshotChecks.runner must be a runtime created by createConfinedSnapshotCheckRuntime.')
+  const catalog = runner.catalog()
+  if (!Array.isArray(catalog) || catalog.some((check) => !isRecord(check) || !isNonEmpty(check.id) || !isNonEmpty(check.title) || !isNonEmpty(check.entry)))
+    throw new TypeError('confinedSnapshotChecks runner catalog is invalid.')
+  const roles = rawRoles ?? []
+  if (!Array.isArray(roles) || roles.some((role) => !isNonEmpty(role)))
+    throw new TypeError('confinedSnapshotChecks.roles must be an array of role names.')
+  if (approve !== undefined && typeof approve !== 'function')
+    throw new TypeError('confinedSnapshotChecks.approve must be a function when supplied.')
+  const uniqueRoles = Object.freeze([...new Set(roles)])
+  return Object.freeze({ runner, catalog: Object.freeze([...catalog]), roles: uniqueRoles, approve, enabled: catalog.length > 0 && uniqueRoles.length > 0 })
+}
+
+function createConfinedSnapshotCheckTool(runner, checks, sessionId) {
+  const ids = checks.map((check) => check.id)
+  const listed = checks.map((check) => `${check.id}: ${check.title}${check.description ? ` — ${check.description}` : ''}`).join(' | ')
+  return {
+    effect: 'execute',
+    requiresLiveAdmission: true,
+    confirmEachCall: true,
+    definition: {
+      name: CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
+      description:
+        'Run ONE operator-approved confined snapshot check by checkId. The host runs a fixed entry from its pinned committed snapshot tar in a read-only, network-isolated guest and returns a structured receipt. Every invocation requires fresh human approval. ' +
+        `${CONFINED_SNAPSHOT_CHECK_WARNING} Available checks: ${listed}`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          checkId: {
+            type: 'string',
+            enum: ids,
+            description: 'Exact catalog id of the only confined snapshot check to run. No command, arguments, cwd, env, path, runtime or timeout may be supplied.',
+          },
+        },
+        required: ['checkId'],
+        additionalProperties: false,
+      },
+    },
+    async execute(args, ctx) {
+      if (!isRecord(ctx) || ctx.sessionId !== sessionId)
+        return { errorCode: 'CONFINED_SNAPSHOT_CHECK_SESSION_MISMATCH', content: 'This confined snapshot check tool can only be used by its bound child session.' }
+      if (ctx.signal?.aborted) return { errorCode: 'CONFINED_SNAPSHOT_CHECK_ABORTED', content: 'The confined snapshot check call was cancelled.' }
+      const checkId = checkIdFromModelArgs(args)
+      if (checkId === null || !ids.includes(checkId))
+        return {
+          errorCode: 'INVALID_CONFINED_SNAPSHOT_CHECK_ARGUMENT',
+          content: 'run_confined_snapshot_check accepts exactly {"checkId":"<listed catalog id>"} and no command, arguments, env, cwd, path, runtime, timeout or shell fields.',
+        }
+      try {
+        return { content: JSON.stringify(await runner.run(checkId, { signal: ctx.signal })) }
+      } catch (error) {
+        return { errorCode: 'CONFINED_SNAPSHOT_CHECK_RUN_FAILED', content: 'The confined snapshot check runner failed without falling back to an unconfined command.' }
+      }
+    },
+  }
 }
 
 /** Model-facing adapter. It accepts exactly one catalog id and can never choose argv, cwd, env or timeout. */
@@ -233,6 +315,7 @@ export function createTeammateActorHost(options) {
     approveTool,
     taskBoard,
     workspaceChecks,
+    confinedSnapshotChecks,
     stateRoot,
   } = options
   if (
@@ -256,6 +339,7 @@ export function createTeammateActorHost(options) {
   )
     throw new TypeError('teammate actor host taskBoard must be a shared task-board service.')
   const checkPilot = normalizeWorkspaceChecks(workspaceChecks, workspace)
+  const confinedPilot = normalizeConfinedSnapshotChecks(confinedSnapshotChecks)
   const bindingsRoot = actorRoot ?? path.join(workspace.root, '.teammate-actors')
   if (!isNonEmpty(bindingsRoot)) throw new TypeError('teammate actor host requires a bindings root.')
   if (!Array.isArray(config.rootAuthorizedCapabilities) || !Array.isArray(config.availableCapabilities)) {
@@ -271,6 +355,23 @@ export function createTeammateActorHost(options) {
 
   async function defaultApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
+    if (call.name === CONFINED_SNAPSHOT_CHECK_TOOL_NAME) {
+      if (
+        effect !== 'execute' ||
+        !confinedPilot?.enabled ||
+        !confinedPilot.approve ||
+        !info?.capabilities?.includes('testExecute') ||
+        !confinedPilot.roles.includes(info?.role) ||
+        !info?.confinedSnapshotCheck
+      )
+        return 'deny'
+      try {
+        const decision = await confinedPilot.approve(info.confinedSnapshotCheck, { signal: context.signal })
+        return workspaceCheckApproved(decision) ? 'allow' : 'deny'
+      } catch {
+        return 'deny'
+      }
+    }
     if (call.name === WORKSPACE_CHECK_TOOL_NAME) {
       // No implicit allow, no remembered grant and no full-access shortcut. Only the host's
       // explicitly injected fresh approval callback can confirm this unconfined execution.
@@ -371,9 +472,9 @@ export function createTeammateActorHost(options) {
   }
 
   function roleCapabilities(role) {
-    // testExecute is advertised only when this host has an explicit, nonempty check pilot and
-    // only as a capability this actor host can actually enforce through the catalog tool.
-    const enforceableCapabilities = checkPilot?.enabled
+    // testExecute is advertised only when this host has an explicit, nonempty check pilot
+    // (unconfined or confined) and only as a capability the host can enforce through a catalog tool.
+    const enforceableCapabilities = checkPilot?.enabled || confinedPilot?.enabled
       ? [...TEAMMATE_ACTOR_CAPABILITIES, 'testExecute']
       : TEAMMATE_ACTOR_CAPABILITIES
     const available = Array.isArray(config.availableCapabilities)
@@ -524,12 +625,17 @@ export function createTeammateActorHost(options) {
         checkPilot?.enabled === true &&
         capabilities.includes('testExecute') &&
         checkPilot.roles.includes(effect.role)
+      const confinedSnapshotCheckAllowed =
+        confinedPilot?.enabled === true &&
+        capabilities.includes('testExecute') &&
+        confinedPilot.roles.includes(effect.role)
       const allowedToolNames = new Set([
         ...(capabilities.includes('read') ? READ_TOOLS : []),
         ...(capabilities.includes('search') ? SEARCH_TOOLS : []),
         ...(capabilities.includes('edit') ? WRITE_TOOLS : []),
         ...TEAM_BOARD_TOOL_NAMES,
         ...(workspaceCheckAllowed ? [WORKSPACE_CHECK_TOOL_NAME] : []),
+        ...(confinedSnapshotCheckAllowed ? [CONFINED_SNAPSHOT_CHECK_TOOL_NAME] : []),
       ])
       const workspaceTools = workspace.workspaceChatTools()
       const roleTools = workspaceTools.filter((tool) => allowedToolNames.has(tool.definition.name))
@@ -543,6 +649,9 @@ export function createTeammateActorHost(options) {
       const workspaceCheckTools = workspaceCheckAllowed
         ? [createWorkspaceCheckTool(checkPilot.runner, checkPilot.catalog, childSessionId)]
         : []
+      const confinedSnapshotCheckTools = confinedSnapshotCheckAllowed
+        ? [createConfinedSnapshotCheckTool(confinedPilot.runner, confinedPilot.catalog, childSessionId)]
+        : []
       const info = { memberId: effect.memberId, role: effect.role, capabilities, canEdit }
       const approve = approveTool ?? defaultApprove
       queueController = new AbortController()
@@ -552,12 +661,23 @@ export function createTeammateActorHost(options) {
         maxToolCalls: toolCallLimit,
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
         toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
-        operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools],
+        operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools, ...confinedSnapshotCheckTools],
         requestApproval: (call, context, toolEffect, ...rest) => {
           // Keep the exact existing callback shape for every other tool. For the check pilot,
           // enrich fresh approval info with the operator-authored command so a host callback can
           // knowingly confirm every invocation. Malformed or unauthorized calls are denied
           // before any approval UI is asked.
+          if (call.name === CONFINED_SNAPSHOT_CHECK_TOOL_NAME) {
+            const checkId = checkIdFromCall(call)
+            const request =
+              toolEffect === 'execute' &&
+              confinedSnapshotCheckAllowed &&
+              checkId !== null
+                ? confinedPilot.runner.approvalRequestFor(checkId)
+                : null
+            if (!request) return Promise.resolve('deny')
+            return approve(call, context, toolEffect, { ...info, confinedSnapshotCheck: request }, ...rest)
+          }
           if (call.name === WORKSPACE_CHECK_TOOL_NAME) {
             const checkId = checkIdFromCall(call)
             const request =
@@ -822,5 +942,29 @@ export function createTeammateActorHost(options) {
     maxOutputTokens: outputTokenLimit,
     shutdown,
     close,
+  })
+}
+
+/**
+ * Operator-to-model host wrapper. Without an explicitly injected runtime or the operator-only
+ * environment config file, it returns the ordinary actor host with no confined tool at all.
+ */
+export async function createConfinedTeammateActorHost(options) {
+  if (!isRecord(options)) throw new TypeError('createConfinedTeammateActorHost requires an options object.')
+  const supplied = options.confinedSnapshotChecks
+  if (supplied !== undefined && supplied !== null) {
+    if (!isRecord(supplied) || !isRecord(supplied.runner)) throw new TypeError('confinedSnapshotChecks must carry a runtime and roles.')
+    return createTeammateActorHost(options)
+  }
+  const loaded = await createConfinedSnapshotCheckRuntimeFromEnv({
+    workspace: options.workspace?.workspace,
+    env: options.confinedSnapshotEnvironment ?? process.env,
+  })
+  if (loaded === undefined) return createTeammateActorHost(options)
+  const approve = options.confinedSnapshotApproval
+  if (approve !== undefined && typeof approve !== 'function') throw new TypeError('confinedSnapshotApproval must be a function.')
+  return createTeammateActorHost({
+    ...options,
+    confinedSnapshotChecks: { runner: loaded.runtime, roles: loaded.roles, ...(approve !== undefined && { approve }) },
   })
 }
