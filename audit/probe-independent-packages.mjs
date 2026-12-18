@@ -1732,9 +1732,93 @@ export const publicTypeExamples = new Map([
     void [enabled, mode, actions, unavailableCode, failedCode, publisher, nativeFactory, packageId, capabilities, closing, invalidPresenter]
   `,
   ],
+  [
+    'ptc-protocol',
+    `
+    const descriptor: api.PtcToolDescriptor = api.parseToolDescriptor({
+      name: 'read_file',
+      description: 'Read a text file.',
+      effect: 'read',
+      concurrencySafe: true,
+      inputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string', minLength: 1 } },
+        required: ['path'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { content: { type: 'string' } },
+        required: ['content'],
+      },
+    })
+    const sdk: api.PtcGeneratedSdk = api.generateGuestSdk([descriptor])
+    const limits: api.PtcLimits = api.mergeLimits({ maxCalls: 4, maxOutputBytes: 8192 })
+    const broker: api.PtcRunBroker = api.createRunBroker({
+      runId: 'run-1',
+      tools: [descriptor],
+      limits,
+      authorize: (request) => (request.args.path === 'deny.txt' ? 'deny' : 'allow'),
+      execute: async (request): Promise<api.PtcJsonValue> => ({ content: 'read:' + String(request.args.path) }),
+    })
+    const receipt: api.PtcGuestFrameReceipt = broker.receiveGuestFrame({
+      protocol: 1, type: 'call', callId: 'c1', tool: 'read_file', args: { path: 'notes.txt' },
+    })
+    if (receipt.kind === 'call-accepted') {
+      const frame: api.PtcCallResultFrame | null = await receipt.response
+      if (frame !== null && frame.status === 'success') {
+        const content: api.PtcJsonValue | undefined = (frame.value as api.PtcJsonObject).content
+        void content
+      }
+    }
+    const completion = broker.receiveGuestFrame({ protocol: 1, type: 'complete', value: { ok: true } })
+    const result: Promise<api.PtcRunResult> = completion.kind === 'complete' ? completion.result : broker.result()
+    const replay: api.PtcReplayProjection = api.projectReplay(await result)
+    const encoded: string = api.encodeFrame({ protocol: 1, type: 'ready' })
+    // @ts-expect-error Protocol version is the literal 1.
+    const invalid: api.PtcGuestToHostFrame = { protocol: 2, type: 'ready' }
+    void [sdk.javascript, sdk.typescript, replay, encoded, limits, invalid]
+  `,
+  ],
+  [
+    'ptc-quickjs',
+    `
+    const add: api.QuickJsPtcToolHandler = async ({ args }) => ({ sum: Number(args.a) + Number(args.b) })
+    const runtime: api.QuickJsPtcRuntime = api.createQuickJsPtcRuntime({
+      tools: [{
+        name: 'add',
+        description: 'Add two integers.',
+        effect: 'read',
+        concurrencySafe: true,
+        inputSchema: {
+          type: 'object',
+          properties: { a: { type: 'integer' }, b: { type: 'integer' } },
+          required: ['a', 'b'],
+        },
+        outputSchema: {
+          type: 'object',
+          properties: { sum: { type: 'integer' } },
+          required: ['sum'],
+        },
+      }],
+      handlers: { add },
+      authorize: (request) => (request.tool === 'add' ? 'allow' : 'deny'),
+      limits: { maxCalls: 4 },
+      execution: { timeoutMs: 1000, memoryLimitBytes: 1024 * 1024 },
+    })
+    const defaults: api.QuickJsExecutionLimits = api.DEFAULT_QUICKJS_EXECUTION_LIMITS
+    const result = await runtime.run({ code: 'return await tools.add({ a: 20, b: 22 });' })
+    const status = result.status
+    const closed: boolean = runtime.closed
+    const closing: Promise<void> = runtime.dispose()
+    // @ts-expect-error Guest code must be a string.
+    runtime.run({ code: 42 })
+    void [defaults.timeoutMs, status, closed, closing]
+  `,
+  ],
 ])
 
-export async function checkPackages(output) {
+/** Optional `only` limits consumer installation/typecheck/tests to selected package folder ids; needed tarballs are still built through the normal pack path. */
+export async function checkPackages(output, { only } = {}) {
   await fs.mkdir(output, { recursive: true })
   const stage = await fs.mkdtemp(path.join(output, 'neo-packages-')),
     artifacts = path.join(stage, 'packages'),
@@ -1759,18 +1843,48 @@ export async function checkPackages(output) {
     local.set(pkg.name, {
       folder,
       pkg,
+      name: pkg.name,
       id: dir.name,
       children: new Map(),
       tar: 'file:' + path.join(artifacts, filename(pkg)).split(path.sep).join('/'),
     })
   }
+  const requestedIds = only === undefined ? null : new Set(only)
+  if (requestedIds !== null) {
+    for (const id of requestedIds) {
+      if (![...local.values()].some((entry) => entry.id === id)) throw Error('Unknown package id for --only: ' + id)
+    }
+  }
+  const consumerRoots =
+    requestedIds === null ? [...local.values()] : [...local.values()].filter((entry) => requestedIds.has(entry.id))
+  let packFilters = ['./packages/*']
+  if (requestedIds !== null) {
+    const selected = new Set()
+    const include = (entry) => {
+      if (selected.has(entry.pkg.name)) return
+      selected.add(entry.pkg.name)
+      for (const dependency of Object.keys(entry.pkg.dependencies ?? {})) {
+        const child = local.get(dependency)
+        if (child !== undefined) include(child)
+      }
+    }
+    for (const entry of consumerRoots) include(entry)
+    packFilters = [...selected]
+  }
   await run(
     'pnpm',
-    ['--filter', './packages/*', '--workspace-concurrency=3', '-r', 'pack', '--pack-destination', artifacts],
+    [
+      ...packFilters.flatMap((filter) => ['--filter', filter]),
+      '--workspace-concurrency=3',
+      '-r',
+      'pack',
+      '--pack-destination',
+      artifacts,
+    ],
     repo,
     env,
   )
-  const pending = [...local.values()]
+  const pending = [...consumerRoots]
   const installed = new Map()
   const packed = new Set()
   for (const parent of pending) {
@@ -1795,6 +1909,16 @@ export async function checkPackages(output) {
               filter: (file) =>
                 !path.relative(resolved.folder, file).split(path.sep).includes('node_modules'),
             })
+            // Installed external packages already ship their build output. npm pack
+            // otherwise runs their prepare/prepack hooks (quickjs-emscripten's
+            // variants invoke yarn/make), which are irrelevant to offline install
+            // verification and unavailable in this environment.
+            const materializedManifest = path.join(materialized, 'package.json')
+            const externalPackage = JSON.parse(await fs.readFile(materializedManifest, 'utf8'))
+            if (externalPackage.scripts) {
+              for (const lifecycle of ['prepack', 'prepare', 'postpack']) delete externalPackage.scripts[lifecycle]
+              await fs.writeFile(materializedManifest, JSON.stringify(externalPackage, null, 2) + '\n')
+            }
             await run(
               'npm',
               ['pack', materialized, '--ignore-scripts', '--pack-destination', upstream],
@@ -1820,7 +1944,7 @@ export async function checkPackages(output) {
       parent.children.set(name, child)
     }
   }
-  for (const [name, { pkg, id }] of local) {
+  for (const { name, pkg, id } of consumerRoots) {
     const cwd = path.join(stage, 'consumer-' + id),
       tar = path.join(artifacts, filename(pkg))
     await fs.mkdir(cwd)
@@ -1860,7 +1984,8 @@ export async function checkPackages(output) {
     assert(/\.(?:mjs|js)$/.test(publicEntry.default), name + ' must export executable JavaScript')
     await fs.access(path.join(cwd, 'node_modules', name, publicEntry.types))
     await fs.copyFile(new URL('./standalone-consumer.mjs', import.meta.url), path.join(cwd, 'use.mjs'))
-    const observed = JSON.parse(await run(process.execPath, ['--no-strip-types', 'use.mjs', id], cwd, env))
+    const noStripTypes = process.allowedNodeEnvironmentFlags.has('--no-strip-types') ? ['--no-strip-types'] : []
+    const observed = JSON.parse(await run(process.execPath, [...noStripTypes, 'use.mjs', id], cwd, env))
     assert.equal(observed.package, id)
     assert.equal(observed.passed, true)
     const installed = await fs.realpath(path.join(cwd, observed.entry))
@@ -1921,9 +2046,24 @@ export async function checkPackages(output) {
   await fs.writeFile(path.join(stage, 'receipt.json'), JSON.stringify(evidence, null, 2) + '\n')
   return evidence
 }
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url)
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const args = process.argv.slice(2)
+  let only
+  const onlyIndex = args.indexOf('--only')
+  if (onlyIndex !== -1) {
+    if (onlyIndex + 1 >= args.length || (args.length !== 2 && args.length !== 3)) {
+      throw Error('Usage: node audit/probe-independent-packages.mjs [output-directory] [--only folder-id[,folder-id...]]')
+    }
+    only = args[onlyIndex + 1].split(',').filter(Boolean)
+    if (only.length === 0) throw Error('--only requires at least one package folder id')
+    args.splice(onlyIndex, 2)
+  }
   console.log(
     JSON.stringify(
-      await checkPackages(path.resolve(process.argv[2] ?? process.env.IH_NEO_TEST_ROOT ?? os.tmpdir())),
+      await checkPackages(
+        path.resolve(args[0] ?? process.env.IH_NEO_TEST_ROOT ?? os.tmpdir()),
+        only === undefined ? {} : { only },
+      ),
     ),
   )
+}

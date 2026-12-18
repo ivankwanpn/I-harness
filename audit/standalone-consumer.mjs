@@ -35,6 +35,8 @@ const readOnly = [
   'model-openai-responses',
   'model-wire',
   'model-usage',
+  'ptc-protocol',
+  'ptc-quickjs',
   'responses-video',
   'runtime-install',
   'sdk',
@@ -5212,6 +5214,112 @@ switch (name) {
       assert.equal(typeof port[method], 'function', method)
     }
     checks = { readOnlyPortSurface: true, workerStarted: false }
+    break
+  }
+  case 'ptc-protocol': {
+    const descriptor = api.parseToolDescriptor({
+      name: 'read_file',
+      description: 'Read a text file.',
+      effect: 'read',
+      concurrencySafe: true,
+      inputSchema: {
+        type: 'object',
+        properties: { path: { type: 'string', minLength: 1 } },
+        required: ['path'],
+      },
+      outputSchema: {
+        type: 'object',
+        properties: { content: { type: 'string' } },
+        required: ['content'],
+      },
+    })
+    const broker = api.createRunBroker({
+      runId: 'standalone-protocol',
+      tools: [descriptor],
+      authorize: (request) => (request.args.path === 'deny.txt' ? 'deny' : 'allow'),
+      execute: async (request) => ({ content: `read:${request.args.path}` }),
+    })
+    const admitted = broker.receiveGuestFrame({
+      protocol: 1,
+      type: 'call',
+      callId: 'c1',
+      tool: 'read_file',
+      args: { path: 'notes.txt' },
+    })
+    assert.equal(admitted.kind, 'call-accepted')
+    const reply = api.parseHostFrame(await admitted.response)
+    assert.equal(reply.status, 'success')
+    assert.deepEqual(JSON.parse(JSON.stringify(reply.value)), { content: 'read:notes.txt' })
+    broker.receiveGuestFrame({ protocol: 1, type: 'call', callId: 'c2', tool: 'read_file', args: { path: 'deny.txt' } })
+    const completion = broker.receiveGuestFrame({ protocol: 1, type: 'complete', value: { done: true } })
+    assert.equal(completion.kind, 'complete')
+    const result = await completion.result
+    assert.equal(result.status, 'completed')
+    assert.deepEqual(result.calls.map((record) => record.outcome.kind), ['success', 'denied'])
+    const replay = api.projectReplay(result)
+    assert.deepEqual(replay.entries.map((entry) => entry.status), ['success', 'denied'])
+    const rejected = broker.receiveGuestFrame({ protocol: 1, type: 'call', callId: 'late', tool: 'read_file', args: { path: 'late.txt' } })
+    assert.equal(rejected.code, 'run-closed')
+    const sdk = api.generateGuestSdk([descriptor])
+    assert.equal(typeof sdk.javascript, 'string')
+    assert.equal(typeof sdk.typescript, 'string')
+    assert.ok(sdk.typescript.includes('"read_file"'))
+    checks = { calls: result.calls.length, replayEntries: replay.entries.length, lateRejected: rejected.code }
+    break
+  }
+  case 'ptc-quickjs': {
+    const calls = []
+    let authorized = 0
+    const runtime = api.createQuickJsPtcRuntime({
+      tools: [
+        {
+          name: 'add',
+          description: 'Add two integers.',
+          effect: 'read',
+          concurrencySafe: true,
+          inputSchema: {
+            type: 'object',
+            properties: { a: { type: 'integer' }, b: { type: 'integer' } },
+            required: ['a', 'b'],
+          },
+          outputSchema: {
+            type: 'object',
+            properties: { sum: { type: 'integer' } },
+            required: ['sum'],
+          },
+        },
+      ],
+      handlers: {
+        add: async ({ args }) => {
+          calls.push([args.a, args.b])
+          return { sum: args.a + args.b }
+        },
+      },
+      authorize: (request, callSignal) => {
+        assert.equal(request.tool, 'add')
+        assert.equal(callSignal.aborted, false)
+        authorized += 1
+        return 'allow'
+      },
+      limits: { maxCalls: 4, maxOutputBytes: 16 * 1024, maxFrameBytes: 32 * 1024 },
+      execution: { timeoutMs: 4000, memoryLimitBytes: 16 * 1024 * 1024 },
+    })
+    try {
+      assert.equal(runtime.closed, false)
+      assert.equal(api.DEFAULT_QUICKJS_EXECUTION_LIMITS.timeoutMs > 0, true)
+      const result = await runtime.run({
+        code: 'const reply = await tools.add({ a: 20, b: 22 }); return { total: reply.sum };',
+      })
+      assert.equal(result.status, 'completed')
+      assert.deepEqual(JSON.parse(JSON.stringify(result.value)), { total: 42 })
+      assert.deepEqual(result.calls.map((record) => record.outcome.kind), ['success'])
+      assert.deepEqual(calls, [[20, 22]])
+      assert.equal(authorized, 1)
+      checks = { status: result.status, calls: result.calls.length, authorized }
+    } finally {
+      await runtime.dispose()
+    }
+    assert.equal(runtime.closed, true)
     break
   }
   default:

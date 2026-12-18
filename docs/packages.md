@@ -43,6 +43,8 @@ Neo 在同一個倉庫開發各套件。每個 `packages/*` 目錄都有自己�
 | [workspace-memory](../packages/workspace-memory/README.md) | 明確新增、搜尋和條件更新工作區筆記 |
 | [session-goal](../packages/session-goal/README.md) | 使用者設定的會話目標、狀態轉移及完成依據 |
 | [tool-discovery](../packages/tool-discovery/README.md) | 在該回合可用的工具中查詢，於下一個模型步驟提供所選工具描述 |
+| [ptc-protocol](../packages/ptc-protocol/README.md) | 主機仲介程式化工具呼叫的共用契約：版本化嚴格 JSON frames、具名工具 descriptor 與封閉預設 schema、guest SDK 原始碼產生器、逐呼叫授權與 drain／cancel／revoke 的純 broker，以及無執行的 replay 投影。本身不含 runtime、sandbox 或模型工具 |
+| [ptc-quickjs](../packages/ptc-quickjs/README.md) | 以每次執行獨立的 Node worker thread 與 QuickJS-ng WebAssembly context 執行 guest 程式；工具呼叫只經 `@ih-neo/ptc-protocol` broker，含 wall／記憶體／協議限制及取消清理。屬 opt-in 能力限制 runtime，不是獨立 OS 安全邊界；無預設模型工具或 UI 接線 |
 
 ### Computer Use 政策核心（實驗性，僅邊界）
 

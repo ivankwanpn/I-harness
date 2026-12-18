@@ -266,10 +266,14 @@ remain outside this foundation:
   `@ih-neo/local-session`. Presets, proposals, Desktop/CLI default mounting,
   write/execute/MCP/CUA tools and per-call cancellation APIs remain out of the
   Phase 1 slice.
-- Audit catalogs (`audit/probe-independent-packages.mjs` type examples and
-  `audit/standalone-consumer.mjs` package case) and root `package.json`
-  workspace devDependency wiring. Only the package and its lockfile importer
-  were added. `pnpm check:packages` will require those follow-up catalog
-  entries before this new package passes the full independent-package probe.
+- Independent-package audit catalogs now include both PTC packages:
+  `audit/probe-independent-packages.mjs` (`publicTypeExamples`) and
+  `audit/standalone-consumer.mjs` runtime cases, both in the read-only set.
+  Targeted offline packaging/install/consumer/typecheck verification:
+  `node audit/probe-independent-packages.mjs <output-dir> --only ptc-protocol,ptc-quickjs`.
+  The root manifest does not declare a direct workspace devDependency on
+  these packages; the audit installs their packed tarballs into fresh
+  consumers. A full unfiltered `pnpm check:packages` run is separate and can
+  still be affected by unrelated workspace package prepack issues.
 - Raw-text duplicate JSON key rejection, if desired, belongs in a strict wire
   parser before/with the future transport adapter.
