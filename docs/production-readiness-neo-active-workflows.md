@@ -126,7 +126,16 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 
 見 [GA3 public provider protocol disposition](ga3-public-protocol-disposition.md)。GA 只廣告已實作／驗證嘅 OpenAI Responses hosted tool search（eligible direct API route、default-off、double gate）及所有供應商共用嘅 canonical host tool discovery／host PTC。OpenAI client-executed tool search、OpenAI hosted programmatic calling、Anthropic tool search／Programmatic Tool Calling 均**未實作**，唔會送相關 wire 或宣稱等價；清晰列明 protocol limits／fallback。OpenAI live account 與 Anthropic live 均未測，保留 honest untested。
 
-## 9. Review／驗收指引
+## 9. GA4 recovery／product-gap 處置
+
+見 [GA4 recovery and product-gap disposition](ga4-recovery-product-gap-disposition.md)。**未完全 closed**：
+
+- Operator nonterminal quarantine disposition／blocked human UI 仍係 **GA blocker**；現有安全行為係保持 blocked 等 exact verified terminal，拒絕捏造 completed／failed／usage。未有完整 additive unknown-outcome protocol／UI 前不新增半套 API。
+- Root-goal orphan integration 保持 truthful isolation／restart disarmed；未宣稱同一狀態機。
+- CLI 已有 operation-ID `ih-neo goal` lifecycle；Desktop 有 human Goal v3 dock／auto-round；兩者 protocol 不同，作明確可用替代而非冒充 v3 CLI。
+- 新 feature journals 暫冇 relocation allowlists／retention；old `relocate` 不可推論支援。
+
+## 10. Review／驗收指引
 
 1. Read commits `c9ca45f59` → `05db4be68`（真實模型、root lifecycle、packaging fixes、child cap）；以及本報告 commit。
 2. 睇 [live-deepseek.md](live-deepseek.md) 的 opt-in 安全要求、實際結果／負面採用。Live harness 只在 env `DEEPSEEK_RESPONSES_API_KEY` 存在時 call API；不要承諾 deterministic rate。
