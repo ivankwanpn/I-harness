@@ -279,9 +279,17 @@ export {
   runConfinedSnapshotCheck,
 } from './confined-snapshot-check.mjs'
 export {
+  CONFINED_SNAPSHOT_COMMAND_KIND,
+  CONFINED_SNAPSHOT_COMMAND_POLICY,
+  confinedSnapshotCommandPolicyDigest,
+  runConfinedSnapshotCommand,
+} from './confined-snapshot-command.mjs'
+export {
   CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
+  CONFINED_SNAPSHOT_COMMAND_TOOL_NAME,
   CONFINED_SNAPSHOT_CHECK_CONFIG_ENV,
   CONFINED_SNAPSHOT_CHECK_WARNING,
+  CONFINED_SNAPSHOT_COMMAND_WARNING,
   normalizeConfinedSnapshotCheckConfig,
   loadConfinedSnapshotCheckOperatorConfig,
   createConfinedSnapshotCheckRuntime,

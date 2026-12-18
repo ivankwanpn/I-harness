@@ -1,19 +1,30 @@
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { openGitProposal, newProposalBinding } from '@ih-neo/git-workspace'
+import { SHELL_COMMAND_LIMITS } from '@ih-neo/proposal-verifier'
 import {
   CONFINED_SNAPSHOT_CHECK_KIND,
   CONFINED_SNAPSHOT_CHECK_POLICY,
   runConfinedSnapshotCheck,
 } from './confined-snapshot-check.mjs'
+import {
+  CONFINED_SNAPSHOT_COMMAND_POLICY,
+  confinedSnapshotCommandPolicyDigest,
+  runConfinedSnapshotCommand,
+} from './confined-snapshot-command.mjs'
 
 /** Distinct model-facing name. It is never an alias of run_workspace_check. */
 export const CONFINED_SNAPSHOT_CHECK_TOOL_NAME = 'run_confined_snapshot_check'
+/** Distinct model-facing name for operator-authored fixed shell commands. */
+export const CONFINED_SNAPSHOT_COMMAND_TOOL_NAME = 'run_confined_snapshot_command'
 /** Operator-only environment variable naming a trusted JSON configuration file. */
 export const CONFINED_SNAPSHOT_CHECK_CONFIG_ENV = 'IH_NEO_CONFINED_SNAPSHOT_CHECK_CONFIG'
 export const CONFINED_SNAPSHOT_CHECK_WARNING =
   'CONFINED: This check runs only the files of the operator-pinned committed snapshot inside the isolated read-only guest. It cannot read or modify the host workspace and never falls back to the unconfined workspace check.'
+export const CONFINED_SNAPSHOT_COMMAND_WARNING =
+  'CONFINED: This command runs only an operator-authored catalog entry inside the isolated read-only guest with stdin closed. It cannot read or modify the host workspace and never falls back to an unconfined shell.'
 
 const SHA256 = /^[0-9a-f]{64}$/
 const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
@@ -52,8 +63,8 @@ function validateSource(value) {
   return Object.freeze({ kind: 'git-committed-revision', revision: value.revision })
 }
 
-function validateChecks(value, source) {
-  if (!Array.isArray(value) || value.length === 0 || value.length > 64)
+function validateChecks(value, source, allowEmpty = false) {
+  if (!Array.isArray(value) || (!allowEmpty && value.length === 0) || value.length > 64)
     throw new TypeError('confinedSnapshotChecks.checks must contain 1 to 64 operator-authored entries.')
   const seen = new Set()
   return Object.freeze(
@@ -83,19 +94,58 @@ function validateChecks(value, source) {
   )
 }
 
+function validateCommands(value) {
+  if (value === undefined) return Object.freeze([])
+  if (!Array.isArray(value) || value.length === 0 || value.length > 64)
+    throw new TypeError('confinedSnapshotChecks.commands must contain 1 to 64 operator-authored entries.')
+  const seen = new Set()
+  return Object.freeze(
+    value.map((entry, index) => {
+      onlyKeys(entry, ['id', 'title', 'command', 'timeoutMs'], `confinedSnapshotChecks.commands[${index}]`)
+      if (typeof entry.id !== 'string' || !ID.test(entry.id) || seen.has(entry.id))
+        throw new TypeError('confinedSnapshotChecks command ids must be unique safe identifiers.')
+      seen.add(entry.id)
+      if (!nonEmpty(entry.title))
+        throw new TypeError('confinedSnapshotChecks command title must be non-empty text.')
+      if (
+        typeof entry.command !== 'string' ||
+        !entry.command.isWellFormed() ||
+        entry.command.trim().length === 0 ||
+        entry.command.includes('\0') ||
+        Buffer.byteLength(entry.command) > SHELL_COMMAND_LIMITS.commandBytes
+      )
+        throw new TypeError('confinedSnapshotChecks command must be fixed non-empty UTF-8 sh text within the command byte limit.')
+      if (
+        entry.timeoutMs !== undefined &&
+        (!Number.isSafeInteger(entry.timeoutMs) || entry.timeoutMs < 1 || entry.timeoutMs > 600000)
+      )
+        throw new TypeError('confinedSnapshotChecks command timeoutMs must be an integer between 1 and 600000.')
+      return Object.freeze({
+        id: entry.id,
+        title: entry.title,
+        command: entry.command,
+        ...(entry.timeoutMs !== undefined && { timeoutMs: entry.timeoutMs }),
+      })
+    }),
+  )
+}
+
 /** Validate the complete operator file. Unknown fields, model-controlled argv/env/path are refused. */
 export function normalizeConfinedSnapshotCheckConfig(raw) {
-  onlyKeys(raw, ['version', 'runtime', 'source', 'checks', 'archiveDirectory', 'roles'], 'confinedSnapshotCheck operator config')
+  onlyKeys(raw, ['version', 'runtime', 'source', 'checks', 'commands', 'archiveDirectory', 'roles'], 'confinedSnapshotCheck operator config')
   if (raw.version !== 1) throw new TypeError('confinedSnapshotCheck operator config version must be 1.')
   const runtime = validateRuntime(raw.runtime)
   const source = validateSource(raw.source)
-  const catalog = validateChecks(raw.checks, source)
+  const commands = validateCommands(raw.commands)
+  const catalog = validateChecks(raw.checks ?? (commands.length ? [] : undefined), source, commands.length > 0)
+  if (commands.some((entry) => catalog.some((check) => check.id === entry.id)))
+    throw new TypeError('confinedSnapshotChecks command ids must not collide with check ids.')
   if (typeof raw.archiveDirectory !== 'string' || !path.isAbsolute(raw.archiveDirectory) || /[\u0000-\u001f\u007f]/u.test(raw.archiveDirectory))
     throw new TypeError('confinedSnapshotCheck operator config archiveDirectory must be an absolute host scratch path.')
   const roles = raw.roles ?? []
   if (!Array.isArray(roles) || roles.some((role) => !nonEmpty(role)))
     throw new TypeError('confinedSnapshotCheck operator config roles must be role names.')
-  return Object.freeze({ runtime, source, catalog, archiveDirectory: raw.archiveDirectory, roles: Object.freeze([...new Set(roles)]) })
+  return Object.freeze({ runtime, source, catalog, commands, archiveDirectory: raw.archiveDirectory, roles: Object.freeze([...new Set(roles)]) })
 }
 
 /** Read the operator-only startup file. Absence disables the feature; an unreadable configured file fails closed. */
@@ -117,15 +167,20 @@ export function loadConfinedSnapshotCheckOperatorConfig({ env = process.env, rea
  * once, and exposes only a catalog lookup to the model adapter. Mutable host workspaces are never captured.
  */
 export async function createConfinedSnapshotCheckRuntime(options) {
-  onlyKeys(options, ['workspace', 'archiveDirectory', 'runtime', 'source', 'checks', 'runSnapshotCheck'], 'confinedSnapshotCheck runtime options')
+  onlyKeys(options, ['workspace', 'archiveDirectory', 'runtime', 'source', 'checks', 'commands', 'runSnapshotCheck', 'runSnapshotCommand'], 'confinedSnapshotCheck runtime options')
   if (typeof options.workspace !== 'string' || !path.isAbsolute(options.workspace)) throw new TypeError('confinedSnapshotChecks workspace must be absolute.')
   const runtime = validateRuntime(options.runtime)
   const source = validateSource(options.source)
-  const catalog = validateChecks(options.checks, source)
+  const commands = validateCommands(options.commands)
+  const catalog = validateChecks(options.checks ?? (commands.length ? [] : undefined), source, commands.length > 0)
+  if (commands.some((entry) => catalog.some((check) => check.id === entry.id)))
+    throw new TypeError('confinedSnapshotChecks command ids must not collide with check ids.')
   if (typeof options.archiveDirectory !== 'string' || !path.isAbsolute(options.archiveDirectory) || /[\u0000-\u001f\u007f]/u.test(options.archiveDirectory))
     throw new TypeError('confinedSnapshotChecks archiveDirectory must be absolute.')
   const runSnapshot = options.runSnapshotCheck ?? runConfinedSnapshotCheck
   if (typeof runSnapshot !== 'function') throw new TypeError('runSnapshotCheck must be a function.')
+  const runCommandSnapshot = options.runSnapshotCommand ?? runConfinedSnapshotCommand
+  if (typeof runCommandSnapshot !== 'function') throw new TypeError('runSnapshotCommand must be a function.')
   await mkdir(options.archiveDirectory, { recursive: true })
   const workspace = await realpath(options.workspace)
   const controller = new AbortController()
@@ -137,6 +192,10 @@ export async function createConfinedSnapshotCheckRuntime(options) {
   const entries = Object.freeze(catalog.map((entry) => Object.freeze({ ...entry, revision: source.revision })))
   const byId = new Map(entries.map((entry) => [entry.id, entry]))
   const byCatalogId = new Map(catalog.map((entry) => [entry.id, entry]))
+  const commandEntries = Object.freeze(commands.map((entry) => Object.freeze({ ...entry })))
+  const byCommandId = new Map(commandEntries.map((entry) => [entry.id, entry]))
+  const commandTarget = (distribution) =>
+    distribution === undefined ? Object.freeze({ platform: 'linux' }) : Object.freeze({ platform: 'wsl2', distribution })
 
   function approvalRequestFor(checkId) {
     const entry = typeof checkId === 'string' ? byCatalogId.get(checkId) : undefined
@@ -178,18 +237,71 @@ export async function createConfinedSnapshotCheckRuntime(options) {
     return Object.freeze({ ...receipt, checkId: entry.id, title: entry.title, unconfined: false })
   }
 
+  function commandApprovalRequestFor(commandId) {
+    const entry = typeof commandId === 'string' ? byCommandId.get(commandId) : undefined
+    if (!entry) return null
+    const operationId = `confined-snapshot-command:${entry.id}`
+    return Object.freeze({
+      commandId: entry.id,
+      title: entry.title,
+      command: entry.command,
+      commandSha256: createHash('sha256').update(entry.command).digest('hex'),
+      policyDigest: confinedSnapshotCommandPolicyDigest({
+        operationId,
+        revision: source.revision,
+        command: entry.command,
+        expectedRuntimeSha256: runtime.sha256,
+        ...(runtime.distribution !== undefined && { distribution: runtime.distribution }),
+      }),
+      sourceKind: source.kind,
+      revision: source.revision,
+      confinement: CONFINED_SNAPSHOT_COMMAND_POLICY,
+      target: commandTarget(runtime.distribution),
+      runtime: Object.freeze({ node: runtime.node, sha256: runtime.sha256, ...(runtime.distribution !== undefined && { distribution: runtime.distribution }) }),
+      ...(entry.timeoutMs !== undefined && { timeoutMs: entry.timeoutMs }),
+      interactive: false,
+      unconfined: false,
+      warning: CONFINED_SNAPSHOT_COMMAND_WARNING,
+    })
+  }
+
+  async function runCommand(commandId, { signal } = {}) {
+    const entry = typeof commandId === 'string' ? byCommandId.get(commandId) : undefined
+    if (!entry) throw Object.assign(new Error('Unknown confined snapshot command catalog id.'), { code: 'INVALID_CONFINED_SNAPSHOT_COMMAND_ARGUMENT' })
+    const { timeoutMs } = entry
+    const receipt = await runCommandSnapshot(
+      {
+        operationId: `confined-snapshot-command:${entry.id}`,
+        revision: source.revision,
+        command: entry.command,
+        ...(timeoutMs !== undefined && { timeoutMs }),
+        source: captured,
+        archiveDirectory: options.archiveDirectory,
+        workspace,
+        node: runtime.node,
+        expectedRuntimeSha256: runtime.sha256,
+        ...(runtime.distribution !== undefined && { distribution: runtime.distribution }),
+      },
+      signal,
+    )
+    return Object.freeze({ ...receipt, commandId: entry.id, title: entry.title, unconfined: false })
+  }
+
   return Object.freeze({
     kind: 'confined-snapshot-check-runtime',
     enabled: true,
     workspace,
     catalog: () => entries,
+    commandCatalog: () => commandEntries,
     approvalRequestFor,
     run,
+    commandApprovalRequestFor,
+    runCommand,
   })
 }
 
 /** Operator-to-host convenience: missing env config returns undefined so no tool is advertised. */
-export async function createConfinedSnapshotCheckRuntimeFromEnv({ env = process.env, readFile = readFileSync, workspace, runSnapshotCheck } = {}) {
+export async function createConfinedSnapshotCheckRuntimeFromEnv({ env = process.env, readFile = readFileSync, workspace, runSnapshotCheck, runSnapshotCommand } = {}) {
   const config = loadConfinedSnapshotCheckOperatorConfig({ env, readFile })
   if (config === undefined) return undefined
   const runtime = await createConfinedSnapshotCheckRuntime({
@@ -198,7 +310,9 @@ export async function createConfinedSnapshotCheckRuntimeFromEnv({ env = process.
     runtime: config.runtime,
     source: config.source,
     checks: config.catalog,
+    ...(config.commands.length > 0 && { commands: config.commands }),
     ...(runSnapshotCheck !== undefined && { runSnapshotCheck }),
+    ...(runSnapshotCommand !== undefined && { runSnapshotCommand }),
   })
   return Object.freeze({ runtime, roles: config.roles })
 }

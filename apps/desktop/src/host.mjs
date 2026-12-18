@@ -71,6 +71,7 @@ import {
   TEAMMATE_ACTOR_CAPABILITIES,
   TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
+  CONFINED_SNAPSHOT_COMMAND_TOOL_NAME,
   createConfinedSnapshotCheckRuntimeFromEnv,
   teammatesMode,
   ptcMode,
@@ -1015,6 +1016,14 @@ async function hostForWorkspace(
   })
   async function desktopTeammateApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
+    if (call.name === CONFINED_SNAPSHOT_COMMAND_TOOL_NAME)
+      return effect === 'execute' &&
+        confinedSnapshotCheckRuntime &&
+        info?.confinedSnapshotCommand &&
+        info.capabilities?.includes('testExecute') &&
+        confinedSnapshotCheckRuntime.roles.includes(info.role)
+        ? 'allow'
+        : 'deny'
     if (call.name === CONFINED_SNAPSHOT_CHECK_TOOL_NAME)
       return effect === 'execute' &&
         confinedSnapshotCheckRuntime &&

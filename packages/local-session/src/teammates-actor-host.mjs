@@ -11,6 +11,8 @@ import {
 import {
   CONFINED_SNAPSHOT_CHECK_TOOL_NAME,
   CONFINED_SNAPSHOT_CHECK_WARNING,
+  CONFINED_SNAPSHOT_COMMAND_TOOL_NAME,
+  CONFINED_SNAPSHOT_COMMAND_WARNING,
   createConfinedSnapshotCheckRuntimeFromEnv,
 } from './confined-snapshot-check-host.mjs'
 import { featureJournal } from './feature-journal.mjs'
@@ -64,9 +66,24 @@ function checkIdFromModelArgs(args) {
   return args.checkId
 }
 
+function commandIdFromModelArgs(args) {
+  if (!isRecord(args)) return null
+  const keys = Object.keys(args)
+  if (keys.length !== 1 || keys[0] !== 'commandId' || typeof args.commandId !== 'string' || !args.commandId) return null
+  return args.commandId
+}
+
 function checkIdFromCall(call) {
   try {
     return checkIdFromModelArgs(JSON.parse(call.argumentsJson))
+  } catch {
+    return null
+  }
+}
+
+function commandIdFromCall(call) {
+  try {
+    return commandIdFromModelArgs(JSON.parse(call.argumentsJson))
   } catch {
     return null
   }
@@ -140,13 +157,21 @@ function normalizeConfinedSnapshotChecks(value) {
   const catalog = runner.catalog()
   if (!Array.isArray(catalog) || catalog.some((check) => !isRecord(check) || !isNonEmpty(check.id) || !isNonEmpty(check.title) || !isNonEmpty(check.entry)))
     throw new TypeError('confinedSnapshotChecks runner catalog is invalid.')
+  const commands = typeof runner.commandCatalog === 'function' ? runner.commandCatalog() : []
+  if (!Array.isArray(commands) || commands.some((entry) => !isRecord(entry) || !isNonEmpty(entry.id) || !isNonEmpty(entry.title) || !isNonEmpty(entry.command)))
+    throw new TypeError('confinedSnapshotChecks runner command catalog is invalid.')
+  if (
+    commands.length > 0 &&
+    (typeof runner.commandApprovalRequestFor !== 'function' || typeof runner.runCommand !== 'function')
+  )
+    throw new TypeError('confinedSnapshotChecks runner command support is incomplete.')
   const roles = rawRoles ?? []
   if (!Array.isArray(roles) || roles.some((role) => !isNonEmpty(role)))
     throw new TypeError('confinedSnapshotChecks.roles must be an array of role names.')
   if (approve !== undefined && typeof approve !== 'function')
     throw new TypeError('confinedSnapshotChecks.approve must be a function when supplied.')
   const uniqueRoles = Object.freeze([...new Set(roles)])
-  return Object.freeze({ runner, catalog: Object.freeze([...catalog]), roles: uniqueRoles, approve, enabled: catalog.length > 0 && uniqueRoles.length > 0 })
+  return Object.freeze({ runner, catalog: Object.freeze([...catalog]), commands: Object.freeze([...commands]), roles: uniqueRoles, approve, enabled: (catalog.length > 0 || commands.length > 0) && uniqueRoles.length > 0 })
 }
 
 function createConfinedSnapshotCheckTool(runner, checks, sessionId) {
@@ -188,6 +213,50 @@ function createConfinedSnapshotCheckTool(runner, checks, sessionId) {
         return { content: JSON.stringify(await runner.run(checkId, { signal: ctx.signal })) }
       } catch (error) {
         return { errorCode: 'CONFINED_SNAPSHOT_CHECK_RUN_FAILED', content: 'The confined snapshot check runner failed without falling back to an unconfined command.' }
+      }
+    },
+  }
+}
+
+function createConfinedSnapshotCommandTool(runner, commands, sessionId) {
+  const ids = commands.map((command) => command.id)
+  const listed = commands.map((command) => `${command.id}: ${command.title}`).join(' | ')
+  return {
+    effect: 'execute',
+    requiresLiveAdmission: true,
+    confirmEachCall: true,
+    definition: {
+      name: CONFINED_SNAPSHOT_COMMAND_TOOL_NAME,
+      description:
+        'Run ONE operator-approved confined snapshot shell command by commandId. The host runs the fixed operator-authored sh command from its pinned committed snapshot tar in the read-only, network-isolated guest with stdin closed and returns a structured receipt. Every invocation requires fresh human approval. ' +
+        `${CONFINED_SNAPSHOT_COMMAND_WARNING} Available commands: ${listed}`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          commandId: {
+            type: 'string',
+            enum: ids,
+            description: 'Exact catalog id of the only confined snapshot command to run. No command, arguments, cwd, env, stdin, path, runtime or timeout may be supplied.',
+          },
+        },
+        required: ['commandId'],
+        additionalProperties: false,
+      },
+    },
+    async execute(args, ctx) {
+      if (!isRecord(ctx) || ctx.sessionId !== sessionId)
+        return { errorCode: 'CONFINED_SNAPSHOT_COMMAND_SESSION_MISMATCH', content: 'This confined snapshot command tool can only be used by its bound child session.' }
+      if (ctx.signal?.aborted) return { errorCode: 'CONFINED_SNAPSHOT_COMMAND_ABORTED', content: 'The confined snapshot command call was cancelled.' }
+      const commandId = commandIdFromModelArgs(args)
+      if (commandId === null || !ids.includes(commandId))
+        return {
+          errorCode: 'INVALID_CONFINED_SNAPSHOT_COMMAND_ARGUMENT',
+          content: 'run_confined_snapshot_command accepts exactly {"commandId":"<listed catalog id>"} and no command, arguments, env, cwd, stdin, path, runtime, timeout or shell fields.',
+        }
+      try {
+        return { content: JSON.stringify(await runner.runCommand(commandId, { signal: ctx.signal })) }
+      } catch (error) {
+        return { errorCode: 'CONFINED_SNAPSHOT_COMMAND_RUN_FAILED', content: 'The confined snapshot command runner failed without falling back to an unconfined command.' }
       }
     },
   }
@@ -355,6 +424,24 @@ export function createTeammateActorHost(options) {
 
   async function defaultApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
+    if (call.name === CONFINED_SNAPSHOT_COMMAND_TOOL_NAME) {
+      if (
+        effect !== 'execute' ||
+        !confinedPilot?.enabled ||
+        !confinedPilot.commands.length ||
+        !confinedPilot.approve ||
+        !info?.capabilities?.includes('testExecute') ||
+        !confinedPilot.roles.includes(info?.role) ||
+        !info?.confinedSnapshotCommand
+      )
+        return 'deny'
+      try {
+        const decision = await confinedPilot.approve(info.confinedSnapshotCommand, { signal: context.signal })
+        return workspaceCheckApproved(decision) ? 'allow' : 'deny'
+      } catch {
+        return 'deny'
+      }
+    }
     if (call.name === CONFINED_SNAPSHOT_CHECK_TOOL_NAME) {
       if (
         effect !== 'execute' ||
@@ -627,6 +714,12 @@ export function createTeammateActorHost(options) {
         checkPilot.roles.includes(effect.role)
       const confinedSnapshotCheckAllowed =
         confinedPilot?.enabled === true &&
+        confinedPilot.catalog.length > 0 &&
+        capabilities.includes('testExecute') &&
+        confinedPilot.roles.includes(effect.role)
+      const confinedSnapshotCommandAllowed =
+        confinedPilot?.enabled === true &&
+        confinedPilot.commands.length > 0 &&
         capabilities.includes('testExecute') &&
         confinedPilot.roles.includes(effect.role)
       const allowedToolNames = new Set([
@@ -636,6 +729,7 @@ export function createTeammateActorHost(options) {
         ...TEAM_BOARD_TOOL_NAMES,
         ...(workspaceCheckAllowed ? [WORKSPACE_CHECK_TOOL_NAME] : []),
         ...(confinedSnapshotCheckAllowed ? [CONFINED_SNAPSHOT_CHECK_TOOL_NAME] : []),
+        ...(confinedSnapshotCommandAllowed ? [CONFINED_SNAPSHOT_COMMAND_TOOL_NAME] : []),
       ])
       const workspaceTools = workspace.workspaceChatTools()
       const roleTools = workspaceTools.filter((tool) => allowedToolNames.has(tool.definition.name))
@@ -652,6 +746,9 @@ export function createTeammateActorHost(options) {
       const confinedSnapshotCheckTools = confinedSnapshotCheckAllowed
         ? [createConfinedSnapshotCheckTool(confinedPilot.runner, confinedPilot.catalog, childSessionId)]
         : []
+      const confinedSnapshotCommandTools = confinedSnapshotCommandAllowed
+        ? [createConfinedSnapshotCommandTool(confinedPilot.runner, confinedPilot.commands, childSessionId)]
+        : []
       const info = { memberId: effect.memberId, role: effect.role, capabilities, canEdit }
       const approve = approveTool ?? defaultApprove
       queueController = new AbortController()
@@ -661,12 +758,23 @@ export function createTeammateActorHost(options) {
         maxToolCalls: toolCallLimit,
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
         toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
-        operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools, ...confinedSnapshotCheckTools],
+        operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools, ...confinedSnapshotCheckTools, ...confinedSnapshotCommandTools],
         requestApproval: (call, context, toolEffect, ...rest) => {
           // Keep the exact existing callback shape for every other tool. For the check pilot,
           // enrich fresh approval info with the operator-authored command so a host callback can
           // knowingly confirm every invocation. Malformed or unauthorized calls are denied
           // before any approval UI is asked.
+          if (call.name === CONFINED_SNAPSHOT_COMMAND_TOOL_NAME) {
+            const commandId = commandIdFromCall(call)
+            const request =
+              toolEffect === 'execute' &&
+              confinedSnapshotCommandAllowed &&
+              commandId !== null
+                ? confinedPilot.runner.commandApprovalRequestFor(commandId)
+                : null
+            if (!request) return Promise.resolve('deny')
+            return approve(call, context, toolEffect, { ...info, confinedSnapshotCommand: request }, ...rest)
+          }
           if (call.name === CONFINED_SNAPSHOT_CHECK_TOOL_NAME) {
             const checkId = checkIdFromCall(call)
             const request =
