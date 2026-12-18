@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import * as defaultStorage from '@ih-neo/session-commit-log'
-import { COMMIT_LOG_GENERATION, decodeCommit, generationFileName } from '@ih-neo/session-commit-log'
+import { COMMIT_LOG_GENERATION, acquireCommitLease, decodeCommit, generationFileName } from '@ih-neo/session-commit-log'
 import { boundFeatureJournal, STATE_ROOT_BINDING_KIND } from './bound-journal.mjs'
 import { readStateRoot, STATE_ROOT_KIND, STATE_ROOT_MANIFEST, STATE_ROOT_SCHEMA } from './state-root.mjs'
 import { localFailure } from './resource.mjs'
@@ -210,6 +210,74 @@ async function validateStaged(storage, stagingRoot, entry) {
   }
 }
 
+/** Read only the digest-covered header/path to derive the native writer lease target. */
+async function inspectLeaseTarget(sourceRoot, locator) {
+  const dirs = locator.relativePath.split('/')
+  let current = sourceRoot
+  for (let index = 0; index < dirs.length; index++) {
+    current = path.join(current, dirs[index])
+    await checkedDirectory(current, `source ${dirs.slice(0, index + 1).join('/')}`)
+  }
+  const names = await readdir(current)
+  if (names.length !== 1 || names[0] !== FILE)
+    throw fail('STATE_MIGRATION_UNKNOWN_FILE', 'Owner directory must contain only the allowlisted bound commit-log generation.')
+  const file = path.join(current, FILE)
+  const info = await lstat(file)
+  if (info.isSymbolicLink() || !info.isFile())
+    throw fail('STATE_MIGRATION_UNSAFE_PATH', 'Journal generation must be a regular file, not a symlink/reparse point.')
+  let header
+  try {
+    const text = await readFile(file, 'utf8')
+    const [line] = text.replace(/\n$/, '').split('\n')
+    const record = decodeCommit(line)
+    header = record.ops?.[0]?.kind === 'header' ? record.ops[0].value : null
+  } catch {
+    throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal header is not a valid digest-covered commit.')
+  }
+  const binding = header?.stateBinding
+  if (header?.kind === locator.kind && header?.schema === 1 && binding === undefined)
+    throw fail('STATE_MIGRATION_LEGACY_UNBOUND', 'Legacy unbound journals are refused; migration never auto-adopts them.')
+  if (
+    !header || header.kind !== locator.kind || header.schema !== 1 || !binding || binding.kind !== STATE_ROOT_BINDING_KIND ||
+    binding.schema !== 1 || binding.journalId !== locator.journalId
+  )
+    throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal header does not match the allowlisted area locator.')
+  return {
+    locator,
+    file,
+    journalId: binding.journalId,
+    // featureJournal(storage, root, id): native commit-log default lockRoot is root,
+    // i.e. the parent directory of the <journalId> owner directory.
+    lockRoot: path.dirname(current),
+  }
+}
+
+const isLeaseConflict = (cause) => cause?.name === 'SessionLockConflictError'
+
+async function acquireExclusiveLeases(targets, busyCode, label) {
+  const leases = []
+  const ordered = [...targets].sort((a, b) => a.locator.relativePath.localeCompare(b.locator.relativePath))
+  try {
+    for (const target of ordered) {
+      try {
+        leases.push(await acquireCommitLease(target.journalId, { lockRoot: target.lockRoot, deadlineMs: 100 }))
+      } catch (cause) {
+        if (isLeaseConflict(cause))
+          throw fail(busyCode, `${label} ${target.locator.area}:${target.locator.relativePath} is busy (active native writer lease).`)
+        throw cause
+      }
+    }
+    return leases
+  } catch (cause) {
+    for (const lease of [...leases].reverse()) await lease.release().catch(() => {})
+    throw cause
+  }
+}
+
+async function releaseLeases(leases) {
+  for (const lease of [...leases].reverse()) await lease.release().catch(() => {})
+}
+
 /**
  * Explicit offline migration of already-bound state-scoped journals.
  * Only bound ptc-runs and goal-v3-runs locators are accepted. Offline = caller
@@ -250,15 +318,21 @@ export async function migrateBoundStateJournals(input, options = {}) {
   const targetParent = path.dirname(targetRoot)
   await checkedDirectory(targetParent, 'target parent')
 
-  const entries = []
-  for (const locator of journals) entries.push(await inspectSourceFile(sourceRoot, locator))
-  if (entries.some((entry) => entry.stateId !== sourceManifest.stateId))
-    throw fail('STATE_MIGRATION_SOURCE_BINDING', 'Selected source journal binding does not match the source manifest.')
+  const leaseTargets = []
+  for (const locator of journals) leaseTargets.push(await inspectLeaseTarget(sourceRoot, locator))
   const stagingRoot = path.join(targetParent, `.${path.basename(targetRoot)}.staging-${randomBytes(8).toString('hex')}`)
   const lockRoot = path.join(targetParent, `.${path.basename(targetRoot)}.locks-${randomBytes(8).toString('hex')}`)
   let stagingCreated = false
   let published = false
+  let leases = []
   try {
+    // Hold native kernel writer leases for every source journal in stable sorted
+    // path order before integrity copy/hash/reverification and through publish+revoke.
+    leases = await acquireExclusiveLeases(leaseTargets, 'STATE_MIGRATION_SOURCE_BUSY', 'Source journal')
+    const entries = []
+    for (const locator of journals) entries.push(await inspectSourceFile(sourceRoot, locator))
+    if (entries.some((entry) => entry.stateId !== sourceManifest.stateId))
+      throw fail('STATE_MIGRATION_SOURCE_BINDING', 'Selected source journal binding does not match the source manifest.')
     await mkdir(stagingRoot, { mode: 0o700 })
     stagingCreated = true
     const manifestBody = JSON.stringify(sourceManifest)
@@ -331,6 +405,7 @@ export async function migrateBoundStateJournals(input, options = {}) {
   } finally {
     if (stagingCreated) await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
     await rm(lockRoot, { recursive: true, force: true }).catch(() => {})
+    await releaseLeases(leases)
   }
 }
 
@@ -526,37 +601,52 @@ export async function applyStateJournalRetention(input, options = {}) {
   }
   const sourceRoot = validateRoot(input.sourceRoot, 'sourceRoot')
   const results = []
-  for (const item of plan.journals) {
-    if (item.status === 'already-retained') {
-      results.push(Object.freeze({ area: item.area, relativePath: item.relativePath, status: 'already-retained' }))
-      continue
-    }
-    try {
-      const fresh = await planStateJournalRetention({
-        sourceRoot: input.sourceRoot,
-        targetRoot: input.targetRoot,
-        journals: [{ area: item.area, relativePath: item.relativePath }],
-      })
-      const check = fresh.journals[0]
-      if (!fresh.ok || check.status !== 'eligible' || check.sha256 !== item.sha256 || check.bytes !== item.bytes)
-        throw fail('STATE_RETENTION_CHANGED', 'Source/target changed before retention unlink.')
+  let leases = []
+  try {
+    const eligibleTargets = []
+    for (const item of plan.journals) {
+      if (item.status !== 'eligible') continue
       const locator = validateLocators([{ area: item.area, relativePath: item.relativePath }])[0]
-      const source = await inspectSourceFile(sourceRoot, locator)
-      if (source.stateId !== plan.stateId || source.digest !== item.sha256 || Number(source.size) !== item.bytes)
-        throw fail('STATE_RETENTION_CHANGED', 'Source journal changed immediately before unlink.')
-      const info = await lstat(source.file)
-      if (info.isSymbolicLink() || !info.isFile())
-        throw fail('STATE_RETENTION_CHANGED', 'Source journal is no longer a regular generation file.')
-      await unlink(source.file)
-      results.push(Object.freeze({ area: item.area, relativePath: item.relativePath, status: 'removed', sha256: item.sha256, bytes: item.bytes }))
-    } catch (cause) {
-      results.push(Object.freeze({
-        area: item.area,
-        relativePath: item.relativePath,
-        status: 'failed',
-        reason: typeof cause?.code === 'string' ? cause.code : 'STATE_RETENTION_FAILED',
-      }))
+      eligibleTargets.push(await inspectLeaseTarget(sourceRoot, locator))
     }
+    // Acquire every needed source writer lease before the first deletion so a
+    // busy later journal cannot cause partial cleanup.
+    if (eligibleTargets.length)
+      leases = await acquireExclusiveLeases(eligibleTargets, 'STATE_RETENTION_SOURCE_BUSY', 'Retention source journal')
+    for (const item of plan.journals) {
+      if (item.status === 'already-retained') {
+        results.push(Object.freeze({ area: item.area, relativePath: item.relativePath, status: 'already-retained' }))
+        continue
+      }
+      try {
+        const fresh = await planStateJournalRetention({
+          sourceRoot: input.sourceRoot,
+          targetRoot: input.targetRoot,
+          journals: [{ area: item.area, relativePath: item.relativePath }],
+        })
+        const check = fresh.journals[0]
+        if (!fresh.ok || check.status !== 'eligible' || check.sha256 !== item.sha256 || check.bytes !== item.bytes)
+          throw fail('STATE_RETENTION_CHANGED', 'Source/target changed before retention unlink.')
+        const locator = validateLocators([{ area: item.area, relativePath: item.relativePath }])[0]
+        const source = await inspectSourceFile(sourceRoot, locator)
+        if (source.stateId !== plan.stateId || source.digest !== item.sha256 || Number(source.size) !== item.bytes)
+          throw fail('STATE_RETENTION_CHANGED', 'Source journal changed immediately before unlink.')
+        const info = await lstat(source.file)
+        if (info.isSymbolicLink() || !info.isFile())
+          throw fail('STATE_RETENTION_CHANGED', 'Source journal is no longer a regular generation file.')
+        await unlink(source.file)
+        results.push(Object.freeze({ area: item.area, relativePath: item.relativePath, status: 'removed', sha256: item.sha256, bytes: item.bytes }))
+      } catch (cause) {
+        results.push(Object.freeze({
+          area: item.area,
+          relativePath: item.relativePath,
+          status: 'failed',
+          reason: typeof cause?.code === 'string' ? cause.code : 'STATE_RETENTION_FAILED',
+        }))
+      }
+    }
+  } finally {
+    await releaseLeases(leases)
   }
   return Object.freeze({
     ok: results.every((entry) => entry.status !== 'failed'),

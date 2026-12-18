@@ -80,6 +80,8 @@ I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理
 
 **明確保留清理：** `ih-neo relocate journals-retain --source-home DIR --target-home DIR --journal ... [--apply]` 預設唯讀 dry-run；只有明確 `--apply` 才在來源 revoked marker 與目標 active stateId 相符、目標綁定有效且逐檔 SHA-256/大小完全相同時，重新驗證後 ordinary unlink 精確重複的來源 generation 檔。永不刪除 target、revoked marker、目錄或其他 session logs；沒有按年齡自動清理；重複 `--apply` 冪等回報 already-retained。API 為 `planStateJournalRetention`／`applyStateJournalRetention`（需明確 confirm）。
 
+**原生 writer lease 協調：** Neo 日誌本來已用 kernel writer leases 與 handle fsync；離線遷移及 retention apply 會先按排序取得所有來源 journal 的 exclusive `acquireCommitLease`，持有至 target publish／來源 manifest revoke 或全部 unlink 完成後 finally 釋放。合法 writer 持有鎖時 fail-closed `STATE_MIGRATION_SOURCE_BUSY`／`STATE_RETENTION_SOURCE_BUSY`，不發佈/不部分刪除；writer 退出後可重試成功。Retention dry-run plan 仍唯讀且不建立鎖；不保護繞過 lease 的 raw writers，亦不新增目錄 fsync 保證。
+
 ## 開發與回報
 
 - [從原始碼建置桌面與 CLI](docs/build.md) · [套件索引](docs/neo-package-roles.md) · [核心設計](docs/core-design.md)
