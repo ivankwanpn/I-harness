@@ -51,6 +51,20 @@ const nativeSearchMode = (value: unknown): value is NativeSearchMode =>
   value === 'hosted' || value === 'client' || value === 'anthropic-server-regex' || value === 'anthropic-server-bm25'
 const anthropicServerSearch = (value: unknown): boolean =>
   value === 'anthropic-server-regex' || value === 'anthropic-server-bm25'
+// Opaque provider continuations are JSON data whose member order is not
+// semantic, but durable journals canonicalize key order. Normalize at capture
+// so live multi-step replay and a reloaded turn project identical prefixes.
+function canonicalContinuation<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(canonicalContinuation) as T
+  if (value !== null && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = canonicalContinuation((value as Record<string, unknown>)[key])
+    }
+    return sorted as T
+  }
+  return value
+}
 type WireMessage =
   | {
       role: 'user'
@@ -742,12 +756,12 @@ export function ihTextModel(
               )
                 completedAnswer = text.join('')
               if (frame.thinkingBlocks?.length || frame.providerContinuation !== undefined) {
-                native = structuredClone({
+                native = canonicalContinuation(structuredClone({
                   ...(frame.thinkingBlocks?.length && { thinkingBlocks: frame.thinkingBlocks }),
                   ...(frame.providerContinuation !== undefined && {
                     providerContinuation: frame.providerContinuation,
                   }),
-                })
+                }))
                 const continuation = frame.providerContinuation as
                   | { kind?: unknown; nativeToolSearch?: { mode?: unknown }; nativeProgrammatic?: { mode?: unknown } }
                   | undefined
@@ -757,7 +771,7 @@ export function ihTextModel(
                   continuation?.kind === 'anthropic' && continuation.nativeProgrammatic?.mode === 'anthropic-hosted-code-execution' ||
                   continuation?.kind === 'anthropic' && anthropicServerSearch(continuation.nativeToolSearch?.mode)
                 )
-                  durableNative = structuredClone(frame.providerContinuation)
+                  durableNative = canonicalContinuation(structuredClone(frame.providerContinuation))
               }
               ended = true
               break
@@ -848,7 +862,7 @@ export function ihTextModel(
             ],
           }
           native = { ...native, providerContinuation: merged }
-          durableNative = structuredClone(merged)
+          durableNative = canonicalContinuation(structuredClone(merged))
         }
         if (clientSearches.length) {
           if (pendingCalls.length || text.length || !reopen) throw protocolError('MODEL_INVALID_TOOL_SEARCH_CALL')

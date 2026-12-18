@@ -359,6 +359,7 @@ export function projectGuidance({
     return {
       ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
       ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
+      ...(model.nativeProgrammatic && { nativeProgrammatic: model.nativeProgrammatic }),
       ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
       async generate(req, emit) {
         const state = stateFor(req),

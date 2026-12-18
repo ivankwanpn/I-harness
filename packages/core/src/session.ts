@@ -56,6 +56,20 @@ import type {
 type Listener = (notice: SessionNotice) => void | Promise<void>
 type Waiter = { resolve: (state: InputState) => void; reject: (cause: unknown) => void }
 type AsideRun = { controller: AbortController; done: Promise<void>; phase: AsidePhase; preview: string }
+// Provider continuations are opaque JSON data. Commit logs canonicalize object
+// member order on write, so normalize at receipt as well: producer-side prefix
+// fingerprints computed from the live continuation must match the durable one.
+function canonicalContinuation(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalContinuation)
+  if (value !== null && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = canonicalContinuation((value as Record<string, unknown>)[key])
+    }
+    return sorted
+  }
+  return value
+}
 type ActiveView = {
   messages: readonly import('@ih-neo/contracts').Message[]
   entries: number
@@ -1588,22 +1602,28 @@ class Session implements TextSession {
           if (limit !== undefined) flight.toolCount += calls.length
           flight.sampledThrough = step
           flight.continuation = result.continuation
+          const providerContinuation = result.providerContinuation !== undefined
+            ? canonicalContinuation(result.providerContinuation)
+            : undefined
           fact = {
             type: 'tool/request',
             inputId: id,
             start,
             text: chunks.join(''),
             calls,
-            ...(result.providerContinuation !== undefined && { providerContinuation: result.providerContinuation }),
+            ...(providerContinuation !== undefined && { providerContinuation }),
           }
         }
       } else if (result?.type === 'end') {
+        const providerContinuation = result.providerContinuation !== undefined
+          ? canonicalContinuation(result.providerContinuation)
+          : undefined
         fact = {
           type: 'turn/end',
           inputId: id,
           start,
           answer: chunks.join(''),
-          ...(result.providerContinuation !== undefined && { providerContinuation: result.providerContinuation }),
+          ...(providerContinuation !== undefined && { providerContinuation }),
         }
       } else throw Object.assign(new Error('No model terminal receipt'), { code: 'MODEL_END_MISSING' })
     } catch (cause) {

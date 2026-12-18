@@ -1319,9 +1319,7 @@ export async function localWorkspace(directory, options = {}) {
                 subscriptionHistory: argumentHistory.bind(selected),
                 maxRequestBytes,
               })
-        const presented = presentModel(
-          guides.wrap(
-            meteredModel(model, {
+        const metered = meteredModel(model, {
               model: selected.binding?.model,
               profile: selected.binding?.profile,
               ...(selected.billingKind === 'subscription' && { billingKind: 'subscription' }),
@@ -1356,7 +1354,12 @@ export async function localWorkspace(directory, options = {}) {
                   },
                 }),
               ...recordUsage,
-            }),
+            })
+        const presented = presentModel(
+          guides.wrap(
+            selected.nativeProgrammatic && !metered.nativeProgrammatic
+              ? { ...metered, nativeProgrammatic: selected.nativeProgrammatic }
+              : metered,
             systemPrompt,
           ),
           presentationStore(sessionId, log),
