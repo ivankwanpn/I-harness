@@ -33,9 +33,9 @@ export interface ProviderPromptCache {
   retention?: "5m" | "1h"
 }
 
-/** Explicit opt-in for provider-hosted native tool search on verified models. */
+/** Explicit opt-in for provider-native tool search (hosted or client-executed) on verified models. */
 export interface ProviderNativeToolSearch {
-  mode: "hosted"
+  mode: "hosted" | "client"
   models: string[]
 }
 

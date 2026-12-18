@@ -74,7 +74,7 @@ const PROVIDER_FIELDS: Record<string, FieldSpec> = {
   nativeToolSearch: {
     type: "object",
     fields: {
-      mode: { type: "enum", enum: ["hosted"] },
+      mode: { type: "enum", enum: ["hosted", "client"] },
       models: { type: "array", items: { type: "string" } },
     },
     required: ["mode", "models"],

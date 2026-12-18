@@ -1156,10 +1156,11 @@ class Session implements TextSession {
           }
         } else flight.model = this.model!
       }
+      const nativeMode = this.nativeToolSearch?.mode
       if (
         first &&
-        this.nativeToolSearch?.mode === 'hosted' &&
-        flight.model?.nativeToolSearch?.mode === 'hosted' &&
+        nativeMode !== undefined &&
+        flight.model?.nativeToolSearch?.mode === nativeMode &&
         flight.discovery &&
         typeof flight.discovery.nativeCandidates === 'function'
       ) {
@@ -1234,6 +1235,7 @@ class Session implements TextSession {
         const nativeCandidates = !toolBudgetExhausted && flight.nativeToolSearchCandidates
           ? flight.nativeToolSearchCandidates.filter((name) => tools.some((tool) => tool.name === name))
           : []
+        const clientSearch = nativeMode === 'client' && nativeCandidates.length > 0
         return {
           ...modelFormat,
           sessionId: this.journal.sessionId,
@@ -1255,7 +1257,37 @@ class Session implements TextSession {
             : this.history.context(h.prior, flight.toolViews),
           historyMessageCount: h.prior?.length ?? this.history.completedMessageCount,
           tools,
-          ...(nativeCandidates.length && { nativeToolSearch: { mode: 'hosted' as const, candidates: nativeCandidates } }),
+          ...(clientSearch
+            ? {
+                nativeToolSearch: {
+                  mode: 'client' as const,
+                  candidates: nativeCandidates,
+                  description:
+                    'Search authorized deferred tools by topic or exact canonical names. Returns full host-held tool definitions needed before calling them.',
+                  parameters: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      query: { type: 'string', description: 'Name or topic keywords. Empty browses eligible tools.' },
+                      names: { type: 'array', items: { type: 'string' }, description: 'Exact canonical tool names.' },
+                      offset: { type: 'integer', minimum: 0, description: 'Zero-based result offset.' },
+                    },
+                  },
+                },
+                onClientToolSearch: (call: { readonly arguments: Readonly<Record<string, unknown>> }) => {
+                  const found = flight.discovery?.nativeSearch?.(call.arguments) ?? []
+                  return found
+                    .filter((tool) => nativeCandidates.includes(tool.definition.name))
+                    .map((tool) => ({
+                      name: tool.definition.name,
+                      description: tool.definition.description,
+                      inputSchema: tool.definition.inputSchema,
+                    }))
+                },
+              }
+            : nativeCandidates.length && {
+                nativeToolSearch: { mode: 'hosted' as const, candidates: nativeCandidates },
+              }),
           ...(toolBudgetExhausted && { toolBudgetExhausted: true }),
           ...(h.window && { historyWindow: h.window }),
           ...(continuation && { continuation }),

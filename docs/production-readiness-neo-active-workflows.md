@@ -18,7 +18,7 @@
 | E2 六角色 workflow | 真 Desktop fake-adapter test-fix-retest-review、role capability truth | reviewer 無 edit；test_engineer 無 direct edit、只有 operator checks 時可 execute |
 | F PTC | QuickJS WASM guest、read-only Desktop human opt-in、host-programmatic opt-in writes、independent durable ptc-runs journal | Desktop **仍然 read-only**；nested writes 沒有 production approval UI；quickjs isolation 不是 OS sandbox |
 | G1 board | passive durable read model、dedicated floating panel 的 compact read-only human projection | 真模型自然使用 board 仍 0；human 無繞過 CAS 嘅編輯 |
-| G2 OpenAI provider-native | hosted tool search、durable continuation/replay、explicit provider-config wire | Recording fetch production-path pass；**OpenAI live account 未測（按要求不經代理）** |
+| G2 OpenAI provider-native | hosted + client-executed tool search、client host-mediated search round-trip、durable continuation/replay、explicit provider-config wire | Hosted recording fetch production-path pass；client 以 controlled fake SSE＋real core/local-session round-trip／reopen 通過；**OpenAI live account 未測（按要求不經代理）** |
 | G3 teammates recovery | pure quarantine、passive pre-open classify、真 OS forced-kill proof、Desktop bounded close-drain | root lifecycle 同 close race 已修；operator nonterminal disposition host API 已交付（目前無 recovery GUI，見 §9）；goal coordinator orphan integration 未完成 |
 | I DeepSeek 真模型 | opt-in live harness、已記錄 usage/latency／reference tariff | deepseek-flash reasoning max；結果 mixed，見下 |
 | J packaged GUI | 真 portable Electron artifact、真 renderer/MCP/sandboxed prompt／Win32 native MessageBox | 修好三個 packaging／IPC blockers；見下 |
@@ -126,7 +126,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 
 ## 8. GA3 public protocols 正式處置
 
-見 [GA3 public provider protocol disposition](ga3-public-protocol-disposition.md)。GA 只廣告已實作／驗證嘅 OpenAI Responses hosted tool search（eligible direct API route、default-off、double gate）及所有供應商共用嘅 canonical host tool discovery／host PTC。OpenAI client-executed tool search、OpenAI hosted programmatic calling、Anthropic tool search／Programmatic Tool Calling 均**未實作**，唔會送相關 wire 或宣稱等價；清晰列明 protocol limits／fallback。OpenAI live account 與 Anthropic live 均未測，保留 honest untested。
+見 [GA3 public provider protocol disposition](ga3-public-protocol-disposition.md)。GA 廣告已實作／controlled-test 驗證嘅 OpenAI Responses hosted 及 client-executed tool search（eligible direct API route、default-off、provider settings＋host 雙閘門），以及所有供應商共用嘅 canonical host tool discovery／host PTC。OpenAI hosted programmatic calling、Anthropic tool search／Programmatic Tool Calling 仍**未實作**。Client-executed 只回 host-held authorized definitions，永不接受 provider schema 安裝 handler；live OpenAI account 與 Anthropic live 均未測，保留 honest untested。
 
 ## 9. GA4 recovery／product-gap 處置
 

@@ -1,4 +1,4 @@
-import { bindVisibleToolIds, deepSeekCallFingerprint, describeChatStreamError, hasTextAfterTool, hasReorderedTools, isOfficialDeepSeekApi, markSafeModelError, officialXaiRoute, streamEndedBeforeTerminal, validateHostedToolSearchItem, validateHostedToolSearchSequence, type LLMStreamEvent, type ProviderBlockOrderEntry } from "@ih-neo/model-wire"
+import { bindVisibleToolIds, deepSeekCallFingerprint, describeChatStreamError, hasTextAfterTool, hasReorderedTools, isOfficialDeepSeekApi, markSafeModelError, officialXaiRoute, streamEndedBeforeTerminal, validateClientToolSearchSequence, validateHostedToolSearchItem, validateHostedToolSearchSequence, validateToolSearchItem, type LLMStreamEvent, type ProviderBlockOrderEntry, type ResolvedNativeToolSearch } from "@ih-neo/model-wire"
 import { projectionFingerprint } from "@ih-neo/model-wire"
 import { isDeepStrictEqual } from "node:util"
 import type { OpenAIConfig } from "../types.ts"
@@ -14,7 +14,7 @@ function safeError(message: string, code?: string): Error {
 }
 
 /** One response owns all terminal, continuation, and partial function-call state. */
-export function createResponseFold(config: Pick<OpenAIConfig, "model" | "providerId" | "baseUrl">, codexSubscription: boolean, onToolArguments: () => void, endpoint: string, nativeToolSearch?: { mode: "hosted"; candidates: readonly string[] }) {
+export function createResponseFold(config: Pick<OpenAIConfig, "model" | "providerId" | "baseUrl">, codexSubscription: boolean, onToolArguments: () => void, endpoint: string, nativeToolSearch?: ResolvedNativeToolSearch) {
   const xai = codexSubscription ? undefined : officialXaiRoute(config.baseUrl)
   const deepSeekCalls: string[] | undefined = !codexSubscription && config.providerId && isOfficialDeepSeekApi(config.baseUrl) ? [] : undefined
   let terminal: 'completed' | 'incomplete' | 'done' | 'failed' | undefined
@@ -40,9 +40,12 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
   const reasoningItems = reasoning.items
   const outputItems = new Map<number, ProviderBlockOrderEntry>()
   let outputOrderValid = true
-  const nativeAuthorized = nativeToolSearch?.mode === "hosted" ? new Set(nativeToolSearch.candidates) : undefined
+  const nativeMode = nativeToolSearch?.mode
+  const nativeAuthorized = nativeToolSearch ? new Set(nativeToolSearch.candidates) : undefined
   const hostedSeen = new Map<number, Record<string, unknown>>()
   const hostedItems: Record<string, unknown>[] = []
+  const emittedClientCalls = new Set<string>()
+  const pendingHostEvents: LLMStreamEvent[] = []
   let hostedError: string | undefined
   let hasAssistantPhase = false
   const emittedCalls: { id?: string }[] = []
@@ -60,9 +63,27 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
       hostedError = "OpenAI response contains an invalid hosted tool search output index"
       return false
     }
-    const error = validateHostedToolSearchItem(item, { phase, authorized: nativeAuthorized })
+    const error = nativeMode === "client"
+      ? validateToolSearchItem(item, { phase, authorized: nativeAuthorized, mode: "client", definitions: nativeToolSearch!.definitions })
+      : validateHostedToolSearchItem(item, { phase, authorized: nativeAuthorized })
     if (error) { hostedError = error; return false }
     const next = cloneData(item as Record<string, unknown>)
+    const emitClientCall = (call: Record<string, unknown>) => {
+      if (nativeMode !== "client" || call.type !== "tool_search_call" || call.status !== "completed") return
+      const callId = call.call_id as string
+      if (emittedClientCalls.has(callId)) return
+      emittedClientCalls.add(callId)
+      pendingHostEvents.push({
+        type: "tool_search_call",
+        item: {
+          type: "tool_search_call",
+          id: call.id as string,
+          call_id: callId,
+          execution: "client",
+          arguments: call.arguments as Record<string, unknown>,
+        },
+      })
+    }
     const previous = hostedSeen.get(position)
     if (previous) {
       if (previous.type !== next.type || previous.id !== next.id) {
@@ -75,6 +96,7 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
         const before = previous[field], after = next[field]
         if (before !== undefined && after !== undefined &&
           !(Array.isArray(before) && before.length === 0) &&
+          !(typeof before === "object" && before !== null && !Array.isArray(before) && Object.keys(before).length === 0) &&
           !isDeepStrictEqual(before, after)) {
           hostedError = "OpenAI response changed completed hosted tool search content"
           return false
@@ -83,6 +105,7 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
       if (final.status !== "completed" && previous.status === "completed") return true
       hostedSeen.set(position, final)
       hostedItems[hostedSeenIndex(position)] = final
+      emitClientCall(final)
       return true
     }
     if (outputItems.has(position) || callKeys.has("index:" + position)) {
@@ -94,6 +117,7 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
     hostedSeen.set(position, next)
     hostedIndexes.set(position, ordinal)
     recordOutput(position, { kind: "native", index: ordinal })
+    emitClientCall(next)
     return true
   }
   const hostedIndexes = new Map<number, number>()
@@ -229,7 +253,7 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
       const item = event.item as Record<string, unknown> | undefined
       if (nativeAuthorized && (item?.type === "tool_search_call" || item?.type === "tool_search_output")) {
         observeHosted(event.output_index, item, "complete")
-        return []
+        return pendingHostEvents.splice(0)
       }
       if (item?.type !== "function_call" && callKeys.has("index:" + event.output_index)) toolError = "OpenAI response changed a function_call item's type"
       if (item?.type === "reasoning") {
@@ -257,7 +281,7 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
       const item = event.item as FunctionItem & { type: string }
       if (nativeAuthorized && (item?.type === "tool_search_call" || item?.type === "tool_search_output")) {
         observeHosted(event.output_index, item, "added")
-        return []
+        return pendingHostEvents.splice(0)
       }
       if (item?.type === "function_call") {
         const call = track(item, event.output_index)
@@ -325,12 +349,13 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
           (index, ordinal) => recordOutput(index, { kind: "reasoning", index: ordinal }))
         const finalCalls = new Set<Call>(), recovered: LLMStreamEvent[] = []
         const confirmedHosted = new Set<number>()
+        pendingHostEvents.length = 0
         const suffixes = text.terminal(response.output)
         let recoveredTool = false
         for (const [index, item] of response.output.entries()) {
           if (item === null || typeof item !== "object" || typeof item.type !== "string") { toolError = "OpenAI response has an invalid output item"; break }
           if (item.type === "tool_search_call" || item.type === "tool_search_output") {
-            if (!nativeAuthorized) { toolError = "OpenAI response contains an unexpected hosted tool search item"; break }
+            if (!nativeAuthorized) { toolError = "OpenAI response contains an unexpected tool search item"; break }
             if (!observeHosted(index, item, "complete")) break
             confirmedHosted.add(index)
             continue
@@ -359,13 +384,15 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
         if (!toolError && (hostedSeen.size !== confirmedHosted.size || [...hostedSeen.keys()].some(index => !confirmedHosted.has(index))))
           toolError = "OpenAI final response snapshot omitted a hosted tool search item"
         if (!toolError && hostedSeen.size) {
-          const invalid = validateHostedToolSearchSequence(orderedHosted(), { authorized: nativeAuthorized })
+          const invalid = nativeMode === "client"
+            ? validateClientToolSearchSequence(orderedHosted(), { authorized: nativeAuthorized, definitions: nativeToolSearch!.definitions, allowPending: true })
+            : validateHostedToolSearchSequence(orderedHosted(), { authorized: nativeAuthorized })
           if (invalid) toolError = invalid
         }
         if (recoveredTool && !toolError && !response.output.every(replayableSnapshotItem)) {
           toolError = "OpenAI final function_call snapshot contains unconfirmed assistant content"
         }
-        if (!toolError && !text.error) events.push(...recovered)
+        if (!toolError && !text.error) events.push(...recovered, ...pendingHostEvents.splice(0))
       } else if (response?.output === undefined && !toolError && !refused) events.push(...text.drain())
       return events
     }
@@ -428,7 +455,9 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
       if ([...hostedSeen.values()].some(item => item.status !== "completed"))
         hostedError = "OpenAI response closed with an unfinished hosted tool search item"
       else {
-        const invalid = validateHostedToolSearchSequence(orderedHosted(), { authorized: nativeAuthorized })
+        const invalid = nativeMode === "client"
+          ? validateClientToolSearchSequence(orderedHosted(), { authorized: nativeAuthorized, definitions: nativeToolSearch!.definitions, allowPending: true })
+          : validateHostedToolSearchSequence(orderedHosted(), { authorized: nativeAuthorized })
         if (invalid) hostedError = invalid
       }
       if (hostedError) return { type: "error", error: safeError(hostedError) }
@@ -437,7 +466,7 @@ export function createResponseFold(config: Pick<OpenAIConfig, "model" | "provide
     const deepSeekReplayFingerprint = deepSeekCalls && outputOrder && reasoningItems.size > 0
       ? projectionFingerprint([outputOrder.map(entry => entry.kind === "text" ? entry.text : "").join(""), deepSeekCalls])
       : undefined
-    return { type: "end", ...(truncated ? { truncated: true } : {}), ...(refused ? { refused: true } : {}), ...(reasoningItems.size || outputOrder ? { providerContinuation: { kind: "openai-responses", model: config.model, ...(config.providerId ? { providerId: config.providerId } : {}), ...(xai ? { origin: xai.origin } : {}), reasoningItems: [...reasoningItems.values()], ...(outputOrder ? { outputOrder } : {}), ...(hasHosted ? { nativeItems: orderedHosted(), nativeToolSearch: { mode: "hosted" as const } } : {}), ...(deepSeekReplayFingerprint ? { deepSeekReplayFingerprint } : {}), ...(reasoningItems.size || hasHosted ? { replayEndpointFingerprint: replayEndpoint() } : {}) } as const } : {}) }
+    return { type: "end", ...(truncated ? { truncated: true } : {}), ...(refused ? { refused: true } : {}), ...(reasoningItems.size || outputOrder || nativeMode === "client" ? { providerContinuation: { kind: "openai-responses", model: config.model, ...(config.providerId ? { providerId: config.providerId } : {}), ...(xai ? { origin: xai.origin } : {}), reasoningItems: [...reasoningItems.values()], ...(outputOrder ? { outputOrder } : {}), ...(hasHosted ? { nativeItems: orderedHosted(), nativeToolSearch: { mode: nativeMode! } } : {}), ...(deepSeekReplayFingerprint ? { deepSeekReplayFingerprint } : {}), ...(reasoningItems.size || hasHosted || nativeMode === "client" ? { replayEndpointFingerprint: replayEndpoint() } : {}) } as const } : {}) }
   }
   return { handleEvent, finish, done() {
     terminal = 'done'

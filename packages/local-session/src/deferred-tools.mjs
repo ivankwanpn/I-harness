@@ -146,6 +146,24 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
       nativeCandidates() {
         return [...available]
       },
+      /** Pure host-authorized metadata search used to answer client-executed tool_search_call. */
+      nativeSearch(args) {
+        if (args === null || typeof args !== 'object' || Array.isArray(args)) return []
+        const keys = Object.keys(args)
+        const { names, query, offset } = args
+        if (keys.some((key) => !['names', 'query', 'offset'].includes(key))) return []
+        if (names !== undefined) {
+          if (!Array.isArray(names) || !names.length || names.some((name) => typeof name !== 'string') || query !== undefined || offset !== undefined)
+            return []
+          return [...new Set(names)].map((name) => handlers.get(name)).filter(Boolean)
+        }
+        if (query !== undefined && typeof query !== 'string') return []
+        if (offset !== undefined && (!Number.isSafeInteger(offset) || offset < 0)) return []
+        return catalog
+          .search(query ?? '', { offset, limit: 5 })
+          .items.map((item) => handlers.get(item.name))
+          .filter(Boolean)
+      },
       takeSelected() {
         const additions = [...queued.values()]
         for (const name of queued.keys()) selected.add(name)

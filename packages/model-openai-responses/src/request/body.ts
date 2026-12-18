@@ -1,4 +1,4 @@
-import { hostedToolSearchEnabled, isOfficialDeepSeekApi, isOfficialOpenAIResponses, officialXaiRoute, resolveXaiEffort, resolvePromptCacheMode, type LLMRequest, type LLMRequestScope, type ReasoningEffort } from "@ih-neo/model-wire"
+import { clientToolSearchEnabled, hostedToolSearchEnabled, isOfficialDeepSeekApi, isOfficialOpenAIResponses, officialXaiRoute, resolveXaiEffort, resolvePromptCacheMode, type LLMRequest, type LLMRequestScope, type ReasoningEffort } from "@ih-neo/model-wire"
 import type { OpenAIConfig } from "../types.ts"
 import { mapMessages, withoutCacheBreakpoints } from "./messages.ts"
 import type { GeneratedAffinity } from "./cache-evidence.ts"
@@ -46,13 +46,21 @@ export function createRequestBody(
   if (reasoning && isOfficialDeepSeekApi(config.baseUrl)) delete reasoning.reasoning.summary
   const cacheMode = resolvePromptCacheMode(config.promptCache, request.promptCache)
   const firstPartyResponses = codexSubscription || isOfficialOpenAIResponses(config.baseUrl)
-  const nativeEnabled = hostedToolSearchEnabled(
+  const nativeClient = clientToolSearchEnabled(
     nativeProfile,
     request.nativeToolSearch,
     config.model,
     config.baseUrl,
     codexSubscription,
   )
+  const nativeHosted = !nativeClient && hostedToolSearchEnabled(
+    nativeProfile,
+    request.nativeToolSearch,
+    config.model,
+    config.baseUrl,
+    codexSubscription,
+  )
+  const nativeEnabled = nativeClient || nativeHosted
   const nativeCandidates = nativeEnabled ? new Set(request.nativeToolSearch!.candidates) : undefined
   if (nativeCandidates) {
     const offered = new Set(request.tools.map((tool) => tool.name))
@@ -65,7 +73,23 @@ export function createRequestBody(
   const instructions = firstPartyResponses && cacheMode !== "off" ? splitDeveloperInstructions(config.model, config.options, request) : undefined
   let reasoningOwners: number[] | undefined
   const ownedInput = (codexSubscription || !Object.hasOwn(config.options ?? {}, "input")) && typeof config.options?.toJSON !== "function"
-  const input = mapMessages(messages, config, codexSubscription, ownedInput ? ordinal => { (reasoningOwners ??= []).push(ordinal) } : undefined, nativeCandidates)
+  const input = mapMessages(
+    messages,
+    config,
+    codexSubscription,
+    ownedInput ? ordinal => { (reasoningOwners ??= []).push(ordinal) } : undefined,
+    nativeClient
+      ? {
+          mode: "client" as const,
+          candidates: nativeCandidates!,
+          definitions: request.tools
+            .filter((tool) => nativeCandidates!.has(tool.name))
+            .map((tool) => ({ type: "function" as const, name: tool.name, description: tool.description, parameters: tool.inputSchema as Readonly<Record<string, unknown>> })),
+        }
+      : nativeHosted
+        ? { mode: "hosted" as const, candidates: nativeCandidates! }
+        : undefined,
+  )
   if (instructions) input.unshift({ role: "developer", content: [{ type: "input_text", text: instructions.base }] })
   const body: Record<string, unknown> = {
     ...(codexSubscription ? config.options ?? {} : {}),
@@ -122,7 +146,14 @@ export function createRequestBody(
     // The verified hosted contract wins over raw config.options.tools. No
     // forced tool_choice is added and no registry is enumerated by the adapter.
     body.tools = [
-      { type: "tool_search" },
+      nativeClient
+        ? {
+            type: "tool_search",
+            execution: "client",
+            description: request.nativeToolSearch!.mode === "client" ? request.nativeToolSearch!.description : "",
+            parameters: request.nativeToolSearch!.mode === "client" ? request.nativeToolSearch!.parameters : {},
+          }
+        : { type: "tool_search" },
       ...request.tools.map((tool) => ({
         type: "function",
         name: tool.name,
@@ -138,7 +169,23 @@ export function createRequestBody(
     generatedAffinity,
     ...(reasoningOwners && { reasoningOwners }),
     ...(nativeCandidates && {
-      nativeToolSearch: { mode: "hosted" as const, candidates: [...nativeCandidates] },
+      nativeToolSearch: nativeClient
+        ? {
+            mode: "client" as const,
+            candidates: [...nativeCandidates],
+            description: request.nativeToolSearch!.mode === "client" ? request.nativeToolSearch!.description : "",
+            parameters: request.nativeToolSearch!.mode === "client" ? request.nativeToolSearch!.parameters : {},
+            definitions: request.tools
+              .filter((tool) => nativeCandidates.has(tool.name))
+              .map((tool) => ({ type: "function" as const, name: tool.name, description: tool.description, parameters: tool.inputSchema as Readonly<Record<string, unknown>> })),
+          }
+        : {
+            mode: "hosted" as const,
+            candidates: [...nativeCandidates],
+            definitions: request.tools
+              .filter((tool) => nativeCandidates.has(tool.name))
+              .map((tool) => ({ type: "function" as const, name: tool.name, description: tool.description, parameters: tool.inputSchema as Readonly<Record<string, unknown>> })),
+          },
     }),
   }
 }

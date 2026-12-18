@@ -40,11 +40,15 @@ export type {
   ToolCall,
   ToolSchema,
 } from "./types.ts"
-export type { NativeToolSearchProfile, NativeToolSearchRequest } from "./native-tool-search.ts"
+export type { ClientNativeToolSearchRequest, HostedNativeToolSearchRequest, NativeToolSearchDefinition, NativeToolSearchMode, NativeToolSearchProfile, NativeToolSearchRequest, NativeToolSearchRequestBase, ResolvedNativeToolSearch } from "./native-tool-search.ts"
 export {
+  clientToolSearchEnabled,
   hostedToolSearchEnabled,
+  resolveNativeToolSearch,
+  validateClientToolSearchSequence,
   validateHostedToolSearchItem,
   validateHostedToolSearchSequence,
+  validateToolSearchItem,
 } from "./native-tool-search.ts"
 export {
   canonicalJsonData,

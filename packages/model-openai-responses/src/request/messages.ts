@@ -1,4 +1,4 @@
-import { textProtocolToolResult, canReplayContinuation, finalValidationError, isOfficialDeepSeekApi, officialXaiRoute, replayBlockOrder, replayVisibleToolOrder, responsesEndpoint, responsesEndpointFingerprint, validateHostedToolSearchSequence, validationCollector, type LLMContentPart, type LLMRequest, type ProviderContinuation } from "@ih-neo/model-wire"
+import { textProtocolToolResult, canReplayContinuation, finalValidationError, isOfficialDeepSeekApi, officialXaiRoute, replayBlockOrder, replayVisibleToolOrder, responsesEndpoint, responsesEndpointFingerprint, validateClientToolSearchSequence, validateHostedToolSearchSequence, validationCollector, type LLMContentPart, type LLMRequest, type NativeToolSearchDefinition, type NativeToolSearchMode, type ProviderContinuation } from "@ih-neo/model-wire"
 import type { OpenAIConfig } from "../types.ts"
 
 function nativeReplayFailure(): never {
@@ -41,7 +41,7 @@ export function withoutCacheBreakpoints(input: unknown): unknown {
 }
 
 /** Map projected history, preserving native continuation ordering and tool images. */
-export function mapMessages(messages: LLMRequest["messages"], config: Pick<OpenAIConfig, "model" | "providerId" | "baseUrl">, codexSubscription: boolean, reasoningOwner?: (ordinal: number) => void, nativeCandidates?: ReadonlySet<string>): unknown[] {
+export function mapMessages(messages: LLMRequest["messages"], config: Pick<OpenAIConfig, "model" | "providerId" | "baseUrl">, codexSubscription: boolean, reasoningOwner?: (ordinal: number) => void, native?: { readonly mode: NativeToolSearchMode; readonly candidates: ReadonlySet<string>; readonly definitions?: readonly NativeToolSearchDefinition[] }): unknown[] {
   const deepSeek = !codexSubscription && isOfficialDeepSeekApi(config.baseUrl)
   let assistantOrdinal = -1
   const recordReasoning = (items: Record<string, unknown>[]) => {
@@ -78,8 +78,8 @@ export function mapMessages(messages: LLMRequest["messages"], config: Pick<OpenA
         && (responses.deepSeekReplayFingerprint === undefined || deepSeek)
         && (responses.origin === undefined || responses.origin === officialXaiRoute(config.baseUrl)?.origin) ? responses : undefined
       let nativeItems: Record<string, unknown>[] | undefined
-      let portableOrder = declaredNative && nativeCandidates === undefined ? responses?.outputOrder?.filter((entry) => entry.kind === "text" || entry.kind === "tool") : undefined
-      if (declaredNative && nativeCandidates !== undefined) {
+      let portableOrder = declaredNative && native === undefined ? responses?.outputOrder?.filter((entry) => entry.kind === "text" || entry.kind === "tool") : undefined
+      if (declaredNative && native !== undefined) {
         // Exact same route/model/provider/native capability/endpoint is required
         // for opaque hosted history. Missing or altered items fail closed.
         if (
@@ -88,7 +88,7 @@ export function mapMessages(messages: LLMRequest["messages"], config: Pick<OpenA
           responses.providerId !== config.providerId ||
           responses.origin !== undefined ||
           responses.deepSeekReplayFingerprint !== undefined ||
-          responses.nativeToolSearch?.mode !== "hosted" ||
+          responses.nativeToolSearch?.mode !== native.mode ||
           responses.replayEndpointFingerprint === undefined ||
           responses.replayEndpointFingerprint === null ||
           !matchesEndpoint(responses.replayEndpointFingerprint) ||
@@ -99,7 +99,9 @@ export function mapMessages(messages: LLMRequest["messages"], config: Pick<OpenA
           responses.outputOrder.filter((entry) => entry.kind === "native").some((entry, ordinal) => entry.kind === "native" && entry.index !== ordinal)
         )
           nativeReplayFailure()
-        const error = validateHostedToolSearchSequence(responses.nativeItems, { authorized: nativeCandidates })
+        const error = native.mode === "client"
+          ? validateClientToolSearchSequence(responses.nativeItems, { authorized: native.candidates, definitions: native.definitions })
+          : validateHostedToolSearchSequence(responses.nativeItems, { authorized: native.candidates })
         if (error) nativeReplayFailure()
         nativeItems = responses.nativeItems
         continuation = responses
@@ -122,7 +124,7 @@ export function mapMessages(messages: LLMRequest["messages"], config: Pick<OpenA
       })) ?? []
       const ordered = replayBlockOrder<unknown>(nativeItems ? continuation?.outputOrder : continuation?.outputOrder ?? portableOrder, m.content, originalReasoningItems, calls,
         (content, phase) => ({ role: "assistant", content, ...(phase !== undefined ? { phase } : {}) }), m.toolCalls, nativeItems)
-      if (declaredNative && nativeCandidates !== undefined && ordered === undefined) nativeReplayFailure()
+      if (declaredNative && native !== undefined && ordered === undefined) nativeReplayFailure()
       if (ordered !== undefined) {
         if (originalReasoningItems.length) recordReasoning(originalReasoningItems)
         return ordered

@@ -61,7 +61,14 @@ interface WireRequest {
   sessionId?: string
   requestScope?: Readonly<{ sessionId: string; turnId: string; isSubagent?: boolean }>
   promptCache?: { key: string; mode?: 'off' }
-  nativeToolSearch?: { mode: 'hosted'; candidates: readonly string[] }
+  nativeToolSearch?:
+    | { mode: 'hosted'; candidates: readonly string[] }
+    | {
+        mode: 'client'
+        candidates: readonly string[]
+        description: string
+        parameters: Readonly<Record<string, unknown>>
+      }
   baseInstructions?: string
   systemPrompt: string
   messages: WireMessage[]
@@ -77,6 +84,13 @@ interface WireFrame {
   truncated?: boolean
   refused?: boolean
   call?: { id?: string; name: string; args: unknown }
+  item?: {
+    type?: unknown
+    id?: unknown
+    call_id?: unknown
+    execution?: unknown
+    arguments?: unknown
+  }
   thinkingBlocks?: unknown[]
   providerContinuation?: unknown
   activity?: { phase?: string }
@@ -92,7 +106,7 @@ export interface IhStreamClient {
   /** Resolved protocol from the selected adapter. Gemini functionCall.id is optional. */
   readonly protocol?: string
   /** Host-attested explicit provider-hosted tool search capability for this route. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted' }
+  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' }
   /** Host attestation that the configured client can start an independent active context. */
   readonly activeContextReset?: ActiveContextReset
   /** Every output start, including opaque reasoning and partial tool calls, is signalled before failure. */
@@ -339,7 +353,10 @@ export function ihTextModel(
       .update(JSON.stringify(calls.map((c) => [c.id, c.name, c.argumentsJson])))
       .digest('hex')
   const reset = client.activeContextReset
-  const nativeToolSearch = client.nativeToolSearch?.mode === 'hosted' ? { mode: 'hosted' as const } : undefined
+  const nativeToolSearch =
+    client.nativeToolSearch?.mode === 'hosted' || client.nativeToolSearch?.mode === 'client'
+      ? { mode: client.nativeToolSearch.mode }
+      : undefined
   const expectedResetRoute =
     typeof client.prepare === 'function' ? resetRoute(client.protocol, reset) : undefined
   const activeContextReset = expectedResetRoute ? reset : undefined
@@ -516,6 +533,7 @@ export function ihTextModel(
     async function consume(
       frames: () => AsyncIterable<WireFrame>,
       onText: (s: string) => void,
+      reopen?: (next: WireRequest) => Promise<AsyncIterable<WireFrame>>,
     ): Promise<ModelReply> {
       if (issued || confirmingRequests.has(request)) throw protocolError('MODEL_STEP_ALREADY_USED')
       signal.throwIfAborted()
@@ -533,6 +551,25 @@ export function ihTextModel(
       const pendingCalls: { id?: string; name: string; argumentsJson: string }[] = [],
         ids = new Set<string>(),
         text: string[] = []
+      const clientSearches: {
+        call: { id: string; call_id: string }
+        output: {
+          type: 'tool_search_output'
+          execution: 'client'
+          call_id: string
+          status: 'completed'
+          tools: { type: 'function'; name: string; description: string; parameters: unknown }[]
+        }
+      }[] = []
+      let currentFrames = frames
+      let carriedClientHistory:
+        | {
+            kind: 'openai-responses'
+            nativeToolSearch: { mode: 'client' }
+            nativeItems: unknown[]
+            outputOrder: unknown[]
+          }
+        | undefined
       let provisionalOutput = false,
         completedAnswer: string | undefined,
         native: ReplayBlock['data'],
@@ -554,8 +591,10 @@ export function ihTextModel(
         checkOwner()
       }
       try {
+        rounds: for (let round = 0; ; round++) {
+        if (round > 4) throw protocolError('MODEL_CLIENT_TOOL_SEARCH_LIMIT')
         let attempt = 1
-        for await (const frame of providerFrames(frames)) {
+        for await (const frame of providerFrames(currentFrames)) {
           checkOwner()
           if (frame.type === 'error') throw rejection(frame.error ?? protocolError('MODEL_FAILED'))
           if (frame.type === 'usage' && !ended) {
@@ -605,6 +644,65 @@ export function ihTextModel(
               if (call.id !== undefined) ids.add(call.id)
               break
             }
+            case 'tool_search_call': {
+              possibleOutput = true
+              provisionalOutput = true
+              const item = frame.item
+              if (
+                !item ||
+                item.type !== 'tool_search_call' ||
+                item.execution !== 'client' ||
+                typeof item.id !== 'string' ||
+                !item.id.trim() ||
+                typeof item.call_id !== 'string' ||
+                !item.call_id.trim() ||
+                !item.arguments ||
+                typeof item.arguments !== 'object' ||
+                Array.isArray(item.arguments) ||
+                typeof request.onClientToolSearch !== 'function' ||
+                clientSearches.some((entry) => entry.call.call_id === item.call_id)
+              )
+                throw protocolError('MODEL_INVALID_TOOL_SEARCH_CALL')
+              const tools = await request.onClientToolSearch({
+                id: item.id,
+                call_id: item.call_id,
+                arguments: item.arguments as Readonly<Record<string, unknown>>,
+              })
+              if (!Array.isArray(tools) || tools.length > 32) throw protocolError('MODEL_INVALID_TOOL_SEARCH_CALL')
+              const names = new Set<string>()
+              const definitions = tools.map((tool) => {
+                if (
+                  !tool ||
+                  typeof tool !== 'object' ||
+                  typeof tool.name !== 'string' ||
+                  !tool.name.trim() ||
+                  typeof tool.description !== 'string' ||
+                  !tool.inputSchema ||
+                  typeof tool.inputSchema !== 'object' ||
+                  Array.isArray(tool.inputSchema) ||
+                  names.has(tool.name)
+                )
+                  throw protocolError('MODEL_INVALID_TOOL_SEARCH_CALL')
+                names.add(tool.name)
+                return {
+                  type: 'function' as const,
+                  name: tool.name,
+                  description: tool.description,
+                  parameters: tool.inputSchema,
+                }
+              })
+              clientSearches.push({
+                call: { id: item.id, call_id: item.call_id },
+                output: {
+                  type: 'tool_search_output',
+                  execution: 'client',
+                  call_id: item.call_id,
+                  status: 'completed',
+                  tools: definitions,
+                },
+              })
+              break
+            }
             case 'end':
               if (frame.refused) throw protocolError('MODEL_REFUSED')
               if (frame.truncated) throw protocolError('MODEL_TRUNCATED')
@@ -627,7 +725,7 @@ export function ihTextModel(
                   | undefined
                 if (
                   continuation?.kind === 'openai-responses' &&
-                  continuation.nativeToolSearch?.mode === 'hosted'
+                  (continuation.nativeToolSearch?.mode === 'hosted' || continuation.nativeToolSearch?.mode === 'client')
                 )
                   durableNative = structuredClone(frame.providerContinuation)
               }
@@ -685,6 +783,97 @@ export function ihTextModel(
         signal.throwIfAborted()
         if (!ended) throw protocolError('MODEL_END_MISSING')
         checkOwner()
+        if (
+          carriedClientHistory &&
+          native?.providerContinuation &&
+          typeof native.providerContinuation === 'object' &&
+          (native.providerContinuation as { kind?: unknown }).kind === 'openai-responses'
+        ) {
+          const latest = native.providerContinuation as {
+            nativeItems?: unknown[]
+            outputOrder?: unknown[]
+          }
+          const priorItems = carriedClientHistory.nativeItems
+          const nextItems = Array.isArray(latest.nativeItems) ? latest.nativeItems : []
+          const nextOrder = Array.isArray(latest.outputOrder)
+            ? latest.outputOrder
+            : [
+                ...(text.length ? [{ kind: 'text' as const, text: text.join('') }] : []),
+                ...pendingCalls.map((_, index) => ({ kind: 'tool' as const, index })),
+              ]
+          const merged = {
+            ...(native.providerContinuation as Record<string, unknown>),
+            kind: 'openai-responses' as const,
+            nativeToolSearch: { mode: 'client' as const },
+            nativeItems: [...priorItems, ...nextItems],
+            outputOrder: [
+              ...priorItems.map((_, index) => ({ kind: 'native' as const, index })),
+              ...nextOrder.map((entry) =>
+                entry &&
+                typeof entry === 'object' &&
+                (entry as { kind?: unknown }).kind === 'native'
+                  ? { ...(entry as Record<string, unknown>), index: ((entry as { index: number }).index ?? 0) + priorItems.length }
+                  : entry,
+              ),
+            ],
+          }
+          native = { ...native, providerContinuation: merged }
+          durableNative = structuredClone(merged)
+        }
+        if (clientSearches.length) {
+          if (pendingCalls.length || text.length || !reopen) throw protocolError('MODEL_INVALID_TOOL_SEARCH_CALL')
+          const raw = native?.providerContinuation as
+            | {
+                kind?: unknown
+                nativeToolSearch?: { mode?: unknown }
+                nativeItems?: unknown[]
+                outputOrder?: unknown[]
+              }
+            | undefined
+          if (
+            !raw ||
+            raw.kind !== 'openai-responses' ||
+            raw.nativeToolSearch?.mode !== 'client' ||
+            !Array.isArray(raw.nativeItems) ||
+            !Array.isArray(raw.outputOrder)
+          )
+            throw protocolError('MODEL_INVALID_TOOL_SEARCH_CALL')
+          const rawItems = raw.nativeItems
+          for (const entry of clientSearches) {
+            if (
+              !rawItems.some(
+                (candidate) =>
+                  candidate !== null &&
+                  typeof candidate === 'object' &&
+                  (candidate as { type?: unknown; id?: unknown; call_id?: unknown }).type === 'tool_search_call' &&
+                  (candidate as { id?: unknown }).id === entry.call.id &&
+                  (candidate as { call_id?: unknown }).call_id === entry.call.call_id,
+              )
+            )
+              throw protocolError('MODEL_INVALID_TOOL_SEARCH_CALL')
+          }
+          const nativeItems = [...rawItems, ...clientSearches.map((entry) => entry.output)]
+          const outputOrder = [
+            ...raw.outputOrder,
+            ...clientSearches.map((_, index) => ({ kind: 'native' as const, index: rawItems.length + index })),
+          ]
+          const providerContinuation = { ...raw, nativeItems, outputOrder }
+          carriedClientHistory = providerContinuation as typeof carriedClientHistory
+          payload.messages = [
+            ...payload.messages,
+            { role: 'assistant', content: '', providerContinuation },
+          ]
+          const nextFrames = await reopen(payload)
+          currentFrames = () => nextFrames
+          clientSearches.length = 0
+          ended = false
+          native = undefined
+          durableNative = undefined
+          originalArguments = undefined
+          retryStop = undefined
+          waiting = false
+          continue rounds
+        }
         if (!pendingCalls.length) {
           delete route.flight.recentCalls
           turn?.close()
@@ -697,7 +886,8 @@ export function ihTextModel(
           const hostedNative = native?.providerContinuation &&
             typeof native.providerContinuation === 'object' &&
             (native.providerContinuation as { kind?: unknown; nativeToolSearch?: { mode?: unknown } }).kind === 'openai-responses' &&
-            (native.providerContinuation as { nativeToolSearch?: { mode?: unknown } }).nativeToolSearch?.mode === 'hosted'
+            ((native.providerContinuation as { nativeToolSearch?: { mode?: unknown } }).nativeToolSearch?.mode === 'hosted' ||
+              (native.providerContinuation as { nativeToolSearch?: { mode?: unknown } }).nativeToolSearch?.mode === 'client')
           if (native && hostedNative) {
             const blocks = [...(saved?.blocks ?? [])]
             blocks.push({ index: messages.length, text: text.join(''), calls: [], data: native })
@@ -795,6 +985,7 @@ export function ihTextModel(
           continuation: handle,
           ...(durableNative !== undefined && { providerContinuation: durableNative }),
         }
+        }
       } catch (cause) {
         // The loop awaits iterator.return() before reaching here. Cancellation during close takes priority.
         if (retryStop) signal.throwIfAborted()
@@ -852,9 +1043,9 @@ export function ihTextModel(
       const s = await step(request)
       if (s.needsResetEvidence) {
         const prepared = await s.prepare()
-        return s.consume(() => prepared.stream(), onText)
+        return s.consume(() => prepared.stream(), onText, async (next) => (await client.prepare!(next)).stream())
       }
-      return s.consume(() => client.stream(s.payload), onText)
+      return s.consume(() => client.stream(s.payload), onText, async (next) => client.stream(next))
     },
     ...(client.prepare && {
       async prepare(request: ModelRequest): Promise<PreparedTextStep> {
@@ -865,7 +1056,8 @@ export function ihTextModel(
             ...modelSize(prepared.measurement, client.contextLimits),
             ...(s.usage && { imageInputs: s.usage }),
           },
-          generate: (emit) => s.consume(() => prepared.stream(), emit),
+          generate: (emit) =>
+            s.consume(() => prepared.stream(), emit, async (next) => (await client.prepare!(next)).stream()),
         }
       },
     }),

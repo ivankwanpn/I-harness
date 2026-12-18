@@ -347,10 +347,10 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
     const nativeToolSearch =
       profile.protocol === "openai-responses" &&
       !profile.codexSubscription &&
-      profile.nativeToolSearch?.mode === "hosted" &&
+      (profile.nativeToolSearch?.mode === "hosted" || profile.nativeToolSearch?.mode === "client") &&
       profile.nativeToolSearch.models.includes(modelId) &&
       (profile.baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(profile.baseUrl))
-        ? Object.freeze({ mode: "hosted" as const })
+        ? Object.freeze({ mode: profile.nativeToolSearch.mode })
         : undefined
     try {
       const client = await createBindingClient(

@@ -56,6 +56,16 @@ export type ModelStreamEvent =
   | { type: "text/chunk"; text: string }
   | { type: "reasoning"; text: string; blockId?: string }
   | { type: "tool_call"; call: { id?: string; name: string; args: unknown } }
+  | {
+      type: "tool_search_call"
+      item: {
+        type: "tool_search_call"
+        id: string
+        call_id: string
+        execution: "client"
+        arguments: Record<string, unknown>
+      }
+    }
   | { type: "usage"; usage: LLMUsage }
   | {
       type: "end"
@@ -327,7 +337,7 @@ export interface SessionModelBinding {
   /** Hash of destination-critical route settings used to guard facade reacquisition. */
   readonly routeIdentity?: string
   /** Host-attested, explicitly configured native tool search capability for this resolved route. */
-  readonly nativeToolSearch?: { readonly mode: "hosted" }
+  readonly nativeToolSearch?: { readonly mode: "hosted" | "client" }
 }
 
 export type ModelResolutionState =

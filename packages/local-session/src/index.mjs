@@ -376,7 +376,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,nativeToolSearch?:{mode:'hosted'},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,nativeToolSearch?:{mode:'hosted'|'client'},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -411,8 +411,8 @@ export async function localWorkspace(directory, options = {}) {
   if (!Number.isSafeInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)
     throw localFailure('INVALID_TOOL_PARALLELISM', 'maxParallelToolCalls must be a positive integer.')
   if (nativeToolSearch !== undefined &&
-    (nativeToolSearch === null || typeof nativeToolSearch !== 'object' || nativeToolSearch.mode !== 'hosted'))
-    throw localFailure('INVALID_NATIVE_TOOL_SEARCH', 'nativeToolSearch must be {mode:"hosted"} when supplied.')
+    (nativeToolSearch === null || typeof nativeToolSearch !== 'object' || (nativeToolSearch.mode !== 'hosted' && nativeToolSearch.mode !== 'client')))
+    throw localFailure('INVALID_NATIVE_TOOL_SEARCH', 'nativeToolSearch must be {mode:"hosted"|"client"} when supplied.')
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const guideLimit = configuredInstructionBytes(instructionBytes)
@@ -1651,7 +1651,7 @@ export async function localWorkspace(directory, options = {}) {
           restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
           maxRequestBytes,
           maxParallelToolCalls,
-          ...(nativeToolSearch && { nativeToolSearch: { mode: 'hosted' } }),
+          ...(nativeToolSearch && { nativeToolSearch: { mode: nativeToolSearch.mode } }),
           ...(ptcMount && { nestedToolCalls: true }),
           tools: catalog.initial,
           openToolDiscovery: catalog.open,

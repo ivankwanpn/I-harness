@@ -144,7 +144,7 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
     const capturedRequest = request
     return createPreparedHttpPayload({
       textOutput: observeTextOutput,
-      validate: responsesValidator(capturedConfig, codexSubscription),
+      validate: responsesValidator(capturedConfig, codexSubscription, nativeToolSearch),
       body,
       request,
       describe: (actualBody) => describeContext(actualBody, capturedConfig, codexSubscription, generatedAffinity, reasoningOwners),
@@ -230,13 +230,13 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
   if (
     !codexSubscription &&
     isOfficialOpenAIResponses(baseUrl) &&
-    config.nativeToolSearch?.mode === "hosted" &&
+    (config.nativeToolSearch?.mode === "hosted" || config.nativeToolSearch?.mode === "client") &&
     Array.isArray(config.nativeToolSearch.models) &&
     config.nativeToolSearch.models.every((value) => typeof value === "string" && value.length > 0) &&
     config.nativeToolSearch.models.includes(config.model)
   )
     Object.defineProperty(client, "nativeToolSearch", {
-      value: Object.freeze({ mode: "hosted" as const }),
+      value: Object.freeze({ mode: config.nativeToolSearch.mode }),
       enumerable: false,
       configurable: false,
       writable: false,

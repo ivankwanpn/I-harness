@@ -349,8 +349,15 @@ export interface ModelBody {
   readonly purpose?: 'aside' | 'review' | 'summary'
   readonly messages: readonly Message[]
   readonly tools?: readonly ToolDefinition[]
-  /** Explicit provider-hosted tool search over these complete authorized candidate names. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted'; readonly candidates: readonly string[] }
+  /** Explicit provider-native tool search over these complete authorized candidate names. */
+  readonly nativeToolSearch?:
+    | { readonly mode: 'hosted'; readonly candidates: readonly string[] }
+    | {
+        readonly mode: 'client'
+        readonly candidates: readonly string[]
+        readonly description: string
+        readonly parameters: Readonly<Record<string, unknown>>
+      }
   readonly toolBudgetExhausted?: true
 }
 export type ModelInput = ModelBody & typeof modelFormat
@@ -402,6 +409,12 @@ export interface ModelRequest extends ModelBody, Partial<typeof modelFormat> {
   readonly onReasoningText?: (text: string) => void
   /** Adapter-owned, live-only state from the preceding model step of this turn. */
   readonly continuation?: object
+  /** Host-mediated client tool search. Returned definitions must be host-held authorized tools. */
+  readonly onClientToolSearch?: (call: {
+    readonly id: string
+    readonly call_id: string
+    readonly arguments: Readonly<Record<string, unknown>>
+  }) => Promise<readonly ToolDefinition[]> | readonly ToolDefinition[]
 }
 
 export const modelActivityPhases = Object.freeze([
@@ -421,8 +434,8 @@ export type ModelReply =
   | { readonly type: 'tools'; readonly calls: readonly ToolCall[]; readonly continuation?: object; readonly providerContinuation?: unknown }
 
 export interface TextModel {
-  /** Host-attested explicit capability for provider-hosted tool search on this resolved model route. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted' }
+  /** Host-attested explicit capability for provider-native tool search on this resolved model route. */
+  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' }
   /** Declared by a host-qualified adapter, never inferred from the model name. */
   readonly activeContextReset?: 'stateless' | 'request-scope'
   /** Attests a provider rejection known to precede any generated output; a string code alone is not proof. */

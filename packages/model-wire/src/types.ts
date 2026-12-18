@@ -87,8 +87,8 @@ export type ProviderContinuation =
       outputOrder?: ProviderBlockOrderEntry[]
       /** Validated hosted provider-owned items, preserved in their original relative positions. */
       nativeItems?: Record<string, unknown>[]
-      /** Marks continuation data that also contains opaque provider-native search history. */
-      nativeToolSearch?: { mode: "hosted" }
+      /** Marks continuation data that also contains native search history and its execution mode. */
+      nativeToolSearch?: { mode: "hosted" | "client" }
       deepSeekReplayFingerprint?: string
       replayEndpointFingerprint?: string | null
       [key: string]: unknown
@@ -182,6 +182,17 @@ export type LLMStreamEvent =
   | { type: "text/chunk"; text: string }
   | { type: "reasoning"; text: string; blockId?: string }
   | { type: "tool_call"; call: { id?: string; name: string; args: unknown } }
+  /** Validated client-executed provider tool search request; the host must search and return definitions. */
+  | {
+      type: "tool_search_call"
+      item: {
+        type: "tool_search_call"
+        id: string
+        call_id: string
+        execution: "client"
+        arguments: Record<string, unknown>
+      }
+    }
   | { type: "usage"; usage: LLMUsage }
   | {
       type: "end"
@@ -228,7 +239,7 @@ export interface LLMRequest {
   model?: string
   reasoningEffort?: ReasoningEffort
   promptCache?: { mode?: "off" | "default"; key?: string }
-  /** Explicit provider-hosted tool search capability. Omitted means default off. */
+  /** Explicit provider-hosted or client-executed tool search capability. Omitted means default off. */
   nativeToolSearch?: import("./native-tool-search.ts").NativeToolSearchRequest
   signal?: AbortSignal
   maxOutputTokens?: number
@@ -314,7 +325,7 @@ export interface PreparedModelRequest {
 export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
   /** Explicit host-configured provider-native search capability for this resolved route. */
-  readonly nativeToolSearch?: { readonly mode: "hosted" }
+  readonly nativeToolSearch?: { readonly mode: "hosted" | "client" }
   /**
    * Optional lifecycle hook for resources owned by the adapter (for example
    * an internally constructed SDK client). Hosts that build a client must call

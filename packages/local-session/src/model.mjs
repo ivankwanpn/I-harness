@@ -289,7 +289,7 @@ export async function selectModel(
     client = bound.client
     protocol = bound.protocol
     imageInput = bound.imageInput === true
-    nativeToolSearch = bound.nativeToolSearch?.mode === 'hosted' ? { mode: 'hosted' } : undefined
+    nativeToolSearch = (bound.nativeToolSearch?.mode === 'hosted' || bound.nativeToolSearch?.mode === 'client') ? { mode: bound.nativeToolSearch.mode } : undefined
     const meta = bound.contextMetadata
     fingerprint =
       meta?.identityCoverage === 'complete' && /^[0-9a-f]{64}$/.test(meta.bindingConfigFingerprint)

@@ -175,7 +175,7 @@ export function assertResponsesRequestIngress(request: unknown): void {
           typeof nativeToolSearch.value !== "object" ||
           Array.isArray(nativeToolSearch.value) ||
           mode.status !== "data" ||
-          mode.value !== "hosted"
+          (mode.value !== "hosted" && mode.value !== "client")
         )
           rejectNativeReplay()
       }
