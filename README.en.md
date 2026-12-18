@@ -57,6 +57,8 @@ Choose from OpenAI Responses, OpenAI-compatible Chat Completions, Anthropic Mess
 
 **Settings → Usage statistics** shows input, cached input, uncached input and output tokens by provider, model, session and date. Requests with missing cache data are marked separately. Inspect individual attempts and retries, or supply your API pricing for cost estimates.
 
+Developers can opt in to a real, chargeable DeepSeek validation of the production Desktop host with `pnpm audit:deepseek-live`; normal tests and CI never call it. It requires `DEEPSEEK_RESPONSES_API_KEY`, uses only OS-temporary workspaces and provider state, sends no forced tool choice, and writes sanitized evidence on request. See [opt-in live DeepSeek validation](docs/live-deepseek.md) for flows, bounds, cost accounting and privacy rules.
+
 <details>
 <summary>View the usage dashboard</summary>
 

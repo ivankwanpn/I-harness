@@ -57,6 +57,8 @@ I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理
 
 「設定 → 用量統計」可以按供應商、模型、會話及日期查看輸入、快取命中、未命中與輸出 token。沒有回報快取資料的請求會單獨標示。點進明細可以核對每次嘗試和重試，另可依設定的 API 價目試算費用。[用量計算方式](docs/usage-overview.md)
 
+開發者可用 `pnpm audit:deepseek-live` 選擇性對正式 Desktop 主機執行真實、會計費的 DeepSeek 驗證；一般測試和 CI 不會呼叫。它需要 `DEEPSEEK_RESPONSES_API_KEY`，只使用作業系統暫存目錄的工作區與供應商狀態，不強制工具選擇，並可要求輸出已去識別化的證據。流程、用量上限、費用估算及隱私規則見[選擇性真實 DeepSeek 驗證](docs/live-deepseek.md)。
+
 <details>
 <summary>查看用量統計畫面</summary>
 

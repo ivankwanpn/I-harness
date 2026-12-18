@@ -16,6 +16,7 @@
     "check:boundaries": "node scripts/check-boundaries.mjs",
     "typecheck": "tsc -p tsconfig.json",
     "probe:event-turn": "node --no-experimental-sqlite audit/probe-event-turn.mjs",
+    "audit:deepseek-live": "node --experimental-transform-types --disable-warning=ExperimentalWarning --no-experimental-sqlite audit/live-deepseek-workflows.mjs",
     "test": "node scripts/test-env.mjs npx vitest run"
   },
   "devDependencies": {
