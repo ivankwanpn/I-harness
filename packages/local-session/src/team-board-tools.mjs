@@ -52,8 +52,26 @@ export function createTeamBoardTools(service, options = {}) {
   const actor = options.actor ?? service.rootActor
   const sessionId = options.sessionId ?? service.sessionId
   const resolveAssignee = options.resolveAssignee
+  const onChanged = options.onChanged
   if (typeof resolveAssignee !== 'undefined' && typeof resolveAssignee !== 'function')
     throw new TypeError('resolveAssignee must be a function when supplied.')
+  if (typeof onChanged !== 'undefined' && typeof onChanged !== 'function')
+    throw new TypeError('onChanged must be a function when supplied.')
+
+  async function notify(result) {
+    if (result.kind !== 'applied' || onChanged === undefined) return
+    try {
+      await onChanged(
+        Object.freeze({
+          sessionId,
+          revision: result.state.revision,
+          event: result.event,
+        }),
+      )
+    } catch {
+      // Tool results reflect the durable journal; observer failures never undo it.
+    }
+  }
 
   function contextError(ctx) {
     if (!isRecord(ctx) || ctx.sessionId !== sessionId)
@@ -142,6 +160,7 @@ export function createTeamBoardTools(service, options = {}) {
           blockedBy: args.dependsOn ?? [],
           writeScopes: args.writeScopes ?? [],
         })
+        await notify(result)
         return transitionResult(result)
       })
     },
@@ -328,7 +347,9 @@ export function createTeamBoardTools(service, options = {}) {
               : action === 'reassign'
                 ? { ...base, assignee: { id: assignee.id, ...(assignee.name !== undefined ? { name: assignee.name } : {}) } }
                 : base
-        return transitionResult(await service.transition(actor, command))
+        const result = await service.transition(actor, command)
+        await notify(result)
+        return transitionResult(result)
       })
     },
   }

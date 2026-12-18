@@ -59,6 +59,8 @@ import {
   createTeammatesService,
   createTeammatesTools,
   createTeamBoardService,
+  readTeamBoardPassive,
+  TEAM_BOARD_DEFAULT_MAX_TASKS,
   TEAMMATE_ACTOR_CAPABILITIES,
   teammatesMode,
   ptcMode,
@@ -594,6 +596,64 @@ async function hostForWorkspace(
       return { enabled: false, eligible: false, busy, reasonCode: 'mode-invalid' }
     }
   }
+  function boardEmpty(reasonCode, supported = false, enabled = false) {
+    return {
+      supported,
+      enabled,
+      revision: 0,
+      maxTasks: TEAM_BOARD_DEFAULT_MAX_TASKS,
+      tasks: [],
+      reasonCode,
+    }
+  }
+  async function teamBoardStatus(rawId) {
+    let id
+    try {
+      id = sessionName(rawId)
+    } catch {
+      return boardEmpty('invalid-session')
+    }
+    let meta
+    try {
+      // A live actor already owns the header/birth in memory; reading it here
+      // stays passive and still works while a turn is being flushed.
+      const live = actors.get(id)
+      meta = live?.log
+        ? { birth: live.log.records()[0]?.digest, header: live.log.header() }
+        : await ws.passiveSessionHeader(id)
+    } catch {
+      return boardEmpty('unsupported-session')
+    }
+    if (!meta) return boardEmpty('not-found')
+    if (!meta.birth || !goalV3Eligible(meta.header)) return boardEmpty('unsupported-session')
+    let mode
+    try {
+      mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace).read()
+    } catch {
+      return boardEmpty('mode-invalid')
+    }
+    if (mode.enabled !== true) return boardEmpty('team-mode-disabled', true, false)
+    try {
+      const board = await readTeamBoardPassive(
+        path.join(teammateServiceRoot, meta.birth.slice(0, 16), 'board'),
+        {
+          sessionId: id,
+          birth: meta.birth,
+          config: { rootId: id, rootName: 'lead', maxTasks: TEAM_BOARD_DEFAULT_MAX_TASKS },
+        },
+      )
+      if (!board) return boardEmpty('board-missing', true, true)
+      return {
+        supported: true,
+        enabled: true,
+        revision: board.revision,
+        maxTasks: board.maxTasks,
+        tasks: board.tasks,
+      }
+    } catch {
+      return boardEmpty('board-invalid', true, true)
+    }
+  }
   async function ptcModeStatus(rawId) {
     let id
     try {
@@ -706,6 +766,10 @@ async function hostForWorkspace(
           birth,
           config: { rootId: id, rootName: 'lead', maxTasks: 256 },
           authorize: ws.assertWorkspace,
+          onChanged: (change) => {
+            if (!closed && change.birth === birth)
+              post(id, { type: 'team-board/changed', sessionId: id, birth, revision: change.revision })
+          },
         },
       ),
     })
@@ -2788,6 +2852,7 @@ async function hostForWorkspace(
       return saved
     }
     if (kind === 'teammates/mode/read') return teammatesModeStatus(p?.sessionId)
+    if (kind === 'team-board/read') return teamBoardStatus(p?.sessionId)
     if (kind === 'ptc/mode/read') return ptcModeStatus(p?.sessionId)
     if (kind === 'create') {
       const mode = p.mode ?? (config.propose ? 'proposal' : 'read')

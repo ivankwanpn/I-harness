@@ -427,5 +427,19 @@
   "送出第一則訊息後即可選擇程式化工具。": ["发送第一条消息后即可选择程序化工具。", "Send a first message to make Programmatic tools available."],
   "無法讀取程式化工具設定，請稍後再試。": ["无法读取程序化工具设置，请稍后再试。", "Couldn’t read the Programmatic tools setting. Try again shortly."],
   "只有你工作區中的一般會話可以使用程式化工具。": ["只有你工作区中的普通会话可以使用程序化工具。", "Programmatic tools are available only in an ordinary workspace chat."],
-  "無法切換程式化工具模式，請再試一次。": ["无法切换程序化工具模式，请再试一次。", "Couldn’t change Programmatic tools mode. Try again."]
+  "無法切換程式化工具模式，請再試一次。": ["无法切换程序化工具模式，请再试一次。", "Couldn’t change Programmatic tools mode. Try again."],
+  "共享任務板": ["共享任务板", "Shared task board"],
+  "唯讀：顯示目前即時隊友的共享任務，不能在此新增、認領或重新指派。": ["只读：显示当前实时队友的共享任务，不能在此新增、认领或重新指派。", "Read-only: shows current Live teammates shared tasks. You cannot add, claim, or reassign tasks here."],
+  "正在讀取共享任務…": ["正在读取共享任务…", "Loading shared tasks…"],
+  "共 {count} 項任務": ["共 {count} 项任务", "{count} tasks"],
+  "修訂 {revision}": ["修订 {revision}", "Revision {revision}"],
+  "無法讀取共享任務板，請稍後再試。": ["无法读取共享任务板，请稍后再试。", "Couldn’t read the shared task board. Try again shortly."],
+  "共享任務板紀錄無效，暫時無法顯示。": ["共享任务板记录无效，暂时无法显示。", "The shared task board record is invalid and can’t be shown right now."],
+  "目前沒有共享任務。": ["目前没有共享任务。", "There are no shared tasks yet."],
+  "共享任務": ["共享任务", "Shared tasks"],
+  "未指派": ["未指派", "Unassigned"],
+  "負責人：{owner}": ["负责人：{owner}", "Owner: {owner}"],
+  "依賴：{deps}": ["依赖：{deps}", "Depends on: {deps}"],
+  "寫入範圍：{scopes}": ["写入范围：{scopes}", "Write scopes: {scopes}"],
+  "寫入範圍重疊警告": ["写入范围重叠警告", "Write-scope overlap warnings"]
 }

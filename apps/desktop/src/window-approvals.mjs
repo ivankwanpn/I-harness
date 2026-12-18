@@ -87,6 +87,14 @@ function permitted(tool, effect, args, source) {
   // other policies the normal reviewer/confirmEachCall approval path still applies.
   if (tool === 'subagent' || tool === 'send_message' || tool === 'interrupt_agent')
     return effect === 'execute' && source.teamMode === true && !source.proposalRef && !source.projectSource
+  if (['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'].includes(tool))
+    return (
+      source.teamMode === true &&
+      !source.proposalRef &&
+      !source.projectSource &&
+      ((effect === 'read' && (tool === 'team_task_list' || tool === 'team_task_get')) ||
+        (effect === 'execute' && (tool === 'team_task_create' || tool === 'team_task_update')))
+    )
   if (source.confirmEachCall) return false
   // Goal v3 controls are ordinary workspace-session tools. Under an existing
   // full-access window grant get_goal is a read; create/update are writes

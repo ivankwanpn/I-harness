@@ -30,6 +30,7 @@ import { RecordedOutputs } from './RecordedOutputs.jsx'
 import { ActiveTurnEvidence } from './ActiveTurnEvidence.jsx'
 import { ProjectInstructions } from './ProjectInstructions.jsx'
 import { TeamModeControl } from './TeamModeControl.jsx'
+import { TeamBoardControl } from './TeamBoardControl.jsx'
 import { PtcModeControl } from './PtcModeControl.jsx'
 import './tool-sidebar.css'
 
@@ -118,6 +119,7 @@ export function ToolMenu({ anchor, layout, navigate, close, hasMcp, bridge, sess
         </button>
       </header>
       <TeamModeControl bridge={bridge} sessionId={sessionId} view={view} />
+      <TeamBoardControl bridge={bridge} sessionId={sessionId} view={view} />
       <PtcModeControl bridge={bridge} sessionId={sessionId} view={view} />
       <div role="menu" aria-label="工作台工具" className="neo-tools-groups">
         {toolGroups.map(([group, keys]) => (

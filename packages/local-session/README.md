@@ -208,6 +208,8 @@ C6b 新增 [team-board.mjs](src/team-board.mjs) 與 [team-board-tools.mjs](src/t
 
 四個模型工具 `team_task_create`／`team_task_list`／`team_task_get`／`team_task_update` 對應任務板 create／list／get／update，schema 不接受 actor、owner、lead 或 grants；工具建立時绑定 host-derived actor 與 session，`ctx.sessionId` 不符即拒絕。子角色工具由 actor host 依實際 launched child 的 member id/name 建立 `lead:false` actor，root 工具使用固定 root actor；`team_task_update` 的 `reassign` 僅 root actor 可執行，目標字串由 host 從即時隊友清單解析成 member identity 後才送入純領域。Desktop 只在 opt-in Team mode 的 root service 建立對應 board journal，將四個工具與五個隊友工具一起掛到 root；同一 service 啟動的 live children 也在其 model frame 取得四個工具。完整契約、schema、actor 邊界、journal 格式、測試證據與已知限制見 [team-board.md](team-board.md)。
 
+G1 新增被動人類唯讀投影：`readTeamBoardPassive(root, {sessionId,birth,config})` 只讀 commit-log generation 檔，不建立目錄、lock、journal、coordinator 或 mode；Desktop RPC `team-board/read {sessionId}` 回傳 `{supported,enabled,revision,maxTasks,tasks,reasonCode?}`，Team mode 關閉／尚未建立／損壞／legacy／唯讀均有安全空結果。Board service 與 tools 接受選填 `onChanged`，只於 durable append 成功後通知；Desktop host 將其轉為 `team-board/changed {sessionId,birth,revision}`，不喚醒隊友。Tools 選單新增唯讀 `TeamBoardControl`（三語、a11y、空狀態、角色 alert、session/birth/reopen/事件刷新與過期回應防護），沒有編輯控制且不改 legacy `TeamPanel`。
+
 ## 註冊會話通知
 
 嵌入程式可在開啟執行時指定受信任的本機回呼與事件。以下沿用前面的 `ws`、`location`、`writer` 和 `model`，只訂閱這個工作區的新完成及失敗事件。

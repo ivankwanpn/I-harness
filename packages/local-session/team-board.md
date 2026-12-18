@@ -9,10 +9,19 @@
 - `TEAM_BOARD_JOURNAL_KIND = 'ih-neo/team-board'`
 - `teamBoardJournalId(sessionId, birth)`
 - `createTeamBoardService(storage, root, { sessionId, birth, config: { rootId, rootName?, rootSessionId?, maxTasks? }, authorize? })`
+- `readTeamBoardPassive(root, { sessionId, birth, config })`
 - `TEAM_BOARD_TOOL_NAMES = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']`
 - `createTeamBoardTools(service, { actor?, sessionId?, resolveAssignee? }?)`
 
 `createTeamBoardService` 是同步工廠，只有 `read`／`state`／`list`／`get`／`transition` 非同步存取真實 `featureJournal`。回傳物件包含固定的 `rootActor`、`actorForMember({id,name})` 與 `sessionId`。`actorForMember` 只供 host 用實際 child member 建立 `lead:false` actor，拒絕 root id；`transition` 額外拒絕非 root actor 的 `lead:true` 與呼叫者自帶 `actor` 欄位，因此 model 或 child 不能靠參數取得 Lead 權限。Root actor 名稱由 `config.rootName` 固定（預設 `lead`），root 身分由 `config.rootId` 與 root `sessionId` 綁定。
+
+`createTeamBoardService` 另接受選填 `onChanged(change)`；只有 journal append 成功後才以冷凍的 `{sessionId,birth,revision,event}` 呼叫。回呼失敗不會把已提交的轉換改成拒絕或重複寫入。`createTeamBoardTools(service, { onChanged? })` 也在工具成功轉換後提供對應觀察回呼，讓未在 service 建構時注入 callback 的 host 仍可觀察已提交變更。Observer 只作通知，不建立訂閱、不喚醒隊友、也不派送任務。
+
+## 被動人類投影
+
+`readTeamBoardPassive(root, {sessionId,birth,config})` 只以 `readFile` 讀取 `generationPath(root, teamBoardJournalId(sessionId,birth), COMMIT_LOG_GENERATION)`；檔案不存在回傳 `null`，不建立目錄、lock、journal、coordinator 或 mode。存在時驗證完整 commit chain、canonical header 與每列 pure event，再以純領域重建並回傳 `{revision,maxTasks,tasks}`，其中 `tasks` 是 canonical pure view（非 deleted，含 `id/title/details/status/ownerId/ownerName/blockedBy/writeScopes/revision/ready/writeScopeWarnings`）；任何非 canonical／損壞紀錄回傳 `TEAM_BOARD_JOURNAL_INVALID`。Desktop RPC `team-board/read {sessionId}` 由此產生安全投影 `{supported,enabled,revision,maxTasks,tasks,reasonCode?}`：Team mode 關閉為 `team-mode-disabled`，已開啟但未建立 journal 為 `board-missing`，損壞為 `board-invalid`（安全空任務，不拋出）；invalid／not-found／legacy／preset／唯讀為 `supported:false` 的 `invalid-session`／`not-found`／`unsupported-session`。`board-invalid` 仍保留 `supported:true,enabled:true` 以便 UI 顯示角色 alert 而非假裝空板。
+
+Desktop Tools 選單的 `TeamBoardControl` 是純唯讀人類投影，只有支援且已開啟 Team mode 時顯示，沒有新增、認領、完成或重新指派控制，也不改動 legacy `TeamPanel`。它訂閱 `team-board/changed`（只接受目前 session 與相符 birth）及 `teammates/mode/changed` 重新被動讀取，跟隨 sessionId／birth／view 物件更換（含 reopen），以 active flag 與 request sequence 丟棄過期回應；RPC 失敗或 `board-invalid` 以 `role="alert"` 顯示。UI 提供繁體中文、簡體中文、英文，顯示 read-only 描述、修訂、任務數／空狀態、狀態、擁有者、標題、詳情、依賴、寫入範圍與重疊警告；沒有任何人類編輯按鈕。
 
 ## Journal 與重播
 
@@ -60,6 +69,8 @@ Journal id 為 `sha256(["ih-neo/team-board", sessionId, birth])`；與 `ih-neo/t
 
 ## 驗證
 
-`packages/local-session/test/team-board.test.mjs` 使用真實 disk commit-log，涵蓋 root create/list/get／墓碑／delete 後 ID 不重用、child claim、sibling 不能 complete、root reassign／complete／reopen、stale board/task CAS、重啟與 pure replay 完全一致、非 canonical journal fail closed、spoof actor／owner 拒絕、session mismatch，以及真實 `localWorkspace` child 透過 `team_task_update` claim 與 complete、model frame 看見四個工具。無 task-board 的 service 不暴露這些工具，live child model frame 也沒有 `team_task_*`。
+`packages/local-session/test/team-board.test.mjs` 使用真實 disk commit-log，涵蓋 root create/list/get／墓碑／delete 後 ID 不重用、child claim、sibling 不能 complete、root reassign／complete／reopen、stale board/task CAS、重啟與 pure replay 完全一致、非 canonical journal fail closed、spoof actor／owner 拒絕、session mismatch、被動讀取不建立檔案、service／tool `onChanged` 只在 applied 後觸發，以及真實 `localWorkspace` child 透過 `team_task_update` claim 與 complete、model frame 看見四個工具。無 task-board 的 service 不暴露這些工具，live child model frame 也沒有 `team_task_*`。
 
-仍有限制：工具是 root-facing 的固定 actor adapter，尚未提供 HTTP/RPC 任務列表或 Desktop UI；`resolveAssignee` 只從目前非 dead 隊友清單解析，不恢復已死亡歷史成員；任務事件不改寫隊友 ledger，也不自動啟動回合。
+Desktop 另有 `team-board-projection.test.mjs`（真實 Desktop host／workspace／local model server：預設被動讀取零檔案變更、Team mode 開啟但無 journal 的 `board-missing` 仍零建立、模型工具 create／claim 觸發 `team-board/changed`、被動 read 反映 durable tasks、重啟一致、損壞 journal 安全空投影、read-only／missing／invalid session 安全結果）及 `team-board-control.test.mjs`（JSDOM + 三語系 + a11y + 空狀態 + 事件/session/birth/view 刷新 + foreign event 過濾 + 過期回應防護 + 讀取錯誤／無效 journal alert + 無編輯控制）。
+
+仍有限制：UI 是人類唯讀投影，沒有任務新增／認領／重新指派控制或獨立設定頁；`resolveAssignee` 只從目前非 dead 隊友清單解析，不恢復已死亡歷史成員；任務事件不改寫隊友 ledger、不喚醒隊友，也不自動啟動回合。

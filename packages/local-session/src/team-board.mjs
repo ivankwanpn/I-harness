@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
+import { COMMIT_LOG_GENERATION, decodeCommit, generationPath } from '@ih-neo/session-commit-log'
 import {
   TEAM_BOARD_DEFAULT_MAX_TASKS,
   createTeamBoard,
@@ -67,6 +69,75 @@ function readConfig(sessionId, config) {
 }
 
 /**
+ * Passive read of one persisted board. It only reads the commit-log generation
+ * file: it never creates directories, locks, journals, coordinators or events.
+ * Returns null when the board journal does not exist; corrupt/noncanonical
+ * journals throw TEAM_BOARD_JOURNAL_INVALID.
+ */
+export async function readTeamBoardPassive(root, options) {
+  if (!isNonEmpty(root) || typeof root !== 'string')
+    throw new TypeError('team board passive read requires a root path.')
+  if (!isRecord(options)) throw new TypeError('team board passive read requires options.')
+  const { sessionId, birth, config } = options
+  if (!isNonEmpty(sessionId) || !isNonEmpty(birth))
+    throw new TypeError('team board passive read requires non-empty sessionId and birth.')
+  const effective = readConfig(sessionId, config)
+  const header = {
+    kind: TEAM_BOARD_JOURNAL_KIND,
+    schema: 1,
+    sessionId,
+    birth,
+    rootId: effective.rootId,
+    rootName: effective.rootName,
+    config: { maxTasks: effective.maxTasks },
+  }
+  let text
+  try {
+    text = await readFile(
+      generationPath(root, teamBoardJournalId(sessionId, birth), COMMIT_LOG_GENERATION),
+      'utf8',
+    )
+  } catch (cause) {
+    if (cause?.code === 'ENOENT') return null
+    throw invalidJournal()
+  }
+  try {
+    if (!text.endsWith('\n')) throw new Error('torn journal')
+    const records = text
+      .slice(0, -1)
+      .split('\n')
+      .map((line) => decodeCommit(line))
+    if (!records.length) throw new Error('empty journal')
+    let previous
+    let state = createTeamBoard({ maxTasks: effective.maxTasks })
+    records.forEach((record, index) => {
+      if (record.seq !== index + 1 || record.prev !== (index === 0 ? '0'.repeat(64) : previous))
+        throw new Error('broken journal chain')
+      previous = record.digest
+      if (record.entries.length || record.ops.length !== 1) throw new Error('invalid row')
+      const op = record.ops[0]
+      if (index === 0) {
+        if (op.kind !== 'header' || !isDeepStrictEqual(op.value, header)) throw new Error('invalid header')
+        return
+      }
+      if (op.kind !== 'meta' || !isRecord(op.patch) || !isRecord(op.patch.value)) throw new Error('invalid row')
+      const event = op.patch.value
+      if (event.revision !== index) throw new Error('invalid revision')
+      const result = transitionTeamBoard(state, event.command)
+      if (result.kind !== 'applied' || !isDeepStrictEqual(result.event, event)) throw new Error('noncanonical event')
+      state = result.state
+    })
+    return deepFreeze({
+      revision: state.revision,
+      maxTasks: state.maxTasks,
+      tasks: listTeamBoardTasks(state),
+    })
+  } catch {
+    throw invalidJournal()
+  }
+}
+
+/**
  * Durable local-session task-board service. The feature journal stores only
  * canonical pure agent-team TeamBoardEvent values. The root lead actor is bound
  * to config.rootId/rootName; child actors come from host-authenticated member
@@ -76,11 +147,13 @@ export function createTeamBoardService(storage, root, options) {
   if (!isNonEmpty(root) || typeof root !== 'string')
     throw new TypeError('team board service requires a root path.')
   if (!isRecord(options)) throw new TypeError('team board service requires options.')
-  const { sessionId, birth, config, authorize } = options
+  const { sessionId, birth, config, authorize, onChanged } = options
   if (!isNonEmpty(sessionId) || !isNonEmpty(birth))
     throw new TypeError('team board service requires non-empty sessionId and birth.')
   if (authorize !== undefined && typeof authorize !== 'function')
     throw new TypeError('team board service authorize must be a function.')
+  if (onChanged !== undefined && typeof onChanged !== 'function')
+    throw new TypeError('team board service onChanged must be a function.')
   const effective = readConfig(sessionId, config)
   const header = deepFreeze({
     kind: TEAM_BOARD_JOURNAL_KIND,
@@ -175,6 +248,21 @@ export function createTeamBoardService(storage, root, options) {
       outcome = result
       return result.kind === 'applied' ? result.event : undefined
     }, authorize)
+    if (outcome?.kind === 'applied' && onChanged !== undefined) {
+      try {
+        await onChanged(
+          Object.freeze({
+            sessionId,
+            birth,
+            revision: outcome.state.revision,
+            event: outcome.event,
+          }),
+        )
+      } catch {
+        // The journal append already committed; a notification failure must not
+        // turn an applied transition into a false rejection or replay the write.
+      }
+    }
     return outcome
   }
 

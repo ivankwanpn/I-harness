@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
@@ -9,6 +9,7 @@ import {
   TEAM_BOARD_TOOL_NAMES as PUBLIC_BOARD_TOOLS,
   createTeamBoardService as publicCreateTeamBoardService,
   createTeamBoardTools,
+  readTeamBoardPassive,
   createTeammatesService,
   createTeammatesTools,
   localWorkspace,
@@ -218,6 +219,46 @@ describe('durable local-session shared task board', () => {
     expect(await raw.append(0, noncanonical)).toBe(true)
     const corrupt = createTeamBoardService(neoCommitLog, badRoot, { sessionId: SESSION, birth: BIRTH, config })
     await expect(corrupt.read()).rejects.toMatchObject({ code: 'TEAM_BOARD_JOURNAL_INVALID' })
+  })
+
+  it('reads passively without creating files and invokes optional onChanged callbacks only after applied transitions', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'neo-team-board-passive-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const root = path.join(directory, 'board')
+    const service = createTeamBoardService(neoCommitLog, root, { sessionId: SESSION, birth: BIRTH, config })
+    expect(await readTeamBoardPassive(root, { sessionId: SESSION, birth: BIRTH, config })).toBeNull()
+    expect(await readdir(directory)).toEqual([])
+
+    const toolChanges = []
+    const tools = toolsFor(service, service.rootActor, SESSION, { onChanged: (change) => toolChanges.push(change) })
+    await run(tools.byName.team_task_create, { title: 'Observed task' }, ctx(SESSION, 'observed-create'))
+    expect(toolChanges).toHaveLength(1)
+    expect(toolChanges[0]).toMatchObject({ sessionId: SESSION, revision: 1, event: { version: 1, revision: 1 } })
+    const beforePassive = await readdir(directory, { recursive: true }).then((names) => names.sort())
+    const passive = await readTeamBoardPassive(root, { sessionId: SESSION, birth: BIRTH, config })
+    expect(passive).toMatchObject({
+      revision: 1, maxTasks: 2, tasks: [{ id: 'task-1', title: 'Observed task', revision: 1, ready: true }],
+    })
+    expect(await readdir(directory, { recursive: true }).then((names) => names.sort())).toEqual(beforePassive)
+    const stale = await run(tools.byName.team_task_update, {
+      taskId: 'task-1', expectedRevision: 99, action: 'complete',
+    }, ctx(SESSION, 'observed-stale'))
+    expect(stale.result.errorCode).toBe('TEAM_BOARD_REJECTED')
+    expect(toolChanges).toHaveLength(1)
+
+    const serviceChanges = []
+    const service2 = createTeamBoardService(neoCommitLog, path.join(directory, 'board2'), {
+      sessionId: SESSION, birth: BIRTH, config, onChanged: (change) => serviceChanges.push(change),
+    })
+    expect(await service2.transition(service2.rootActor, {
+      type: 'create', expectedRevision: 0, title: 'Service observed',
+    })).toMatchObject({ kind: 'applied', state: { revision: 1 } })
+    expect(serviceChanges).toHaveLength(1)
+    expect(serviceChanges[0]).toMatchObject({ sessionId: SESSION, birth: BIRTH, revision: 1 })
+    expect(await service2.transition(service2.rootActor, {
+      type: 'create', expectedRevision: 0, title: 'Stale',
+    })).toMatchObject({ kind: 'rejected', code: 'stale-revision' })
+    expect(serviceChanges).toHaveLength(1)
   })
 
   it('mounts root board tools alongside the five teammate tools and lets a real child claim/complete via model tools', async () => {
