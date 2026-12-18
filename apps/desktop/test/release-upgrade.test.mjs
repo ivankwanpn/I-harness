@@ -466,14 +466,15 @@ it('keeps current rc.4 docs on the unrestricted overlay policy and removes basel
   expect(notes).not.toContain('baselines/')
   expect(notes).toContain('# I-Harness v0.2.1-neo-rc.4（Windows x64 預先發佈版）')
   expect(notes).toContain('## English')
-  for (const [label, value] of [
-    ['SETUP_SHA256', '\\{\\{SETUP_SHA256\\}\\}'],
-    ['PORTABLE_ZIP_SHA256', '\\{\\{PORTABLE_ZIP_SHA256\\}\\}'],
-    ['RELEASE_MANIFEST_SHA256', '\\{\\{RELEASE_MANIFEST_SHA256\\}\\}'],
-    ['SHA256SUMS_SHA256', '\\{\\{SHA256SUMS_SHA256\\}\\}'],
+  for (const [label, actual] of [
+    ['SETUP_SHA256', 'a33edca5463fa88b7cd567cf74d3ea5619377f31717a644d73299026b4981ab4'],
+    ['PORTABLE_ZIP_SHA256', '560cf1b4f47ec78b88a80adcbbc1df2070b63cb6df40783ace2edde1328cd768'],
+    ['RELEASE_MANIFEST_SHA256', 'f2ce9023ae990c54f9417a1dc9394b753327ba3d88b18a7cf45e3dbf8477b7e8'],
+    ['SHA256SUMS_SHA256', 'ac068f84e2242d51fdab0b796a1e2a9a065be816566dc93f70335418052301a3'],
   ]) {
-    // Placeholders appear once in the Traditional Chinese and once in the English table.
-    expect(count(notes, new RegExp(value, 'g')), label).toBe(2)
+    // Packaging fills each hash once in the Traditional Chinese and once in the English table.
+    expect(count(notes, new RegExp(actual, 'g')), label).toBe(2)
+    expect(notes).not.toContain('{{' + label + '}}')
   }
   expect(notes).toMatch(
     /\| `I-Harness-Setup-0\.2\.1-neo-rc\.4\.exe` \| `(?:\{\{SETUP_SHA256\}\}|[0-9a-f]{64})` \|/,
