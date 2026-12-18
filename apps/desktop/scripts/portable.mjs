@@ -44,6 +44,7 @@ export const desktopRuntimeSourceFiles = Object.freeze([
   'access-preload.cjs',
   'access-dialog.html',
   'desktop-requests.cjs',
+  'workspace-check-confirm.cjs',
 ])
 /** Canonical Windows computer-use provider worker copied beside its emitted bundle. */
 export const windowsNativeWorkerSource = 'packages/computer-use-windows/src/worker.ps1'

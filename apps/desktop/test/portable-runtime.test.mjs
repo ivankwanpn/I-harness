@@ -77,6 +77,7 @@ it('stages every local module required by the packaged desktop main and preload'
     }
   }
   expect([...required]).toContain('desktop-requests.cjs')
+  expect([...required]).toContain('workspace-check-confirm.cjs')
   for (const dependency of required) expect(desktopRuntimeSourceFiles).toContain(dependency)
   for (const file of desktopRuntimeSourceFiles) expect((await readFile(new URL(file, srcRoot))).byteLength).toBeGreaterThan(0)
 })
