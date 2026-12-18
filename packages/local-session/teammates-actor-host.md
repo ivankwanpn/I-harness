@@ -1,0 +1,112 @@
+# C4 teammate actor host (real child sessions, not a pure supervisor stand-in)
+
+[`src/teammates-actor-host.mjs`](src/teammates-actor-host.mjs) turns the durable supervisor's four host ports (`launchMember`, `deliverMessage`, `startTurn`, `interruptTurn`) into real child actor execution over the existing Neo `localWorkspace` / `openTextSession` / model / tool loop machinery. It is exported as `createTeammateActorHost` from `@ih-neo/local-session`.
+
+This is a bounded vertical slice, not Desktop/CLI wiring: there is no Desktop host integration, model/provider configuration UI, main/root actor agent loop, task-board integration or real human approval UI. `createTeammateActorHost` is not called by `localWorkspace` or `host.mjs`; a caller must construct it, supply the model factory and wire its ports (including routing root-target effects). Tests use deterministic fake `TextModel`s but exercise the real core session, real tool dispatch, real approval callback path and real workspace file edit. No fake no-op child is used.
+
+## API
+
+```js
+import {
+  createTeammateActorHost,
+  createTeammatesSupervisor,
+} from '@ih-neo/local-session'
+
+let supervisor
+const actorHost = createTeammateActorHost({
+  workspace, // localWorkspace facade: location(), workspaceChatTools(), storage, root
+  root: { sessionId: rootSessionId, birth: rootBirth },
+  config, // pure teammates config (also carries rootAuthorized/available capabilities + limits)
+  modelFactory: async ({ memberId, name, role, capabilities, sessionId, description, brief, operationId, kind }) =>
+    childTextModel, // TextModel with generate(); host supplies provider/model choice
+  reportFact: async (fact, info) => {
+    const revision = (await supervisor.replay()).revision
+    return supervisor.report({ ...fact, expectedRevision: revision })
+  },
+  actorRoot, // optional binding journal root; default <workspace.root>/.teammate-actors
+  approveTool, // optional (call, ctx, effect, info) => 'allow' | 'deny'
+})
+```
+
+Returned object:
+
+- `ports`: `{ launchMember, deliverMessage, startTurn, interruptTurn }` — drop-in `host` for `createTeammatesSupervisor`, with root-target effects specially routed by the caller.
+- `waitForTurns(memberId?) -> { terminalRecords, errors }` — awaits active watcher turns and returns terminal records (pure host fact + `status`, `answer`, `origin`, `usage`). Useful for tests/operators because `startTurn` returns its receipt before the async child turn completes.
+- `terminalFacts()` — frozen completed terminal records observed through the normal watcher path.
+- `sessionIdFor(memberId)` — active child session id, if launched/resumed.
+- `errors()` — actor-side errors collected by watchers (e.g. rejected report facts).
+- `close()` — closes child executions and writer logs; idempotent.
+
+`reportFact` is required and must report a pure host fact without `expectedRevision` by adding the current supervisor revision. This avoids the actor host reaching into supervisor internals. The watcher calls it outside of any host port, so normal completion reports do not re-enter the supervisor while a port is awaited.
+
+## Durable binding and child session creation/resume
+
+For a `launch-member` effect, the actor host derives the effective capability set from the *root-supplied* config ceilings/availability and the trusted pure role catalog:
+
+```js
+capabilities = deriveCapabilities({
+  role: effect.role,
+  rootAuthorized: config.rootAuthorizedCapabilities ?? [],
+  available: config.availableCapabilities ?? [],
+})
+canEdit = capabilities.includes('edit')
+```
+
+A deterministic child session id is derived from `[root.sessionId, root.birth, memberId]` (`teammates-<32 hex>`). A separate feature journal `kind: 'ih-neo/teammates-actor'`, `schema: 1`, under `actorRoot`, persists the binding:
+
+```js
+{
+  kind: 'ih-neo/teammates-actor', schema: 1,
+  rootSessionId, rootBirth, memberId, role,
+  capabilities: [...], childSessionId, canEdit,
+}
+```
+
+The binding header includes all of those fields, so reopening the same root/member with a different role, capability set, root identity or edit authority fails closed with `FEATURE_JOURNAL_INVALID`. On first launch the binding is appended before the child session is created. On resume the existing binding is checked; `launchMember` opens the existing child commit log with `writer(true)` and reuses the same child session id. It never creates a second session for the same binding. A binding with a missing child session, or a child session with no binding, is refused (`TEAMMATE_ACTOR_SESSION_MISSING` / `TEAMMATE_ACTOR_SESSION_EXISTS`).
+
+The child location is opened with `{ workspaceEdits: canEdit }`. On resume the actor host verifies the child journal's `workspaceEdits` header matches `canEdit` before executing. The child session is a real schema-4 local session; no direct-human grants, inputs or origin are inherited.
+
+## Role-scoped real tools and approval
+
+The actor host uses the real `localWorkspace.location(...).writer()/execute()` and `openTextSession` path. `mountSessionTools`/`loc.execute` mount the normal built-in read/search tools (`read_file`, `find_files`, `search_text`, `read_git_changes`, `find_tools`, `todo_write`) and the workspace tool set from `workspace.workspaceChatTools()`:
+
+- **edit capability present** (for example `implementer` with root-authorized + available `edit`): `workspaceEdits` is true, the child request frames include `create_workspace_file` and `edit_workspace_file`, and the injected host approval callback permits `effect:'write'` only for those two names when `info.canEdit` is true.
+- **edit capability absent** (for example `reviewer`, or an implementer whose root ceiling withholds `edit`): `workspaceEdits` is absent/false, the operator tool list filters out `effect:'write'` tools, and the request frames contain only read tools. A model-invented call to `edit_workspace_file` fails as unavailable before any approval or write; the file is unchanged.
+
+Admission is explicitly host-owned: inputs are submitted with `approval: 'ask-all'`, `allowLiveTools: true`, and origin `{kind:'host', purpose:'teammate'}`. `loc.execute` receives `claimApproval: () => 'ask-all'` and the actor host's `requestApproval` callback. The default callback allows read effects and allows write effects only for `create_workspace_file`/`edit_workspace_file` when `info.canEdit` is true; everything else is denied. Callers may inject `approveTool(call, ctx, effect, info)` to layer their own policy/UI. No human-origin grant is reused. The host still owns approvals; this slice implements the concrete role-scoped workspace approval path, not a general approval UI.
+
+In this slice only the workspace edit capability has an actual tool mapping (`create_workspace_file`, `edit_workspace_file`). `testExecute`, `command`, delegate/interrupt capability mappings to other tool families are not mounted here. `todo_write` is a normal local-session builtin seen by the child; it does not write workspace files. The real `read_file`/`edit_workspace_file` tools enforce workspace-relative paths and file versions as usual.
+
+## Ports, host-origin input, completion and usage
+
+- **`launchMember(effect)`**: validates root binding, derives capabilities, persists/checks the actor binding, creates/resumes the child session and writer, calls `modelFactory(context)`, starts `loc.execute(...)`, keeps the execution/log open, and returns `{ sessionId }`. Duplicate calls for an already active member return the same session id.
+- **`deliverMessage(effect)`**: finds the active child actor by `toMemberId` and checks its session binding. Input id is `effect.messageId`. If that input is already in the real session history it is not submitted again. Otherwise it calls `run.submit(inputId, effect.body, undefined, true, undefined, undefined, 'ask-all', undefined, undefined, false, {kind:'host', purpose:'teammate'})` — a host-origin, role-approval-scoped input to the child session. Returns `{ inputId }`; the supervisor records `message-acked` from this host-attested committed input id. Inputs delivered to a running child follow normal core queue semantics; this slice's `startTurn` consumes one unstarted input per pure turn (see limits).
+- **`startTurn(effect)`**: pops the delivered but unstarted child input, uses `turnId = inputId`, starts an asynchronous watcher, and returns `{ turnId }`. The watcher awaits `run.session.settled(inputId)`, reads actual session usage via `loc.usage(log)`, builds the summary JSON `{status, answer, usage:{knownInputTokens, outputTokens, totalTokens}}` within the configured summary/message limits, records a terminal fact, and calls `reportFact({type:'turn-completed'|'turn-failed'|'turn-stopped'|'turn-interrupted', memberId, turnId, summary}, info)`. `info` carries `{memberId, role, turnId, inputId, status, answer, origin, usage}` from the real settled input and usage ledger. The supervisor turns this into its durable receipt and parent completion notification.
+- **`interruptTurn(effect)`**: resolves the child actor and its real active input, marks the turn as interrupt-requested so the watcher will not emit a duplicate terminal fact, and calls `run.session.cancel(inputId)`. Core aborts the live model/tool turn; `cancel` joins the settled state. A stopped/cancelled/interrupted real outcome maps to `{outcome:'interrupted', summary:'Cancelled child actor turn.'}` and the supervisor records the pure interrupted receipt (and completion mail). A non-cancellable/already-ended turn returns `{outcome:'not-interrupted'}`; a normal-completion race schedules its terminal fact asynchronously instead of re-entering the supervisor during the port call.
+
+Core's `session.cancel` is the real cancellation path; no fake timer or no-op interrupt is used.
+
+## Tests and evidence
+
+[`test/teammates-actor-host.test.mjs`](test/teammates-actor-host.test.mjs) runs two Node-24 Vitest integration cases through the public export and real `localWorkspace`/commit-log/workspace tools (deterministic fake `TextModel`s; temporary workspace, real disk file write):
+
+1. **Implementer and reviewer vertical slice**
+   - Alpha (`implementer`) request frames include `read_file`, `find_files`, `search_text`, `edit_workspace_file`, `create_workspace_file`; real `read_file` result supplies the version; `edit_workspace_file` goes through the host approval callback and writes `task.txt` from `hello\n` to `world\n`.
+   - Origin on the settled input/terminal record is `{kind:'host', purpose:'teammate'}` (not human). Approval records show read/edit permissions only for `implementer` with `canEdit:true` and edit capability.
+   - Completion fact reaches the supervisor: receipt summary JSON carries `answer:'edited task.txt'` and real usage `{knownInputTokens:30, outputTokens:6, totalTokens:36}` over 3 model steps; supervisor state records the completed receipt and its completion notification; a test root sink receives the completion delivery and root turn-start effect.
+   - Closing and recreating the actor host and calling `launchMember` with the same binding reopens the same `teammates-…` child session id (header `workspaceEdits:true`, schema 4) without creating another.
+   - Beta (`reviewer`): child header has no `workspaceEdits`; both model request frames omit `edit_workspace_file`/`create_workspace_file`; the model's attempted edit is unavailable without a write approval call and the file remains `world\n`. Its completion fact and usage (2 steps, 20 input, 4 output, 24 total) reach the supervisor; because root is already running after Alpha, Beta's completion is delivered to the root sink without a second root turn-start.
+2. **Real interrupt/cancel**
+   - A fake model holds an active promise until `request.signal` aborts. `supervisor.dispatch(root, interrupt)` calls `actorHost.ports.interruptTurn` → real `session.cancel`; the model abort signal fires once, the child becomes idle, the pure interrupt/terminal receipt is `interrupted` with summary `Cancelled child actor turn.`, exactly one completion notification is produced, and `terminalFacts()` has no duplicate watcher report.
+
+Combined local-session teammates tests: `teammates-ledger.test.mjs` (8), `teammates-supervisor.test.mjs` (4), `teammates-supervisor-crash.test.mjs` (10), `teammates-actor-host.test.mjs` (2) = **24 tests passing** on Node 24. Root and local-session type checks and `check:boundaries` were rerun after the actor-host module.
+
+## Remaining production wiring and exact limits
+
+- **No root/main actor or Desktop/CLI wiring:** `createTeammateActorHost` handles child actors only. Root-target effects from the supervisor (completion notifications delivered to root, root wake/start) must be routed by the host to the real root session; the tests use a deterministic `rootSink` that records root deliveries/turn-starts and returns host receipts. No `localWorkspace`/`host.mjs` production call site exists yet.
+- **Actor rehydration after supervisor restart:** `launchMember` resumes a durable child binding/session when called directly (tested), but if a supervisor restarts after launch was already confirmed, its pump will not call `launchMember` again for that member. A production supervisor host must rehydrate actor sessions from bindings before pumping `deliver-message`/`start-turn`/`interrupt-turn`, or the actor host needs a lazy resume-by-binding port. This slice does not yet implement that restart rehydration.
+- **One unstarted input per pure turn:** `startTurn` consumes one delivered input and watches it. Sequential turns (wait for completion, then send/start next) work as tested. Multiple inputs queued into a running real session may be auto-processed by core independently of the actor host's one-turn watcher; mapping every queued input to separate pure `turn-started`/terminal facts is not complete. Hosts should dispatch sequentially for now.
+- **Partial launch repair:** binding persistence precedes child session creation; a failure between them leaves a binding whose session is missing, which is refused on retry (`TEAMMATE_ACTOR_SESSION_MISSING`) rather than silently recreated. Supervisor ambiguity/repair for that partial failure still needs a production reconciliation policy.
+- **Interrupt race outside the tested path:** the cancel-abort path is tested. If cancel happens after normal completion, `interruptTurn` returns `not-interrupted` and schedules the terminal report asynchronously; this race path is not covered by an integration test.
+- **Model/provider/approval policy:** `modelFactory` is injected; no provider selection or model client lifecycle beyond the local-session execution close. `approveTool` defaults to role-scoped automatic allow/deny; wiring a human approval UI or restrictive host policy is left to the caller. `testExecute`/`command` tool families, non-workspace tools, plan/todo restrictions, task board, forks, nested teammates and Desktop/CLI UI are not mapped in this slice.
+- **Usage summary:** usage in the terminal receipt is the child session's real cumulative `loc.usage(log)` snapshot projected to `knownInputTokens/outputTokens/totalTokens`; full pricing/detailed usage receipts stay in the existing model usage store and are not copied into the pure teammates ledger.
