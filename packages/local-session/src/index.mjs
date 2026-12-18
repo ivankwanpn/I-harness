@@ -96,6 +96,7 @@ export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs
 export { TEAM_BOARD_JOURNAL_KIND, createTeamBoardService, teamBoardJournalId } from './team-board.mjs'
 export { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.mjs'
 export { TEAMMATES_MODE_JOURNAL_KIND, teammatesMode } from './teammates-mode.mjs'
+export { PTC_MODE_JOURNAL_KIND, ptcMode } from './ptc-mode.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
 export {
   GOAL_V3_COORDINATOR_CODES,
@@ -333,6 +334,11 @@ export async function localWorkspace(directory, options = {}) {
   // hardened runtime module is never loaded. Shape errors fail before open.
   const ptcConfig =
     options.ptc === undefined || options.ptc === false ? undefined : normalizePtcConfig(options.ptc)
+  // `location()` declares its own shadowing commit-log `options`; capture the
+  // host gate here so nested `execute()` reads this outer option.
+  const ptcGateOption = options.ptcGate
+  if (ptcGateOption !== undefined && typeof ptcGateOption !== 'function')
+    throw localFailure('INVALID_PTC_CONFIG', 'ptcGate must be a function.')
   if (ptcConfig) validatePtcToolDeclarations(ptcConfig, toolPackages)
   const ptcRuntimeFactory = ptcConfig ? await loadPtcQuickJsRuntime() : undefined
   // Select once from the host/model adapter capability injected when this workspace is opened.
@@ -1378,13 +1384,31 @@ export async function localWorkspace(directory, options = {}) {
         let ptcMount
         let tools = baseTools
         if (ptcConfig && ptcRuntimeFactory && !preset && !proposal) {
-          ptcMount = createPtcRunCodeTool({
-            config: ptcConfig,
-            createRuntime: ptcRuntimeFactory,
-            tools: baseTools,
-            hasDeferred: baseTools.some((tool) => tool.deferred === true),
-          })
-          tools = [...baseTools, ptcMount.tool]
+          // Host gate is additive: explicit `ptc` config remains mandatory,
+          // and a supplied gate must return literal true for this session
+          // birth. Any rejection/throw is fail-closed (no run_code mounted).
+          let allowed = true
+          if (ptcGateOption !== undefined) {
+            try {
+              allowed =
+                (await ptcGateOption({
+                  sessionId,
+                  birth: goalBirth,
+                  header: log.header(),
+                })) === true
+            } catch {
+              allowed = false
+            }
+          }
+          if (allowed) {
+            ptcMount = createPtcRunCodeTool({
+              config: ptcConfig,
+              createRuntime: ptcRuntimeFactory,
+              tools: baseTools,
+              hasDeferred: baseTools.some((tool) => tool.deferred === true),
+            })
+            tools = [...baseTools, ptcMount.tool]
+          }
         }
         const planTool =
           !preset &&

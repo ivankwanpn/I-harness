@@ -421,5 +421,11 @@
   "請先開啟工作區會話。": ["请先打开工作区会话。", "Open a workspace chat first."],
   "只有你工作區中的一般會話可以使用即時隊友。": ["只有你工作区中的普通会话可以使用实时队友。", "Live teammates are available only in an ordinary workspace chat."],
   "只有你能切換；主代理無法自行開啟。": ["只有你能切换；主代理无法自行开启。", "Only you can change this; the main agent can’t turn it on by itself."],
-  "無法切換即時隊友模式，請再試一次。": ["无法切换实时队友模式，请再试一次。", "Couldn’t change Live teammates. Try again."]
+  "無法切換即時隊友模式，請再試一次。": ["无法切换实时队友模式，请再试一次。", "Couldn’t change Live teammates. Try again."],
+  "程式化工具（唯讀）": ["程序化工具（只读）", "Programmatic tools (read-only)"],
+  "預設關閉。允許主代理在受限沙箱中執行簡短的唯讀程式化工具呼叫；不能寫入、執行指令或存取網路。": ["默认关闭。允许主代理在受限沙箱中执行简短的只读程序化工具调用；不能写入、执行命令或访问网络。", "Off by default. Lets the main agent run short read-only programmatic tool calls in a restricted sandbox; it cannot write, run commands, or access the network."],
+  "送出第一則訊息後即可選擇程式化工具。": ["发送第一条消息后即可选择程序化工具。", "Send a first message to make Programmatic tools available."],
+  "無法讀取程式化工具設定，請稍後再試。": ["无法读取程序化工具设置，请稍后再试。", "Couldn’t read the Programmatic tools setting. Try again shortly."],
+  "只有你工作區中的一般會話可以使用程式化工具。": ["只有你工作区中的普通会话可以使用程序化工具。", "Programmatic tools are available only in an ordinary workspace chat."],
+  "無法切換程式化工具模式，請再試一次。": ["无法切换程序化工具模式，请再试一次。", "Couldn’t change Programmatic tools mode. Try again."]
 }

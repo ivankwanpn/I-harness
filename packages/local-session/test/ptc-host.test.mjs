@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { localWorkspace, readRecordedPtcRun, withResource } from '@ih-neo/local-session'
+import { localWorkspace, ptcMode, readRecordedPtcRun, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createBoundedPtcScheduler } from '../src/ptc-host.mjs'
 
@@ -631,7 +631,7 @@ it('fails closed on invalid, unavailable, write, dynamically-classified or empty
     mount: () => ({ execute: async () => ({ content: 'never' }) }),
   }
   const base = { home, toolPackages: [fixture.pkg, dynamicPkg] }
-  for (const [ptc, code] of [
+  for (const [ptc, code, extra = {}] of [
     [true, 'INVALID_PTC_CONFIG'],
     [{}, 'INVALID_PTC_CONFIG'],
     [{ tools: [] }, 'INVALID_PTC_CONFIG'],
@@ -643,14 +643,85 @@ it('fails closed on invalid, unavailable, write, dynamically-classified or empty
     [{ tools: ['fixture_write'] }, 'INVALID_PTC_TOOL'],
     [{ tools: ['dynamic_read'] }, 'INVALID_PTC_TOOL'],
     [{ tools: ['missing_tool'] }, 'INVALID_PTC_TOOL'],
+    [{ tools: ['fixture_read'] }, 'INVALID_PTC_CONFIG', { ptcGate: 'not-a-function' }],
     [{ tools: ['fixture-read'] }, 'INVALID_PTC_CONFIG'],
     [{ tools: ['__proto__'] }, 'INVALID_PTC_CONFIG'],
   ]) {
-    await expect(localWorkspace(folder, { ...base, ptc }), JSON.stringify(ptc)).rejects.toMatchObject({ code })
+    await expect(localWorkspace(folder, { ...base, ptc, ...extra }), JSON.stringify(ptc)).rejects.toMatchObject({ code })
   }
   const spy = vi.fn()
   expect(spy).not.toHaveBeenCalled()
   // The same workspace opens cleanly without the opt-in option.
   const ws = await localWorkspace(folder, base)
   await ws.close()
+})
+
+it('requires the additive ptcGate callback (explicit config still mandatory) and re-reads it per actor', async () => {
+  const { folder, home } = await setup('gate')
+  const fixture = fixturePackage()
+  const gate = { enabled: false, calls: [], throw: false }
+  const ws = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: { tools: ['fixture_read'], execution: { timeoutMs: 5000 }, maxTimeoutMs: 5000 },
+    ptcGate: async (context) => {
+      gate.calls.push(context)
+      if (gate.throw) throw new Error('mode store unavailable')
+      return gate.enabled
+    },
+  })
+  onTestFinished(() => ws.close())
+  const offRequests = []
+  const offModel = followupModel(offRequests)
+  await withActive(ws, 'gate-off', offModel, {}, async (run) => {
+    await run.submit('gate-off-input', 'Default off.', offModel, true)
+    expect((await run.session.settled('gate-off-input')).status).toBe('completed')
+  })
+  expect(offRequests[0].tools.map((tool) => tool.name)).not.toContain('run_code')
+  gate.enabled = true
+  const onRequests = []
+  const onModel = singleCallModel(onRequests, { code: "return await tools.fixture_read({ id: 'on' })" })
+  await withActive(ws, 'gate-on', onModel, {}, async (run) => {
+    await run.submit('gate-on-input', 'Enabled by host gate.', onModel, true)
+    expect((await run.session.settled('gate-on-input')).status).toBe('completed')
+    const record = readRecordedPtcRun(toolFacts(run).find((fact) => fact.type === 'tool/result').content)
+    expect(record).toMatchObject({ status: 'completed', value: 'result:on' })
+  })
+  expect(onRequests[0].tools.map((tool) => tool.name)).toContain('run_code')
+  gate.enabled = false
+  gate.throw = true
+  const throwRequests = []
+  const throwModel = followupModel(throwRequests)
+  await withActive(ws, 'gate-throw', throwModel, {}, async (run) => {
+    await run.submit('gate-throw-input', 'Gate error is fail closed.', throwModel, true)
+    expect((await run.session.settled('gate-throw-input')).status).toBe('completed')
+  })
+  expect(throwRequests[0].tools.map((tool) => tool.name)).not.toContain('run_code')
+  expect(gate.calls.map((context) => context.sessionId)).toEqual(['gate-off', 'gate-on', 'gate-throw'])
+  expect(gate.calls[0]).toMatchObject({
+    sessionId: 'gate-off',
+    birth: expect.stringMatching(/^[a-f0-9]{64}$/),
+    header: expect.objectContaining({ schema: 4 }),
+  })
+})
+
+it('keeps durable per-session PTC mode default-off, passive on read and persisted for the same birth', async () => {
+  const { root } = await setup('mode')
+  const folder = path.join(root, 'workspace-mode')
+  await mkdir(folder)
+  const ws = await localWorkspace(folder, { home: path.join(root, 'home-mode') })
+  onTestFinished(() => ws.close())
+  const modeRoot = path.join(root, 'ptc-mode-store')
+  const birth = 'b'.repeat(64)
+  const first = ptcMode(ws.storage, modeRoot, 'session-mode', birth)
+  expect(await first.read()).toEqual({ version: 1, sessionId: 'session-mode', birth, enabled: false })
+  await expect(readdir(root)).resolves.not.toContain('ptc-mode-store')
+  expect(await first.set(true)).toMatchObject({ enabled: true })
+  const reopened = ptcMode(ws.storage, modeRoot, 'session-mode', birth)
+  expect(await reopened.read()).toMatchObject({ enabled: true })
+  expect(await reopened.set(false)).toMatchObject({ enabled: false })
+  expect(await first.read()).toMatchObject({ enabled: false })
+  await expect(first.set('yes')).rejects.toMatchObject({ code: 'PTC_MODE_INVALID' })
+  await expect(ptcMode(ws.storage, modeRoot, 'other-session', birth).read()).rejects.toMatchObject({ code: 'PTC_MODE_INVALID' })
+  await expect(ptcMode(ws.storage, modeRoot, 'session-mode', 'c'.repeat(64)).read()).resolves.toMatchObject({ enabled: false })
 })

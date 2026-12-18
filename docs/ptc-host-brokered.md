@@ -38,6 +38,52 @@ const workspace = await localWorkspace(projectDir, {
   `get_tool_details`. Presets, Git proposals, Desktop/CLI default surfaces and
   other built-in domain tools are outside this slice.
 
+### D4d Desktop opt-in gate (additive)
+
+`localWorkspace` also accepts an optional host-only
+`ptcGate({ sessionId, birth, header }) => boolean | Promise<boolean>`. The
+explicit `ptc` production configuration remains mandatory: with no `ptc`
+option a gate can never mount `run_code`. When both are supplied, the gate is
+re-read for every actor/session open and only literal `true` enables mounting;
+throws, rejections and other return values fail closed (no `run_code`).
+
+`@ih-neo/local-session` exports the durable per-session-birth mode store
+`ptcMode(storage, root, sessionId, birth, authorize)` (`kind:
+'ih-neo/ptc-mode'`), default off, with a passive `read()` that creates no
+lock/state files and a `set(boolean)` usable only by a human host path. The
+mutation is separate from the turn journal; no model tool, tool argument or
+guest program can change it. A new session/birth always starts off.
+
+The Desktop host wires this as a human-only Tools-menu switch:
+
+- Production config (`DESKTOP_PTC_OPTION`) explicitly exports only
+  `get_tool_details` (plus the low default limits); no writes, execute, MCP,
+  CUA or dynamically classified tools are exposed.
+- `ptc/mode/read` returns `{ enabled, eligible, busy, reasonCode? }` passively
+  for ordinary schema-4 nonpreset/nonproposal workspace sessions; legacy,
+  preset, proposal, read-only/non-workspace and unknown sessions are
+  ineligible, and missing/invalid ids are safe reads.
+- `ptc/mode { sessionId, enabled }` is the only toggle. It rejects while a
+  turn is active (`PTC_MODE_BUSY`), persists to the mode journal, releases any
+  cached actor so the next request re-runs the gate (off => no `run_code`,
+  on + explicit host config => `run_code`), and emits
+  `ptc/mode/changed`.
+- On a normal Desktop host restart the durable opt-in is read again: it remains
+  on only if the human had enabled it for this birth, and is never
+  auto-enabled. Toggling off releases the actor and the next request omits
+  `run_code`; active turns cannot be toggled underneath a running guest.
+- The renderer `PtcModeControl` is an accessible `role="switch"` inside the
+  Tools menu, clearly labelled 程式化工具（唯讀） / Programmatic tools
+  (read-only) with zh-Hant, zh-Hans and English strings; it disables for
+  unsupported, busy, loading and failed-read states.
+
+Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
+server request frames, and real QuickJS: default-off request omits `run_code`;
+human enable makes the next request offer `run_code` only; the model calls
+`run_code` with loops/conditionals and `Promise.all` of `get_tool_details`
+against a genuinely deferred authorized tool; disable omits it on the next
+request; and the durable opt-in persists across a normal host reopen.
+
 ## Runtime and per-call policy
 
 `run_code` accepts only `{ code, description?, timeoutMs? }` (unknown fields

@@ -60,6 +60,7 @@ import {
   createTeammatesTools,
   createTeamBoardService,
   teammatesMode,
+  ptcMode,
   TEAMMATES_POLICY_PROMPT,
   isGoalInput,
   isGoalV3RoundInput,
@@ -85,6 +86,20 @@ import {
 const reject = (code, message) => {
   throw localFailure(code, message)
 }
+// Production PTC slice: only the already-authorized, side-effect-free
+// get_tool_details meta-tool is exposed to the QuickJS guest. Enabling the
+// durable per-session mode never mounts run_code without this explicit host
+// configuration; writes/execute/MCP/CUA and unproven tools are omitted.
+const DESKTOP_PTC_OPTION = Object.freeze({
+  tools: Object.freeze(['get_tool_details']),
+  maxTimeoutMs: 1500,
+  maxConcurrentCalls: 2,
+})
+const ptcEligible = (header) =>
+  header?.schema === 4 &&
+  header.workspaceEdits === true &&
+  header.proposal === undefined &&
+  header.preset === undefined
 const TURN_ORIGIN_HUMAN = Object.freeze({ kind: 'human' })
 // Old schema-1..3 sessions stay in their format and record no origin.
 const steerOrigin = (log, origin) => (log.header().schema === 4 ? { origin } : undefined)
@@ -196,6 +211,16 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
         computerUse.toolPackage,
         computerUseControl.toolPackage,
       ],
+      ptc: DESKTOP_PTC_OPTION,
+      ptcGate: async ({ sessionId, birth, header }) => {
+        try {
+          if (!ptcEligible(header)) return false
+          const root = path.join(ws.root, '.ptc-mode')
+          return (await ptcMode(ws.storage, root, sessionId, birth, ws.assertWorkspace).read()).enabled === true
+        } catch {
+          return false
+        }
+      },
     })
   } catch (cause) {
     await computerUse.close().catch(() => {})
@@ -257,6 +282,7 @@ async function hostForWorkspace(
   const goalV3Coordinators = new Map()
   const teamServices = new Map()
   const teammateModeRoot = path.join(ws.root, '.teammates-mode')
+  const ptcModeRoot = path.join(ws.root, '.ptc-mode')
   const teammateServiceRoot = path.join(ws.root, '.teammates-service')
   const teammateCapabilities = ['read', 'search', 'edit', 'testExecute', 'command', 'delegate', 'interrupt']
   const guideReports = new Map()
@@ -543,6 +569,35 @@ async function hostForWorkspace(
     const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
     try {
       const mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace).read()
+      return {
+        enabled: mode.enabled === true,
+        eligible: true,
+        busy,
+        ...(busy && { reasonCode: 'busy' }),
+      }
+    } catch {
+      return { enabled: false, eligible: false, busy, reasonCode: 'mode-invalid' }
+    }
+  }
+  async function ptcModeStatus(rawId) {
+    let id
+    try {
+      id = sessionName(rawId)
+    } catch {
+      return { enabled: false, eligible: false, busy: false, reasonCode: 'invalid-session' }
+    }
+    let meta
+    try {
+      meta = await ws.passiveSessionHeader(id)
+    } catch {
+      return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
+    }
+    if (!meta) return { enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
+    if (!meta.birth || !ptcEligible(meta.header))
+      return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
+    const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
+    try {
+      const mode = await ptcMode(ws.storage, ptcModeRoot, id, meta.birth, ws.assertWorkspace).read()
       return {
         enabled: mode.enabled === true,
         eligible: true,
@@ -2718,6 +2773,7 @@ async function hostForWorkspace(
       return saved
     }
     if (kind === 'teammates/mode/read') return teammatesModeStatus(p?.sessionId)
+    if (kind === 'ptc/mode/read') return ptcModeStatus(p?.sessionId)
     if (kind === 'create') {
       const mode = p.mode ?? (config.propose ? 'proposal' : 'read')
       if (!['workspace', 'read', 'proposal'].includes(mode))
@@ -3561,6 +3617,31 @@ async function hostForWorkspace(
           return saved
         })
         post(id, { type: 'teammates/mode/changed', enabled: mode.enabled, birth: meta.birth })
+        return { enabled: mode.enabled, birth: meta.birth }
+      }
+      case 'ptc/mode': {
+        if (typeof p.enabled !== 'boolean') reject('PTC_MODE_INVALID', '程式化工具模式只能是開啟或關閉。')
+        let meta
+        try {
+          meta = await ws.passiveSessionHeader(id)
+        } catch {
+          reject('PTC_MODE_UNAVAILABLE', '只有一般工作區會話可以使用程式化工具。')
+        }
+        if (!meta) reject('PTC_SESSION_REQUIRED', '請先建立一般工作區會話。')
+        if (!meta.birth || !ptcEligible(meta.header))
+          reject('PTC_MODE_UNAVAILABLE', '只有一般工作區會話可以使用程式化工具。')
+        const mode = await serial(id, async () => {
+          const actor = actors.get(id)
+          if (actor && actor.session.snapshot().inputs.some(unfinished))
+            reject('PTC_MODE_BUSY', '請等目前回合結束後再切換程式化工具模式。')
+          const saved = await ptcMode(ws.storage, ptcModeRoot, id, meta.birth, ws.assertWorkspace).set(p.enabled)
+          // Drop any cached actor so the next request re-reads the durable mode
+          // and either mounts or omits run_code. Active turns were rejected above;
+          // closing also disposes the actor's session/tool resources.
+          if (actor) await release(id, actor)
+          return saved
+        })
+        post(id, { type: 'ptc/mode/changed', enabled: mode.enabled, birth: meta.birth })
         return { enabled: mode.enabled, birth: meta.birth }
       }
       case 'submit':
