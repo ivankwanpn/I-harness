@@ -2839,10 +2839,10 @@ export async function run(options) {
       if (item.flow === 'team' || item.flow === 'check') {
         record.toolCallCaps = {
           rootMaxToolCalls: options.maxToolCalls,
-          childMaxToolCalls: null,
+          childMaxToolCalls: options.maxToolCalls,
           rootSource: 'host.mjs localWorkspace root execute receives config.maxToolCalls',
           childSource:
-            'teammates-actor-host.mjs child loc.execute omits maxToolCalls, so production core SessionTools.limit is undefined (no maxToolCalls cap for child turns)',
+            'host.mjs teammateServiceFor passes maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS into createTeammatesService; service forwards it to createTeammateActorHost and child loc.execute maxToolCalls, so the Desktop configured cap applies to both root and child turns',
         }
       }
       evidence.runs.push(record)
