@@ -55,6 +55,7 @@ import {
   createOperatorQuestions,
   createGoalRunner,
   isGoalInput,
+  isGoalV3RoundInput,
   automationRunner,
   occurrenceInput,
   checkInputSelection,
@@ -246,6 +247,7 @@ async function hostForWorkspace(
   const originBySnapshot = new WeakMap()
   const approvalOrigins = new WeakMap()
   let goalDriver
+  const goalV3Coordinators = new Map()
   const guideReports = new Map()
   const heldReports = new Map()
   const heldForks = new Map(),
@@ -483,7 +485,228 @@ async function hostForWorkspace(
         return
       await release(id, actor)
       goalDriver?.wake(id)
+      wakeGoalV3(id)
     }).catch((err) => post(id, { type: 'fault', ...publicFailure(err) }))
+  }
+  function wakeGoalV3(id) {
+    const entry = goalV3Coordinators.get(id)
+    if (entry) void entry.coordinator.wake().catch(() => {})
+  }
+  const goalV3Eligible = (header) =>
+    header?.schema === 4 &&
+    header.workspaceEdits === true &&
+    header.proposal === undefined &&
+    header.preset === undefined
+  async function goalV3CoordinatorFor(id, header, birth) {
+    if (!goalV3Eligible(header)) return undefined
+    const existing = goalV3Coordinators.get(id)
+    if (existing?.birth === birth && existing.coordinator.canArm()) return existing.coordinator
+    if (existing) {
+      goalV3Coordinators.delete(id)
+      await existing.coordinator.close().catch(() => {})
+    }
+    try {
+      const coordinator = await ws.goalV3Coordinator(id, birth, { host: goalV3Host(id) })
+      goalV3Coordinators.set(id, { birth, coordinator })
+      return coordinator
+    } catch {
+      return undefined
+    }
+  }
+  function goalV3Host(id) {
+    async function readInput(inputId) {
+      const actor = actors.get(id)
+      if (actor) {
+        const live = actor.session.input(inputId)
+        if (live)
+          return {
+            input: live,
+            birth: actor.log.records()[0].digest,
+            header: actor.log.header(),
+          }
+      }
+      const reader = await ws.location(id).read(true)
+      if (!reader) return null
+      return withResource(reader, (log) => ({
+        input: findTextJournalInput(log, inputId),
+        birth: log.records()[0].digest,
+        header: log.header(),
+      }))
+    }
+    return {
+      async captureAnchor(request) {
+        if (!request || request.sessionId !== id) return null
+        if (!request.origin || request.origin.kind !== 'human' || Object.keys(request.origin).length !== 1)
+          return null
+        if (
+          typeof request.inputId !== 'string' ||
+          request.inputId.startsWith('goal-v3-round:') ||
+          isGoalInput(request.inputId)
+        )
+          return null
+        const owner = await readInput(request.inputId).catch(() => null)
+        if (!owner?.input) return null
+        const { input, birth, header } = owner
+        // Only the committed host-attested human origin of a real foreground input is accepted.
+        if (input.origin?.kind !== 'human' || Object.keys(input.origin).length !== 1) return null
+        if (!goalV3Eligible(header) || !input.binding?.fingerprint || !input.binding?.model) return null
+        const selection = choiceOf(input.binding)
+        if (!selection?.model) return null
+        let verified
+        try {
+          verified = await selectedClient(selection, false)
+          if (verified.binding?.fingerprint !== input.binding.fingerprint) return null
+        } catch {
+          return null
+        } finally {
+          await verified?.dispose?.().catch(() => {})
+        }
+        const approval = input.approval ?? 'scoped'
+        if (!isApprovalPolicy(approval)) return null
+        if (approval === 'full-access' && policies.current(id, birth)?.policy !== 'full-access') return null
+        return {
+          anchor: {
+            birth,
+            selection,
+            fingerprint: input.binding.fingerprint,
+            mode: 'workspace',
+            approval,
+          },
+        }
+      },
+      async submit(dispatch) {
+        if (!dispatch || dispatch.sessionId !== id)
+          reject('GOAL_AUTHORITY_REQUIRED', '目標回合不屬於此會話。')
+        if (!isGoalV3RoundInput(dispatch.inputId))
+          reject('GOAL_AUTHORITY_REQUIRED', '目標回合輸入無效。')
+        const origin = dispatch.origin
+        if (
+          !origin ||
+          origin.kind !== 'goal' ||
+          origin.goalId !== dispatch.goalId ||
+          origin.revision !== dispatch.revision ||
+          origin.round !== dispatch.round
+        )
+          reject('GOAL_AUTHORITY_REQUIRED', '目標回合來源不符。')
+        const anchor = dispatch.anchor
+        if (
+          !anchor ||
+          anchor.mode !== 'workspace' ||
+          !isApprovalPolicy(anchor.approval) ||
+          !anchor.selection?.model ||
+          typeof anchor.fingerprint !== 'string' ||
+          !anchor.fingerprint
+        )
+          reject('GOAL_AUTHORITY_REQUIRED', '目標回合設定不完整。')
+        const actor = actors.get(id)
+        let birth, header
+        if (actor) {
+          birth = actor.log.records()[0].digest
+          header = actor.log.header()
+        } else {
+          const reader = await ws.location(id).read(true)
+          if (!reader) reject('GOAL_SOURCE_CHANGED', '原會話不存在。')
+          const meta = await withResource(reader, (log) => ({
+            birth: log.records()[0].digest,
+            header: log.header(),
+          }))
+          birth = meta.birth
+          header = meta.header
+        }
+        if (birth !== anchor.birth || !goalV3Eligible(header))
+          reject('GOAL_SOURCE_CHANGED', '原會話已變更。')
+        if (anchor.approval === 'full-access' && policies.current(id, birth)?.policy !== 'full-access')
+          reject('GOAL_APPROVAL_CHANGED', '完整存取權已變更，請重新核對目標。')
+        return submit(
+          id,
+          dispatch.inputId,
+          dispatch.text,
+          anchor.selection,
+          anchor.mode,
+          undefined,
+          undefined,
+          anchor.approval,
+          { birth, fingerprint: anchor.fingerprint, goalV3Ticket: true },
+          undefined,
+          undefined,
+          origin,
+        )
+      },
+      async cancel(inputId) {
+        await serial(id, async () => {
+          const actor = actors.get(id)
+          const input = actor?.session.input(inputId)
+          if (input && unfinished(input)) await actor.session.cancel(inputId)
+        })
+      },
+      async turn(inputId) {
+        const actor = actors.get(id)
+        let input = actor?.session.input(inputId)
+        let birth = actor?.log.records()[0]?.digest
+        if (!input) {
+          const reader = await ws.location(id).read(true)
+          if (!reader) return { status: 'absent' }
+          const owner = await withResource(reader, (log) => ({
+            input: findTextJournalInput(log, inputId),
+            birth: log.records()[0].digest,
+          }))
+          input = owner.input
+          birth = owner.birth
+        }
+        if (!input) return { status: 'absent' }
+        if (!['completed', 'failed', 'cancelled', 'stopped', 'interrupted'].includes(input.status))
+          return { status: input.status }
+        try {
+          const usage = await ws.goalV3TurnUsage(id, birth, inputId)
+          return { status: input.status, ...(usage && { usage: { knownTokens: usage.knownTokens } }) }
+        } catch {
+          return { status: input.status }
+        }
+      },
+      async pendingHuman() {
+        const actor = actors.get(id)
+        if (actor) {
+          const snapshot = actor.session.snapshot()
+          return (
+            snapshot.inputs.some(unfinished) ||
+            snapshot.steering?.some((entry) => entry.status === 'pending') === true
+          )
+        }
+        const reader = await ws.location(id).read(true)
+        if (!reader) return false
+        return withResource(reader, (log) => {
+          const snapshot = openTextEventHistory(log)
+          return (
+            snapshot.inputs.some(unfinished) ||
+            snapshot.steering?.some((entry) => entry.status === 'pending') === true
+          )
+        })
+      },
+      async idle() {
+        if (closed) return false
+        const actor = actors.get(id)
+        if (actor) {
+          const snapshot = actor.session.snapshot()
+          if (
+            snapshot.inputs.some(unfinished) ||
+            snapshot.steering?.some((entry) => entry.status === 'pending') === true ||
+            actor.session.hasActiveAsides ||
+            actor.session.unconfirmedTurn
+          )
+            return false
+          return true
+        }
+        const reader = await ws.location(id).read(true)
+        if (!reader) return false
+        return withResource(reader, (log) => {
+          const snapshot = openTextEventHistory(log)
+          return !(
+            snapshot.inputs.some(unfinished) ||
+            snapshot.steering?.some((entry) => entry.status === 'pending') === true
+          )
+        })
+      },
+    }
   }
   function observe(id, actor, notice) {
     if (notice.type === 'tool/notice') {
@@ -634,6 +857,23 @@ async function hostForWorkspace(
         ['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted', 'input/cancelled'].includes(fact.type)
       )
         goalDriver?.wake(id)
+      if (
+        [
+          'turn/end',
+          'turn/failed',
+          'turn/stopped',
+          'turn/interrupted',
+          'turn/start',
+          'turn/approval-policy',
+          'input/admitted',
+          'input/cancelled',
+          'steer/admitted',
+          'steer/applied',
+          'steer/cancelled',
+          'steer/unapplied',
+        ].includes(fact.type)
+      )
+        wakeGoalV3(id)
       return
     }
     if (notice.type === 'fault') {
@@ -644,6 +884,7 @@ async function hostForWorkspace(
         actor.live = undefined
         post(id, { type: 'invalidated' })
         goalDriver?.wake(id)
+        wakeGoalV3(id)
         return
       }
       post(id, { type: 'fault', component: notice.error.component, ...publicFailure(notice.error) })
@@ -717,12 +958,28 @@ async function hostForWorkspace(
         log.header().workspaceEdits === true && !log.header().proposal && !log.header().preset
           ? ws.workspaceChatTools()
           : []
+      const goalV3Coordinator = await goalV3CoordinatorFor(id, log.header(), actorBirth)
       execution = await location.execute(log, client, {
         claimApproval: ({ inputId, fresh, policy }) => {
           const input = fresh && operatorInputs.get(inputId)
           // An admission records what was selected at send time. A fresh
           // operator choice takes effect at claim, including later goal rounds.
           if (!input) return policy === 'full-access' ? 'ask-all' : undefined
+          if (input.goalV3) {
+            // v3 goal rounds are pinned to the approval captured from the
+            // originating human foreground turn; full-access also needs the live window grant.
+            if (!isApprovalPolicy(input.approval))
+              return policy === 'full-access' ? 'ask-all' : undefined
+            if (input.approval === 'full-access') {
+              const grant = policies.current(id, actorBirth)
+              return grant?.policy === 'full-access' && grant.birth === input.birth
+                ? 'full-access'
+                : 'ask-all'
+            }
+            if (input.approval === 'delegate' && policies.current(id, actorBirth)?.policy === 'delegate')
+              reviewer.admit(id, inputId, actorBirth)
+            return input.approval
+          }
           const choice = policies.current(id, actorBirth)
           if (choice && (input.goal || input.selection !== choice)) {
             if (choice.policy === 'delegate') reviewer.admit(id, inputId, actorBirth)
@@ -735,6 +992,7 @@ async function hostForWorkspace(
           if (!input) return []
           return [...(input.workspaceEdits ? workspaceTools : []), ...policies.localTools(id, actorBirth)]
         },
+        ...(goalV3Coordinator && { goalV3Coordinator }),
         operatorQuestions: questions,
         notificationHooks: {
           grants: [
@@ -1048,8 +1306,8 @@ async function hostForWorkspace(
     videoId,
     origin,
   ) {
-    const internal = !!scheduled?.goalTicket
-    if (isGoalInput(inputId) && !internal)
+    const internal = !!scheduled?.goalTicket || !!scheduled?.goalV3Ticket
+    if ((isGoalInput(inputId) || isGoalV3RoundInput(inputId)) && !internal)
       reject('GOAL_AUTHORITY_REQUIRED', '這類輸入身分保留給原目標呼叫者。')
     const done = internal ? null : goalDriver?.userPending(id)
     try {
@@ -1100,6 +1358,7 @@ async function hostForWorkspace(
     return serial(id, async () => {
       if (closed) reject('HOST_CLOSED', 'The desktop host closed.')
       const goalTicket = scheduled?.goalTicket
+      const goalV3Ticket = !!scheduled?.goalV3Ticket
       goalTicket?.check()
       let actor = actors.get(id)
       const assertBirth = (log) => {
@@ -1134,7 +1393,7 @@ async function hostForWorkspace(
         }
       }
       if (actor) assertBirth(actor.log)
-      if (goalTicket && actor?.session.snapshot().inputs.some((i) => unfinished(i) && i.inputId !== inputId))
+      if ((goalTicket || goalV3Ticket) && actor?.session.snapshot().inputs.some((i) => unfinished(i) && i.inputId !== inputId))
         reject('GOAL_USER_INPUT_FIRST', '先處理已受理的使用者訊息。')
       let previous
       if (actor) {
@@ -1147,7 +1406,7 @@ async function hostForWorkspace(
           (await withResource(reader, (log) => ({
             birth: (assertBirth(log), log.records()[0].digest),
             goalBusy:
-              goalTicket &&
+              (goalTicket || goalV3Ticket) &&
               openTextEventHistory(log).inputs.some((i) => unfinished(i) && i.inputId !== inputId),
             tip: log.records().at(-1).digest,
             input: submittedInput(log, inputId, text, selection, refs, approval),
@@ -1176,7 +1435,7 @@ async function hostForWorkspace(
       const interactive =
         !scheduled && !inputId.startsWith('team-review:') && !inputId.startsWith('team-report:')
       // Video inputs keep their own attachment-only tools in local-session.
-      const controlled = !!goalTicket || interactive
+      const controlled = !!goalTicket || goalV3Ticket || interactive
       const inputBirth = actor?.log.records()[0].digest ?? previous?.birth
       const currentPolicy = policies.current(id, inputBirth)
       if (
@@ -1221,7 +1480,7 @@ async function hostForWorkspace(
           assertBirth(log)
           goalTicket?.check()
           if (
-            goalTicket &&
+            (goalTicket || goalV3Ticket) &&
             openTextEventHistory(log).inputs.some((i) => unfinished(i) && i.inputId !== inputId)
           )
             reject('GOAL_USER_INPUT_FIRST', '會話已收到另一筆訊息。')
@@ -1236,12 +1495,12 @@ async function hostForWorkspace(
         if (videoId !== undefined && actor.session.snapshot().inputs.some(unfinished))
           reject('VIDEO_TURN_BUSY', '請等目前回合結束後再送出影片。')
         const header = actor.log.header()
-        const workspaceEdits =
-          interactive &&
+        const workspaceSession =
           mode === 'workspace' &&
           header.workspaceEdits === true &&
           !header.proposal &&
           !header.preset
+        const workspaceEdits = (interactive || goalV3Ticket) && workspaceSession
         if (controlled) {
           if (approval === 'full-access' && actor.log.records()[0].digest !== inputBirth)
             reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
@@ -1249,6 +1508,7 @@ async function hostForWorkspace(
             goal: !!goalTicket,
             selection: currentPolicy,
             workspaceEdits,
+            ...(goalV3Ticket && { goalV3: true, approval, birth: scheduled.birth }),
           })
         }
         if (approval === 'delegate') reviewer.admit(id, inputId, actor.log.records()[0].digest)
@@ -2789,6 +3049,8 @@ async function hostForWorkspace(
         {
           const reserved =
             isGoalInput(p.inputId) ||
+            isGoalV3RoundInput(p.inputId) ||
+            (typeof p.inputId === 'string' && p.inputId.startsWith('goal-v3-round:')) ||
             (typeof p.inputId === 'string' &&
               (p.inputId.startsWith('team-review:') || p.inputId.startsWith('team-report:')))
           return submit(
@@ -3295,6 +3557,10 @@ async function hostForWorkspace(
     void teamsClosed.catch(() => {})
     const goalsClosed = goalDriver.close()
     void goalsClosed.catch(() => {})
+    const goalV3Closed = Promise.allSettled(
+      [...goalV3Coordinators.values()].map(({ coordinator }) => coordinator.close()),
+    )
+    goalV3Coordinators.clear()
     questions.close()
     void scheduler.close()
     detachServices()
@@ -3353,6 +3619,7 @@ async function hostForWorkspace(
       try {
         try {
           await goalsClosed
+          await goalV3Closed
           await scheduler.close()
           await subscriptions.close()
         } finally {

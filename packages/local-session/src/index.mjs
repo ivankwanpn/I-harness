@@ -109,7 +109,7 @@ import { userInstructions } from './user-instructions.mjs'
 import { discoverGuides, guideDirectories } from '@ih-neo/project-instructions'
 import { ownerChanged } from '@ih-neo/session-fork'
 import { readForkHistory } from './fork-history.mjs'
-import { createUsageSummary, meteredModel } from '@ih-neo/model-usage'
+import { createUsageSummary, goalUsageAttribution, meteredModel } from '@ih-neo/model-usage'
 import { jobMeasurements } from './model-job-usage.mjs'
 import { usageReporter } from './usage-reporter.mjs'
 import { createUsageRequestReader } from './usage-requests.mjs'
@@ -179,7 +179,12 @@ import { turnPresentations, presentModel } from './model-presentation.mjs'
 import { questionWaitPreferences } from './question-wait.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
-import { createGoalV3Coordinator, goalV3RunJournal } from './goal-v3-coordinator.mjs'
+import { goalV3Tools } from './goal-v3-tools.mjs'
+import {
+  createGoalV3Coordinator,
+  goalV3RunJournal,
+  isGoalV3RoundInput,
+} from './goal-v3-coordinator.mjs'
 import { renameWork } from './rename-work.mjs'
 import { renameTools } from './rename-tools.mjs'
 import { providerSettings } from './provider-settings.mjs'
@@ -893,6 +898,7 @@ export async function localWorkspace(directory, options = {}) {
         onTodos,
         queueSignal,
         signal,
+        goalV3Coordinator,
       } = {},
     ) {
       const selectedModels = new Set()
@@ -1279,7 +1285,46 @@ export async function localWorkspace(directory, options = {}) {
                   ),
               })
             : []
-        const tools = presetTools(preset, extraSources.length ? [...mounted, ...extraSources] : mounted)
+        const goalV3Live =
+          !!goalV3Coordinator &&
+          typeof goalV3Coordinator.activation === 'function' &&
+          typeof goalV3Coordinator.canArm === 'function' &&
+          typeof goalV3Coordinator.arm === 'function' &&
+          typeof goalV3Coordinator.wake === 'function' &&
+          goalV3Coordinator.sessionId === sessionId &&
+          goalV3Coordinator.birth === goalBirth &&
+          log.header().schema === 4 &&
+          log.header().workspaceEdits === true &&
+          !preset &&
+          !proposal &&
+          !retainReadOnly &&
+          log.mode === 'write' &&
+          writers.get(log) === sessionId
+        const goalV3Mounted = goalV3Live
+          ? goalV3Tools({
+              sessionId,
+              store: goalV3For(sessionId, goalBirth),
+              originFor: (inputId) => session?.input(inputId)?.origin,
+              activation: goalV3Coordinator,
+            }).map((tool) => ({
+              ...tool,
+              async execute(args, ctx) {
+                const output = await tool.execute(args, ctx)
+                if (tool.effect === 'write' && !output?.errorCode) {
+                  try {
+                    await goalV3Coordinator.wake()
+                  } catch {
+                    /* Coordinator errors fence themselves; tool output stays authoritative. */
+                  }
+                }
+                return output
+              },
+            }))
+          : []
+        const tools = presetTools(preset, [
+          ...(extraSources.length ? [...mounted, ...extraSources] : mounted),
+          ...goalV3Mounted,
+        ])
         const planTool =
           !preset &&
           enabled.has('code-mode') &&
@@ -1515,6 +1560,51 @@ export async function localWorkspace(directory, options = {}) {
             goalId: round.goalId,
             revision: state.controlRevision,
             round: round.number,
+          })
+          if (suppliedOrigin && !sameTurnOrigin(suppliedOrigin, turnOrigin))
+            throw localFailure('INVALID_TURN_ORIGIN', '目標回合的來源與已受理的回合紀錄不符。')
+        } else if (isGoalV3RoundInput(id)) {
+          let ledger = null
+          try {
+            ledger = await goalV3RunsFor(sessionId, goalBirth).read()
+          } catch {
+            ledger = null
+          }
+          const ticket = ledger?.current
+          let domain = null
+          if (
+            ledger?.sessionId === sessionId &&
+            ledger?.birth === goalBirth &&
+            ticket &&
+            ticket.inputId === id &&
+            ticket.phase === 'dispatching' &&
+            ticket.goalId === ledger.goalId &&
+            Number.isSafeInteger(ticket.revision) &&
+            ticket.revision >= 1 &&
+            Number.isSafeInteger(ticket.round) &&
+            ticket.round >= 1
+          ) {
+            try {
+              domain = await goalV3For(sessionId, goalBirth).state()
+            } catch {
+              domain = null
+            }
+          }
+          if (
+            !domain?.goal ||
+            domain.goal.ref.id !== ticket.goalId ||
+            domain.goal.ref.revision !== ticket.revision ||
+            domain.goal.status !== 'active' ||
+            domain.goal.openRound !== ticket.round
+          )
+            throw localFailure('GOAL_AUTHORITY_REQUIRED', '此輸入身分保留給已受理的目標回合。')
+          // v3 goal origin comes only from the durable host reservation ticket,
+          // never from the prompt text or a caller-supplied label.
+          turnOrigin = copyTurnOrigin({
+            kind: 'goal',
+            goalId: ticket.goalId,
+            revision: ticket.revision,
+            round: ticket.round,
           })
           if (suppliedOrigin && !sameTurnOrigin(suppliedOrigin, turnOrigin))
             throw localFailure('INVALID_TURN_ORIGIN', '目標回合的來源與已受理的回合紀錄不符。')
@@ -2301,6 +2391,52 @@ export async function localWorkspace(directory, options = {}) {
         ...(options.host !== undefined && { host: options.host }),
         ...(options.now !== undefined && { now: options.now }),
         ...(options.prompt !== undefined && { prompt: options.prompt }),
+      })
+    },
+    /**
+     * Host-only helper for a v3 goal-round terminal turn: aggregates the real
+     * recorded turn usage receipts for one input into knownTokens. Returns null
+     * when no receipt exists (the coordinator then fails closed as unconfirmed).
+     */
+    async goalV3TurnUsage(sessionId, birth, inputId) {
+      safeSessionId(sessionId)
+      if (typeof birth !== 'string' || !/^[0-9a-f]{64}$/.test(birth))
+        throw localFailure('INVALID_GOAL_V3_BIRTH', '請提供原會話的出生摘要。')
+      if (typeof inputId !== 'string' || !inputId)
+        throw localFailure('INVALID_GOAL_V3_INPUT', '請提供目標回合輸入 ID。')
+      const reader = await location(sessionId).read()
+      const owner = await withResource(reader, (log) => ({
+        birth: log.records()[0]?.digest,
+      }))
+      if (owner.birth !== birth)
+        throw localFailure('GOAL_V3_BIRTH_MISMATCH', '目標 v3 儲存綁定的原會話已變更。')
+      const receipts = []
+      await modelUsageStore(storage, usageRoot, sessionId, birth).visit((receipt) => {
+        if (receipt.purpose === 'turn' && receipt.inputId === inputId && receipt.sessionId === sessionId)
+          receipts.push(receipt)
+      })
+      if (!receipts.length) return null
+      const coordinates = new Map()
+      for (const receipt of receipts) {
+        const key = JSON.stringify([receipt.inputId, receipt.start, receipt.step, receipt.contextRetry ?? 0])
+        if (!coordinates.has(key))
+          coordinates.set(key, {
+            sessionId,
+            inputId: receipt.inputId,
+            start: receipt.start,
+            step: receipt.step,
+            purpose: 'turn',
+            ...(receipt.contextRetry === 1 && { contextRetry: 1 }),
+          })
+      }
+      const attribution = goalUsageAttribution([...coordinates.values()], receipts)
+      return Object.freeze({
+        knownTokens: attribution.knownTokens,
+        complete: attribution.complete,
+        attempts: attribution.attempts,
+        missing: attribution.missing,
+        partialAttempts: attribution.partialAttempts,
+        receipts: receipts.length,
       })
     },
     async typecheck(id, options = {}, signal = load.signal) {
