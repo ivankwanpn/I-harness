@@ -12,7 +12,13 @@ import type {
 } from './ports.ts'
 import { copyCalls, isApprovalPolicy, validCode, type SessionOptions, type ToolCall } from './tools.ts'
 import { inputImages, sameImages, toolOutputImages } from './images.ts'
-import { renderToolContent, readToolContext } from '@ih-neo/contracts'
+import {
+  copyTurnOrigin,
+  renderToolContent,
+  readToolContext,
+  sameTurnOrigin,
+  type TurnOrigin,
+} from '@ih-neo/contracts'
 
 function bad(): never {
   throw new Error('Invalid text-session history')
@@ -20,6 +26,15 @@ function bad(): never {
 
 function positive(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function savedOrigin(value: unknown, present: boolean): TurnOrigin | undefined {
+  if (!present) return
+  try {
+    return copyTurnOrigin(value)
+  } catch {
+    return bad()
+  }
 }
 
 function owned(original: object, fact: TurnFact): TurnFact {
@@ -67,6 +82,7 @@ export function copyFact(value: unknown): TurnFact {
     case 'input/admitted': {
       if ('approval' in value && !isApprovalPolicy(value.approval)) return bad()
       const images = 'images' in value ? inputImages(value.images) : undefined
+      const origin = savedOrigin('origin' in value ? value.origin : undefined, 'origin' in value)
       if (!('text' in value) || typeof value.text !== 'string' || (!value.text.trim() && !images))
         return bad()
       return owned(value, {
@@ -76,6 +92,7 @@ export function copyFact(value: unknown): TurnFact {
         ...('approval' in value && isApprovalPolicy(value.approval) && { approval: value.approval }),
         ...(images && { images }),
         ...('binding' in value && { binding: savedBinding(value.binding) }),
+        ...(origin && { origin }),
       })
     }
     case 'input/cancelled':
@@ -162,7 +179,8 @@ export function copyFact(value: unknown): TurnFact {
       const { start, steerId } = value
       if (type === 'steer/cancelled') return owned(value, { type, inputId, start, steerId })
       if (!('text' in value) || typeof value.text !== 'string' || !value.text.trim()) return bad()
-      return owned(value, { type, inputId, start, steerId, text: value.text })
+      const origin = savedOrigin('origin' in value ? value.origin : undefined, 'origin' in value)
+      return owned(value, { type, inputId, start, steerId, text: value.text, ...(origin && { origin }) })
     }
     case 'steer/applied': {
       if (
@@ -305,12 +323,22 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
       a.inputId === b.inputId &&
       a.text === b.text &&
       sameImages(a.images, b.images) &&
+      sameTurnOrigin(a.origin, b.origin) &&
       a.approval === b.approval &&
       a.binding?.profile === b.binding?.profile &&
       a.binding?.model === b.binding?.model &&
       a.binding?.fingerprint === b.binding?.fingerprint &&
       a.binding?.reasoningEffort === b.binding?.reasoningEffort &&
       a.binding?.maxOutputTokens === b.binding?.maxOutputTokens
+    )
+  }
+  if (a.type === 'steer/admitted' && b.type === 'steer/admitted') {
+    return (
+      a.inputId === b.inputId &&
+      a.start === b.start &&
+      a.steerId === b.steerId &&
+      a.text === b.text &&
+      sameTurnOrigin(a.origin, b.origin)
     )
   }
   if (a.type === 'tool/request' && b.type === 'tool/request') {
@@ -639,6 +667,7 @@ export class TextHistory {
           ...(fact.approval && { approval: fact.approval }),
           status: 'queued',
           ...(fact.binding && { binding: fact.binding }),
+          ...(fact.origin && { origin: fact.origin }),
         }
         this.queued.add(fact.inputId)
         break
@@ -711,6 +740,7 @@ export class TextHistory {
               text: fact.text,
               admitted: revision,
               status: 'pending',
+              ...(fact.origin && { origin: fact.origin }),
             }),
           )
           this.pendingSteering.add(fact.steerId)
@@ -821,6 +851,7 @@ export class TextHistory {
                 end: revision,
                 messages: Object.freeze(this.activeMessages),
                 revisions: Object.freeze(this.activeRevisions),
+                ...(input.origin && { origin: input.origin }),
               }),
             )
           updated = { ...input, status: 'completed', answer: fact.answer }

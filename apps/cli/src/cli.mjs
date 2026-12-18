@@ -991,10 +991,27 @@ async function dispatchWorkspace(
           }
           try {
             if (interrupted) throw failure('CANCELLED', 'Message cancelled before admission.')
-            if (s.input(inputId)) await s.submit(inputId, prompt, { images: refs })
-            else if (submitApproval === undefined)
-              await submit(inputId, prompt, client, true, checked, refs)
-            else await submit(inputId, prompt, client, true, checked, refs, submitApproval)
+            const existing = s.input(inputId)
+            if (existing)
+              await s.submit(inputId, prompt, {
+                images: refs,
+                // Re-admission keeps the original attribution, never a new human claim.
+                ...(existing.origin && { origin: existing.origin }),
+              })
+            else
+              await submit(
+                inputId,
+                prompt,
+                client,
+                true,
+                checked,
+                refs,
+                submitApproval,
+                undefined,
+                undefined,
+                undefined,
+                { kind: 'human' },
+              )
             admitted = true
             output.admitted()
             if (interrupted) stop()

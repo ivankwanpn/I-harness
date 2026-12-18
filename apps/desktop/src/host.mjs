@@ -77,6 +77,9 @@ import {
 const reject = (code, message) => {
   throw localFailure(code, message)
 }
+const TURN_ORIGIN_HUMAN = Object.freeze({ kind: 'human' })
+// Old schema-1..3 sessions stay in their format and record no origin.
+const steerOrigin = (log, origin) => (log.header().schema === 4 ? { origin } : undefined)
 const summary = ({ inputId, status, start, text, admitted, code, binding, images, approval }) => ({
   inputId,
   status,
@@ -1008,7 +1011,11 @@ async function hostForWorkspace(
           actor.session.snapshot().inputs.at(-1)?.inputId !== parentCall.inputId
         )
           reject('TEAM_REPORT_HELD', '主會話已在處理其他訊息，請查看團隊結果。')
-        await actor.session.steer(reportId, text)
+        await actor.session.steer(
+          reportId,
+          text,
+          steerOrigin(actor.log, { kind: 'host', purpose: 'team-report' }),
+        )
       })
       return
     }
@@ -1023,6 +1030,8 @@ async function hostForWorkspace(
       'ask-all',
       { birth, fingerprint: binding.fingerprint, teamParent: parentCall },
       birth,
+      undefined,
+      { kind: 'host', purpose: 'team-report' },
     )
   }
   async function submit(
@@ -1037,6 +1046,7 @@ async function hostForWorkspace(
     scheduled,
     attemptBirth,
     videoId,
+    origin,
   ) {
     const internal = !!scheduled?.goalTicket
     if (isGoalInput(inputId) && !internal)
@@ -1055,6 +1065,7 @@ async function hostForWorkspace(
         scheduled,
         attemptBirth,
         videoId,
+        origin,
       )
     } finally {
       done?.()
@@ -1072,6 +1083,7 @@ async function hostForWorkspace(
     scheduled,
     attemptBirth,
     videoId,
+    origin,
   ) {
     if (approval !== undefined && !isApprovalPolicy(approval))
       reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準方式。')
@@ -1253,6 +1265,7 @@ async function hostForWorkspace(
           goalTicket,
           videoId === undefined ? undefined : videos.bind(id, inputId),
           interactive,
+          origin,
         )
         if (!unfinished(input)) releaseIfIdle(id, actor)
         return summary(input)
@@ -2427,7 +2440,11 @@ async function hostForWorkspace(
                   actor.session.snapshot().inputs.at(-1)?.inputId !== inputId
                 )
                   throw localFailure('TEAM_DECISION_EXPIRED', '主回合已結束。')
-                const receipt = await actor.session.steer('team-review:' + randomUUID(), text)
+                const receipt = await actor.session.steer(
+                  'team-review:' + randomUUID(),
+                  text,
+                  steerOrigin(actor.log, { kind: 'host', purpose: 'team-review' }),
+                )
                 if (receipt.inputId !== inputId || receipt.start !== live.start)
                   throw localFailure('TEAM_DECISION_EXPIRED', '主回合已變更。')
               })
@@ -2451,6 +2468,8 @@ async function hostForWorkspace(
                 p.approval === 'full-access' ? 'scoped' : p.approval,
                 { birth: current.birth, fingerprint: owner.fingerprint, teamReview: true },
                 current.birth,
+                undefined,
+                { kind: 'host', purpose: 'team-review' },
               )
             }
             return { changed: request.changed, review: 'requested' }
@@ -2767,19 +2786,26 @@ async function hostForWorkspace(
       case 'video/return':
         return videos.accept(p)
       case 'submit':
-        return submit(
-          id,
-          p.inputId,
-          p.text,
-          p.selection === undefined ? undefined : parseChoice(p.selection),
-          p.mode,
-          p.images,
-          p.imageData,
-          p.approval,
-          undefined,
-          p.attemptBirth,
-          p.videoId,
-        )
+        {
+          const reserved =
+            isGoalInput(p.inputId) ||
+            (typeof p.inputId === 'string' &&
+              (p.inputId.startsWith('team-review:') || p.inputId.startsWith('team-report:')))
+          return submit(
+            id,
+            p.inputId,
+            p.text,
+            p.selection === undefined ? undefined : parseChoice(p.selection),
+            p.mode,
+            p.images,
+            p.imageData,
+            p.approval,
+            undefined,
+            p.attemptBirth,
+            p.videoId,
+            reserved ? undefined : TURN_ORIGIN_HUMAN,
+          )
+        }
       // Only the native main process may send this operation, and only
       // following its own confirmation dialog. It is absent from the IPC list.
       case 'approval/native-full':
@@ -2961,7 +2987,7 @@ async function hostForWorkspace(
         }
         if (actor)
           return kind === 'steer'
-            ? actor.session.steer(p.steerId, p.text)
+            ? actor.session.steer(p.steerId, p.text, steerOrigin(actor.log, TURN_ORIGIN_HUMAN))
             : actor.session.cancelSteer(p.steerId)
         // A lost receipt can be read after its owner closed. Reading cannot acquire a live turn.
         const reader = await ws.location(id).read(true)
@@ -3460,6 +3486,9 @@ async function hostForWorkspace(
         undefined,
         'scoped',
         row.anchor,
+        undefined,
+        undefined,
+        { kind: 'host', purpose: 'automation' },
       )
       if (result.inputId !== inputId) reject('AUTOMATION_UNCONFIRMED', '排程輸入收據不符。')
       return inputId

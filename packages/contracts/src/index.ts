@@ -1,3 +1,5 @@
+import type { TurnOrigin } from './turn-origin.ts'
+
 /** Public metadata in an admission. The storage adapter owns the original bytes. */
 export interface InputImage {
   readonly sha256: string
@@ -214,6 +216,8 @@ export interface CompletedTurn {
   readonly end: number
   readonly messages: readonly Message[]
   readonly revisions: readonly number[]
+  /** Attribution retained with a copied turn. It is never authority for a new turn. */
+  readonly origin?: TurnOrigin
 }
 
 /** Geometry of the chosen local history, excluding any separately selected summary message.
@@ -398,3 +402,5 @@ export interface TextModel {
   /** Resolve only after the entire provider step has a verified terminal and has released its resources. */
   generate(request: ModelRequest, onText: (text: string) => void): Promise<ModelReply>
 }
+
+export * from './turn-origin.ts'

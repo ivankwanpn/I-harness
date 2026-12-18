@@ -101,7 +101,7 @@ import { createUsageSummary, meteredModel } from '@ih-neo/model-usage'
 import { jobMeasurements } from './model-job-usage.mjs'
 import { usageReporter } from './usage-reporter.mjs'
 import { createUsageRequestReader } from './usage-requests.mjs'
-import { inputImages, openTextSession, sameImages } from '@ih-neo/core'
+import { copyTurnOrigin, inputImages, openTextSession, sameImages, sameTurnOrigin } from '@ih-neo/core'
 import {
   assertTextJournalHeader,
   readTextJournal,
@@ -109,7 +109,7 @@ import {
   conversationTitle,
   commitLogJournal,
   findTextJournalInput,
-  toolContextJournalHeader,
+  turnOriginJournalHeader,
 } from '@ih-neo/commit-log-journal'
 import {
   newProposalBinding,
@@ -665,7 +665,7 @@ export async function localWorkspace(directory, options = {}) {
     function check(header) {
       assertTextJournalHeader(sessionId, header)
       if (
-        (header.schema !== 2 && header.schema !== 3) ||
+        (header.schema !== 2 && header.schema !== 3 && header.schema !== 4) ||
         header.workspace !== workKey ||
         header.directoryId !== directoryId
       )
@@ -757,7 +757,7 @@ export async function localWorkspace(directory, options = {}) {
       await mkdir(options.root, { recursive: true })
       const log = await storage.createCommitLog(options, {
         header: {
-          ...toolContextJournalHeader(sessionId),
+          ...turnOriginJournalHeader(sessionId),
           workspace: workKey,
           directoryId,
           workspaceLayout: 'physical-directory',
@@ -1425,6 +1425,7 @@ export async function localWorkspace(directory, options = {}) {
         goalTicket,
         video,
         interactive = false,
+        origin,
       ) {
         const originalSelected = selected
         const externalSelected =
@@ -1433,15 +1434,46 @@ export async function localWorkspace(directory, options = {}) {
             : undefined
         let adoptedExternal = externalSelected === undefined
         try {
+        let turnOrigin
+        let suppliedOrigin
+        if (origin !== undefined) {
+          try {
+            suppliedOrigin = copyTurnOrigin(origin)
+          } catch {
+            throw localFailure('INVALID_TURN_ORIGIN', '輸入來源標記無效。')
+          }
+        }
         if (isGoalInput(id)) {
           const owner = goalRuns.local(sessionId, goalBirth)
+          const round = owner.data?.rounds?.get(id)
+          const state = owner.data?.state
           if (
             !sameGoalRound(owner, id) ||
             !goalTicket ||
             goalTicket !== owner.permit ||
-            owner.data.rounds.get(id)?.text !== text
+            !round ||
+            round.text !== text ||
+            round.goalId !== state?.goalId ||
+            !Number.isSafeInteger(round.number) ||
+            round.number < 1 ||
+            !Number.isSafeInteger(state?.controlRevision) ||
+            state.controlRevision < 1
           )
             throw localFailure('GOAL_AUTHORITY_REQUIRED', '此輸入身分保留給已受理的目標回合。')
+          // Goal origin comes only from the verified round reservation and its
+          // owning goal state, never from the prompt text or a claimed label.
+          turnOrigin = copyTurnOrigin({
+            kind: 'goal',
+            goalId: round.goalId,
+            revision: state.controlRevision,
+            round: round.number,
+          })
+          if (suppliedOrigin && !sameTurnOrigin(suppliedOrigin, turnOrigin))
+            throw localFailure('INVALID_TURN_ORIGIN', '目標回合的來源與已受理的回合紀錄不符。')
+        } else if (suppliedOrigin) {
+          if (suppliedOrigin.kind === 'goal')
+            throw localFailure('INVALID_TURN_ORIGIN', '只有已受理的目標回合可以標記為目標來源。')
+          turnOrigin = suppliedOrigin
         }
         if (refs?.length && !selected.imageInput)
           throw localFailure('IMAGE_INPUT_UNSUPPORTED', '此模型未宣告圖片輸入。請更換模型或移除圖片。')
@@ -1492,6 +1524,9 @@ export async function localWorkspace(directory, options = {}) {
             allowLiveTools,
             approval,
             ...(refs?.length && { images: refs }),
+            // Existing schema-1..3 sessions keep their format and leave the
+            // origin undefined instead of rewriting or forging attribution.
+            ...(turnOrigin && log.header().schema === 4 && { origin: turnOrigin }),
             ...(selected.binding && {
               selected: {
                 binding: selected.binding,

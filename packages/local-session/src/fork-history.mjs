@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { decodeTurnFact, inputImages } from '@ih-neo/core'
+import { copyTurnOrigin, decodeTurnFact, inputImages } from '@ih-neo/core'
 import { completedInputs, completedInputText } from './completed-inputs.mjs'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { localFailure } from './resource.mjs'
@@ -11,13 +11,24 @@ const positive = (n) => Number.isSafeInteger(n) && n > 0
 const validId = (v) => typeof v === 'string' && v.length > 0
 const snapshots = new WeakMap()
 const noOutputs = Object.freeze([])
+function publicOrigin(value) {
+  if (value === undefined) return
+  try {
+    return copyTurnOrigin(value)
+  } catch {
+    throw invalid()
+  }
+}
 function publicMessage(m) {
   if (!m || typeof m.content !== 'string') throw invalid()
+  const origin = publicOrigin(m.origin)
+  if (origin && m.role !== 'user') throw invalid()
   if (m.role === 'user')
     return Object.freeze({
       role: 'user',
       content: m.content,
       ...(m.images && { images: inputImages(m.images), imageDelivery: 'reference' }),
+      ...(origin && { origin }),
     })
   if (m.role === 'assistant') {
     const calls =
@@ -46,6 +57,7 @@ function publicMessage(m) {
   throw invalid()
 }
 function publicTurn(t) {
+  const origin = publicOrigin(t.origin)
   if (
     !t ||
     !validId(t.sourceSessionId) ||
@@ -75,6 +87,7 @@ function publicTurn(t) {
     end: t.end,
     revisions: Object.freeze([...t.revisions]),
     messages: Object.freeze(t.messages.map(publicMessage)),
+    ...(origin && { origin }),
   })
 }
 function readSnapshot(header, signal) {
@@ -191,7 +204,12 @@ export async function captureForkHistory(log, operation, loadImage) {
   })
   const draft =
     operation.boundary === 'before'
-      ? publicMessage({ role: 'user', content: completedInputText(fact) ?? fact.text, images: fact.images })
+      ? publicMessage({
+          role: 'user',
+          content: completedInputText(fact) ?? fact.text,
+          images: fact.images,
+          ...(fact.origin && { origin: fact.origin }),
+        })
       : undefined
   const draftImages = draft?.images && (await Promise.all(draft.images.map((ref) => loadImage(ref))))
   return {

@@ -6,7 +6,7 @@ import {
   ownerChanged,
   newForkRequest,
 } from '@ih-neo/session-fork'
-import { readTextJournal, toolContextJournalHeader } from '@ih-neo/commit-log-journal'
+import { readTextJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { promptVersion } from './prompts.mjs'
 import { mkdir } from 'node:fs/promises'
 import { captureForkHistory, readForkHistory } from './fork-history.mjs'
@@ -60,7 +60,7 @@ export function workspaceForks({
         { root, sessionId: id, lease: { deadlineMs: 0 } },
         {
           header: {
-            ...toolContextJournalHeader(id),
+            ...turnOriginJournalHeader(id),
             promptVersion,
             workspace,
             directoryId,

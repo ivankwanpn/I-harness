@@ -1,7 +1,7 @@
 export { openTextSession, acknowledgeInterruptedTurn, cancelQueuedInput } from './session.ts'
-export type { TextSession } from './session.ts'
+export type { AdmissionOptions, SteerOptions, TextSession } from './session.ts'
 export { copyFact as decodeTurnFact, completedTextTurns, replayTextHistory } from './history.ts'
-export { TurnError } from './ports.ts'
+export { TurnError, copyTurnOrigin, isTurnOrigin, sameTurnOrigin } from './ports.ts'
 export { isApprovalPolicy, isUnconfirmedToolCode } from './tools.ts'
 export type { ApprovalPolicy, ToolEffect } from './tools.ts'
 export type { ToolBatchPolicy, ToolBatchAssessment, ToolBatchSample, ToolPolicyOwner } from './tool-batch.ts'
@@ -36,5 +36,6 @@ export type {
   SessionSnapshot,
   TextModel,
   TurnFact,
+  TurnOrigin,
   TurnJournal,
 } from './ports.ts'

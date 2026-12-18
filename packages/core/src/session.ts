@@ -1,11 +1,14 @@
 import { TextHistory, copyFact, sameFact, toolMessage } from './history.ts'
 import {
+  copyTurnOrigin,
   modelFormat,
+  sameTurnOrigin,
   type ActiveContextReading,
   type ActiveTurnCandidate,
   type ActiveTurnWindow,
   type ModelRequest,
   type ModelSize,
+  type TurnOrigin,
 } from '@ih-neo/contracts'
 import { fitActiveStep } from './active-step.ts'
 import { narrowerHistory } from './expanded-history.ts'
@@ -116,7 +119,7 @@ export interface TextSession {
     expectedRevision: number,
     policy: ApprovalPolicy,
   ): Promise<ApprovalState>
-  steer(steerId: string, text: string): Promise<SteeringState>
+  steer(steerId: string, text: string, options?: SteerOptions): Promise<SteeringState>
   cancelSteer(steerId: string): Promise<SteeringState>
   steerState(steerId: string): SteeringState | undefined
   aside(asideId: string, text: string): Promise<AsideState>
@@ -141,11 +144,18 @@ export interface TextSession {
   close(): Promise<void>
 }
 
-interface AdmissionOptions {
+export interface AdmissionOptions {
   readonly approval?: ApprovalPolicy
   readonly images?: readonly InputImage[]
   readonly selected?: { readonly binding: InputModelBinding; readonly model: TextModel }
   readonly allowLiveTools?: boolean
+  /** Host-only attribution. Never taken from the message, model or tool arguments. */
+  readonly origin?: TurnOrigin
+}
+
+export interface SteerOptions {
+  /** Host-only attribution. Never taken from the steering text. */
+  readonly origin?: TurnOrigin
 }
 
 function terminal(state: InputState): boolean {
@@ -488,12 +498,20 @@ class Session implements TextSession {
   submit(
     inputId: string,
     text: string,
-    { selected, allowLiveTools = true, images, approval }: AdmissionOptions = {},
+    { selected, allowLiveTools = true, images, approval, origin: suppliedOrigin }: AdmissionOptions = {},
   ): Promise<InputState> {
+    let origin: TurnOrigin | undefined
     try {
       if (images !== undefined) images = inputImages(images)
     } catch (cause) {
       return Promise.reject(cause)
+    }
+    if (suppliedOrigin !== undefined) {
+      try {
+        origin = copyTurnOrigin(suppliedOrigin)
+      } catch {
+        return Promise.reject(this.problem('INVALID_TURN_ORIGIN', inputId))
+      }
     }
     return this.serial(async () => {
       this.assertAvailable()
@@ -511,6 +529,7 @@ class Session implements TextSession {
         if (
           existing.text !== text ||
           !sameImages(existing.images, images) ||
+          !sameTurnOrigin(existing.origin, origin) ||
           (approval !== undefined && approval !== (existing.approval ?? 'scoped')) ||
           (existing.binding &&
             selected &&
@@ -530,11 +549,14 @@ class Session implements TextSession {
         throw this.problem('JOURNAL_IMAGE_SUPPORT_REQUIRED', inputId)
       if (approval && approval !== 'scoped' && !this.journal.supportsToolFacts)
         throw this.problem('JOURNAL_TOOL_SUPPORT_REQUIRED', inputId)
+      if (origin && this.journal.supportsTurnOrigin !== true)
+        throw this.problem('JOURNAL_TURN_ORIGIN_REQUIRED', inputId)
       if (this.queueDeferred && !this.history.next()) this.queueDeferred = false
       await this.commit({
         type: 'input/admitted',
         inputId,
         text,
+        ...(origin && { origin }),
         ...(images && { images }),
         ...(approval && approval !== 'scoped' && { approval }),
         ...(selected && { binding: selected.binding }),
@@ -551,19 +573,30 @@ class Session implements TextSession {
     return this.serial(() => (kind === 'steer' ? this.history.steerState(id) : this.history.asideState(id)))
   }
 
-  steer(steerId: string, text: string): Promise<SteeringState> {
+  steer(steerId: string, text: string, options: SteerOptions = {}): Promise<SteeringState> {
     // Address the live owner at ingress. A command delayed in our mailbox cannot bind to its successor.
     const target = this.flight
     return this.serial(async () => {
       this.assertAvailable()
       if (typeof steerId !== 'string' || !steerId.trim() || typeof text !== 'string' || !text.trim())
         throw this.problem('INVALID_STEER')
+      let origin: TurnOrigin | undefined
+      if (options.origin !== undefined) {
+        try {
+          origin = copyTurnOrigin(options.origin)
+        } catch {
+          throw this.problem('INVALID_TURN_ORIGIN')
+        }
+      }
       const known = this.history.steerState(steerId)
       if (known) {
-        if (known.text !== text) throw this.problem('STEER_ID_CONFLICT', known.inputId)
+        if (known.text !== text || !sameTurnOrigin(known.origin, origin))
+          throw this.problem('STEER_ID_CONFLICT', known.inputId)
         return known
       }
       if (this.journal.supportsSteering === false) throw this.problem('JOURNAL_STEERING_UNAVAILABLE')
+      if (origin && this.journal.supportsTurnOrigin !== true)
+        throw this.problem('JOURNAL_TURN_ORIGIN_REQUIRED', target?.id)
       if (
         !target ||
         target !== this.flight ||
@@ -571,7 +604,14 @@ class Session implements TextSession {
         target.controller.signal.aborted
       )
         throw this.problem('STEER_TARGET_CLOSED', target?.id)
-      await this.commit({ type: 'steer/admitted', inputId: target.id, start: target.start, steerId, text })
+      await this.commit({
+        type: 'steer/admitted',
+        inputId: target.id,
+        start: target.start,
+        steerId,
+        text,
+        ...(origin && { origin }),
+      })
       return this.history.steerState(steerId)!
     })
   }

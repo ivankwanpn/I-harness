@@ -8,6 +8,7 @@ import type {
   ModelActivityPhase,
   ModelSize,
   ToolCall,
+  TurnOrigin,
 } from '@ih-neo/contracts'
 export type {
   AsidePhase,
@@ -21,8 +22,9 @@ export type {
   ModelSize,
   PreparedTextStep,
   TextModel,
+  TurnOrigin,
 } from '@ih-neo/contracts'
-export { modelActivityPhases } from '@ih-neo/contracts'
+export { copyTurnOrigin, isTurnOrigin, modelActivityPhases, sameTurnOrigin } from '@ih-neo/contracts'
 
 /** A writer is scoped to one session. Revisions start at 1. */
 export type TurnFact =
@@ -33,6 +35,8 @@ export type TurnFact =
       readonly text: string
       readonly binding?: InputModelBinding
       readonly images?: readonly InputImage[]
+      /** Host-attested origin. Absent on legacy facts and therefore unknown/untrusted. */
+      readonly origin?: TurnOrigin
     }
   | { readonly type: 'input/cancelled' | 'turn/start'; readonly inputId: string }
   | {
@@ -54,6 +58,7 @@ export type TurnFact =
       readonly start: number
       readonly steerId: string
       readonly text: string
+      readonly origin?: TurnOrigin
     }
   | {
       readonly type: 'steer/cancelled'
@@ -148,6 +153,8 @@ export interface TurnJournal {
   readonly supportsToolFacts?: boolean
   readonly supportsModelBindings?: boolean
   readonly supportsSteering?: boolean
+  /** Only a schema-4 writer durably stores host-attested turn origins. */
+  readonly supportsTurnOrigin?: boolean
   /** One ordered, committed prefix. Reading has no execution side effects. */
   read(): Promise<readonly Committed[]>
   /** Compare the current revision and commit one entire fact under the original writer. */
@@ -168,6 +175,8 @@ export interface InputState {
   readonly inputId: string
   readonly images?: readonly InputImage[]
   readonly binding?: InputModelBinding
+  /** Host-attested origin at admission. Missing means unknown/untrusted. */
+  readonly origin?: TurnOrigin
   readonly text: string
   readonly admitted: number
   readonly status: 'queued' | 'started' | 'completed' | 'failed' | 'cancelled' | 'stopped' | 'interrupted'
@@ -205,6 +214,7 @@ export interface SteeringState {
   readonly inputId: string
   readonly start: number
   readonly text: string
+  readonly origin?: TurnOrigin
   readonly admitted: number
   readonly status: 'pending' | 'applied' | 'cancelled' | 'unapplied'
   readonly resolved?: number

@@ -71,11 +71,14 @@ export function toolJournalHeader(sessionId: string) {
 export function toolContextJournalHeader(sessionId: string) {
   return { ...toolJournalHeader(sessionId), schema: 3 } as const
 }
+export function turnOriginJournalHeader(sessionId: string) {
+  return { ...toolJournalHeader(sessionId), schema: 4 } as const
+}
 
 export function assertTextJournalHeader(sessionId: string, header: Readonly<Record<string, unknown>>): void {
   if (
     header.kind !== 'ih-neo/text-session' ||
-    (header.schema !== 1 && header.schema !== 2 && header.schema !== 3) ||
+    (header.schema !== 1 && header.schema !== 2 && header.schema !== 3 && header.schema !== 4) ||
     header.sessionId !== sessionId
   )
     throw new Error('A Neo text-session journal is required')
@@ -89,9 +92,16 @@ function checkHeader(log: LogReader): Readonly<Record<string, unknown>> {
 }
 
 function checkSchema(fact: TurnFact, schema: unknown): TurnFact {
-  const tools = schema === 2 || schema === 3
-  if (schema !== 3 && fact.type === 'tool/result' && fact.modelContext !== undefined)
+  const tools = schema === 2 || schema === 3 || schema === 4
+  const resultContext = schema === 3 || schema === 4
+  if (!resultContext && fact.type === 'tool/result' && fact.modelContext !== undefined)
     throw Error('This journal does not store supplemental tool context')
+  if (
+    schema !== 4 &&
+    ((fact.type === 'input/admitted' && fact.origin !== undefined) ||
+      (fact.type === 'steer/admitted' && fact.origin !== undefined))
+  )
+    throw new Error('Turn origin requires a schema 4 Neo journal')
   if (!tools && (fact.type.startsWith('steer/') || fact.type.startsWith('aside/')))
     throw new Error('Live controls require a tool-capable Neo journal')
   if (!tools && fact.type === 'input/admitted' && (fact.binding || fact.images || fact.approval))
@@ -941,14 +951,15 @@ export function commitLogJournal(log: LogWriter): TurnJournal {
   checkHeader(log)
   if (log.mode !== 'write') throw new Error('An exclusive commit-log writer is required')
   const schema = log.header().schema,
-    supportsToolFacts = schema === 2 || schema === 3
+    supportsToolFacts = schema === 2 || schema === 3 || schema === 4
   let listener: ((record: Committed) => void) | undefined
   return {
     sessionId: log.sessionId,
     supportsToolFacts,
-    supportsResultContext: schema === 3,
+    supportsResultContext: schema === 3 || schema === 4,
     supportsModelBindings: supportsToolFacts,
     supportsSteering: supportsToolFacts,
+    supportsTurnOrigin: schema === 4,
     async read() {
       return readTextJournal(log)
     },
