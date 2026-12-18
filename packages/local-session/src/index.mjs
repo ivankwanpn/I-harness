@@ -253,6 +253,18 @@ export { historyByteBudget }
 export { selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
 export { verifyNativeRelocation } from './relocation/verify.mjs'
 export { relocateNativeSession } from './relocation/transfer.mjs'
+export {
+  STATE_ROOT_BINDING_KIND,
+  boundFeatureJournal,
+} from './bound-journal.mjs'
+export {
+  STATE_ROOT_KIND,
+  STATE_ROOT_MANIFEST,
+  STATE_ROOT_SCHEMA,
+  ensureStateRoot,
+  readStateRoot,
+  stateRootManifestPath,
+} from './state-root.mjs'
 export { readForkHistory } from './fork-history.mjs'
 export {
   PTC_RUN_RESULT_TYPE,
@@ -1463,6 +1475,7 @@ export async function localWorkspace(directory, options = {}) {
               sessionId,
               goalBirth,
               assertWorkspace,
+              { stateRoot },
             )
             ptcMount = createPtcRunCodeTool({
               config: ptcConfig,
@@ -2290,6 +2303,7 @@ export async function localWorkspace(directory, options = {}) {
         sessionId,
         birth,
         assertWorkspace,
+        { stateRoot },
       ),
     workspaceChatTools: () => [
       gitChangesTool(workspace, assertWorkspace),

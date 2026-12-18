@@ -10,6 +10,7 @@
  */
 import { isDeepStrictEqual } from 'node:util'
 import { featureJournal } from './feature-journal.mjs'
+import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 
 export const PTC_RUN_JOURNAL_KIND = 'ih-neo/ptc-runs'
@@ -333,7 +334,7 @@ function canonicalCoordinates(metadata, sessionId) {
  * `<home>/ptc-runs/<workspaceKey>/<directoryId>`); the journal id is the birth
  * digest. No directory or file is created until an append is confirmed.
  */
-export function createPtcRunJournal(storage, root, sessionId, birth, assertWorkspace) {
+export function createPtcRunJournal(storage, root, sessionId, birth, assertWorkspace, options) {
   if (typeof root !== 'string' || root.length === 0) throw invalid('journal root must be a path')
   if (typeof sessionId !== 'string' || sessionId.length === 0 || sessionId.length > 256)
     throw invalid('sessionId must be a bounded non-empty string')
@@ -350,7 +351,9 @@ export function createPtcRunJournal(storage, root, sessionId, birth, assertWorks
   if (assertWorkspace !== undefined && typeof assertWorkspace !== 'function')
     throw invalid('assertWorkspace must be a function when supplied')
   const header = { kind: PTC_RUN_JOURNAL_KIND, schema: PTC_RUN_JOURNAL_SCHEMA, sessionId, birth }
-  const journal = featureJournal(storage, root, birth, header)
+  const journal = options?.stateRoot
+    ? boundFeatureJournal(storage, root, birth, header, { stateRoot: options.stateRoot })
+    : featureJournal(storage, root, birth, header)
 
   function buildEntry(recordInput, metadata) {
     const result = canonicalPtcRunRecord(recordInput)
