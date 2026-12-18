@@ -2042,6 +2042,37 @@ async function loadTariffQuote(model) {
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+function teamRootTruth(ledger, rootId) {
+  const members = ledger?.members ?? []
+  const root =
+    members.find((member) => member.id === rootId) ??
+    members.find((member) => member.role === 'coordinator') ??
+    null
+  const rootIdResolved = root?.id ?? rootId ?? null
+  return {
+    exists: ledger?.exists !== false,
+    revision: ledger?.revision ?? null,
+    rootId: rootIdResolved,
+    status: root?.status ?? null,
+    activeTurnId: root?.activeTurnId ?? null,
+    quiescent: !root || (!['accepted', 'running'].includes(root.status) && (root.activeTurnId ?? null) === null),
+    receipts: (ledger?.receipts ?? []).filter(
+      (receipt) => rootIdResolved !== null && receipt.memberId === rootIdResolved,
+    ),
+  }
+}
+
+async function waitForTeamRootSettled(workspace, home, sessionId, birth, timeoutMs = 2500) {
+  const deadline = Date.now() + timeoutMs
+  let ledger
+  for (;;) {
+    ledger = await readTeammateLedger(workspace, home, sessionId, birth, true)
+    const truth = teamRootTruth(ledger, sessionId)
+    if (truth.quiescent || !truth.exists || Date.now() >= deadline) return ledger
+    await delay(80)
+  }
+}
+
 async function exerciseGoal({ host, record, observer, options, item, inputId }) {
   const sessionId = record.session.id
   const started = performance.now()
@@ -2377,6 +2408,10 @@ async function exerciseTeam({ host, record, observer, options, item, inputId, ht
   record.humanTurn = humanTerminal
     ? { status: humanTerminal.status, answer: humanTerminal.answer, type: humanTerminal.type }
     : null
+  record.teamPreCleanupRoot = teamRootTruth(
+    lastLedger ?? (await readTeammateLedger(workspace, home, sessionId, birth, true)),
+    sessionId,
+  )
   if (!finished) {
     record.teamTimedOut = true
     const activeInputs = observer.state.inputs
@@ -2396,8 +2431,12 @@ async function exerciseTeam({ host, record, observer, options, item, inputId, ht
       code: 'LIVE_TIMEOUT',
       message: `${item.flow} flow did not become quiescent within wall deadline ${options.teamWallMs}ms; active root inputs cancelled and host close will apply bounded teammate shutdown.`,
     }
+    // Timeout cleanup: let the real root terminal lifecycle facts settle into
+    // the durable ledger (bounded; never fabricate a receipt) before snapshot.
+    await waitForTeamRootSettled(workspace, home, sessionId, birth)
   }
   record.teamLedger = await readTeammateLedger(workspace, home, sessionId, birth, true)
+  record.teamPreCloseRoot = teamRootTruth(record.teamLedger, sessionId)
   record.childJournals = await readTeammateChildJournals(workspace, home, record.teamLedger, sessionId)
 }
 
@@ -2995,6 +3034,21 @@ export async function run(options) {
             record.closeError = safeError(closeError)
           }
         }
+        if ((item.flow === 'team' || item.flow === 'check') && record.session?.id && record.session?.birth) {
+          try {
+            // host.close drains the bounded root lifecycle; recapture the
+            // post-cleanup truth separately from the pre-close assessment.
+            record.teamLedgerAfterClose = await waitForTeamRootSettled(
+              workspace,
+              home,
+              record.session.id,
+              record.session.birth,
+            )
+            record.teamPostCleanupRoot = teamRootTruth(record.teamLedgerAfterClose, record.session.id)
+          } catch (postCleanupError) {
+            record.teamPostCleanupReadError = safeError(postCleanupError)
+          }
+        }
         observer.cancelWaiters()
         activeHttp = undefined
         try {
@@ -3135,6 +3189,12 @@ export async function run(options) {
         rootQuiescent: item.assessment?.rootQuiescent ?? null,
         taskVerified: item.assessment?.taskVerified ?? null,
         allTurnsTerminal: item.assessment?.allTurnsTerminal ?? null,
+        preCleanupRootStatus: item.teamPreCleanupRoot?.status ?? null,
+        preCleanupRootActiveTurnId: item.teamPreCleanupRoot?.activeTurnId ?? null,
+        postCleanupRootStatus: item.teamPostCleanupRoot?.status ?? null,
+        postCleanupRootActiveTurnId: item.teamPostCleanupRoot?.activeTurnId ?? null,
+        postCleanupRootQuiescent: item.teamPostCleanupRoot?.quiescent ?? null,
+        postCleanupRootReceiptStatuses: item.teamPostCleanupRoot?.receipts?.map((receipt) => receipt.status) ?? [],
         httpCalls: item.httpCalls.length,
         totalLatencyMs: item.teamTotalLatencyMs ?? null,
         error: item.error ?? null,
@@ -3162,6 +3222,11 @@ export async function run(options) {
         allRootTurnsTerminal: item.assessment?.allRootTurnsTerminal ?? null,
         taskVerified: item.assessment?.taskVerified ?? null,
         allTurnsTerminal: item.assessment?.allTurnsTerminal ?? null,
+        preCleanupRootStatus: item.teamPreCleanupRoot?.status ?? null,
+        postCleanupRootStatus: item.teamPostCleanupRoot?.status ?? null,
+        postCleanupRootActiveTurnId: item.teamPostCleanupRoot?.activeTurnId ?? null,
+        postCleanupRootQuiescent: item.teamPostCleanupRoot?.quiescent ?? null,
+        postCleanupRootReceiptStatuses: item.teamPostCleanupRoot?.receipts?.map((receipt) => receipt.status) ?? [],
         httpCalls: item.httpCalls.length,
         totalLatencyMs: item.teamTotalLatencyMs ?? null,
         error: item.error ?? null,

@@ -301,7 +301,7 @@ export async function createTeammatesService(options) {
         })
       const result = await supervisor.report(
         { type: 'turn-started', memberId: rootId, turnId, expectedRevision: state.revision },
-        { pump: !shuttingDown },
+        { pump: false },
       )
       last = result
       if (result.status === 'rejected' && result.code === 'stale-revision') continue
@@ -387,7 +387,7 @@ export async function createTeammatesService(options) {
       }
       const result = await supervisor.report(
         { type: factType, memberId: rootId, turnId: input.turnId, summary, expectedRevision: state.revision },
-        { pump: !shuttingDown },
+        { pump: false },
       )
       last = result
       if (result.status === 'rejected' && result.code === 'stale-revision') continue

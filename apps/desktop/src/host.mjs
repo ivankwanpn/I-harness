@@ -912,11 +912,13 @@ async function hostForWorkspace(
     const existing = teamServices.get(id)
     if (existing?.birth === birth && !existing.closed) return existing
     if (existing) {
+      existing.disabled = true
       teamServices.delete(id)
       await existing.service.close().catch(() => {})
     }
     const selection = choiceOf(client?.binding)
     const rootQueue = []
+    const rootObservedTurns = new Set()
     const rootSink = {
       async deliverMessage(effect) {
         const rootInputId = 'teammate:' + effect.messageId
@@ -946,12 +948,14 @@ async function hostForWorkspace(
         if (active) {
           const queued = rootQueue.indexOf(active.inputId)
           if (queued >= 0) rootQueue.splice(queued, 1)
+          rootObservedTurns.add(active.inputId)
           return { turnId: active.inputId }
         }
         while (rootQueue.length) {
           const turnId = rootQueue.shift()
           const known = inputs.find((input) => input.inputId === turnId)
           if (known && TEAMMATE_ROOT_INPUT_TERMINAL_STATUS[known.status]) continue
+          rootObservedTurns.add(turnId)
           return { turnId }
         }
         throw localFailure('TEAMMATE_ROOT_TURN_UNAVAILABLE', '根會話目前沒有可對應的實際回合。')
@@ -997,8 +1001,10 @@ async function hostForWorkspace(
       service,
       tools: [...createTeammatesTools(service), ...service.boardTools],
       rootQueue,
+      rootObservedTurns,
       rootLifecycle: Promise.resolve(),
       rootError: null,
+      disabled: false,
       closed: false,
     }
     teamServices.set(id, entry)
@@ -1010,7 +1016,7 @@ async function hostForWorkspace(
         await task()
       } catch (error) {
         entry.rootError = error
-        if (!closed && teamServices.get(id) === entry)
+        if (teamServices.get(id) === entry)
           post(id, {
             type: 'teammates/lifecycle-error',
             code: typeof error?.code === 'string' ? error.code : 'TEAMMATE_ROOT_LIFECYCLE_FAILED',
@@ -1039,26 +1045,31 @@ async function hostForWorkspace(
     const queued = entry.rootQueue.indexOf(turnId)
     if (queued >= 0) entry.rootQueue.splice(queued, 1)
     if (fact.type === 'turn/start') {
+      // Starts committed after close is not accepted; already-observed turns
+      // remain reachable through close so their terminal facts persist.
+      if (closed) return
+      entry.rootObservedTurns.add(turnId)
       enqueueTeamRootLifecycle(id, entry, async () => {
-        if (entry.closed || teamServices.get(id) !== entry) return
+        if (entry.disabled) return
         requireTeamRootFact(await entry.service.rootTurnStarted(turnId), 'start')
       })
       return
     }
     const status = TEAMMATE_ROOT_TERMINAL_STATUS[fact.type]
     if (!status) return
+    if (closed && !entry.rootObservedTurns.has(turnId)) return
     const answer = status === 'completed' && typeof fact.answer === 'string' ? fact.answer : null
     const usage = Promise.resolve()
       .then(() => actor.loc?.usage(actor.log))
       .catch(() => null)
     enqueueTeamRootLifecycle(id, entry, async () => {
-      if (entry.closed || teamServices.get(id) !== entry) return
+      if (entry.disabled) return
       requireTeamRootFact(await entry.service.rootTurnFinished({ turnId, status, answer, usage: await usage }), 'terminal')
     })
   }
   function reconcileTeamRoot(id, entry, actor) {
     enqueueTeamRootLifecycle(id, entry, async () => {
-      if (entry.closed || teamServices.get(id) !== entry) return
+      if (entry.disabled) return
       const inputs = actor.session.snapshot().inputs
       const inspected = await entry.service.inspect()
       const root = inspected.state.members.find((member) => member.id === entry.service.root.memberId)
@@ -1066,6 +1077,7 @@ async function hostForWorkspace(
         const actual = inputs.find((input) => input.inputId === root.activeTurnId)
         const status = actual && TEAMMATE_ROOT_INPUT_TERMINAL_STATUS[actual.status]
         if (status) {
+          entry.rootObservedTurns.add(root.activeTurnId)
           const answer = status === 'completed' && typeof actual.answer === 'string' ? actual.answer : null
           const usage = await Promise.resolve()
             .then(() => actor.loc?.usage(actor.log))
@@ -1077,9 +1089,31 @@ async function hostForWorkspace(
         }
       }
       const active = inputs.filter((input) => input.status === 'started').at(-1)
-      if (active && !entry.closed && teamServices.get(id) === entry)
+      if (active && !entry.disabled) {
+        entry.rootObservedTurns.add(active.inputId)
         requireTeamRootFact(await entry.service.rootTurnStarted(active.inputId), 'reconcile-start')
+      }
     })
+  }
+  function raceTeamDeadline(promise, deadline) {
+    const remaining = Math.max(0, deadline - Date.now())
+    let timer
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), remaining)
+      timer.unref?.()
+    })
+    return Promise.race([promise.then(() => 'drained', () => 'drained'), timeout]).finally(() =>
+      clearTimeout(timer),
+    )
+  }
+  async function drainTeamRootLifecycle(entry, deadline) {
+    for (;;) {
+      const chain = entry.rootLifecycle
+      const outcome = await raceTeamDeadline(chain, deadline)
+      if (outcome === 'timeout') return false
+      if (entry.rootLifecycle === chain) return true
+      if (Date.now() >= deadline) return false
+    }
   }
   function goalV3Host(id) {
     async function readInput(inputId) {
@@ -4009,6 +4043,7 @@ async function hostForWorkspace(
           const entry = teamServices.get(id)
           if (!saved.enabled && entry) {
             entry.closed = true
+            entry.disabled = true
             teamServices.delete(id)
             await entry.service.close().catch(() => {})
           }
@@ -4539,12 +4574,19 @@ async function hostForWorkspace(
     // Start bounded teammate shutdown before closing workspace services/targets:
     // live child flights are cancelled and only truthful durable terminal facts
     // are awaited up to the deadline, without pumping new deliveries/root turns.
+    // Keep the per-root entries reachable until real root terminal facts have
+    // been observed, reported, and their lifecycle chains drained (bounded).
+    const teamEntries = [...teamServices.entries()]
+    const teamLifecycleDeadline = Date.now() + TEAMMATE_SHUTDOWN_DEADLINE_MS * 2
     const teamClosed = Promise.allSettled(
-      [...teamServices.values()].map(({ service }) =>
-        Promise.resolve().then(() => service.shutdown({ deadlineMs: TEAMMATE_SHUTDOWN_DEADLINE_MS })),
-      ),
+      teamEntries.map(([, entry]) => {
+        try {
+          return Promise.resolve(entry.service.shutdown({ deadlineMs: TEAMMATE_SHUTDOWN_DEADLINE_MS }))
+        } catch (error) {
+          return Promise.reject(error)
+        }
+      }),
     )
-    teamServices.clear()
     void teamClosed.catch(() => {})
     // Pending application-access prompts belong to this host; a closing host
     // dismisses them and refuses new prompts so no tool call waits on a
@@ -4593,15 +4635,53 @@ async function hostForWorkspace(
         [...actors].map(([id, actor]) =>
           serial(id, async () => {
             if (actors.get(id) !== actor) return
-            const active = actor.session
-              .snapshot()
-              .inputs.find((input) => input.status === 'started' && input.inputId.startsWith('video:'))
+            const entry = teamServices.get(id)
+            const teamEntry =
+              entry && !entry.disabled && entry.birth === actor.log.records()[0]?.digest ? entry : undefined
+            let cancelError
             try {
-              if (active && actor.session.unconfirmedTurn !== active.inputId)
-                await actor.session.cancel(active.inputId)
+              if (teamEntry) {
+                // Cancel queued teammate wake inputs first so cancelling the
+                // active root turn cannot advance into another paid root turn.
+                // The root observer stays subscribed so each real terminal fact
+                // is enqueued into the durable root lifecycle chain.
+                for (let round = 0; round < 8; round++) {
+                  const snapshot = actor.session.snapshot().inputs
+                  const queued = snapshot.filter((input) => input.status === 'queued')
+                  for (const input of queued) {
+                    try {
+                      await actor.session.cancel(input.inputId)
+                    } catch (error) {
+                      cancelError ??= error
+                    }
+                  }
+                  const started = actor.session.snapshot().inputs.filter((input) => input.status === 'started')
+                  let attempted = false
+                  for (const input of started) {
+                    if (actor.session.unconfirmedTurn === input.inputId) continue
+                    attempted = true
+                    try {
+                      await actor.session.cancel(input.inputId)
+                    } catch (error) {
+                      cancelError ??= error
+                    }
+                  }
+                  if (!attempted && !queued.length) break
+                  if (!actor.session.snapshot().inputs.some((input) => input.status === 'queued' || input.status === 'started'))
+                    break
+                }
+                await drainTeamRootLifecycle(teamEntry, teamLifecycleDeadline)
+              } else {
+                const active = actor.session
+                  .snapshot()
+                  .inputs.find((input) => input.status === 'started' && input.inputId.startsWith('video:'))
+                if (active && actor.session.unconfirmedTurn !== active.inputId)
+                  await actor.session.cancel(active.inputId)
+              }
             } finally {
               await release(id, actor)
             }
+            if (cancelError) throw cancelError
           }),
         ),
       )
@@ -4638,6 +4718,20 @@ async function hostForWorkspace(
         }
       } catch (error) {
         errors.push(error)
+      }
+      try {
+        // Actual root terminal facts may also be committed while targets close.
+        // Wait for each root lifecycle chain with one shared bounded deadline;
+        // only then drop observer reachability. Late events after this are ignored.
+        await Promise.all(
+          teamEntries.map(async ([, entry]) => {
+            await drainTeamRootLifecycle(entry, teamLifecycleDeadline)
+          }),
+        )
+      } finally {
+        for (const [id, entry] of teamEntries) {
+          if (teamServices.get(id) === entry) teamServices.delete(id)
+        }
       }
       try {
         await computerUseClosed
