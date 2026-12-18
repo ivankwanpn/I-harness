@@ -280,9 +280,12 @@ function minimalEnvironment(platform: NodeJS.Platform = process.platform): NodeJ
 
 class OutputCollector {
   private readonly chunks: Buffer[] = []
+  private readonly limit: number
   private size = 0
   truncated = false
-  constructor(private readonly limit: number) {}
+  constructor(limit: number) {
+    this.limit = limit
+  }
   push(chunk: Buffer): void {
     if (this.size >= this.limit) {
       if (chunk.length > 0) this.truncated = true

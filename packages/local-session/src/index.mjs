@@ -986,6 +986,11 @@ export async function localWorkspace(directory, options = {}) {
         selectedModels.clear()
         await Promise.allSettled(models.map((model) => model.dispose?.()))
       }
+      // Published only after image reconciliation succeeds; outer setup failures still use this cleanup.
+      let toolImageSession
+      const releaseToolImages = () => {
+        if (toolImageSession !== undefined && activeToolImages.get(sessionId) === toolImageSession) activeToolImages.delete(sessionId)
+      }
       try {
       await assertWorkspace()
       check(log.header())
@@ -1220,10 +1225,7 @@ export async function localWorkspace(directory, options = {}) {
       }
       const imageStore = images(sessionId)
       await imageStore.reconcile(log)
-      const toolImageSession = { log, store: imageStore }
-      const releaseToolImages = () => {
-        if (activeToolImages.get(sessionId) === toolImageSession) activeToolImages.delete(sessionId)
-      }
+      toolImageSession = { log, store: imageStore }
       const ledger = usageStore(log)
       const goalBirth = log.records()[0].digest,
         goalDomain = goalFor(sessionId, log)
