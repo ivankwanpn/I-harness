@@ -667,9 +667,17 @@ export function meteredModel(model: TextModel, options: MeterOptions): MeteredTe
       },
     }
   }
+  // Forward all other adapter-attested capabilities without maintaining a
+  // provider capability list in this decorator. The members below are the
+  // only ones this wrapper owns or must replace.
+  const {
+    generate: _generate,
+    prepare: _prepare,
+    isContextRejection: _isContextRejection,
+    ...capabilities
+  } = model
   return {
-    ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
-    ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
+    ...capabilities,
     ...(model.isContextRejection && { isContextRejection: (e: unknown) => model.isContextRejection!(e) }),
     async generate(request, emit) {
       const call = measure(request)

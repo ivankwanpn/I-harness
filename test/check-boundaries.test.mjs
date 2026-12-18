@@ -97,7 +97,14 @@ it('reports the current repository as zero violations with zero registered legac
   const result = checkBoundaries(repoRoot)
   expect(result.issues).toEqual([])
   expect(result.legacyDebt).toBe(0)
-  expect(result.packages).toBe(87)
+  const workspacePackageCount = ['packages', 'apps'].reduce((count, family) => {
+    const familyDir = path.join(repoRoot, family)
+    return count + fs.readdirSync(familyDir, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && fs.existsSync(path.join(familyDir, entry.name, 'package.json')))
+      .length
+  }, 0)
+  expect(workspacePackageCount).toBeGreaterThan(0)
+  expect(result.packages).toBe(workspacePackageCount)
 }, 30000)
 
 it('derives runtimeEntries and protocolAdapters from the shared legacy debt registry', async () => {

@@ -391,6 +391,8 @@ export function modelInput(
     ...(request.instructions !== undefined && { instructions: request.instructions }),
     ...(request.tools !== undefined && { tools: request.tools }),
     ...(request.purpose && { purpose: request.purpose }),
+    ...(request.nativeToolSearch !== undefined && { nativeToolSearch: request.nativeToolSearch }),
+    ...(request.nativeProgrammatic !== undefined && { nativeProgrammatic: request.nativeProgrammatic }),
     ...(request.toolBudgetExhausted && { toolBudgetExhausted: true as const }),
   })
 }
