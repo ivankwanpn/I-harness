@@ -1,7 +1,9 @@
 # Neo 主動工作流 production-readiness 報告
 
-日期：2026-12-18（Asia/Hong_Kong）  
-分支：`feat/codex-tool-output`  
+日期：2026-12-18（Asia/Hong_Kong）
+
+分支：`feat/codex-tool-output`
+
 判定基準：完成 I／J 真實模型及 packaged GUI 驗證、consumer audits 與最新 relevant regression 後嘅 handoff。程式碼最後修復為 `63e45d7bd`；其後只新增本報告。
 
 > **Release 判定：可用於 operator 監督下嘅 preview／acceptance；未達一般 production GA，亦未授權發布。** 本報告不改版本、不建立 tag／release、不合併 `main`。既有 `v0.2.1-neo-rc.3` 安裝及 release 保持原狀。
