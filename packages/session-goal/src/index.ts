@@ -285,3 +285,4 @@ export function replaySessionGoal(sessionId: string, events: Iterable<GoalEvent>
 }
 
 export * from './continuation.ts'
+export * from './lifecycle-v3.ts'
