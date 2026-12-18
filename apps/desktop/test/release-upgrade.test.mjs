@@ -1,8 +1,11 @@
 import { expect, it } from 'vitest'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
@@ -95,10 +98,10 @@ it('has no receipt-gated upgrade table or pinned baseline exports', async () => 
     'installerHashLimitBytes',
   ])
     expect(installer[removed], removed).toBeUndefined()
-  // Only the installer template and its documentation live here now; no
-  // allowlist receipts or baselines/ directory remain product inputs.
+  // Only the installer template, its documentation and the installer-only
+  // process helper live here now; no allowlist receipts remain product inputs.
   const entries = await readdir(new URL('../installer/', import.meta.url))
-  expect(entries.sort()).toEqual(['README.md', 'desktop.nsi'])
+  expect(entries.sort()).toEqual(['README.md', 'close-running.ps1', 'desktop.nsi'])
 })
 
 it('uses an unrestricted overlay installer template with no old-file cleanup or version gates', async () => {
@@ -146,6 +149,182 @@ it('uses an unrestricted overlay installer template with no old-file cleanup or 
   expect(nsi).toContain('RMDir "$INSTDIR"')
   expect(nsi).not.toContain('RMDir /r')
 })
+
+it('embeds the installer-only process helper, closes owned processes before payload checks, and relaunches only after success', async () => {
+  const nsi = await readFile(new URL('../installer/desktop.nsi', import.meta.url), 'utf8')
+  const helper = await readFile(new URL('../installer/close-running.ps1', import.meta.url), 'utf8')
+  const builder = await readFile(new URL('../scripts/build-installer.mjs', import.meta.url), 'utf8')
+  expect(builder).toContain("path.join(desktop, 'installer/close-running.ps1')")
+  expect(builder).toContain('PROCESS_HELPER: processHelper')
+  expect(nsi).toContain('Var WasRunning')
+  const main = nsi.slice(nsi.indexOf('Section "I-Harness" Main'), nsi.indexOf('Section "Uninstall"'))
+  const init = main.indexOf('StrCpy $WasRunning 0')
+  const ownership = main.indexOf('Call CheckOwnership')
+  const embed = main.indexOf('File "/oname=close-running.ps1" "${PROCESS_HELPER}"')
+  const runHelper = main.indexOf('nsExec::ExecToStack')
+  const shortcut = main.indexOf('Call CheckShortcut')
+  const uninstallerCheck = main.indexOf('Push "$INSTDIR\\Uninstall.exe"')
+  const payloadCheck = main.indexOf('!include "${CHECK_INSTALL}"')
+  expect(init).toBeGreaterThan(-1)
+  expect(ownership).toBeGreaterThan(-1)
+  expect(embed).toBeGreaterThan(ownership)
+  expect(runHelper).toBeGreaterThan(embed)
+  expect(shortcut).toBeGreaterThan(runHelper)
+  expect(uninstallerCheck).toBeGreaterThan(runHelper)
+  expect(payloadCheck).toBeGreaterThan(runHelper)
+  expect(main.slice(ownership, embed)).toContain('${If} $Prior == 1')
+  expect(main.slice(0, runHelper)).toContain('InitPluginsDir')
+  expect(main.slice(0, runHelper)).toContain('SetOutPath "$PLUGINSDIR"')
+  expect(main).toContain(
+    'nsExec::ExecToStack \'"$SYSDIR\\WindowsPowerShell\\v1.0\\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\\close-running.ps1" -InstallDir "$INSTDIR" -Action Close\'',
+  )
+  const helperBranch = main.slice(runHelper, shortcut)
+  expect(helperBranch).toContain('Pop $0')
+  expect(helperBranch).toContain('Pop $1')
+  expect(helperBranch).toContain('${If} $0 == 0')
+  expect(helperBranch).toContain('StrCpy $WasRunning 0')
+  expect(count(helperBranch, /\$\{ElseIf\} \$0 == [12]/g)).toBe(2)
+  expect(count(helperBranch, /StrCpy \$WasRunning 1/g)).toBe(2)
+  expect(helperBranch).toContain('!insertmacro Fail BusyError 4')
+  // The helper is installer-only and never enters the app receipt lists.
+  const candidate = syntheticCandidate()
+  expect(candidate.payload).not.toContain('close-running.ps1')
+  expect(candidate.payload).not.toContain('resources/close-running.ps1')
+  // Relaunch only after all payload, registry and marker completion work.
+  const relaunch = main.indexOf('Exec \'"$INSTDIR\\I-Harness.exe"\'')
+  expect(relaunch).toBeGreaterThan(main.indexOf('!include "${INSTALL_FILES}"'))
+  expect(relaunch).toBeGreaterThan(main.indexOf('WriteRegStr HKCU "${KEY}" "DisplayVersion"'))
+  expect(relaunch).toBeGreaterThan(main.indexOf('StrCpy $Updating 0\n    Call WriteMarker'))
+  expect(relaunch).toBeLessThan(main.indexOf('SetErrorLevel 0'))
+  const relaunchGuard = main.lastIndexOf('${If} $WasRunning == 1', relaunch)
+  expect(relaunchGuard).toBeGreaterThan(main.indexOf('StrCpy $Updating 0\n    Call WriteMarker'))
+  expect(main.slice(relaunchGuard, relaunch)).not.toContain('${EndIf}')
+  expect(count(main, /^\s*Exec /gm)).toBe(1)
+  expect(nsi).toContain('CreateMutexW')
+  // Helper contract: strict path boundary, graceful then verified force close,
+  // sanitized output and explicit exit codes.
+  expect(helper).toContain("[string]$Action = 'Close'")
+  expect(helper).toContain('[double]$GracefulTimeoutSeconds = 12')
+  expect(helper).toContain('Get-NormalizedInstallDirectory')
+  expect(helper).toContain("$prefix = $Directory + '\\'")
+  expect(helper).toContain('StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)')
+  expect(helper).toContain('CloseMainWindow()')
+  expect(helper).toContain('Test-OwnedLiveProcess')
+  expect(helper).toContain('Stop-Process -Id $entry.ProcessId -Force -ErrorAction Stop')
+  expect(helper).toContain("$Action -eq 'Status'")
+  expect(helper).toContain('Write-Output $message')
+  expect(helper).not.toContain('Stop-Process -Name')
+})
+
+it('closes only owned helper processes with a timeout, keeps unrelated copies alive, and exits 0 when none remain', async () => {
+  const root = mkdtempSync(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT ?? tmpdir(), 'neo-close-running-'))
+  const systemRoot = process.env.SystemRoot ?? 'C:\\Windows'
+  const ping = path.join(systemRoot, 'System32', 'ping.exe')
+  const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  const helper = fileURLToPath(new URL('../installer/close-running.ps1', import.meta.url))
+  const install = path.join(root, 'install', 'I-Harness')
+  const unrelated = path.join(root, 'other-install', 'I-Harness.exe')
+  const children = []
+  const runHelper = (action, extra = []) =>
+    spawnSync(
+      powershell,
+      [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        helper,
+        '-InstallDir',
+        install,
+        '-Action',
+        action,
+        ...extra,
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+    )
+  const alive = (child) => child.exitCode === null && child.signalCode === null
+  const waitForExit = (child, milliseconds = 6000) =>
+    new Promise((resolve) => {
+      if (!alive(child)) return resolve(true)
+      const timer = setTimeout(() => resolve(!alive(child)), milliseconds)
+      child.once('exit', () => {
+        clearTimeout(timer)
+        resolve(true)
+      })
+    })
+  const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds))
+  try {
+    mkdirSync(path.join(install, 'resources', 'node'), { recursive: true })
+    mkdirSync(path.dirname(unrelated), { recursive: true })
+    copyFileSync(ping, path.join(install, 'I-Harness.exe'))
+    copyFileSync(ping, path.join(install, 'resources', 'node', 'node.exe'))
+    copyFileSync(ping, unrelated)
+    for (const executable of [
+      path.join(install, 'I-Harness.exe'),
+      path.join(install, 'resources', 'node', 'node.exe'),
+      unrelated,
+    ]) {
+      const child = spawn(executable, ['-n', '30', '127.0.0.1'], {
+        cwd: path.dirname(executable),
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      expect(typeof child.pid, executable).toBe('number')
+      children.push(child)
+    }
+    const [mainChild, nodeChild, unrelatedChild] = children
+    let running = runHelper('Status')
+    for (let attempt = 0; attempt < 30 && running.status !== 1; attempt += 1) {
+      await sleep(100)
+      running = runHelper('Status')
+    }
+    expect(running.status).toBe(1)
+    expect(running.stdout.trim()).toBe('running')
+    expect(alive(mainChild)).toBe(true)
+    expect(alive(nodeChild)).toBe(true)
+    expect(alive(unrelatedChild)).toBe(true)
+
+    const closed = runHelper('Close', ['-GracefulTimeoutSeconds', '0'])
+    expect(closed.status, closed.stderr).toBe(2)
+    expect(closed.stdout.trim()).toBe('terminated')
+    expect(closed.stderr).toBe('')
+    expect(await waitForExit(mainChild)).toBe(true)
+    expect(await waitForExit(nodeChild)).toBe(true)
+    expect(alive(mainChild)).toBe(false)
+    expect(alive(nodeChild)).toBe(false)
+    // A harmless copy outside the install directory is never selected.
+    expect(alive(unrelatedChild)).toBe(true)
+    expect(() => process.kill(unrelatedChild.pid, 0)).not.toThrow()
+
+    const none = runHelper('Close')
+    expect(none.status).toBe(0)
+    expect(none.stdout.trim()).toBe('none')
+    const status = runHelper('Status')
+    expect(status.status).toBe(0)
+    expect(status.stdout.trim()).toBe('none')
+    // Invalid input/action is a sanitized failure, never a false success.
+    const invalid = runHelper('Mystery')
+    expect(invalid.status).toBe(4)
+    expect(invalid.stdout.trim()).toBe('error')
+  } finally {
+    for (const child of children) {
+      if (!alive(child)) continue
+      try {
+        child.kill()
+      } catch {
+      }
+    }
+    await sleep(300)
+    for (const child of children) {
+      if (!alive(child)) continue
+      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true })
+    }
+    await sleep(200)
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+}, 30_000)
 
 it('emits only current-payload overlay lists without any old-version allowlist or cleanup', () => {
   const app = syntheticCandidate()
@@ -275,6 +454,10 @@ it('keeps current rc.3 docs on the unrestricted overlay policy and removes basel
   expect(notes).toContain('obsolete')
   expect(notes).toContain('upgradeBaselines') // records that the pinned mechanism was removed
   expect(notes).not.toContain('baselines/')
-  expect(notes).toContain('{{SETUP_SHA256}}')
-  expect(notes).toContain('{{PORTABLE_ZIP_SHA256}}')
+  expect(notes).toMatch(
+    /\| `I-Harness-Setup-0\.2\.1-neo-rc\.3\.exe` \| `(?:\{\{SETUP_SHA256\}\}|[0-9a-f]{64})` \|/,
+  )
+  expect(notes).toMatch(
+    /\| `I-Harness-0\.2\.1-neo-rc\.3-windows-x64-portable\.zip` \| `(?:\{\{PORTABLE_ZIP_SHA256\}\}|[0-9a-f]{64})` \|/,
+  )
 })

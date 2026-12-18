@@ -75,6 +75,7 @@ Var SetupLock
 Var Prior
 Var NextMarker
 Var Updating
+Var WasRunning
 !macro Fail label code
   IfSilent +2
     MessageBox MB_ICONSTOP|MB_OK "$(${label})"
@@ -341,11 +342,29 @@ Section "I-Harness" Main
   Call CheckLocation
   StrCpy $Prior 0
   StrCpy $Updating 0
+  StrCpy $WasRunning 0
   ${DirState} "$INSTDIR" $0
   ${If} $0 == 1
     Call CheckOwnership
     ${If} $Prior == 1
       StrCpy $Updating 1
+      ; Owned live installation: close only processes whose executable lives
+      ; under this install directory, before checking target file locks.
+      InitPluginsDir
+      SetOutPath "$PLUGINSDIR"
+      File "/oname=close-running.ps1" "${PROCESS_HELPER}"
+      nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\close-running.ps1" -InstallDir "$INSTDIR" -Action Close'
+      Pop $0
+      Pop $1
+      ${If} $0 == 0
+        StrCpy $WasRunning 0
+      ${ElseIf} $0 == 1
+        StrCpy $WasRunning 1
+      ${ElseIf} $0 == 2
+        StrCpy $WasRunning 1
+      ${Else}
+        !insertmacro Fail BusyError 4
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   Call CheckShortcut
@@ -390,6 +409,10 @@ Section "I-Harness" Main
     ; The overlay finished. Remove State=Updating from the completed marker.
     StrCpy $Updating 0
     Call WriteMarker
+  ${EndIf}
+  ; Relaunch only after a fully successful install/upgrade.
+  ${If} $WasRunning == 1
+    Exec '"$INSTDIR\I-Harness.exe"'
   ${EndIf}
   SetErrorLevel 0
 SectionEnd

@@ -226,6 +226,8 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
     ...app.payload.map((p) => 258 - p.length),
     ...app.directories.map((p) => 247 - p.length),
   )
+  const processHelper = safePath(path.join(desktop, 'installer/close-running.ps1'))
+  assert((await lstat(processHelper).catch(() => null))?.isFile(), 'Missing installer process helper')
   const defs = {
     APP_VERSION: version,
     APP_VERSION_CORE: release.core,
@@ -234,6 +236,7 @@ export async function buildInstaller({ appDir, outDir, nsis, testRoot }) {
     LAYOUT_ID: app.layout,
     SIZE_KIB: Math.ceil(app.total / 1024),
     MAX_ROOT: maxRoot,
+    PROCESS_HELPER: processHelper,
   }
   if (testing) {
     assert.equal(path.relative(out, safePath(testRoot)), '', 'Test output and root must coincide')
