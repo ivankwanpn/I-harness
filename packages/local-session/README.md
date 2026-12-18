@@ -111,6 +111,39 @@ if (day) {
 
 `ws.diagnostics(id)` 從選定工作區的已提交文字會話建立可分享的[診斷報告](../../docs/session-diagnostics.md)。冷讀不開啟 writer，不要求工具或模型執行。
 
+## 會話目標 v3 持久化儲存（adapter）
+
+公開入口匯出 `sessionGoalV3(storage, root, sessionId, birth, assertWorkspace)` 與 `SESSION_GOAL_V3_JOURNAL_KIND`（`'ih-neo/session-goal-v3'`）。這是純領域 `@ih-neo/session-goal` lifecycle v3 的持久化 adapter，**尚未**接入 `ws.goal`、`goalFor`、`goal-runner`／`goal-run-store`、模型工具或自動續做；舊有 v1/v2 日誌與行為不變，也沒有舊目標的自動遷移。
+
+主機以獨立儲存根目錄建立 store，例如 `path.join(stateRoot, 'goals-v3', workspaceKey, directoryId)`，與舊版 `goals` 目錄分開，並沿用原本的 `storage`、工作區 `assertWorkspace` 與會話出生摘要。日誌標頭固定為 `{ kind: 'ih-neo/session-goal-v3', schema: 1, sessionId, birth }`；每個 payload 只能是純領域接受且規範化後的 `GoalEventV3`。即使兩個格式被錯放到同一路徑，標頭或列驗證也會 fail closed，不會誤讀。
+
+```js
+const goals = sessionGoalV3(storage, goalV3Root, sessionId, birth, assertWorkspace)
+
+const created = await goals.apply({
+  type: 'create', actor: 'user', commandId: 'goal-1', expected: null,
+  objective: 'Ship the reviewed workflow', maxGoalRounds: 2, budgetTokens: 1000,
+})
+if (created.status === 'applied') console.log(created.seq, created.goal.ref, created.event)
+
+const state = await goals.state() // { sessionId, goal, seq, budget, rounds }
+```
+
+- `read()`：回傳目前 `SessionGoalV3` 或 `null`，不建立任何檔案。
+- `state()`：回傳 `{ sessionId, goal, seq, budget, rounds }`。`goal` 是純領域狀態（空日誌為 `null`）；`seq` 是已接受命令的日誌序號；`budget`／`rounds` 分別由 `goalBudgetStateV3`／`goalRoundStateV3` 計算，空日誌為 `null`。
+- `lookup(commandId)`：回傳已儲存的規範化 `GoalCommandV3`，找不到為 `null`。
+- `apply(command)`：提交一個呼叫端完整提供、主機已證實的命令；store 不補寫 `actor`、`commandId` 或 `expected`，直接交由領域驗證與轉移。
+- `command(commandId, build)`：在序列化寫入區段內以 `build(view, lookup)` 建構命令，`view` 與 `state()` 同形，`lookup(id)` 查詢原始命令。回傳 `undefined` 代表 no-op（整體回傳 `null`）；回傳命令的 `commandId` 必須等於第一個參數，否則以 `INVALID_GOAL_COMMAND` 拒絕。需要冪等重試的 builder 應先 `lookup(commandId)` 取得原命令再回傳。
+- `finalizeRoundLimit(commandId)`：選用的明確主機輔助方法。呼叫端提供主機配置的 `commandId`；日誌不因讀取或任何隱藏時機自動阻擋。時機未到回傳 `null`；時機到時以 `goalRoundLimitBlockV3` 產生 canonical `blocked { code: 'round-limit' }` 命令並套用。重試自己已儲存的 round-limit block 會回傳相同的 `duplicate` 結果。
+
+`apply`／`command`／`finalizeRoundLimit` 成功時回傳 `{ status, commandId, seq, revision, event, goal, budget, rounds }`，其中 `status` 為 `'applied'` 或 `'duplicate'`，`revision` 是該命令生效後的生命週期修訂號（`goal.ref.revision`），`event` 是實際持久化的 `GoalEventV3`。完全相同的命令（以領域規範化後的內容比較，例如目標文字去除首尾空白、預設 `maxGoalRounds`）重送回傳與第一次相同的結果，僅 `status` 變成 `'duplicate'`，不追加列；此結果描述**原命令當時**的 `seq`、`goal`、`budget`、`rounds`，即使之後已有更新命令；要讀目前狀態請呼叫 `state()`／`read()`。相同 `commandId` 但規範化內容不同、`stale-ref` 或其他領域拒絕都不追加列，並拋出 `code: 'GOAL_V3_COMMAND_REJECTED'`、`reason` 為領域拒絕代碼（例如 `command-conflict`、`stale-ref`、`round-limit`、`invalid-command`）。命令格式／ID 不符合時拋出 `INVALID_GOAL_COMMAND`。
+
+每次寫入都經 `featureJournal.change` 的原生 writer 租約序列化，並在鎖內重新載入列；並行提交同一命令只會有一列，並行提交相同 `expected` 的不同命令只有一個成功，其餘得到 `stale-ref`。`record-usage`、`admit-round`、`close-round` 是主機命令，追加事件並推進 `seq`，但不改變生命週期 `revision`；生命週期修訂號只會因 `create`、`edit`、`pause`、`resume`、`complete`、`blocked` 改變。呼叫端應在主機層確認 `actor: 'user'` 的人類授權與 `actor: 'model'` 的目前目標回合；adapter 只執行領域的結構性檢查。
+
+重播時先由 `replaySessionGoalV3` 驗證版本 3 信封、會話、命令、序號鏈與轉移，再逐步以 `transitionSessionGoalV3` 重建並要求每個事件與持久化列完全相等；重複列、混合舊版事件、額外／非規範欄位、亂序、篡改或錯誤會話都以 `GOAL_V3_JOURNAL_INVALID` fail closed。標頭不符、payload 形狀錯誤或寫入前工作區已變更分別沿用 `FEATURE_JOURNAL_INVALID`／`assertWorkspace` 的 `WORKSPACE_CHANGED`，且不追加列。已提交但回應遺失時，以相同命令與 `commandId` 重試會回傳原結果且不重複追加；若外部副作用需要去重，仍由主機負責。
+
+目前 `goals-v3` 目錄尚未加入原生會話搬移（relocation）的允許清單，也沒有任何 production caller 建立此日誌；主機接入 runtime 前不需搬移。相關領域語意見 [`@ih-neo/session-goal`](../session-goal/README.md#goal-lifecycle-v3-additive)。原始碼：[session-goal-v3.mjs](src/session-goal-v3.mjs)。
+
 ## 註冊會話通知
 
 嵌入程式可在開啟執行時指定受信任的本機回呼與事件。以下沿用前面的 `ws`、`location`、`writer` 和 `model`，只訂閱這個工作區的新完成及失敗事件。
