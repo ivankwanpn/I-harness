@@ -262,6 +262,90 @@ test('TeamRecoveryControl separates blocked from abandoned-unknown and requires 
   expect(calls.filter(([kind]) => kind === 'teammates/quarantine/read')).toHaveLength(2)
   expect(main.querySelector('[data-recovery-group="blocked"]')).toBeNull()
 }, 15000)
+
+test('TeamRecoveryControl surfaces the specific abandon failure and keeps the confirmed form for retry', async () => {
+  const { window } = dom
+  vi.stubGlobal('window', window)
+  vi.stubGlobal('document', window.document)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const blockedAgent = {
+    id: 'alpha',
+    name: 'alpha',
+    role: 'implementer',
+    status: 'blocked',
+    blocked: true,
+    recovery: { code: 'orphan-running', turnId: 'turn-a-1' },
+    lastReceipt: null,
+  }
+  const state = {
+    supported: true,
+    revision: 4,
+    agents: [blockedAgent],
+    blockedAgents: [blockedAgent],
+    abandonedAgents: [],
+  }
+  bridge.request = vi.fn(async (kind) => {
+    calls.push([kind])
+    if (kind === 'teammates/quarantine/read') return { ...state }
+    if (kind === 'teammates/quarantine/abandon') {
+      throw new Error('MODEL_NOT_CONFIGURED · 請先在工作台選擇模型。')
+    }
+    throw new Error('Unexpected RPC ' + kind)
+  })
+  const { createRoot } = await import('react-dom/client')
+  root = createRoot(main)
+  await act(async () => {
+    root.render(
+      React.createElement(function LanguageRoot() {
+        ui.useLanguage()
+        return React.createElement(ui.TeamRecoveryControl, {
+          bridge,
+          sessionId: 's1',
+          view: { birth: 'b'.repeat(64), pending: [] },
+        })
+      }),
+    )
+  })
+  await flush()
+  const blocked = main.querySelector('[data-recovery-group="blocked"]')
+  await act(async () => {
+    blocked.querySelector('button').click()
+  })
+  await flush()
+  const group = blocked.querySelector('[role="group"]')
+  const textarea = group.querySelector('textarea')
+  const checkbox = group.querySelector('input[type="checkbox"]')
+  const confirm = [...group.querySelectorAll('button')].find((button) => button.textContent.includes('確認記錄未知處置'))
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+  await act(async () => {
+    setter.call(textarea, 'operator confirmed unknown state')
+    textarea.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await flush()
+  await act(async () => {
+    checkbox.click()
+  })
+  await flush()
+  await act(async () => {
+    confirm.click()
+  })
+  await flush()
+  const alert = group.querySelector('[role="alert"]')
+  expect(alert).toBeTruthy()
+  expect(alert.textContent).toContain('無法記錄操作處置：')
+  expect(alert.textContent).toContain('MODEL_NOT_CONFIGURED')
+  expect(alert.textContent).toContain('請先在工作台選擇模型')
+  expect(alert.textContent).not.toBe('無法記錄操作處置；請重新讀取後再試。')
+  expect(blocked.querySelector('[role="group"]')).toBeTruthy()
+  expect(blocked.querySelector('textarea').value).toBe('operator confirmed unknown state')
+  expect(blocked.querySelector('input[type="checkbox"]').checked).toBe(true)
+  expect(
+    [...blocked.querySelectorAll('[role="group"] button')].find((button) =>
+      button.textContent.includes('確認記錄未知處置'),
+    ).disabled,
+  ).toBe(false)
+  expect(calls.filter(([kind]) => kind === 'teammates/quarantine/abandon')).toHaveLength(1)
+}, 15000)
 const section = () => main.querySelector('.neo-team-mode')
 
 test('renders an accessible default-off human opt-in, calls only the set RPC on click, and follows response/events', async () => {

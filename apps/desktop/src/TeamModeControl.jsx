@@ -174,12 +174,14 @@ export function TeamRecoveryControl({ bridge, sessionId, view }) {
   const [confirmed, setConfirmed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [actionError, setActionError] = useState(null)
   const currentSession = useRef(sessionId)
   currentSession.current = sessionId
   useEffect(() => {
     let active = true
     setState(null)
     setFailed(false)
+    setActionError(null)
     if (!sessionId || !bridge?.request) return undefined
     const load = () => {
       bridge.request('teammates/quarantine/read', { sessionId }).then(
@@ -217,6 +219,7 @@ export function TeamRecoveryControl({ bridge, sessionId, view }) {
     const here = sessionId
     setSaving(true)
     setFailed(false)
+    setActionError(null)
     try {
       await bridge.request('teammates/quarantine/abandon', {
         sessionId: here,
@@ -230,8 +233,11 @@ export function TeamRecoveryControl({ bridge, sessionId, view }) {
       setReason('')
       setConfirmed(false)
       setReload((value) => value + 1)
-    } catch {
-      if (currentSession.current === here) setFailed(true)
+    } catch (error) {
+      if (currentSession.current === here) {
+        setFailed(true)
+        setActionError(typeof error?.message === 'string' && error.message.trim() ? error.message.trim() : null)
+      }
     } finally {
       if (currentSession.current === here) setSaving(false)
     }
@@ -288,7 +294,11 @@ export function TeamRecoveryControl({ bridge, sessionId, view }) {
                     {uiText('取消')}
                   </button>
                   {failed && (
-                    <p role="alert">{uiText('無法記錄操作處置；請重新讀取後再試。')}</p>
+                    <p role="alert">
+                      {actionError
+                        ? uiText('無法記錄操作處置：') + actionError
+                        : uiText('無法記錄操作處置；請重新讀取後再試。')}
+                    </p>
                   )}
                 </div>
               ) : (
@@ -300,6 +310,7 @@ export function TeamRecoveryControl({ bridge, sessionId, view }) {
                     setReason('')
                     setConfirmed(false)
                     setFailed(false)
+                    setActionError(null)
                   }}
                 >
                   {uiText('記錄操作處置…')}

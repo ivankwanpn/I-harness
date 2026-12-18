@@ -338,3 +338,282 @@ it('Desktop valid abandon RPC audits a real orphan without model calls on restar
   })
   expect(packets).toHaveLength(packetsAtRestart)
 }, 45000)
+
+it('Desktop records abandoned-unknown durably with no model configured, leaves the failed notice wake ambiguous, and never retries or fabricates receipts', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'neo-team-desktop-quarantine-nomodel-'))
+  const workspace = path.join(root, 'workspace')
+  const home = path.join(root, 'state')
+  await mkdir(workspace)
+  await writeFile(path.join(workspace, 'task.txt'), 'hello\n')
+  vi.stubEnv('IH_NEO_HOME', home)
+  vi.stubEnv('IH_NEO_MODEL', '')
+  vi.stubEnv('IH_NEO_BASE_URL', '')
+  vi.stubEnv('IH_NEO_PROTOCOL', '')
+  vi.stubEnv('IH_NEO_API_KEY', '')
+  vi.stubEnv('IH_CONFIG_DIR', path.join(root, 'config'))
+  let host
+  let oldActorHost
+  let oldWs
+  let finishOldTurn
+  onTestFinished(async () => {
+    finishOldTurn?.()
+    await host?.close().catch(() => {})
+    await oldActorHost?.close().catch(() => {})
+    await oldWs?.close().catch(() => {})
+    await rm(root, { recursive: true, force: true })
+    vi.unstubAllEnvs()
+  })
+
+  // Real Desktop workspace session/birth, then close that initial host.
+  const hostOptions = {
+    workspace,
+    home,
+    openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }),
+  }
+  const initial = await createDesktopHost(hostOptions, () => {})
+  const { sessionId } = await initial.request('create', { mode: 'workspace' })
+  const openedInitial = await initial.request('open', { sessionId })
+  const birth = openedInitial.birth
+  expect(birth).toMatch(/^[a-f0-9]{64}$/)
+  await initial.close()
+
+  const config = {
+    teamId: 'desktop-team:' + sessionId,
+    rootId: sessionId,
+    rootSessionId: sessionId,
+    rootAuthorizedCapabilities: [...TEAMMATE_ACTOR_CAPABILITIES],
+    availableCapabilities: [...TEAMMATE_ACTOR_CAPABILITIES],
+  }
+  // Seed a real orphan: the old child turn starts and waits forever, then the
+  // old host vanishes leaving the pure running member quarantined.
+  let oldGenerate
+  const generated = new Promise((resolve) => { oldGenerate = resolve })
+  oldWs = await localWorkspace(workspace, { home })
+  const ledgerRoot = path.join(oldWs.root, '.teammates-service', birth.slice(0, 16), 'ledger')
+  const actorRoot = path.join(oldWs.root, '.teammates-service', birth.slice(0, 16), 'actors')
+  oldActorHost = createTeammateActorHost({
+    workspace: oldWs,
+    root: { sessionId, birth },
+    config,
+    actorRoot,
+    modelFactory: ({ name, role }) => ({
+      binding,
+      generate(request) {
+        oldGenerate({ name, role, inputId: request.inputId })
+        return new Promise((resolve) => {
+          finishOldTurn = () => resolve({ type: 'end' })
+          request.signal.addEventListener('abort', () => resolve({ type: 'aborted', reason: 'aborted' }), { once: true })
+        })
+      },
+    }),
+    reportFact: async () => ({ status: 'applied' }),
+  })
+  const oldSupervisor = createTeammatesSupervisor({
+    storage: oldWs.storage,
+    root: ledgerRoot,
+    sessionId,
+    birth,
+    config,
+    host: {
+      launchMember: (effect) => oldActorHost.ports.launchMember(effect),
+      deliverMessage: (effect) => oldActorHost.ports.deliverMessage(effect),
+      startTurn: (effect) => oldActorHost.ports.startTurn(effect),
+      interruptTurn: (effect) => oldActorHost.ports.interruptTurn(effect),
+    },
+  })
+  const spawned = await oldSupervisor.dispatch(
+    { kind: 'member', id: sessionId },
+    {
+      type: 'spawn',
+      expectedRevision: 0,
+      operationId: 'spawn-desktop-orphan-nomodel-1',
+      name: 'orphan-nomodel',
+      role: 'implementer',
+      description: 'Real orphan child when no model is configured',
+      brief: 'Keep working while the host disappears.',
+      kind: 'fresh',
+    },
+  )
+  expect(spawned.status).toBe('applied')
+  await oldGenerate
+  await vi.waitFor(async () => {
+    const replayed = await oldSupervisor.replay()
+    expect(replayed.state.members.find((member) => member.name === 'orphan-nomodel')?.activeTurnId).toBeTruthy()
+  }, { timeout: 10000 })
+  const beforeQuarantine = await oldSupervisor.replay()
+  const orphan = beforeQuarantine.state.members.find((member) => member.name === 'orphan-nomodel')
+  const turnId = orphan.activeTurnId
+  const quarantined = await oldSupervisor.report({
+    type: 'recover-quarantine',
+    memberId: orphan.id,
+    code: 'orphan-running',
+    expectedRevision: beforeQuarantine.revision,
+  })
+  expect(quarantined.status).toBe('applied')
+
+  const readLedger = async () => {
+    const readerWs = await localWorkspace(workspace, { home })
+    try {
+      const ledger = createTeammatesLedger(
+        readerWs.storage,
+        path.join(readerWs.root, '.teammates-service', birth.slice(0, 16), 'ledger'),
+        { sessionId, birth, config },
+      )
+      return { ...(await ledger.read()), dispatches: await ledger.readDispatches() }
+    } finally {
+      await readerWs.close().catch(() => {})
+    }
+  }
+
+  host = await createDesktopHost(hostOptions, () => {})
+  const opened = await host.request('open', { sessionId })
+  expect(opened.birth).toBe(birth)
+  const readOff = await host.request('teammates/quarantine/read', { sessionId })
+  expect(readOff.blockedAgents).toEqual([
+    expect.objectContaining({ id: orphan.id, name: 'orphan-nomodel', status: 'blocked', recovery: { code: 'orphan-running', turnId } }),
+  ])
+  expect(readOff.abandonedAgents).toEqual([])
+  const enabled = await host.request('teammates/mode', { sessionId, enabled: true })
+  expect(enabled).toMatchObject({ enabled: true, birth })
+
+  const reason = 'no-model operator confirmed abandoned'
+  const abandoned = await host.request('teammates/quarantine/abandon', {
+    sessionId,
+    memberId: orphan.id,
+    turnId,
+    code: 'orphan-running',
+    reason: `  ${reason}  `,
+  })
+  // The disposition is durable even though the optional notice wake cannot
+  // select a model. Its failed delivery is recorded as a truthful ambiguous
+  // effect, not fabricated as delivered and not allowed to undo disposition.
+  expect(abandoned.status).toBe('applied')
+  expect(abandoned.member).toMatchObject({
+    id: orphan.id,
+    name: 'orphan-nomodel',
+    status: 'abandoned-unknown',
+    blocked: false,
+    recovery: { code: 'orphan-running', turnId },
+    disposition: {
+      outcome: 'abandoned-unknown',
+      code: 'orphan-running',
+      turnId,
+      operatorId: 'desktop-window',
+      reason,
+    },
+    lastReceipt: null,
+    lateTerminalFact: null,
+  })
+  expect(abandoned.execution.ambiguous).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        effectType: 'deliver-message',
+        reason: expect.stringMatching(/MODEL_NOT_CONFIGURED|請先在工作台選擇模型/),
+      }),
+      expect.objectContaining({
+        effectType: 'start-turn',
+        reason: expect.stringContaining('根會話目前沒有可對應的實際回合'),
+      }),
+    ]),
+  )
+  expect(abandoned.execution.ambiguous).toHaveLength(2)
+  expect(abandoned.execution.executed).toEqual([])
+
+  const ledgerAfterAction = await readLedger()
+  expect(ledgerAfterAction.state.members.find((member) => member.id === orphan.id)).toMatchObject({
+    status: 'running',
+    activeTurnId: turnId,
+    recovery: { code: 'orphan-running', turnId },
+    disposition: { outcome: 'abandoned-unknown', operatorId: 'desktop-window', reason },
+    lateTerminalFact: null,
+  })
+  const noticeMessages = ledgerAfterAction.state.messages.filter((message) => message.kind === 'operator-disposition')
+  expect(noticeMessages).toHaveLength(1)
+  expect(noticeMessages[0]).toMatchObject({
+    to: sessionId,
+    from: orphan.id,
+    status: 'pending',
+    notice: { outcome: 'abandoned-unknown', code: 'orphan-running', turnId, operatorId: 'desktop-window', reason },
+  })
+  expect(ledgerAfterAction.state.messages.some((message) => message.kind === 'completion')).toBe(false)
+  expect(ledgerAfterAction.state.receipts.filter((receipt) => receipt.memberId === orphan.id)).toEqual([])
+  const ambiguousDeliveries = ledgerAfterAction.dispatches.filter(
+    (entry) => entry.status === 'ambiguous' && entry.effectType === 'deliver-message',
+  )
+  expect(ambiguousDeliveries).toHaveLength(1)
+  expect(ambiguousDeliveries[0].reason).toMatch(/MODEL_NOT_CONFIGURED|請先在工作台選擇模型/)
+  expect(ledgerAfterAction.dispatches.filter((entry) => entry.status === 'ambiguous')).toHaveLength(2)
+  expect(ledgerAfterAction.dispatches.filter((entry) => entry.status === 'intent')).toEqual([])
+  const dispatchedAfterAction = ledgerAfterAction.dispatches.length
+
+  // The durable read used by the UI exposes the recorded disposition.
+  const afterAction = await host.request('teammates/quarantine/read', { sessionId })
+  expect(afterAction).toMatchObject({ supported: true, blockedAgents: [] })
+  expect(afterAction.abandonedAgents).toEqual([
+    expect.objectContaining({
+      id: orphan.id,
+      name: 'orphan-nomodel',
+      status: 'abandoned-unknown',
+      blocked: false,
+      recovery: { code: 'orphan-running', turnId },
+      disposition: expect.objectContaining({
+        outcome: 'abandoned-unknown',
+        operatorId: 'desktop-window',
+        reason,
+      }),
+      lastReceipt: null,
+      lateTerminalFact: null,
+    }),
+  ])
+
+  // Exact operator retry is an idempotent duplicate: it adds no event, notice,
+  // receipt or new dispatch attempt for the already-ambiguous notice wake.
+  const duplicate = await host.request('teammates/quarantine/abandon', {
+    sessionId,
+    memberId: orphan.id,
+    turnId,
+    code: 'orphan-running',
+    reason,
+  })
+  expect(duplicate.status).toBe('duplicate')
+  const ledgerAfterDuplicate = await readLedger()
+  expect(ledgerAfterDuplicate.dispatches).toHaveLength(dispatchedAfterAction)
+  expect(ledgerAfterDuplicate.dispatches.filter((entry) => entry.status === 'ambiguous')).toHaveLength(2)
+  expect(ledgerAfterDuplicate.state.messages.filter((message) => message.kind === 'operator-disposition')).toHaveLength(1)
+  expect(ledgerAfterDuplicate.state.receipts.filter((receipt) => receipt.memberId === orphan.id)).toEqual([])
+
+  // Restart on the same workspace/home without a model: no new dispatch, no
+  // auto-retry of the failed notice wake, no receipt or second notice, and the
+  // abandoned-unknown disposition with its warning data is still readable.
+  await host.close()
+  host = undefined
+  host = await createDesktopHost(hostOptions, () => {})
+  const reopened = await host.request('open', { sessionId })
+  expect(reopened.birth).toBe(birth)
+  const persisted = await host.request('teammates/quarantine/read', { sessionId })
+  expect(persisted).toMatchObject({ supported: true, blockedAgents: [] })
+  expect(persisted.abandonedAgents).toEqual([
+    expect.objectContaining({
+      id: orphan.id,
+      name: 'orphan-nomodel',
+      status: 'abandoned-unknown',
+      blocked: false,
+      recovery: { code: 'orphan-running', turnId },
+      disposition: expect.objectContaining({
+        outcome: 'abandoned-unknown',
+        code: 'orphan-running',
+        operatorId: 'desktop-window',
+        reason,
+      }),
+      lastReceipt: null,
+      lateTerminalFact: null,
+    }),
+  ])
+  const ledgerFinal = await readLedger()
+  expect(ledgerFinal.dispatches).toHaveLength(dispatchedAfterAction)
+  expect(ledgerFinal.dispatches.filter((entry) => entry.status === 'ambiguous')).toHaveLength(2)
+  expect(ledgerFinal.dispatches.filter((entry) => entry.status === 'intent')).toEqual([])
+  expect(ledgerFinal.state.messages.filter((message) => message.kind === 'operator-disposition')).toHaveLength(1)
+  expect(ledgerFinal.state.messages.some((message) => message.kind === 'completion')).toBe(false)
+  expect(ledgerFinal.state.receipts.filter((receipt) => receipt.memberId === orphan.id)).toEqual([])
+}, 45000)

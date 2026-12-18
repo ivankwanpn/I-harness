@@ -969,7 +969,13 @@ async function hostForWorkspace(
       teamServices.delete(id)
       await existing.service.close().catch(() => {})
     }
-    const selection = choiceOf(client?.binding)
+    // Operator recovery must not require a configured model just to record a durable disposition.
+    // Derive the same real session binding lazily; selectedClient is only invoked when an actor
+    // actually needs a model (for example the optional one-shot operator notice turn).
+    const selection = choiceOf(
+      client?.binding ??
+        (actors.get(id)?.session.snapshot().inputs.at(-1) ?? view?.snapshot?.inputs?.at(-1))?.binding,
+    )
     const rootQueue = []
     const rootObservedTurns = new Set()
     const rootSink = {
@@ -4179,16 +4185,7 @@ async function hostForWorkspace(
           return (
             existing?.birth === meta.birth && !existing.closed
               ? existing
-              : await teammateServiceFor(
-                  id,
-                  meta.birth,
-                  await selectedClient(
-                    choiceOf(
-                      (actors.get(id)?.session.snapshot().inputs.at(-1) ?? view?.snapshot?.inputs?.at(-1))?.binding,
-                    ),
-                    false,
-                  ),
-                )
+              : await teammateServiceFor(id, meta.birth, undefined)
           )
         })
         // The disposition pump may deliver the host notice through rootSink.submit(),
