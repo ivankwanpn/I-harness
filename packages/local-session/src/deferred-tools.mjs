@@ -142,6 +142,10 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
         },
       ],
       inputAliases: Object.fromEntries(names.inputAliases.map((alias) => [alias, names.search])),
+      /** Complete authorized deferred subset; only the core native opt-in mounts these handlers. */
+      nativeCandidates() {
+        return [...available]
+      },
       takeSelected() {
         const additions = [...queued.values()]
         for (const name of queued.keys()) selected.add(name)

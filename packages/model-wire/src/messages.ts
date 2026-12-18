@@ -47,11 +47,13 @@ export function replayBlockOrder<T>(
   tools: readonly T[],
   textBlock: (text: string, phase?: string | null, thoughtSignature?: string) => T,
   calls?: readonly { id?: string }[],
+  native?: readonly T[],
 ): T[] | undefined {
   if (!order) return undefined
   const result: T[] = []
   const seenReasoning = new Set<number>()
   const seenTools = new Set<number>()
+  const seenNative = new Set<number>()
   let visibleText = ""
   for (const entry of order) {
     if (entry.kind === "text") {
@@ -67,6 +69,16 @@ export function replayBlockOrder<T>(
         return undefined
       seenReasoning.add(entry.index)
       result.push(reasoning[entry.index]!)
+    } else if (entry.kind === "native") {
+      if (
+        !Number.isSafeInteger(entry.index) ||
+        entry.index < 0 ||
+        seenNative.has(entry.index) ||
+        native?.[entry.index] === undefined
+      )
+        return undefined
+      seenNative.add(entry.index)
+      result.push(native[entry.index]!)
     } else {
       if (
         !Number.isSafeInteger(entry.index) ||
@@ -82,7 +94,8 @@ export function replayBlockOrder<T>(
   }
   return visibleText === content &&
     seenReasoning.size === reasoning.length &&
-    seenTools.size === tools.length
+    seenTools.size === tools.length &&
+    seenNative.size === (native?.length ?? 0)
     ? result
     : undefined
 }

@@ -239,7 +239,7 @@ function replayBlocks(
       msg?.role !== 'assistant' ||
       wire?.role !== 'assistant' ||
       msg.content !== entry.text ||
-      msg.toolCalls?.length !== entry.calls.length ||
+      (msg.toolCalls?.length ?? 0) !== entry.calls.length ||
       entry.calls.some((c, i) => {
         const other = msg.toolCalls?.[i]
         return !other || other.id !== c.id || other.name !== c.name || other.argumentsJson !== c.argumentsJson
@@ -605,7 +605,7 @@ export function ihTextModel(
                 frame.providerContinuation === undefined
               )
                 completedAnswer = text.join('')
-              if (pendingCalls.length && (frame.thinkingBlocks?.length || frame.providerContinuation)) {
+              if (frame.thinkingBlocks?.length || frame.providerContinuation !== undefined) {
                 native = structuredClone({
                   ...(frame.thinkingBlocks?.length && { thinkingBlocks: frame.thinkingBlocks }),
                   ...(frame.providerContinuation !== undefined && {
@@ -673,6 +673,29 @@ export function ihTextModel(
           // A terminal frame alone cannot authorize steering if the iterator fails while closing.
           if (selectedReference && completedAnswer)
             selectedReference.authorization.pending = { text: completedAnswer }
+          // Hosted provider search can finish a text-only response with opaque
+          // native items but no host calls. Keep that continuation live rather
+          // than silently dropping it and replaying a degraded portable turn.
+          const hostedNative = native?.providerContinuation &&
+            typeof native.providerContinuation === 'object' &&
+            (native.providerContinuation as { kind?: unknown; nativeToolSearch?: { mode?: unknown } }).kind === 'openai-responses' &&
+            (native.providerContinuation as { nativeToolSearch?: { mode?: unknown } }).nativeToolSearch?.mode === 'hosted'
+          if (native && hostedNative) {
+            const blocks = [...(saved?.blocks ?? [])]
+            blocks.push({ index: messages.length, text: text.join(''), calls: [], data: native })
+            const handle = Object.freeze({})
+            if (scoped && continuation) turn?.handles.delete(continuation)
+            const target = scoped ? subscriptionHandles(route.flight, signal) : retained
+            target.set(handle, {
+              sessionId: request.sessionId,
+              inputId: request.inputId,
+              start: request.start,
+              epochOwner,
+              prefix: [...request.messages],
+              blocks,
+            })
+            return { type: 'end', continuation: handle }
+          }
           return { type: 'end' }
         }
         // Allocate missing IDs once, after the full batch and all supplied IDs are known. The committed

@@ -343,6 +343,8 @@ export interface ModelBody {
   readonly purpose?: 'aside' | 'review' | 'summary'
   readonly messages: readonly Message[]
   readonly tools?: readonly ToolDefinition[]
+  /** Explicit provider-hosted tool search over these complete authorized candidate names. */
+  readonly nativeToolSearch?: { readonly mode: 'hosted'; readonly candidates: readonly string[] }
   readonly toolBudgetExhausted?: true
 }
 export type ModelInput = ModelBody & typeof modelFormat
@@ -409,7 +411,7 @@ export type ModelActivityPhase = (typeof modelActivityPhases)[number]
 export type AsidePhase = ModelActivityPhase | 'answering'
 
 export type ModelReply =
-  | { readonly type: 'end' }
+  | { readonly type: 'end'; readonly continuation?: object }
   | { readonly type: 'tools'; readonly calls: readonly ToolCall[]; readonly continuation?: object }
 
 export interface TextModel {

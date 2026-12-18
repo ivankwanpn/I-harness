@@ -63,6 +63,7 @@ export type ProviderBlockOrderEntry =
   | { kind: "reasoning"; index: number }
   | { kind: "tool"; index: number; id?: string }
   | { kind: "text"; text: string; phase?: string | null; thoughtSignature?: string }
+  | { kind: "native"; index: number }
 
 /** Native replay metadata owned by the route that produced it. */
 export type ProviderContinuation =
@@ -84,6 +85,10 @@ export type ProviderContinuation =
       providerId?: string
       origin?: "xai-api" | "xai-us-api"
       outputOrder?: ProviderBlockOrderEntry[]
+      /** Validated hosted provider-owned items, preserved in their original relative positions. */
+      nativeItems?: Record<string, unknown>[]
+      /** Marks continuation data that also contains opaque provider-native search history. */
+      nativeToolSearch?: { mode: "hosted" }
       deepSeekReplayFingerprint?: string
       replayEndpointFingerprint?: string | null
       [key: string]: unknown
@@ -223,6 +228,8 @@ export interface LLMRequest {
   model?: string
   reasoningEffort?: ReasoningEffort
   promptCache?: { mode?: "off" | "default"; key?: string }
+  /** Explicit provider-hosted tool search capability. Omitted means default off. */
+  nativeToolSearch?: import("./native-tool-search.ts").NativeToolSearchRequest
   signal?: AbortSignal
   maxOutputTokens?: number
 }
@@ -245,6 +252,7 @@ export interface RuntimeModelRequest {
   model?: string
   reasoningEffort?: ReasoningEffort
   promptCache?: { mode?: "off" | "default"; key?: string }
+  nativeToolSearch?: unknown
   maxOutputTokens?: number
   signal?: AbortSignal
   sessionId?: string

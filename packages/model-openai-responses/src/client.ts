@@ -137,8 +137,8 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
     // M14 negative capability: text-only routes never see image bytes.
     const vision = capturedConfig.inputModalities?.includes("image") ?? false
     const messages = await projectImagesForProvider(request.messages, vision, request.signal)
-    const { body, cacheMode, generatedAffinity, reasoningOwners } = createRequestBody(capturedConfig, request, messages, codexSubscription,
-      affinity && scopeIdentity ? () => affinity.cacheKey(scopeIdentity) : undefined)
+    const { body, cacheMode, generatedAffinity, reasoningOwners, nativeToolSearch } = createRequestBody(capturedConfig, request, messages, codexSubscription,
+      affinity && scopeIdentity ? () => affinity.cacheKey(scopeIdentity) : undefined, capturedConfig.nativeToolSearch)
     throwIfAborted(request.signal)
     const capturedRequest = request
     return createPreparedHttpPayload({
@@ -207,7 +207,7 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
         async *read(response, _actualBody, control, routing) {
           const request = { ...capturedRequest, ...control }
           routing?.capture(response, request.signal)
-          const fold = createResponseFold(capturedConfig, codexSubscription, () => reportStreamActivity(request, "tool-arguments"), response.redirected ? response.url : endpoint)
+          const fold = createResponseFold(capturedConfig, codexSubscription, () => reportStreamActivity(request, "tool-arguments"), response.redirected ? response.url : endpoint, nativeToolSearch)
           yield* decodeResponseStream(response.body!, fold, request)
         },
       },

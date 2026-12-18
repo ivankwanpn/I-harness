@@ -99,10 +99,14 @@ export interface SessionOptions {
         additionalTools?: readonly SessionTool[]
         /** Historical input names mapped to the canonical control handler. Never advertised. */
         inputAliases?: Readonly<Record<string, string>>
+        /** Authorized deferred candidate handlers available only under explicit native search opt-in. */
+        nativeCandidates?(): readonly SessionTool[]
         takeSelected(): readonly SessionTool[]
       }
     | undefined
   readonly maxToolCalls?: number
+  /** Explicit host opt-in for provider-hosted discovery over the authorized deferred catalog. */
+  readonly nativeToolSearch?: { readonly mode: 'hosted' }
   /** Opt-in bound on overlapping explicitly concurrency-safe read-only tool bodies in one native batch.
    * Default 1 keeps the original serial dispatch path. Values above 1 require the parallel scheduler. */
   readonly maxParallelToolCalls?: number

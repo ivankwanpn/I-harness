@@ -112,6 +112,7 @@ type Flight = {
   policyStop?: string
   effectRevision: number
   continuation?: object
+  nativeToolSearchCandidates?: readonly string[]
   pages?: ToolResultPages
   toolViews?: Map<number, Message>
   pagedResults?: number
@@ -209,6 +210,7 @@ class Session implements TextSession {
   private readonly tools: SessionTools
   private readonly toolsForInput: SessionOptions['toolsForInput']
   private readonly openToolDiscovery: SessionOptions['openToolDiscovery']
+  private readonly nativeToolSearch: SessionOptions['nativeToolSearch']
   private readonly claimApproval: SessionOptions['claimApproval']
   private readonly requestApproval: SessionOptions['requestApproval']
   private readonly separateApprovalSignal: boolean
@@ -249,6 +251,7 @@ class Session implements TextSession {
     this.tools = new SessionTools(options)
     this.toolsForInput = options.toolsForInput
     this.openToolDiscovery = options.openToolDiscovery
+    this.nativeToolSearch = options.nativeToolSearch
     this.claimApproval = options.claimApproval
     if (this.claimApproval !== undefined && typeof this.claimApproval !== 'function')
       throw new TurnError('session', 'INVALID_CLAIM_APPROVAL', journal.sessionId)
@@ -1125,10 +1128,26 @@ class Session implements TextSession {
             flight.tools,
           )
           flight.tools.setInputAliases(flight.discovery.inputAliases)
+          if (this.nativeToolSearch?.mode === 'hosted' && typeof flight.discovery.nativeCandidates === 'function') {
+            const candidates = flight.discovery.nativeCandidates()
+            if (candidates.length) {
+              // Register the authorized deferred handlers normally, but only
+              // advertise their full schemas through the explicit native
+              // capability. The canonical host fallback still hides them until
+              // selected; a native opt-in makes these same handlers reachable
+              // through the ordinary policy/dispatch path.
+              flight.tools = new SessionTools({ tools: candidates }, flight.tools)
+              flight.nativeToolSearchCandidates = Object.freeze(
+                candidates.map((tool) => tool.definition.name),
+              )
+            }
+          }
         }
       } else if (!toolBudgetExhausted && flight.discovery) {
         // All results from the preceding batch have committed before generate is reachable.
-        const additions = flight.discovery.takeSelected()
+        const additions = flight.discovery
+          .takeSelected()
+          .filter((tool) => !flight.tools.definitions.some((definition) => definition.name === tool.definition.name))
         if (additions.length) flight.tools = new SessionTools({ tools: additions }, flight.tools)
       }
       if (!flight.model) {
@@ -1205,6 +1224,12 @@ class Session implements TextSession {
         const epoch = view?.wireEpoch ?? flight.firstRetryEpoch
         const continuation = override?.reading.mode === 'detached' ? undefined : flight.continuation
         const approval = this.history.approval
+        const tools = toolBudgetExhausted
+          ? []
+          : h.tools.offered(flight.liveAdmission, approval?.policy, flight.restrictConfirmedTools)
+        const nativeCandidates = !toolBudgetExhausted && flight.nativeToolSearchCandidates
+          ? flight.nativeToolSearchCandidates.filter((name) => tools.some((tool) => tool.name === name))
+          : []
         return {
           ...modelFormat,
           sessionId: this.journal.sessionId,
@@ -1225,9 +1250,8 @@ class Session implements TextSession {
             ? this.history.activeContext(h.prior, flight.toolViews, view.messages, view.entries)
             : this.history.context(h.prior, flight.toolViews),
           historyMessageCount: h.prior?.length ?? this.history.completedMessageCount,
-          tools: toolBudgetExhausted
-            ? []
-            : h.tools.offered(flight.liveAdmission, approval?.policy, flight.restrictConfirmedTools),
+          tools,
+          ...(nativeCandidates.length && { nativeToolSearch: { mode: 'hosted' as const, candidates: nativeCandidates } }),
           ...(toolBudgetExhausted && { toolBudgetExhausted: true }),
           ...(h.window && { historyWindow: h.window }),
           ...(continuation && { continuation }),

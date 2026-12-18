@@ -151,6 +151,8 @@ export function assertResponsesRequestIngress(request: unknown): void {
     if (kind.value === "openai-responses") {
       const reasoningItems = inspectCarrier(value, "reasoningItems")
       const outputOrder = inspectCarrier(value, "outputOrder")
+      const nativeItems = inspectCarrier(value, "nativeItems")
+      const nativeToolSearch = inspectCarrier(value, "nativeToolSearch")
       if (
         reasoningItems.status === "data" &&
         reasoningItems.value !== undefined &&
@@ -158,6 +160,29 @@ export function assertResponsesRequestIngress(request: unknown): void {
       )
         rejectNativeReplay()
       if (outputOrder.status === "data" && outputOrder.value !== undefined && !Array.isArray(outputOrder.value))
+        rejectNativeReplay()
+      if (
+        nativeItems.status === "data" &&
+        nativeItems.value !== undefined &&
+        (!Array.isArray(nativeItems.value) ||
+          nativeItems.value.some(item => !item || typeof item !== "object" || Array.isArray(item)))
+      )
+        rejectNativeReplay()
+      if (nativeToolSearch.status === "data" && nativeToolSearch.value !== undefined) {
+        const mode = inspectCarrier(nativeToolSearch.value as object, "mode")
+        if (
+          nativeToolSearch.value === null ||
+          typeof nativeToolSearch.value !== "object" ||
+          Array.isArray(nativeToolSearch.value) ||
+          mode.status !== "data" ||
+          mode.value !== "hosted"
+        )
+          rejectNativeReplay()
+      }
+      if (
+        (nativeToolSearch.status === "data" && nativeToolSearch.value !== undefined) &&
+        !(nativeItems.status === "data" && Array.isArray(nativeItems.value) && nativeItems.value.length > 0)
+      )
         rejectNativeReplay()
     } else if (kind.value === "openai-compatible") {
       const reasoningContent = inspectCarrier(value, "reasoningContent")

@@ -1,4 +1,4 @@
-import { isOfficialDeepSeekApi, isOfficialOpenAIResponses, officialXaiRoute, resolveXaiEffort, resolvePromptCacheMode, type LLMRequest, type ReasoningEffort } from "@ih-neo/model-wire"
+import { hostedToolSearchEnabled, isOfficialDeepSeekApi, isOfficialOpenAIResponses, officialXaiRoute, resolveXaiEffort, resolvePromptCacheMode, type LLMRequest, type LLMRequestScope, type ReasoningEffort } from "@ih-neo/model-wire"
 import type { OpenAIConfig } from "../types.ts"
 import { mapMessages, withoutCacheBreakpoints } from "./messages.ts"
 import type { GeneratedAffinity } from "./cache-evidence.ts"
@@ -34,10 +34,11 @@ function splitDeveloperInstructions(
 /** Body precedence, cache policy, and account-bound wire restrictions. */
 export function createRequestBody(
   config: Pick<OpenAIConfig, "model" | "providerId" | "baseUrl" | "options" | "promptCache">,
-  request: Pick<LLMRequest, "systemPrompt" | "baseInstructions" | "tools" | "reasoningEffort" | "maxOutputTokens" | "promptCache">,
+  request: Pick<LLMRequest, "systemPrompt" | "baseInstructions" | "tools" | "reasoningEffort" | "maxOutputTokens" | "promptCache" | "nativeToolSearch"> & { requestScope?: LLMRequestScope },
   messages: LLMRequest["messages"],
   codexSubscription: boolean,
   subscriptionCacheKey?: () => string,
+  nativeProfile?: OpenAIConfig["nativeToolSearch"],
 ) {
   const xai = codexSubscription ? undefined : officialXaiRoute(config.baseUrl)
   const configuredEffort = (config.options?.reasoning as { effort?: unknown } | null | undefined)?.effort
@@ -45,10 +46,26 @@ export function createRequestBody(
   if (reasoning && isOfficialDeepSeekApi(config.baseUrl)) delete reasoning.reasoning.summary
   const cacheMode = resolvePromptCacheMode(config.promptCache, request.promptCache)
   const firstPartyResponses = codexSubscription || isOfficialOpenAIResponses(config.baseUrl)
+  const nativeEnabled = hostedToolSearchEnabled(
+    nativeProfile,
+    request.nativeToolSearch,
+    config.model,
+    config.baseUrl,
+    codexSubscription,
+  )
+  const nativeCandidates = nativeEnabled ? new Set(request.nativeToolSearch!.candidates) : undefined
+  if (nativeCandidates) {
+    const offered = new Set(request.tools.map((tool) => tool.name))
+    if ([...nativeCandidates].some((name) => !offered.has(name)))
+      throw Object.assign(
+        new Error("Native tool search candidates must all be offered authorized tools."),
+        { code: "INVALID_ARGUMENT" },
+      )
+  }
   const instructions = firstPartyResponses && cacheMode !== "off" ? splitDeveloperInstructions(config.model, config.options, request) : undefined
   let reasoningOwners: number[] | undefined
   const ownedInput = (codexSubscription || !Object.hasOwn(config.options ?? {}, "input")) && typeof config.options?.toJSON !== "function"
-  const input = mapMessages(messages, config, codexSubscription, ownedInput ? ordinal => { (reasoningOwners ??= []).push(ordinal) } : undefined)
+  const input = mapMessages(messages, config, codexSubscription, ownedInput ? ordinal => { (reasoningOwners ??= []).push(ordinal) } : undefined, nativeCandidates)
   if (instructions) input.unshift({ role: "developer", content: [{ type: "input_text", text: instructions.base }] })
   const body: Record<string, unknown> = {
     ...(codexSubscription ? config.options ?? {} : {}),
@@ -101,5 +118,27 @@ export function createRequestBody(
       tools: request.tools.map(t => ({ type: "function", name: t.name, description: t.description, parameters: t.inputSchema })),
     }] : []
   }
-  return { body, cacheMode, generatedAffinity, ...(reasoningOwners && { reasoningOwners }) }
+  if (nativeCandidates) {
+    // The verified hosted contract wins over raw config.options.tools. No
+    // forced tool_choice is added and no registry is enumerated by the adapter.
+    body.tools = [
+      { type: "tool_search" },
+      ...request.tools.map((tool) => ({
+        type: "function",
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.inputSchema,
+        ...(nativeCandidates.has(tool.name) ? { defer_loading: true } : {}),
+      })),
+    ]
+  }
+  return {
+    body,
+    cacheMode,
+    generatedAffinity,
+    ...(reasoningOwners && { reasoningOwners }),
+    ...(nativeCandidates && {
+      nativeToolSearch: { mode: "hosted" as const, candidates: [...nativeCandidates] },
+    }),
+  }
 }

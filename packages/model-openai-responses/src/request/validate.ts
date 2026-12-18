@@ -1,5 +1,5 @@
 import { subscriptionFields, publicFields } from './fields.ts'
-import { isOfficialDeepSeekApi, isOfficialOpenAIResponses, validationCollector, type FinalValidator } from '@ih-neo/model-wire'
+import { isOfficialDeepSeekApi, isOfficialOpenAIResponses, validateHostedToolSearchItem, validateHostedToolSearchSequence, validationCollector, type FinalValidator } from '@ih-neo/model-wire'
 import type { OpenAIConfig } from '../types.ts'
 
 type Checks = ReturnType<typeof validationCollector>
@@ -49,9 +49,21 @@ function content(value: unknown, check: Checks, allowed = inputParts, native = f
   }
 }
 /** Tool parameter schemas stay opaque. Only the wire envelope is inspected. */
-function tools(value: unknown, check: Checks, subscription: boolean): void {
+function tools(value: unknown, check: Checks, subscription: boolean, nativeEligible: boolean): void {
   if (value === undefined && !subscription) return
   if (!Array.isArray(value)) { check.issue('shape', 'tools'); return }
+  const hostedCount = value.filter(tool => record(tool) && tool.type === 'tool_search').length
+  const native = hostedCount > 0
+  const deferred = value.some(tool => record(tool) && tool.type === 'function' && tool.defer_loading === true)
+  if (native) {
+    if (subscription || !nativeEligible) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+    if (hostedCount !== 1 || !record(value[0]) || value[0].type !== 'tool_search') check.issue('shape', 'tools')
+    if (value.some(tool => !record(tool) || (tool.type !== 'function' && tool.type !== 'tool_search')))
+      check.issue('shape', 'tools')
+  } else if (deferred) {
+    if (!nativeEligible) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+    else check.issue('shape', 'tools')
+  }
   const work: { value: unknown; nested: boolean }[] = value.map(value => ({ value, nested: false }))
   while (work.length) {
     const { value: tool, nested } = work.pop()!
@@ -59,10 +71,16 @@ function tools(value: unknown, check: Checks, subscription: boolean): void {
     if (tool.type === 'function') {
       extensions(tool, ['type', 'name', 'description', 'parameters', 'strict', 'defer_loading'], check)
       if (!text(tool.name) || tool.description != null && typeof tool.description !== 'string' || tool.parameters != null && !record(tool.parameters) || tool.strict != null && typeof tool.strict !== 'boolean') check.issue('shape', 'tools')
+      if (tool.defer_loading != null && typeof tool.defer_loading !== 'boolean') check.issue('shape', 'tools')
+      if (tool.defer_loading === true && (subscription || nested || !native)) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
       if (subscription && !nested) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+    } else if (tool.type === 'tool_search') {
+      if (Object.keys(tool).some(key => key !== 'type')) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+      if (nested) check.issue('shape', 'tools')
     } else if (tool.type === 'namespace') {
       extensions(tool, ['type', 'name', 'description', 'tools'], check)
       if (nested || !text(tool.name) || !Array.isArray(tool.tools)) { check.issue('shape', 'tools'); continue }
+      if (native) check.issue('shape', 'tools')
       if (subscription && tool.name !== 'ih') check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
       for (const value of tool.tools) work.push({ value, nested: true })
     } else if (subscription) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
@@ -117,6 +135,10 @@ function itemShape(item: Record<string, unknown>, check: Checks, plainReasoning:
     extensions(item, ['type', 'id'], check)
     if (!text(item.id)) check.issue('shape', 'input')
     check.gap('remote-input-unavailable')
+  } else if (item.type === 'tool_search_call' || item.type === 'tool_search_output') {
+    check.native()
+    const error = validateHostedToolSearchItem(item, { phase: 'complete' })
+    if (error) check.issue('native-replay', 'native', 'native-replay')
   } else if (hosted.has(item.type as string)) {
     check.native(); check.gap('native-contract-unavailable')
     if (item.id != null && !text(item.id) || item.status != null && typeof item.status !== 'string') check.issue('native-replay', 'native', 'native-replay')
@@ -125,6 +147,7 @@ function itemShape(item: Record<string, unknown>, check: Checks, plainReasoning:
 }
 function inputGroups(input: unknown[], body: Record<string, unknown>, check: Checks, subscription: boolean, plainReasoning: boolean): void {
   const visible = new Set<string>(), pending = new Map<string, boolean>(), completed = new Set<string>()
+  const hostedInput: unknown[] = []
   for (const item of input) {
     if (!record(item) || item.type !== 'function_call') continue
     if (!text(item.call_id) || visible.has(item.call_id)) check.issue('tool-id', 'input', 'message-order')
@@ -152,17 +175,27 @@ function inputGroups(input: unknown[], body: Record<string, unknown>, check: Che
       content(item.output, check)
     } else {
       itemShape(item, check, plainReasoning)
+      if (item.type === 'tool_search_call' || item.type === 'tool_search_output') {
+        if (subscription) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+        hostedInput.push(item)
+      }
       if (!subscription && item.type === 'item_reference' && text(item.id)) remote = true
     }
   }
+  if (validateHostedToolSearchSequence(hostedInput)) check.issue('native-replay', 'native', 'native-replay')
   for (const async of pending.values()) {
     if (async) check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
     else check.issue('tool-group', 'input', 'message-order')
   }
 }
 /** Literal final-body grammar, independent of the neutral encoder. */
-export function responsesValidator(config: Pick<OpenAIConfig, 'model' | 'baseUrl' | 'providerId'>, subscription: boolean): FinalValidator<unknown> {
+export function responsesValidator(config: Pick<OpenAIConfig, 'model' | 'baseUrl' | 'providerId' | 'nativeToolSearch'>, subscription: boolean): FinalValidator<unknown> {
   const plainReasoning = !subscription && isOfficialDeepSeekApi(config.baseUrl)
+  const nativeEligible = !subscription && isOfficialOpenAIResponses(config.baseUrl) &&
+    config.nativeToolSearch?.mode === 'hosted' &&
+    Array.isArray(config.nativeToolSearch.models) &&
+    config.nativeToolSearch.models.every(value => typeof value === 'string' && value.length > 0) &&
+    config.nativeToolSearch.models.includes(config.model)
   return body => {
     const check = validationCollector(subscription ? 'openai-responses-subscription' : 'openai-responses')
     if (!record(body)) { check.issue('shape', 'request'); return check.finish() }
@@ -182,7 +215,7 @@ export function responsesValidator(config: Pick<OpenAIConfig, 'model' | 'baseUrl
     if (body.previous_response_id != null && body.conversation != null) check.issue('parameter-conflict', 'request')
     if (body.conversation !== undefined && body.conversation !== null && !text(body.conversation) && !(record(body.conversation) && text(body.conversation.id))) check.issue('shape', 'request')
     if (body.previous_response_id != null || body.conversation != null || body.prompt != null) check.gap('remote-input-unavailable')
-    tools(body.tools, check, subscription)
+    tools(body.tools, check, subscription, nativeEligible)
     if (Array.isArray(body.input)) inputGroups(body.input, body, check, subscription, plainReasoning)
     else if (typeof body.input !== 'string') check.issue('shape', 'input')
     return check.finish()

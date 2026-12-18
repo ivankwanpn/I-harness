@@ -44,6 +44,48 @@ it('preserves the actual provider error object', async () => {
   await expect(from([{ type: 'error', error }]).generate(req, () => {})).rejects.toBe(error)
 })
 
+it('retains validated hosted native continuation on a text-only turn and replays it with the same handle', async () => {
+  const native = {
+    kind: 'openai-responses',
+    model: 'gpt-5.2',
+    providerId: 'route',
+    reasoningItems: [],
+    nativeToolSearch: { mode: 'hosted' },
+    nativeItems: [
+      { type: 'tool_search_call', id: 'ts_1', call_id: null, execution: 'server', arguments: { query: 'read' }, status: 'completed' },
+      { type: 'tool_search_output', id: 'tso_1', call_id: null, execution: 'server', status: 'completed', tools: [{ type: 'function', name: 'read', description: 'Read', parameters: { type: 'object' } }] },
+    ],
+    outputOrder: [{ kind: 'native', index: 0 }, { kind: 'native', index: 1 }, { kind: 'text', text: 'answer' }],
+    replayEndpointFingerprint: 'endpoint',
+  }
+  const seen = []
+  let call = 0
+  const model = ihTextModel({
+    async *stream(request) {
+      seen.push(structuredClone(request.messages))
+      if (call++ === 0) {
+        yield { type: 'text/chunk', text: 'answer' }
+        yield { type: 'end', providerContinuation: native }
+      } else yield { type: 'end' }
+    },
+  })
+  const tools = [{ name: 'tool_search', description: 'Host fallback', inputSchema: { type: 'object' } }]
+  const result = await model.generate({ ...req, tools }, () => {})
+  expect(result.type).toBe('end')
+  expect(result.continuation).toBeTypeOf('object')
+  await model.generate({
+    ...req,
+    tools,
+    continuation: result.continuation,
+    messages: [
+      ...req.messages,
+      { role: 'assistant', content: 'answer' },
+      { role: 'user', content: 'follow up' },
+    ],
+  }, () => {})
+  expect(seen[1][1]).toMatchObject({ role: 'assistant', content: 'answer', providerContinuation: native })
+})
+
 it('forwards only named progress across a retry, provider headers and private reasoning', async () => {
   const phases = [],
     text = []

@@ -162,7 +162,7 @@ export function createBedrockFold(config: BedrockConfig, request: LLMRequest, wi
     // M77: each bit is written on its own (a response can be both), and both
     // absent ⇒ the byte-exact `{ type: "end" }` every clean ending returned.
     const contentOrder = bindVisibleToolIds([...blockOrder.entries()].sort(([left], [right]) => left - right).map(([, entry]) => entry), calls)
-    const rank = { reasoning: 0, text: 1, tool: 2 } as const
+    const rank = { reasoning: 0, native: 0, text: 1, tool: 2 } as const
     let previousRank = -1
     const interleaved = contentOrder.some((entry) => {
       const current = rank[entry.kind]

@@ -237,6 +237,59 @@ it('publishes discovery controls in real model frames and activates a searched t
     .toEqual(expect.arrayContaining(['tool_search', 'get_tool_details', 'note_read']))
 })
 
+it('offers only the complete authorized native candidate subset and lets opted candidates use normal policy while hidden tools are refused', async () => {
+  const { execute, admin, tools } = fixtures()
+  const catalog = sessionToolCatalog(tools, 3)
+  expect(catalog.open(false, 'scoped').nativeCandidates().map((tool) => tool.definition.name)).toEqual(['note_read'])
+  const view = journal()
+  const requests = []
+  let step = 0
+  const model = {
+    async generate(request, emit) {
+      requests.push({
+        tools: request.tools.map((tool) => tool.name),
+        native: request.nativeToolSearch,
+      })
+      if (step++ === 0) {
+        expect(request.nativeToolSearch).toEqual({ mode: 'hosted', candidates: ['note_read', 'admin_delete'] })
+        return {
+          type: 'tools',
+          calls: [
+            call('allowed', 'note_read', { id: 'one' }),
+            call('hidden', 'unregistered_tool', {}),
+          ],
+        }
+      }
+      const [allowed, hidden] = request.messages.filter((message) => message.role === 'tool').slice(-2)
+      expect(allowed).toMatchObject({ callId: 'allowed', content: 'handler ran' })
+      expect(hidden).toMatchObject({ callId: 'hidden', errorCode: 'TOOL_UNAVAILABLE' })
+      emit('Finished.')
+      return { type: 'end' }
+    },
+  }
+  const session = await openTextSession(view.store, model, {
+    tools: catalog.initial,
+    openToolDiscovery: catalog.open,
+    nativeToolSearch: { mode: 'hosted' },
+  })
+  try {
+    await session.submit('native-turn', 'Read the note or call a hidden tool.')
+    expect(await session.settled('native-turn')).toMatchObject({ status: 'completed', answer: 'Finished.' })
+  } finally {
+    await session.close()
+  }
+  expect(requests[0].tools).toEqual(['tool_search', 'get_tool_details', 'note_read', 'admin_delete'])
+  expect(requests[0].tools).not.toContain('unregistered_tool')
+  expect(requests[1].native).toEqual({ mode: 'hosted', candidates: ['note_read', 'admin_delete'] })
+  expect(execute).toHaveBeenCalledTimes(1)
+  expect(admin.execute).not.toHaveBeenCalled()
+  const results = view.data.filter(({ fact }) => fact.type === 'tool/result').map(({ fact }) => fact)
+  expect(results).toMatchObject([
+    { callId: 'allowed', content: 'handler ran' },
+    { callId: 'hidden', errorCode: 'TOOL_UNAVAILABLE' },
+  ])
+})
+
 it('accepts legacy find_tools as a hidden input alias while replaying its recorded history unchanged', async () => {
   const { read, tools } = fixtures()
   const catalog = sessionToolCatalog(tools, 3)
