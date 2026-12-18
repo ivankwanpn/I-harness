@@ -102,6 +102,10 @@ function stateTarget(row, { work, id, birth, jobHeaders, summaries }) {
       }
     case 'ih-neo/session-goal':
       return { dir: path.join('goals', lead), id: birth, header: base }
+    case 'ih-neo/session-goal-v3':
+      // Only the header birth binding moves with the root; canonical v3 event
+      // rows name sessionId, not birth, and are copied byte-for-byte exact.
+      return { dir: path.join('goals-v3', lead), id: birth, header: base }
     case 'ih-neo/summary-selection':
       return { dir: path.join('history-summaries', lead, birth), id: 'selection', header: base }
     case 'ih-neo/history-summary': {

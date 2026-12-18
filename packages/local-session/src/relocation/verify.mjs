@@ -127,6 +127,35 @@ export async function verifyNativeRelocation({
           )
             refused()
         }
+      } else if (c.kind === 'ih-neo/session-goal-v3') {
+        if (
+          !isDeepStrictEqual(source.header, {
+            kind: c.kind,
+            schema: 1,
+            sessionId,
+            birth: r.source.birth,
+          }) ||
+          !isDeepStrictEqual(target.header, {
+            kind: c.kind,
+            schema: 1,
+            sessionId,
+            birth: r.target.birth,
+          }) ||
+          path.dirname(targetFile) !==
+            path.join(home, 'goals-v3', ws.key, ws.directoryId, r.target.birth)
+        )
+          refused()
+        for (let i = 0; i < n; i++) {
+          if (
+            source.records[i].at !== target.records[i].at ||
+            !isDeepStrictEqual(source.records[i].entries, target.records[i].entries) ||
+            !isDeepStrictEqual(
+              i === 0 ? source.records[i].ops.slice(1) : source.records[i].ops,
+              i === 0 ? target.records[i].ops.slice(1) : target.records[i].ops,
+            )
+          )
+            refused()
+        }
       } else if (c.kind === 'ih-neo/background-job') {
         if (
           r.jobIds[source.header.id] !== target.header.id ||

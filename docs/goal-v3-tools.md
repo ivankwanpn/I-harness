@@ -1,6 +1,6 @@
 # 模型面向目標 v3 工具（隔離模組）
 
-本切片是 DSH 0.3.0-rc.3 的三個模型目標工具（`get_goal`、`create_goal`、`update_goal`）在 Neo 的受治理版本，位於獨立的 [goal-v3-tools.mjs](../packages/local-session/src/goal-v3-tools.mjs)，直接操作已提交的 [`sessionGoalV3`](../packages/local-session/src/session-goal-v3.mjs) 持久化 store。**這一切片尚未接入 production**：沒有掛入 `sessionToolCatalog`、`goal-runner`／`goal-run-store`、Desktop 主機或任何既有會話，匯入模組不會註冊工具、啟用自動續做或改變舊有 v1/v2 目標。主機接線時必須顯式傳入 `activation` port。
+本切片是 DSH 0.3.0-rc.3 的三個模型目標工具（`get_goal`、`create_goal`、`update_goal`）在 Neo 的受治理版本，位於獨立的 [goal-v3-tools.mjs](../packages/local-session/src/goal-v3-tools.mjs)，直接操作已提交的 [`sessionGoalV3`](../packages/local-session/src/session-goal-v3.mjs) 持久化 store。**工具尚未接入 production**：沒有掛入 `sessionToolCatalog`、`goal-runner`／`goal-run-store`、Desktop 主機或任何既有會話，匯入模組不會註冊工具、啟用自動續做或改變舊有 v1/v2 目標。生產儲存接線已先行存在：`localWorkspace` 的 host-only `ws.goalV3(sessionId, birth)`／`ws.location(id).goalV3Port(log)` 在 `goals-v3/<workspaceKey>/<directoryId>/<birth>/` 建立真正的 schema-4 會話 store（舊 schema 2/3 只有空唯讀 port），`goals-v3` 也已列入原生會話搬移 allowlist；兩者都不會自動掛載本模組的工具。主機日後掛載時仍必須顯式傳入 `activation` port。
 
 參考基準：[DSH 0.3.0-rc.3 `tool-goal`](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/goal/tool-goal/src/index.ts)、[DSH 工具目錄](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/tool-catalog.md#deepseek-aidsh-tool-goal)、[DSH goal 服務](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/goal/goal/src/index.ts)。工具描述、JSON Schema、成功結果與忽略欄位規則沿用該版本；授權、耐久狀態、命令 ID 與 activation 則適配 Neo。
 
@@ -142,6 +142,6 @@ interface GoalArmRequest {
 ## 測試與限制
 
 - 測試：[packages/local-session/test/goal-v3-tools.test.mjs](../packages/local-session/test/goal-v3-tools.test.mjs) 使用真實 `sessionGoalV3` durable store（暫存目錄、真實 commit-log journal）、受控 `originFor` 與 fake activation port；覆蓋 schema／非 deferred、get 空與目前狀態、直接人類 create、缺失／host／malformed／stale 來源拒絕且不追加、模型提供 actor／commandId／evidence／budget 被拒、決定性重試 duplicate 與重用 conflict、create 無協調器不寫入、精確 ref 的 edit/pause/resume/complete/blocked、paused 模型 resume 被拒、goal 來源 blocked 門檻（2 拒絕→3 允許與可配置門檻）、stale／closed／錯 round／錯 goal 的 goal 來源拒絕、直接人類立即 complete/block、忽略欄位與型別規則、預算耗盡與輪數上限的誠實拒絕、arm 失敗保留耐久狀態但回報 disarmed 並可重試 arm。
-- **尚未 production 接線**：沒有工具目錄註冊、沒有 `goal-runner` 的 arm/disarm 協調器、沒有 Desktop/CLI 目標 v3 介面、沒有 session relocation 的 `goals-v3` 允許清單、沒有舊 v1/v2 目標遷移。主機必須先提供真正的 activation coordinator（觀察耐久 phase、處理 arm(request) 並回報 live activation），才能把此工廠的結果當成可持續推進的目標。
+- **工具尚未 production 接線**：沒有工具目錄註冊、沒有 `goal-runner` 的 arm/disarm 協調器、沒有 Desktop／CLI／renderer 目標 v3 介面、沒有舊 v1/v2 目標遷移。耐久 store 的工作區接線與 `goals-v3` relocation allowlist 已完成（見 [local-session README](../packages/local-session/README.md#會話目標-v3-持久化儲存adapter-與工作區接線)）；主機仍必須先提供真正的 activation coordinator（觀察耐久 phase、處理 arm(request) 並回報 live activation），才能把此工廠的結果當成可持續推進的目標。
 - 阻塞語意與完成正確性仍須模型／獨立核對判斷；本模組只機械式核對來源、exact ref、目前 open round、輪數門檻與領域狀態轉移。
 - 本模組不終止或取消目前回合；自主回合成功回報 terminal 後是否立即收尾由未來 runner／driver 決定（DSH 的 wrap-up context 未包含在此切片）。

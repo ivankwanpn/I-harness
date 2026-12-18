@@ -16,6 +16,7 @@ import {
 } from '@ih-neo/model-usage'
 import { operatorJobId } from '../jobs.mjs'
 import { linkedJobUsage, matchesJobUsage } from './receipt-bindings.mjs'
+import { replaySessionGoalV3, transitionSessionGoalV3 } from '@ih-neo/session-goal'
 
 export const digest = (data) => createHash('sha256').update(data).digest('hex')
 export const hashFields = (values) => digest(JSON.stringify(values))
@@ -41,6 +42,7 @@ export const snapshotKinds = new Set([
   'sessions',
   'usage',
   'goals',
+  'goals-v3',
   'goal-runs',
   'model-presentation',
   'history-summaries',
@@ -118,6 +120,58 @@ export async function filesIn(dir, relative = '') {
   }
   return files
 }
+/**
+ * A v3 goal journal is a meta-only feature journal at
+ * goals-v3/<workspaceKey>/<directoryId>/<birth>/ holding canonical v3 events.
+ * Validate the exact header and every row with the same rules as the durable
+ * store before archiving or publishing it as a supported state row.
+ */
+function matchesGoalV3(row, sessionId, birth) {
+  if (
+    !isDeepStrictEqual(row.header, {
+      kind: 'ih-neo/session-goal-v3',
+      schema: 1,
+      sessionId,
+      birth,
+    })
+  )
+    return false
+  const events = []
+  for (const record of row.records.slice(1)) {
+    const op = record.ops[0]
+    if (
+      record.entries.length !== 0 ||
+      record.ops.length !== 1 ||
+      op?.kind !== 'meta' ||
+      !op.patch ||
+      typeof op.patch !== 'object' ||
+      Array.isArray(op.patch) ||
+      Object.keys(op.patch).length !== 1 ||
+      !Object.hasOwn(op.patch, 'value')
+    )
+      return false
+    events.push(op.patch.value)
+  }
+  try {
+    let state = replaySessionGoalV3(sessionId)
+    const replayed = replaySessionGoalV3(sessionId, events)
+    for (let index = 0; index < events.length; index++) {
+      const event = events[index]
+      if (!event || typeof event !== 'object' || Array.isArray(event)) return false
+      const next = transitionSessionGoalV3(state, event.command)
+      if (
+        next.kind !== 'applied' ||
+        next.event.seq !== index + 1 ||
+        !isDeepStrictEqual(next.event, event)
+      )
+        return false
+      state = next.state
+    }
+    return isDeepStrictEqual(state.goal, replayed.goal)
+  } catch {
+    return false
+  }
+}
 export async function collectSnapshot({ storage, home, work, sessionId, lockRoot }) {
   const mainRel = path.join(
     'sessions',
@@ -148,7 +202,7 @@ export async function collectSnapshot({ storage, home, work, sessionId, lockRoot
     last = main.records.at(-1)
   if (
     h.kind !== 'ih-neo/text-session' ||
-    ![2, 3].includes(h.schema) ||
+    ![2, 3, 4].includes(h.schema) ||
     h.sessionId !== sessionId ||
     h.directoryId !== work.directoryId ||
     h.workspace !== work.name ||
@@ -223,6 +277,7 @@ export async function collectSnapshot({ storage, home, work, sessionId, lockRoot
       !(
         (usageKind && id === hashFields([sessionId, birth])) ||
         (area === 'goals' && parts.length === 5 && id === birth) ||
+        (area === 'goals-v3' && parts.length === 5 && id === birth) ||
         (area === 'goal-runs' && parts.length === 5 && hex(id)) ||
         (area === 'model-presentation' && parts.length === 5 && inputLocators.has(id)) ||
         (area === 'history-summaries' &&
@@ -259,6 +314,7 @@ export async function collectSnapshot({ storage, home, work, sessionId, lockRoot
     } else {
       const allowed = {
         goals: ['session-goal'],
+        'goals-v3': ['session-goal-v3'],
         'goal-runs': ['goal-run'],
         'model-presentation': ['model-presentation'],
         'history-summaries': ['history-summary', 'summary-selection', 'auto-summary-control'],
@@ -283,6 +339,8 @@ export async function collectSnapshot({ storage, home, work, sessionId, lockRoot
         )
           fail('TRANSFER_ACTIVE_JOB', '自動摘要仍在交接或無法核對，請先核對原工作再搬移。')
       } else if (parts[3] === 'automatic') fail('TRANSFER_STATE_MISMATCH', '無法核對原自動摘要設定。')
+      if (area === 'goals-v3' && !matchesGoalV3(row, sessionId, birth))
+        fail('TRANSFER_STATE_MISMATCH', '目標 v3 日誌與這個會話或規範列不符。')
       if (area === 'goal-runs') {
         const e = row.records.at(-1).ops[0]?.patch?.goalRun
         if (

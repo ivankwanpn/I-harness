@@ -168,6 +168,7 @@ import { createModelWork } from './model-work.mjs'
 import { turnPresentations, presentModel } from './model-presentation.mjs'
 import { questionWaitPreferences } from './question-wait.mjs'
 import { featureJournal } from './feature-journal.mjs'
+import { sessionGoalV3 } from './session-goal-v3.mjs'
 import { renameWork } from './rename-work.mjs'
 import { renameTools } from './rename-tools.mjs'
 import { providerSettings } from './provider-settings.mjs'
@@ -548,6 +549,37 @@ export async function localWorkspace(directory, options = {}) {
       log.records()[0].digest,
       assertWorkspace,
     )
+  const goalV3Root = path.join(stateRoot, 'goals-v3', workspaceKey, directoryId)
+  const emptyGoalV3View = (id) =>
+    Object.freeze({ sessionId: id, goal: null, seq: 0, budget: null, rounds: null })
+  // Sessions created before schema 4 have no host-attested turn origins. They never own
+  // a v3 journal and cannot be attested after the fact: their port reads empty and denies
+  // every mutation without touching disk. Existing legacy goal stores stay untouched.
+  function goalV3ReadOnly(id) {
+    const deny = async () => {
+      await assertWorkspace()
+      throw localFailure('GOAL_V3_SESSION_UNSUPPORTED', '只有 schema 4 會話可以寫入目標 v3 日誌。')
+    }
+    return Object.freeze({
+      read: async () => {
+        await assertWorkspace()
+        return null
+      },
+      state: async () => {
+        await assertWorkspace()
+        return emptyGoalV3View(id)
+      },
+      lookup: async () => {
+        await assertWorkspace()
+        return null
+      },
+      command: deny,
+      apply: deny,
+      finalizeRoundLimit: deny,
+    })
+  }
+  const goalV3For = (id, birth) =>
+    sessionGoalV3(storage, goalV3Root, id, birth, assertWorkspace)
   async function withResourceFromGoal(id, birth, fn) {
     return withResource(await location(id).read(), (log) => {
       if (log.records()[0].digest !== birth)
@@ -1612,6 +1644,12 @@ export async function localWorkspace(directory, options = {}) {
       usage: async (log) => (await sessionUsage(usageStore(log), sessionId, log.records()[0].digest)).usage,
       pricedUsage,
       goalPort: (log) => goalFor(sessionId, log),
+      goalV3Port(log) {
+        check(log.header())
+        return log.header().schema === 4
+          ? goalV3For(sessionId, log.records()[0].digest)
+          : goalV3ReadOnly(sessionId)
+      },
       goalSources(log, runId, before) {
         return goalRuns.read(sessionId, log.records()[0].digest, (d) => {
           if (!d.state || d.state.runId !== runId) throw localFailure('GOAL_CHANGED', '請重新開啟目標來源。')
@@ -2195,6 +2233,26 @@ export async function localWorkspace(directory, options = {}) {
       return withResource(reader, (log) =>
         command ? goalFor(id, log).edit(command) : goalFor(id, log).read(),
       )
+    },
+    /**
+     * Host-only workspace-bound v3 goal service. Opens the original session
+     * read-only to attest its birth digest, workspace identity and schema, then
+     * returns a port over the separate goals-v3 journal root. Reading never
+     * creates the journal. Schema 2/3 sessions receive an empty read-only port
+     * that denies every command with GOAL_V3_SESSION_UNSUPPORTED.
+     */
+    async goalV3(sessionId, birth) {
+      safeSessionId(sessionId)
+      if (typeof birth !== 'string' || !/^[0-9a-f]{64}$/.test(birth))
+        throw localFailure('INVALID_GOAL_V3_BIRTH', '請提供原會話的出生摘要。')
+      const reader = await location(sessionId).read()
+      const owner = await withResource(reader, (log) => ({
+        schema: log.header().schema,
+        birth: log.records()[0]?.digest,
+      }))
+      if (owner.birth !== birth)
+        throw localFailure('GOAL_V3_BIRTH_MISMATCH', '目標 v3 儲存綁定的原會話已變更。')
+      return owner.schema === 4 ? goalV3For(sessionId, birth) : goalV3ReadOnly(sessionId)
     },
     async typecheck(id, options = {}, signal = load.signal) {
       const reader = await location(id).read()
