@@ -367,18 +367,21 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
           ? Object.freeze({ mode: configuredSearch.mode })
           : undefined
     const configuredProgrammatic = profile.nativeProgrammatic
-    const nativeProgrammatic =
+    const listedProgrammaticModel =
       configuredProgrammatic &&
       Array.isArray(configuredProgrammatic.models) &&
       configuredProgrammatic.models.every((value) => typeof value === "string" && value.length > 0) &&
-      configuredProgrammatic.models.includes(modelId) &&
-      configuredProgrammatic.mode === "openai-hosted" &&
-      profile.protocol === "openai-responses" &&
-      resolvedAuth.kind === "api-key" &&
-      !profile.codexSubscription &&
+      configuredProgrammatic.models.includes(modelId)
+    const nativeProgrammatic =
+      listedProgrammaticModel && configuredProgrammatic.mode === "openai-hosted" &&
+      profile.protocol === "openai-responses" && resolvedAuth.kind === "api-key" && !profile.codexSubscription &&
       (profile.baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(profile.baseUrl))
         ? Object.freeze({ mode: configuredProgrammatic.mode })
-        : undefined
+        : listedProgrammaticModel && configuredProgrammatic.mode === "anthropic-hosted-code-execution" &&
+            profile.protocol === "anthropic-messages" && resolvedAuth.kind === "api-key" && !profile.codexSubscription &&
+            /^https:\/\/api\.anthropic\.com\/?$/.test(profile.baseUrl ?? "https://api.anthropic.com")
+          ? Object.freeze({ mode: configuredProgrammatic.mode })
+          : undefined
     try {
       const client = await createBindingClient(
         { initialWait, initialLimit, readWait, readLimit },

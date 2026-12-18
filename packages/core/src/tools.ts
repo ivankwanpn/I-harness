@@ -109,9 +109,9 @@ export interface SessionOptions {
   readonly maxToolCalls?: number
   /** Explicit host opt-in for provider-native discovery over the authorized deferred catalog. */
   readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25' }
-  /** Explicit host opt-in for OpenAI-hosted programmatic tool calling over authorized deferred candidates. */
+  /** Explicit host opt-in for provider-hosted programmatic tool calling over authorized deferred candidates. */
   readonly nativeProgrammatic?: {
-    readonly mode: 'openai-hosted'
+    readonly mode: 'openai-hosted' | 'anthropic-hosted-code-execution'
     readonly programmaticOnly?: readonly string[]
     readonly explicitDirect?: boolean
   }

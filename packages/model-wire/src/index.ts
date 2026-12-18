@@ -56,6 +56,10 @@ export {
   validateToolSearchItem,
 } from "./native-tool-search.ts"
 export type {
+  AnthropicHostedCodeExecutionMode,
+  AnthropicNativeContainer,
+  AnthropicProgramCallerRecord,
+  AnthropicToolUseCaller,
   NativeProgrammaticMode,
   NativeProgrammaticProfile,
   NativeProgrammaticRequest,
@@ -63,11 +67,22 @@ export type {
   ProgramCaller,
   ProgramCallerRecord,
   ProgrammaticAllowedCaller,
+  ResolvedAnthropicProgrammatic,
   ResolvedNativeProgrammatic,
 } from "./native-programmatic.ts"
 export {
+  ANTHROPIC_CODE_EXECUTION_VERSION,
+  ANTHROPIC_HOSTED_CODE_EXECUTION_MODE,
   OPENAI_HOSTED_PROGRAMMATIC_MODE,
+  anthropicCodeExecutionToolDefinition,
   programmaticToolsEnabled,
+  resolveAnthropicProgrammatic,
+  validateAnthropicCallerRecords,
+  validateAnthropicCodeExecutionItem,
+  validateAnthropicCodeExecutionItems,
+  validateAnthropicCodeExecutionResultContent,
+  validateAnthropicContainer,
+  validateAnthropicToolUseCaller,
   resolveNativeProgrammatic,
   validateProgramCaller,
   validateProgramCallers,

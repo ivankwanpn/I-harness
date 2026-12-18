@@ -44,7 +44,9 @@ export const MODEL_RETRY_DECLINED = 'MODEL_RETRY_DECLINED'
 
 type WireCall = { id: string; name: string; args: unknown }
 type NativeSearchMode = 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25'
-type NativeProgrammaticMode = 'openai-hosted'
+type NativeProgrammaticMode = 'openai-hosted' | 'anthropic-hosted-code-execution'
+const nativeProgrammaticMode = (value: unknown): value is NativeProgrammaticMode =>
+  value === 'openai-hosted' || value === 'anthropic-hosted-code-execution'
 const nativeSearchMode = (value: unknown): value is NativeSearchMode =>
   value === 'hosted' || value === 'client' || value === 'anthropic-server-regex' || value === 'anthropic-server-bm25'
 const anthropicServerSearch = (value: unknown): boolean =>
@@ -370,7 +372,7 @@ export function ihTextModel(
   const nativeToolSearch = nativeSearchMode(client.nativeToolSearch?.mode)
     ? { mode: client.nativeToolSearch.mode }
     : undefined
-  const nativeProgrammatic = client.nativeProgrammatic?.mode === 'openai-hosted'
+  const nativeProgrammatic = nativeProgrammaticMode(client.nativeProgrammatic?.mode)
     ? { mode: client.nativeProgrammatic.mode }
     : undefined
   const expectedResetRoute =
@@ -752,6 +754,7 @@ export function ihTextModel(
                 if (
                   continuation?.kind === 'openai-responses' && nativeSearchMode(continuation.nativeToolSearch?.mode) && !anthropicServerSearch(continuation.nativeToolSearch?.mode) ||
                   continuation?.kind === 'openai-responses' && continuation.nativeProgrammatic?.mode === 'openai-hosted' ||
+                  continuation?.kind === 'anthropic' && continuation.nativeProgrammatic?.mode === 'anthropic-hosted-code-execution' ||
                   continuation?.kind === 'anthropic' && anthropicServerSearch(continuation.nativeToolSearch?.mode)
                 )
                   durableNative = structuredClone(frame.providerContinuation)
@@ -917,6 +920,7 @@ export function ihTextModel(
             typeof native.providerContinuation === 'object' &&
             (continuationKind === 'openai-responses' && nativeSearchMode(continuationMode) && !anthropicServerSearch(continuationMode) ||
               continuationKind === 'openai-responses' && continuationProgrammatic === 'openai-hosted' ||
+              continuationKind === 'anthropic' && continuationProgrammatic === 'anthropic-hosted-code-execution' ||
               continuationKind === 'anthropic' && anthropicServerSearch(continuationMode))
           if (native && hostedNative) {
             const blocks = [...(saved?.blocks ?? [])]

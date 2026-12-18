@@ -13,6 +13,7 @@ import { anthropicCapabilities, hasInterleavedBeta } from './capabilities.ts'
 import { describeCachedBody, type CacheEvidence } from './cache-evidence.ts'
 import { ongoingAnthropicToolTurn } from './logical-turn.ts'
 import type { ResolvedAnthropicToolSearch } from './native-search.ts'
+import type { ResolvedAnthropicProgrammatic } from './native-programmatic.ts'
 type Witness = NonNullable<Extract<ProviderContinuation, { kind: 'anthropic' }>['producerWitness']>
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 function digest(domain: string, value: unknown): string { return createHash('sha256').update(`i-harness:${domain}\0`).update(encodeSdkCommandData(value)).digest('hex') }
@@ -27,7 +28,7 @@ export function anthropicWitness(body: Record<string, unknown>, config: Anthropi
 }
 /** Observe mapper preservation/degradation and compare producer wire facts only
  * inside the ongoing tool turn. Completed earlier turns may change mode. */
-export function validateAnthropicNative(body: Record<string, unknown>, config: AnthropicConfig, source: readonly LLMMessage[], cache: CacheEvidence, check: ReturnType<typeof validationCollector>, native?: ResolvedAnthropicToolSearch): void {
+export function validateAnthropicNative(body: Record<string, unknown>, config: AnthropicConfig, source: readonly LLMMessage[], cache: CacheEvidence, check: ReturnType<typeof validationCollector>, native?: ResolvedAnthropicToolSearch, programmatic?: ResolvedAnthropicProgrammatic): void {
   const final = describeCachedBody(body, cache).semantic
   if (!Array.isArray(final.messages)) return
   const assistants = source.filter((message): message is Extract<LLMMessage, { role: 'assistant' }> => message.role === 'assistant')
@@ -55,6 +56,31 @@ export function validateAnthropicNative(body: Record<string, unknown>, config: A
         check.issue('native-replay', 'native', 'native-replay'); incompatible = true; continue
       }
       preserved = true
+    }
+    const declaredProgrammatic = originalNative?.nativeProgrammatic?.mode === 'anthropic-hosted-code-execution'
+    if (declaredProgrammatic) {
+      const replayingProgrammatic = programmatic !== undefined && originalNative !== undefined && canReplayContinuation(originalNative, config)
+      if (replayingProgrammatic) {
+        const expected = originalNative.nativeItems ?? []
+        const wireBlocks = Array.isArray(wire.content) ? wire.content.filter(record) : []
+        const wireNative = wireBlocks.filter(block => block.type === 'server_tool_use' || block.type === 'code_execution_tool_result')
+        const callers = new Map((originalNative.programCallers ?? []).map(entry => [entry.call_id, entry.caller]))
+        const wireCalls = wireBlocks.filter(block => block.type === 'tool_use')
+        const callsExpected = original?.toolCalls ?? []
+        const callersMatch = wireCalls.length === callsExpected.length && wireCalls.every((block, index) => {
+          const expectedCaller = callers.get(callsExpected[index]?.id ?? "")
+          return encodeSdkCommandData(block.caller) === encodeSdkCommandData(expectedCaller)
+        })
+        if (encodeSdkCommandData(wireNative) !== encodeSdkCommandData(expected) || !callersMatch) {
+          check.issue('native-replay', 'native', 'native-replay'); incompatible = true; continue
+        }
+        preserved = true
+      } else {
+        const wireBlocks = Array.isArray(wire.content) ? wire.content.filter(record) : []
+        if (wireBlocks.some(block => block.type === 'server_tool_use' || block.type === 'code_execution_tool_result' || block.type === 'tool_use' && Object.hasOwn(block, 'caller'))) {
+          check.issue('native-replay', 'native', 'native-replay'); incompatible = true; continue
+        }
+      }
     }
     if (!original?.thinkingBlocks?.length) continue
     const rawContinuation = original.providerContinuation as ProviderContinuation | undefined

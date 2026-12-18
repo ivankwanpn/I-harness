@@ -78,6 +78,14 @@ export type ProviderContinuation =
       nativeToolSearch?: { mode: import("./native-tool-search.ts").AnthropicServerToolSearchMode }
       /** Binds opaque native items to their provider-produced content. */
       nativeSearchFingerprint?: string
+      /** Declares Anthropic hosted code-execution programmatic history. */
+      nativeProgrammatic?: { mode: import("./native-programmatic.ts").AnthropicHostedCodeExecutionMode }
+      /** Raw provider tool_use caller associations keyed by call id (direct/code execution). */
+      programCallers?: import("./native-programmatic.ts").AnthropicProgramCallerRecord[]
+      /** Raw provider container captured from the streamed response. */
+      nativeContainer?: import("./native-programmatic.ts").AnthropicNativeContainer
+      /** Binds opaque code execution items, callers and container to this producer. */
+      nativeProgrammaticFingerprint?: string
       prefixFingerprint?: string
       toolBindings?: { id?: string; name: string; inputJson: string }[]
       producerWitness?: AnthropicProducerWitnessV1

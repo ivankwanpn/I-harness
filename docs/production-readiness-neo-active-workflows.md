@@ -93,7 +93,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 2. **Todo/Board/PTC voluntary adoption** 未證明；需更大公平樣本／更有價值 programmatic 用例，且接受 negative。
 3. **OS confinement**：tests／PTC／writes 無抵抗 host-user 惡意 code 的 OS boundary；full Electron security review 未做。
 4. **PTC write UX**：Desktop 仍 read-only；host-programmatic writes 未有 nested approval display；journal relocation／retention 未做。
-5. **其他 provider-native wire**：只 OpenAI hosted；Anthropic native tool reference、OpenAI client-executed、programmatic wire 未實作；OpenAI live account 明確未驗。
+5. **其他 provider-native wire**：已實作 default-off controlled slices：OpenAI hosted/client-executed search、OpenAI hosted programmatic、Anthropic server search（regex/bm25）與 Anthropic hosted programmatic wire（gates/fold/replay/config plumbing）；Anthropic programmatic 非完整 host container lifecycle、request 固定 20260120；OpenAI／Anthropic live account 均未驗；Anthropic client `tool_reference` host-originated emission／error-result stream 未實作。
 6. **Recovery operator UX**：blocked teammates 冇 UI／manual disposition；root/main orphan 與 goal coordinator 未整合；quarantine pending mail 唔自動 resume。
 7. **CLI v3 goal／relocation**：冇新 CLI v3 goal entry（Desktop human dock／host API 可作替代）；新 journals 冇 relocation allowlists。
 8. **Packaged QA coverage**：只 portable Windows x64；未簽 installer／update path／真正 packaged Goal dock、PTC execution。免責：不是全 repo 全平台 certification。
@@ -126,7 +126,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 
 ## 8. GA3 public protocols 正式處置
 
-見 [GA3 public provider protocol disposition](ga3-public-protocol-disposition.md)。GA 廣告已實作／controlled-test 驗證嘅 OpenAI Responses hosted 及 client-executed tool search（eligible direct API route、default-off、provider settings＋host 雙閘門）、Anthropic Messages server tool search `anthropic-server-regex`／`anthropic-server-bm25`（official direct API-key route、explicit model list、default-off、雙閘門），以及所有供應商共用嘅 canonical host tool discovery／host PTC。OpenAI hosted programmatic calling、Anthropic Programmatic Tool Calling 仍**未實作**；Anthropic error-result stream 與 host-originated client `tool_reference` tool-result parts 保留 gap。Client-executed 只回 host-held authorized definitions，永不接受 provider schema 安裝 handler；live OpenAI account 與 Anthropic live 均未測，保留 honest untested。
+見 [GA3 public provider protocol disposition](ga3-public-protocol-disposition.md)。GA 廣告已實作／controlled-test 驗證嘅 OpenAI Responses hosted 及 client-executed tool search（eligible direct API route、default-off、provider settings＋host 雙閘門）、Anthropic Messages server tool search `anthropic-server-regex`／`anthropic-server-bm25`（official direct API-key route、explicit model list、default-off、雙閘門），以及所有供應商共用嘅 canonical host tool discovery／host PTC。OpenAI hosted programmatic calling 與 Anthropic Programmatic Tool Calling 已加入 default-off controlled wire slices（wire／gates／fold／replay／config plumbing，**未做 live 呼叫、非完整 host container orchestration**；見相關 slice notes）；Anthropic error-result stream 與 host-originated client `tool_reference` tool-result parts 保留 gap。Client-executed 只回 host-held authorized definitions，永不接受 provider schema 安裝 handler；live OpenAI account 與 Anthropic live 均未測，保留 honest untested。
 
 ## 9. GA4 recovery／product-gap 處置
 

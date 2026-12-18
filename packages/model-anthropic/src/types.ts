@@ -1,6 +1,7 @@
 import type {
   LiveExecutionIdentity,
   ModelFetch,
+  NativeProgrammaticProfile,
   NativeToolSearchProfile,
   PromptCacheConfig,
 } from "@ih-neo/model-wire"
@@ -29,4 +30,6 @@ export interface AnthropicConfig {
   headers?: Record<string, string>
   /** Explicit operator-verified native tool search capability for this route. */
   nativeToolSearch?: NativeToolSearchProfile
+  /** Explicit operator-verified hosted Anthropic code-execution programmatic capability. */
+  nativeProgrammatic?: NativeProgrammaticProfile
 }

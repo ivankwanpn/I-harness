@@ -82,7 +82,7 @@ const PROVIDER_FIELDS: Record<string, FieldSpec> = {
   nativeProgrammatic: {
     type: "object",
     fields: {
-      mode: { type: "enum", enum: ["openai-hosted"] },
+      mode: { type: "enum", enum: ["openai-hosted", "anthropic-hosted-code-execution"] },
       models: { type: "array", items: { type: "string" } },
     },
     required: ["mode", "models"],

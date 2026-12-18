@@ -7,10 +7,11 @@ import { validateAnthropicNative } from './validate-native.ts'
 import type { CacheEvidence } from './cache-evidence.ts'
 import { ongoingAnthropicToolTurn } from './logical-turn.ts'
 import type { ResolvedAnthropicToolSearch } from './native-search.ts'
+import type { ResolvedAnthropicProgrammatic } from './native-programmatic.ts'
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** Pure final HTTP grammar, after raw precedence/cache edits and cap lowering. */
-export function anthropicValidator(config: AnthropicConfig, source: readonly LLMMessage[] = [], cache?: CacheEvidence, native?: ResolvedAnthropicToolSearch): FinalValidator<unknown> {
+export function anthropicValidator(config: AnthropicConfig, source: readonly LLMMessage[] = [], cache?: CacheEvidence, native?: ResolvedAnthropicToolSearch, programmatic?: ResolvedAnthropicProgrammatic, expectedContainer?: string): FinalValidator<unknown> {
   return body => {
     const check = validationCollector('anthropic-messages')
     if (!record(body)) { check.issue('shape', 'request'); return check.finish() }
@@ -18,12 +19,17 @@ export function anthropicValidator(config: AnthropicConfig, source: readonly LLM
     else if (body.model !== config.model) check.issue('binding', 'model', 'binding')
     if (body.stream !== true) check.issue('parameter-type', 'request')
     if (!Number.isSafeInteger(body.max_tokens) || (body.max_tokens as number) < 1) check.issue('output-range', 'generation', 'output-limit')
-    if (Object.keys(body).some(key => !known.has(key))) check.gap('extension-unchecked')
+    if (Object.keys(body).some(key => !known.has(key) && !(programmatic && key === 'container'))) check.gap('extension-unchecked')
+    if (programmatic) {
+      if (expectedContainer !== undefined) {
+        if (typeof body.container !== 'string' || body.container !== expectedContainer || !body.container.length) check.issue('shape', 'request')
+      } else if (body.container !== undefined) check.issue('shape', 'request')
+    }
     // Direct Messages says "32 MB" without resolving exact byte units. The
     // measured HTTP packet remains available; no invented cutoff is applied.
     check.gap('limit-unverified')
-    validateAnthropicMessages(body.messages, check, native)
-    validateAnthropicTools(body.tools, check, native)
+    validateAnthropicMessages(body.messages, check, native, programmatic)
+    validateAnthropicTools(body.tools, check, native, programmatic)
     validateAnthropicCache(body.cache_control, check)
     if (Array.isArray(body.system)) for (const block of body.system) if (record(block)) validateAnthropicCache(block.cache_control, check)
     if (body.metadata !== undefined) {
@@ -48,6 +54,14 @@ export function anthropicValidator(config: AnthropicConfig, source: readonly LLM
     if (choice !== undefined && (!record(choice) || !['auto', 'none', 'any', 'tool'].includes(choice.type as string) || choice.type === 'tool' && typeof choice.name !== 'string')) check.issue('shape', 'tools')
     if (record(choice)) {
       if (choice.disable_parallel_tool_use !== undefined && typeof choice.disable_parallel_tool_use !== 'boolean') check.issue('parameter-type', 'tools')
+      if (programmatic) {
+        if (choice.disable_parallel_tool_use === true) check.issue('parameter-conflict', 'tools')
+        if (choice.type === 'any') check.issue('parameter-conflict', 'tools')
+        if (choice.type === 'tool') {
+          const selected = programmatic.tools.find(tool => tool.name === choice.name)
+          if (!selected || !selected.allowed_callers?.includes('direct')) check.issue('parameter-conflict', 'tools')
+        }
+      }
       if (Object.keys(choice).some(key => !['type', 'name', 'disable_parallel_tool_use'].includes(key))) check.gap('extension-unchecked')
     }
     if (thinking !== undefined) {
@@ -78,7 +92,7 @@ export function anthropicValidator(config: AnthropicConfig, source: readonly LLM
         if (forced && cap && (mode === 'enabled' || mode === 'adaptive' && cap.forcedAdaptive === false)) check.issue('parameter-conflict', 'tools')
       }
     }
-    if (cache) validateAnthropicNative(body, config, source, cache, check, native)
+    if (cache) validateAnthropicNative(body, config, source, cache, check, native, programmatic)
     return check.finish()
   }
 }

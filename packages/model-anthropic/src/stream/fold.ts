@@ -4,7 +4,14 @@ import {
   canonicalJsonFingerprint,
   streamEndedBeforeTerminal,
   stringifyJsonData,
+  validateAnthropicCodeExecutionItem,
+  validateAnthropicCodeExecutionItems,
+  validateAnthropicContainer,
   validateAnthropicToolSearchItems,
+  validateAnthropicToolUseCaller,
+  type AnthropicNativeContainer,
+  type AnthropicProgramCallerRecord,
+  type AnthropicToolUseCaller,
   type LLMStreamEvent,
   type ProviderBlockOrderEntry,
   type ProviderContinuation,
@@ -13,9 +20,18 @@ import {
 import type { AnthropicConfig } from "../types.ts"
 import { mapUsage } from "./usage.ts"
 import type { ResolvedAnthropicToolSearch } from "../request/native-search.ts"
+import type { ResolvedAnthropicProgrammatic } from "../request/native-programmatic.ts"
 
 /** One response owns all pending blocks, tool bindings, block order and terminal flags. */
-export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "providerId">, prefixFingerprint: () => string, onToolArguments: () => void, producerWitness?: Extract<ProviderContinuation, { kind: 'anthropic' }>['producerWitness'], nativeToolSearch?: ResolvedAnthropicToolSearch) {
+export function createAnthropicFold(
+  config: Pick<AnthropicConfig, "model" | "providerId">,
+  prefixFingerprint: () => string,
+  onToolArguments: () => void,
+  producerWitness?: Extract<ProviderContinuation, { kind: 'anthropic' }>['producerWitness'],
+  nativeToolSearch?: ResolvedAnthropicToolSearch,
+  nativeProgrammatic?: ResolvedAnthropicProgrammatic,
+  priorCodeRuns?: ReadonlySet<string>,
+) {
   let truncated = false
   let refused = false
   let toolError: string | undefined
@@ -24,13 +40,29 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
   let startedTools = 0
   const toolBindings: { id?: string; name: string; inputJson: string }[] = []
   const pendingThinking = new Map<number, { thinking: string; signature: string }>()
-  const pendingToolUses = new Map<number, { id?: string; name: string; argsBuffer: string }>()
+  const pendingToolUses = new Map<number, { id?: string; name: string; argsBuffer: string; caller?: AnthropicToolUseCaller }>()
   const pendingServerUses = new Map<number, { id: string; name: string; argsBuffer: string }>()
   const nativeItems: Record<string, unknown>[] = []
+  const programCallers: AnthropicProgramCallerRecord[] = []
+  const knownCodeRuns = new Set<string>(priorCodeRuns ?? [])
+  let capturedContainer: AnthropicNativeContainer | undefined
   let awaitingSearchResult: string | undefined
   // A-01: the Messages wire terminates with message_stop. Its absence means the
   // connection dropped mid-turn; previously EOF was reported as a clean end.
   let receivedStop = false
+  const captureContainer = (raw: unknown): void => {
+    if (raw === undefined || raw === null || !nativeProgrammatic || toolError) return
+    const parsed = validateAnthropicContainer(raw)
+    if (!parsed.ok) {
+      toolError = "Anthropic malformed programmatic container"
+      return
+    }
+    if (capturedContainer !== undefined && canonicalJsonFingerprint(capturedContainer) !== canonicalJsonFingerprint(parsed.container)) {
+      toolError = "Anthropic programmatic container changed within one response"
+      return
+    }
+    capturedContainer = parsed.container
+  }
   const handleEvent = (event: Record<string, unknown>): LLMStreamEvent[] => {
     const t = event.type as string
     if (t === "message_stop") { receivedStop = true; return [] }
@@ -41,11 +73,15 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
     // both cache counts), message_delta the final output count — so the
     // consumer merges them rather than this adapter buffering.
     if (t === "message_start") {
-      const usage = mapUsage((event.message as { usage?: unknown } | undefined)?.usage)
+      const message = event.message as { usage?: unknown; container?: unknown } | undefined
+      captureContainer(message?.container)
+      const usage = mapUsage(message?.usage)
       return usage ? [{ type: "usage", usage }] : []
     }
     if (t === "message_delta") {
-      const stop = (event.delta as { stop_reason?: string } | undefined)?.stop_reason
+      const delta = event.delta as { stop_reason?: string; container?: unknown } | undefined
+      captureContainer(delta?.container)
+      const stop = delta?.stop_reason
       if (stop === "max_tokens" || stop === "model_context_window_exceeded") truncated = true
       if (stop === "refusal") refused = true
       const usage = mapUsage(event.usage)
@@ -59,8 +95,31 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
         toolError = "Anthropic response reused a tool block index"
         return []
       }
-      const block = event.content_block as { type: string; id?: string; name?: string; input?: unknown; text?: string; thinking?: string; signature?: string; data?: string; tool_use_id?: string; content?: unknown }
+      const block = event.content_block as { type: string; id?: string; name?: string; input?: unknown; text?: string; thinking?: string; signature?: string; data?: string; tool_use_id?: string; content?: unknown; caller?: unknown }
       if (block?.type === "server_tool_use") {
+        if (nativeProgrammatic) {
+          if (pendingServerUses.has(index) || blockOrder.has(index) || awaitingSearchResult !== undefined ||
+            nativeToolSearch !== undefined ||
+            typeof block.id !== "string" || !block.id.length || block.name !== "code_execution" ||
+            !block.input || typeof block.input !== "object" || Array.isArray(block.input) ||
+            nativeProgrammatic.serverTool.name !== block.name ||
+            knownCodeRuns.has(block.id) ||
+            Object.keys(block).some(key => !["type", "id", "name", "input"].includes(key))) {
+            toolError = "Anthropic malformed or unrequested code execution server_tool_use block"
+            return []
+          }
+          const inline = block.input as Record<string, unknown>
+          if (Object.keys(inline).length && (Object.keys(inline).some(key => key !== "code") || typeof inline.code !== "string")) {
+            toolError = "Anthropic malformed code execution server_tool_use input"
+            return []
+          }
+          pendingServerUses.set(index, {
+            id: block.id,
+            name: block.name,
+            argsBuffer: Object.keys(inline).length ? stringifyJsonData(inline)! : "",
+          })
+          return []
+        }
         if (!nativeToolSearch || pendingServerUses.has(index) || blockOrder.has(index) || awaitingSearchResult !== undefined ||
           typeof block.id !== "string" || !block.id.length || block.name !== nativeToolSearch.serverTool.name ||
           !block.input || typeof block.input !== "object" || Array.isArray(block.input) ||
@@ -74,6 +133,18 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
           name: block.name,
           argsBuffer: Object.keys(inline).length ? stringifyJsonData(inline)! : "",
         })
+        return []
+      }
+      if (block?.type === "code_execution_tool_result") {
+        if (!nativeProgrammatic || blockOrder.has(index) || pendingServerUses.has(index) ||
+          validateAnthropicCodeExecutionItem(block) !== undefined ||
+          typeof block.tool_use_id !== "string" || !knownCodeRuns.has(block.tool_use_id)) {
+          toolError = "Anthropic malformed or unpaired code_execution_tool_result block"
+          return []
+        }
+        knownCodeRuns.delete(block.tool_use_id)
+        nativeItems.push(structuredClone(block as unknown as Record<string, unknown>))
+        blockOrder.set(index, { kind: "native", index: nativeItems.length - 1 })
         return []
       }
       if (block?.type === "tool_search_tool_result") {
@@ -101,6 +172,35 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
         return []
       }
       if (block?.type === "tool_use") {
+        let caller: AnthropicToolUseCaller | undefined
+        if (nativeProgrammatic && (typeof block.name !== "string" || !nativeProgrammatic.tools.some(tool => tool.name === block.name))) {
+          toolError = "Anthropic programmatic tool_use references a tool outside the host-owned definitions"
+          return []
+        }
+        if (nativeProgrammatic && Object.keys(block).some(key => !["type", "id", "name", "input", "caller"].includes(key))) {
+          toolError = "Anthropic tool_use block has an unsupported field"
+          return []
+        }
+        if (nativeProgrammatic && !Object.hasOwn(block, "caller")) {
+          toolError = "Anthropic programmatic tool_use block is missing its caller"
+          return []
+        }
+        if (Object.hasOwn(block, "caller")) {
+          if (!nativeProgrammatic) {
+            toolError = "Anthropic tool_use caller requires hosted programmatic mode"
+            return []
+          }
+          const parsed = validateAnthropicToolUseCaller(block.caller)
+          if (!parsed.ok) {
+            toolError = "Anthropic malformed tool_use caller"
+            return []
+          }
+          if (parsed.caller.type === "code_execution_20260120" && !knownCodeRuns.has(parsed.caller.tool_id)) {
+            toolError = "Anthropic tool_use caller does not reference an active code execution run"
+            return []
+          }
+          caller = parsed.caller
+        }
         startedTools++
         const input = block.input as Record<string, unknown> | undefined
         // Some streams send the full input inline on the start event; if
@@ -110,6 +210,7 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
           ...(block.id ? { id: block.id } : {}),
           name: block.name ?? "",
           argsBuffer: hasInlineInput ? stringifyJsonData(input)! : "",
+          ...(caller ? { caller } : {}),
         })
       } else if (block?.type === "thinking") {
         pendingThinking.set(index, { thinking: block.thinking ?? "", signature: block.signature ?? "" })
@@ -138,6 +239,8 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
           if (server) {
             server.argsBuffer += delta.partial_json ?? ""
             if (delta.partial_json) onToolArguments()
+          } else if (nativeProgrammatic && blockOrder.get(index)?.kind === "native") {
+            toolError = "Anthropic unexpected input delta on a provider code execution block"
           }
         }
         return []
@@ -167,9 +270,14 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
         pendingToolUses.delete(index)
         try {
           const args = JSON.parse(pending.argsBuffer.trim() === "" ? "{}" : pending.argsBuffer) as unknown
+          if (nativeProgrammatic && (!args || typeof args !== "object" || Array.isArray(args))) throw new Error("not an object")
           blockOrder.set(index, { kind: "tool", index: toolBindings.length })
           toolBindings.push({ ...(pending.id ? { id: pending.id } : {}), name: pending.name, inputJson: stringifyJsonData(args)! })
-          return [{ type: "tool_call", call: { ...(pending.id ? { id: pending.id } : {}), name: pending.name, args } }]
+          if (pending.caller && pending.id) programCallers.push({ call_id: pending.id, caller: pending.caller })
+          const caller = pending.caller?.type === "code_execution_20260120"
+            ? { type: "program" as const, caller_id: pending.caller.tool_id }
+            : undefined
+          return [{ type: "tool_call", call: { ...(pending.id ? { id: pending.id } : {}), name: pending.name, args, ...(caller ? { caller } : {}) } }]
         } catch {
           toolError = "anthropic malformed tool_use input"
           return []
@@ -181,6 +289,17 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
         try {
           const input = JSON.parse(server.argsBuffer.trim() === "" ? "{}" : server.argsBuffer) as unknown
           if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("not an object")
+          if (nativeProgrammatic) {
+            const codeInput = input as Record<string, unknown>
+            if (Object.keys(codeInput).some(key => key !== "code") || typeof codeInput.code !== "string") throw new Error("invalid code input")
+            if (nativeItems.some(item => item.type === "server_tool_use" && item.id === server.id) || knownCodeRuns.has(server.id))
+              throw new Error("duplicate code execution id")
+            const use = { type: "server_tool_use", id: server.id, name: server.name, input: codeInput }
+            nativeItems.push(use)
+            blockOrder.set(index, { kind: "native", index: nativeItems.length - 1 })
+            knownCodeRuns.add(server.id)
+            return []
+          }
           if (!nativeToolSearch) throw new Error("search was not requested")
           const use = { type: "server_tool_use", id: server.id, name: server.name, input }
           if (nativeItems.some(item => item.type === "server_tool_use" && item.id === server.id))
@@ -207,13 +326,18 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
   }
   const finish = (): LLMStreamEvent => {
     if (!receivedStop) return streamEndedBeforeTerminal("Anthropic stream ended without message_stop")
+    const hasProgrammatic = nativeProgrammatic !== undefined && (nativeItems.length > 0 || programCallers.length > 0 || capturedContainer !== undefined)
+    const needsContainer = nativeProgrammatic !== undefined && (nativeItems.length > 0 || programCallers.some(entry => entry.caller.type === "code_execution_20260120"))
     if (!truncated && !refused) {
       if (toolError) return { type: "error", error: new Error(toolError) }
       if (pendingToolUses.size) return { type: "error", error: new Error("Anthropic response closed with an unfinished tool_use block") }
       if (pendingServerUses.size || awaitingSearchResult !== undefined ||
-        (nativeItems.length && (!nativeToolSearch ||
-          validateAnthropicToolSearchItems(nativeItems, { mode: nativeToolSearch.mode, authorized: nativeToolSearch.authorized }))))
-        return { type: "error", error: new Error("Anthropic response closed with an invalid tool search history") }
+        (nativeItems.length && (!nativeToolSearch && !nativeProgrammatic ||
+          (nativeToolSearch && validateAnthropicToolSearchItems(nativeItems, { mode: nativeToolSearch.mode, authorized: nativeToolSearch.authorized })) ||
+          (nativeProgrammatic && validateAnthropicCodeExecutionItems(nativeItems)))))
+        return { type: "error", error: new Error("Anthropic response closed with an invalid native tool history") }
+      if (nativeProgrammatic && needsContainer && capturedContainer === undefined)
+        return { type: "error", error: new Error("Anthropic programmatic response closed without a code execution container") }
     }
     // M77: each bit is written on its own (a response can be both), and both
     // absent ⇒ the byte-exact `{ type: "end" }` every clean ending returned.
@@ -234,8 +358,12 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
       return input !== null && typeof input === 'object' && !Array.isArray(input)
     })
     const hasNative = nativeItems.length > 0 && nativeToolSearch !== undefined
+    const hasOpaque = hasNative || hasProgrammatic
     const capturedWitness = producerWitness && !truncated && !refused && !pendingThinking.size && !pendingToolUses.size && !pendingServerUses.size && awaitingSearchResult === undefined && bindingsComplete ? producerWitness : undefined
-    return { type: "end", ...(truncated ? { truncated: true } : {}), ...(refused ? { refused: true } : {}), ...(thinkingBlocks.length ? { thinkingBlocks } : {}), ...(thinkingBlocks.length || interleaved || hasNative ? { providerContinuation: { kind: "anthropic", model: config.model, ...(config.providerId ? { providerId: config.providerId } : {}), ...(interleaved || hasNative ? { contentOrder: [...contentOrder] } : {}), ...(thinkingBlocks.length || hasNative ? { prefixFingerprint: prefixFingerprint(), ...(capturedWitness ? { producerWitness: capturedWitness } : {}) } : {}), ...(hasNative ? { nativeItems, nativeToolSearch: { mode: nativeToolSearch.mode }, nativeSearchFingerprint: canonicalJsonFingerprint(nativeItems) } : {}), ...(toolBindings.length ? { toolBindings } : {}) } as const } : {}) }
+    const programmaticFingerprint = hasProgrammatic
+      ? canonicalJsonFingerprint({ nativeItems, programCallers, container: capturedContainer ?? null, contentOrder })
+      : undefined
+    return { type: "end", ...(truncated ? { truncated: true } : {}), ...(refused ? { refused: true } : {}), ...(thinkingBlocks.length ? { thinkingBlocks } : {}), ...(thinkingBlocks.length || interleaved || hasOpaque ? { providerContinuation: { kind: "anthropic", model: config.model, ...(config.providerId ? { providerId: config.providerId } : {}), ...(interleaved || hasOpaque ? { contentOrder: [...contentOrder] } : {}), ...(thinkingBlocks.length || hasOpaque ? { prefixFingerprint: prefixFingerprint(), ...(capturedWitness ? { producerWitness: capturedWitness } : {}) } : {}), ...(hasNative ? { nativeItems, nativeToolSearch: { mode: nativeToolSearch.mode }, nativeSearchFingerprint: canonicalJsonFingerprint(nativeItems) } : {}), ...(hasProgrammatic ? { nativeItems, nativeProgrammatic: { mode: nativeProgrammatic.mode }, programCallers, ...(capturedContainer !== undefined ? { nativeContainer: capturedContainer } : {}), nativeProgrammaticFingerprint: programmaticFingerprint } : {}), ...(toolBindings.length ? { toolBindings } : {}) } as const } : {}) }
   }
   return { handleEvent, finish, get terminal() { return receivedStop } }
 }

@@ -49,7 +49,7 @@ export interface ProviderNativeToolSearch {
 
 /** Explicit opt-in for OpenAI-hosted programmatic tool calling on verified models. */
 export interface ProviderNativeProgrammatic {
-  mode: "openai-hosted"
+  mode: "openai-hosted" | "anthropic-hosted-code-execution"
   models: string[]
 }
 

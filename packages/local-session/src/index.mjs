@@ -416,7 +416,7 @@ export async function localWorkspace(directory, options = {}) {
     throw localFailure('INVALID_NATIVE_TOOL_SEARCH', 'nativeToolSearch must be {mode:"hosted"|"client"|"anthropic-server-regex"|"anthropic-server-bm25"} when supplied.')
   if (nativeProgrammatic !== undefined && (
     nativeProgrammatic === null || typeof nativeProgrammatic !== 'object' || Array.isArray(nativeProgrammatic) ||
-    nativeProgrammatic.mode !== 'openai-hosted' ||
+    (nativeProgrammatic.mode !== 'openai-hosted' && nativeProgrammatic.mode !== 'anthropic-hosted-code-execution') ||
     (nativeProgrammatic.programmaticOnly !== undefined && (!Array.isArray(nativeProgrammatic.programmaticOnly) || nativeProgrammatic.programmaticOnly.some((name) => typeof name !== 'string' || !name.length) || new Set(nativeProgrammatic.programmaticOnly).size !== nativeProgrammatic.programmaticOnly.length)) ||
     (nativeProgrammatic.explicitDirect !== undefined && typeof nativeProgrammatic.explicitDirect !== 'boolean')
   ))
@@ -1662,7 +1662,7 @@ export async function localWorkspace(directory, options = {}) {
           ...(nativeToolSearch && { nativeToolSearch: { mode: nativeToolSearch.mode } }),
           ...(nativeProgrammatic && {
             nativeProgrammatic: {
-              mode: 'openai-hosted',
+              mode: nativeProgrammatic.mode,
               ...(nativeProgrammatic.programmaticOnly?.length && { programmaticOnly: [...nativeProgrammatic.programmaticOnly] }),
               ...(nativeProgrammatic.explicitDirect && { explicitDirect: true }),
             },

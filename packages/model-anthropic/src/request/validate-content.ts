@@ -1,5 +1,6 @@
-import { validateAnthropicToolSearchItems, validationCollector } from '@ih-neo/model-wire'
+import { validateAnthropicCodeExecutionItem, validateAnthropicToolSearchItems, validateAnthropicToolUseCaller, validationCollector } from '@ih-neo/model-wire'
 import type { ResolvedAnthropicToolSearch } from './native-search.ts'
+import type { ResolvedAnthropicProgrammatic } from './native-programmatic.ts'
 type Checks = ReturnType<typeof validationCollector>
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 const name = (v: unknown): v is string => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(v)
@@ -35,16 +36,21 @@ function simple(block: unknown, check: Checks): void {
 }
 /** Messages has next-user-message closure and result-before-prose rules. This
  * state is independent of historical provenance and tool registry membership. */
-export function validateAnthropicMessages(value: unknown, check: Checks, native?: ResolvedAnthropicToolSearch): void {
+export function validateAnthropicMessages(value: unknown, check: Checks, native?: ResolvedAnthropicToolSearch, programmatic?: ResolvedAnthropicProgrammatic): void {
   if (!Array.isArray(value)) { check.issue('shape', 'messages'); return }
   if (!value.length) check.gap('protocol-contract-unavailable')
   const pending = new Set<string>()
+  const openRuns = new Set<string>()
+  const pendingProgrammatic = new Set<string>()
   for (const message of value) {
     if (!record(message) || !['user', 'assistant'].includes(message.role as string)) { check.issue('shape', 'messages'); continue }
     extras(message, ['role', 'content'], check)
     if (pending.size && message.role !== 'user') check.issue('tool-group', 'messages', 'message-order')
+    if (pendingProgrammatic.size && message.role !== 'user') check.issue('native-replay', 'native', 'native-replay')
+    const onlyProgrammaticResults = pendingProgrammatic.size > 0
     if (typeof message.content === 'string') {
       if (pending.size) check.issue('tool-group', 'messages', 'message-order')
+      if (onlyProgrammaticResults) check.issue('native-replay', 'native', 'native-replay')
       continue
     }
     if (!Array.isArray(message.content) || !message.content.length) { check.issue('shape', 'messages'); continue }
@@ -60,6 +66,11 @@ export function validateAnthropicMessages(value: unknown, check: Checks, native?
       }
       if (block.type === 'tool_result') {
         if (message.role !== 'user' || ordinary || !id(block.tool_use_id) || !pending.delete(block.tool_use_id)) check.issue('tool-id', 'messages', 'message-order')
+        if (onlyProgrammaticResults) {
+          if (typeof block.content !== 'string' && (!Array.isArray(block.content) || block.content.some(part => !record(part) || part.type !== 'text' || typeof part.text !== 'string' || Object.keys(part).some(key => key !== 'type' && key !== 'text'))))
+            check.issue('native-replay', 'native', 'native-replay')
+          pendingProgrammatic.delete(block.tool_use_id as string)
+        }
         if (block.is_error !== undefined && typeof block.is_error !== 'boolean') check.issue('shape', 'messages')
         if (block.content !== undefined && typeof block.content !== 'string') {
           if (!Array.isArray(block.content)) check.issue('shape', 'messages')
@@ -79,23 +90,41 @@ export function validateAnthropicMessages(value: unknown, check: Checks, native?
         continue
       }
       ordinary = true
+      if (onlyProgrammaticResults) check.issue('native-replay', 'native', 'native-replay')
       if (pending.size && message.role === 'user') check.issue('tool-group', 'messages', 'message-order')
       if (block.type === 'tool_use') {
         if (message.role !== 'assistant' || !id(block.id) || ids.has(block.id)) check.issue('tool-id', 'messages', 'message-order')
         else { ids.add(block.id); pending.add(block.id) }
         if (!name(block.name) || !record(block.input)) check.issue('shape', 'messages')
-        extras(block, ['type', 'id', 'name', 'input', 'cache_control'], check)
+        if (Object.hasOwn(block, 'caller')) {
+          if (!programmatic) check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
+          else {
+            const parsed = validateAnthropicToolUseCaller(block.caller)
+            if (!parsed.ok) check.issue('native-replay', 'native', 'native-replay')
+            else if (parsed.caller.type === 'code_execution_20260120') {
+              if (!openRuns.has(parsed.caller.tool_id)) check.issue('native-replay', 'native', 'native-replay')
+              if (typeof block.id === 'string' && block.id.length) pendingProgrammatic.add(block.id)
+            }
+          }
+        }
+        extras(block, ['type', 'id', 'name', 'input', 'cache_control', ...(programmatic ? ['caller'] : [])], check)
       } else if (block.type === 'thinking' || block.type === 'redacted_thinking') {
         check.native()
         if (message.role !== 'assistant' || (block.type === 'thinking' ? typeof block.thinking !== 'string' || !id(block.signature) : !id(block.data))) check.issue('native-replay', 'native', 'native-replay')
         extras(block, block.type === 'thinking' ? ['type', 'thinking', 'signature'] : ['type', 'data'], check)
       } else if (block.type === 'server_tool_use') {
-        if (!native || message.role !== 'assistant') {
+        if (programmatic) {
+          if (message.role !== 'assistant' || Object.keys(block).some(key => !['type', 'id', 'name', 'input'].includes(key)) ||
+            validateAnthropicCodeExecutionItem(block) !== undefined || openRuns.has(block.id as string))
+            check.issue('native-replay', 'native', 'native-replay')
+          else openRuns.add(block.id as string)
+        } else if (!native || message.role !== 'assistant') {
           check.gap('native-contract-unavailable'); check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
         } else if (pendingSearchUse) check.issue('native-replay', 'native', 'native-replay')
         else pendingSearchUse = block
       } else if (block.type === 'tool_search_tool_result') {
-        if (!native || message.role !== 'assistant') {
+        if (programmatic) check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
+        else if (!native || message.role !== 'assistant') {
           check.gap('native-contract-unavailable'); check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
         } else if (!pendingSearchUse) check.issue('native-replay', 'native', 'native-replay')
         else {
@@ -103,18 +132,53 @@ export function validateAnthropicMessages(value: unknown, check: Checks, native?
             check.issue('native-replay', 'native', 'native-replay')
           pendingSearchUse = undefined
         }
+      } else if (block.type === 'code_execution_tool_result') {
+        if (!programmatic || message.role !== 'assistant') {
+          check.gap('native-contract-unavailable'); check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
+        } else if (validateAnthropicCodeExecutionItem(block) !== undefined || !openRuns.has(block.tool_use_id as string))
+          check.issue('native-replay', 'native', 'native-replay')
+        else openRuns.delete(block.tool_use_id as string)
       } else if (block.type.endsWith('_tool_result')) {
         check.gap('native-contract-unavailable'); check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
       } else simple(block, check)
     }
     if (pendingSearchUse) check.issue('native-replay', 'native', 'native-replay')
     if (message.role === 'user' && pending.size) check.issue('tool-group', 'messages', 'message-order')
+    if (message.role === 'user' && pendingProgrammatic.size) check.issue('native-replay', 'native', 'native-replay')
   }
   if (pending.size) check.issue('tool-group', 'messages', 'message-order')
+  if (pendingProgrammatic.size) check.issue('native-replay', 'native', 'native-replay')
 }
-export function validateAnthropicTools(value: unknown, check: Checks, native?: ResolvedAnthropicToolSearch): void {
+export function validateAnthropicTools(value: unknown, check: Checks, native?: ResolvedAnthropicToolSearch, programmatic?: ResolvedAnthropicProgrammatic): void {
   if (value === undefined) return
   if (!Array.isArray(value)) { check.issue('shape', 'tools'); return }
+  if (programmatic) {
+    const first = value[0]
+    if (!record(first) || first.type !== programmatic.serverTool.type || first.name !== programmatic.serverTool.name ||
+      Object.keys(first).some(key => key !== 'type' && key !== 'name'))
+      check.issue('shape', 'tools')
+    for (const [index, tool] of value.entries()) {
+      if (!record(tool) || !name(tool.name)) { check.issue('shape', 'tools'); continue }
+      if (index === 0) {
+        if (tool.type !== programmatic.serverTool.type || tool.name !== programmatic.serverTool.name || Object.keys(tool).some(key => key !== 'type' && key !== 'name'))
+          check.issue('shape', 'tools')
+        continue
+      }
+      if (tool.type === programmatic.serverTool.type || tool.name === programmatic.serverTool.name || tool.type === 'tool_search_tool_regex_20251119' || tool.type === 'tool_search_tool_bm25_20251119' || tool.name === 'tool_search_tool_regex' || tool.name === 'tool_search_tool_bm25') {
+        check.issue('native-replay', 'native', 'native-replay'); continue
+      }
+      if (!programmatic.tools.some(expected => expected.name === tool.name) || Object.hasOwn(tool, 'defer_loading') || Object.hasOwn(tool, 'strict') ||
+        tool.type !== undefined && tool.type !== 'custom' || Object.hasOwn(tool, 'code_execution') || !record(tool.input_schema) || tool.description !== undefined && typeof tool.description !== 'string') {
+        check.issue('unsupported-parameter', 'native', 'unsupported-parameter'); continue
+      }
+      const expected = programmatic.tools.find(value => value.name === tool.name)!
+      if (JSON.stringify(tool.allowed_callers) !== JSON.stringify(expected.allowed_callers)) {
+        check.issue('native-replay', 'native', 'native-replay'); continue
+      }
+      extras(tool, ['name', 'description', 'input_schema', 'cache_control', 'type', 'allowed_callers'], check)
+    }
+    return
+  }
   if (native) {
     const expected = native.serverTool
     const first = value[0]

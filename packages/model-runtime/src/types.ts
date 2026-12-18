@@ -341,8 +341,8 @@ export interface SessionModelBinding {
   readonly routeIdentity?: string
   /** Host-attested, explicitly configured native tool search capability for this resolved route. */
   readonly nativeToolSearch?: { readonly mode: "hosted" | "client" | "anthropic-server-regex" | "anthropic-server-bm25" }
-  /** Host-attested, explicitly configured OpenAI-hosted programmatic capability for this resolved route. */
-  readonly nativeProgrammatic?: { readonly mode: "openai-hosted" }
+  /** Host-attested, explicitly configured hosted programmatic capability for this resolved route. */
+  readonly nativeProgrammatic?: { readonly mode: "openai-hosted" | "anthropic-hosted-code-execution" }
 }
 
 export type ModelResolutionState =

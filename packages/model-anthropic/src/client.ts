@@ -23,6 +23,7 @@ import { describeContext, outputFacts, capBody } from "./context.ts"
 import { anthropicValidator } from './request/validate.ts'
 import { anthropicWitness } from './request/validate-native.ts'
 import { resolveAnthropicToolSearch } from './request/native-search.ts'
+import { resolveAnthropicProgrammaticFor } from './request/native-programmatic.ts'
 
 export function createAnthropicClient(config: AnthropicConfig): ModelClient {
   // A host-injected transport is mandatory. Never resolve an unmanaged
@@ -53,17 +54,18 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
     const vision = capturedConfig.inputModalities?.includes("image") ?? false
     const messages = await projectImagesForProvider(request.messages, vision, request.signal)
     const nativeToolSearch = resolveAnthropicToolSearch(capturedConfig, request, request.tools)
-    const prepared = createRequestBody(capturedConfig, request, messages, nativeToolSearch)
+    const nativeProgrammatic = resolveAnthropicProgrammaticFor(capturedConfig, request, request.tools)
+    const prepared = createRequestBody(capturedConfig, request, messages, nativeToolSearch, nativeProgrammatic)
     if ("error" in prepared) {
       throw invalidPreparedRequest(prepared.error.message)
     }
-    const { payload, cacheEvidence } = prepared
+    const { payload, cacheEvidence, expectedContainer } = prepared
     throwIfAborted(request.signal)
     const capturedRequest = request
     return createPreparedHttpPayload({
       textOutput: observeTextOutput,
       body: payload, request, describe: body => describeContext(body, capturedConfig, cacheEvidence),
-      validate: anthropicValidator(capturedConfig, messages, cacheEvidence, nativeToolSearch),
+      validate: anthropicValidator(capturedConfig, messages, cacheEvidence, nativeToolSearch, nativeProgrammatic, expectedContainer),
       output: (body, request) => outputFacts(body, request, capturedConfig),
       cap: (body, cap) => capBody(body, cap, request, capturedConfig),
       transport: { label: 'anthropic', fetch: hostFetch,
@@ -80,7 +82,17 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
         },
         async *read(response, _actualBody, control, { prefix, inputWitness }) {
           const request = { ...capturedRequest, ...control }
-          const fold = createAnthropicFold(capturedConfig, () => prefix, () => reportStreamActivity(request, "tool-arguments"), inputWitness, nativeToolSearch)
+          const priorCodeRuns = new Set<string>()
+          for (const message of messages) {
+            if (message.role !== 'assistant') continue
+            const continuation = message.providerContinuation as { kind?: unknown; nativeProgrammatic?: unknown; nativeItems?: unknown } | undefined
+            if (continuation?.kind !== 'anthropic' || continuation.nativeProgrammatic === undefined || !Array.isArray(continuation.nativeItems)) continue
+            for (const item of continuation.nativeItems as Record<string, unknown>[]) {
+              if (item?.type === 'server_tool_use' && typeof item.id === 'string') priorCodeRuns.add(item.id)
+              else if (item?.type === 'code_execution_tool_result' && typeof item.tool_use_id === 'string') priorCodeRuns.delete(item.tool_use_id)
+            }
+          }
+          const fold = createAnthropicFold(capturedConfig, () => prefix, () => reportStreamActivity(request, "tool-arguments"), inputWitness, nativeToolSearch, nativeProgrammatic, priorCodeRuns)
           yield* decodeAnthropicStream(response.body!, fold, request)
         },
       },

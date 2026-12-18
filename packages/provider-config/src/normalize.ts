@@ -162,10 +162,10 @@ export function normalizeProviderConfigEntry(raw: unknown): ProviderConfig | und
       out.nativeToolSearch = nativeToolSearch
     }
   }
-  if (isRecord(raw.nativeProgrammatic) && raw.nativeProgrammatic.mode === "openai-hosted") {
+  if (isRecord(raw.nativeProgrammatic) && (raw.nativeProgrammatic.mode === "openai-hosted" || raw.nativeProgrammatic.mode === "anthropic-hosted-code-execution")) {
     const models = raw.nativeProgrammatic.models
     if (Array.isArray(models) && models.length > 0 && models.every(isNonEmptyString)) {
-      out.nativeProgrammatic = { mode: "openai-hosted", models: [...new Set(models)] }
+      out.nativeProgrammatic = { mode: raw.nativeProgrammatic.mode, models: [...new Set(models)] }
     }
   }
   if (isProviderProtocol(raw.protocol)) out.protocol = raw.protocol

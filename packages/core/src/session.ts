@@ -1159,8 +1159,8 @@ class Session implements TextSession {
         } else flight.model = this.model!
       }
       const nativeMode = this.nativeToolSearch?.mode
-      const programmaticHosted = this.nativeProgrammatic?.mode === 'openai-hosted' &&
-        flight.model?.nativeProgrammatic?.mode === 'openai-hosted' ? this.nativeProgrammatic : undefined
+      const programmaticHosted = this.nativeProgrammatic !== undefined &&
+        flight.model?.nativeProgrammatic?.mode === this.nativeProgrammatic.mode ? this.nativeProgrammatic : undefined
       if (
         first &&
         ((nativeMode !== undefined && flight.model?.nativeToolSearch?.mode === nativeMode) || programmaticHosted !== undefined) &&
@@ -1293,7 +1293,7 @@ class Session implements TextSession {
             : programmaticCandidates.length
               ? {
                   nativeProgrammatic: {
-                    mode: 'openai-hosted' as const,
+                    mode: programmaticHosted!.mode,
                     candidates: programmaticCandidates,
                     ...(programmaticOnly.length && { programmaticOnly }),
                     ...(programmaticHosted!.explicitDirect && { explicitDirect: true }),

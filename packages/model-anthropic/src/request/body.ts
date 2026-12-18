@@ -10,6 +10,7 @@ import { toWireMessages } from "./messages.ts"
 import { translateReasoning } from "./reasoning.ts"
 import type { CacheEdit, CacheEvidence } from "./cache-evidence.ts"
 import { resolveAnthropicToolSearch, type ResolvedAnthropicToolSearch } from "./native-search.ts"
+import { resolveAnthropicProgrammaticFor, type ResolvedAnthropicProgrammatic } from "./native-programmatic.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -87,9 +88,9 @@ function applyPromptCache(body: Record<string, unknown>, config: PromptCacheConf
 }
 
 /** Build the signed prefix first, then add cache markers only to the wire copy. */
-export function createRequestBody(config: AnthropicConfig, request: LLMRequest, messages: LLMMessage[], resolvedNative?: ResolvedAnthropicToolSearch):
+export function createRequestBody(config: AnthropicConfig, request: LLMRequest, messages: LLMMessage[], resolvedNative?: ResolvedAnthropicToolSearch, resolvedProgrammatic?: ResolvedAnthropicProgrammatic):
   | { error: Error }
-  | { body: Record<string, unknown>; payload: Record<string, unknown>; cacheEvidence: CacheEvidence } {
+  | { body: Record<string, unknown>; payload: Record<string, unknown>; cacheEvidence: CacheEvidence; expectedContainer?: string } {
   const maxTokens = request.maxOutputTokens ??
     (typeof config.options?.max_tokens === "number" ? config.options.max_tokens : ANTHROPIC_MAX_TOKENS_FALLBACK)
   const reasoning = translateReasoning(config.model, request.reasoningEffort)
@@ -100,6 +101,9 @@ export function createRequestBody(config: AnthropicConfig, request: LLMRequest, 
     ? { thinking: { type: "enabled" as const, budget_tokens: Math.min(reasoning.thinking.budget_tokens, maxTokens - 1) } }
     : reasoning
   const native = resolvedNative ?? resolveAnthropicToolSearch(config, request, request.tools)
+  const programmatic = native ? undefined : resolvedProgrammatic ?? resolveAnthropicProgrammaticFor(config, request, request.tools)
+  if (native && programmatic)
+    throw Object.assign(new Error("Anthropic programmatic tool calling cannot be combined with native tool search."), { code: "INVALID_ARGUMENT" })
   const wireTools = native
     ? [
         native.serverTool,
@@ -110,8 +114,18 @@ export function createRequestBody(config: AnthropicConfig, request: LLMRequest, 
           ...(native.authorized.has(tool.name) ? { defer_loading: true } : {}),
         })),
       ]
-    : request.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }))
-  const wireMessages = toWireMessages(config, request, messages, wireTools, native)
+    : programmatic
+      ? [
+          programmatic.serverTool,
+          ...programmatic.tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            input_schema: tool.input_schema,
+            ...(tool.allowed_callers ? { allowed_callers: [...tool.allowed_callers] } : {}),
+          })),
+        ]
+      : request.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }))
+  const { messages: wireMessages, containerId: expectedContainer } = toWireMessages(config, request, messages, wireTools, native, programmatic)
   const body = {
     ...(config.options ?? {}),
     // Extra route options must not replace the selected model or the
@@ -128,8 +142,9 @@ export function createRequestBody(config: AnthropicConfig, request: LLMRequest, 
     // options → the named constant, so a route that already configured
     // `options.max_tokens` keeps working and the constant is the last resort.
     max_tokens: maxTokens,
+    ...(expectedContainer !== undefined ? { container: expectedContainer } : {}),
   }
   const cacheEdits: CacheEdit[] = []
   const payload = applyPromptCache(body, config.promptCache, request.promptCache, cacheEdits)
-  return { body, payload, cacheEvidence: { adapter: "anthropic-messages", revision: "anthropic-cache-v1", edits: cacheEdits } }
+  return { body, payload, cacheEvidence: { adapter: "anthropic-messages", revision: "anthropic-cache-v1", edits: cacheEdits }, ...(expectedContainer !== undefined ? { expectedContainer } : {}) }
 }
