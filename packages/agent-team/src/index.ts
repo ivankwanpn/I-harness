@@ -5,6 +5,39 @@ import type { TeamPermission, TeamPlan, TeamPolicy, TeamTask } from './plan.ts'
 
 export { buildTeamHandoff, parseTeamVerdict } from './handoff.ts'
 export type { TeamPermission, TeamPlan, TeamPolicy, TeamTask } from './plan.ts'
+export {
+  createTeamBoard,
+  getTeamBoardTask,
+  listTeamBoardTasks,
+  replayTeamBoard,
+  TEAM_BOARD_DEFAULT_MAX_TASKS,
+  TEAM_BOARD_DETAILS_MAX_LENGTH,
+  TEAM_BOARD_TITLE_MAX_LENGTH,
+  transitionTeamBoard,
+} from './board.ts'
+export type {
+  ClaimTeamBoardCommand,
+  CompleteTeamBoardCommand,
+  CreateTeamBoardCommand,
+  DeleteTeamBoardCommand,
+  EditTeamBoardCommand,
+  ReassignTeamBoardCommand,
+  ReleaseTeamBoardCommand,
+  ReopenTeamBoardCommand,
+  SetTeamBoardDependenciesCommand,
+  TeamBoardActor,
+  TeamBoardApplied,
+  TeamBoardCommand,
+  TeamBoardEvent,
+  TeamBoardOptions,
+  TeamBoardRejected,
+  TeamBoardRejectionCode,
+  TeamBoardState,
+  TeamBoardStatus,
+  TeamBoardTask,
+  TeamBoardTaskView,
+  TeamBoardTransition,
+} from './board.ts'
 
 const outcomes = ['completed', 'failed', 'partial', 'stopped', 'cancelled', 'unknown', 'rejected'] as const
 export interface TeamReceipt {

@@ -123,9 +123,96 @@ const result = parseTeamVerdict(reply, dependencies.map(item => item.evidence))
 
 成功時 `transitionTeam` 只回傳一筆版本 1 事件，`claim` 為 `null`。主機寫入事件後另行領取新 ID，舊 ID 的遲到回執會被忽略。未選取的任務、原範圍、權限、檔案、依賴及歷次工作者紀錄都不變。
 
+## 即時共享任務板（純領域）
+
+同一個套件另提供即時共享任務板；它和上面的批次排程是**兩套獨立的資料模型與匯出**。`createTeamBoard`、`replayTeamBoard`、`transitionTeamBoard`、`getTeamBoardTask`、`listTeamBoardTasks` 不呼叫也不改變 `replayTeam`、`transitionTeam`、`readyTasks` 的狀態或規則。既有批次排程仍是主機依 Job 回執推進的計畫；新任務板只提供即時 agent tree 共用的任務、擁有權、依賴與唯讀投影，尚未接上主機、工具、模型、持久化或實際 agent 生命週期。
+
+這一層只有純結構規則，沒有 I/O、計時器、儲存、派工或檔案鎖。主機必須認證目前存活的成員，並傳入 `TeamBoardActor`：
+
+```ts
+{ id: string, name?: string, lead?: boolean }
+```
+
+`id` 是授權用的身分；`lead: true` 才具有 Lead 權限；`name` 是選填顯示名稱。任何存活成員都可 create；讀取輔助函式不回傳授權判斷，主機只可讓存活成員呼叫。reassign 的 `assignee` 同樣是主機在即時子代理樹中解析出的可續跑成員 identity 物件，不是任意擁有者字串；領域只驗證形狀與 Lead 權限，無法自行驗證存活、可達性或冒充。所有指令的 `actor` 及 `assignee` 都應來自主機，不可直接信任模型輸入。
+
+### 狀態與視圖
+
+- `createTeamBoard({ maxTasks? })` 建立空投影：`{ version: 1, revision: 0, nextTaskNumber: 1, maxTasks, tasks: [] }`。`maxTasks` 是正安全整數，預設 256，只計算非 deleted 任務。每次成功的轉換令全域 `revision` 加一，事件也記錄轉換後的 revision。
+- 任務 ID 固定為 `task-1`、`task-2`……，下一個編號只增不減，刪除後也絕不重用。`state.tasks` 按建立順序保存包括墓碑在內的全部任務；`listTeamBoardTasks(state)` 只回傳非 deleted 的視圖，`getTeamBoardTask(state, id)` 保留墓碑查詢，查無此任務回傳 `undefined`。視圖與狀態皆為冷凍的 JSON 相容資料。
+- 每個任務有 `id`、從 1 起單調遞增的 `revision`、`title`、`status`、`blockedBy`、`writeScopes`，以及選填的 `details`、`ownerId`、`ownerName`。`status` 為 `pending | in_progress | completed | deleted`。標題與 details 會去除首尾空白；標題必須非空且不超過 200 個 UTF-16 碼元，details 不超過 16,384 個，且皆須為有效 Unicode。建立後可用 edit 更換；`details: null` 清除 details，省略則保留。
+- `ownerId` 只用於擁有權判斷；`ownerName` 是 claim 或 reassign 當下捕獲的不可變顯示資料。之後 actor 改名、edit、setDependencies、complete、delete 都不改它；release、reopen 會一併清除兩個欄位，delete 則在墓碑保留當時的擁有者。沒有自動釋放擁有權。
+- 視圖是對應任務加上 `ready` 與 `writeScopeWarnings`。`ready` 只在 `pending` 且所有 `blockedBy` 都存在並為 `completed` 時為真；in-progress 任務不是可領取狀態。derived 視圖不改變 durable 任務的 revision。
+
+### 指令與 CAS
+
+所有變更指令頂層都有 `actor` 與 `expectedRevision`；任務指令另有 `taskId` 與 `expectedTaskRevision`。`expectedRevision` 必須等於目前整張板的 `revision`，`expectedTaskRevision` 必須等於目前任務的 `revision`。成功回傳：
+
+```ts
+{ kind: 'applied', event, state, task }
+```
+
+`event` 為冷凍的 `{ version: 1, revision, command }`；`command` 是正規化後的指令（例如 trimmed 文字、去重後的路徑與明確的預設陣列）。`state` 是新投影，`task` 是本次新增或變更任務的 derived 視圖。拒絕回傳 `{ kind: 'rejected', code, reason }`，不產生事件也不改變任何狀態。格式錯誤的 state 會拋出 `TypeError`；格式錯誤的指令則是 `invalid-command`、`invalid-actor`、`invalid-title` 等具名拒絕，不會呼叫輸入物件上的 getter。
+
+```ts
+import { createTeamBoard, transitionTeamBoard, replayTeamBoard, listTeamBoardTasks } from '@ih-neo/agent-team'
+
+const lead = { id: 'session-root', name: 'lead', lead: true }
+const peer = { id: 'session-peer', name: 'reviewer' }
+const events = []
+let board = createTeamBoard({ maxTasks: 256 })
+
+function apply(command) {
+  const result = transitionTeamBoard(board, command)
+  if (result.kind !== 'applied') throw new Error(`${result.code}: ${result.reason}`)
+  events.push(result.event)
+  board = result.state
+  return result
+}
+
+apply({ type: 'create', actor: peer, expectedRevision: 0, title: '檢查 API', writeScopes: ['./src\\api\\'] })
+apply({
+  type: 'create', actor: peer, expectedRevision: 1, title: '整理文件',
+  writeScopes: ['docs'], blockedBy: [],
+})
+const claimed = apply({ type: 'claim', actor: peer, taskId: 'task-1', expectedRevision: 2, expectedTaskRevision: 1 })
+console.log(claimed.task.ownerId) // session-peer
+apply({ type: 'complete', actor: peer, taskId: 'task-1', expectedRevision: 3, expectedTaskRevision: 2 })
+
+const restored = replayTeamBoard(JSON.parse(JSON.stringify(events)))
+console.log(listTeamBoardTasks(restored).map(task => [task.id, task.status, task.ready]))
+// [['task-1', 'completed', false], ['task-2', 'pending', true]]
+```
+
+| `type` | 必要／選填欄位 | 權限、狀態與效果 |
+| --- | --- | --- |
+| `create` | `title`；選填 `details`、`blockedBy`（預設 `[]`）、`writeScopes`（預設 `[]`） | 任何有效成員。建立無擁有者的 `pending` 任務；檢查非 deleted 名額與依賴圖。 |
+| `claim` | 無額外欄位 | 任何成員只能為自己領取。僅 `pending` 且依賴全 completed；設為 `in_progress`，以 actor 的 `id`/`name` 設定擁有者。不接受呼叫者提供擁有者欄位。 |
+| `release` | 無額外欄位 | 擁有者或 Lead。僅 `in_progress`；回到 `pending` 並清除擁有者。 |
+| `edit` | 至少一個：`title`、`details`（字串或 `null`）、`writeScopes`（`[]` 可清空） | 擁有者或 Lead；未刪除任務皆可。只改指定欄位，不影響擁有者、依賴或 revision 以外的欄位。 |
+| `setDependencies` | `blockedBy`（必填陣列） | 擁有者或 Lead；未刪除任務皆可。拒絕重複、自依賴、缺漏、已刪除的依賴及任何環；新依賴只影響 derived readiness。 |
+| `complete` | 無額外欄位 | 擁有者或 Lead。僅 `in_progress`，且目前所有依賴仍為 completed；保留擁有者。 |
+| `reopen` | 無額外欄位 | 擁有者或 Lead。僅 `completed`；回到 `pending` 並清除擁有者，之後須重新符合 ready 才能 claim。 |
+| `reassign` | `assignee`（主機解析的 identity 物件） | 僅 `actor.lead === true`。僅 `pending`/`in_progress` 且依賴全 completed；直接設為 `in_progress`，以 assignee 的 `id`/`name` 設定新擁有者（可為 Lead 自己或其他成員）。字串、格式錯誤或缺 `assignee` 一律拒絕。沒有獨立的 unassign 指令：in-progress 可用 `release`，pending 本來就無擁有者。 |
+| `delete` | 無額外欄位 | 擁有者或 Lead；未刪除任務皆可。若有任何非 deleted 任務以它為依賴，回傳 `has-dependents`；否則標記 `deleted` 保留墓碑、擁有者與內容，並釋放 `maxTasks` 名額。以目前 revision 變更已刪除任務會回傳 `task-deleted`。 |
+
+CAS 先檢查整板 revision，再檢查任務存在、任務 revision 與 deleted。主要拒絕碼為 `stale-revision`、`stale-task-revision`、`task-not-found`、`task-deleted`、`task-limit`、`task-id-exhausted`、`unauthorized`、`lead-required`、`already-claimed`、`invalid-transition`、`not-ready`、`has-dependents`、`missing-dependency`、`deleted-dependency`、`duplicate-dependency`、`self-dependency`、`dependency-cycle`，以及前述形狀錯誤碼；完整聯集為匯出的 `TeamBoardRejectionCode`。所有拒絕都不追加事件、不消耗任務編號也不改動舊投影。
+
+### 依賴與重播
+
+完成任務只更新 durable 狀態；其他任務的 `ready` 由目前依賴圖即時計算。刪除仍有非 deleted 依賴者的任務會被拒絕；已刪除或不存在的依賴永遠不算 completed，也不能被新增為依賴。若已完成的前置任務被 reopen，正在進行中的依賴任務不會被自動釋放，但在前置重新完成前不能 complete。上述規則避免刪除或重開依賴後，依賴者被意外視為可完成。
+
+`replayTeamBoard(events?, { maxTasks? }?)` 只重建資料，不派工。事件 revision 必須由 1 連續遞增，每個指令必須在該歷史狀態下合法且 `expectedRevision` 相符；重複出現且內容完全相同的已套用事件只算一次。缺號、亂序、同 revision 衝突、版本或欄位錯誤、未授權或與歷史狀態不一致的指令皆拋出 `TypeError`。重播時應傳入與原紀錄相同的 `maxTasks`；省略時使用預設 256，較小的上限可能令原本合法的歷史被拒絕。狀態本身不含 journal，主機仍負責保存及原子追加事件。
+
+### 寫入範圍重疊警告
+
+`writeScopes` 只是協調提示，不是鎖，也不授予任何檔案寫入權。正規化會把 `\` 轉為 `/`、移除開頭的 `./` 片段及結尾斜線，拒絕空字串、絕對路徑、Windows 磁碟機前綴、空片段、`.`、`..`、控制字元與無效 Unicode；同一次指令內正規化後相同的範圍只保留第一個。比對區分大小寫，不做 Unicode 正規化；兩範圍完全相同，或其中一個是另一個的完整路徑片段前綴時視為重疊。例如 `src` 與 `src/api`、`src/a.ts` 與 `src` 重疊；`src/api` 與 `src/apix` 不重疊。
+
+對每個 `pending` 或 `in_progress` 任務，`writeScopeWarnings` 按建立順序列出其他 `in_progress` 任務中範圍重疊者，每個其他任務最多一則 `write scopes overlap with task-N`。因此 pending 任務會警告執行中的重疊任務，兩個重疊的 in-progress 任務會互相警告；pending 與 pending 不互相警告，completed、deleted 任務一律沒有警告。claim、edit、complete、reopen、release、delete 都不會因重疊而受阻，警告只隨新投影重新計算，並可從 `getTeamBoardTask`、`listTeamBoardTasks` 或成功轉換的 `task` 視圖讀取。
+
 ## 本地參考
 
 - DSH `741a7ae1` 的 `packages/team/agent-team/src/task-graph.ts`、`task-board.ts:143–155` 和 `projection.ts:130–138` 提供依賴驗證、領取與連續修訂的參考。
+- 已安裝 DSH `0.3.0-rc.3` 的 `@deepseek-ai/dsh-agent-team`（`task-board.ts`、`task-view.ts`、`validation.ts`、`projection.ts`）及 `@deepseek-ai/dsh-tool-agent-team` README 作為即時共享任務板的語意參考：`task-N` 不重用、`maxTasks` 只計非刪除、擁有者或 Lead 權限、Lead 重新指派、墓碑、範圍重疊警告與嚴格投影驗證。Neo 版本另外把授權與 CAS 做成純函式、加入可重播事件 journal 與結構化拒絕碼，並要求 complete 時再次核對依賴不可被重開後略過。
 - OpenCode `7dc1e4de` 的 `packages/core/src/session/subagent-job.ts:22–40` 和 `subagent-completion.ts:66–94` 區分中斷、明確取消與通知交付。
 - Codex 0.177.4 `50c90d2e9294930c2a5ee77eb106498f1e2a096e` 的 `codex-rs/core/src/agent/control/completion.rs:28–81` 及 `agent/role.rs:48–81` 分離完成通知和角色設定。Neo 由主機提供路由與流程策略。
 - 同版 Codex 的 `codex-rs/prompts/templates/review/rubric.md` 要求獨立核對差異並嚴格遵守輸出格式。Neo 的團隊審查只收判定、理由和主機提供的證據識別碼。
