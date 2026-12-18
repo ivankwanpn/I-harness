@@ -148,9 +148,9 @@ it.skipIf(!gateway).each(['chat', 'responses', 'messages'])(
         code: 'TOOL_CALL_LIMIT',
       })
       expect(offers).toEqual([
-        ['read_file', 'find_files', 'search_text', 'find_tools'],
+        ['read_file', 'find_files', 'search_text', 'tool_search'],
         [],
-        ['read_file', 'find_files', 'search_text', 'find_tools'],
+        ['read_file', 'find_files', 'search_text', 'tool_search'],
         [],
       ])
       const history = await cli(

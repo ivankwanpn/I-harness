@@ -40,10 +40,10 @@ it.skipIf(!runtime)(
         const recent = body.messages?.filter((m) => m.role === 'user').at(-1)?.content
         if (recent === 'separate question') return { text: 'The unrelated question is answered.' }
         if (!result) {
-          expect(offered).toContain('find_tools')
+          expect(offered).toContain('tool_search')
           expect(offered).not.toContain('start_typecheck')
           return {
-            tool: 'find_tools',
+            tool: 'tool_search',
             id: 'discover',
             args: { names: ['project_skills', 'update_todos', 'start_typecheck'] },
           }

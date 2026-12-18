@@ -1,7 +1,12 @@
-import { createToolCatalog } from '@ih-neo/tool-discovery'
+import { createToolCatalog, toolDiscoveryNames } from '@ih-neo/tool-discovery'
 
-/** Create the search tool per live turn. A listing is metadata until that turn commits the result. */
-export function sessionToolCatalog(tools, version = 2, canDelegate = () => false) {
+/**
+ * Create the host-fallback discovery controls per live turn. A listing is metadata until the
+ * next model request consumes the selected names. `profile` is injected by the host/model adapter;
+ * it is never read from mutable process environment.
+ */
+export function sessionToolCatalog(tools, version = 2, canDelegate = () => false, { profile = 'canonical' } = {}) {
+  const names = toolDiscoveryNames(profile)
   const optional = tools.filter((t) => t.deferred === true)
   const initial = tools.filter((t) => t.deferred !== true)
   function open(live, approval) {
@@ -15,7 +20,15 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
     if (!available.length) return
     const handlers = new Map(available.map((t) => [t.definition.name, t]))
     const catalog = createToolCatalog({
-      tools: available.map((t) => t.definition),
+      // Only public definition fields cross into the catalog. Host handlers and private
+      // extension metadata stay outside; the catalog sanitizes the schema on inspection.
+      tools: available.map((t) => ({
+        name: t.definition.name,
+        description: t.definition.description,
+        inputSchema: t.definition.inputSchema,
+        effect: t.effect,
+        availability: 'deferred',
+      })),
       allowedNames: new Set(handlers.keys()),
     })
     const selected = new Set(),
@@ -25,18 +38,31 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
         effect: 'read',
         requiresLiveAdmission: false,
         definition: {
-          name: 'find_tools',
+          name: names.search,
           description:
             version === 1
-              ? 'Find optional tools for tasks, skills, notes, goals, user questions, local services, TypeScript, reviews and history summaries. Select names or search a topic.'
-              : 'Find optional tools by name or topic, including team delegation, read plans, tasks, skills, notes, goals, questions, commands, web search, docs, services, TypeScript, reviews and summaries.',
+              ? 'Search metadata for optional tools (tasks, skills, notes, goals, questions, services, TypeScript, reviews, summaries), or select exact canonical names. Only the current authorized catalog is visible; selected tools become available on the next model request.'
+              : 'Search metadata for optional tools by name or topic, or select exact canonical names. Covers team delegation, read plans, tasks, skills, notes, goals, questions, commands, web search, docs, services, TypeScript, reviews and summaries. Only the current authorized catalog is visible; selected tools become available on the next model request, not in this response.',
           inputSchema: {
             type: 'object',
             additionalProperties: false,
             properties: {
-              query: { type: 'string' },
-              names: { type: 'array', items: { type: 'string' } },
-              offset: { type: 'integer', minimum: 0 },
+              query: {
+                type: 'string',
+                description:
+                  'Name or topic keywords. Omit or use an empty string to browse eligible deferred tools in name order.',
+              },
+              names: {
+                type: 'array',
+                items: { type: 'string' },
+                description:
+                  'Exact case-sensitive canonical names to select. Cannot be combined with query or offset.',
+              },
+              offset: {
+                type: 'integer',
+                minimum: 0,
+                description: 'Zero-based result offset for paging query results.',
+              },
             },
           },
         },
@@ -67,6 +93,51 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
           return { content: JSON.stringify(page), inline: true }
         },
       },
+      additionalTools: [
+        {
+          effect: 'read',
+          requiresLiveAdmission: false,
+          definition: {
+            name: names.details,
+            description:
+              'Inspect the full public definition and input schema of one currently authorized deferred tool. Read-only: does not select, authorize, grant or execute the tool. Unknown and unauthorized names are indistinguishable.',
+            inputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['name'],
+              properties: {
+                name: {
+                  type: 'string',
+                  description: 'Exact case-sensitive canonical name from the authorized catalog.',
+                },
+              },
+            },
+          },
+          execute(args, ctx) {
+            ctx.signal.throwIfAborted()
+            if (
+              args == null ||
+              typeof args !== 'object' ||
+              Array.isArray(args) ||
+              Object.keys(args).some((key) => key !== 'name') ||
+              typeof args.name !== 'string' ||
+              args.name === ''
+            )
+              return {
+                errorCode: 'INVALID_TOOL_DETAILS_REQUEST',
+                content: 'Provide exactly one canonical tool name.',
+              }
+            const details = catalog.inspect(args.name)
+            if (!details)
+              return {
+                errorCode: 'TOOL_NOT_FOUND',
+                content: 'No authorized tool matches that name.',
+              }
+            return { content: JSON.stringify(details), inline: true }
+          },
+        },
+      ],
+      inputAliases: Object.fromEntries(names.inputAliases.map((alias) => [alias, names.search])),
       takeSelected() {
         const additions = [...queued.values()]
         for (const name of queued.keys()) selected.add(name)

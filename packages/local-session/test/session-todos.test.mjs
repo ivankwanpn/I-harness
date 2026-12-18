@@ -110,7 +110,7 @@ it('offers todo_write directly in the initial catalog without legacy task tools 
   expect(alone.initial.map((tool) => tool.definition.name)).toEqual(['todo_write'])
   expect(alone.open).toBeUndefined()
 
-  // With other optional tools present, find_tools remains for those tools but
+  // With other optional tools present, tool_search remains for those tools but
   // never lists read_todos or update_todos in the new catalog.
   const catalog = sessionToolCatalog([
     ...tools,
@@ -128,7 +128,7 @@ it('offers todo_write directly in the initial catalog without legacy task tools 
   ])
   expect(catalog.initial.map((tool) => tool.definition.name)).toEqual(['todo_write'])
   const live = catalog.open(true, 'scoped')
-  expect(live.tool.definition.name).toBe('find_tools')
+  expect(live.tool.definition.name).toBe('tool_search')
   const found = JSON.parse((await live.tool.execute({ query: 'tasks' }, ctx)).content)
   expect(found.items.map((item) => item.name)).not.toContain('read_todos')
   expect(found.items.map((item) => item.name)).not.toContain('update_todos')
@@ -461,5 +461,7 @@ it('does not offer todo_write in a proposal session', async () => {
   const names = requests[0].tools.map((tool) => tool.name)
   expect(names).not.toContain('todo_write')
   // The legacy deferred pair remains the compatibility path outside ordinary foreground sessions.
-  expect(names).toContain('find_tools')
+  expect(names).toContain('tool_search')
+  expect(names).toContain('get_tool_details')
+  expect(names).not.toContain('find_tools')
 })

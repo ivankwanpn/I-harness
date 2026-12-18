@@ -295,7 +295,7 @@ it.skipIf(!runtime)(
           return { text: 'Confirmed the month-end date independently.' }
         }
         if (p.last === 'Can I keep working?') return { text: 'The background review has its own receipt.' }
-        if (!p.call) return { tool: 'find_tools', id: 'menu', args: { names: ['start_readonly_review'] } }
+        if (!p.call) return { tool: 'tool_search', id: 'menu', args: { names: ['start_readonly_review'] } }
         if (p.call === 'menu')
           return {
             tool: 'start_readonly_review',

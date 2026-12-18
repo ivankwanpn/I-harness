@@ -257,9 +257,9 @@ async function requestReview({ active = false, tasks = [task], approval = 'scope
   expect(workers.map((p) => p.model)).toEqual(tasks.map(() => original.model))
 
   async function decide(decision, extra = {}) {
-    expect(handoff.offered).toContain('find_tools')
+    expect(handoff.offered).toContain('tool_search')
     expect(handoff.offered).not.toContain(tool)
-    handoff.reply({ tool: 'find_tools', id: 'discover', args: { names: [tool] } })
+    handoff.reply({ tool: 'tool_search', id: 'discover', args: { names: [tool] } })
     const found = await nextMain()
     expect(found.result.id).toBe('discover')
     expect(JSON.parse(found.result.content).items).toMatchObject([{ name: tool }])

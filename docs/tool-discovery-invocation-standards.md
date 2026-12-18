@@ -23,7 +23,7 @@
 | Anthropic PTC | Programmatic Tool Calling；`code_execution_20260120+`；`allowed_callers` | 供應商程式化呼叫協議 | Native adapter 需驗證版本、caller allowlist 及 sandbox receipts |
 | MCP 官方指引 | Programmatic Tool Calling / Code Mode | 架構模式 | Host 生成 typed SDK，sandbox 經 broker 發正常授權的 tools/call |
 | DSH | PTC；模型入口 `run_code`；程式呼叫 SDK `tools.*`；`maxParallelSubCalls` | DSH runtime 命名 | 可沿用 `run_code`；並行需 exclusive barriers、ordered commit、per-run cap |
-| Neo 現況 | `find_tools`；`deferred`；`code_mode` JSON steps | Neo 自有／過渡名稱 | `find_tools` 可保留 legacy alias；順序唯讀 plan 不應繼續冒充完整 Code Mode |
+| Neo 現況（D2a） | `tool_search`、`get_tool_details`；optional profile `search_tools`；legacy 輸入 `find_tools`；`deferred`；`code_mode` JSON steps | Host fallback、已接線 | 新會話預設廣告 `tool_search`；`search_tools` 由主機注入 profile；`find_tools` 僅歷史輸入／重播。順序唯讀 plan 仍不冒充完整 Code Mode |
 
 ## D2 命名及相容方向
 
@@ -64,4 +64,13 @@
 
 ## 已知限制
 
-本文完成的是規範對照，不代表 D2–D4 已完成。截至此次提交，Neo 仍未實作 provider-native tool search wire、core safe parallel batch body execution 或真正 PTC runtime。
+D2a 已實作 host fallback 命名與 schema 檢視，範圍如下：
+
+- `@ih-neo/tool-discovery` 的 `toolDiscoveryNames(profile)` 回傳單一 search 名稱、`details: 'get_tool_details'` 與 input-only aliases。`canonical` 廣告 `tool_search`；`mcp` profile 廣告 `search_tools`；兩者永不一起廣告。`get_tool_details` 只對目前 allowlist 的 deferred catalog 回傳凍結、去除 handler／私有欄位並拒絕非 JSON 值的公開定義與 schema；未知與未授權名稱同為 `undefined`，也不排入 activation。
+- `local-session` 的 `sessionToolCatalog` 使用同一 contract 建立 `tool_search`（或 profile alias）與 always-nondeferred、唯讀的 `get_tool_details`。搜尋只讀授權 metadata；精確 `names`、關鍵詞 `query`、`offset` 與空白查詢語義沿用 catalog。搜尋到的工具只在下一模型請求加入 handler；`get_tool_details` 只回 schema，不核准、不選取、不執行。候選 lazy tools 仍為 deferred。
+- 新一般前景會話的模型請求廣告 `tool_search` 與 `get_tool_details`，不再廣告 `find_tools`。`localWorkspace(..., { toolDiscoveryProfile: 'canonical' | 'mcp' })` 由主機在開啟工作區時注入；預設 canonical，不讀可變 process environment。Preset 仍只提供明選唯讀工具，不加入 discovery 控制。
+- `find_tools` 是隱藏 input alias：新模型若沿用舊名，core 把它解析至目前 profile 的 search handler，但不增加模型可見 definition。新一般會話由模型使用 canonical 名並原樣記錄；既有 journal 的 `find_tools` 呼叫與結果不搬家、不改寫，重播照原樣顯示。舊紀錄不因升級丟失。
+- `get_tool_details` 範圍是當前 authorized deferred catalog；初始 baseline tools 已完整在模型請求中，不重複納入 deferred catalog。未授權／未掛載工具即使猜到精確名稱也與不存在相同。
+- 已驗證實際 provider 請求的工具清單（desktop `read-plan` local chat fixture）包含 canonical 控制且不含 legacy／alias 重複名稱；local-session core frame 測試驗證搜尋後下一請求才出現所選工具、同 response 提前呼叫為 `TOOL_UNAVAILABLE`、schema inspect 不執行 handler、舊 `find_tools` 輸入可解析。
+
+上述是 host fallback。截至此次提交，Neo **仍未**實作 provider-native tool search wire（OpenAI Responses `tool_search`／Anthropic 版本化 server tool 等）、core safe parallel batch body execution 或真正 PTC runtime；模型看到的 function 名稱不構成 native 相容聲明。`code_mode` 仍是封閉順序唯讀 plan，不是 D4 的 sandbox typed SDK／broker PTC。D3／D4 尚待獨立工作。

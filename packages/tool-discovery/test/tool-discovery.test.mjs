@@ -1,10 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { createToolCatalog } from '../src/index.ts'
+import { createToolCatalog, toolDiscoveryNames } from '../src/index.ts'
 
 const metadata = (name, description = '') => ({ name, description })
 const names = (page) => page.items.map(({ name }) => name)
 
 describe('deferred tool catalog', () => {
+  it('selects one conventional search name from an injected profile without advertising aliases', () => {
+    expect(toolDiscoveryNames()).toEqual({
+      search: 'tool_search',
+      details: 'get_tool_details',
+      inputAliases: ['find_tools'],
+    })
+    expect(toolDiscoveryNames('canonical')).toBe(toolDiscoveryNames())
+    expect(toolDiscoveryNames('mcp')).toEqual({
+      search: 'search_tools',
+      details: 'get_tool_details',
+      inputAliases: ['find_tools'],
+    })
+    expect(toolDiscoveryNames('mcp')).not.toBe(toolDiscoveryNames('canonical'))
+    expect(() => toolDiscoveryNames('find_tools')).toThrow(TypeError)
+  })
+
   it('only projects public metadata for exact names allowed in the scope', () => {
     const publicTool = {
       ...metadata('issue_lookup', 'Find issue details.'),
@@ -148,5 +164,93 @@ describe('deferred tool catalog', () => {
     for (const options of [{ limit: 0 }, { limit: 1.5 }, { offset: -1 }, { offset: Infinity }]) {
       expect(() => empty.search('', options)).toThrow(RangeError)
     }
+  })
+
+  it('inspects only an allowed sanitized public definition without reading handlers or denied metadata', () => {
+    const execute = () => {
+      throw new Error('Inspection must not execute a handler.')
+    }
+    const schema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        query: { type: 'string', description: 'Search terms.' },
+        nested: { type: 'array', items: { enum: ['a', 'b'] } },
+      },
+      required: ['query'],
+    }
+    const allowed = {
+      name: 'issue_lookup',
+      description: 'Find issue details.',
+      inputSchema: schema,
+      effect: 'read',
+      availability: 'deferred',
+      execute,
+      privateHostNote: 'must never be copied',
+    }
+    const denied = {
+      name: 'issue_admin',
+      get description() {
+        throw new Error('Denied metadata should never be inspected.')
+      },
+      get inputSchema() {
+        throw new Error('Denied schema should never be inspected.')
+      },
+      get effect() {
+        throw new Error('Denied effect should never be inspected.')
+      },
+    }
+    const catalog = createToolCatalog({
+      tools: [allowed, denied],
+      allowedNames: ['issue_lookup'],
+    })
+    schema.properties.query.description = 'Mutated after the snapshot.'
+    const details = catalog.inspect('issue_lookup')
+    expect(details).toEqual({
+      name: 'issue_lookup',
+      description: 'Find issue details.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          query: { type: 'string', description: 'Search terms.' },
+          nested: { type: 'array', items: { enum: ['a', 'b'] } },
+        },
+        required: ['query'],
+      },
+      effect: 'read',
+      availability: 'deferred',
+    })
+    expect(details).not.toHaveProperty('execute')
+    expect(details).not.toHaveProperty('privateHostNote')
+    expect(Object.isFrozen(details)).toBe(true)
+    expect(Object.isFrozen(details.inputSchema)).toBe(true)
+    expect(Object.isFrozen(details.inputSchema.properties.query)).toBe(true)
+    expect(catalog.inspect('issue_lookup')).toBe(details)
+    for (const name of ['ISSUE_LOOKUP', ' issue_lookup ', 'issue_admin', 'missing', '__proto__']) {
+      expect(catalog.inspect(name)).toBeUndefined()
+    }
+    expect(catalog.search('issue_admin')).toEqual(catalog.search('missing'))
+  })
+
+  it('refuses non-JSON schema values rather than coercing them into public output', () => {
+    const make = (inputSchema) =>
+      createToolCatalog({
+        tools: [{ name: 'fixture', description: 'Fixture.', inputSchema }],
+        allowedNames: ['fixture'],
+      })
+    expect(() => make({ type: 'object', fn: () => {} }).inspect('fixture')).toThrow(TypeError)
+    expect(() => make({ type: 'object', value: Infinity }).inspect('fixture')).toThrow(TypeError)
+    const cycle = { type: 'object' }
+    cycle.self = cycle
+    expect(() => make(cycle).inspect('fixture')).toThrow(TypeError)
+    const accessor = { type: 'object' }
+    Object.defineProperty(accessor, 'properties', {
+      enumerable: true,
+      get() {
+        throw new Error('Schema accessor must be refused.')
+      },
+    })
+    expect(() => make(accessor).inspect('fixture')).toThrow(TypeError)
   })
 })

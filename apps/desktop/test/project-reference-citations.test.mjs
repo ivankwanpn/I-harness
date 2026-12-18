@@ -28,7 +28,7 @@ it.skipIf(!runtime)(
           create = user === 'Analyze the rate'
         if (!result)
           return {
-            tool: 'find_tools',
+            tool: 'tool_search',
             id: create ? 'find' : 'read',
             args: { names: [create ? 'find_references' : 'read_references'] },
           }

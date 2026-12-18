@@ -64,7 +64,7 @@ it.skipIf(!process.env.IH_AUDIT_GATEWAY)(
       updates = new EventEmitter()
     const peer = await startLocalModels({
       handleTool({ result }) {
-        if (!result) return { tool: 'find_tools', id: 'discover', args: { names: ['apply_symbol_rename'] } }
+        if (!result) return { tool: 'tool_search', id: 'discover', args: { names: ['apply_symbol_rename'] } }
         if (result.id === 'discover') return { tool: 'apply_symbol_rename', id: 'publication', args: proof }
         return { text: 'The operator decision was received.' }
       },

@@ -30,8 +30,9 @@ it('keeps optional definitions out of the initial tools and finds them by task',
   expect(catalog.initial).toEqual([])
   const live = catalog.open(true, 'ask-all')
   const limited = catalog.open(false, 'scoped')
-  expect(live.tool.definition.name).toBe('find_tools')
+  expect(live.tool.definition.name).toBe('tool_search')
   expect(live.tool.definition).toEqual(limited.tool.definition)
+  expect(live.additionalTools.map((tool) => tool.definition.name)).toEqual(['get_tool_details'])
   for (const [query, name] of [
     ['workspace notes', 'read_project_notes'],
     ['skill instructions', 'project_skills'],

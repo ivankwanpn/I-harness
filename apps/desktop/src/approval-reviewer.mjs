@@ -44,7 +44,7 @@ export function createApprovalReviewer({ scope, review, settings }) {
         policy === 'delegate' &&
         source.liveGoalControl === true &&
         effect === 'read' &&
-        ['report_goal_round', 'read_goal_evidence', 'find_tools'].includes(call.name)
+        ['report_goal_round', 'read_goal_evidence', 'find_tools', 'tool_search', 'search_tools', 'get_tool_details'].includes(call.name)
       ) {
         ctx.signal.throwIfAborted()
         await audit({

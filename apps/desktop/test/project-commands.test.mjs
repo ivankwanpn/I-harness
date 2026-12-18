@@ -192,7 +192,7 @@ it.skipIf(!runtime || !node)(
       handleTool({ body, result }) {
         if (body.messages.findLast((m) => m.role === 'user')?.content === 'Progress?')
           return { text: 'The commands are still active.' }
-        if (!result) return { tool: 'find_tools', id: 'discover', args: { names: ['start_project_command'] } }
+        if (!result) return { tool: 'tool_search', id: 'discover', args: { names: ['start_project_command'] } }
         if (result.id === 'discover')
           return { tool: 'start_project_command', id: 'run', args: { revision, entry: 'first.mjs' } }
         accepted = result.content

@@ -6,6 +6,8 @@
 
 在指定工作區組裝會話、模型、工具和持久化。可直接傳入 Neo 的 `TextModel`，也可選擇既有 IH 模型 client。持久化、設定與模型協議直接使用靜態匯入的 Neo `@ih-neo/*` 套件，不需要舊 Gateway 目錄或 `IH_NEO_RUNTIME`。
 
+一般前景會話的 host-fallback 工具探索預設廣告 `tool_search`（只搜尋目前授權 deferred catalog 的公開 metadata）和 always-nondeferred 的唯讀 `get_tool_details`（回傳一筆授權工具的完整 sanitized 定義與 input schema，不授權、不選取、不執行）。所選工具只在下一個模型請求加入 handler；未廣告的舊 `find_tools` 僅作隱藏輸入相容，既有 journal 不改寫。主機可在開啟工作區時注入 `toolDiscoveryProfile: 'mcp'`，廣告 `search_tools` 而非 `tool_search`；預設為 `canonical`，不從可變環境選擇。此為模型層 host fallback，不是 provider-native tool search wire，也未改動並行 body 執行或 PTC。詳見[工具探索命名與限制](../../docs/tool-discovery-invocation-standards.md)。
+
 ```js
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 

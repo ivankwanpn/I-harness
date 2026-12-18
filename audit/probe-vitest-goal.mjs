@@ -60,7 +60,7 @@ const peer = await startLocalModels({
           evidence: ['job:' + jobId, 'answer'],
         },
       }
-    if (!result) return { tool: 'find_tools', id: 'tools', args: { names: ['start_project_tests'] } }
+    if (!result) return { tool: 'tool_search', id: 'tools', args: { names: ['start_project_tests'] } }
     if (result.id === 'tools')
       return {
         tool: 'start_project_tests',

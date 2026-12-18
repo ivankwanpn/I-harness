@@ -254,7 +254,7 @@ async function fixture({
   const peer = await startLocalModels({
     handleTool({ offered, result }) {
       emit({ type: 'model', offered, result })
-      if (!result) return { tool: 'find_tools', id: 'discover', args: { names: [tool] } }
+      if (!result) return { tool: 'tool_search', id: 'discover', args: { names: [tool] } }
       if (result.id === 'discover' && offered.includes(tool)) return { tool, id: 'lookup', args }
       if (askAgain && result.id === 'lookup') return { tool, id: 'repeat', args }
       return { text: 'Finished.' }
@@ -292,7 +292,7 @@ async function fixture({
   async function discover() {
     await request('submit', submission)
     const first = await next('model')
-    expect(first.offered).toContain('find_tools')
+    expect(first.offered).toContain('tool_search')
     expect(first.offered).not.toContain('web_search')
     expect(first.offered).not.toContain('web_fetch')
     const found = await next('model')

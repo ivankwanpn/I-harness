@@ -218,7 +218,7 @@ it.skipIf(!runtime).each([
             lists.push(offered.includes(name) ? [{ name }] : [])
             return { text: 'Checked.' }
           }
-          if (!result) return { tool: 'find_tools', id: 'inspect', args: { names: [name] } }
+          if (!result) return { tool: 'tool_search', id: 'inspect', args: { names: [name] } }
           lists.push(JSON.parse(result.content).items)
           return { text: 'Checked.' }
         },

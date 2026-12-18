@@ -90,10 +90,10 @@ async function approvedReview(work, label) {
     label,
     [
       ({ offered, body }) => {
-        assert.ok(offered.includes('find_tools'))
+        assert.ok(offered.includes('tool_search'))
         assert.ok(!offered.includes(tool))
         assert.ok(JSON.stringify(body.messages).includes(prompt))
-        return { tool: 'find_tools', id: 'qa_discover_review', args: { names: [tool] } }
+        return { tool: 'tool_search', id: 'qa_discover_review', args: { names: [tool] } }
       },
       ({ offered, result }) => {
         assert.equal(result?.id, 'qa_discover_review')
@@ -197,7 +197,7 @@ function verifyReceipt(journal, job) {
 
 async function createNegativeJobs(job, journal) {
   const wrongTool = originalFacts(journal).find(
-    ({ fact }) => fact.type === 'tool/request' && fact.calls.some(({ name }) => name === 'find_tools'),
+    ({ fact }) => fact.type === 'tool/request' && fact.calls.some(({ name }) => name === 'tool_search'),
   )
   assert.ok(wrongTool)
   const cases = [

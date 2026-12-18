@@ -238,7 +238,7 @@ it.skipIf(!enabled)(
         if (user === 'How is it going?') return { text: 'Your background test is still running.' }
         if (!result)
           return {
-            tool: 'find_tools',
+            tool: 'tool_search',
             id: 'discover',
             args: { names: ['list_project_tests', 'start_project_tests'] },
           }

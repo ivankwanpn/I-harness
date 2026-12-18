@@ -89,7 +89,16 @@ export interface SessionOptions {
   readonly openToolDiscovery?: (
     liveAdmission: boolean,
     approval?: ApprovalPolicy,
-  ) => { tool: SessionTool; takeSelected(): readonly SessionTool[] } | undefined
+  ) =>
+    | {
+        tool: SessionTool
+        /** Additional non-deferred discovery controls, such as read-only schema inspection. */
+        additionalTools?: readonly SessionTool[]
+        /** Historical input names mapped to the canonical control handler. Never advertised. */
+        inputAliases?: Readonly<Record<string, string>>
+        takeSelected(): readonly SessionTool[]
+      }
+    | undefined
   readonly maxToolCalls?: number
   readonly maxRequestBytes?: number
   /** Planned once per claimed turn, before its first provider request. Omission preserves the full prefix. */
@@ -178,7 +187,7 @@ function copyToolOutput(result: ToolOutput): ToolOutput {
 
 export class SessionTools {
   effectOf(name: string): ToolEffect {
-    return this.handlers.get(name)?.effect ?? 'unclassified'
+    return this.handlers.get(this.inputAliases.get(name) ?? name)?.effect ?? 'unclassified'
   }
   readonly definitions: readonly ToolDefinition[]
   private readonly coldDefinitions: readonly ToolDefinition[]
@@ -194,6 +203,7 @@ export class SessionTools {
       requiredApprovalPolicy?: ApprovalPolicy
     }
   >()
+  private readonly inputAliases = new Map<string, string>()
 
   constructor(options: SessionOptions, base?: SessionTools) {
     this.limit = base ? base.limit : options.maxToolCalls
@@ -202,6 +212,7 @@ export class SessionTools {
     const definitions: ToolDefinition[] = [...(base?.definitions ?? [])]
     this.hasPolicyRequirements = base?.hasPolicyRequirements ?? false
     if (base) for (const [name, handler] of base.handlers) this.handlers.set(name, handler)
+    if (base) for (const [alias, target] of base.inputAliases) this.inputAliases.set(alias, target)
     for (const tool of options.tools ?? []) {
       const { name, description, inputSchema } = tool.definition
       const { requiredApprovalPolicy } = tool
@@ -232,6 +243,19 @@ export class SessionTools {
     this.coldDefinitions = Object.freeze(definitions.filter((d) => !this.handlers.get(d.name)!.liveOnly))
   }
 
+  /** Resolve historical model input names without advertising another handler or definition. */
+  setInputAliases(aliases: Readonly<Record<string, string>> | undefined): void {
+    for (const [alias, target] of Object.entries(aliases ?? {})) {
+      if (
+        !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(alias) ||
+        !this.handlers.has(target) ||
+        this.handlers.has(alias)
+      )
+        throw Error('Invalid tool input alias')
+      this.inputAliases.set(alias, target)
+    }
+  }
+
   offered(
     liveAdmission: boolean,
     policy: ApprovalPolicy | undefined,
@@ -252,7 +276,7 @@ export class SessionTools {
 
   /** Resolve only capabilities of this request. Execution starts synchronously when called by the owner. */
   prepare(call: ToolCall, liveAdmission: boolean) {
-    const handler = this.handlers.get(call.name)
+    const handler = this.handlers.get(this.inputAliases.get(call.name) ?? call.name)
     if (!handler || (handler.liveOnly && !liveAdmission)) return
     const args = toolArguments(call.argumentsJson)
     return {

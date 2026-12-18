@@ -127,12 +127,16 @@ async function fixture(mode = 'proposal', approval = 'scoped') {
   const input = { inputId: 'survey', mode, approval, text: 'Read the tide measurement.' }
   await request('submit', input)
   const first = await next('model')
-  expect(first.offered).toEqual(expect.arrayContaining(['find_tools', 'search_text', 'read_file']))
+  expect(first.offered).toEqual(
+    expect.arrayContaining(['tool_search', 'get_tool_details', 'search_text', 'read_file']),
+  )
+  expect(first.offered).not.toContain('find_tools')
+  expect(first.offered).not.toContain('search_tools')
   expect(first.offered).not.toContain('code_mode')
-  first.reply({ tool: 'find_tools', id: 'discover', args: { names: ['code_mode'] } })
+  first.reply({ tool: 'tool_search', id: 'discover', args: { names: ['code_mode'] } })
   if (approval === 'ask-all') {
     const { item } = await next('approval/pending')
-    expect(item).toMatchObject({ callId: 'discover', tool: 'find_tools', source: { policy: 'ask-all' } })
+    expect(item).toMatchObject({ callId: 'discover', tool: 'tool_search', source: { policy: 'ask-all' } })
     await request('approval/decide', { token: item.token, decision: 'allow' })
   }
   const found = await next('model')
@@ -168,7 +172,7 @@ async function fixture(mode = 'proposal', approval = 'scoped') {
     const view = await finish(response)
     const requests = records(view, 'tool/request')
     expect(requests.map((r) => r.fact.calls)).toMatchObject([
-      [{ id: 'discover', name: 'find_tools' }],
+      [{ id: 'discover', name: 'tool_search' }],
       [{ id: 'plan', name: 'code_mode' }],
     ])
     expect(JSON.parse(requests[1].fact.calls[0].argumentsPreview)).toEqual({ steps })
@@ -335,7 +339,7 @@ it.skipIf(!runtime)(
 )
 
 it.skipIf(!runtime)(
-  'keeps code_mode out of ask-all discovery even after approval of find_tools',
+  'keeps code_mode out of ask-all discovery even after approval of tool_search',
   async () => {
     const f = await fixture('proposal', 'ask-all')
     expect(f.catalog).toMatchObject({ items: [], total: 0 })

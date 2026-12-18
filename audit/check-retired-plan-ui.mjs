@@ -123,8 +123,8 @@ try {
         'Only the two synthetic composer messages may invoke the model',
       )
       if (!result) {
-        assert.ok(offered.includes('find_tools'))
-        return { tool: 'find_tools', id: 'discover-todos', args: { names: ['read_todos'] } }
+        assert.ok(offered.includes('tool_search'))
+        return { tool: 'tool_search', id: 'discover-todos', args: { names: ['read_todos'] } }
       }
       if (result.id === 'discover-todos') {
         assert.ok(offered.includes('read_todos'), 'Todo tool must remain discoverable')

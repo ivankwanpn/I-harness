@@ -173,13 +173,13 @@ it.skipIf(!runtime)(
     const f = await startGoal(full)
     const first = await f.next('model')
     expect(first.offered).toContain('run_local_command')
-    first.reply({ tool: 'find_tools', id: 'team-discovery', args: { names: ['start_team'] } })
+    first.reply({ tool: 'tool_search', id: 'team-discovery', args: { names: ['start_team'] } })
     const found = await f.next('model')
     expect(JSON.parse(found.result.content).items).toEqual([])
     expect(found.offered).not.toContain('start_team')
     const saved = await f.finish(found.reply, 'No delegation was started.', { approval: full })
     expect(records(saved, 'tool/request').flatMap((r) => r.fact.calls.map((c) => c.name))).toEqual([
-      'find_tools',
+      'tool_search',
       'report_goal_round',
     ])
   },

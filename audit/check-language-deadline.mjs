@@ -130,12 +130,12 @@ async function modelFlow(ws, spec, withResource) {
       const offered = request.tools.map(({ name }) => name)
       const step = ++turn.steps
       if (step === 1) {
-        assert.ok(offered.includes('find_tools'))
+        assert.ok(offered.includes('tool_search'))
         return {
           type: 'tools',
           text: '',
           calls: [
-            { id: turn.discover, name: 'find_tools', argumentsJson: JSON.stringify({ names: [tool] }) },
+            { id: turn.discover, name: 'tool_search', argumentsJson: JSON.stringify({ names: [tool] }) },
           ],
         }
       }

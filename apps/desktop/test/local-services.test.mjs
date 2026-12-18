@@ -67,7 +67,7 @@ it.skipIf(!runtime)(
     let instance
     const peer = await startLocalModels({
       handleTool({ result }) {
-        if (!result) return { tool: 'find_tools', id: 'select', args: { names: ['start_mcp_call'] } }
+        if (!result) return { tool: 'tool_search', id: 'select', args: { names: ['start_mcp_call'] } }
         if (result.id === 'select')
           return JSON.parse(result.content).items.length
             ? {

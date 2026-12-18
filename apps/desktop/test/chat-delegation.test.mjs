@@ -190,11 +190,11 @@ async function fixture(approval) {
   const first = await nextMain()
   expect(first.model).toBe(leader.model)
   expect(first.history).toContain(seed.text)
-  expect(first.offered).toContain('find_tools')
+  expect(first.offered).toContain('tool_search')
   expect(first.offered).not.toContain(tool)
-  first.reply({ tool: 'find_tools', id: 'discover', args: { names: [tool] } })
+  first.reply({ tool: 'tool_search', id: 'discover', args: { names: [tool] } })
   if (approval === 'ask-all') {
-    const discovery = await card('find_tools')
+    const discovery = await card('tool_search')
     expect(discovery).toMatchObject({ effect: 'read', callId: 'discover', inputId: seed.inputId })
     await request('approval/decide', { token: discovery.token, decision: 'allow' })
   }
@@ -918,8 +918,8 @@ it.each(['idle', 'active'])(
     const { f, control, review, data } = await beginReview(state)
     const tool = 'decide_role_model'
     const [assignment] = data.assignments
-    expect(review.offered).toContain('find_tools')
-    review.reply({ tool: 'find_tools', id: 'find-decision', args: { names: [tool] } })
+    expect(review.offered).toContain('tool_search')
+    review.reply({ tool: 'tool_search', id: 'find-decision', args: { names: [tool] } })
     const found = await f.nextMain()
     expect(found.result.id).toBe('find-decision')
     expect(found.offered).toContain(tool)

@@ -54,7 +54,7 @@ it.skipIf(!process.env.IH_AUDIT_GATEWAY)(
           children.push({ body, offered })
           return { text: 'The approved ledger is for April.' }
         }
-        if (!result) return { tool: 'find_tools', id: 'discover', args: { names: ['start_readonly_review'] } }
+        if (!result) return { tool: 'tool_search', id: 'discover', args: { names: ['start_readonly_review'] } }
         if (result.id === 'discover' && JSON.parse(result.content).items.length)
           return {
             tool: 'start_readonly_review',

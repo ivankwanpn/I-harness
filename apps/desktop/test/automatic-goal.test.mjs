@@ -182,7 +182,7 @@ it.skipIf(!runtime)(
         if (p.result?.id === 'progress')
           return { text: p.round === 1 ? 'Background review requested.' : 'Confirmed April 30.' }
         if (p.round === 1 && !p.result)
-          return { tool: 'find_tools', id: 'menu', args: { names: ['start_readonly_review'] } }
+          return { tool: 'tool_search', id: 'menu', args: { names: ['start_readonly_review'] } }
         if (p.result?.id === 'menu')
           return {
             tool: 'start_readonly_review',
@@ -488,7 +488,7 @@ it.skipIf(!runtime)(
     const f = await setup((p) => {
       if (!p.result) return { tool: 'read_goal_evidence', id: 'facts', args: {} }
       if (p.result.id === 'facts')
-        return { tool: 'find_tools', id: 'catalog', args: { names: ['ask_user_questions'] } }
+        return { tool: 'tool_search', id: 'catalog', args: { names: ['ask_user_questions'] } }
       if (p.result.id === 'catalog') return { tool: 'read_file', id: 'date', args: { path: 'calendar.txt' } }
       if (p.result.id === 'date')
         return report({ status: 'blocked', reason: 'The operator declined the file read.' })
@@ -605,7 +605,7 @@ it.skipIf(!runtime)(
     const f = await setup(
       (p) =>
         !p.result
-          ? { tool: 'find_tools', id: 'menu', args: { names: ['start_readonly_review'] } }
+          ? { tool: 'tool_search', id: 'menu', args: { names: ['start_readonly_review'] } }
           : {
               tool: 'start_readonly_review',
               id: 'child',

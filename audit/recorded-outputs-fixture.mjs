@@ -920,8 +920,8 @@ export async function completedWireWitness(root, program, portable, candidate) {
             tailOffset,
             tail: origin.content.slice(tailOffset),
           })
-          assert.ok(offered.includes('find_tools'))
-          return requestTool('find_tools', 'discover-output', { names: ['read_saved_output'] })
+          assert.ok(offered.includes('tool_search'))
+          return requestTool('tool_search', 'discover-output', { names: ['read_saved_output'] })
         }
         const steps = [step]
         if (useExcerpt && !explicit)

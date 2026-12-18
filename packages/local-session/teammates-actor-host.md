@@ -68,7 +68,7 @@ The child location is opened with `{ workspaceEdits: canEdit }`. On resume the a
 
 ## Role-scoped real tools and approval
 
-The actor host uses the real `localWorkspace.location(...).writer()/execute()` and `openTextSession` path. `mountSessionTools`/`loc.execute` mount the normal built-in read/search tools (`read_file`, `find_files`, `search_text`, `read_git_changes`, `find_tools`, `todo_write`) and the workspace tool set from `workspace.workspaceChatTools()`:
+The actor host uses the real `localWorkspace.location(...).writer()/execute()` and `openTextSession` path. `mountSessionTools`/`loc.execute` mount the normal built-in read/search tools (`read_file`, `find_files`, `search_text`, `read_git_changes`, `tool_search`, `todo_write`) and the workspace tool set from `workspace.workspaceChatTools()`:
 
 - **edit capability present** (for example `implementer` with root-authorized + available `edit`): `workspaceEdits` is true, the child request frames include `create_workspace_file` and `edit_workspace_file`, and the injected host approval callback permits `effect:'write'` only for those two names when `info.canEdit` is true.
 - **edit capability absent** (for example `reviewer`, or an implementer whose root ceiling withholds `edit`): `workspaceEdits` is absent/false, the operator tool list filters out `effect:'write'` tools, and the request frames contain only read tools. A model-invented call to `edit_workspace_file` fails as unavailable before any approval or write; the file is unchanged.

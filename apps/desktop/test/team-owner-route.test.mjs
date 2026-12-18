@@ -209,8 +209,8 @@ async function requestReassignment(f, { changeSource = false } = {}) {
       status: 'running', current: reader, requested: replacement,
     }],
   })
-  expect(handoff.offered).toContain('find_tools')
-  handoff.reply({ tool: 'find_tools', id: 'discover', args: { names: [tool] } })
+  expect(handoff.offered).toContain('tool_search')
+  handoff.reply({ tool: 'tool_search', id: 'discover', args: { names: [tool] } })
   const found = await f.packet(3)
   expect(found).toMatchObject({ endpoint: 'original', model: owner.model, result: { id: 'discover' } })
   expect(found.offered).toContain(tool)

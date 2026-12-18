@@ -264,7 +264,7 @@ it.skipIf(!enabled)(
     const f = await fixture(({ offered, result }) => {
       if (!result) {
         turn.initial = offered
-        return { tool: 'find_tools', id: turn.discovery, args: { names: [turn.tool] } }
+        return { tool: 'tool_search', id: turn.discovery, args: { names: [turn.tool] } }
       }
       if (result.id === turn.discovery) {
         turn.catalog = result.content
@@ -285,7 +285,7 @@ it.skipIf(!enabled)(
       const pending = await until(
         (e) => ended(e) || (e.type === 'approval/pending' && e.item?.inputId === inputId),
       )
-      expect(turn.initial).toContain('find_tools')
+      expect(turn.initial).toContain('tool_search')
       expect(turn.initial).not.toContain(tool)
       expect(JSON.parse(turn.catalog).items).toContainEqual(expect.objectContaining({ name: tool }))
       expect(turn.offered).toContain(tool)

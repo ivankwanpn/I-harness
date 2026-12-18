@@ -108,6 +108,7 @@ export {
   isGoalV3RoundInput,
 } from './goal-v3-coordinator.mjs'
 import { sessionToolCatalog } from './deferred-tools.mjs'
+import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
 import { chatDelegation } from './chat-delegation.mjs'
 import { createSessionHooks } from '@ih-neo/hooks'
@@ -303,12 +304,14 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp'}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
     throw localFailure('INVALID_WORKSPACE', 'Choose a workspace directory.')
-  const { launchChoice, toolPackages = [], instructionBytes, lookupProject } = options
+  const { launchChoice, toolPackages = [], instructionBytes, lookupProject, toolDiscoveryProfile = 'canonical' } = options
+  // Select once from the host/model adapter capability injected when this workspace is opened.
+  toolDiscoveryNames(toolDiscoveryProfile)
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const guideLimit = configuredInstructionBytes(instructionBytes)
@@ -1377,6 +1380,7 @@ export async function localWorkspace(directory, options = {}) {
           ),
           log.header().promptVersion ?? 1,
           () => !!delegation?.eligible(session?.approvalState()?.inputId),
+          { profile: toolDiscoveryProfile },
         )
         // Only the embedding host can register handlers. A repository file,
         // model call, or history replay cannot subscribe or extend this grant.

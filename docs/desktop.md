@@ -114,7 +114,7 @@ DSH 讓每個連上的終端畫面有獨立輸出預算，重新附接時先交�
 在「設定 → 擴充管理」分別登記 MCP 或語言服務。會話的「工具 → MCP 工具」只在有 MCP 設定時出現。LSP 的即時狀態、啟停及診斷入口位於會話右上角。服務的新增與編輯集中在「設定 → 擴充管理」。選「新增 MCP 伺服器」或「新增語言服務」，填寫本機可執行檔的絕對路徑及參數，每行一個參數。設定保存於這個實體工作區的 Neo 資料目錄。啟動時以該工作區為程序目錄，直接執行所選程式，使用標準輸入與輸出通訊。程序繼承基本作業系統環境。開啟設定及重開會話只會讀取紀錄。
 
 - **MCP**　預設使用 `2026-07-28` 的服務發現。設定頁另提供舊版握手。選取服務實際列出的工具可查看說明與參數格式，輸入 JSON 後由「執行所選工具」送出。每筆操作在送出前取得持久收據，遺失回覆時保留結果未知。重讀相同操作 ID 只會取得原收據。[MCP 用戶端](../packages/mcp-client/README.md) · [官方規格](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)
-- **模型要求執行 MCP 工具**　可編輯提案的輸入選用「寫入或執行前詢問」或「要求核准」後，模型可從 `find_tools` 找到 `start_mcp_call`。核準卡列出服務、實際程式、工具與完整參數。「允許一次」的決定提交後才啟動該背景呼叫，結果可從「背景工作」查閱。一般授權範圍可列出操作者已連線的服務。
+- **模型要求執行 MCP 工具**　可編輯提案的輸入選用「寫入或執行前詢問」或「要求核准」後，模型可從 `tool_search` 找到 `start_mcp_call`。核準卡列出服務、實際程式、工具與完整參數。「允許一次」的決定提交後才啟動該背景呼叫，結果可從「背景工作」查閱。一般授權範圍可列出操作者已連線的服務。
 - **語言服務**　指定語言識別碼，例如 `typescript`。使用 TypeScript Language Server 時可在「初始化選項」填入內建範例，讓首次跨檔查詢使用語義服務。在「工作區檔案」輸入相對路徑與從 1 起算的行、UTF-16 欄。結果綁定工作區當時的檔案版本，在一般工作區可點位置打開檔案並標示定義。查閱 Git 提案時，面板會明確標示這筆結果來自工作區現況。[LSP 用戶端](../packages/language-service/README.md) · [TypeScript Language Server 設定](https://github.com/typescript-language-server/typescript-language-server/blob/master/docs/configuration.md)
 
 CLI 的 `services --json` 列出此工作區的設定。`mcp-tools --service-id ID` 可列出指定服務的工具，`definition --service-id ID --file src/main.ts --line 2 --column 8` 可查定義。兩個一次性指令都會在完成後關閉自己啟動的服務。[CLI 入口](../apps/cli/src/cli.mjs)

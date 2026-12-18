@@ -236,10 +236,10 @@ async function modelRecall(graph, ref) {
     'model-saved-output',
     [
       ({ offered, body }) => {
-        assert.ok(offered.includes('find_tools'))
+        assert.ok(offered.includes('tool_search'))
         assert.ok(!offered.includes('read_saved_output'))
         assert.ok(!JSON.stringify(body).includes(marker))
-        return op('find_tools', 'discover-saved-output', { names: ['read_saved_output'] })
+        return op('tool_search', 'discover-saved-output', { names: ['read_saved_output'] })
       },
       ({ offered, result }) => {
         assert.equal(result.id, 'discover-saved-output')

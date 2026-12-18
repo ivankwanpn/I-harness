@@ -43,7 +43,7 @@ const peer = await startLocalModels({
         }),
       }
     }
-    if (!result) return { tool: 'find_tools', id: 'discover', args: { names: ['read_references'] } }
+    if (!result) return { tool: 'tool_search', id: 'discover', args: { names: ['read_references'] } }
     if (result.id === 'discover') return { tool: 'read_references', id: 'ranges', args: { id: job } }
     if (result.id === 'ranges') {
       const data = JSON.parse(result.content)

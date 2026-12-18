@@ -27,13 +27,13 @@ it.skipIf(!runtime)(
         if (msg === 'interjection') return { text: 'The background lookup is still independent.' }
         if (msg === 'read original') {
           if (!result)
-            return { tool: 'find_tools', id: 'discover_page', args: { names: ['read_references'] } }
+            return { tool: 'tool_search', id: 'discover_page', args: { names: ['read_references'] } }
           if (result.id === 'discover_page')
             return { tool: 'read_references', id: 'original_page', args: { id: job } }
           page = JSON.parse(result.content)
           return { text: 'The recorded workspace range is available.' }
         }
-        if (!result) return { tool: 'find_tools', id: 'discover_refs', args: { names: ['find_references'] } }
+        if (!result) return { tool: 'tool_search', id: 'discover_refs', args: { names: ['find_references'] } }
         if (result.id === 'discover_refs')
           return {
             tool: 'find_references',

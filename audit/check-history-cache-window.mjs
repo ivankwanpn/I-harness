@@ -728,9 +728,9 @@ async function runSeries(route, pinned, destination) {
         'Discover the named read-only fixture helper.',
         [
           ({ offered }) => {
-            assert.ok(offered.includes('find_tools'))
+            assert.ok(offered.includes('tool_search'))
             assert.ok(!offered.includes('read_session_goal'))
-            return action('find_tools', 'discover-readonly', { names: ['read_session_goal'] })
+            return action('tool_search', 'discover-readonly', { names: ['read_session_goal'] })
           },
           (e) => {
             assert.ok(e.offered.includes('read_session_goal'))

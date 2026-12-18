@@ -59,7 +59,7 @@ export function presetTools(preset, tools) {
   const permitted = new Set([...names.values()].flat())
   const selected = new Set(preset.tools)
   // Explicitly selected optional reads are visible from step one. Do not add
-  // find_tools or expose any other tool through deferred discovery.
+  // host discovery controls or expose any other tool through deferred discovery.
   return tools
     .filter(
       (t) =>

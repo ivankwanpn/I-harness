@@ -1074,8 +1074,13 @@ class Session implements TextSession {
         })
         if (scoped?.length) flight.tools = new SessionTools({ tools: scoped }, flight.tools)
         flight.discovery = this.openToolDiscovery?.(flight.liveAdmission, this.history.approval!.policy)
-        if (flight.discovery)
-          flight.tools = new SessionTools({ tools: [flight.discovery.tool] }, flight.tools)
+        if (flight.discovery) {
+          flight.tools = new SessionTools(
+            { tools: [flight.discovery.tool, ...(flight.discovery.additionalTools ?? [])] },
+            flight.tools,
+          )
+          flight.tools.setInputAliases(flight.discovery.inputAliases)
+        }
       } else if (!toolBudgetExhausted && flight.discovery) {
         // All results from the preceding batch have committed before generate is reachable.
         const additions = flight.discovery.takeSelected()
