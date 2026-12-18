@@ -1,0 +1,121 @@
+# Neo 主動工作流 production-readiness 報告
+
+日期：2026-12-18（Asia/Hong_Kong）  
+分支：`feat/codex-tool-output`  
+判定基準：完成 I／J 真實模型及 packaged GUI 驗證、consumer audits 與最新 relevant regression 後嘅 handoff。程式碼最後修復為 `63e45d7bd`；其後只新增本報告。
+
+> **Release 判定：可用於 operator 監督下嘅 preview／acceptance；未達一般 production GA，亦未授權發布。** 本報告不改版本、不建立 tag／release、不合併 `main`。既有 `v0.2.1-neo-rc.3` 安裝及 release 保持原狀。
+
+## 1. 已交付能力及證據邊界
+
+| 能力 | 交付 | 真實驗證／剩餘限制 |
+| --- | --- | --- |
+| E1 gated workspace checks | `@ih-neo/workspace-checks`、Desktop startup-only operator catalog、fresh main-process confirmation | 真 child test_engineer 呼叫、真 Node process、passed/failed/denied receipts；**explicitly unconfined** |
+| E2 六角色 workflow | 真 Desktop fake-adapter test-fix-retest-review、role capability truth | reviewer 無 edit；test_engineer 無 direct edit、只有 operator checks 時可 execute |
+| F PTC | QuickJS WASM guest、read-only Desktop human opt-in、host-programmatic opt-in writes、independent durable ptc-runs journal | Desktop **仍然 read-only**；nested writes 沒有 production approval UI；quickjs isolation 不是 OS sandbox |
+| G1 board | passive durable read model、Tools-menu read-only human projection | 真模型自然使用 board 仍 0；human 無繞過 CAS 嘅編輯 |
+| G2 OpenAI provider-native | hosted tool search、durable continuation/replay、explicit provider-config wire | Recording fetch production-path pass；**OpenAI live account 未測（按要求不經代理）** |
+| G3 teammates recovery | pure quarantine、passive pre-open classify、真 OS forced-kill proof、Desktop bounded close-drain | root lifecycle 同 close race 已修；operator nonterminal disposition／UI、goal coordinator orphan integration 未完成 |
+| I DeepSeek 真模型 | opt-in live harness、已記錄 usage/latency／reference tariff | deepseek-flash reasoning max；結果 mixed，見下 |
+| J packaged GUI | 真 portable Electron artifact、真 renderer/MCP/sandboxed prompt／Win32 native MessageBox | 修好三個 packaging／IPC blockers；見下 |
+
+文件入口：[tool discovery standards](tool-discovery-invocation-standards.md)、[PTC broker](ptc-host-brokered.md)、[live DeepSeek validation](live-deepseek.md)、[workspace-checks README](../packages/workspace-checks/README.md)、[teammates service](../packages/local-session/teammates-service.md)、[teammates desktop](../packages/local-session/teammates-desktop.md)、[desktop](../docs/desktop.md)。
+
+## 2. 真實 DeepSeek 驗證結果
+
+憑證只從本機既有設定載入到 process memory／environment；未寫入 repo、stdout、log、commit 或留存 evidence。最終執行 5 個 workflow；所有 reported generations 用 `deepseek-flash`、`reasoning:{effort:'max'}`、output cap 8192、無 forced tool_choice。金額全是 registry scenario reference estimate，**不是 invoice**。
+
+| Flow | Result | Reported tokens | Reference estimate (USD) |
+| --- | --- | --- | --- |
+| Todo N=3 | **負面：自發 todo_write 0/3**；三個樣本都真正修好 bugs／加 tests／通過 hidden checks | N=3 total 210,871 | peak 0.028025868／off 0.014012934 |
+| Basic tool loop | **PASS**：真 read_file → raw result → 正確 final facts | 5,603 | peak 0.000214176／off 0.000107088 |
+| Goal | **PASS**：自發 create_goal、真正 human→automatic goal-origin round→work→test→update complete、rev2 disarmed、無多餘 turn | 52,665 | peak 0.005340456／off 0.002670228 |
+| PTC read-only | **負面採用**：default-off／human enable／direct run_code offered 正常，但模型自發 0/1；用 ordinary parallel reads 正確完成 | 11,474 | peak 0.002623944／off 0.001311972 |
+| Team1（wall90s／root24） | 自發4 roles；artifacts pass；verifier 無 executable tools、timeout | 301,382 | peak 0.06176754／off 0.03088377 |
+| Check | **PASS**：自發 test_engineer→1 confirmed operator check→真 exit1／expected0 actual650→root 準確診斷、無 mutation、clean exit | 51,454 | peak 0.00617862／off 0.00308931 |
+| Team2（wall90s／root24；checks offered） | 自發 implementers2+reviewers2，**冇 test_engineer**、checks0；真 timeout；root receipt 見 provider DSML text | 254,233 | peak 0.04980618／off 0.02490309 |
+| Team3（wall150s／cap40） | implementers0／root自己改；自發 testers2＋reviewers3；3 real checks pass；仍然 timeout | 355,298 | peak 0.089649384／off 0.044824692 |
+| Team4（wall150s／cap40；child cap+guidance） | **implementers2真改檔，testers2真跑3 checks pass**；root冇改檔；仍然 timeout（reviewer2 failed、過度 retries） | 442,360 | peak 0.071891604／off 0.035945802 |
+
+早期 Trie／harness debug 另有未完整保存 usage 的 calls，尤其 I1 記錄有 16 個額外成功 calls；不可把上表 token 當整段開發總賬。Host price catalog 未配置，billing 實額未知。
+
+### 真模型學到什麼
+
+- DeepSeek Flash max 在真正 production Desktop host 可以自然完成 Goal auto-round、工具呼叫、operator check 流程。
+- Guided Team4 真係改善分工：implementers 做 edits，test_engineer 做 executable checks。靜態 guidance 有用，但唔應宣稱已穩定。
+- **Team 整體 completion 未達 production reliability**：相同 cap/wall 的 Team3/4 都 timeout；reviewer failures／wait-retry coordination 係模型行為問題，不可用加 wall／cap／更 token 掩蓋。
+- Todo 自發使用隨 context：單代理 coding 0/3；Team root 自然使用 1–3 次。樣本小且 task-dependent，**未有可信 adoption rate**。
+- Board tools 自發0；PTC voluntary0/1。唔刷 rate、唔用 forced tool_choice／prompt patch 假造成效。
+
+### Provider DSML text defect
+
+Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）收到真正 `message/output_text`：816字元純文字 DSML-like `subagent` invocation，無任何 function_call items／arguments。Neo adapter 按協議保存為 completed answer／receipt；**冇執行 pseudo-call**，亦唔應 regex strip 或自動 parse 成工具。Harness 只加 sanitized detector；Team3/4 completed child answers 未再見。此為 upstream provider/model protocol violation，需保留為已知風險。
+
+## 3. Packaged GUI smoke 與三個修復
+
+以 production portable builder 出 ignored artifact：Electron 44.11.5、bundled Node 24.22.3、clean commit、943 files／約524MB；冇改 release。CUA 對自建 launcher access approval 超時後依規則停用該 app CUA；用 Windows UI Automation、Win32 messages、CDP trusted mouse 對真 packaged Electron 操作。只對 ignored test copy 加 loopback CDP instrumentation；production commits 無 instrumentation。實際互動紀錄嘅 key 掃描結果 absent，artifact 清理後只保留 ignored PNG evidence。
+
+真 bug 修復：
+
+1. `0c4abf293`：portable 漏 stage `workspace-check-confirm.cjs`，真啟動 `Cannot find module` crash；已補 runtime allowlist 及 closure assertion。
+2. `cfc10c8e4`：bundled worker dynamic require `node:crypto` crash；改為 host-injected createHash，main／worker 各自注入原生實作，保留 CJS lazy fallback。
+3. `c661bc4b6`：Desktop main RPC allowlist 漏 `ptc/mode/read`、`ptc/mode`，PTC toggle 永遠 unavailable；已加入 workspace-only allowlist，home 仍不可 mutation。
+
+真實互動結果：
+
+- Packaged GUI 成功用 isolated DeepSeek route 顯示 `deepseek-flash`／`Max`，真 textarea send → 真 API → 顯示 `NEO_PACKAGED_GUI_OK`。
+- Tools menu：修復後 Team／read-only PTC 都 default-off／enabled；真 click 後兩者 enabled；Task board 顯示唯讀修訂0／0 tasks。
+- 真 sandboxed full-access warning：untrusted JS click 被 `event.isTrusted` 拒絕；CDP trusted mouse 確認後模式才改。只對 isolated temp workspace。
+- 真 DeepSeek root 自發用 live test_engineer teammate；child 呼叫 operator check `gui-native-confirm-smoke`。
+- **真 Win32 #32770 native dialog** 顯示 exact packaged node.exe argv、cwd、timeout10000、UNCONFINED warning：
+  - 第一次 Win32 BM_CLICK **Deny** → receipt denied／approval-denied、exitCode null、duration0、冇 spawn、冇 mutation、冇重試。
+  - 第二次 fresh dialog **Allow once** → 真 process exit0、104ms、stdout `NEO_GUI_NATIVE_CHECK_OK\n`、closeObserved true、same commandDigest。Full-access 冇繞過逐次確認。
+- 真正 titlebar close 後 main 退出；重開同一 isolated home 保留會話、Team＋PTC enabled、board read-only；再 close 亦乾淨。
+- Ignored 截圖位置：`.tmp/gui-j/evidence/01-start.png` … `08-real-check-result.png`（唔入 git）。
+
+未在 packaged GUI 實際互動：Goal human dock（programmatic fake + live Goal 已證，Dock 有 JSDOM test）、真 PTC run_code 執行（live harness 0/1 voluntary）、actual Teams listing visual。Native full-access modal 已用真 dialog 操作；operator check dialog 更用真 Win32 MessageBox。
+
+## 4. 安全與資源邊界
+
+- Workspace check 係 **unconfined host-user code execution**；不是沙盒。explicit opt-in、fixed operator argv、shell:false、fresh consent、bounded output/timeout／cancel tree kill limitations、truthful receipts。不要對不受信任 repo 開啟。
+- PTC QuickJS 係 engine-level isolation；Desktop production 只讀、沒有 writeTools staging／UI。Host-programmatic writes 每個 nested call 正常 policy approval、非 outer blanket。沒有 OS sandbox／seccomp／VM guarantee。
+- Teammate children default host-owned `maxToolCalls=40` per turn；Desktop configured cap applies both root/children；model 不能設定／提高。Root absent cap behavior不變。超過 cap truthful failed／TOOL_CALL_LIMIT。
+- 真 OS forced-kill recovery：started ambiguous → quarantine，不自動付費喚醒；verified completed terminal → 零 provider call 恢復一次。Stubborn provider 可能仍在遠端消耗未知費用；Neo 唔知 invoice。
+- 新 durable journals 用 featureJournal／commit-log integrity。無 relocation allowlists／retention policy／operator manual reconcile；搬 home 後未保證自動認可。
+
+## 5. 未完成 production gaps（release blockers for GA）
+
+1. **Team natural completion reliability**：真模型 runs timeout；需診斷 reviewer failures、wait/retry/stop policy、completion criteria；不能只拉長 wall。
+2. **Todo/Board/PTC voluntary adoption** 未證明；需更大公平樣本／更有價值 programmatic 用例，且接受 negative。
+3. **OS confinement**：tests／PTC／writes 無抵抗 host-user 惡意 code 的 OS boundary；full Electron security review 未做。
+4. **PTC write UX**：Desktop 仍 read-only；host-programmatic writes 未有 nested approval display；journal relocation／retention 未做。
+5. **其他 provider-native wire**：只 OpenAI hosted；Anthropic native tool reference、OpenAI client-executed、programmatic wire 未實作；OpenAI live account 明確未驗。
+6. **Recovery operator UX**：blocked teammates 冇 UI／manual disposition；root/main orphan 與 goal coordinator 未整合；quarantine pending mail 唔自動 resume。
+7. **CLI v3 goal／relocation**：冇新 CLI v3 goal entry（Desktop human dock／host API 可作替代）；新 journals 冇 relocation allowlists。
+8. **Packaged QA coverage**：只 portable Windows x64；未簽 installer／update path／真正 packaged Goal dock、PTC execution。免責：不是全 repo 全平台 certification。
+9. **Live-provider A/B 成本／自發率**：未受控大樣本；只有 above synthetic scenario estimates，冇 invoice；OpenAI 未驗。
+
+## 6. Review／驗收指引
+
+1. Read commits `c9ca45f59` → `05db4be68`（真實模型、root lifecycle、packaging fixes、child cap）；以及本報告 commit。
+2. 睇 [live-deepseek.md](live-deepseek.md) 的 opt-in 安全要求、實際結果／負面採用。Live harness 只在 env `DEEPSEEK_RESPONSES_API_KEY` 存在時 call API；不要承諾 deterministic rate。
+3. 跑 offline tests：live harness、portable-runtime、workspace-confirm、PTC UI/host、teammates actor/service/mode/shutdown、ptc protocol／journal、consumer audits。最新結果如下。
+
+### 最新全目錄／相關回歸結果（唔係全綠）
+
+獨立測試工程師先對 `05db4be68` 跑 bundled Node v24.22.3：
+
+- root `tsc --noEmit` exit0；boundaries exit0（91 packages、0 violations、0 legacy debt）。
+- `packages/teammates/test`：5 files／46 tests pass；`packages/workspace-checks/test`：1 file／12 pass；offline live audit：1 file／14 pass。
+- `apps/desktop/test` whole-dir（同 local-session 同時跑）：150 files，96 pass／5 fail／49 skip；1088 tests，828 pass／26 fail／234 skip。21 個 failures 係 `video-reads.test.mjs` 缺 `IH_AUDIT_GATEWAY` 嘅 env-gated integration。其餘5個 failures 分佈4 files（desktop-home、home-host、project-navigation、model-editor），當時報 HOST_OFFLINE／搜尋 worker ended。
+- `packages/local-session/test` whole-dir：128 files，108 pass／6 fail／14 skip；1058 tests，902 pass／27 fail／129 skip。23 failures 係明確 env-gated：global-instructions 18＋session-hooks 5 要 `IH_AUDIT_GATEWAY`。其餘4個係 deterministic branch regressions，已修復如下。
+
+修復 `63e45d7bd` 後 root 再驗：
+
+- 四個原本失敗 local files（model-ownership-auto-summary、legacy-runtime-retired、optional-load、team-recovery）：**4 files／15 tests pass、3 existing skips**。
+- `workspace-checks` unit：1 file／12 pass；bundled Node 直接 import TS entry exit0；root `tsc` pass；boundaries clean。
+- Desktop 四個原失敗 files 在重 load 結束後順序重跑：model-editor **17 pass**；desktop-home＋home-host＋project-navigation **3 files／21 tests pass**，合共 **4 files／38 tests pass**。所以嗰5個 failures 無法在 serial rerun 重現，分類為並行全目錄測試嘅環境干擾，唔係已證實 branch regression。
+- 仍**未得到 whole-dir 全綠**：主要剩 env-gated integration tests 未配置 gateway；未重跑其他 packages／apps/cli／其他 audit；未做全平台 packaged certification。唔會把 targeted／serial green 寫成 full repo green。
+
+4. 想真人 review desktop：在非 release 新 ignored 目錄重新用 production portable builder build；operator catalog 只放無害固定命令。真 check dialog 會警告 unconfined；默認 Deny。
+5. Release 前需要 product owner 明確批准：version/tag、publish／upload、覆寫 release、簽章 certificate、更新 installed app、任何 live provider spend。呢個 goal **全部未做**。
