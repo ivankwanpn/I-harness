@@ -105,6 +105,28 @@
   font-size: 15px;
   font-weight: 600;
 }
+.neo-model-work-panel-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.neo-model-work-panel .neo-team-board.compact {
+  gap: 5px;
+  padding: 9px 12px;
+  background: transparent;
+}
+.neo-model-work-panel .neo-team-board.compact .neo-team-board-desc,
+.neo-model-work-panel .neo-team-board.compact .neo-team-board-details {
+  font-size: 11.5px;
+}
+.neo-model-work-panel .neo-team-board.compact .neo-team-board-list {
+  max-height: 180px;
+}
+.neo-model-work-panel .neo-team-board.compact .neo-team-board-task {
+  gap: 3px;
+  padding: 6px 7px;
+}
 .neo-tools-groups {
   padding: 8px;
   overflow: auto;

@@ -52,6 +52,7 @@ import { TurnReviews, LiveChanges } from './TurnChanges.jsx'
 import { QuestionCard } from './QuestionCard.jsx'
 import { createQuestionDrafts } from './question-drafts.mjs'
 import { ToolMenu, ToolSidebar } from './ToolSidebar.jsx'
+import { ModelWorkPanel } from './ModelWorkPanel.jsx'
 import { sidebarKey, sidebarTabs } from './sidebar-tabs.mjs'
 import { sourceTab } from './source-tab.mjs'
 import { launchers, panelTools } from './PanelLaunchers.jsx'
@@ -1471,6 +1472,14 @@ function Workbench({ location, tree, videoFor, images }) {
           <PanelRightOpen size={15} />
         </button>
       )}
+      <ModelWorkPanel
+        open={panel === 'capabilities'}
+        onOpenChange={(next) => setPanel(next ? 'capabilities' : null)}
+        bridge={bridge}
+        sessionId={id}
+        view={view}
+        disabled={!view}
+      />
       <button
         className="neo-icon"
         aria-label="重新讀取對話"
@@ -2294,9 +2303,6 @@ function Workbench({ location, tree, videoFor, images }) {
       )}
       {panel === 'tools' && view && menuAnchor.current && (
         <ToolMenu
-          bridge={bridge}
-          sessionId={id}
-          view={view}
           hasMcp={
             serviceStatus?.profiles.some((s) => s.kind === 'mcp') ||
             serviceStatus?.instances.some((s) => s.kind === 'mcp' && s.state !== 'closed')

@@ -57,7 +57,7 @@ lock/state files and a `set(boolean)` usable only by a human host path. The
 mutation is separate from the turn journal; no model tool, tool argument or
 guest program can change it. A new session/birth always starts off.
 
-The Desktop host wires this as a human-only Tools-menu switch:
+The Desktop host wires this as a human-only operator RPC/gate, not a current GUI control:
 
 - Production config (`DESKTOP_PTC_OPTION`) explicitly exports only
   `get_tool_details`, `read_file`, `find_files` and `search_text`. The three
@@ -84,10 +84,12 @@ The Desktop host wires this as a human-only Tools-menu switch:
   on only if the human had enabled it for this birth, and is never
   auto-enabled. Toggling off releases the actor and the next request omits
   `run_code`; active turns cannot be toggled underneath a running guest.
-- The renderer `PtcModeControl` is an accessible `role="switch"` inside the
-  Tools menu, clearly labelled 程式化工具（唯讀） / Programmatic tools
-  (read-only) with zh-Hant, zh-Hans and English strings; it disables for
-  unsupported, busy, loading and failed-read states.
+- Current Desktop UI correction: PTC is an operator host API/diagnostics
+  capability and has **no GUI control** in the renderer. The human-only
+  `ptc/mode/read` and `ptc/mode` RPCs remain allowlisted and enforced by the
+  host. `PtcModeControl` is retained as a standalone component with
+  component-level tests, but is not imported or mounted by the renderer,
+  Tools menu, permissions dialog or Todo panel.
 
   Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
 server request frames, and real QuickJS on a fixture workspace: default-off

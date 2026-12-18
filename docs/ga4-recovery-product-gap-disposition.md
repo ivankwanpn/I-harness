@@ -1,16 +1,16 @@
 # GA4 recovery and product-gap disposition
 
-日期：2026-12-18。**後續更新：operator nonterminal disposition 已於 `57d216126` 交付**（host-only `abandoned-unknown`、不偽造 terminal；真 Desktop RPC integration 通過）。下面第 1 節保留原始設計要求，介面已按此落地；未交付部分只剩新 journals 自動 relocation／retention。
+日期：2026-12-18。**後續更新：operator nonterminal disposition 已於 `57d216126` 交付**（host-only `abandoned-unknown`、不偽造 terminal；真 Desktop RPC integration 通過）。**目前 UI 位置更正：** recovery 是 operator host API/diagnostics，沒有目前 renderer GUI；`TeamRecoveryControl` JSX 及 standalone component-level 測試保留，但不掛載於專用 Team 面板、Tools 選單、權限對話或 Todo 面板。下面第 1 節保留原始設計要求及當時交付記錄；未交付部分只剩新 journals 自動 relocation／retention。
 
 ## 1. Operator nonterminal quarantine disposition — 已交付 `57d216126`
 
 ### 交付後契約
 
 - Pure host-only command `operator-abandon-quarantine`；member 保留 raw running／activeTurnId／recovery 作 audit，新增 immutable `disposition {outcome:'abandoned-unknown',code,turnId,operatorId,reason}`。唔會新增 `TeammateTurnReceipt`／completion answer／usage。
-- Pending inbound mail／interrupt 明確 cancelled、wake cleared、planner 全部 suppress；root＋healthy direct parent 一次 host notice `operator-disposition`，不是 completion。Idle recipient notice 可能喚醒一個實際付費 turn，UI 明文警告；系統不自動重試 disposition。
+- Pending inbound mail／interrupt 明確 cancelled、wake cleared、planner 全部 suppress；root＋healthy direct parent 一次 host notice `operator-disposition`，不是 completion。Idle recipient notice 可能喚醒一個實際付費 turn，host 通知／保留的 component 文案明文警告；系統不自動重試 disposition。
 - Late real terminal 只寫 `lateTerminalFact` audit，不清 disposition、不發 receipt/wake/completion；duplicate idempotent、conflict reject。
 - Service host-stamps `operatorId:'desktop-window'`（channel label，不是強驗證自然人）；Desktop human RPC `teammates/quarantine/read`／`abandon` allowlist，Team-off passive read 可看 blocked，action same-birth service 無 parallel writer，reject spoof operator/outcome/receipt/usage／root／unknown／mismatch。
-- UI `TeamRecoveryControl` 分 blocked 與 abandoned-unknown；顯示 operator、reason、code、turn、late fact；每 member 必須 checkbox＋reason，冇 clear-all／auto；警告 unknown side effects/tokens、可能已喚醒付費 turn。
+- Component-level `TeamRecoveryControl`（目前未掛載至 renderer）分 blocked 與 abandoned-unknown；顯示 operator、reason、code、turn、late fact；每 member 必須 checkbox＋reason，冇 clear-all／auto；警告 unknown side effects/tokens、可能已喚醒付費 turn。Operator 實際入口是 host-only `teammates/quarantine/read`／`abandon` RPC；目前沒有 GUI。
 - Root/actor model tools 仍 exactly five，冇暴露 operator command；nested parent recipient selector implemented/tested but current protocol only root spawns，無 reachable nested transition integration。
 
 ### 原始設計要求（已滿足）
@@ -20,7 +20,7 @@
 - 真 started／ambiguous teammate 被 quarantine，member 保留 `status:'running'`、`activeTurnId`、`recovery:{code,turnId}` 作證據；planner 零 deliver／start／interrupt／launch，唔會再付費喚醒。
 - 只有 exact active turn 的 host-attested terminal settlement 可以清除 marker、產生一次 truthful receipt/completion；wrong turn／duplicate／stale fail closed。
 - listAgents／waitAgent 向 root model 暴露 blocked／recovery；wait targeted blocked 即時返回 timedOut:false／blockedAgents，避免乾等。
-- 但 **Desktop 冇 operator-facing blocked 擔憂清單／手動 disposition UI**；human 暫時只能保留 blocked、等真正 terminal，或結束 session／使用新 session。冇 CLI operator reconcile command。
+- 原始設計基線：當時 Desktop 冇 operator-facing blocked 清單／手動 disposition UI。後續已加 host RPC 及保留的 standalone JSX；目前 renderer 仍沒有 recovery GUI，operator 經 host API/diagnostics 使用，亦冇 CLI operator reconcile command。
 - 不應以普通 `dispose`／cancel 假裝 unknown outcome：unknown 代表 provider／工具可能已產生外部副作用或帳務，唔可以捏造 completed／failed answer、usage 或 refund。
 
 ### 設計新契約前必須明確決定

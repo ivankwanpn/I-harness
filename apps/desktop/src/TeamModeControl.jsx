@@ -164,6 +164,7 @@ export function TeamModeControl({ bridge, sessionId, view }) {
  * Human-only operator disposition for durable teammate quarantine.
  * Quarantined (blocked) and abandoned-unknown members are rendered separately.
  * Every abandonment is per-member, explicitly confirmed and requires a reason.
+ * Retained for component-level diagnostics/tests, not mounted by the renderer.
  */
 export function TeamRecoveryControl({ bridge, sessionId, view }) {
   useLanguage()

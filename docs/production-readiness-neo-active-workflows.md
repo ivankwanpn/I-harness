@@ -8,6 +8,8 @@
 
 > **最新判定（後續 GA round）：見 [scoped GA sign-off](ga-signoff-neo-active-workflows.md)。** Windows x64 operator-supervised delivered workflows 已簽核 scoped GA，附 explicit preview/risk-gate exclusions 同 full CUA audit environment exception。以下原始 preview 判定保留作修復前基線；仍未發布／改 release。 本報告不改版本、不建立 tag／release、不合併 `main`。既有 `v0.2.1-neo-rc.3` 安裝及 release 保持原狀。
 
+> **目前 UI 位置更正（後續）：** renderer 的 Tools 選單只啟動工作；與 DSH 對應的 Team 控制（`TeamModeControl` + compact 唯讀 `TeamBoardControl`）位於右側欄切換按鈕旁的工具列切換所開專用 Neo 浮動「模型工作能力」面板。PTC 與 recovery 目前沒有 renderer GUI，屬 operator host API/diagnostics；其 JSX 僅保留 standalone component-level 測試，未掛載於任何 renderer 畫面。以下 packaged GUI 與 GA4 的舊 Tools-menu 位置／UI 點擊記錄保留作歷史證據，不代表最新 UI；host RPC／gates／journals 不變。
+
 ## 1. 已交付能力及證據邊界
 
 | 能力 | 交付 | 真實驗證／剩餘限制 |
@@ -15,9 +17,9 @@
 | E1 gated workspace checks | `@ih-neo/workspace-checks`、Desktop startup-only operator catalog、fresh main-process confirmation | 真 child test_engineer 呼叫、真 Node process、passed/failed/denied receipts；**explicitly unconfined** |
 | E2 六角色 workflow | 真 Desktop fake-adapter test-fix-retest-review、role capability truth | reviewer 無 edit；test_engineer 無 direct edit、只有 operator checks 時可 execute |
 | F PTC | QuickJS WASM guest、read-only Desktop human opt-in、host-programmatic opt-in writes、independent durable ptc-runs journal | Desktop **仍然 read-only**；nested writes 沒有 production approval UI；quickjs isolation 不是 OS sandbox |
-| G1 board | passive durable read model、Tools-menu read-only human projection | 真模型自然使用 board 仍 0；human 無繞過 CAS 嘅編輯 |
+| G1 board | passive durable read model、dedicated floating panel 的 compact read-only human projection | 真模型自然使用 board 仍 0；human 無繞過 CAS 嘅編輯 |
 | G2 OpenAI provider-native | hosted tool search、durable continuation/replay、explicit provider-config wire | Recording fetch production-path pass；**OpenAI live account 未測（按要求不經代理）** |
-| G3 teammates recovery | pure quarantine、passive pre-open classify、真 OS forced-kill proof、Desktop bounded close-drain | root lifecycle 同 close race 已修；operator nonterminal disposition／UI、goal coordinator orphan integration 未完成 |
+| G3 teammates recovery | pure quarantine、passive pre-open classify、真 OS forced-kill proof、Desktop bounded close-drain | root lifecycle 同 close race 已修；operator nonterminal disposition host API 已交付（目前無 recovery GUI，見 §9）；goal coordinator orphan integration 未完成 |
 | I DeepSeek 真模型 | opt-in live harness、已記錄 usage/latency／reference tariff | deepseek-flash reasoning max；結果 mixed，見下 |
 | J packaged GUI | 真 portable Electron artifact、真 renderer/MCP/sandboxed prompt／Win32 native MessageBox | 修好三個 packaging／IPC blockers；見下 |
 
@@ -66,13 +68,13 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 真實互動結果：
 
 - Packaged GUI 成功用 isolated DeepSeek route 顯示 `deepseek-flash`／`Max`，真 textarea send → 真 API → 顯示 `NEO_PACKAGED_GUI_OK`。
-- Tools menu：修復後 Team／read-only PTC 都 default-off／enabled；真 click 後兩者 enabled；Task board 顯示唯讀修訂0／0 tasks。
+- 歷史 packaged GUI（舊 UI 位置）：修復後 Tools menu 顯示 Team／read-only PTC default-off／enabled；真 click 後兩者 enabled；Task board 顯示唯讀修訂0／0 tasks。最新位置以頂部更正為準：Tools 只啟動工作；Team mode＋唯讀 Team board 專用浮動面板；PTC／recovery 無目前 GUI。
 - 真 sandboxed full-access warning：untrusted JS click 被 `event.isTrusted` 拒絕；CDP trusted mouse 確認後模式才改。只對 isolated temp workspace。
 - 真 DeepSeek root 自發用 live test_engineer teammate；child 呼叫 operator check `gui-native-confirm-smoke`。
 - **真 Win32 #32770 native dialog** 顯示 exact packaged node.exe argv、cwd、timeout10000、UNCONFINED warning：
   - 第一次 Win32 BM_CLICK **Deny** → receipt denied／approval-denied、exitCode null、duration0、冇 spawn、冇 mutation、冇重試。
   - 第二次 fresh dialog **Allow once** → 真 process exit0、104ms、stdout `NEO_GUI_NATIVE_CHECK_OK\n`、closeObserved true、same commandDigest。Full-access 冇繞過逐次確認。
-- 真正 titlebar close 後 main 退出；重開同一 isolated home 保留會話、Team＋PTC enabled、board read-only；再 close 亦乾淨。
+- 真正 titlebar close 後 main 退出；重開同一 isolated home 保留會話、Team＋PTC enabled、board read-only（此為當時舊 UI；durable host 狀態不受最新 UI 修正影響）；再 close 亦乾淨。
 - Ignored 截圖位置：`.tmp/gui-j/evidence/01-start.png` … `08-real-check-result.png`（唔入 git）。
 
 未在 packaged GUI 實際互動：Goal human dock（programmatic fake + live Goal 已證，Dock 有 JSDOM test）、真 PTC run_code 執行（live harness 0/1 voluntary）、actual Teams listing visual。Native full-access modal 已用真 dialog 操作；operator check dialog 更用真 Win32 MessageBox。
@@ -128,9 +130,9 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 
 ## 9. GA4 recovery／product-gap 處置
 
-見 [GA4 recovery and product-gap disposition](ga4-recovery-product-gap-disposition.md)。**Operator nonterminal disposition／blocked UI 已交付 `57d216126`**：
+見 [GA4 recovery and product-gap disposition](ga4-recovery-product-gap-disposition.md)。**Operator nonterminal disposition host API/diagnostics 已交付 `57d216126`**（目前 renderer 無 recovery GUI；JSX 只保留 standalone component-level 測試）：
 
-- Host-only `operator-abandon-quarantine`、immutable `abandoned-unknown` disposition、零假 terminal/receipt/usage；pending mail/wake/interrupt cancel、planner suppress、root＋healthy parent一次 unknown notice、late terminal只 audit。真 Desktop integration 覆蓋 Team-off passive read、valid RPC host-stamps、one root notice/input、restart zero model、late audit only；UI per-member confirm/reason＋付費喚醒警告。
+- Host-only `operator-abandon-quarantine`、immutable `abandoned-unknown` disposition、零假 terminal/receipt/usage；pending mail/wake/interrupt cancel、planner suppress、root＋healthy parent一次 unknown notice、late terminal只 audit。真 Desktop integration 覆蓋 Team-off passive read、valid RPC host-stamps、one root notice/input、restart zero model、late audit only；保留的 standalone `TeamRecoveryControl` 有 per-member confirm/reason＋付費喚醒警告 component-level 測試，但目前未掛載 renderer。
 - Root-goal orphan integration 保持 truthful isolation／restart disarmed；未宣稱同一狀態機。
 - CLI 已有 operation-ID `ih-neo goal` lifecycle；Desktop 有 human Goal v3 dock／auto-round；兩者 protocol 不同，作明確可用替代而非冒充 v3 CLI。
 - 新 feature journals 暫冇 relocation allowlists／retention；old `relocate` 不可推論支援。
@@ -139,7 +141,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 
 - 最新 broad relevant Node24 regression：**22 files／130 tests pass**（pure teammates 全部、local recovery／orphan-kill／shutdown／ledger／supervisor／actor／service／workspace checks、Desktop recovery RPC／Team mode／UI controls、gated workflow、offline live harness）。Root tsc／boundaries 91 clean。
 - Rebuilt clean ignored portable artifact from commit `57d216126`（其後只 docs）：943 files、524,378,792 bytes、payload SHA256 `cae6781454f47813e9126a5958180c9da6c0904dcc72b6bcd6d0f14d0a2031ee`、Electron44.11.5、Node24.22.3。
-- 真新 packaged negative gate：缺 `acknowledgeUnconfinedPreview:true` 啟動即退出，stderr 實際訊息要求 acknowledgement。Valid ack true：真 title I-Harness、alive、4 children、stderr空；own processes已清理。未再對最新 GA4 recovery UI 做真 packaged renderer click／orphan seed；UI 由 JSDOM test＋真 Desktop RPC host integration 覆蓋，屬 honest coverage gap。
+- 真新 packaged negative gate：缺 `acknowledgeUnconfinedPreview:true` 啟動即退出，stderr 實際訊息要求 acknowledgement。Valid ack true：真 title I-Harness、alive、4 children、stderr空；own processes已清理。最新 renderer 沒有 recovery GUI，因此不應做 packaged recovery UI click；recovery 由 host RPC integration 覆蓋，保留的 JSX 由 component-level JSDOM 測試覆蓋。此為目前 UI 範圍，不是可點擊 GUI 已驗證。
 - Full packaged consumer audit `audit/probe-independent-packages.mjs` **未取得 pass**：兩次 exit1，`pnpm … prepack` lifecycle 報 system Node v22.23.2（pnpm warns engine current v22）及 `Promise.withResolvers` TS lib error even after prepending bundled Node24-bin to PATH；係 audit harness 用錯 Node toolchain 阻塞，唔係斷言源碼 regression，也唔可當全 pass。之前 workspace-checks／PTC／QuickJS 個別 packed audits 已通過，但此次全量 consumer audit 仍未完成。
 - 後續診斷：以 wrapper 明確用 bundled Node24 執行 pnpm JS 後，audit 真正揭露兩個 prepack TypeScript build 錯：`core/src/session.ts` 用 `Promise.withResolvers` 但 `core/tsconfig.build.json` 缺 ES2024 lib；依賴 core source 的 `commit-log-journal` 同樣缺 lib。已修兩個 build config（commit `7fa65a8d1`），root／兩 packages tsc 通過。重跑 audit 後已成功完成 packages prepare／pack／獨立安裝階段，最後在 `consumer-computer-use` 真 CUA 行為測試遇 host `CuaError INPUT_GAP_TIMEOUT: could not confirm a quiet desktop`（外部桌面非 quiet，action未dispatch），非先前 prepack regression；full audit 仍未全 pass，屬環境 integration 阻塞。
 - **Targeted packed consumer audit PASS（後續）**：修正 audit 執行 toolchain（temporary wrapper 以 bundled Node24 跑 pnpm JS）後，再發現並補上純隊友 package 缺 independent public-use example。`audit/probe-independent-packages.mjs --only core,commit-log-journal,teammates,workspace-checks` exit0：真正 pack tarballs、獨立安裝、typecheck、公開入口執行四個 consumers（包括 teammates create→spawn→launch→send→plan→replay）。Full audit 仍未 pass（`consumer-computer-use` 外部 quiet-desktop 環境）；targeted pass 不冒充 full audit。

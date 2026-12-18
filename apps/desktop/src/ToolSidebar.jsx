@@ -29,9 +29,6 @@ import { ModelWork } from './ModelWork.jsx'
 import { RecordedOutputs } from './RecordedOutputs.jsx'
 import { ActiveTurnEvidence } from './ActiveTurnEvidence.jsx'
 import { ProjectInstructions } from './ProjectInstructions.jsx'
-import { TeamRecoveryControl, TeamModeControl } from './TeamModeControl.jsx'
-import { TeamBoardControl } from './TeamBoardControl.jsx'
-import { PtcModeControl } from './PtcModeControl.jsx'
 import './tool-sidebar.css'
 
 // This menu launches work. The tab strip owns switching and the gear owns preferences.
@@ -41,7 +38,7 @@ const toolGroups = [
   ['工作與協作', ['todos', 'model-work', 'goal', 'jobs']],
   ['專案工具', ['skills', 'services']],
 ]
-export function ToolMenu({ anchor, layout, navigate, close, hasMcp, bridge, sessionId, view }) {
+export function ToolMenu({ anchor, layout, navigate, close, hasMcp }) {
   const menu = useRef(null),
     title = useId()
   useLayoutEffect(() => {
@@ -118,10 +115,6 @@ export function ToolMenu({ anchor, layout, navigate, close, hasMcp, bridge, sess
           <X size={16} />
         </button>
       </header>
-      <TeamModeControl bridge={bridge} sessionId={sessionId} view={view} />
-      <TeamRecoveryControl bridge={bridge} sessionId={sessionId} view={view} />
-      <TeamBoardControl bridge={bridge} sessionId={sessionId} view={view} />
-      <PtcModeControl bridge={bridge} sessionId={sessionId} view={view} />
       <div role="menu" aria-label="工作台工具" className="neo-tools-groups">
         {toolGroups.map(([group, keys]) => (
           <section role="group" aria-label={group} key={group}>

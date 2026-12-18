@@ -12,7 +12,7 @@ const statusLabel = (status) =>
 
 // Read-only human projection of the durable live teammate task board.
 // This control never mutates tasks and stays absent unless Team mode's board is active.
-export function TeamBoardControl({ bridge, sessionId, view }) {
+export function TeamBoardControl({ bridge, sessionId, view, compact = false }) {
   useLanguage()
   const headingId = useId()
   const listId = useId()
@@ -84,7 +84,7 @@ export function TeamBoardControl({ bridge, sessionId, view }) {
 
   return (
     <section
-      className="neo-team-board"
+      className={'neo-team-board' + (compact ? ' compact' : '')}
       aria-labelledby={headingId}
       aria-busy={loading || undefined}
       data-session={sessionId}

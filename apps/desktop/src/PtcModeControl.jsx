@@ -2,8 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { uiText, useLanguage } from './ui-language.mjs'
 
 // Programmatic tools (read-only) is a human-only durable opt-in for this
-// ordinary workspace session. Only the host Tools menu can toggle it; the
-// model, tools and guest programs have no RPC or tool that changes the mode.
+// ordinary workspace session. It is not mounted in the current renderer; the
+// opt-in is available only through the human host RPC/diagnostics surface.
 export function PtcModeControl({ bridge, sessionId, view }) {
   useLanguage()
   const headingId = useId()

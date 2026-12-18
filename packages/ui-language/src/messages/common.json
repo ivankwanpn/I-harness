@@ -441,5 +441,7 @@
   "負責人：{owner}": ["负责人：{owner}", "Owner: {owner}"],
   "依賴：{deps}": ["依赖：{deps}", "Depends on: {deps}"],
   "寫入範圍：{scopes}": ["写入范围：{scopes}", "Write scopes: {scopes}"],
-  "寫入範圍重疊警告": ["写入范围重叠警告", "Write-scope overlap warnings"]
+  "寫入範圍重疊警告": ["写入范围重叠警告", "Write-scope overlap warnings"],
+  "模型工作能力": ["模型工作能力", "Model-work capabilities"],
+  "關閉模型工作能力面板": ["关闭模型工作能力面板", "Close model-work capabilities"]
 }
