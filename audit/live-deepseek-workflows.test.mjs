@@ -427,10 +427,13 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
         revision: 5,
         limits: { maxMembers: 8 },
         members: [
-          { id: 'team-1', name: 'lead', role: 'coordinator', status: 'idle', parentId: null, sessionId: 'team-1', summary: null, recovery: null },
+          { id: 'team-1', name: 'lead', role: 'coordinator', status: 'idle', activeTurnId: null, parentId: null, sessionId: 'team-1', summary: null, recovery: null },
           { id: 'm1', name: 'fixer', role: 'implementer', status: 'idle', parentId: 'team-1', sessionId: 'child-session', summary: 'Fixed bytes', recovery: null },
         ],
-        receipts: [{ memberId: 'm1', status: 'completed', summary: 'Fixed bytes' }],
+        receipts: [
+          { memberId: 'team-1', turnId: 'team-1', status: 'completed', summary: 'Root completed team coverage.' },
+          { memberId: 'm1', status: 'completed', summary: 'Fixed bytes' },
+        ],
         pendingMessages: 0,
         messages: [],
       },
@@ -447,7 +450,14 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       allTurnsTerminal: true,
       taskVerified: true,
       childRoles: ['implementer'],
+      rootStatus: 'idle',
+      rootActiveTurnId: null,
+      rootQuiescent: true,
+      allRootTurnsTerminal: true,
+      allTurnsTerminal: true,
     })
+    expect(assessment.rootReceipts).toEqual([expect.objectContaining({ memberId: 'team-1', status: 'completed' })])
+    expect(assessment.childReceipts).toEqual([expect.objectContaining({ memberId: 'm1' })])
     expect(assessment.childModelGenerations).toMatchObject({
       rootCalls: 1,
       childCalls: 1,
@@ -517,6 +527,7 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
         confirmations: [{ requestId: 'r1', decision: 'allow', confirmed: true }],
         confirmationErrors: [],
       },
+      checkFlow: true,
     })
     expect(assessment.check).toMatchObject({
       totalRunWorkspaceCheckCalls: 1,
@@ -534,5 +545,78 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       mentionsSourceOrFunction: true,
     })
     expect(assessment).toMatchObject({ reportAccurate: true, taskVerified: true, allTurnsTerminal: true, offeredRunWorkspaceCheckOnRoot: false })
+  })
+
+  it('records Team operator checks, receipts, confirmations and root lifecycle without turning Team into Check diagnosis', () => {
+    const receipt = { kind: 'workspace-check-receipt', status: 'passed', checkId: 'live-team-bytes-tests', exitCode: 0 }
+    const base = {
+      httpCalls: [{ sequence: 1, httpStatus: 200, sse: { rawUsage: { input_tokens: 10, output_tokens: 2 } }, requestBody: { tool_choice: null, toolNames: ['subagent', 'wait_agent'], directTools: ['subagent', 'wait_agent'], deferredTools: [] } }],
+      toolRequests: [{ calls: [{ id: 's', name: 'subagent', arguments: { role: 'test_engineer' } }] }],
+      toolResults: [],
+      inputs: [{ inputId: 'team-1', origin: { kind: 'human' }, text: 'task' }],
+      terminals: [{ inputId: 'team-1', status: 'completed', answer: 'Both checks passed and goal covered.' }],
+      teamMode: { before: { enabled: false }, enable: { enabled: true } },
+      childJournals: [{ memberId: 'm2', name: 'verifier', role: 'test_engineer', sessionId: 'child', toolRequests: [{ inputId: 'x', calls: [{ id: 'c1', name: 'run_workspace_check', arguments: { checkId: 'live-team-bytes-tests' } }] }], toolResults: [{ callId: 'c1', errorCode: null, content: JSON.stringify(receipt) }], terminals: [{ inputId: 'x', status: 'completed', answer: 'passed' }] }],
+      verification: { taskCompleted: true },
+      check: {
+        config: { checks: [{ id: 'live-team-bytes-tests', timeoutMs: 10000 }], roles: ['test_engineer'] },
+        confirmationRequests: [{ requestId: 'r1', checkDigest: 'd', request: { checkId: 'live-team-bytes-tests' } }],
+        confirmations: [{ requestId: 'r1', decision: 'allow', confirmed: true }],
+        confirmationErrors: [],
+      },
+    }
+    const running = evaluateTeam({
+      ...base,
+      ledger: {
+        exists: true,
+        rootId: 'team-1',
+        revision: 9,
+        limits: { maxMembers: 8 },
+        members: [
+          { id: 'team-1', name: 'lead', role: 'coordinator', status: 'running', activeTurnId: 'wake-1', parentId: null, sessionId: 'team-1', recovery: null },
+          { id: 'm2', name: 'verifier', role: 'test_engineer', status: 'idle', parentId: 'team-1', sessionId: 'child', recovery: null },
+        ],
+        receipts: [{ memberId: 'team-1', status: 'completed', summary: 'root receipt' }],
+        pendingMessages: 0,
+        messages: [],
+      },
+    })
+    expect(running).toMatchObject({
+      reportChecks: null,
+      reportAccurate: null,
+      taskVerified: true,
+      rootStatus: 'running',
+      rootActiveTurnId: 'wake-1',
+      rootQuiescent: false,
+      allRootTurnsTerminal: true,
+      allTurnsTerminal: false,
+    })
+    expect(running.check).toMatchObject({
+      offeredRunWorkspaceCheckOnRoot: false,
+      totalRunWorkspaceCheckCalls: 1,
+      voluntaryRunWorkspaceCheck: true,
+      allCheckConfirmationsRecorded: true,
+      autoAllowedByHarnessMainBoundary: true,
+      nativeDialogExercised: false,
+    })
+    expect(running.check.receipts[0]).toMatchObject({ scope: 'child', role: 'test_engineer', errorCode: null, receipt })
+    const idle = evaluateTeam({
+      ...base,
+      ledger: {
+        exists: true,
+        rootId: 'team-1',
+        revision: 12,
+        limits: { maxMembers: 8 },
+        members: [
+          { id: 'team-1', name: 'lead', role: 'coordinator', status: 'idle', activeTurnId: null, parentId: null, sessionId: 'team-1', recovery: null },
+          { id: 'm2', name: 'verifier', role: 'test_engineer', status: 'idle', parentId: 'team-1', sessionId: 'child', recovery: null },
+        ],
+        receipts: [{ memberId: 'team-1', status: 'completed', summary: 'root receipt' }],
+        pendingMessages: 0,
+        messages: [],
+      },
+    })
+    expect(idle).toMatchObject({ rootStatus: 'idle', rootActiveTurnId: null, rootQuiescent: true, allRootTurnsTerminal: true, allTurnsTerminal: true, taskVerified: true })
+    expect(idle.rootReceipts).toEqual([expect.objectContaining({ memberId: 'team-1', status: 'completed' })])
   })
 })
