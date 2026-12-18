@@ -84,6 +84,16 @@ export { isGoalInput } from './goal-run-store.mjs'
 export { createGoalRunner } from './goal-runner.mjs'
 export { sessionGoalV3, SESSION_GOAL_V3_JOURNAL_KIND } from './session-goal-v3.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
+export {
+  GOAL_V3_COORDINATOR_CODES,
+  GOAL_V3_ROUND_INPUT_PREFIX,
+  GOAL_V3_RUN_JOURNAL_KIND,
+  createGoalV3Coordinator,
+  goalV3RoundInputId,
+  goalV3RoundPrompt,
+  goalV3RunJournal,
+  isGoalV3RoundInput,
+} from './goal-v3-coordinator.mjs'
 import { sessionToolCatalog } from './deferred-tools.mjs'
 import { readPlanTool } from './read-plan.mjs'
 import { chatDelegation } from './chat-delegation.mjs'
@@ -169,6 +179,7 @@ import { turnPresentations, presentModel } from './model-presentation.mjs'
 import { questionWaitPreferences } from './question-wait.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
+import { createGoalV3Coordinator, goalV3RunJournal } from './goal-v3-coordinator.mjs'
 import { renameWork } from './rename-work.mjs'
 import { renameTools } from './rename-tools.mjs'
 import { providerSettings } from './provider-settings.mjs'
@@ -550,6 +561,7 @@ export async function localWorkspace(directory, options = {}) {
       assertWorkspace,
     )
   const goalV3Root = path.join(stateRoot, 'goals-v3', workspaceKey, directoryId)
+  const goalV3RunsRoot = path.join(stateRoot, 'goal-v3-runs', workspaceKey, directoryId)
   const emptyGoalV3View = (id) =>
     Object.freeze({ sessionId: id, goal: null, seq: 0, budget: null, rounds: null })
   // Sessions created before schema 4 have no host-attested turn origins. They never own
@@ -580,6 +592,8 @@ export async function localWorkspace(directory, options = {}) {
   }
   const goalV3For = (id, birth) =>
     sessionGoalV3(storage, goalV3Root, id, birth, assertWorkspace)
+  const goalV3RunsFor = (id, birth) =>
+    goalV3RunJournal(storage, goalV3RunsRoot, id, birth, assertWorkspace)
   async function withResourceFromGoal(id, birth, fn) {
     return withResource(await location(id).read(), (log) => {
       if (log.records()[0].digest !== birth)
@@ -2253,6 +2267,41 @@ export async function localWorkspace(directory, options = {}) {
       if (owner.birth !== birth)
         throw localFailure('GOAL_V3_BIRTH_MISMATCH', '目標 v3 儲存綁定的原會話已變更。')
       return owner.schema === 4 ? goalV3For(sessionId, birth) : goalV3ReadOnly(sessionId)
+    },
+    /**
+     * Host-only factory for the process-local goal v3 activation coordinator.
+     * The session must be a real schema-4 session with the attested birth; the
+     * host injects its turn-driver port (captureAnchor/submit/cancel/turn/
+     * pendingHuman/idle). Construction never arms, reads/writes no goal state
+     * and persists no activation. Legacy schema-2/3 sessions are refused.
+     */
+    async goalV3Coordinator(sessionId, birth, options = {}) {
+      safeSessionId(sessionId)
+      if (typeof birth !== 'string' || !/^[0-9a-f]{64}$/.test(birth))
+        throw localFailure('INVALID_GOAL_V3_BIRTH', '請提供原會話的出生摘要。')
+      if (options === null || typeof options !== 'object' || Array.isArray(options))
+        throw localFailure('INVALID_GOAL_COORDINATOR', '請提供目標協調器選項。')
+      const unknown = Object.keys(options).filter((key) => !['host', 'now', 'prompt'].includes(key))
+      if (unknown.length)
+        throw localFailure('INVALID_GOAL_COORDINATOR', `未知的目標協調器選項：${unknown.join(', ')}`)
+      const reader = await location(sessionId).read()
+      const owner = await withResource(reader, (log) => ({
+        schema: log.header().schema,
+        birth: log.records()[0]?.digest,
+      }))
+      if (owner.birth !== birth)
+        throw localFailure('GOAL_V3_BIRTH_MISMATCH', '目標 v3 儲存綁定的原會話已變更。')
+      if (owner.schema !== 4)
+        throw localFailure('GOAL_V3_SESSION_UNSUPPORTED', '只有 schema 4 會話可以使用目標 v3 協調器。')
+      return createGoalV3Coordinator({
+        sessionId,
+        birth,
+        store: goalV3For(sessionId, birth),
+        ledger: goalV3RunsFor(sessionId, birth),
+        ...(options.host !== undefined && { host: options.host }),
+        ...(options.now !== undefined && { now: options.now }),
+        ...(options.prompt !== undefined && { prompt: options.prompt }),
+      })
     },
     async typecheck(id, options = {}, signal = load.signal) {
       const reader = await location(id).read()
