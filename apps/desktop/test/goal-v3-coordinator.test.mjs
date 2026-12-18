@@ -361,3 +361,388 @@ it('runs one automatic round, finalizes the host round-limit block at max_goal_r
     await f.close()
   }
 }, 30000)
+
+it('lets a human read, pause an active v3 goal (cancelling and settling its round), edit with revision guards, and explicitly resume to arm a new goal-origin round', async () => {
+  const created = {}
+  let secondStepStarted = false
+  const started = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  const f = await fixture(async (packet) => {
+    const { result, user } = packet
+    if (!result && /Goal round 1 of 2/.test(user)) return { tool: 'get_goal', args: {}, id: 'call-get' }
+    if (result?.id === 'call-get') {
+      secondStepStarted = true
+      started.resolve()
+      await gate.promise
+      return { text: 'Round text after gate.' }
+    }
+    if (!result && /Goal round 2 of 2/.test(user)) return { text: 'Round two finished.' }
+    if (!result && user.includes('Create pausable goal')) {
+      return {
+        tool: 'create_goal',
+        args: { objective: 'Pausable objective', max_goal_rounds: 2 },
+        id: 'call-create',
+      }
+    }
+    if (result?.id === 'call-create') {
+      const value = JSON.parse(result.content)
+      created.id = value.goal?.id
+      return { text: 'Goal created.' }
+    }
+    return { text: 'Unexpected request' }
+  })
+  let host = await f.open()
+  const rpc = (kind, params = {}) => host.request(kind, { sessionId: 'main', ...params })
+  try {
+    await rpc('submit', {
+      inputId: 'human-create',
+      text: 'Create pausable goal.',
+      mode: 'workspace',
+    })
+    await f.wait(
+      (n) =>
+        n.type === 'committed' &&
+        n.record?.fact?.type === 'turn/end' &&
+        n.record.fact.inputId === 'human-create',
+    )
+    await started.promise
+    await rpc('open')
+    let read = await rpc('goal-v3/read')
+    expect(read).toMatchObject({
+      supported: true,
+      activation: 'armed',
+      goal: {
+        id: created.id,
+        revision: 1,
+        status: 'active',
+        objective: 'Pausable objective',
+        maxGoalRounds: 2,
+        roundsStarted: 1,
+        roundsClosed: 0,
+        openRound: 1,
+      },
+      coordinator: { present: true, state: 'armed', armed: true },
+    })
+    // Legacy goal surface stays separate and empty.
+    expect(await rpc('goal/read')).toBeNull()
+    const paused = await rpc('goal-v3/control', {
+      command: { type: 'pause', commandId: 'ui-pause-1', expected: read.ref },
+    })
+    gate.resolve()
+    expect(paused).toMatchObject({
+      activation: 'disarmed',
+      goal: {
+        id: created.id,
+        revision: 2,
+        status: 'paused',
+        roundsStarted: 1,
+        roundsClosed: 1,
+        openRound: null,
+      },
+      coordinator: { present: true, state: 'paused', armed: false },
+    })
+    expect(paused.goal.usedTokens).toBeGreaterThan(0)
+    expect(await readSession(f)).toMatchObject({
+      state: {
+        goal: {
+          status: 'paused',
+          ref: { id: created.id, revision: 2 },
+          roundsStarted: 1,
+          roundsClosed: 1,
+          openRound: null,
+        },
+      },
+    })
+    const ws = await localWorkspace(f.workspace, { home: f.home })
+    try {
+      const session = await readSession(f)
+      const port = await ws.goalV3('main', session.birth)
+      expect(await port.lookup('ui-pause-1')).toMatchObject({ type: 'pause', actor: 'user' })
+    } finally {
+      await ws.close().catch(() => {})
+    }
+    // Stale expected revision is rejected without mutating the durable goal.
+    await expect(
+      rpc('goal-v3/control', {
+        command: {
+          type: 'edit',
+          commandId: 'ui-edit-stale',
+          expected: { sessionId: 'main', id: created.id, revision: 1 },
+          objective: 'Stale edit',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'GOAL_V3_STALE_GOAL' })
+    const edited = await rpc('goal-v3/control', {
+      command: {
+        type: 'edit',
+        commandId: 'ui-edit-1',
+        expected: paused.ref,
+        objective: 'Edited objective',
+        maxGoalRounds: 2,
+        budgetTokens: 400,
+      },
+    })
+    expect(edited.goal).toMatchObject({
+      id: created.id,
+      revision: 3,
+      status: 'paused',
+      objective: 'Edited objective',
+      maxGoalRounds: 2,
+      budgetTokens: 400,
+    })
+    const duplicate = await rpc('goal-v3/control', {
+      command: {
+        type: 'edit',
+        commandId: 'ui-edit-1',
+        expected: paused.ref,
+        objective: 'Edited objective',
+        maxGoalRounds: 2,
+        budgetTokens: 400,
+      },
+    })
+    expect(duplicate.goal).toMatchObject({ revision: 3, objective: 'Edited objective' })
+    await expect(
+      rpc('goal-v3/control', {
+        command: {
+          type: 'edit',
+          commandId: 'ui-edit-1',
+          expected: paused.ref,
+          objective: 'Same command id, different content',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'GOAL_V3_COMMAND_CONFLICT' })
+    await expect(
+      rpc('goal-v3/control', {
+        command: {
+          type: 'resume',
+          commandId: 'ui-model-actor',
+          actor: 'model',
+          expected: edited.ref,
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_GOAL_V3_CONTROL' })
+    // Explicit human Resume/Continue arms the real coordinator with the verified foreground route.
+    const resumed = await rpc('goal-v3/control', {
+      command: { type: 'resume', commandId: 'ui-resume-1', expected: edited.ref },
+      start: {
+        selection: { profile: null, model: 'fixture' },
+        mode: 'workspace',
+        approval: 'scoped',
+      },
+    })
+    expect(resumed).toMatchObject({
+      activation: 'armed',
+      goal: {
+        id: created.id,
+        revision: 4,
+        status: 'active',
+        objective: 'Edited objective',
+        maxGoalRounds: 2,
+        budgetTokens: 400,
+      },
+      coordinator: { present: true, armed: true },
+    })
+    await vi.waitFor(
+      async () => {
+        const session = await readSession(f)
+        const second = session.inputs.find(
+          (input) => input.origin?.kind === 'goal' && input.origin.round === 2,
+        )
+        expect(second?.origin).toEqual({
+          kind: 'goal',
+          goalId: created.id,
+          revision: 4,
+          round: 2,
+        })
+        expect(session.state.goal).toMatchObject({
+          status: 'blocked',
+          ref: { id: created.id, revision: 5 },
+          roundsStarted: 2,
+          roundsClosed: 2,
+          openRound: null,
+          blockedReason: { code: 'round-limit' },
+        })
+        expect(session.state.goal.usedTokens).toBeGreaterThan(0)
+      },
+      { timeout: 15000 },
+    )
+    read = await rpc('goal-v3/read')
+    expect(read).toMatchObject({
+      activation: 'disarmed',
+      goal: { status: 'blocked', revision: 5, blockedReason: { code: 'round-limit' } },
+    })
+  } finally {
+    gate.resolve()
+    await host.close()
+    await f.close()
+  }
+}, 40000)
+
+it('saves a human-created v3 goal active-disarmed, never arms on read or restart, and dispatches only after explicit Continue with a verified route', async () => {
+  const f = await fixture(async (packet) => {
+    const { user } = packet
+    if (/Goal round 1 of 1/.test(user)) return { text: 'Completed one round.' }
+    return { text: 'No goal work requested.' }
+  })
+  let host = await f.open()
+  const rpc = (kind, params = {}) => host.request(kind, { sessionId: 'main', ...params })
+  try {
+    // Establish a real schema-4 ordinary workspace session first.
+    await rpc('submit', {
+      inputId: 'human-prepare',
+      text: 'Prepare workspace.',
+      mode: 'workspace',
+    })
+    await f.wait(
+      (n) =>
+        n.type === 'committed' &&
+        n.record?.fact?.type === 'turn/end' &&
+        n.record.fact.inputId === 'human-prepare',
+    )
+    await rpc('open')
+    const baseline = f.packets.length
+    const created = await rpc('goal-v3/control', {
+      command: {
+        type: 'create',
+        commandId: 'ui-create-1',
+        expected: null,
+        objective: 'Saved human goal',
+        maxGoalRounds: 2,
+        budgetTokens: 500,
+      },
+    })
+    expect(created).toMatchObject({
+      supported: true,
+      activation: 'disarmed',
+      goal: {
+        id: 'ui-create-1',
+        revision: 1,
+        status: 'active',
+        objective: 'Saved human goal',
+        maxGoalRounds: 2,
+        budgetTokens: 500,
+        roundsStarted: 0,
+        openRound: null,
+      },
+      coordinator: { armed: false },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    expect(f.packets).toHaveLength(baseline)
+    const duplicate = await rpc('goal-v3/control', {
+      command: {
+        type: 'create',
+        commandId: 'ui-create-1',
+        expected: null,
+        objective: 'Saved human goal',
+        maxGoalRounds: 2,
+        budgetTokens: 500,
+      },
+    })
+    expect(duplicate.goal).toMatchObject({ revision: 1, objective: 'Saved human goal' })
+    const edited = await rpc('goal-v3/control', {
+      command: {
+        type: 'edit',
+        commandId: 'ui-edit-1',
+        expected: created.ref,
+        objective: 'Edited saved goal',
+        maxGoalRounds: 1,
+        budgetTokens: 300,
+      },
+    })
+    expect(edited.goal).toMatchObject({
+      revision: 2,
+      status: 'active',
+      objective: 'Edited saved goal',
+      maxGoalRounds: 1,
+      budgetTokens: 300,
+    })
+    await expect(
+      rpc('goal-v3/control', {
+        command: {
+          type: 'edit',
+          commandId: 'ui-edit-stale-2',
+          expected: created.ref,
+          objective: 'Should not apply',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'GOAL_V3_STALE_GOAL' })
+    await expect(
+      rpc('goal-v3/control', {
+        command: {
+          type: 'edit',
+          commandId: 'ui-model-actor',
+          actor: 'model',
+          expected: edited.ref,
+          objective: 'Should not apply',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_GOAL_V3_CONTROL' })
+    expect(await rpc('goal/read')).toBeNull()
+
+    // Restart: read reports active-disarmed and sends no paid model request.
+    await host.close()
+    host = await f.open()
+    const rpc2 = (kind, params = {}) => host.request(kind, { sessionId: 'main', ...params })
+    await rpc2('open')
+    const afterRestart = await rpc2('goal-v3/read')
+    expect(afterRestart).toMatchObject({
+      supported: true,
+      activation: 'disarmed',
+      goal: {
+        id: 'ui-create-1',
+        revision: 2,
+        status: 'active',
+        objective: 'Edited saved goal',
+        roundsStarted: 0,
+        openRound: null,
+      },
+      coordinator: { present: false, state: 'active-disarmed', armed: false },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(f.packets).toHaveLength(baseline)
+    const resumed = await rpc2('goal-v3/control', {
+      command: { type: 'resume', commandId: 'ui-resume-1', expected: edited.ref },
+      start: {
+        selection: { profile: null, model: 'fixture' },
+        mode: 'workspace',
+        approval: 'scoped',
+      },
+    })
+    expect(resumed).toMatchObject({
+      activation: 'armed',
+      goal: {
+        id: 'ui-create-1',
+        revision: 3,
+        status: 'active',
+        objective: 'Edited saved goal',
+        maxGoalRounds: 1,
+      },
+      coordinator: { present: true, armed: true },
+    })
+    await vi.waitFor(
+      async () => {
+        const session = await readSession(f)
+        const round = session.inputs.find((input) => input.origin?.kind === 'goal')
+        expect(round?.origin).toEqual({
+          kind: 'goal',
+          goalId: 'ui-create-1',
+          revision: 3,
+          round: 1,
+        })
+        expect(session.state.goal).toMatchObject({
+          status: 'blocked',
+          ref: { id: 'ui-create-1', revision: 4 },
+          roundsStarted: 1,
+          roundsClosed: 1,
+          openRound: null,
+          blockedReason: { code: 'round-limit' },
+        })
+        expect(session.state.goal.usedTokens).toBeGreaterThan(0)
+      },
+      { timeout: 15000 },
+    )
+  } finally {
+    await host.close()
+    await f.close()
+  }
+}, 40000)

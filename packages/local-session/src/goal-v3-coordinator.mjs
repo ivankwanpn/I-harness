@@ -161,6 +161,8 @@ function validateOptions(options) {
   for (const name of ['captureAnchor', 'submit', 'cancel', 'turn', 'pendingHuman', 'idle'])
     if (typeof host?.[name] !== 'function')
       throw new TypeError(`goal v3 coordinator host requires ${name}().`)
+  if (host.captureControlAnchor !== undefined && typeof host.captureControlAnchor !== 'function')
+    throw new TypeError('goal v3 coordinator host.captureControlAnchor must be a function when provided.')
   if (typeof now !== 'function') throw new TypeError('goal v3 coordinator now must be a function.')
   if (typeof prompt !== 'function') throw new TypeError('goal v3 coordinator prompt must be a function.')
   return { sessionId, birth, store, ledger, host, now, prompt }
@@ -1046,6 +1048,111 @@ export function createGoalV3Coordinator(options) {
     })
   }
 
+  /**
+   * Host-only arming path for an authenticated human UI control (for example
+   * the Desktop goal-v3 Resume button) that is not a model tool call. Durable
+   * command/revision checks are identical to arm(); the host must provide
+   * captureControlAnchor(request) and verify the human window's selected
+   * route, mode and approval before returning {anchor}. Never called on read
+   * or reopen.
+   */
+  async function armFromControl(request) {
+    if (
+      closed ||
+      !isRecord(request) ||
+      request.sessionId !== sessionId ||
+      (request.action !== 'create' && request.action !== 'resume') ||
+      !isNonEmpty(request.goalId) ||
+      !isPositiveSafeInteger(request.revision) ||
+      !isNonEmpty(request.commandId) ||
+      typeof host.captureControlAnchor !== 'function'
+    )
+      return false
+    return await locked(async () => {
+      if (closed) return false
+      let view, command
+      try {
+        view = await store.state()
+        command = await store.lookup(request.commandId)
+      } catch {
+        return false
+      }
+      const goal = view?.goal
+      if (!goal || goal.status !== 'active') return false
+      if (goal.ref.sessionId !== sessionId || goal.ref.id !== request.goalId || goal.ref.revision !== request.revision)
+        return false
+      if (!armCommandMatches(command, request)) return false
+      let captured
+      try {
+        captured = await host.captureControlAnchor(Object.freeze({ ...request }))
+      } catch {
+        captured = null
+      }
+      if (!captured || !isRecord(captured.anchor)) return false
+      let latest
+      try {
+        latest = await store.state()
+      } catch {
+        return false
+      }
+      if (
+        !latest?.goal ||
+        latest.goal.status !== 'active' ||
+        latest.goal.ref.sessionId !== sessionId ||
+        latest.goal.ref.id !== request.goalId ||
+        latest.goal.ref.revision !== request.revision
+      )
+        return false
+      let anchor
+      try {
+        anchor = clone(captured.anchor)
+      } catch {
+        return false
+      }
+      let saved
+      try {
+        saved = await mutateLedger((current) => {
+          const keep =
+            current &&
+            current.goalId === request.goalId &&
+            current.sessionId === sessionId &&
+            current.birth === birth
+              ? current
+              : null
+          const base = keep ?? freshLedger(sessionId, birth, request.goalId, request.revision)
+          return {
+            ...base,
+            revision: request.revision,
+            runId: randomUUID(),
+            anchor,
+            originInputId: null,
+            current: keep?.current ?? null,
+            rounds: Array.isArray(keep?.rounds) ? keep.rounds : [],
+            halted: null,
+          }
+        })
+      } catch {
+        return false
+      }
+      if (!saved || closed) return false
+      armed = true
+      armedRef = { goalId: request.goalId, revision: request.revision }
+      hint = null
+      lastError = null
+      emit({
+        type: 'goal-v3/armed',
+        goalId: request.goalId,
+        revision: request.revision,
+        action: request.action,
+        control: true,
+      })
+      queueMicrotask(() => {
+        if (!closed) void wake()
+      })
+      return true
+    })
+  }
+
   async function inspect() {
     let view = null
     let viewError = null
@@ -1138,6 +1245,7 @@ export function createGoalV3Coordinator(options) {
     activation,
     canArm,
     arm,
+    armFromControl,
     wake,
     inspect,
     close,

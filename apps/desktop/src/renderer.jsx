@@ -67,6 +67,7 @@ import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostic
 import { initializeAppearance } from './Appearance.jsx'
 import { initializeLanguage, useLanguage } from './ui-language.mjs'
 import { GoalBar, GoalProvider } from './GoalDock.jsx'
+import { GoalV3Dock } from './GoalV3Dock.jsx'
 import { displayBridge } from './display-bridge.mjs'
 import { BranchDialog, InheritedConversation } from './SessionBranch.jsx'
 import { ApprovalRequest, ApprovalSelect, activeApprovalPolicy, useApprovalPolicy } from './ToolApproval.jsx'
@@ -2038,6 +2039,18 @@ function Workbench({ location, tree, videoFor, images }) {
                     />
                   )}
                   {view && <GoalBar key={id} />}
+                  {view && (
+                    <GoalV3Dock
+                      key={'v3:' + id}
+                      bridge={bridge}
+                      sessionId={id}
+                      choice={available ? selectedModel : null}
+                      approval={approvalPolicy}
+                      fullAccessActive={fullAccessActive}
+                      ensureFullAccess={ensureFullAccess}
+                      offline={offline}
+                    />
+                  )}
                   <ComposerSurface
                     onSubmit={routeDraft}
                     error={

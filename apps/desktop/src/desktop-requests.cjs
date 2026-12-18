@@ -83,6 +83,8 @@ const desktopRequestKinds = Object.freeze([
   'references/page',
   'services/location',
   'goal/read',
+  'goal-v3/read',
+  'goal-v3/control',
   'goal-run/read',
   'goal-run/sources',
   'goal-run/start',

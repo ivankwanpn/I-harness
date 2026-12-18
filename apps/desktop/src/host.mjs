@@ -8,6 +8,7 @@ import { localSessionTitle } from '@ih-neo/session-title'
 import { videoReads } from './video-reads.mjs'
 import { waitForMcpLogin } from './mcp-login.mjs'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { projectSessionDiagnostics } from '@ih-neo/session-diagnostics'
 import {
   acknowledgeInterruptedTurn,
@@ -703,6 +704,33 @@ async function hostForWorkspace(
           },
         }
       },
+      async captureControlAnchor(request) {
+        if (!request || request.sessionId !== id) return null
+        const actor = actors.get(id)
+        let birth, header
+        if (actor) {
+          birth = actor.log.records()[0].digest
+          header = actor.log.header()
+        } else {
+          const reader = await ws.location(id).read(true)
+          if (!reader) return null
+          const meta = await withResource(reader, (log) => ({
+            birth: log.records()[0]?.digest,
+            header: log.header(),
+          }))
+          birth = meta.birth
+          header = meta.header
+        }
+        try {
+          const anchor = await goalV3ControlAnchorFor(id, header, birth, request)
+          return anchor ? { anchor } : null
+        } catch {
+          return null
+        }
+      },
+      notice(event) {
+        if (!closed) post(id, { type: 'goal-v3/changed', event: event?.type ?? null })
+      },
       async submit(dispatch) {
         if (!dispatch || dispatch.sessionId !== id)
           reject('GOAL_AUTHORITY_REQUIRED', '目標回合不屬於此會話。')
@@ -836,6 +864,325 @@ async function hostForWorkspace(
         })
       },
     }
+  }
+  const GOAL_V3_CONTROL_FIELDS = new Set([
+    'type',
+    'commandId',
+    'expected',
+    'objective',
+    'maxGoalRounds',
+    'budgetTokens',
+    'blockedReason',
+    'evidence',
+  ])
+  const GOAL_V3_CONTROL_TYPES = new Set(['create', 'edit', 'pause', 'resume', 'complete', 'blocked'])
+  function goalV3Ref(value) {
+    if (value === null) return null
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+    if (Object.keys(value).some((key) => !['sessionId', 'id', 'revision'].includes(key))) return undefined
+    if (
+      typeof value.sessionId !== 'string' ||
+      !value.sessionId ||
+      typeof value.id !== 'string' ||
+      !value.id ||
+      !Number.isSafeInteger(value.revision) ||
+      value.revision < 1
+    )
+      return undefined
+    return { sessionId: value.sessionId, id: value.id, revision: value.revision }
+  }
+  const sameGoalV3Ref = (expected, ref) =>
+    !!expected &&
+    expected.sessionId === ref.sessionId &&
+    expected.id === ref.id &&
+    expected.revision === ref.revision
+  function goalV3CommandFromRaw(sessionId, raw, expected) {
+    const base = { commandId: raw.commandId, actor: 'user', expected }
+    switch (raw.type) {
+      case 'create': {
+        if (typeof raw.objective !== 'string' || !raw.objective.trim())
+          reject('INVALID_GOAL_V3_CONTROL', '目標內容不能空白。')
+        if (
+          raw.maxGoalRounds !== undefined &&
+          (!Number.isSafeInteger(raw.maxGoalRounds) || raw.maxGoalRounds < 1)
+        )
+          reject('INVALID_GOAL_V3_CONTROL', '輪數上限必須是正整數。')
+        if (
+          raw.budgetTokens !== undefined &&
+          raw.budgetTokens !== null &&
+          (!Number.isSafeInteger(raw.budgetTokens) || raw.budgetTokens < 1)
+        )
+          reject('INVALID_GOAL_V3_CONTROL', 'token 預算必須是正整數。')
+        return {
+          type: 'create',
+          ...base,
+          objective: raw.objective.trim(),
+          ...(raw.maxGoalRounds !== undefined && { maxGoalRounds: raw.maxGoalRounds }),
+          ...(raw.budgetTokens !== undefined && raw.budgetTokens !== null && { budgetTokens: raw.budgetTokens }),
+        }
+      }
+      case 'edit': {
+        const fields = {}
+        if (raw.objective !== undefined) {
+          if (typeof raw.objective !== 'string' || !raw.objective.trim())
+            reject('INVALID_GOAL_V3_CONTROL', '目標內容不能空白。')
+          fields.objective = raw.objective.trim()
+        }
+        if (raw.maxGoalRounds !== undefined) {
+          if (!Number.isSafeInteger(raw.maxGoalRounds) || raw.maxGoalRounds < 1)
+            reject('INVALID_GOAL_V3_CONTROL', '輪數上限必須是正整數。')
+          fields.maxGoalRounds = raw.maxGoalRounds
+        }
+        if (raw.budgetTokens !== undefined) {
+          if (
+            raw.budgetTokens !== null &&
+            (!Number.isSafeInteger(raw.budgetTokens) || raw.budgetTokens < 1)
+          )
+            reject('INVALID_GOAL_V3_CONTROL', 'token 預算必須是正整數。')
+          fields.budgetTokens = raw.budgetTokens
+        }
+        if (!Object.keys(fields).length) reject('INVALID_GOAL_V3_CONTROL', '修改目標需要至少一項變更。')
+        return { type: 'edit', ...base, ...fields }
+      }
+      case 'pause':
+      case 'resume':
+        return { type: raw.type, ...base }
+      case 'complete': {
+        if (raw.evidence !== undefined) {
+          if (
+            !Array.isArray(raw.evidence) ||
+            raw.evidence.some((item) => typeof item !== 'string' || !item.trim())
+          )
+            reject('INVALID_GOAL_V3_CONTROL', '完成依據格式無效。')
+        }
+        const evidence = raw.evidence?.map((item) => item.trim()).filter(Boolean)
+        return { type: 'complete', ...base, ...(evidence?.length ? { evidence } : {}) }
+      }
+      case 'blocked': {
+        if (typeof raw.blockedReason !== 'string' || !raw.blockedReason.trim())
+          reject('INVALID_GOAL_V3_CONTROL', '請填寫受阻原因。')
+        return {
+          type: 'blocked',
+          ...base,
+          reason: { code: 'user-reported', message: raw.blockedReason.trim() },
+        }
+      }
+      default:
+        reject('INVALID_GOAL_V3_CONTROL', '不支援的目標操作。')
+    }
+  }
+  function validateGoalV3Control(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+      reject('INVALID_GOAL_V3_CONTROL', '請指定目標操作。')
+    if (Object.keys(raw).some((key) => !GOAL_V3_CONTROL_FIELDS.has(key)))
+      reject('INVALID_GOAL_V3_CONTROL', '目標操作含有不支援的欄位。')
+    if (!GOAL_V3_CONTROL_TYPES.has(raw.type)) reject('INVALID_GOAL_V3_CONTROL', '不支援的目標操作。')
+    if (
+      typeof raw.commandId !== 'string' ||
+      !raw.commandId.trim() ||
+      raw.commandId.length > 200
+    )
+      reject('INVALID_GOAL_V3_CONTROL', '目標操作缺少有效命令 ID。')
+    if (!Object.hasOwn(raw, 'expected')) reject('INVALID_GOAL_V3_EXPECTED', '目標操作缺少預期版本。')
+    const expected = raw.expected === null ? null : goalV3Ref(raw.expected)
+    if (expected === undefined) reject('INVALID_GOAL_V3_EXPECTED', '目標版本參照無效。')
+    if (raw.type !== 'create' && expected === null)
+      reject('INVALID_GOAL_V3_EXPECTED', '此目標操作需要目前目標的版本參照。')
+    return expected
+  }
+  async function goalV3ControlAnchorFor(id, header, birth, request) {
+    if (!goalV3Eligible(header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
+    if (request.mode !== 'workspace') reject('INVALID_SESSION_MODE', '目標 v3 僅支援工作區模式。')
+    const approval = request.approval ?? 'scoped'
+    if (!isApprovalPolicy(approval)) reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準設定。')
+    if (approval === 'full-access') {
+      if (view?.id !== id || view.birth !== birth || policies.current(id, birth)?.policy !== 'full-access')
+        reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
+    }
+    const selection = parseChoice(request.selection)
+    const client = await selectedClient(selection, false)
+    try {
+      if (!client.binding?.fingerprint)
+        reject('GOAL_V3_ROUTE_UNVERIFIED', '這條模型路由無法核對；未啟用持續工作。')
+      return {
+        birth,
+        selection: choiceOf(client.binding),
+        fingerprint: client.binding.fingerprint,
+        mode: 'workspace',
+        approval,
+      }
+    } finally {
+      await client.dispose?.().catch(() => {})
+    }
+  }
+  async function goalV3SessionMeta(id) {
+    const reader = await ws.location(id).read(true)
+    if (!reader) return null
+    return withResource(reader, (log) => ({
+      birth: log.records()[0]?.digest,
+      header: log.header(),
+    }))
+  }
+  async function goalV3Read(id) {
+    if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+    const meta = await goalV3SessionMeta(id)
+    if (!meta?.birth)
+      return {
+        supported: false,
+        reason: 'missing',
+        goal: null,
+        activation: 'disarmed',
+        coordinator: { present: false, state: 'no-goal', armed: false },
+      }
+    if (!goalV3Eligible(meta.header))
+      return {
+        supported: false,
+        reason: meta.header.schema === 4 ? 'ineligible' : 'legacy',
+        goal: null,
+        activation: 'disarmed',
+        coordinator: { present: false, state: 'no-goal', armed: false },
+      }
+    const store = await ws.goalV3(id, meta.birth)
+    const state = await store.state()
+    const entry = goalV3Coordinators.get(id)
+    const inspection =
+      entry && entry.birth === meta.birth ? await entry.coordinator.inspect().catch(() => null) : null
+    const goal = state.goal
+    const live = inspection?.activation === 'armed' && goal?.status === 'active'
+    return {
+      supported: true,
+      sessionId: id,
+      birth: meta.birth,
+      goal: goal
+        ? {
+            id: goal.ref.id,
+            revision: goal.ref.revision,
+            objective: goal.objective,
+            status: goal.status,
+            roundsStarted: goal.roundsStarted,
+            roundsClosed: goal.roundsClosed,
+            openRound: goal.openRound,
+            maxGoalRounds: goal.maxGoalRounds,
+            budgetTokens: goal.budgetTokens,
+            usedTokens: goal.usedTokens,
+            ...(goal.blockedReason && {
+              blockedReason: { code: goal.blockedReason.code, message: goal.blockedReason.message },
+            }),
+            ...(goal.completion && {
+              completion: {
+                actor: goal.completion.actor,
+                evidence: [...goal.completion.evidence],
+                revision: goal.completion.revision,
+              },
+            }),
+          }
+        : null,
+      ref: goal
+        ? { sessionId: goal.ref.sessionId, id: goal.ref.id, revision: goal.ref.revision }
+        : null,
+      budget: state.budget,
+      rounds: state.rounds,
+      activation: live ? 'armed' : 'disarmed',
+      coordinator: {
+        present: !!inspection,
+        state:
+          inspection?.state ??
+          (goal ? (goal.status === 'active' ? 'active-disarmed' : goal.status) : 'no-goal'),
+        armed: !!live,
+        hint: inspection?.hint ?? null,
+        phase: inspection?.phase ?? null,
+        round: inspection?.round ?? null,
+        halted: inspection?.halted ?? null,
+      },
+    }
+  }
+  async function goalV3Control(id, payload) {
+    if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+    const raw = payload?.command
+    const expected = validateGoalV3Control(raw)
+    if (payload?.start !== undefined && payload?.start !== null) {
+      if (raw.type !== 'create' && raw.type !== 'resume')
+        reject('INVALID_GOAL_V3_CONTROL', '只有建立或恢復目標可以附帶啟動設定。')
+      if (
+        typeof payload.start !== 'object' ||
+        Array.isArray(payload.start) ||
+        Object.keys(payload.start).some((key) => !['selection', 'mode', 'approval'].includes(key))
+      )
+        reject('INVALID_GOAL_V3_CONTROL', '啟動設定無效。')
+    }
+    const meta = await goalV3SessionMeta(id)
+    if (!meta?.birth) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
+    if (!goalV3Eligible(meta.header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
+    let controlAnchor = null
+    if (payload?.start) controlAnchor = await goalV3ControlAnchorFor(id, meta.header, meta.birth, payload.start)
+    const store = await ws.goalV3(id, meta.birth)
+    let result
+    try {
+      result = await store.command(raw.commandId, (current, find) => {
+        const existing = find(raw.commandId)
+        if (existing) {
+          const wanted = goalV3CommandFromRaw(id, raw, expected)
+          if (existing.actor === 'user' && isDeepStrictEqual(existing, wanted)) return existing
+          reject('GOAL_V3_COMMAND_CONFLICT', '此命令 ID 已用於不同的目標操作。')
+        }
+        const goal = current.goal
+        if (raw.type === 'create') {
+          if (goal && goal.status !== 'complete')
+            reject('GOAL_V3_GOAL_EXISTS', '此會話已有未完成的目標；請先完成或移除目前目標。')
+          if (!goal) {
+            if (expected !== null) reject('GOAL_V3_STALE_GOAL', '目標已不存在，請重新載入。')
+          } else if (!sameGoalV3Ref(expected, goal.ref)) {
+            reject('GOAL_V3_STALE_GOAL', `目標已被更新（目前修訂 ${goal.ref.revision}），已重新載入。`)
+          }
+          return goalV3CommandFromRaw(id, raw, goal ? { ...goal.ref } : null)
+        }
+        if (!goal) reject('GOAL_V3_NOT_FOUND', '此會話沒有目標。')
+        if (!sameGoalV3Ref(expected, goal.ref))
+          reject('GOAL_V3_STALE_GOAL', `目標已被更新（目前修訂 ${goal.ref.revision}），已重新載入。`)
+        return goalV3CommandFromRaw(id, raw, { ...goal.ref })
+      })
+    } catch (cause) {
+      if (cause?.code === 'GOAL_V3_COMMAND_REJECTED') {
+        const messages = {
+          'stale-ref': '目標已被更新，已重新載入。',
+          'round-limit': '目標已達輪數上限；請先提高上限再恢復。',
+          'budget-exhausted': '目標的 token 預算已用完；請先提高或移除預算再恢復。',
+          'goal-complete': '目標已完成。',
+          'unfinished-goal': '此會話已有未完成的目標。',
+          'invalid-transition': '目前狀態不允許這個操作。',
+          'command-conflict': '此命令 ID 已用於不同的目標操作。',
+        }
+        reject('GOAL_V3_COMMAND_REJECTED', messages[cause.reason] ?? cause.publicMessage ?? '目標操作被拒絕。')
+      }
+      throw cause
+    }
+    const wake = async () => {
+      const entry = goalV3Coordinators.get(id)
+      if (entry?.birth === meta.birth) await entry.coordinator.wake().catch(() => {})
+    }
+    let activationFailed = false
+    if (raw.type === 'create' || raw.type === 'resume') {
+      if (controlAnchor && result?.goal?.status === 'active') {
+        const coordinator = await goalV3CoordinatorFor(id, meta.header, meta.birth)
+        if (coordinator) {
+          const armed = await coordinator.armFromControl({
+            sessionId: id,
+            goalId: result.goal.ref.id,
+            revision: result.goal.ref.revision,
+            action: raw.type,
+            commandId: raw.commandId,
+            selection: payload.start.selection,
+            mode: payload.start.mode,
+            approval: payload.start.approval,
+          })
+          if (armed) await coordinator.wake().catch(() => {})
+          else activationFailed = true
+        } else activationFailed = true
+      } else await wake()
+    } else await wake()
+    post(id, { type: 'goal-v3/changed' })
+    const viewAfter = await goalV3Read(id)
+    return { ...viewAfter, ...(activationFailed && { activationFailed: true }) }
   }
   function observe(id, actor, notice) {
     if (notice.type === 'tool/notice') {
@@ -3157,6 +3504,10 @@ async function hostForWorkspace(
         if (kind === 'goal/edit') post(id, { type: 'goal/changed', goal })
         return goal
       }
+      case 'goal-v3/read':
+        return goalV3Read(id)
+      case 'goal-v3/control':
+        return goalV3Control(id, p)
       case 'notes/list':
       case 'notes/read':
       case 'notes/save':

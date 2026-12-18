@@ -1027,6 +1027,19 @@ textarea:focus-visible {
 .neo-goal-confirm button { padding-inline: 9px; }
 .neo-goal-dock .neo-goal-error, .neo-goal-confirm button:last-child { color: var(--ih-danger); }
 .neo-goal-dock .neo-goal-error { padding: 7px 12px; overflow-wrap: anywhere; text-align: start; }
+.neo-goal-dock + .neo-goal-dock { margin-top: 5px; }
+.neo-goal-v3 { display: grid; gap: 2px; padding-bottom: 6px; }
+.neo-goal-v3 .neo-goal-strip { flex-wrap: wrap; gap: 6px; }
+.neo-goal-v3-status { color: var(--ih-text); font-weight: 600; flex: none; }
+.neo-goal-v3-objective { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ih-text); }
+.neo-goal-v3-progress { flex: none; font-size: 11px; white-space: nowrap; }
+.neo-goal-v3-hint, .neo-goal-v3-reason { margin: 0 12px 3px; color: var(--ih-muted); overflow-wrap: anywhere; }
+.neo-goal-v3-actions { display: flex; flex-wrap: wrap; gap: 3px; padding: 0 8px 1px 10px; }
+.neo-goal-v3-actions button { gap: 5px; padding: 4px 8px; color: var(--ih-text); }
+.neo-goal-v3-form { display: grid; gap: 7px; padding: 6px 12px 4px; }
+.neo-goal-v3-form label { display: grid; gap: 4px; }
+.neo-goal-v3-form textarea, .neo-goal-v3-form input { font: inherit; }
+.neo-goal-v3-form .neo-price-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 @container session-composer (max-width: 420px) {
   .neo-goal-dock { margin-inline: 5px; }
   .neo-goal-strip { padding-inline: 4px; gap: 0; }
