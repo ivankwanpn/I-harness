@@ -45,7 +45,7 @@ const checks = [{
   argv: ['node', '--test', 'greeting.test.mjs'],
   timeoutMs: 10000,
 }]
-const workspaceChecks = { checks, roles: ['test_engineer'] }
+ const workspaceChecks = { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: true }
 
 async function rootSnapshot(f, sessionId) {
   const ws = await localWorkspace(f.workspace, { home: f.home })

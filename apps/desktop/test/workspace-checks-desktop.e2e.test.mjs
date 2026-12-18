@@ -169,7 +169,7 @@ const checks = [{
   argv: ['node', 'check-fixture.mjs'],
   timeoutMs: 5000,
 }]
-const workspaceChecks = { checks, roles: ['test_engineer'] }
+  const workspaceChecks = { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: true }
 
 async function runTeam(f, inputId = 'human-check-1') {
   const { sessionId } = await f.host.request('create', { mode: 'workspace' })
@@ -249,6 +249,15 @@ it('shows a fresh native confirmation bound to the exact host command under full
   expect(f.notices.some((notice) => notice.type === 'workspace-check/pending')).toBe(true)
   expect(f.hostErrors).toEqual([])
 }, 30000)
+
+it('refuses unconfined check startup config unless the operator explicitly acknowledges preview risk', async () => {
+  const missing = fixture({ workspaceChecks: { checks, roles: ['test_engineer'] } })
+  await expect(missing).rejects.toThrow(/acknowledgeUnconfinedPreview:true/)
+  const falseAck = fixture({ workspaceChecks: { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: false } })
+  await expect(falseAck).rejects.toThrow(/acknowledgeUnconfinedPreview:true/)
+  const stringAck = fixture({ workspaceChecks: { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: 'yes' } })
+  await expect(stringAck).rejects.toThrow(/acknowledgeUnconfinedPreview:true/)
+})
 
 it('asks a second fresh confirmation for a second invocation; denying it spawns nothing; wrong/replayed main response cancels pending and never approves', async () => {
   const accepted = await fixture({ workspaceChecks, secondCall: true, decision: (_request, index) => index === 1 })

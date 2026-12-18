@@ -98,10 +98,12 @@ Desktop 預設關閉。只有操作者在啟動時以受信任設定提供完整
       "timeoutMs": 60000
     }
   ],
-  "roles": ["test_engineer"]
+  "roles": ["test_engineer"],
+  "acknowledgeUnconfinedPreview": true
 }
 ```
 
+- **GA risk gate：** 設定必須帶 `acknowledgeUnconfinedPreview: true`；缺少、false／其他非 true 值會拒絕啟動 host，唔會有 tool／process。這個 acknowledgement 只代表 operator 已知悉 checks 以 host 用戶權限無 OS confinement 執行，並不降低每 call fresh consent，也不會令它成為預設 GA 功能。Desktop 只准 operator startup config 開此 preview；模型／renderer／普通 UI 不可設定。
 - 啟動方式（二選一）：`ih-neo-desktop --workspace-checks C:\absolute\checks.json`（dev 經 `pnpm neo:desktop -- --workspace-checks ...`），或設定 `IH_NEO_DESKTOP_WORKSPACE_CHECKS_FILE` 為絕對檔案路徑。主程序只在啟動時讀取一次，經 worker init 傳給 `createDesktopHost(config)`；檔案路徑必須絕對、JSON 必須是只含 `checks`／`roles`／`node`／`limits` 的物件。直接內嵌 host 可傳 `createDesktopHost({ workspaceChecks: { checks, roles, node?, limits? } })`。省略時完全停用，frames／工具不變。
 - Host 以 `@ih-neo/workspace-checks` 的 `validateCheckCatalog` 驗證並凍結 catalog，釘在目前 ordinary workspace；只有 `roles` 明列且 effective capabilities 含 `testExecute` 的 child 收到 `run_workspace_check`。`testExecute` 只在該顯式設定存在且非空時加入 Desktop 的 teammate capability 清單；renderer/child 沒有任何 RPC 可修改檢查目錄或角色。
 - **逐次真人確認：** 每次實際 tool invocation 先經 actor host 的 Desktop `approveTool` 作角色／工具政策授權（不是真人確認），然後 `runner.approve` 在 host 建立 pending，post 一個只帶 `requestId/sessionId/birth` 的 notice 給主程序。主程序用自己的 hidden RPC `workspace-check/pending` 取回 host 端精確 details（effective `timeoutMs` 已包含在 `approvalRequestFor` 與 `approve` 的同一 request/digest），驗證 `checkId/title/description/argv/cwd/timeoutMs/unconfined/warning`；notice、renderer、model 或 child 提供的命令文字永不顯示為核准內容。

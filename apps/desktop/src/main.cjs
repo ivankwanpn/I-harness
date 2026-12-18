@@ -112,8 +112,12 @@ function operatorWorkspaceChecksConfig() {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
     throw Error('Workspace checks config must be a JSON object.')
   for (const key of Object.keys(parsed))
-    if (!['checks', 'roles', 'node', 'limits'].includes(key))
+    if (!['checks', 'roles', 'node', 'limits', 'acknowledgeUnconfinedPreview'].includes(key))
       throw Error(`Unknown workspace checks config field: ${key}`)
+  if (parsed.acknowledgeUnconfinedPreview !== true)
+    throw Error(
+      'Workspace checks require acknowledgeUnconfinedPreview:true because configured checks execute unconfined code as the host user.',
+    )
   operatorWorkspaceChecksValue = parsed
   operatorWorkspaceChecksLoaded = true
   return operatorWorkspaceChecksValue

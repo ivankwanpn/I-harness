@@ -307,15 +307,21 @@ async function hostForWorkspace(
   const ptcModeRoot = path.join(ws.root, '.ptc-mode')
   const teammateServiceRoot = path.join(ws.root, '.teammates-service')
   // Explicit operator startup config only: renderer/model/child IPC can never add checks.
-  // This pilot is unconfined; absent config keeps read/search/edit and exposes no test tool.
+  // This preview is unconfined; absent config keeps read/search/edit and exposes no test tool.
+  // The operator must explicitly acknowledge that a configured check runs as the host user
+  // without OS confinement. There is no model/renderer/UI switch for this acknowledgement.
   let workspaceCheckRuntime
   if (config.workspaceChecks !== undefined) {
     const declared = config.workspaceChecks
     if (declared === null || typeof declared !== 'object' || Array.isArray(declared))
       throw new TypeError('workspaceChecks startup config must be an object.')
     for (const key of Object.keys(declared))
-      if (!['checks', 'roles', 'node', 'limits'].includes(key))
+      if (!['checks', 'roles', 'node', 'limits', 'acknowledgeUnconfinedPreview'].includes(key))
         throw new TypeError(`workspaceChecks startup config contains unsupported field "${key}".`)
+    if (declared.acknowledgeUnconfinedPreview !== true)
+      throw new TypeError(
+        'workspaceChecks requires acknowledgeUnconfinedPreview:true because configured checks execute unconfined code as the host user.',
+      )
     if (
       !Array.isArray(declared.roles) ||
       declared.roles.some((role) => typeof role !== 'string' || !role)

@@ -2888,7 +2888,7 @@ export async function run(options) {
       try {
         const checkConfig =
           item.flow === 'team'
-            ? { checks: baseline.workspaceChecks, roles: ['test_engineer'] }
+      ? { checks: baseline.workspaceChecks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: true }
             : item.flow === 'check'
               ? { checks: [baseline.workspaceCheck], roles: ['test_engineer', 'diagnostician'] }
               : null

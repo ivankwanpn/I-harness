@@ -117,7 +117,12 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 - Team6 root 自發 todo2次；Team7 root todo0。Board 自發仍然0；root board denials已修，Team6 reviewer 成功用過 board read。
 - 成本只上述 reference scenario estimates，非 invoice。Calibrated bounds 同 Team1–4 不同，唔可以合併為同一成功率，亦只覆蓋同一個 two-module+review+checks fixture；未證明所有 Team 任務。
 
-## 7. Review／驗收指引
+## 7. GA2 security/threat gate 決定
+
+- 真 OS confinement 未實作：workspace checks 明確永久列為 **operator-only preview**，不算 GA sandbox。新 startup config 必須 `acknowledgeUnconfinedPreview:true`，缺少／false／非 true 拒絕；保留每次 fresh native consent、fixed argv、bounded receipts。詳見 [unconfined preview threat gate](unconfined-workspace-checks-preview-threat-gate.md)。
+- PTC Desktop production 繼續 **read-only**；host-programmatic nested writes 只 operator-only advanced API，冇 production Desktop UI／outer blanket；QuickJS engine isolation 不是 OS sandbox。此為書面 risk gate，不假稱已完成 OS 隔離。
+
+## 8. Review／驗收指引
 
 1. Read commits `c9ca45f59` → `05db4be68`（真實模型、root lifecycle、packaging fixes、child cap）；以及本報告 commit。
 2. 睇 [live-deepseek.md](live-deepseek.md) 的 opt-in 安全要求、實際結果／負面採用。Live harness 只在 env `DEEPSEEK_RESPONSES_API_KEY` 存在時 call API；不要承諾 deterministic rate。
