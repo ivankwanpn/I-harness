@@ -164,16 +164,42 @@ it('real RPC E2E: default off omits run_code, human enable offers it, root runs 
   const home = path.join(root, 'state')
   await mkdir(workspace)
   await writeFile(path.join(workspace, 'task.txt'), 'hello\n')
+  await mkdir(path.join(workspace, 'notes'))
+  await mkdir(path.join(workspace, 'assets'))
+  await writeFile(path.join(workspace, 'notes', 'a.txt'), 'alpha needle one\nalpha line two\n')
+  await writeFile(path.join(workspace, 'notes', 'b.txt'), 'needle in b\nalpha tail\n')
+  await writeFile(path.join(workspace, 'notes', 'big.txt'), 'A'.repeat(5000))
+  await writeFile(path.join(workspace, 'assets', 'pixel.bin'), Buffer.from([0, 1, 2, 255]))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
 
   const script = [
-    "const details = await tools.get_tool_details({ name: 'read_session_goal' })",
-    'const names = []',
-    'for (let i = 0; i < 2; i++) {',
-    "  const pair = await Promise.all([tools.get_tool_details({ name: 'read_session_goal' }), tools.get_tool_details({ name: 'read_session_goal' })])",
-    '  names.push(pair[0].name, pair[1].availability)',
+    'const surface = Object.keys(tools).sort()',
+    'const results = await Promise.all([',
+    "  tools.read_file({ path: 'notes/a.txt' }),",
+    "  tools.search_text({ pattern: 'needle' }),",
+    "  tools.find_files({ query: 'notes/' }),",
+    "  tools.get_tool_details({ name: 'read_session_goal' }),",
+    '])',
+    'const [a, hits, files, details] = results',
+    "const large = await tools.read_file({ path: 'notes/big.txt', maxBytes: 4096 })",
+    'let imageError',
+    'try {',
+    "  await tools.read_file({ path: 'assets/pixel.bin' })",
+    '} catch (error) {',
+    '  imageError = error.message',
     '}',
-    "return { effect: details.effect, availability: details.availability, names, count: names.length, done: details.name === 'read_session_goal' }",
+    'const hitLines = hits.matches.map((hit) => hit.path + ":" + hit.line).sort()',
+    'const paths = files.items.map((item) => item.path).sort()',
+    'return {',
+    '  surface,',
+    '  a: a.content,',
+    '  hits: hitLines,',
+    '  files: paths,',
+    '  details: details.name,',
+    '  large: { bytes: large.content.length, total: large.totalBytes, more: typeof large.nextOffset === "number" },',
+    '  imageError,',
+    '  editExposed: typeof tools.edit_workspace_file !== "undefined" || typeof tools.create_workspace_file !== "undefined",',
+    '}',
   ].join('\n')
   const modelCalls = []
   let capturedRunCodeResult
@@ -268,26 +294,54 @@ it('real RPC E2E: default off omits run_code, human enable offers it, root runs 
     partial: false,
     scriptDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
     value: {
-      effect: 'read',
-      availability: 'deferred',
-      names: ['read_session_goal', 'deferred', 'read_session_goal', 'deferred'],
-      count: 4,
-      done: true,
+      surface: ['find_files', 'get_tool_details', 'read_file', 'search_text'],
+      a: 'alpha needle one\nalpha line two\n',
+      hits: ['notes/a.txt:1', 'notes/b.txt:1'],
+      files: ['notes/a.txt', 'notes/b.txt', 'notes/big.txt'],
+      details: 'read_session_goal',
+      large: { bytes: 4096, total: 5000, more: true },
+      editExposed: false,
     },
   })
-  expect(outer.calls).toHaveLength(5)
+  expect(outer.value.imageError).toMatch(/^(NOT_A_TEXT_FILE|INVALID_TEXT_RANGE):/)
+  expect(outer.calls).toHaveLength(6)
   expect(outer.calls.map((call) => call.tool)).toEqual([
+    'read_file',
+    'search_text',
+    'find_files',
     'get_tool_details',
-    'get_tool_details',
-    'get_tool_details',
-    'get_tool_details',
-    'get_tool_details',
+    'read_file',
+    'read_file',
   ])
-  for (const call of outer.calls) {
+  for (const call of outer.calls.slice(0, 5)) {
     expect(call).toMatchObject({ effect: 'read', concurrencySafe: true, status: 'settled', dispatched: true })
     expect(call.outcome.kind).toBe('success')
-    expect(call.outcome.value.name).toBe('read_session_goal')
   }
+  expect(outer.calls[0].outcome.value).toMatchObject({
+    path: 'notes/a.txt',
+    content: 'alpha needle one\nalpha line two\n',
+  })
+  expect(outer.calls[1].outcome.value.matches.map((hit) => hit.path + ':' + hit.line).sort()).toEqual([
+    'notes/a.txt:1',
+    'notes/b.txt:1',
+  ])
+  expect(outer.calls[2].outcome.value.items.map((item) => item.path).sort()).toEqual([
+    'notes/a.txt',
+    'notes/b.txt',
+    'notes/big.txt',
+  ])
+  expect(outer.calls[3].outcome.value.name).toBe('read_session_goal')
+  expect(outer.calls[4].outcome.value).toMatchObject({ path: 'notes/big.txt', offset: 0, totalBytes: 5000, nextOffset: 4096 })
+  expect(outer.calls[5]).toMatchObject({
+    tool: 'read_file',
+    args: { path: 'assets/pixel.bin' },
+    status: 'settled',
+    dispatched: true,
+    outcome: { kind: 'error', error: { code: 'tool-error' } },
+  })
+  expect(outer.calls[5].outcome.error.message).toMatch(/^(NOT_A_TEXT_FILE|INVALID_TEXT_RANGE):/)
+  // No write/edit tool appears anywhere in the guest SDK, calls or allowed list.
+  expect(JSON.stringify(outer.calls.map((call) => call.tool))).not.toMatch(/edit|write|create_workspace|apply_patch/)
   // Model/guest could not change durable mode; only the human RPC did.
   expect(await host.request('ptc/mode/read', { sessionId })).toMatchObject({ enabled: true })
   const noticesAfterPtc = notices.filter((notice) => notice.type === 'ptc/mode/changed')
@@ -308,7 +362,7 @@ it('real RPC E2E: default off omits run_code, human enable offers it, root runs 
   expect(firstRequests('after reopen while enabled')[0].offered).toContain('run_code')
   const reopenedOuter = JSON.parse(capturedRunCodeResult.content)
   expect(reopenedOuter.status).toBe('completed')
-  expect(reopenedOuter.calls).toHaveLength(5)
+  expect(reopenedOuter.calls).toHaveLength(6)
   // Disable after reopen: omitted again.
   await host.request('ptc/mode', { sessionId, enabled: false })
   expect((await runTurn('PTC_E2E_PROGRAM after reopened disable', 'ptc-off-3')).type).toBe('turn/end')

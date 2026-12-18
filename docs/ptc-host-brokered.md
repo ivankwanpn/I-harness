@@ -57,8 +57,17 @@ guest program can change it. A new session/birth always starts off.
 The Desktop host wires this as a human-only Tools-menu switch:
 
 - Production config (`DESKTOP_PTC_OPTION`) explicitly exports only
-  `get_tool_details` (plus the low default limits); no writes, execute, MCP,
-  CUA or dynamically classified tools are exposed.
+  `get_tool_details`, `read_file`, `find_files` and `search_text`. The three
+  workspace tools carry `concurrencySafe: true` at their trusted
+  `@ih-neo/workspace-tools` registration after audit (read_file: per-call
+  read-only handle closed in finally, no shared cache, abort-checked;
+  find_files/search_text: fresh per-call scan/index or isolated search worker,
+  no shared result/cursor state). The local-session proposal wrapper explicitly
+  overrides its cached find_files/search_text readers to non-overlapping; PTC
+  remains limited to ordinary nonproposal workspace sessions. No write/edit,
+  execute, MCP, CUA, deferred or dynamically classified tool is exposed.
+  Desktop limits are low but practical for `read_file`'s default 16 KiB page
+  and JSON search results (8 calls, 32 KiB frame/output, 20,000-char strings).
 - `ptc/mode/read` returns `{ enabled, eligible, busy, reasonCode? }` passively
   for ordinary schema-4 nonpreset/nonproposal workspace sessions; legacy,
   preset, proposal, read-only/non-workspace and unknown sessions are
@@ -78,11 +87,14 @@ The Desktop host wires this as a human-only Tools-menu switch:
   unsupported, busy, loading and failed-read states.
 
 Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
-server request frames, and real QuickJS: default-off request omits `run_code`;
-human enable makes the next request offer `run_code` only; the model calls
-`run_code` with loops/conditionals and `Promise.all` of `get_tool_details`
-against a genuinely deferred authorized tool; disable omits it on the next
-request; and the durable opt-in persists across a normal host reopen.
+server request frames, and real QuickJS on a fixture workspace: default-off
+request omits `run_code`; human enable makes the next request offer `run_code`;
+the model calls `run_code` with `Promise.all` of `read_file`, `search_text`,
+`find_files` and `get_tool_details`, then a paged large `read_file` and a
+structured binary/image read error. It verifies actual outputs and six nested
+receipts, that the guest SDK exposes only those four read tools (no
+create/edit tool), that disable omits `run_code` on the next request, and that
+the durable opt-in persists across a normal host reopen.
 
 ## Runtime and per-call policy
 

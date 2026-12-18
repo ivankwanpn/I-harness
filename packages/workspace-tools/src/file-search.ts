@@ -245,24 +245,31 @@ export async function searchFileIndex(
   }
 }
 
+/** Trusted public definition for the pure read-only workspace find_files tool. */
+export const findFilesDefinition = Object.freeze({
+  name: 'find_files',
+  description:
+    'Find relative paths in the same source as read_file. A user @path or @"path with spaces" names a file. Use read_file for its content and actual version. Empty query or trailing / browses a directory. Continue with cursor=nextCursor and the same query.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      query: { type: 'string' },
+      cursor: { type: 'string' },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+    },
+    additionalProperties: false,
+  },
+} as const)
+
 export function findFilesTool(load: (signal: AbortSignal) => Promise<FileIndex>): SessionTool {
   return {
     requiresLiveAdmission: false,
     effect: 'read',
-    definition: {
-      name: 'find_files',
-      description:
-        'Find relative paths in the same source as read_file. A user @path or @"path with spaces" names a file. Use read_file for its content and actual version. Empty query or trailing / browses a directory. Continue with cursor=nextCursor and the same query.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          query: { type: 'string' },
-          cursor: { type: 'string' },
-          limit: { type: 'integer', minimum: 1, maximum: 100 },
-        },
-        additionalProperties: false,
-      },
-    },
+    // Audited: the workspace-tools factory itself holds no mutable scan state;
+    // each execute awaits one fresh load/index/page. The local-session proposal
+    // wrapper overrides this to false because it keeps a proposal cursor cache.
+    concurrencySafe: true,
+    definition: findFilesDefinition,
     async execute(args, { signal }) {
       try {
         return { content: JSON.stringify(await searchFileIndex(await load(signal), args, signal)) }

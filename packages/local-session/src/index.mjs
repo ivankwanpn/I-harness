@@ -166,6 +166,9 @@ import {
   indexFileNames,
   findFilesTool,
   searchTextTool,
+  workspaceReadFileDefinition,
+  findFilesDefinition,
+  searchTextDefinition,
 } from '@ih-neo/workspace-tools'
 export { searchFileIndex } from '@ih-neo/workspace-tools'
 import { nodeTestTool } from '@ih-neo/proposal-verifier'
@@ -339,7 +342,12 @@ export async function localWorkspace(directory, options = {}) {
   const ptcGateOption = options.ptcGate
   if (ptcGateOption !== undefined && typeof ptcGateOption !== 'function')
     throw localFailure('INVALID_PTC_CONFIG', 'ptcGate must be a function.')
-  if (ptcConfig) validatePtcToolDeclarations(ptcConfig, toolPackages)
+  if (ptcConfig)
+    validatePtcToolDeclarations(ptcConfig, toolPackages, [
+      { definition: workspaceReadFileDefinition, effect: 'read', concurrencySafe: true },
+      { definition: findFilesDefinition, effect: 'read', concurrencySafe: true },
+      { definition: searchTextDefinition, effect: 'read', concurrencySafe: true },
+    ])
   const ptcRuntimeFactory = ptcConfig ? await loadPtcQuickJsRuntime() : undefined
   // Select once from the host/model adapter capability injected when this workspace is opened.
   toolDiscoveryNames(toolDiscoveryProfile)
@@ -1100,7 +1108,7 @@ export async function localWorkspace(directory, options = {}) {
           id: 'search',
           mount() {
             let proposalIndex
-            const readers = [
+            let readers = [
               findFilesTool(async (signal) => {
                 const index = await files(proposal, signal, proposalIndex)
                 if (proposal) proposalIndex = index
@@ -1108,6 +1116,10 @@ export async function localWorkspace(directory, options = {}) {
               }),
               searchTextTool((args, signal) => search({ binding }, args, signal)),
             ]
+            // Proposal find_files shares a revision cursor cache across calls;
+            // keep proposal readers exclusive while ordinary workspace reads
+            // keep the trusted concurrencySafe attestation from workspace-tools.
+            if (proposal) readers = readers.map((tool) => ({ ...tool, concurrencySafe: false }))
             planPorts.push(...readers)
             return [...readers, ...related.tools({ sessionId, jobs: backgroundJobs, proposal })]
           },

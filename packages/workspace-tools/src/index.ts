@@ -6,8 +6,8 @@ import { runWithToolRetry } from '@ih-neo/tool-retry'
 import { workingFileNames } from './file-search.ts'
 import { changeWorkspaceFile, identity, nativeCode, version } from './workspace-file.ts'
 import type { ContentSink } from './content-search.ts'
-export { searchContent, searchTextTool } from './content-search.ts'
-export { workingFileNames, indexFileNames, searchFileIndex, findFilesTool } from './file-search.ts'
+export { searchContent, searchTextTool, searchTextDefinition } from './content-search.ts'
+export { workingFileNames, indexFileNames, searchFileIndex, findFilesTool, findFilesDefinition } from './file-search.ts'
 export { indexSourceText } from './source-text.ts'
 export type { SourceRange, SourceTextIndex } from './source-text.ts'
 
@@ -287,6 +287,27 @@ export async function workspaceSearchSource(
   }
 }
 
+/** Trusted public definition for the pure read-only workspace read_file tool. */
+export const workspaceReadFileDefinition = Object.freeze({
+  name: 'read_file',
+  description: 'Read a workspace UTF-8 file. Start with path only. Leave version unset (null on strict calls). For another page use nextOffset and the returned version.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      path: { type: 'string' },
+      offset: { type: 'integer', minimum: 0 },
+      maxBytes: { type: 'integer', minimum: 4, maximum: MAX_PAGE },
+      version: { type: 'string' },
+      inline: {
+        type: 'boolean',
+        description: 'Send this page verbatim when the task needs all its text.',
+      },
+    },
+    required: ['path'],
+    additionalProperties: false,
+  },
+} as const)
+
 export async function workspaceReadTool(
   workspace: string,
   original?: Pick<BigIntStats, 'dev' | 'ino'>,
@@ -295,25 +316,10 @@ export async function workspaceReadTool(
   return {
     requiresLiveAdmission: false,
     effect: 'read',
-    definition: {
-      name: 'read_file',
-      description: 'Read a workspace UTF-8 file. Start with path only. Leave version unset (null on strict calls). For another page use nextOffset and the returned version.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          path: { type: 'string' },
-          offset: { type: 'integer', minimum: 0 },
-          maxBytes: { type: 'integer', minimum: 4, maximum: MAX_PAGE },
-          version: { type: 'string' },
-          inline: {
-            type: 'boolean',
-            description: 'Send this page verbatim when the task needs all its text.',
-          },
-        },
-        required: ['path'],
-        additionalProperties: false,
-      },
-    },
+    // Audited: immutable workspace/identity closure, fresh read-only handle per
+    // call closed in finally, no shared mutable cache, abort signal respected.
+    concurrencySafe: true,
+    definition: workspaceReadFileDefinition,
     async execute(args, { signal }) {
       signal.throwIfAborted()
       try {

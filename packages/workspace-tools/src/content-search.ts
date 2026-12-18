@@ -377,28 +377,35 @@ export async function searchContent(
     nextCursor: next ? [digest, next.file, next.line, next.version].join('.') : null,
   }
 }
+/** Trusted public definition for the pure read-only workspace search_text tool. */
+export const searchTextDefinition = Object.freeze({
+  name: 'search_text',
+  description:
+    'Search UTF-8 lines (literal or RE2 regex). glob accepts *, ** and ?. One hit per line. offset is the first matched byte. lineOffset is the first byte of its line. For read_file pass path, version, chosen offset and proposal revision. Line/column start at 1. Continue with nextCursor. Check skipped counts.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      pattern: { type: 'string' },
+      regex: { type: 'boolean' },
+      caseSensitive: { type: 'boolean' },
+      glob: { type: 'string' },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+      cursor: { type: 'string' },
+    },
+    required: ['pattern'],
+    additionalProperties: false,
+  },
+} as const)
+
 export function searchTextTool(run: (args: Args, signal: AbortSignal) => Promise<unknown>): SessionTool {
   return {
     requiresLiveAdmission: false,
     effect: 'read',
-    definition: {
-      name: 'search_text',
-      description:
-        'Search UTF-8 lines (literal or RE2 regex). glob accepts *, ** and ?. One hit per line. offset is the first matched byte. lineOffset is the first byte of its line. For read_file pass path, version, chosen offset and proposal revision. Line/column start at 1. Continue with nextCursor. Check skipped counts.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          pattern: { type: 'string' },
-          regex: { type: 'boolean' },
-          caseSensitive: { type: 'boolean' },
-          glob: { type: 'string' },
-          limit: { type: 'integer', minimum: 1, maximum: 100 },
-          cursor: { type: 'string' },
-        },
-        required: ['pattern'],
-        additionalProperties: false,
-      },
-    },
+    // Audited: each call runs its supplied runner with fresh temporary state
+    // (local-session spawns an isolated search worker and cancels it on abort);
+    // the factory retains no per-call results or cursors.
+    concurrencySafe: true,
+    definition: searchTextDefinition,
     async execute(args, { signal }) {
       try {
         return { content: JSON.stringify(await run(args, signal)) }

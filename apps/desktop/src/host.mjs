@@ -86,14 +86,25 @@ import {
 const reject = (code, message) => {
   throw localFailure(code, message)
 }
-// Production PTC slice: only the already-authorized, side-effect-free
-// get_tool_details meta-tool is exposed to the QuickJS guest. Enabling the
-// durable per-session mode never mounts run_code without this explicit host
-// configuration; writes/execute/MCP/CUA and unproven tools are omitted.
+// Production PTC slice: only audited, explicitly concurrencySafe read-only
+// workspace tools plus the side-effect-free get_tool_details meta-tool are
+// exposed to the QuickJS guest. Enabling the durable per-session mode never
+// mounts run_code without this explicit host configuration; writes/execute/
+// MCP/CUA and unproven tools are omitted.
 const DESKTOP_PTC_OPTION = Object.freeze({
-  tools: Object.freeze(['get_tool_details']),
+  tools: Object.freeze(['get_tool_details', 'read_file', 'find_files', 'search_text']),
   maxTimeoutMs: 1500,
   maxConcurrentCalls: 2,
+  // Low but practical for read_file's default 16 KiB page and JSON search
+  // results; oversized pages/output still fail closed instead of truncating.
+  limits: Object.freeze({
+    maxCalls: 8,
+    maxFrameBytes: 32768,
+    maxOutputBytes: 32768,
+    maxStructuredDepth: 12,
+    maxStructuredKeys: 512,
+    maxStructuredStringLength: 20000,
+  }),
 })
 const ptcEligible = (header) =>
   header?.schema === 4 &&

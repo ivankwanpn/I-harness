@@ -247,13 +247,17 @@ function descriptorForTool(tool) {
  * Domain tools are intentionally limited to explicit read + concurrencySafe===true
  * declarations from `toolPackages`; `get_tool_details` is the one host built-in.
  */
-export function validatePtcToolDeclarations(config, toolPackages) {
+export function validatePtcToolDeclarations(config, toolPackages, trustedBuiltins = []) {
   const declared = new Map()
   for (const pkg of toolPackages ?? []) {
     for (const tool of pkg?.tools ?? []) {
       const name = tool?.definition?.name
       if (typeof name === 'string' && !declared.has(name)) declared.set(name, tool)
     }
+  }
+  for (const tool of trustedBuiltins ?? []) {
+    const name = tool?.definition?.name
+    if (typeof name === 'string' && !declared.has(name)) declared.set(name, tool)
   }
   for (const name of config.tools) {
     if (name === 'get_tool_details') continue
@@ -441,8 +445,13 @@ export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred
             { signal },
           )
           if (output?.errorCode) {
+            const detail = typeof output.content === 'string' && output.content ? output.content : ''
             const error = new Error(
-              typeof output.content === 'string' && output.content ? output.content : output.errorCode,
+              output.errorCode === 'TOOL_APPROVAL_DENIED'
+                ? detail || output.errorCode
+                : detail
+                  ? `${output.errorCode}: ${detail}`
+                  : output.errorCode,
             )
             error.code = output.errorCode
             if (output.errorCode === 'TOOL_APPROVAL_DENIED') error.ptcPolicyDenied = true

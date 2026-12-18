@@ -61,3 +61,7 @@ source.range({ line: 1, column: 3, endLine: 1, endColumn: 5 }, 4)
 - `range` 的結束座標為半開區間的右端點，可跨行或等於起點。`offset`、`lineOffset` 與 `previewOffset` 分別是區間起點、起始行行首及預覽起點在原文中的絕對位元組偏移，從 0 起算。`matchBytes` 是整段區間的位元組數。
 - `previewBytes` 預設為 384，可指定 0 至 8192 的整數。`preview` 是原文中連續的 UTF-8 內容，優先保留完整的起始行。預覽涵蓋起點，並在預算足夠時納入從起點開始的第一個完整 Unicode scalar。起點位於換行符號時，預覽可包含該符號。若 scalar 超出預算，起點可恰好落在預覽尾端。預覽大小與 `matchBytes` 各自獨立。
 - 非字串來源或非物件的區間參數會丟出 `TypeError`。未配對的 surrogate、非整數或越界數值、切開 scalar 或 CRLF 的座標，以及反向區間會丟出 `RangeError`。驗證依序檢查起點、終點、區間順序及預覽預算。
+
+## PTC 唯讀可信標記
+
+經實作審核，只有 `read_file`、`find_files`、`search_text` 三個唯讀工具在 trusted registration 明確標記 `concurrencySafe: true`（並公開其 frozen `*Definition` 供 local-session 預先驗證）。`create_workspace_file`/`edit_workspace_file` 維持 write、confirmEachCall 且不標記；local-session 的 proposal 分支會把帶共享 cursor cache 的 readers 覆寫為非並行。PTC allowlist 只接受實際掛載且具備 read + concurrencySafe:true 中繼資料的工具。

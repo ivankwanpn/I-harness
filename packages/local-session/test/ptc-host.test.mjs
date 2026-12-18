@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { localWorkspace, ptcMode, readRecordedPtcRun, withResource } from '@ih-neo/local-session'
@@ -724,4 +724,111 @@ it('keeps durable per-session PTC mode default-off, passive on read and persiste
   await expect(first.set('yes')).rejects.toMatchObject({ code: 'PTC_MODE_INVALID' })
   await expect(ptcMode(ws.storage, modeRoot, 'other-session', birth).read()).rejects.toMatchObject({ code: 'PTC_MODE_INVALID' })
   await expect(ptcMode(ws.storage, modeRoot, 'session-mode', 'c'.repeat(64)).read()).resolves.toMatchObject({ enabled: false })
+})
+
+it('exposes audited built-in workspace read tools with truthful JSON and structured errors', async () => {
+  const { folder, home } = await setup('workspace-read')
+  await writeFile(path.join(folder, 'a.txt'), 'alpha\nneedle here\n')
+  await writeFile(path.join(folder, 'b.txt'), 'beta\n')
+  await writeFile(path.join(folder, 'bin'), Buffer.from([0, 1, 2]))
+  const ws = await localWorkspace(folder, {
+    home,
+    ptc: {
+      tools: ['read_file', 'find_files', 'search_text'],
+      maxConcurrentCalls: 2,
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const code = [
+    'const results = await Promise.all([',
+    "  tools.read_file({ path: 'a.txt' }),",
+    "  tools.read_file({ path: 'b.txt' }),",
+    "  tools.find_files({ query: 'a' }),",
+    "  tools.search_text({ pattern: 'needle' }),",
+    '])',
+    'let binaryError',
+    'try { await tools.read_file({ path: "bin" }) } catch (error) { binaryError = { code: error.code, message: error.message } }',
+    'return {',
+    '  a: results[0].content,',
+    '  b: results[1].content,',
+    '  files: results[2].items.map((item) => item.path),',
+    '  hits: results[3].matches.map((hit) => hit.path + ":" + hit.line),',
+    '  binaryError,',
+    '  surface: Object.keys(tools).sort(),',
+    '  editExposed: typeof tools.edit_workspace_file !== "undefined" || typeof tools.create_workspace_file !== "undefined",',
+    '}',
+  ].join('\n')
+  const requests = []
+  const model = singleCallModel(requests, { code })
+  await withActive(ws, 'workspace-read-turn', model, {}, async (run) => {
+    await run.submit('workspace-read-input', 'Read and search the workspace.', model, true)
+    expect((await run.session.settled('workspace-read-input')).status).toBe('completed')
+    const resultFact = toolFacts(run).find((fact) => fact.type === 'tool/result')
+    expect(resultFact.errorCode).toBeUndefined()
+    const record = readRecordedPtcRun(resultFact.content)
+    expect(record.status).toBe('completed')
+    expect(record.value).toMatchObject({
+      surface: ['find_files', 'read_file', 'search_text'],
+      a: 'alpha\nneedle here\n',
+      b: 'beta\n',
+      files: ['a.txt'],
+      hits: ['a.txt:2'],
+      editExposed: false,
+      binaryError: { code: 'tool-error' },
+    })
+    expect(record.value.binaryError.message).toContain('NOT_A_TEXT_FILE')
+    expect(record.calls.map((entry) => [entry.tool, entry.effect, entry.concurrencySafe, entry.status, entry.outcome.kind])).toEqual([
+      ['read_file', 'read', true, 'settled', 'success'],
+      ['read_file', 'read', true, 'settled', 'success'],
+      ['find_files', 'read', true, 'settled', 'success'],
+      ['search_text', 'read', true, 'settled', 'success'],
+      ['read_file', 'read', true, 'settled', 'error'],
+    ])
+    expect(record.calls[4].outcome.error.message).toContain('NOT_A_TEXT_FILE')
+  })
+  expect(requests[0].tools.find((tool) => tool.name === 'run_code').description).toContain('read_file, find_files, search_text')
+})
+
+it('serializes safe nested calls when maxConcurrentCalls is 1 versus default overlap', async () => {
+  const { folder, home } = await setup('serial')
+  const gates = new Map()
+  const fixture = fixturePackage({ gates })
+  const ws = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: {
+      tools: ['fixture_read'],
+      maxConcurrentCalls: 1,
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const code = "const values = await Promise.all([tools.fixture_read({ id: 'slow-a' }), tools.fixture_read({ id: 'slow-b' })]); return values"
+  const requests = []
+  const model = singleCallModel(requests, { code })
+  await withActive(ws, 'serial-turn', model, {}, async (run) => {
+    await run.submit('serial-input', 'Run two safe reads under bound one.', model, true)
+    await gateFor(gates, 'slow-a').started.promise
+    let secondStarted = false
+    void gateFor(gates, 'slow-b').started.promise.then(() => {
+      secondStarted = true
+    })
+    await tick()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(secondStarted).toBe(false)
+    expect(fixture.readCalls.map((args) => args.id)).toEqual(['slow-a'])
+    gateFor(gates, 'slow-a').release.resolve()
+    await Promise.race([
+      gateFor(gates, 'slow-b').started.promise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('second safe call did not start after first finished')), 5000)),
+    ])
+    gateFor(gates, 'slow-b').release.resolve()
+    expect((await run.session.settled('serial-input')).status).toBe('completed')
+    const record = readRecordedPtcRun(toolFacts(run).find((fact) => fact.type === 'tool/result').content)
+    expect(record).toMatchObject({ status: 'completed', value: ['result:slow-a', 'result:slow-b'] })
+    expect(record.calls).toHaveLength(2)
+  })
 })
