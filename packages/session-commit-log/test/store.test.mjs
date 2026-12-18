@@ -11,6 +11,7 @@ const oracle = JSON.parse(readFileSync(new URL('./fixtures/v15-oracle.json', imp
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const generation = (root, id) => join(root, id, `session.v${api.COMMIT_LOG_GENERATION}.jsonl`)
 const seconds = (iso) => () => new Date(iso)
+const windowsIt = process.platform === 'win32' ? it : it.skip
 
 async function scratch() {
   const dir = await mkdtemp(join(tmpdir(), 'neo-commit-log-'))
@@ -506,7 +507,7 @@ describe('commit log store', () => {
     const sessionId = 'failure'
     const failingIo = {
       ...api.nodeIo,
-      async link() { throw Object.assign(new Error('link refused'), { code: 'EIO' }) },
+      async durablePublish() { throw Object.assign(new Error('link refused'), { code: 'EIO' }) },
     }
     await expect(api.createCommitLog({ root, sessionId, io: failingIo }, { header: { kind: 'neo-test' } })).rejects.toThrow('link refused')
     const sessionDir = join(root, sessionId)
@@ -554,6 +555,168 @@ describe('commit log store', () => {
     const rollbackLines = (await readFile(generation(rollbackRoot, 'rollback'), 'utf8')).trimEnd().split('\n')
     expect(rollbackLines).toHaveLength(2)
     expect(JSON.parse(rollbackLines[1]).seq).toBe(2)
+  })
+
+  it('publishes only generations through durablePublish and spans append commits with handle sync only', async () => {
+    const root = await scratch()
+    const sessionId = 'durable-routing'
+    const calls = []
+    const io = {
+      ...api.nodeIo,
+      async durablePublish(existing, next, options) {
+        calls.push({ existing, next, options })
+        return api.nodeIo.durablePublish(existing, next, options)
+      },
+    }
+    const writer = await api.createCommitLog({ root, sessionId, io }, { header: { kind: 'original' } })
+    try {
+      await writer.append({ entries: [{ type: 'first' }] })
+      await writer.append({ entries: [{ type: 'second' }] })
+      expect(calls).toHaveLength(1)
+      expect(calls[0]).toMatchObject({
+        next: generation(root, sessionId),
+        options: { replace: false },
+      })
+      await writer.append({ ops: [{ kind: 'delete' }] })
+      await writer.close()
+      const replacement = await api.createCommitLog({ root, sessionId, io, recreateDeleted: true }, { header: { kind: 'replacement' } })
+      try {
+        expect(calls).toHaveLength(2)
+        expect(calls[1]).toMatchObject({
+          next: generation(root, sessionId),
+          options: { replace: true },
+        })
+        expect(replacement.header()).toEqual({ kind: 'replacement' })
+        expect(replacement.records()).toHaveLength(1)
+      } finally {
+        await replacement.close()
+      }
+      const reader = await api.openCommitLog({ root, sessionId }, 'read')
+      try {
+        expect(reader.header()).toEqual({ kind: 'replacement' })
+      } finally {
+        await reader.close()
+      }
+    } finally {
+      if (writer.open) await writer.close()
+    }
+  })
+
+  it('keeps the old generation intact and removes the temp file when durable replacement fails before commit', async () => {
+    const root = await scratch()
+    const sessionId = 'replace-failure'
+    const original = await api.createCommitLog({ root, sessionId }, { header: { kind: 'old' }, entries: [{ type: 'old' }] })
+    await original.append({ ops: [{ kind: 'delete' }] })
+    await original.close()
+    const finalPath = generation(root, sessionId)
+    const before = await readFile(finalPath)
+    let injected
+    const failingIo = {
+      ...api.nodeIo,
+      async durablePublish(existing, next, options) {
+        injected = { existing, next, options }
+        throw Object.assign(new Error('injected replace failure'), { code: 'EIO' })
+      },
+    }
+    await expect(api.createCommitLog({ root, sessionId, io: failingIo, recreateDeleted: true }, { header: { kind: 'new' } }))
+      .rejects.toThrow('injected replace failure')
+    expect(injected.options).toEqual({ replace: true })
+    expect(injected.next).toBe(finalPath)
+    expect(injected.existing.startsWith(join(root, sessionId, '.tmp-'))).toBe(true)
+    expect((await readFile(finalPath)).equals(before)).toBe(true)
+    expect((await readdir(join(root, sessionId))).filter((name) => name.startsWith('.tmp-'))).toEqual([])
+
+    // Failure released the writer lease; the native primitive can recreate without a stale temp.
+    const recreated = await api.createCommitLog({ root, sessionId, recreateDeleted: true, lease: { retryMs: 5, deadlineMs: 100 } }, { header: { kind: 'new' } })
+    try {
+      expect(recreated.header()).toEqual({ kind: 'new' })
+      expect(recreated.records()).toHaveLength(1)
+    } finally {
+      await recreated.close()
+    }
+    const reader = await api.openCommitLog({ root, sessionId }, 'read')
+    try {
+      expect(reader.header()).toEqual({ kind: 'new' })
+    } finally {
+      await reader.close()
+    }
+  })
+
+  windowsIt('retries transient Windows EPERM/EBUSY durable replace failures, then commits once', async () => {
+    const root = await scratch()
+    const sessionId = 'replace-retry'
+    const original = await api.createCommitLog({ root, sessionId }, { header: { kind: 'old' } })
+    await original.append({ ops: [{ kind: 'delete' }] })
+    await original.close()
+    let attempts = 0
+    const io = {
+      ...api.nodeIo,
+      async durablePublish(existing, next, options) {
+        if (options.replace && attempts++ < 2) {
+          throw Object.assign(new Error(`injected sharing failure ${attempts}`), { code: attempts === 1 ? 'EBUSY' : 'EPERM' })
+        }
+        return api.nodeIo.durablePublish(existing, next, options)
+      },
+    }
+    const replacement = await api.createCommitLog({ root, sessionId, io, recreateDeleted: true }, { header: { kind: 'retried' } })
+    try {
+      expect(attempts).toBe(3)
+      expect(replacement.header()).toEqual({ kind: 'retried' })
+      expect((await readdir(join(root, sessionId))).filter((name) => name.startsWith('.tmp-'))).toEqual([])
+    } finally {
+      await replacement.close()
+    }
+    const reader = await api.openCommitLog({ root, sessionId }, 'read')
+    try {
+      expect(reader.header()).toEqual({ kind: 'retried' })
+    } finally {
+      await reader.close()
+    }
+  })
+
+  windowsIt('bounds persistent Windows EPERM errors, preserves the old generation, and releases the writer lease', async () => {
+    const root = await scratch()
+    const sessionId = 'replace-deadline'
+    const original = await api.createCommitLog({ root, sessionId }, { header: { kind: 'old' } })
+    await original.append({ ops: [{ kind: 'delete' }] })
+    await original.close()
+    const finalPath = generation(root, sessionId)
+    const before = await readFile(finalPath)
+    let attempts = 0
+    const io = {
+      ...api.nodeIo,
+      async durablePublish(existing, next, options) {
+        if (options.replace) {
+          attempts++
+          throw Object.assign(new Error('injected persistent sharing failure'), { code: 'EPERM' })
+        }
+        return api.nodeIo.durablePublish(existing, next, options)
+      },
+    }
+    await expect(api.createCommitLog({ root, sessionId, io, recreateDeleted: true }, { header: { kind: 'never' } }))
+      .rejects.toMatchObject({ code: 'EPERM' })
+    expect(attempts).toBeGreaterThanOrEqual(2)
+    expect((await readFile(finalPath)).equals(before)).toBe(true)
+    expect((await readdir(join(root, sessionId))).filter((name) => name.startsWith('.tmp-'))).toEqual([])
+    const recovered = await api.createCommitLog({ root, sessionId, recreateDeleted: true, lease: { retryMs: 5, deadlineMs: 100 } }, { header: { kind: 'recovered' } })
+    try {
+      expect(recovered.header()).toEqual({ kind: 'recovered' })
+    } finally {
+      await recovered.close()
+    }
+  })
+
+  windowsIt('fails closed when an injected Windows adapter omits the durable primitive', async () => {
+    const root = await scratch()
+    const sessionId = 'missing-durable'
+    const { durablePublish: _omitted, ...legacyIo } = api.nodeIo
+    await expect(api.createCommitLog({ root, sessionId, io: legacyIo }, { header: { kind: 'never' } }))
+      .rejects.toMatchObject({ name: 'DurablePublishUnsupportedError' })
+    expect(await exists(generation(root, sessionId))).toBe(false)
+    expect((await readdir(join(root, sessionId))).filter((name) => name.startsWith('.tmp-'))).toEqual([])
+    // The failed attempt did not retain the writer lease.
+    const writer = await api.createCommitLog({ root, sessionId, lease: { retryMs: 5, deadlineMs: 100 } }, { header: { kind: 'native' } })
+    await writer.close()
   })
 
   it('poisons a writer when rollback fails and requires reopening', async () => {

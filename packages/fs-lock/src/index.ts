@@ -27,8 +27,10 @@ import { dirname, join } from "node:path"
 
 import { SessionLockConflictError, SessionLockUnsupportedError } from "./errors.ts"
 
-export { SessionLockConflictError, SessionLockUnsupportedError } from "./errors.ts"
+export { DurablePublishUnsupportedError, SessionLockConflictError, SessionLockUnsupportedError } from "./errors.ts"
 export { LeaseRetirement } from "./lease-retirement.ts"
+export { durablePublish } from "./durable.ts"
+export type { DurablePublishOptions } from "./durable.ts"
 
 /** Options for {@link acquireSessionLock}. */
 export interface AcquireOptions {

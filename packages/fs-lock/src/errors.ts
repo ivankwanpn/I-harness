@@ -22,3 +22,11 @@ export class SessionLockUnsupportedError extends Error {
     this.name = "SessionLockUnsupportedError"
   }
 }
+
+/** Durable publication is unavailable on this platform or needs its native binding. */
+export class DurablePublishUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = "DurablePublishUnsupportedError"
+  }
+}

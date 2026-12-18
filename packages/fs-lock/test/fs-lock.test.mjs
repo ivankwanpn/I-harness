@@ -341,10 +341,12 @@ it('loads the built dist entry with the public API and working native leases', a
   const built = await import(pathToFileURL(join(packageRoot, 'dist', 'index.js')).href)
   expect(Object.keys(built).sort()).toEqual(
     [
+      'DurablePublishUnsupportedError',
       'LeaseRetirement',
       'SessionLockConflictError',
       'SessionLockUnsupportedError',
       'acquireSessionLock',
+      'durablePublish',
       'lockPathFor',
     ].sort(),
   )

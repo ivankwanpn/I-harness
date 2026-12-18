@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
+import { dirname } from 'node:path'
 import { CommitFormatError } from './errors.ts'
 import { COMMIT_FORMAT_VERSION, GENESIS_PREV, decodeCommit, encodeCommit, parseOps, type CommitEntry, type CommitOp, type CommitPayload, type CommitRecord } from './format.ts'
 import { foldCommits, type CommitDocument, type CommitView } from './fold.ts'
 import { acquireCommitLease, acquireCommitSnapshotLease, type CommitLease } from './lease.ts'
-import { SessionLockConflictError } from '@ih-neo/fs-lock'
+import { DurablePublishUnsupportedError, SessionLockConflictError } from '@ih-neo/fs-lock'
 import { documentCheckpoint } from './document-checkpoint.ts'
 import { CommitLogCleanupError, CommitLogResources } from './resources.ts'
 import { generationPath, sessionDirectory, sidecarDirectory, sidecarPath, temporaryPath } from './paths.ts'
@@ -100,13 +101,26 @@ function nowIso(options: CommitLogOptions): string {
   return (options.now?.() ?? new Date()).toISOString()
 }
 
-async function syncDirectory(io: CommitLogIo, directory: string, resources: CommitLogResources): Promise<void> {
-  let handle: FileHandle
-  try { handle = await io.open(directory, 'r') }
-  catch { return } // Directory handles are unavailable on some platforms.
-  await resources.withFile(handle, async () => {
-    try { await handle.sync() } catch { /* Directory sync remains diagnostic. */ }
-  })
+/** Use the injected durable primitive; legacy adapters on POSIX retain the
+ *  same guarantee through their link/rename plus a strict parent-directory fsync.
+ *  Windows adapters cannot claim MoveFileExW write-through without injecting it. */
+async function publishDurably(
+  io: CommitLogIo,
+  existing: string,
+  next: string,
+  options: { replace: boolean },
+  resources: CommitLogResources,
+): Promise<void> {
+  if (io.durablePublish) return io.durablePublish(existing, next, options)
+  if (process.platform === 'win32') {
+    throw new DurablePublishUnsupportedError(
+      `commit log publication on win32 requires CommitLogIo.durablePublish for ${next}`,
+    )
+  }
+  if (options.replace) await io.rename(existing, next)
+  else await io.link(existing, next)
+  const handle = await io.open(dirname(next), 'r')
+  await resources.withFile(handle, async () => { await handle.sync() })
 }
 
 async function writeAll(handle: FileHandle, text: string, position: number): Promise<void> {
@@ -119,9 +133,9 @@ async function writeAll(handle: FileHandle, text: string, position: number): Pro
   }
 }
 
-/** Publish a brand-new session generation atomically: temp write + fsync, then a
- *  no-overwrite link. A crash before the link leaves only a temporary file, so the
- *  session never existed; the link itself is the single commit point. */
+/** Publish a generation atomically: temp write + fsync, then a durable
+ *  no-overwrite link or replacement rename. A crash before publication leaves
+ *  only a temporary file; the durable primitive is the single commit point. */
 async function publish(io: CommitLogIo, root: string, sessionId: string, line: string, resources: CommitLogResources, expectedGeneration?: string): Promise<void> {
   const directory = sessionDirectory(root, sessionId)
   await io.mkdir(directory)
@@ -141,7 +155,7 @@ async function publish(io: CommitLogIo, root: string, sessionId: string, line: s
         // Every sharing retry rechecks the same original content identity.
         const current = await readGeneration(io, finalPath)
         if (current === undefined || sha256Hex(current) !== expectedGeneration) throw new CommitLogConflictError(sessionId)
-        try { await io.rename(temporary, finalPath); break }
+        try { await publishDurably(io, temporary, finalPath, { replace: true }, resources); break }
         catch (error) {
           const remaining = deadline - performance.now()
           const code = (error as NodeJS.ErrnoException | null)?.code
@@ -151,14 +165,13 @@ async function publish(io: CommitLogIo, root: string, sessionId: string, line: s
           delayMs = Math.min(delayMs * 2, 80)
         }
       }
-    } else await io.link(temporary, finalPath)
+    } else await publishDurably(io, temporary, finalPath, { replace: false }, resources)
   } catch (error) {
     if (isAlreadyExists(error)) throw new CommitLogConflictError(sessionId)
     throw error
   } finally {
     await io.unlink(temporary).catch(() => {})
   }
-  await syncDirectory(io, directory, resources)
 }
 
 async function readGeneration(io: CommitLogIo, path: string): Promise<Buffer | undefined> {

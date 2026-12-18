@@ -1,5 +1,6 @@
 import { mkdir, open, readdir, readFile, rm, unlink, link, rename } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
+import { durablePublish, type DurablePublishOptions } from '@ih-neo/fs-lock'
 
 export type OpenFlags = 'r' | 'r+' | 'wx'
 
@@ -14,6 +15,9 @@ export type CommitLogIo = {
   mkdir(path: string): Promise<void>
   readdir(path: string): Promise<string[]>
   rm(path: string): Promise<void>
+  /** Durable no-replace link or atomic replacement, including the platform's
+   *  directory durability barrier. Adapters without this on Windows fail closed. */
+  durablePublish?(existing: string, next: string, options: DurablePublishOptions): Promise<void>
 }
 
 export const nodeIo: CommitLogIo = {
@@ -25,6 +29,7 @@ export const nodeIo: CommitLogIo = {
   mkdir: async path => { await mkdir(path, { recursive: true }) },
   readdir: path => readdir(path),
   rm: async path => { await rm(path, { recursive: true, force: true }) },
+  durablePublish: (existing, next, options) => durablePublish(existing, next, options),
 }
 
 export function isNotFound(error: unknown): boolean {

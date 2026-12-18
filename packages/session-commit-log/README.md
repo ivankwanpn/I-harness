@@ -55,7 +55,7 @@ try {
 - 錯誤：`CommitLogConflictError`（`COMMIT_LOG_EXISTS`）、`CommitLogNotFoundError`（`COMMIT_LOG_NOT_FOUND`）、`CommitLogClosedError`（`COMMIT_LOG_CLOSED`）、`CommitLogReadOnlyError`（`COMMIT_LOG_READ_ONLY`）、`CommitLogCleanupError`（`COMMIT_LOG_CLEANUP_REQUIRED`）、`CommitFormatError`（`version`／`digest`／`shape`／`ops`／`chain`／`corrupt`）。
 - 格式與驗證：`COMMIT_FORMAT_VERSION`、`GENESIS_PREV`、`commitDigest`、`encodeCommit`、`decodeCommit`、`parseOps`、`parseOp`、`CommitRecord`、`CommitPayload`、`CommitOp`、`CommitEntry`、`CommitView`、`CommitDocument`、`CommitSeed`、`foldCommits`、`documentCheckpoint`、`scanCommitLog`、`sameCommitGenerationVersion`、`usableGeneration`。
 - Canonical JSON：`canonicalJsonData`、`freezeJsonData`、`UnsupportedJsonData`、`JsonPrimitive`、`JsonValue`、`JsonObject`。
-- 路徑與 I/O：`nodeIo`、`CommitLogIo`、`OpenFlags`、`isNotFound`、`isAlreadyExists`、`assertSafeSessionId`、`sessionDirectory`、`generationFileName`、`generationPath`、`sidecarDirectory`、`sidecarPath`、`temporaryPath`。
+- 路徑與 I/O：`nodeIo`、`CommitLogIo`、`OpenFlags`、`isNotFound`、`isAlreadyExists`、`assertSafeSessionId`、`sessionDirectory`、`generationFileName`、`generationPath`、`sidecarDirectory`、`sidecarPath`、`temporaryPath`。`CommitLogIo.durablePublish` 是選用注入點；`nodeIo` 接入 `@ih-neo/fs-lock` 的 `durablePublish`。
 - 租約：`acquireCommitLease`、`acquireCommitSnapshotLease`、`CommitLease`、`CommitLeaseOptions`。
 
 `CommitLogOptions` 支援 `root`、`sessionId`、選用的 `io`、`recreateDeleted`、`compactDocuments`、`preflightWrite(view)`、`now()`、`lockRoot`、`lease: { retryMs?, deadlineMs? }`。writer lease 的鍵是 `commit-log:<sessionId>`，snapshot lease 的鍵是 `commit-log-snapshots:<sessionId>`，都經 `@ih-neo/fs-lock` 的公開 `lockPathFor` 置於 `<lockRoot>/.i-harness-locks`；`lockRoot` 預設為 `root`。
@@ -67,7 +67,7 @@ try {
 - 位置：`<root>/<sessionId>/session.v15.jsonl`，sidecar 在 `<root>/<sessionId>/side/<sha256>`，暫存檔在 session 目錄下 `.tmp-<tag>-<pid>-<time>`。
 - 行：canonical JSON + `\n`；`v` 固定 15；`seq` 由 1 連續遞增；`prev` 第一筆為 64 個 `0`，其後為前一筆 `digest`；`digest` 是對不含 `digest` 的 payload 的 canonical JSON 取 lowercase hex SHA-256。
 - Ops：`header`、`meta`、`doc`、`doc-clear`、`intent`、`intent-done`、`batch`、`seed`、`rewind`、`delete`。fold 的行為、rewind 上限、`deleted` 狀態、`seed` 保留第一個值與 `batch` 最後 digest 都和舊實作相同。
-- 建立：先寫入暫存檔、`fsync`，再以不覆蓋的 hard link 發佈；`recreateDeleted` 只在現有 fold 後 `deleted === true` 時允許，透過帶原內容檢查的 rename 替換，並在 Windows 對 `EPERM`／`EBUSY` 重試。
+- 建立：先寫入暫存檔、`fsync`，再呼叫耐久發佈原語。新會話以 `{ replace: false }` 不覆寫發佈（Windows `MoveFileExW` 寫穿；POSIX `link` 後同步父目錄），既有目標回報 `EEXIST` 並轉成 `CommitLogConflictError`。`recreateDeleted` 只在現有 fold 後 `deleted === true` 時允許，透過帶原內容檢查的 `{ replace: true }` 原子替換（Windows `MoveFileExW` 寫穿並允許取代；POSIX `rename` 後同步父目錄），Windows 對 `EPERM`／`EBUSY` 保留有限重試。目錄同步失敗會向外拋出，不再默默吞掉；替換在進入重新命名前失敗時，暫存檔會被清理、舊世代維持不變。自訂 `io` 若沒有 `durablePublish`，POSIX 適配器會以自身的 `link`／`rename` 加嚴格的父目錄 `fsync` 後備；Windows 適配器則拋出 `DurablePublishUnsupportedError`，不會退化為未寫穿的重新命名。
 - 開啟 writer 時先跑 `preflightWrite`；之後才嘗試獨佔 snapshot lease 做文件 checkpoint 與 orphan sidecar 回收。若仍有 reader 持有共享 snapshot lease，維護會延後且不影響開啟。
 - `compactDocuments` 僅在 header `kind === 'document-store'`、所有紀錄都沒有 entries 且只有 `doc`／`doc-clear`（除 header）時，等冗餘更新達門檻才壓成一筆 checkpoint；保留最後值與 clear tombstone。其他 session 的紀錄不會被壓縮。
 - 寫入 append 使用 currently held file handle 的 positional write + `fsync`；寫入或同步失敗會截斷回原長度；若 rollback 也失敗，writer 進入 poisoned 狀態，之後 append 要求重開。開啟 writer 時會截去 torn tail，read 不會修改檔案。
@@ -86,7 +86,7 @@ try {
 
 - [`test/canonical-json.test.mjs`](test/canonical-json.test.mjs)：frozen legacy vectors（nested、unicode、escaping、numeric、undefined）、UTF-16 key sort、長字串 chunk escaping、strict rejections、circular、深層 canonical/freeze。
 - [`test/format.test.mjs`](test/format.test.mjs)：frozen v15 行、digest、整檔 SHA-256、每種 op、strict decode failure codes、scanner torn tail／chain、document checkpoint 門檻與 tombstone。
-- [`test/store.test.mjs`](test/store.test.mjs)：真實暫存目錄上的 create/open/read/append/refresh/header/meta/view/entry、records 凍結、writer 與公開 fs-lock 衝突、snapshot 可見性、自訂 lockRoot、sidecar 寫入/重用/tamper、delete/recreate、document checkpoint 與 orphan sidecar 回收、torn tail 修復、發佈失敗清理、append rollback/poison、路徑安全與租約選項。
+- [`test/store.test.mjs`](test/store.test.mjs)：真實暫存目錄上的 create/open/read/append/refresh/header/meta/view/entry、records 凍結、writer 與公開 fs-lock 衝突、snapshot 可見性、自訂 lockRoot、sidecar 寫入/重用/tamper、delete/recreate、document checkpoint 與 orphan sidecar 回收、torn tail 修復、耐久發佈模式與失敗注入（不覆寫衝突清理、替換前失敗保留舊世代並清理暫存、Windows `EPERM`／`EBUSY` 重試與期限、缺少原生原語時 fail-closed）、一般 append 僅同步檔案句柄、append rollback/poison、路徑安全與租約選項。
 - [`test/resources.test.mjs`](test/resources.test.mjs)：`CommitLogCleanupError`、資源關閉順序、重試能力、失敗保留、公開 lease namespace 的 shared/exclusive 行為。
 - [`test/dist-import.test.mjs`](test/dist-import.test.mjs)：建置後直接 import `dist/index.js`，以真實檔案完成 create/append/sidecar/read/close。
 - [`test/fixtures/v15-oracle.json`](test/fixtures/v15-oracle.json) 是從本機舊 gateway 產生的凍結向量；套件測試不載入任何舊 runtime 或 baseline 模組。

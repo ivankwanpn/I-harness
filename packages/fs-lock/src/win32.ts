@@ -19,7 +19,7 @@
 import { createRequire } from "node:module"
 import { toNamespacedPath } from "node:path"
 
-import { SessionLockConflictError, SessionLockUnsupportedError } from "./errors.ts"
+import { DurablePublishUnsupportedError, SessionLockConflictError, SessionLockUnsupportedError } from "./errors.ts"
 import { associateOriginalHeldState } from "./original-held-state.ts"
 import type { AcquireOptions, SessionLock } from "./index.ts" // type-only: index dynamically imports THIS file; type-only imports never form a runtime cycle
 
@@ -49,6 +49,7 @@ interface FsLockBindings {
     overlapped: NativePtr,
   ): number
   closeHandle(handle: NativePtr): number
+  moveFileExW(existing: string, next: string, flags: number): number
   getLastError(): number
 }
 
@@ -73,6 +74,29 @@ const LOCKFILE_EXCLUSIVE_LOCK = 0x2
 const ERROR_ACCESS_DENIED = 5
 /** ERROR_LOCK_VIOLATION: the byte-range lock conflicts with an existing lock (winerror.h). */
 const ERROR_LOCK_VIOLATION = 33
+/** MOVEFILE_REPLACE_EXISTING: replace an existing destination (winbase.h). */
+const MOVEFILE_REPLACE_EXISTING = 0x1
+/** MOVEFILE_WRITE_THROUGH: do not return until the move is flushed (winbase.h). */
+const MOVEFILE_WRITE_THROUGH = 0x8
+
+/** Win32 move/link failures mapped to the Node.js errno vocabulary callers retry on. */
+const WIN32_PUBLISH_ERROR_CODES: Readonly<Record<number, string>> = {
+  2: "ENOENT",
+  3: "ENOENT",
+  5: "EPERM",
+  17: "EXDEV",
+  32: "EBUSY",
+  33: "EBUSY",
+  80: "EEXIST",
+  87: "EINVAL",
+  112: "ENOSPC",
+  117: "ENOTEMPTY",
+  123: "ENOENT",
+  145: "ENOTEMPTY",
+  183: "EEXIST",
+  206: "ENAMETOOLONG",
+  267: "ENOTDIR",
+}
 
 /** Acquire-backoff defaults (see AcquireOptions). */
 const DEFAULT_RETRY_MS = 20
@@ -143,6 +167,8 @@ function bindings(): FsLockBindings {
       // fileapi.h: BOOL LockFileEx(HANDLE, DWORD, DWORD, DWORD, DWORD, LPOVERLAPPED)
       lockFileEx: bind(kernel32, "LockFileEx", "int", [PVOID, "uint32", "uint32", "uint32", "uint32", PVOID]),
       closeHandle: bind(kernel32, "CloseHandle", "int", [PVOID]),
+      // winbase.h: BOOL MoveFileExW(LPCWSTR lpExistingFileName, LPCWSTR lpNewFileName, DWORD dwFlags)
+      moveFileExW: bind(kernel32, "MoveFileExW", "int", ["str16", "str16", "uint32"]),
       getLastError: bind(kernel32, "GetLastError", "uint32", []),
     } as unknown as FsLockBindings
   } catch (error) {
@@ -151,6 +177,49 @@ function bindings(): FsLockBindings {
     )
   }
   return cachedBindings
+}
+
+/**
+ * Publish through MoveFileExW with WRITE_THROUGH, adding REPLACE_EXISTING only
+ * when explicitly requested. Without it, an existing destination fails with
+ * EEXIST rather than being overwritten. Sharing/access failures become EBUSY or
+ * EPERM so the caller can preserve its Windows retry policy.
+ * @param existing - already-synced source path.
+ * @param next - destination path.
+ * @param replace - whether an existing destination may be replaced atomically.
+ */
+export async function publishWin32(existing: string, next: string, replace: boolean): Promise<void> {
+  let api: FsLockBindings
+  try {
+    api = bindings()
+  } catch (cause) {
+    throw new DurablePublishUnsupportedError(
+      `Windows durable publication needs the koffi native module and kernel32.dll: ${cause instanceof Error ? cause.message : String(cause)}`,
+    )
+  }
+  const flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)
+  let moved: number
+  try {
+    moved = api.moveFileExW(toNamespacedPath(existing), toNamespacedPath(next), flags)
+  } catch (cause) {
+    throw new Error(
+      `MoveFileExW failed for ${existing} -> ${next}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    )
+  }
+  if (moved !== 0) return
+  const win32Code = api.getLastError()
+  const code = WIN32_PUBLISH_ERROR_CODES[win32Code] ?? "EIO"
+  const error = new Error(
+    `MoveFileExW ${replace ? "replace" : "link"} failed (Win32 ${win32Code}, ${code}) for ${existing} -> ${next}`,
+  ) as NodeJS.ErrnoException & { dest: string; win32Code: number }
+  error.code = code
+  error.errno = win32Code
+  error.syscall = "MoveFileExW"
+  error.path = existing
+  error.dest = next
+  error.win32Code = win32Code
+  throw error
 }
 
 /**
