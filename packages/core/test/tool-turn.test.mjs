@@ -1104,6 +1104,31 @@ it.each(['cancel', 'close'])(
     }
   },
 )
+it('records explicit cancellation as turn/stopped when the provider rejects with a distinct AbortError', async () => {
+  const j = journal(), started = Promise.withResolvers()
+  const model = {
+    generate: vi.fn(async (request) => {
+      started.resolve()
+      await new Promise((_, reject) => {
+        request.signal.addEventListener('abort', () => {
+          // Provider/transport wrappers may create a new AbortError rather than throwing signal.reason itself.
+          reject(Object.assign(new Error('provider transport aborted'), { name: 'AbortError', code: 'ABORTED' }))
+        }, { once: true })
+      })
+    }),
+  }
+  const s = await openTextSession(j.store, model)
+  try {
+    await s.submit('i', 'ask')
+    await started.promise
+    await s.cancel('i')
+    expect(j.data.at(-1).fact.type).toBe('turn/stopped')
+    expect(j.data.some((record) => record.fact.type === 'turn/failed')).toBe(false)
+  } finally {
+    await s.close()
+  }
+})
+
 it('keeps missing, out-of-order and duplicate tool results out of replay', () => {
   const j = [
     { revision: 1, fact: { type: 'input/admitted', inputId: 'i', text: 'a' } },

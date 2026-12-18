@@ -1650,7 +1650,14 @@ class Session implements TextSession {
         cause.inputId === id
       )
         failure = cause
-      else if (!controller.signal.aborted || cause !== controller.signal.reason)
+      else if (
+        !(
+          flight.stopping &&
+          ((cause instanceof Error && cause.name === 'AbortError') ||
+            (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'ABORTED'))
+        ) &&
+        (!controller.signal.aborted || cause !== controller.signal.reason)
+      )
         failure = new TurnError(
           'model',
           failureCode(cause, 'MODEL_FAILED'),
