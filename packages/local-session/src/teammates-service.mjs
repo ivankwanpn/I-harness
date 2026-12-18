@@ -2,6 +2,7 @@ import { pendingMessages } from '@ih-neo/teammates'
 import { createTeammateActorHost } from './teammates-actor-host.mjs'
 import { createTeammatesLedger } from './teammates-ledger.mjs'
 import { createTeammatesSupervisor } from './teammates-supervisor.mjs'
+import { createTeamBoardTools } from './team-board-tools.mjs'
 import { localFailure } from './resource.mjs'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -15,7 +16,7 @@ export const TEAMMATES_POLICY_PROMPT = [
   'Team mode is enabled for this root workspace session.',
   'You are the root lead. Use subagent to start fresh role-scoped teammates (architect, implementer, test_engineer, reviewer, diagnostician), list_agents and wait_agent to observe them, send_message to give them work, and interrupt_agent to stop a running descendant when necessary.',
   'Teammates share this workspace and mailbox; each role has a capability ceiling, not extra grants. subagent and send_message return durable acceptance, not completion—wait_agent/list_agents show progress and terminal receipts.',
-  'Teammate messages arrive as host-origin inputs. Task-board tools are not enabled by Team mode alone; coordinate through messages and the shared workspace.',
+  'Teammate messages arrive as host-origin inputs. When the host mounts the shared task board, every live member can create, read and manage assigned tasks through team_task_create, team_task_list, team_task_get and team_task_update; only the Lead can reassign. Task changes never wake an idle teammate.',
 ].join(' ')
 
 function deepFreeze(value) {
@@ -74,6 +75,7 @@ export async function createTeammatesService(options) {
     actorRoot,
     approveTool,
     authorize,
+    taskBoard,
   } = options
   if (!isRecord(workspace) || typeof workspace.location !== 'function' || !workspace.storage)
     throw new TypeError('teammates service requires a localWorkspace facade.')
@@ -97,6 +99,17 @@ export async function createTeammatesService(options) {
     throw new TypeError('teammates service requires a rootSink with deliverMessage() and startTurn().')
   if (authorize !== undefined && typeof authorize !== 'function')
     throw new TypeError('teammates service authorize must be a function.')
+  if (
+    taskBoard !== undefined &&
+    (!isRecord(taskBoard) ||
+      typeof taskBoard.state !== 'function' ||
+      typeof taskBoard.transition !== 'function' ||
+      typeof taskBoard.list !== 'function' ||
+      typeof taskBoard.get !== 'function' ||
+      typeof taskBoard.actorForMember !== 'function' ||
+      !taskBoard.rootActor)
+  )
+    throw new TypeError('teammates service taskBoard must be a shared task-board service.')
 
   const identity = Object.freeze({
     sessionId: root.sessionId,
@@ -150,6 +163,23 @@ export async function createTeammatesService(options) {
     const revision = (await supervisor.replay()).revision
     return supervisor.report({ ...fact, expectedRevision: revision })
   }
+  async function resolveAssignee(target) {
+    const { state } = await reader.read()
+    const root = state.members.find((member) => member.id === rootId)
+    if (target === rootId || target === root?.name || target === taskBoard?.rootActor?.name)
+      return { id: rootId, name: taskBoard?.rootActor?.name ?? 'lead' }
+    const member = state.members.find(
+      (candidate) => candidate.status !== 'dead' && (candidate.id === target || candidate.name === target),
+    )
+    return member ? { id: member.id, name: member.name } : undefined
+  }
+  const boardTools = taskBoard
+    ? createTeamBoardTools(taskBoard, {
+        actor: taskBoard.rootActor,
+        sessionId: root.sessionId,
+        resolveAssignee,
+      })
+    : Object.freeze([])
   actorHost = createTeammateActorHost({
     workspace,
     root: { sessionId: root.sessionId, birth: root.birth },
@@ -158,6 +188,7 @@ export async function createTeammatesService(options) {
     reportFact,
     ...(actorRoot !== undefined ? { actorRoot } : {}),
     ...(approveTool !== undefined ? { approveTool } : {}),
+    ...(taskBoard !== undefined ? { taskBoard } : {}),
   })
 
   async function rehydrate() {
@@ -378,6 +409,8 @@ export async function createTeammatesService(options) {
     listAgents,
     waitAgent,
     inspect,
+    taskBoard: taskBoard ?? null,
+    boardTools,
     close,
   })
 }

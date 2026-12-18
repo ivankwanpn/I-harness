@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { deriveCapabilities } from '@ih-neo/teammates'
 import { featureJournal } from './feature-journal.mjs'
 import { localFailure } from './resource.mjs'
+import { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.mjs'
 
 const ACTOR_BINDING_KIND = 'ih-neo/teammates-actor'
 const HOST_ORIGIN = Object.freeze({ kind: 'host', purpose: 'teammate' })
@@ -37,7 +38,7 @@ const TERMINAL_FACT = Object.freeze({
  */
 export function createTeammateActorHost(options) {
   if (!isRecord(options)) throw new TypeError('createTeammateActorHost requires an options object.')
-  const { workspace, root, config, modelFactory, reportFact, actorRoot, approveTool } = options
+  const { workspace, root, config, modelFactory, reportFact, actorRoot, approveTool, taskBoard } = options
   if (
     !isRecord(workspace) ||
     typeof workspace.location !== 'function' ||
@@ -53,6 +54,11 @@ export function createTeammateActorHost(options) {
   if (typeof reportFact !== 'function') throw new TypeError('teammate actor host requires a reportFact port.')
   if (approveTool !== undefined && typeof approveTool !== 'function')
     throw new TypeError('teammate actor host approveTool must be a function.')
+  if (
+    taskBoard !== undefined &&
+    (!isRecord(taskBoard) || typeof taskBoard.actorForMember !== 'function' || !taskBoard.rootActor)
+  )
+    throw new TypeError('teammate actor host taskBoard must be a shared task-board service.')
   const bindingsRoot = actorRoot ?? path.join(workspace.root, '.teammate-actors')
   if (!isNonEmpty(bindingsRoot)) throw new TypeError('teammate actor host requires a bindings root.')
   if (!Array.isArray(config.rootAuthorizedCapabilities) || !Array.isArray(config.availableCapabilities)) {
@@ -67,6 +73,7 @@ export function createTeammateActorHost(options) {
     context.signal.throwIfAborted()
     if (effect === 'read') return 'allow'
     if (effect === 'write' && info.canEdit && WRITE_TOOLS.has(call.name)) return 'allow'
+    if (effect === 'execute' && TEAM_BOARD_TOOL_NAMES.includes(call.name)) return 'allow'
     return 'deny'
   }
 
@@ -248,11 +255,18 @@ export function createTeammateActorHost(options) {
       const roleTools = capabilities.includes('edit')
         ? workspaceTools
         : workspaceTools.filter((tool) => tool.effect !== 'write')
+      const boardTools =
+        taskBoard === undefined
+          ? []
+          : createTeamBoardTools(taskBoard, {
+              actor: taskBoard.actorForMember({ id: effect.memberId, name: effect.name }),
+              sessionId: childSessionId,
+            })
       const info = { memberId: effect.memberId, role: effect.role, capabilities, canEdit }
       const approve = approveTool ?? defaultApprove
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
-        operatorTools: () => roleTools,
+        operatorTools: () => [...roleTools, ...boardTools],
         requestApproval: (call, context, toolEffect, ...rest) =>
           approve(call, context, toolEffect, info, ...rest),
       })

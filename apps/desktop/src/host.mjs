@@ -57,6 +57,7 @@ import {
   createGoalRunner,
   createTeammatesService,
   createTeammatesTools,
+  createTeamBoardService,
   teammatesMode,
   TEAMMATES_POLICY_PROMPT,
   isGoalInput,
@@ -626,8 +627,18 @@ async function hostForWorkspace(
       actorRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'actors'),
       modelFactory: async () => selectedClient(selection, false),
       rootSink,
+      taskBoard: createTeamBoardService(
+        ws.storage,
+        path.join(teammateServiceRoot, birth.slice(0, 16), 'board'),
+        {
+          sessionId: id,
+          birth,
+          config: { rootId: id, rootName: 'lead', maxTasks: 256 },
+          authorize: ws.assertWorkspace,
+        },
+      ),
     })
-    const entry = { birth, service, tools: createTeammatesTools(service) }
+    const entry = { birth, service, tools: [...createTeammatesTools(service), ...service.boardTools] }
     teamServices.set(id, entry)
     return entry
   }

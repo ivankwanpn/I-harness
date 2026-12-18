@@ -93,6 +93,8 @@ export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 export { createTeammateActorHost } from './teammates-actor-host.mjs'
 export { TEAMMATES_POLICY_PROMPT, createTeammatesService } from './teammates-service.mjs'
 export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
+export { TEAM_BOARD_JOURNAL_KIND, createTeamBoardService, teamBoardJournalId } from './team-board.mjs'
+export { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.mjs'
 export { TEAMMATES_MODE_JOURNAL_KIND, teammatesMode } from './teammates-mode.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
 export {
