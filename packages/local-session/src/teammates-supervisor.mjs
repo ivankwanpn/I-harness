@@ -139,13 +139,19 @@ function rejectedResult(state, code, reason) {
  */
 export function createTeammatesSupervisor(options) {
   if (!isRecord(options)) throw new TypeError('createTeammatesSupervisor requires an options object.')
-  const { storage, root, sessionId, birth, config, authorize } = options
+  const { storage, root, sessionId, birth, config, authorize, stateRoot } = options
   const host = options.host
   if (!isRecord(host)) throw new TypeError('createTeammatesSupervisor requires an injected host ports object.')
   for (const name of Object.values(PORTS))
     if (typeof host[name] !== 'function')
       throw new TypeError(`createTeammatesSupervisor host requires ${name}().`)
-  const ledger = createTeammatesLedger(storage, root, { sessionId, birth, config, authorize })
+  const ledger = createTeammatesLedger(storage, root, {
+    sessionId,
+    birth,
+    config,
+    authorize,
+    ...(stateRoot !== undefined ? { stateRoot } : {}),
+  })
   let lockTail = Promise.resolve()
   const owned = new Set()
 

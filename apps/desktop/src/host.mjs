@@ -238,8 +238,9 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
         try {
           if (!ptcEligible(header)) return false
           const root = path.join(ws.root, '.ptc-mode')
-          return (await ptcMode(ws.storage, root, sessionId, birth, ws.assertWorkspace).read()).enabled === true
-        } catch {
+          return (await ptcMode(ws.storage, root, sessionId, birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()).enabled === true
+        } catch (cause) {
+          if (cause?.code === 'RELOCATION_REQUIRED') throw cause
           return false
         }
       },
@@ -776,7 +777,7 @@ async function hostForWorkspace(
       return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
     try {
-      const mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace).read()
+      const mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()
       return {
         enabled: mode.enabled === true,
         eligible: true,
@@ -819,7 +820,7 @@ async function hostForWorkspace(
     if (!meta.birth || !goalV3Eligible(meta.header)) return boardEmpty('unsupported-session')
     let mode
     try {
-      mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace).read()
+      mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()
     } catch {
       return boardEmpty('mode-invalid')
     }
@@ -874,6 +875,7 @@ async function hostForWorkspace(
     try {
       const state = await readTeammatesOperatorState({
         workspace: ws,
+        stateRoot: ws.stateRoot,
         ledgerRoot: path.join(teammateServiceRoot, meta.birth.slice(0, 16), 'ledger'),
         root: { sessionId: id, birth: meta.birth },
         config: teammateConfig(id),
@@ -902,14 +904,15 @@ async function hostForWorkspace(
       return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
     try {
-      const mode = await ptcMode(ws.storage, ptcModeRoot, id, meta.birth, ws.assertWorkspace).read()
+      const mode = await ptcMode(ws.storage, ptcModeRoot, id, meta.birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()
       return {
         enabled: mode.enabled === true,
         eligible: true,
         busy,
         ...(busy && { reasonCode: 'busy' }),
       }
-    } catch {
+    } catch (cause) {
+      if (cause?.code === 'RELOCATION_REQUIRED') throw cause
       return { enabled: false, eligible: false, busy, reasonCode: 'mode-invalid' }
     }
   }
@@ -1033,6 +1036,7 @@ async function hostForWorkspace(
       : undefined
     const service = await createTeammatesService({
       workspace: ws,
+      stateRoot: ws.stateRoot,
       root: { sessionId: id, birth, memberId: id },
       config: teammateConfig(id),
       ledgerRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'ledger'),
@@ -1973,7 +1977,7 @@ async function hostForWorkspace(
       const operatorInputs = new Map()
       const teamActive =
         goalV3Eligible(log.header()) &&
-        (await teammatesMode(ws.storage, teammateModeRoot, id, actorBirth, ws.assertWorkspace).read()).enabled
+        (await teammatesMode(ws.storage, teammateModeRoot, id, actorBirth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()).enabled
       const team = teamActive ? await teammateServiceFor(id, actorBirth, client) : undefined
       const workspaceTools =
         log.header().workspaceEdits === true && !log.header().proposal && !log.header().preset
@@ -4106,7 +4110,7 @@ async function hostForWorkspace(
           const actor = actors.get(id)
           if (actor && actor.session.snapshot().inputs.some(unfinished))
             reject('TEAMMATES_BUSY', '請等目前回合結束後再切換隊友模式。')
-          const saved = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace).set(p.enabled)
+          const saved = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).set(p.enabled)
           const entry = teamServices.get(id)
           if (!saved.enabled && entry) {
             entry.closed = true
@@ -4153,6 +4157,7 @@ async function hostForWorkspace(
         try {
           passive = await readTeammatesOperatorState({
             workspace: ws,
+            stateRoot: ws.stateRoot,
             ledgerRoot: path.join(teammateServiceRoot, meta.birth.slice(0, 16), 'ledger'),
             root: { sessionId: id, birth: meta.birth },
             config: teammateConfig(id),
@@ -4222,7 +4227,7 @@ async function hostForWorkspace(
           const actor = actors.get(id)
           if (actor && actor.session.snapshot().inputs.some(unfinished))
             reject('PTC_MODE_BUSY', '請等目前回合結束後再切換程式化工具模式。')
-          const saved = await ptcMode(ws.storage, ptcModeRoot, id, meta.birth, ws.assertWorkspace).set(p.enabled)
+          const saved = await ptcMode(ws.storage, ptcModeRoot, id, meta.birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).set(p.enabled)
           // Drop any cached actor so the next request re-reads the durable mode
           // and either mounts or omits run_code. Active turns were rejected above;
           // closing also disposes the actor's session/tool resources.

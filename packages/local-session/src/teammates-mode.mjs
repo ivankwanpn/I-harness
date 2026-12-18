@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { COMMIT_LOG_GENERATION, decodeCommit, generationPath } from '@ih-neo/session-commit-log'
 import { featureJournal } from './feature-journal.mjs'
+import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 
 export const TEAMMATES_MODE_JOURNAL_KIND = 'ih-neo/teammate-mode'
@@ -9,10 +10,12 @@ export const TEAMMATES_MODE_JOURNAL_KIND = 'ih-neo/teammate-mode'
  * Durable per-session-birth Team mode opt-in. Default off; only a human host
  * RPC may call set(). No model tool or teammate protocol command can change it.
  */
-export function teammatesMode(storage, root, sessionId, birth, authorize) {
+export function teammatesMode(storage, root, sessionId, birth, authorize, options) {
   if (!sessionId || !birth) throw new TypeError('teammatesMode requires sessionId and birth.')
   const header = { kind: TEAMMATES_MODE_JOURNAL_KIND, schema: 1, sessionId, birth }
-  const journal = featureJournal(storage, root, birth, header)
+  const journal = options?.stateRoot
+    ? boundFeatureJournal(storage, root, birth, header, { stateRoot: options.stateRoot })
+    : featureJournal(storage, root, birth, header)
   const decode = (row) => {
     if (!row || row.version !== 1 || row.sessionId !== sessionId || row.birth !== birth || typeof row.enabled !== 'boolean')
       throw localFailure('TEAMMATES_MODE_INVALID', '隊友模式紀錄無效。')
@@ -23,6 +26,18 @@ export function teammatesMode(storage, root, sessionId, birth, authorize) {
   // directory when the mode journal is absent. Validate the same header and
   // canonical meta rows as the journal reader.
   async function read() {
+    if (options?.stateRoot) {
+      const decodeValue = (row) => {
+        try {
+          return decode(row)
+        } catch {
+          throw localFailure('TEAMMATES_MODE_INVALID', '隊友模式紀錄無效。')
+        }
+      }
+      return journal.read((rows, value) =>
+        rows.length ? decodeValue(value(rows.at(-1))) : { version: 1, sessionId, birth, enabled: false },
+      )
+    }
     let text
     try {
       text = await readFile(generationPath(root, birth, COMMIT_LOG_GENERATION), 'utf8')

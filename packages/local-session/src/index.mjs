@@ -694,9 +694,9 @@ export async function localWorkspace(directory, options = {}) {
     })
   }
   const goalV3For = (id, birth) =>
-    sessionGoalV3(storage, goalV3Root, id, birth, assertWorkspace)
+    sessionGoalV3(storage, goalV3Root, id, birth, assertWorkspace, { stateRoot })
   const goalV3RunsFor = (id, birth) =>
-    goalV3RunJournal(storage, goalV3RunsRoot, id, birth, assertWorkspace)
+    goalV3RunJournal(storage, goalV3RunsRoot, id, birth, assertWorkspace, { stateRoot })
   async function withResourceFromGoal(id, birth, fn) {
     return withResource(await location(id).read(), (log) => {
       if (log.records()[0].digest !== birth)
@@ -2294,6 +2294,7 @@ export async function localWorkspace(directory, options = {}) {
   })
   return Object.freeze({
     workspace,
+    stateRoot,
     assertWorkspace,
     /** Host-facing reader for independently recorded PTC run evidence (pure, no runtime/handler). */
     ptcRuns: (sessionId, birth) =>

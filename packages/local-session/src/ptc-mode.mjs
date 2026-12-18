@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { COMMIT_LOG_GENERATION, decodeCommit, generationPath } from '@ih-neo/session-commit-log'
 import { featureJournal } from './feature-journal.mjs'
+import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 
 export const PTC_MODE_JOURNAL_KIND = 'ih-neo/ptc-mode'
@@ -12,10 +13,12 @@ export const PTC_MODE_JOURNAL_KIND = 'ih-neo/ptc-mode'
  * mode alone does not mount run_code: the host must also supply an explicit
  * localWorkspace `ptc` production configuration and gate callback.
  */
-export function ptcMode(storage, root, sessionId, birth, authorize) {
+export function ptcMode(storage, root, sessionId, birth, authorize, options) {
   if (!sessionId || !birth) throw new TypeError('ptcMode requires sessionId and birth.')
   const header = { kind: PTC_MODE_JOURNAL_KIND, schema: 1, sessionId, birth }
-  const journal = featureJournal(storage, root, birth, header)
+  const journal = options?.stateRoot
+    ? boundFeatureJournal(storage, root, birth, header, { stateRoot: options.stateRoot })
+    : featureJournal(storage, root, birth, header)
   const decode = (row) => {
     if (!row || row.version !== 1 || row.sessionId !== sessionId || row.birth !== birth || typeof row.enabled !== 'boolean')
       throw localFailure('PTC_MODE_INVALID', '程式化工具模式紀錄無效。')
@@ -25,6 +28,18 @@ export function ptcMode(storage, root, sessionId, birth, authorize) {
   // Passive status read: never acquire a lease or create a journal directory
   // when the mode journal is absent. Header and meta rows are fully validated.
   async function read() {
+    if (options?.stateRoot) {
+      const decodeValue = (row) => {
+        try {
+          return decode(row)
+        } catch {
+          throw localFailure('PTC_MODE_INVALID', '程式化工具模式紀錄無效。')
+        }
+      }
+      return journal.read((rows, value) =>
+        rows.length ? decodeValue(value(rows.at(-1))) : { version: 1, sessionId, birth, enabled: false },
+      )
+    }
     let text
     try {
       text = await readFile(generationPath(root, birth, COMMIT_LOG_GENERATION), 'utf8')

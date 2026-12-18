@@ -2,7 +2,7 @@ import { mkdtemp, readFile, rm, stat, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
-import { localWorkspace } from '@ih-neo/local-session'
+import { localWorkspace, ptcMode, teammatesMode, goalV3RunJournal, createTeammatesLedger } from '@ih-neo/local-session'
 import { featureJournal } from '../src/feature-journal.mjs'
 import {
   STATE_ROOT_BINDING_KIND,
@@ -104,5 +104,70 @@ describe('state-root identity and bound journals subset', () => {
     await expect(readStateRoot(f.stateRoot)).rejects.toMatchObject({ code: 'STATE_ROOT_INVALID' })
     await expect(ensureStateRoot(f.stateRoot)).rejects.toMatchObject({ code: 'STATE_ROOT_INVALID' })
     expect(STATE_ROOT_BINDING_KIND).toBe('ih-neo/state-root-binding')
+  })
+
+  it('wires ptc-mode, teammates-mode, goal-v3-runs and teammates ledger to bound journals only when stateRoot is supplied', async () => {
+    const f = await setup()
+    const birth = 'c'.repeat(64)
+    const sessionId = 'session-wired'
+    for (const make of [
+      (root, opts) => ptcMode(f.ws.storage, root, sessionId, birth, undefined, opts),
+      (root, opts) => teammatesMode(f.ws.storage, root, sessionId, birth, undefined, opts),
+    ]) {
+      const root = path.join(f.root, `mode-${Math.random().toString(16).slice(2)}`)
+      const stateRoot = path.join(f.root, `mode-state-${Math.random().toString(16).slice(2)}`)
+      const bound = make(root, { stateRoot })
+      await expect(bound.read()).resolves.toMatchObject({ enabled: false })
+      // Fresh missing-journal bound read stays passive; no manifest yet.
+      await expect(stat(stateRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+      await bound.set(true)
+      expect(await readStateRoot(stateRoot)).toMatchObject({ kind: STATE_ROOT_KIND })
+      await expect(make(root, { stateRoot }).read()).resolves.toMatchObject({ enabled: true })
+      // Wrong/missing manifest must fail closed before any default is returned.
+      const wrongRoot = path.join(f.root, `wrong-${Math.random().toString(16).slice(2)}`)
+      const other = await ensureStateRoot(wrongRoot)
+      expect(other.stateId).not.toBe((await readStateRoot(stateRoot)).stateId)
+      const moved = make(root, { stateRoot: wrongRoot })
+      await expect(moved.read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+      await expect(moved.set(false)).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+      await expect(make(root, { stateRoot: path.join(f.root, 'missing-mode-root') }).read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+      // Legacy unbound journal stays readable/writable through bound mode with no manifest adoption.
+      const legacyRoot = path.join(f.root, `legacy-mode-${Math.random().toString(16).slice(2)}`)
+      const legacyState = path.join(f.root, `legacy-state-${Math.random().toString(16).slice(2)}`)
+      await make(legacyRoot, undefined).set(true)
+      const legacyBound = make(legacyRoot, { stateRoot: legacyState })
+      await expect(legacyBound.read()).resolves.toMatchObject({ enabled: true })
+      await legacyBound.set(false)
+      await expect(stat(legacyState)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    const runsRoot = path.join(f.root, 'goal-runs')
+    const runsState = path.join(f.root, 'goal-runs-state')
+    const runs = goalV3RunJournal(f.ws.storage, runsRoot, sessionId, birth, undefined, { stateRoot: runsState })
+    await expect(runs.read()).resolves.toBeNull()
+    await expect(runs.update(() => ({ version: 1, sessionId, birth, ticket: 'one' }))).resolves.toEqual({ version: 1, sessionId, birth, ticket: 'one' })
+    await expect(goalV3RunJournal(f.ws.storage, runsRoot, sessionId, birth, undefined, { stateRoot: runsState }).read()).resolves.toEqual({ version: 1, sessionId, birth, ticket: 'one' })
+    const wrongRuns = path.join(f.root, 'wrong-runs-state')
+    await ensureStateRoot(wrongRuns)
+    await expect(goalV3RunJournal(f.ws.storage, runsRoot, sessionId, birth, undefined, { stateRoot: wrongRuns }).read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    const config = {
+      teamId: 'desktop-team:' + sessionId,
+      rootId: sessionId,
+      rootSessionId: sessionId,
+      rootAuthorizedCapabilities: ['read', 'search', 'edit'],
+      availableCapabilities: ['read', 'search', 'edit'],
+    }
+    const ledgerRoot = path.join(f.root, 'team-ledger')
+    const ledgerState = path.join(f.root, 'team-state')
+    const ledger = createTeammatesLedger(f.ws.storage, ledgerRoot, { sessionId, birth, config, stateRoot: ledgerState })
+    await expect(ledger.read()).resolves.toMatchObject({ state: { revision: 0 } })
+    const applied = await ledger.apply({ kind: 'member', id: sessionId }, {
+      type: 'spawn', expectedRevision: 0, operationId: 'op-wire', name: 'alpha', role: 'implementer', description: 'wire', brief: 'brief', kind: 'fresh',
+    })
+    expect(applied.status).toBe('applied')
+    await expect(createTeammatesLedger(f.ws.storage, ledgerRoot, { sessionId, birth, config, stateRoot: ledgerState }).read()).resolves.toMatchObject({ state: { revision: 1 } })
+    const wrongLedger = path.join(f.root, 'wrong-ledger-state')
+    await ensureStateRoot(wrongLedger)
+    await expect(createTeammatesLedger(f.ws.storage, ledgerRoot, { sessionId, birth, config, stateRoot: wrongLedger }).read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    await expect(createTeammatesLedger(f.ws.storage, ledgerRoot, { sessionId, birth, config, stateRoot: path.join(f.root, 'missing-ledger-state') }).read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
   })
 })

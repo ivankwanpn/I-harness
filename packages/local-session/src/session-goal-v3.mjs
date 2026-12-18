@@ -7,6 +7,7 @@ import {
   transitionSessionGoalV3,
 } from '@ih-neo/session-goal'
 import { featureJournal } from './feature-journal.mjs'
+import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 
 export const SESSION_GOAL_V3_JOURNAL_KIND = 'ih-neo/session-goal-v3'
@@ -73,13 +74,16 @@ function commandResult(status, commandId, seq, revision, event, goal) {
  * All authority is supplied by the caller in each domain command; this store
  * never chooses an actor, command ID or expected ref.
  */
-export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace) {
-  const journal = featureJournal(storage, root, birth, {
+export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, options) {
+  const header = {
     kind: SESSION_GOAL_V3_JOURNAL_KIND,
     schema: 1,
     sessionId,
     birth,
-  })
+  }
+  const journal = options?.stateRoot
+    ? boundFeatureJournal(storage, root, birth, header, { stateRoot: options.stateRoot })
+    : featureJournal(storage, root, birth, header)
   const commands = (rows, decode) => rows.map(decode)
   const lookupIn = (events, commandId) =>
     events.find((event) => event.command.commandId === commandId)?.command ?? null

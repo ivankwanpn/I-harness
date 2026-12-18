@@ -132,6 +132,7 @@ it('Desktop close gracefully cancels a live child provider request within the bo
   const reader = createTeammatesLedger(readerWs.storage, ledgerRoot, {
     sessionId,
     birth: opened.birth,
+    stateRoot: readerWs.stateRoot,
     config: {
       teamId: 'desktop-team:' + sessionId,
       rootId: sessionId,
@@ -304,6 +305,7 @@ it('reports stopped root terminal facts when cancel is immediately followed by c
     {
       sessionId,
       birth: opened.birth,
+      stateRoot: readerWs.stateRoot,
       config: {
         teamId: 'desktop-team:' + sessionId,
         rootId: sessionId,
@@ -364,6 +366,7 @@ it('reports stopped root terminal facts when cancel is immediately followed by c
       {
         sessionId,
         birth: opened.birth,
+        stateRoot: reopenWs.stateRoot,
         config: {
           teamId: 'desktop-team:' + sessionId,
           rootId: sessionId,

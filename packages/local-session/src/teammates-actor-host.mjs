@@ -9,6 +9,7 @@ import {
   validateCheckCatalog,
 } from '@ih-neo/workspace-checks'
 import { featureJournal } from './feature-journal.mjs'
+import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
@@ -232,6 +233,7 @@ export function createTeammateActorHost(options) {
     approveTool,
     taskBoard,
     workspaceChecks,
+    stateRoot,
   } = options
   if (
     !isRecord(workspace) ||
@@ -402,7 +404,9 @@ export function createTeammateActorHost(options) {
 
   function bindingJournal(binding) {
     const id = sha(JSON.stringify(['ih-neo/teammates-actor-log/v1', root.sessionId, root.birth, binding.memberId]))
-    return featureJournal(workspace.storage, bindingsRoot, id, binding)
+    return stateRoot !== undefined
+      ? boundFeatureJournal(workspace.storage, bindingsRoot, id, binding, { stateRoot })
+      : featureJournal(workspace.storage, bindingsRoot, id, binding)
   }
 
   async function bindChild(memberId, role, capabilities, childSessionId, canEdit) {

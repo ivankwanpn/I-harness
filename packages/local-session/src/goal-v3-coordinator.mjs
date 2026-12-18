@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { featureJournal } from './feature-journal.mjs'
+import { boundFeatureJournal } from './bound-journal.mjs'
 
 /**
  * Host activation / auto-continuation coordinator for session-goal v3.
@@ -84,13 +85,16 @@ function hostCommandId(kind, parts) {
  * kind, schema, sessionId and birth; rows are full ledger snapshots appended
  * through the same serialized commit-log storage as the v3 goal store.
  */
-export function goalV3RunJournal(storage, root, sessionId, birth, assertWorkspace) {
-  const journal = featureJournal(storage, root, birth, {
+export function goalV3RunJournal(storage, root, sessionId, birth, assertWorkspace, options) {
+  const header = {
     kind: GOAL_V3_RUN_JOURNAL_KIND,
     schema: 1,
     sessionId,
     birth,
-  })
+  }
+  const journal = options?.stateRoot
+    ? boundFeatureJournal(storage, root, birth, header, { stateRoot: options.stateRoot })
+    : featureJournal(storage, root, birth, header)
   return Object.freeze({
     read: () => journal.read((rows, decode) => (rows.length ? decode(rows.at(-1)) : null)),
     async update(build) {

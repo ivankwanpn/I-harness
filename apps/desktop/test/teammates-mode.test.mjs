@@ -260,6 +260,7 @@ async function rootTeamLedger(f, sessionId, birth) {
       {
         sessionId,
         birth,
+        stateRoot: ws.stateRoot,
         config: {
           teamId: 'desktop-team:' + sessionId,
           rootId: sessionId,
@@ -484,6 +485,7 @@ it('reconciles a lazily created service with a persisted pure-running root turn 
       {
         sessionId,
         birth: opened.birth,
+        stateRoot: ws.stateRoot,
         config: {
           teamId: 'desktop-team:' + sessionId,
           rootId: sessionId,

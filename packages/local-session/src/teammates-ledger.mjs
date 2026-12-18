@@ -8,6 +8,7 @@ import {
   transitionTeammates,
 } from '@ih-neo/teammates'
 import { featureJournal } from './feature-journal.mjs'
+import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 
 /** Feature-journal kinds for the pure teammates event log and supervisor dispatch receipts. */
@@ -374,7 +375,7 @@ function duplicateEvent(initial, events, actorInput, commandInput) {
 export function createTeammatesLedger(storage, root, options) {
   if (!isNonEmpty(root) || typeof root !== 'string') throw new TypeError('teammates ledger requires a root path.')
   if (!isRecord(options)) throw new TypeError('teammates ledger requires options.')
-  const { sessionId, birth, config, authorize } = options
+  const { sessionId, birth, config, authorize, stateRoot } = options
   if (!isNonEmpty(sessionId) || !isNonEmpty(birth))
     throw new TypeError('teammates ledger requires a non-empty sessionId and birth.')
   if (!isRecord(config)) throw new TypeError('teammates ledger requires a pure teammates config object.')
@@ -382,6 +383,8 @@ export function createTeammatesLedger(storage, root, options) {
     throw new TypeError('teammates config.rootSessionId must equal the local sessionId.')
   if (authorize !== undefined && typeof authorize !== 'function')
     throw new TypeError('teammates ledger authorize must be a function.')
+  if (stateRoot !== undefined && (typeof stateRoot !== 'string' || stateRoot.length === 0))
+    throw new TypeError('teammates ledger stateRoot must be a non-empty string when supplied.')
   const initial = createTeammates(config)
   const effectiveConfig = deepFreeze({
     teamId: initial.teamId,
@@ -410,8 +413,12 @@ export function createTeammatesLedger(storage, root, options) {
   })
   const ids = teammatesLedgerIds(sessionId, birth)
   const headerDigest = digest(eventHeader)
-  const eventLog = featureJournal(storage, root, ids.events, eventHeader)
-  const dispatchLog = featureJournal(storage, root, ids.dispatches, dispatchHeader)
+  const journalFor = (id, header) =>
+    stateRoot !== undefined
+      ? boundFeatureJournal(storage, root, id, header, { stateRoot })
+      : featureJournal(storage, root, id, header)
+  const eventLog = journalFor(ids.events, eventHeader)
+  const dispatchLog = journalFor(ids.dispatches, dispatchHeader)
 
   async function read() {
     return eventLog.read((rows, decode) => restoreEvents(initial, rows, decode))

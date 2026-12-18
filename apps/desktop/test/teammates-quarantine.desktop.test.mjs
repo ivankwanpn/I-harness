@@ -157,7 +157,7 @@ it('Desktop valid abandon RPC audits a real orphan without model calls on restar
       const ledger = createTeammatesLedger(
         readerWs.storage,
         path.join(readerWs.root, '.teammates-service', birth.slice(0, 16), 'ledger'),
-        { sessionId, birth, config },
+        { sessionId, birth, config, stateRoot: readerWs.stateRoot },
       )
       return await ledger.read()
     } finally {
@@ -260,6 +260,10 @@ it('Desktop valid abandon RPC audits a real orphan without model calls on restar
       }),
     }),
   ])
+  await vi.waitFor(async () => {
+    const current = await readLedger()
+    expect(current.state.receipts.filter((receipt) => receipt.memberId === sessionId)).toHaveLength(1)
+  }, { timeout: 6000 })
   const ledgerAfterAction = await readLedger()
   const noticeMessages = ledgerAfterAction.state.messages.filter((message) => message.kind === 'operator-disposition')
   expect(noticeMessages).toHaveLength(1)
@@ -457,7 +461,7 @@ it('Desktop records abandoned-unknown durably with no model configured, leaves t
       const ledger = createTeammatesLedger(
         readerWs.storage,
         path.join(readerWs.root, '.teammates-service', birth.slice(0, 16), 'ledger'),
-        { sessionId, birth, config },
+        { sessionId, birth, config, stateRoot: readerWs.stateRoot },
       )
       return { ...(await ledger.read()), dispatches: await ledger.readDispatches() }
     } finally {

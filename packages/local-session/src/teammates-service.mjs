@@ -130,6 +130,7 @@ export async function readTeammatesOperatorState(options) {
     birth: options.root.birth,
     config: options.config,
     ...(options.authorize !== undefined ? { authorize: options.authorize } : {}),
+    ...(options.stateRoot !== undefined ? { stateRoot: options.stateRoot } : {}),
   })
   const { state } = await reader.read()
   const agents = state.members.filter((member) => member.status !== 'dead').map((member) => agentView(member, state))
@@ -200,6 +201,7 @@ export async function createTeammatesService(options) {
     authorize,
     taskBoard,
     workspaceChecks,
+    stateRoot,
   } = options
   if (!isRecord(workspace) || typeof workspace.location !== 'function' || !workspace.storage)
     throw new TypeError('teammates service requires a localWorkspace facade.')
@@ -256,6 +258,7 @@ export async function createTeammatesService(options) {
     birth: root.birth,
     config,
     authorize,
+    ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
 
   const activating = new Map()
@@ -330,6 +333,7 @@ export async function createTeammatesService(options) {
     config,
     host,
     ...(authorize !== undefined ? { authorize } : {}),
+    ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
   /**
    * Report one host-attested fact (terminal receipt or recovery quarantine).
@@ -506,6 +510,7 @@ export async function createTeammatesService(options) {
     ...(approveTool !== undefined ? { approveTool } : {}),
     ...(taskBoard !== undefined ? { taskBoard } : {}),
     ...(workspaceChecks !== undefined ? { workspaceChecks } : {}),
+    ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
 
   const recovery = []
