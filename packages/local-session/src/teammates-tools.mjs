@@ -76,6 +76,7 @@ export function createTeammatesTools(service, options = {}) {
   const subagent = {
     effect: 'execute',
     requiresLiveAdmission: true,
+    confirmEachCall: true,
     definition: {
       name: 'subagent',
       description:
@@ -150,6 +151,7 @@ export function createTeammatesTools(service, options = {}) {
   const send_message = {
     effect: 'execute',
     requiresLiveAdmission: true,
+    confirmEachCall: true,
     definition: {
       name: 'send_message',
       description:
@@ -246,6 +248,7 @@ export function createTeammatesTools(service, options = {}) {
   const interrupt_agent = {
     effect: 'execute',
     requiresLiveAdmission: true,
+    confirmEachCall: true,
     definition: {
       name: 'interrupt_agent',
       description:

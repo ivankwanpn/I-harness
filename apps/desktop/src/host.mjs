@@ -1,4 +1,5 @@
 import { workspaceFileHints } from './workspace-file-hints.mjs'
+import path from 'node:path'
 import { workspacePreferences, isWorkspacePreference, sessionName } from './workspace-settings.mjs'
 import { desktopModels } from './desktop-models.mjs'
 import { settingsTargets } from './settings-targets.mjs'
@@ -54,6 +55,10 @@ import {
   localFailure,
   createOperatorQuestions,
   createGoalRunner,
+  createTeammatesService,
+  createTeammatesTools,
+  teammatesMode,
+  TEAMMATES_POLICY_PROMPT,
   isGoalInput,
   isGoalV3RoundInput,
   automationRunner,
@@ -248,6 +253,10 @@ async function hostForWorkspace(
   const approvalOrigins = new WeakMap()
   let goalDriver
   const goalV3Coordinators = new Map()
+  const teamServices = new Map()
+  const teammateModeRoot = path.join(ws.root, '.teammates-mode')
+  const teammateServiceRoot = path.join(ws.root, '.teammates-service')
+  const teammateCapabilities = ['read', 'search', 'edit', 'testExecute', 'command', 'delegate', 'interrupt']
   const guideReports = new Map()
   const heldReports = new Map()
   const heldForks = new Map(),
@@ -512,6 +521,86 @@ async function hostForWorkspace(
     } catch {
       return undefined
     }
+  }
+  function teammateConfig(id) {
+    return {
+      teamId: 'desktop-team:' + id,
+      rootId: id,
+      rootSessionId: id,
+      rootAuthorizedCapabilities: [...teammateCapabilities],
+      availableCapabilities: [...teammateCapabilities],
+    }
+  }
+  async function teammateServiceFor(id, birth, client) {
+    const existing = teamServices.get(id)
+    if (existing?.birth === birth && !existing.closed) return existing
+    if (existing) {
+      teamServices.delete(id)
+      await existing.service.close().catch(() => {})
+    }
+    const selection = choiceOf(client?.binding)
+    const rootQueue = []
+    const rootSink = {
+      async deliverMessage(effect) {
+        const rootInputId = 'teammate:' + effect.messageId
+        const grant = policies.current(id, birth)
+        const approval = grant?.policy === 'full-access' ? 'full-access' : undefined
+        const admitted = await submit(
+          id,
+          rootInputId,
+          effect.body,
+          selection,
+          'workspace',
+          undefined,
+          undefined,
+          approval,
+          undefined,
+          undefined,
+          undefined,
+          { kind: 'host', purpose: 'teammate' },
+        )
+        rootQueue.push(admitted.inputId)
+        return { inputId: admitted.inputId }
+      },
+      async startTurn(effect) {
+        if (!rootQueue.length) {
+          const grant = policies.current(id, birth)
+          const approval = grant?.policy === 'full-access' ? 'full-access' : undefined
+          const wakeInputId = 'teammate-wake:' + effect.wakeId
+          const admitted = await submit(
+            id,
+            wakeInputId,
+            'Continue coordinating teammates.',
+            selection,
+            'workspace',
+            undefined,
+            undefined,
+            approval,
+            undefined,
+            undefined,
+            undefined,
+            { kind: 'host', purpose: 'teammate' },
+          )
+          rootQueue.push(admitted.inputId)
+        }
+        return { turnId: rootQueue.shift() }
+      },
+      async interruptTurn() {
+        return { outcome: 'not-interrupted' }
+      },
+    }
+    const service = await createTeammatesService({
+      workspace: ws,
+      root: { sessionId: id, birth, memberId: id },
+      config: teammateConfig(id),
+      ledgerRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'ledger'),
+      actorRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'actors'),
+      modelFactory: async () => selectedClient(selection, false),
+      rootSink,
+    })
+    const entry = { birth, service, tools: createTeammatesTools(service) }
+    teamServices.set(id, entry)
+    return entry
   }
   function goalV3Host(id) {
     async function readInput(inputId) {
@@ -954,6 +1043,10 @@ async function hostForWorkspace(
       }
       const actorBirth = log.records()[0].digest
       const operatorInputs = new Map()
+      const teamActive =
+        goalV3Eligible(log.header()) &&
+        (await teammatesMode(ws.storage, teammateModeRoot, id, actorBirth, ws.assertWorkspace).read()).enabled
+      const team = teamActive ? await teammateServiceFor(id, actorBirth, client) : undefined
       const workspaceTools =
         log.header().workspaceEdits === true && !log.header().proposal && !log.header().preset
           ? ws.workspaceChatTools()
@@ -989,9 +1082,14 @@ async function hostForWorkspace(
         },
         operatorTools: (inputId) => {
           const input = operatorInputs.get(inputId)
-          if (!input) return []
-          return [...(input.workspaceEdits ? workspaceTools : []), ...policies.localTools(id, actorBirth)]
+          if (!input) return [...(team && log.header().workspaceEdits === true ? workspaceTools : []), ...(team ? team.tools : [])]
+          return [
+            ...(input.workspaceEdits ? workspaceTools : []),
+            ...policies.localTools(id, actorBirth),
+            ...(team ? team.tools : []),
+          ]
         },
+        ...(team && { extraInstructions: TEAMMATES_POLICY_PROMPT }),
         ...(goalV3Coordinator && { goalV3Coordinator }),
         operatorQuestions: questions,
         notificationHooks: {
@@ -1096,6 +1194,7 @@ async function hostForWorkspace(
             ...(policyInfo?.reevaluated && { reevaluated: true }),
             liveGoalControl:
               goalDriver?.permitsControl(id, context.inputId, log.records()[0].digest) === true,
+            ...(teamActive && { teamMode: true }),
             proposalRef: projectSource?.id ? projectSource.proposalRef : (log.header().proposal?.ref ?? null),
             ...(['start_mcp_call', 'read_mcp_resource', 'list_mcp_resources'].includes(call.name) && {
               service: ws.services.approvalSource(id, call),
@@ -3045,6 +3144,31 @@ async function hostForWorkspace(
       }
       case 'video/return':
         return videos.accept(p)
+      case 'teammates/mode': {
+        const reader = await ws.location(id).read(true)
+        if (!reader) reject('TEAMMATE_SESSION_REQUIRED', '請先建立一般工作區會話。')
+        const meta = await withResource(reader, (log) => ({
+          birth: log.records()[0].digest,
+          header: log.header(),
+        }))
+        if (!goalV3Eligible(meta.header))
+          reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友模式。')
+        const mode = await serial(id, async () => {
+          const actor = actors.get(id)
+          if (actor && actor.session.snapshot().inputs.some(unfinished))
+            reject('TEAMMATES_BUSY', '請等目前回合結束後再切換隊友模式。')
+          const saved = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace).set(p.enabled)
+          const entry = teamServices.get(id)
+          if (!saved.enabled && entry) {
+            entry.closed = true
+            teamServices.delete(id)
+            await entry.service.close().catch(() => {})
+          }
+          if (actor) await release(id, actor)
+          return saved
+        })
+        return { enabled: mode.enabled, birth: meta.birth }
+      }
       case 'submit':
         {
           const reserved =
@@ -3561,6 +3685,8 @@ async function hostForWorkspace(
       [...goalV3Coordinators.values()].map(({ coordinator }) => coordinator.close()),
     )
     goalV3Coordinators.clear()
+    const teamClosed = Promise.allSettled([...teamServices.values()].map(({ service }) => service.close()))
+    teamServices.clear()
     questions.close()
     void scheduler.close()
     detachServices()
@@ -3620,6 +3746,7 @@ async function hostForWorkspace(
         try {
           await goalsClosed
           await goalV3Closed
+          await teamClosed
           await scheduler.close()
           await subscriptions.close()
         } finally {

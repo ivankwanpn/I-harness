@@ -36,6 +36,8 @@ const reads = new Set([
   'ask_user_questions',
   'video_metadata',
   'video_read',
+  'list_agents',
+  'wait_agent',
 ])
 const proposalWrites = new Set(['edit_file', 'create_file', 'apply_patch'])
 const verification = new Set(['start_tests', 'verify_tests', 'start_typecheck', 'start_project_tests'])
@@ -76,6 +78,12 @@ function permitted(tool, effect, args, source) {
       source.modelWork.tasks?.length > 0 &&
       source.modelWork.tasks.every((t) => t.selection?.model && t.protocol)
     )
+  // Root Team mode control tools are ordinary workspace-session operations.
+  // Under an existing full-access grant the root lead may spawn/message/interrupt
+  // children; read-only list/wait are handled by the reads set above. Under
+  // other policies the normal reviewer/confirmEachCall approval path still applies.
+  if (tool === 'subagent' || tool === 'send_message' || tool === 'interrupt_agent')
+    return effect === 'execute' && source.teamMode === true && !source.proposalRef && !source.projectSource
   if (source.confirmEachCall) return false
   // Goal v3 controls are ordinary workspace-session tools. Under an existing
   // full-access window grant get_goal is a read; create/update are writes

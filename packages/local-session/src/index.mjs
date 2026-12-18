@@ -91,8 +91,9 @@ export {
 } from './teammates-ledger.mjs'
 export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 export { createTeammateActorHost } from './teammates-actor-host.mjs'
-export { createTeammatesService } from './teammates-service.mjs'
+export { TEAMMATES_POLICY_PROMPT, createTeammatesService } from './teammates-service.mjs'
 export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
+export { TEAMMATES_MODE_JOURNAL_KIND, teammatesMode } from './teammates-mode.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
 export {
   GOAL_V3_COORDINATOR_CODES,
@@ -882,7 +883,7 @@ export async function localWorkspace(directory, options = {}) {
     /**
      * @param {Parameters<typeof commitLogJournal>[0]} log
      * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
-     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot)=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot)=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
      */
     async function execute(
       log,
@@ -897,6 +898,7 @@ export async function localWorkspace(directory, options = {}) {
         requestApproval,
         claimApproval,
         operatorTools,
+        extraInstructions,
         onPackageState,
         onModelUsage,
         onPresentation,
@@ -1137,11 +1139,15 @@ export async function localWorkspace(directory, options = {}) {
         },
       ]
       // New deferred tools document their use at discovery; keep the shared prompt prefix stable.
-      const systemPrompt = (available) =>
-        foregroundPrompt(
+      const systemPrompt = (available) => {
+        const base = foregroundPrompt(
           { version: log.header().promptVersion, nativeVerificationName, proposal, preset },
           available,
         )
+        return typeof extraInstructions === 'string' && extraInstructions.length
+          ? base + '\n\n' + extraInstructions
+          : base
+      }
       const imageStore = images(sessionId)
       await imageStore.reconcile(log)
       const toolImageSession = { log, store: imageStore }

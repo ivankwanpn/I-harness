@@ -242,8 +242,8 @@ export function createTeammateActorHost(options) {
         operationId: effect.operationId,
         kind: effect.kind,
       })
-      if (!model || typeof model.generate !== 'function')
-        throw new TypeError('modelFactory must return a TextModel with generate().')
+      if (!model || (typeof model.generate !== 'function' && typeof model.stream !== 'function'))
+        throw new TypeError('modelFactory must return a TextModel with generate() or a stream client.')
       const workspaceTools = workspace.workspaceChatTools()
       const roleTools = capabilities.includes('edit')
         ? workspaceTools

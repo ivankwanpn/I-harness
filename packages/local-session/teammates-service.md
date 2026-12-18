@@ -65,11 +65,11 @@ Root-target delivery is routed only through `rootSink.deliverMessage`/`startTurn
 
 | Tool | Effect / live admission | Input schema (additionalProperties:false) | Result |
 | --- | --- | --- | --- |
-| `subagent` | `execute`, live admission | required `role` (architect\|implementer\|test_engineer\|reviewer\|diagnostician), `description`, `prompt`; optional `name` | `{accepted:true,status,member,revision,eventRevision,note}` — durable acceptance only; note explicitly says not a completion claim. |
+| `subagent` | `execute`, live admission, `confirmEachCall:true` | required `role` (architect\|implementer\|test_engineer\|reviewer\|diagnostician), `description`, `prompt`; optional `name` | `{accepted:true,status,member,revision,eventRevision,note}` — durable acceptance only; note explicitly says not a completion claim. |
 | `list_agents` | `read`, no live admission | `{}` | `{root,agents:[...],revision}`. |
-| `send_message` | `execute`, live admission | required `target`, `message` | `{accepted:true,status,messageId,target,revision,eventRevision,note}`; never claims receipt/processing/completion. |
+| `send_message` | `execute`, live admission, `confirmEachCall:true` | required `target`, `message` | `{accepted:true,status,messageId,target,revision,eventRevision,note}`; never claims receipt/processing/completion. |
 | `wait_agent` | `read`, no live admission | optional `targets:[string]`, `timeoutMs:integer 0..300000` | JSON `{timedOut,messages,agents,revision}`. Never consumes mail. |
-| `interrupt_agent` | `execute`, live admission | required `target` | `{accepted:true,status,requestId,target,interrupt,revision,eventRevision,note}` durable request; actual interrupted receipt is visible via state/list/wait. |
+| `interrupt_agent` | `execute`, live admission, `confirmEachCall:true` | required `target` | `{accepted:true,status,requestId,target,interrupt,revision,eventRevision,note}` durable request; actual interrupted receipt is visible via state/list/wait. |
 
 All tools:
 
@@ -102,6 +102,8 @@ The tool adapter does not add an actor/owner/grant field, does not accept an arb
 Combined teammates local-session test count after C5a: ledger 8 + supervisor 4 + crash 10 + actor host 2 + service 2 = **26 tests**. Root `tsc`, local-session declaration build and `scripts/check-boundaries.mjs .` passed after adding the service/tools (re-run before final report).
 
 ## Exact remaining wiring and limits
+
+C5b subsequently added the opt-in Desktop production wiring, durable mode journal, real Desktop rootSink, provider-model child factory and approval integration; see [teammates-desktop.md](teammates-desktop.md). The C5a standalone slice itself remains unmounted and fake-model tested as described here.
 
 - **No production catalog mount / Desktop host:** tools are not placed in `sessionToolCatalog`, CLI/Desktop main profiles or workspace tool settings. The root session in tests is represented by the injected `rootSink`; production must provide a real root-session delivery adapter that commits root input and start-turn against the real root session and returns host-attested receipts. No fake root ack is built into the service.
 - **Rehydration limitations:** service rehydration handles launched children that are `idle`/`offline`/`interrupted` (reopens binding/session and runs any fresh durable effects). If a child was `running` when the previous process died, the new actor host has no live watcher for its old in-flight input; production needs an orphan-turn reconciliation/cancel policy (reuse core `acknowledgeInterruption`/session recovery) before treating such a child as idle. Service tests restart after all children are quiescent.

@@ -103,6 +103,7 @@ const desktopRequestKinds = Object.freeze([
   'history/window',
   'approval/decide',
   'approval/change',
+  'teammates/mode',
   'approval/reset',
   'approval/grants',
   'settings/reviewer',

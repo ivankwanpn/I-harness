@@ -11,6 +11,13 @@ const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_TIMEOUT_MS = 300_000
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+export const TEAMMATES_POLICY_PROMPT = [
+  'Team mode is enabled for this root workspace session.',
+  'You are the root lead. Use subagent to start fresh role-scoped teammates (architect, implementer, test_engineer, reviewer, diagnostician), list_agents and wait_agent to observe them, send_message to give them work, and interrupt_agent to stop a running descendant when necessary.',
+  'Teammates share this workspace and mailbox; each role has a capability ceiling, not extra grants. subagent and send_message return durable acceptance, not completion—wait_agent/list_agents show progress and terminal receipts.',
+  'Teammate messages arrive as host-origin inputs. Task-board tools are not enabled by Team mode alone; coordinate through messages and the shared workspace.',
+].join(' ')
+
 function deepFreeze(value) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     for (const key of Reflect.ownKeys(value)) {
