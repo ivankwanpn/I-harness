@@ -859,6 +859,9 @@ importers:
       '@ih-neo/session-todos':
         specifier: workspace:*
         version: link:../session-todos
+      '@ih-neo/teammates':
+        specifier: workspace:*
+        version: link:../teammates
       '@ih-neo/test-artifacts':
         specifier: workspace:*
         version: link:../test-artifacts

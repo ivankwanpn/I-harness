@@ -83,6 +83,13 @@ export { workspaceFileChange } from './workspace-turn-changes.mjs'
 export { isGoalInput } from './goal-run-store.mjs'
 export { createGoalRunner } from './goal-runner.mjs'
 export { sessionGoalV3, SESSION_GOAL_V3_JOURNAL_KIND } from './session-goal-v3.mjs'
+export {
+  TEAMMATES_DISPATCH_JOURNAL_KIND,
+  TEAMMATES_LEDGER_KIND,
+  createTeammatesLedger,
+  teammatesLedgerIds,
+} from './teammates-ledger.mjs'
+export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
 export {
   GOAL_V3_COORDINATOR_CODES,
