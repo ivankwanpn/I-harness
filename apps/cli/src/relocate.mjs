@@ -3,7 +3,10 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   STATE_JOURNAL_MIGRATION_AREAS,
+  STATE_RETENTION_CONFIRM_TOKEN,
+  applyStateJournalRetention,
   migrateBoundStateJournals,
+  planStateJournalRetention,
   relocateNativeSession,
   verifyNativeRelocation,
 } from '@ih-neo/local-session'
@@ -20,6 +23,10 @@ export const relocateHelp =
   '  Only the exact explicitly listed bound journal generation is copied; sibling session logs/history and unlisted teammate-service subtrees are never copied.\n' +
   '  Source must carry a valid state manifest and already-bound journals; target must be absent or an empty fresh directory.\n' +
   '  Legacy unbound journals are refused. Stop all writers first; a brief dual-active window exists before source revocation fails/succeeds.'
+  + '\nih-neo relocate journals-retain --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...] [--apply]\n' +
+  '  Default is a read-only dry-run retention plan. --apply explicitly deletes ONLY verified duplicated source generation files.\n' +
+  '  Requires valid revoked source marker matching active target stateId, exact bound source/target byte+size match; never deletes target, revoked marker, dirs or sibling logs. Repeated apply reports already-retained idempotently.\n' +
+  '  No automatic/age-based retention. Same eight allowlisted areas and relativePath shapes as relocate journals.'
 
 const journalUsage = (message) => {
   const error = Object.assign(new Error(message), {
@@ -94,6 +101,50 @@ export async function runRelocateJournals(args) {
   }
 }
 
+/**
+ * Dry-run retention plan by default; with explicit --apply runs the verified
+ * source-only unlink API. Returns the JSON-safe plan/apply receipt.
+ */
+export async function runRelocateJournalsRetain(args) {
+  let v
+  try {
+    ;({ values: v } = parseArgs({
+      args,
+      options: {
+        'source-home': { type: 'string' },
+        'target-home': { type: 'string' },
+        journal: { type: 'string', multiple: true },
+        apply: { type: 'boolean' },
+      },
+      strict: true,
+      allowPositionals: false,
+    }))
+  } catch {
+    throw journalUsage('Invalid relocate journals-retain arguments.')
+  }
+  const sourceRoot = stateRootPath(v['source-home'], '--source-home')
+  const targetRoot = stateRootPath(v['target-home'], '--target-home')
+  if (!Array.isArray(v.journal) || v.journal.length === 0)
+    throw journalUsage('At least one --journal <area>:<relativePath> is required.')
+  const seen = new Set()
+  const journals = v.journal.map((raw) => {
+    if (typeof raw !== 'string' || raw.split(':').length !== 2)
+      throw journalUsage('--journal must be exactly <area>:<relativePath>.')
+    const [area, relativePath] = raw.split(':')
+    if (!Object.hasOwn(STATE_JOURNAL_MIGRATION_AREAS, area))
+      throw journalUsage(`Unknown journal area: ${area || '(empty)'}.`)
+    if (!relativePath) throw journalUsage('Journal relativePath is required.')
+    const key = `${area}:${relativePath}`
+    if (seen.has(key)) throw journalUsage(`Duplicate journal locator: ${key}.`)
+    seen.add(key)
+    return { area, relativePath }
+  })
+  const input = { sourceRoot, targetRoot, journals }
+  return v.apply
+    ? applyStateJournalRetention(input, { confirm: STATE_RETENTION_CONFIRM_TOKEN })
+    : planStateJournalRetention(input)
+}
+
 export async function runRelocate(args) {
   if (args.includes('--help')) {
     console.log(relocateHelp)
@@ -101,6 +152,10 @@ export async function runRelocate(args) {
   }
   if (args[0] === 'journals') {
     console.log(JSON.stringify(await runRelocateJournals(args.slice(1))))
+    return
+  }
+  if (args[0] === 'journals-retain') {
+    console.log(JSON.stringify(await runRelocateJournalsRetain(args.slice(1))))
     return
   }
   const verify = args[0] === 'verify'

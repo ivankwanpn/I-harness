@@ -78,6 +78,8 @@ I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理
 
 `ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]` 只搬移明確列出的八類已綁定日誌：`ptc-runs`／`goal-v3-runs`／`goals-v3`、工作區模式 `sessions/<workspaceKey>/.ptc-mode/<birth>`／`.teammates-mode/<birth>`，以及明確的隊友服務角色 `teammates-events`／`teammates-dispatch`（`sessions/<w>/.teammates-service/<birthPrefix>/ledger/<hash>`）和 `teammates-actor`（`.../actors/<hash>`）。只複製精確允許清單檔案，絕不複製其他 session logs/history、board、locks 或未列出的服務子樹。來源需有效的 state-root manifest，目標需不存在或為空目錄。舊有未綁定日誌會被拒絕而不自動收編。成功輸出一行 JSON receipt；用法錯誤回傳 `CLI_RELOCATE_JOURNAL_USAGE`，遷移錯誤保留 `STATE_MIGRATION_*` 代碼並以非零狀態結束。操作前須停止所有 writer；詳見 [state-root.md](packages/local-session/state-root.md)。
 
+**明確保留清理：** `ih-neo relocate journals-retain --source-home DIR --target-home DIR --journal ... [--apply]` 預設唯讀 dry-run；只有明確 `--apply` 才在來源 revoked marker 與目標 active stateId 相符、目標綁定有效且逐檔 SHA-256/大小完全相同時，重新驗證後 ordinary unlink 精確重複的來源 generation 檔。永不刪除 target、revoked marker、目錄或其他 session logs；沒有按年齡自動清理；重複 `--apply` 冪等回報 already-retained。API 為 `planStateJournalRetention`／`applyStateJournalRetention`（需明確 confirm）。
+
 ## 開發與回報
 
 - [從原始碼建置桌面與 CLI](docs/build.md) · [套件索引](docs/neo-package-roles.md) · [核心設計](docs/core-design.md)

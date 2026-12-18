@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import * as defaultStorage from '@ih-neo/session-commit-log'
 import { COMMIT_LOG_GENERATION, decodeCommit, generationFileName } from '@ih-neo/session-commit-log'
@@ -332,4 +332,238 @@ export async function migrateBoundStateJournals(input, options = {}) {
     if (stagingCreated) await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
     await rm(lockRoot, { recursive: true, force: true }).catch(() => {})
   }
+}
+
+export const STATE_RETENTION_CONFIRM_TOKEN = 'apply-verified-retention'
+const REVOKED_PREFIX = '.ih-neo-state.revoked-'
+const validManifestJson = (text) => {
+  try {
+    const value = JSON.parse(text)
+    return value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 3 &&
+      value.kind === STATE_ROOT_KIND && value.schema === STATE_ROOT_SCHEMA && hex64.test(value.stateId)
+      ? { kind: STATE_ROOT_KIND, schema: STATE_ROOT_SCHEMA, stateId: value.stateId }
+      : null
+  } catch {
+    return null
+  }
+}
+
+async function inspectRetentionRoots(sourceRoot, targetRoot) {
+  await checkedDirectory(sourceRoot, 'sourceRoot')
+  if (!(await checkedDirectory(targetRoot, 'targetRoot', { allowMissing: true })))
+    return { ok: false, reason: 'target-missing' }
+  let targetManifest
+  try {
+    targetManifest = await readStateRoot(targetRoot)
+  } catch {
+    return { ok: false, reason: 'target-manifest-invalid' }
+  }
+  if (!targetManifest) return { ok: false, reason: 'target-not-active' }
+  const targetManifestInfo = await lstat(path.join(targetRoot, STATE_ROOT_MANIFEST))
+  if (targetManifestInfo.isSymbolicLink() || !targetManifestInfo.isFile()) return { ok: false, reason: 'target-manifest-unsafe' }
+  const sourceManifestPath = path.join(sourceRoot, STATE_ROOT_MANIFEST)
+  try {
+    const info = await lstat(sourceManifestPath)
+    if (info.isSymbolicLink() || !info.isFile()) return { ok: false, reason: 'source-manifest-unsafe' }
+    return { ok: false, reason: 'source-active' }
+  } catch (cause) {
+    if (cause?.code !== 'ENOENT') return { ok: false, reason: 'source-manifest-unsafe' }
+  }
+  const names = (await readdir(sourceRoot)).filter((name) => name.startsWith(REVOKED_PREFIX) && name.endsWith('.json'))
+  let matched = false
+  for (const name of names) {
+    const file = path.join(sourceRoot, name)
+    const info = await lstat(file)
+    if (info.isSymbolicLink() || !info.isFile()) return { ok: false, reason: 'revoked-marker-unsafe' }
+    const manifest = validManifestJson(await readFile(file, 'utf8'))
+    if (!manifest) return { ok: false, reason: 'revoked-marker-invalid' }
+    if (manifest.stateId === targetManifest.stateId) matched = true
+  }
+  if (!names.length) return { ok: false, reason: 'revoked-marker-missing' }
+  if (!matched) return { ok: false, reason: 'revoked-marker-mismatch' }
+  return { ok: true, stateId: targetManifest.stateId, targetManifest }
+}
+
+const retentionReason = (code) => {
+  switch (code) {
+    case 'STATE_MIGRATION_UNSAFE_PATH': return 'unsafe-path'
+    case 'STATE_MIGRATION_UNKNOWN_FILE': return 'unknown-file'
+    case 'STATE_MIGRATION_LEGACY_UNBOUND': return 'source-unbound'
+    case 'STATE_MIGRATION_INVALID_ROOT': return 'missing'
+    case 'STATE_MIGRATION_INVALID_JOURNAL': return 'invalid-journal'
+    default: return typeof code === 'string' ? code.toLowerCase() : 'invalid'
+  }
+}
+
+/**
+ * Read-only operator retention plan. It never deletes, creates, repairs or
+ * renames anything. Eligible only for already-migrated, source-revoked,
+ * byte-identical target copies with exact expected bound generation files.
+ */
+export async function planStateJournalRetention(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'planStateJournalRetention requires {sourceRoot,targetRoot,journals}.')
+  if (Object.keys(input).some((key) => !['sourceRoot', 'targetRoot', 'journals'].includes(key)))
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'Only sourceRoot, targetRoot and journals are accepted.')
+  const sourceRoot = validateRoot(input.sourceRoot, 'sourceRoot')
+  const targetRoot = validateRoot(input.targetRoot, 'targetRoot')
+  if (samePath(sourceRoot, targetRoot) || within(sourceRoot, targetRoot) || within(targetRoot, sourceRoot))
+    throw fail('STATE_MIGRATION_OVERLAP', 'sourceRoot and targetRoot must not be equal or nested.')
+  const locators = validateLocators(input.journals)
+  let roots
+  try {
+    roots = await inspectRetentionRoots(sourceRoot, targetRoot)
+  } catch (cause) {
+    if (cause?.code === 'STATE_MIGRATION_UNSAFE_PATH') roots = { ok: false, reason: 'unsafe-root' }
+    else throw catchRetentionRoot(cause)
+  }
+  const journals = []
+  for (const locator of locators) {
+    const entry = { area: locator.area, relativePath: locator.relativePath, status: 'ineligible' }
+    if (!roots.ok) {
+      entry.reason = roots.reason
+      journals.push(entry)
+      continue
+    }
+    const sourceFile = path.join(sourceRoot, ...locator.relativePath.split('/'), FILE)
+    const targetFile = path.join(targetRoot, ...locator.relativePath.split('/'), FILE)
+    let sourceMissing = false
+    try {
+      await lstat(sourceFile)
+    } catch (cause) {
+      if (cause?.code === 'ENOENT' || cause?.code === 'ENOTDIR') sourceMissing = true
+      else {
+        entry.reason = 'source-unreadable'
+        journals.push(entry)
+        continue
+      }
+    }
+    let target
+    try {
+      target = await inspectSourceFile(targetRoot, locator)
+    } catch (cause) {
+      entry.reason = cause?.code === 'STATE_MIGRATION_INVALID_ROOT' ? 'target-missing' : retentionReason(cause?.code)
+      if (cause?.code && cause.code.startsWith('STATE_MIGRATION_')) entry.errorCode = cause.code
+      journals.push(entry)
+      continue
+    }
+    if (target.stateId !== roots.stateId) {
+      entry.reason = 'target-binding-mismatch'
+      journals.push(entry)
+      continue
+    }
+    if (sourceMissing) {
+      entry.status = 'already-retained'
+      entry.reason = 'source-absent'
+      entry.sha256 = target.digest
+      entry.bytes = Number(target.size)
+      journals.push(entry)
+      continue
+    }
+    let source
+    try {
+      source = await inspectSourceFile(sourceRoot, locator)
+    } catch (cause) {
+      entry.reason = retentionReason(cause?.code)
+      if (cause?.code && cause.code.startsWith('STATE_MIGRATION_')) entry.errorCode = cause.code
+      journals.push(entry)
+      continue
+    }
+    if (source.stateId !== roots.stateId || target.stateId !== source.stateId) {
+      entry.reason = 'state-id-mismatch'
+      journals.push(entry)
+      continue
+    }
+    if (source.size !== target.size || source.digest !== target.digest) {
+      entry.reason = 'target-mismatch'
+      journals.push(entry)
+      continue
+    }
+    entry.status = 'eligible'
+    entry.sha256 = source.digest
+    entry.bytes = Number(source.size)
+    journals.push(entry)
+  }
+  const allReady = roots.ok && journals.every((entry) => entry.status === 'eligible' || entry.status === 'already-retained')
+  return Object.freeze({
+    ok: true,
+    stateId: roots.stateId ?? null,
+    sourceRoot,
+    targetRoot,
+    eligible: allReady && journals.some((entry) => entry.status === 'eligible'),
+    alreadyRetained: allReady && journals.every((entry) => entry.status === 'already-retained'),
+    ...(!roots.ok ? { reason: roots.reason } : {}),
+    journals: Object.freeze(journals.map((entry) => Object.freeze(entry))),
+  })
+}
+
+function catchRetentionRoot(cause) {
+  if (cause?.code === 'STATE_MIGRATION_INVALID_ROOT') return cause
+  return cause
+}
+
+/**
+ * Explicit operator cleanup of already-migrated duplicate source generations.
+ * Requires confirmation; recomputes a fresh plan and re-verifies each item
+ * immediately before unlinking only its exact generation file. Empty dirs,
+ * revoked markers, sourceRoot and target are never removed. Per-item failures
+ * are reported truthfully; there is no rollback across items.
+ */
+export async function applyStateJournalRetention(input, options = {}) {
+  if (
+    options.confirm !== STATE_RETENTION_CONFIRM_TOKEN &&
+    options.confirm !== true &&
+    options.apply !== true
+  )
+    throw fail('STATE_RETENTION_CONFIRMATION_REQUIRED', 'Retention apply requires explicit operator confirmation.')
+  const plan = await planStateJournalRetention(input)
+  if (
+    !plan.journals.every((entry) => entry.status === 'eligible' || entry.status === 'already-retained')
+  ) {
+    const error = fail('STATE_RETENTION_PLAN_INELIGIBLE', 'Retention plan is not entirely eligible or already retained.')
+    error.plan = plan
+    throw error
+  }
+  const sourceRoot = validateRoot(input.sourceRoot, 'sourceRoot')
+  const results = []
+  for (const item of plan.journals) {
+    if (item.status === 'already-retained') {
+      results.push(Object.freeze({ area: item.area, relativePath: item.relativePath, status: 'already-retained' }))
+      continue
+    }
+    try {
+      const fresh = await planStateJournalRetention({
+        sourceRoot: input.sourceRoot,
+        targetRoot: input.targetRoot,
+        journals: [{ area: item.area, relativePath: item.relativePath }],
+      })
+      const check = fresh.journals[0]
+      if (!fresh.ok || check.status !== 'eligible' || check.sha256 !== item.sha256 || check.bytes !== item.bytes)
+        throw fail('STATE_RETENTION_CHANGED', 'Source/target changed before retention unlink.')
+      const locator = validateLocators([{ area: item.area, relativePath: item.relativePath }])[0]
+      const source = await inspectSourceFile(sourceRoot, locator)
+      if (source.stateId !== plan.stateId || source.digest !== item.sha256 || Number(source.size) !== item.bytes)
+        throw fail('STATE_RETENTION_CHANGED', 'Source journal changed immediately before unlink.')
+      const info = await lstat(source.file)
+      if (info.isSymbolicLink() || !info.isFile())
+        throw fail('STATE_RETENTION_CHANGED', 'Source journal is no longer a regular generation file.')
+      await unlink(source.file)
+      results.push(Object.freeze({ area: item.area, relativePath: item.relativePath, status: 'removed', sha256: item.sha256, bytes: item.bytes }))
+    } catch (cause) {
+      results.push(Object.freeze({
+        area: item.area,
+        relativePath: item.relativePath,
+        status: 'failed',
+        reason: typeof cause?.code === 'string' ? cause.code : 'STATE_RETENTION_FAILED',
+      }))
+    }
+  }
+  return Object.freeze({
+    ok: results.every((entry) => entry.status !== 'failed'),
+    applied: results.some((entry) => entry.status === 'removed'),
+    stateId: plan.stateId,
+    sourceRoot: plan.sourceRoot,
+    targetRoot: plan.targetRoot,
+    results: Object.freeze(results),
+  })
 }
