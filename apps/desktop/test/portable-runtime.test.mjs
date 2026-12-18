@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { buildDesktop } from '../scripts/build.mjs'
 import {
   buildPortableWorkers,
+  desktopRuntimeSourceFiles,
   includeModuleFile,
   makePortable,
   nodeLicense,
@@ -59,6 +60,25 @@ it('keeps the Neo worker externals staged and generates a plain CLI launcher wit
   await expect(access(new URL('../scripts/portable-runtime.mjs', import.meta.url))).rejects.toMatchObject({
     code: 'ENOENT',
   })
+})
+
+it('stages every local module required by the packaged desktop main and preload', async () => {
+  const srcRoot = new URL('../src/', import.meta.url)
+  const required = new Set()
+  const pending = ['main.cjs', 'preload.cjs']
+  while (pending.length) {
+    const file = pending.pop()
+    const source = await readFile(new URL(file, srcRoot), 'utf8')
+    for (const match of source.matchAll(/require\(\s*['"](\.\/[^'"]+)['"]\s*\)/g)) {
+      const dependency = path.posix.normalize(match[1].slice(2))
+      if (required.has(dependency)) continue
+      required.add(dependency)
+      if (/\.cjs$/.test(dependency)) pending.push(dependency)
+    }
+  }
+  expect([...required]).toContain('desktop-requests.cjs')
+  for (const dependency of required) expect(desktopRuntimeSourceFiles).toContain(dependency)
+  for (const file of desktopRuntimeSourceFiles) expect((await readFile(new URL(file, srcRoot))).byteLength).toBeGreaterThan(0)
 })
 
 it('stages the Windows native computer-use worker beside every referencing chunk and fails closed without one', async () => {

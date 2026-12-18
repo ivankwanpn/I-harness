@@ -33,6 +33,18 @@ export const workerExternalModules = Object.freeze([
   'vscode-languageserver-protocol',
   'koffi',
 ])
+/** Plain desktop runtime sources copied beside the bundled worker and renderer. */
+export const desktopRuntimeSourceFiles = Object.freeze([
+  'main.cjs',
+  'preload.cjs',
+  'manual-browser.cjs',
+  'setup-language.cjs',
+  'workspace-router.cjs',
+  'access-dialog.cjs',
+  'access-preload.cjs',
+  'access-dialog.html',
+  'desktop-requests.cjs',
+])
 /** Canonical Windows computer-use provider worker copied beside its emitted bundle. */
 export const windowsNativeWorkerSource = 'packages/computer-use-windows/src/worker.ps1'
 // esbuild preserves new URL('./worker.ps1', import.meta.url) in the emitted ESM
@@ -454,16 +466,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
     for (const file of renderer.assets) await copyFile(path.join(renderer.out, file), path.join(ui, file))
     for (const file of ['fork-client.cjs', 'diagnostics-main.cjs'])
       await copyFile(path.join(renderer.out, file), path.join(ui, file))
-    for (const file of [
-      'main.cjs',
-      'preload.cjs',
-      'manual-browser.cjs',
-      'setup-language.cjs',
-      'workspace-router.cjs',
-      'access-dialog.cjs',
-      'access-preload.cjs',
-      'access-dialog.html',
-    ])
+    for (const file of desktopRuntimeSourceFiles)
       await copyFile(path.join(app, 'src', file), path.join(src, file))
     // node-pty's ConPTY helper and its worker resolve next to the original JS module.
     const ptyRoot = path.dirname(appRequire.resolve('node-pty/package.json'))
