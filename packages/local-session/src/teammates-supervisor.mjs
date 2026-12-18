@@ -362,7 +362,7 @@ export function createTeammatesSupervisor(options) {
     })
   }
 
-  async function settle(actorInput, commandInput) {
+  async function settle(actorInput, commandInput, options = {}) {
     const applied = await ledger.apply(actorInput, commandInput)
     if (applied.status === 'rejected')
       return deepFreeze({
@@ -373,6 +373,25 @@ export function createTeammatesSupervisor(options) {
         revision: applied.revision,
         effects: applied.effects,
       })
+    if (options.pump === false) {
+      // Shutdown path: preserve the durable host fact without starting new
+      // delivery/turn effects. A later service start re-plans this outbox.
+      const after = await readSnapshot()
+      return deepFreeze({
+        status: applied.status,
+        event: applied.event,
+        state: after.state,
+        revision: after.state.revision,
+        effects: planTeammates(after.state),
+        execution: {
+          revision: after.state.revision,
+          executed: [],
+          recovered: [],
+          ambiguous: [],
+          pendingFacts: [],
+        },
+      })
+    }
     const execution = await executeInternal()
     const after = await readSnapshot()
     return deepFreeze({
@@ -404,8 +423,12 @@ export function createTeammatesSupervisor(options) {
     })
   }
 
-  /** Report one host-attested lifecycle/turn/receipt fact, then pump fresh effects. */
-  function report(command) {
+  /**
+   * Report one host-attested lifecycle/turn/receipt fact, then pump fresh effects.
+   * `{pump:false}` makes the fact durable without executing any derived effect
+   * (used by graceful shutdown so no new delivery or paid root turn starts).
+   */
+  function report(command, options) {
     return locked(async () => {
       if (!isRecord(command) || !HOST_ONLY_COMMANDS.has(command.type)) {
         const { state } = await readSnapshot()
@@ -415,7 +438,7 @@ export function createTeammatesSupervisor(options) {
           'report accepts only host-attested lifecycle, turn and receipt facts.',
         )
       }
-      return settle({ kind: 'host' }, command)
+      return settle({ kind: 'host' }, command, { pump: options?.pump !== false })
     })
   }
 

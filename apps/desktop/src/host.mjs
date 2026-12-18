@@ -297,6 +297,7 @@ async function hostForWorkspace(
   let goalDriver
   const goalV3Coordinators = new Map()
   const teamServices = new Map()
+  const TEAMMATE_SHUTDOWN_DEADLINE_MS = 3_000
   const teammateModeRoot = path.join(ws.root, '.teammates-mode')
   const ptcModeRoot = path.join(ws.root, '.ptc-mode')
   const teammateServiceRoot = path.join(ws.root, '.teammates-service')
@@ -4433,6 +4434,16 @@ async function hostForWorkspace(
   function close() {
     if (closing) return closing
     closed = true
+    // Start bounded teammate shutdown before closing workspace services/targets:
+    // live child flights are cancelled and only truthful durable terminal facts
+    // are awaited up to the deadline, without pumping new deliveries/root turns.
+    const teamClosed = Promise.allSettled(
+      [...teamServices.values()].map(({ service }) =>
+        Promise.resolve().then(() => service.shutdown({ deadlineMs: TEAMMATE_SHUTDOWN_DEADLINE_MS })),
+      ),
+    )
+    teamServices.clear()
+    void teamClosed.catch(() => {})
     // Pending application-access prompts belong to this host; a closing host
     // dismisses them and refuses new prompts so no tool call waits on a
     // vanished renderer. Closing the broker is synchronous.
@@ -4456,8 +4467,6 @@ async function hostForWorkspace(
       [...goalV3Coordinators.values()].map(({ coordinator }) => coordinator.close()),
     )
     goalV3Coordinators.clear()
-    const teamClosed = Promise.allSettled([...teamServices.values()].map(({ service }) => service.close()))
-    teamServices.clear()
     for (const requestId of [...workspaceCheckPending.keys()])
       finishWorkspaceCheckPending(requestId, false, 'host-closed', false)
     questions.close()

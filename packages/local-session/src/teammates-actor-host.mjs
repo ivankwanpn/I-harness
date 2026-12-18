@@ -232,6 +232,9 @@ export function createTeammateActorHost(options) {
   const terminalRecords = []
   let closed = false
   let closing
+  let shuttingDown = false
+  let shutdownPromise
+  const lateCleanup = []
 
   async function defaultApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
@@ -293,6 +296,8 @@ export function createTeammateActorHost(options) {
   }
 
   async function publishTerminal(actor, turn, settled) {
+    if (turn.publishStarted) return undefined
+    turn.publishStarted = true
     const { fact, info } = await terminalFact(actor, turn, settled)
     terminalRecords.push(Object.freeze({ ...info, fact: Object.freeze(fact) }))
     const result = await reportFact(fact, info)
@@ -312,13 +317,15 @@ export function createTeammateActorHost(options) {
         return
       }
       turn.settled = settled
-      if (turn.interruptRequested) return
+      if (turn.abandoned) return
+      if (turn.interruptRequested && !turn.shutdownRequested) return
       try {
         await publishTerminal(actor, turn, settled)
       } catch (error) {
         actor.errors.push(error)
       }
     })().finally(() => {
+      turn.finished = true
       actor.turns.delete(turn.turnId)
     })
     turn.done = done
@@ -406,7 +413,7 @@ export function createTeammateActorHost(options) {
   }
 
   async function launchMember(effect) {
-    if (closed) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
+    if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'launch-member')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'launchMember 只接受 launch-member 效果。')
     const existing = actors.get(effect.memberId)
@@ -446,6 +453,7 @@ export function createTeammateActorHost(options) {
       throw cause
     }
     let run
+    let queueController
     try {
       const model = await modelFactory({
         memberId: effect.memberId,
@@ -485,8 +493,10 @@ export function createTeammateActorHost(options) {
         : []
       const info = { memberId: effect.memberId, role: effect.role, capabilities, canEdit }
       const approve = approveTool ?? defaultApprove
+      queueController = new AbortController()
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
+        queueSignal: queueController.signal,
         toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
         operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools],
         requestApproval: (call, context, toolEffect, ...rest) => {
@@ -523,6 +533,7 @@ export function createTeammateActorHost(options) {
       loc,
       log,
       run,
+      queueController,
       limits: config.limits ?? {},
       unstarted: [],
       turns: new Map(),
@@ -533,7 +544,7 @@ export function createTeammateActorHost(options) {
   }
 
   async function deliverMessage(effect) {
-    if (closed) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
+    if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'deliver-message')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'deliverMessage 只接受 deliver-message 效果。')
     const actor = actors.get(effect.toMemberId)
@@ -560,7 +571,7 @@ export function createTeammateActorHost(options) {
   }
 
   async function startTurn(effect) {
-    if (closed) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
+    if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'start-turn')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'startTurn 只接受 start-turn 效果。')
     const actor = actors.get(effect.memberId)
@@ -577,7 +588,7 @@ export function createTeammateActorHost(options) {
   }
 
   async function interruptTurn(effect) {
-    if (closed) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
+    if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'interrupt-turn')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'interruptTurn 只接受 interrupt-turn 效果。')
     const actor = actors.get(effect.targetMemberId)
@@ -625,9 +636,108 @@ export function createTeammateActorHost(options) {
     return { terminalRecords: terminalRecords.filter((item) => memberId === undefined || item.memberId === memberId), errors }
   }
 
+  async function closeActorResources(actor) {
+    try {
+      await actor.run.close()
+    } catch (error) {
+      actor.errors.push(error)
+    } finally {
+      await actor.log.close().catch(() => {})
+    }
+  }
+
+  /**
+   * Bounded graceful shutdown. It rejects new port calls, cancels only live
+   * `started` child inputs currently owned by actor turns (never root inputs or
+   * queued unstarted mail), and waits up to deadlineMs for watchers to publish
+   * truthful durable terminal facts. Turns still unsettled at the deadline are
+   * abandoned without fabricating a receipt; their resources close in the
+   * background only if the underlying model eventually settles.
+   */
+  function shutdown(options = {}) {
+    if (shutdownPromise) return shutdownPromise
+    shuttingDown = true
+    const rawDeadline = options?.deadlineMs ?? 3000
+    const deadlineMs =
+      Number.isFinite(rawDeadline) && rawDeadline >= 0 ? Math.min(Math.floor(rawDeadline), 60_000) : 3000
+    shutdownPromise = (async () => {
+      const deadline = Date.now() + deadlineMs
+      // Pause core child queues before cancelling active flights so already
+      // delivered follow-up inputs cannot auto-start paid work during shutdown.
+      for (const actor of actors.values()) actor.queueController?.abort()
+      const entries = []
+      for (const actor of actors.values()) {
+        for (const turn of actor.turns.values()) {
+          const input = actor.run.session.input(turn.inputId)
+          const requestedCancel = input?.status === 'started'
+          if (requestedCancel) {
+            turn.shutdownRequested = true
+            Promise.resolve()
+              .then(() => actor.run.session.cancel(turn.inputId))
+              .catch((error) => {
+                actor.errors.push(error)
+              })
+          }
+          entries.push({ actor, turn, requestedCancel })
+        }
+      }
+      let timedOut = false
+      if (entries.length) {
+        let timer
+        const waits = Promise.allSettled(entries.map(({ turn }) => Promise.resolve(turn.done))).then(
+          () => 'finished',
+        )
+        const timeout = new Promise((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), Math.max(0, deadline - Date.now()))
+          timer.unref?.()
+        })
+        const result = await Promise.race([waits, timeout])
+        clearTimeout(timer)
+        if (result === 'timeout') {
+          timedOut = true
+          for (const { turn } of entries) if (!turn.finished) turn.abandoned = true
+        }
+      }
+      const requestedTurns = entries.filter((entry) => entry.requestedCancel).map(({ turn }) => turn.turnId)
+      const finishedTurns = entries.filter(({ turn }) => turn.finished && !turn.abandoned).map(({ turn }) => turn.turnId)
+      const pendingTurns = entries.filter(({ turn }) => !turn.finished).map(({ turn }) => turn.turnId)
+      const pendingByActor = new Map()
+      for (const entry of entries) {
+        if (entry.turn.finished) continue
+        const list = pendingByActor.get(entry.actor) ?? []
+        list.push(entry.turn)
+        pendingByActor.set(entry.actor, list)
+      }
+      for (const actor of [...actors.values()]) {
+        const pendingForActor = pendingByActor.get(actor)
+        if (pendingForActor?.length) {
+          const cleanup = Promise.allSettled(pendingForActor.map((turn) => Promise.resolve(turn.done)))
+            .then(() => closeActorResources(actor))
+            .catch(() => {})
+          lateCleanup.push(cleanup)
+        } else {
+          await closeActorResources(actor)
+        }
+      }
+      actors.clear()
+      return Object.freeze({
+        timedOut,
+        requestedTurns: Object.freeze(requestedTurns),
+        finishedTurns: Object.freeze(finishedTurns),
+        pendingTurns: Object.freeze(pendingTurns),
+      })
+    })()
+    return shutdownPromise
+  }
+
   function close() {
     closing ??= (async () => {
       closed = true
+      if (shuttingDown) {
+        await shutdownPromise
+        await Promise.allSettled(lateCleanup)
+        return
+      }
       for (const actor of actors.values())
         for (const turn of actor.turns.values())
           if (turn.done) await Promise.allSettled([turn.done])
@@ -654,6 +764,7 @@ export function createTeammateActorHost(options) {
     sessionIdFor: (memberId) => actors.get(memberId)?.sessionId,
     readBinding,
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),
+    shutdown,
     close,
   })
 }

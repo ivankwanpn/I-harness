@@ -11,6 +11,8 @@ const isNonEmpty = (value) => typeof value === 'string' && value.length > 0
 const DEFAULT_POLL_MS = 10
 const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_TIMEOUT_MS = 300_000
+const DEFAULT_SHUTDOWN_DEADLINE_MS = 3_000
+const MAX_SHUTDOWN_DEADLINE_MS = 60_000
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export const TEAMMATES_POLICY_PROMPT = [
@@ -154,6 +156,8 @@ export async function createTeammatesService(options) {
   let supervisor
   let actorHost
   let tail = Promise.resolve()
+  let shuttingDown = false
+  let shutdownPromise
   const locked = (task) => {
     const run = tail.catch(() => {}).then(task)
     tail = run.catch(() => {})
@@ -168,6 +172,7 @@ export async function createTeammatesService(options) {
 
   const activating = new Map()
   async function ensureActor(memberId) {
+    if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
     if (actorHost.sessionIdFor(memberId)) return
     let pending = activating.get(memberId)
     if (!pending) {
@@ -200,20 +205,26 @@ export async function createTeammatesService(options) {
   }
 
   const host = {
-    launchMember: (effect) => actorHost.ports.launchMember(effect),
+    launchMember: (effect) => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
+      return actorHost.ports.launchMember(effect)
+    },
     deliverMessage: async (effect) => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       if (effect.sessionId === root.sessionId && effect.toMemberId === rootId)
         return rootSink.deliverMessage(effect)
       await ensureActor(effect.toMemberId)
       return actorHost.ports.deliverMessage(effect)
     },
     startTurn: async (effect) => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       if (effect.sessionId === root.sessionId && effect.memberId === rootId)
         return rootSink.startTurn(effect)
       await ensureActor(effect.memberId)
       return actorHost.ports.startTurn(effect)
     },
     interruptTurn: async (effect) => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       if (effect.targetMemberId === rootId) {
         if (typeof rootSink.interruptTurn === 'function') return rootSink.interruptTurn(effect)
         throw localFailure('TEAMMATE_ROOT_NOT_INTERRUPTIBLE', '根會話不可被隊友中斷。')
@@ -250,7 +261,10 @@ export async function createTeammatesService(options) {
           revision: state.revision,
           effects: planTeammates(state),
         })
-      const result = await supervisor.report({ ...fact, expectedRevision: state.revision })
+      const result = await supervisor.report(
+        { ...fact, expectedRevision: state.revision },
+        { pump: !shuttingDown },
+      )
       last = result
       if (result.status === 'rejected' && result.code === 'stale-revision') continue
       return result
@@ -458,6 +472,7 @@ export async function createTeammatesService(options) {
     )
       throw localFailure('TEAMMATE_REQUEST_INVALID', 'subagent 需要有效的 role、description、prompt。')
     return locked(async () => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       const result = await commitRoot((state) => {
         let name = input.name
         if (name === undefined) {
@@ -500,6 +515,7 @@ export async function createTeammatesService(options) {
     if (!isNonEmpty(input.target) || !isNonEmpty(input.message) || !isNonEmpty(input.messageId))
       throw localFailure('TEAMMATE_REQUEST_INVALID', 'send_message 需要有效的 target 與 message。')
     return locked(async () => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       let resolved
       const result = await commitRoot((state) => {
         resolved = resolveTarget(state, input.target)
@@ -524,6 +540,7 @@ export async function createTeammatesService(options) {
     if (!isNonEmpty(input.target) || !isNonEmpty(input.requestId))
       throw localFailure('TEAMMATE_REQUEST_INVALID', 'interrupt_agent 需要有效的 target。')
     return locked(async () => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       let resolved
       const result = await commitRoot((state) => {
         resolved = resolveTarget(state, input.target)
@@ -619,6 +636,50 @@ export async function createTeammatesService(options) {
     return closing
   }
 
+  /**
+   * Bounded graceful shutdown for Desktop close. Rejects new commands/effect
+   * delivery, cancels only live started child turns, waits up to deadlineMs for
+   * their truthful terminal facts to become durable without pumping any new
+   * delivery/start-turn effects. If the deadline expires, unfinished turns are
+   * abandoned and the pure ledger stays `running` with no fabricated receipt.
+   */
+  function shutdown(options = {}) {
+    if (shutdownPromise) return shutdownPromise
+    if (
+      !isRecord(options) ||
+      Object.keys(options).some((key) => key !== 'deadlineMs') ||
+      (options.deadlineMs !== undefined &&
+        (!Number.isSafeInteger(options.deadlineMs) ||
+          options.deadlineMs < 0 ||
+          options.deadlineMs > MAX_SHUTDOWN_DEADLINE_MS))
+    )
+      throw new TypeError(`teammate service shutdown deadlineMs must be an integer 0..${MAX_SHUTDOWN_DEADLINE_MS}.`)
+    const deadlineMs = options.deadlineMs ?? DEFAULT_SHUTDOWN_DEADLINE_MS
+    const previous = tail
+    shuttingDown = true
+    shutdownPromise = (async () => {
+      await previous.catch(() => {})
+      let summary
+      try {
+        summary = await actorHost.shutdown({ deadlineMs })
+      } catch (error) {
+        summary = {
+          timedOut: true,
+          requestedTurns: [],
+          finishedTurns: [],
+          pendingTurns: [],
+          error: error instanceof Error ? error.message : 'teammate shutdown failed',
+        }
+      }
+      const revision = await supervisor
+        .replay()
+        .then((result) => result.revision)
+        .catch(() => null)
+      return deepFreeze({ ...summary, revision })
+    })()
+    return shutdownPromise
+  }
+
   return Object.freeze({
     root: identity,
     rootActor,
@@ -633,6 +694,7 @@ export async function createTeammatesService(options) {
     boardTools,
     reportFact,
     recovery: Object.freeze([...recovery]),
+    shutdown,
     close,
   })
 }
