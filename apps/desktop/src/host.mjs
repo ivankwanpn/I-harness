@@ -59,6 +59,7 @@ import {
   createTeammatesService,
   createTeammatesTools,
   createTeamBoardService,
+  TEAMMATE_ACTOR_CAPABILITIES,
   teammatesMode,
   ptcMode,
   TEAMMATES_POLICY_PROMPT,
@@ -295,7 +296,10 @@ async function hostForWorkspace(
   const teammateModeRoot = path.join(ws.root, '.teammates-mode')
   const ptcModeRoot = path.join(ws.root, '.ptc-mode')
   const teammateServiceRoot = path.join(ws.root, '.teammates-service')
-  const teammateCapabilities = ['read', 'search', 'edit', 'testExecute', 'command', 'delegate', 'interrupt']
+  // Only capabilities with concrete, enforced child tools are advertised.
+  // testExecute/command/delegate/interrupt remain abstract role ceilings until
+  // the actor host has real tool mappings for them.
+  const teammateCapabilities = [...TEAMMATE_ACTOR_CAPABILITIES]
   const guideReports = new Map()
   const heldReports = new Map()
   const heldForks = new Map(),

@@ -9,6 +9,10 @@ import { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.
 const ACTOR_BINDING_KIND = 'ih-neo/teammates-actor'
 const HOST_ORIGIN = Object.freeze({ kind: 'host', purpose: 'teammate' })
 const WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
+const READ_TOOLS = new Set(['read_file', 'read_git_changes'])
+const SEARCH_TOOLS = new Set(['find_files', 'search_text'])
+/** Concrete capability domains this actor host can actually enforce with real tools. */
+export const TEAMMATE_ACTOR_CAPABILITIES = Object.freeze(['read', 'search', 'edit'])
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isNonEmpty = (value) => typeof value === 'string' && value.length > 0
@@ -71,7 +75,12 @@ export function createTeammateActorHost(options) {
 
   function defaultApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
-    if (effect === 'read') return 'allow'
+    if (
+      effect === 'read' &&
+      ((READ_TOOLS.has(call.name) && info.capabilities.includes('read')) ||
+        (SEARCH_TOOLS.has(call.name) && info.capabilities.includes('search')))
+    )
+      return 'allow'
     if (effect === 'write' && info.canEdit && WRITE_TOOLS.has(call.name)) return 'allow'
     if (effect === 'execute' && TEAM_BOARD_TOOL_NAMES.includes(call.name)) return 'allow'
     return 'deny'
@@ -194,12 +203,15 @@ export function createTeammateActorHost(options) {
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'launchMember 只接受 launch-member 效果。')
     const existing = actors.get(effect.memberId)
     if (existing) return { sessionId: existing.sessionId }
+    const available = Array.isArray(config.availableCapabilities)
+      ? config.availableCapabilities.filter((capability) => TEAMMATE_ACTOR_CAPABILITIES.includes(capability))
+      : []
     const capabilities = deriveCapabilities({
       role: effect.role,
       rootAuthorized: Array.isArray(config.rootAuthorizedCapabilities)
         ? config.rootAuthorizedCapabilities
         : [],
-      available: Array.isArray(config.availableCapabilities) ? config.availableCapabilities : [],
+      available,
     })
     const canEdit = capabilities.includes('edit')
     const childSessionId =
@@ -251,10 +263,14 @@ export function createTeammateActorHost(options) {
       })
       if (!model || (typeof model.generate !== 'function' && typeof model.stream !== 'function'))
         throw new TypeError('modelFactory must return a TextModel with generate() or a stream client.')
+      const allowedToolNames = new Set([
+        ...(capabilities.includes('read') ? READ_TOOLS : []),
+        ...(capabilities.includes('search') ? SEARCH_TOOLS : []),
+        ...(capabilities.includes('edit') ? WRITE_TOOLS : []),
+        ...TEAM_BOARD_TOOL_NAMES,
+      ])
       const workspaceTools = workspace.workspaceChatTools()
-      const roleTools = capabilities.includes('edit')
-        ? workspaceTools
-        : workspaceTools.filter((tool) => tool.effect !== 'write')
+      const roleTools = workspaceTools.filter((tool) => allowedToolNames.has(tool.definition.name))
       const boardTools =
         taskBoard === undefined
           ? []
@@ -266,6 +282,7 @@ export function createTeammateActorHost(options) {
       const approve = approveTool ?? defaultApprove
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
+        toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
         operatorTools: () => [...roleTools, ...boardTools],
         requestApproval: (call, context, toolEffect, ...rest) =>
           approve(call, context, toolEffect, info, ...rest),

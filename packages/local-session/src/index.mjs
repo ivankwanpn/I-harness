@@ -90,7 +90,7 @@ export {
   teammatesLedgerIds,
 } from './teammates-ledger.mjs'
 export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
-export { createTeammateActorHost } from './teammates-actor-host.mjs'
+export { TEAMMATE_ACTOR_CAPABILITIES, createTeammateActorHost } from './teammates-actor-host.mjs'
 export { TEAMMATES_POLICY_PROMPT, createTeammatesService } from './teammates-service.mjs'
 export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
 export { TEAM_BOARD_JOURNAL_KIND, createTeamBoardService, teamBoardJournalId } from './team-board.mjs'
@@ -929,7 +929,7 @@ export async function localWorkspace(directory, options = {}) {
     /**
      * @param {Parameters<typeof commitLogJournal>[0]} log
      * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
-     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot)=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot)=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
      */
     async function execute(
       log,
@@ -944,6 +944,7 @@ export async function localWorkspace(directory, options = {}) {
         requestApproval,
         claimApproval,
         operatorTools,
+        toolFilter,
         extraInstructions,
         onPackageState,
         onModelUsage,
@@ -1442,13 +1443,14 @@ export async function localWorkspace(directory, options = {}) {
             return choose(turns, current)
           }
         }
+        const visibleTools = typeof toolFilter === 'function' ? tools.filter(toolFilter) : tools
         const catalog = sessionToolCatalog(
           protectGoalTools(
             retainReadOnly
-              ? tools.filter((t) => t.effect === 'read' && !t.confirmEachCall)
+              ? visibleTools.filter((t) => t.effect === 'read' && !t.confirmEachCall)
               : planTool
-                ? [...tools, guides.afterTool(planTool)]
-                : tools,
+                ? [...visibleTools, guides.afterTool(planTool)]
+                : visibleTools,
             goalRuns,
             sessionId,
             goalBirth,
@@ -1485,7 +1487,8 @@ export async function localWorkspace(directory, options = {}) {
               return entry.tools
             }
             if (savedOutputMounted) savedOutputs.begin(grant)
-            const granted = !preset && !retainReadOnly && operatorTools ? operatorTools(inputId) : []
+            const rawGranted = !preset && !retainReadOnly && operatorTools ? operatorTools(inputId) : []
+            const granted = typeof toolFilter === 'function' ? rawGranted.filter(toolFilter) : rawGranted
             if (preset || !isGoalInput(inputId)) return granted
             const owner = goalRuns.local(id, goalBirth)
             return [

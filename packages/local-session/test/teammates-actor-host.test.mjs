@@ -4,6 +4,7 @@ import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import {
   createTeammateActorHost as publicCreateTeammateActorHost,
+  createTeamBoardService,
   createTeammatesSupervisor,
   localWorkspace,
 } from '@ih-neo/local-session'
@@ -420,5 +421,143 @@ describe('C4 real child actor host', () => {
     expect(actorHost.terminalFacts()).toEqual([])
     const remaining = await actorHost.waitForTurns(alpha.id)
     expect(remaining.errors).toEqual([])
+  })
+
+  it('maps child model tools strictly from effective read/search/edit capabilities and keeps test/diagnostic roles read-only', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-c6c-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const workspaceDir = path.join(directory, 'workspace')
+    await mkdir(workspaceDir)
+    await writeFile(path.join(workspaceDir, 'task.txt'), 'hello\n')
+    const ws = await localWorkspace(workspaceDir, { home: path.join(directory, 'home') })
+    onTestFinished(() => ws.close())
+    const board = createTeamBoardService(ws.storage, path.join(directory, 'board'), {
+      sessionId: SESSION,
+      birth: BIRTH,
+      config: { rootId: SESSION, rootName: 'lead', maxTasks: 2 },
+      authorize: ws.assertWorkspace,
+    })
+    const frames = new Map()
+    const teToolResults = []
+    const modelFactory = ({ name, role, capabilities }) => {
+      let step = 0
+      return {
+        binding,
+        async generate(request, emit) {
+          const tools = (request.tools ?? []).map((tool) => tool.name)
+          frames.get(name).push({ role, capabilities: [...capabilities], tools })
+          if (name === 'te' && step++ === 0) {
+            return {
+              type: 'tools',
+              calls: [
+                {
+                  id: 'te-forbidden-edit',
+                  name: 'edit_workspace_file',
+                  argumentsJson: JSON.stringify({
+                    path: 'task.txt',
+                    version: 'forged',
+                    oldText: 'hello',
+                    newText: 'hacked',
+                  }),
+                },
+              ],
+            }
+          }
+          const last = request.messages.at(-1)
+          if (name === 'te' && last?.role === 'tool') teToolResults.push(last.content)
+          emit(name + ' done')
+          return { type: 'end' }
+        },
+      }
+    }
+    let actorHost
+    const sink = rootSink()
+    let supervisor
+    const reportFact = async (fact) => {
+      const revision = (await supervisor.replay()).revision
+      return supervisor.report({ ...fact, expectedRevision: revision })
+    }
+    const capabilityConfig = teammatesConfig({
+      limits: { ...CONFIG.limits, maxMembers: 10, maxMessageChars: 1024, maxSummaryChars: 1024 },
+      // Even if a host advertises every abstract capability, the actor host
+      // only records and maps what it can actually enforce.
+      rootAuthorizedCapabilities: [...CONFIG.rootAuthorizedCapabilities],
+      availableCapabilities: [...CONFIG.availableCapabilities],
+    })
+    actorHost = createTeammateActorHost({
+      workspace: ws,
+      root: { sessionId: SESSION, birth: BIRTH },
+      config: capabilityConfig,
+      modelFactory,
+      reportFact,
+      taskBoard: board,
+    })
+    const host = {
+      launchMember: (effect) => actorHost.ports.launchMember(effect),
+      deliverMessage: (effect) =>
+        effect.sessionId === SESSION ? sink.deliverMessage(effect) : actorHost.ports.deliverMessage(effect),
+      startTurn: (effect) => (effect.sessionId === SESSION ? sink.startTurn(effect) : actorHost.ports.startTurn(effect)),
+      interruptTurn: (effect) => actorHost.ports.interruptTurn(effect),
+    }
+    supervisor = createTeammatesSupervisor({
+      storage: ws.storage,
+      root: path.join(directory, 'ledger'),
+      sessionId: SESSION,
+      birth: BIRTH,
+      config: capabilityConfig,
+      host,
+    })
+    onTestFinished(() => actorHost.close())
+    const roles = [
+      ['te', 'test_engineer'],
+      ['diag', 'diagnostician'],
+      ['arch', 'architect'],
+      ['imp', 'implementer'],
+    ]
+    for (const [name, role] of roles) {
+      frames.set(name, [])
+      const spawned = await supervisor.dispatch(
+        ROOT_ACTOR,
+        spawnCommand({
+          expectedRevision: (await supervisor.replay()).revision,
+          operationId: `spawn-${name}-1`,
+          name,
+          role,
+          description: `${role} fixture`,
+          brief: `Act as ${role}.`,
+        }),
+      )
+      expect(spawned.status).toBe('applied')
+      const member = spawned.state.members.find((item) => item.name === name)
+      await waitFor(() => frames.get(name).length >= 1)
+      const turn = await actorHost.waitForTurns(member.id)
+      expect(turn.errors).toEqual([])
+    }
+    const boardNames = ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
+    const readOnly = [...boardNames, 'find_files', 'read_file', 'read_git_changes', 'search_text'].sort()
+    for (const name of ['te', 'diag', 'arch']) {
+      const frame = frames.get(name)[0]
+      expect(frame.capabilities).toEqual(['read', 'search'])
+      expect(frame.tools.sort()).toEqual(readOnly)
+      expect(frame.tools).not.toContain('edit_workspace_file')
+      expect(frame.tools).not.toContain('create_workspace_file')
+      expect(frame.tools.some((tool) => /test|typecheck|command/.test(tool))).toBe(false)
+    }
+    const implementer = frames.get('imp')[0]
+    expect(implementer.capabilities).toEqual(['read', 'search', 'edit'])
+    expect(implementer.tools.sort()).toEqual(
+      [...readOnly, 'create_workspace_file', 'edit_workspace_file'].sort(),
+    )
+    expect(teToolResults).toHaveLength(1)
+    expect(teToolResults[0]).toMatch(/not available/i)
+    expect(await readFile(path.join(workspaceDir, 'task.txt'), 'utf8')).toBe('hello\n')
+    const teMember = (await supervisor.inspect()).state.members.find((member) => member.name === 'te')
+    const teSession = await ws.location(actorHost.sessionIdFor(teMember.id)).read()
+    expect(teSession.header().workspaceEdits).toBeUndefined()
+    await teSession.close()
+    const impMember = (await supervisor.inspect()).state.members.find((member) => member.name === 'imp')
+    const impSession = await ws.location(actorHost.sessionIdFor(impMember.id)).read()
+    expect(impSession.header().workspaceEdits).toBe(true)
+    await impSession.close()
   })
 })

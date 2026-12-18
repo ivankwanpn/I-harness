@@ -48,15 +48,12 @@ describe('trusted role ceilings', () => {
     expect(TEAMMATE_ROLE_CATALOG.test_engineer.allowlist).toEqual([
       'read',
       'search',
-      'edit',
       'testExecute',
-      'command',
     ])
     expect(TEAMMATE_ROLE_CATALOG.diagnostician.allowlist).toEqual([
       'read',
       'search',
       'testExecute',
-      'command',
     ])
     // Delegate/interrupt are coordinator ceilings only. No child gets them by default.
     for (const role of CHILD_TEAMMATE_ROLES) {
@@ -225,5 +222,64 @@ describe('trusted role ceilings', () => {
         availableCapabilities: ['edit', 'edit', 3],
       }),
     ).toThrow(TypeError)
+  })
+
+  it('keeps Desktop-like concrete availability truthful for every role and never grants test_engineer edit', () => {
+    // Desktop currently wires only read/search/edit; abstract test/command/coordination
+    // ceilings are not effective until an actual host mapping exists.
+    const desktop = {
+      rootAuthorized: ['read', 'search', 'edit'],
+      available: ['read', 'search', 'edit'],
+    }
+    const effective = Object.fromEntries(
+      TEAMMATE_ROLES.map((role) => [role, deriveCapabilities({ role, ...desktop })]),
+    )
+    expect(effective).toEqual({
+      coordinator: ['read', 'search', 'edit'],
+      architect: ['read', 'search'],
+      implementer: ['read', 'search', 'edit'],
+      test_engineer: ['read', 'search'],
+      reviewer: ['read', 'search'],
+      diagnostician: ['read', 'search'],
+    })
+    for (const role of TEAMMATE_ROLES) {
+      expect(effective[role]).not.toContain('testExecute')
+      expect(effective[role]).not.toContain('command')
+      expect(effective[role]).not.toContain('delegate')
+      expect(effective[role]).not.toContain('interrupt')
+    }
+    // Even when the root authorizes edit and testExecute, the test engineer ceiling
+    // forbids edit and the reviewer/architect stay read-only.
+    expect(
+      deriveCapabilities({ role: 'test_engineer', rootAuthorized: ALL, available: ALL }),
+    ).toEqual(['read', 'search', 'testExecute'])
+    expect(
+      deriveCapabilities({ role: 'test_engineer', rootAuthorized: ['edit', 'command'], available: ALL }),
+    ).toEqual([])
+    expect(
+      deriveCapabilities({ role: 'reviewer', rootAuthorized: ['read', 'search', 'edit'], available: ALL }),
+    ).toEqual(['read', 'search'])
+    expect(
+      deriveCapabilities({ role: 'architect', rootAuthorized: ['read', 'search', 'edit'], available: ALL }),
+    ).toEqual(['read', 'search'])
+    // Implementer edit requires root authorization and availability; when either is
+    // absent, the effective capability set has no edit.
+    expect(deriveCapabilities({ role: 'implementer', ...desktop })).toEqual(['read', 'search', 'edit'])
+    expect(
+      deriveCapabilities({ role: 'implementer', rootAuthorized: ['read', 'search'], available: ['read', 'search', 'edit'] }),
+    ).toEqual(['read', 'search'])
+    expect(
+      deriveCapabilities({ role: 'implementer', rootAuthorized: ['read', 'search', 'edit'], available: ['read', 'search'] }),
+    ).toEqual(['read', 'search'])
+    // A future concrete test/command provider is still bounded by the role ceiling.
+    expect(
+      deriveCapabilities({ role: 'implementer', rootAuthorized: ALL, available: [...ALL] }),
+    ).toEqual(['read', 'search', 'edit', 'testExecute', 'command'])
+    expect(
+      deriveCapabilities({ role: 'test_engineer', rootAuthorized: ALL, available: [...ALL] }),
+    ).toEqual(['read', 'search', 'testExecute'])
+    expect(
+      deriveCapabilities({ role: 'diagnostician', rootAuthorized: ALL, available: [...ALL] }),
+    ).toEqual(['read', 'search', 'testExecute'])
   })
 })

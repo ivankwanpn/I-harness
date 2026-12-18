@@ -68,14 +68,25 @@ The child location is opened with `{ workspaceEdits: canEdit }`. On resume the a
 
 ## Role-scoped real tools and approval
 
-The actor host uses the real `localWorkspace.location(...).writer()/execute()` and `openTextSession` path. `mountSessionTools`/`loc.execute` mount the normal built-in read/search tools (`read_file`, `find_files`, `search_text`, `read_git_changes`, `tool_search`, `todo_write`) and the workspace tool set from `workspace.workspaceChatTools()`:
+The actor host uses the real `localWorkspace.location(...).writer()/execute()` and `openTextSession` path. **C6c least-privilege mapping:** the actor host exports `TEAMMATE_ACTOR_CAPABILITIES = ['read', 'search', 'edit']`, the concrete capability domains it can enforce today. At launch it filters `config.availableCapabilities` to that set before deriving effective capabilities, so abstract `testExecute`/`command`/`delegate`/`interrupt` are never recorded or advertised as executable child capabilities even if a host passes them. Desktop's `teammateConfig` also passes only `read`, `search`, `edit` as root-authorized and available capabilities.
 
-- **edit capability present** (for example `implementer` with root-authorized + available `edit`): `workspaceEdits` is true, the child request frames include `create_workspace_file` and `edit_workspace_file`, and the injected host approval callback permits `effect:'write'` only for those two names when `info.canEdit` is true.
-- **edit capability absent** (for example `reviewer`, or an implementer whose root ceiling withholds `edit`): `workspaceEdits` is absent/false, the operator tool list filters out `effect:'write'` tools, and the request frames contain only read tools. A model-invented call to `edit_workspace_file` fails as unavailable before any approval or write; the file is unchanged.
+Both mounted built-ins and per-input operator tools pass through `loc.execute(... toolFilter)`, allowing only the concrete tools mapped from effective capabilities:
+
+| Effective capability | Concrete tools |
+| --- | --- |
+| `read` | `read_file`, `read_git_changes` |
+| `search` | `find_files`, `search_text` |
+| `edit` (`canEdit`) | `create_workspace_file`, `edit_workspace_file`; child `workspaceEdits:true` |
+| task board (separate, when `taskBoard` service injected) | `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` regardless of capability ceiling—board operations mutate shared coordination state, not product files or a workspace capability |
+
+Everything else from `mountSessionTools` (web/services/reference/model-work/todo/test/command/typecheck/goal/plan/PTC/extension tools) is not offered to child actors. `test_engineer`, `diagnostician`, `architect`, and `reviewer` effective capabilities are `read`,`search` only; their real model request frames contain exactly the four read/search tools plus injected board tools when configured, with no write tools. `test_engineer` remains non-editable even when rootAuthorized/available include `edit`; its role ceiling is `read`,`search`,`testExecute`, and `testExecute` is not concrete yet. `implementer` gets read/search/edit when root-authorized and available; withholding `edit` produces no write tools and no `workspaceEdits`.
+
+- **edit capability present** (for example `implementer` with root-authorized + available `edit`): `workspaceEdits` is true, child frames include `read_file`, `read_git_changes`, `find_files`, `search_text`, `create_workspace_file`, `edit_workspace_file` (plus board tools if injected), and host approval permits `effect:'write'` only for those two edit tools when `info.canEdit` is true.
+- **edit capability absent** (for example `reviewer`, `test_engineer`, or an implementer whose root ceiling withholds `edit`): `workspaceEdits` is absent/false, no write tool is offered, and a model-invented `edit_workspace_file` fails as unavailable before any approval or write; the file stays unchanged.
 
 Admission is explicitly host-owned: inputs are submitted with `approval: 'ask-all'`, `allowLiveTools: true`, and origin `{kind:'host', purpose:'teammate'}`. `loc.execute` receives `claimApproval: () => 'ask-all'` and the actor host's `requestApproval` callback. The default callback allows read effects and allows write effects only for `create_workspace_file`/`edit_workspace_file` when `info.canEdit` is true; everything else is denied. Callers may inject `approveTool(call, ctx, effect, info)` to layer their own policy/UI. No human-origin grant is reused. The host still owns approvals; this slice implements the concrete role-scoped workspace approval path, not a general approval UI.
 
-In this slice only the workspace edit capability has an actual tool mapping (`create_workspace_file`, `edit_workspace_file`). `testExecute`, `command`, delegate/interrupt capability mappings to other tool families are not mounted here. `todo_write` is a normal local-session builtin seen by the child; it does not write workspace files. The real `read_file`/`edit_workspace_file` tools enforce workspace-relative paths and file versions as usual.
+In this slice only `read`, `search`, and `edit` have actual concrete child tool mappings. **No approved test runner, shell command, delegation, or teammate-interrupt tool family is implemented for child actors**; `testExecute` remains an abstract future ceiling for `implementer`/`test_engineer`/`diagnostician`, and `command` remains an abstract future implementer ceiling only. The real `read_file`/`edit_workspace_file` tools enforce workspace-relative paths and file versions as usual. `read_git_changes` requires `read`; omitting `read` or `search` from effective capabilities omits their tools even if other tools remain.
 
 ## Ports, host-origin input, completion and usage
 
@@ -88,7 +99,7 @@ Core's `session.cancel` is the real cancellation path; no fake timer or no-op in
 
 ## Tests and evidence
 
-[`test/teammates-actor-host.test.mjs`](test/teammates-actor-host.test.mjs) runs two Node-24 Vitest integration cases through the public export and real `localWorkspace`/commit-log/workspace tools (deterministic fake `TextModel`s; temporary workspace, real disk file write):
+[`test/teammates-actor-host.test.mjs`](test/teammates-actor-host.test.mjs) runs three Node-24 Vitest integration cases through the public export and real `localWorkspace`/commit-log/workspace tools (deterministic fake `TextModel`s; temporary workspace, real disk file write):
 
 1. **Implementer and reviewer vertical slice**
    - Alpha (`implementer`) request frames include `read_file`, `find_files`, `search_text`, `edit_workspace_file`, `create_workspace_file`; real `read_file` result supplies the version; `edit_workspace_file` goes through the host approval callback and writes `task.txt` from `hello\n` to `world\n`.
@@ -98,6 +109,11 @@ Core's `session.cancel` is the real cancellation path; no fake timer or no-op in
    - Beta (`reviewer`): child header has no `workspaceEdits`; both model request frames omit `edit_workspace_file`/`create_workspace_file`; the model's attempted edit is unavailable without a write approval call and the file remains `world\n`. Its completion fact and usage (2 steps, 20 input, 4 output, 24 total) reach the supervisor; because root is already running after Alpha, Beta's completion is delivered to the root sink without a second root turn-start.
 2. **Real interrupt/cancel**
    - A fake model holds an active promise until `request.signal` aborts. `supervisor.dispatch(root, interrupt)` calls `actorHost.ports.interruptTurn` → real `session.cancel`; the model abort signal fires once, the child becomes idle, the pure interrupt/terminal receipt is `interrupted` with summary `Cancelled child actor turn.`, exactly one completion notification is produced, and `terminalFacts()` has no duplicate watcher report.
+3. **Strict capability/tool truthfulness (C6c)**
+   - Real child sessions for `test_engineer`, `diagnostician`, `architect`, and `implementer` run with a mounted shared task board and a host config that even advertises all abstract capabilities. ModelFactory context and request frames show read-only roles receive effective `['read','search']` and exactly `read_file`, `read_git_changes`, `find_files`, `search_text`, plus the four `team_task_*` board tools; none receives edit/write, test-runner, typecheck, command, todo, web, or goal tools.
+   - `test_engineer` model attempt to call `edit_workspace_file` returns unavailable/not available in the tool result; `task.txt` stays `hello\n`; its child header has no `workspaceEdits`.
+   - `implementer` effective capabilities are `['read','search','edit']` with the two write tools added and child `workspaceEdits:true`.
+   - Pure `roles.test.mjs` asserts effective capabilities for all five child roles and coordinator under Desktop-like availability `read/search/edit`; none contains `testExecute`, `command`, `delegate`, or `interrupt`. `test_engineer` stays non-editable under rootAuthorized-all, and implementer `edit` requires both root authorization and availability.
 
 Combined local-session teammates tests: `teammates-ledger.test.mjs` (8), `teammates-supervisor.test.mjs` (4), `teammates-supervisor-crash.test.mjs` (10), `teammates-actor-host.test.mjs` (2) = **24 tests passing** on Node 24. Root and local-session type checks and `check:boundaries` were rerun after the actor-host module.
 

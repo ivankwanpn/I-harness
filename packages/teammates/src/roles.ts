@@ -60,9 +60,13 @@ export const TEAMMATE_ROLE_CATALOG: Readonly<Record<TeammateRole, TeammateRoleDe
   coordinator: define('coordinator', false, TEAMMATE_CAPABILITIES),
   architect: define('architect', true, ['read', 'search']),
   implementer: define('implementer', true, ['read', 'search', 'edit', 'testExecute', 'command']),
-  test_engineer: define('test_engineer', true, ['read', 'search', 'edit', 'testExecute', 'command']),
+  // The test engineer must not alter product files; test execution is a ceiling
+  // only until a host wires an approved test runner.
+  test_engineer: define('test_engineer', true, ['read', 'search', 'testExecute']),
   reviewer: define('reviewer', true, ['read', 'search']),
-  diagnostician: define('diagnostician', true, ['read', 'search', 'testExecute', 'command']),
+  // Diagnostics may inspect and, once wired, run approved tests; no shell
+  // command or edit ceiling is granted here.
+  diagnostician: define('diagnostician', true, ['read', 'search', 'testExecute']),
 })
 
 export interface CapabilityDerivation {

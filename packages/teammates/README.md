@@ -139,9 +139,9 @@ All returned state, events, effects, receipts, reads and configured collections 
 | `coordinator` | No — root only | all seven capabilities (ceiling only) |
 | `architect` | Yes | `read`, `search` |
 | `implementer` | Yes | `read`, `search`, `edit`, `testExecute`, `command` |
-| `test_engineer` | Yes | `read`, `search`, `edit`, `testExecute`, `command` |
+| `test_engineer` | Yes | `read`, `search`, `testExecute` |
 | `reviewer` | Yes | `read`, `search` |
-| `diagnostician` | Yes | `read`, `search`, `testExecute`, `command` |
+| `diagnostician` | Yes | `read`, `search`, `testExecute` |
 
 `deriveCapabilities({ role, rootAuthorized, available })` computes exactly:
 
@@ -150,6 +150,8 @@ effective = rootAuthorized ∩ TEAMMATE_ROLE_CATALOG[role].allowlist ∩ availab
 ```
 
 in canonical capability order. Unknown role text (including `lead`, `root`, `admin`, casing/spacing variants, prototype keys and non-strings) returns `[]`. Unknown capability strings in derivation inputs are ignored; non-array inputs throw `TypeError`. `effectiveCapabilities(state, memberId)` applies the host's stored `policy.rootAuthorizedCapabilities` and `policy.availableCapabilities` to the member's role. None of these functions grant a tool or approval. A member's name, description, brief, message body or requested role string never contributes a capability. Child roles never receive `delegate` or `interrupt` from the trusted catalog. The host must still enforce its own tool approvals, sandbox and runtime availability; capabilities are policy ceilings only.
+
+**Least-privilege role truthfulness (C6c):** `test_engineer` is a read/search/test-execution role only and never has an `edit` or `command` ceiling, even when the root authorizes them. `diagnostician` has `read`, `search`, and the future-facing `testExecute` ceiling only—no `edit` or `command`. `architect` and `reviewer` remain read/search only. `implementer` keeps the abstract `edit`, `testExecute` and `command` ceilings, but `testExecute`/`command` are **not effective** unless the host both authorizes and actually implements those tool families. Desktop currently advertises only concrete, enforced child capabilities `read`, `search`, `edit`; no approved test runner or shell-command tool family is wired into child actors yet, so effective capabilities never include `testExecute`, `command`, `delegate`, or `interrupt`. Tests cover all five child roles plus coordinator under this Desktop-like availability, and verify `test_engineer` cannot edit even with root-authorized `edit`.
 
 ## Identity, names and addresses
 
