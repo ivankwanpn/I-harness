@@ -94,13 +94,19 @@ export {
   TEAMMATE_ACTOR_CAPABILITIES,
   TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   createTeammateActorHost,
+  normalizeTeammateMaxOutputTokens,
   normalizeTeammateMaxToolCalls,
 } from './teammates-actor-host.mjs'
 export { TEAMMATES_POLICY_PROMPT, createTeammatesService } from './teammates-service.mjs'
 export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
 export { TEAM_BOARD_JOURNAL_KIND, createTeamBoardService, readTeamBoardPassive, teamBoardJournalId } from './team-board.mjs'
 export { TEAM_BOARD_DEFAULT_MAX_TASKS } from '@ih-neo/agent-team'
-export { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.mjs'
+export {
+  TEAM_BOARD_MUTATE_TOOL_NAMES,
+  TEAM_BOARD_READ_TOOL_NAMES,
+  TEAM_BOARD_TOOL_NAMES,
+  createTeamBoardTools,
+} from './team-board-tools.mjs'
 export { TEAMMATES_MODE_JOURNAL_KIND, teammatesMode } from './teammates-mode.mjs'
 export { PTC_MODE_JOURNAL_KIND, ptcMode } from './ptc-mode.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'

@@ -29,6 +29,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
   await writeFile(path.join(workspace, 'task.txt'), 'hello\n')
   const home = path.join(root, 'state')
   const packets = []
+  const boardResults = []
   let rootSpawnsBeta = false
   let rootSawReview = false
   let rootSawAlphaCompletion = false
@@ -41,10 +42,33 @@ async function fixture(scenario = 'full', hostConfig = {}) {
       const { offered, result, body } = packet
       const names = offeredBy(offered)
       const user = lastUserText(body)
-      packets.push({ offered, result, user, model: body?.model })
+      packets.push({
+        offered,
+        result,
+        user,
+        model: body?.model,
+        maxOutputTokens: body?.max_tokens ?? body?.max_completion_tokens ?? null,
+      })
       const isRoot = names.has('subagent') || names.has('get_goal')
       if (isRoot) {
         if (!names.has('subagent')) return { text: 'Plain root response.' }
+        if (scenario === 'board-review') {
+          if (result?.id === 'call-spawn-boardchecker') {
+            return { tool: 'wait_agent', args: { targets: ['boardchecker'], timeoutMs: 8000 }, id: 'call-wait-boardchecker' }
+          }
+          if (result?.id === 'call-wait-boardchecker') return { text: 'Waiting for board reviewer.' }
+          if (result) return { text: 'Board root acknowledged.' }
+          return {
+            tool: 'subagent',
+            args: {
+              role: 'reviewer',
+              name: 'boardchecker',
+              description: 'Check shared board read tools',
+              prompt: 'List and inspect the shared task board.',
+            },
+            id: 'call-spawn-boardchecker',
+          }
+        }
         if (scenario === 'budget') {
           if (result?.id === 'call-spawn-looper') return { text: 'Budget child started.' }
           if (result) return { text: 'Budget acknowledged.' }
@@ -124,6 +148,21 @@ async function fixture(scenario = 'full', hostConfig = {}) {
         }
         return { text: 'Team root acknowledged.' }
       }
+      if (scenario === 'board-review') {
+        if (!result) return { tool: 'team_task_list', args: {}, id: 'board-list' }
+        boardResults.push({ id: result.id, errorCode: result.errorCode ?? null, content: result.content })
+        if (result.id === 'board-list')
+          return { tool: 'team_task_create', args: { title: 'Reviewer board task' }, id: 'board-create' }
+        if (result.id === 'board-create') {
+          const created = JSON.parse(result.content)
+          return { tool: 'team_task_get', args: { taskId: created.task.id }, id: 'board-get' }
+        }
+        if (result.id === 'board-get') {
+          const got = JSON.parse(result.content)
+          return { text: `BOARD_REVIEW_OK ${got.task.id}` }
+        }
+        return { text: 'BOARD_REVIEW_OK' }
+      }
       if (scenario === 'budget') {
         budgetChildRequests++
         return {
@@ -197,6 +236,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
     rootFlags: () => ({ rootSpawnsBeta, rootSawReview, rootSawAlphaCompletion }),
     idleWakeSeen: () => idleWakeSeen,
     budgetChildRequests: () => budgetChildRequests,
+    boardResults,
     releaseChild: () => childGate.resolve(),
   }
 }
@@ -667,3 +707,70 @@ it('defaults Desktop child turns to the bounded 40-call budget when no root maxT
   expect(history.inputs[0]).toMatchObject({ status: 'failed', code: 'TOOL_CALL_LIMIT' })
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 }, 40000)
+
+it('allows a reviewer child to invoke board read tools (list/get) and mutate tools through the Desktop approval mapping', async () => {
+  const f = await fixture('board-review')
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', {
+    birth: opened.birth,
+    selectionVersion: opened.selectionVersion,
+    policy: 'full-access',
+  })
+  await rpc('teammates/mode', { enabled: true })
+  await rpc('submit', {
+    inputId: 'human-board-approval',
+    text: 'Have reviewer inspect the shared board.',
+    mode: 'workspace',
+    approval: 'full-access',
+  })
+  await vi.waitFor(async () => {
+    const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+    const child = ledger.state.members.find((member) => member.name === 'boardchecker')
+    const receipt = ledger.state.receipts.find((item) => item.memberId === child?.id)
+    expect(receipt).toMatchObject({ status: 'completed' })
+    expect(JSON.parse(receipt.summary).answer).toMatch(/^BOARD_REVIEW_OK task-/)
+    expect(f.boardResults).toHaveLength(3)
+    const rootMember = ledger.state.members.find((member) => member.id === sessionId)
+    expect(rootMember).toMatchObject({ status: 'idle', activeTurnId: null })
+  }, { timeout: 12000 })
+  expect(f.boardResults.map((entry) => entry.id)).toEqual(['board-list', 'board-create', 'board-get'])
+  for (const entry of f.boardResults) {
+    expect(entry.errorCode).not.toBe('TOOL_APPROVAL_DENIED')
+    expect(entry.content).not.toContain('TOOL_APPROVAL_DENIED')
+  }
+  expect(JSON.parse(f.boardResults[0].content)).toMatchObject({ tasks: [] })
+  const created = JSON.parse(f.boardResults[1].content)
+  expect(created).toMatchObject({ kind: 'applied', task: { title: 'Reviewer board task' } })
+  expect(JSON.parse(f.boardResults[2].content)).toMatchObject({ task: { id: created.task.id, title: 'Reviewer board task' } })
+  expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
+}, 30000)
+
+it('passes Desktop config.maxOutputTokens to child model requests while preserving the existing root route', async () => {
+  const f = await fixture('idle-wake', { maxOutputTokens: 321 })
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', {
+    birth: opened.birth,
+    selectionVersion: opened.selectionVersion,
+    policy: 'full-access',
+  })
+  await rpc('teammates/mode', { enabled: true })
+  await rpc('submit', {
+    inputId: 'human-max-output',
+    text: 'Delegate and finish now.',
+    mode: 'workspace',
+    approval: 'full-access',
+  })
+  await vi.waitFor(() => {
+    expect(f.packets.some((packet) => !packet.offered.includes('subagent') && packet.offered.includes('read_file'))).toBe(true)
+  }, { timeout: 10000 })
+  f.releaseChild()
+  await vi.waitFor(() => expect(f.idleWakeSeen()).toBe(true), { timeout: 10000 })
+  const rootPacket = f.packets.find((packet) => packet.offered.includes('subagent') && packet.user.includes('Delegate and finish now.'))
+  const childPacket = f.packets.find((packet) => !packet.offered.includes('subagent') && packet.offered.includes('read_file'))
+  expect(rootPacket.maxOutputTokens).toBe(321)
+  expect(childPacket.maxOutputTokens).toBe(321)
+}, 30000)

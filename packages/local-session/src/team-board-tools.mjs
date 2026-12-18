@@ -1,4 +1,6 @@
 /** Model-facing adapters for the durable shared task board. */
+export const TEAM_BOARD_READ_TOOL_NAMES = Object.freeze(['team_task_list', 'team_task_get'])
+export const TEAM_BOARD_MUTATE_TOOL_NAMES = Object.freeze(['team_task_create', 'team_task_update'])
 export const TEAM_BOARD_TOOL_NAMES = Object.freeze([
   'team_task_create',
   'team_task_list',

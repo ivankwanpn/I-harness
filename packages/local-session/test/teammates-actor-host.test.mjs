@@ -654,7 +654,11 @@ describe('C4 real child actor host', () => {
       turnId: alpha.activeTurnId ?? expect.anything(),
       status: 'failed',
     })
-    expect(JSON.parse(inspected.state.receipts[0].summary)).toMatchObject({ status: 'failed', answer: null })
+    expect(JSON.parse(inspected.state.receipts[0].summary)).toMatchObject({
+      status: 'failed',
+      answer: null,
+      code: 'TOOL_CALL_LIMIT',
+    })
     expect(inspected.state.members.find((member) => member.id === SESSION)).toMatchObject({
       status: 'running',
       activeTurnId: 'root-turn-1',
@@ -669,5 +673,83 @@ describe('C4 real child actor host', () => {
     expect(history.inputs).toHaveLength(1)
     expect(history.inputs[0]).toMatchObject({ status: 'failed', code: 'TOOL_CALL_LIMIT' })
     expect(actorHost.errors()).toEqual([])
+  })
+
+  it('propagates optional host-owned maxOutputTokens to child model context/binding/request and preserves omission', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-output-limit-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const workspaceDir = path.join(directory, 'workspace')
+    await mkdir(workspaceDir)
+    await writeFile(path.join(workspaceDir, 'task.txt'), 'hello\n')
+    const ws = await localWorkspace(workspaceDir, { home: path.join(directory, 'home') })
+    onTestFinished(() => ws.close())
+    const runChild = async (label, maxOutputTokens) => {
+      const seen = []
+      let actorHost
+      let supervisor
+      const sink = rootSink()
+      const reportFact = async (fact) => {
+        const revision = (await supervisor.replay()).revision
+        return supervisor.report({ ...fact, expectedRevision: revision })
+      }
+      actorHost = createTeammateActorHost({
+        workspace: ws,
+        root: { sessionId: SESSION, birth: BIRTH },
+        config: actorConfig,
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+        modelFactory: (context) => ({
+          binding,
+          async generate(request, emit) {
+            seen.push({
+              context: context.maxOutputTokens,
+              request: request.maxOutputTokens,
+            })
+            emit('done')
+            return { type: 'end' }
+          },
+        }),
+        reportFact,
+      })
+      onTestFinished(() => actorHost.close())
+      const host = {
+        launchMember: (effect) => actorHost.ports.launchMember(effect),
+        deliverMessage: (effect) =>
+          effect.sessionId === SESSION ? sink.deliverMessage(effect) : actorHost.ports.deliverMessage(effect),
+        startTurn: (effect) => (effect.sessionId === SESSION ? sink.startTurn(effect) : actorHost.ports.startTurn(effect)),
+        interruptTurn: (effect) => actorHost.ports.interruptTurn(effect),
+      }
+      supervisor = createTeammatesSupervisor({
+        storage: ws.storage,
+        root: path.join(directory, label),
+        sessionId: SESSION,
+        birth: BIRTH,
+        config: actorConfig,
+        host,
+      })
+      const spawned = await supervisor.dispatch(
+        ROOT_ACTOR,
+        spawnCommand({
+          expectedRevision: 0,
+          operationId: `spawn-${label}-1`,
+          name: `worker-${label}`,
+          role: 'implementer',
+          description: 'Output token limit fixture',
+          brief: 'Reply concisely.',
+        }),
+      )
+      expect(spawned.status).toBe('applied')
+      const member = spawned.state.members.find((item) => item.name === `worker-${label}`)
+      await actorHost.waitForTurns(member.id)
+      return { actorHost, seen }
+    }
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
+      expect(() => createTeammateActorHost({ maxOutputTokens: invalid })).toThrow(/maxOutputTokens/)
+    }
+    const configured = await runChild('configured', 123)
+    expect(configured.actorHost.maxOutputTokens).toBe(123)
+    expect(configured.seen[0]).toEqual({ context: 123, request: 123 })
+    const omitted = await runChild('omitted', undefined)
+    expect(omitted.actorHost.maxOutputTokens).toBeUndefined()
+    expect(omitted.seen[0]).toEqual({ context: undefined, request: undefined })
   })
 })

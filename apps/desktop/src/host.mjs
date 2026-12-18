@@ -65,6 +65,8 @@ import {
   createTeamBoardService,
   readTeamBoardPassive,
   TEAM_BOARD_DEFAULT_MAX_TASKS,
+  TEAM_BOARD_MUTATE_TOOL_NAMES,
+  TEAM_BOARD_READ_TOOL_NAMES,
   TEAMMATE_ACTOR_CAPABILITIES,
   TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   teammatesMode,
@@ -877,7 +879,8 @@ async function hostForWorkspace(
   const TEAMMATE_READ_TOOLS = new Set(['read_file', 'read_git_changes'])
   const TEAMMATE_SEARCH_TOOLS = new Set(['find_files', 'search_text'])
   const TEAMMATE_WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
-  const TEAMMATE_BOARD_TOOLS = new Set(['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'])
+  const TEAMMATE_BOARD_READ_TOOLS = new Set(TEAM_BOARD_READ_TOOL_NAMES)
+  const TEAMMATE_BOARD_MUTATE_TOOLS = new Set(TEAM_BOARD_MUTATE_TOOL_NAMES)
   const TEAMMATE_ROOT_TERMINAL_STATUS = Object.freeze({
     'turn/end': 'completed',
     'turn/failed': 'failed',
@@ -908,7 +911,8 @@ async function hostForWorkspace(
     )
       return 'allow'
     if (effect === 'write' && info.canEdit && TEAMMATE_WRITE_TOOLS.has(call.name)) return 'allow'
-    if (effect === 'execute' && TEAMMATE_BOARD_TOOLS.has(call.name)) return 'allow'
+    if (effect === 'read' && TEAMMATE_BOARD_READ_TOOLS.has(call.name)) return 'allow'
+    if (effect === 'execute' && TEAMMATE_BOARD_MUTATE_TOOLS.has(call.name)) return 'allow'
     return 'deny'
   }
   async function teammateServiceFor(id, birth, client) {
@@ -983,6 +987,7 @@ async function hostForWorkspace(
       actorRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'actors'),
       modelFactory: async () => selectedClient(selection, false),
       maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
+      ...(config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}),
       rootSink,
       taskBoard: createTeamBoardService(
         ws.storage,

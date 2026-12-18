@@ -1,6 +1,7 @@
 import { pendingMessages, planTeammates } from '@ih-neo/teammates'
 import {
   createTeammateActorHost,
+  normalizeTeammateMaxOutputTokens,
   normalizeTeammateMaxToolCalls,
   summarizeTeammateTurn,
 } from './teammates-actor-host.mjs'
@@ -25,6 +26,8 @@ export const TEAMMATES_POLICY_PROMPT = [
   'Teammates share this workspace and mailbox; each role has a capability ceiling, not extra grants. subagent and send_message return durable acceptance, not completion—wait_agent/list_agents show progress and terminal receipts.',
   'Teammate messages arrive as host-origin inputs. When the host mounts the shared task board, every live member can create, read and manage assigned tasks through team_task_create, team_task_list, team_task_get and team_task_update; only the Lead can reassign. Task changes never wake an idle teammate.',
   'Role guidance: architect and reviewer are read-only (read/search); reviewer does static review and cannot run commands or tests. implementer has read/search and can edit workspace files when edit is granted; prefer an implementer for actual workspace edits. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks, and only when the host offers that check tool; if no check tool is offered they have read/search only. When executable checks are available, use test_engineer for executable verification. Never ask a teammate to bypass approvals or grants.',
+  'Keep work concise and finish when required edits and available verification/review evidence are reasonably gathered; do not expand the team just to exhaust maxMembers. Reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables; if a report was truncated or evidence is incomplete, say the report is inconclusive or failed. Implementers keep changes focused and test them; testers use available checks when offered.',
+  'wait_agent results and completion messages are real completion or failure deliveries. A failed turn such as MODEL_TRUNCATED is a truthful terminal result, not a missing result or a hang. Do not assume an idle teammate means its result was lost: inspect list_agents (status, lastReceipt, failureCode) and delivered messages. Avoid duplicate reviewers and do not retry a deterministic failed reviewer indefinitely; at most one targeted retry only for a concrete fixable cause or capacity issue, otherwise preserve the failure as a limitation and finalize with the verified evidence.',
 ].join(' ')
 
 function deepFreeze(value) {
@@ -45,8 +48,33 @@ function assertKeys(value, required, optional = []) {
     throw localFailure('TEAMMATE_REQUEST_INVALID', '隊友工具參數形狀不符。')
 }
 
-function agentView(member) {
+function receiptView(receipt) {
+  if (!receipt) return null
+  let parsed
+  try {
+    parsed = JSON.parse(receipt.summary)
+  } catch {
+    parsed = null
+  }
+  const failureCode =
+    receipt.status === 'failed' && typeof parsed?.code === 'string' && parsed.code.length > 0
+      ? parsed.code
+      : null
+  return {
+    turnId: receipt.turnId,
+    status: receipt.status,
+    failureCode,
+    summary: receipt.summary,
+  }
+}
+
+function agentView(member, state) {
   const blocked = member.recovery !== null
+  const lastReceipt = state
+    ? receiptView(
+        (state.receipts ?? []).filter((receipt) => receipt.memberId === member.id).at(-1),
+      )
+    : null
   return {
     id: member.id,
     name: member.name,
@@ -59,6 +87,8 @@ function agentView(member) {
     activeTurnId: member.activeTurnId,
     blocked,
     recovery: member.recovery,
+    lastReceipt,
+    failureCode: lastReceipt?.failureCode ?? null,
   }
 }
 
@@ -112,6 +142,7 @@ function rejectedError(result) {
 export async function createTeammatesService(options) {
   if (!isRecord(options)) throw new TypeError('createTeammatesService requires an options object.')
   const toolCallLimit = normalizeTeammateMaxToolCalls(options.maxToolCalls)
+  const outputTokenLimit = normalizeTeammateMaxOutputTokens(options.maxOutputTokens)
   const {
     workspace,
     root,
@@ -423,6 +454,7 @@ export async function createTeammatesService(options) {
     root: { sessionId: root.sessionId, birth: root.birth },
     config,
     maxToolCalls: toolCallLimit,
+    maxOutputTokens: outputTokenLimit,
     modelFactory,
     reportFact,
     ...(actorRoot !== undefined ? { actorRoot } : {}),
@@ -574,7 +606,9 @@ export async function createTeammatesService(options) {
   const restored = await rehydrate()
 
   function views(state) {
-    return state.members.filter((member) => member.status !== 'dead').map(agentView)
+    return state.members
+      .filter((member) => member.status !== 'dead')
+      .map((member) => agentView(member, state))
   }
 
   async function commitRoot(builder) {
@@ -691,7 +725,7 @@ export async function createTeammatesService(options) {
   async function listAgents() {
     const { state } = await reader.read()
     return deepFreeze({
-      root: agentView(state.members.find((member) => member.id === rootId)),
+      root: agentView(state.members.find((member) => member.id === rootId), state),
       agents: views(state),
       revision: state.revision,
     })
@@ -726,7 +760,7 @@ export async function createTeammatesService(options) {
       const pending = pendingMessages(state, rootId).filter(
         (message) => !(targets !== undefined && targets.length) || ids.has(message.from),
       )
-      const agents = selected.map(agentView)
+      const agents = selected.map((member) => agentView(member, state))
       const blockedAgents = agents.filter((agent) => agent.blocked)
       const targeted = targets !== undefined && targets.length > 0
       const allSelectedBlocked = selected.length > 0 && selected.every((member) => member.recovery !== null)
@@ -756,7 +790,7 @@ export async function createTeammatesService(options) {
     const inspected = await supervisor.inspect()
     return deepFreeze({
       ...inspected,
-      root: agentView(inspected.state.members.find((member) => member.id === rootId)),
+      root: agentView(inspected.state.members.find((member) => member.id === rootId), inspected.state),
       agents: views(inspected.state),
     })
   }
@@ -822,6 +856,7 @@ export async function createTeammatesService(options) {
     waitAgent,
     inspect,
     maxToolCalls: toolCallLimit,
+    maxOutputTokens: outputTokenLimit,
     taskBoard: taskBoard ?? null,
     boardTools,
     reportFact,

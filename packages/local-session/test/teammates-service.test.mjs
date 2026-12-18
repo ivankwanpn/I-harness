@@ -6,6 +6,7 @@ import {
   TEAMMATE_TOOL_NAMES as PUBLIC_TOOL_NAMES,
   TEAMMATES_POLICY_PROMPT,
   TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
+  normalizeTeammateMaxOutputTokens,
   createTeammatesService as publicCreateTeammatesService,
   createTeammatesTools,
   localWorkspace,
@@ -134,6 +135,8 @@ async function setup() {
             else request.signal.addEventListener('abort', stop, { once: true })
           })
         }
+        if (name === 'truncated')
+          throw Object.assign(new Error('output was truncated'), { code: 'MODEL_TRUNCATED' })
         if (role === 'implementer') {
           const edits = prompt.includes('Edit task.txt')
           if (edits && step === 1)
@@ -691,6 +694,11 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/use test_engineer for executable verification/)
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/prefer an implementer for actual workspace edits/i)
     expect(TEAMMATES_POLICY_PROMPT).toMatch(/Never ask a teammate to bypass approvals or grants/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/bounded static review and return a direct verdict/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/inconclusive or failed/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/MODEL_TRUNCATED is a truthful terminal result, not a missing result or a hang/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/do not retry a deterministic failed reviewer indefinitely/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/do not expand the team just to exhaust maxMembers/)
     expect(TEAMMATES_POLICY_PROMPT).not.toMatch(/full-access|bypass approvals\./i)
     const subagent = createTeammatesTools(f.service).find((tool) => tool.definition.name === 'subagent')
     expect(subagent.definition.description).toMatch(/durable acceptance only, not completion/i)
@@ -699,9 +707,74 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(subagent.definition.description).toMatch(/prefer an implementer for actual workspace edits/i)
     expect(subagent.definition.description).toMatch(/otherwise they are read\/search only/)
     expect(subagent.definition.description).toMatch(/use test_engineer for executable verification/i)
+    expect(subagent.definition.description).toMatch(/bounded static review/)
+    expect(subagent.definition.description).toMatch(/MODEL_TRUNCATED is a truthful terminal failure/)
+    expect(subagent.definition.description).toMatch(/avoid duplicate reviewers/)
     expect(subagent.definition.inputSchema.properties.role.description).toMatch(/read-only analysis or static review/)
     expect(subagent.definition.inputSchema.properties.role.description).toMatch(/no commands\/tests/)
     expect(subagent.definition.inputSchema.properties.role.description).toMatch(/otherwise read\/search only/)
     expect(subagent.definition.inputSchema.properties.role.description).not.toMatch(/full access|bypass/i)
+
+    // Host-owned child output token option validates before effects, preserves
+    // undefined when omitted, and carries into child model context/request.
+    expect(f.service.maxOutputTokens).toBeUndefined()
+    expect(normalizeTeammateMaxOutputTokens(undefined)).toBeUndefined()
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
+      expect(() => normalizeTeammateMaxOutputTokens(invalid)).toThrow(/maxOutputTokens/)
+      await expect(createTeammatesService({ maxOutputTokens: invalid })).rejects.toThrow(/maxOutputTokens/)
+    }
+    const absentOutput = path.join(f.directory, 'invalid-output-ledger')
+    await expect(
+      createTeammatesService({
+        workspace: f.ws,
+        root: { sessionId: SESSION, birth: BIRTH, memberId: SESSION },
+        config: actorConfig,
+        ledgerRoot: absentOutput,
+        modelFactory: () => {
+          throw new Error('modelFactory must not be opened for invalid maxOutputTokens')
+        },
+        rootSink: f.rootSink,
+        maxOutputTokens: 0,
+      }),
+    ).rejects.toThrow(/maxOutputTokens/)
+    await expect(stat(absentOutput)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    // A failed child such as MODEL_TRUNCATED stays visibly failed in root-facing
+    // wait_agent/list_agents views even after its completion mail was acknowledged.
+    const spawned = await f.service.spawn({
+      role: 'reviewer',
+      description: 'Return a truncated report',
+      prompt: 'Produce a review that is truncated.',
+      name: 'truncated',
+      operationId: 'spawn-truncated-1',
+    })
+    expect(spawned.status).toBe('applied')
+    const waited = await f.service.waitAgent({ targets: ['truncated'], timeoutMs: 3000 })
+    expect(waited.timedOut).toBe(false)
+    expect(waited.agents[0]).toMatchObject({
+      name: 'truncated',
+      status: 'idle',
+      failureCode: 'MODEL_TRUNCATED',
+      lastReceipt: {
+        status: 'failed',
+        failureCode: 'MODEL_TRUNCATED',
+      },
+    })
+    expect(JSON.parse(waited.agents[0].lastReceipt.summary)).toMatchObject({
+      status: 'failed',
+      answer: null,
+      code: 'MODEL_TRUNCATED',
+    })
+    const listed = await f.service.listAgents()
+    expect(listed.agents.find((agent) => agent.name === 'truncated')).toMatchObject({
+      status: 'idle',
+      failureCode: 'MODEL_TRUNCATED',
+      lastReceipt: { status: 'failed', failureCode: 'MODEL_TRUNCATED' },
+    })
+    const waitTool = createTeammatesTools(f.service).find((tool) => tool.definition.name === 'wait_agent')
+    expect(waitTool.definition.description).toMatch(/lastReceipt/)
+    expect(waitTool.definition.description).toMatch(/failureCode/)
+    const listTool = createTeammatesTools(f.service).find((tool) => tool.definition.name === 'list_agents')
+    expect(listTool.definition.description).toMatch(/MODEL_TRUNCATED/)
   })
 })

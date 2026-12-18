@@ -80,7 +80,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'subagent',
       description:
-        'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests); implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification. Supply a short description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
+        'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests)—reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables, and must flag truncated or inconclusive evidence as inconclusive/failed. implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits; implementers keep edits focused and test them. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification, and testers use those checks. wait_agent/messages are real completion or failure deliveries (e.g. MODEL_TRUNCATED is a truthful terminal failure, not a missing result or hang); do not assume an idle teammate lost its result—check status/messages, avoid duplicate reviewers or indefinite deterministic retries, and finalize with verified evidence once required edits and available verification/review evidence are reasonably gathered. Supply a short description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -141,7 +141,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'list_agents',
       description:
-        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag and recovery marker. A quarantined member is reported as blocked, never live. Read-only; does not wait, acknowledge or consume mail.',
+        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag, recovery marker, and lastReceipt (turnId, terminal status, summary, typed failureCode such as MODEL_TRUNCATED). A quarantined member is reported as blocked, never live. Acknowledged terminal results remain visible in lastReceipt even when no pending mail remains. Read-only; does not wait, acknowledge or consume mail.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     execute(args, ctx) {
@@ -204,7 +204,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'wait_agent',
       description:
-        'Wait until pending root mail exists or the selected teammates are no longer running, or until timeoutMs elapses. Returns {timedOut,messages,agents,revision}. Read-only: never acknowledges, consumes or wakes mail.',
+        'Wait until pending root mail exists or the selected teammates are no longer running, or until timeoutMs elapses. Returns {timedOut,messages,agents,revision}. Agents include status, lastReceipt and typed failureCode—even if a completion or failure was already delivered/acknowledged and messages is empty, the terminal result is still visible there; do not treat empty messages as a lost result or retry blindly. Read-only: never acknowledges, consumes or wakes mail.',
       inputSchema: {
         type: 'object',
         properties: {

@@ -10,7 +10,12 @@ import {
 } from '@ih-neo/workspace-checks'
 import { featureJournal } from './feature-journal.mjs'
 import { localFailure } from './resource.mjs'
-import { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.mjs'
+import {
+  TEAM_BOARD_MUTATE_TOOL_NAMES,
+  TEAM_BOARD_READ_TOOL_NAMES,
+  TEAM_BOARD_TOOL_NAMES,
+  createTeamBoardTools,
+} from './team-board-tools.mjs'
 
 const ACTOR_BINDING_KIND = 'ih-neo/teammates-actor'
 const HOST_ORIGIN = Object.freeze({ kind: 'host', purpose: 'teammate' })
@@ -21,6 +26,12 @@ export function normalizeTeammateMaxToolCalls(value) {
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw new TypeError('teammates maxToolCalls must be a positive safe integer.')
   return limit
+}
+export function normalizeTeammateMaxOutputTokens(value) {
+  if (value === undefined) return undefined
+  if (!Number.isSafeInteger(value) || value < 1)
+    throw new TypeError('teammates maxOutputTokens must be a positive safe integer.')
+  return value
 }
 const WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
 const READ_TOOLS = new Set(['read_file', 'read_git_changes'])
@@ -170,9 +181,14 @@ export function teammateChildSessionId(root, memberId) {
 
 /** Build the bounded, pure-JSON terminal summary used by live actors and passive recovery. */
 export function summarizeTeammateTurn(settled, usage, limits) {
+  const failureCode =
+    settled.status === 'failed' && typeof settled.code === 'string' && settled.code.length > 0
+      ? settled.code
+      : null
   const body = {
     status: settled.status,
     answer: typeof settled.answer === 'string' ? settled.answer : null,
+    ...(failureCode !== null ? { code: failureCode } : {}),
     usage: {
       knownInputTokens: usage?.knownInputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null,
@@ -183,7 +199,12 @@ export function summarizeTeammateTurn(settled, usage, limits) {
   const max = Math.min(limits?.maxSummaryChars ?? 8192, limits?.maxMessageChars ?? 16384)
   if (text.length > max) {
     text = JSON.stringify({ ...body, answer: typeof settled.answer === 'string' ? settled.answer.slice(0, Math.max(0, max - 160)) : null })
-    if (text.length > max) text = JSON.stringify({ status: settled.status, usage: body.usage })
+    if (text.length > max)
+      text = JSON.stringify({
+        status: settled.status,
+        ...(failureCode !== null ? { code: failureCode } : {}),
+        usage: body.usage,
+      })
   }
   if (text.length > max || !isText(text)) throw localFailure('TEAMMATE_ACTOR_SUMMARY_TOO_LONG', '隊友回合摘要超出設定上限。')
   return text
@@ -200,6 +221,7 @@ export function summarizeTeammateTurn(settled, usage, limits) {
 export function createTeammateActorHost(options) {
   if (!isRecord(options)) throw new TypeError('createTeammateActorHost requires an options object.')
   const toolCallLimit = normalizeTeammateMaxToolCalls(options.maxToolCalls)
+  const outputTokenLimit = normalizeTeammateMaxOutputTokens(options.maxOutputTokens)
   const {
     workspace,
     root,
@@ -273,7 +295,8 @@ export function createTeammateActorHost(options) {
     )
       return 'allow'
     if (effect === 'write' && info.canEdit && WRITE_TOOLS.has(call.name)) return 'allow'
-    if (effect === 'execute' && TEAM_BOARD_TOOL_NAMES.includes(call.name)) return 'allow'
+    if (effect === 'read' && TEAM_BOARD_READ_TOOL_NAMES.includes(call.name)) return 'allow'
+    if (effect === 'execute' && TEAM_BOARD_MUTATE_TOOL_NAMES.includes(call.name)) return 'allow'
     return 'deny'
   }
 
@@ -291,6 +314,7 @@ export function createTeammateActorHost(options) {
         inputId: turn.inputId,
         status: settled.status,
         answer: typeof settled.answer === 'string' ? settled.answer : null,
+        code: typeof settled.code === 'string' ? settled.code : null,
         origin: settled.origin ?? null,
         usage: usage
           ? {
@@ -464,7 +488,7 @@ export function createTeammateActorHost(options) {
     let run
     let queueController
     try {
-      const model = await modelFactory({
+      const rawModel = await modelFactory({
         memberId: effect.memberId,
         name: effect.name,
         role: effect.role,
@@ -474,9 +498,24 @@ export function createTeammateActorHost(options) {
         brief: effect.brief,
         operationId: effect.operationId,
         kind: effect.kind,
+        ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
       })
-      if (!model || (typeof model.generate !== 'function' && typeof model.stream !== 'function'))
+      if (!rawModel || (typeof rawModel.generate !== 'function' && typeof rawModel.stream !== 'function'))
         throw new TypeError('modelFactory must return a TextModel with generate() or a stream client.')
+      const model =
+        outputTokenLimit === undefined || typeof rawModel !== 'object'
+          ? rawModel
+          : new Proxy(rawModel, {
+              get(target, property, receiver) {
+                if (property === 'binding' && target.binding && typeof target.binding === 'object')
+                  return { ...target.binding, maxOutputTokens: outputTokenLimit }
+                if (property === 'generate' && typeof target.generate === 'function')
+                  return (request, ...rest) =>
+                    target.generate.call(target, { ...request, maxOutputTokens: outputTokenLimit }, ...rest)
+                const value = Reflect.get(target, property, receiver)
+                return typeof value === 'function' ? value.bind(target) : value
+              },
+            })
       const workspaceCheckAllowed =
         checkPilot?.enabled === true &&
         capabilities.includes('testExecute') &&
@@ -507,6 +546,7 @@ export function createTeammateActorHost(options) {
         claimApproval: () => 'ask-all',
         queueSignal: queueController.signal,
         maxToolCalls: toolCallLimit,
+        ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
         toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
         operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools],
         requestApproval: (call, context, toolEffect, ...rest) => {
@@ -775,6 +815,7 @@ export function createTeammateActorHost(options) {
     readBinding,
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),
     maxToolCalls: toolCallLimit,
+    maxOutputTokens: outputTokenLimit,
     shutdown,
     close,
   })
