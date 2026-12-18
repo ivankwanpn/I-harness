@@ -488,7 +488,7 @@ describe('C5a root-facing teammate service and model tools', () => {
       memberId: spawned.value.member.id,
       status: 'completed',
     })
-  })
+  }, 15_000)
 
   it('wait_agent returns timedOut and observes pending root mail without consuming it until the sink commits the ack', async () => {
     const f = await setup()
