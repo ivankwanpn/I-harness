@@ -432,7 +432,7 @@ export function parseArgs(argv) {
     else if (arg === '--goal-samples') options.goalSamples = int(arg, next(), 1, 2)
     else if (arg === '--goal-max-rounds') options.goalMaxRounds = int(arg, next(), 1, 3)
     else if (arg === '--goal-wall-ms') options.goalWallMs = int(arg, next(), 20_000, 300_000)
-    else if (arg === '--team-wall-ms') options.teamWallMs = int(arg, next(), 20_000, 180_000)
+    else if (arg === '--team-wall-ms') options.teamWallMs = int(arg, next(), 20_000, 600_000)
     else if (arg === '--max-output-tokens') options.maxOutputTokens = int(arg, next(), 64, 32768)
     else if (arg === '--max-tool-calls') options.maxToolCalls = int(arg, next(), 1, 40)
     else if (arg === '--timeout-ms') options.timeoutMs = int(arg, next(), 10_000, 600_000)
@@ -2843,6 +2843,12 @@ export async function run(options) {
           rootSource: 'host.mjs localWorkspace root execute receives config.maxToolCalls',
           childSource:
             'host.mjs teammateServiceFor passes maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS into createTeammatesService; service forwards it to createTeammateActorHost and child loc.execute maxToolCalls, so the Desktop configured cap applies to both root and child turns',
+          rootMaxOutputTokens: options.maxOutputTokens,
+          childMaxOutputTokens: options.maxOutputTokens,
+          rootMaxOutputTokensSource:
+            'host.mjs localWorkspace root execute receives config.maxOutputTokens',
+          childMaxOutputTokensSource:
+            'host.mjs teammateServiceFor passes maxOutputTokens into createTeammatesService only when config.maxOutputTokens is defined; service forwards it to createTeammateActorHost, which wraps the child model so every generate request carries maxOutputTokens and loc.execute receives the same host-owned value. With --max-output-tokens 16384 both root and child provider requests should send max_output_tokens 16384; when omitted, children retain model/provider default',
         }
       }
       evidence.runs.push(record)

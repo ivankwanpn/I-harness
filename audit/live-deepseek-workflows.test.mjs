@@ -43,6 +43,11 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
     expect(parseArgs(['--flow', 'ptc'])).toMatchObject({ flow: 'ptc' })
     expect(parseArgs(['--flow', 'team'])).toMatchObject({ flow: 'team' })
     expect(parseArgs(['--flow', 'check', '--team-wall-ms', '60000'])).toMatchObject({ flow: 'check', teamWallMs: 60_000 })
+    expect(parseArgs(['--flow', 'team', '--team-wall-ms', '240000', '--max-output-tokens', '16384'])).toMatchObject({
+      flow: 'team',
+      teamWallMs: 240_000,
+      maxOutputTokens: 16384,
+    })
     expect(() => parseArgs(['--flow', 'invalid'])).toThrow(/expects all, todo, tool-loop, goal, ptc, team, or check/)
   })
 
