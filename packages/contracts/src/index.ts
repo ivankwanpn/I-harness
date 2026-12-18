@@ -75,6 +75,12 @@ export function renderToolContent(content: string, context?: string): string {
 
 export type ApprovalPolicy = 'scoped' | 'ask-changes' | 'ask-all' | 'delegate' | 'full-access'
 export type ToolEffect = 'read' | 'write' | 'execute' | 'unclassified'
+/** Host-owned classifier consulted before a read-only tool body may overlap another body.
+ * Only the literal boolean `true` grants overlap; a throw or any other value is exclusive. */
+export type ToolConcurrencyClassifier = (
+  args: Readonly<Record<string, unknown>>,
+  context: ToolContext,
+) => boolean
 export function isApprovalPolicy(value: unknown): value is ApprovalPolicy {
   return (
     value === 'scoped' ||
@@ -90,6 +96,9 @@ export interface SessionTool {
   readonly requiredApprovalPolicy?: ApprovalPolicy
   /** A connection or listing alone does not authorize this operation's exact arguments. */
   readonly confirmEachCall?: boolean
+  /** Explicit host attestation that this read-only body is safe to overlap. This is necessary,
+   * never sufficient: effect, approval, confirmation, deferral and dynamic policy still apply. */
+  readonly concurrencySafe?: boolean | ToolConcurrencyClassifier
   /** The host may offer this tool through per-turn discovery to save schema tokens. */
   readonly deferred?: boolean
   readonly effect?: ToolEffect

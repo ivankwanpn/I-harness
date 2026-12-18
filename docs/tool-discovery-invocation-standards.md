@@ -42,6 +42,21 @@
 - Abort 後不可再開始新 calls；已開始 body 必須有取消／完成／unknown receipts；不可把取消未執行結果偽造成功。
 - 需用 barrier-controlled fake tools 同時證明 overlap、exclusive 不 overlap、order、cancel、approval、repeat policy 與 crash/history replay。
 
+### D3a 已實作範圍（opt-in）
+
+- 預設行為不變：`SessionOptions.maxParallelToolCalls` 省略或為 `1` 時走原本完全序列的 dispatch 路徑。只有 host 明確設為大於 `1` 的整數，core 才對單一 native batch 啟用 bounded rolling pool；非法值以 `INVALID_TOOL_PARALLELISM` 拒絕。
+- `SessionTool.concurrencySafe` 是 host 註冊時的明確信任聲明：只接受 literal `true` 或 `(args, context) => boolean` classifier 回傳嚴格 `=== true`。缺省、`false`、非 boolean truthy、accessor 或 classifier throw 一律 exclusive。classifier 收到 arguments 的 frozen 淺拷貝；排程在 queued call 真正 launch 前、已進入 core serial action 時再次呼叫 classifier，若不再為 true 就退回 exclusive barrier，不執行 body。
+- 即使 classifier 回傳 true，仍必須同時滿足：`effect === 'read'`、非 `confirmEachCall`、無 `requiredApprovalPolicy`、非 `deferred`、當下 policy 不需逐次核准（`scoped`，或 `ask-changes` 的唯讀非確認工具）、approval policy revision 自 turn start 未變。寫入／執行／未分類／deferred dynamic／confirmEachCall／approval-required 工具即使標記 true 也是 exclusive。
+- 排程以模型次序逐一處理准入／核准：需核准或核准政策已變更的 call 不會 lookahead；只有當下已隱式核准的 safe read 可在前面結果尚未 commit 時先核准並跑 body。核准回執、tool request、tool result 仍全部經 core serial queue 按模型次序 commit；後完成結果先留在記憶體，直到前面結果 commit，batch observer 亦只在該次序看到結果。
+- Bounded pool：最多 `maxParallelToolCalls` 個 safe body 同時執行；有 safe body 完成即釋放 slot 讓下一個 call 開始。Exclusive call 等所有 running body 結束且前面結果 commit 後獨自執行；下一 call 等 exclusive body 完成並 commit 後才可准入。安全測試以 barrier 控制見證 slot release／exclusive drain。
+- 取消／中止：`cancel`、`close` 或 controller abort 後不再 launch 新 call；已開始 body 透過既有 `context.signal` 收到 abort。runner 會等待 started bodies 結束，按模型次序提交實際結果、`TOOL_CANCELLED`（已派發但未回結果）或 `TOOL_CANCELLED_BEFORE_DISPATCH`（未派發），最後才交回 turn/stopped（close 時保留最後 tool/result）。豁免這兩個 truthful cancellation code 的 tool/result 在 history 驗證不需核准回執；預設序列路徑不變。Fatal tool failure 先 abort siblings、drain 後依既有 `turn/failed` 結束；outcomeUnknown 沿用既有 hold／fault（不額外重寫成成功），runner 在回傳前 drain started siblings。
+- 執行期間切換 approval policy：核心在 serial queue 外等待 running parallel bodies drain 並提交舊 policy 下的結果，之後才 commit `turn/approval-policy` 並恢復後續 queued calls；避免 in-flight 隱式核准 read 的 receipt 在 policy 變更後變成無效歷史。
+- 排程不持有 core serial queue 等待 body；因此 cancel、steer、setApproval、journal commit 可持續進入。Steer 仍在整個 committed batch 後才 `steer/applied`，下一模型請求看到原次序結果再看到 steering；batch policy stop 亦在最後結果 commit 後生效且不再呼叫模型。
+- Host opt-in 接線：`localWorkspace(directory, { maxParallelToolCalls: N })` 已驗證並傳入 `openTextSession`；預設 `1`。真實 local-session fake model 路徑（model 在單一 native reply 回傳兩個 `fixture_read` calls）以 barrier 證明 N=2 時兩個 body 同時在跑、預設 N=1 時序列。
+- 目前只標記 `local-session` 的 `get_tool_details` 為 `concurrencySafe: true`（純 metadata/schema 查詢、未變更 selection）。`tool_search` 會修改本回合 selection 狀態，保持序列；file readers、workspace tools、MCP 工具、其他 builtin 及 dynamic deferred 工具全部未標記，仍是最保守的 exclusive。
+- 已加測試：core `tool-parallel.test.mjs`（safe overlap、cap、slot release、exclusive drain/next wait、reverse completion 但 ordered commit/model result、serial default、缺省／false／非 true／throw classifier、deferred、unclassified、classifier re-read fallback、confirmEachCall、ask-all approval、steer、policy switch drain、cancel actual/TOOL_CANCELLED/skipped receipts、cancel pending approval、policy stop、fatal failure drain、unknown hold、replay）；local-session `tool-parallel.test.mjs`（opt-in 與預設的真實 request 路徑）及 discovery metadata 斷言。
+- D3a 尚未做／已知限制：Desktop、CLI 或設定頁尚未把 `maxParallelToolCalls` 暴露成使用者設定，需 host 明確呼叫 `localWorkspace` 選項；其他工具尚未逐一證明並標記，因此一般會話啟用後只有 `get_tool_details` 可重疊，其他 calls 仍形成 exclusive barriers。Fatal failure 與 outcomeUnknown 保留既有 `turn/failed`／hold 語義，未派發的尾隨 calls 不另行補結果（與既有序列失敗一致）；只有取消／中止路徑保證每個 submitted call 都有 truthful receipt。此工作沒有改動 provider wire protocol，也沒有把 `code_mode` 變成 D4 runtime。
+
 ## D4 真正 PTC／Code Mode 邊界
 
 - 不是把 JSON plan 改成 eval。需要隔離 worker 與 typed SDK；sandbox 不可直接 network 或取得 credentials，只能透過 host broker。
@@ -73,4 +88,4 @@ D2a 已實作 host fallback 命名與 schema 檢視，範圍如下：
 - `get_tool_details` 範圍是當前 authorized deferred catalog；初始 baseline tools 已完整在模型請求中，不重複納入 deferred catalog。未授權／未掛載工具即使猜到精確名稱也與不存在相同。
 - 已驗證實際 provider 請求的工具清單（desktop `read-plan` local chat fixture）包含 canonical 控制且不含 legacy／alias 重複名稱；local-session core frame 測試驗證搜尋後下一請求才出現所選工具、同 response 提前呼叫為 `TOOL_UNAVAILABLE`、schema inspect 不執行 handler、舊 `find_tools` 輸入可解析。
 
-上述是 host fallback。截至此次提交，Neo **仍未**實作 provider-native tool search wire（OpenAI Responses `tool_search`／Anthropic 版本化 server tool 等）、core safe parallel batch body execution 或真正 PTC runtime；模型看到的 function 名稱不構成 native 相容聲明。`code_mode` 仍是封閉順序唯讀 plan，不是 D4 的 sandbox typed SDK／broker PTC。D3／D4 尚待獨立工作。
+上述是 host fallback。截至此次提交，Neo **仍未**實作 provider-native tool search wire（OpenAI Responses `tool_search`／Anthropic 版本化 server tool 等）或真正 PTC runtime；D3a 已提供預設關閉、host opt-in 的 core safe readonly batch overlap（見上），但只有 `get_tool_details` 已標記且尚未在 Desktop／CLI 開放設定。模型看到的 function 名稱不構成 native 相容聲明。`code_mode` 仍是封閉順序唯讀 plan，不是 D4 的 sandbox typed SDK／broker PTC。D4 尚待獨立工作。

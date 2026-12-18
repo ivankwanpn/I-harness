@@ -21,6 +21,7 @@ import {
   type StepHistory,
 } from './prepare-step.ts'
 import { BatchObserver, composeResultContext, type StagedPolicy } from './tool-batch.ts'
+import { mayOverlapTool, OrderedSettlements } from './tool-parallel.ts'
 import { modelActivityPhases, TurnError, type ModelActivityPhase } from './ports.ts'
 import {
   copyCalls,
@@ -69,6 +70,11 @@ type ApprovalReply = { revision: number } & (
   | { decision: 'allow' | 'deny'; context: ToolContext; grant(): void }
   | { cause: unknown }
 )
+type ParallelToolSettlement =
+  | { kind: 'result'; result: ToolOutput }
+  | { kind: 'cancelled' }
+  | { kind: 'skipped' }
+  | { kind: 'failure'; failure: TurnError }
 type Flight = {
   providerStarted: boolean
   issuedApprovalRevision?: number
@@ -99,6 +105,7 @@ type Flight = {
   pages?: ToolResultPages
   toolViews?: Map<number, Message>
   pagedResults?: number
+  parallelBatch?: { running(): boolean; pause(): Promise<void>; resume(): void }
   newResults?: {
     revision: number
     tool: string
@@ -201,6 +208,7 @@ class Session implements TextSession {
   private readonly openActiveTurnWindow: SessionOptions['openActiveTurnWindow']
   private readonly openToolResultPages: SessionOptions['openToolResultPages']
   private readonly restoreModel: SessionOptions['restoreModel']
+  private readonly maxParallelToolCalls: number
   private readonly maxRequestBytes?: number
   private readonly history: TextHistory
   private readonly listeners = new Set<Listener>()
@@ -241,6 +249,10 @@ class Session implements TextSession {
     this.openActiveTurnWindow = options.openActiveTurnWindow
     this.openToolResultPages = options.openToolResultPages
     this.restoreModel = options.restoreModel
+    const parallel = options.maxParallelToolCalls ?? 1
+    if (!Number.isSafeInteger(parallel) || parallel < 1)
+      throw new TurnError('session', 'INVALID_TOOL_PARALLELISM', journal.sessionId)
+    this.maxParallelToolCalls = parallel
     this.maxRequestBytes = options.maxRequestBytes
     if (
       this.maxRequestBytes !== undefined &&
@@ -332,36 +344,51 @@ class Session implements TextSession {
 
   setApproval(inputId: string, start: number, expectedRevision: number, policy: ApprovalPolicy) {
     const target = this.flight
-    return this.serial(async () => {
-      this.assertAvailable()
-      if (!isApprovalPolicy(policy)) throw this.problem('INVALID_APPROVAL_POLICY', inputId)
-      if (!this.journal.supportsToolFacts) throw this.problem('JOURNAL_TOOL_SUPPORT_REQUIRED', inputId)
-      const state = this.approvalState()
-      if (!target || target !== this.flight || !state || state.inputId !== inputId || state.start !== start)
-        throw this.problem('APPROVAL_TARGET_CLOSED', inputId)
-      if (state.revision !== expectedRevision) throw this.problem('APPROVAL_REVISION_CONFLICT', inputId)
-      if (state.policy === policy) return state
+    return (async () => {
+      for (;;) {
+        const gate = await this.serial(async () => {
+          this.assertAvailable()
+          if (!isApprovalPolicy(policy)) throw this.problem('INVALID_APPROVAL_POLICY', inputId)
+          if (!this.journal.supportsToolFacts) throw this.problem('JOURNAL_TOOL_SUPPORT_REQUIRED', inputId)
+          const state = this.approvalState()
+          if (!target || target !== this.flight || !state || state.inputId !== inputId || state.start !== start)
+            throw this.problem('APPROVAL_TARGET_CLOSED', inputId)
+          if (state.revision !== expectedRevision) throw this.problem('APPROVAL_REVISION_CONFLICT', inputId)
+          if (state.policy === policy) return { done: state }
+          if (target.parallelBatch?.running()) {
+            // An approval switch must not race over already-dispatched implicit read bodies:
+            // let their actual ordered receipts commit under the old policy first.
+            return { drain: target.parallelBatch.pause() }
+          }
 
-      const next = this.history.nextTool()
-      const phase = target.implicitDispatch ? 'dispatched' : target.pendingApproval ? 'pending' : undefined
-      await this.commit({
-        type: 'turn/approval-policy',
-        inputId,
-        start,
-        previousRevision: expectedRevision,
-        policy,
-        ...(phase &&
-          next &&
-          !next.reevaluated && {
-            call: { request: next.request, callId: next.call.id, phase },
-          }),
-      })
-      if (state.policy === 'scoped' || policy === 'scoped') target.restrictConfirmedTools = true
-      target.implicitDispatch = false
-      target.pendingApproval?.abort()
-      target.pendingApproval = undefined
-      return this.history.approval!
-    })
+          const next = this.history.nextTool()
+          const phase = target.implicitDispatch ? 'dispatched' : target.pendingApproval ? 'pending' : undefined
+          await this.commit({
+            type: 'turn/approval-policy',
+            inputId,
+            start,
+            previousRevision: expectedRevision,
+            policy,
+            ...(phase &&
+              next &&
+              !next.reevaluated && {
+                call: { request: next.request, callId: next.call.id, phase },
+              }),
+          })
+          if (state.policy === 'scoped' || policy === 'scoped') target.restrictConfirmedTools = true
+          target.implicitDispatch = false
+          target.pendingApproval?.abort()
+          target.pendingApproval = undefined
+          target.parallelBatch?.resume()
+          return { done: this.history.approval! }
+        })
+        if ('drain' in gate && gate.drain) {
+          await gate.drain
+          continue
+        }
+        return (gate as { done: ApprovalState }).done
+      }
+    })()
   }
 
   snapshot(): SessionSnapshot {
@@ -957,8 +984,13 @@ class Session implements TextSession {
           return
         }
         flight.effectRevision = record.revision
-        if (record.fact.type === 'tool/request')
+        if (record.fact.type === 'tool/request') {
           flight.batchObserver?.begin(record.revision, record.fact.calls)
+          if (this.maxParallelToolCalls > 1 && record.fact.calls.length > 1) {
+            void this.runParallelToolBatch(flight, record.revision, record.fact.calls).then(dispatch, reject)
+            return
+          }
+        }
         if (record.fact.type === 'steer/applied') {
           try {
             flight.batchObserver?.reset()
@@ -1526,6 +1558,624 @@ class Session implements TextSession {
     this.assertAvailable()
     if (this.flight !== flight || this.history.effectRevision !== flight.effectRevision)
       throw this.fence('EFFECT_SUPERSEDED', Error('The step changed before dispatch'), id)
+  }
+
+  /** Launch one tool for the opt-in parallel batch scheduler. Only already-authorized
+   * bodies reach `execute`; `ahead` calls must be implicitly approved safe reads and
+   * re-read their host classifier inside this serial action immediately before launch. */
+  private async startParallelTool(
+    flight: Flight,
+    request: number,
+    call: ToolCall,
+    opts: { ahead: boolean; expectSafe: boolean },
+  ): Promise<
+    | { type: 'launch'; run: Promise<ToolOutput>; context: ToolContext }
+    | { type: 'result'; result: ToolOutput }
+    | { type: 'deferred' }
+  > {
+    const { id: inputId, start, controller } = flight
+    const identity = { inputId, start, request, callId: call.id }
+    const base = { sessionId: this.journal.sessionId, ...identity, liveAdmission: flight.liveAdmission }
+    const tool = flight.tools.prepare(call, flight.liveAdmission)
+    let reply: ApprovalReply | undefined
+    const checkPending = (ahead: boolean) => {
+      this.checkDispatch(flight)
+      if (ahead) {
+        if (!this.history.pendingTool(request, call))
+          throw this.fence('EFFECT_SUPERSEDED', Error('The pending tool changed before dispatch'), inputId)
+        return
+      }
+      const next = this.history.nextTool()
+      if (next?.request !== request || next.call.id !== call.id)
+        throw this.fence('EFFECT_SUPERSEDED', Error('The pending tool changed before dispatch'), inputId)
+    }
+    type Action =
+      | { launch: { run: Promise<ToolOutput>; context: ToolContext } }
+      | { result: ToolOutput }
+      | { deferred: true }
+      | { ask: Ask; signal: AbortSignal; revoked: AbortSignal; info: Parameters<Ask>[3] }
+    for (;;) {
+      const action = await this.serial<Action>(async () => {
+        if (opts.ahead) {
+          checkPending(true)
+          if (!tool) return { deferred: true }
+          const approval = this.history.approval!
+          if (approval.revision !== start) return { deferred: true }
+          const { policy, revision } = approval
+          const { effect, confirmEachCall } = tool
+          const requiresApproval =
+            policy !== 'scoped' && (policy !== 'ask-changes' || effect !== 'read' || confirmEachCall)
+          if (
+            revision !== start ||
+            requiresApproval ||
+            confirmEachCall ||
+            tool.requiredApprovalPolicy !== undefined
+          )
+            return { deferred: true }
+          const context: ToolContext = { ...base, signal: controller.signal }
+          if (opts.expectSafe && !tool.concurrencySafe(context)) return { deferred: true }
+          flight.implicitDispatch = true
+          return { launch: { run: tool.execute(context), context } }
+        }
+        checkPending(false)
+        const { policy, revision } = this.history.approval!
+        const required = tool?.requiredApprovalPolicy
+        const reevaluated = this.history.nextTool()!.reevaluated
+        // A step cannot borrow a later grant. A revoked policy-specific question
+        // crossed a mismatch even if the host already switched back.
+        if (
+          !tool ||
+          (required !== undefined &&
+            (flight.issuedApprovalRevision !== revision || required !== policy || reevaluated))
+        )
+          return {
+            result: {
+              content: !tool
+                ? 'This tool is not available in the current session.'
+                : required !== undefined && required !== policy
+                  ? `Tool ${call.name} requires the "${required}" approval mode, but the current mode is "${policy}". Ask the operator to switch the approval mode or use another tool.`
+                  : `Tool ${call.name} is unavailable after the approval mode changed. The next step lists the tools that are available now; retry only if it still appears.`,
+              errorCode: 'TOOL_UNAVAILABLE',
+            },
+          }
+        const { effect, confirmEachCall } = tool
+        if (confirmEachCall && (policy === 'scoped' || flight.restrictConfirmedTools))
+          return {
+            result: { content: 'Operator confirmation is required.', errorCode: 'TOOL_APPROVAL_UNAVAILABLE' },
+          }
+        const requiresApproval =
+          reevaluated ||
+          (policy !== 'scoped' && (policy !== 'ask-changes' || effect !== 'read' || confirmEachCall))
+        const current = reply?.revision === revision ? reply : undefined
+        if (requiresApproval && !current) {
+          if (!this.requestApproval)
+            return {
+              result: {
+                errorCode: 'TOOL_APPROVAL_UNAVAILABLE',
+                content: 'Human approval is required and no responder is attached.',
+              },
+            }
+          const token = new AbortController()
+          flight.pendingApproval = token
+          return {
+            ask: this.requestApproval,
+            signal: AbortSignal.any([controller.signal, token.signal]),
+            revoked: token.signal,
+            info: Object.freeze({ policy, revision, confirmEachCall, reevaluated }),
+          }
+        }
+        flight.pendingApproval = undefined
+        if (current && 'cause' in current) throw current.cause
+        if (current && current.decision !== 'allow' && current.decision !== 'deny')
+          return {
+            result: {
+              errorCode: 'TOOL_APPROVAL_UNAVAILABLE',
+              content: 'No valid approval decision was received.',
+            },
+          }
+        const switched = revision !== start
+        let implicitDispatch = false
+        if (current || switched) {
+          await this.commit({
+            type: 'tool/approval',
+            ...identity,
+            decision: current ? current.decision : 'allow',
+            ...(switched && { policy, source: current ? 'responder' : 'policy' }),
+          })
+          checkPending(false)
+          if (current?.decision === 'deny')
+            return {
+              result: { errorCode: 'TOOL_APPROVAL_DENIED', content: 'The user declined this tool call.' },
+            }
+        } else implicitDispatch = true
+        current?.grant()
+        const context = current ? current.context : { ...base, signal: controller.signal }
+        if (opts.expectSafe && !tool.concurrencySafe(context)) return { deferred: true }
+        if (implicitDispatch) flight.implicitDispatch = true
+        return { launch: { run: tool.execute(context), context } }
+      })
+      if ('launch' in action) return { type: 'launch', ...action.launch }
+      if ('result' in action) return { type: 'result', result: action.result }
+      if ('deferred' in action) return { type: 'deferred' }
+
+      const { ask, info, signal, revoked } = action
+      let turnSignal = this.separateApprovalSignal
+      const context = Object.freeze({
+        ...base,
+        get signal() {
+          return !turnSignal || revoked.aborted ? signal : controller.signal
+        },
+      })
+      try {
+        const decision = await waitForApproval(signal, () => ask(call, context, tool!.effect, info, signal))
+        reply = {
+          revision: info.revision,
+          decision,
+          context,
+          grant() {
+            turnSignal = true
+          },
+        }
+      } catch (cause) {
+        reply = { revision: info.revision, cause }
+      }
+    }
+  }
+
+  private async settleParallelBody(
+    flight: Flight,
+    run: Promise<ToolOutput>,
+  ): Promise<ParallelToolSettlement> {
+    try {
+      return { kind: 'result', result: await run }
+    } catch (cause) {
+      if (flight.controller.signal.aborted && cause === flight.controller.signal.reason)
+        return { kind: 'cancelled' }
+      return {
+        kind: 'failure',
+        failure: new TurnError(
+          'tool',
+          failureCode(cause, 'TOOL_FAILED'),
+          this.journal.sessionId,
+          flight.id,
+          cause,
+        ),
+      }
+    }
+  }
+
+  private async commitParallelOutcome(
+    flight: Flight,
+    request: number,
+    call: ToolCall,
+    settlement: ParallelToolSettlement,
+  ): Promise<{ receipt?: Committed; unknownHold?: boolean; fatal?: boolean }> {
+    const { id, start, controller } = flight
+    if (settlement.kind === 'skipped' || settlement.kind === 'cancelled') {
+      const fact: TurnFact = {
+        type: 'tool/result',
+        inputId: id,
+        start,
+        request,
+        callId: call.id,
+        content:
+          settlement.kind === 'skipped'
+            ? 'Skipped before dispatch because the turn stopped.'
+            : 'Cancelled after dispatch; the tool returned no result.',
+        errorCode: settlement.kind === 'skipped' ? 'TOOL_CANCELLED_BEFORE_DISPATCH' : 'TOOL_CANCELLED',
+      }
+      const receipt = await this.recordEffect(flight, fact)
+      if (receipt) flight.effectRevision = receipt.revision
+      return { receipt }
+    }
+    if (settlement.kind === 'failure') {
+      const receipt = await this.recordEffect(flight, undefined, settlement.failure)
+      return { receipt, fatal: true }
+    }
+    const result = settlement.result
+    let fact: TurnFact | undefined
+    let failure: TurnError | undefined
+    let inline = false,
+      outcomeUnknown = false
+    let liveContext: string | undefined
+    let staged: StagedPolicy | undefined
+    try {
+      inline = result.inline === true
+      outcomeUnknown = result.outcomeUnknown === true
+      try {
+        if (!outcomeUnknown)
+          staged = flight.batchObserver?.stage(request, call, flight.tools.effectOf(call.name), result)
+      } catch {
+        staged = { stopCode: 'TOOL_BATCH_POLICY_FAILED', confirm: () => true }
+      }
+      const contextForModel = composeResultContext(result.modelContext, staged?.notice)
+      if (!this.journal.supportsResultContext) liveContext = contextForModel
+      const images =
+        !outcomeUnknown && result.errorCode === undefined && result.images?.length
+          ? inputImages(result.images)
+          : undefined
+      fact = {
+        type: 'tool/result',
+        inputId: id,
+        start,
+        request,
+        callId: call.id,
+        content: result.content,
+        ...(this.journal.supportsResultContext &&
+          contextForModel !== undefined && { modelContext: contextForModel }),
+        ...(result.errorCode !== undefined && { errorCode: result.errorCode }),
+        ...(images && { images }),
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted || cause !== controller.signal.reason)
+        failure = new TurnError('tool', failureCode(cause, 'TOOL_FAILED'), this.journal.sessionId, id, cause)
+    }
+    const receipt = await this.recordEffect(flight, fact, failure, outcomeUnknown)
+    if (receipt) flight.effectRevision = receipt.revision
+    if (
+      staged &&
+      receipt?.fact.type === 'tool/result' &&
+      this.flight === flight &&
+      !controller.signal.aborted
+    ) {
+      try {
+        if (!staged.confirm()) flight.policyStop = 'TOOL_BATCH_POLICY_FAILED'
+        else {
+          if (staged.stopCode) flight.policyStop = staged.stopCode
+          if (staged.notice)
+            this.notify({
+              type: 'tool/notice',
+              inputId: id,
+              start,
+              request,
+              revision: receipt.revision,
+              context: staged.notice,
+            })
+        }
+      } catch {
+        flight.policyStop = 'TOOL_BATCH_POLICY_FAILED'
+      }
+    }
+    if (
+      liveContext &&
+      receipt?.fact.type === 'tool/result' &&
+      !controller.signal.aborted &&
+      this.flight === flight
+    )
+      (flight.toolViews ??= new Map()).set(
+        receipt.revision,
+        toolMessage({ ...receipt.fact, modelContext: liveContext }),
+      )
+    if (
+      !inline &&
+      this.openToolResultPages &&
+      receipt?.fact.type === 'tool/result' &&
+      !controller.signal.aborted
+    ) {
+      const newResults = (flight.newResults ??= [])
+      newResults.push({
+        revision: receipt.revision,
+        tool: call.name,
+        fact: receipt.fact,
+        ...(liveContext && { liveContext }),
+      })
+    }
+    return {
+      receipt,
+      ...(outcomeUnknown && !failure && { unknownHold: true }),
+      ...(failure && { fatal: true }),
+    }
+  }
+
+  /** Opt-in bounded rolling pool for one native batch. Approvals/admission and every
+   * durable tool/request, approval and result stay in model order; only explicitly
+   * attested safe read bodies overlap. Exclusive calls drain the pool and run alone. */
+  private async runParallelToolBatch(
+    flight: Flight,
+    request: number,
+    calls: readonly ToolCall[],
+  ): Promise<Committed | undefined> {
+    const { id, start, controller } = flight
+    const max = this.maxParallelToolCalls
+    const settled = new OrderedSettlements<ParallelToolSettlement>()
+    const forceExclusive = new Set<number>()
+    const pauseWaiters: (() => void)[] = []
+    let nextAdmit = 0,
+      nextCommit = 0,
+      runningSafe = 0,
+      launching = false,
+      exclusiveIndex: number | undefined,
+      exclusiveBodyRunning = false,
+      paused = false,
+      halt = false,
+      finished = false
+    let lastReceipt: Committed | undefined
+    let wake = Promise.withResolvers<void>()
+    let changed = false
+    const notify = () => {
+      changed = true
+      const previous = wake
+      wake = Promise.withResolvers<void>()
+      previous.resolve()
+    }
+    const abortListener = () => {
+      halt = true
+      notify()
+    }
+    controller.signal.addEventListener('abort', abortListener, { once: true })
+    const waiters = pauseWaiters
+    const control = {
+      running: () =>
+        runningSafe > 0 || exclusiveBodyRunning || (launching && exclusiveIndex === undefined),
+      pause: () => {
+        paused = true
+        notify()
+        return new Promise<void>((resolve) => waiters.push(resolve))
+      },
+      resume: () => {
+        paused = false
+        notify()
+      },
+    }
+    flight.parallelBatch = control
+    const stopNew = () =>
+      halt ||
+      controller.signal.aborted ||
+      flight.stopping === true ||
+      flight.policyStop !== undefined ||
+      this.flight !== flight ||
+      this.fault !== undefined ||
+      this.closed
+    const bodyTasks = new Set<Promise<void>>()
+    const drainBodies = async () => {
+      while (bodyTasks.size) await Promise.allSettled([...bodyTasks])
+    }
+    const resolvePauseWaiters = () => {
+      if (
+        paused &&
+        runningSafe === 0 &&
+        !exclusiveBodyRunning &&
+        !launching &&
+        nextCommit === nextAdmit
+      ) {
+        while (waiters.length) waiters.shift()!()
+      }
+    }
+    const attachBody = (index: number, safe: boolean, run: Promise<ToolOutput>) => {
+      if (safe) runningSafe++
+      else if (exclusiveIndex === index) exclusiveBodyRunning = true
+      let task!: Promise<void>
+      task = (async () => {
+        try {
+          const settlement = await this.settleParallelBody(flight, run)
+          if (
+            settlement.kind === 'failure' ||
+            (settlement.kind === 'result' && settlement.result.outcomeUnknown === true)
+          )
+            halt = true
+          settled.set(index, settlement)
+        } catch (cause) {
+          halt = true
+          settled.set(index, {
+            kind: 'failure',
+            failure: new TurnError(
+              'tool',
+              failureCode(cause, 'TOOL_FAILED'),
+              this.journal.sessionId,
+              id,
+              cause,
+            ),
+          })
+        } finally {
+          if (safe) runningSafe--
+          else if (exclusiveIndex === index) exclusiveBodyRunning = false
+          bodyTasks.delete(task)
+          notify()
+        }
+      })()
+      bodyTasks.add(task)
+    }
+    const failAdmission = (index: number, cause: unknown) => {
+      nextAdmit = index + 1
+      if (controller.signal.aborted && cause === controller.signal.reason)
+        settled.set(index, { kind: 'skipped' })
+      else {
+        halt = true
+        settled.set(index, {
+          kind: 'failure',
+          failure:
+            cause instanceof TurnError && cause.component === 'tool'
+              ? cause
+              : new TurnError(
+                  'tool',
+                  failureCode(cause, 'TOOL_FAILED'),
+                  this.journal.sessionId,
+                  id,
+                  cause,
+                ),
+        })
+      }
+    }
+    const launchSafe = (index: number) => {
+      launching = true
+      void (async () => {
+        try {
+          if (stopNew() || paused) return
+          const started = await this.startParallelTool(flight, request, calls[index]!, {
+            ahead: index !== nextCommit,
+            expectSafe: true,
+          })
+          if (started.type === 'deferred') {
+            forceExclusive.add(index)
+            return
+          }
+          nextAdmit = index + 1
+          if (started.type === 'result') settled.set(index, { kind: 'result', result: started.result })
+          else attachBody(index, true, started.run)
+        } catch (cause) {
+          failAdmission(index, cause)
+        } finally {
+          launching = false
+          notify()
+        }
+      })()
+    }
+    const launchExclusive = (index: number) => {
+      launching = true
+      exclusiveIndex = index
+      void (async () => {
+        try {
+          if (stopNew()) {
+            nextAdmit = index + 1
+            settled.set(index, { kind: 'skipped' })
+            return
+          }
+          const started = await this.startParallelTool(flight, request, calls[index]!, {
+            ahead: false,
+            expectSafe: false,
+          })
+          if (started.type === 'deferred') {
+            nextAdmit = index + 1
+            halt = true
+            settled.set(index, {
+              kind: 'failure',
+              failure: this.problem('TOOL_DISPATCH_DEFERRED', id),
+            })
+            return
+          }
+          nextAdmit = index + 1
+          if (started.type === 'result') settled.set(index, { kind: 'result', result: started.result })
+          else attachBody(index, false, started.run)
+        } catch (cause) {
+          failAdmission(index, cause)
+        } finally {
+          launching = false
+          notify()
+        }
+      })()
+    }
+    try {
+      for (;;) {
+        if (finished) break
+        if (controller.signal.aborted) halt = true
+        resolvePauseWaiters()
+        if (nextCommit === calls.length && settled.size === 0 && bodyTasks.size === 0) {
+          if (paused && nextAdmit === calls.length) {
+            if (changed) {
+              changed = false
+              continue
+            }
+            const waiting = wake
+            await waiting.promise
+            changed = false
+            continue
+          }
+          finished = true
+          break
+        }
+        if (stopNew() && !launching && nextAdmit < calls.length) {
+          for (let index = nextAdmit; index < calls.length; index++)
+            settled.set(index, { kind: 'skipped' })
+          nextAdmit = calls.length
+          continue
+        }
+        const head = settled.peek()
+        if (head !== undefined) {
+          const index = nextCommit
+          settled.take()
+          nextCommit++
+          if (head.kind === 'failure') {
+            if (!controller.signal.aborted) controller.abort(head.failure)
+            await drainBodies()
+            const outcome = await this.commitParallelOutcome(flight, request, calls[index]!, head)
+            lastReceipt = outcome.receipt
+            finished = true
+            continue
+          }
+          const outcome = await this.commitParallelOutcome(flight, request, calls[index]!, head)
+          if (outcome.receipt) lastReceipt = outcome.receipt
+          if (exclusiveIndex === index) {
+            exclusiveIndex = undefined
+            exclusiveBodyRunning = false
+          }
+          if (outcome.unknownHold || outcome.fatal) {
+            if (!controller.signal.aborted)
+              controller.abort(
+                outcome.unknownHold
+                  ? this.problem('TURN_OUTCOME_UNKNOWN', id)
+                  : this.problem('TOOL_FAILED', id),
+              )
+            await drainBodies()
+            finished = true
+            continue
+          }
+          notify()
+          continue
+        }
+        if (!stopNew() && !paused && !launching && exclusiveIndex === undefined && nextAdmit < calls.length) {
+          const index = nextAdmit
+          const call = calls[index]!
+          let prepared: ReturnType<SessionTools['prepare']>
+          try {
+            prepared = flight.tools.prepare(call, flight.liveAdmission)
+          } catch (cause) {
+            halt = true
+            failAdmission(index, cause)
+            notify()
+            continue
+          }
+          const approval = this.history.approval
+          let safe = false
+          if (prepared && approval && !forceExclusive.has(index)) {
+            const requiresApproval =
+              approval.policy !== 'scoped' &&
+              (approval.policy !== 'ask-changes' ||
+                prepared.effect !== 'read' ||
+                prepared.confirmEachCall)
+            safe = mayOverlapTool({
+              effect: prepared.effect,
+              confirmEachCall: prepared.confirmEachCall,
+              requiredApprovalPolicy: prepared.requiredApprovalPolicy,
+              deferred: prepared.deferred,
+              approvalRequired: requiresApproval,
+              approvalUnchanged: approval.revision === start,
+              registration: prepared.concurrencyRegistration,
+              args: prepared.args,
+              context: {
+                sessionId: this.journal.sessionId,
+                inputId: id,
+                start,
+                request,
+                callId: call.id,
+                liveAdmission: flight.liveAdmission,
+                signal: controller.signal,
+              },
+            })
+          }
+          if (safe) {
+            if (runningSafe < max) launchSafe(index)
+          } else if (runningSafe === 0 && !exclusiveBodyRunning && nextCommit === index) {
+            launchExclusive(index)
+          }
+        }
+        if (changed) {
+          changed = false
+          continue
+        }
+        const waiting = wake
+        await waiting.promise
+        changed = false
+      }
+    } finally {
+      controller.signal.removeEventListener('abort', abortListener)
+      if (flight.parallelBatch === control) flight.parallelBatch = undefined
+      while (waiters.length) waiters.shift()!()
+      if (!finished) {
+        if (!controller.signal.aborted) controller.abort()
+        await drainBodies()
+      }
+    }
+    return lastReceipt
   }
 
   private async dispatchTool(flight: Flight, request: number, call: ToolCall): Promise<ToolOutput> {

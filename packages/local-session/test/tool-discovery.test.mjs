@@ -72,6 +72,8 @@ it('advertises tool_search and get_tool_details, routes legacy input, and expose
   const live = catalog.open(false, 'scoped')
   expect(live.tool.definition.name).toBe('tool_search')
   expect(live.additionalTools.map((tool) => tool.definition.name)).toEqual(['get_tool_details'])
+  expect(live.additionalTools[0].concurrencySafe).toBe(true)
+  expect(live.tool.concurrencySafe).toBeUndefined()
   expect(live.inputAliases).toEqual({ find_tools: 'tool_search' })
   expect(JSON.stringify([live.tool.definition, ...live.additionalTools.map((tool) => tool.definition)]))
     .not.toMatch(/"name":"(find_tools|search_tools)"/)

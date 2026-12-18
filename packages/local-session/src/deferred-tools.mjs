@@ -96,6 +96,10 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
       additionalTools: [
         {
           effect: 'read',
+          // Pure metadata/schema lookup over an immutable authorized catalog snapshot. It has no
+          // selection side effect (unlike the search/select tool above), so the host may opt in
+          // to overlapping safe read bodies. Default core dispatch stays serial.
+          concurrencySafe: true,
           requiresLiveAdmission: false,
           definition: {
             name: names.details,

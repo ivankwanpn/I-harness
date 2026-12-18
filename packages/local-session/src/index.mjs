@@ -304,14 +304,23 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp'}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
     throw localFailure('INVALID_WORKSPACE', 'Choose a workspace directory.')
-  const { launchChoice, toolPackages = [], instructionBytes, lookupProject, toolDiscoveryProfile = 'canonical' } = options
+  const {
+    launchChoice,
+    toolPackages = [],
+    instructionBytes,
+    lookupProject,
+    toolDiscoveryProfile = 'canonical',
+    maxParallelToolCalls = 1,
+  } = options
   // Select once from the host/model adapter capability injected when this workspace is opened.
   toolDiscoveryNames(toolDiscoveryProfile)
+  if (!Number.isSafeInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)
+    throw localFailure('INVALID_TOOL_PARALLELISM', 'maxParallelToolCalls must be a positive integer.')
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const guideLimit = configuredInstructionBytes(instructionBytes)
@@ -1487,6 +1496,7 @@ export async function localWorkspace(directory, options = {}) {
           openActiveTurnWindow,
           restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
           maxRequestBytes,
+          maxParallelToolCalls,
           tools: catalog.initial,
           openToolDiscovery: catalog.open,
           maxToolCalls,

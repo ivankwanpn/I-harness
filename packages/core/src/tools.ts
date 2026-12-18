@@ -13,6 +13,7 @@ import type {
   ToolEffect,
   ToolOutput,
   ToolResultPages,
+  ToolConcurrencyClassifier,
 } from '@ih-neo/contracts'
 export type {
   ApprovalPolicy,
@@ -26,9 +27,11 @@ export type {
   ToolEffect,
   ToolOutput,
   ToolResultPages,
+  ToolConcurrencyClassifier,
 } from '@ih-neo/contracts'
 export { isApprovalPolicy }
 import type { ToolBatchPolicy, ToolPolicyOwner } from './tool-batch.ts'
+import { captureConcurrencySafety, type ConcurrencyRegistration } from './tool-parallel.ts'
 
 /** Stable outcome codes shared by restored views and the live operator controls. */
 export function isUnconfirmedToolCode(code: unknown): boolean {
@@ -100,6 +103,9 @@ export interface SessionOptions {
       }
     | undefined
   readonly maxToolCalls?: number
+  /** Opt-in bound on overlapping explicitly concurrency-safe read-only tool bodies in one native batch.
+   * Default 1 keeps the original serial dispatch path. Values above 1 require the parallel scheduler. */
+  readonly maxParallelToolCalls?: number
   readonly maxRequestBytes?: number
   /** Planned once per claimed turn, before its first provider request. Omission preserves the full prefix. */
   readonly selectHistory?: HistorySelector
@@ -200,6 +206,8 @@ export class SessionTools {
       liveOnly: boolean
       effect?: ToolEffect
       confirm: boolean
+      deferred: boolean
+      concurrency: ConcurrencyRegistration
       requiredApprovalPolicy?: ApprovalPolicy
     }
   >()
@@ -235,6 +243,8 @@ export class SessionTools {
         run: tool.execute.bind(tool),
         liveOnly: tool.requiresLiveAdmission !== false,
         confirm: tool.confirmEachCall === true,
+        deferred: tool.deferred === true,
+        concurrency: captureConcurrencySafety(tool),
         requiredApprovalPolicy,
         effect: tool.effect,
       })
@@ -280,8 +290,22 @@ export class SessionTools {
     if (!handler || (handler.liveOnly && !liveAdmission)) return
     const args = toolArguments(call.argumentsJson)
     return {
+      args,
       effect: handler.effect ?? 'unclassified',
       confirmEachCall: handler.confirm,
+      deferred: handler.deferred,
+      concurrencyRegistration: handler.concurrency,
+      hasRequiredApprovalPolicy: handler.requiredApprovalPolicy !== undefined,
+      /** Re-evaluated by the caller at launch; state-sensitive classifiers may change their answer. */
+      concurrencySafe(context: ToolContext): boolean {
+        return (
+          handler.effect === 'read' &&
+          !handler.confirm &&
+          !handler.deferred &&
+          handler.requiredApprovalPolicy === undefined &&
+          handler.concurrency.mayOverlap(args, context) === true
+        )
+      },
       requiredApprovalPolicy: handler.requiredApprovalPolicy,
       async execute(context: ToolContext): Promise<ToolOutput> {
         const { signal } = context

@@ -4,6 +4,7 @@ export { copyFact as decodeTurnFact, completedTextTurns, replayTextHistory } fro
 export { TurnError, copyTurnOrigin, isTurnOrigin, sameTurnOrigin } from './ports.ts'
 export { isApprovalPolicy, isUnconfirmedToolCode } from './tools.ts'
 export type { ApprovalPolicy, ToolEffect } from './tools.ts'
+export type { ToolConcurrencyClassifier } from './tools.ts'
 export type { ToolBatchPolicy, ToolBatchAssessment, ToolBatchSample, ToolPolicyOwner } from './tool-batch.ts'
 export { inputImages, sameImages, imageLimits, type InputImage } from './images.ts'
 export type {

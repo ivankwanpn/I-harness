@@ -542,6 +542,14 @@ export class TextHistory {
     if (!batch) return
     return { request: batch.request, call: batch.calls[batch.next]!, reevaluated: batch.reevaluated === true }
   }
+  /** Whether an admitted but not yet committed call still belongs to the pending native batch. */
+  pendingTool(request: number, call: ToolCall): boolean {
+    const batch = this.tools
+    if (!batch || batch.request !== request) return false
+    return batch.calls
+      .slice(batch.next)
+      .some((pending) => pending.id === call.id && pending.name === call.name && pending.argumentsJson === call.argumentsJson)
+  }
   eventsAfter(revision: number): readonly Committed[] {
     if (!Number.isSafeInteger(revision) || revision < 0 || revision > this.revision)
       throw RangeError('Invalid journal cursor')
@@ -824,7 +832,9 @@ export class TextHistory {
             (this.approval!.revision !== fact.start || input.approval === 'ask-all') &&
             !batch.decision &&
             fact.errorCode !== 'TOOL_UNAVAILABLE' &&
-            fact.errorCode !== 'TOOL_APPROVAL_UNAVAILABLE'
+            fact.errorCode !== 'TOOL_APPROVAL_UNAVAILABLE' &&
+            fact.errorCode !== 'TOOL_CANCELLED_BEFORE_DISPATCH' &&
+            fact.errorCode !== 'TOOL_CANCELLED'
           )
             return bad()
           delete batch.decision
