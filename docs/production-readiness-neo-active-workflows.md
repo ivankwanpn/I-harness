@@ -6,7 +6,7 @@
 
 判定基準：完成 I／J 真實模型及 packaged GUI 驗證、consumer audits 與最新 relevant regression 後嘅 handoff。程式碼最後修復為 `63e45d7bd`；其後只新增本報告。
 
-> **Release 判定：可用於 operator 監督下嘅 preview／acceptance；未達一般 production GA，亦未授權發布。** 本報告不改版本、不建立 tag／release、不合併 `main`。既有 `v0.2.1-neo-rc.3` 安裝及 release 保持原狀。
+> **最新判定（後續 GA round）：見 [scoped GA sign-off](ga-signoff-neo-active-workflows.md)。** Windows x64 operator-supervised delivered workflows 已簽核 scoped GA，附 explicit preview/risk-gate exclusions 同 full CUA audit environment exception。以下原始 preview 判定保留作修復前基線；仍未發布／改 release。 本報告不改版本、不建立 tag／release、不合併 `main`。既有 `v0.2.1-neo-rc.3` 安裝及 release 保持原狀。
 
 ## 1. 已交付能力及證據邊界
 
