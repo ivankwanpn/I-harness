@@ -6,10 +6,12 @@ context inside a dedicated Node `worker_threads` worker, while every tool call
 is brokered, validated and authorized by the host through
 `@ih-neo/ptc-protocol`'s `PtcRunBroker`.
 
-It is **not** wired into core or `local-session`, does **not** advertise or
-implement a model-facing `run_code` tool, and has no UI/model presentation.
+It does **not** itself wire into core or `local-session`, advertise or
+implement a model-facing `run_code` tool, or provide UI/model presentation.
 The host must construct the runtime and supply tool descriptors, handlers and a
-per-call `authorize` callback.
+per-call `authorize` callback. The D4c Phase 1 opt-in host adapter lives in
+`@ih-neo/local-session` (`ptc` option on `localWorkspace`) and is documented in
+[`docs/ptc-host-brokered.md`](../../docs/ptc-host-brokered.md).
 
 Runtime dependency: `quickjs-emscripten@0.32.0` (MIT, pinned exact; brings in
 `quickjs-emscripten-core@0.32.0` and the `@jitl/quickjs-wasmfile-*@0.32.0`
@@ -251,9 +253,12 @@ Error codes in fail frames are canonical protocol codes: `compile-error`,
   Use OS-level sandboxing/least privilege if you need defense against engine
   exploits. The worker does inherit the parent process environment at the OS
   level, but that environment is never passed into the QuickJS context.
-- **No core integration yet.** No `run_code` advertisement, model prompt,
-  result presentation, session persistence, or UI. The host assembles this
-  runtime itself.
+- **No core integration inside this package.** This package still exposes only
+  the runtime primitive. The opt-in Phase 1 `run_code` advertisement, per-call
+  policy bridge, durable structured result and replay reader are composed by
+  `@ih-neo/local-session` (`ptc` option); see
+  [`docs/ptc-host-brokered.md`](../../docs/ptc-host-brokered.md). No default
+  model prompt, UI or Desktop presentation is added.
 - **No per-call cancel API or CPU-time accounting.** Run-level cancellation via
   `AbortSignal`/`dispose()` and wall timeout exist; the worker understands
   protocol `cancel`/`revoke` frames but the public API does not expose

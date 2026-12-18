@@ -823,6 +823,9 @@ importers:
       '@ih-neo/provider-config':
         specifier: workspace:*
         version: link:../provider-config
+      '@ih-neo/ptc-quickjs':
+        specifier: workspace:*
+        version: link:../ptc-quickjs
       '@ih-neo/repeat-tool-guard':
         specifier: workspace:*
         version: link:../repeat-tool-guard

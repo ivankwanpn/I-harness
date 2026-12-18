@@ -108,6 +108,13 @@ export {
   isGoalV3RoundInput,
 } from './goal-v3-coordinator.mjs'
 import { sessionToolCatalog } from './deferred-tools.mjs'
+import {
+  createPtcRunCodeTool,
+  loadPtcQuickJsRuntime,
+  normalizePtcConfig,
+  readRecordedPtcRun,
+  validatePtcToolDeclarations,
+} from './ptc-host.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
 import { chatDelegation } from './chat-delegation.mjs'
@@ -226,6 +233,11 @@ export { selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
 export { verifyNativeRelocation } from './relocation/verify.mjs'
 export { relocateNativeSession } from './relocation/transfer.mjs'
 export { readForkHistory } from './fork-history.mjs'
+export {
+  PTC_RUN_RESULT_TYPE,
+  PTC_RUN_RESULT_VERSION,
+  readRecordedPtcRun,
+} from './ptc-host.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
@@ -304,7 +316,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,ptc?:{tools:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -317,6 +329,12 @@ export async function localWorkspace(directory, options = {}) {
     toolDiscoveryProfile = 'canonical',
     maxParallelToolCalls = 1,
   } = options
+  // Explicit host opt-in only. Without `ptc` no run_code is composed and the
+  // hardened runtime module is never loaded. Shape errors fail before open.
+  const ptcConfig =
+    options.ptc === undefined || options.ptc === false ? undefined : normalizePtcConfig(options.ptc)
+  if (ptcConfig) validatePtcToolDeclarations(ptcConfig, toolPackages)
+  const ptcRuntimeFactory = ptcConfig ? await loadPtcQuickJsRuntime() : undefined
   // Select once from the host/model adapter capability injected when this workspace is opened.
   toolDiscoveryNames(toolDiscoveryProfile)
   if (!Number.isSafeInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)
@@ -1351,10 +1369,23 @@ export async function localWorkspace(directory, options = {}) {
               },
             }))
           : []
-        const tools = presetTools(preset, [
+        const baseTools = presetTools(preset, [
           ...(extraSources.length ? [...mounted, ...extraSources] : mounted),
           ...goalV3Mounted,
         ])
+        // Phase 1 vertical slice: only an ordinary workspace session with
+        // explicit host opt-in mounts run_code. Presets/proposals are excluded.
+        let ptcMount
+        let tools = baseTools
+        if (ptcConfig && ptcRuntimeFactory && !preset && !proposal) {
+          ptcMount = createPtcRunCodeTool({
+            config: ptcConfig,
+            createRuntime: ptcRuntimeFactory,
+            tools: baseTools,
+            hasDeferred: baseTools.some((tool) => tool.deferred === true),
+          })
+          tools = [...baseTools, ptcMount.tool]
+        }
         const planTool =
           !preset &&
           enabled.has('code-mode') &&
@@ -1497,6 +1528,7 @@ export async function localWorkspace(directory, options = {}) {
           restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
           maxRequestBytes,
           maxParallelToolCalls,
+          ...(ptcMount && { nestedToolCalls: true }),
           tools: catalog.initial,
           openToolDiscovery: catalog.open,
           maxToolCalls,

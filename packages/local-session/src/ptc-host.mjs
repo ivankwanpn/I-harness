@@ -1,0 +1,562 @@
+/**
+ * D4c Phase 1 opt-in host-brokered PTC host adapter.
+ *
+ * This module is deliberately independent of a live session: the local-session
+ * composition wires `createPtcRunCodeTool` into the model tool catalog only when
+ * the host explicitly passes `localWorkspace(dir, { ptc: { tools: [...] } })`.
+ * Guest code executes in the real `@ih-neo/ptc-quickjs` hardened QuickJS-ng WASM
+ * worker runtime. Only explicitly attested read-only, concurrency-safe session
+ * tools are adapted; every nested call still goes through core policy via
+ * `ToolContext.invokeNestedTool` (per-call approval mode/confirmation/responder).
+ */
+import { createHash } from 'node:crypto'
+import { localFailure } from './resource.mjs'
+
+export const PTC_RUN_RESULT_TYPE = 'ptc/run'
+export const PTC_RUN_RESULT_VERSION = 1
+
+/** Intentionally small defaults. Hosts may lower or raise them within the validated bounds. */
+export const DEFAULT_PTC_HOST_CONFIG = Object.freeze({
+  maxTimeoutMs: 1500,
+  maxConcurrentCalls: 2,
+  limits: Object.freeze({
+    maxCalls: 6,
+    maxFrameBytes: 8192,
+    maxOutputBytes: 8192,
+    maxStructuredDepth: 8,
+    maxStructuredKeys: 64,
+    maxStructuredStringLength: 2048,
+  }),
+  execution: Object.freeze({
+    timeoutMs: 750,
+    maxScriptBytes: 4096,
+    memoryLimitBytes: 8 * 1024 * 1024,
+    maxStackSizeBytes: 128 * 1024,
+    workerMaxOldGenerationSizeMb: 16,
+    workerMaxYoungGenerationSizeMb: 8,
+    workerStackSizeMb: 1,
+    terminateGraceMs: 500,
+  }),
+})
+
+const CONFIG_KEYS = ['tools', 'limits', 'execution', 'maxTimeoutMs', 'maxConcurrentCalls']
+const LIMIT_KEYS = ['maxCalls', 'maxFrameBytes', 'maxOutputBytes', 'maxStructuredDepth', 'maxStructuredKeys', 'maxStructuredStringLength']
+const EXECUTION_KEYS = [
+  'timeoutMs',
+  'maxScriptBytes',
+  'memoryLimitBytes',
+  'maxStackSizeBytes',
+  'workerMaxOldGenerationSizeMb',
+  'workerMaxYoungGenerationSizeMb',
+  'workerStackSizeMb',
+  'terminateGraceMs',
+]
+const PTC_NAME = /^[a-z][a-z0-9_]{0,63}$/
+const FORBIDDEN_NAMES = new Set(['constructor', 'prototype', '__proto__'])
+const MAX_DESCRIPTION_LENGTH = 4096
+
+const GET_TOOL_DETAILS_DESCRIPTOR = Object.freeze({
+  name: 'get_tool_details',
+  description:
+    'Inspect the full public definition and input schema of one currently authorized deferred tool. Read-only: does not select, authorize, grant or execute the tool. Unknown and unauthorized names are indistinguishable.',
+  effect: 'read',
+  concurrencySafe: true,
+  inputSchema: Object.freeze({
+    type: 'object',
+    properties: Object.freeze({ name: Object.freeze({ type: 'string' }) }),
+    required: Object.freeze(['name']),
+    additionalProperties: false,
+  }),
+})
+
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+const positiveInteger = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+
+function configFailure(message) {
+  return localFailure('INVALID_PTC_CONFIG', message)
+}
+
+/**
+ * Validate and normalize the explicit host opt-in shape. Tool eligibility is
+ * checked later against the actual mounted session tools.
+ * @param {unknown} input
+ */
+export function normalizePtcConfig(input) {
+  if (!isRecord(input)) throw configFailure('ptc must be an explicit options object with a tools allowlist.')
+  for (const key of Object.keys(input)) {
+    if (!CONFIG_KEYS.includes(key)) throw configFailure(`Unknown ptc option: ${key}`)
+  }
+  if (!Array.isArray(input.tools) || input.tools.length === 0) {
+    throw configFailure('ptc.tools must be a non-empty allowlist of canonical tool names.')
+  }
+  const seen = new Set()
+  const tools = []
+  for (const name of input.tools) {
+    if (
+      typeof name !== 'string' ||
+      !PTC_NAME.test(name) ||
+      FORBIDDEN_NAMES.has(name) ||
+      seen.has(name)
+    )
+      throw configFailure('ptc.tools must contain unique canonical lowercase tool names.')
+    seen.add(name)
+    tools.push(name)
+  }
+  const limits = { ...DEFAULT_PTC_HOST_CONFIG.limits }
+  if (input.limits !== undefined) {
+    if (!isRecord(input.limits)) throw configFailure('ptc.limits must be an object.')
+    for (const [key, value] of Object.entries(input.limits)) {
+      if (!LIMIT_KEYS.includes(key)) throw configFailure(`Unknown ptc.limits key: ${key}`)
+      if (!positiveInteger(value)) throw configFailure(`ptc.limits.${key} must be a positive safe integer.`)
+      limits[key] = value
+    }
+  }
+  const execution = { ...DEFAULT_PTC_HOST_CONFIG.execution }
+  if (input.execution !== undefined) {
+    if (!isRecord(input.execution)) throw configFailure('ptc.execution must be an object.')
+    for (const [key, value] of Object.entries(input.execution)) {
+      if (!EXECUTION_KEYS.includes(key)) throw configFailure(`Unknown ptc.execution key: ${key}`)
+      if (!positiveInteger(value)) throw configFailure(`ptc.execution.${key} must be a positive safe integer.`)
+      execution[key] = value
+    }
+  }
+  const maxConcurrentCalls = input.maxConcurrentCalls ?? DEFAULT_PTC_HOST_CONFIG.maxConcurrentCalls
+  if (!positiveInteger(maxConcurrentCalls) || maxConcurrentCalls > 8)
+    throw configFailure('ptc.maxConcurrentCalls must be an integer from 1 to 8.')
+  const maxTimeoutMs =
+    input.maxTimeoutMs ?? Math.max(DEFAULT_PTC_HOST_CONFIG.maxTimeoutMs, execution.timeoutMs)
+  if (!positiveInteger(maxTimeoutMs) || maxTimeoutMs > 30000)
+    throw configFailure('ptc.maxTimeoutMs must be an integer from 1 to 30000.')
+  if (execution.timeoutMs > maxTimeoutMs)
+    throw configFailure('ptc.execution.timeoutMs must not exceed ptc.maxTimeoutMs.')
+  return Object.freeze({
+    tools: Object.freeze(tools),
+    limits: Object.freeze(limits),
+    execution: Object.freeze(execution),
+    maxTimeoutMs,
+    maxConcurrentCalls,
+  })
+}
+
+/**
+ * Load the real hardened guest runtime. Resolution happens only for an explicit
+ * opt-in; a missing/broken runtime fails the workspace open instead of mounting
+ * a weaker substitute.
+ */
+export async function loadPtcQuickJsRuntime() {
+  let module
+  try {
+    module = await import('@ih-neo/ptc-quickjs')
+  } catch (cause) {
+    throw localFailure('PTC_RUNTIME_UNAVAILABLE', `The hardened QuickJS PTC runtime is unavailable: ${String(cause?.message ?? cause)}`)
+  }
+  if (typeof module.createQuickJsPtcRuntime !== 'function') {
+    throw localFailure('PTC_RUNTIME_UNAVAILABLE', 'The hardened QuickJS PTC runtime export is unavailable.')
+  }
+  return module.createQuickJsPtcRuntime
+}
+
+/** Convert the closed core tool JSON Schema into the strict PTC schema subset. */
+function convertSchema(input, path) {
+  const fail = (message) => {
+    throw localFailure('INVALID_PTC_TOOL', `Tool schema ${path}: ${message}`)
+  }
+  if (!isRecord(input)) fail('must be an object')
+  const type = input.type
+  const allowed = {
+    object: ['type', 'properties', 'required', 'additionalProperties', 'description'],
+    array: ['type', 'items', 'minItems', 'maxItems', 'description'],
+    string: ['type', 'minLength', 'maxLength', 'description'],
+    integer: ['type', 'minimum', 'maximum', 'description'],
+    number: ['type', 'minimum', 'maximum', 'description'],
+    boolean: ['type', 'description'],
+    null: ['type', 'description'],
+  }[type]
+  if (!allowed) fail(`unsupported type ${String(type)}`)
+  for (const key of Object.keys(input)) {
+    if (!allowed.includes(key)) fail(`unsupported keyword ${key}`)
+  }
+  if (type === 'object') {
+    const out = { type: 'object' }
+    if (input.properties !== undefined) {
+      if (!isRecord(input.properties)) fail('properties must be an object')
+      const properties = {}
+      for (const [name, schema] of Object.entries(input.properties)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) || FORBIDDEN_NAMES.has(name))
+          fail(`invalid parameter name ${name}`)
+        properties[name] = convertSchema(schema, `${path}.properties.${name}`)
+      }
+      out.properties = properties
+    }
+    if (input.required !== undefined) {
+      if (!Array.isArray(input.required) || input.required.some((entry) => typeof entry !== 'string'))
+        fail('required must be a string array')
+      out.required = [...input.required]
+    }
+    if (input.additionalProperties !== undefined) {
+      if (typeof input.additionalProperties !== 'boolean') fail('additionalProperties must be boolean')
+      out.additionalProperties = input.additionalProperties
+    }
+    return out
+  }
+  if (type === 'array') {
+    if (!Object.hasOwn(input, 'items')) fail('array requires items')
+    const out = { type: 'array', items: convertSchema(input.items, `${path}.items`) }
+    for (const key of ['minItems', 'maxItems']) if (input[key] !== undefined) out[key] = input[key]
+    return out
+  }
+  if (type === 'string') {
+    const out = { type: 'string' }
+    for (const key of ['minLength', 'maxLength']) if (input[key] !== undefined) out[key] = input[key]
+    return out
+  }
+  if (type === 'number' || type === 'integer') {
+    const out = { type }
+    for (const key of ['minimum', 'maximum']) if (input[key] !== undefined) out[key] = input[key]
+    return out
+  }
+  return { type }
+}
+
+function descriptorForTool(tool) {
+  const name = tool.definition.name
+  if (
+    tool.effect !== 'read' ||
+    tool.concurrencySafe !== true ||
+    tool.confirmEachCall === true ||
+    tool.requiredApprovalPolicy !== undefined ||
+    tool.deferred === true ||
+    !PTC_NAME.test(name)
+  ) {
+    throw localFailure(
+      'INVALID_PTC_TOOL',
+      `Tool ${name} is not an eligible PTC read tool (requires effect "read", concurrencySafe === true, no per-call confirmation, no required policy and not deferred).`,
+    )
+  }
+  return Object.freeze({
+    name,
+    description: tool.definition.description,
+    effect: 'read',
+    concurrencySafe: true,
+    inputSchema: convertSchema(tool.definition.inputSchema, `$.${name}`),
+  })
+}
+
+/**
+ * Early fail-closed validation against host-supplied tool package declarations.
+ * Domain tools are intentionally limited to explicit read + concurrencySafe===true
+ * declarations from `toolPackages`; `get_tool_details` is the one host built-in.
+ */
+export function validatePtcToolDeclarations(config, toolPackages) {
+  const declared = new Map()
+  for (const pkg of toolPackages ?? []) {
+    for (const tool of pkg?.tools ?? []) {
+      const name = tool?.definition?.name
+      if (typeof name === 'string' && !declared.has(name)) declared.set(name, tool)
+    }
+  }
+  for (const name of config.tools) {
+    if (name === 'get_tool_details') continue
+    const tool = declared.get(name)
+    if (!tool)
+      throw localFailure('INVALID_PTC_TOOL', `Tool ${name} is not declared by a workspace tool package.`)
+    descriptorForTool(tool)
+  }
+}
+
+/** Bounded host concurrency for admitted safe nested calls. Aborted queued calls never run. */
+export function createBoundedPtcScheduler(max) {
+  let active = 0
+  const queue = []
+  const cancelled = (signal) =>
+    signal.reason instanceof Error ? signal.reason : new Error('Tool call was cancelled.')
+  const pump = () => {
+    while (active < max && queue.length) {
+      const entry = queue.shift()
+      entry.signal.removeEventListener('abort', entry.onAbort)
+      if (entry.signal.aborted) {
+        entry.reject(cancelled(entry.signal))
+        continue
+      }
+      active++
+      Promise.resolve()
+        .then(entry.task)
+        .then(entry.resolve, entry.reject)
+        .finally(() => {
+          active--
+          pump()
+        })
+    }
+  }
+  return {
+    schedule(_request, signal, task) {
+      return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+          reject(cancelled(signal))
+          return
+        }
+        const entry = { task, signal, resolve, reject, onAbort: null }
+        entry.onAbort = () => {
+          const index = queue.indexOf(entry)
+          if (index >= 0) queue.splice(index, 1)
+          reject(cancelled(signal))
+        }
+        signal.addEventListener('abort', entry.onAbort, { once: true })
+        queue.push(entry)
+        pump()
+      })
+    },
+  }
+}
+
+function requestError(content) {
+  return { errorCode: 'PTC_INVALID_REQUEST', content }
+}
+
+function boundedMessage(error, fallback) {
+  const message = error instanceof Error && typeof error.message === 'string' ? error.message : ''
+  return message.length > 0 && message.length <= 512 ? message : fallback
+}
+
+function scriptDigest(code) {
+  return 'sha256:' + createHash('sha256').update(code, 'utf8').digest('hex')
+}
+
+function baseRecord(code, fields) {
+  return {
+    type: PTC_RUN_RESULT_TYPE,
+    version: PTC_RUN_RESULT_VERSION,
+    runId: fields.runId ?? null,
+    scriptDigest: scriptDigest(code),
+    scriptBytes: Buffer.byteLength(code, 'utf8'),
+    ...(fields.description !== undefined && { description: fields.description }),
+    ...fields.rest,
+  }
+}
+
+/**
+ * Build the model-facing `run_code` session tool for one opted-in workspace.
+ * Only allowlisted, newly attested read-only concurrency-safe tools are passed
+ * to the real QuickJS runtime; writes, execute, unclassified, deferred and
+ * dynamically-classified tools are rejected at composition time.
+ *
+ * @param {{
+ *   config: ReturnType<typeof normalizePtcConfig>,
+ *   createRuntime: Function,
+ *   tools: readonly any[],
+ *   hasDeferred: boolean,
+ * }} options
+ */
+export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred }) {
+  const mounted = new Map()
+  for (const tool of tools) {
+    const name = tool?.definition?.name
+    if (typeof name === 'string' && !mounted.has(name)) mounted.set(name, tool)
+  }
+  const descriptors = []
+  const names = []
+  for (const name of config.tools) {
+    if (name === 'get_tool_details') {
+      if (!hasDeferred)
+        throw localFailure('INVALID_PTC_TOOL', 'get_tool_details is unavailable without an authorized deferred-tool catalog.')
+      descriptors.push(GET_TOOL_DETAILS_DESCRIPTOR)
+      names.push(name)
+      continue
+    }
+    const tool = mounted.get(name)
+    if (!tool) throw localFailure('INVALID_PTC_TOOL', `Tool ${name} is not mounted in this workspace.`)
+    descriptors.push(descriptorForTool(tool))
+    names.push(name)
+  }
+  const descriptorNames = new Set(descriptors.map((descriptor) => descriptor.name))
+  const scheduler = createBoundedPtcScheduler(config.maxConcurrentCalls)
+  const allowlistText = names.join(', ')
+
+  const tool = {
+    effect: 'read',
+    // The guest may run arbitrary bounded computation and broker several calls;
+    // never overlap its outer body with sibling tool bodies in this slice.
+    concurrencySafe: false,
+    definition: {
+      name: 'run_code',
+      description:
+        'Run a short read-only JavaScript program in a confined QuickJS guest. The code is the body of an async function; `tools` is in scope and every call returns a Promise. Use `return` for a JSON result. Available tools: ' +
+        allowlistText +
+        '. Each tool call is authorized separately by host policy; a denial rejects that call with a catchable error. No filesystem, network, timers or host APIs exist in the guest.',
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['code'],
+        properties: {
+          code: {
+            type: 'string',
+            description: 'Body of an async function using `tools.<name>(args)` and `return` for its JSON result.',
+          },
+          description: {
+            type: 'string',
+            description: 'Optional short human description of the program. Never passed to the guest.',
+          },
+          timeoutMs: {
+            type: 'integer',
+            minimum: 1,
+            maximum: config.maxTimeoutMs,
+            description: `Optional wall-clock deadline in milliseconds, at most ${config.maxTimeoutMs}.`,
+          },
+        },
+      },
+    },
+    async execute(args, ctx) {
+      ctx.signal.throwIfAborted()
+      if (!isRecord(args) || Object.keys(args).some((key) => !['code', 'description', 'timeoutMs'].includes(key)))
+        return requestError('run_code accepts only code, optional description and optional timeoutMs.')
+      const { code, description, timeoutMs } = args
+      if (typeof code !== 'string' || code.length === 0)
+        return requestError('run_code.code must be a non-empty string.')
+      if (Buffer.byteLength(code, 'utf8') > config.execution.maxScriptBytes)
+        return requestError('run_code.code exceeds the configured maxScriptBytes.')
+      if (
+        description !== undefined &&
+        (typeof description !== 'string' ||
+          description.length > MAX_DESCRIPTION_LENGTH ||
+          (typeof description.isWellFormed === 'function' && !description.isWellFormed()))
+      )
+        return requestError('run_code.description must be a well-formed string of at most 4096 code units.')
+      if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > config.maxTimeoutMs))
+        return requestError(`run_code.timeoutMs must be an integer from 1 to ${config.maxTimeoutMs}.`)
+      const invokeNestedTool = ctx.invokeNestedTool
+      if (typeof invokeNestedTool !== 'function')
+        return requestError('Nested tool authorization is unavailable for this session.')
+      const effectiveTimeout = timeoutMs ?? config.execution.timeoutMs
+      const handlers = {}
+      for (const descriptor of descriptors) {
+        handlers[descriptor.name] = async (request, signal) => {
+          if (!descriptorNames.has(request.tool) || descriptor.effect !== 'read' || descriptor.concurrencySafe !== true)
+            throw new Error('Tool call was denied by host policy.')
+          const output = await invokeNestedTool(
+            {
+              id: `ptc:${request.runId}:${request.callId}`,
+              name: request.tool,
+              argumentsJson: JSON.stringify(request.args),
+            },
+            { signal },
+          )
+          if (output?.errorCode) {
+            const error = new Error(
+              typeof output.content === 'string' && output.content ? output.content : output.errorCode,
+            )
+            error.code = output.errorCode
+            if (output.errorCode === 'TOOL_APPROVAL_DENIED') error.ptcPolicyDenied = true
+            throw error
+          }
+          const content = typeof output?.content === 'string' ? output.content : ''
+          try {
+            return JSON.parse(content)
+          } catch {
+            return content
+          }
+        }
+      }
+      let runtime
+      try {
+        runtime = createRuntime({
+          tools: descriptors,
+          handlers,
+          // Broker admission is fail-closed here; the authoritative per-call
+          // policy decision happens inside core's invokeNestedTool for each call.
+          authorize: (request) =>
+            descriptorNames.has(request.tool) &&
+            request.descriptor?.effect === 'read' &&
+            request.descriptor?.concurrencySafe === true
+              ? 'allow'
+              : 'deny',
+          limits: config.limits,
+          execution: { ...config.execution, timeoutMs: effectiveTimeout },
+          scheduler,
+        })
+      } catch (error) {
+        return {
+          errorCode: 'PTC_RUNTIME_FAILED',
+          content: JSON.stringify(
+            baseRecord(code, {
+              description,
+              rest: {
+                status: 'failed',
+                error: { code: 'runtime-error', message: boundedMessage(error, 'The PTC runtime could not start.') },
+                partial: false,
+                calls: [],
+              },
+            }),
+          ),
+        }
+      }
+      try {
+        const result = await runtime.run({
+          code,
+          ...(description !== undefined && { description }),
+          signal: ctx.signal,
+        })
+        const rest =
+          result.status === 'completed'
+            ? { status: 'completed', value: result.value, partial: result.partial, calls: result.calls }
+            : result.status === 'failed'
+              ? { status: 'failed', error: result.error, partial: result.partial, calls: result.calls }
+              : { status: 'cancelled', reason: result.reason, partial: result.partial, calls: result.calls }
+        const record = baseRecord(code, { runId: result.runId, description, rest })
+        return {
+          content: JSON.stringify(record),
+          ...(result.status === 'failed'
+            ? { errorCode: 'PTC_RUN_FAILED' }
+            : result.status === 'cancelled'
+              ? { errorCode: result.reason === 'timeout' ? 'PTC_RUN_TIMEOUT' : 'PTC_RUN_CANCELLED' }
+              : {}),
+        }
+      } catch (error) {
+        return {
+          errorCode: 'PTC_RUNTIME_FAILED',
+          content: JSON.stringify(
+            baseRecord(code, {
+              description,
+              rest: {
+                status: 'failed',
+                error: { code: 'runtime-error', message: boundedMessage(error, 'The PTC runtime failed.') },
+                partial: false,
+                calls: [],
+              },
+            }),
+          ),
+        }
+      } finally {
+        try {
+          await runtime.dispose()
+        } catch {
+          /* best-effort cleanup; the run result above is already authoritative */
+        }
+      }
+    },
+  }
+  return { tool, descriptors, names }
+}
+
+/**
+ * Pure replay reader: accepts the durable content string stored in a
+ * `tool/result` (or its already-parsed value) and returns the recorded PTC run
+ * evidence. It never starts a runtime, authorizes or executes a handler.
+ */
+export function readRecordedPtcRun(content) {
+  let record
+  try {
+    record = typeof content === 'string' ? JSON.parse(content) : content
+  } catch {
+    return null
+  }
+  if (
+    !isRecord(record) ||
+    record.type !== PTC_RUN_RESULT_TYPE ||
+    record.version !== PTC_RUN_RESULT_VERSION ||
+    !Array.isArray(record.calls) ||
+    typeof record.partial !== 'boolean' ||
+    !['completed', 'failed', 'cancelled'].includes(record.status)
+  )
+    return null
+  return record
+}

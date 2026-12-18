@@ -382,6 +382,16 @@ export class PtcRunBroker {
         record.ignoredSettlement = true
         return
       }
+      // Explicit host-policy denial signalled by an adapter after its own
+      // per-call authorization pass. It is a denial, not a tool failure.
+      if (
+        error !== null &&
+        typeof error === 'object' &&
+        (error as { readonly ptcPolicyDenied?: unknown }).ptcPolicyDenied === true
+      ) {
+        this.settle(record, { kind: 'denied' })
+        return
+      }
       if (record.controller.signal.aborted) {
         this.settle(record, { kind: 'cancelled', reason: record.abortReason ?? 'cancelled' })
       } else {

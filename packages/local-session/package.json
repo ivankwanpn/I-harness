@@ -67,6 +67,7 @@
     "@ih-neo/process-input": "workspace:*",
     "@ih-neo/project-instructions": "workspace:*",
     "@ih-neo/project-skills": "workspace:*",
+    "@ih-neo/ptc-quickjs": "workspace:*",
     "@ih-neo/provider-config": "workspace:*",
     "@ih-neo/proposal-verifier": "workspace:*",
     "@ih-neo/repeat-tool-guard": "workspace:*",

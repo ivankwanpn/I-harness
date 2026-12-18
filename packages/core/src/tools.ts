@@ -106,6 +106,9 @@ export interface SessionOptions {
   /** Opt-in bound on overlapping explicitly concurrency-safe read-only tool bodies in one native batch.
    * Default 1 keeps the original serial dispatch path. Values above 1 require the parallel scheduler. */
   readonly maxParallelToolCalls?: number
+  /** Explicit host opt-in for `ToolContext.invokeNestedTool`. Default false: tool bodies cannot
+   * invoke other registered session tools. Nested calls still traverse per-call approval policy. */
+  readonly nestedToolCalls?: boolean
   readonly maxRequestBytes?: number
   /** Planned once per claimed turn, before its first provider request. Omission preserves the full prefix. */
   readonly selectHistory?: HistorySelector

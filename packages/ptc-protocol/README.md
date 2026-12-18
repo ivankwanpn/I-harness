@@ -251,12 +251,21 @@ status, value?, error? }` where status is `pending`, `success`, `error`,
 `denied`, `cancelled`, or `abandoned`. Replay never re-executes or
 re-authorizes calls.
 
-## Deferred integration (not in this change)
+## Phase 1 host integration and remaining gaps
 
-- QuickJS or isolated worker/process runtime, transport framing, runtime
-  start/ready handshake wiring, wall/CPU/memory limits and guest termination.
-- Future model-facing `run_code { code, description, timeoutMs? }` adapter and
-  any core/tool-registry or session integration; none is present here.
+`@ih-neo/local-session` now composes this broker with the real QuickJS runtime
+for an explicit, opt-in read-only Phase 1 slice on `localWorkspace` (`ptc`
+option); see [`docs/ptc-host-brokered.md`](../../docs/ptc-host-brokered.md).
+The broker also treats an adapter-thrown error marked `ptcPolicyDenied === true`
+as an explicit `{ kind: 'denied' }` outcome, so core per-call policy denial is a
+truthful denial receipt rather than a generic tool failure. The following
+remain outside this foundation:
+
+- This package itself remains transport/runtime-free; the hardened QuickJS
+  runtime lives in `@ih-neo/ptc-quickjs` and the Phase 1 `run_code` adapter in
+  `@ih-neo/local-session`. Presets, proposals, Desktop/CLI default mounting,
+  write/execute/MCP/CUA tools and per-call cancellation APIs remain out of the
+  Phase 1 slice.
 - Audit catalogs (`audit/probe-independent-packages.mjs` type examples and
   `audit/standalone-consumer.mjs` package case) and root `package.json`
   workspace devDependency wiring. Only the package and its lockfile importer

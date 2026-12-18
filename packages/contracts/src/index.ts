@@ -32,6 +32,16 @@ export interface ToolContext {
   readonly request: number
   readonly callId: string
   readonly signal: AbortSignal
+  /**
+   * Host-only opt-in: invoke another registered session tool from inside a running tool body.
+   * Present only when the host enabled `SessionOptions.nestedToolCalls`. Every call re-enters
+   * the session's normal per-call policy (policy mode, confirmation, approval responder) and the
+   * returned output is never recorded as a top-level model tool call.
+   */
+  readonly invokeNestedTool?: (
+    call: ToolCall,
+    options?: { readonly signal?: AbortSignal },
+  ) => Promise<ToolOutput>
 }
 
 export interface ToolOutput {

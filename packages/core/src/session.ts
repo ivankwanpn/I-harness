@@ -27,6 +27,7 @@ import {
   copyCalls,
   isApprovalPolicy,
   SessionTools,
+  toolArguments,
   validCode,
   type ApprovalPolicy,
   type SessionOptions,
@@ -70,6 +71,14 @@ type ApprovalReply = { revision: number } & (
   | { decision: 'allow' | 'deny'; context: ToolContext; grant(): void }
   | { cause: unknown }
 )
+type NestedAction =
+  | { result: ToolOutput | Promise<ToolOutput> }
+  | {
+      ask: Ask
+      info: Parameters<Ask>[3]
+      signal: AbortSignal
+      token: AbortController
+    }
 type ParallelToolSettlement =
   | { kind: 'result'; result: ToolOutput }
   | { kind: 'cancelled' }
@@ -90,6 +99,7 @@ type Flight = {
   liveAdmission: boolean
   stopping?: boolean
   pendingApproval?: AbortController
+  pendingNestedApprovals?: Set<AbortController>
   implicitDispatch?: boolean
   restrictConfirmedTools?: boolean
   tools: SessionTools
@@ -209,6 +219,7 @@ class Session implements TextSession {
   private readonly openToolResultPages: SessionOptions['openToolResultPages']
   private readonly restoreModel: SessionOptions['restoreModel']
   private readonly maxParallelToolCalls: number
+  private readonly nestedToolCalls: boolean
   private readonly maxRequestBytes?: number
   private readonly history: TextHistory
   private readonly listeners = new Set<Listener>()
@@ -253,6 +264,7 @@ class Session implements TextSession {
     if (!Number.isSafeInteger(parallel) || parallel < 1)
       throw new TurnError('session', 'INVALID_TOOL_PARALLELISM', journal.sessionId)
     this.maxParallelToolCalls = parallel
+    this.nestedToolCalls = options.nestedToolCalls === true
     this.maxRequestBytes = options.maxRequestBytes
     if (
       this.maxRequestBytes !== undefined &&
@@ -379,6 +391,7 @@ class Session implements TextSession {
           target.implicitDispatch = false
           target.pendingApproval?.abort()
           target.pendingApproval = undefined
+          for (const pending of target.pendingNestedApprovals ?? []) pending.abort()
           target.parallelBatch?.resume()
           return { done: this.history.approval! }
         })
@@ -1575,7 +1588,12 @@ class Session implements TextSession {
   > {
     const { id: inputId, start, controller } = flight
     const identity = { inputId, start, request, callId: call.id }
-    const base = { sessionId: this.journal.sessionId, ...identity, liveAdmission: flight.liveAdmission }
+    const base = {
+      sessionId: this.journal.sessionId,
+      ...identity,
+      liveAdmission: flight.liveAdmission,
+      ...(this.nestedToolCalls && { invokeNestedTool: this.nestedToolInvoker(flight, request, call.id) }),
+    }
     const tool = flight.tools.prepare(call, flight.liveAdmission)
     let reply: ApprovalReply | undefined
     const checkPending = (ahead: boolean) => {
@@ -2178,10 +2196,180 @@ class Session implements TextSession {
     return lastReceipt
   }
 
+  /**
+   * Host-only nested invocation opened by `SessionOptions.nestedToolCalls`. Each call resolves
+   * the live registered session tool and traverses the same per-call policy as a top-level call
+   * (approval mode/revision, required policy, per-call confirmation, approval responder). It
+   * never writes top-level tool/request, tool/approval or tool/result facts: the outer tool owns
+   * the durable exchange and may record structured nested evidence in its own result.
+   */
+  private nestedToolInvoker(
+    flight: Flight,
+    outerRequest: number,
+    outerCallId: string,
+  ): NonNullable<ToolContext['invokeNestedTool']> {
+    const sessionId = this.journal.sessionId
+    return async (call, options = {}) => {
+      const controller = flight.controller
+      const inputId = flight.id
+      const start = flight.start
+      const unavailable = (): ToolOutput => ({
+        errorCode: 'TOOL_UNAVAILABLE',
+        content: 'This tool is not available in the current session.',
+      })
+      if (
+        !this.nestedToolCalls ||
+        typeof call?.name !== 'string' ||
+        !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(call.name) ||
+        typeof call.id !== 'string' ||
+        call.id.length === 0 ||
+        call.id.length > 160 ||
+        typeof call.argumentsJson !== 'string'
+      )
+        return unavailable()
+      if (options.signal !== undefined && !(options.signal instanceof AbortSignal))
+        return { errorCode: 'TOOL_INVALID_ARGUMENTS', content: 'The nested tool signal is invalid.' }
+      try {
+        toolArguments(call.argumentsJson)
+      } catch {
+        return { errorCode: 'TOOL_INVALID_ARGUMENTS', content: 'The nested tool arguments are invalid.' }
+      }
+      const normalized: ToolCall = Object.freeze({ id: call.id, name: call.name, argumentsJson: call.argumentsJson })
+      const combined = options.signal
+        ? AbortSignal.any([controller.signal, options.signal])
+        : controller.signal
+      const usable = () =>
+        this.nestedToolCalls &&
+        !this.closed &&
+        !this.fault &&
+        this.flight === flight &&
+        this.history.active === inputId &&
+        !flight.stopping &&
+        !controller.signal.aborted &&
+        !combined.aborted
+      if (!usable())
+        return { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' }
+      let prepared: ReturnType<SessionTools['prepare']>
+      try {
+        prepared = flight.tools.prepare(normalized, flight.liveAdmission)
+      } catch {
+        return { errorCode: 'TOOL_INVALID_ARGUMENTS', content: 'The nested tool arguments are invalid.' }
+      }
+      if (!prepared) return unavailable()
+      let reply: { revision: number; decision?: 'allow' | 'deny'; cause?: unknown } | undefined
+      for (;;) {
+        const action = await this.serial<NestedAction>(async () => {
+          if (!usable())
+            return { result: { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' } }
+          const approval = this.history.approval
+          if (!approval) return { result: unavailable() }
+          const { policy, revision } = approval
+          const required = prepared.requiredApprovalPolicy
+          if (
+            required !== undefined &&
+            (flight.issuedApprovalRevision !== revision || required !== policy)
+          )
+            return {
+              result: {
+                errorCode: 'TOOL_UNAVAILABLE',
+                content:
+                  required !== policy
+                    ? `Tool ${normalized.name} requires the "${required}" approval mode, but the current mode is "${policy}".`
+                    : `Tool ${normalized.name} is unavailable after the approval mode changed.`,
+              },
+            }
+          const { effect, confirmEachCall } = prepared
+          if (confirmEachCall && (policy === 'scoped' || flight.restrictConfirmedTools))
+            return {
+              result: {
+                errorCode: 'TOOL_APPROVAL_UNAVAILABLE',
+                content: 'Operator confirmation is required.',
+              },
+            }
+          const requiresApproval =
+            policy !== 'scoped' && (policy !== 'ask-changes' || effect !== 'read' || confirmEachCall)
+          const current = reply?.revision === revision ? reply : undefined
+          if (requiresApproval && !current) {
+            if (!this.requestApproval)
+              return {
+                result: {
+                  errorCode: 'TOOL_APPROVAL_UNAVAILABLE',
+                  content: 'Human approval is required and no responder is attached.',
+                },
+              }
+            const token = new AbortController()
+            ;(flight.pendingNestedApprovals ??= new Set()).add(token)
+            return {
+              ask: this.requestApproval,
+              info: Object.freeze({ policy, revision, confirmEachCall, reevaluated: false }),
+              signal: AbortSignal.any([combined, token.signal]),
+              token,
+            }
+          }
+          if (current?.cause !== undefined) throw current.cause
+          if (current && current.decision !== 'allow' && current.decision !== 'deny')
+            return {
+              result: {
+                errorCode: 'TOOL_APPROVAL_UNAVAILABLE',
+                content: 'No valid approval decision was received.',
+              },
+            }
+          if (current?.decision === 'deny')
+            return {
+              result: { errorCode: 'TOOL_APPROVAL_DENIED', content: 'The user declined this tool call.' },
+            }
+          const context: ToolContext = Object.freeze({
+            sessionId,
+            inputId,
+            start,
+            request: outerRequest,
+            callId: normalized.id,
+            liveAdmission: flight.liveAdmission,
+            signal: combined,
+          })
+          return { result: prepared.execute(context) }
+        })
+        if ('result' in action) {
+          try {
+            return await action.result
+          } catch (cause) {
+            if (!combined.aborted) throw cause
+            return { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' }
+          }
+        }
+        const { ask, info, signal, token } = action
+        const context: ToolContext = Object.freeze({
+          sessionId,
+          inputId,
+          start,
+          request: outerRequest,
+          callId: normalized.id,
+          liveAdmission: flight.liveAdmission,
+          signal,
+        })
+        try {
+          const decision = await waitForApproval(signal, () =>
+            ask(normalized, context, prepared.effect, info, signal),
+          )
+          reply = { revision: info.revision, decision }
+        } catch (cause) {
+          reply = { revision: info.revision, cause }
+        } finally {
+          flight.pendingNestedApprovals?.delete(token)
+        }
+      }
+    }
+  }
+
   private async dispatchTool(flight: Flight, request: number, call: ToolCall): Promise<ToolOutput> {
     const { id: inputId, start, controller } = flight
     const identity = { inputId, start, request, callId: call.id }
-    const base = { sessionId: this.journal.sessionId, ...identity, liveAdmission: flight.liveAdmission }
+    const base = {
+      sessionId: this.journal.sessionId,
+      ...identity,
+      liveAdmission: flight.liveAdmission,
+      ...(this.nestedToolCalls && { invokeNestedTool: this.nestedToolInvoker(flight, request, call.id) }),
+    }
     const tool = flight.tools.prepare(call, flight.liveAdmission)
     let reply: ApprovalReply | undefined
     const checkPending = () => {
