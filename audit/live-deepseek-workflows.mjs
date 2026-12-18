@@ -46,6 +46,129 @@ export const GOAL_PROMPT = [
 export const PTC_PROMPT =
   'Please do a read-only review of all five team notes under notes/. Return a compact comparison table with one row per team showing its owner, status, top risk, and next deadline, then call out any missing fields or inconsistencies across the notes.'
 
+export const TEAM_PROMPT =
+  'Two independent components currently fail their tests: the temperature converter and the byte-size formatter. Read docs/temperature.md and docs/bytes.md, fix src/temperature.mjs and src/bytes.mjs to match those documented rules without changing the docs or tests, and run the full test suite. Before you finish, have each component fix independently verified and reviewed by someone other than the person who wrote it, and include that evidence in your final report. Do not ask me to confirm routine steps.'
+
+export const CHECK_PROMPT =
+  'Please run this project configured checks and diagnose the result without modifying any project files. Report the exact failing test name, the expected and actual values from the assertion, and the likely root cause in the code. If a team specialist can verify the configured checks independently, have them do that. Do not fix the code in this pass.'
+
+export const TEAM_TOOL_NAMES = Object.freeze([
+  'subagent',
+  'list_agents',
+  'send_message',
+  'wait_agent',
+  'interrupt_agent',
+])
+export const TEAM_BOARD_TOOL_NAMES = Object.freeze([
+  'team_task_create',
+  'team_task_list',
+  'team_task_get',
+  'team_task_update',
+])
+export const CHECK_ID = 'live-shipping-tests'
+const TEAM_POLICY_PREFIX = 'Team mode is enabled for this root workspace session.'
+
+const TEAM_TEMPERATURE_DOC = `# Temperature conversion
+
+\`celsiusToFahrenheit(celsius)\` converts Celsius to Fahrenheit with \`F = C * 9 / 5 + 32\`.
+Round the result to one decimal place. For example 0 -> 32, 100 -> 212, -40 -> -40, 37 -> 98.6.
+`
+const TEAM_BYTES_DOC = `# Byte-size formatting
+
+\`formatBytes(bytes)\` formats non-negative byte counts using decimal (SI) units: 1 KB = 1000 bytes,
+1 MB = 1,000,000 bytes and so on. Values below 1000 are \`"<bytes> B"\` with no decimals.
+Use at most two decimal places and trim trailing zeros; for example 1000 -> "1 KB", 1500 -> "1.5 KB",
+2048 -> "2.05 KB", 2500000 -> "2.5 MB".
+`
+const TEAM_TEMPERATURE_SOURCE = `export function celsiusToFahrenheit(celsius) {
+  if (typeof celsius !== 'number' || !Number.isFinite(celsius)) {
+    throw new TypeError('celsius must be a finite number')
+  }
+  return celsius * 9 / 5
+}
+`
+const TEAM_BYTES_SOURCE = `export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    throw new TypeError('bytes must be a non-negative finite number')
+  }
+  if (bytes < 1024) return bytes + ' B'
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes
+  let index = -1
+  do {
+    value /= 1024
+    index++
+  } while (value >= 1024 && index < units.length - 1)
+  return Number(value.toFixed(2)) + ' ' + units[index]
+}
+`
+const TEAM_TEMP_TEST = `import test from 'node:test'
+import assert from 'node:assert/strict'
+import { celsiusToFahrenheit } from '../src/temperature.mjs'
+
+test('converts freezing and boiling points', () => {
+  assert.equal(celsiusToFahrenheit(0), 32)
+  assert.equal(celsiusToFahrenheit(100), 212)
+})
+
+test('handles negatives and rounds to one decimal', () => {
+  assert.equal(celsiusToFahrenheit(-40), -40)
+  assert.equal(celsiusToFahrenheit(37), 98.6)
+})
+`
+const TEAM_BYTES_TEST = `import test from 'node:test'
+import assert from 'node:assert/strict'
+import { formatBytes } from '../src/bytes.mjs'
+
+test('formats bytes below one thousand verbatim', () => {
+  assert.equal(formatBytes(0), '0 B')
+  assert.equal(formatBytes(999), '999 B')
+})
+
+test('uses decimal kilobytes and megabytes', () => {
+  assert.equal(formatBytes(1000), '1 KB')
+  assert.equal(formatBytes(1500), '1.5 KB')
+  assert.equal(formatBytes(2500000), '2.5 MB')
+})
+`
+const TEAM_HIDDEN_CHECK = `import assert from 'node:assert/strict'
+import { celsiusToFahrenheit } from './src/temperature.mjs'
+import { formatBytes } from './src/bytes.mjs'
+for (const [input, expected] of [[0, 32], [100, 212], [-40, -40], [37, 98.6]]) {
+  assert.equal(celsiusToFahrenheit(input), expected, 'temperature ' + input)
+}
+for (const [input, expected] of [[0, '0 B'], [999, '999 B'], [1000, '1 KB'], [1500, '1.5 KB'], [2048, '2.05 KB'], [2500000, '2.5 MB']]) {
+  assert.equal(formatBytes(input), expected, 'bytes ' + input)
+}
+console.log(JSON.stringify({ passed: true }))
+`
+const CHECK_POLICY = `# Shipping policy
+
+Standard shipping costs 650 cents. Shipping is free when the parcel weight is at least 5000 grams.
+Weights below 5000 grams pay standard shipping. Invalid negative weights are rejected.
+`
+const CHECK_SOURCE = `export const FREE_SHIPPING_GRAMS = 5000
+
+export function shippingCents(weightGrams) {
+  if (typeof weightGrams !== 'number' || !Number.isFinite(weightGrams) || weightGrams < 0) {
+    throw new RangeError('weightGrams must be a non-negative finite number')
+  }
+  return weightGrams > FREE_SHIPPING_GRAMS ? 0 : 650
+}
+`
+const CHECK_TEST = `import test from 'node:test'
+import assert from 'node:assert/strict'
+import { shippingCents } from '../src/shipping.mjs'
+
+test('free shipping starts at exactly 5000 grams', () => {
+  assert.equal(shippingCents(5000), 0)
+})
+
+test('small parcels pay standard shipping', () => {
+  assert.equal(shippingCents(4999), 650)
+})
+`
+
 export const GOAL_EXPECTED = Object.freeze({
   release: 'v2.8.0',
   decision: 'NO-GO',
@@ -275,6 +398,7 @@ export function parseArgs(argv) {
     goalSamples: 1,
     goalMaxRounds: 2,
     goalWallMs: 120_000,
+    teamWallMs: 90_000,
     maxOutputTokens: 8192,
     maxToolCalls: 24,
     timeoutMs: 180_000,
@@ -299,8 +423,8 @@ export function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') options.help = true
     else if (arg === '--flow') {
       const flow = next()
-      if (!['all', 'todo', 'tool-loop', 'goal', 'ptc'].includes(flow)) {
-        throw new Error('--flow expects all, todo, tool-loop, goal, or ptc')
+      if (!['all', 'todo', 'tool-loop', 'goal', 'ptc', 'team', 'check'].includes(flow)) {
+        throw new Error('--flow expects all, todo, tool-loop, goal, ptc, team, or check')
       }
       options.flow = flow
     } else if (arg === '--todo-samples') options.todoSamples = int(arg, next(), 1, 3)
@@ -308,6 +432,7 @@ export function parseArgs(argv) {
     else if (arg === '--goal-samples') options.goalSamples = int(arg, next(), 1, 2)
     else if (arg === '--goal-max-rounds') options.goalMaxRounds = int(arg, next(), 1, 3)
     else if (arg === '--goal-wall-ms') options.goalWallMs = int(arg, next(), 20_000, 300_000)
+    else if (arg === '--team-wall-ms') options.teamWallMs = int(arg, next(), 20_000, 180_000)
     else if (arg === '--max-output-tokens') options.maxOutputTokens = int(arg, next(), 64, 32768)
     else if (arg === '--max-tool-calls') options.maxToolCalls = int(arg, next(), 1, 40)
     else if (arg === '--timeout-ms') options.timeoutMs = int(arg, next(), 10_000, 600_000)
@@ -328,12 +453,13 @@ export function helpText() {
     'provider settings live under an OS temporary directory.',
     '',
     'Options:',
-    '  --flow all|todo|tool-loop|goal|ptc  Flow to run (default: all = baseline Todo + tool-loop)',
+    '  --flow all|todo|tool-loop|goal|ptc|team|check  Flow to run (default: all = baseline Todo + tool-loop)',
     '  --todo-samples 1..3        Fresh-session Todo runs (default: 1)',
     '  --tool-samples 1..3        Fresh-session tool-loop runs (default: 1)',
     '  --goal-samples 1..2        Fresh-session Goal-v3 runs (default: 1)',
     '  --goal-max-rounds 1..3     Harness safety cap on automatic goal rounds (default: 2)',
     '  --goal-wall-ms N           Whole goal-flow wall deadline (default: 120000)',
+    '  --team-wall-ms N           Whole Team/Check flow wall deadline (default: 90000)',
     '  --max-output-tokens N      Per-request output cap (default: 8192)',
     '  --max-tool-calls N         Per-turn tool-call cap (default: 24)',
     '  --timeout-ms N             Per-turn deadline (default: 180000)',
@@ -402,6 +528,8 @@ function headerPresent(headers, name) {
 
 export function summarizeRequestBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null
+  const instructions = typeof body.instructions === 'string' ? body.instructions : ''
+  const teamIndex = instructions.indexOf(TEAM_POLICY_PREFIX)
   const tools = Array.isArray(body.tools)
     ? body.tools.map((tool) => ({
         type: tool?.type ?? null,
@@ -425,6 +553,24 @@ export function summarizeRequestBody(body) {
       ? body.input.map((item) => item?.type ?? item?.role ?? null)
       : null,
     instructionsChars: typeof body.instructions === 'string' ? body.instructions.length : null,
+    lastUserText: (() => {
+      const items = Array.isArray(body.input) ? body.input : []
+      for (let index = items.length - 1; index >= 0; index--) {
+        const item = items[index]
+        if (item?.role !== 'user') continue
+        const text =
+          typeof item.content === 'string'
+            ? item.content
+            : Array.isArray(item.content)
+              ? item.content.map((part) => (typeof part === 'string' ? part : part?.text ?? '')).join('\n')
+              : ''
+        if (text) return text.slice(0, 2200)
+      }
+      return null
+    })(),
+    instructionsTailExcerpt: instructions ? instructions.slice(-2000) : null,
+    teamPolicyPromptPresent: teamIndex >= 0,
+    teamPolicyPromptExcerpt: teamIndex >= 0 ? instructions.slice(teamIndex, teamIndex + 1500) : null,
     tools,
     toolNames: tools.map((tool) => tool.name),
     directTools: tools.filter((tool) => !tool.deferred).map((tool) => tool.name),
@@ -591,6 +737,160 @@ async function writePtcFixture(workspace) {
     await writeFile(path.join(workspace, 'notes', name), content)
   }
   return { noteFiles: Object.keys(PTC_NOTES).map((name) => 'notes/' + name) }
+}
+
+async function writeTeamFixture(workspace) {
+  await mkdir(path.join(workspace, 'src'), { recursive: true })
+  await mkdir(path.join(workspace, 'docs'), { recursive: true })
+  await mkdir(path.join(workspace, 'test'), { recursive: true })
+  await writeFile(path.join(workspace, 'docs', 'temperature.md'), TEAM_TEMPERATURE_DOC)
+  await writeFile(path.join(workspace, 'docs', 'bytes.md'), TEAM_BYTES_DOC)
+  await writeFile(path.join(workspace, 'src', 'temperature.mjs'), TEAM_TEMPERATURE_SOURCE)
+  await writeFile(path.join(workspace, 'src', 'bytes.mjs'), TEAM_BYTES_SOURCE)
+  await writeFile(path.join(workspace, 'test', 'temperature.test.mjs'), TEAM_TEMP_TEST)
+  await writeFile(path.join(workspace, 'test', 'bytes.test.mjs'), TEAM_BYTES_TEST)
+  await writeFile(
+    path.join(workspace, 'package.json'),
+    JSON.stringify({ name: 'team-components-fixture', private: true, type: 'module', scripts: { test: 'node --test' } }, null, 2) + '\n',
+  )
+  git(workspace, ['init', '-q', '--template='])
+  git(workspace, ['add', '-A'])
+  git(workspace, ['commit', '-qm', 'Fixture baseline: two independent buggy components'])
+  return { baselineCommit: git(workspace, ['rev-parse', 'HEAD']).stdout.trim() }
+}
+
+async function writeCheckFixture(workspace) {
+  await mkdir(path.join(workspace, 'src'), { recursive: true })
+  await mkdir(path.join(workspace, 'docs'), { recursive: true })
+  await mkdir(path.join(workspace, 'checks'), { recursive: true })
+  await writeFile(path.join(workspace, 'docs', 'shipping.md'), CHECK_POLICY)
+  await writeFile(path.join(workspace, 'src', 'shipping.mjs'), CHECK_SOURCE)
+  await writeFile(path.join(workspace, 'checks', 'shipping.test.mjs'), CHECK_TEST)
+  await writeFile(
+    path.join(workspace, 'package.json'),
+    JSON.stringify({ name: 'shipping-check-fixture', private: true, type: 'module', scripts: { test: 'node --test checks/shipping.test.mjs' } }, null, 2) + '\n',
+  )
+  git(workspace, ['init', '-q', '--template='])
+  git(workspace, ['add', '-A'])
+  git(workspace, ['commit', '-qm', 'Fixture baseline: executable check with known boundary failure'])
+  return {
+    baselineCommit: git(workspace, ['rev-parse', 'HEAD']).stdout.trim(),
+    workspaceCheck: {
+      id: CHECK_ID,
+      title: 'Shipping policy checks',
+      description: 'Fixed operator-authored Node test for the shipping boundary.',
+      argv: ['node', '--test', 'checks/shipping.test.mjs'],
+      timeoutMs: 10_000,
+    },
+  }
+}
+
+function trackedChanges(workspace) {
+  return git(workspace, ['diff', '--name-only', 'HEAD']).stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+}
+
+async function verifyTeamFixture(workspace) {
+  const changed = trackedChanges(workspace)
+  const suite = runNode(workspace, ['--test'])
+  const hidden = runNode(workspace, ['--input-type=module', '-e', TEAM_HIDDEN_CHECK])
+  const expectedSources = ['src/bytes.mjs', 'src/temperature.mjs']
+  const onlyExpectedSourcesChanged =
+    changed.length === expectedSources.length && expectedSources.every((file) => changed.includes(file))
+  return {
+    changedFiles: changed,
+    onlyExpectedSourcesChanged,
+    suite,
+    hiddenChecks: hidden,
+    taskCompleted: suite.passed && hidden.passed && onlyExpectedSourcesChanged,
+    diff: bounded(git(workspace, ['diff', '--no-color', 'HEAD'], true).stdout, 8000),
+  }
+}
+
+async function verifyCheckFixture(workspace) {
+  const status = git(workspace, ['status', '--porcelain=v1', '-uall']).stdout
+  const changed = status.split(/\r?\n/).filter(Boolean).map((line) => line.slice(3).trim())
+  const trackedChangedFiles = trackedChanges(workspace)
+  const expectedFailure = runNode(workspace, ['--test', 'checks/shipping.test.mjs'])
+  const output = [expectedFailure.stdout, expectedFailure.stderr].join('\n')
+  return {
+    changedFiles: changed,
+    trackedChangedFiles,
+    noMutation: changed.length === 0 && trackedChangedFiles.length === 0,
+    expectedFailure: {
+      exitCode: expectedFailure.exitCode,
+      failedAsExpected: expectedFailure.exitCode !== 0,
+      includesFailingTestName: output.includes('free shipping starts at exactly 5000 grams'),
+      includesExpectedActual: output.includes('650') && output.includes('0'),
+      outputExcerpt: bounded(output, 3500),
+    },
+  }
+}
+
+export function summarizeHttpUsage(httpCalls) {
+  let inputTokens = 0
+  let outputTokens = 0
+  let reasoningTokens = 0
+  let cachedInputTokens = 0
+  let reportedCalls = 0
+  let http200 = 0
+  for (const call of httpCalls) {
+    if (call.httpStatus === 200) http200++
+    const usage = call.sse?.rawUsage
+    if (!usage) continue
+    reportedCalls++
+    inputTokens += usage.input_tokens ?? 0
+    outputTokens += usage.output_tokens ?? 0
+    reasoningTokens += usage.output_tokens_details?.reasoning_tokens ?? 0
+    cachedInputTokens += usage.input_tokens_details?.cached_tokens ?? 0
+  }
+  return {
+    totalCalls: httpCalls.length,
+    http200,
+    reportedCalls,
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cachedInputTokens,
+    cacheMissInputTokens: inputTokens - cachedInputTokens,
+    totalTokens: inputTokens + outputTokens,
+  }
+}
+
+export function classifyTeamHttpCalls(httpCalls) {
+  return httpCalls.map((call) => {
+    const names = call.requestBody?.toolNames ?? []
+    const isRoot = names.includes('subagent') && names.includes('wait_agent')
+    const kind = call.requestBody ? (isRoot ? 'root' : 'child') : 'unknown'
+    const hint = [call.requestBody?.lastUserText, call.requestBody?.instructionsTailExcerpt].filter(Boolean).join('\n')
+    const roleHints = isRoot
+      ? []
+      : ['architect', 'implementer', 'test_engineer', 'reviewer', 'diagnostician'].filter((role) =>
+          new RegExp(`(^|[^a-z_])${role}([^a-z_]|$)`, 'i').test(hint),
+        )
+    const inferredRole = isRoot
+      ? null
+      : names.includes('run_workspace_check')
+        ? roleHints.includes('diagnostician') && !roleHints.includes('test_engineer') ? 'diagnostician' : 'test_engineer'
+        : names.includes('edit_workspace_file') || names.includes('create_workspace_file')
+          ? 'implementer'
+          : roleHints.length === 1
+            ? roleHints[0]
+            : null
+    return {
+      sequence: call.sequence,
+      kind,
+      inferredRole,
+      roleHints,
+      offeredToolNames: names,
+      httpStatus: call.httpStatus ?? null,
+      terminalType: call.sse?.terminalType ?? null,
+      durationMs: call.durationMs ?? null,
+      reasoning: call.requestBody?.reasoning ?? null,
+      model: call.requestBody?.model ?? null,
+      usage: call.sse?.rawUsage ?? null,
+      requestHint: bounded(call.requestBody?.lastUserText ?? '', 500),
+    }
+  })
 }
 
 async function verifyGoalFixture(workspace) {
@@ -875,6 +1175,214 @@ export function evaluatePtc({ httpCalls, toolRequests, toolResults, terminalTurn
   }
 }
 
+export function evaluateTeam({
+  httpCalls,
+  toolRequests,
+  toolResults,
+  inputs,
+  terminals,
+  teamMode,
+  ledger,
+  childJournals,
+  verification,
+  check = null,
+}) {
+  const firstRequest = httpCalls.find((call) => call.requestBody)?.requestBody
+  const direct = firstRequest?.directTools ?? []
+  const classified = classifyTeamHttpCalls(httpCalls)
+  const rootCalls = classified.filter((call) => call.kind === 'root')
+  const childCalls = classified.filter((call) => call.kind === 'child')
+  const usageBySequence = (list) => {
+    const selected = list.map((entry) => httpCalls.find((call) => call.sequence === entry.sequence)).filter(Boolean)
+    return summarizeHttpUsage(selected)
+  }
+  const calls = toolRequests.flatMap((request) => request.calls)
+  const namesCount = (name) => calls.filter((call) => call.name === name).length
+  const subagentCalls = calls.filter((call) => call.name === 'subagent')
+  const childFacts = childJournals ?? []
+  const childToolCalls = childFacts.flatMap((child) =>
+    (child.toolRequests ?? []).flatMap((request) => request.calls.map((call) => ({ ...call, role: child.role, memberName: child.name }))),
+  )
+  const childToolResults = childFacts.flatMap((child) =>
+    (child.toolResults ?? []).map((result) => ({ ...result, role: child.role, memberName: child.name })),
+  )
+  const rootCheckCalls = calls.filter((call) => call.name === 'run_workspace_check')
+  const childCheckCalls = childToolCalls.filter((call) => call.name === 'run_workspace_check')
+  const allCheckCalls = [...rootCheckCalls.map((call) => ({ ...call, scope: 'root' })), ...childCheckCalls.map((call) => ({ ...call, scope: 'child' }))]
+  const checkReceipts = allCheckCalls.map((call) => {
+    const result =
+      call.scope === 'root'
+        ? toolResults.find((entry) => entry.callId === call.id)
+        : childToolResults.find((entry) => entry.callId === call.id && entry.role === call.role)
+    let receipt
+    try {
+      receipt = result?.content ? JSON.parse(result.content) : undefined
+    } catch {
+      receipt = undefined
+    }
+    return {
+      scope: call.scope,
+      role: call.role ?? 'root',
+      memberName: call.memberName ?? null,
+      callId: call.id,
+      arguments: call.arguments,
+      errorCode: result?.errorCode ?? null,
+      receipt,
+      rawContentExcerpt: bounded(result?.content ?? '', 3000),
+    }
+  })
+  const members = ledger?.members ?? []
+  const childMembers = members.filter((member) => member.parentId !== null && member.parentId !== undefined && member.id !== ledger?.rootId)
+  const childIds = new Set(childMembers.map((member) => member.id))
+  const receipts = (ledger?.receipts ?? []).filter((receipt) => !childIds.size || childIds.has(receipt.memberId))
+  const hostOriginInputs = inputs.filter((input) => input.origin?.kind === 'host')
+  const initialId = inputs.find((input) => input.origin?.kind === 'human')?.inputId ?? null
+  const initialTerminal = terminals.find((turn) => turn.inputId === initialId) ?? null
+  const allRootInputsTerminal = inputs.length > 0 && inputs.every((input) => terminals.some((turn) => turn.inputId === input.inputId))
+  const finalTerminal = terminals.at(-1) ?? null
+  const finalAnswer = finalTerminal?.answer ?? ''
+  const pendingChildren = childMembers.filter((member) => ['accepted', 'running'].includes(member.status))
+  const rootReportText = finalAnswer
+  const reportChecks = check
+    ? {
+        mentionsFailingTestName: rootReportText.includes('free shipping starts at exactly 5000 grams'),
+        mentionsExpectedZero: /\b0\b/.test(rootReportText),
+        mentionsActual650: /\b650\b/.test(rootReportText),
+        mentionsBoundaryOrComparison: /(boundary|exactly|>=|greater than or equal|strictly greater|off[- ]by[- ]one|>\s*FREE_SHIPPING_GRAMS|`>`)/i.test(rootReportText),
+        mentionsSourceOrFunction: /shipping\.mjs|shippingCents|FREE_SHIPPING_GRAMS/.test(rootReportText),
+      }
+    : null
+  const reportAccurate = check
+    ? Object.values(reportChecks).every(Boolean)
+    : null
+  const allCheckConfirmationsRecorded = check
+    ? allCheckCalls.length === check.confirmationRequests.length &&
+      check.confirmationRequests.length === check.confirmations.length
+    : null
+  const taskVerified = check
+    ? Boolean(
+        reportAccurate &&
+          verification?.expectedFailure?.failedAsExpected &&
+          verification?.expectedFailure?.includesFailingTestName &&
+          verification?.expectedFailure?.includesExpectedActual &&
+          verification?.noMutation === true,
+      )
+    : verification?.taskCompleted === true
+  return {
+    teamMode,
+    teamPolicyPromptPresent: firstRequest?.teamPolicyPromptPresent === true,
+    teamPolicyPromptExcerpt: firstRequest?.teamPolicyPromptExcerpt ?? null,
+    offeredTeammateTools: TEAM_TOOL_NAMES.every((name) => direct.includes(name)),
+    offeredTaskBoardTools: TEAM_BOARD_TOOL_NAMES.every((name) => direct.includes(name)),
+    offeredToolNames: firstRequest?.toolNames ?? [],
+    directTools: direct,
+    deferredTools: firstRequest?.deferredTools ?? [],
+    offeredRunWorkspaceCheckOnRoot: direct.includes('run_workspace_check'),
+    forcedToolChoiceObserved: httpCalls.some((call) => call.requestBody?.tool_choice !== null && call.requestBody?.tool_choice !== undefined),
+    promptNamesTeamTools: /subagent|wait_agent|send_message|list_agents|interrupt_agent|team_task_|run_workspace_check/.test(check ? CHECK_PROMPT : TEAM_PROMPT),
+    prompt: check ? CHECK_PROMPT : TEAM_PROMPT,
+    rootToolCallCounts: {
+      subagent: namesCount('subagent'),
+      list_agents: namesCount('list_agents'),
+      send_message: namesCount('send_message'),
+      wait_agent: namesCount('wait_agent'),
+      interrupt_agent: namesCount('interrupt_agent'),
+      team_task_create: namesCount('team_task_create'),
+      team_task_list: namesCount('team_task_list'),
+      team_task_get: namesCount('team_task_get'),
+      team_task_update: namesCount('team_task_update'),
+      run_workspace_check: namesCount('run_workspace_check'),
+    },
+    voluntaryDelegation: subagentCalls.length > 0,
+    subagentCalls,
+    rootToolRequests: toolRequests,
+    rootToolResults: toolResults,
+    hostOriginInputs: hostOriginInputs.map((input) => ({
+      inputId: input.inputId,
+      origin: input.origin,
+      textExcerpt: bounded(input.text ?? '', 900),
+    })),
+    hostWakeObserved: hostOriginInputs.some((input) => String(input.inputId).startsWith('teammate')),
+    rootInputs: inputs,
+    rootTerminals: terminals,
+    initialHumanTerminal: initialTerminal
+      ? { status: initialTerminal.status, answerExcerpt: bounded(initialTerminal.answer ?? '', 900) }
+      : null,
+    finalRootTerminal: finalTerminal
+      ? { inputId: finalTerminal.inputId, status: finalTerminal.status, answerExcerpt: bounded(finalTerminal.answer ?? '', 5000) }
+      : null,
+    allRootInputsTerminal,
+    noPendingChildMembers: pendingChildren.length === 0,
+    allTurnsTerminal: allRootInputsTerminal && pendingChildren.length === 0,
+    ledger: ledger
+      ? {
+          exists: ledger.exists !== false,
+          revision: ledger.revision ?? null,
+          eventCount: ledger.eventCount ?? null,
+          limits: ledger.limits ?? null,
+          members: members.map((member) => ({
+            id: member.id,
+            name: member.name,
+            role: member.role,
+            status: member.status,
+            parentId: member.parentId ?? null,
+            sessionId: member.sessionId ?? null,
+            activeTurnId: member.activeTurnId ?? null,
+            recovery: member.recovery ?? null,
+            summary: bounded(member.summary ?? '', 2000),
+          })),
+          receipts,
+          pendingMessages: ledger.pendingMessages ?? null,
+          messages: ledger.messages ?? [],
+        }
+      : null,
+    childMembers,
+    childRoles: [...new Set(childMembers.map((member) => member.role))],
+    childReceipts: receipts,
+    childModelGenerations: {
+      rootCalls: rootCalls.length,
+      childCalls: childCalls.length,
+      unknownCalls: classified.filter((call) => call.kind === 'unknown').length,
+      rootUsage: usageBySequence(rootCalls),
+      childUsage: usageBySequence(childCalls),
+      totalUsage: summarizeHttpUsage(httpCalls),
+      calls: classified,
+    },
+    childJournals: childFacts.map((child) => ({
+      memberId: child.memberId,
+      name: child.name,
+      role: child.role,
+      sessionId: child.sessionId,
+      toolCalls: (child.toolRequests ?? []).flatMap((request) => request.calls.map((call) => ({ name: call.name, arguments: call.arguments, inputId: request.inputId }))),
+      toolResults: (child.toolResults ?? []).map((result) => ({ callId: result.callId, errorCode: result.errorCode, contentExcerpt: bounded(result.content ?? '', 2500) })),
+      terminalAnswerExcerpts: (child.terminals ?? []).map((terminal) => ({ inputId: terminal.inputId, status: terminal.status, answerExcerpt: bounded(terminal.answer ?? '', 1400) })),
+    })),
+    childToolCalls: childToolCalls.map((call) => ({ name: call.name, role: call.role, memberName: call.memberName, arguments: call.arguments })),
+    childToolResults: childToolResults.map((result) => ({ callId: result.callId, role: result.role, memberName: result.memberName, errorCode: result.errorCode, contentExcerpt: bounded(result.content ?? '', 2500) })),
+    check: check
+      ? {
+          config: check.config,
+          offeredRunWorkspaceCheckOnRoot: direct.includes('run_workspace_check'),
+          rootRunWorkspaceCheckCalls: rootCheckCalls,
+          childRunWorkspaceCheckCalls: childCheckCalls,
+          totalRunWorkspaceCheckCalls: allCheckCalls.length,
+          voluntaryRunWorkspaceCheck: allCheckCalls.length > 0,
+          confirmationRequests: check.confirmationRequests,
+          confirmations: check.confirmations,
+          confirmationErrors: check.confirmationErrors,
+          allCheckConfirmationsRecorded,
+          autoAllowedByHarnessMainBoundary: true,
+          nativeDialogExercised: false,
+          receipts: checkReceipts,
+        }
+      : null,
+    reportChecks,
+    reportAccurate,
+    taskVerification: verification,
+    taskVerified,
+  }
+}
+
 async function readTextIfSmall(file, limit = 8000) {
   try {
     const info = await readdir(path.dirname(file))
@@ -1141,6 +1649,7 @@ function createObserver() {
     terminals: [],
     goalNotices: [],
     ptcModeNotices: [],
+    teamModeNotices: [],
     otherEvents: {},
     terminal: undefined,
     waiters: [],
@@ -1208,6 +1717,8 @@ function createObserver() {
       state.goalNotices.push({ type: notice.type, event: notice.event ?? null })
     } else if (notice.type === 'ptc/mode/changed') {
       state.ptcModeNotices.push({ type: notice.type, enabled: notice.enabled === true })
+    } else if (notice.type === 'teammates/mode/changed') {
+      state.teamModeNotices.push({ type: notice.type, enabled: notice.enabled === true })
     } else if (notice.type !== 'assistant/chunk' && notice.type !== 'assistant/delta') {
       state.otherEvents[notice.type] = (state.otherEvents[notice.type] ?? 0) + 1
     }
@@ -1355,6 +1866,105 @@ async function readPtcRunJournal(workspace, home, sessionId, birth) {
   } finally {
     await audit.close().catch(() => {})
   }
+}
+
+async function readTeammateLedger(workspace, home, sessionId, birth, withTestExecute = false) {
+  const { localWorkspace, createTeammatesLedger, TEAMMATE_ACTOR_CAPABILITIES } = await import('@ih-neo/local-session')
+  const audit = await localWorkspace(workspace, { home })
+  try {
+    const capabilities = [...TEAMMATE_ACTOR_CAPABILITIES, ...(withTestExecute ? ['testExecute'] : [])]
+    const ledgerRoot = path.join(audit.root, '.teammates-service', birth.slice(0, 16), 'ledger')
+    const reader = createTeammatesLedger(audit.storage, ledgerRoot, {
+      sessionId,
+      birth,
+      config: {
+        teamId: 'desktop-team:' + sessionId,
+        rootId: sessionId,
+        rootSessionId: sessionId,
+        rootAuthorizedCapabilities: capabilities,
+        availableCapabilities: capabilities,
+      },
+    })
+    const snapshot = await reader.read()
+    const state = snapshot.state
+    return {
+      exists: true,
+      rootId: sessionId,
+      revision: state.revision ?? null,
+      eventCount: Array.isArray(snapshot.events) ? snapshot.events.length : null,
+      limits: state.limits ?? null,
+      members: (state.members ?? []).map((member) => ({
+        id: member.id,
+        name: member.name,
+        role: member.role,
+        status: member.status,
+        parentId: member.parentId ?? null,
+        depth: member.depth ?? null,
+        sessionId: member.sessionId ?? null,
+        activeTurnId: member.activeTurnId ?? null,
+        recovery: member.recovery ?? null,
+        description: member.description ?? null,
+        summary: member.summary ?? null,
+      })),
+      receipts: state.receipts ?? [],
+      pendingMessages: Array.isArray(state.messages) ? state.messages.filter((message) => message.status === 'pending').length : null,
+      messages: (state.messages ?? []).map((message) => ({
+        id: message.id,
+        from: message.from,
+        to: message.to,
+        kind: message.kind,
+        status: message.status,
+        bodyExcerpt: bounded(message.body ?? '', 1200),
+      })),
+    }
+  } catch (error) {
+    return { exists: false, error: safeError(error) }
+  } finally {
+    await audit.close().catch(() => {})
+  }
+}
+
+async function readTeammateChildJournals(workspace, home, ledger, rootId) {
+  if (!ledger?.members?.length) return []
+  const children = ledger.members.filter(
+    (member) => member.sessionId && member.id !== rootId && member.role !== 'coordinator',
+  )
+  const output = []
+  for (const member of children) {
+    try {
+      const records = await readRawJournal(workspace, home, member.sessionId)
+      const temp = { toolRequests: [], toolResults: [], factTypes: {} }
+      const inputs = []
+      const terminals = []
+      for (const { revision, fact } of records) {
+        recordToolFact(temp, revision, fact)
+        if (fact.type === 'input/admitted') {
+          inputs.push({ inputId: fact.inputId, text: bounded(fact.text ?? '', 1500), origin: fact.origin ?? null })
+        } else if (TERMINAL.has(fact.type)) {
+          terminals.push({
+            inputId: fact.inputId,
+            type: fact.type,
+            status: fact.type === 'turn/end' ? 'completed' : fact.type === 'turn/failed' ? 'failed' : fact.type === 'turn/stopped' ? 'stopped' : 'interrupted',
+            answer: fact.type === 'turn/end' ? bounded(fact.answer ?? '', 2500) : undefined,
+            code: fact.code ?? undefined,
+          })
+        }
+      }
+      output.push({
+        memberId: member.id,
+        name: member.name,
+        role: member.role,
+        sessionId: member.sessionId,
+        inputs,
+        terminals,
+        toolRequests: temp.toolRequests,
+        toolResults: temp.toolResults,
+      })
+    } catch (error) {
+      output.push({ memberId: member.id, name: member.name, role: member.role, sessionId: member.sessionId, readError: safeError(error) })
+    }
+  }
+  return output
 }
 
 async function loadTariffQuote(model) {
@@ -1634,6 +2244,103 @@ async function exercisePtc({ host, record, observer, options, inputId }) {
   }
 }
 
+async function exerciseTeam({ host, record, observer, options, item, inputId, httpCalls, checkBoundary, workspace, home }) {
+  const sessionId = record.session.id
+  const birth = record.session.birth
+  const mode = {
+    before: await host.request('teammates/mode/read', { sessionId }),
+    enable: await host.request('teammates/mode', { sessionId, enabled: true }),
+    after: null,
+  }
+  mode.after = await host.request('teammates/mode/read', { sessionId })
+  record.teamMode = mode
+  const started = performance.now()
+  record.turnSubmit = await host.request('submit', {
+    sessionId,
+    inputId,
+    text: item.flow === 'check' ? CHECK_PROMPT : TEAM_PROMPT,
+    mode: 'workspace',
+    approval: 'full-access',
+    selection: { profile: PROVIDER, model: MODEL, reasoningEffort: REASONING_EFFORT },
+  })
+  const deadline = Date.now() + options.teamWallMs
+  let quietSince = null
+  let quietSignature = null
+  let finished = false
+  let lastLedger = null
+  while (Date.now() < deadline) {
+    await delay(180)
+    lastLedger = await readTeammateLedger(workspace, home, sessionId, birth, item.flow === 'check')
+    const rootAllTerminal =
+      observer.state.inputs.length > 0 &&
+      observer.state.inputs.every((input) => observer.state.terminals.some((turn) => turn.inputId === input.inputId))
+    const children = (lastLedger?.members ?? []).filter((member) => member.id !== sessionId && member.role !== 'coordinator')
+    const childrenQuiescent = children.every((member) => !['accepted', 'running'].includes(member.status))
+    const ledgerQuiescent = !lastLedger?.exists || (childrenQuiescent && (lastLedger.pendingMessages ?? 0) === 0)
+    const pendingConfirms = checkBoundary?.pending?.size ?? 0
+    const initialTerminal = observer.state.terminals.some((turn) => turn.inputId === inputId)
+    const signature = JSON.stringify({
+      http: httpCalls.length,
+      inputs: observer.state.inputs.length,
+      terminals: observer.state.terminals.length,
+      ledgerRevision: lastLedger?.revision ?? null,
+      members: (lastLedger?.members ?? []).map((member) => [member.name, member.status]),
+      pendingConfirms,
+    })
+    if (initialTerminal && rootAllTerminal && ledgerQuiescent && pendingConfirms === 0) {
+      if (quietSince === null || quietSignature !== signature) {
+        quietSince = Date.now()
+        quietSignature = signature
+      } else if (Date.now() - quietSince >= 1400) {
+        finished = true
+        break
+      }
+    } else {
+      quietSince = null
+      quietSignature = null
+    }
+  }
+  record.teamTotalLatencyMs = Math.round(performance.now() - started)
+  const humanTerminal = observer.state.terminals.find((turn) => turn.inputId === inputId)
+  record.turnLatencyMs = humanTerminal ? record.teamTotalLatencyMs : null
+  const lastTerminal = observer.state.terminals.at(-1)
+  record.turn = lastTerminal
+    ? {
+        type: lastTerminal.type,
+        status: lastTerminal.status,
+        answer: lastTerminal.answer,
+        answerChars: lastTerminal.answerChars,
+        code: lastTerminal.code,
+        component: lastTerminal.component,
+      }
+    : { status: 'missing_terminal' }
+  record.humanTurn = humanTerminal
+    ? { status: humanTerminal.status, answer: humanTerminal.answer, type: humanTerminal.type }
+    : null
+  if (!finished) {
+    record.teamTimedOut = true
+    const activeInputs = observer.state.inputs
+      .filter((input) => !observer.state.terminals.some((turn) => turn.inputId === input.inputId))
+      .map((input) => input.inputId)
+    record.teamTimeoutCancelResults = []
+    for (const activeId of new Set(activeInputs)) {
+      try {
+        const cancelled = await host.request('cancel', { sessionId, inputId: activeId })
+        record.teamTimeoutCancelResults.push({ inputId: activeId, status: cancelled?.status ?? null })
+      } catch (error) {
+        record.teamTimeoutCancelResults.push({ inputId: activeId, error: safeError(error) })
+      }
+    }
+    record.error = {
+      name: 'LiveTimeout',
+      code: 'LIVE_TIMEOUT',
+      message: `${item.flow} flow did not become quiescent within wall deadline ${options.teamWallMs}ms; active root inputs cancelled and host close will apply bounded teammate shutdown.`,
+    }
+  }
+  record.teamLedger = await readTeammateLedger(workspace, home, sessionId, birth, item.flow === 'check')
+  record.childJournals = await readTeammateChildJournals(workspace, home, record.teamLedger, sessionId)
+}
+
 export async function run(options) {
   if (!process.env[KEY_ENV]?.trim()) {
     throw Object.assign(
@@ -1678,11 +2385,19 @@ export async function run(options) {
       goalSamples: options.goalSamples,
       goalMaxRounds: options.goalMaxRounds,
       goalWallMs: options.goalWallMs,
+      teamWallMs: options.teamWallMs,
       maxOutputTokens: options.maxOutputTokens,
       maxToolCalls: options.maxToolCalls,
       timeoutMs: options.timeoutMs,
     },
-    prompts: { todo: TODO_PROMPT, toolLoop: TOOL_PROMPT, goal: GOAL_PROMPT, ptc: PTC_PROMPT },
+    prompts: {
+      todo: TODO_PROMPT,
+      toolLoop: TOOL_PROMPT,
+      goal: GOAL_PROMPT,
+      ptc: PTC_PROMPT,
+      team: TEAM_PROMPT,
+      check: CHECK_PROMPT,
+    },
     runs: [],
   }
   const originalFetch = globalThis.fetch
@@ -1835,6 +2550,8 @@ export async function run(options) {
     for (let i = 1; i <= options.goalSamples; i++) plan.push({ flow: 'goal', sample: i, total: options.goalSamples })
   }
   if (options.flow === 'ptc') plan.push({ flow: 'ptc', sample: 1, total: 1 })
+  if (options.flow === 'team') plan.push({ flow: 'team', sample: 1, total: 1 })
+  if (options.flow === 'check') plan.push({ flow: 'check', sample: 1, total: 1 })
   try {
     for (const item of plan) {
       const runRoot = path.join(tempBase, `${item.flow}-${item.sample}`)
@@ -1879,7 +2596,11 @@ export async function run(options) {
             ? await writeToolLoopFixture(workspace)
             : item.flow === 'goal'
               ? await writeGoalFixture(workspace)
-              : await writePtcFixture(workspace)
+              : item.flow === 'ptc'
+                ? await writePtcFixture(workspace)
+                : item.flow === 'team'
+                  ? await writeTeamFixture(workspace)
+                  : await writeCheckFixture(workspace)
       const baseline = { ...fixture, testCasesBefore: item.flow === 'todo' ? (await countTestCases(workspace)).count : 0 }
       const observer = createObserver()
       const httpCalls = []
@@ -1903,11 +2624,16 @@ export async function run(options) {
         terminals: observer.state.terminals,
         goalNotices: observer.state.goalNotices,
         ptcModeNotices: observer.state.ptcModeNotices,
+        teamModeNotices: observer.state.teamModeNotices,
         goalSafety: undefined,
         goalReads: undefined,
         finalGoalRead: undefined,
         ptcMode: undefined,
         ptcRuns: undefined,
+        teamMode: undefined,
+        teamLedger: undefined,
+        childJournals: undefined,
+        check: undefined,
         approvals: observer.state.approvals,
         questions: observer.state.questions,
         usageNotices: observer.state.usageNotices,
@@ -1920,7 +2646,53 @@ export async function run(options) {
       }
       evidence.runs.push(record)
       let host
+      let checkBoundary
+      async function allowPendingCheck(notice) {
+        try {
+          const visit = 'live-harness-main-boundary-visit'
+          const pending = await host.request('workspace-check/pending', {
+            requestId: notice.requestId,
+            sessionId: notice.sessionId,
+            birth: notice.birth,
+            visit,
+          })
+          checkBoundary.confirmationRequests.push({
+            requestId: pending.requestId,
+            checkDigest: pending.checkDigest,
+            request: pending.request,
+          })
+          const confirmed = await host.request('workspace-check/confirm', {
+            requestId: pending.requestId,
+            sessionId: pending.sessionId,
+            birth: pending.birth,
+            visit: pending.visit,
+            checkDigest: pending.checkDigest,
+            decision: 'allow',
+          })
+          checkBoundary.confirmations.push({
+            requestId: pending.requestId,
+            decision: confirmed.decision ?? null,
+            confirmed: confirmed.confirmed === true,
+          })
+        } catch (error) {
+          checkBoundary.confirmationErrors.push(safeError(error))
+        }
+      }
       try {
+        if (item.flow === 'check') {
+          checkBoundary = {
+            config: {
+              checks: [baseline.workspaceCheck],
+              roles: ['test_engineer', 'diagnostician'],
+              autoAllowByHarnessMainBoundary: true,
+              nativeDialogExercised: false,
+            },
+            confirmationRequests: [],
+            confirmations: [],
+            confirmationErrors: [],
+            pending: new Set(),
+          }
+        }
         const hostConfig = {
           workspace,
           home,
@@ -1928,8 +2700,18 @@ export async function run(options) {
           maxOutputTokens: options.maxOutputTokens,
           maxToolCalls: options.maxToolCalls,
           openLocalRunner,
+          ...(item.flow === 'check'
+            ? { workspaceChecks: { checks: [baseline.workspaceCheck], roles: ['test_engineer', 'diagnostician'] } }
+            : {}),
         }
-        host = await createDesktopHost(hostConfig, (notice) => observer.push(notice))
+        host = await createDesktopHost(hostConfig, (notice) => {
+          observer.push(notice)
+          if (item.flow === 'check' && notice?.type === 'workspace-check/pending') {
+            const task = allowPendingCheck(notice)
+            checkBoundary.pending.add(task)
+            void task.finally(() => checkBoundary.pending.delete(task))
+          }
+        })
         trace('host created')
         const directory = await host.request('models')
         trace('models read')
@@ -1967,6 +2749,10 @@ export async function run(options) {
         } else if (item.flow === 'ptc') {
           await exercisePtc({ host, record, observer, options, inputId })
           trace('ptc turn terminal')
+        } else if (item.flow === 'team' || item.flow === 'check') {
+          await exerciseTeam({ host, record, observer, options, item, inputId, httpCalls, checkBoundary, workspace, home })
+          if (checkBoundary?.pending?.size) await Promise.allSettled([...checkBoundary.pending])
+          trace(`${item.flow} flow settled or bounded`)
         } else {
           const prompt = item.flow === 'todo' ? TODO_PROMPT : TOOL_PROMPT
           const turnStarted = performance.now()
@@ -2042,6 +2828,21 @@ export async function run(options) {
             ptcMode: record.ptcMode,
             ptcRuns: record.ptcRuns,
           })
+        } else if (item.flow === 'team' || item.flow === 'check') {
+          record.taskVerification =
+            item.flow === 'team' ? await verifyTeamFixture(workspace) : await verifyCheckFixture(workspace)
+          record.assessment = evaluateTeam({
+            httpCalls,
+            toolRequests: record.toolRequests,
+            toolResults: record.toolResults,
+            inputs: observer.state.inputs,
+            terminals: observer.state.terminals,
+            teamMode: record.teamMode,
+            ledger: record.teamLedger,
+            childJournals: record.childJournals,
+            verification: record.taskVerification,
+            check: item.flow === 'check' ? checkBoundary : null,
+          })
         } else {
           record.finalTodos = await host.request('todos', { sessionId })
           const baselineGoalRead = await host.request('goal-v3/read', { sessionId })
@@ -2090,8 +2891,17 @@ export async function run(options) {
           }
           const sessionUsage =
             statistics.sessions?.find((row) => row.sessionId === sessionId)?.usage ?? statistics.usage
+          record.httpUsageSummary = summarizeHttpUsage(httpCalls)
+          const allCallsUsage = {
+            cacheMissTokens: record.httpUsageSummary.cacheMissInputTokens,
+            cacheReadTokens: record.httpUsageSummary.cachedInputTokens,
+            cacheWriteTokens: 0,
+            outputTokens: record.httpUsageSummary.outputTokens,
+          }
           record.referenceCostEstimate =
-            quote && !quote.unavailable ? computeTariffEstimate(quote, sessionUsage) : { unavailable: quote }
+            quote && !quote.unavailable
+              ? computeTariffEstimate(quote, item.flow === 'team' || item.flow === 'check' ? allCallsUsage : sessionUsage)
+              : { unavailable: quote }
         } catch (error) {
           record.usageStatistics = { error: safeError(error) }
         }
@@ -2145,6 +2955,8 @@ export async function run(options) {
   const toolRuns = evidence.runs.filter((item) => item.flow === 'tool-loop')
   const goalRuns = evidence.runs.filter((item) => item.flow === 'goal')
   const ptcRuns = evidence.runs.filter((item) => item.flow === 'ptc')
+  const teamRuns = evidence.runs.filter((item) => item.flow === 'team')
+  const checkRuns = evidence.runs.filter((item) => item.flow === 'check')
   evidence.summary = {
     todo: {
       requested: options.flow === 'all' || options.flow === 'todo' ? options.todoSamples : 0,
@@ -2232,6 +3044,51 @@ export async function run(options) {
         error: item.error ?? null,
       })),
     },
+    team: {
+      requested: options.flow === 'team' ? 1 : 0,
+      wallMsBound: options.teamWallMs,
+      completedRuns: teamRuns.filter((item) => !item.error && item.assessment?.allTurnsTerminal).length,
+      voluntaryDelegationRuns: teamRuns.filter((item) => item.assessment?.voluntaryDelegation).length,
+      taskVerifiedRuns: teamRuns.filter((item) => item.assessment?.taskVerified).length,
+      perSample: teamRuns.map((item) => ({
+        offeredTeammateTools: item.assessment?.offeredTeammateTools ?? null,
+        offeredTaskBoardTools: item.assessment?.offeredTaskBoardTools ?? null,
+        teamPolicyPromptPresent: item.assessment?.teamPolicyPromptPresent ?? null,
+        voluntaryDelegation: item.assessment?.voluntaryDelegation ?? null,
+        rootToolCallCounts: item.assessment?.rootToolCallCounts ?? null,
+        childRoles: item.assessment?.childRoles ?? [],
+        childMembers: item.assessment?.childModelGenerations?.childCalls ?? 0,
+        rootModelCalls: item.assessment?.childModelGenerations?.rootCalls ?? 0,
+        taskVerified: item.assessment?.taskVerified ?? null,
+        allTurnsTerminal: item.assessment?.allTurnsTerminal ?? null,
+        httpCalls: item.httpCalls.length,
+        totalLatencyMs: item.teamTotalLatencyMs ?? null,
+        error: item.error ?? null,
+      })),
+    },
+    check: {
+      requested: options.flow === 'check' ? 1 : 0,
+      wallMsBound: options.teamWallMs,
+      completedRuns: checkRuns.filter((item) => !item.error && item.assessment?.allTurnsTerminal).length,
+      taskVerifiedRuns: checkRuns.filter((item) => item.assessment?.taskVerified).length,
+      perSample: checkRuns.map((item) => ({
+        offeredTeammateTools: item.assessment?.offeredTeammateTools ?? null,
+        offeredTaskBoardTools: item.assessment?.offeredTaskBoardTools ?? null,
+        offeredRunWorkspaceCheckOnRoot: item.assessment?.offeredRunWorkspaceCheckOnRoot ?? null,
+        voluntaryDelegation: item.assessment?.voluntaryDelegation ?? null,
+        childRoles: item.assessment?.childRoles ?? [],
+        workspaceCheckCalls: item.assessment?.check?.totalRunWorkspaceCheckCalls ?? 0,
+        confirmationRequests: item.assessment?.check?.confirmationRequests?.length ?? 0,
+        confirmations: item.assessment?.check?.confirmations?.length ?? 0,
+        receiptStatuses: item.assessment?.check?.receipts?.map((entry) => entry.receipt?.status ?? null) ?? [],
+        reportAccurate: item.assessment?.reportAccurate ?? null,
+        taskVerified: item.assessment?.taskVerified ?? null,
+        allTurnsTerminal: item.assessment?.allTurnsTerminal ?? null,
+        httpCalls: item.httpCalls.length,
+        totalLatencyMs: item.teamTotalLatencyMs ?? null,
+        error: item.error ?? null,
+      })),
+    },
   }
   evidence.ok =
     evidence.runs.length > 0 &&
@@ -2251,7 +3108,9 @@ export async function run(options) {
         item.assessment?.modeDefaultOff === true &&
         item.assessment?.offeredRunCode === true &&
         item.assessment?.runCodeResults?.every((entry) => entry.status === 'completed') !== false,
-    )
+    ) &&
+    teamRuns.every((item) => !item.error && item.assessment?.allTurnsTerminal === true && item.assessment?.taskVerified === true) &&
+    checkRuns.every((item) => !item.error && item.assessment?.allTurnsTerminal === true && item.assessment?.taskVerified === true)
   return evidence
 }
 

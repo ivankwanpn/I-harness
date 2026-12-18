@@ -7,6 +7,7 @@ import {
   evaluateGoal,
   evaluateGoalArtifacts,
   evaluatePtc,
+  evaluateTeam,
   evaluateTodo,
   evaluateToolLoop,
   GOAL_EXPECTED,
@@ -25,6 +26,7 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       goalSamples: 1,
       goalMaxRounds: 2,
       goalWallMs: 120_000,
+      teamWallMs: 90_000,
       maxToolCalls: 24,
     })
     expect(() => parseArgs(['--todo-samples', '4'])).toThrow(/between 1 and 3/)
@@ -37,7 +39,9 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       goalMaxRounds: 2,
     })
     expect(parseArgs(['--flow', 'ptc'])).toMatchObject({ flow: 'ptc' })
-    expect(() => parseArgs(['--flow', 'invalid'])).toThrow(/expects all, todo, tool-loop, goal, or ptc/)
+    expect(parseArgs(['--flow', 'team'])).toMatchObject({ flow: 'team' })
+    expect(parseArgs(['--flow', 'check', '--team-wall-ms', '60000'])).toMatchObject({ flow: 'check', teamWallMs: 60_000 })
+    expect(() => parseArgs(['--flow', 'invalid'])).toThrow(/expects all, todo, tool-loop, goal, ptc, team, or check/)
   })
 
   it('records only sanitized request metadata and never header values', () => {
@@ -53,7 +57,7 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       ],
       instructions: 'system prompt that must not be copied',
     })
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       model: 'deepseek-flash',
       stream: true,
       reasoning: { effort: 'max' },
@@ -72,8 +76,14 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       directTools: ['todo_write'],
       deferredTools: ['slow_tool'],
     })
-    expect(JSON.stringify(summary)).not.toContain('fixture prompt')
+    expect(summary).toMatchObject({
+      lastUserText: 'fixture prompt',
+      teamPolicyPromptPresent: false,
+      teamPolicyPromptExcerpt: null,
+      instructionsTailExcerpt: 'system prompt that must not be copied',
+    })
     expect(JSON.stringify(summary)).not.toContain('private description')
+    expect(JSON.stringify(summary)).not.toMatch(/authorization|bearer\s|api[_-]?key/i)
   })
 
   it('extracts provider-reported usage and terminal output from real-shape SSE', () => {
@@ -370,5 +380,159 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
     expect(result.status).toBe(2)
     expect(result.stdout).toBe('')
     expect(result.stderr).toMatch(/DEEPSEEK_RESPONSES_API_KEY is not set.*no request was sent/)
+  })
+
+  it('assesses Team delegation honestly from offered tools, prompt, ledger and child usage', () => {
+    const names = ['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update']
+    const rootBody = {
+      tool_choice: null,
+      toolNames: names,
+      directTools: names,
+      deferredTools: [],
+      teamPolicyPromptPresent: true,
+      teamPolicyPromptExcerpt: 'Team mode is enabled for this root workspace session. You are the root lead. Use subagent...',
+      model: 'deepseek-flash',
+      reasoning: { effort: 'max' },
+    }
+    const childBody = {
+      tool_choice: null,
+      toolNames: ['read_file', 'find_files', 'search_text', 'edit_workspace_file', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'],
+      directTools: ['read_file', 'find_files', 'search_text', 'edit_workspace_file', 'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'],
+      deferredTools: [],
+      model: 'deepseek-flash',
+      reasoning: { effort: 'max' },
+      lastUserText: 'You are the implementer teammate. Fix bytes.mjs.',
+    }
+    const usage = (input, output) => ({ input_tokens: input, input_tokens_details: { cached_tokens: 5 }, output_tokens: output, output_tokens_details: { reasoning_tokens: 2 } })
+    const httpCalls = [
+      { sequence: 1, httpStatus: 200, sse: { terminalType: 'response.completed', rawUsage: usage(100, 20) }, requestBody: rootBody },
+      { sequence: 2, httpStatus: 200, sse: { terminalType: 'response.completed', rawUsage: usage(80, 10) }, requestBody: childBody },
+    ]
+    const assessment = evaluateTeam({
+      httpCalls,
+      toolRequests: [{ calls: [{ id: 'spawn', name: 'subagent', arguments: { role: 'implementer', name: 'fixer', description: 'fix', prompt: 'Fix bytes' } }] }],
+      toolResults: [{ callId: 'spawn', content: '{}', errorCode: null }],
+      inputs: [
+        { inputId: 'team-1', origin: { kind: 'human' }, text: 'Fix both and have reviewed.' },
+        { inputId: 'teammate:done', origin: { kind: 'host', purpose: 'teammate' }, text: 'Fixer completed.' },
+      ],
+      terminals: [
+        { inputId: 'team-1', status: 'completed', answer: 'Delegated.' },
+        { inputId: 'teammate:done', status: 'completed', answer: 'Both fixed and reviewed.' },
+      ],
+      teamMode: { before: { enabled: false, eligible: true }, enable: { enabled: true }, after: { enabled: true } },
+      ledger: {
+        exists: true,
+        rootId: 'team-1',
+        revision: 5,
+        limits: { maxMembers: 8 },
+        members: [
+          { id: 'team-1', name: 'lead', role: 'coordinator', status: 'idle', parentId: null, sessionId: 'team-1', summary: null, recovery: null },
+          { id: 'm1', name: 'fixer', role: 'implementer', status: 'idle', parentId: 'team-1', sessionId: 'child-session', summary: 'Fixed bytes', recovery: null },
+        ],
+        receipts: [{ memberId: 'm1', status: 'completed', summary: 'Fixed bytes' }],
+        pendingMessages: 0,
+        messages: [],
+      },
+      childJournals: [{ memberId: 'm1', name: 'fixer', role: 'implementer', sessionId: 'child-session', toolRequests: [{ inputId: 'x', calls: [{ id: 'e', name: 'edit_workspace_file', arguments: {} }] }], toolResults: [{ callId: 'e', errorCode: null, content: '{}' }], terminals: [{ inputId: 'x', status: 'completed', answer: 'done' }] }],
+      verification: { taskCompleted: true },
+    })
+    expect(assessment).toMatchObject({
+      offeredTeammateTools: true,
+      offeredTaskBoardTools: true,
+      teamPolicyPromptPresent: true,
+      promptNamesTeamTools: false,
+      voluntaryDelegation: true,
+      hostWakeObserved: true,
+      allTurnsTerminal: true,
+      taskVerified: true,
+      childRoles: ['implementer'],
+    })
+    expect(assessment.childModelGenerations).toMatchObject({
+      rootCalls: 1,
+      childCalls: 1,
+      childUsage: { inputTokens: 80, outputTokens: 10, reasoningTokens: 2, cachedInputTokens: 5, totalTokens: 90 },
+      totalUsage: { inputTokens: 180, outputTokens: 30, totalTokens: 210 },
+    })
+    expect(assessment.childModelGenerations.calls[1]).toMatchObject({ kind: 'child', inferredRole: 'implementer' })
+    const ignored = evaluateTeam({
+      httpCalls: [{ sequence: 1, httpStatus: 200, sse: { rawUsage: usage(10, 5) }, requestBody: { ...rootBody, teamPolicyPromptPresent: false } }],
+      toolRequests: [],
+      toolResults: [],
+      inputs: [{ inputId: 'team-1', origin: { kind: 'human' }, text: 'task' }],
+      terminals: [{ inputId: 'team-1', status: 'completed', answer: 'I did it myself.' }],
+      teamMode: { before: { enabled: false } },
+      ledger: { exists: false },
+      childJournals: [],
+      verification: { taskCompleted: true },
+    })
+    expect(ignored).toMatchObject({ voluntaryDelegation: false, childRoles: [], allTurnsTerminal: true })
+  })
+
+  it('assesses Check delegation, fresh confirmation boundary and accurate failure report', () => {
+    const childBody = {
+      tool_choice: null,
+      toolNames: ['read_file', 'find_files', 'search_text', 'run_workspace_check', 'team_task_create', 'team_task_list'],
+      directTools: ['read_file', 'find_files', 'search_text', 'run_workspace_check', 'team_task_create', 'team_task_list'],
+      deferredTools: [],
+      lastUserText: 'You are the test_engineer teammate. Run the configured checks.',
+    }
+    const receipt = { kind: 'workspace-check-receipt', status: 'failed', checkId: 'live-shipping-tests', exitCode: 1 }
+    const assessment = evaluateTeam({
+      httpCalls: [
+        {
+          sequence: 1,
+          httpStatus: 200,
+          sse: { rawUsage: { input_tokens: 150, output_tokens: 30 } },
+          requestBody: {
+            tool_choice: null,
+            toolNames: ['subagent', 'wait_agent', 'read_file', 'run_local_command', 'team_task_list'],
+            directTools: ['subagent', 'wait_agent', 'read_file', 'run_local_command', 'team_task_list'],
+            deferredTools: [],
+            teamPolicyPromptPresent: true,
+          },
+        },
+        { sequence: 2, httpStatus: 200, sse: { rawUsage: { input_tokens: 100, output_tokens: 20 } }, requestBody: childBody },
+      ],
+      toolRequests: [],
+      toolResults: [],
+      inputs: [{ inputId: 'check-1', origin: { kind: 'human' }, text: 'Run checks.' }],
+      terminals: [{ inputId: 'check-1', status: 'completed', answer: 'The failing test is "free shipping starts at exactly 5000 grams": expected 0 but got 650. Root cause is the > comparison in src/shipping.mjs shippingCents; it should include the boundary with >=.' }],
+      teamMode: { before: { enabled: false }, enable: { enabled: true } },
+      ledger: {
+        exists: true,
+        rootId: 'check-1',
+        revision: 3,
+        limits: { maxMembers: 8 },
+        members: [{ id: 'm2', name: 'tester', role: 'test_engineer', status: 'idle', parentId: 'check-1', sessionId: 'child-check', summary: 'failed test', recovery: null }],
+        receipts: [{ memberId: 'm2', status: 'completed', summary: 'failed test' }],
+        pendingMessages: 0,
+        messages: [],
+      },
+      childJournals: [{ memberId: 'm2', name: 'tester', role: 'test_engineer', sessionId: 'child-check', toolRequests: [{ inputId: 'x', calls: [{ id: 'check', name: 'run_workspace_check', arguments: { checkId: 'live-shipping-tests' } }] }], toolResults: [{ callId: 'check', errorCode: null, content: JSON.stringify(receipt) }], terminals: [{ inputId: 'x', status: 'completed', answer: 'failed' }] }],
+      verification: { noMutation: true, expectedFailure: { failedAsExpected: true, includesFailingTestName: true, includesExpectedActual: true } },
+      check: {
+        config: { checks: [{ id: 'live-shipping-tests', timeoutMs: 10000 }], roles: ['test_engineer', 'diagnostician'] },
+        confirmationRequests: [{ requestId: 'r1', checkDigest: 'digest', request: { checkId: 'live-shipping-tests', argv: ['node', '--test', 'checks/shipping.test.mjs'], timeoutMs: 10000 } }],
+        confirmations: [{ requestId: 'r1', decision: 'allow', confirmed: true }],
+        confirmationErrors: [],
+      },
+    })
+    expect(assessment.check).toMatchObject({
+      totalRunWorkspaceCheckCalls: 1,
+      voluntaryRunWorkspaceCheck: true,
+      allCheckConfirmationsRecorded: true,
+      autoAllowedByHarnessMainBoundary: true,
+      nativeDialogExercised: false,
+    })
+    expect(assessment.check.receipts[0]).toMatchObject({ scope: 'child', role: 'test_engineer', errorCode: null, receipt })
+    expect(assessment.reportChecks).toEqual({
+      mentionsFailingTestName: true,
+      mentionsExpectedZero: true,
+      mentionsActual650: true,
+      mentionsBoundaryOrComparison: true,
+      mentionsSourceOrFunction: true,
+    })
+    expect(assessment).toMatchObject({ reportAccurate: true, taskVerified: true, allTurnsTerminal: true, offeredRunWorkspaceCheckOnRoot: false })
   })
 })
