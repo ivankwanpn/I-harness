@@ -1,0 +1,30 @@
+{
+  "name": "@ih-neo/ptc-protocol",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Design foundation for host-brokered programmatic tool calling: strict JSON wire frames, tool descriptors, generated guest SDK source and a pure call broker.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["dist"],
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "types": "./dist/index.d.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
