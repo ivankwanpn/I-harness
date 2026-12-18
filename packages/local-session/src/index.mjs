@@ -2578,6 +2578,17 @@ export async function localWorkspace(directory, options = {}) {
         observeLocalOwner,
       )
     },
+    /** Passive header/birth snapshot for host projections that must not acquire a session lease. */
+    async passiveSessionHeader(id) {
+      safeSessionId(id)
+      await assertWorkspace()
+      const snapshot = await diagnosticGeneration(id, undefined, undefined)
+      if (!snapshot) return undefined
+      return {
+        birth: snapshot.records()[0]?.digest,
+        header: snapshot.header(),
+      }
+    },
     location,
     candidates,
     usageStatistics,

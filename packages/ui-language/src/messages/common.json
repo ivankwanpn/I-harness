@@ -408,5 +408,18 @@
   "收到結果當時已轉入背景；這裡只保留當時的部分輸出，最新狀態不會在此更新": ["收到结果时已转入后台；这里只保留当时的部分输出，最新状态不会在此更新","It had moved to the background when this result was recorded; only the partial output captured then is shown, and the latest status isn’t updated here"],
   "收到結果當時已轉入背景；當時尚未收到輸出，最新狀態不會在此更新": ["收到结果时已转入后台；当时尚未收到输出，最新状态不会在此更新","It had moved to the background when this result was recorded; no output had been received then, and the latest status isn’t updated here"],
   "僅顯示摘要，非完整指令": ["仅显示摘要，非完整命令","Showing a summary, not the full command"],
-  "已省略部分內容，展開查看": ["已省略部分内容，展开查看","Some content was shortened; expand to view"]
+  "已省略部分內容，展開查看": ["已省略部分内容，展开查看","Some content was shortened; expand to view"],
+  "即時隊友": ["实时队友", "Live teammates"],
+  "預設關閉。讓主代理在對話中啟動、傳訊及等待子代理，共用這個工作區；與唯讀的「手動分工」批次不同。": ["默认关闭。让主代理在对话中启动、发消息和等待子代理，共用此工作区；与只读的“手动分工”批次不同。", "Off by default. Lets the main agent start, message, and wait for child agents in this chat using the shared workspace. Separate from the read-only manual assignments batch."],
+  "不可用": ["不可用", "Unavailable"],
+  "尚未建立": ["尚未建立", "Not created yet"],
+  "已開啟": ["已开启", "On"],
+  "預設關閉": ["默认关闭", "Off by default"],
+  "回合進行中，結束後才能切換。": ["回合进行中，结束后才能切换。", "Finish the current turn before changing this setting."],
+  "無法讀取即時隊友設定，請稍後再試。": ["无法读取实时队友设置，请稍后再试。", "Couldn’t read the Live teammates setting. Try again shortly."],
+  "送出第一則訊息後即可選擇即時隊友。": ["发送第一条消息后即可选择实时队友。", "Send a first message to make Live teammates available."],
+  "請先開啟工作區會話。": ["请先打开工作区会话。", "Open a workspace chat first."],
+  "只有你工作區中的一般會話可以使用即時隊友。": ["只有你工作区中的普通会话可以使用实时队友。", "Live teammates are available only in an ordinary workspace chat."],
+  "只有你能切換；主代理無法自行開啟。": ["只有你能切换；主代理无法自行开启。", "Only you can change this; the main agent can’t turn it on by itself."],
+  "無法切換即時隊友模式，請再試一次。": ["无法切换实时队友模式，请再试一次。", "Couldn’t change Live teammates. Try again."]
 }

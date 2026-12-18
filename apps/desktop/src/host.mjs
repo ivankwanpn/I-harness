@@ -522,6 +522,35 @@ async function hostForWorkspace(
       return undefined
     }
   }
+  async function teammatesModeStatus(rawId) {
+    let id
+    try {
+      id = sessionName(rawId)
+    } catch {
+      return { enabled: false, eligible: false, busy: false, reasonCode: 'invalid-session' }
+    }
+    let meta
+    try {
+      meta = await ws.passiveSessionHeader(id)
+    } catch {
+      return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
+    }
+    if (!meta) return { enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
+    if (!meta.birth || !goalV3Eligible(meta.header))
+      return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
+    const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
+    try {
+      const mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace).read()
+      return {
+        enabled: mode.enabled === true,
+        eligible: true,
+        busy,
+        ...(busy && { reasonCode: 'busy' }),
+      }
+    } catch {
+      return { enabled: false, eligible: false, busy, reasonCode: 'mode-invalid' }
+    }
+  }
   function teammateConfig(id) {
     return {
       teamId: 'desktop-team:' + id,
@@ -2330,6 +2359,7 @@ async function hostForWorkspace(
       void scheduler.wake()
       return saved
     }
+    if (kind === 'teammates/mode/read') return teammatesModeStatus(p?.sessionId)
     if (kind === 'create') {
       const mode = p.mode ?? (config.propose ? 'proposal' : 'read')
       if (!['workspace', 'read', 'proposal'].includes(mode))
@@ -3145,13 +3175,14 @@ async function hostForWorkspace(
       case 'video/return':
         return videos.accept(p)
       case 'teammates/mode': {
-        const reader = await ws.location(id).read(true)
-        if (!reader) reject('TEAMMATE_SESSION_REQUIRED', '請先建立一般工作區會話。')
-        const meta = await withResource(reader, (log) => ({
-          birth: log.records()[0].digest,
-          header: log.header(),
-        }))
-        if (!goalV3Eligible(meta.header))
+        let meta
+        try {
+          meta = await ws.passiveSessionHeader(id)
+        } catch {
+          reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友模式。')
+        }
+        if (!meta) reject('TEAMMATE_SESSION_REQUIRED', '請先建立一般工作區會話。')
+        if (!meta.birth || !goalV3Eligible(meta.header))
           reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友模式。')
         const mode = await serial(id, async () => {
           const actor = actors.get(id)
@@ -3167,6 +3198,7 @@ async function hostForWorkspace(
           if (actor) await release(id, actor)
           return saved
         })
+        post(id, { type: 'teammates/mode/changed', enabled: mode.enabled, birth: meta.birth })
         return { enabled: mode.enabled, birth: meta.birth }
       }
       case 'submit':

@@ -194,6 +194,8 @@ const tools = goalV3Tools({
 
 C5b 另接上 Desktop 的 opt-in Team mode：新增 [teammates-mode.mjs](src/teammates-mode.mjs)（`ih-neo/teammate-mode` 獨立 feature journal，預設關閉，只由人類 RPC `teammates/mode` 切換）、`TEAMMATES_POLICY_PROMPT` 與 `extraInstructions` 提示注入。Desktop host 只對已開啟 Team mode 的一般 workspace root actor 建立 per-root service：真實 rootSink 經 Desktop 內部 `submit` 把隊友訊息記為 `origin:{kind:'host',purpose:'teammate'}`（非 human）並回傳實際 inputId／turnId receipt；子角色 modelFactory 使用前景 route 的真實 `selectedClient` stream client；五個工具以非 deferred 的 primary request 工具掛入，policy prompt 只在啟用時加入，關閉後恢復原本工具與提示。`subagent`／`send_message`／`interrupt_agent` 設為 `confirmEachCall`，Desktop window-approvals 允許 full-access root team control、`list_agents`／`wait_agent` 為內建唯讀；scoped 不會默默執行控制工具。**尚無 renderer 開關/UI 或 CLI 接線**，root 進行中回合的 pure 狀態與 crash 時 pending root effect 復原仍有明確限制。完整 Desktop 契約、E2E 證據與 gap 見 [teammates-desktop.md](teammates-desktop.md)。
 
+C6a 新增唯讀狀態 RPC `teammates/mode/read`（回傳 `{enabled,eligible,busy?,reasonCode?}`，被動讀取不建立任何檔案或 lock，涵蓋舊版／preset／唯讀／不存在／忙碌會話的安全結果）及 Tools 選單內的 [TeamModeControl.jsx](../../apps/desktop/src/TeamModeControl.jsx) `role="switch"`（即時隊友／Live teammates，明確標示預設關閉並區分唯讀的手動分工批次；只在人類點擊時呼叫 `teammates/mode`，跟隨 response/事件/會話切換/reopen；忙碌或不可用時停用並顯示本地化原因）。三語翻譯已加入 ui-language，UI 與 host 測試及 Desktop build 驗證見 [teammates-desktop.md](teammates-desktop.md)。
+
 ## 註冊會話通知
 
 嵌入程式可在開啟執行時指定受信任的本機回呼與事件。以下沿用前面的 `ws`、`location`、`writer` 和 `model`，只訂閱這個工作區的新完成及失敗事件。

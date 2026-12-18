@@ -2281,6 +2281,9 @@ function Workbench({ location, tree, videoFor, images }) {
       )}
       {panel === 'tools' && view && menuAnchor.current && (
         <ToolMenu
+          bridge={bridge}
+          sessionId={id}
+          view={view}
           hasMcp={
             serviceStatus?.profiles.some((s) => s.kind === 'mcp') ||
             serviceStatus?.instances.some((s) => s.kind === 'mcp' && s.state !== 'closed')
