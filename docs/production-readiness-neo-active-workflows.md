@@ -97,7 +97,27 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 8. **Packaged QA coverage**：只 portable Windows x64；未簽 installer／update path／真正 packaged Goal dock、PTC execution。免責：不是全 repo 全平台 certification。
 9. **Live-provider A/B 成本／自發率**：未受控大樣本；只有 above synthetic scenario estimates，冇 invoice；OpenAI 未驗。
 
-## 6. Review／驗收指引
+## 6. GA follow-up：真 Team 可重複自然完成（2026-12-18 後續）
+
+上述 preview 判定保留為修復前基線。之後 GA goal 已針對 Team4 diagnosis 修正：
+
+- `2530098db`：Desktop board read/mutate approval mapping 分開；host-owned child `maxOutputTokens` 只在 operator 指定時一致傳到 root+children；failed summary/agent view 暴露 typed `MODEL_TRUNCATED`／`TOOL_CALL_LIMIT`、`lastReceipt`；reviewer/verifier bounded concise guidance、parent避免重複 reviewer／無限 retry、容量提示。Acknowledged mail 仍單次 delivery，唔 replay。
+- `1188a46d3`：live harness／docs 記 root+child output budget 真 provider requests。
+
+用真 DeepSeek Flash reasoning max，明確 calibrated bounds：output cap16,384、root+child tool cap40、wall240,000ms、Node24.22.3。三個連續 independent fresh samples，Team5–7 全部 exit0、error:null、自然完成、root pre/post idle一致、冇 timeout cancellation：
+
+| Sample | Latency | Roles spawned | MODEL_TRUNCATED child turns | Checks real pass | Root receipts | Total tokens | Peak ref USD |
+| --- | ---: | --- | ---: | ---: | --- | ---: | ---: |
+| Team5 | 154,742ms | implementer×2, test_engineer×1, reviewer×1 | 0 | 2／2 | 6 completed, idle | 641,791 | 0.076998648 |
+| Team6 | 206,370ms | implementer×2, test_engineer×1, reviewer×1 | 1（verifier 後 completed） | 4／4 | 8 completed, idle | 702,595 | 0.102294288 |
+| Team7 | 204,983ms | implementer×2, test_engineer×1, reviewer×1 | 1（reviewer 後 completed） | 2／2 | 6 completed, idle | 489,471 | 0.086737512 |
+
+- **同 bounds success rate 3/3**；全部 task verify PASS（只改兩個 owned sources、suite4/4、hidden checks pass）、DSML false、所有 reported requests max_output_tokens16384 reasoning max。
+- Team6/7 唔係 zero-failure：provider max-output incomplete truthful failed child turn；root 根據 typed failure／verified evidence完成重試後自然收尾，冇 root failed receipt、冇 timeout、冇 TOOL_CALL_LIMIT。
+- Team6 root 自發 todo2次；Team7 root todo0。Board 自發仍然0；root board denials已修，Team6 reviewer 成功用過 board read。
+- 成本只上述 reference scenario estimates，非 invoice。Calibrated bounds 同 Team1–4 不同，唔可以合併為同一成功率，亦只覆蓋同一個 two-module+review+checks fixture；未證明所有 Team 任務。
+
+## 7. Review／驗收指引
 
 1. Read commits `c9ca45f59` → `05db4be68`（真實模型、root lifecycle、packaging fixes、child cap）；以及本報告 commit。
 2. 睇 [live-deepseek.md](live-deepseek.md) 的 opt-in 安全要求、實際結果／負面採用。Live harness 只在 env `DEEPSEEK_RESPONSES_API_KEY` 存在時 call API；不要承諾 deterministic rate。
