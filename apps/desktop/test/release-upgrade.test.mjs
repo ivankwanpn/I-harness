@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const candidateVersion = '0.2.1-neo-rc.3'
+const candidateVersion = '0.2.1-neo-rc.4'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -48,7 +48,7 @@ function syntheticCandidate() {
   }
 }
 
-it('keeps the rc.3 desktop version and generic prerelease parsing', async () => {
+it('keeps the rc.4 desktop version and generic prerelease parsing', async () => {
   const desktop = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   expect(desktop.version).toBe(candidateVersion)
   expect(parseReleaseVersion(desktop.version)).toEqual({
@@ -433,7 +433,7 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
   }
 })
 
-it('keeps current rc.3 docs on the unrestricted overlay policy and removes baseline references', async () => {
+it('keeps current rc.4 docs on the unrestricted overlay policy and removes baseline references', async () => {
   const files = [
     ['../installer/README.md', 'installer README'],
     ['../../../docs/build.md', 'build docs'],
@@ -448,16 +448,59 @@ it('keeps current rc.3 docs on the unrestricted overlay policy and removes basel
   const readme = await readFile(new URL('../installer/README.md', import.meta.url), 'utf8')
   expect(readme).toContain('overlay')
   expect(readme).toContain('obsolete')
-  const notes = await readFile(new URL('../../../docs/releases/v0.2.1-neo-rc.3.md', import.meta.url), 'utf8')
+  // Current docs point at rc.4 only; rc.3 remains a historical release page.
+  const build = await readFile(new URL('../../../docs/build.md', import.meta.url), 'utf8')
+  const portable = await readFile(new URL('../../../docs/portable.md', import.meta.url), 'utf8')
+  expect(build).toContain('docs/releases/v0.2.1-neo-rc.4.md')
+  expect(build).not.toContain('docs/releases/v0.2.1-neo-rc.3.md')
+  expect(portable).toContain('releases/v0.2.1-neo-rc.4.md')
+  expect(portable).not.toContain('releases/v0.2.1-neo-rc.3.md')
+  expect(readme).toContain('../../../docs/releases/v0.2.1-neo-rc.4.md')
+  expect(readme).not.toContain('../../../docs/releases/v0.2.1-neo-rc.3.md')
+
+  const notes = await readFile(new URL('../../../docs/releases/v0.2.1-neo-rc.4.md', import.meta.url), 'utf8')
   expect(notes).toContain(candidateVersion)
   expect(notes).toContain('unrestricted')
   expect(notes).toContain('obsolete')
   expect(notes).toContain('upgradeBaselines') // records that the pinned mechanism was removed
   expect(notes).not.toContain('baselines/')
+  expect(notes).toContain('# I-Harness v0.2.1-neo-rc.4（Windows x64 預先發佈版）')
+  expect(notes).toContain('## English')
+  for (const [label, value] of [
+    ['SETUP_SHA256', '\\{\\{SETUP_SHA256\\}\\}'],
+    ['PORTABLE_ZIP_SHA256', '\\{\\{PORTABLE_ZIP_SHA256\\}\\}'],
+    ['RELEASE_MANIFEST_SHA256', '\\{\\{RELEASE_MANIFEST_SHA256\\}\\}'],
+    ['SHA256SUMS_SHA256', '\\{\\{SHA256SUMS_SHA256\\}\\}'],
+  ]) {
+    // Placeholders appear once in the Traditional Chinese and once in the English table.
+    expect(count(notes, new RegExp(value, 'g')), label).toBe(2)
+  }
   expect(notes).toMatch(
-    /\| `I-Harness-Setup-0\.2\.1-neo-rc\.3\.exe` \| `(?:\{\{SETUP_SHA256\}\}|[0-9a-f]{64})` \|/,
+    /\| `I-Harness-Setup-0\.2\.1-neo-rc\.4\.exe` \| `(?:\{\{SETUP_SHA256\}\}|[0-9a-f]{64})` \|/,
   )
   expect(notes).toMatch(
-    /\| `I-Harness-0\.2\.1-neo-rc\.3-windows-x64-portable\.zip` \| `(?:\{\{PORTABLE_ZIP_SHA256\}\}|[0-9a-f]{64})` \|/,
+    /\| `I-Harness-0\.2\.1-neo-rc\.4-windows-x64-portable\.zip` \| `(?:\{\{PORTABLE_ZIP_SHA256\}\}|[0-9a-f]{64})` \|/,
   )
+  // Release notes must keep the scoped/bounded claims and limitations explicit.
+  for (const marker of [
+    'scoped GA',
+    'run_confined_snapshot_check',
+    'IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE',
+    'fake SSE',
+    'nativeProgrammatic',
+    'STATE_RETENTION_PLAN_INELIGIBLE',
+    'TeamBoardControl',
+    'no current renderer UI',
+  ])
+    expect(notes, marker).toContain(marker)
+
+  // Historical rc.3 notes, asset names and checksums stay byte-for-byte unchanged.
+  const oldNotes = await readFile(new URL('../../../docs/releases/v0.2.1-neo-rc.3.md', import.meta.url))
+  expect(createHash('sha256').update(oldNotes).digest('hex')).toBe(
+    '3179a5b3f1b52def592bf26de2277ee6dc9fadbea830d00ac25fab3898cd29e3',
+  )
+  const oldText = oldNotes.toString('utf8')
+  expect(oldText).toContain('# I-Harness v0.2.1-neo-rc.3（Windows x64 預先發佈版）')
+  expect(oldText).toContain('| `I-Harness-Setup-0.2.1-neo-rc.3.exe` | `f05ddbe2847a9119deade934103253fffb784cb26244041bb801c8f6719f98ad` |')
+  expect(oldText).toContain('| `I-Harness-0.2.1-neo-rc.3-windows-x64-portable.zip` | `97255132a15c76398f3ec3fa201bf301e2ede6355611dd06bf1d4f52d15a2ab2` |')
 })
