@@ -28,6 +28,7 @@ Neo 在同一個倉庫開發各套件。每個 `packages/*` 目錄都有自己�
 | [compaction](../packages/compaction/README.md) | 依模型容量決定壓縮門檻與近期保留量，在工具配對平衡的訊息邊界切分，裁減大型工具結果並核對可重用或增量的摘要紀錄 |
 | [ih-text-model](../packages/ih-text-model/README.md) | 在 IH 協定 client 與 Neo 模型輸入之間轉換 |
 | [workspace-tools](../packages/workspace-tools/README.md) | 工作區檔案讀取與搜尋 |
+| [workspace-checks](../packages/workspace-checks/README.md) | E1 實驗性、明確不隔離的普通工作區固定檢查執行器：操作者撰寫目錄、逐次人工核准、有界輸出與程序樹終止收據；零 runtime 依賴，預設停用，尚未接入 Desktop production |
 | [proposal-verifier](../packages/proposal-verifier/README.md) | 在 Linux 或 WSL2 隔離提交內的測試、Node 指令與 sh 命令，核對環境、程序和輸出收據 |
 | [test-catalog](../packages/test-catalog/README.md) | 從提交中的套件清單辨識可執行的測試指令與依賴輸入 |
 | [test-artifacts](../packages/test-artifacts/README.md) | 將原始 Git 內容與已準備的依賴分別封存，保存版本和雜湊 |

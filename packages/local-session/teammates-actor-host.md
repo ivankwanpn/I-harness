@@ -117,6 +117,16 @@ Core's `session.cancel` is the real cancellation path; no fake timer or no-op in
 
 Combined local-session teammates tests: `teammates-ledger.test.mjs` (8), `teammates-supervisor.test.mjs` (4), `teammates-supervisor-crash.test.mjs` (10), `teammates-actor-host.test.mjs` (2) = **24 tests passing** on Node 24. Root and local-session type checks and `check:boundaries` were rerun after the actor-host module.
 
+## E1 optional ordinary-workspace check pilot
+
+`createTeammateActorHost` accepts an optional `workspaceChecks: { runner, catalog?, roles?, approve? }` object, where `runner` is created by the separate zero-dependency `@ih-neo/workspace-checks` package for the same canonical ordinary workspace and `catalog` (when supplied) must exactly equal `runner.catalog()`. Without that option, or with an empty catalog/role list, capability derivation and model tool frames are unchanged: `run_workspace_check` and `testExecute` do not appear.
+
+When enabled, only a child whose effective capabilities include `testExecute` (root-authorized ∩ role allowlist ∩ available; `testExecute` is treated as enforceable only while this pilot is active) and whose role is listed in `workspaceChecks.roles` receives the `run_workspace_check` tool. Its schema accepts only `{ checkId }` from the operator catalog; no command, args, env, cwd, timeout or shell field exists. The tool is `effect: 'execute'`, `confirmEachCall: true`, goes through core's normal `requestApproval`, and enriches `approveTool` info with `workspaceCheck` (id/title/argv/cwd/warning). The default child approval denies workspace checks; only an explicit host approval (`approveTool`, or `workspaceChecks.approve` when no `approveTool` is supplied) returning fresh consent allows the tool layer. The runner also invokes its own `approve` callback for every actual invocation.
+
+This pilot is **explicitly unconfined** and can read/write files, use the network, spawn processes and change the OS outside the workspace. It is not safe containment, not the Git-proposal isolated tester, and Desktop/CLI production hosts do not wire it (Desktop remains read/search/edit by default). Approval-screen text must show the exact command/cwd and the unconfined warning; never remember approval. See [workspace-checks README](../workspace-checks/README.md) for API, receipts, tests and platform limitations (Windows uses best-effort `taskkill /T /F`, POSIX uses process groups).
+
+Regression tests: [teammates-workspace-checks.test.mjs](test/teammates-workspace-checks.test.mjs) exercises real child sessions, fake model frames, actual fixture execution, invented arguments rejected before approval/spawn, default-deny and missing-capability/role cases. Existing [teammates-actor-host.test.mjs](test/teammates-actor-host.test.mjs) verifies unchanged frames without the option.
+
 ## Remaining production wiring and exact limits
 
 - **No root/main actor or Desktop/CLI wiring:** `createTeammateActorHost` handles child actors only. Root-target effects from the supervisor (completion notifications delivered to root, root wake/start) must be routed by the host to the real root session; the tests use a deterministic `rootSink` that records root deliveries/turn-starts and returns host receipts. No `localWorkspace`/`host.mjs` production call site exists yet.

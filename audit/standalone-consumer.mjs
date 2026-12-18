@@ -3540,6 +3540,36 @@ switch (name) {
     )
     break
   }
+  case 'workspace-checks': {
+    const fixture = path.join(workspace, 'check.mjs')
+    const marker = path.join(process.cwd(), 'check-marker.txt')
+    await fs.writeFile(fixture, "import { writeFileSync } from 'node:fs'\nwriteFileSync(process.argv[2], 'ok')\nconsole.log('passed')\n")
+    const approvals = []
+    const runner = api.createWorkspaceCheckRunner({
+      workspace,
+      checks: [
+        { id: 'fixture', title: 'Fixture check', description: 'literal fixture', argv: ['node', fixture, marker], timeoutMs: 5000 },
+      ],
+      approve: async (request) => {
+        approvals.push(request)
+        return request.checkId === 'fixture' && request.unconfined === true && request.warning === api.WORKSPACE_CHECK_UNCONFINED_WARNING
+      },
+    })
+    assert.equal(api.WORKSPACE_CHECK_TOOL_NAME, 'run_workspace_check')
+    assert.equal(api.validateCheckCatalog(runner.catalog())[0].id, 'fixture')
+    const receipt = await runner.run('fixture')
+    assert.equal(receipt.status, 'passed')
+    assert.equal(receipt.exitCode, 0)
+    assert.equal(receipt.closeObserved, true)
+    assert.equal(receipt.truncated, false)
+    assert.equal(await fs.readFile(marker, 'utf8'), 'ok')
+    assert.equal(approvals.length, 1)
+    const missing = await runner.run('absent')
+    assert.equal(missing.status, 'unavailable')
+    assert.equal(approvals.length, 1)
+    checks = { status: receipt.status, denied: missing.status, approvals: approvals.length }
+    break
+  }
   case 'workspace-memory': {
     const notes = new Map(),
       store = {

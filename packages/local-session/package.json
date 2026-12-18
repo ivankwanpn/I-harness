@@ -92,6 +92,7 @@
     "@ih-neo/workflow": "workspace:*",
     "@ih-neo/workspace-memory": "workspace:*",
     "@ih-neo/workspace-runtime": "workspace:*",
+    "@ih-neo/workspace-checks": "workspace:*",
     "@ih-neo/workspace-tools": "workspace:*",
     "vscode-languageserver-protocol": "3.18.7"
   },

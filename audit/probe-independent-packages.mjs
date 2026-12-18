@@ -591,6 +591,23 @@ export const publicTypeExamples = new Map([
   `,
   ],
   [
+    'workspace-checks',
+    `
+    const checks: readonly api.WorkspaceCheck[] = [
+      { id: 'demo', title: 'Demo check', argv: ['node', 'demo.mjs'] as const, timeoutMs: 1000 },
+    ]
+    const catalog: api.CheckCatalog = api.validateCheckCatalog(checks)
+    const runner: api.WorkspaceCheckRunner = api.createWorkspaceCheckRunner({
+      workspace: '/workspace',
+      checks: catalog,
+      approve: async (request: api.WorkspaceCheckApprovalRequest) => request.unconfined && request.warning.length > 0,
+    })
+    const receipt: Promise<api.WorkspaceCheckReceipt> = runner.run('demo')
+    const request: api.WorkspaceCheckApprovalRequest | null = runner.approvalRequestFor('demo')
+    void [receipt, request, api.WORKSPACE_CHECK_TOOL_NAME satisfies string]
+    `,
+  ],
+  [
     'workspace-runtime',
     `
     const target: api.LinuxTarget = { platform:'linux', arch:'x64', libc:'glibc' }

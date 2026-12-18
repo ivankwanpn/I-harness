@@ -1,7 +1,13 @@
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { deriveCapabilities } from '@ih-neo/teammates'
+import {
+  WORKSPACE_CHECK_TOOL_NAME,
+  WORKSPACE_CHECK_UNCONFINED_WARNING,
+  validateCheckCatalog,
+} from '@ih-neo/workspace-checks'
 import { featureJournal } from './feature-journal.mjs'
 import { localFailure } from './resource.mjs'
 import { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.mjs'
@@ -24,6 +30,115 @@ const errorText = (error, fallback) =>
       ? error.message
       : fallback
 
+const workspaceCheckApproved = (decision) => decision === true || decision === 'allow'
+
+function checkIdFromModelArgs(args) {
+  if (!isRecord(args)) return null
+  const keys = Object.keys(args)
+  if (keys.length !== 1 || keys[0] !== 'checkId' || typeof args.checkId !== 'string' || !args.checkId) return null
+  return args.checkId
+}
+
+function checkIdFromCall(call) {
+  try {
+    return checkIdFromModelArgs(JSON.parse(call.argumentsJson))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Normalize the explicitly supplied ordinary-workspace check pilot configuration. Absence or an
+ * empty catalog/role list disables everything, leaving capability derivation and tool frames
+ * byte-for-byte equivalent to a host without this feature.
+ */
+function normalizeWorkspaceChecks(value, workspace) {
+  if (value === undefined || value === null) return undefined
+  if (!isRecord(value)) throw new TypeError('teammate actor host workspaceChecks must be an object.')
+  const allowed = new Set(['runner', 'catalog', 'roles', 'approve'])
+  for (const key of Object.keys(value))
+    if (!allowed.has(key)) throw new TypeError(`workspaceChecks contains unsupported field "${key}".`)
+  const { runner, catalog: suppliedCatalog, roles: rawRoles, approve } = value
+  if (
+    !isRecord(runner) ||
+    typeof runner.catalog !== 'function' ||
+    typeof runner.run !== 'function' ||
+    typeof runner.approvalRequestFor !== 'function' ||
+    !isNonEmpty(runner.workspace)
+  )
+    throw new TypeError('workspaceChecks.runner must be a runner created by @ih-neo/workspace-checks.')
+  let canonicalWorkspace
+  try {
+    canonicalWorkspace = realpathSync.native(workspace.workspace)
+  } catch {
+    throw new TypeError('teammate actor host workspace must resolve to a real directory for workspaceChecks.')
+  }
+  if (runner.workspace !== canonicalWorkspace)
+    throw new TypeError('workspaceChecks.runner must be pinned to the same ordinary workspace as the actor host.')
+  const catalog = validateCheckCatalog(runner.catalog())
+  if (suppliedCatalog !== undefined) {
+    const declared = validateCheckCatalog(suppliedCatalog)
+    if (!isDeepStrictEqual(declared, catalog))
+      throw new TypeError('workspaceChecks.catalog must exactly equal the runner catalog.')
+  }
+  const roles = rawRoles ?? []
+  if (!Array.isArray(roles) || roles.some((role) => !isNonEmpty(role) || !role.isWellFormed()))
+    throw new TypeError('workspaceChecks.roles must be an array of role names.')
+  if (approve !== undefined && typeof approve !== 'function')
+    throw new TypeError('workspaceChecks.approve must be a function when supplied.')
+  const uniqueRoles = Object.freeze([...new Set(roles)])
+  const enabled = catalog.length > 0 && uniqueRoles.length > 0
+  return Object.freeze({ runner, catalog, roles: uniqueRoles, approve, enabled })
+}
+
+/** Model-facing adapter. It accepts exactly one catalog id and can never choose argv, cwd, env or timeout. */
+function createWorkspaceCheckTool(runner, checks, sessionId) {
+  const ids = checks.map((check) => check.id)
+  const listed = checks
+    .map((check) => `${check.id}: ${check.title}${check.description ? ` — ${check.description}` : ''}`)
+    .join(' | ')
+  return {
+    effect: 'execute',
+    requiresLiveAdmission: true,
+    confirmEachCall: true,
+    definition: {
+      name: WORKSPACE_CHECK_TOOL_NAME,
+      description:
+        'Run ONE pre-authorized operator-authored ordinary-workspace check by checkId. Every invocation requires fresh human approval and returns a structured process receipt. ' +
+        `${WORKSPACE_CHECK_UNCONFINED_WARNING} Available checks: ${listed}`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          checkId: {
+            type: 'string',
+            enum: ids,
+            description: 'Exact catalog id of the only check to run. No command, arguments, cwd, env or timeout may be supplied.',
+          },
+        },
+        required: ['checkId'],
+        additionalProperties: false,
+      },
+    },
+    async execute(args, ctx) {
+      if (!isRecord(ctx) || ctx.sessionId !== sessionId)
+        return { errorCode: 'WORKSPACE_CHECK_SESSION_MISMATCH', content: 'This workspace check tool can only be used by its bound child session.' }
+      if (ctx.signal?.aborted) return { errorCode: 'WORKSPACE_CHECK_ABORTED', content: 'The workspace check call was cancelled.' }
+      const checkId = checkIdFromModelArgs(args)
+      if (checkId === null || !ids.includes(checkId))
+        return {
+          errorCode: 'INVALID_WORKSPACE_CHECK_ARGUMENT',
+          content: 'run_workspace_check accepts exactly {"checkId":"<listed catalog id>"} and no command, arguments, env, cwd, timeout, shell or model fields.',
+        }
+      try {
+        const receipt = await runner.run(checkId, { signal: ctx.signal })
+        return { content: JSON.stringify(receipt) }
+      } catch (error) {
+        return { errorCode: 'WORKSPACE_CHECK_RUN_FAILED', content: errorText(error, 'Workspace check runner failed.') }
+      }
+    },
+  }
+}
+
 const TERMINAL_FACT = Object.freeze({
   completed: 'turn-completed',
   failed: 'turn-failed',
@@ -42,7 +157,17 @@ const TERMINAL_FACT = Object.freeze({
  */
 export function createTeammateActorHost(options) {
   if (!isRecord(options)) throw new TypeError('createTeammateActorHost requires an options object.')
-  const { workspace, root, config, modelFactory, reportFact, actorRoot, approveTool, taskBoard } = options
+  const {
+    workspace,
+    root,
+    config,
+    modelFactory,
+    reportFact,
+    actorRoot,
+    approveTool,
+    taskBoard,
+    workspaceChecks,
+  } = options
   if (
     !isRecord(workspace) ||
     typeof workspace.location !== 'function' ||
@@ -63,6 +188,7 @@ export function createTeammateActorHost(options) {
     (!isRecord(taskBoard) || typeof taskBoard.actorForMember !== 'function' || !taskBoard.rootActor)
   )
     throw new TypeError('teammate actor host taskBoard must be a shared task-board service.')
+  const checkPilot = normalizeWorkspaceChecks(workspaceChecks, workspace)
   const bindingsRoot = actorRoot ?? path.join(workspace.root, '.teammate-actors')
   if (!isNonEmpty(bindingsRoot)) throw new TypeError('teammate actor host requires a bindings root.')
   if (!Array.isArray(config.rootAuthorizedCapabilities) || !Array.isArray(config.availableCapabilities)) {
@@ -73,8 +199,27 @@ export function createTeammateActorHost(options) {
   let closed = false
   let closing
 
-  function defaultApprove(call, context, effect, info) {
+  async function defaultApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
+    if (call.name === WORKSPACE_CHECK_TOOL_NAME) {
+      // No implicit allow, no remembered grant and no full-access shortcut. Only the host's
+      // explicitly injected fresh approval callback can confirm this unconfined execution.
+      if (
+        effect !== 'execute' ||
+        !checkPilot?.enabled ||
+        !checkPilot.approve ||
+        !info?.capabilities?.includes('testExecute') ||
+        !checkPilot.roles.includes(info?.role) ||
+        !info?.workspaceCheck
+      )
+        return 'deny'
+      try {
+        const decision = await checkPilot.approve(info.workspaceCheck, { signal: context.signal })
+        return workspaceCheckApproved(decision) ? 'allow' : 'deny'
+      } catch {
+        return 'deny'
+      }
+    }
     if (
       effect === 'read' &&
       ((READ_TOOLS.has(call.name) && info.capabilities.includes('read')) ||
@@ -203,8 +348,13 @@ export function createTeammateActorHost(options) {
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'launchMember 只接受 launch-member 效果。')
     const existing = actors.get(effect.memberId)
     if (existing) return { sessionId: existing.sessionId }
+    // testExecute is advertised only when this host has an explicit, nonempty check pilot and
+    // only as a capability this actor host can actually enforce through the catalog tool.
+    const enforceableCapabilities = checkPilot?.enabled
+      ? [...TEAMMATE_ACTOR_CAPABILITIES, 'testExecute']
+      : TEAMMATE_ACTOR_CAPABILITIES
     const available = Array.isArray(config.availableCapabilities)
-      ? config.availableCapabilities.filter((capability) => TEAMMATE_ACTOR_CAPABILITIES.includes(capability))
+      ? config.availableCapabilities.filter((capability) => enforceableCapabilities.includes(capability))
       : []
     const capabilities = deriveCapabilities({
       role: effect.role,
@@ -263,11 +413,16 @@ export function createTeammateActorHost(options) {
       })
       if (!model || (typeof model.generate !== 'function' && typeof model.stream !== 'function'))
         throw new TypeError('modelFactory must return a TextModel with generate() or a stream client.')
+      const workspaceCheckAllowed =
+        checkPilot?.enabled === true &&
+        capabilities.includes('testExecute') &&
+        checkPilot.roles.includes(effect.role)
       const allowedToolNames = new Set([
         ...(capabilities.includes('read') ? READ_TOOLS : []),
         ...(capabilities.includes('search') ? SEARCH_TOOLS : []),
         ...(capabilities.includes('edit') ? WRITE_TOOLS : []),
         ...TEAM_BOARD_TOOL_NAMES,
+        ...(workspaceCheckAllowed ? [WORKSPACE_CHECK_TOOL_NAME] : []),
       ])
       const workspaceTools = workspace.workspaceChatTools()
       const roleTools = workspaceTools.filter((tool) => allowedToolNames.has(tool.definition.name))
@@ -278,14 +433,33 @@ export function createTeammateActorHost(options) {
               actor: taskBoard.actorForMember({ id: effect.memberId, name: effect.name }),
               sessionId: childSessionId,
             })
+      const workspaceCheckTools = workspaceCheckAllowed
+        ? [createWorkspaceCheckTool(checkPilot.runner, checkPilot.catalog, childSessionId)]
+        : []
       const info = { memberId: effect.memberId, role: effect.role, capabilities, canEdit }
       const approve = approveTool ?? defaultApprove
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
         toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
-        operatorTools: () => [...roleTools, ...boardTools],
-        requestApproval: (call, context, toolEffect, ...rest) =>
-          approve(call, context, toolEffect, info, ...rest),
+        operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools],
+        requestApproval: (call, context, toolEffect, ...rest) => {
+          // Keep the exact existing callback shape for every other tool. For the check pilot,
+          // enrich fresh approval info with the operator-authored command so a host callback can
+          // knowingly confirm every invocation. Malformed or unauthorized calls are denied
+          // before any approval UI is asked.
+          if (call.name === WORKSPACE_CHECK_TOOL_NAME) {
+            const checkId = checkIdFromCall(call)
+            const request =
+              toolEffect === 'execute' &&
+              workspaceCheckAllowed &&
+              checkId !== null
+                ? checkPilot.runner.approvalRequestFor(checkId)
+                : null
+            if (!request) return Promise.resolve('deny')
+            return approve(call, context, toolEffect, { ...info, workspaceCheck: request }, ...rest)
+          }
+          return approve(call, context, toolEffect, info, ...rest)
+        },
       })
     } catch (cause) {
       if (run) await run.close().catch(() => {})
