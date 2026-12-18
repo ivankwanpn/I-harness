@@ -144,6 +144,30 @@ const state = await goals.state() // { sessionId, goal, seq, budget, rounds }
 
 目前 `goals-v3` 目錄尚未加入原生會話搬移（relocation）的允許清單，也沒有任何 production caller 建立此日誌；主機接入 runtime 前不需搬移。相關領域語意見 [`@ih-neo/session-goal`](../session-goal/README.md#goal-lifecycle-v3-additive)。原始碼：[session-goal-v3.mjs](src/session-goal-v3.mjs)。
 
+## 模型面向目標 v3 工具（隔離模組，尚未接入 production）
+
+公開入口另匯出 `goalV3Tools`（原始碼：[goal-v3-tools.mjs](src/goal-v3-tools.mjs)）。這是 DSH 0.3.0-rc.3 的 `get_goal`／`create_goal`／`update_goal` 模型工具在 Neo 的隔離實作，直接操作上面的 `sessionGoalV3` 持久化 store。**尚未**掛入 `sessionToolCatalog`、`goal-runner`／`goal-run-store`、Desktop 主機或任何 production 會話；匯入本身不註冊工具、不建立協調器，也不改變現有工具目錄或 session 行為。完整契約、錯誤碼與限制見 [docs/goal-v3-tools.md](../../docs/goal-v3-tools.md)。
+
+```js
+import { goalV3Tools, sessionGoalV3 } from '@ih-neo/local-session'
+
+const tools = goalV3Tools({
+  sessionId,
+  store: sessionGoalV3(storage, goalV3Root, sessionId, birth, assertWorkspace),
+  originFor: (inputId) => session.input(inputId)?.origin, // 執行當下的 live 已提交 TurnOrigin
+  activation, // 可省略：{ activation(): 'armed'|'disarmed', canArm(): boolean, arm(request): Promise<boolean> }
+  blockedAfterConsecutiveRounds: 3, // 預設 3；正安全整數
+})
+```
+
+- 回傳三個 ordinary、非 deferred 工具：`get_goal`（唯讀、無參數）、`create_goal(objective, max_goal_rounds?)`、`update_goal(goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason?)`；描述、JSON Schema 與成功結果依 DSH 0.3.0-rc.3 目錄形狀。成功結果 content 是緊湊 JSON `{goal:null}` 或 `{goal:{id,revision,objective,phase,roundsStarted,maxGoalRounds,blockedReason?},activation}`；`phase` 對應 v3 `status`，不向模型暴露 `budgetTokens`／`usedTokens` 等 token 預算欄位。
+- 授權在執行時由注入的 `originFor(ctx.inputId)` 取得：缺失、未知、`host` 一律不能更動目標；只有 `human` 可 `create`／`edit`／`pause`／`resume`。`complete`／`blocked` 接受 `human`，或與當下 v3 目標完全相符（`goalId`、`revision`、`round === openRound === roundsStarted` 且 `active`）的 `goal` 回合。`get_goal` 不查來源、不產生副作用。輸入文字或工具參數都不能建立授權。
+- 直接人類授權的 `create`／`edit`／`pause`／`resume` 記錄領域 actor `'user'`；`complete`／`blocked` 一律記錄 `'model'`（即使授權來自直接人類，因為實際終止報告由模型工具發出）；不把 goal／host 標成 user。工具不接受 `actor`、`commandId`、`evidence`、`budgetTokens` 等未宣告欄位。
+- `update_goal` 相容 DSH 的忽略欄位：`objective`／`max_goal_rounds` 只在 `edit` 生效，`blocked_reason` 只在 `blocked` 必填且非空白；其餘 action 會忽略它們，但所有已宣告欄位仍先核對型別。`edit` 的 `objective: ''` 與 `max_goal_rounds: 0` 視為未提供，至少要有一個有效替換；`max_goal_rounds` 省略時沿用領域預設 256。`blocked` 以 `model-reported` 與去除首尾空白的原因寫入；`complete` 不帶模型證據欄位，領域會保存空的 evidence 陣列。
+- 模型 `resume` 拒絕耐久 `paused` 狀態（`GOAL_TOOL_RESUME_PAUSED`；由使用者 UI／CLI 恢復）；直接人類可恢復 `active`（重新 arm）或被 `blocked` 的目標，但領域仍拒絕已達輪數上限或 token 預算耗盡者（`GOAL_TOOL_ROUND_LIMIT`／`GOAL_TOOL_BUDGET_EXHAUSTED`）。自主 `goal` 回合不可 `edit`／`pause`／`resume`／`create`；`blocked` 需已核對的 `roundsStarted >= blockedAfterConsecutiveRounds`（預設 3），否則 `GOAL_TOOL_BLOCK_THRESHOLD`。v3 沒有逐輪阻礙歷史，只能機械式核對已准入輪數；「同一條件持續」仍由模型判斷（DSH 相同限制）。
+- 命令 ID 只由不可變工具呼叫座標與 action 經 SHA-256 決定：`goal-tool-<action>-<hex>`（包含 `sessionId`、`inputId`、`start`、`request`、`callId`、action；`create` 的目標 ID 即命令 ID）。重試相同座標與相同參數會由 store 重放（duplicate、不追加、不覆寫後來狀態），同座標改參數則 `GOAL_TOOL_COMMAND_CONFLICT`；`expected` 在序列化 command builder 內由當下 store 狀態取得，過期 ref 回傳含目前 id／revision 的 `GOAL_TOOL_STALE_REVISION`，不追加。
+- 最小 activation port：`{ activation(): 'armed'|'disarmed', canArm(): boolean, arm(request): Promise<boolean> }`，`request` 為 `{sessionId, goalId, revision, action, commandId, origin, inputId, start, request, callId}`。`activation` 結果是即時觀察：沒有 port、port 失敗或目標非 `active` 時一律 `disarmed`。`create`／`resume` 在 port 不存在或 `canArm()` 非真時，於任何寫入前回 `GOAL_ACTIVATION_UNAVAILABLE`；耐久寫入成功後才呼叫 `arm(request)`，回傳 `true` 才回報 `armed`。`arm` 回傳非真或拋錯時保留已提交狀態，但如實回報 `activation: 'disarmed'` 並附 `GOAL_TOOL_ACTIVATION_FAILED`；以相同座標重試可再次 arm 而不重複追加。`edit`／`pause`／`complete`／`blocked` 不呼叫 port 的 arm／disarm，coordinator 自行觀察耐久生命週期。所有拒絕皆為 `{errorCode, content}`，不改狀態。
+
 ## 註冊會話通知
 
 嵌入程式可在開啟執行時指定受信任的本機回呼與事件。以下沿用前面的 `ws`、`location`、`writer` 和 `model`，只訂閱這個工作區的新完成及失敗事件。

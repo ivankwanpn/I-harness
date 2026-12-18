@@ -1,0 +1,892 @@
+import { createHash } from 'node:crypto'
+import { DEFAULT_MAX_GOAL_ROUNDS } from '@ih-neo/session-goal'
+
+/**
+ * Isolated, model-facing get_goal/create_goal/update_goal tools over the
+ * durable session-goal v3 store. This module does not mount itself into any
+ * session catalog or runner. A host supplies the exact session, durable store,
+ * execution-time turn origin lookup, and optional process-local activation port.
+ */
+
+export const GOAL_V3_TOOL_NAMES = Object.freeze(['get_goal', 'create_goal', 'update_goal'])
+export const GOAL_TOOL_DEFAULT_BLOCKED_AFTER_ROUNDS = 3
+export const GOAL_TOOL_COMMAND_DOMAIN = 'ih-neo/goal-v3-tool/v1'
+
+export const GET_GOAL_DESCRIPTION =
+  'Read the current session goal, including the id and revision that update_goal requires.'
+export const CREATE_GOAL_DESCRIPTION =
+  'Create a persisted goal that keeps this session working across automatic continuation rounds. ' +
+  'Use it when the direct human request is a long-running objective, even if the user did not say "goal"; ' +
+  'not for single-turn work.'
+export const UPDATE_GOAL_DESCRIPTION = 'Update the current goal.'
+
+export const GOAL_V3_TOOL_ERROR_CODES = Object.freeze({
+  authorityRequired: 'GOAL_TOOL_AUTHORITY_REQUIRED',
+  blockThreshold: 'GOAL_TOOL_BLOCK_THRESHOLD',
+  resumePaused: 'GOAL_TOOL_RESUME_PAUSED',
+  invalidGet: 'GOAL_TOOL_INVALID_GET',
+  invalidCreate: 'GOAL_TOOL_INVALID_CREATE',
+  invalidUpdate: 'GOAL_TOOL_INVALID_UPDATE',
+  driverRequired: 'GOAL_TOOL_DRIVER_REQUIRED',
+  sessionMismatch: 'GOAL_TOOL_SESSION_MISMATCH',
+  staleRevision: 'GOAL_TOOL_STALE_REVISION',
+  notFound: 'GOAL_TOOL_NOT_FOUND',
+  goalExists: 'GOAL_TOOL_GOAL_EXISTS',
+  goalComplete: 'GOAL_TOOL_GOAL_COMPLETE',
+  invalidTransition: 'GOAL_TOOL_INVALID_TRANSITION',
+  roundLimit: 'GOAL_TOOL_ROUND_LIMIT',
+  budgetExhausted: 'GOAL_TOOL_BUDGET_EXHAUSTED',
+  commandConflict: 'GOAL_TOOL_COMMAND_CONFLICT',
+  commandRejected: 'GOAL_TOOL_COMMAND_REJECTED',
+  activationUnavailable: 'GOAL_ACTIVATION_UNAVAILABLE',
+  activationFailed: 'GOAL_TOOL_ACTIVATION_FAILED',
+})
+
+const UPDATE_ACTIONS = Object.freeze(['edit', 'pause', 'resume', 'complete', 'blocked'])
+const UPDATE_KEYS = new Set([
+  'goal_id',
+  'revision',
+  'action',
+  'objective',
+  'max_goal_rounds',
+  'blocked_reason',
+])
+const CREATE_KEYS = new Set(['objective', 'max_goal_rounds'])
+
+const GET_GOAL_INPUT_SCHEMA = Object.freeze({ type: 'object', properties: {} })
+const CREATE_GOAL_INPUT_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    objective: {
+      type: 'string',
+      description: 'The concrete completion objective inferred from the direct human request.',
+    },
+    max_goal_rounds: {
+      type: 'number',
+      description: 'Optional positive safe-integer limit on automatic continuation rounds.',
+    },
+  },
+  required: ['objective'],
+})
+const UPDATE_GOAL_INPUT_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    goal_id: { type: 'string', description: 'Exact id returned by get_goal.' },
+    revision: { type: 'number', description: 'Exact positive revision returned by get_goal.' },
+    action: {
+      type: 'string',
+      enum: [...UPDATE_ACTIONS],
+      description:
+        'edit, pause, and resume require a direct top-level human request. complete and blocked are also allowed ' +
+        'during an automatic continuation of this goal; blocked is rejected before the configured minimum round count.',
+    },
+    objective: { type: 'string', description: 'Replacement objective; valid only with action edit.' },
+    max_goal_rounds: { type: 'number', description: 'Replacement cap; valid only with action edit.' },
+    blocked_reason: {
+      type: 'string',
+      description:
+        'Required only with action blocked: the concrete condition that persisted across rounds and blocks progress.',
+    },
+  },
+  required: ['goal_id', 'revision', 'action'],
+})
+
+class GoalToolFailure extends Error {
+  constructor(errorCode, message) {
+    super(message)
+    this.name = 'GoalToolFailure'
+    this.errorCode = errorCode
+  }
+}
+
+function toolError(errorCode, content) {
+  return { errorCode, content }
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isPositiveSafeInteger(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+}
+
+function validateOptions(options) {
+  if (!isRecord(options)) throw new TypeError('goalV3Tools requires an options object.')
+  const {
+    sessionId,
+    store,
+    originFor,
+    activation,
+    blockedAfterConsecutiveRounds = GOAL_TOOL_DEFAULT_BLOCKED_AFTER_ROUNDS,
+  } = options
+  if (typeof sessionId !== 'string' || sessionId.trim().length === 0)
+    throw new TypeError('goalV3Tools requires a non-empty sessionId.')
+  if (!store || typeof store.state !== 'function' || typeof store.command !== 'function')
+    throw new TypeError('goalV3Tools requires a store with state() and command().')
+  if (typeof originFor !== 'function') throw new TypeError('goalV3Tools requires originFor(inputId).')
+  if (
+    activation !== undefined &&
+    (!activation ||
+      typeof activation !== 'object' ||
+      typeof activation.activation !== 'function' ||
+      typeof activation.canArm !== 'function' ||
+      typeof activation.arm !== 'function')
+  )
+    throw new TypeError('goalV3Tools activation port requires activation(), canArm() and arm(request).')
+  if (!isPositiveSafeInteger(blockedAfterConsecutiveRounds))
+    throw new TypeError('blockedAfterConsecutiveRounds must be a positive safe integer.')
+  return { sessionId, store, originFor, activation, blockedAfterConsecutiveRounds }
+}
+
+/** Current live port observation. Missing or failing ports fail closed to disarmed. */
+function readActivation(activation) {
+  if (!activation) return 'disarmed'
+  try {
+    return activation.activation() === 'armed' ? 'armed' : 'disarmed'
+  } catch {
+    return 'disarmed'
+  }
+}
+
+/**
+ * Live continuation eligibility observation: the port must report armed and
+ * the durable goal must still be active. Paused, blocked, complete, or absent
+ * goals can never report armed continuation to the model.
+ */
+function observeActivation(activation, goal) {
+  if (!goal || goal.status !== 'active') return 'disarmed'
+  return readActivation(activation)
+}
+
+function canArmNow(activation) {
+  if (!activation) return false
+  try {
+    return activation.canArm() === true
+  } catch {
+    return false
+  }
+}
+
+function readOrigin(originFor, inputId) {
+  try {
+    return originFor(inputId)
+  } catch {
+    return undefined
+  }
+}
+
+function isHumanOrigin(origin) {
+  return isRecord(origin) && origin.kind === 'human'
+}
+
+function goalOrigin(origin) {
+  if (!isRecord(origin) || origin.kind !== 'goal') return undefined
+  if (typeof origin.goalId !== 'string' || origin.goalId.length === 0) return undefined
+  if (!isPositiveSafeInteger(origin.revision) || !isPositiveSafeInteger(origin.round)) return undefined
+  return origin
+}
+
+function originSnapshot(origin) {
+  if (isHumanOrigin(origin)) return Object.freeze({ kind: 'human' })
+  const goal = goalOrigin(origin)
+  if (goal)
+    return Object.freeze({
+      kind: 'goal',
+      goalId: goal.goalId,
+      revision: goal.revision,
+      round: goal.round,
+    })
+  return undefined
+}
+
+/**
+ * A goal-sourced turn may only complete or block the exact active goal round
+ * that admitted it. The round must still be open and current at execution time.
+ */
+function goalOriginMatches(origin, goal) {
+  const value = goalOrigin(origin)
+  return (
+    value !== undefined &&
+    goal !== null &&
+    goal.status === 'active' &&
+    goal.openRound !== null &&
+    goal.openRound === goal.roundsStarted &&
+    value.goalId === goal.ref.id &&
+    value.revision === goal.ref.revision &&
+    value.round === goal.openRound
+  )
+}
+
+function toolCoordinate(ctx) {
+  if (!isRecord(ctx) || typeof ctx.signal?.throwIfAborted !== 'function') return undefined
+  const { inputId, start, request, callId } = ctx
+  if (typeof inputId !== 'string' || inputId.length === 0) return undefined
+  if (!Number.isSafeInteger(start) || start < 0) return undefined
+  if (!Number.isSafeInteger(request) || request < 0) return undefined
+  if (typeof callId !== 'string' || callId.length === 0) return undefined
+  return { inputId, start, request, callId }
+}
+
+/** Host command IDs derive only from the immutable call coordinate and action. */
+function commandIdFor(sessionId, coordinate, action) {
+  const digest = createHash('sha256')
+    .update(
+      JSON.stringify([
+        GOAL_TOOL_COMMAND_DOMAIN,
+        sessionId,
+        coordinate.inputId,
+        coordinate.start,
+        coordinate.request,
+        coordinate.callId,
+        action,
+      ]),
+    )
+    .digest('hex')
+  return `goal-tool-${action}-${digest}`
+}
+
+/** Canonical DSH-shaped compact goal value. Token budget fields never appear. */
+function goalValue(goal, activation) {
+  if (goal === null || goal === undefined) return { goal: null }
+  return {
+    goal: {
+      id: goal.ref.id,
+      revision: goal.ref.revision,
+      objective: goal.objective,
+      phase: goal.status,
+      roundsStarted: goal.roundsStarted,
+      maxGoalRounds: goal.maxGoalRounds,
+      ...(goal.blockedReason !== undefined
+        ? { blockedReason: { code: goal.blockedReason.code, message: goal.blockedReason.message } }
+        : {}),
+    },
+    activation,
+  }
+}
+
+function valueResult(value, errorCode) {
+  return {
+    content: JSON.stringify(value),
+    ...(errorCode !== undefined && { errorCode }),
+  }
+}
+
+function parseCreateArgs(args) {
+  if (!isRecord(args))
+    return { error: toolError('GOAL_TOOL_INVALID_CREATE', 'create_goal requires an objective.') }
+  for (const key of Object.keys(args))
+    if (!CREATE_KEYS.has(key))
+      return {
+        error: toolError('GOAL_TOOL_INVALID_CREATE', `create_goal does not accept "${key}".`),
+      }
+  if (typeof args.objective !== 'string' || args.objective.trim().length === 0)
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_CREATE',
+        'create_goal requires a non-empty objective string.',
+      ),
+    }
+  if (args.max_goal_rounds !== undefined && !isPositiveSafeInteger(args.max_goal_rounds))
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_CREATE',
+        'max_goal_rounds must be a positive safe integer when provided.',
+      ),
+    }
+  return {
+    objective: args.objective.trim(),
+    maxGoalRounds:
+      args.max_goal_rounds === undefined ? DEFAULT_MAX_GOAL_ROUNDS : args.max_goal_rounds,
+  }
+}
+
+function parseUpdateArgs(args) {
+  if (!isRecord(args))
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_UPDATE',
+        'update_goal requires goal_id, revision, and action.',
+      ),
+    }
+  for (const key of Object.keys(args))
+    if (!UPDATE_KEYS.has(key))
+      return {
+        error: toolError('GOAL_TOOL_INVALID_UPDATE', `update_goal does not accept "${key}".`),
+      }
+  const {
+    goal_id: goalId,
+    revision,
+    action,
+    objective,
+    max_goal_rounds: maxGoalRounds,
+    blocked_reason: blockedReason,
+  } = args
+  if (typeof goalId !== 'string' || goalId.length === 0 || goalId !== goalId.trim())
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_UPDATE',
+        'goal_id must be the exact non-empty id returned by get_goal.',
+      ),
+    }
+  if (!isPositiveSafeInteger(revision))
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_UPDATE',
+        'revision must be a positive safe integer returned by get_goal.',
+      ),
+    }
+  if (!UPDATE_ACTIONS.includes(action))
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_UPDATE',
+        'action must be one of edit, pause, resume, complete, or blocked.',
+      ),
+    }
+  if (objective !== undefined && typeof objective !== 'string')
+    return {
+      error: toolError('GOAL_TOOL_INVALID_UPDATE', 'objective must be a string when provided.'),
+    }
+  if (
+    maxGoalRounds !== undefined &&
+    (typeof maxGoalRounds !== 'number' || !Number.isFinite(maxGoalRounds))
+  )
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_UPDATE',
+        'max_goal_rounds must be a number when provided.',
+      ),
+    }
+  if (blockedReason !== undefined && typeof blockedReason !== 'string')
+    return {
+      error: toolError(
+        'GOAL_TOOL_INVALID_UPDATE',
+        'blocked_reason must be a string when provided.',
+      ),
+    }
+  return { goalId, revision, action, objective, maxGoalRounds, blockedReason }
+}
+
+function matchesCreate(existing, desired, commandId) {
+  return (
+    isRecord(existing) &&
+    existing.type === 'create' &&
+    existing.commandId === commandId &&
+    existing.actor === 'user' &&
+    existing.objective === desired.objective &&
+    existing.maxGoalRounds === desired.maxGoalRounds &&
+    existing.budgetTokens === undefined
+  )
+}
+
+function matchesUpdate(existing, expected) {
+  if (
+    !isRecord(existing) ||
+    existing.commandId !== expected.commandId ||
+    existing.type !== expected.action
+  )
+    return false
+  if (
+    existing.expected?.sessionId !== expected.sessionId ||
+    existing.expected?.id !== expected.goalId ||
+    existing.expected?.revision !== expected.revision
+  )
+    return false
+  switch (expected.action) {
+    case 'edit':
+      return (
+        existing.actor === 'user' &&
+        existing.objective === expected.editReplacement.objective &&
+        existing.maxGoalRounds === expected.editReplacement.maxGoalRounds &&
+        existing.budgetTokens === undefined
+      )
+    case 'pause':
+    case 'resume':
+      return existing.actor === 'user'
+    case 'complete':
+      return existing.actor === 'model' && existing.evidence === undefined
+    case 'blocked':
+      return (
+        existing.actor === 'model' &&
+        existing.reason?.code === 'model-reported' &&
+        existing.reason?.message === expected.blockedReason.trim()
+      )
+    default:
+      return false
+  }
+}
+
+function conflictFailure() {
+  return new GoalToolFailure(
+    'GOAL_TOOL_COMMAND_CONFLICT',
+    'This tool call coordinate was already used with different goal arguments. Start a new tool call instead of changing its arguments.',
+  )
+}
+
+function authorityFailure(action) {
+  const detail =
+    action === 'create'
+      ? 'Creating a goal requires a direct human turn in this live session.'
+      : action === 'edit' || action === 'pause' || action === 'resume'
+        ? `${action} requires a direct human turn in this live session.`
+        : 'complete and blocked require a direct human turn or the exact current admitted goal round.'
+  return toolError(
+    'GOAL_TOOL_AUTHORITY_REQUIRED',
+    `${detail} Automatic goal turns, host inputs, and older sessions without an attested origin cannot perform this mutation.`,
+  )
+}
+
+function rejectionResult(reason, action) {
+  const isCreate = action === 'create'
+  switch (reason) {
+    case 'unfinished-goal':
+      return toolError(
+        'GOAL_TOOL_GOAL_EXISTS',
+        'Another goal is still active, paused, or blocked in this session. Complete it before creating a new goal.',
+      )
+    case 'goal-complete':
+      return toolError(
+        'GOAL_TOOL_GOAL_COMPLETE',
+        'The goal is already complete. Create a new goal from a direct human turn if needed.',
+      )
+    case 'invalid-transition': {
+      const message =
+        action === 'edit'
+          ? 'The goal cannot be edited as requested (for example, max_goal_rounds cannot be lowered below rounds already started). No changes were recorded.'
+          : action === 'pause'
+            ? 'Only an active goal can be paused. No changes were recorded.'
+            : action === 'resume'
+              ? 'The goal cannot be resumed from its current phase. No changes were recorded.'
+              : action === 'complete'
+                ? 'The goal cannot be completed from its current phase. No changes were recorded.'
+                : action === 'blocked'
+                  ? 'Only an active goal can be blocked. No changes were recorded.'
+                  : 'The goal transition is not allowed. No changes were recorded.'
+      return toolError('GOAL_TOOL_INVALID_TRANSITION', message)
+    }
+    case 'stale-ref':
+      return toolError(
+        'GOAL_TOOL_STALE_REVISION',
+        'Goal changed before this update was saved. Call get_goal and retry with the exact goal_id and revision.',
+      )
+    case 'round-limit':
+      return toolError(
+        'GOAL_TOOL_ROUND_LIMIT',
+        'The goal has reached its configured round limit. Raise max_goal_rounds with a direct-human edit before resuming. No changes were recorded.',
+      )
+    case 'budget-exhausted':
+      return toolError(
+        'GOAL_TOOL_BUDGET_EXHAUSTED',
+        "The goal's user-configured token budget is exhausted. The user must raise or remove the budget before the goal can resume. No changes were recorded.",
+      )
+    case 'command-conflict':
+      return toolError(
+        'GOAL_TOOL_COMMAND_CONFLICT',
+        'This tool call coordinate was already used with different goal arguments. Start a new tool call instead of changing its arguments.',
+      )
+    case 'invalid-command':
+      return toolError(
+        isCreate ? 'GOAL_TOOL_INVALID_CREATE' : 'GOAL_TOOL_INVALID_UPDATE',
+        'The goal arguments were not valid. No changes were recorded.',
+      )
+    default:
+      return toolError(
+        'GOAL_TOOL_COMMAND_REJECTED',
+        `The goal command was rejected (${String(reason)}). No changes were recorded.`,
+      )
+  }
+}
+
+function failureFrom(cause, action) {
+  if (cause instanceof GoalToolFailure) return toolError(cause.errorCode, cause.message)
+  if (cause && cause.code === 'GOAL_V3_COMMAND_REJECTED')
+    return rejectionResult(cause.reason, action)
+  if (cause && cause.code === 'INVALID_GOAL_COMMAND')
+    return toolError(
+      action === 'create' ? 'GOAL_TOOL_INVALID_CREATE' : 'GOAL_TOOL_INVALID_UPDATE',
+      'The goal command was not valid. No changes were recorded.',
+    )
+  throw cause
+}
+
+/**
+ * Build the three model-facing goal tools for one explicit session.
+ *
+ * @param {object} options
+ * @param {string} options.sessionId Durable session ID owned by `store`.
+ * @param {{state(): Promise<{goal: any, seq: number}>, command(id: string, build: Function): Promise<any>}} options.store
+ *   Session-goal v3 adapter (or equivalent) with serialized read-decide-append.
+ * @param {(inputId: string) => ({kind: 'human'} | {kind: 'goal', goalId: string, revision: number, round: number} | {kind: 'host', purpose: string} | undefined)} options.originFor
+ *   Execution-time lookup of the committed origin for the live input.
+ * @param {{activation(): 'armed'|'disarmed', canArm(): boolean, arm(request: object): Promise<boolean>}} [options.activation]
+ *   Host-owned continuation activation port. Omitted ports report disarmed and reject create/resume before writing.
+ * @param {number} [options.blockedAfterConsecutiveRounds=3]
+ *   Positive safe-integer lower bound on verified rounds before a goal turn may self-report blocked.
+ * @returns {readonly object[]} Ordinary non-deferred tools: get_goal, create_goal, update_goal.
+ */
+export function goalV3Tools(options) {
+  const { sessionId, store, originFor, activation, blockedAfterConsecutiveRounds } =
+    validateOptions(options)
+
+  function sessionError(ctx) {
+    if (ctx?.sessionId !== undefined && ctx.sessionId !== sessionId)
+      return toolError(
+        'GOAL_TOOL_SESSION_MISMATCH',
+        'This goal tool is bound to another session. No changes were recorded.',
+      )
+    return undefined
+  }
+
+  function prepare(ctx) {
+    ctx.signal.throwIfAborted()
+    const mismatch = sessionError(ctx)
+    if (mismatch) return { error: mismatch }
+    return {}
+  }
+
+  function coordinateError(ctx) {
+    if (!toolCoordinate(ctx))
+      return toolError(
+        'GOAL_TOOL_DRIVER_REQUIRED',
+        'Goal mutations require a live tool call with inputId, start, request, and callId.',
+      )
+    return undefined
+  }
+
+  function armRequest(goal, origin, coordinate, commandId, action) {
+    return Object.freeze({
+      sessionId,
+      goalId: goal.ref.id,
+      revision: goal.ref.revision,
+      action,
+      commandId,
+      origin: originSnapshot(origin),
+      inputId: coordinate.inputId,
+      start: coordinate.start,
+      request: coordinate.request,
+      callId: coordinate.callId,
+    })
+  }
+
+  /**
+   * Fail create/resume before opening the durable command path when the
+   * activation coordinator cannot arm. The serialized builder checks the same
+   * condition again so a concurrent coordinator change is still refused.
+   */
+  async function activationRefusal(action, goalId, revision) {
+    const state = await store.state()
+    const goal = state?.goal ?? null
+    if (action === 'create') {
+      if (goal && goal.status !== 'complete')
+        return toolError(
+          'GOAL_TOOL_GOAL_EXISTS',
+          `Goal "${goal.ref.id}" is still ${goal.status}. Complete it before creating a new goal.`,
+        )
+      return toolError(
+        'GOAL_ACTIVATION_UNAVAILABLE',
+        'No continuation coordinator is available to arm a new goal. Nothing was recorded.',
+      )
+    }
+    if (!goal)
+      return toolError(
+        'GOAL_TOOL_NOT_FOUND',
+        'No goal is current in this session. Call get_goal before updating.',
+      )
+    if (goal.ref.id !== goalId || goal.ref.revision !== revision)
+      return toolError(
+        'GOAL_TOOL_STALE_REVISION',
+        `Goal changed before this update was saved. Current goal is "${goal.ref.id}" revision ${goal.ref.revision}. Call get_goal and retry with the exact goal_id and revision.`,
+      )
+    if (goal.status === 'complete')
+      return toolError(
+        'GOAL_TOOL_GOAL_COMPLETE',
+        'The goal is already complete. Create a new goal from a direct human turn if needed.',
+      )
+    if (goal.status === 'paused')
+      return toolError(
+        'GOAL_TOOL_RESUME_PAUSED',
+        'The model cannot resume a paused goal; the user must resume it from the goal control or CLI. No changes were recorded.',
+      )
+    if (state.budget?.exhausted)
+      return toolError(
+        'GOAL_TOOL_BUDGET_EXHAUSTED',
+        "The goal's user-configured token budget is exhausted. The user must raise or remove the budget before the goal can resume. No changes were recorded.",
+      )
+    if (goal.roundsStarted >= goal.maxGoalRounds)
+      return toolError(
+        'GOAL_TOOL_ROUND_LIMIT',
+        'The goal has reached its configured round limit. Raise max_goal_rounds with a direct-human edit before resuming. No changes were recorded.',
+      )
+    return toolError(
+      'GOAL_ACTIVATION_UNAVAILABLE',
+      'No continuation coordinator is available to arm the resumed goal. Nothing was recorded.',
+    )
+  }
+
+  async function finish(result, action, origin, coordinate, commandId) {
+    const state = await store.state()
+    const goal = state?.goal ?? null
+    if (!goal) return valueResult({ goal: null })
+    const activates =
+      (action === 'create' || action === 'resume') &&
+      result?.goal?.ref?.id === goal.ref.id &&
+      goal.status === 'active'
+    if (!activates)
+      return valueResult(goalValue(goal, observeActivation(activation, goal)))
+    if (!activation)
+      return valueResult(goalValue(goal, 'disarmed'), 'GOAL_ACTIVATION_UNAVAILABLE')
+    let accepted = false
+    try {
+      accepted = (await activation.arm(armRequest(goal, origin, coordinate, commandId, action))) === true
+    } catch {
+      accepted = false
+    }
+    if (accepted) return valueResult(goalValue(goal, 'armed'))
+    return valueResult(goalValue(goal, 'disarmed'), 'GOAL_TOOL_ACTIVATION_FAILED')
+  }
+
+  const getGoal = {
+    definition: {
+      name: 'get_goal',
+      description: GET_GOAL_DESCRIPTION,
+      inputSchema: GET_GOAL_INPUT_SCHEMA,
+    },
+    effect: 'read',
+    requiresLiveAdmission: true,
+    async execute(args, ctx) {
+      const prepared = prepare(ctx)
+      if (prepared.error) return prepared.error
+      if (!isRecord(args) || Object.keys(args).length > 0)
+        return toolError('GOAL_TOOL_INVALID_GET', 'get_goal takes no arguments.')
+      const state = await store.state()
+      const goal = state?.goal ?? null
+      if (!goal) return valueResult({ goal: null })
+      return valueResult(goalValue(goal, observeActivation(activation, goal)))
+    },
+  }
+
+  const createGoal = {
+    definition: {
+      name: 'create_goal',
+      description: CREATE_GOAL_DESCRIPTION,
+      inputSchema: CREATE_GOAL_INPUT_SCHEMA,
+    },
+    effect: 'write',
+    requiresLiveAdmission: true,
+    async execute(args, ctx) {
+      const prepared = prepare(ctx)
+      if (prepared.error) return prepared.error
+      const parsed = parseCreateArgs(args)
+      if (parsed.error) return parsed.error
+      const origin = readOrigin(originFor, ctx.inputId)
+      if (!isHumanOrigin(origin)) return authorityFailure('create')
+      const coordinateErrorValue = coordinateError(ctx)
+      if (coordinateErrorValue) return coordinateErrorValue
+      const coordinate = toolCoordinate(ctx)
+      const commandId = commandIdFor(sessionId, coordinate, 'create')
+      const desired = { objective: parsed.objective, maxGoalRounds: parsed.maxGoalRounds }
+      if (!canArmNow(activation)) return activationRefusal('create')
+      let result
+      try {
+        result = await store.command(commandId, (view, lookup) => {
+          const existing = lookup(commandId)
+          if (existing) {
+            if (!matchesCreate(existing, desired, commandId)) throw conflictFailure()
+            return existing
+          }
+          const current = view.goal
+          if (current && current.status !== 'complete')
+            throw new GoalToolFailure(
+              'GOAL_TOOL_GOAL_EXISTS',
+              `Goal "${current.ref.id}" is still ${current.status}. Complete it before creating a new goal.`,
+            )
+          if (!canArmNow(activation))
+            throw new GoalToolFailure(
+              'GOAL_ACTIVATION_UNAVAILABLE',
+              'No continuation coordinator is available to arm a new goal. Nothing was recorded.',
+            )
+          return {
+            type: 'create',
+            commandId,
+            actor: 'user',
+            expected: current ? { ...current.ref } : null,
+            objective: desired.objective,
+            maxGoalRounds: desired.maxGoalRounds,
+          }
+        })
+      } catch (cause) {
+        return failureFrom(cause, 'create')
+      }
+      if (!result)
+        return toolError('GOAL_TOOL_COMMAND_REJECTED', 'The goal was not recorded. No changes were made.')
+      return finish(result, 'create', origin, coordinate, commandId)
+    },
+  }
+
+  const updateGoal = {
+    definition: {
+      name: 'update_goal',
+      description: UPDATE_GOAL_DESCRIPTION,
+      inputSchema: UPDATE_GOAL_INPUT_SCHEMA,
+    },
+    effect: 'write',
+    requiresLiveAdmission: true,
+    async execute(args, ctx) {
+      const prepared = prepare(ctx)
+      if (prepared.error) return prepared.error
+      const parsed = parseUpdateArgs(args)
+      if (parsed.error) return parsed.error
+      const { goalId, revision, action, objective, maxGoalRounds, blockedReason } = parsed
+      const origin = readOrigin(originFor, ctx.inputId)
+      const human = isHumanOrigin(origin)
+      const goalRound = goalOrigin(origin)
+      if (action === 'edit' || action === 'pause' || action === 'resume') {
+        if (!human) return authorityFailure(action)
+      } else if (!human && !goalRound) return authorityFailure(action)
+
+      if (action === 'blocked' && (blockedReason === undefined || blockedReason.trim().length === 0))
+        return toolError(
+          'GOAL_TOOL_INVALID_UPDATE',
+          'blocked_reason is required and must be non-empty when action is blocked.',
+        )
+
+      let editReplacement
+      if (action === 'edit') {
+        const nextObjective =
+          objective === undefined || objective === '' ? undefined : objective.trim()
+        if (objective !== undefined && objective !== '' && nextObjective.length === 0)
+          return toolError(
+            'GOAL_TOOL_INVALID_UPDATE',
+            'objective must be non-empty when provided as a replacement.',
+          )
+        let nextMax
+        if (maxGoalRounds !== undefined && maxGoalRounds !== 0) {
+          if (!isPositiveSafeInteger(maxGoalRounds))
+            return toolError(
+              'GOAL_TOOL_INVALID_UPDATE',
+              'max_goal_rounds must be a positive safe integer when replacing the cap.',
+            )
+          nextMax = maxGoalRounds
+        }
+        if (nextObjective === undefined && nextMax === undefined)
+          return toolError(
+            'GOAL_TOOL_INVALID_UPDATE',
+            'action edit requires a non-empty objective or a positive max_goal_rounds replacement.',
+          )
+        editReplacement = {
+          ...(nextObjective !== undefined && { objective: nextObjective }),
+          ...(nextMax !== undefined && { maxGoalRounds: nextMax }),
+        }
+      }
+
+      const coordinateErrorValue = coordinateError(ctx)
+      if (coordinateErrorValue) return coordinateErrorValue
+      const coordinate = toolCoordinate(ctx)
+      const commandId = commandIdFor(sessionId, coordinate, action)
+      if (action === 'resume' && !canArmNow(activation))
+        return activationRefusal('resume', goalId, revision)
+      let result
+      try {
+        result = await store.command(commandId, (view, lookup) => {
+          const existing = lookup(commandId)
+          if (existing) {
+            if (
+              !matchesUpdate(existing, {
+                commandId,
+                sessionId,
+                goalId,
+                revision,
+                action,
+                editReplacement,
+                blockedReason,
+              })
+            )
+              throw conflictFailure()
+            return existing
+          }
+          const goal = view.goal
+          if (!goal)
+            throw new GoalToolFailure(
+              'GOAL_TOOL_NOT_FOUND',
+              'No goal is current in this session. Call get_goal before updating.',
+            )
+          if (action === 'complete' || action === 'blocked') {
+            if (!human) {
+              if (!goalOriginMatches(goalRound, goal))
+                throw new GoalToolFailure(
+                  'GOAL_TOOL_AUTHORITY_REQUIRED',
+                  'This goal turn is stale: its goal id, revision, or round no longer matches the current active open goal round. No changes were recorded.',
+                )
+              if (action === 'blocked' && goal.roundsStarted < blockedAfterConsecutiveRounds)
+                throw new GoalToolFailure(
+                  'GOAL_TOOL_BLOCK_THRESHOLD',
+                  `blocked requires at least ${blockedAfterConsecutiveRounds} consecutive goal rounds; the current goal has ${goal.roundsStarted}. No changes were recorded.`,
+                )
+            }
+          }
+          if (goal.ref.id !== goalId || goal.ref.revision !== revision)
+            throw new GoalToolFailure(
+              'GOAL_TOOL_STALE_REVISION',
+              `Goal changed before this update was saved. Current goal is "${goal.ref.id}" revision ${goal.ref.revision}. Call get_goal and retry with the exact goal_id and revision.`,
+            )
+          const expected = { ...goal.ref }
+          if (action === 'resume') {
+            if (goal.status === 'paused')
+              throw new GoalToolFailure(
+                'GOAL_TOOL_RESUME_PAUSED',
+                'The model cannot resume a paused goal; the user must resume it from the goal control or CLI. No changes were recorded.',
+              )
+            if (view.budget?.exhausted)
+              throw new GoalToolFailure(
+                'GOAL_TOOL_BUDGET_EXHAUSTED',
+                "The goal's user-configured token budget is exhausted. The user must raise or remove the budget before the goal can resume. No changes were recorded.",
+              )
+            if (goal.roundsStarted >= goal.maxGoalRounds)
+              throw new GoalToolFailure(
+                'GOAL_TOOL_ROUND_LIMIT',
+                'The goal has reached its configured round limit. Raise max_goal_rounds with a direct-human edit before resuming. No changes were recorded.',
+              )
+            if (!canArmNow(activation))
+              throw new GoalToolFailure(
+                'GOAL_ACTIVATION_UNAVAILABLE',
+                'No continuation coordinator is available to arm the resumed goal. Nothing was recorded.',
+              )
+          }
+          switch (action) {
+            case 'edit':
+              return {
+                type: 'edit',
+                commandId,
+                actor: 'user',
+                expected,
+                ...editReplacement,
+              }
+            case 'pause':
+              return { type: 'pause', commandId, actor: 'user', expected }
+            case 'resume':
+              return { type: 'resume', commandId, actor: 'user', expected }
+            case 'complete':
+              return { type: 'complete', commandId, actor: 'model', expected }
+            case 'blocked':
+              return {
+                type: 'blocked',
+                commandId,
+                actor: 'model',
+                expected,
+                reason: { code: 'model-reported', message: blockedReason.trim() },
+              }
+            default:
+              throw conflictFailure()
+          }
+        })
+      } catch (cause) {
+        return failureFrom(cause, action)
+      }
+      if (!result)
+        return toolError('GOAL_TOOL_COMMAND_REJECTED', 'The goal was not updated. No changes were made.')
+      return finish(result, action, origin, coordinate, commandId)
+    },
+  }
+
+  return Object.freeze([getGoal, createGoal, updateGoal])
+}
