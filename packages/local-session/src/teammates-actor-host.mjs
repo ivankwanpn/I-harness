@@ -147,6 +147,40 @@ const TERMINAL_FACT = Object.freeze({
   interrupted: 'turn-interrupted',
 })
 
+/** Pure status -> host terminal fact type map, shared with passive recovery inspection. */
+export const TEAMMATE_ACTOR_TERMINAL_FACTS = TERMINAL_FACT
+
+/** Deterministic child session id derived only from the root identity and member id. */
+export function teammateChildSessionId(root, memberId) {
+  if (!isRecord(root) || !isNonEmpty(root.sessionId) || !isNonEmpty(root.birth) || !isNonEmpty(memberId))
+    throw new TypeError('teammateChildSessionId requires root {sessionId,birth} and a member id.')
+  return (
+    'teammates-' +
+    sha(JSON.stringify(['ih-neo/teammates-child/v1', root.sessionId, root.birth, memberId])).slice(0, 32)
+  )
+}
+
+/** Build the bounded, pure-JSON terminal summary used by live actors and passive recovery. */
+export function summarizeTeammateTurn(settled, usage, limits) {
+  const body = {
+    status: settled.status,
+    answer: typeof settled.answer === 'string' ? settled.answer : null,
+    usage: {
+      knownInputTokens: usage?.knownInputTokens ?? null,
+      outputTokens: usage?.outputTokens ?? null,
+      totalTokens: usage?.totalTokens ?? null,
+    },
+  }
+  let text = JSON.stringify(body)
+  const max = Math.min(limits?.maxSummaryChars ?? 8192, limits?.maxMessageChars ?? 16384)
+  if (text.length > max) {
+    text = JSON.stringify({ ...body, answer: typeof settled.answer === 'string' ? settled.answer.slice(0, Math.max(0, max - 160)) : null })
+    if (text.length > max) text = JSON.stringify({ status: settled.status, usage: body.usage })
+  }
+  if (text.length > max || !isText(text)) throw localFailure('TEAMMATE_ACTOR_SUMMARY_TOO_LONG', '隊友回合摘要超出設定上限。')
+  return text
+}
+
 /**
  * Concrete teammate actor host over the real localWorkspace/session machinery.
  * It turns the supervisor's four dispatch ports into durable child sessions
@@ -231,29 +265,9 @@ export function createTeammateActorHost(options) {
     return 'deny'
   }
 
-  function summaryFor(settled, usage, limits) {
-    const body = {
-      status: settled.status,
-      answer: typeof settled.answer === 'string' ? settled.answer : null,
-      usage: {
-        knownInputTokens: usage?.knownInputTokens ?? null,
-        outputTokens: usage?.outputTokens ?? null,
-        totalTokens: usage?.totalTokens ?? null,
-      },
-    }
-    let text = JSON.stringify(body)
-    const max = Math.min(limits?.maxSummaryChars ?? 8192, limits?.maxMessageChars ?? 16384)
-    if (text.length > max) {
-      text = JSON.stringify({ ...body, answer: typeof settled.answer === 'string' ? settled.answer.slice(0, Math.max(0, max - 160)) : null })
-      if (text.length > max) text = JSON.stringify({ status: settled.status, usage: body.usage })
-    }
-    if (text.length > max || !isText(text)) throw localFailure('TEAMMATE_ACTOR_SUMMARY_TOO_LONG', '隊友回合摘要超出設定上限。')
-    return text
-  }
-
   async function terminalFact(actor, turn, settled) {
     const usage = await actor.loc.usage(actor.log).catch(() => null)
-    const summary = summaryFor(settled, usage, actor.limits)
+    const summary = summarizeTeammateTurn(settled, usage, actor.limits)
     const type = TERMINAL_FACT[settled.status]
     if (!type) throw localFailure('TEAMMATE_ACTOR_UNKNOWN_OUTCOME', '隊友回合沒有可回報的終止狀態。')
     return {
@@ -314,8 +328,26 @@ export function createTeammateActorHost(options) {
     return isDeepStrictEqual(left, right)
   }
 
-  async function bindChild(memberId, role, capabilities, childSessionId, canEdit) {
-    const binding = {
+  function roleCapabilities(role) {
+    // testExecute is advertised only when this host has an explicit, nonempty check pilot and
+    // only as a capability this actor host can actually enforce through the catalog tool.
+    const enforceableCapabilities = checkPilot?.enabled
+      ? [...TEAMMATE_ACTOR_CAPABILITIES, 'testExecute']
+      : TEAMMATE_ACTOR_CAPABILITIES
+    const available = Array.isArray(config.availableCapabilities)
+      ? config.availableCapabilities.filter((capability) => enforceableCapabilities.includes(capability))
+      : []
+    return deriveCapabilities({
+      role,
+      rootAuthorized: Array.isArray(config.rootAuthorizedCapabilities)
+        ? config.rootAuthorizedCapabilities
+        : [],
+      available,
+    })
+  }
+
+  function bindingRecord(memberId, role, capabilities, childSessionId, canEdit) {
+    return {
       kind: ACTOR_BINDING_KIND,
       schema: 1,
       rootSessionId: root.sessionId,
@@ -326,8 +358,16 @@ export function createTeammateActorHost(options) {
       childSessionId,
       canEdit,
     }
-    const id = sha(JSON.stringify(['ih-neo/teammates-actor-log/v1', root.sessionId, root.birth, memberId]))
-    const journal = featureJournal(workspace.storage, bindingsRoot, id, binding)
+  }
+
+  function bindingJournal(binding) {
+    const id = sha(JSON.stringify(['ih-neo/teammates-actor-log/v1', root.sessionId, root.birth, binding.memberId]))
+    return featureJournal(workspace.storage, bindingsRoot, id, binding)
+  }
+
+  async function bindChild(memberId, role, capabilities, childSessionId, canEdit) {
+    const binding = bindingRecord(memberId, role, capabilities, childSessionId, canEdit)
+    const journal = bindingJournal(binding)
     let created = false
     await journal.change((rows, decode) => {
       if (rows.length) {
@@ -342,31 +382,38 @@ export function createTeammateActorHost(options) {
     return created
   }
 
+  /**
+   * Passive binding inspection for recovery: reads only the feature journal and
+   * never opens the child session, creates an actor or calls modelFactory.
+   */
+  async function readBinding(member) {
+    if (!isRecord(member) || !isNonEmpty(member.id) || typeof member.role !== 'string')
+      return Object.freeze({ status: 'invalid', reason: 'Member identity is incomplete.' })
+    const capabilities = roleCapabilities(member.role)
+    const canEdit = capabilities.includes('edit')
+    const childSessionId = teammateChildSessionId(root, member.id)
+    const expected = bindingRecord(member.id, member.role, capabilities, childSessionId, canEdit)
+    try {
+      const rows = await bindingJournal(expected).read((raw, decode) => raw.map(decode))
+      if (!rows.length) return Object.freeze({ status: 'missing' })
+      const saved = rows.at(-1)
+      if (!saved || !sameBinding(saved, expected))
+        return Object.freeze({ status: 'invalid', reason: 'Actor binding does not match durable member identity.' })
+      return Object.freeze({ status: 'valid', binding: Object.freeze({ ...expected }) })
+    } catch {
+      return Object.freeze({ status: 'invalid', reason: 'Actor binding journal is unreadable or corrupt.' })
+    }
+  }
+
   async function launchMember(effect) {
     if (closed) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'launch-member')
       throw localFailure('TEAMMATE_ACTOR_BINDING_INVALID', 'launchMember 只接受 launch-member 效果。')
     const existing = actors.get(effect.memberId)
     if (existing) return { sessionId: existing.sessionId }
-    // testExecute is advertised only when this host has an explicit, nonempty check pilot and
-    // only as a capability this actor host can actually enforce through the catalog tool.
-    const enforceableCapabilities = checkPilot?.enabled
-      ? [...TEAMMATE_ACTOR_CAPABILITIES, 'testExecute']
-      : TEAMMATE_ACTOR_CAPABILITIES
-    const available = Array.isArray(config.availableCapabilities)
-      ? config.availableCapabilities.filter((capability) => enforceableCapabilities.includes(capability))
-      : []
-    const capabilities = deriveCapabilities({
-      role: effect.role,
-      rootAuthorized: Array.isArray(config.rootAuthorizedCapabilities)
-        ? config.rootAuthorizedCapabilities
-        : [],
-      available,
-    })
+    const capabilities = roleCapabilities(effect.role)
     const canEdit = capabilities.includes('edit')
-    const childSessionId =
-      'teammates-' +
-      sha(JSON.stringify(['ih-neo/teammates-child/v1', root.sessionId, root.birth, effect.memberId])).slice(0, 32)
+    const childSessionId = teammateChildSessionId(root, effect.memberId)
     const freshBinding = await bindChild(
       effect.memberId,
       effect.role,
@@ -605,6 +652,7 @@ export function createTeammateActorHost(options) {
     waitForTurns,
     terminalFacts: () => Object.freeze([...terminalRecords]),
     sessionIdFor: (memberId) => actors.get(memberId)?.sessionId,
+    readBinding,
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),
     close,
   })

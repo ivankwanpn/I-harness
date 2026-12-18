@@ -1,6 +1,7 @@
-import { pendingMessages } from '@ih-neo/teammates'
+import { pendingMessages, planTeammates } from '@ih-neo/teammates'
 import { createTeammateActorHost } from './teammates-actor-host.mjs'
 import { createTeammatesLedger } from './teammates-ledger.mjs'
+import { classifyRunningChild } from './teammates-recovery.mjs'
 import { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 import { createTeamBoardTools } from './team-board-tools.mjs'
 import { localFailure } from './resource.mjs'
@@ -38,17 +39,49 @@ function assertKeys(value, required, optional = []) {
 }
 
 function agentView(member) {
+  const blocked = member.recovery !== null
   return {
     id: member.id,
     name: member.name,
     role: member.role,
-    status: member.status,
+    status: blocked ? 'blocked' : member.status,
     parentId: member.parentId,
     depth: member.depth,
     isRoot: member.parentId === null,
     description: member.description,
     activeTurnId: member.activeTurnId,
+    blocked,
+    recovery: member.recovery,
   }
+}
+
+const TERMINAL_FACT_STATUS = Object.freeze({
+  'turn-completed': 'completed',
+  'turn-failed': 'failed',
+  'turn-stopped': 'stopped',
+  'turn-interrupted': 'interrupted',
+})
+
+/**
+ * Compare one reportable host fact with already-durable state. Used only to make
+ * stale report retries idempotent: an identical receipt/marker is success and is
+ * never appended again; a conflicting fact is left for supervisor.report to reject.
+ */
+function reportedFactState(state, fact) {
+  if (!isRecord(fact) || typeof fact.type !== 'string') return 'none'
+  if (fact.type === 'recover-quarantine') {
+    const member = state.members.find((item) => item.id === fact.memberId)
+    if (!member || member.recovery === null) return 'none'
+    return member.recovery.code === fact.code ? 'identical' : 'conflict'
+  }
+  const status = TERMINAL_FACT_STATUS[fact.type]
+  if (!status) return 'none'
+  const receipt = state.receipts.find(
+    (item) => item.memberId === fact.memberId && item.turnId === fact.turnId,
+  )
+  if (!receipt) return 'none'
+  const summary = typeof fact.summary === 'string' ? fact.summary.trim() : null
+  return receipt.status === status && receipt.summary === summary ? 'identical' : 'conflict'
 }
 
 function rejectedError(result) {
@@ -133,22 +166,61 @@ export async function createTeammatesService(options) {
     authorize,
   })
 
+  const activating = new Map()
+  async function ensureActor(memberId) {
+    if (actorHost.sessionIdFor(memberId)) return
+    let pending = activating.get(memberId)
+    if (!pending) {
+      pending = (async () => {
+        const { state } = await reader.read()
+        const member = state.members.find((item) => item.id === memberId)
+        if (
+          !member ||
+          member.status === 'dead' ||
+          member.recovery !== null ||
+          (member.status !== 'idle' && member.status !== 'offline') ||
+          !member.sessionId ||
+          !member.spawnOperationId
+        )
+          throw localFailure('TEAMMATE_ACTOR_UNKNOWN', '沒有可安全恢復的隊友綁定。')
+        await actorHost.ports.launchMember({
+          type: 'launch-member',
+          operationId: member.spawnOperationId,
+          memberId: member.id,
+          name: member.name,
+          role: member.role,
+          description: member.description,
+          brief: member.brief,
+          kind: 'fresh',
+        })
+      })().finally(() => activating.delete(memberId))
+      activating.set(memberId, pending)
+    }
+    await pending
+  }
+
   const host = {
     launchMember: (effect) => actorHost.ports.launchMember(effect),
-    deliverMessage: (effect) =>
-      effect.sessionId === root.sessionId && effect.toMemberId === rootId
-        ? rootSink.deliverMessage(effect)
-        : actorHost.ports.deliverMessage(effect),
-    startTurn: (effect) =>
-      effect.sessionId === root.sessionId && effect.memberId === rootId
-        ? rootSink.startTurn(effect)
-        : actorHost.ports.startTurn(effect),
-    interruptTurn: (effect) =>
-      effect.targetMemberId === rootId
-        ? typeof rootSink.interruptTurn === 'function'
-          ? rootSink.interruptTurn(effect)
-          : Promise.reject(localFailure('TEAMMATE_ROOT_NOT_INTERRUPTIBLE', '根會話不可被隊友中斷。'))
-        : actorHost.ports.interruptTurn(effect),
+    deliverMessage: async (effect) => {
+      if (effect.sessionId === root.sessionId && effect.toMemberId === rootId)
+        return rootSink.deliverMessage(effect)
+      await ensureActor(effect.toMemberId)
+      return actorHost.ports.deliverMessage(effect)
+    },
+    startTurn: async (effect) => {
+      if (effect.sessionId === root.sessionId && effect.memberId === rootId)
+        return rootSink.startTurn(effect)
+      await ensureActor(effect.memberId)
+      return actorHost.ports.startTurn(effect)
+    },
+    interruptTurn: async (effect) => {
+      if (effect.targetMemberId === rootId) {
+        if (typeof rootSink.interruptTurn === 'function') return rootSink.interruptTurn(effect)
+        throw localFailure('TEAMMATE_ROOT_NOT_INTERRUPTIBLE', '根會話不可被隊友中斷。')
+      }
+      await ensureActor(effect.targetMemberId)
+      return actorHost.ports.interruptTurn(effect)
+    },
   }
 
   supervisor = createTeammatesSupervisor({
@@ -160,9 +232,30 @@ export async function createTeammatesService(options) {
     host,
     ...(authorize !== undefined ? { authorize } : {}),
   })
+  /**
+   * Report one host-attested fact (terminal receipt or recovery quarantine).
+   * Concurrent completions can race on expectedRevision: retry stale reports,
+   * treat an identical already-durable receipt/marker as idempotent success and
+   * let conflicting reuses be rejected by the pure protocol.
+   */
   const reportFact = async (fact) => {
-    const revision = (await supervisor.replay()).revision
-    return supervisor.report({ ...fact, expectedRevision: revision })
+    let last
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const { state } = await supervisor.replay()
+      const existing = reportedFactState(state, fact)
+      if (existing === 'identical')
+        return deepFreeze({
+          status: 'duplicate',
+          state,
+          revision: state.revision,
+          effects: planTeammates(state),
+        })
+      const result = await supervisor.report({ ...fact, expectedRevision: state.revision })
+      last = result
+      if (result.status === 'rejected' && result.code === 'stale-revision') continue
+      return result
+    }
+    return last
   }
   async function resolveAssignee(target) {
     const { state } = await reader.read()
@@ -193,12 +286,49 @@ export async function createTeammatesService(options) {
     ...(workspaceChecks !== undefined ? { workspaceChecks } : {}),
   })
 
+  const recovery = []
   async function rehydrate() {
     const inspected = await supervisor.inspect()
+    const decisions = []
+    // Passive prepass over pure state, actor bindings and child commit logs. No
+    // actor is opened, no writer is acquired and no model/tool work is started.
+    for (const member of inspected.state.members) {
+      if (member.id === rootId || member.parentId === null || member.status === 'dead' || member.status === 'accepted')
+        continue
+      if (member.recovery !== null) {
+        recovery.push(
+          deepFreeze({
+            memberId: member.id,
+            name: member.name,
+            role: member.role,
+            action: 'already-quarantined',
+            code: member.recovery.code,
+            turnId: member.recovery.turnId,
+            revision: inspected.revision,
+          }),
+        )
+        continue
+      }
+      if (member.status !== 'running') continue
+      const decision = await classifyRunningChild({
+        member,
+        state: inspected.state,
+        dispatches: inspected.dispatches,
+        unresolved: inspected.unresolved,
+        workspace,
+        actorHost,
+        limits: inspected.config.limits,
+      })
+      decisions.push({ member, decision })
+    }
+
+    // Only clean, non-running, unflagged children are opened for ordinary service use.
+    const recoveringIds = new Set(decisions.map(({ member }) => member.id))
     const restored = []
     for (const member of inspected.state.members) {
       if (member.id === rootId || member.parentId === null || member.status === 'dead' || member.status === 'accepted')
         continue
+      if (member.recovery !== null || recoveringIds.has(member.id)) continue
       if (!member.sessionId || !member.spawnOperationId) continue
       const receipt = await actorHost.ports.launchMember({
         type: 'launch-member',
@@ -212,6 +342,85 @@ export async function createTeammatesService(options) {
       })
       restored.push({ memberId: member.id, sessionId: receipt.sessionId })
     }
+
+    // Apply truthful terminal facts or quarantine markers before any fresh effects
+    // can be planned. Pure `planTeammates` suppresses all work for flagged children.
+    for (const { member, decision } of decisions) {
+      if (decision.kind === 'terminal') {
+        let result = await reportFact(decision.fact)
+        if (result.status === 'rejected') {
+          const rejectedCode = result.code
+          const { state: after } = await reader.read()
+          const current = after.members.find((item) => item.id === decision.memberId)
+          if (current && current.status === 'running' && current.recovery === null) {
+            result = await reportFact({
+              type: 'recover-quarantine',
+              memberId: decision.memberId,
+              code: 'orphan-running',
+            })
+            recovery.push(
+              deepFreeze({
+                memberId: decision.memberId,
+                name: member.name,
+                role: member.role,
+                action: 'quarantined',
+                code: 'orphan-running',
+                reason: `Terminal fact was rejected (${rejectedCode}); quarantined instead.`,
+                status: result.status,
+                revision: result.revision,
+              }),
+            )
+            continue
+          }
+          recovery.push(
+            deepFreeze({
+              memberId: decision.memberId,
+              name: member.name,
+              role: member.role,
+              action: 'terminal-rejected',
+              fact: decision.fact,
+              rejectionCode: rejectedCode,
+              revision: result.revision,
+            }),
+          )
+          continue
+        }
+        recovery.push(
+          deepFreeze({
+            memberId: decision.memberId,
+            name: member.name,
+            role: member.role,
+            action: 'terminal-recovered',
+            fact: decision.fact,
+            childStatus: decision.childStatus,
+            usage: decision.usage,
+            status: result.status,
+            ...(result.event ? { event: result.event } : {}),
+            revision: result.revision,
+          }),
+        )
+        continue
+      }
+      const result = await reportFact({
+        type: 'recover-quarantine',
+        memberId: decision.memberId,
+        code: decision.code,
+      })
+      recovery.push(
+        deepFreeze({
+          memberId: decision.memberId,
+          name: member.name,
+          role: member.role,
+          action: result.status === 'rejected' ? 'quarantine-rejected' : 'quarantined',
+          code: decision.code,
+          reason: decision.reason,
+          status: result.status,
+          ...(result.status === 'rejected' ? { rejectionCode: result.code } : {}),
+          revision: result.revision,
+        }),
+      )
+    }
+
     // Pump outstanding durable effects against rehydrated actors. Existing dispatch records
     // prevent any already-confirmed or ambiguous effect from being repeated.
     await supervisor.execute()
@@ -370,8 +579,15 @@ export async function createTeammatesService(options) {
         (message) => !(targets !== undefined && targets.length) || ids.has(message.from),
       )
       const agents = selected.map(agentView)
+      const blockedAgents = agents.filter((agent) => agent.blocked)
       const targeted = targets !== undefined && targets.length > 0
-      const quiescent = targeted && selected.every((member) => member.status !== 'running' && member.status !== 'accepted')
+      const allSelectedBlocked = selected.length > 0 && selected.every((member) => member.recovery !== null)
+      const quiescent = targeted
+        ? selected.every(
+            (member) =>
+              member.recovery !== null || (member.status !== 'running' && member.status !== 'accepted'),
+          )
+        : allSelectedBlocked
       const ready = pending.length > 0 || quiescent
       const expired = now() >= deadline
       if (ready || timeoutMs === 0 || expired) {
@@ -380,6 +596,8 @@ export async function createTeammatesService(options) {
           messages: pending,
           agents,
           revision: state.revision,
+          blocked: blockedAgents.length > 0,
+          blockedAgents,
         })
       }
       await sleep(Math.max(1, Math.min(pollMs, deadline - now())))
@@ -413,6 +631,8 @@ export async function createTeammatesService(options) {
     inspect,
     taskBoard: taskBoard ?? null,
     boardTools,
+    reportFact,
+    recovery: Object.freeze([...recovery]),
     close,
   })
 }

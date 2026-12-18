@@ -136,7 +136,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'list_agents',
       description:
-        'List the root lead and current non-dead teammates with role, status and active turn. Read-only; does not wait, acknowledge or consume mail.',
+        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag and recovery marker. A quarantined member is reported as blocked, never live. Read-only; does not wait, acknowledge or consume mail.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     },
     execute(args, ctx) {
@@ -239,6 +239,8 @@ export function createTeammatesTools(service, options = {}) {
             messages: result.messages,
             agents: result.agents,
             revision: result.revision,
+            blocked: result.blocked,
+            blockedAgents: result.blockedAgents,
           }),
         }
       })
