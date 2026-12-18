@@ -267,6 +267,10 @@ export {
   stateRootManifestPath,
 } from './state-root.mjs'
 export {
+  STATE_JOURNAL_MIGRATION_AREAS,
+  migrateBoundStateJournals,
+} from './state-journal-migrate.mjs'
+export {
   CONFINED_SNAPSHOT_CHECK_KIND,
   CONFINED_SNAPSHOT_CHECK_POLICY,
   runConfinedSnapshotCheck,

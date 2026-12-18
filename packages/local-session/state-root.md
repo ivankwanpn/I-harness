@@ -1,4 +1,4 @@
-# State-root identity (R4A bound-journal subset — offline migration still NOT implemented)
+# State-root identity + offline migration (selected state-scoped bound journals)
 
 This slice adds the foundational state-root manifest and a bound-journal helper; it does **not** claim complete R4A relocation coverage.
 
@@ -25,8 +25,25 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 
 ## Not implemented / explicit gaps
 
-- **No offline `migrateStateJournals` API or CLI mode.** No staged copy/hash verification/source revocation/crash-window handling; legacy unbound journals remain in place.
+- **Offline migration is API-only (no CLI yet)** and covers only state-scoped `ptc-runs` and `goal-v3-runs`; details below. Workspace-scoped `.ptc-mode`/`.teammates-mode`/teammates ledger are not migrated because their journal roots sit under the workspace root while the state manifest sits at `stateRoot`.
 - **Still unbound:** session-goal (v1/v2), team board, permission audit/plans, model presentation, summaries, workflows and other feature journals outside this selected slice. Direct callers omitting `stateRoot` intentionally remain legacy/unbound (including existing local-session unit fixtures).
 - **`relocateNativeSession` unchanged**; it does not inspect/reject bound teammate journals.
 - **No retention GC/cleanup design.**
 - Existing legacy unbound journals remain readable/writable; fresh selected writes with real `stateRoot` create the state-root manifest and bound headers. Desktop regression helpers that inspect bound teammate ledgers must pass the same `stateRoot`.
+
+## Offline bound-journal migration (`state-journal-migrate.mjs`)
+
+`migrateBoundStateJournals({sourceRoot,targetRoot,journals}, options?)` exported from local-session.
+
+- Explicit locator list required: `journals: [{area,relativePath}]`, nonempty, unique/non-overlapping.
+  - Supported areas only: `ptc-runs` (header kind `ih-neo/ptc-runs`) and `goal-v3-runs` (header kind `ih-neo/goal-v3-run`).
+  - `relativePath` must be exactly `<area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>`, POSIX separators, no absolute/traversal/dot/empty segments. No recursive tree scan.
+  - Owner directory (`<journalRoot>/<birth>`) must contain only the single allowlisted commit-log generation file (`session.v<COMMIT_LOG_GENERATION>.jsonl`). Unknown files fail `STATE_MIGRATION_UNKNOWN_FILE`.
+- Roots: absolute canonical real directories; source must exist and have valid `.ih-neo-state.json`; target must be absent or an empty fresh directory; same/nested/overlapping source and target rejected. Each path segment of selected journals and the manifest must be non-symlink/non-reparse; regular generation file only.
+- Source journals must be already bound: raw header must carry `stateBinding` with kind/schema/journalId and stateId exactly equal to source manifest. Missing binding is refused with `STATE_MIGRATION_LEGACY_UNBOUND` (never copied/adopted); missing/invalid source manifest or mismatched binding refused before staging.
+- Staging: private random sibling directory beside target; ordinary exclusive `open(...,'wx',0o600)` writes of manifest + journal bytes (no hardlinks); SHA-256 and byte size verified for source bytes and staged copy. Optional test hooks `afterStage({stagingRoot})` and `beforePublish({stagingRoot,targetRoot,sourceRoot})`.
+- Validation before publish: staged journal copies are read through the real `boundFeatureJournal` reader against the copied target manifest (lock artifacts directed to a separate temporary lock root, never published); source is re-stat/re-hashed immediately before publish and must be unchanged (`STATE_MIGRATION_SOURCE_CHANGED` otherwise).
+- Publish: target empty dir if pre-existing is removed and staging is atomically renamed to target; staged tree includes the copied `.ih-neo-state.json` (same `stateId`) and exact journal byte copies, so digests/rows/history stay identical. Target manifest is the commit marker. After publish the source manifest is atomically renamed to a unique `.ih-neo-state.revoked-<hex>.json` marker; source journal bytes are left intact.
+- Failures before publish remove only owned staging/lock dirs; target stays absent or empty and source stays untouched/active. After publish there is no rollback; if source revocation fails the API throws `STATE_MIGRATION_REVOKE_FAILED` with `published:true` and both roots may be active until operator action.
+- Crash window: after target rename (active target with same stateId) and before source manifest rename, both roots can temporarily be active; callers must run migration offline with all writers stopped. No directory fsync durability guarantee is claimed beyond per-file fsync best effort. No retention GC.
+- Test hooks exist for staged tamper and source mutation injection; migration does not use a lock to stop live writers.

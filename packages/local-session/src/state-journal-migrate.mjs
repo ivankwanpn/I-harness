@@ -1,0 +1,246 @@
+import { createHash, randomBytes } from 'node:crypto'
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat } from 'node:fs/promises'
+import path from 'node:path'
+import * as defaultStorage from '@ih-neo/session-commit-log'
+import { COMMIT_LOG_GENERATION, decodeCommit, generationFileName } from '@ih-neo/session-commit-log'
+import { boundFeatureJournal, STATE_ROOT_BINDING_KIND } from './bound-journal.mjs'
+import { readStateRoot, STATE_ROOT_KIND, STATE_ROOT_MANIFEST, STATE_ROOT_SCHEMA } from './state-root.mjs'
+import { localFailure } from './resource.mjs'
+
+export const STATE_JOURNAL_MIGRATION_AREAS = Object.freeze({
+  'ptc-runs': 'ih-neo/ptc-runs',
+  'goal-v3-runs': 'ih-neo/goal-v3-run',
+})
+const fail = (code, message) => localFailure(code, message)
+const hex64 = /^[0-9a-f]{64}$/
+const FILE = generationFileName(COMMIT_LOG_GENERATION)
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
+const within = (parent, child) => {
+  const rel = path.relative(parent, child)
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+}
+
+function validateRoot(value, label) {
+  if (typeof value !== 'string' || !value || !path.isAbsolute(value))
+    throw fail('STATE_MIGRATION_INVALID_ROOT', `${label} must be an absolute path.`)
+  return path.resolve(value)
+}
+
+async function checkedDirectory(dir, label, { allowMissing = false } = {}) {
+  let info
+  try {
+    info = await lstat(dir)
+  } catch (cause) {
+    if (allowMissing && cause?.code === 'ENOENT') return null
+    throw fail('STATE_MIGRATION_INVALID_ROOT', `${label} is unavailable.`)
+  }
+  if (info.isSymbolicLink() || !info.isDirectory())
+    throw fail('STATE_MIGRATION_UNSAFE_PATH', `${label} must be a real directory, not a symlink/reparse point.`)
+  if (!samePath(await realpath(dir), dir)) throw fail('STATE_MIGRATION_UNSAFE_PATH', `${label} is not canonical.`)
+  return info
+}
+
+function validateLocators(journals) {
+  if (!Array.isArray(journals) || journals.length === 0)
+    throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'journals must be a non-empty explicit locator array.')
+  const seen = []
+  const normalized = journals.map((entry) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry))
+      throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'Each journal locator must be an object.')
+    if (Object.keys(entry).some((key) => !['area', 'relativePath'].includes(key)))
+      throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'Journal locator accepts only area and relativePath.')
+    if (typeof entry.area !== 'string' || !Object.hasOwn(STATE_JOURNAL_MIGRATION_AREAS, entry.area))
+      throw fail('STATE_MIGRATION_UNSUPPORTED_AREA', `Unsupported journal area: ${String(entry.area)}`)
+    if (typeof entry.relativePath !== 'string' || entry.relativePath.length === 0 || entry.relativePath.includes('\\'))
+      throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'relativePath must be a normalized POSIX relative path.')
+    if (path.posix.isAbsolute(entry.relativePath) || entry.relativePath.split('/').some((part) => !part || part === '.' || part === '..'))
+      throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'relativePath must not be absolute, traverse or contain empty/dot segments.')
+    const parts = entry.relativePath.split('/')
+    if (parts.length !== 4 || parts[0] !== entry.area || !parts.slice(1).every((part) => hex64.test(part)))
+      throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'relativePath must be <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>.')
+    for (const other of seen) {
+      if (other === entry.relativePath || other.startsWith(entry.relativePath + '/') || entry.relativePath.startsWith(other + '/'))
+        throw fail('STATE_MIGRATION_OVERLAP', 'Journal locators overlap or duplicate.')
+    }
+    seen.push(entry.relativePath)
+    return Object.freeze({ area: entry.area, relativePath: entry.relativePath, birth: parts[3], kind: STATE_JOURNAL_MIGRATION_AREAS[entry.area] })
+  })
+  return normalized
+}
+
+async function inspectSourceFile(sourceRoot, locator) {
+  const dirs = locator.relativePath.split('/')
+  let current = sourceRoot
+  for (let index = 0; index < dirs.length; index++) {
+    current = path.join(current, dirs[index])
+    await checkedDirectory(current, `source ${dirs.slice(0, index + 1).join('/')}`)
+  }
+  const entries = await readdir(current)
+  if (entries.length !== 1 || entries[0] !== FILE)
+    throw fail('STATE_MIGRATION_UNKNOWN_FILE', 'Owner directory must contain only the allowlisted bound commit-log generation.')
+  const file = path.join(current, FILE)
+  const info = await lstat(file, { bigint: true })
+  if (info.isSymbolicLink() || !info.isFile())
+    throw fail('STATE_MIGRATION_UNSAFE_PATH', 'Journal generation must be a regular file, not a symlink/reparse point.')
+  if (info.size <= 0n) throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal generation is empty.')
+  const bytes = await readFile(file)
+  let header
+  try {
+    const [line] = bytes.toString('utf8').replace(/\n$/, '').split('\n')
+    const record = decodeCommit(line)
+    header = record.ops?.[0]?.kind === 'header' ? record.ops[0].value : null
+  } catch {
+    throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal header is not a valid digest-covered commit.')
+  }
+  if (!header || header.kind !== locator.kind || header.schema !== 1 || header.birth !== locator.birth || typeof header.sessionId !== 'string' || !header.sessionId)
+    throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal header does not match the allowlisted area locator.')
+  if (header.stateBinding === undefined)
+    throw fail('STATE_MIGRATION_LEGACY_UNBOUND', 'Legacy unbound journals are refused; migration never auto-adopts them.')
+  const binding = header.stateBinding
+  if (
+    !binding ||
+    typeof binding !== 'object' ||
+    Array.isArray(binding) ||
+    Object.keys(binding).length !== 4 ||
+    binding.kind !== STATE_ROOT_BINDING_KIND ||
+    binding.schema !== 1 ||
+    binding.journalId !== locator.birth ||
+    !hex64.test(binding.stateId)
+  )
+    throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Journal state-root binding is malformed.')
+  return { locator, relativePath: locator.relativePath, file, dir: current, bytes, digest: sha(bytes), size: info.size, mtimeNs: info.mtimeNs, dev: info.dev, ino: info.ino, header, stateId: binding.stateId }
+}
+
+async function validateStaged(storage, stagingRoot, entry) {
+  const withoutBinding = { ...entry.header }
+  delete withoutBinding.stateBinding
+  const journalRoot = path.join(stagingRoot, ...entry.relativePath.split('/').slice(0, -1))
+  const id = entry.locator.birth
+  const wrapped = boundFeatureJournal(storage, journalRoot, id, withoutBinding, { stateRoot: stagingRoot })
+  await wrapped.read((rows, value) => rows.map((row) => value(row)))
+}
+
+/**
+ * Explicit offline migration of already-bound state-scoped journals.
+ * Only bound ptc-runs and goal-v3-runs locators are accepted. Offline = caller
+ * must close writers; this function does not stop live processes.
+ * Crash windows: after target rename (manifest commit marker) and before source
+ * manifest revocation both roots may temporarily be active. After revocation
+ * the source is no longer active; no rollback is attempted after publish.
+ */
+export async function migrateBoundStateJournals(input, options = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'migrateBoundStateJournals requires {sourceRoot,targetRoot,journals}.')
+  if (Object.keys(input).some((key) => !['sourceRoot', 'targetRoot', 'journals'].includes(key)))
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'Only sourceRoot, targetRoot and journals are accepted.')
+  const sourceRoot = validateRoot(input.sourceRoot, 'sourceRoot')
+  const targetRoot = validateRoot(input.targetRoot, 'targetRoot')
+  if (samePath(sourceRoot, targetRoot) || within(sourceRoot, targetRoot) || within(targetRoot, sourceRoot))
+    throw fail('STATE_MIGRATION_OVERLAP', 'sourceRoot and targetRoot must not be equal or nested.')
+  const journals = validateLocators(input.journals)
+  const storage = options.storage ?? defaultStorage
+  if (options.afterStage !== undefined && typeof options.afterStage !== 'function')
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'afterStage hook must be a function.')
+  if (options.beforePublish !== undefined && typeof options.beforePublish !== 'function')
+    throw fail('STATE_MIGRATION_INVALID_INPUT', 'beforePublish hook must be a function.')
+  await checkedDirectory(sourceRoot, 'sourceRoot')
+  let sourceManifest
+  try {
+    sourceManifest = await readStateRoot(sourceRoot)
+  } catch {
+    throw fail('STATE_MIGRATION_SOURCE_MANIFEST', 'Source state-root manifest is invalid.')
+  }
+  if (!sourceManifest) throw fail('STATE_MIGRATION_SOURCE_MANIFEST', 'Source state-root manifest is missing.')
+  const manifestInfo = await lstat(path.join(sourceRoot, STATE_ROOT_MANIFEST))
+  if (manifestInfo.isSymbolicLink() || !manifestInfo.isFile())
+    throw fail('STATE_MIGRATION_UNSAFE_PATH', 'Source manifest must be a regular file.')
+  const targetInfo = await checkedDirectory(targetRoot, 'targetRoot', { allowMissing: true })
+  if (targetInfo && (await readdir(targetRoot)).length !== 0)
+    throw fail('STATE_MIGRATION_TARGET_NOT_EMPTY', 'Target must be absent or an empty fresh directory.')
+  const targetParent = path.dirname(targetRoot)
+  await checkedDirectory(targetParent, 'target parent')
+
+  const entries = []
+  for (const locator of journals) entries.push(await inspectSourceFile(sourceRoot, locator))
+  if (entries.some((entry) => entry.stateId !== sourceManifest.stateId))
+    throw fail('STATE_MIGRATION_SOURCE_BINDING', 'Selected source journal binding does not match the source manifest.')
+  const stagingRoot = path.join(targetParent, `.${path.basename(targetRoot)}.staging-${randomBytes(8).toString('hex')}`)
+  const lockRoot = path.join(targetParent, `.${path.basename(targetRoot)}.locks-${randomBytes(8).toString('hex')}`)
+  let stagingCreated = false
+  let published = false
+  try {
+    await mkdir(stagingRoot, { mode: 0o700 })
+    stagingCreated = true
+    const manifestBody = JSON.stringify(sourceManifest)
+    const stagedManifest = await open(path.join(stagingRoot, STATE_ROOT_MANIFEST), 'wx', 0o600)
+    await stagedManifest.writeFile(manifestBody + '\n', 'utf8')
+    await stagedManifest.sync().catch(() => {})
+    await stagedManifest.close()
+    for (const entry of entries) {
+      const destinationDir = path.join(stagingRoot, ...entry.relativePath.split('/'))
+      await mkdir(destinationDir, { recursive: true, mode: 0o700 })
+      const destination = path.join(destinationDir, FILE)
+      const handle = await open(destination, 'wx', 0o600)
+      try {
+        await handle.writeFile(entry.bytes)
+        await handle.sync().catch(() => {})
+      } finally {
+        await handle.close()
+      }
+      const stagedBytes = await readFile(destination)
+      const stagedInfo = await stat(destination, { bigint: true })
+      if (stagedInfo.size !== entry.size || sha(stagedBytes) !== entry.digest)
+        throw fail('STATE_MIGRATION_STAGED_TAMPERED', 'Staged journal bytes or size differ from source.')
+    }
+    await options.afterStage?.({ stagingRoot })
+    for (const entry of entries) {
+      const staged = path.join(stagingRoot, ...entry.relativePath.split('/'), FILE)
+      const info = await lstat(staged, { bigint: true })
+      if (info.isSymbolicLink() || !info.isFile() || info.size !== entry.size || sha(await readFile(staged)) !== entry.digest)
+        throw fail('STATE_MIGRATION_STAGED_TAMPERED', 'Staged journal failed hash/size verification.')
+    }
+    // Validate with the real bound reader against the copied target manifest;
+    // lock artifacts are directed outside the staged publication tree.
+    const validatingStorage = {
+      ...storage,
+      openCommitLog: (commitOptions, mode, ...rest) =>
+        storage.openCommitLog({ ...commitOptions, lockRoot }, mode, ...rest),
+    }
+    for (const entry of entries) await validateStaged(validatingStorage, stagingRoot, entry)
+    await options.beforePublish?.({ stagingRoot, targetRoot, sourceRoot })
+    // Re-stat and re-hash source immediately before publish; source must be unchanged.
+    for (const entry of entries) {
+      const info = await lstat(entry.file, { bigint: true })
+      if (
+        info.isSymbolicLink() || !info.isFile() || info.size !== entry.size || info.mtimeNs !== entry.mtimeNs ||
+        info.dev !== entry.dev || info.ino !== entry.ino || sha(await readFile(entry.file)) !== entry.digest
+      )
+        throw fail('STATE_MIGRATION_SOURCE_CHANGED', 'Source journal changed during staged copy; nothing published.')
+    }
+    if (targetInfo) await rmdir(targetRoot)
+    await rename(stagingRoot, targetRoot)
+    stagingCreated = false
+    published = true
+    const manifest = path.join(sourceRoot, STATE_ROOT_MANIFEST)
+    const revoked = path.join(sourceRoot, `.ih-neo-state.revoked-${randomBytes(8).toString('hex')}.json`)
+    try {
+      await rename(manifest, revoked)
+    } catch (cause) {
+      const error = fail('STATE_MIGRATION_REVOKE_FAILED', 'Target published but source manifest revocation failed.')
+      error.published = true
+      error.revoked = false
+      throw error
+    }
+    return Object.freeze({
+      stateId: sourceManifest.stateId,
+      targetRoot,
+      sourceRoot,
+      revokedManifest: revoked,
+      journals: Object.freeze(entries.map((entry) => Object.freeze({ area: entry.locator.area, relativePath: entry.relativePath, sha256: entry.digest, bytes: Number(entry.size) }))),
+    })
+  } finally {
+    if (stagingCreated) await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
+    await rm(lockRoot, { recursive: true, force: true }).catch(() => {})
+  }
+}
