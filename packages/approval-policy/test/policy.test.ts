@@ -2,10 +2,16 @@ import { describe, expect, it } from 'vitest'
 import {
   approvalTemplate,
   bindApprovalRequest,
+  bindNestedApprovalRequest,
   evaluateApproval,
+  evaluateNestedApproval,
   fingerprintToolCall,
+  issueNestedApprovalDecision,
   matchesApprovalBinding,
   matchesApprovalRecord,
+  matchesNestedApprovalBinding,
+  matchesNestedApprovalRecord,
+  nestedApprovalTemplate,
 } from '../src/index.ts'
 import type {
   ApprovalBinding,
@@ -15,6 +21,8 @@ import type {
   HostApprovalState,
   JsonValue,
   NativeDecision,
+  NestedApprovalHostState,
+  NestedApprovalRequest,
   PriorGrant,
   ReviewDecision,
   ToolCall,
@@ -417,5 +425,292 @@ describe('verified responses and audit consistency', () => {
       kind: 'unresolved',
       reason: 'unknown-operation',
     })
+  })
+})
+
+describe('one-shot nested PTC approvals', () => {
+  const nestedRequest = (overrides: Partial<NestedApprovalRequest> = {}): NestedApprovalRequest => ({
+    requestId: 'nested:req-1',
+    sessionId: 'session:fern',
+    inputId: 'input:outer',
+    start: 5,
+    request: 9,
+    outerCallId: 'call:outer-ptc',
+    callId: 'ptc:run-a:c1',
+    startedAt: 100,
+    expiresAt: 200,
+    call: {
+      workspaceId: 'workspace:willow',
+      toolId: 'read_file',
+      operationId: 'read_file',
+      effectId: 'read',
+      arguments: { path: 'a.txt', options: { lines: [1, 2] } },
+    },
+    ...overrides,
+  })
+  const nestedRevision = 'revision:7'
+  const request = nestedRequest()
+  const binding = bindNestedApprovalRequest(request, nestedRevision)!
+  const host: NestedApprovalHostState = {
+    now: 150,
+    policyRevision: nestedRevision,
+    requestStatus: 'pending',
+    activeBinding: binding,
+  }
+
+  it('binds the host-attested outer request, exact call id, canonical arguments and policy revision', () => {
+    expect(binding).toMatchObject({
+      version: 1,
+      kind: 'nested-tool',
+      requestId: 'nested:req-1',
+      sessionId: 'session:fern',
+      inputId: 'input:outer',
+      start: 5,
+      request: 9,
+      outerCallId: 'call:outer-ptc',
+      callId: 'ptc:run-a:c1',
+      policyRevision: nestedRevision,
+      startedAt: 100,
+      expiresAt: 200,
+      workspaceId: 'workspace:willow',
+      toolId: 'read_file',
+      operationId: 'read_file',
+      effectId: 'read',
+      callDigest: fingerprintToolCall(request.call),
+      repeat: 'once',
+    })
+    const reordered = nestedRequest({
+      call: { ...request.call, arguments: { options: { lines: [1, 2] }, path: 'a.txt' } },
+    })
+    expect(bindNestedApprovalRequest(reordered, nestedRevision)?.callDigest).toBe(binding.callDigest)
+    expect(
+      bindNestedApprovalRequest(nestedRequest({ callId: 'ptc:run-a:c2' }), nestedRevision)?.callDigest,
+    ).toBe(binding.callDigest)
+    expect(
+      bindNestedApprovalRequest(nestedRequest({ callId: 'ptc:run-a:c2' }), nestedRevision)?.callId,
+    ).not.toBe(binding.callId)
+    for (const changed of [
+      nestedRequest({ callId: 'ptc:run-a:c2' }),
+      nestedRequest({ request: 10 }),
+      nestedRequest({ outerCallId: 'call:other-ptc' }),
+      nestedRequest({ outerCallId: null }),
+      nestedRequest({ inputId: 'input:other' }),
+      nestedRequest({ start: 6 }),
+      nestedRequest({ call: { ...request.call, arguments: { path: 'b.txt' } } }),
+      nestedRequest({ call: { ...request.call, effectId: 'write' } }),
+      nestedRequest({ call: { ...request.call, toolId: 'edit_file' } }),
+      nestedRequest({ call: { ...request.call, workspaceId: 'workspace:other' } }),
+    ]) {
+      expect(bindNestedApprovalRequest(changed, nestedRevision)).not.toEqual(binding)
+    }
+    for (const invalid of [
+      nestedRequest({ requestId: '' }),
+      nestedRequest({ sessionId: '' }),
+      nestedRequest({ inputId: '' }),
+      nestedRequest({ callId: '' }),
+      nestedRequest({ outerCallId: '' }),
+      nestedRequest({ start: -1 }),
+      nestedRequest({ request: 1.5 }),
+      nestedRequest({ startedAt: -1 }),
+      nestedRequest({ expiresAt: 100 }),
+    ]) {
+      expect(bindNestedApprovalRequest(invalid, nestedRevision)).toBeNull()
+    }
+    expect(bindNestedApprovalRequest(request, '')).toBeNull()
+    expect(
+      bindNestedApprovalRequest(
+        nestedRequest({
+          call: { ...request.call, arguments: undefined as unknown as JsonValue },
+        }),
+        nestedRevision,
+      ),
+    ).toBeNull()
+    expect(matchesNestedApprovalBinding(binding, JSON.parse(JSON.stringify(binding)))).toBe(true)
+    expect(matchesNestedApprovalBinding(binding, { ...binding, repeat: 'session' })).toBe(false)
+    expect(matchesNestedApprovalBinding(binding, { ...binding, extra: true })).toBe(false)
+  })
+
+  it('routes a pending nested call only to one-shot native confirmation and rejects stale metadata', () => {
+    const pending = evaluateNestedApproval(request, host)
+    expect(pending).toEqual({
+      outcome: 'ask',
+      route: 'native-user',
+      reason: 'nested-one-shot',
+      binding,
+    })
+    expect(nestedApprovalTemplate(pending)).toMatchObject({
+      kind: 'nested-native-user',
+      reason: 'nested-one-shot',
+      binding,
+      answers: ['allow', 'deny'],
+      repeat: 'once',
+    })
+    expect(
+      evaluateNestedApproval(
+        nestedRequest({ call: { ...request.call, arguments: { path: 'other.txt' } } }),
+        host,
+      ),
+    ).toMatchObject({ outcome: 'ask', route: 'unresolved', reason: 'active-binding-mismatch' })
+    expect(evaluateNestedApproval(request, { ...host, policyRevision: 'revision:8' })).toMatchObject({
+      outcome: 'ask',
+      route: 'unresolved',
+      reason: 'active-binding-mismatch',
+    })
+    expect(evaluateNestedApproval(request, { ...host, now: 99 })).toMatchObject({
+      outcome: 'ask',
+      route: 'unresolved',
+      reason: 'request-outside-window',
+    })
+    expect(evaluateNestedApproval(request, { ...host, now: 200 })).toMatchObject({
+      outcome: 'ask',
+      route: 'unresolved',
+      reason: 'request-outside-window',
+    })
+    expect(evaluateNestedApproval(request, { ...host, requestStatus: 'closed' })).toMatchObject({
+      outcome: 'ask',
+      route: 'unresolved',
+      reason: 'request-closed',
+    })
+    expect(evaluateNestedApproval(request, { ...host, now: -1 })).toMatchObject({
+      outcome: 'ask',
+      route: 'unresolved',
+      reason: 'invalid-host-state',
+      binding: null,
+    })
+    expect(evaluateNestedApproval(request, { ...host, policyRevision: '' })).toMatchObject({
+      outcome: 'ask',
+      route: 'unresolved',
+      reason: 'invalid-host-state',
+      binding: null,
+    })
+    // Top-level grant/full-access/model-review shapes have no authority here.
+    const withTopLevelEvidence = {
+      ...host,
+      selection: { kind: 'full-access' },
+      priorGrant: grant,
+      fullAccess,
+      reviewDecision: review,
+    } as unknown as NestedApprovalHostState
+    expect(evaluateNestedApproval(request, withTopLevelEvidence)).toEqual(pending)
+  })
+
+  it('issues a matching native evidence receipt once and refuses replay or forged evidence', () => {
+    const issued = issueNestedApprovalDecision(request, host, 'allow', {
+      evidenceId: 'nested-decision:1',
+      issuedAt: 140,
+    })
+    expect(issued).not.toBeNull()
+    expect(issued!.decision).toMatchObject({
+      kind: 'nested-native-user',
+      evidenceId: 'nested-decision:1',
+      issuedAt: 140,
+      binding,
+      verdict: 'allow',
+    })
+    expect(issued!.result).toEqual({
+      outcome: 'allow',
+      source: 'native-user',
+      binding,
+      evidence: { evidenceId: 'nested-decision:1', issuedAt: 140 },
+      repeat: 'once',
+    })
+    const decided = { ...host, decision: issued!.decision }
+    expect(evaluateNestedApproval(request, decided)).toEqual(issued!.result)
+    expect(matchesNestedApprovalRecord(issued!.result, request, decided)).toBe(true)
+    expect(matchesNestedApprovalRecord({ ...issued!.result, repeat: 'session' }, request, decided)).toBe(
+      false,
+    )
+    expect(evaluateNestedApproval(request, { ...decided, requestStatus: 'closed' })).toMatchObject({
+      outcome: 'ask',
+      route: 'unresolved',
+      reason: 'request-closed',
+    })
+    expect(matchesNestedApprovalRecord(issued!.result, request, { ...decided, now: 200 })).toBe(false)
+    expect(
+      issueNestedApprovalDecision(request, host, 'deny', {
+        evidenceId: 'nested-decision:2',
+        issuedAt: 150,
+      })!.result,
+    ).toMatchObject({ outcome: 'deny', source: 'native-user', repeat: 'once' })
+
+    // One binding is decided once. Closed, expired, already-decided, and bad
+    // evidence inputs cannot issue another receipt.
+    for (const [candidateHost, verdict, evidence] of [
+      [decided, 'allow', { evidenceId: 'nested-decision:3', issuedAt: 150 }],
+      [{ ...host, requestStatus: 'closed' }, 'allow', { evidenceId: 'nested-decision:3', issuedAt: 150 }],
+      [{ ...host, now: 200 }, 'allow', { evidenceId: 'nested-decision:3', issuedAt: 150 }],
+      [{ ...host, policyRevision: 'revision:8' }, 'allow', { evidenceId: 'nested-decision:3', issuedAt: 150 }],
+      [host, 'allow', { evidenceId: '', issuedAt: 150 }],
+      [host, 'allow', { evidenceId: 'nested-decision:3', issuedAt: 99 }],
+      [host, 'allow', { evidenceId: 'nested-decision:3', issuedAt: 151 }],
+      [host, 'ask', { evidenceId: 'nested-decision:3', issuedAt: 150 }],
+      [host, 'session', { evidenceId: 'nested-decision:3', issuedAt: 150 }],
+    ] as const) {
+      expect(
+        issueNestedApprovalDecision(request, candidateHost, verdict as 'allow' | 'deny', evidence),
+      ).toBeNull()
+    }
+
+    // A top-level native decision or the decision for another call cannot be
+    // reused as nested evidence, even when its timestamp and shape look valid.
+    expect(
+      evaluateNestedApproval(request, {
+        ...host,
+        decision: { ...native, binding } as unknown as NestedApprovalHostState['decision'],
+      }),
+    ).toMatchObject({
+      outcome: 'ask',
+      route: 'native-user',
+      reason: 'nested-decision-mismatch',
+    })
+    expect(
+      evaluateNestedApproval(request, {
+        ...host,
+        decision: { ...issued!.decision, binding: { ...binding, callId: 'ptc:run-a:c2' } },
+      }),
+    ).toMatchObject({
+      outcome: 'ask',
+      route: 'native-user',
+      reason: 'nested-decision-mismatch',
+    })
+    expect(
+      evaluateNestedApproval(request, {
+        ...host,
+        decision: { ...issued!.decision, issuedAt: 151 },
+      }),
+    ).toMatchObject({
+      outcome: 'ask',
+      route: 'native-user',
+      reason: 'nested-decision-mismatch',
+    })
+  })
+
+  it('keeps argument claims out of nested templates and evidence', () => {
+    const secretRequest = nestedRequest({
+      call: {
+        ...request.call,
+        arguments: {
+          path: 'sample-sensitive-nested-payload',
+          grant: { verdict: 'allow' },
+          repeat: 'session',
+        },
+      },
+    })
+    const secretBinding = bindNestedApprovalRequest(secretRequest, nestedRevision)!
+    const secretHost = { ...host, activeBinding: secretBinding }
+    const pending = evaluateNestedApproval(secretRequest, secretHost)
+    const issued = issueNestedApprovalDecision(secretRequest, secretHost, 'allow', {
+      evidenceId: 'nested-decision:4',
+      issuedAt: 140,
+    })!
+    const template = nestedApprovalTemplate(pending)
+    expect(template).toMatchObject({
+      kind: 'nested-native-user',
+      binding: { callDigest: secretBinding.callDigest },
+      repeat: 'once',
+    })
+    expect(JSON.stringify([pending, template, issued])).not.toMatch(
+      /sample-sensitive-nested-payload|"grant"\s*:\s*\{|"repeat"\s*:\s*"session"/i,
+    )
   })
 })

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { toolApprovals } from '../src/tool-approvals.mjs'
 
 const SESSION = 'session-a'
@@ -473,4 +473,168 @@ it('treats only the host-trusted nested option as nested: model arguments and id
   expect(await realNested.choice).toBe('allow')
   expect(broker.grants(SESSION, 'birth-a')).toHaveLength(1)
   expect(broker.get(SESSION)).toBeNull()
+})
+
+it('binds nested decisions to the current approval revision and emits one-shot evidence without raw arguments', async () => {
+  const { broker, shown, grantChanges } = fixture()
+  const audits = []
+  broker.committed(SESSION, {
+    revision: 10,
+    fact: { type: 'turn/start', inputId: 'outer-input', start: 10 },
+  })
+  broker.committed(SESSION, {
+    revision: 11,
+    fact: {
+      type: 'turn/approval-policy',
+      inputId: 'outer-input',
+      start: 10,
+      previousRevision: 10,
+      policy: 'ask-all',
+    },
+  })
+  // A real host asks for the enclosing run_code first; aborting this
+  // registration-only top-level card leaves its host-observed call id bound as
+  // the outer scope for the nested calls that follow.
+  const outerController = new AbortController()
+  const outer = observe(
+    broker.ask(
+      nestedCall('call_outer_ptc', 'outer.txt'),
+      context(outerController.signal),
+      'read',
+      SOURCE,
+      () => {},
+    ),
+  )
+  expect(shown.at(-1)).toMatchObject({ callId: 'call_outer_ptc', repeatable: true })
+  outerController.abort(new Error('registration only'))
+  await Promise.resolve()
+  expect(outer.status).toBe('rejected')
+  expect(broker.get(SESSION)).toBeNull()
+  const controller = new AbortController()
+  const choice = broker.ask(
+    nestedCall('ptc:run-evidence:c1', 'secret.txt'),
+    context(controller.signal),
+    'read',
+    SOURCE,
+    async (entry) => audits.push(entry),
+    { nested: true },
+  )
+  const card = shown.at(-1)
+  const receipt = await broker.decide(SESSION, card.token, 'allow')
+  expect(receipt).toEqual({ token: card.token, decision: 'allow' })
+  expect(Object.keys(receipt)).toEqual(['token', 'decision'])
+  expect(receipt.evidence).toMatchObject({
+    kind: 'nested-native-user',
+    evidenceId: expect.stringMatching(/^nested:/),
+    issuedAt: expect.any(Number),
+    verdict: 'allow',
+    binding: {
+      version: 1,
+      kind: 'nested-tool',
+      requestId: expect.any(String),
+      sessionId: SESSION,
+      inputId: 'outer-input',
+      start: 1,
+      request: 1,
+      outerCallId: 'call_outer_ptc',
+      callId: 'ptc:run-evidence:c1',
+      policyRevision: 'approval:11',
+      startedAt: expect.any(Number),
+      expiresAt: expect.any(Number),
+      workspaceId: 'project-a',
+      toolId: 'read_file',
+      operationId: 'read_file',
+      effectId: 'read',
+      callDigest: expect.stringMatching(/^sha256:/),
+      repeat: 'once',
+    },
+  })
+  expect(await choice).toBe('allow')
+  expect(audits).toHaveLength(1)
+  expect(audits[0]).toMatchObject({
+    kind: 'nested-one-shot-decision',
+    decision: 'allow',
+    evidenceId: receipt.evidence.evidenceId,
+    issuedAt: receipt.evidence.issuedAt,
+    binding: receipt.evidence.binding,
+    repeat: 'once',
+    inputId: 'outer-input',
+    start: 1,
+    request: 1,
+    callId: 'ptc:run-evidence:c1',
+  })
+  expect(JSON.stringify(audits)).not.toContain('secret.txt')
+  expect(broker.get(SESSION)).toBeNull()
+  expect(broker.grants(SESSION, 'birth-a')).toEqual([])
+  expect(grantChanges).toEqual([])
+
+  // A policy revision switch invalidates a presented card instead of letting
+  // an old-policy binding resolve against the new host state.
+  const next = askNested(broker, 'ptc:run-evidence:c2', 'b.txt')
+  const observed = observe(next.choice)
+  const nextCard = shown.at(-1)
+  broker.committed(SESSION, {
+    revision: 12,
+    fact: {
+      type: 'turn/approval-policy',
+      inputId: 'outer-input',
+      start: 10,
+      previousRevision: 11,
+      policy: 'ask-changes',
+    },
+  })
+  expect(() => broker.decide(SESSION, nextCard.token, 'allow')).toThrow(
+    expect.objectContaining({ code: 'APPROVAL_CLOSED' }),
+  )
+  await Promise.resolve()
+  expect(observed).toEqual({
+    status: 'rejected',
+    error: expect.objectContaining({ code: 'APPROVAL_CLOSED' }),
+  })
+  expect(broker.get(SESSION)).toBeNull()
+  expect(broker.sessions()).toEqual([])
+  expect(broker.grants(SESSION, 'birth-a')).toEqual([])
+})
+
+it('expires presented and queued nested bindings, rejects their tokens, and accepts a fresh call afterwards', async () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(1_000_000)
+    const { broker, shown, grantChanges } = fixture()
+    const a = askNested(broker, 'ptc:run-expiry:c1', 'a.txt')
+    const b = askNested(broker, 'ptc:run-expiry:c2', 'b.txt')
+    const states = [observe(a.choice), observe(b.choice)]
+    const firstToken = shown[0].token
+    expect(shown.map((card) => card.callId)).toEqual(['ptc:run-expiry:c1'])
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1)
+    for (const state of states) {
+      expect(state).toEqual({
+        status: 'rejected',
+        error: expect.objectContaining({ code: 'APPROVAL_CLOSED' }),
+      })
+    }
+    expect(shown.map((card) => card.callId)).toEqual(['ptc:run-expiry:c1'])
+    expect(broker.get(SESSION)).toBeNull()
+    expect(broker.sessions()).toEqual([])
+    expect(broker.grants(SESSION, 'birth-a')).toEqual([])
+    expect(grantChanges).toEqual([])
+    expect(() => broker.decide(SESSION, firstToken, 'allow')).toThrow(
+      expect.objectContaining({ code: 'APPROVAL_CLOSED' }),
+    )
+
+    const fresh = askNested(broker, 'ptc:run-expiry:c3', 'c.txt')
+    const freshCard = shown.at(-1)
+    expect(freshCard.callId).toBe('ptc:run-expiry:c3')
+    expect(freshCard.token).not.toBe(firstToken)
+    expect(await broker.decide(SESSION, freshCard.token, 'deny')).toEqual({
+      token: freshCard.token,
+      decision: 'deny',
+    })
+    expect(await fresh.choice).toBe('deny')
+    expect(broker.get(SESSION)).toBeNull()
+    expect(broker.sessions()).toEqual([])
+  } finally {
+    vi.useRealTimers()
+  }
 })

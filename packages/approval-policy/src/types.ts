@@ -174,3 +174,91 @@ export type ApprovalResult =
       readonly binding: ApprovalBinding
       readonly review: ReviewReference
     }
+
+/**
+ * Host-attested identity of one host-brokered nested tool call inside a single outer PTC
+ * tool request. Nested calls have no top-level durable tool/approval fact and are never
+ * repeatable, granted, session-scoped, full-access, or model-reviewed.
+ */
+export interface NestedApprovalRequest {
+  readonly requestId: string
+  readonly sessionId: string
+  /** Outer PTC input id. */
+  readonly inputId: string
+  /** Outer turn start revision. */
+  readonly start: number
+  /** Outer PTC tool-request revision. */
+  readonly request: number
+  /** Outer PTC model tool call id when the host observed the enclosing call; null otherwise. */
+  readonly outerCallId: string | null
+  /** Exact nested call id, e.g. ptc:run-<run>:c1. */
+  readonly callId: string
+  readonly startedAt: number
+  readonly expiresAt: number
+  /** Exact nested call envelope, including its arguments. */
+  readonly call: ToolCall
+}
+
+export interface NestedApprovalBinding {
+  readonly version: 1
+  readonly kind: 'nested-tool'
+  readonly requestId: string
+  readonly sessionId: string
+  readonly inputId: string
+  readonly start: number
+  readonly request: number
+  readonly outerCallId: string | null
+  readonly callId: string
+  readonly policyRevision: string
+  readonly startedAt: number
+  readonly expiresAt: number
+  readonly workspaceId: string
+  readonly toolId: string
+  readonly operationId: string
+  readonly effectId: string
+  readonly callDigest: string
+  /** A nested decision is always consumed once; session/repeat grants cannot be bound. */
+  readonly repeat: 'once'
+}
+
+export interface NestedApprovalDecision extends EvidenceTime {
+  readonly kind: 'nested-native-user'
+  readonly binding: NestedApprovalBinding
+  readonly verdict: 'allow' | 'deny'
+}
+
+/** Host-owned inputs for a nested approval. There are deliberately no grant/review slots. */
+export interface NestedApprovalHostState {
+  readonly now: number
+  readonly policyRevision: string
+  readonly requestStatus: 'pending' | 'closed'
+  readonly activeBinding: NestedApprovalBinding
+  readonly decision?: NestedApprovalDecision
+}
+
+export type NestedApprovalResult =
+  | {
+      readonly outcome: 'ask'
+      readonly route: 'unresolved'
+      readonly reason: UnresolvedReason
+      readonly binding: NestedApprovalBinding | null
+    }
+  | {
+      readonly outcome: 'ask'
+      readonly route: 'native-user'
+      readonly reason: 'nested-one-shot' | 'nested-decision-mismatch'
+      readonly binding: NestedApprovalBinding
+    }
+  | {
+      readonly outcome: 'allow' | 'deny'
+      readonly source: 'native-user'
+      readonly binding: NestedApprovalBinding
+      readonly evidence: EvidenceReference
+      readonly repeat: 'once'
+    }
+
+/** Host-issued one-shot evidence receipt returned when a nested decision is accepted. */
+export interface NestedApprovalReceipt {
+  readonly decision: NestedApprovalDecision
+  readonly result: Extract<NestedApprovalResult, { readonly outcome: 'allow' | 'deny' }>
+}

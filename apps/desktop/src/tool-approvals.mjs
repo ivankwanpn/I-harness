@@ -1,10 +1,61 @@
 import { randomUUID } from 'node:crypto'
-import { fingerprintToolCall } from '@ih-neo/approval-policy'
+import {
+  bindNestedApprovalRequest,
+  evaluateNestedApproval,
+  fingerprintToolCall,
+  issueNestedApprovalDecision,
+} from '@ih-neo/approval-policy'
 import { localFailure } from '@ih-neo/local-session'
+
+const NESTED_APPROVAL_TTL_MS = 5 * 60 * 1000
 
 /** One pending tool per serial turn. A reply resolves only after the core publishes the matching durable decision. */
 export function toolApprovals(changed, grantChanged = () => {}) {
   const grants = new Map()
+  const policyRevisions = new Map()
+  const outerCalls = new Map()
+  const approvalRevision = (id, start) => `approval:${policyRevisions.get(id) ?? start}`
+  const outerKey = (inputId, start, request) => `${inputId}\0${start}\0${request}`
+  function rememberOuterCall(sessionId, context, call) {
+    let calls = outerCalls.get(sessionId)
+    if (!calls) outerCalls.set(sessionId, (calls = new Map()))
+    const key = outerKey(context.inputId, context.start, context.request)
+    const prior = calls.get(key)
+    // A PTC host's enclosing run_code call is the outer scope for nested calls.
+    // Other calls in the same model request cannot replace it.
+    if (!prior || call.name === 'run_code') calls.set(key, call.id)
+  }
+  function nestedApprovalRequest(call, context, effect, source, now) {
+    if (!['read', 'write', 'execute'].includes(effect)) return null
+    let args
+    try {
+      args = JSON.parse(call.argumentsJson)
+    } catch {
+      return null
+    }
+    const request = {
+      requestId: randomUUID(),
+      sessionId: context.sessionId,
+      inputId: context.inputId,
+      start: context.start,
+      request: context.request,
+      outerCallId:
+        outerCalls.get(context.sessionId)?.get(outerKey(context.inputId, context.start, context.request)) ??
+        null,
+      callId: call.id,
+      startedAt: now,
+      expiresAt: now + NESTED_APPROVAL_TTL_MS,
+      call: {
+        workspaceId: source?.workspaceId ?? source?.workspace,
+        toolId: call.name,
+        operationId: call.name,
+        effectId: effect,
+        arguments: args,
+      },
+    }
+    const binding = bindNestedApprovalRequest(request, approvalRevision(context.sessionId, context.start))
+    return binding ? { request, binding } : null
+  }
   function eligible(call, effect, source, id) {
     if (
       !source.birth ||
@@ -58,6 +109,10 @@ export function toolApprovals(changed, grantChanged = () => {}) {
       // Its own abort listener rejects and removes it; never show an aborted
       // waiter as the active card.
       if (next.signal.aborted) continue
+      if (next.binding && Date.now() >= next.binding.expiresAt) {
+        next.expire()
+        continue
+      }
       pending.set(id, next)
       changed(id, next.item)
       return
@@ -66,6 +121,10 @@ export function toolApprovals(changed, grantChanged = () => {}) {
   }
   function remove(entry) {
     const id = entry.item.sessionId
+    if (entry.expiresTimer) {
+      clearTimeout(entry.expiresTimer)
+      entry.expiresTimer = undefined
+    }
     entry.signal.removeEventListener('abort', entry.abort)
     if (pending.get(id) === entry) {
       pending.delete(id)
@@ -82,15 +141,26 @@ export function toolApprovals(changed, grantChanged = () => {}) {
     ask(call, context, effect, source, audit, options = {}) {
       const { sessionId, inputId, start, request, signal } = context
       signal.throwIfAborted()
-      // Nested host-brokered calls have no top-level durable tool/approval fact:
-      // resolve their card directly from the human's choice, never remember a
-      // grant, and never leave a decided entry blocking the next nested call.
-      // The marker comes only from core's trusted ToolContext.
+      // Nested host-brokered calls have no top-level durable fact. Bind each
+      // one-shot card through approval-policy from core's trusted context,
+      // exact call and current approval revision. The marker comes only from
+      // core's trusted ToolContext, never model arguments.
       const nested = options.nested === true
       // Only nested-vs-nested waits are queued. A top-level approval keeps its
       // existing single-pending exchange and still conflicts with anything else.
       if (pending.has(sessionId) && !(nested && pending.get(sessionId).nested))
         throw localFailure('APPROVAL_CONFLICT', '此會話已有待核準操作。')
+      if (!nested) rememberOuterCall(sessionId, context, call)
+      let nestedRequest,
+        nestedBinding,
+        nestedStartedAt
+      if (nested) {
+        nestedStartedAt = Date.now()
+        const bound = nestedApprovalRequest(call, context, effect, source, nestedStartedAt)
+        if (!bound) throw localFailure('INVALID_APPROVAL', '無法綁定這筆核準。')
+        nestedRequest = bound.request
+        nestedBinding = bound.binding
+      }
       const choice = Promise.withResolvers(),
         receipt = Promise.withResolvers()
       void receipt.promise.catch(() => {})
@@ -114,6 +184,10 @@ export function toolApprovals(changed, grantChanged = () => {}) {
         scope,
         admission,
         nested,
+        request: nestedRequest,
+        binding: nestedBinding,
+        expiresTimer: undefined,
+        expired: false,
         audit,
         choice,
         receipt,
@@ -123,6 +197,14 @@ export function toolApprovals(changed, grantChanged = () => {}) {
           choice.reject(signal.reason ?? inactive())
           receipt.reject(inactive())
         },
+        expire() {
+          if (entry.expired) return
+          entry.expired = true
+          remove(entry)
+          const gone = inactive()
+          choice.reject(gone)
+          receipt.reject(gone)
+        },
       }
       if (pending.has(sessionId)) {
         let queue = queues.get(sessionId)
@@ -130,6 +212,10 @@ export function toolApprovals(changed, grantChanged = () => {}) {
         queue.push(entry)
       } else pending.set(sessionId, entry)
       signal.addEventListener('abort', entry.abort, { once: true })
+      if (nestedBinding) {
+        entry.expiresTimer = setTimeout(entry.expire, nestedBinding.expiresAt - nestedStartedAt)
+        entry.expiresTimer.unref?.()
+      }
       if (admission) {
         entry.decision = 'allow'
         entry.how = 'remembered'
@@ -199,16 +285,83 @@ export function toolApprovals(changed, grantChanged = () => {}) {
         if (entry.decision !== decision || entry.repeat !== repeat) throw inactive()
         return entry.receipt.promise
       }
+      if (entry.nested) {
+        const now = Date.now()
+        const host = {
+          now,
+          policyRevision: approvalRevision(id, entry.item.start),
+          requestStatus: 'pending',
+          activeBinding: entry.binding,
+        }
+        const current = evaluateNestedApproval(entry.request, host)
+        if (
+          current.outcome !== 'ask' ||
+          current.route !== 'native-user' ||
+          current.reason !== 'nested-one-shot'
+        ) {
+          entry.expire()
+          throw inactive()
+        }
+        const issued = issueNestedApprovalDecision(entry.request, host, decision, {
+          evidenceId: 'nested:' + randomUUID(),
+          issuedAt: now,
+        })
+        if (!issued) {
+          entry.expire()
+          throw inactive()
+        }
+        entry.decision = decision
+        entry.repeat = 'once'
+        const answer = { token: entry.item.token, decision }
+        // Keep the host-side evidence receipt inspectable in memory without
+        // changing the public RPC receipt shape or pretending it is a top-level
+        // durable tool/approval fact. A sanitized copy is written through audit.
+        Object.defineProperty(answer, 'evidence', { value: issued.decision, enumerable: false })
+        Promise.resolve()
+          .then(async () => {
+            await entry.audit?.({
+              kind: 'nested-one-shot-decision',
+              decision,
+              evidenceId: issued.decision.evidenceId,
+              issuedAt: issued.decision.issuedAt,
+              binding: entry.binding,
+              repeat: 'once',
+              inputId: entry.item.inputId,
+              start: entry.item.start,
+              request: entry.binding.request,
+              callId: entry.item.callId,
+            })
+            if (entry.expired) throw inactive()
+            entry.signal.throwIfAborted()
+            const checked = evaluateNestedApproval(entry.request, {
+              now: Date.now(),
+              policyRevision: approvalRevision(id, entry.item.start),
+              requestStatus: 'pending',
+              activeBinding: entry.binding,
+              decision: issued.decision,
+            })
+            if (
+              checked.outcome !== decision ||
+              checked.source !== 'native-user' ||
+              checked.repeat !== 'once'
+            )
+              throw inactive()
+            latest.set(id, answer)
+            remove(entry)
+            entry.choice.resolve(decision)
+            entry.receipt.resolve(answer)
+          })
+          .catch((error) => {
+            remove(entry)
+            entry.choice.reject(error)
+            entry.receipt.reject(error)
+          })
+        return entry.receipt.promise
+      }
       entry.decision = decision
       entry.repeat = repeat
       if (repeat === 'once') {
         entry.choice.resolve(decision)
-        if (entry.nested) {
-          const answer = { token: entry.item.token, decision }
-          latest.set(id, answer)
-          remove(entry)
-          entry.receipt.resolve(answer)
-        }
       } else {
         entry.grantId = randomUUID()
         Promise.resolve()
@@ -235,6 +388,19 @@ export function toolApprovals(changed, grantChanged = () => {}) {
       return entry.receipt.promise
     },
     committed(id, { fact, revision }) {
+      if (fact.type === 'turn/start' || fact.type === 'turn/approval-policy')
+        policyRevisions.set(id, revision)
+      if (fact.type === 'tool/result') {
+        const calls = outerCalls.get(id)
+        const key = outerKey(fact.inputId, fact.start, fact.request)
+        if (calls?.get(key) === fact.callId) calls.delete(key)
+      }
+      if (
+        ['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted', 'input/cancelled'].includes(
+          fact.type,
+        )
+      )
+        outerCalls.delete(id)
       if (fact.type !== 'tool/approval') return
       const entry = pending.get(id)
       if (
