@@ -1,4 +1,4 @@
-import { PROVIDER_PROTOCOLS, type ProviderConfig, type ProviderNativeToolSearch, type ProviderPromptCache } from "@ih-neo/provider-config"
+import { PROVIDER_PROTOCOLS, type ProviderConfig, type ProviderNativeProgrammatic, type ProviderNativeToolSearch, type ProviderPromptCache } from "@ih-neo/provider-config"
 import type {
   ModelConfigStore,
   ModelDescriptor,
@@ -29,6 +29,7 @@ export interface ProviderView {
   usageInStream?: boolean
   promptCache?: ProviderPromptCache
   nativeToolSearch?: ProviderNativeToolSearch
+  nativeProgrammatic?: ProviderNativeProgrammatic
   models: ModelDescriptor[]
   defaultModel?: string
 }
@@ -73,6 +74,9 @@ export function cloneProviderConfig(config: ProviderConfig): ProviderConfig {
     ...(config.promptCache !== undefined ? { promptCache: { ...config.promptCache } } : {}),
     ...(config.nativeToolSearch !== undefined
       ? { nativeToolSearch: { mode: config.nativeToolSearch.mode, models: [...config.nativeToolSearch.models] } }
+      : {}),
+    ...(config.nativeProgrammatic !== undefined
+      ? { nativeProgrammatic: { mode: config.nativeProgrammatic.mode, models: [...config.nativeProgrammatic.models] } }
       : {}),
     ...(config.models !== undefined
       ? {
@@ -187,6 +191,11 @@ export function providerView(
       : template?.nativeToolSearch !== undefined
         ? { nativeToolSearch: { mode: template.nativeToolSearch.mode, models: [...template.nativeToolSearch.models] } }
         : {}),
+    ...(user?.nativeProgrammatic !== undefined
+      ? { nativeProgrammatic: { mode: user.nativeProgrammatic.mode, models: [...user.nativeProgrammatic.models] } }
+      : template?.nativeProgrammatic !== undefined
+        ? { nativeProgrammatic: { mode: template.nativeProgrammatic.mode, models: [...template.nativeProgrammatic.models] } }
+        : {}),
     models,
     ...(template?.defaultModel !== undefined ? { defaultModel: template.defaultModel } : {}),
   }
@@ -225,6 +234,9 @@ export function runtimeProfile(
     ...(view.promptCache !== undefined ? { promptCache: { ...view.promptCache } } : {}),
     ...(view.nativeToolSearch !== undefined
       ? { nativeToolSearch: { mode: view.nativeToolSearch.mode, models: [...view.nativeToolSearch.models] } }
+      : {}),
+    ...(view.nativeProgrammatic !== undefined
+      ? { nativeProgrammatic: { mode: view.nativeProgrammatic.mode, models: [...view.nativeProgrammatic.models] } }
       : {}),
     models: view.models.map((model) => model.id),
     ...(apiKey !== undefined ? { apiKey } : {}),
@@ -341,6 +353,9 @@ export function directoryRow(
     ...(view.promptCache !== undefined ? { promptCache: { ...view.promptCache } } : {}),
     ...(view.nativeToolSearch !== undefined
       ? { nativeToolSearch: { mode: view.nativeToolSearch.mode, models: [...view.nativeToolSearch.models] } }
+      : {}),
+    ...(view.nativeProgrammatic !== undefined
+      ? { nativeProgrammatic: { mode: view.nativeProgrammatic.mode, models: [...view.nativeProgrammatic.models] } }
       : {}),
   }
 }

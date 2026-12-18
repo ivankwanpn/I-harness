@@ -251,6 +251,7 @@ export async function selectModel(
     billingKind,
     activeContextReset,
     nativeToolSearch,
+    nativeProgrammatic,
     directCacheMode,
     fingerprint,
     imageInput = false
@@ -290,6 +291,7 @@ export async function selectModel(
     protocol = bound.protocol
     imageInput = bound.imageInput === true
     nativeToolSearch = ['hosted', 'client', 'anthropic-server-regex', 'anthropic-server-bm25'].includes(bound.nativeToolSearch?.mode) ? { mode: bound.nativeToolSearch.mode } : undefined
+    nativeProgrammatic = bound.nativeProgrammatic?.mode === 'openai-hosted' ? { mode: 'openai-hosted' } : undefined
     const meta = bound.contextMetadata
     fingerprint =
       meta?.identityCoverage === 'complete' && /^[0-9a-f]{64}$/.test(meta.bindingConfigFingerprint)
@@ -425,6 +427,7 @@ export async function selectModel(
     protocol,
     imageInput,
     ...(nativeToolSearch && { nativeToolSearch }),
+    ...(nativeProgrammatic && { nativeProgrammatic }),
   }
   if (typeof client.dispose !== 'function') {
     return {

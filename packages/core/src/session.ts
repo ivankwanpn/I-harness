@@ -211,6 +211,7 @@ class Session implements TextSession {
   private readonly toolsForInput: SessionOptions['toolsForInput']
   private readonly openToolDiscovery: SessionOptions['openToolDiscovery']
   private readonly nativeToolSearch: SessionOptions['nativeToolSearch']
+  private readonly nativeProgrammatic: SessionOptions['nativeProgrammatic']
   private readonly claimApproval: SessionOptions['claimApproval']
   private readonly requestApproval: SessionOptions['requestApproval']
   private readonly separateApprovalSignal: boolean
@@ -252,6 +253,7 @@ class Session implements TextSession {
     this.toolsForInput = options.toolsForInput
     this.openToolDiscovery = options.openToolDiscovery
     this.nativeToolSearch = options.nativeToolSearch
+    this.nativeProgrammatic = options.nativeProgrammatic
     this.claimApproval = options.claimApproval
     if (this.claimApproval !== undefined && typeof this.claimApproval !== 'function')
       throw new TurnError('session', 'INVALID_CLAIM_APPROVAL', journal.sessionId)
@@ -1157,10 +1159,11 @@ class Session implements TextSession {
         } else flight.model = this.model!
       }
       const nativeMode = this.nativeToolSearch?.mode
+      const programmaticHosted = this.nativeProgrammatic?.mode === 'openai-hosted' &&
+        flight.model?.nativeProgrammatic?.mode === 'openai-hosted' ? this.nativeProgrammatic : undefined
       if (
         first &&
-        nativeMode !== undefined &&
-        flight.model?.nativeToolSearch?.mode === nativeMode &&
+        ((nativeMode !== undefined && flight.model?.nativeToolSearch?.mode === nativeMode) || programmaticHosted !== undefined) &&
         flight.discovery &&
         typeof flight.discovery.nativeCandidates === 'function'
       ) {
@@ -1236,6 +1239,8 @@ class Session implements TextSession {
           ? flight.nativeToolSearchCandidates.filter((name) => tools.some((tool) => tool.name === name))
           : []
         const clientSearch = nativeMode === 'client' && nativeCandidates.length > 0
+        const programmaticCandidates = programmaticHosted && nativeCandidates.length > 0 ? nativeCandidates : []
+        const programmaticOnly = programmaticHosted?.programmaticOnly?.filter((name) => programmaticCandidates.includes(name)) ?? []
         return {
           ...modelFormat,
           sessionId: this.journal.sessionId,
@@ -1285,6 +1290,15 @@ class Session implements TextSession {
                     }))
                 },
               }
+            : programmaticCandidates.length
+              ? {
+                  nativeProgrammatic: {
+                    mode: 'openai-hosted' as const,
+                    candidates: programmaticCandidates,
+                    ...(programmaticOnly.length && { programmaticOnly }),
+                    ...(programmaticHosted!.explicitDirect && { explicitDirect: true }),
+                  },
+                }
             : nativeCandidates.length && {
                 nativeToolSearch: nativeMode === 'hosted'
                   ? { mode: 'hosted' as const, candidates: nativeCandidates }

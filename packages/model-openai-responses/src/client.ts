@@ -138,13 +138,13 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
     // M14 negative capability: text-only routes never see image bytes.
     const vision = capturedConfig.inputModalities?.includes("image") ?? false
     const messages = await projectImagesForProvider(request.messages, vision, request.signal)
-    const { body, cacheMode, generatedAffinity, reasoningOwners, nativeToolSearch } = createRequestBody(capturedConfig, request, messages, codexSubscription,
-      affinity && scopeIdentity ? () => affinity.cacheKey(scopeIdentity) : undefined, capturedConfig.nativeToolSearch)
+    const { body, cacheMode, generatedAffinity, reasoningOwners, nativeToolSearch, nativeProgrammatic } = createRequestBody(capturedConfig, request, messages, codexSubscription,
+      affinity && scopeIdentity ? () => affinity.cacheKey(scopeIdentity) : undefined, capturedConfig.nativeToolSearch, capturedConfig.nativeProgrammatic)
     throwIfAborted(request.signal)
     const capturedRequest = request
     return createPreparedHttpPayload({
       textOutput: observeTextOutput,
-      validate: responsesValidator(capturedConfig, codexSubscription, nativeToolSearch),
+      validate: responsesValidator(capturedConfig, codexSubscription, nativeToolSearch, nativeProgrammatic),
       body,
       request,
       describe: (actualBody) => describeContext(actualBody, capturedConfig, codexSubscription, generatedAffinity, reasoningOwners),
@@ -208,7 +208,7 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
         async *read(response, _actualBody, control, routing) {
           const request = { ...capturedRequest, ...control }
           routing?.capture(response, request.signal)
-          const fold = createResponseFold(capturedConfig, codexSubscription, () => reportStreamActivity(request, "tool-arguments"), response.redirected ? response.url : endpoint, nativeToolSearch)
+          const fold = createResponseFold(capturedConfig, codexSubscription, () => reportStreamActivity(request, "tool-arguments"), response.redirected ? response.url : endpoint, nativeToolSearch, nativeProgrammatic)
           yield* decodeResponseStream(response.body!, fold, request)
         },
       },
@@ -237,6 +237,20 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
   )
     Object.defineProperty(client, "nativeToolSearch", {
       value: Object.freeze({ mode: config.nativeToolSearch.mode }),
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  if (
+    !codexSubscription &&
+    isOfficialOpenAIResponses(baseUrl) &&
+    config.nativeProgrammatic?.mode === "openai-hosted" &&
+    Array.isArray(config.nativeProgrammatic.models) &&
+    config.nativeProgrammatic.models.every((value) => typeof value === "string" && value.length > 0) &&
+    config.nativeProgrammatic.models.includes(config.model)
+  )
+    Object.defineProperty(client, "nativeProgrammatic", {
+      value: Object.freeze({ mode: config.nativeProgrammatic.mode }),
       enumerable: false,
       configurable: false,
       writable: false,

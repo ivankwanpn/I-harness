@@ -36,6 +36,7 @@ export const KNOWN_PROVIDER_KEYS: ReadonlySet<string> = new Set([
   "usageInStream",
   "promptCache",
   "nativeToolSearch",
+  "nativeProgrammatic",
 ])
 
 export const KNOWN_MODEL_KEYS: ReadonlySet<string> = new Set([
@@ -159,6 +160,12 @@ export function normalizeProviderConfigEntry(raw: unknown): ProviderConfig | und
       const unique = [...new Set(models)]
       const nativeToolSearch: ProviderNativeToolSearch = { mode: raw.nativeToolSearch.mode, models: unique }
       out.nativeToolSearch = nativeToolSearch
+    }
+  }
+  if (isRecord(raw.nativeProgrammatic) && raw.nativeProgrammatic.mode === "openai-hosted") {
+    const models = raw.nativeProgrammatic.models
+    if (Array.isArray(models) && models.length > 0 && models.every(isNonEmptyString)) {
+      out.nativeProgrammatic = { mode: "openai-hosted", models: [...new Set(models)] }
     }
   }
   if (isProviderProtocol(raw.protocol)) out.protocol = raw.protocol

@@ -979,6 +979,7 @@ function adapterConfig(profile, model, extra, fetch) {
             : {}),
           ...(profile.promptCache !== undefined ? { promptCache: profile.promptCache } : {}),
           ...(profile.nativeToolSearch !== undefined ? { nativeToolSearch: profile.nativeToolSearch } : {}),
+          ...(profile.nativeProgrammatic !== undefined ? { nativeProgrammatic: profile.nativeProgrammatic } : {}),
           ...(headers !== undefined ? { headers } : {}),
           // Host-owned Neo transport; the adapter never resolves global fetch.
           fetch,

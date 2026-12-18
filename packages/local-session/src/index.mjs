@@ -389,6 +389,7 @@ export async function localWorkspace(directory, options = {}) {
     toolDiscoveryProfile = 'canonical',
     maxParallelToolCalls = 1,
     nativeToolSearch,
+    nativeProgrammatic,
   } = options
   // Explicit host opt-in only. Without `ptc` no run_code is composed and the
   // hardened runtime module is never loaded. Shape errors fail before open.
@@ -413,6 +414,13 @@ export async function localWorkspace(directory, options = {}) {
   if (nativeToolSearch !== undefined &&
     (nativeToolSearch === null || typeof nativeToolSearch !== 'object' || !['hosted', 'client', 'anthropic-server-regex', 'anthropic-server-bm25'].includes(nativeToolSearch.mode)))
     throw localFailure('INVALID_NATIVE_TOOL_SEARCH', 'nativeToolSearch must be {mode:"hosted"|"client"|"anthropic-server-regex"|"anthropic-server-bm25"} when supplied.')
+  if (nativeProgrammatic !== undefined && (
+    nativeProgrammatic === null || typeof nativeProgrammatic !== 'object' || Array.isArray(nativeProgrammatic) ||
+    nativeProgrammatic.mode !== 'openai-hosted' ||
+    (nativeProgrammatic.programmaticOnly !== undefined && (!Array.isArray(nativeProgrammatic.programmaticOnly) || nativeProgrammatic.programmaticOnly.some((name) => typeof name !== 'string' || !name.length) || new Set(nativeProgrammatic.programmaticOnly).size !== nativeProgrammatic.programmaticOnly.length)) ||
+    (nativeProgrammatic.explicitDirect !== undefined && typeof nativeProgrammatic.explicitDirect !== 'boolean')
+  ))
+    throw localFailure('INVALID_NATIVE_PROGRAMMATIC', 'nativeProgrammatic must be {mode:"openai-hosted", programmaticOnly?:string[], explicitDirect?:boolean} when supplied.')
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const guideLimit = configuredInstructionBytes(instructionBytes)
@@ -1652,6 +1660,13 @@ export async function localWorkspace(directory, options = {}) {
           maxRequestBytes,
           maxParallelToolCalls,
           ...(nativeToolSearch && { nativeToolSearch: { mode: nativeToolSearch.mode } }),
+          ...(nativeProgrammatic && {
+            nativeProgrammatic: {
+              mode: 'openai-hosted',
+              ...(nativeProgrammatic.programmaticOnly?.length && { programmaticOnly: [...nativeProgrammatic.programmaticOnly] }),
+              ...(nativeProgrammatic.explicitDirect && { explicitDirect: true }),
+            },
+          }),
           ...(ptcMount && { nestedToolCalls: true }),
           tools: catalog.initial,
           openToolDiscovery: catalog.open,

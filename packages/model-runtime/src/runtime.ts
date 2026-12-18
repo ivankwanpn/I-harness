@@ -132,6 +132,7 @@ function routeIdentityOf(
     usageInStream: profile.usageInStream,
     promptCache: profile.promptCache,
     ...(profile.nativeToolSearch !== undefined ? { nativeToolSearch: profile.nativeToolSearch } : {}),
+    ...(profile.nativeProgrammatic !== undefined ? { nativeProgrammatic: profile.nativeProgrammatic } : {}),
     // API-key resolution generates a fresh random bindingLifetimeId/authEpoch
     // per resolve. Only a fixed identity declared by the route template is
     // part of the stable destination identity.
@@ -365,6 +366,19 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
           /^https:\/\/api\.anthropic\.com\/?$/.test(profile.baseUrl ?? "https://api.anthropic.com")
           ? Object.freeze({ mode: configuredSearch.mode })
           : undefined
+    const configuredProgrammatic = profile.nativeProgrammatic
+    const nativeProgrammatic =
+      configuredProgrammatic &&
+      Array.isArray(configuredProgrammatic.models) &&
+      configuredProgrammatic.models.every((value) => typeof value === "string" && value.length > 0) &&
+      configuredProgrammatic.models.includes(modelId) &&
+      configuredProgrammatic.mode === "openai-hosted" &&
+      profile.protocol === "openai-responses" &&
+      resolvedAuth.kind === "api-key" &&
+      !profile.codexSubscription &&
+      (profile.baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(profile.baseUrl))
+        ? Object.freeze({ mode: configuredProgrammatic.mode })
+        : undefined
     try {
       const client = await createBindingClient(
         { initialWait, initialLimit, readWait, readLimit },
@@ -376,6 +390,13 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
       if (nativeToolSearch)
         Object.defineProperty(client, "nativeToolSearch", {
           value: nativeToolSearch,
+          enumerable: false,
+          configurable: false,
+          writable: false,
+        })
+      if (nativeProgrammatic)
+        Object.defineProperty(client, "nativeProgrammatic", {
+          value: nativeProgrammatic,
           enumerable: false,
           configurable: false,
           writable: false,
@@ -398,6 +419,7 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
           ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
           ...(profile.inputModalities?.includes("image") ? { imageInput: true as const } : {}),
           ...(nativeToolSearch ? { nativeToolSearch } : {}),
+          ...(nativeProgrammatic ? { nativeProgrammatic } : {}),
       }
       Object.defineProperty(binding, "routeIdentity", {
         value: routeIdentityOf(

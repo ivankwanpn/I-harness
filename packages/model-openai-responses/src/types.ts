@@ -1,6 +1,7 @@
 import type {
   LiveExecutionIdentity,
   ModelFetch,
+  NativeProgrammaticProfile,
   NativeToolSearchProfile,
   PromptCacheConfig,
 } from "@ih-neo/model-wire"
@@ -27,6 +28,8 @@ export interface OpenAIConfig {
   promptCache?: PromptCacheConfig
   /** Explicit verified hosted tool-search capability for official API-key Responses routes. */
   nativeToolSearch?: NativeToolSearchProfile
+  /** Explicit verified OpenAI-hosted programmatic tool calling capability. Default off. */
+  nativeProgrammatic?: NativeProgrammaticProfile
   // M14: mirrors ProviderProfile.inputModalities — when the route lacks
   // "image", images are projected out before wire mapping. Forwarded by
   // buildModelClient (Task 6).

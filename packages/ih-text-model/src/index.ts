@@ -44,6 +44,7 @@ export const MODEL_RETRY_DECLINED = 'MODEL_RETRY_DECLINED'
 
 type WireCall = { id: string; name: string; args: unknown }
 type NativeSearchMode = 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25'
+type NativeProgrammaticMode = 'openai-hosted'
 const nativeSearchMode = (value: unknown): value is NativeSearchMode =>
   value === 'hosted' || value === 'client' || value === 'anthropic-server-regex' || value === 'anthropic-server-bm25'
 const anthropicServerSearch = (value: unknown): boolean =>
@@ -75,6 +76,12 @@ interface WireRequest {
         parameters: Readonly<Record<string, unknown>>
       }
     | { mode: 'anthropic-server-regex' | 'anthropic-server-bm25'; candidates: readonly string[] }
+  nativeProgrammatic?: {
+    mode: NativeProgrammaticMode
+    candidates: readonly string[]
+    programmaticOnly?: readonly string[]
+    explicitDirect?: boolean
+  }
   baseInstructions?: string
   systemPrompt: string
   messages: WireMessage[]
@@ -89,7 +96,7 @@ interface WireFrame {
   error?: unknown
   truncated?: boolean
   refused?: boolean
-  call?: { id?: string; name: string; args: unknown }
+  call?: { id?: string; name: string; args: unknown; caller?: unknown }
   item?: {
     type?: unknown
     id?: unknown
@@ -113,6 +120,7 @@ export interface IhStreamClient {
   readonly protocol?: string
   /** Host-attested explicit provider-hosted tool search capability for this route. */
   readonly nativeToolSearch?: { readonly mode: NativeSearchMode }
+  readonly nativeProgrammatic?: { readonly mode: NativeProgrammaticMode }
   /** Host attestation that the configured client can start an independent active context. */
   readonly activeContextReset?: ActiveContextReset
   /** Every output start, including opaque reasoning and partial tool calls, is signalled before failure. */
@@ -362,6 +370,9 @@ export function ihTextModel(
   const nativeToolSearch = nativeSearchMode(client.nativeToolSearch?.mode)
     ? { mode: client.nativeToolSearch.mode }
     : undefined
+  const nativeProgrammatic = client.nativeProgrammatic?.mode === 'openai-hosted'
+    ? { mode: client.nativeProgrammatic.mode }
+    : undefined
   const expectedResetRoute =
     typeof client.prepare === 'function' ? resetRoute(client.protocol, reset) : undefined
   const activeContextReset = expectedResetRoute ? reset : undefined
@@ -491,6 +502,7 @@ export function ihTextModel(
       tools: fields?.tools ?? [...(input.tools ?? [])],
       ...promptParts(systemPrompt, { ...input, historyWindow: request.historyWindow }),
       ...(request.nativeToolSearch !== undefined && { nativeToolSearch: request.nativeToolSearch }),
+      ...(request.nativeProgrammatic !== undefined && { nativeProgrammatic: request.nativeProgrammatic }),
       signal,
       onStreamActivity(kind) {
         if (!issued || signal.aborted || ended || drained) return
@@ -624,7 +636,16 @@ export function ihTextModel(
               if (request.toolBudgetExhausted) throw protocolError('TOOL_CALL_LIMIT')
               if (!request.tools?.length) throw protocolError('TEXT_TURN_REQUIRES_TOOL')
               const call = frame.call
+              const programCaller = call?.caller
+              const validProgramCaller = programCaller === undefined ||
+                (nativeProgrammatic !== undefined &&
+                  typeof programCaller === 'object' && programCaller !== null && !Array.isArray(programCaller) &&
+                  Object.keys(programCaller).length === 2 &&
+                  (programCaller as { type?: unknown }).type === 'program' &&
+                  typeof (programCaller as { caller_id?: unknown }).caller_id === 'string' &&
+                  ((programCaller as { caller_id: string }).caller_id.trim().length > 0))
               if (
+                !validProgramCaller ||
                 !call ||
                 (call.id === undefined
                   ? client.protocol !== 'gemini'
@@ -726,10 +747,11 @@ export function ihTextModel(
                   }),
                 })
                 const continuation = frame.providerContinuation as
-                  | { kind?: unknown; nativeToolSearch?: { mode?: unknown } }
+                  | { kind?: unknown; nativeToolSearch?: { mode?: unknown }; nativeProgrammatic?: { mode?: unknown } }
                   | undefined
                 if (
                   continuation?.kind === 'openai-responses' && nativeSearchMode(continuation.nativeToolSearch?.mode) && !anthropicServerSearch(continuation.nativeToolSearch?.mode) ||
+                  continuation?.kind === 'openai-responses' && continuation.nativeProgrammatic?.mode === 'openai-hosted' ||
                   continuation?.kind === 'anthropic' && anthropicServerSearch(continuation.nativeToolSearch?.mode)
                 )
                   durableNative = structuredClone(frame.providerContinuation)
@@ -890,9 +912,11 @@ export function ihTextModel(
           // than silently dropping it and replaying a degraded portable turn.
           const continuationKind = (native?.providerContinuation as { kind?: unknown } | undefined)?.kind
           const continuationMode = (native?.providerContinuation as { nativeToolSearch?: { mode?: unknown } } | undefined)?.nativeToolSearch?.mode
+          const continuationProgrammatic = (native?.providerContinuation as { nativeProgrammatic?: { mode?: unknown } } | undefined)?.nativeProgrammatic?.mode
           const hostedNative = native?.providerContinuation &&
             typeof native.providerContinuation === 'object' &&
             (continuationKind === 'openai-responses' && nativeSearchMode(continuationMode) && !anthropicServerSearch(continuationMode) ||
+              continuationKind === 'openai-responses' && continuationProgrammatic === 'openai-hosted' ||
               continuationKind === 'anthropic' && anthropicServerSearch(continuationMode))
           if (native && hostedNative) {
             const blocks = [...(saved?.blocks ?? [])]
@@ -1043,6 +1067,7 @@ export function ihTextModel(
   }
   return {
     ...(nativeToolSearch && { nativeToolSearch }),
+    ...(nativeProgrammatic && { nativeProgrammatic }),
     ...(activeContextReset && { activeContextReset }),
     isContextRejection,
     async generate(request, onText) {

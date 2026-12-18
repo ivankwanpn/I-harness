@@ -1,4 +1,4 @@
-import { clientToolSearchEnabled, hostedToolSearchEnabled, isOfficialDeepSeekApi, isOfficialOpenAIResponses, officialXaiRoute, resolveXaiEffort, resolvePromptCacheMode, type LLMRequest, type LLMRequestScope, type ReasoningEffort } from "@ih-neo/model-wire"
+import { clientToolSearchEnabled, hostedToolSearchEnabled, isOfficialDeepSeekApi, isOfficialOpenAIResponses, officialXaiRoute, resolveNativeProgrammatic, resolveXaiEffort, resolvePromptCacheMode, type LLMRequest, type LLMRequestScope, type ReasoningEffort } from "@ih-neo/model-wire"
 import type { OpenAIConfig } from "../types.ts"
 import { mapMessages, withoutCacheBreakpoints } from "./messages.ts"
 import type { GeneratedAffinity } from "./cache-evidence.ts"
@@ -34,11 +34,12 @@ function splitDeveloperInstructions(
 /** Body precedence, cache policy, and account-bound wire restrictions. */
 export function createRequestBody(
   config: Pick<OpenAIConfig, "model" | "providerId" | "baseUrl" | "options" | "promptCache">,
-  request: Pick<LLMRequest, "systemPrompt" | "baseInstructions" | "tools" | "reasoningEffort" | "maxOutputTokens" | "promptCache" | "nativeToolSearch"> & { requestScope?: LLMRequestScope },
+  request: Pick<LLMRequest, "systemPrompt" | "baseInstructions" | "tools" | "reasoningEffort" | "maxOutputTokens" | "promptCache" | "nativeToolSearch" | "nativeProgrammatic"> & { requestScope?: LLMRequestScope },
   messages: LLMRequest["messages"],
   codexSubscription: boolean,
   subscriptionCacheKey?: () => string,
   nativeProfile?: OpenAIConfig["nativeToolSearch"],
+  programmaticProfile?: OpenAIConfig["nativeProgrammatic"],
 ) {
   const xai = codexSubscription ? undefined : officialXaiRoute(config.baseUrl)
   const configuredEffort = (config.options?.reasoning as { effort?: unknown } | null | undefined)?.effort
@@ -61,6 +62,19 @@ export function createRequestBody(
     codexSubscription,
   )
   const nativeEnabled = nativeClient || nativeHosted
+  const programmatic = resolveNativeProgrammatic(
+    programmaticProfile,
+    request.nativeProgrammatic,
+    config.model,
+    config.baseUrl,
+    codexSubscription,
+    request.tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema as Readonly<Record<string, unknown>> })),
+  )
+  if (programmatic && (nativeClient || nativeHosted || request.nativeToolSearch !== undefined))
+    throw Object.assign(
+      new Error("Hosted programmatic tool calling cannot be combined with native tool search."),
+      { code: "INVALID_ARGUMENT" },
+    )
   const nativeCandidates = nativeEnabled ? new Set(request.nativeToolSearch!.candidates) : undefined
   if (nativeCandidates) {
     const offered = new Set(request.tools.map((tool) => tool.name))
@@ -88,6 +102,8 @@ export function createRequestBody(
         }
       : nativeHosted
         ? { mode: "hosted" as const, candidates: nativeCandidates! }
+        : programmatic
+          ? { mode: "openai-hosted" as const, candidates: new Set(programmatic.candidates), definitions: programmatic.definitions }
         : undefined,
   )
   if (instructions) input.unshift({ role: "developer", content: [{ type: "input_text", text: instructions.base }] })
@@ -163,6 +179,19 @@ export function createRequestBody(
       })),
     ]
   }
+  if (programmatic) {
+    // Host-owned classification; raw config.options.tools never contributes.
+    body.tools = [
+      { type: "programmatic_tool_calling" },
+      ...programmatic.tools.map((tool) => ({
+        type: "function" as const,
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+        ...(tool.allowed_callers ? { allowed_callers: [...tool.allowed_callers] } : {}),
+      })),
+    ]
+  }
   return {
     body,
     cacheMode,
@@ -187,5 +216,6 @@ export function createRequestBody(
               .map((tool) => ({ type: "function" as const, name: tool.name, description: tool.description, parameters: tool.inputSchema as Readonly<Record<string, unknown>> })),
           },
     }),
+    ...(programmatic && { nativeProgrammatic: programmatic }),
   }
 }

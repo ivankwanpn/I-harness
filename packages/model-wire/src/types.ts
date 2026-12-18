@@ -95,6 +95,12 @@ export type ProviderContinuation =
       nativeItems?: Record<string, unknown>[]
       /** Marks continuation data that also contains native search history and its execution mode. */
       nativeToolSearch?: { mode: "hosted" | "client" }
+      /** Validated hosted program/program_output items in original order. */
+      nativeProgrammatic?: { mode: "openai-hosted" }
+      /** Program-origin call_id -> caller associations for portable function calls. */
+      programCallers?: import("./native-programmatic.ts").ProgramCallerRecord[]
+      /** Binds opaque native program items and caller associations to this producer. */
+      nativeProgrammaticFingerprint?: string
       deepSeekReplayFingerprint?: string
       replayEndpointFingerprint?: string | null
       [key: string]: unknown
@@ -187,7 +193,7 @@ export type LLMStreamEvent =
   | { type: "retry"; retry: ModelRetryInfo }
   | { type: "text/chunk"; text: string }
   | { type: "reasoning"; text: string; blockId?: string }
-  | { type: "tool_call"; call: { id?: string; name: string; args: unknown } }
+  | { type: "tool_call"; call: { id?: string; name: string; args: unknown; caller?: import("./native-programmatic.ts").ProgramCaller } }
   /** Validated client-executed provider tool search request; the host must search and return definitions. */
   | {
       type: "tool_search_call"
@@ -247,6 +253,8 @@ export interface LLMRequest {
   promptCache?: { mode?: "off" | "default"; key?: string }
   /** Explicit provider-hosted or client-executed tool search capability. Omitted means default off. */
   nativeToolSearch?: import("./native-tool-search.ts").NativeToolSearchRequest
+  /** Explicit OpenAI-hosted programmatic tool calling capability. Omitted means default off. */
+  nativeProgrammatic?: import("./native-programmatic.ts").NativeProgrammaticRequest
   signal?: AbortSignal
   maxOutputTokens?: number
 }
@@ -270,6 +278,7 @@ export interface RuntimeModelRequest {
   reasoningEffort?: ReasoningEffort
   promptCache?: { mode?: "off" | "default"; key?: string }
   nativeToolSearch?: unknown
+  nativeProgrammatic?: unknown
   maxOutputTokens?: number
   signal?: AbortSignal
   sessionId?: string
@@ -332,6 +341,8 @@ export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
   /** Explicit host-configured provider-native search capability for this resolved route. */
   readonly nativeToolSearch?: { readonly mode: import("./native-tool-search.ts").NativeToolSearchMode }
+  /** Explicit host-configured provider-hosted programmatic capability for this resolved route. */
+  readonly nativeProgrammatic?: { readonly mode: import("./native-programmatic.ts").NativeProgrammaticMode }
   /**
    * Optional lifecycle hook for resources owned by the adapter (for example
    * an internally constructed SDK client). Hosts that build a client must call

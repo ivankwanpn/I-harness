@@ -1,5 +1,5 @@
 import { subscriptionFields, publicFields } from './fields.ts'
-import { isOfficialDeepSeekApi, isOfficialOpenAIResponses, validateClientToolSearchSequence, validateHostedToolSearchSequence, validateToolSearchItem, validationCollector, type FinalValidator, type NativeToolSearchDefinition, type NativeToolSearchMode } from '@ih-neo/model-wire'
+import { isOfficialDeepSeekApi, isOfficialOpenAIResponses, validateClientToolSearchSequence, validateHostedToolSearchSequence, validateProgramCaller, validateProgramFunctionCall, validateProgramItem, validateProgramSequence, validateToolSearchItem, validationCollector, type FinalValidator, type NativeToolSearchDefinition, type NativeToolSearchMode, type ResolvedNativeProgrammatic } from '@ih-neo/model-wire'
 import type { OpenAIConfig } from '../types.ts'
 
 type Checks = ReturnType<typeof validationCollector>
@@ -49,13 +49,21 @@ function content(value: unknown, check: Checks, allowed = inputParts, native = f
   }
 }
 /** Tool parameter schemas stay opaque. Only the wire envelope is inspected. */
-function tools(value: unknown, check: Checks, subscription: boolean, nativeMode: NativeToolSearchMode | undefined): void {
+function tools(value: unknown, check: Checks, subscription: boolean, nativeMode: NativeToolSearchMode | undefined, programmatic?: ResolvedNativeProgrammatic): void {
   if (value === undefined && !subscription) return
   if (!Array.isArray(value)) { check.issue('shape', 'tools'); return }
   const nativeEligible = nativeMode !== undefined
   const hostedCount = value.filter(tool => record(tool) && tool.type === 'tool_search').length
   const native = hostedCount > 0
   const deferred = value.some(tool => record(tool) && tool.type === 'function' && tool.defer_loading === true)
+  const programFlags = value.filter(tool => record(tool) && tool.type === 'programmatic_tool_calling').length
+  if (programmatic) {
+    if (subscription || !Array.isArray(value) || programFlags !== 1 || !record(value[0]) || value[0].type !== 'programmatic_tool_calling' || Object.keys(value[0]).some(key => key !== 'type'))
+      check.issue('shape', 'tools')
+    if (value.some(tool => !record(tool) || (tool.type !== 'function' && tool.type !== 'programmatic_tool_calling')))
+      check.issue('shape', 'tools')
+    if (native || deferred) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+  } else if (programFlags > 0) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
   if (native) {
     if (subscription || !nativeEligible) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
     if (hostedCount !== 1 || !record(value[0]) || value[0].type !== 'tool_search' || nativeMode === undefined) check.issue('shape', 'tools')
@@ -75,14 +83,28 @@ function tools(value: unknown, check: Checks, subscription: boolean, nativeMode:
     const { value: tool, nested } = work.pop()!
     if (!record(tool) || !text(tool.type)) { check.issue('shape', 'tools'); continue }
     if (tool.type === 'function') {
-      extensions(tool, ['type', 'name', 'description', 'parameters', 'strict', 'defer_loading'], check)
+      extensions(tool, ['type', 'name', 'description', 'parameters', 'strict', 'defer_loading', ...(programmatic ? ['allowed_callers'] : [])], check)
       if (!text(tool.name) || tool.description != null && typeof tool.description !== 'string' || tool.parameters != null && !record(tool.parameters) || tool.strict != null && typeof tool.strict !== 'boolean') check.issue('shape', 'tools')
       if (tool.defer_loading != null && typeof tool.defer_loading !== 'boolean') check.issue('shape', 'tools')
       if (tool.defer_loading === true && (subscription || nested || !native)) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
       if (subscription && !nested) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+      if (tool.allowed_callers !== undefined) {
+        if (!programmatic) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+        const callers = tool.allowed_callers
+        if (!Array.isArray(callers) || callers.length === 0 || callers.some(value => value !== 'direct' && value !== 'programmatic') || new Set(callers).size !== callers.length)
+          check.issue('shape', 'tools')
+        const expected = programmatic?.tools.find(value => value.name === tool.name)
+        if (!expected || JSON.stringify([...(expected.allowed_callers ?? [])]) !== JSON.stringify(callers))
+          check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+      } else if (programmatic) {
+        const expected = programmatic.tools.find(value => value.name === tool.name)
+        if (!expected || expected.allowed_callers !== undefined) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
+      }
     } else if (tool.type === 'tool_search') {
       if (nativeMode === 'hosted' && Object.keys(tool).some(key => key !== 'type')) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
       if (nested) check.issue('shape', 'tools')
+    } else if (tool.type === 'programmatic_tool_calling') {
+      if (!programmatic || nested || Object.keys(tool).some(key => key !== 'type')) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
     } else if (tool.type === 'namespace') {
       extensions(tool, ['type', 'name', 'description', 'tools'], check)
       if (nested || !text(tool.name) || !Array.isArray(tool.tools)) { check.issue('shape', 'tools'); continue }
@@ -122,7 +144,7 @@ function parameters(body: Record<string, unknown>, check: Checks): void {
   if (body.tool_choice !== undefined && typeof body.tool_choice !== 'string' && !record(body.tool_choice)) check.issue('parameter-type', 'tools')
   if (record(body.tool_choice) && !text(body.tool_choice.type)) check.issue('shape', 'tools')
 }
-function itemShape(item: Record<string, unknown>, check: Checks, plainReasoning: boolean): void {
+function itemShape(item: Record<string, unknown>, check: Checks, plainReasoning: boolean, programmatic: boolean): void {
   if (item.type === 'message' || item.type === undefined && item.role !== undefined) {
     extensions(item, ['type', 'id', 'role', 'content', 'status', 'phase'], check)
     if (!['system', 'developer', 'user', 'assistant'].includes(item.role as string)) check.issue('shape', 'input')
@@ -143,7 +165,11 @@ function itemShape(item: Record<string, unknown>, check: Checks, plainReasoning:
     check.gap('remote-input-unavailable')
   } else if (item.type === 'tool_search_call' || item.type === 'tool_search_output') {
     check.native()
-    const error = validateToolSearchItem(item, { phase: 'complete' })
+    const error = programmatic ? 'hosted programmatic mode does not accept tool search items' : validateToolSearchItem(item, { phase: 'complete' })
+    if (error) check.issue('native-replay', 'native', 'native-replay')
+  } else if (item.type === 'program' || item.type === 'program_output') {
+    check.native()
+    const error = programmatic ? validateProgramItem(item, { phase: 'complete' }) : 'hosted programmatic items require hosted programmatic mode'
     if (error) check.issue('native-replay', 'native', 'native-replay')
   } else if (hosted.has(item.type as string)) {
     check.native(); check.gap('native-contract-unavailable')
@@ -151,9 +177,11 @@ function itemShape(item: Record<string, unknown>, check: Checks, plainReasoning:
   } else if (!text(item.type)) check.issue('shape', 'input')
   else { check.native(); check.gap('extension-unchecked'); check.gap('native-contract-unavailable') }
 }
-function inputGroups(input: unknown[], body: Record<string, unknown>, check: Checks, subscription: boolean, plainReasoning: boolean, nativeMode: NativeToolSearchMode | undefined): void {
+function inputGroups(input: unknown[], body: Record<string, unknown>, check: Checks, subscription: boolean, plainReasoning: boolean, nativeMode: NativeToolSearchMode | undefined, programmatic: boolean): void {
   const visible = new Set<string>(), pending = new Map<string, boolean>(), completed = new Set<string>()
   const hostedInput: unknown[] = []
+  const programmaticInput: unknown[] = []
+  const callers = new Map<string, string>()
   const definitions: NativeToolSearchDefinition[] = []
   const authorized = new Set<string>()
   if (Array.isArray(body.tools)) for (const tool of body.tools) {
@@ -170,29 +198,40 @@ function inputGroups(input: unknown[], body: Record<string, unknown>, check: Che
   for (const item of input) {
     if (!record(item)) { check.issue('shape', 'input'); continue }
     if (item.type === 'function_call') {
-      extensions(item, ['type', 'id', 'call_id', 'name', 'namespace', 'arguments', 'status', 'async'], check)
+      extensions(item, ['type', 'id', 'call_id', 'name', 'namespace', 'arguments', 'status', 'async', ...(programmatic ? ['caller'] : [])], check)
       if (!text(item.name) || !jsonArguments(item.arguments)) check.issue('shape', 'input')
       if (item.async !== undefined && typeof item.async !== 'boolean') check.issue('parameter-type', 'native')
       if (subscription && item.namespace !== 'ih') check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
       if (item.namespace !== undefined && !text(item.namespace)) check.issue('shape', 'tools')
       if (text(item.call_id)) pending.set(item.call_id, item.async === true)
+      const parsedCaller = validateProgramFunctionCall(item, programmatic)
+      if (typeof parsedCaller === 'string') check.issue('native-replay', 'native', 'native-replay')
+      else if (parsedCaller.caller && text(item.call_id)) callers.set(item.call_id, JSON.stringify(parsedCaller.caller))
       if (item.async === true) { check.native(); check.gap('native-contract-unavailable') }
     } else if (item.type === 'function_call_output') {
-      extensions(item, ['type', 'id', 'call_id', 'output', 'status'], check)
+      extensions(item, ['type', 'id', 'call_id', 'output', 'status', ...(programmatic ? ['caller'] : [])], check)
       if (!text(item.call_id)) { check.issue('tool-id', 'input', 'message-order'); continue }
       if (completed.has(item.call_id)) check.issue('tool-group', 'input', 'message-order')
       else if (pending.has(item.call_id)) pending.delete(item.call_id)
       else if (visible.has(item.call_id) || !remote) check.issue('tool-group', 'input', 'message-order')
       else check.gap('remote-input-unavailable')
       completed.add(item.call_id)
+      const expectedCaller = callers.get(item.call_id)
+      if (item.caller !== undefined) {
+        const error = programmatic ? validateProgramCaller(item.caller) : 'function_call_output caller requires hosted programmatic mode'
+        if (error) check.issue('native-replay', 'native', 'native-replay')
+        else if (expectedCaller === undefined || expectedCaller !== JSON.stringify({ type: 'program', caller_id: (item.caller as { caller_id: string }).caller_id }))
+          check.issue('native-replay', 'native', 'native-replay')
+      } else if (expectedCaller !== undefined) check.issue('native-replay', 'native', 'native-replay')
       content(item.output, check)
     } else {
-      itemShape(item, check, plainReasoning)
+      itemShape(item, check, plainReasoning, programmatic)
       if (item.type === 'tool_search_call' || item.type === 'tool_search_output') {
         if (subscription) check.issue('unsupported-parameter', 'tools', 'unsupported-parameter')
         hostedInput.push(item)
       }
       if (!subscription && item.type === 'item_reference' && text(item.id)) remote = true
+      if (item.type === 'program' || item.type === 'program_output') programmaticInput.push(item)
     }
   }
   if (hostedInput.length) {
@@ -201,13 +240,17 @@ function inputGroups(input: unknown[], body: Record<string, unknown>, check: Che
       : validateHostedToolSearchSequence(hostedInput, { authorized })
     if (invalid) check.issue('native-replay', 'native', 'native-replay')
   }
+  if (programmaticInput.length && programmatic) {
+    const invalid = validateProgramSequence(programmaticInput)
+    if (invalid) check.issue('native-replay', 'native', 'native-replay')
+  }
   for (const async of pending.values()) {
     if (async) check.issue('unsupported-parameter', 'native', 'unsupported-parameter')
     else check.issue('tool-group', 'input', 'message-order')
   }
 }
 /** Literal final-body grammar, independent of the neutral encoder. */
-export function responsesValidator(config: Pick<OpenAIConfig, 'model' | 'baseUrl' | 'providerId' | 'nativeToolSearch'>, subscription: boolean, nativeRequest?: { mode: NativeToolSearchMode }): FinalValidator<unknown> {
+export function responsesValidator(config: Pick<OpenAIConfig, 'model' | 'baseUrl' | 'providerId' | 'nativeToolSearch' | 'nativeProgrammatic'>, subscription: boolean, nativeRequest?: { mode: NativeToolSearchMode }, programmaticRequest?: ResolvedNativeProgrammatic): FinalValidator<unknown> {
   const plainReasoning = !subscription && isOfficialDeepSeekApi(config.baseUrl)
   const nativeMode = !subscription && isOfficialOpenAIResponses(config.baseUrl) &&
     (config.nativeToolSearch?.mode === 'hosted' || config.nativeToolSearch?.mode === 'client') &&
@@ -216,6 +259,10 @@ export function responsesValidator(config: Pick<OpenAIConfig, 'model' | 'baseUrl
     config.nativeToolSearch.models.includes(config.model) &&
     nativeRequest?.mode === config.nativeToolSearch.mode
     ? config.nativeToolSearch.mode : undefined
+  const programmatic = !subscription && isOfficialOpenAIResponses(config.baseUrl) &&
+    config.nativeProgrammatic?.mode === 'openai-hosted' &&
+    Array.isArray(config.nativeProgrammatic.models) && config.nativeProgrammatic.models.includes(config.model) &&
+    programmaticRequest?.mode === 'openai-hosted' ? programmaticRequest : undefined
   return body => {
     const check = validationCollector(subscription ? 'openai-responses-subscription' : 'openai-responses')
     if (!record(body)) { check.issue('shape', 'request'); return check.finish() }
@@ -235,8 +282,8 @@ export function responsesValidator(config: Pick<OpenAIConfig, 'model' | 'baseUrl
     if (body.previous_response_id != null && body.conversation != null) check.issue('parameter-conflict', 'request')
     if (body.conversation !== undefined && body.conversation !== null && !text(body.conversation) && !(record(body.conversation) && text(body.conversation.id))) check.issue('shape', 'request')
     if (body.previous_response_id != null || body.conversation != null || body.prompt != null) check.gap('remote-input-unavailable')
-    tools(body.tools, check, subscription, nativeMode)
-    if (Array.isArray(body.input)) inputGroups(body.input, body, check, subscription, plainReasoning, nativeMode)
+    tools(body.tools, check, subscription, programmatic ? undefined : nativeMode, programmatic)
+    if (Array.isArray(body.input)) inputGroups(body.input, body, check, subscription, plainReasoning, programmatic ? undefined : nativeMode, programmatic !== undefined)
     else if (typeof body.input !== 'string') check.issue('shape', 'input')
     return check.finish()
   }

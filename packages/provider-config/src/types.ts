@@ -47,6 +47,12 @@ export interface ProviderNativeToolSearch {
   models: string[]
 }
 
+/** Explicit opt-in for OpenAI-hosted programmatic tool calling on verified models. */
+export interface ProviderNativeProgrammatic {
+  mode: "openai-hosted"
+  models: string[]
+}
+
 /**
  * Normalized known fields of one `llm.providers.<id>` entry. `apiKeyEnv` and
  * `oauthAccountId` are reference names only; this package never resolves or
@@ -68,6 +74,7 @@ export interface ProviderConfig {
   usageInStream?: boolean
   promptCache?: ProviderPromptCache
   nativeToolSearch?: ProviderNativeToolSearch
+  nativeProgrammatic?: ProviderNativeProgrammatic
 }
 
 export interface ProviderDefaultModel {

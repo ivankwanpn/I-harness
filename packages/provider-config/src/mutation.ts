@@ -79,6 +79,14 @@ const PROVIDER_FIELDS: Record<string, FieldSpec> = {
     },
     required: ["mode", "models"],
   },
+  nativeProgrammatic: {
+    type: "object",
+    fields: {
+      mode: { type: "enum", enum: ["openai-hosted"] },
+      models: { type: "array", items: { type: "string" } },
+    },
+    required: ["mode", "models"],
+  },
   models: { type: "array", items: { type: "object", fields: MODEL_FIELDS, required: ["id"] } },
 }
 
@@ -618,6 +626,16 @@ export function applyLlmOpsInPlace(
         const value = provider.nativeToolSearch as { mode: string; models: string[] }
         if (!value.models.length || new Set(value.models).size !== value.models.length)
           invalid(`providers.${id}.nativeToolSearch.models: expected non-empty unique model ids`)
+      }
+      if (isRecord(provider) && hasOwn(provider, "nativeProgrammatic")) {
+        validateValue(
+          PROVIDER_FIELDS.nativeProgrammatic as FieldSpec,
+          provider.nativeProgrammatic,
+          `providers.${id}.nativeProgrammatic`,
+        )
+        const value = provider.nativeProgrammatic as { mode: string; models: string[] }
+        if (!value.models.length || new Set(value.models).size !== value.models.length)
+          invalid(`providers.${id}.nativeProgrammatic.models: expected non-empty unique model ids`)
       }
     }
   }

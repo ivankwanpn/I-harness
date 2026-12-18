@@ -55,6 +55,26 @@ export {
   validateHostedToolSearchSequence,
   validateToolSearchItem,
 } from "./native-tool-search.ts"
+export type {
+  NativeProgrammaticMode,
+  NativeProgrammaticProfile,
+  NativeProgrammaticRequest,
+  NativeProgrammaticToolClassification,
+  ProgramCaller,
+  ProgramCallerRecord,
+  ProgrammaticAllowedCaller,
+  ResolvedNativeProgrammatic,
+} from "./native-programmatic.ts"
+export {
+  OPENAI_HOSTED_PROGRAMMATIC_MODE,
+  programmaticToolsEnabled,
+  resolveNativeProgrammatic,
+  validateProgramCaller,
+  validateProgramCallers,
+  validateProgramFunctionCall,
+  validateProgramItem,
+  validateProgramSequence,
+} from "./native-programmatic.ts"
 export {
   canonicalJsonData,
   canonicalJsonFingerprint,

@@ -359,6 +359,13 @@ export interface ModelBody {
         readonly parameters: Readonly<Record<string, unknown>>
       }
     | { readonly mode: 'anthropic-server-regex' | 'anthropic-server-bm25'; readonly candidates: readonly string[] }
+  /** Explicit OpenAI-hosted programmatic tool calling with host-owned tool classifications. */
+  readonly nativeProgrammatic?: {
+    readonly mode: 'openai-hosted'
+    readonly candidates: readonly string[]
+    readonly programmaticOnly?: readonly string[]
+    readonly explicitDirect?: boolean
+  }
   readonly toolBudgetExhausted?: true
 }
 export type ModelInput = ModelBody & typeof modelFormat
@@ -437,6 +444,8 @@ export type ModelReply =
 export interface TextModel {
   /** Host-attested explicit capability for provider-native tool search on this resolved model route. */
   readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25' }
+  /** Host-attested explicit OpenAI-hosted programmatic capability on this resolved route. */
+  readonly nativeProgrammatic?: { readonly mode: 'openai-hosted' }
   /** Declared by a host-qualified adapter, never inferred from the model name. */
   readonly activeContextReset?: 'stateless' | 'request-scope'
   /** Attests a provider rejection known to precede any generated output; a string code alone is not proof. */

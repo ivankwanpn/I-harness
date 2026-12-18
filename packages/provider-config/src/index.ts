@@ -39,5 +39,6 @@ export type {
   ProviderModel,
   ProviderPromptCache,
   ProviderNativeToolSearch,
+  ProviderNativeProgrammatic,
   ProviderProtocol,
 } from "./types.ts"

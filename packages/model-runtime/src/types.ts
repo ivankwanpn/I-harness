@@ -15,6 +15,7 @@ import type {
   ProviderConfigSnapshot,
   ProviderDefaultModel,
   ProviderModel,
+  ProviderNativeProgrammatic,
   ProviderNativeToolSearch,
   ProviderPromptCache,
   ProviderProtocol as ConfigProtocol,
@@ -222,6 +223,8 @@ export interface ProviderProfile {
   promptCache?: ProviderPromptCache
   /** Explicit provider-hosted native tool search profile; omitted means unsupported. */
   nativeToolSearch?: ProviderNativeToolSearch
+  /** Explicit OpenAI-hosted programmatic tool calling profile; omitted means unsupported. */
+  nativeProgrammatic?: ProviderNativeProgrammatic
   contextWindow?: number
   maxContextWindow?: number
   modelContexts?: Record<string, ProviderModelContext>
@@ -338,6 +341,8 @@ export interface SessionModelBinding {
   readonly routeIdentity?: string
   /** Host-attested, explicitly configured native tool search capability for this resolved route. */
   readonly nativeToolSearch?: { readonly mode: "hosted" | "client" | "anthropic-server-regex" | "anthropic-server-bm25" }
+  /** Host-attested, explicitly configured OpenAI-hosted programmatic capability for this resolved route. */
+  readonly nativeProgrammatic?: { readonly mode: "openai-hosted" }
 }
 
 export type ModelResolutionState =
