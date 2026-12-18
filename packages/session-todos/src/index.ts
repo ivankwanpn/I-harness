@@ -6,6 +6,18 @@ export interface TodoItem {
   readonly status: TodoStatus
 }
 
+/** One model-authored task. Host-assigned item IDs never appear here. */
+export interface TodoEntry {
+  readonly content: string
+  readonly status: TodoStatus
+}
+
+export interface TodoCounts {
+  readonly pending: number
+  readonly inProgress: number
+  readonly completed: number
+}
+
 export type TodoChange =
   | { readonly type: 'add'; readonly id: string; readonly content: string; readonly status?: TodoStatus }
   | { readonly type: 'edit'; readonly id: string; readonly content?: string; readonly status?: TodoStatus }
@@ -18,6 +30,15 @@ export interface TodoUpdateRequest {
   readonly changes: readonly TodoChange[]
 }
 
+/** Replace the whole list with the model's complete, ordered task list. */
+export interface TodoReplaceRequest {
+  readonly operationId: string
+  readonly expectedRevision: number
+  readonly todos: readonly TodoEntry[]
+}
+
+export type TodoRequest = TodoUpdateRequest | TodoReplaceRequest
+
 export interface TodoSnapshot {
   readonly sessionId: string
   readonly revision: number
@@ -26,7 +47,7 @@ export interface TodoSnapshot {
 
 export interface TodoReceipt {
   readonly sessionId: string
-  readonly request: TodoUpdateRequest
+  readonly request: TodoRequest
 }
 
 export interface TodoLoad {
@@ -55,9 +76,18 @@ export type TodoUpdateResult =
     }
   | { readonly status: 'conflict' | 'operation-id-reused'; readonly snapshot: TodoSnapshot }
 
+export interface TodoListView {
+  /** Canonical tasks in list order, without host-private item IDs. */
+  readonly todos: readonly TodoEntry[]
+  readonly counts: TodoCounts
+}
+
+export type TodoReplaceResult = TodoUpdateResult & TodoListView
+
 export interface SessionTodos {
   read(sessionId: string): Promise<TodoSnapshot>
   update(sessionId: string, request: TodoUpdateRequest): Promise<TodoUpdateResult>
+  replace(sessionId: string, request: TodoReplaceRequest): Promise<TodoReplaceResult>
 }
 
 function record(value: unknown, label: string, fields?: readonly string[]): Record<string, unknown> {
@@ -144,13 +174,44 @@ function normalizeChanges(value: unknown): TodoChange[] {
   return Array.from(value, normalizeChange)
 }
 
-function normalizeRequest(value: unknown): TodoUpdateRequest {
+function normalizeUpdateRequest(value: unknown): TodoUpdateRequest {
   const data = record(value, 'todo request', ['operationId', 'expectedRevision', 'changes'])
   return {
     operationId: identifier(data.operationId, 'Operation ID'),
     expectedRevision: revision(data.expectedRevision),
     changes: normalizeChanges(data.changes),
   }
+}
+
+function normalizeEntries(value: unknown): TodoEntry[] {
+  if (!Array.isArray(value)) throw new TypeError('Todo todos must be an array')
+  const seen = new Set<string>()
+  return Array.from(value, (raw, index) => {
+    const item = record(raw, 'todo entry', ['content', 'status'])
+    if (typeof item.content !== 'string' || item.content.trim().length === 0) {
+      throw new TypeError(`todos[${index}].content must be a non-empty string`)
+    }
+    const text = item.content.trim()
+    if (seen.has(text)) {
+      throw new TypeError(`todos[${index}].content duplicates ${JSON.stringify(text)}`)
+    }
+    seen.add(text)
+    return { content: text, status: status(item.status) }
+  })
+}
+
+function normalizeReplaceRequest(value: unknown): TodoReplaceRequest {
+  const data = record(value, 'todo request', ['operationId', 'expectedRevision', 'todos'])
+  return {
+    operationId: identifier(data.operationId, 'Operation ID'),
+    expectedRevision: revision(data.expectedRevision),
+    todos: normalizeEntries(data.todos),
+  }
+}
+
+function normalizeRequest(value: unknown): TodoRequest {
+  const data = record(value, 'todo request')
+  return Object.hasOwn(data, 'todos') ? normalizeReplaceRequest(data) : normalizeUpdateRequest(data)
 }
 
 function indexItems(value: unknown): Map<string, TodoItem> {
@@ -198,6 +259,62 @@ export function applyTodoChanges(items: readonly TodoItem[], changes: readonly T
   return applyChanges(indexItems(items), normalizeChanges(changes))
 }
 
+/**
+ * Reconcile a complete model-authored list with the stored list. Existing tasks keep their IDs
+ * when their trimmed content matches (the earliest unmatched duplicate wins), including across
+ * status edits and reorders. A changed content is a removal plus an addition. New IDs are scoped
+ * to the next revision so an ID is never reused later in the same session. Several items may be
+ * `in_progress` at once. The inputs are never mutated.
+ */
+export function reconcileTodoList(
+  items: readonly TodoItem[],
+  todos: readonly TodoEntry[],
+  nextRevision: number,
+): TodoItem[] {
+  if (typeof nextRevision !== 'number' || !Number.isSafeInteger(nextRevision) || nextRevision < 1) {
+    throw new TypeError('Todo next revision must be a positive safe integer')
+  }
+  const existing = [...indexItems(items).values()]
+  const entries = normalizeEntries(todos)
+  const byContent = new Map<string, TodoItem[]>()
+  for (const item of existing) {
+    const matches = byContent.get(item.content)
+    if (matches) matches.push(item)
+    else byContent.set(item.content, [item])
+  }
+  const reserved = new Set(existing.map((item) => item.id))
+  let ordinal = 0
+  return entries.map((entry) => {
+    const match = byContent.get(entry.content)?.shift()
+    if (match) return { id: match.id, content: entry.content, status: entry.status }
+    let id: string
+    do {
+      ordinal += 1
+      id = `todo-${nextRevision}-${ordinal}`
+    } while (reserved.has(id))
+    reserved.add(id)
+    return { id, content: entry.content, status: entry.status }
+  })
+}
+
+/** Count a canonical list by the three lifecycle states. */
+export function countTodos(todos: readonly TodoEntry[]): TodoCounts {
+  let pending = 0,
+    inProgress = 0,
+    completed = 0
+  for (const todo of todos) {
+    if (todo.status === 'pending') pending += 1
+    else if (todo.status === 'in_progress') inProgress += 1
+    else completed += 1
+  }
+  return { pending, inProgress, completed }
+}
+
+function todoListView(snapshot: TodoSnapshot): TodoListView {
+  const todos = snapshot.items.map(({ content, status }) => ({ content, status }))
+  return { todos, counts: countTodos(todos) }
+}
+
 function decodeSnapshot(value: unknown, sessionId: string): TodoSnapshot {
   if (value === undefined) return { sessionId, revision: 0, items: [] }
   const data = record(value, 'stored todo snapshot')
@@ -225,7 +342,7 @@ function decodeReceipt(
   return { sessionId: snapshot.sessionId, request }
 }
 
-function sameRequest(left: TodoUpdateRequest, right: TodoUpdateRequest): boolean {
+function sameRequest(left: TodoRequest, right: TodoRequest): boolean {
   // Normalization gives these JSON values one field order and resolves defaults.
   return JSON.stringify(left) === JSON.stringify(right)
 }
@@ -239,53 +356,70 @@ export function createSessionTodos(store: TodoStore): SessionTodos {
     return { snapshot, receipt: decodeReceipt(data.receipt, snapshot, operationId) }
   }
 
+  async function transact(
+    sessionId: string,
+    request: TodoRequest,
+    transition: (items: readonly TodoItem[], nextRevision: number) => readonly TodoItem[],
+  ): Promise<TodoUpdateResult> {
+    const { operationId, expectedRevision } = request
+    const current = await load(sessionId, operationId)
+    if (current.receipt) {
+      return sameRequest(current.receipt.request, request)
+        ? { status: 'replayed', snapshot: current.snapshot, committedRevision: expectedRevision + 1 }
+        : { status: 'operation-id-reused', snapshot: current.snapshot }
+    }
+    if (current.snapshot.revision !== expectedRevision) {
+      return { status: 'conflict', snapshot: current.snapshot }
+    }
+
+    const nextRevision = revision(expectedRevision + 1)
+    const snapshot: TodoSnapshot = {
+      sessionId,
+      revision: nextRevision,
+      items: transition(current.snapshot.items, nextRevision),
+    }
+    const committed = await store.commit({ expectedRevision, snapshot, receipt: { sessionId, request } })
+    if (typeof committed !== 'boolean') throw new Error('Todo store returned an invalid commit result')
+    const after = await load(sessionId, operationId)
+    if (committed) {
+      if (!after.receipt || !sameRequest(after.receipt.request, request)) {
+        throw new Error('Todo store acknowledged a write without its matching receipt')
+      }
+      if (
+        after.snapshot.revision === snapshot.revision &&
+        JSON.stringify(after.snapshot.items) !== JSON.stringify(snapshot.items)
+      ) {
+        throw new Error('Todo store acknowledged a write with different items')
+      }
+      return { status: 'applied', snapshot: after.snapshot, committedRevision: snapshot.revision }
+    }
+    if (after.snapshot.revision <= expectedRevision) {
+      throw new Error('Todo store rejected the write without a newer revision')
+    }
+    if (after.receipt) {
+      return sameRequest(after.receipt.request, request)
+        ? { status: 'replayed', snapshot: after.snapshot, committedRevision: snapshot.revision }
+        : { status: 'operation-id-reused', snapshot: after.snapshot }
+    }
+    return { status: 'conflict', snapshot: after.snapshot }
+  }
+
   return {
     async read(sessionId) {
       return (await load(identifier(sessionId, 'Session ID'))).snapshot
     },
     async update(sessionId, input) {
       identifier(sessionId, 'Session ID')
-      const request = normalizeRequest(input)
-      const { operationId, expectedRevision, changes } = request
-      const current = await load(sessionId, operationId)
-      if (current.receipt) {
-        return sameRequest(current.receipt.request, request)
-          ? { status: 'replayed', snapshot: current.snapshot, committedRevision: expectedRevision + 1 }
-          : { status: 'operation-id-reused', snapshot: current.snapshot }
-      }
-      if (current.snapshot.revision !== expectedRevision) {
-        return { status: 'conflict', snapshot: current.snapshot }
-      }
-
-      const snapshot = {
-        sessionId,
-        revision: revision(expectedRevision + 1),
-        items: applyChanges(indexItems(current.snapshot.items), changes),
-      }
-      const committed = await store.commit({ expectedRevision, snapshot, receipt: { sessionId, request } })
-      if (typeof committed !== 'boolean') throw new Error('Todo store returned an invalid commit result')
-      const after = await load(sessionId, operationId)
-      if (committed) {
-        if (!after.receipt || !sameRequest(after.receipt.request, request)) {
-          throw new Error('Todo store acknowledged a write without its matching receipt')
-        }
-        if (
-          after.snapshot.revision === snapshot.revision &&
-          JSON.stringify(after.snapshot.items) !== JSON.stringify(snapshot.items)
-        ) {
-          throw new Error('Todo store acknowledged a write with different items')
-        }
-        return { status: 'applied', snapshot: after.snapshot, committedRevision: snapshot.revision }
-      }
-      if (after.snapshot.revision <= expectedRevision) {
-        throw new Error('Todo store rejected the write without a newer revision')
-      }
-      if (after.receipt) {
-        return sameRequest(after.receipt.request, request)
-          ? { status: 'replayed', snapshot: after.snapshot, committedRevision: snapshot.revision }
-          : { status: 'operation-id-reused', snapshot: after.snapshot }
-      }
-      return { status: 'conflict', snapshot: after.snapshot }
+      const request = normalizeUpdateRequest(input)
+      return transact(sessionId, request, (items) => applyChanges(indexItems(items), request.changes))
+    },
+    async replace(sessionId, input) {
+      identifier(sessionId, 'Session ID')
+      const request = normalizeReplaceRequest(input)
+      const result = await transact(sessionId, request, (items, nextRevision) =>
+        reconcileTodoList(items, request.todos, nextRevision),
+      )
+      return { ...result, ...todoListView(result.snapshot) }
     },
   }
 }

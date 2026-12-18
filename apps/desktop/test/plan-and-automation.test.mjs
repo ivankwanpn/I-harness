@@ -206,14 +206,18 @@ it.skipIf(!runtime)(
   20000,
 )
 it.skipIf(!runtime).each([
-  ['todos', 'read_todos'],
+  ['todos', 'todo_write'],
   ['code-mode', 'code_mode'],
 ])(
   'changes which tools can actually be selected in the next session execution for %s',
   async (bundleId, name) => {
     const lists = [],
       f = await fixture({
-        handleTool({ result }) {
+        handleTool({ result, offered }) {
+          if (bundleId === 'todos') {
+            lists.push(offered.includes(name) ? [{ name }] : [])
+            return { text: 'Checked.' }
+          }
           if (!result) return { tool: 'find_tools', id: 'inspect', args: { names: [name] } }
           lists.push(JSON.parse(result.content).items)
           return { text: 'Checked.' }
@@ -222,7 +226,12 @@ it.skipIf(!runtime).each([
       events = [],
       h = await f.open((e) => events.push(e))
     try {
-      const req = (k, p = {}) => h.request(k, { sessionId: 'books', ...p })
+      // todo_write is offered only on live writable foreground turns, so the
+      // todos case uses a workspace-edits session; code-mode keeps the read turn.
+      const writable = bundleId === 'todos'
+      const sessionId = writable ? (await h.request('create', { mode: 'workspace' })).sessionId : 'books'
+      const submission = writable ? { mode: 'workspace', approval: 'scoped' } : {}
+      const req = (k, p = {}) => h.request(k, { sessionId, ...p })
       await req('open')
       const before = await req('extensions/list')
       expect(before.entries.find((e) => e.id === bundleId).enabled).toBe(true)
@@ -235,7 +244,7 @@ it.skipIf(!runtime).each([
       expect((await req('extensions/list')).entries.find((entry) => entry.id === bundleId).enabled).toBe(
         false,
       )
-      await req('submit', { inputId: 'disabled', text: 'What is available?' })
+      await req('submit', { inputId: 'disabled', text: 'What is available?', ...submission })
       await vi.waitFor(() =>
         expect(
           events.some((e) => e.record?.fact.type === 'turn/end' && e.record.fact.inputId === 'disabled'),
@@ -248,7 +257,7 @@ it.skipIf(!runtime).each([
         operationId: 'enable-' + bundleId,
         expectedRevision: mid.snapshot.revision,
       })
-      await req('submit', { inputId: 'restored', text: 'Check again' })
+      await req('submit', { inputId: 'restored', text: 'Check again', ...submission })
       await vi.waitFor(() =>
         expect(
           events.some((e) => e.record?.fact.type === 'turn/end' && e.record.fact.inputId === 'restored'),

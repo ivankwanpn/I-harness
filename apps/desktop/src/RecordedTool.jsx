@@ -88,6 +88,7 @@ const names = new Map([
   ['start_mcp_call', ['呼叫 MCP 工具', Plug, 'tool']],
   ['read_mcp_resource', ['讀取 MCP 資源', Plug]],
   ['update_todos', ['更新待辦', ListChecks]],
+  ['todo_write', ['更新待辦', ListChecks]],
 ])
 export const toolLabel = (name) => names.get(name)?.[0] ?? name
 const commandLimit = 160

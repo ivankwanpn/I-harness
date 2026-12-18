@@ -18,7 +18,7 @@ import { catalogStamp } from './receipt-prices.mjs'
 import { visitUsage } from './usage-rows.mjs'
 import { readUsageSource, createUsageView } from './usage-view.mjs'
 import { usageTimeZone } from './usage-scope.mjs'
-import { sessionTodoList, todoTools } from './session-todos.mjs'
+import { sessionTodoList, sessionTodoTools } from './session-todos.mjs'
 import { skillBrowser, projectSkillTool } from './session-skills.mjs'
 import { projectNotes, readNotesTool } from './workspace-notes.mjs'
 import { sessionGoal } from './session-goal.mjs'
@@ -904,6 +904,12 @@ export async function localWorkspace(directory, options = {}) {
             })
           : undefined
       const planPorts = []
+      const todoWritable =
+        !preset &&
+        !retainReadOnly &&
+        !proposal &&
+        log.mode === 'write' &&
+        writers.get(log) === sessionId
       const builtins = [
         ...(operatorQuestions ? [{ id: 'user-questions', mount: () => [operatorQuestions.tool] }] : []),
         {
@@ -965,7 +971,17 @@ export async function localWorkspace(directory, options = {}) {
             ),
           ],
         },
-        { id: 'todos', mount: () => todoTools((signal) => tasks(log, signal), sessionId, onTodos) },
+        {
+          id: 'todos',
+          mount: () =>
+            sessionTodoTools({
+              promptVersion: log.header().promptVersion,
+              writable: todoWritable,
+              serviceFor: (signal) => tasks(log, signal),
+              sessionId,
+              onChange: onTodos,
+            }),
+        },
         {
           id: 'files',
           async mount() {
@@ -1219,7 +1235,7 @@ export async function localWorkspace(directory, options = {}) {
         const planTool =
           !preset &&
           enabled.has('code-mode') &&
-          log.header().promptVersion === promptVersion &&
+          [2, promptVersion].includes(log.header().promptVersion) &&
           readPlanTool(
             planPorts,
             () => session.approvalState(),

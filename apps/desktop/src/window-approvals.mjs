@@ -95,7 +95,7 @@ function permitted(tool, effect, args, source) {
   }
   if (effect === 'read') return reads.has(tool)
   if (effect === 'write') {
-    if (tool === 'update_todos') return true
+    if (tool === 'update_todos' || tool === 'todo_write') return true
     if (!source.proposalRef) return false
     if (tool === 'apply_symbol_rename')
       return (

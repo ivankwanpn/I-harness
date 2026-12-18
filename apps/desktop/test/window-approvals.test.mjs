@@ -73,6 +73,28 @@ it('keeps full access bound to the admitted workspace action and exact project s
   expect(await f.decide({ ...request, source })).toBe('deny')
 })
 
+it('treats whole-list todo_write like update_todos for full-access write approval', async () => {
+  const f = setup()
+  for (const name of ['update_todos', 'todo_write']) {
+    const call = {
+      ...f.call,
+      name,
+      argumentsJson: JSON.stringify({
+        ...(name === 'todo_write'
+          ? { todos: [{ content: 'Check the ledger', status: 'in_progress' }] }
+          : { revision: 0, changes: [{ type: 'add', id: 'ledger', content: 'Check the ledger' }] }),
+      }),
+    }
+    expect(await f.decide({ call, effect: 'write', source: f.source })).toBe('allow')
+    expect(
+      await f.decide({ call, effect: 'write', source: { ...f.source, proposalRef: 'legacy' } }),
+    ).toBe('allow')
+    expect(
+      await f.decide({ call, effect: 'write', source: { ...f.source, confirmEachCall: true } }),
+    ).toBe('deny')
+  }
+})
+
 it('checks the one-use local decision after the audit and core receipts finish', async () => {
   vi.useFakeTimers()
   onTestFinished(() => vi.useRealTimers())

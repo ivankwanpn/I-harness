@@ -2,6 +2,13 @@ import { createSessionTodos } from '@ih-neo/session-todos'
 import { featureJournal } from './feature-journal.mjs'
 import { localFailure } from './resource.mjs'
 
+export const TODO_WRITE_TOOL_NAME = 'todo_write'
+// Exact wording of the installed DSH tool-todo package with
+// allowParallelInProgress: true (dsh-base). Guidance lives here, not in the
+// shared foreground prompt prefix.
+export const TODO_WRITE_DESCRIPTION =
+  'Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. Add one todo per concrete step before you start. While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. Mark each todo `completed` as soon as it is done.'
+
 /** The session birth binds this list to the same data as its reader. Edits require the executing writer. */
 export function sessionTodoList(storage, root, sessionId, birth, authorize) {
   const journal = featureJournal(storage, root, birth, {
@@ -28,6 +35,119 @@ export function sessionTodoList(storage, root, sessionId, birth, authorize) {
       return journal.append(expectedRevision, { snapshot, receipt }, authorize)
     },
   })
+}
+
+function countsMessage(counts) {
+  return `Updated todo list: ${counts.pending} pending, ${counts.inProgress} in progress, ${counts.completed} completed.`
+}
+
+/**
+ * DSH-compatible model-facing whole-list tool. The model supplies only its complete todo list;
+ * the host supplies the session, writer authority, revision and stable call operation ID.
+ */
+export function todoWriteTool(serviceFor, sessionId, onChange) {
+  return {
+    definition: {
+      name: TODO_WRITE_TOOL_NAME,
+      description: TODO_WRITE_DESCRIPTION,
+      inputSchema: {
+        type: 'object',
+        required: ['todos'],
+        additionalProperties: false,
+        properties: {
+          todos: {
+            type: 'array',
+            description: 'The COMPLETE task list, replacing any previous list.',
+            items: {
+              type: 'object',
+              required: ['content', 'status'],
+              additionalProperties: false,
+              properties: {
+                content: {
+                  type: 'string',
+                  description: 'What the task is — a short imperative line.',
+                },
+                status: {
+                  type: 'string',
+                  enum: ['pending', 'in_progress', 'completed'],
+                  description: 'pending (not started) | in_progress (now) | completed (done).',
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    // Offered only when the turn carries live writer admission. The catalog
+    // mounts this tool for a normal writable foreground session; restricted
+    // sessions never mount it.
+    requiresLiveAdmission: true,
+    effect: 'write',
+    async execute(args, ctx) {
+      ctx.signal.throwIfAborted()
+      if (
+        typeof args !== 'object' ||
+        args === null ||
+        Array.isArray(args) ||
+        Object.keys(args).some((key) => key !== 'todos') ||
+        !Array.isArray(args.todos)
+      )
+        return {
+          errorCode: 'INVALID_TODO_REQUEST',
+          content: 'todo_write requires a complete todos array.',
+        }
+      const service = serviceFor(ctx.signal)
+      const operationId = JSON.stringify([ctx.inputId, ctx.start, ctx.request, ctx.callId])
+      const current = await service.read(sessionId)
+      ctx.signal.throwIfAborted()
+      let result
+      try {
+        result = await service.replace(sessionId, {
+          operationId,
+          expectedRevision: current.revision,
+          todos: args.todos,
+        })
+      } catch (cause) {
+        if (cause instanceof TypeError)
+          return { errorCode: 'INVALID_TODO_REQUEST', content: cause.message }
+        throw cause
+      }
+      if (result.status === 'applied' || result.status === 'replayed') {
+        onChange?.(result.snapshot)
+        return { content: countsMessage(result.counts) }
+      }
+      if (result.status === 'operation-id-reused') {
+        // This call coordinate already wrote its receipt on an earlier revision.
+        // If no later edit replaced that resulting list, the requested state is
+        // already durable and the retry is a replay. Any other list is reported
+        // as a conflict below and is never overwritten.
+        const requested = args.todos.map((todo) =>
+          typeof todo?.content === 'string'
+            ? { content: todo.content.trim(), status: todo.status }
+            : todo,
+        )
+        if (JSON.stringify(result.todos) === JSON.stringify(requested)) {
+          onChange?.(result.snapshot)
+          return { content: countsMessage(result.counts) }
+        }
+      }
+      return {
+        errorCode: 'TODO_REVISION_CONFLICT',
+        content: `Todo list changed before this update was saved. Current revision ${result.snapshot.revision}: ${JSON.stringify(result.todos)}. Call todo_write again with the complete list to apply it.`,
+      }
+    },
+  }
+}
+
+/**
+ * Select todo tools for one session. New sessions (prompt version 3+) use the single
+ * DSH-compatible whole-list tool only in a normal writable foreground session. Older sessions
+ * and restricted modes keep the legacy deferred read/update pair and its existing filtering.
+ */
+export function sessionTodoTools({ promptVersion, writable, serviceFor, sessionId, onChange }) {
+  return promptVersion !== undefined && promptVersion >= 3 && writable
+    ? [todoWriteTool(serviceFor, sessionId, onChange)]
+    : todoTools(serviceFor, sessionId, onChange)
 }
 
 export function todoTools(serviceFor, sessionId, onChange) {
