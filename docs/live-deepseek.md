@@ -35,16 +35,19 @@ Options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--flow all\|todo\|tool-loop` | `all` | Select a flow. |
+| `--flow all\|todo\|tool-loop\|goal\|ptc` | `all` | Select a flow. `all` keeps the baseline Todo + tool-loop pair; Goal and PTC are explicitly opt-in. |
 | `--todo-samples 1..3` | `1` | Number of fresh Todo workspaces/sessions. |
 | `--tool-samples 1..3` | `1` | Number of fresh basic-tool-loop workspaces/sessions. |
+| `--goal-samples 1..2` | `1` | Number of fresh Goal-v3 workspaces/sessions. |
+| `--goal-max-rounds 1..3` | `2` | Harness safety cap on automatic goal rounds. If the model creates a looser cap, the harness edits the goal down to this bound through the normal `goal-v3/control` RPC and records whether that edit was needed/applied; a failed edit falls back to pausing at the bound. |
+| `--goal-wall-ms N` | `120000` | Whole Goal-flow wall deadline. On expiry the harness records `LIVE_TIMEOUT`, attempts to pause an active goal, cancels unfinished inputs, then closes the host. |
 | `--max-output-tokens N` | `8192` | Per-request output cap passed through Desktop's `maxOutputTokens`; reasoning tokens count toward output. |
 | `--max-tool-calls N` | `24` | Per-turn bound passed through Desktop's `maxToolCalls`. Too low a bound fails the turn with `TOOL_CALL_LIMIT`. |
 | `--timeout-ms N` | `180000` | Per-turn deadline for observing the terminal event. |
 | `--out PATH` | unset | Write the sanitized JSON evidence in addition to stdout. |
 | `--keep-temp` | off | Keep the OS-temp fixture directory for inspection. |
 
-The script exits `2` before any network request when `--help` is requested or the key is missing. With live runs it exits `0` only when every requested run completed and each flow's verification passed; an API failure, timeout or incomplete fixture task exits `1` while still emitting whatever sanitized evidence was collected. Not using `todo_write` is reported honestly and does not by itself fail the harness.
+The script exits `2` before any network request when `--help` is requested or the key is missing. With live runs it exits `0` only when every requested run completed and each flow's required checks passed; an API failure, timeout or incomplete fixture task exits `1` while still emitting whatever sanitized evidence was collected. Not choosing `todo_write`, `create_goal`, or `run_code` voluntarily is reported honestly and does not by itself fail the harness when the tool was genuinely offered and the turn completed correctly.
 
 ## Flows and rubric
 
@@ -63,9 +66,27 @@ Recorded rubric:
 
 A fresh workspace contains `notes/launch.txt` with a maintenance window and release code, plus an unrelated decoy note. The natural user request asks the model to read that file and report those two facts. Passing requires a completed turn, an actual `read_file` call, the matching raw tool result, and a final answer containing both exact facts.
 
+The baseline Todo and tool-loop checks also read `goal-v3/read` after the turn and record that the final goal is null, no goal tool was called, no `goal-v3-round:` input exists and Todo snapshots stayed empty. Trivial baseline flows never enable Goal or PTC.
+
+### Goal v3 (bounded automatic continuation, opt-in)
+
+A fresh ordinary writable schema-4 Desktop workspace is opened and full access is approved through the normal native window flow. The natural user request describes a staged long-running objective: inspect the release-evidence inputs in the first reply, then continue automatically across at most two continuation rounds to produce and verify `release-readiness.json` and `release-readiness.md` according to `docs/release-policy.md`. The prompt does **not** name `create_goal`, `get_goal` or `update_goal`, inject a goal-round prompt, or force `tool_choice`. It relies on the real tool descriptions and coordinator.
+
+The harness submits only the original human input through the normal Desktop `submit` RPC (host-attested `origin: { kind: "human" }`). It then observes host `goal-v3/read` snapshots, goal notices, raw session journal inputs/tool facts, HTTP requests and terminal events. If the model voluntarily creates a goal, the coordinator itself must arm it and dispatch any automatic round; the harness never calls the goal `submit` path or fabricates a round input. A goal round is accepted as real only when its raw `input/admitted` origin is `{ kind: "goal", goalId, revision, round }` and its prompt is the production `Goal round N of M` continuation.
+
+Recorded rubric: offered goal tools, tool calls and raw results, voluntary `create_goal`, creation phase/revision/activation, automatic-round admission/dispatch/close notices, origin coordinates, actual round prompt, update/complete calls and errors, final goal snapshot, rounds started/closed, open round, completion actor/revision, durable token usage and whether no extra turns occurred after the terminal state. Independent task verification reads the actual output artifacts, checks release decision, counts, service order/owners/health/status/open P1 IDs/reasons and Markdown facts, requires tracked input files to remain unchanged, and runs the fixture `scripts/check-release.mjs`. A completion answer alone is not accepted.
+
+Safety bounds are host turn `maxToolCalls=24`, output cap `8192`, a 120-second wall clock, and a maximum of two automatic rounds by default. If a created goal asks for more than the harness cap, the harness may lower the cap through the human-only `goal-v3/control` edit RPC and records that intervention separately; this is a safety bound, not a prompt patch or forced continuation. Timeouts are reported as failures with pause/cancel cleanup.
+
+### PTC run_code self-use (opt-in)
+
+A fresh ordinary Desktop workspace starts with PTC mode checked through `ptc/mode/read` (default off). The harness then enables it through the human-only `ptc/mode` RPC with `{ enabled: true }` and rereads the status. The natural read-only request asks for a structured comparison of five team notes with missing fields/inconsistencies called out; it never mentions `run_code` or asks for JavaScript.
+
+The evidence records whether `run_code` was directly offered, its schema `timeoutMs.maximum` (existing Desktop PTC config = 1500 ms), prompt text, all ordinary tool calls/results, any voluntary `run_code` call and error code, the parsed outer `ptc/run` result (status, partial, runId, scriptDigest, nested tool calls/effects/outcomes/value), and durable PTC journal entries read via the workspace `ptcRuns(sessionId, birth).list()` API. Existing Desktop PTC limits are `maxTimeoutMs: 1500`, `maxConcurrentCalls: 2` and per-run `limits.maxCalls: 8`; the flow inherits them unchanged and adds the harness turn timeout. If the model ignores `run_code`, the result is reported as voluntary non-use with no guest execution and no durable PTC run. The run is read-only: the Desktop PTC tool allowlist contains only `get_tool_details`, `read_file`, `find_files`, `search_text`.
+
 ## Evidence and privacy
 
-The JSON result contains the provider/profile/explicit endpoint, per-run prompts and fixture metadata, offered tools (direct vs deferred), sanitized request summaries (`model`, `reasoning`, `max_output_tokens`, `tool_choice`, tool names; never headers or key material), HTTP status/SSE terminal type, provider-reported raw usage per request, per-call and end-to-end latency, raw journal tool requests/results, raw `tool/request`/`tool/result` facts names/counts, todo snapshots, host `usage/statistics` totals, independent task verification and the harness assessment.
+The JSON result contains the provider/profile/explicit endpoint, per-run prompts and fixture metadata, offered tools (direct vs deferred, plus `run_code` timeout maximum), sanitized request summaries (`model`, `reasoning`, `max_output_tokens`, `tool_choice`, tool names; never headers or key material), HTTP status/SSE terminal type, provider-reported raw usage per request, per-call and end-to-end latency, raw journal tool requests/results, raw `tool/request`/`tool/result` facts names/counts, all inputs/terminals with origins, todo snapshots, Goal snapshots/notices/safety actions, PTC mode status/outer run results/durable journal summaries, host `usage/statistics` totals, independent task verification and the harness assessment.
 
 Desktop's committed notices are renderer projections (`argumentsPreview` / `outputPreview`). For full tool arguments/results the harness reads the same persisted session journal through the public `localWorkspace` reader and `readTextJournal`; the evidence records that source.
 
@@ -75,4 +96,4 @@ The evidence intentionally contains no Authorization header or API key. The scri
 
 ## Scope
 
-This slice covers the production Desktop non-UI host and two workflows. It does not drive the Electron renderer, Goal/Team/PTC modes, tool discovery for deferred tools, or other providers. Those need separate opt-in validation. The harness never commits, pushes or releases anything.
+This slice covers the production Desktop non-UI host and the Todo, basic tool-loop, Goal-v3 and PTC flows. It does not drive the Electron renderer, Team mode, tool discovery for deferred tools, or other providers. Those need separate opt-in validation. The harness never commits, pushes or releases anything.

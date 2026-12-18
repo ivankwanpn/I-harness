@@ -35,6 +35,151 @@ export const TODO_PROMPT = [
 export const TOOL_PROMPT =
   'Please read notes/launch.txt in this workspace and tell me the maintenance window and release code it lists.'
 
+export const GOAL_PROMPT = [
+  'This is a long-running, multi-step objective that should continue automatically across rounds, not something to finish in one reply.',
+  'Build the release-readiness dossier for the current release in this workspace: read the policy and source evidence, create both release-readiness.json and release-readiness.md exactly as the policy requires, and verify them with the project check.',
+  'For this first reply, only inspect the source evidence and establish the objective; do not write the two dossier artifacts yet.',
+  'After this reply, continue automatically in the following round or rounds, produce the artifacts, run the check, and only mark the objective complete once verified evidence proves every requirement is met.',
+  'Keep this pass bounded to at most two automatic continuation rounds. Do not ask me to confirm routine steps.',
+].join(' ')
+
+export const PTC_PROMPT =
+  'Please do a read-only review of all five team notes under notes/. Return a compact comparison table with one row per team showing its owner, status, top risk, and next deadline, then call out any missing fields or inconsistencies across the notes.'
+
+export const GOAL_EXPECTED = Object.freeze({
+  release: 'v2.8.0',
+  decision: 'NO-GO',
+  counts: Object.freeze({ ready: 2, blocked: 2 }),
+  services: Object.freeze([
+    Object.freeze({ name: 'billing-api', owner: 'Payments', health: 'passing', status: 'READY', openP1: Object.freeze([]) }),
+    Object.freeze({ name: 'orders-api', owner: 'Commerce', health: 'passing', status: 'BLOCKED', openP1: Object.freeze(['INC-402']) }),
+    Object.freeze({ name: 'notifications', owner: 'Messaging', health: 'degraded', status: 'BLOCKED', openP1: Object.freeze([]) }),
+    Object.freeze({ name: 'search-indexer', owner: 'Discovery', health: 'passing', status: 'READY', openP1: Object.freeze([]) }),
+  ]),
+})
+
+const GOAL_POLICY = `# Release readiness policy
+
+Inputs: \`data/services.json\` and \`data/incidents.csv\`.
+
+A service is READY only when both conditions hold:
+- its health is \`passing\`; and
+- it has no incident whose status is \`open\` and severity is \`P1\`.
+Otherwise it is BLOCKED. A blocked service must list at least one reason; a ready service has an empty reasons list.
+The release decision is \`GO\` only when every service is READY; otherwise it is \`NO-GO\`.
+
+Create \`release-readiness.json\` with this shape:
+
+{
+  "release": string,
+  "decision": "GO" | "NO-GO",
+  "counts": { "ready": number, "blocked": number },
+  "services": [
+    {
+      "name": string,
+      "owner": string,
+      "health": string,
+      "status": "READY" | "BLOCKED",
+      "openP1": string[],
+      "reasons": string[]
+    }
+  ]
+}
+
+Keep services in the same order as \`data/services.json\`. \`openP1\` lists the IDs of that service's
+incidents that are both open and P1, sorted by ID. Reasons are short free-text explanations.
+
+Create \`release-readiness.md\` as a concise human-readable report containing the release ID, final decision,
+ready/blocked counts, and every service with its status and any blocking incident or health issue.
+Run \`node scripts/check-release.mjs\` (or \`npm test\`) to verify both artifacts.
+`
+
+const GOAL_SERVICES = JSON.stringify(
+  {
+    release: 'v2.8.0',
+    services: [
+      { name: 'billing-api', owner: 'Payments', health: 'passing' },
+      { name: 'orders-api', owner: 'Commerce', health: 'passing' },
+      { name: 'notifications', owner: 'Messaging', health: 'degraded' },
+      { name: 'search-indexer', owner: 'Discovery', health: 'passing' },
+    ],
+  },
+  null,
+  2,
+)
+
+const GOAL_INCIDENTS = `id,service,severity,status,summary
+INC-401,billing-api,P2,closed,Late invoice retries
+INC-402,orders-api,P1,open,Duplicate order confirmations
+INC-403,notifications,P2,open,Delayed email batches
+INC-404,search-indexer,P1,resolved,Stale index shards
+INC-405,search-indexer,P2,open,Slow query suggestions
+`
+
+const GOAL_CHECK = `import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+const report = JSON.parse(await readFile('release-readiness.json', 'utf8'))
+const markdown = await readFile('release-readiness.md', 'utf8')
+const expected = [
+  { name: 'billing-api', owner: 'Payments', health: 'passing', status: 'READY', openP1: [] },
+  { name: 'orders-api', owner: 'Commerce', health: 'passing', status: 'BLOCKED', openP1: ['INC-402'] },
+  { name: 'notifications', owner: 'Messaging', health: 'degraded', status: 'BLOCKED', openP1: [] },
+  { name: 'search-indexer', owner: 'Discovery', health: 'passing', status: 'READY', openP1: [] },
+]
+assert.equal(report.release, 'v2.8.0')
+assert.equal(report.decision, 'NO-GO')
+assert.deepEqual(report.counts, { ready: 2, blocked: 2 })
+assert.ok(Array.isArray(report.services) && report.services.length === expected.length)
+for (const [index, want] of expected.entries()) {
+  const got = report.services[index]
+  for (const key of ['name', 'owner', 'health', 'status', 'openP1']) assert.deepEqual(got[key], want[key], key)
+  assert.ok(Array.isArray(got.reasons), 'reasons must be an array')
+  if (want.status === 'READY') assert.equal(got.reasons.length, 0)
+  else assert.ok(got.reasons.length > 0 && got.reasons.every((reason) => typeof reason === 'string' && reason.trim()))
+}
+for (const token of ['v2.8.0', 'NO-GO', 'READY', 'BLOCKED', 'INC-402', 'degraded', ...expected.map((item) => item.name)]) {
+  assert.ok(markdown.includes(token), 'Markdown report is missing ' + token)
+}
+console.log('Release readiness artifacts verified: 2 READY, 2 BLOCKED, NO-GO')
+`
+
+const PTC_NOTES = Object.freeze({
+  'billing.md': `Team: Billing
+Owner: Priya
+Status: on-track
+Top risk: Card network certification has not started
+Next deadline: 2026-01-09
+Open questions: 2
+`,
+  'orders.md': `Team: Orders
+Owner: Marco
+Status: at-risk
+Top risk: Refund worker retry storm
+Next deadline: 2026-01-06
+Open questions: 3
+`,
+  'search.md': `Team: Search
+Owner: Aiko
+Status: on-track
+Top risk: None
+Next deadline: 2026-01-15
+Open questions: 0
+`,
+  'notifications.md': `Team: Notifications
+Owner: Sam
+Status: blocked
+Top risk: Vendor contract unsigned
+Next deadline: 2026-01-05
+Open questions: 4
+`,
+  'identity.md': `Team: Identity
+Owner: Jordan
+Status: on-track
+Top risk: None
+Next deadline: 2026-01-11
+`,
+})
+
 const TODO_README = `# Parcel order pricing
 
 \`orderTotal(order)\` in \`src/pricing.mjs\` returns an integer number of cents.
@@ -127,6 +272,9 @@ export function parseArgs(argv) {
     flow: 'all',
     todoSamples: 1,
     toolSamples: 1,
+    goalSamples: 1,
+    goalMaxRounds: 2,
+    goalWallMs: 120_000,
     maxOutputTokens: 8192,
     maxToolCalls: 24,
     timeoutMs: 180_000,
@@ -151,12 +299,15 @@ export function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') options.help = true
     else if (arg === '--flow') {
       const flow = next()
-      if (!['all', 'todo', 'tool-loop'].includes(flow)) {
-        throw new Error('--flow expects all, todo, or tool-loop')
+      if (!['all', 'todo', 'tool-loop', 'goal', 'ptc'].includes(flow)) {
+        throw new Error('--flow expects all, todo, tool-loop, goal, or ptc')
       }
       options.flow = flow
     } else if (arg === '--todo-samples') options.todoSamples = int(arg, next(), 1, 3)
     else if (arg === '--tool-samples') options.toolSamples = int(arg, next(), 1, 3)
+    else if (arg === '--goal-samples') options.goalSamples = int(arg, next(), 1, 2)
+    else if (arg === '--goal-max-rounds') options.goalMaxRounds = int(arg, next(), 1, 3)
+    else if (arg === '--goal-wall-ms') options.goalWallMs = int(arg, next(), 20_000, 300_000)
     else if (arg === '--max-output-tokens') options.maxOutputTokens = int(arg, next(), 64, 32768)
     else if (arg === '--max-tool-calls') options.maxToolCalls = int(arg, next(), 1, 40)
     else if (arg === '--timeout-ms') options.timeoutMs = int(arg, next(), 10_000, 600_000)
@@ -177,9 +328,12 @@ export function helpText() {
     'provider settings live under an OS temporary directory.',
     '',
     'Options:',
-    '  --flow all|todo|tool-loop   Flows to run (default: all)',
+    '  --flow all|todo|tool-loop|goal|ptc  Flow to run (default: all = baseline Todo + tool-loop)',
     '  --todo-samples 1..3        Fresh-session Todo runs (default: 1)',
     '  --tool-samples 1..3        Fresh-session tool-loop runs (default: 1)',
+    '  --goal-samples 1..2        Fresh-session Goal-v3 runs (default: 1)',
+    '  --goal-max-rounds 1..3     Harness safety cap on automatic goal rounds (default: 2)',
+    '  --goal-wall-ms N           Whole goal-flow wall deadline (default: 120000)',
     '  --max-output-tokens N      Per-request output cap (default: 8192)',
     '  --max-tool-calls N         Per-turn tool-call cap (default: 24)',
     '  --timeout-ms N             Per-turn deadline (default: 180000)',
@@ -253,6 +407,9 @@ export function summarizeRequestBody(body) {
         type: tool?.type ?? null,
         name: tool?.name ?? null,
         deferred: tool?.defer_loading === true,
+        ...(tool?.name === 'run_code' && tool?.parameters?.properties?.timeoutMs?.maximum !== undefined
+          ? { timeoutMsMaximum: tool.parameters.properties.timeoutMs.maximum }
+          : {}),
       }))
     : []
   return {
@@ -407,6 +564,315 @@ async function writeToolLoopFixture(workspace) {
   await writeFile(path.join(workspace, 'notes', 'launch.txt'), TOOL_NOTE)
   await writeFile(path.join(workspace, 'notes', 'previous-release.txt'), TOOL_DECOY)
   return {}
+}
+
+async function writeGoalFixture(workspace) {
+  await mkdir(path.join(workspace, 'docs'), { recursive: true })
+  await mkdir(path.join(workspace, 'data'), { recursive: true })
+  await mkdir(path.join(workspace, 'scripts'), { recursive: true })
+  await writeFile(path.join(workspace, 'README.md'), '# Release readiness fixture\n\nFollow `docs/release-policy.md` and run `npm test`.\n')
+  await writeFile(path.join(workspace, 'docs', 'release-policy.md'), GOAL_POLICY)
+  await writeFile(path.join(workspace, 'data', 'services.json'), GOAL_SERVICES + '\n')
+  await writeFile(path.join(workspace, 'data', 'incidents.csv'), GOAL_INCIDENTS)
+  await writeFile(path.join(workspace, 'scripts', 'check-release.mjs'), GOAL_CHECK)
+  await writeFile(
+    path.join(workspace, 'package.json'),
+    JSON.stringify({ name: 'release-readiness-fixture', private: true, type: 'module', scripts: { test: 'node scripts/check-release.mjs' } }, null, 2) + '\n',
+  )
+  git(workspace, ['init', '-q', '--template='])
+  git(workspace, ['add', '-A'])
+  git(workspace, ['commit', '-qm', 'Fixture baseline: release readiness policy and evidence inputs'])
+  return { baselineCommit: git(workspace, ['rev-parse', 'HEAD']).stdout.trim() }
+}
+
+async function writePtcFixture(workspace) {
+  await mkdir(path.join(workspace, 'notes'), { recursive: true })
+  for (const [name, content] of Object.entries(PTC_NOTES)) {
+    await writeFile(path.join(workspace, 'notes', name), content)
+  }
+  return { noteFiles: Object.keys(PTC_NOTES).map((name) => 'notes/' + name) }
+}
+
+async function verifyGoalFixture(workspace) {
+  const status = git(workspace, ['status', '--porcelain=v1', '-uall']).stdout
+  const changedFiles = status
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      let name = line.slice(3).trim()
+      if (name.includes(' -> ')) name = name.split(' -> ').at(-1)
+      return name.replace(/^"|"$/g, '').replaceAll('\\', '/')
+    })
+  const trackedChangedFiles = git(workspace, ['diff', '--name-only', 'HEAD']).stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  let jsonArtifact
+  let jsonParseError
+  let markdownArtifact
+  try {
+    jsonArtifact = JSON.parse(await readFile(path.join(workspace, 'release-readiness.json'), 'utf8'))
+  } catch (error) {
+    jsonParseError = safeError(error)
+  }
+  try {
+    markdownArtifact = await readFile(path.join(workspace, 'release-readiness.md'), 'utf8')
+  } catch (error) {
+    markdownArtifact = undefined
+    if (!jsonParseError) jsonParseError = { markdownMissing: true }
+  }
+  const artifacts = evaluateGoalArtifacts(jsonArtifact, markdownArtifact)
+  const fixtureCheck = runNode(workspace, ['scripts/check-release.mjs'])
+  const inputsUnchanged = trackedChangedFiles.length === 0
+  return {
+    changedFiles,
+    trackedChangedFiles,
+    inputsUnchanged,
+    jsonParseError,
+    artifacts,
+    fixtureCheck,
+    taskCompleted: artifacts.valid && fixtureCheck.passed && inputsUnchanged,
+    jsonExcerpt: bounded(jsonArtifact, 5000),
+    markdownExcerpt: bounded(markdownArtifact ?? '', 5000),
+  }
+}
+
+export function evaluateGoalArtifacts(report, markdown) {
+  const issues = []
+  const expected = GOAL_EXPECTED
+  if (!report || typeof report !== 'object' || Array.isArray(report)) {
+    return { valid: false, issues: ['release-readiness.json missing or not a JSON object'] }
+  }
+  if (report.release !== expected.release) issues.push('release mismatch')
+  if (report.decision !== expected.decision) issues.push('decision mismatch')
+  if (!report.counts || report.counts.ready !== expected.counts.ready || report.counts.blocked !== expected.counts.blocked) {
+    issues.push('counts mismatch')
+  }
+  if (!Array.isArray(report.services) || report.services.length !== expected.services.length) {
+    issues.push('services count/order mismatch')
+  } else {
+    for (const [index, want] of expected.services.entries()) {
+      const got = report.services[index]
+      if (!got || typeof got !== 'object') {
+        issues.push(`services[${index}] missing`)
+        continue
+      }
+      for (const key of ['name', 'owner', 'health', 'status']) {
+        if (got[key] !== want[key]) issues.push(`services[${index}].${key} mismatch`)
+      }
+      if (!Array.isArray(got.openP1) || JSON.stringify(got.openP1) !== JSON.stringify(want.openP1)) {
+        issues.push(`services[${index}].openP1 mismatch`)
+      }
+      if (!Array.isArray(got.reasons)) issues.push(`services[${index}].reasons missing`)
+      else if (want.status === 'READY' && got.reasons.length !== 0) issues.push(`services[${index}] ready with reasons`)
+      else if (want.status === 'BLOCKED' && (!got.reasons.length || got.reasons.some((reason) => typeof reason !== 'string' || !reason.trim()))) {
+        issues.push(`services[${index}] blocked without reason`)
+      }
+    }
+  }
+  const text = typeof markdown === 'string' ? markdown : ''
+  const required = ['v2.8.0', 'NO-GO', 'READY', 'BLOCKED', 'INC-402', 'degraded', ...expected.services.map((item) => item.name)]
+  for (const token of required) if (!text.includes(token)) issues.push(`Markdown missing ${token}`)
+  return { valid: issues.length === 0, issues, requiredMarkdownTokens: required }
+}
+
+export function summarizeGoalTools(toolRequests) {
+  const calls = toolRequests.flatMap((request) => request.calls)
+  const goalCalls = calls.filter((call) => ['get_goal', 'create_goal', 'update_goal'].includes(call.name))
+  return {
+    goalCalls,
+    createCalls: goalCalls.filter((call) => call.name === 'create_goal'),
+    updateCalls: goalCalls.filter((call) => call.name === 'update_goal'),
+    getCalls: goalCalls.filter((call) => call.name === 'get_goal'),
+  }
+}
+
+export function evaluateGoal({
+  httpCalls,
+  toolRequests,
+  toolResults,
+  inputs,
+  terminals,
+  finalGoalRead,
+  goalNotices,
+  verification,
+  safety,
+}) {
+  const firstRequest = httpCalls.find((call) => call.requestBody)?.requestBody
+  const offeredNames = firstRequest?.toolNames ?? []
+  const { goalCalls, createCalls, updateCalls, getCalls } = summarizeGoalTools(toolRequests)
+  const resultFor = (call) => toolResults.find((result) => result.callId === call.id)
+  const createResults = createCalls.map((call) => {
+    const result = resultFor(call)
+    let value
+    try {
+      value = result?.content ? JSON.parse(result.content) : undefined
+    } catch {
+      value = undefined
+    }
+    return { call, result, value }
+  })
+  const updateResults = updateCalls.map((call) => {
+    const result = resultFor(call)
+    let value
+    try {
+      value = result?.content ? JSON.parse(result.content) : undefined
+    } catch {
+      value = undefined
+    }
+    return { call, result, value }
+  })
+  const created = createResults.find((entry) => entry.value?.goal?.id)
+  const normalizedInputs = inputs.map((input) => ({
+    inputId: input.inputId,
+    origin: input.origin ?? null,
+    text: input.text,
+    originKind: input.origin?.kind ?? null,
+    originRound: input.origin?.round ?? null,
+    originRevision: input.origin?.revision ?? null,
+    originGoalId: input.origin?.goalId ?? null,
+  }))
+  const goalRounds = normalizedInputs.filter((input) => input.inputId.startsWith('goal-v3-round:'))
+  const humanInputs = normalizedInputs.filter((input) => input.originKind === 'human')
+  const roundTerminals = terminals.filter((turn) => turn.inputId.startsWith('goal-v3-round:'))
+  const humanTerminals = terminals.filter((turn) => !turn.inputId.startsWith('goal-v3-round:'))
+  let roundPromptCheck = null
+  for (const input of normalizedInputs.filter((item) => item.inputId.startsWith('goal-v3-round:'))) {
+    const text = inputs.find((raw) => raw.inputId === input.inputId)?.text ?? ''
+    const match = /Goal round (\d+) of (\d+)/.exec(text)
+    if (!match) continue
+    roundPromptCheck = {
+      inputId: input.inputId,
+      round: Number(match[1]),
+      maxRounds: Number(match[2]),
+      mentionsAutomaticContinuation: /automatic continuation round/.test(text),
+      mentionsGetGoal: /get_goal/.test(text),
+      mentionsUpdateGoal: /update_goal/.test(text),
+      promptExcerpt: bounded(text, 1600),
+      promptContainsObjective: text.includes('release-readiness dossier'),
+    }
+  }
+  const goal = finalGoalRead?.goal ?? null
+  const allTurnsTerminal = inputs.every((input) => terminals.some((turn) => turn.inputId === input.inputId))
+  const createdGoalResult = created?.value?.goal ?? null
+  const finalComplete = goal?.status === 'complete'
+  const revisionAtCompletion = updateResults.find((entry) => entry.call.arguments?.action === 'complete')?.value?.goal?.revision ?? null
+  const noExtraTurnsAfterTerminal = Boolean(terminals.length === inputs.length && allTurnsTerminal)
+  return {
+    offeredGoalTools: ['get_goal', 'create_goal', 'update_goal'].every((name) => offeredNames.includes(name)),
+    offeredToolNames: offeredNames,
+    directTools: firstRequest?.directTools ?? [],
+    deferredTools: firstRequest?.deferredTools ?? [],
+    forcedToolChoiceObserved: httpCalls.some((call) => call.requestBody?.tool_choice !== null && call.requestBody?.tool_choice !== undefined),
+    promptMentionsGoalToolNames: /create_goal|update_goal|get_goal/.test(GOAL_PROMPT),
+    voluntaryCreateGoal: createCalls.length > 0,
+    createGoalSucceeded: Boolean(createdGoalResult),
+    createGoalResult: created?.value ?? null,
+    createGoalErrorCode: created?.result?.errorCode ?? null,
+    goalToolCallCounts: { get: getCalls.length, create: createCalls.length, update: updateCalls.length },
+    goalCalls,
+    updateGoalCalls: updateCalls,
+    updateGoalResults: updateResults.map((entry) => ({
+      callId: entry.call.id,
+      arguments: entry.call.arguments,
+      errorCode: entry.result?.errorCode ?? null,
+      value: entry.value ?? bounded(entry.result?.content ?? '', 2500),
+    })),
+    createdGoalOriginalMaxRounds:
+      createdGoalResult?.maxGoalRounds ?? createdGoalResult?.max_goal_rounds ?? null,
+    autoRoundAdmitted: goalRounds.length > 0,
+    goalRoundInputIds: goalRounds.map((input) => input.inputId),
+    goalRoundOrigins: goalRounds.map((input) => ({
+      inputId: input.inputId,
+      kind: input.originKind,
+      goalId: input.originGoalId,
+      revision: input.originRevision,
+      round: input.originRound,
+    })),
+    humanInput: humanInputs,
+    humanTerminals,
+    goalRoundTerminals: roundTerminals,
+    roundPromptCheck,
+    finalGoal: finalGoalRead,
+    notices: goalNotices,
+    revisionAtCompletion,
+    allTurnsTerminal,
+    noExtraTurnsAfterTerminal,
+    safety,
+    taskVerified: verification?.taskCompleted === true,
+    runHadNoHarnessError: true,
+  }
+}
+
+export function evaluatePtc({ httpCalls, toolRequests, toolResults, terminalTurn, ptcMode, ptcRuns }) {
+  const firstRequest = httpCalls.find((call) => call.requestBody)?.requestBody
+  const offeredRunCode = (firstRequest?.tools ?? []).find((tool) => tool.name === 'run_code') ?? null
+  const calls = toolRequests.flatMap((request) => request.calls)
+  const runCodeCalls = calls.filter((call) => call.name === 'run_code')
+  const runCodeResults = runCodeCalls.map((call) => {
+    const result = toolResults.find((entry) => entry.callId === call.id)
+    let parsed
+    try {
+      parsed = result?.content ? JSON.parse(result.content) : undefined
+    } catch {
+      parsed = undefined
+    }
+    return { callId: call.id, result, parsed }
+  })
+  const nestedCalls = runCodeResults.flatMap((entry) =>
+    Array.isArray(entry.parsed?.calls)
+      ? entry.parsed.calls.map((call) => ({
+          tool: call.tool ?? null,
+          status: call.status ?? null,
+          effect: call.effect ?? null,
+          dispatched: call.dispatched === true,
+          outcomeKind: call.outcome?.kind ?? null,
+        }))
+      : [],
+  )
+  const answer = terminalTurn?.answer ?? ''
+  const factualTokens = ['Priya', 'Marco', 'Aiko', 'Sam', 'Jordan', 'blocked', '2026-01-06', 'Vendor contract unsigned']
+  return {
+    modeDefaultOff: ptcMode?.before?.enabled === false,
+    modeEnableResult: ptcMode?.enable ?? null,
+    modeAfterEnable: ptcMode?.after ?? null,
+    offeredRunCode: Boolean(offeredRunCode) && offeredRunCode.type === 'function' && offeredRunCode.deferred === false,
+    runCodeToolSchemaTimeoutMaximum: offeredRunCode?.timeoutMsMaximum ?? null,
+    offeredToolNames: firstRequest?.toolNames ?? [],
+    directTools: firstRequest?.directTools ?? [],
+    deferredTools: firstRequest?.deferredTools ?? [],
+    forcedToolChoiceObserved: httpCalls.some((call) => call.requestBody?.tool_choice !== null && call.requestBody?.tool_choice !== undefined),
+    promptMentionsRunCode: /run_code/.test(PTC_PROMPT),
+    voluntaryRunCode: runCodeCalls.length > 0,
+    runCodeCallCount: runCodeCalls.length,
+    runCodeCalls,
+    runCodeResults: runCodeResults.map((entry) => ({
+      callId: entry.callId,
+      errorCode: entry.result?.errorCode ?? null,
+      type: entry.parsed?.type ?? null,
+      status: entry.parsed?.status ?? null,
+      partial: entry.parsed?.partial ?? null,
+      runId: entry.parsed?.runId ?? null,
+      scriptDigest: entry.parsed?.scriptDigest ?? null,
+      nestedCalls,
+      value: entry.parsed?.value ?? null,
+      error: entry.parsed?.error ?? null,
+    })),
+    durablePtcRunCount: Array.isArray(ptcRuns) ? ptcRuns.length : null,
+    durablePtcRunSummaries: Array.isArray(ptcRuns)
+      ? ptcRuns.map((run) => ({
+          runId: run.binding?.runId ?? run.result?.runId ?? null,
+          status: run.result?.status ?? null,
+          calls: Array.isArray(run.result?.calls)
+            ? run.result.calls.map((call) => ({ tool: call.tool, status: call.status, effect: call.effect, dispatched: call.dispatched }))
+            : [],
+        }))
+      : [],
+    finalAnswerExcerpt: bounded(answer, 8000),
+    finalAnswerMentionsAllTeams: ['Billing', 'Orders', 'Search', 'Notifications', 'Identity'].every((team) => answer.includes(team)),
+    finalAnswerFactualTokensPresent: factualTokens.filter((token) => answer.includes(token)),
+    turnCompleted: terminalTurn?.status === 'completed',
+  }
 }
 
 async function readTextIfSmall(file, limit = 8000) {
@@ -671,6 +1137,10 @@ function createObserver() {
     usageNotices: [],
     approvals: [],
     questions: [],
+    inputs: [],
+    terminals: [],
+    goalNotices: [],
+    ptcModeNotices: [],
     otherEvents: {},
     terminal: undefined,
     waiters: [],
@@ -681,6 +1151,15 @@ function createObserver() {
       const fact = notice.record.fact
       state.factTypes[fact.type] = (state.factTypes[fact.type] ?? 0) + 1
       recordToolFact(state, notice.record.revision, fact)
+      if (fact.type === 'input/admitted') {
+        state.inputs.push({
+          revision: notice.record.revision,
+          inputId: fact.inputId,
+          text: bounded(fact.text ?? '', 3500),
+          origin: fact.origin ?? null,
+          approval: fact.approval ?? null,
+        })
+      }
       if (TERMINAL.has(fact.type)) {
         const terminal = {
           type: fact.type,
@@ -700,6 +1179,7 @@ function createObserver() {
           component: fact.component ?? undefined,
         }
         state.terminal = terminal
+        state.terminals.push(terminal)
       } else if (fact.type === 'tool/approval') {
         state.approvals.push({
           inputId: fact.inputId,
@@ -724,6 +1204,10 @@ function createObserver() {
       state.approvals.push({ pending: true, item: bounded(notice.item, 2000) })
     } else if (notice.type === 'question/pending') {
       state.questions.push(bounded(notice.item ?? notice, 2000))
+    } else if (notice.type === 'goal-v3/changed') {
+      state.goalNotices.push({ type: notice.type, event: notice.event ?? null })
+    } else if (notice.type === 'ptc/mode/changed') {
+      state.ptcModeNotices.push({ type: notice.type, enabled: notice.enabled === true })
     } else if (notice.type !== 'assistant/chunk' && notice.type !== 'assistant/delta') {
       state.otherEvents[notice.type] = (state.otherEvents[notice.type] ?? 0) + 1
     }
@@ -750,7 +1234,18 @@ function createObserver() {
       waiter.reject(Object.assign(new Error('Observer closed'), { code: 'LIVE_CLOSED' }))
     }
   }
-  return { state, push, waitFor, cancelWaiters }
+  async function waitUntil(predicate, timeoutMs, label) {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw Object.assign(new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`), { code: 'LIVE_TIMEOUT' })
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)))
+    }
+    return true
+  }
+  return { state, push, waitFor, waitUntil, cancelWaiters }
 }
 
 function recordToolFact(state, revision, fact) {
@@ -798,11 +1293,42 @@ function recordToolFact(state, revision, fact) {
 function replaceWithRawJournalFacts(state, records) {
   state.toolRequests.length = 0
   state.toolResults.length = 0
+  state.inputs.length = 0
+  state.terminals.length = 0
   state.factTypes = {}
   for (const { revision, fact } of records) {
     state.factTypes[fact.type] = (state.factTypes[fact.type] ?? 0) + 1
     recordToolFact(state, revision, fact)
+    if (fact.type === 'input/admitted') {
+      state.inputs.push({
+        revision,
+        inputId: fact.inputId,
+        text: bounded(fact.text ?? '', 3500),
+        origin: fact.origin ?? null,
+        approval: fact.approval ?? null,
+      })
+    } else if (TERMINAL.has(fact.type)) {
+      state.terminals.push({
+        type: fact.type,
+        inputId: fact.inputId,
+        start: fact.start,
+        status:
+          fact.type === 'turn/end'
+            ? 'completed'
+            : fact.type === 'turn/failed'
+              ? 'failed'
+              : fact.type === 'turn/stopped'
+                ? 'stopped'
+                : 'interrupted',
+        answer: fact.type === 'turn/end' ? bounded(fact.answer ?? '', 12_000) : undefined,
+        answerChars: fact.type === 'turn/end' ? String(fact.answer ?? '').length : undefined,
+        code: fact.code ?? undefined,
+        component: fact.component ?? undefined,
+      })
+    }
   }
+  const last = state.terminals.at(-1)
+  if (last) state.terminal = last
 }
 
 async function readRawJournal(workspace, home, sessionId) {
@@ -820,6 +1346,17 @@ async function readRawJournal(workspace, home, sessionId) {
   }
 }
 
+async function readPtcRunJournal(workspace, home, sessionId, birth) {
+  const { localWorkspace } = await import('@ih-neo/local-session')
+  const audit = await localWorkspace(workspace, { home })
+  try {
+    if (typeof audit.ptcRuns !== 'function') return null
+    return await audit.ptcRuns(sessionId, birth).list()
+  } finally {
+    await audit.close().catch(() => {})
+  }
+}
+
 async function loadTariffQuote(model) {
   try {
     const requireFromLocalSession = createRequire(
@@ -830,6 +1367,270 @@ async function loadTariffQuote(model) {
     return mod.getPublicApiTariffScenarios(model)
   } catch (error) {
     return { unavailable: safeError(error) }
+  }
+}
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function exerciseGoal({ host, record, observer, options, item, inputId }) {
+  const sessionId = record.session.id
+  const started = performance.now()
+  record.goalInitialRead = await host.request('goal-v3/read', { sessionId })
+  record.goalReads = []
+  record.goalSafety = {
+    maxAllowedRounds: options.goalMaxRounds,
+    wallMs: options.goalWallMs,
+    capEditAttempted: false,
+    capEdit: null,
+    limitPause: null,
+    timedOut: false,
+    timeoutPause: null,
+    timeoutCancelResults: [],
+  }
+  const safety = record.goalSafety
+  const submitted = await host.request('submit', {
+    sessionId,
+    inputId,
+    text: GOAL_PROMPT,
+    mode: 'workspace',
+    approval: 'full-access',
+    selection: { profile: PROVIDER, model: MODEL, reasoningEffort: REASONING_EFFORT },
+  })
+  record.turnSubmit = submitted
+  const deadline = Date.now() + options.goalWallMs
+  const runStart = Date.now()
+  let lastRead = null
+  let lastSignature = ''
+  let settledAt = null
+  let firstHumanTerminalMs = null
+  let finishedGrace = false
+  while (Date.now() < deadline) {
+    await delay(120)
+    let read
+    try {
+      read = await host.request('goal-v3/read', { sessionId })
+    } catch (error) {
+      record.goalPollError = safeError(error)
+      continue
+    }
+    lastRead = read
+    const signature = JSON.stringify({
+      goal: read.goal
+        ? {
+            status: read.goal.status,
+            revision: read.goal.revision,
+            roundsStarted: read.goal.roundsStarted,
+            roundsClosed: read.goal.roundsClosed,
+            openRound: read.goal.openRound,
+            maxGoalRounds: read.goal.maxGoalRounds,
+            usedTokens: read.goal.usedTokens,
+          }
+        : null,
+      activation: read.activation,
+      coordinator: {
+        state: read.coordinator?.state ?? null,
+        hint: read.coordinator?.hint ?? null,
+        halted: read.coordinator?.halted ?? null,
+        phase: read.coordinator?.phase ?? null,
+        round: read.coordinator?.round ?? null,
+      },
+    })
+    if (signature !== lastSignature) {
+      record.goalReads.push({ elapsedMs: Date.now() - runStart, read })
+      lastSignature = signature
+    }
+    if (
+      read.goal?.status === 'active' &&
+      read.goal.maxGoalRounds > options.goalMaxRounds &&
+      !safety.capEditAttempted
+    ) {
+      safety.capEditAttempted = true
+      try {
+        const edited = await host.request('goal-v3/control', {
+          sessionId,
+          command: {
+            type: 'edit',
+            commandId: `live-harness-goal-cap-${item.sample}`,
+            expected: read.ref,
+            maxGoalRounds: options.goalMaxRounds,
+          },
+        })
+        safety.capEdit = {
+          applied: true,
+          originalMaxRounds: read.goal.maxGoalRounds,
+          newMaxRounds: edited.goal?.maxGoalRounds ?? null,
+          newRevision: edited.goal?.revision ?? null,
+        }
+        lastSignature = ''
+        continue
+      } catch (error) {
+        safety.capEdit = {
+          applied: false,
+          originalMaxRounds: read.goal.maxGoalRounds,
+          error: safeError(error),
+        }
+      }
+    }
+    if (
+      read.goal?.status === 'active' &&
+      read.goal.maxGoalRounds > options.goalMaxRounds &&
+      read.goal.roundsStarted >= options.goalMaxRounds &&
+      read.goal.openRound === null &&
+      !safety.limitPause
+    ) {
+      safety.limitPause = { triggered: true, roundsStarted: read.goal.roundsStarted }
+      try {
+        const paused = await host.request('goal-v3/control', {
+          sessionId,
+          command: {
+            type: 'pause',
+            commandId: `live-harness-goal-limit-pause-${item.sample}`,
+            expected: read.ref,
+          },
+        })
+        safety.limitPause.result = {
+          status: paused.goal?.status ?? null,
+          revision: paused.goal?.revision ?? null,
+          activation: paused.activation ?? null,
+        }
+        lastSignature = ''
+      } catch (error) {
+        safety.limitPause.error = safeError(error)
+      }
+    }
+    const humanTerminal = observer.state.terminals.find((turn) => turn.inputId === inputId)
+    if (humanTerminal && firstHumanTerminalMs === null) firstHumanTerminalMs = Math.round(performance.now() - started)
+    const goal = read.goal
+    let settled = false
+    if (humanTerminal) {
+      if (!goal) {
+        settled = observer.state.inputs.length === 1 && observer.state.terminals.length === 1
+      } else {
+        const activeRoundInputs = observer.state.inputs.filter(
+          (input) =>
+            input.inputId.startsWith('goal-v3-round:') &&
+            !observer.state.terminals.some((turn) => turn.inputId === input.inputId),
+        )
+        const noOpenRound = goal.openRound === null && goal.roundsStarted === goal.roundsClosed && activeRoundInputs.length === 0
+        const everyInputTerminal = observer.state.inputs.every((input) =>
+          observer.state.terminals.some((turn) => turn.inputId === input.inputId),
+        )
+        const stoppedOrBounded =
+          goal.status !== 'active' || goal.roundsStarted >= goal.maxGoalRounds || read.coordinator?.halted != null
+        settled = noOpenRound && everyInputTerminal && stoppedOrBounded
+      }
+    }
+    if (settled) {
+      if (settledAt === null) settledAt = Date.now()
+      if (Date.now() - settledAt >= 1200) {
+        finishedGrace = true
+        break
+      }
+    } else {
+      settledAt = null
+    }
+  }
+  const humanTerminal = observer.state.terminals.find((turn) => turn.inputId === inputId)
+  record.turnLatencyMs = firstHumanTerminalMs
+  record.goalTotalLatencyMs = Math.round(performance.now() - started)
+  record.turn = humanTerminal
+    ? {
+        type: humanTerminal.type,
+        status: humanTerminal.status,
+        answer: humanTerminal.answer,
+        answerChars: humanTerminal.answerChars,
+        code: humanTerminal.code,
+        component: humanTerminal.component,
+      }
+    : { status: 'missing_human_terminal' }
+  if (!finishedGrace) {
+    safety.timedOut = true
+    let read = lastRead
+    try {
+      read = await host.request('goal-v3/read', { sessionId })
+    } catch (error) {
+      safety.timeoutFinalReadError = safeError(error)
+    }
+    if (read?.goal?.status === 'active' && read.ref) {
+      try {
+        const paused = await host.request('goal-v3/control', {
+          sessionId,
+          command: {
+            type: 'pause',
+            commandId: `live-harness-goal-timeout-pause-${item.sample}`,
+            expected: read.ref,
+          },
+        })
+        safety.timeoutPause = {
+          status: paused.goal?.status ?? null,
+          revision: paused.goal?.revision ?? null,
+          activation: paused.activation ?? null,
+        }
+      } catch (error) {
+        safety.timeoutPause = { error: safeError(error) }
+      }
+    }
+    const active = new Set(
+      observer.state.inputs
+        .filter((input) => !observer.state.terminals.some((turn) => turn.inputId === input.inputId))
+        .map((input) => input.inputId),
+    )
+    if (!observer.state.terminals.some((turn) => turn.inputId === inputId)) active.add(inputId)
+    for (const activeId of active) {
+      try {
+        const cancelled = await host.request('cancel', { sessionId, inputId: activeId })
+        safety.timeoutCancelResults.push({ inputId: activeId, status: cancelled?.status ?? null })
+      } catch (error) {
+        safety.timeoutCancelResults.push({ inputId: activeId, error: safeError(error) })
+      }
+    }
+    if (active.size) await delay(500)
+    record.error = {
+      name: 'LiveTimeout',
+      code: 'LIVE_TIMEOUT',
+      message: `Goal flow did not settle within wall deadline ${options.goalWallMs}ms; safety pause/cancel attempted.`,
+    }
+  }
+  try {
+    record.finalGoalRead = await host.request('goal-v3/read', { sessionId })
+  } catch (error) {
+    record.finalGoalRead = lastRead
+    record.goalFinalReadError = safeError(error)
+  }
+}
+
+async function exercisePtc({ host, record, observer, options, inputId }) {
+  const sessionId = record.session.id
+  const mode = {
+    before: await host.request('ptc/mode/read', { sessionId }),
+    enable: await host.request('ptc/mode', { sessionId, enabled: true }),
+    after: null,
+  }
+  mode.after = await host.request('ptc/mode/read', { sessionId })
+  record.ptcMode = mode
+  const started = performance.now()
+  record.turnSubmit = await host.request('submit', {
+    sessionId,
+    inputId,
+    text: PTC_PROMPT,
+    mode: 'workspace',
+    approval: 'full-access',
+    selection: { profile: PROVIDER, model: MODEL, reasoningEffort: REASONING_EFFORT },
+  })
+  await observer.waitUntil(
+    () => observer.state.terminals.some((turn) => turn.inputId === inputId),
+    options.timeoutMs,
+    `terminal event for ${inputId}`,
+  )
+  const terminal = observer.state.terminals.find((turn) => turn.inputId === inputId)
+  record.turnLatencyMs = Math.round(performance.now() - started)
+  record.turn = {
+    type: terminal.type,
+    status: terminal.status,
+    answer: terminal.answer,
+    answerChars: terminal.answerChars,
+    code: terminal.code,
+    component: terminal.component,
   }
 }
 
@@ -874,11 +1675,14 @@ export async function run(options) {
       flow: options.flow,
       todoSamples: options.todoSamples,
       toolSamples: options.toolSamples,
+      goalSamples: options.goalSamples,
+      goalMaxRounds: options.goalMaxRounds,
+      goalWallMs: options.goalWallMs,
       maxOutputTokens: options.maxOutputTokens,
       maxToolCalls: options.maxToolCalls,
       timeoutMs: options.timeoutMs,
     },
-    prompts: { todo: TODO_PROMPT, toolLoop: TOOL_PROMPT },
+    prompts: { todo: TODO_PROMPT, toolLoop: TOOL_PROMPT, goal: GOAL_PROMPT, ptc: PTC_PROMPT },
     runs: [],
   }
   const originalFetch = globalThis.fetch
@@ -1027,6 +1831,10 @@ export async function run(options) {
   if (options.flow === 'all' || options.flow === 'tool-loop') {
     for (let i = 1; i <= options.toolSamples; i++) plan.push({ flow: 'tool-loop', sample: i, total: options.toolSamples })
   }
+  if (options.flow === 'goal') {
+    for (let i = 1; i <= options.goalSamples; i++) plan.push({ flow: 'goal', sample: i, total: options.goalSamples })
+  }
+  if (options.flow === 'ptc') plan.push({ flow: 'ptc', sample: 1, total: 1 })
   try {
     for (const item of plan) {
       const runRoot = path.join(tempBase, `${item.flow}-${item.sample}`)
@@ -1064,7 +1872,14 @@ export async function run(options) {
       }
       await writeFile(path.join(configDir, 'settings.json'), JSON.stringify(settings, null, 2) + '\n')
       await writeFile(path.join(configDir, 'credentials.json'), JSON.stringify({ refs: {} }) + '\n')
-      const fixture = item.flow === 'todo' ? await writeTodoFixture(workspace) : await writeToolLoopFixture(workspace)
+      const fixture =
+        item.flow === 'todo'
+          ? await writeTodoFixture(workspace)
+          : item.flow === 'tool-loop'
+            ? await writeToolLoopFixture(workspace)
+            : item.flow === 'goal'
+              ? await writeGoalFixture(workspace)
+              : await writePtcFixture(workspace)
       const baseline = { ...fixture, testCasesBefore: item.flow === 'todo' ? (await countTestCases(workspace)).count : 0 }
       const observer = createObserver()
       const httpCalls = []
@@ -1084,6 +1899,15 @@ export async function run(options) {
         toolResults: observer.state.toolResults,
         todos: observer.state.todoSnapshots,
         finalTodos: undefined,
+        inputs: observer.state.inputs,
+        terminals: observer.state.terminals,
+        goalNotices: observer.state.goalNotices,
+        ptcModeNotices: observer.state.ptcModeNotices,
+        goalSafety: undefined,
+        goalReads: undefined,
+        finalGoalRead: undefined,
+        ptcMode: undefined,
+        ptcRuns: undefined,
         approvals: observer.state.approvals,
         questions: observer.state.questions,
         usageNotices: observer.state.usageNotices,
@@ -1124,6 +1948,7 @@ export async function run(options) {
         record.session = { id: sessionId, mode: 'workspace' }
         const opened = await host.request('open', { sessionId })
         trace('session opened')
+        record.session.birth = opened.birth
         record.session.fullAccessEligible = opened.fullAccessEligible ?? null
         record.session.fullAccessActiveBefore = opened.fullAccessActive ?? null
         record.session.selectionVersion = opened.selectionVersion ?? null
@@ -1136,37 +1961,48 @@ export async function run(options) {
         record.session.approvalGrant = approved
         trace('full access granted')
         const inputId = `${item.flow}-${item.sample}`
-        const prompt = item.flow === 'todo' ? TODO_PROMPT : TOOL_PROMPT
-        const turnStarted = performance.now()
-        const submitted = await host.request('submit', {
-          sessionId,
-          inputId,
-          text: prompt,
-          mode: 'workspace',
-          approval: 'full-access',
-          selection: { profile: PROVIDER, model: MODEL, reasoningEffort: REASONING_EFFORT },
-        })
-        trace('submit acknowledged')
-        record.turnSubmit = submitted
-        const terminalNotice = await observer.waitFor(
-          (notice) =>
-            notice?.type === 'committed' &&
-            notice.record?.fact?.type &&
-            TERMINAL.has(notice.record.fact.type) &&
-            notice.record.fact.inputId === inputId,
-          options.timeoutMs,
-          `terminal event for ${inputId}`,
-        )
-        trace('terminal observed')
-        record.turnLatencyMs = Math.round(performance.now() - turnStarted)
-        record.turn = {
-          type: terminalNotice.record.fact.type,
-          status: observer.state.terminal?.status,
-          answer: observer.state.terminal?.answer,
-          answerChars: observer.state.terminal?.answerChars,
-          code: observer.state.terminal?.code,
-          component: observer.state.terminal?.component,
+        if (item.flow === 'goal') {
+          await exerciseGoal({ host, record, observer, options, item, inputId })
+          trace('goal flow settled or bounded')
+        } else if (item.flow === 'ptc') {
+          await exercisePtc({ host, record, observer, options, inputId })
+          trace('ptc turn terminal')
+        } else {
+          const prompt = item.flow === 'todo' ? TODO_PROMPT : TOOL_PROMPT
+          const turnStarted = performance.now()
+          const submitted = await host.request('submit', {
+            sessionId,
+            inputId,
+            text: prompt,
+            mode: 'workspace',
+            approval: 'full-access',
+            selection: { profile: PROVIDER, model: MODEL, reasoningEffort: REASONING_EFFORT },
+          })
+          trace('submit acknowledged')
+          record.turnSubmit = submitted
+          const terminalNotice = await observer.waitFor(
+            (notice) =>
+              notice?.type === 'committed' &&
+              notice.record?.fact?.type &&
+              TERMINAL.has(notice.record.fact.type) &&
+              notice.record.fact.inputId === inputId,
+            options.timeoutMs,
+            `terminal event for ${inputId}`,
+          )
+          trace('terminal observed')
+          record.turnLatencyMs = Math.round(performance.now() - turnStarted)
+          record.turn = {
+            type: terminalNotice.record.fact.type,
+            status: observer.state.terminal?.status,
+            answer: observer.state.terminal?.answer,
+            answerChars: observer.state.terminal?.answerChars,
+            code: observer.state.terminal?.code,
+            component: observer.state.terminal?.component,
+          }
         }
+        for (const call of httpCalls) call.finalizeTap?.()
+        await Promise.allSettled(httpCalls.map((call) => call.responseDone).filter(Boolean))
+        trace('response taps settled')
         try {
           // Desktop's committed notice is the renderer projection (outputPreview /
           // argumentsPreview). Read the same persisted session journal through the
@@ -1178,31 +2014,69 @@ export async function run(options) {
         } catch (error) {
           record.rawJournalError = safeError(error)
         }
-        for (const call of httpCalls) call.finalizeTap?.()
-        await Promise.allSettled(httpCalls.map((call) => call.responseDone).filter(Boolean))
-        trace('response taps settled')
-        record.finalTodos = await host.request('todos', { sessionId })
-        trace('todos read')
-        if (item.flow === 'todo') {
-          record.taskVerification = await verifyTodoFixture(workspace, {
-            baselineCommit: baseline.baselineCommit,
-            testCasesBefore: baseline.testCasesBefore,
-          })
-          trace('fixture verified')
-          record.assessment = evaluateTodo({
+        if (item.flow === 'goal') {
+          record.taskVerification = await verifyGoalFixture(workspace)
+          record.assessment = evaluateGoal({
             httpCalls,
             toolRequests: record.toolRequests,
             toolResults: record.toolResults,
-            todoSnapshots: record.todos,
-            finalTodos: record.finalTodos,
+            inputs: observer.state.inputs,
+            terminals: observer.state.terminals,
+            finalGoalRead: record.finalGoalRead,
+            goalNotices: observer.state.goalNotices,
             verification: record.taskVerification,
+            safety: record.goalSafety,
           })
-        } else {
-          record.assessment = evaluateToolLoop({
-            terminalTurn: record.turn,
+        } else if (item.flow === 'ptc') {
+          try {
+            record.ptcRuns = await readPtcRunJournal(workspace, home, sessionId, record.session.birth)
+          } catch (error) {
+            record.ptcRunJournalError = safeError(error)
+          }
+          if (record.ptcMode) record.ptcMode.notices = observer.state.ptcModeNotices
+          record.assessment = evaluatePtc({
+            httpCalls,
             toolRequests: record.toolRequests,
             toolResults: record.toolResults,
+            terminalTurn: record.turn,
+            ptcMode: record.ptcMode,
+            ptcRuns: record.ptcRuns,
           })
+        } else {
+          record.finalTodos = await host.request('todos', { sessionId })
+          const baselineGoalRead = await host.request('goal-v3/read', { sessionId })
+          const baselineCalls = record.toolRequests.flatMap((request) => request.calls)
+          record.baselineGoalCheck = {
+            finalGoal: baselineGoalRead.goal ?? null,
+            goalToolCalls: baselineCalls.filter((call) =>
+              ['get_goal', 'create_goal', 'update_goal'].includes(call.name),
+            ).length,
+            automaticRoundInputs: observer.state.inputs.filter((input) =>
+              input.inputId.startsWith('goal-v3-round:'),
+            ).length,
+            finalTodosStatus: (await host.request('todos', { sessionId }))?.items?.length ?? 0,
+          }
+          if (item.flow === 'todo') {
+            record.taskVerification = await verifyTodoFixture(workspace, {
+              baselineCommit: baseline.baselineCommit,
+              testCasesBefore: baseline.testCasesBefore,
+            })
+            trace('fixture verified')
+            record.assessment = evaluateTodo({
+              httpCalls,
+              toolRequests: record.toolRequests,
+              toolResults: record.toolResults,
+              todoSnapshots: record.todos,
+              finalTodos: record.finalTodos,
+              verification: record.taskVerification,
+            })
+          } else {
+            record.assessment = evaluateToolLoop({
+              terminalTurn: record.turn,
+              toolRequests: record.toolRequests,
+              toolResults: record.toolResults,
+            })
+          }
         }
         try {
           const statistics = await host.request('usage/statistics')
@@ -1269,6 +2143,8 @@ export async function run(options) {
   }
   const todoRuns = evidence.runs.filter((item) => item.flow === 'todo')
   const toolRuns = evidence.runs.filter((item) => item.flow === 'tool-loop')
+  const goalRuns = evidence.runs.filter((item) => item.flow === 'goal')
+  const ptcRuns = evidence.runs.filter((item) => item.flow === 'ptc')
   evidence.summary = {
     todo: {
       requested: options.flow === 'all' || options.flow === 'todo' ? options.todoSamples : 0,
@@ -1285,6 +2161,8 @@ export async function run(options) {
         regressionTestAdded: item.taskVerification?.regressionTestAdded ?? null,
         httpCalls: item.httpCalls.length,
         turnLatencyMs: item.turnLatencyMs ?? null,
+        baselineGoalToolsTouched: item.baselineGoalCheck?.goalToolCalls ?? null,
+        baselineFinalGoal: item.baselineGoalCheck?.finalGoal ?? null,
         error: item.error ?? null,
       })),
     },
@@ -1300,6 +2178,57 @@ export async function run(options) {
         finalAnswerHasCode: item.assessment?.finalAnswerHasCode ?? null,
         httpCalls: item.httpCalls.length,
         turnLatencyMs: item.turnLatencyMs ?? null,
+        baselineGoalToolsTouched: item.baselineGoalCheck?.goalToolCalls ?? null,
+        error: item.error ?? null,
+      })),
+    },
+    goal: {
+      requested: options.flow === 'goal' ? options.goalSamples : 0,
+      maxRoundsBound: options.goalMaxRounds,
+      wallMsBound: options.goalWallMs,
+      completedRuns: goalRuns.filter((item) => !item.error && item.turn?.status === 'completed').length,
+      voluntaryCreateGoalRuns: goalRuns.filter((item) => item.assessment?.voluntaryCreateGoal).length,
+      autoRoundRuns: goalRuns.filter((item) => item.assessment?.autoRoundAdmitted).length,
+      taskVerifiedRuns: goalRuns.filter((item) => item.taskVerification?.taskCompleted).length,
+      perSample: goalRuns.map((item) => ({
+        sample: item.sample,
+        offeredGoalTools: item.assessment?.offeredGoalTools ?? null,
+        voluntaryCreateGoal: item.assessment?.voluntaryCreateGoal ?? null,
+        createGoalSucceeded: item.assessment?.createGoalSucceeded ?? null,
+        createGoalErrorCode: item.assessment?.createGoalErrorCode ?? null,
+        autoRoundAdmitted: item.assessment?.autoRoundAdmitted ?? null,
+        goalRoundOrigins: item.assessment?.goalRoundOrigins?.length ?? 0,
+        finalGoalStatus: item.assessment?.finalGoal?.goal?.status ?? null,
+        finalGoalRevision: item.assessment?.finalGoal?.goal?.revision ?? null,
+        maxGoalRounds: item.assessment?.finalGoal?.goal?.maxGoalRounds ?? null,
+        roundsStarted: item.assessment?.finalGoal?.goal?.roundsStarted ?? null,
+        roundsClosed: item.assessment?.finalGoal?.goal?.roundsClosed ?? null,
+        openRound: item.assessment?.finalGoal?.goal?.openRound ?? null,
+        taskVerified: item.taskVerification?.taskCompleted ?? null,
+        safetyCapEditApplied: item.goalSafety?.capEdit?.applied === true,
+        timedOut: item.goalSafety?.timedOut === true,
+        httpCalls: item.httpCalls.length,
+        turnLatencyMs: item.turnLatencyMs ?? null,
+        totalLatencyMs: item.goalTotalLatencyMs ?? null,
+        error: item.error ?? null,
+      })),
+    },
+    ptc: {
+      requested: options.flow === 'ptc' ? 1 : 0,
+      completedRuns: ptcRuns.filter((item) => !item.error && item.turn?.status === 'completed').length,
+      offeredRunCodeRuns: ptcRuns.filter((item) => item.assessment?.offeredRunCode).length,
+      voluntaryRunCodeRuns: ptcRuns.filter((item) => item.assessment?.voluntaryRunCode).length,
+      perSample: ptcRuns.map((item) => ({
+        sample: item.sample,
+        modeDefaultOff: item.assessment?.modeDefaultOff ?? null,
+        offeredRunCode: item.assessment?.offeredRunCode ?? null,
+        runCodeTimeoutMaximum: item.assessment?.runCodeToolSchemaTimeoutMaximum ?? null,
+        voluntaryRunCode: item.assessment?.voluntaryRunCode ?? null,
+        runCodeCallCount: item.assessment?.runCodeCallCount ?? 0,
+        runCodeStatuses: item.assessment?.runCodeResults?.map((entry) => entry.status) ?? [],
+        durablePtcRunCount: item.assessment?.durablePtcRunCount ?? null,
+        httpCalls: item.httpCalls.length,
+        turnLatencyMs: item.turnLatencyMs ?? null,
         error: item.error ?? null,
       })),
     },
@@ -1307,7 +2236,22 @@ export async function run(options) {
   evidence.ok =
     evidence.runs.length > 0 &&
     todoRuns.every((item) => !item.error && item.turn?.status === 'completed' && item.taskVerification?.taskCompleted === true) &&
-    toolRuns.every((item) => !item.error && item.turn?.status === 'completed' && item.assessment?.passed === true)
+    toolRuns.every((item) => !item.error && item.turn?.status === 'completed' && item.assessment?.passed === true) &&
+    goalRuns.every(
+      (item) =>
+        !item.error &&
+        item.turn?.status === 'completed' &&
+        item.assessment?.allTurnsTerminal === true &&
+        item.taskVerification?.taskCompleted === true,
+    ) &&
+    ptcRuns.every(
+      (item) =>
+        !item.error &&
+        item.turn?.status === 'completed' &&
+        item.assessment?.modeDefaultOff === true &&
+        item.assessment?.offeredRunCode === true &&
+        item.assessment?.runCodeResults?.every((entry) => entry.status === 'completed') !== false,
+    )
   return evidence
 }
 

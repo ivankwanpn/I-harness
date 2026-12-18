@@ -1,9 +1,15 @@
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   ENDPOINT,
   computeTariffEstimate,
+  evaluateGoal,
+  evaluateGoalArtifacts,
+  evaluatePtc,
   evaluateTodo,
   evaluateToolLoop,
+  GOAL_EXPECTED,
   parseArgs,
   parseSseText,
   summarizeRequestBody,
@@ -12,10 +18,26 @@ import {
 describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
   it('bounds samples and keeps the turn tool-call cap default at 24', () => {
     const options = parseArgs([])
-    expect(options).toMatchObject({ flow: 'all', todoSamples: 1, toolSamples: 1, maxToolCalls: 24 })
+    expect(options).toMatchObject({
+      flow: 'all',
+      todoSamples: 1,
+      toolSamples: 1,
+      goalSamples: 1,
+      goalMaxRounds: 2,
+      goalWallMs: 120_000,
+      maxToolCalls: 24,
+    })
     expect(() => parseArgs(['--todo-samples', '4'])).toThrow(/between 1 and 3/)
+    expect(() => parseArgs(['--goal-samples', '3'])).toThrow(/between 1 and 2/)
+    expect(() => parseArgs(['--goal-max-rounds', '4'])).toThrow(/between 1 and 3/)
     expect(() => parseArgs(['--unknown'])).toThrow(/Unknown option/)
-    expect(() => parseArgs(['--flow', 'goal'])).toThrow(/expects all, todo, or tool-loop/)
+    expect(parseArgs(['--flow', 'goal', '--goal-max-rounds', '2'])).toMatchObject({
+      flow: 'goal',
+      goalSamples: 1,
+      goalMaxRounds: 2,
+    })
+    expect(parseArgs(['--flow', 'ptc'])).toMatchObject({ flow: 'ptc' })
+    expect(() => parseArgs(['--flow', 'invalid'])).toThrow(/expects all, todo, tool-loop, goal, or ptc/)
   })
 
   it('records only sanitized request metadata and never header values', () => {
@@ -193,5 +215,160 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       ['peak', 0.000912],
     ])
     expect(computeTariffEstimate(quote, { outputTokens: 2 }).unavailable).toMatch(/token categories/)
+  })
+
+  it('assesses Goal artifacts from evidence rather than trusting the model summary', () => {
+    const validReport = {
+      release: 'v2.8.0',
+      decision: 'NO-GO',
+      counts: { ready: 2, blocked: 2 },
+      services: [
+        { name: 'billing-api', owner: 'Payments', health: 'passing', status: 'READY', openP1: [], reasons: [] },
+        {
+          name: 'orders-api',
+          owner: 'Commerce',
+          health: 'passing',
+          status: 'BLOCKED',
+          openP1: ['INC-402'],
+          reasons: ['open P1 incident INC-402'],
+        },
+        {
+          name: 'notifications',
+          owner: 'Messaging',
+          health: 'degraded',
+          status: 'BLOCKED',
+          openP1: [],
+          reasons: ['health is degraded'],
+        },
+        { name: 'search-indexer', owner: 'Discovery', health: 'passing', status: 'READY', openP1: [], reasons: [] },
+      ],
+    }
+    const markdown = GOAL_EXPECTED.services.map((service) => `${service.name} ${service.status}`).join('\n') +
+      '\nRelease v2.8.0 NO-GO READY BLOCKED INC-402 degraded 2 READY 2 BLOCKED'
+    expect(evaluateGoalArtifacts(validReport, markdown)).toMatchObject({ valid: true, issues: [] })
+    const wrongDecision = structuredClone(validReport)
+    wrongDecision.decision = 'GO'
+    expect(evaluateGoalArtifacts(wrongDecision, markdown).issues).toContain('decision mismatch')
+    const missingReason = structuredClone(validReport)
+    missingReason.services[1].reasons = []
+    expect(evaluateGoalArtifacts(missingReason, markdown).issues).toContain('services[1] blocked without reason')
+    expect(evaluateGoalArtifacts(validReport, 'incomplete markdown').issues).toContain('Markdown missing NO-GO')
+  })
+
+  it('evaluates Goal-v3 human creation, goal-origin automatic round and prompt honestly', () => {
+    const roundId = 'goal-v3-round:' + 'a'.repeat(64)
+    const createResult = {
+      content: JSON.stringify({ goal: { id: 'goal-1', revision: 1, status: 'active', maxGoalRounds: 2 }, activation: 'armed' }),
+    }
+    const updateResult = {
+      content: JSON.stringify({ goal: { id: 'goal-1', revision: 2, status: 'complete', maxGoalRounds: 2 }, activation: 'disarmed' }),
+    }
+    const assessment = evaluateGoal({
+      httpCalls: [{ requestBody: { tool_choice: null, tools: ['get_goal', 'create_goal', 'update_goal'].map((name) => ({ type: 'function', name, deferred: false })), toolNames: ['get_goal', 'create_goal', 'update_goal'], directTools: ['get_goal', 'create_goal', 'update_goal'], deferredTools: [] } }],
+      toolRequests: [
+        { calls: [{ id: 'create-1', name: 'create_goal', arguments: { objective: 'Build dossier', max_goal_rounds: 2 } }] },
+        { calls: [{ id: 'update-1', name: 'update_goal', arguments: { goal_id: 'goal-1', revision: 2, action: 'complete' } }] },
+      ],
+      toolResults: [{ callId: 'create-1', content: createResult.content, errorCode: null }, { callId: 'update-1', content: updateResult.content, errorCode: null }],
+      inputs: [
+        { inputId: 'goal-1', text: 'Long-running objective', origin: { kind: 'human' } },
+        { inputId: roundId, text: 'Goal round 1 of 2\nObjective: Build dossier\nThis is an automatic continuation round of the active session goal created by the user.\nCall get_goal ... Use update_goal ...', origin: { kind: 'goal', goalId: 'goal-1', revision: 1, round: 1 } },
+      ],
+      terminals: [{ inputId: 'goal-1', status: 'completed' }, { inputId: roundId, status: 'completed' }],
+      finalGoalRead: { goal: { id: 'goal-1', revision: 2, status: 'complete', maxGoalRounds: 2, roundsStarted: 1, roundsClosed: 1, openRound: null }, activation: 'disarmed' },
+      goalNotices: [{ type: 'goal-v3/changed', event: 'goal-v3/round-closed' }],
+      verification: { taskCompleted: true },
+      safety: { maxAllowedRounds: 2, timedOut: false },
+    })
+    expect(assessment).toMatchObject({
+      offeredGoalTools: true,
+      forcedToolChoiceObserved: false,
+      promptMentionsGoalToolNames: false,
+      voluntaryCreateGoal: true,
+      createGoalSucceeded: true,
+      autoRoundAdmitted: true,
+      allTurnsTerminal: true,
+      noExtraTurnsAfterTerminal: true,
+      taskVerified: true,
+      revisionAtCompletion: 2,
+    })
+    expect(assessment.goalRoundOrigins[0]).toMatchObject({ kind: 'goal', goalId: 'goal-1', revision: 1, round: 1 })
+    expect(assessment.roundPromptCheck).toMatchObject({ round: 1, maxRounds: 2, mentionsAutomaticContinuation: true })
+    const ignored = evaluateGoal({
+      httpCalls: [],
+      toolRequests: [],
+      toolResults: [],
+      inputs: [{ inputId: 'goal-1', text: 'Long-running objective', origin: { kind: 'human' } }],
+      terminals: [{ inputId: 'goal-1', status: 'completed' }],
+      finalGoalRead: { goal: null },
+      goalNotices: [],
+      verification: { taskCompleted: true },
+      safety: { maxAllowedRounds: 2, timedOut: false },
+    })
+    expect(ignored).toMatchObject({ voluntaryCreateGoal: false, autoRoundAdmitted: false, offeredGoalTools: false })
+  })
+
+  it('evaluates PTC self-use from offered run_code, raw result and durable runs', () => {
+    const offered = {
+      type: 'function',
+      name: 'run_code',
+      deferred: false,
+      timeoutMsMaximum: 1500,
+    }
+    const assessment = evaluatePtc({
+      httpCalls: [{ requestBody: { tool_choice: null, tools: [offered], toolNames: ['run_code'], directTools: ['run_code'], deferredTools: [] } }],
+      toolRequests: [{ calls: [{ id: 'code-1', name: 'run_code' }] }],
+      toolResults: [{
+        callId: 'code-1',
+        errorCode: null,
+        content: JSON.stringify({
+          type: 'ptc/run',
+          status: 'completed',
+          partial: false,
+          runId: 'run-1',
+          scriptDigest: 'sha256:' + 'b'.repeat(64),
+          value: { teams: 5 },
+          calls: [{ tool: 'read_file', status: 'settled', effect: 'read', dispatched: true, outcome: { kind: 'success' } }],
+        }),
+      }],
+      terminalTurn: { status: 'completed', answer: 'A table with Billing Orders Search Notifications Identity blocked' },
+      ptcMode: { before: { enabled: false, eligible: true, busy: false }, enable: { enabled: true }, after: { enabled: true } },
+      ptcRuns: [{ binding: { runId: 'run-1' }, result: { status: 'completed', calls: [{ tool: 'read_file', status: 'settled', effect: 'read', dispatched: true }] } }],
+    })
+    expect(assessment).toMatchObject({
+      modeDefaultOff: true,
+      offeredRunCode: true,
+      runCodeToolSchemaTimeoutMaximum: 1500,
+      promptMentionsRunCode: false,
+      voluntaryRunCode: true,
+      runCodeCallCount: 1,
+      durablePtcRunCount: 1,
+      turnCompleted: true,
+    })
+    expect(assessment.runCodeResults[0]).toMatchObject({ type: 'ptc/run', status: 'completed', value: { teams: 5 } })
+    expect(assessment.runCodeResults[0].nestedCalls[0]).toMatchObject({ tool: 'read_file', effect: 'read', status: 'settled' })
+    const ignored = evaluatePtc({
+      httpCalls: [{ requestBody: { tool_choice: null, tools: [offered], toolNames: ['run_code'], directTools: ['run_code'], deferredTools: [] } }],
+      toolRequests: [{ calls: [{ id: 'read-1', name: 'read_file' }] }],
+      toolResults: [],
+      terminalTurn: { status: 'completed', answer: 'done' },
+      ptcMode: { before: { enabled: false }, after: { enabled: true } },
+      ptcRuns: [],
+    })
+    expect(ignored).toMatchObject({ offeredRunCode: true, voluntaryRunCode: false, durablePtcRunCount: 0 })
+  })
+
+  it('exits before any network call when the live key is absent', () => {
+    const script = fileURLToPath(new URL('./live-deepseek-workflows.mjs', import.meta.url))
+    const env = { ...process.env, DEEPSEEK_RESPONSES_API_KEY: '' }
+    const result = spawnSync(process.execPath, ['--no-experimental-sqlite', script, '--flow', 'goal'], {
+      env,
+      encoding: 'utf8',
+      timeout: 15_000,
+      windowsHide: true,
+    })
+    expect(result.status).toBe(2)
+    expect(result.stdout).toBe('')
+    expect(result.stderr).toMatch(/DEEPSEEK_RESPONSES_API_KEY is not set.*no request was sent/)
   })
 })
