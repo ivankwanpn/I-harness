@@ -14,6 +14,7 @@ import {
   createTeammateActorHost,
   createTeammatesLedger,
   teammatesLedgerIds,
+  sessionGoalV3,
 } from '@ih-neo/local-session'
 import { localWorkspace } from '@ih-neo/local-session'
 import { featureJournal } from '../src/feature-journal.mjs'
@@ -381,4 +382,106 @@ describe('offline bound state journal migration', () => {
     await expect(ledger.readDispatches()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
     await expect(actorHost.readBinding({ id: memberId, role: 'implementer' })).resolves.toMatchObject({ status: 'invalid' })
   }, 30000)
+
+  it('migrates the bound goals-v3 main journal, preserves exact goal state/history, and revoked source rejects read/write', async () => {
+    const f = await setup()
+    const workspacePath = path.join(f.root, 'workspace-goal')
+    await mkdir(workspacePath, { recursive: true })
+    const sourceRoot = path.join(f.root, 'goal-source-home')
+    const targetRoot = path.join(f.root, 'goal-target-home')
+    const wsSource = await localWorkspace(workspacePath, { home: sourceRoot })
+    onTestFinished(() => wsSource.close())
+    const wKey = path.basename(wsSource.root)
+    const directoryId = wsSource.directoryId
+    const sessionId = 'session-goal-v3'
+    const birth = 'c'.repeat(64)
+    const goalRoot = path.join(sourceRoot, 'goals-v3', wKey, directoryId)
+    const store = sessionGoalV3(wsSource.storage, goalRoot, sessionId, birth, async () => {}, { stateRoot: sourceRoot })
+    const created = await store.command('goal-1', () => ({
+      type: 'create', actor: 'user', commandId: 'goal-1', expected: null,
+      objective: 'Ship the migrated v3 goal', maxGoalRounds: 4, budgetTokens: 1000,
+    }))
+    expect(created).toMatchObject({ status: 'applied', seq: 1 })
+    const editCmd = (ref) => ({
+      type: 'edit', actor: 'user', commandId: 'edit-2', expected: ref,
+      objective: 'Ship the migrated v3 goal with exact history',
+    })
+    const edited = await store.command('edit-2', (view, lookup) => lookup('edit-2') ?? editCmd(view.goal.ref))
+    expect(edited).toMatchObject({ status: 'applied', seq: 2 })
+    const stateBefore = await store.state()
+    expect(stateBefore.seq).toBe(2)
+    expect(stateBefore.goal.objective).toBe('Ship the migrated v3 goal with exact history')
+    const goalFile = path.join(goalRoot, birth, FILE)
+    const goalBytes = await readFile(goalFile)
+    const relativePath = `goals-v3/${wKey}/${directoryId}/${birth}`
+    // Unselected sibling session history in source must remain source-only.
+    const siblingFile = path.join(wsSource.root, 'session-sibling', FILE)
+    await mkdir(path.dirname(siblingFile), { recursive: true })
+    await writeFile(siblingFile, 'goals-sibling-session-history\n')
+    const result = await migrateBoundStateJournals({
+      sourceRoot, targetRoot,
+      journals: [{ area: 'goals-v3', relativePath }],
+    })
+    expect(result.stateId).toBe((await readStateRoot(targetRoot)).stateId)
+    expect(result.journals).toEqual([{ area: 'goals-v3', relativePath, sha256: sha(goalBytes), bytes: goalBytes.length }])
+    expect(await readFile(path.join(targetRoot, relativePath, FILE))).toEqual(goalBytes)
+    expect(await readFile(goalFile)).toEqual(goalBytes)
+    await expect(readStateRoot(sourceRoot)).resolves.toBeNull()
+    await expect(stat(path.join(targetRoot, 'sessions', wKey, 'session-sibling'))).rejects.toMatchObject({ code: 'ENOENT' })
+    // Real target localWorkspace + production sessionGoalV3 reader sees exact state/history.
+    const wsTarget = await localWorkspace(workspacePath, { home: targetRoot })
+    onTestFinished(() => wsTarget.close())
+    const targetGoalRoot = path.join(targetRoot, 'goals-v3', path.basename(wsTarget.root), wsTarget.directoryId)
+    const targetStore = sessionGoalV3(wsTarget.storage, targetGoalRoot, sessionId, birth, async () => {}, { stateRoot: targetRoot })
+    expect(await targetStore.state()).toEqual(stateBefore)
+    expect((await targetStore.lookup('goal-1'))?.commandId).toBe('goal-1')
+    // Revoked source rejects both reads and writes before effects.
+    await expect(store.state()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    await expect(store.command('edit-3', (view) => ({
+      type: 'edit', actor: 'user', commandId: 'edit-3', expected: view.goal?.ref ?? created.goal.ref,
+      objective: 'must not write after revoke',
+    }))).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    expect((await targetStore.state())).toEqual(stateBefore)
+  })
+
+  it('refuses legacy unbound goals-v3 journals unchanged and rejects malformed goals-v3 locator shape', async () => {
+    const f = await setup()
+    const workspacePath = path.join(f.root, 'workspace-goal-legacy')
+    await mkdir(workspacePath, { recursive: true })
+    const sourceRoot = path.join(f.root, 'goal-legacy-home')
+    const ws = await localWorkspace(workspacePath, { home: sourceRoot })
+    onTestFinished(() => ws.close())
+    const wKey = path.basename(ws.root)
+    const directoryId = ws.directoryId
+    const sessionId = 'session-goal-legacy'
+    const birth = 'd'.repeat(64)
+    const goalRoot = path.join(sourceRoot, 'goals-v3', wKey, directoryId)
+    const legacy = sessionGoalV3(ws.storage, goalRoot, sessionId, birth, async () => {})
+    await legacy.command('goal-1', () => ({
+      type: 'create', actor: 'user', commandId: 'goal-1', expected: null,
+      objective: 'Legacy unbound goal', maxGoalRounds: 2, budgetTokens: 500,
+    }))
+    await ensureStateRoot(sourceRoot)
+    const goalFile = path.join(goalRoot, birth, FILE)
+    const bytes = await readFile(goalFile)
+    const manifest = await readFile(stateRootManifestPath(sourceRoot))
+    const targetRoot = path.join(f.root, 'goal-legacy-target')
+    await expect(migrateBoundStateJournals({
+      sourceRoot, targetRoot,
+      journals: [{ area: 'goals-v3', relativePath: `goals-v3/${wKey}/${directoryId}/${birth}` }],
+    })).rejects.toMatchObject({ code: 'STATE_MIGRATION_LEGACY_UNBOUND' })
+    expect(await readFile(goalFile)).toEqual(bytes)
+    expect(await readFile(stateRootManifestPath(sourceRoot))).toEqual(manifest)
+    await expect(stat(targetRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    for (const bad of [
+      `goals-v3/${wKey}/${directoryId}`,
+      `goal-v3-runs/${wKey}/${directoryId}/${birth}`,
+      `sessions/${wKey}/.goals-v3/${birth}`,
+      `goals-v3/${wKey}/../${birth}`,
+    ])
+      await expect(migrateBoundStateJournals({
+        sourceRoot, targetRoot,
+        journals: [{ area: 'goals-v3', relativePath: bad }],
+      })).rejects.toMatchObject({ code: 'STATE_MIGRATION_INVALID_LOCATOR' })
+  })
 })

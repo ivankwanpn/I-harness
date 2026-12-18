@@ -15,6 +15,7 @@ import {
   teammatesMode,
   createTeammatesLedger,
   teammatesLedgerIds,
+  sessionGoalV3,
 } from '@ih-neo/local-session'
 import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commit-log'
 import { relocateHelp, runRelocateJournals } from '../src/relocate.mjs'
@@ -243,5 +244,35 @@ describe('ih-neo relocate journals CLI', () => {
     onTestFinished(() => wsTarget.close())
     const target = createTeammatesLedger(wsTarget.storage, path.join(wsTarget.root, '.teammates-service', birth.slice(0, 16), 'ledger'), { sessionId, birth, config, stateRoot: targetRoot })
     await expect(target.read()).resolves.toMatchObject({ state: { revision: 1, members: expect.arrayContaining([expect.objectContaining({ name: 'alpha' })]) } })
+  })
+
+  it('accepts goals-v3 main journal locator through runRelocateJournals and preserves real goal state', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'neo-cli-goal-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const workspace = path.join(root, 'workspace')
+    await mkdir(workspace)
+    const sourceRoot = path.join(root, 'source-home')
+    const targetRoot = path.join(root, 'target-home')
+    const wsSource = await localWorkspace(workspace, { home: sourceRoot })
+    onTestFinished(() => wsSource.close())
+    const wKey = path.basename(wsSource.root)
+    const birth = 'e'.repeat(64)
+    const sessionId = 'session-cli-goal'
+    const goalRoot = path.join(sourceRoot, 'goals-v3', wKey, wsSource.directoryId)
+    const store = sessionGoalV3(wsSource.storage, goalRoot, sessionId, birth, async () => {}, { stateRoot: sourceRoot })
+    await store.command('goal-1', () => ({
+      type: 'create', actor: 'user', commandId: 'goal-1', expected: null,
+      objective: 'CLI migrated goal', maxGoalRounds: 3, budgetTokens: 700,
+    }))
+    const before = await store.state()
+    const relativePath = `goals-v3/${wKey}/${wsSource.directoryId}/${birth}`
+    const receipt = await runRelocateJournals(['--source-home', sourceRoot, '--target-home', targetRoot, '--journal', `goals-v3:${relativePath}`])
+    expect(receipt.journals).toEqual([expect.objectContaining({ area: 'goals-v3', relativePath })])
+    expect(receipt.sourceRevoked).toBe(true)
+    const wsTarget = await localWorkspace(workspace, { home: targetRoot })
+    onTestFinished(() => wsTarget.close())
+    const target = sessionGoalV3(wsTarget.storage, path.join(targetRoot, 'goals-v3', path.basename(wsTarget.root), wsTarget.directoryId), sessionId, birth, async () => {}, { stateRoot: targetRoot })
+    expect(await target.state()).toEqual(before)
+    await expect(store.state()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
   })
 })

@@ -13,7 +13,7 @@ export const relocateHelp =
   'ih-neo relocate verify --session ID --workspace DIR --archive DIR [--home DIR]\n' +
   'ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]\n' +
   '  Offline bound-state-journal migration only. --source-home/--target-home are absolute normalized state-root paths.\n' +
-  '  Areas: ptc-runs | goal-v3-runs | ptc-mode | teammates-mode | teammates-events | teammates-dispatch | teammates-actor.\n' +
+  '  Areas: ptc-runs | goal-v3-runs | goals-v3 | ptc-mode | teammates-mode | teammates-events | teammates-dispatch | teammates-actor.\n' +
   '  relativePath: <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth> for state-scoped,\n' +
   '  or sessions/<64hex workspaceKey>/.ptc-mode/<64hex birth> | sessions/<64hex workspaceKey>/.teammates-mode/<64hex birth> for workspace-scoped modes.\n' +
   '  Teammate service journals: sessions/<64hex workspaceKey>/.teammates-service/<16hex birthPrefix>/<ledger|actors>/<64hex journalId> (roles: teammates-events / teammates-dispatch use ledger, teammates-actor uses actors).\n' +

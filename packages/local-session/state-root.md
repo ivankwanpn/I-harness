@@ -25,7 +25,7 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 
 ## Not implemented / explicit gaps
 
-- **Offline migration covers allowlisted bound state-scoped `ptc-runs`/`goal-v3-runs`, workspace-scoped `ptc-mode`/`teammates-mode`, and explicit teammate-service event/dispatch/actor-binding journals**; other teammate-service files, goals-v3, session logs/history and other journals are not migrated. Details below.
+- **Offline migration covers eight allowlisted bound journal areas: state-scoped `ptc-runs`/`goal-v3-runs`/`goals-v3`, workspace-scoped `ptc-mode`/`teammates-mode`, and explicit teammate-service `teammates-events`/`teammates-dispatch`/`teammates-actor`**; other teammate-service files, v1/v2 session-goal, session logs/history and other journals are not migrated. Details below.
 - **Still unbound:** session-goal (v1/v2), team board, permission audit/plans, model presentation, summaries, workflows and other feature journals outside this selected slice. Direct callers omitting `stateRoot` intentionally remain legacy/unbound (including existing local-session unit fixtures).
 - **`relocateNativeSession` unchanged**; it does not inspect/reject bound teammate journals.
 - **No retention GC/cleanup design.**
@@ -36,8 +36,9 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 `migrateBoundStateJournals({sourceRoot,targetRoot,journals}, options?)` exported from local-session.
 
 - Explicit locator list required: `journals: [{area,relativePath}]`, nonempty, unique/non-overlapping.
-  - Supported areas: `ptc-runs` (header kind `ih-neo/ptc-runs`), `goal-v3-runs` (`ih-neo/goal-v3-run`), `ptc-mode` (`ih-neo/ptc-mode`), `teammates-mode` (`ih-neo/teammate-mode`), `teammates-events` (`ih-neo/teammates`), `teammates-dispatch` (`ih-neo/teammates-dispatch`) and `teammates-actor` (`ih-neo/teammates-actor`).
+  - Supported areas: `ptc-runs` (header kind `ih-neo/ptc-runs`), `goal-v3-runs` (`ih-neo/goal-v3-run`), `goals-v3` (`ih-neo/session-goal-v3`), `ptc-mode` (`ih-neo/ptc-mode`), `teammates-mode` (`ih-neo/teammate-mode`), `teammates-events` (`ih-neo/teammates`), `teammates-dispatch` (`ih-neo/teammates-dispatch`) and `teammates-actor` (`ih-neo/teammates-actor`).
   - State-scoped relativePath: `<area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>`.
+  - `goals-v3` main goal journal: `goals-v3/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>` (real `<stateRoot>/goals-v3/<workspaceKey>/<directoryId>/<birth>/session.v<N>.jsonl`), header kind `ih-neo/session-goal-v3` schema 1 with matching sessionId/birth/binding stateId/journalId. Staged rows are validated with production `sessionGoalV3(...).state()` against the staged manifest. Legacy unbound goals-v3 is refused `STATE_MIGRATION_LEGACY_UNBOUND`.
   - Workspace-scoped mode relativePath: `sessions/<64hex workspaceKey>/.ptc-mode/<64hex birth>` or `sessions/<64hex workspaceKey>/.teammates-mode/<64hex birth>` — the real `<stateRoot>/sessions/<workspaceKey>/<ws.root>/.ptc-mode/<birth>/session.v<N>.jsonl` layout. Only that exact allowlisted mode journal generation is copied; sibling session logs/history, other modes and `.teammates-service/*` subtrees are ignored and never copied. POSIX separators only, no absolute/traversal/dot/empty segments; no recursive tree scan.
   - Teammate-service relativePaths (one explicit exact journal; no recursive subtree scan):
     - `teammates-events`: `sessions/<64hex workspaceKey>/.teammates-service/<16hex birthPrefix>/ledger/<64hex eventJournalId>` (header `ih-neo/teammates`).
@@ -61,10 +62,10 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 - Distinct command beside unchanged `ih-neo relocate ...` native-session transfer and `ih-neo relocate verify ...`; `--help` includes all three forms.
 - `--source-home` / `--target-home` must be absolute normalized state-root paths (no relative, dot segments, forward-slash non-normalized Windows form). At least one explicit `--journal` is required; unknown flags/positionals, missing colon/relativePath, unknown areas and duplicate locators fail with `CLI_RELOCATE_JOURNAL_USAGE` plus usage/help. Traversal or malformed relative paths reach the migration API and fail `STATE_MIGRATION_INVALID_LOCATOR` before writes.
 - Calls `migrateBoundStateJournals` directly. Success prints one JSON line `{ok:true,stateId,source,target,sourceRevoked:true,journals:[{area,relativePath,sha256,bytes}]}` — no journal row contents or secrets; `source`/`target` are operator-entered root paths only. Migration errors retain their codes (`STATE_MIGRATION_*`, `RELOCATION_REQUIRED`) and exit nonzero with no success JSON or partial-publish claim. No CLI discovery/list command.
-- CLI allowlist is derived from `STATE_JOURNAL_MIGRATION_AREAS`, so mode locators and explicit teammate-service roles `teammates-events` / `teammates-dispatch` / `teammates-actor` are accepted beside state-scoped locators.
+- CLI allowlist is derived from `STATE_JOURNAL_MIGRATION_AREAS`, so `goals-v3`, mode locators and explicit teammate-service roles are accepted beside state-scoped locators.
 
 ### Workspace-scoped gap
 
 - Teammates-service migration is explicit per journal role/id; there is no recursive `.teammates-service` copy and no claim over other service entries (`board`, locks, unrelated files). Operators must select both ledger journals/all actor bindings they intend to keep; migrating a subset is supported but does not claim completeness.
-- `goals-v3` is bound for fresh localWorkspace writes but not yet in the migration allowlist (only `goal-v3-runs` is). `session-goal` v1/v2, team board, permission audit/plans, summaries, workflows etc. remain unbound/unmigrated.
+- `goals-v3` main goal journals and `goal-v3-runs` tickets are separately allowlisted; migrating one does not imply the other. `session-goal` v1/v2, team board, permission audit/plans, summaries, workflows etc. remain unbound/unmigrated.
 - Workspace modes are migrated by their actual path under `stateRoot/sessions/<workspaceKey>`, not arbitrary workspace directories; caller must supply the same locator shape.

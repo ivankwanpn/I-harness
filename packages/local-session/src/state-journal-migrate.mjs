@@ -8,10 +8,12 @@ import { readStateRoot, STATE_ROOT_KIND, STATE_ROOT_MANIFEST, STATE_ROOT_SCHEMA 
 import { localFailure } from './resource.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { createTeammatesLedger, teammatesLedgerIds } from './teammates-ledger.mjs'
+import { sessionGoalV3 } from './session-goal-v3.mjs'
 
 export const STATE_JOURNAL_MIGRATION_AREAS = Object.freeze({
   'ptc-runs': 'ih-neo/ptc-runs',
   'goal-v3-runs': 'ih-neo/goal-v3-run',
+  'goals-v3': 'ih-neo/session-goal-v3',
   'ptc-mode': 'ih-neo/ptc-mode',
   'teammates-mode': 'ih-neo/teammate-mode',
   'teammates-events': 'ih-neo/teammates',
@@ -21,6 +23,7 @@ export const STATE_JOURNAL_MIGRATION_AREAS = Object.freeze({
 const AREA_SPECS = Object.freeze({
   'ptc-runs': { kind: 'ih-neo/ptc-runs', pattern: ['ptc-runs', 'H', 'H', 'B'] },
   'goal-v3-runs': { kind: 'ih-neo/goal-v3-run', pattern: ['goal-v3-runs', 'H', 'H', 'B'] },
+  'goals-v3': { kind: 'ih-neo/session-goal-v3', pattern: ['goals-v3', 'H', 'H', 'B'] },
   'ptc-mode': { kind: 'ih-neo/ptc-mode', pattern: ['sessions', 'H', '.ptc-mode', 'B'] },
   'teammates-mode': { kind: 'ih-neo/teammate-mode', pattern: ['sessions', 'H', '.teammates-mode', 'B'] },
   'teammates-events': { kind: 'ih-neo/teammates', pattern: ['sessions', 'H', '.teammates-service', 'S', 'ledger', 'H'] },
@@ -194,6 +197,16 @@ async function validateStaged(storage, stagingRoot, entry) {
   } else if (entry.locator.area === 'teammates-actor') {
     if (rows.length === 0 || rows.some((row) => !isDeepStrictEqual(row, withoutBinding)))
       throw fail('STATE_MIGRATION_INVALID_JOURNAL', 'Actor binding rows do not match the bound member identity.')
+  } else if (entry.locator.area === 'goals-v3') {
+    const store = sessionGoalV3(
+      storage,
+      journalRoot,
+      entry.header.sessionId,
+      entry.header.birth,
+      async () => {},
+      { stateRoot: stagingRoot },
+    )
+    await store.state()
   }
 }
 
