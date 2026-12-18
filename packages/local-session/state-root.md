@@ -47,3 +47,11 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 - Failures before publish remove only owned staging/lock dirs; target stays absent or empty and source stays untouched/active. After publish there is no rollback; if source revocation fails the API throws `STATE_MIGRATION_REVOKE_FAILED` with `published:true` and both roots may be active until operator action.
 - Crash window: after target rename (active target with same stateId) and before source manifest rename, both roots can temporarily be active; callers must run migration offline with all writers stopped. No directory fsync durability guarantee is claimed beyond per-file fsync best effort. No retention GC.
 - Test hooks exist for staged tamper and source mutation injection; migration does not use a lock to stop live writers.
+
+## CLI (`ih-neo relocate journals`)
+
+`ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]`
+
+- Distinct command beside unchanged `ih-neo relocate ...` native-session transfer and `ih-neo relocate verify ...`; `--help` includes all three forms.
+- `--source-home` / `--target-home` must be absolute normalized state-root paths (no relative, dot segments, forward-slash non-normalized Windows form). At least one explicit `--journal` is required; unknown flags/positionals, missing colon/relativePath, unknown areas and duplicate locators fail with `CLI_RELOCATE_JOURNAL_USAGE` plus usage/help. Traversal or malformed relative paths reach the migration API and fail `STATE_MIGRATION_INVALID_LOCATOR` before writes.
+- Calls `migrateBoundStateJournals` directly. Success prints one JSON line `{ok:true,stateId,source,target,sourceRevoked:true,journals:[{area,relativePath,sha256,bytes}]}` — no journal row contents or secrets; `source`/`target` are operator-entered root paths only. Migration errors retain their codes (`STATE_MIGRATION_*`, `RELOCATION_REQUIRED`) and exit nonzero with no success JSON or partial-publish claim. No CLI discovery/list command.

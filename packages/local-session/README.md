@@ -1,5 +1,9 @@
 # @ih-neo/local-session
 
+## Offline bound state-journal migration (CLI)
+
+`ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]` invokes `migrateBoundStateJournals` for explicitly listed bound `ptc-runs` / `goal-v3-runs` journals. Roots are absolute normalized state-root paths; target must be absent or empty; source manifest and bound headers are required. Success prints one JSON receipt `{ok,stateId,source,target,sourceRevoked,journals:[{area,relativePath,sha256,bytes}]}`; malformed usage fails `CLI_RELOCATE_JOURNAL_USAGE` with help and migration failures keep `STATE_MIGRATION_*` codes, nonzero exit, no success output or partial-publish claim. Legacy unbound journals are refused, never auto-adopted; offline only. See [state-root.md](state-root.md).
+
 ## Computer Use host boundary（實驗性）
 
 `local-session` 只靜態重新匯出 `@ih-neo/computer-use` 的政策符號（包含 `ALWAYS_SYSTEM_INPUT_METHODS`、`isSystemInputMethod`）及 `@ih-neo/computer-use-host` 的 `createComputerUseHost`、`createComputerUseInputGate`、`createComputerUseToolPackage`、錯誤類與工具清單，作為可注入主機邊界的公開契約。直接使用核心時 `beforeInput`／`requestSystemInput` 省略或回傳不確定結果已 fail-closed；`typeText`／`paste`／`scroll` 視為系統輸入，`sessionLocked !== false` 拒絕操作。匯入本身不建立 host、不呼叫 native／OS API、不註冊工具，也不會改變一般工作區會話。實際可用的唯一 production opt-in 是 CLI `ask --computer-use read`（TTY 同意、唯讀 `cua_observe`、預設關閉）；Desktop、持久授權、可輸入工具與截圖到模型尚未接線。Windows 原生 provider 現有唯讀環境探測與受控系統輸入的實驗能力，runtime 仍不啟用輸入。詳見 [computer-use-host README](../computer-use-host/README.md) 與 [computer-use-runtime README](../computer-use-runtime/README.md)。

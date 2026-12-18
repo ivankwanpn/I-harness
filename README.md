@@ -74,6 +74,10 @@ I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理
 
 會話和桌面偏好預設保存在 `~/.ih-neo`。供應商連線預設使用 `~/.i-harness`，同一部電腦的既有連線可能會沿用。要分開使用，可在啟動前設定 `IH_CONFIG_DIR`。送往遠端模型的內容可能包括提示詞、適用的 [AGENTS.md](docs/project-instructions.md)、附件和工具讀到的程式碼。
 
+## 離線狀態日誌搬移（CLI）
+
+`ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]` 只搬移明確列出的已綁定 `ptc-runs`／`goal-v3-runs` 日誌；來源需有效的 state-root manifest，目標需不存在或為空目錄。舊有未綁定日誌會被拒絕而不自動收編。成功輸出一行 JSON receipt；用法錯誤回傳 `CLI_RELOCATE_JOURNAL_USAGE`，遷移錯誤保留 `STATE_MIGRATION_*` 代碼並以非零狀態結束。操作前須停止所有 writer；詳見 [state-root.md](packages/local-session/state-root.md)。
+
 ## 開發與回報
 
 - [從原始碼建置桌面與 CLI](docs/build.md) · [套件索引](docs/neo-package-roles.md) · [核心設計](docs/core-design.md)

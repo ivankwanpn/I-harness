@@ -1,0 +1,188 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import {
+  boundFeatureJournal,
+  ensureStateRoot,
+  localWorkspace,
+  readStateRoot,
+} from '@ih-neo/local-session'
+import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commit-log'
+import { relocateHelp, runRelocateJournals } from '../src/relocate.mjs'
+
+const run = promisify(execFile)
+const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const w = 'a'.repeat(64)
+const d = 'b'.repeat(64)
+const birthPtc = '1'.repeat(64)
+const birthGoal = '2'.repeat(64)
+const FILE = generationFileName(COMMIT_LOG_GENERATION)
+
+async function setup() {
+  const root = await mkdtemp(path.join(tmpdir(), 'neo-cli-journals-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const workspace = path.join(root, 'workspace')
+  await mkdir(workspace)
+  const ws = await localWorkspace(workspace, { home: path.join(root, 'home') })
+  onTestFinished(() => ws.close())
+  const sourceRoot = path.join(root, 'source-home')
+  const targetRoot = path.join(root, 'target-home')
+  await ensureStateRoot(sourceRoot)
+  const ptcRoot = path.join(sourceRoot, 'ptc-runs', w, d)
+  const goalRoot = path.join(sourceRoot, 'goal-v3-runs', w, d)
+  const ptcHeader = { kind: 'ih-neo/ptc-runs', schema: 1, sessionId: 'session-ptc', birth: birthPtc }
+  const goalHeader = { kind: 'ih-neo/goal-v3-run', schema: 1, sessionId: 'session-goal', birth: birthGoal }
+  const ptc = boundFeatureJournal(ws.storage, ptcRoot, birthPtc, ptcHeader, { stateRoot: sourceRoot })
+  const goal = boundFeatureJournal(ws.storage, goalRoot, birthGoal, goalHeader, { stateRoot: sourceRoot })
+  await ptc.append(0, { run: 'ptc-one' })
+  await goal.append(0, { version: 1, ticket: 'goal-one' })
+  const ptcFile = path.join(ptcRoot, birthPtc, FILE)
+  const goalFile = path.join(goalRoot, birthGoal, FILE)
+  return {
+    root,
+    ws,
+    sourceRoot,
+    targetRoot,
+    ptcRoot,
+    goalRoot,
+    ptcHeader,
+    goalHeader,
+    ptcFile,
+    goalFile,
+    ptcRel: `ptc-runs/${w}/${d}/${birthPtc}`,
+    goalRel: `goal-v3-runs/${w}/${d}/${birthGoal}`,
+  }
+}
+
+async function cliRun(args) {
+  try {
+    const { stdout, stderr } = await run(process.execPath, [cli, ...args], { windowsHide: true })
+    return { code: 0, stdout, stderr }
+  } catch (error) {
+    return { code: error.code ?? 1, stdout: error.stdout ?? '', stderr: error.stderr ?? '' }
+  }
+}
+
+describe('ih-neo relocate journals CLI', () => {
+  it('keeps old relocate help and documents the distinct journals command', () => {
+    expect(relocateHelp).toContain('ih-neo relocate --source-home')
+    expect(relocateHelp).toContain('ih-neo relocate verify --session')
+    expect(relocateHelp).toContain('ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath>')
+    expect(relocateHelp).toContain('ptc-runs | goal-v3-runs')
+    expect(relocateHelp).toMatch(/Legacy unbound journals are refused/)
+    expect(relocateHelp).toMatch(/Stop all writers first/)
+  })
+
+  it('runRelocateJournals migrates real bound journals and returns concise JSON-safe receipt fields', async () => {
+    const f = await setup()
+    const stateId = (await readStateRoot(f.sourceRoot)).stateId
+    const ptcBytes = await readFile(f.ptcFile)
+    const goalBytes = await readFile(f.goalFile)
+    const receipt = await runRelocateJournals([
+      '--source-home', f.sourceRoot,
+      '--target-home', f.targetRoot,
+      '--journal', `ptc-runs:${f.ptcRel}`,
+      '--journal', `goal-v3-runs:${f.goalRel}`,
+    ])
+    expect(receipt).toEqual({
+      ok: true,
+      stateId,
+      source: f.sourceRoot,
+      target: f.targetRoot,
+      sourceRevoked: true,
+      journals: [
+        { area: 'ptc-runs', relativePath: f.ptcRel, sha256: sha(ptcBytes), bytes: ptcBytes.length },
+        { area: 'goal-v3-runs', relativePath: f.goalRel, sha256: sha(goalBytes), bytes: goalBytes.length },
+      ],
+    })
+    expect(JSON.stringify(receipt)).not.toContain('ptc-one')
+    expect(JSON.stringify(receipt)).not.toContain('goal-one')
+    expect(Object.keys(receipt).sort()).toEqual(['journals', 'ok', 'source', 'sourceRevoked', 'stateId', 'target'])
+    expect(await readStateRoot(f.targetRoot)).toEqual({ kind: 'ih-neo/state-root', schema: 1, stateId })
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+    expect((await readdir(f.sourceRoot)).filter((name) => name.startsWith('.ih-neo-state.revoked-'))).toHaveLength(1)
+    expect(await readFile(path.join(f.targetRoot, f.ptcRel, FILE))).toEqual(ptcBytes)
+    expect(await readFile(path.join(f.targetRoot, f.goalRel, FILE))).toEqual(goalBytes)
+    expect(await readFile(f.ptcFile)).toEqual(ptcBytes)
+    // Target history readable under same stateId; old target reader works.
+    const ptc = boundFeatureJournal(f.ws.storage, path.join(f.targetRoot, 'ptc-runs', w, d), birthPtc, f.ptcHeader, { stateRoot: f.targetRoot })
+    await expect(ptc.read((rows, value) => rows.map(value))).resolves.toEqual([{ run: 'ptc-one' }])
+  })
+
+  it('spawns the real Node24 CLI for a successful journals migration and prints one JSON receipt', async () => {
+    const f = await setup()
+    const stateId = (await readStateRoot(f.sourceRoot)).stateId
+    const result = await cliRun([
+      'relocate', 'journals',
+      '--source-home', f.sourceRoot,
+      '--target-home', f.targetRoot,
+      '--journal', `ptc-runs:${f.ptcRel}`,
+      '--journal', `goal-v3-runs:${f.goalRel}`,
+    ])
+    expect(result.code, result.stderr).toBe(0)
+    const receipt = JSON.parse(result.stdout.trim())
+    expect(receipt).toMatchObject({ ok: true, stateId, sourceRevoked: true })
+    expect(receipt.journals.map((entry) => entry.area)).toEqual(['ptc-runs', 'goal-v3-runs'])
+    expect(await readStateRoot(f.targetRoot)).toEqual({ kind: 'ih-neo/state-root', schema: 1, stateId })
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+  })
+
+  it('rejects malformed flags, relative/non-normalized roots, duplicates and unknown areas with usage/nonzero and no target writes', async () => {
+    const f = await setup()
+    const manifest = await readFile(path.join(f.sourceRoot, '.ih-neo-state.json'))
+    const ptcBytes = await readFile(f.ptcFile)
+    const badArgs = [
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot], // missing journal
+      ['--source-home', 'relative\\home', '--target-home', f.targetRoot, '--journal', `ptc-runs:${f.ptcRel}`],
+      ['--source-home', f.sourceRoot.replaceAll('\\', '/'), '--target-home', f.targetRoot, '--journal', `ptc-runs:${f.ptcRel}`],
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--journal', `nope:${f.ptcRel}`],
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--journal', 'ptc-runs'],
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--journal', `ptc-runs:${f.ptcRel}`, '--journal', `ptc-runs:${f.ptcRel}`],
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--journal', `ptc-runs:${f.ptcRel}`, '--operator-id', 'forged'],
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot, 'positional'],
+    ]
+    for (const args of badArgs) {
+      await expect(runRelocateJournals(args)).rejects.toMatchObject({ code: 'CLI_RELOCATE_JOURNAL_USAGE', publicMessage: expect.stringContaining('relocate journals') })
+      await expect(stat(f.targetRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    // Traversal journal is syntactically area:relativePath but the migration API rejects the locator before writes.
+    await expect(runRelocateJournals([
+      '--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--journal', 'ptc-runs:ptc-runs/../escape',
+    ])).rejects.toMatchObject({ code: 'STATE_MIGRATION_INVALID_LOCATOR' })
+    expect(await readFile(f.ptcFile)).toEqual(ptcBytes)
+    expect(await readFile(path.join(f.sourceRoot, '.ih-neo-state.json'))).toEqual(manifest)
+    // Real CLI subprocess surfaces the usage code and nonzero exit without creating target.
+    const cliResult = await cliRun([
+      'relocate', 'journals', '--source-home', f.sourceRoot, '--target-home', f.targetRoot,
+      '--journal', `ptc-runs:${f.ptcRel}`, '--journal', `ptc-runs:${f.ptcRel}`,
+    ])
+    expect(cliResult.code).not.toBe(0)
+    expect(cliResult.stderr).toContain('CLI_RELOCATE_JOURNAL_USAGE')
+    expect(cliResult.stderr).toContain('relocate journals --source-home DIR --target-home DIR --journal')
+    expect(cliResult.stdout.trim()).toBe('')
+    await expect(stat(f.targetRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readStateRoot(f.sourceRoot)).not.toBeNull()
+  }, 30000)
+
+  it('maps migration refusal to nonzero CLI with no partial success output/target changes', async () => {
+    const f = await setup()
+    await mkdir(f.targetRoot)
+    await writeFile(path.join(f.targetRoot, 'foreign.txt'), 'keep')
+    const result = await cliRun([
+      'relocate', 'journals', '--source-home', f.sourceRoot, '--target-home', f.targetRoot,
+      '--journal', `ptc-runs:${f.ptcRel}`,
+    ])
+    expect(result.code).not.toBe(0)
+    expect(result.stdout.trim()).toBe('')
+    expect(result.stderr).toContain('STATE_MIGRATION_TARGET_NOT_EMPTY')
+    expect(await readFile(path.join(f.targetRoot, 'foreign.txt'), 'utf8')).toBe('keep')
+    expect(await readStateRoot(f.sourceRoot)).not.toBeNull()
+    await expect(stat(path.join(f.targetRoot, '.ih-neo-state.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+  }, 30000)
+})

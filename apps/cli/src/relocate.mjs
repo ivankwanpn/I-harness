@@ -1,13 +1,102 @@
 import { parseArgs } from 'node:util'
 import os from 'node:os'
 import path from 'node:path'
-import { relocateNativeSession, verifyNativeRelocation } from '@ih-neo/local-session'
+import {
+  STATE_JOURNAL_MIGRATION_AREAS,
+  migrateBoundStateJournals,
+  relocateNativeSession,
+  verifyNativeRelocation,
+} from '@ih-neo/local-session'
 
 export const relocateHelp =
-  'ih-neo relocate --source-home DIR --source-workspace DIR --session ID --workspace NEW_DIR --archive NEW_DIR [--home DIR] [--image FILE]\nih-neo relocate verify --session ID --workspace DIR --archive DIR [--home DIR]'
+  'ih-neo relocate --source-home DIR --source-workspace DIR --session ID --workspace NEW_DIR --archive NEW_DIR [--home DIR] [--image FILE]\n' +
+  'ih-neo relocate verify --session ID --workspace DIR --archive DIR [--home DIR]\n' +
+  'ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]\n' +
+  '  Offline bound-state-journal migration only. --source-home/--target-home are absolute normalized state-root paths.\n' +
+  '  Areas: ptc-runs | goal-v3-runs. relativePath: <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>.\n' +
+  '  Source must carry a valid state manifest and already-bound journals; target must be absent or an empty fresh directory.\n' +
+  '  Legacy unbound journals are refused. Stop all writers first; a brief dual-active window exists before source revocation fails/succeeds.'
+
+const journalUsage = (message) => {
+  const error = Object.assign(new Error(message), {
+    code: 'CLI_RELOCATE_JOURNAL_USAGE',
+    publicMessage: `${message} ${relocateHelp}`,
+  })
+  return error
+}
+
+function stateRootPath(value, flag) {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.includes('\0') ||
+    !path.isAbsolute(value) ||
+    path.normalize(value) !== value
+  )
+    throw journalUsage(`${flag} must be an absolute normalized state-root path.`)
+  return value
+}
+
+/**
+ * Parse and run the operator-only offline bound journal migration. Returns a
+ * concise JSON-safe receipt; no journal contents or secrets are included.
+ */
+export async function runRelocateJournals(args) {
+  let v
+  try {
+    ;({ values: v } = parseArgs({
+      args,
+      options: {
+        'source-home': { type: 'string' },
+        'target-home': { type: 'string' },
+        journal: { type: 'string', multiple: true },
+      },
+      strict: true,
+      allowPositionals: false,
+    }))
+  } catch {
+    throw journalUsage('Invalid relocate journals arguments.')
+  }
+  const sourceRoot = stateRootPath(v['source-home'], '--source-home')
+  const targetRoot = stateRootPath(v['target-home'], '--target-home')
+  if (!Array.isArray(v.journal) || v.journal.length === 0)
+    throw journalUsage('At least one --journal <area>:<relativePath> is required.')
+  const seen = new Set()
+  const journals = v.journal.map((raw) => {
+    if (typeof raw !== 'string' || raw.split(':').length !== 2)
+      throw journalUsage('--journal must be exactly <area>:<relativePath>.')
+    const [area, relativePath] = raw.split(':')
+    if (!Object.hasOwn(STATE_JOURNAL_MIGRATION_AREAS, area))
+      throw journalUsage(`Unknown journal area: ${area || '(empty)'}.`)
+    if (!relativePath) throw journalUsage('Journal relativePath is required.')
+    const key = `${area}:${relativePath}`
+    if (seen.has(key)) throw journalUsage(`Duplicate journal locator: ${key}.`)
+    seen.add(key)
+    return { area, relativePath }
+  })
+  const result = await migrateBoundStateJournals({ sourceRoot, targetRoot, journals })
+  return {
+    ok: true,
+    stateId: result.stateId,
+    source: result.sourceRoot,
+    target: result.targetRoot,
+    sourceRevoked: true,
+    journals: result.journals.map(({ area, relativePath, sha256, bytes }) => ({
+      area,
+      relativePath,
+      sha256,
+      bytes,
+    })),
+  }
+}
+
 export async function runRelocate(args) {
   if (args.includes('--help')) {
     console.log(relocateHelp)
+    return
+  }
+  if (args[0] === 'journals') {
+    console.log(JSON.stringify(await runRelocateJournals(args.slice(1))))
     return
   }
   const verify = args[0] === 'verify'
