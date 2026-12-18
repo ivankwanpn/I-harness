@@ -135,7 +135,15 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 - CLI 已有 operation-ID `ih-neo goal` lifecycle；Desktop 有 human Goal v3 dock／auto-round；兩者 protocol 不同，作明確可用替代而非冒充 v3 CLI。
 - 新 feature journals 暫冇 relocation allowlists／retention；old `relocate` 不可推論支援。
 
-## 10. Review／驗收指引
+## 10. GA5 final verification snapshot（2026-12-18 後續）
+
+- 最新 broad relevant Node24 regression：**22 files／130 tests pass**（pure teammates 全部、local recovery／orphan-kill／shutdown／ledger／supervisor／actor／service／workspace checks、Desktop recovery RPC／Team mode／UI controls、gated workflow、offline live harness）。Root tsc／boundaries 91 clean。
+- Rebuilt clean ignored portable artifact from commit `57d216126`（其後只 docs）：943 files、524,378,792 bytes、payload SHA256 `cae6781454f47813e9126a5958180c9da6c0904dcc72b6bcd6d0f14d0a2031ee`、Electron44.11.5、Node24.22.3。
+- 真新 packaged negative gate：缺 `acknowledgeUnconfinedPreview:true` 啟動即退出，stderr 實際訊息要求 acknowledgement。Valid ack true：真 title I-Harness、alive、4 children、stderr空；own processes已清理。未再對最新 GA4 recovery UI 做真 packaged renderer click／orphan seed；UI 由 JSDOM test＋真 Desktop RPC host integration 覆蓋，屬 honest coverage gap。
+- Full packaged consumer audit `audit/probe-independent-packages.mjs` **未取得 pass**：兩次 exit1，`pnpm … prepack` lifecycle 報 system Node v22.23.2（pnpm warns engine current v22）及 `Promise.withResolvers` TS lib error even after prepending bundled Node24-bin to PATH；係 audit harness 用錯 Node toolchain 阻塞，唔係斷言源碼 regression，也唔可當全 pass。之前 workspace-checks／PTC／QuickJS 個別 packed audits 已通過，但此次全量 consumer audit 仍未完成。
+- GA5 sign-off：**尚未簽發**。需解決 packaged consumer audit 真正使用 Node24 toolchain、重做新 recovery UI packaged smoke，以及決定／接受剩餘 risk-gate（unconfined preview only、PTC writes operator-only、relocation/retention limitation、GA1 limited fixture）。
+
+## 11. Review／驗收指引
 
 1. Read commits `c9ca45f59` → `05db4be68`（真實模型、root lifecycle、packaging fixes、child cap）；以及本報告 commit。
 2. 睇 [live-deepseek.md](live-deepseek.md) 的 opt-in 安全要求、實際結果／負面採用。Live harness 只在 env `DEEPSEEK_RESPONSES_API_KEY` 存在時 call API；不要承諾 deterministic rate。
