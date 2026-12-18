@@ -64,4 +64,4 @@ source.range({ line: 1, column: 3, endLine: 1, endColumn: 5 }, 4)
 
 ## PTC 唯讀可信標記
 
-經實作審核，只有 `read_file`、`find_files`、`search_text` 三個唯讀工具在 trusted registration 明確標記 `concurrencySafe: true`（並公開其 frozen `*Definition` 供 local-session 預先驗證）。`create_workspace_file`/`edit_workspace_file` 維持 write、confirmEachCall 且不標記；local-session 的 proposal 分支會把帶共享 cursor cache 的 readers 覆寫為非並行。PTC allowlist 只接受實際掛載且具備 read + concurrencySafe:true 中繼資料的工具。
+經實作審核，只有 `read_file`、`find_files`、`search_text` 三個唯讀工具在 trusted registration 明確標記 `concurrencySafe: true`（並公開其 frozen `*Definition` 供 local-session 預先驗證）。`create_workspace_file`/`edit_workspace_file` 維持 write、confirmEachCall 且不標記；local-session 的 proposal 分支會把帶共享 cursor cache 的 readers 覆寫為非並行。PTC 的 `ptc.tools` 只接受實際掛載且具備 read + concurrencySafe:true 中繼資料的工具；F2 的 `ptc.writeTools` 是另一個明確的 host opt-in，只接受這兩個真實內建 write＋confirmEachCall workspace 工具（加上 requiresLiveAdmission 與封閉 schema），且排程上為排他屏障、逐次經 core 審批；Desktop production 仍只設唯讀 `ptc.tools`，不暴露寫入。

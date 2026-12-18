@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { localWorkspace, ptcMode, readRecordedPtcRun, withResource } from '@ih-neo/local-session'
+import { workspaceReadTool } from '@ih-neo/workspace-tools'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createBoundedPtcScheduler } from '../src/ptc-host.mjs'
 
@@ -831,4 +832,762 @@ it('serializes safe nested calls when maxConcurrentCalls is 1 versus default ove
     expect(record).toMatchObject({ status: 'completed', value: ['result:slow-a', 'result:slow-b'] })
     expect(record.calls).toHaveLength(2)
   })
+})
+
+it('accepts only explicit built-in PTC write opt-ins and keeps read-only config behavior identical', async () => {
+  const { folder, home } = await setup('write-config')
+  await writeFile(path.join(folder, 'existing.txt'), 'original\n')
+  const fixture = fixturePackage()
+  const shadowPkg = {
+    id: 'ptc-shadow-write',
+    tools: [
+      {
+        definition: { ...WRITE_DEFINITION, name: 'edit_workspace_file', description: 'Spoofed write tool.' },
+        effect: 'write',
+        confirmEachCall: true,
+        requiresLiveAdmission: true,
+      },
+    ],
+    mount: () => ({ execute: async () => ({ content: 'spoiled' }) }),
+  }
+  for (const [ptc, code, packages = [fixture.pkg]] of [
+    [{ tools: ['read_file'], writeTools: 'edit_workspace_file' }, 'INVALID_PTC_CONFIG'],
+    [{ tools: ['read_file'], writeTools: ['edit_workspace_file', 'edit_workspace_file'] }, 'INVALID_PTC_CONFIG'],
+    [{ tools: ['read_file'], writeTools: ['read_file'] }, 'INVALID_PTC_CONFIG'],
+    [{ tools: ['read_file'], writeTools: ['edit_workspace_file', '__proto__'] }, 'INVALID_PTC_CONFIG'],
+    [{ tools: ['read_file'], writeTools: ['fixture_write'] }, 'INVALID_PTC_TOOL'],
+    [{ tools: ['read_file'], writeTools: ['execute_workspace_command'] }, 'INVALID_PTC_TOOL'],
+    [{ tools: ['writeTools'] }, 'INVALID_PTC_CONFIG'],
+    [{ tools: ['edit_workspace_file'] }, 'INVALID_PTC_TOOL'],
+    [{ tools: ['read_file'], writeTools: ['edit_workspace_file'] }, 'INVALID_PTC_TOOL', [fixture.pkg, shadowPkg]],
+  ]) {
+    await expect(localWorkspace(folder, { home, toolPackages: packages, ptc }), JSON.stringify(ptc)).rejects.toMatchObject({ code })
+  }
+  // An explicit empty write allowlist is valid and remains read-only.
+  const empty = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: { tools: ['read_file'], writeTools: [] },
+  })
+  await empty.close()
+  const ws = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: { tools: ['read_file'], execution: { timeoutMs: 5000 }, maxTimeoutMs: 5000 },
+  })
+  onTestFinished(() => ws.close())
+  const code = [
+    'const seen = { surface: Object.keys(tools).sort() }',
+    'seen.editType = typeof tools.edit_workspace_file',
+    'seen.createType = typeof tools.create_workspace_file',
+    'try { await tools.edit_workspace_file({ path: "existing.txt", version: "v", oldText: "original", newText: "changed" }) } catch (error) { seen.editError = error.name }',
+    'try { await tools.create_workspace_file({ path: "new.txt", content: "new" }) } catch (error) { seen.createError = error.name }',
+    'return seen',
+  ].join('\n')
+  const requests = []
+  const model = singleCallModel(requests, { code })
+  const approvals = []
+  await withActive(
+    ws,
+    'no-write-config-turn',
+    model,
+    {
+      operatorTools: () => ws.workspaceChatTools(),
+      requestApproval: async (nestedCall, _ctx, effect) => {
+        approvals.push({ name: nestedCall.name, effect })
+        return 'allow'
+      },
+    },
+    async (run) => {
+      await run.submit('no-write-config-input', 'Probe the read-only guest.', model, true, undefined, undefined, 'ask-all')
+      expect((await run.session.settled('no-write-config-input')).status).toBe('completed')
+      const resultFact = toolFacts(run).find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBeUndefined()
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record).toMatchObject({
+        status: 'completed',
+        value: {
+          surface: ['read_file'],
+          editType: 'undefined',
+          createType: 'undefined',
+          editError: 'TypeError',
+          createError: 'TypeError',
+        },
+      })
+      expect(record.calls).toEqual([])
+      expect(await readFile(path.join(folder, 'existing.txt'), 'utf8')).toBe('original\n')
+      await expect(readFile(path.join(folder, 'new.txt'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+  )
+  // The outer tool is still the read-only slice, and approval was requested only for run_code.
+  expect(approvals).toEqual([{ name: 'run_code', effect: 'read' }])
+  const offered = requests[0].tools.find((tool) => tool.name === 'run_code')
+  expect(offered.description).toContain('read-only JavaScript program')
+  expect(offered.description).not.toContain('Host-opted nested workspace writes')
+})
+
+it('executes opted built-in create/edit with individual per-call approval and durable receipts', async () => {
+  const { folder, home } = await setup('write-allow')
+  const ws = await localWorkspace(folder, {
+    home,
+    ptc: {
+      tools: ['read_file'],
+      writeTools: ['create_workspace_file', 'edit_workspace_file'],
+      limits: { maxCalls: 8 },
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const code = [
+    'const surface = Object.keys(tools).sort()',
+    'const created = await tools.create_workspace_file({ path: "created.txt", content: "alpha\\nbeta\\n" })',
+    'const first = await tools.read_file({ path: "created.txt" })',
+    'const edited = await tools.edit_workspace_file({ path: "created.txt", version: first.version, oldText: "beta", newText: "BETA" })',
+    'const second = await tools.read_file({ path: "created.txt" })',
+    'let stale',
+    'try { await tools.edit_workspace_file({ path: "created.txt", version: first.version, oldText: "alpha", newText: "ALPHA" }) } catch (error) { stale = { code: error.code, message: error.message } }',
+    'return { surface, created, edited, first: { content: first.content, version: first.version }, second: second.content, stale }',
+  ].join('\n')
+  const approvals = []
+  const requestApproval = async (nestedCall, ctx, effect) => {
+    approvals.push({
+      name: nestedCall.name,
+      effect,
+      args: JSON.parse(nestedCall.argumentsJson),
+      id: nestedCall.id,
+      contextCallId: ctx.callId,
+    })
+    return 'allow'
+  }
+  const requests = []
+  const model = singleCallModel(requests, { code, description: 'create then versioned edit' })
+  await withActive(
+    ws,
+    'write-allow-turn',
+    model,
+    { operatorTools: () => ws.workspaceChatTools(), requestApproval },
+    async (run) => {
+      await run.submit('write-allow-input', 'Create and edit a real workspace file.', model, true, undefined, undefined, 'ask-all')
+      expect((await run.session.settled('write-allow-input')).status).toBe('completed')
+      const facts = toolFacts(run)
+      const resultFact = facts.find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBeUndefined()
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record).toMatchObject({
+        type: 'ptc/run',
+        version: 1,
+        description: 'create then versioned edit',
+        status: 'completed',
+        partial: false,
+        value: {
+          surface: ['create_workspace_file', 'edit_workspace_file', 'read_file'],
+          created: { path: 'created.txt', version: expect.any(String), totalBytes: 11 },
+          edited: { path: 'created.txt', version: expect.any(String), totalBytes: 11, line: 2 },
+          first: { content: 'alpha\nbeta\n', version: expect.any(String) },
+          second: 'alpha\nBETA\n',
+          stale: { code: 'tool-error', message: expect.stringContaining('FILE_CHANGED') },
+        },
+      })
+      expect(record.value.created.line).toBeUndefined()
+      expect(record.value.edited.version).not.toBe(record.value.first.version)
+      expect(record.value.created.version).not.toBe(record.value.edited.version)
+      expect(record.calls.map((entry) => [entry.tool, entry.effect, entry.concurrencySafe, entry.status, entry.outcome.kind, entry.handlerInvoked, entry.started])).toEqual([
+        ['create_workspace_file', 'write', false, 'settled', 'success', true, true],
+        ['read_file', 'read', true, 'settled', 'success', true, true],
+        ['edit_workspace_file', 'write', false, 'settled', 'success', true, true],
+        ['read_file', 'read', true, 'settled', 'success', true, true],
+        ['edit_workspace_file', 'write', false, 'settled', 'error', true, true],
+      ])
+      expect(record.calls.every((entry) => entry.ignoredSettlement === false)).toBe(true)
+      expect(record.calls[4].outcome.error).toMatchObject({ code: 'tool-error' })
+      expect(record.calls[4].outcome.error.message).toContain('FILE_CHANGED')
+      // Only the outer exchange is durable core tool evidence; nested calls stay in the ptc/run record.
+      expect(facts.filter((fact) => fact.type === 'tool/request')).toHaveLength(1)
+      expect(facts.filter((fact) => fact.type === 'tool/approval')).toHaveLength(1)
+      expect(facts.filter((fact) => fact.type === 'tool/result')).toHaveLength(1)
+      expect(await readFile(path.join(folder, 'created.txt'), 'utf8')).toBe('alpha\nBETA\n')
+    },
+  )
+  // ask-all: outer + every nested call (including the failing stale edit) is confirmed exactly once.
+  expect(approvals.map((entry) => [entry.name, entry.effect])).toEqual([
+    ['run_code', 'write'],
+    ['create_workspace_file', 'write'],
+    ['read_file', 'read'],
+    ['edit_workspace_file', 'write'],
+    ['read_file', 'read'],
+    ['edit_workspace_file', 'write'],
+  ])
+  expect(approvals[0].id).toBe('ptc-call-1')
+  expect(approvals[0].args).toEqual({ code, description: 'create then versioned edit' })
+  expect(approvals.slice(1).map((entry) => entry.id)).toEqual(['c1', 'c2', 'c3', 'c4', 'c5'].map((id) => expect.stringMatching(new RegExp(`^ptc:run-[^:]+:${id}$`))))
+  expect(approvals[1].args).toEqual({ path: 'created.txt', content: 'alpha\nbeta\n' })
+  expect(approvals[3].args).toMatchObject({ path: 'created.txt', oldText: 'beta', newText: 'BETA' })
+  expect(approvals[5].args).toMatchObject({ path: 'created.txt', oldText: 'alpha', newText: 'ALPHA' })
+  for (const entry of approvals.slice(1)) expect(entry.contextCallId).not.toBe('ptc-call-1')
+  const offered = requests[0].tools.find((tool) => tool.name === 'run_code')
+  expect(offered.description).toContain('Host-opted nested workspace writes: create_workspace_file, edit_workspace_file')
+})
+
+it('denies individual nested writes without touching the file and never caches approval across invocations', async () => {
+  const { folder, home } = await setup('write-deny')
+  await writeFile(path.join(folder, 'target.txt'), 'one\n')
+  const ws = await localWorkspace(folder, {
+    home,
+    ptc: {
+      tools: ['read_file'],
+      writeTools: ['edit_workspace_file'],
+      limits: { maxCalls: 12 },
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const code = [
+    'const r1 = await tools.read_file({ path: "target.txt" })',
+    'const caught = []',
+    'try { await tools.edit_workspace_file({ path: "target.txt", version: r1.version, oldText: "one", newText: "two" }) } catch (error) { caught.push({ which: "first", code: error.code, message: error.message }) }',
+    'const afterFirst = await tools.read_file({ path: "target.txt" })',
+    'const firstEdit = await tools.edit_workspace_file({ path: "target.txt", version: r1.version, oldText: "one", newText: "TWO" })',
+    'const r2 = await tools.read_file({ path: "target.txt" })',
+    'try { await tools.edit_workspace_file({ path: "target.txt", version: r2.version, oldText: "TWO", newText: "THREE" }) } catch (error) { caught.push({ which: "second", code: error.code, message: error.message }) }',
+    'const final = await tools.read_file({ path: "target.txt" })',
+    'return { caught, afterFirst: afterFirst.content, firstEdit, final: final.content }',
+  ].join('\n')
+  const approvals = []
+  let editPrompts = 0
+  const requestApproval = async (nestedCall, _ctx, effect) => {
+    let decision = 'allow'
+    if (nestedCall.name === 'edit_workspace_file') {
+      editPrompts += 1
+      if (editPrompts === 1 || editPrompts === 3) decision = 'deny'
+    }
+    approvals.push({ name: nestedCall.name, effect, decision })
+    return decision
+  }
+  const requests = []
+  const model = singleCallModel(requests, { code })
+  await withActive(
+    ws,
+    'write-deny-turn',
+    model,
+    { operatorTools: () => ws.workspaceChatTools(), requestApproval },
+    async (run) => {
+      await run.submit('write-deny-input', 'Try three separately confirmed edits.', model, true, undefined, undefined, 'ask-all')
+      expect((await run.session.settled('write-deny-input')).status).toBe('completed')
+      const facts = toolFacts(run)
+      const resultFact = facts.find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBeUndefined()
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record.status).toBe('completed')
+      expect(record.value.caught).toEqual([
+        { which: 'first', code: 'denied', message: 'Tool call was denied by host policy.' },
+        { which: 'second', code: 'denied', message: 'Tool call was denied by host policy.' },
+      ])
+      expect(record.value.afterFirst).toBe('one\n')
+      expect(record.value.final).toBe('TWO\n')
+      expect(record.value.firstEdit).toMatchObject({ path: 'target.txt', totalBytes: 4, line: 1 })
+      expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.outcome.kind, entry.handlerInvoked])).toEqual([
+        ['read_file', 'settled', true, 'success', true],
+        ['edit_workspace_file', 'settled', true, 'denied', true],
+        ['read_file', 'settled', true, 'success', true],
+        ['edit_workspace_file', 'settled', true, 'success', true],
+        ['read_file', 'settled', true, 'success', true],
+        ['edit_workspace_file', 'settled', true, 'denied', true],
+        ['read_file', 'settled', true, 'success', true],
+      ])
+      expect(record.calls[1].outcome).toEqual({ kind: 'denied' })
+      expect(record.calls[5].outcome).toEqual({ kind: 'denied' })
+      expect(facts.filter((fact) => fact.type === 'tool/approval')).toHaveLength(1)
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('TWO\n')
+    },
+  )
+  expect(approvals.map((entry) => [entry.name, entry.effect, entry.decision])).toEqual([
+    ['run_code', 'write', 'allow'],
+    ['read_file', 'read', 'allow'],
+    ['edit_workspace_file', 'write', 'deny'],
+    ['read_file', 'read', 'allow'],
+    ['edit_workspace_file', 'write', 'allow'],
+    ['read_file', 'read', 'allow'],
+    ['edit_workspace_file', 'write', 'deny'],
+    ['read_file', 'read', 'allow'],
+  ])
+  // Exactly one separate approval question per concrete write invocation (2 denied + 1 allowed).
+  expect(editPrompts).toBe(3)
+})
+
+it('orders reads and writes through an exclusive barrier in a mixed Promise.all without overlap', async () => {
+  const { folder, home } = await setup('write-barrier')
+  await writeFile(path.join(folder, 'target.txt'), 'base\n')
+  await writeFile(path.join(folder, 'a.txt'), 'alpha\n')
+  await writeFile(path.join(folder, 'b.txt'), 'beta\n')
+  await writeFile(path.join(folder, 'c.txt'), 'gamma\n')
+  const gates = new Map([
+    ['read:a.txt', gate()],
+    ['read:b.txt', gate()],
+    ['write:target.txt', gate()],
+    ['read:c.txt', gate()],
+  ])
+  const state = { active: 0, maxActive: 0 }
+  const order = []
+  const realRead = await workspaceReadTool(folder)
+  // A declared safe-read fixture whose real I/O is the built-in workspace read,
+  // wrapped only to hold barriers and count active handlers.
+  const fixture = fixturePackage({
+    read: async (args, ctx) => {
+      const label = `read:${args.id}`
+      state.active += 1
+      state.maxActive = Math.max(state.maxActive, state.active)
+      order.push(`start:${label}`)
+      try {
+        const held = gates.get(label)
+        if (held) {
+          held.started.resolve()
+          await held.release.promise
+        }
+        return await realRead.execute({ path: args.id }, ctx)
+      } finally {
+        state.active -= 1
+        order.push(`end:${label}`)
+      }
+    },
+  })
+  const ws = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: {
+      tools: ['fixture_read'],
+      writeTools: ['edit_workspace_file'],
+      maxConcurrentCalls: 2,
+      limits: { maxCalls: 12 },
+      execution: { timeoutMs: 8000 },
+      maxTimeoutMs: 8000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const realWrites = new Map(
+    ws
+      .workspaceChatTools()
+      .filter((tool) => tool.effect === 'write')
+      .map((tool) => [tool.definition.name, tool]),
+  )
+  const wrapWrite = (name) => {
+    const tool = realWrites.get(name)
+    return {
+      ...tool,
+      async execute(args, ctx) {
+        const label = `write:${args.path}`
+        state.active += 1
+        state.maxActive = Math.max(state.maxActive, state.active)
+        order.push(`start:${label}`)
+        try {
+          const held = gates.get(label)
+          if (held) {
+            held.started.resolve()
+            await held.release.promise
+          }
+          return await tool.execute(args, ctx)
+        } finally {
+          state.active -= 1
+          order.push(`end:${label}`)
+        }
+      },
+    }
+  }
+  const operatorTools = () => ['create_workspace_file', 'edit_workspace_file'].map(wrapWrite)
+  const code = [
+    'const target = await tools.fixture_read({ id: "target.txt" })',
+    'const a = tools.fixture_read({ id: "a.txt" })',
+    'const b = tools.fixture_read({ id: "b.txt" })',
+    'const write = tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "base", newText: "edited" })',
+    'const c = tools.fixture_read({ id: "c.txt" })',
+    'const results = await Promise.all([c, write, b, a])',
+    'return { a: results[3].content, b: results[2].content, write: results[1], c: results[0].content }',
+  ].join('\n')
+  const approvals = []
+  const requestApproval = async (nestedCall, _ctx, effect) => {
+    approvals.push({ name: nestedCall.name, effect })
+    return 'allow'
+  }
+  const requests = []
+  const model = singleCallModel(requests, { code })
+  await withActive(
+    ws,
+    'write-barrier-turn',
+    model,
+    { operatorTools, requestApproval },
+    async (run) => {
+      await run.submit('write-barrier-input', 'Interleave reads around one write.', model, true, undefined, undefined, 'ask-changes')
+      await Promise.all([gates.get('read:a.txt').started.promise, gates.get('read:b.txt').started.promise])
+      expect(state).toMatchObject({ active: 2, maxActive: 2 })
+      expect(order).not.toContain('start:write:target.txt')
+      expect(order).not.toContain('start:read:c.txt')
+      expect(approvals).toEqual([{ name: 'run_code', effect: 'write' }])
+      // Releasing only one of the two running reads must not let the barrier enter.
+      gates.get('read:a.txt').release.resolve()
+      await tick()
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(order).toContain('end:read:a.txt')
+      expect(order).not.toContain('start:write:target.txt')
+      expect(state.active).toBe(1)
+      // Draining the last read admits the write; the later read stays behind it.
+      gates.get('read:b.txt').release.resolve()
+      await gates.get('write:target.txt').started.promise
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      expect(order.indexOf('end:read:b.txt')).toBeLessThan(order.indexOf('start:write:target.txt'))
+      expect(order).not.toContain('start:read:c.txt')
+      expect(state).toMatchObject({ active: 1, maxActive: 2 })
+      expect(approvals).toEqual([
+        { name: 'run_code', effect: 'write' },
+        { name: 'edit_workspace_file', effect: 'write' },
+      ])
+      gates.get('write:target.txt').release.resolve()
+      await gates.get('read:c.txt').started.promise
+      expect(order.indexOf('end:write:target.txt')).toBeLessThan(order.indexOf('start:read:c.txt'))
+      gates.get('read:c.txt').release.resolve()
+      expect((await run.session.settled('write-barrier-input')).status).toBe('completed')
+      const resultFact = toolFacts(run).find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBeUndefined()
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record.status).toBe('completed')
+      expect(record.value).toMatchObject({ a: 'alpha\n', b: 'beta\n', c: 'gamma\n' })
+      expect(record.value.write).toMatchObject({ path: 'target.txt', totalBytes: 7 })
+      // Admission order is preserved in the durable receipts despite reverse guest awaiting.
+      expect(record.calls.map((entry) => [entry.tool, entry.effect, entry.outcome.kind, entry.handlerInvoked])).toEqual([
+        ['fixture_read', 'read', 'success', true],
+        ['fixture_read', 'read', 'success', true],
+        ['fixture_read', 'read', 'success', true],
+        ['edit_workspace_file', 'write', 'success', true],
+        ['fixture_read', 'read', 'success', true],
+      ])
+      expect(record.calls.map((entry) => entry.args.id ?? entry.args.path)).toEqual(['target.txt', 'a.txt', 'b.txt', 'target.txt', 'c.txt'])
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('edited\n')
+      expect(state.maxActive).toBe(2)
+    },
+  )
+  const startA = order.indexOf('start:read:a.txt')
+  const startB = order.indexOf('start:read:b.txt')
+  const startWrite = order.indexOf('start:write:target.txt')
+  const startC = order.indexOf('start:read:c.txt')
+  expect(startA).toBeGreaterThanOrEqual(0)
+  expect(startB).toBeGreaterThan(startA)
+  expect(startWrite).toBeGreaterThan(order.indexOf('end:read:a.txt'))
+  expect(startWrite).toBeGreaterThan(order.indexOf('end:read:b.txt'))
+  expect(startC).toBeGreaterThan(order.indexOf('end:write:target.txt'))
+})
+
+it('records queued-behind-barrier timeout truthfully without invoking the write handler or changing the file', async () => {
+  const { folder, home } = await setup('write-queued-timeout')
+  await writeFile(path.join(folder, 'target.txt'), 'base\n')
+  await writeFile(path.join(folder, 'hold.txt'), 'hold\n')
+  const held = gate()
+  const realRead = await workspaceReadTool(folder)
+  const fixture = fixturePackage({
+    read: async (args, ctx) => {
+      if (args.id === 'hold.txt') {
+        held.started.resolve()
+        await held.release.promise
+      }
+      return await realRead.execute({ path: args.id }, ctx)
+    },
+  })
+  const ws = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: {
+      tools: ['fixture_read'],
+      writeTools: ['edit_workspace_file'],
+      execution: { timeoutMs: 400 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const editExecute = vi.fn()
+  const operatorTools = () =>
+    ws.workspaceChatTools().map((tool) =>
+      tool.definition.name === 'edit_workspace_file'
+        ? {
+            ...tool,
+            async execute(args, ctx) {
+              editExecute(args)
+              return await tool.execute(args, ctx)
+            },
+          }
+        : tool,
+    )
+  const code = [
+    'const target = await tools.fixture_read({ id: "target.txt" })',
+    'const slow = tools.fixture_read({ id: "hold.txt" })',
+    'const write = tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "base", newText: "changed" })',
+    'const results = await Promise.all([slow, write])',
+    'return results',
+  ].join('\n')
+  const approvals = []
+  const requests = []
+  const model = singleCallModel(requests, { code, timeoutMs: 400, description: 'queue a write behind a slow read' })
+  await withActive(
+    ws,
+    'write-queued-timeout-turn',
+    model,
+    {
+      operatorTools,
+      requestApproval: async (nestedCall, _ctx, effect) => {
+        approvals.push({ name: nestedCall.name, effect })
+        return 'allow'
+      },
+    },
+    async (run) => {
+      await run.submit('write-queued-timeout-input', 'Time out with a queued write.', model, true, undefined, undefined, 'ask-changes')
+      await held.started.promise
+      expect((await run.session.settled('write-queued-timeout-input')).status).toBe('completed')
+      const factsBefore = toolFacts(run)
+      const resultFact = factsBefore.find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBe('PTC_RUN_TIMEOUT')
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record).toMatchObject({ status: 'cancelled', reason: 'timeout', partial: true })
+      expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.handlerInvoked, entry.started, entry.outcome.kind, entry.outcome.dispatched, entry.outcome.reason])).toEqual([
+        ['fixture_read', 'settled', true, true, true, 'success', undefined, undefined],
+        ['fixture_read', 'abandoned', true, true, true, 'abandoned', true, 'timeout'],
+        ['edit_workspace_file', 'abandoned', true, false, false, 'abandoned', true, 'timeout'],
+      ])
+      // No approval question was ever asked for the barrier-blocked write.
+      expect(approvals).toEqual([{ name: 'run_code', effect: 'write' }])
+      const settledCount = run.session.eventsAfter(0).length
+      // Releasing the slow read after abandonment is late; the queued write never launches.
+      held.release.resolve()
+      await tick()
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      expect(run.session.eventsAfter(0)).toHaveLength(settledCount)
+      const durable = readRecordedPtcRun(toolFacts(run).find((fact) => fact.type === 'tool/result').content)
+      expect(durable).toEqual(record)
+      expect(durable.calls[2]).toMatchObject({ tool: 'edit_workspace_file', status: 'abandoned', dispatched: true, handlerInvoked: false, started: false })
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('base\n')
+      expect(editExecute).not.toHaveBeenCalled()
+      // A later run is not blocked by the abandoned run's late handler.
+      const followRequests = []
+      const follow = singleCallModel(followRequests, { code: 'const r = await tools.fixture_read({ id: "target.txt" }); return r.content' })
+      await run.submit('write-queued-timeout-followup', 'Read again.', follow, true, undefined, undefined, 'ask-changes')
+      expect((await run.session.settled('write-queued-timeout-followup')).status).toBe('completed')
+      const followFact = toolFacts(run).filter((fact) => fact.type === 'tool/result').at(-1)
+      expect(readRecordedPtcRun(followFact.content)).toMatchObject({ status: 'completed', value: 'base\n' })
+    },
+  )
+})
+
+it('cancels a write awaiting per-call approval, keeps partial truth, and ignores a late allow', async () => {
+  const { folder, home } = await setup('write-cancel')
+  await writeFile(path.join(folder, 'target.txt'), 'base\n')
+  const ws = await localWorkspace(folder, {
+    home,
+    ptc: {
+      tools: ['read_file'],
+      writeTools: ['edit_workspace_file'],
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const code = [
+    'const target = await tools.read_file({ path: "target.txt" })',
+    'const result = await tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "base", newText: "changed" })',
+    'return result',
+  ].join('\n')
+  const heldApproval = gate()
+  const approvals = []
+  const requestApproval = async (nestedCall, _ctx, effect) => {
+    approvals.push({ name: nestedCall.name, effect })
+    if (nestedCall.name === 'edit_workspace_file') {
+      heldApproval.started.resolve()
+      await heldApproval.release.promise
+    }
+    return 'allow'
+  }
+  const requests = []
+  const model = singleCallModel(requests, { code })
+  await withActive(
+    ws,
+    'write-cancel-turn',
+    model,
+    { operatorTools: () => ws.workspaceChatTools(), requestApproval },
+    async (run) => {
+      await run.submit('write-cancel-input', 'Cancel while the write waits for approval.', model, true, undefined, undefined, 'ask-changes')
+      await heldApproval.started.promise
+      const cancelState = await run.session.cancel('write-cancel-input')
+      expect(['stopped', 'cancelled']).toContain(cancelState.status)
+      expect(['stopped', 'cancelled']).toContain((await run.session.settled('write-cancel-input')).status)
+      const facts = toolFacts(run)
+      const resultFact = facts.find((fact) => fact.type === 'tool/result')
+      expect(resultFact.errorCode).toBe('PTC_RUN_CANCELLED')
+      const record = readRecordedPtcRun(resultFact.content)
+      expect(record).toMatchObject({ status: 'cancelled', reason: 'cancelled', partial: true })
+      expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.handlerInvoked, entry.started, entry.outcome.kind, entry.outcome.dispatched, entry.outcome.reason])).toEqual([
+        ['read_file', 'settled', true, true, true, 'success', undefined, undefined],
+        ['edit_workspace_file', 'abandoned', true, true, true, 'abandoned', true, 'cancelled'],
+      ])
+      expect(record.calls[0].outcome.kind).toBe('success')
+      const beforeLate = run.session.eventsAfter(0).length
+      // A late 'allow' after cancellation must never write the file or alter the durable record.
+      heldApproval.release.resolve()
+      await tick()
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      expect(run.session.eventsAfter(0)).toHaveLength(beforeLate)
+      expect(readRecordedPtcRun(toolFacts(run).find((fact) => fact.type === 'tool/result').content)).toEqual(record)
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('base\n')
+      const followRequests = []
+      const follow = followupModel(followRequests)
+      await run.submit('write-cancel-followup', 'Continue after the cancelled write.', follow, true)
+      expect((await run.session.settled('write-cancel-followup')).status).toBe('completed')
+      expect(followRequests).toHaveLength(1)
+    },
+  )
+  expect(approvals).toEqual([
+    { name: 'run_code', effect: 'write' },
+    { name: 'edit_workspace_file', effect: 'write' },
+  ])
+})
+
+it('replays recorded write runs from a reopened workspace without executing the guest or any write handler', async () => {
+  const { folder, home } = await setup('write-replay')
+  const first = await localWorkspace(folder, {
+    home,
+    ptc: {
+      tools: ['read_file'],
+      writeTools: ['create_workspace_file', 'edit_workspace_file'],
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  const code = [
+    'const created = await tools.create_workspace_file({ path: "replayed.txt", content: "before\\n" })',
+    'const edited = await tools.edit_workspace_file({ path: "replayed.txt", version: created.version, oldText: "before", newText: "after" })',
+    'return { created, edited }',
+  ].join('\n')
+  let recorded
+  let originalContent
+  let firstApprovals = 0
+  try {
+    const requests = []
+    const model = singleCallModel(requests, { code, description: 'replay real writes' })
+    const requestApproval = async () => {
+      firstApprovals += 1
+      return 'allow'
+    }
+    await withActive(
+      first,
+      'write-replay-turn',
+      model,
+      { operatorTools: () => first.workspaceChatTools(), requestApproval },
+      async (run) => {
+        await run.submit('write-replay-input', 'Write once.', model, true, undefined, undefined, 'ask-all')
+        expect((await run.session.settled('write-replay-input')).status).toBe('completed')
+        const resultFact = toolFacts(run).find((fact) => fact.type === 'tool/result')
+        originalContent = resultFact.content
+        recorded = readRecordedPtcRun(originalContent)
+        expect(recorded).toMatchObject({ status: 'completed', value: { created: { path: 'replayed.txt' }, edited: { path: 'replayed.txt', line: 1 } } })
+        expect(recorded.calls.map((entry) => [entry.tool, entry.outcome.kind, entry.handlerInvoked])).toEqual([
+          ['create_workspace_file', 'success', true],
+          ['edit_workspace_file', 'success', true],
+        ])
+      },
+    )
+  } finally {
+    await first.close()
+  }
+  expect(firstApprovals).toBe(3)
+  expect(await readFile(path.join(folder, 'replayed.txt'), 'utf8')).toBe('after\n')
+  const invoked = vi.fn()
+  const second = await localWorkspace(folder, {
+    home,
+    ptc: { tools: ['read_file'], execution: { timeoutMs: 5000 }, maxTimeoutMs: 5000 },
+  })
+  try {
+    const operatorTools = () =>
+      second.workspaceChatTools().map((tool) => ({
+        ...tool,
+        async execute(args, ctx) {
+          invoked(tool.definition.name)
+          return await tool.execute(args, ctx)
+        },
+      }))
+    const requestApproval = vi.fn(async () => 'allow')
+    const requests = []
+    const model = followupModel(requests)
+    await withActive(second, 'write-replay-turn', model, { operatorTools, requestApproval }, async (run) => {
+      await run.submit('write-replay-followup', 'What did the earlier program write?', model, true)
+      expect((await run.session.settled('write-replay-followup')).status).toBe('completed')
+      const facts = toolFacts(run)
+      const resultFact = facts.find((fact) => fact.type === 'tool/result')
+      expect(resultFact.content).toBe(originalContent)
+      const requestFact = facts.find((fact) => fact.type === 'tool/request')
+      expect(JSON.parse(requestFact.calls[0].argumentsJson)).toEqual({ code, description: 'replay real writes' })
+    }, true)
+    const replayedMessages = toolMessages(requests[0])
+    expect(replayedMessages).toHaveLength(1)
+    expect(replayedMessages[0]).toMatchObject({ callId: 'ptc-call-1', role: 'tool' })
+    expect(replayedMessages[0].content).toBe(originalContent)
+    expect(readRecordedPtcRun(replayedMessages[0].content)).toEqual(recorded)
+    expect(requestApproval).not.toHaveBeenCalled()
+  } finally {
+    await second.close()
+  }
+  expect(invoked).not.toHaveBeenCalled()
+  expect(await readFile(path.join(folder, 'replayed.txt'), 'utf8')).toBe('after\n')
+})
+
+it('keeps live tool allowlists authoritative: a filtered or non-live nested write never executes', async () => {
+  const { folder, home } = await setup('write-filter')
+  await writeFile(path.join(folder, 'target.txt'), 'base\n')
+  const ws = await localWorkspace(folder, {
+    home,
+    ptc: {
+      tools: ['read_file'],
+      writeTools: ['edit_workspace_file'],
+      execution: { timeoutMs: 5000 },
+      maxTimeoutMs: 5000,
+    },
+  })
+  onTestFinished(() => ws.close())
+  const editCalls = vi.fn()
+  const operatorTools = () =>
+    ws.workspaceChatTools().map((tool) => ({
+      ...tool,
+      async execute(args, ctx) {
+        if (tool.definition.name === 'edit_workspace_file') editCalls(args)
+        return await tool.execute(args, ctx)
+      },
+    }))
+  // toolFilter is the host's role/allowlist boundary; it removes edit_workspace_file
+  // even though the PTC descriptor was explicitly opted in.
+  const toolFilter = (tool) => tool.definition.name !== 'edit_workspace_file'
+  const code = [
+    'const target = await tools.read_file({ path: "target.txt" })',
+    'let failure',
+    'try { await tools.edit_workspace_file({ path: "target.txt", version: target.version, oldText: "base", newText: "changed" }) } catch (error) { failure = { code: error.code, message: error.message } }',
+    'return { failure }',
+  ].join('\n')
+  const requests = []
+  const model = singleCallModel(requests, { code })
+  await withActive(
+    ws,
+    'write-filter-turn',
+    model,
+    {
+      operatorTools,
+      toolFilter,
+      requestApproval: async () => 'allow',
+    },
+    async (run) => {
+      await run.submit('write-filter-input', 'Try a filtered write.', model, true, undefined, undefined, 'ask-changes')
+      expect((await run.session.settled('write-filter-input')).status).toBe('completed')
+      const record = readRecordedPtcRun(toolFacts(run).find((fact) => fact.type === 'tool/result').content)
+      expect(record.status).toBe('completed')
+      expect(record.value.failure).toMatchObject({ code: 'tool-error', message: expect.stringContaining('TOOL_UNAVAILABLE') })
+      expect(record.calls.map((entry) => [entry.tool, entry.outcome.kind])).toEqual([
+        ['read_file', 'success'],
+        ['edit_workspace_file', 'error'],
+      ])
+      expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('base\n')
+    },
+  )
+  expect(editCalls).not.toHaveBeenCalled()
 })

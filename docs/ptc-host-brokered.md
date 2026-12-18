@@ -15,6 +15,9 @@ const workspace = await localWorkspace(projectDir, {
     // Explicit allowlist. Domain tools must be declared by a workspace tool
     // package with effect: 'read' and concurrencySafe: true.
     tools: ['get_tool_details', 'fixture_read'],
+    // Optional F2 host opt-in; omitted/empty keeps the guest read-only.
+    // Only the real built-in workspace write tools may be named here.
+    // writeTools: ['create_workspace_file', 'edit_workspace_file'],
     maxTimeoutMs: 1500,
     maxConcurrentCalls: 2,
     limits: { maxCalls: 6, maxOutputBytes: 8192 },
@@ -26,9 +29,9 @@ const workspace = await localWorkspace(projectDir, {
 - Without `ptc` (or with `ptc: false`) `run_code` is not composed into the
   catalog or model frames, `SessionOptions.nestedToolCalls` is not set, and the
   QuickJS runtime module is never imported.
-- `ptc` must be an object with a non-empty unique allowlist. Invalid shape,
-  unknown options/limits, unavailable runtime module, unknown tools, write or
-  execute tools, unclassified tools, `deferred` tools, tools with
+- `ptc` must be an object with a non-empty unique read allowlist (`tools`).
+  Invalid shape, unknown options/limits, unavailable runtime module, unknown
+  tools, write or execute tools named in `tools`, unclassified tools, `deferred` tools, tools with
   `confirmEachCall`, `requiredApprovalPolicy`, or a dynamic
   `concurrencySafe` classifier are rejected at `localWorkspace` open or at
   session composition (`INVALID_PTC_CONFIG`, `INVALID_PTC_TOOL`,
@@ -86,7 +89,7 @@ The Desktop host wires this as a human-only Tools-menu switch:
   (read-only) with zh-Hant, zh-Hans and English strings; it disables for
   unsupported, busy, loading and failed-read states.
 
-Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
+  Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
 server request frames, and real QuickJS on a fixture workspace: default-off
 request omits `run_code`; human enable makes the next request offer `run_code`;
 the model calls `run_code` with `Promise.all` of `read_file`, `search_text`,
@@ -94,24 +97,136 @@ the model calls `run_code` with `Promise.all` of `read_file`, `search_text`,
 structured binary/image read error. It verifies actual outputs and six nested
 receipts, that the guest SDK exposes only those four read tools (no
 create/edit tool), that disable omits `run_code` on the next request, and that
-the durable opt-in persists across a normal host reopen.
+  the durable opt-in persists across a normal host reopen.
+
+## F2 explicit host opt-in: controlled nested writes
+
+The default remains the read-only slice above. The **only** way guest code can
+reach a write is an explicit host-supplied `ptc.writeTools` allowlist; the
+production Desktop option (`DESKTOP_PTC_OPTION` in
+`apps/desktop/src/host.mjs`) intentionally does **not** include it. Desktop
+stays read-only with no write approval UI.
+
+```js
+const workspace = await localWorkspace(projectDir, {
+  home,
+  ptc: {
+    tools: ['read_file', 'find_files', 'search_text', 'get_tool_details'],
+    // Optional and distinct from `tools`. Only these real built-ins qualify:
+    writeTools: ['create_workspace_file', 'edit_workspace_file'],
+  },
+})
+
+// The real workspace edit tools must also be live-mounted by the host for the
+// input, using the ordinary workspace edit registration:
+location.execute(log, model, {
+  operatorTools: () => workspace.workspaceChatTools(),
+  requestApproval, // normal host per-call approval responder
+})
+```
+
+- `writeTools` is an optional array of unique canonical lowercase names,
+  disjoint from `tools`. Omitted or `[]` keeps the exact read-only behavior
+  (descriptors, SDK surface, outer effect, validation and rejections); naming a
+  write in `tools` is still `INVALID_PTC_TOOL`. Unknown config keys, duplicates,
+  non-array values, forbidden names and overlap are `INVALID_PTC_CONFIG`.
+- Only `create_workspace_file` and `edit_workspace_file` are eligible. Early
+  `validatePtcToolDeclarations` rejects any other name and any tool package that
+  declares/shadows one of those reserved names (`INVALID_PTC_TOOL`).
+  `createPtcRunCodeTool` additionally builds write descriptors only from the
+  trusted, real `workspaceEditTools(workspace, info)` instances passed by
+  `localWorkspace` as `trustedWriteTools`; the candidate must have
+  `effect: 'write'`, `confirmEachCall: true`, `requiresLiveAdmission: true`, a
+  closed object schema and no `requiredApprovalPolicy`/`deferred`/overlap.
+  Arbitrary package writes, execute/terminal/MCP/CUA/dynamic tools are never
+  accepted.
+- The generated guest SDK (`tools.*`) contains the opted reads plus only the
+  opted built-ins. Opted-out writes remain `undefined` in the guest. The outer
+  `run_code` descriptor reports `effect: 'write'` only when `writeTools` is
+  non-empty and `concurrencySafe: false` always; the read-only configuration
+  keeps `effect: 'read'` and the original description.
+- The guest gets a capability only; it does not get authority. Each nested
+  call, including every write, is re-entered through core
+  `ToolContext.invokeNestedTool` against the live session tool registry. The
+  concrete arguments are first validated by the protocol broker against the
+  trusted descriptor's closed schema, then core re-checks the live-registered
+  tool, `requiresLiveAdmission`, `operatorTools`, `toolFilter`/role allowlists,
+  current approval policy and revision, `confirmEachCall`, and the host
+  `requestApproval` responder for that exact invocation.
+- The outer `run_code` approval is never a blanket grant for nested work.
+  Approval is requested per concrete nested call with its exact name and args;
+  nothing is cached between calls or across runs, and a policy/revision change
+  is observed through core's normal per-call re-evaluation. A denial returns a
+  catchable `denied` guest error and a `{ kind: 'denied' }` durable receipt
+  without invoking the target handler. A missing live tool (for example one
+  filtered out for a child teammate) remains unavailable and never executes.
+  Where the session's normal core policy/host responder allows a top-level
+  write without an extra prompt (for example a host responder configured for
+  full-access operation), the nested call follows that same normal core policy
+  decision; PTC adds no separate bypass or UI, and this slice adds no approval
+  panel. Tests use an explicit `requestApproval` callback returning
+  `allow`/`deny`.
+- Write tools must also be live-mounted through the ordinary host
+  `operatorTools` path (for example `workspace.workspaceChatTools()`). If they
+  are not mounted for the current input, core returns unavailable, the target
+  handler never runs and the guest receives a catchable `tool-error`.
+
+### Scheduler barrier and truthful receipts
+
+The per-run host scheduler (`createBoundedPtcScheduler`) is a FIFO
+reader/writer barrier. Only descriptors explicitly attested
+`effect: 'read' && concurrencySafe: true` are shared, up to
+`maxConcurrentCalls`. Every other call (writes, reads without the attestation,
+execute, unclassified or unknown metadata) is exclusive: it cannot start until
+all earlier running reads have fully settled, it runs alone in admission order,
+and no later read may enter while it is active or queued ahead of it. Reads and
+writes mixed in one `Promise.all` therefore drain and commit in model-visible
+request order even when the guest awaits them in reverse; the broker records
+receipts in admission order. Aborted queued entries are removed and never
+launch. Each runtime run gets a fresh scheduler, so a late abandoned handler
+from a timed-out run cannot block a later run.
+
+The broker's `dispatched` field means a call was admitted to host execution
+(including waiting behind the barrier). To keep abandoned queued calls
+unambiguous, the outer durable `ptc/run` record adds `handlerInvoked` and
+`started` (both booleans) to every call receipt: `true` only when the adapter
+handler for that call was actually entered. A write queued behind a read and
+aborted by timeout/cancel has `dispatched: true` (admitted), `status:
+'abandoned'`, `outcome.kind: 'abandoned'`, `handlerInvoked: false`,
+`started: false`, no approval question and **no file effect**. An in-flight
+write awaiting approval or executing that is abandoned has `handlerInvoked:
+true`; its side effects are not rolled back and `partial: true` records that
+uncertainty. Late guest/handler/approval settlement after abandonment changes
+neither the file nor the durable record.
+
+Write failures returned by the real workspace tool (for example stale
+`version` → `FILE_CHANGED`, missing match → `EDIT_NOT_FOUND`) remain structured
+per-call receipts: `{ kind: 'error', error: { code: 'tool-error', message:
+'FILE_CHANGED: …' } }`, catchable in the guest, with the file unchanged.
+Durable evidence stays in the outer `tool/request` and `tool/result`
+(`ptc/run`) facts; there are no top-level ghost calls/approvals/results for
+nested calls and no rollback journal. Reopening a workspace replays the stored
+`ptc/run` record without starting QuickJS or re-executing any read/write
+handler.
 
 ## Runtime and per-call policy
 
 `run_code` accepts only `{ code, description?, timeoutMs? }` (unknown fields
 are rejected before any worker starts). Guest code is the body of an async
 function in QuickJS-ng WASM with only `tools` and ECMAScript intrinsics. No
-Node/host APIs, filesystem, network, timers, modules, MCP, CUA, secrets or
-writes are exposed.
+Node/host APIs, filesystem, network, timers, modules, MCP, CUA or secrets are
+exposed. Without the F2 `writeTools` opt-in there are no write descriptors at
+all; with it, only the opted real built-in workspace file write tools are
+reachable through the broker.
 
 Each guest `tools.<name>(args)` call is validated by the strict protocol broker
 (descriptor schema, closed objects, forbidden keys, frame/output/call limits)
 and dispatched through a bounded host scheduler (default 2 concurrent calls,
 configurable 1–8). Only descriptors attested `effect: 'read'` and
-`concurrencySafe: true` are admitted, so only those safe reads may overlap.
-There are no write or exclusive nested tools in this slice; the outer
-`run_code` body is itself marked non-concurrency-safe so it never overlaps a
-sibling tool body.
+`concurrencySafe: true` share slots, so only those safe reads may overlap.
+Explicitly opted writes (F2) and any non-attested kind are exclusive barriers
+as described above; the outer `run_code` body is itself marked
+non-concurrency-safe so it never overlaps a sibling tool body.
 
 The adapter handler calls `ToolContext.invokeNestedTool`, a new core capability
 present only when the host sets `SessionOptions.nestedToolCalls: true`. Core
@@ -124,8 +239,12 @@ each nested call:
 - the host `requestApproval(call, context, effect, info, approvalSignal)`
   responder with the exact nested tool name, concrete JSON args, derived
   `request`/`callId` identity (`ptc:<runId>:<callId>` in the approval context)
-  and `read` effect;
+  and its real effect (`read`, or `write` for an opted workspace write);
 - execution only after allowance, with the nested call's combined abort signal.
+- for opted writes the same branch additionally enforces `confirmEachCall` and
+  `requiresLiveAdmission` on the live built-in, and returns the real workspace
+  tool's versioned JSON receipt (`path`, `version`, `totalBytes`, and `line` for
+  edits) as validated structured output.
 
 A denial is returned to the broker as an explicit policy denial: the target
 handler is never invoked, the guest receives a catchable `PtcToolCallError`
@@ -168,6 +287,8 @@ Core records the outer exchange normally:
       "concurrencySafe": true,
       "status": "settled | abandoned | pending | submitted",
       "dispatched": true,
+      "handlerInvoked": true,
+      "started": true,
       "outcome": { "kind": "success | error | denied | cancelled | abandoned", "...": "..." },
       "ignoredSettlement": false
     }
@@ -209,3 +330,19 @@ truth; turn cancellation; syntax/runtime/stack/memory failures; closed guest
 surface (unknown tools, invalid args, prototype attempts, no writes); replay
 from a reopened workspace with zero handler calls; scheduler bound and aborted
 queued work; and fail-closed configuration validation.
+
+F2 write tests use the real QuickJS runtime, real `localWorkspace`, real
+`workspaceChatTools` write handlers and a real workspace fixture file. They
+cover: read-only default and invalid/non-built-in/shadowed `writeTools`
+rejection; create plus versioned edit with a separate `requestApproval`
+question per call and real receipt versions; denying the first and a later
+edit without changing the file (catchable `denied`) while an intervening
+approved edit succeeds and no approval is reused; a mixed `Promise.all` of
+gated reads, one write and a later read proving bounded read overlap (max
+active 2), exclusive write barrier, ordered receipts and that the later read
+observes the committed edit; timeout with a write queued behind a read showing
+`handlerInvoked:false`/`started:false`, no approval, no target-handler
+invocation and no file effect; cancel while a write awaits approval with a late
+`allow` ignored and `partial:true`; write failure as structured receipts; a
+filtered live allowlist keeping the write unavailable; and reopen replay with
+zero handler executions.

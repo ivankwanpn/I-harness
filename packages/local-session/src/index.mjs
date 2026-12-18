@@ -321,7 +321,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,nativeToolSearch?:{mode:'hosted'},ptc?:{tools:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,nativeToolSearch?:{mode:'hosted'},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -1419,11 +1419,21 @@ export async function localWorkspace(directory, options = {}) {
             }
           }
           if (allowed) {
+            // Only the real built-in workspace write tools can be opted in to
+            // PTC. Their descriptors come from the actual workspace tool
+            // implementation; execution still resolves the live session tool
+            // registry (operatorTools/toolFilter/live admission) in core.
+            const trustedWriteTools = ptcConfig.writeTools.length
+              ? workspaceEditTools(workspace, info).filter((tool) =>
+                  ptcConfig.writeTools.includes(tool.definition.name),
+                )
+              : []
             ptcMount = createPtcRunCodeTool({
               config: ptcConfig,
               createRuntime: ptcRuntimeFactory,
               tools: baseTools,
               hasDeferred: baseTools.some((tool) => tool.deferred === true),
+              trustedWriteTools,
             })
             tools = [...baseTools, ptcMount.tool]
           }

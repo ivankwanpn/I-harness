@@ -6,8 +6,12 @@
  * the host explicitly passes `localWorkspace(dir, { ptc: { tools: [...] } })`.
  * Guest code executes in the real `@ih-neo/ptc-quickjs` hardened QuickJS-ng WASM
  * worker runtime. Only explicitly attested read-only, concurrency-safe session
- * tools are adapted; every nested call still goes through core policy via
- * `ToolContext.invokeNestedTool` (per-call approval mode/confirmation/responder).
+ * tools are adapted by default. A host may additionally opt in to the real
+ * built-in workspace write tools via `ptc.writeTools`; those run exclusively
+ * behind a scheduler barrier and every nested call (read or write) still goes
+ * through core policy via `ToolContext.invokeNestedTool` (per-call approval
+ * mode/confirmation/responder). The outer `run_code` approval is never a
+ * blanket grant for nested work.
  */
 import { createHash } from 'node:crypto'
 import { localFailure } from './resource.mjs'
@@ -39,7 +43,7 @@ export const DEFAULT_PTC_HOST_CONFIG = Object.freeze({
   }),
 })
 
-const CONFIG_KEYS = ['tools', 'limits', 'execution', 'maxTimeoutMs', 'maxConcurrentCalls']
+const CONFIG_KEYS = ['tools', 'writeTools', 'limits', 'execution', 'maxTimeoutMs', 'maxConcurrentCalls']
 const LIMIT_KEYS = ['maxCalls', 'maxFrameBytes', 'maxOutputBytes', 'maxStructuredDepth', 'maxStructuredKeys', 'maxStructuredStringLength']
 const EXECUTION_KEYS = [
   'timeoutMs',
@@ -54,6 +58,8 @@ const EXECUTION_KEYS = [
 const PTC_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const FORBIDDEN_NAMES = new Set(['constructor', 'prototype', '__proto__'])
 const MAX_DESCRIPTION_LENGTH = 4096
+/** The only nested write tools a host may opt in to: real audited workspace built-ins. */
+export const PTC_BUILTIN_WRITE_TOOL_NAMES = Object.freeze(['create_workspace_file', 'edit_workspace_file'])
 
 const GET_TOOL_DETAILS_DESCRIPTOR = Object.freeze({
   name: 'get_tool_details',
@@ -102,6 +108,24 @@ export function normalizePtcConfig(input) {
     seen.add(name)
     tools.push(name)
   }
+  const writeTools = []
+  if (input.writeTools !== undefined) {
+    if (!Array.isArray(input.writeTools))
+      throw configFailure('ptc.writeTools must be an explicit allowlist of built-in workspace write tool names.')
+    const writeSeen = new Set()
+    for (const name of input.writeTools) {
+      if (
+        typeof name !== 'string' ||
+        !PTC_NAME.test(name) ||
+        FORBIDDEN_NAMES.has(name) ||
+        writeSeen.has(name)
+      )
+        throw configFailure('ptc.writeTools must contain unique canonical lowercase tool names.')
+      if (seen.has(name)) throw configFailure('ptc.writeTools must be distinct from ptc.tools.')
+      writeSeen.add(name)
+      writeTools.push(name)
+    }
+  }
   const limits = { ...DEFAULT_PTC_HOST_CONFIG.limits }
   if (input.limits !== undefined) {
     if (!isRecord(input.limits)) throw configFailure('ptc.limits must be an object.')
@@ -131,6 +155,7 @@ export function normalizePtcConfig(input) {
     throw configFailure('ptc.execution.timeoutMs must not exceed ptc.maxTimeoutMs.')
   return Object.freeze({
     tools: Object.freeze(tools),
+    writeTools: Object.freeze(writeTools),
     limits: Object.freeze(limits),
     execution: Object.freeze(execution),
     maxTimeoutMs,
@@ -243,9 +268,44 @@ function descriptorForTool(tool) {
 }
 
 /**
+ * Only trusted, real built-in workspace write tools are eligible. They always
+ * require per-call confirmation and are never concurrency-safe; the adapter
+ * also emits a closed argument schema and live-admission metadata.
+ */
+function descriptorForWriteTool(tool) {
+  const name = tool?.definition?.name
+  if (
+    !PTC_BUILTIN_WRITE_TOOL_NAMES.includes(name) ||
+    tool.effect !== 'write' ||
+    tool.confirmEachCall !== true ||
+    tool.requiresLiveAdmission !== true ||
+    tool.requiredApprovalPolicy !== undefined ||
+    tool.deferred === true ||
+    tool.concurrencySafe === true ||
+    !PTC_NAME.test(name) ||
+    tool.definition?.inputSchema?.type !== 'object' ||
+    tool.definition.inputSchema.additionalProperties !== false
+  ) {
+    throw localFailure(
+      'INVALID_PTC_TOOL',
+      `Tool ${String(name)} is not an eligible PTC built-in write tool (requires a real workspace write tool with effect "write", confirmEachCall, live admission and a closed object schema).`,
+    )
+  }
+  return Object.freeze({
+    name,
+    description: tool.definition.description,
+    effect: 'write',
+    concurrencySafe: false,
+    inputSchema: convertSchema(tool.definition.inputSchema, `$.${name}`),
+  })
+}
+
+/**
  * Early fail-closed validation against host-supplied tool package declarations.
  * Domain tools are intentionally limited to explicit read + concurrencySafe===true
- * declarations from `toolPackages`; `get_tool_details` is the one host built-in.
+ * declarations from `toolPackages`; `get_tool_details` is the one host built-in
+ * read tool. `writeTools` may only name the reserved real workspace write
+ * built-ins and may never be supplied or shadowed by a tool package.
  */
 export function validatePtcToolDeclarations(config, toolPackages, trustedBuiltins = []) {
   const declared = new Map()
@@ -266,44 +326,90 @@ export function validatePtcToolDeclarations(config, toolPackages, trustedBuiltin
       throw localFailure('INVALID_PTC_TOOL', `Tool ${name} is not declared by a workspace tool package.`)
     descriptorForTool(tool)
   }
+  for (const name of config.writeTools ?? []) {
+    if (!PTC_BUILTIN_WRITE_TOOL_NAMES.includes(name))
+      throw localFailure(
+        'INVALID_PTC_TOOL',
+        `Tool ${name} is not an eligible PTC built-in write tool (only create_workspace_file and edit_workspace_file may be opted in).`,
+      )
+    if (declared.has(name))
+      throw localFailure(
+        'INVALID_PTC_TOOL',
+        `Tool ${name} is reserved for the real built-in workspace write tool and cannot be provided by a tool package.`,
+      )
+  }
 }
 
-/** Bounded host concurrency for admitted safe nested calls. Aborted queued calls never run. */
+/**
+ * Host scheduler for admitted nested calls. Explicitly attested safe reads
+ * (`effect: 'read'` AND `concurrencySafe: true`) are shared up to `max`.
+ * Everything else (writes, reads without the attestation, execute, unclassified
+ * or unknown metadata) is an exclusive barrier: it starts only after every
+ * earlier running read has drained, no later read may enter while it is active,
+ * and exclusive calls run one at a time in admission order. The queue is FIFO,
+ * so a later read never jumps ahead of an already queued barrier and a write
+ * can never enter behind a read that was admitted earlier. Aborted queued calls
+ * are removed and never run.
+ */
 export function createBoundedPtcScheduler(max) {
-  let active = 0
+  let activeReads = 0
+  let activeExclusive = false
   const queue = []
   const cancelled = (signal) =>
     signal.reason instanceof Error ? signal.reason : new Error('Tool call was cancelled.')
+  const isSharedRead = (request) =>
+    request?.descriptor?.effect === 'read' && request?.descriptor?.concurrencySafe === true
+  const canStart = (entry) =>
+    entry.shared
+      ? !activeExclusive && activeReads < max
+      : !activeExclusive && activeReads === 0
   const pump = () => {
-    while (active < max && queue.length) {
-      const entry = queue.shift()
+    while (queue.length) {
+      const entry = queue[0]
+      if (!canStart(entry)) return
+      queue.shift()
       entry.signal.removeEventListener('abort', entry.onAbort)
       if (entry.signal.aborted) {
         entry.reject(cancelled(entry.signal))
         continue
       }
-      active++
+      if (entry.shared) activeReads++
+      else activeExclusive = true
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        if (entry.shared) activeReads--
+        else activeExclusive = false
+        pump()
+      }
       Promise.resolve()
         .then(entry.task)
-        .then(entry.resolve, entry.reject)
-        .finally(() => {
-          active--
-          pump()
-        })
+        .then(
+          (value) => {
+            release()
+            entry.resolve(value)
+          },
+          (error) => {
+            release()
+            entry.reject(error)
+          },
+        )
     }
   }
   return {
-    schedule(_request, signal, task) {
+    schedule(request, signal, task) {
       return new Promise((resolve, reject) => {
         if (signal.aborted) {
           reject(cancelled(signal))
           return
         }
-        const entry = { task, signal, resolve, reject, onAbort: null }
+        const entry = { task, signal, resolve, reject, onAbort: null, shared: isSharedRead(request) }
         entry.onAbort = () => {
           const index = queue.indexOf(entry)
           if (index >= 0) queue.splice(index, 1)
           reject(cancelled(signal))
+          pump()
         }
         signal.addEventListener('abort', entry.onAbort, { once: true })
         queue.push(entry)
@@ -340,53 +446,85 @@ function baseRecord(code, fields) {
 
 /**
  * Build the model-facing `run_code` session tool for one opted-in workspace.
- * Only allowlisted, newly attested read-only concurrency-safe tools are passed
- * to the real QuickJS runtime; writes, execute, unclassified, deferred and
- * dynamically-classified tools are rejected at composition time.
+ * Only allowlisted, newly attested read-only concurrency-safe tools and
+ * explicitly opted-in real built-in workspace write tools are passed to the
+ * real QuickJS runtime; execute, unclassified, deferred, dynamically-classified
+ * and any tool-package write tools are rejected at composition time.
  *
  * @param {{
  *   config: ReturnType<typeof normalizePtcConfig>,
  *   createRuntime: Function,
  *   tools: readonly any[],
  *   hasDeferred: boolean,
+ *   trustedWriteTools?: readonly any[],
  * }} options
  */
-export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred }) {
+export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred, trustedWriteTools = [] }) {
   const mounted = new Map()
   for (const tool of tools) {
     const name = tool?.definition?.name
     if (typeof name === 'string' && !mounted.has(name)) mounted.set(name, tool)
   }
+  const builtinWrites = new Map()
+  for (const tool of trustedWriteTools ?? []) {
+    const name = tool?.definition?.name
+    if (typeof name === 'string' && !builtinWrites.has(name)) builtinWrites.set(name, tool)
+  }
   const descriptors = []
   const names = []
+  const readNames = []
+  const writeNames = []
   for (const name of config.tools) {
     if (name === 'get_tool_details') {
       if (!hasDeferred)
         throw localFailure('INVALID_PTC_TOOL', 'get_tool_details is unavailable without an authorized deferred-tool catalog.')
       descriptors.push(GET_TOOL_DETAILS_DESCRIPTOR)
       names.push(name)
+      readNames.push(name)
       continue
     }
     const tool = mounted.get(name)
     if (!tool) throw localFailure('INVALID_PTC_TOOL', `Tool ${name} is not mounted in this workspace.`)
     descriptors.push(descriptorForTool(tool))
     names.push(name)
+    readNames.push(name)
   }
-  const descriptorNames = new Set(descriptors.map((descriptor) => descriptor.name))
-  const scheduler = createBoundedPtcScheduler(config.maxConcurrentCalls)
-  const allowlistText = names.join(', ')
+  for (const name of config.writeTools ?? []) {
+    if (mounted.has(name))
+      throw localFailure(
+        'INVALID_PTC_TOOL',
+        `Tool ${name} is reserved for the real built-in workspace write tool and cannot be shadowed by a mounted tool package.`,
+      )
+    const candidate = builtinWrites.get(name)
+    if (!candidate)
+      throw localFailure(
+        'INVALID_PTC_TOOL',
+        `Write tool ${name} is not an available real built-in workspace write tool in this workspace.`,
+      )
+    descriptors.push(descriptorForWriteTool(candidate))
+    names.push(name)
+    writeNames.push(name)
+  }
+  const descriptorByName = new Map(descriptors.map((descriptor) => [descriptor.name, descriptor]))
+  const readAllowlistText = readNames.join(', ')
+  const writeAllowlistText = writeNames.join(', ')
+  const description =
+    'Run a short read-only JavaScript program in a confined QuickJS guest. The code is the body of an async function; `tools` is in scope and every call returns a Promise. Use `return` for a JSON result. Available tools: ' +
+    readAllowlistText +
+    '. Each tool call is authorized separately by host policy; a denial rejects that call with a catchable error. No filesystem, network, timers or host APIs exist in the guest.' +
+    (writeNames.length > 0
+      ? ` Host-opted nested workspace writes: ${writeAllowlistText}. The program is otherwise confined, but these write tools change workspace files when each individual nested call is approved by normal host policy; approval of the outer run_code never authorizes a nested write, and a denied or cancelled write rejects that call with a catchable error.`
+      : '')
 
   const tool = {
-    effect: 'read',
+    // Without an explicit host write opt-in this remains the read-only slice.
+    effect: writeNames.length > 0 ? 'write' : 'read',
     // The guest may run arbitrary bounded computation and broker several calls;
     // never overlap its outer body with sibling tool bodies in this slice.
     concurrencySafe: false,
     definition: {
       name: 'run_code',
-      description:
-        'Run a short read-only JavaScript program in a confined QuickJS guest. The code is the body of an async function; `tools` is in scope and every call returns a Promise. Use `return` for a JSON result. Available tools: ' +
-        allowlistText +
-        '. Each tool call is authorized separately by host policy; a denial rejects that call with a catchable error. No filesystem, network, timers or host APIs exist in the guest.',
+      description,
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -432,10 +570,27 @@ export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred
         return requestError('Nested tool authorization is unavailable for this session.')
       const effectiveTimeout = timeoutMs ?? config.execution.timeoutMs
       const handlers = {}
+      // Exact handler-launch evidence. The protocol broker's `dispatched` means
+      // the call was admitted to host execution (including waiting behind the
+      // scheduler barrier); a queued call aborted before its slot is granted
+      // never enters this handler. The outer durable record adds these truthful
+      // per-call fields without changing the broker/protocol record shape.
+      const invokedCalls = new Set()
       for (const descriptor of descriptors) {
         handlers[descriptor.name] = async (request, signal) => {
-          if (!descriptorNames.has(request.tool) || descriptor.effect !== 'read' || descriptor.concurrencySafe !== true)
+          if (typeof request?.callId === 'string') invokedCalls.add(request.callId)
+          const expected = descriptorByName.get(request?.tool)
+          if (
+            expected !== descriptor ||
+            request?.descriptor?.name !== expected.name ||
+            request.descriptor.effect !== expected.effect ||
+            request.descriptor.concurrencySafe !== expected.concurrencySafe
+          )
             throw new Error('Tool call was denied by host policy.')
+          // Concrete arguments were already validated by the protocol broker
+          // against this trusted descriptor's closed schema. Core re-checks the
+          // live tool, its per-call policy and (for writes) confirmEachCall;
+          // the outer run_code approval is never reused as nested approval.
           const output = await invokeNestedTool(
             {
               id: `ptc:${request.runId}:${request.callId}`,
@@ -467,17 +622,24 @@ export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred
       }
       let runtime
       try {
+        // A fresh scheduler per run: a late abandoned handler from an earlier
+        // run can never hold a barrier slot for a later run.
+        const scheduler = createBoundedPtcScheduler(config.maxConcurrentCalls)
         runtime = createRuntime({
           tools: descriptors,
           handlers,
           // Broker admission is fail-closed here; the authoritative per-call
           // policy decision happens inside core's invokeNestedTool for each call.
           authorize: (request) =>
-            descriptorNames.has(request.tool) &&
-            request.descriptor?.effect === 'read' &&
-            request.descriptor?.concurrencySafe === true
-              ? 'allow'
-              : 'deny',
+            (() => {
+              const expected = descriptorByName.get(request?.tool)
+              return expected &&
+                request.descriptor?.name === expected.name &&
+                request.descriptor.effect === expected.effect &&
+                request.descriptor.concurrencySafe === expected.concurrencySafe
+                ? 'allow'
+                : 'deny'
+            })(),
           limits: config.limits,
           execution: { ...config.execution, timeoutMs: effectiveTimeout },
           scheduler,
@@ -504,12 +666,16 @@ export function createPtcRunCodeTool({ config, createRuntime, tools, hasDeferred
           ...(description !== undefined && { description }),
           signal: ctx.signal,
         })
+        const calls = result.calls.map((call) => {
+          const handlerInvoked = invokedCalls.has(call.callId)
+          return { ...call, handlerInvoked, started: handlerInvoked }
+        })
         const rest =
           result.status === 'completed'
-            ? { status: 'completed', value: result.value, partial: result.partial, calls: result.calls }
+            ? { status: 'completed', value: result.value, partial: result.partial, calls }
             : result.status === 'failed'
-              ? { status: 'failed', error: result.error, partial: result.partial, calls: result.calls }
-              : { status: 'cancelled', reason: result.reason, partial: result.partial, calls: result.calls }
+              ? { status: 'failed', error: result.error, partial: result.partial, calls }
+              : { status: 'cancelled', reason: result.reason, partial: result.partial, calls }
         const record = baseRecord(code, { runId: result.runId, description, rest })
         return {
           content: JSON.stringify(record),
