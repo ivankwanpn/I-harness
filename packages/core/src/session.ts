@@ -2442,6 +2442,7 @@ class Session implements TextSession {
             callId: normalized.id,
             liveAdmission: flight.liveAdmission,
             signal: combined,
+            nestedCall: true,
           })
           return { result: prepared.execute(context) }
         })
@@ -2462,6 +2463,7 @@ class Session implements TextSession {
           callId: normalized.id,
           liveAdmission: flight.liveAdmission,
           signal,
+          nestedCall: true,
         })
         try {
           const decision = await waitForApproval(signal, () =>

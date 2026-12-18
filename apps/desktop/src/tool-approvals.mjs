@@ -51,14 +51,19 @@ export function toolApprovals(changed, grantChanged = () => {}) {
     changed(entry.item.sessionId, null)
   }
   return {
-    ask(call, context, effect, source, audit) {
+    ask(call, context, effect, source, audit, options = {}) {
       const { sessionId, inputId, start, request, signal } = context
       signal.throwIfAborted()
       if (pending.has(sessionId)) throw localFailure('APPROVAL_CONFLICT', '此會話已有待核準操作。')
+      // Nested host-brokered calls have no top-level durable tool/approval fact:
+      // resolve their card directly from the human's choice, never remember a
+      // grant, and never leave a decided entry blocking the next nested call.
+      // The marker comes only from core's trusted ToolContext.
+      const nested = options.nested === true
       const choice = Promise.withResolvers(),
         receipt = Promise.withResolvers()
       void receipt.promise.catch(() => {})
-      const scope = eligible(call, effect, source, sessionId),
+      const scope = nested ? null : eligible(call, effect, source, sessionId),
         admission = scope && grants.get(scope)
       const item = {
         repeatable: !!scope,
@@ -77,6 +82,7 @@ export function toolApprovals(changed, grantChanged = () => {}) {
         item,
         scope,
         admission,
+        nested,
         audit,
         choice,
         receipt,
@@ -160,8 +166,15 @@ export function toolApprovals(changed, grantChanged = () => {}) {
       }
       entry.decision = decision
       entry.repeat = repeat
-      if (repeat === 'once') entry.choice.resolve(decision)
-      else {
+      if (repeat === 'once') {
+        entry.choice.resolve(decision)
+        if (entry.nested) {
+          const answer = { token: entry.item.token, decision }
+          latest.set(id, answer)
+          remove(entry)
+          entry.receipt.resolve(answer)
+        }
+      } else {
         entry.grantId = randomUUID()
         Promise.resolve()
           .then(async () => {

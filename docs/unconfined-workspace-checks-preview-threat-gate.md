@@ -28,9 +28,9 @@ Operator-authored fixed check 係任意 host-user code，不是只跑 tests：
 
 ## PTC／寫入邊界
 
-- Desktop production PTC **只讀**：human-only durable opt-in、QuickJS guest、只准 audited read adapters；guest 冇 filesystem／network／process／host imports。
+- Desktop PTC **預設只讀**：human-only durable opt-in、QuickJS guest、只准 audited read adapters；guest 冇 filesystem／network／process／host imports。Operator startup env `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` 可明選 F2 builtins；仍逐次經 normal Desktop approval card，nested approval non-repeatable／no grant／no blanket。
 - QuickJS WASM 提供 engine capability isolation，**不是抵抗 engine exploit 的 OS sandbox**。
-- Host-programmatic `ptc.writeTools` 係進階 explicit host opt-in，只 trusted create/edit builtins、每個 nested write 逐次正常 core approval；Desktop UI 沒有 expose，唔把 outer `run_code` approval 當 blanket。GA 保持 operator-only／不在一般 Desktop 預設。
+- `ptc.writeTools` 只 trusted create/edit builtins；Desktop operator env 只係 capability allowlist，唔係寫入授權，每個 nested write 仍逐次 normal core approval／Desktop approval card；outer `run_code` approval 永不 blanket。
 - Durable `ptc-runs` evidence journal 不含 raw script／argv；replay 零 handler。Relocation allowlists／retention 仍屬未完成 gap，不可當現有 GA 功能。
 
 ## 已驗證證據
@@ -43,5 +43,5 @@ Operator-authored fixed check 係任意 host-user code，不是只跑 tests：
 ## GA 判定
 
 - Unconfined workspace checks：**operator-gated preview only；不算 GA OS-confined execution 功能**。要提升成一般 GA 功能，唯一 exit 是真正 OS confinement 實作／安全評估。
-- PTC Desktop：read-only production；writes 保持 advanced host-programmatic operator-only，不在預設 GA UI。
+- PTC Desktop：預設 read-only；guarded nested writes 只由 operator startup env 明選，每次正常 approval card，不改預設、不加專用 UI。
 - 實作真正 OS sandbox 前，此 threat gate 同 fresh consent／acknowledgement tests 必須保留；不得以 docs、label 或 full-access 暗示已隔離。

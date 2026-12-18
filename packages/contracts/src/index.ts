@@ -33,6 +33,11 @@ export interface ToolContext {
   readonly callId: string
   readonly signal: AbortSignal
   /**
+   * Trusted core marker for a host-brokered nested call re-entering policy from another tool body.
+   * Never taken from model/tool arguments. Such calls have no top-level durable approval fact.
+   */
+  readonly nestedCall?: true
+  /**
    * Host-only opt-in: invoke another registered session tool from inside a running tool body.
    * Present only when the host enabled `SessionOptions.nestedToolCalls`. Every call re-enters
    * the session's normal per-call policy (policy mode, confirmation, approval responder) and the

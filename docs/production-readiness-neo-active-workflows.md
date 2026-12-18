@@ -10,6 +10,8 @@
 
 > **目前 UI 位置更正（後續）：** renderer 的 Tools 選單只啟動工作；與 DSH 對應的 Team 控制（`TeamModeControl` + compact 唯讀 `TeamBoardControl`）位於右側欄切換按鈕旁的工具列切換所開專用 Neo 浮動「模型工作能力」面板。PTC 與 recovery 目前沒有 renderer GUI，屬 operator host API/diagnostics；其 JSX 僅保留 standalone component-level 測試，未掛載於任何 renderer 畫面。以下 packaged GUI 與 GA4 的舊 Tools-menu 位置／UI 點擊記錄保留作歷史證據，不代表最新 UI；host RPC／gates／journals 不變。
 
+> **Post-rc4 DSH-gap follow-up：** published rc4 notes 保留歷史；branch 其後加入 migration／retention native kernel writer lease coordination，及 Desktop F2 guarded PTC nested writes operator opt-in `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`（預設 read-only；normal per-call approval card；nested approvals non-repeatable/no grants/deadlock fixed）。未重新發佈／覆寫 rc4。
+
 ## 1. 已交付能力及證據邊界
 
 | 能力 | 交付 | 真實驗證／剩餘限制 |

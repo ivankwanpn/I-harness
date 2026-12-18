@@ -59,7 +59,7 @@ guest program can change it. A new session/birth always starts off.
 
 The Desktop host wires this as a human-only operator RPC/gate, not a current GUI control:
 
-- Production config (`DESKTOP_PTC_OPTION`) explicitly exports only
+- The default production config (`DESKTOP_PTC_OPTION`) explicitly exports only
   `get_tool_details`, `read_file`, `find_files` and `search_text`. The three
   workspace tools carry `concurrencySafe: true` at their trusted
   `@ih-neo/workspace-tools` registration after audit (read_file: per-call
@@ -67,8 +67,11 @@ The Desktop host wires this as a human-only operator RPC/gate, not a current GUI
   find_files/search_text: fresh per-call scan/index or isolated search worker,
   no shared result/cursor state). The local-session proposal wrapper explicitly
   overrides its cached find_files/search_text readers to non-overlapping; PTC
-  remains limited to ordinary nonproposal workspace sessions. No write/edit,
-  execute, MCP, CUA, deferred or dynamically classified tool is exposed.
+  remains limited to ordinary nonproposal workspace sessions. By default no
+  write/edit, execute, MCP, CUA, deferred or dynamically classified tool is
+  exposed. The operator-only startup opt-in below is the sole Desktop exception
+  for the two real built-in workspace write tools; it does not change the
+  default frozen option or add any other tool.
   Desktop limits are low but practical for `read_file`'s default 16 KiB page
   and JSON search results (8 calls, 32 KiB frame/output, 20,000-char strings).
 - `ptc/mode/read` returns `{ enabled, eligible, busy, reasonCode? }` passively
@@ -104,10 +107,75 @@ create/edit tool), that disable omits `run_code` on the next request, and that
 ## F2 explicit host opt-in: controlled nested writes
 
 The default remains the read-only slice above. The **only** way guest code can
-reach a write is an explicit host-supplied `ptc.writeTools` allowlist; the
-production Desktop option (`DESKTOP_PTC_OPTION` in
-`apps/desktop/src/host.mjs`) intentionally does **not** include it. Desktop
-stays read-only with no write approval UI.
+reach a write is an explicit host-supplied `ptc.writeTools` allowlist. The
+default production Desktop option (`DESKTOP_PTC_OPTION` in
+`apps/desktop/src/host.mjs`) intentionally does **not** include it.
+
+### Desktop operator-only guarded-write opt-in
+
+An operator starting the trusted Desktop host process may explicitly set
+`IH_NEO_DESKTOP_PTC_WRITE_TOOLS` to a comma-separated list of exact built-in
+write tool names. `desktopPtcOption(env = process.env)` in
+`apps/desktop/src/host.mjs` is parsed once by `createDesktopHost` before any
+workspace, runtime or other host resource is created:
+
+- Absent or empty (`''`) returns the exact same frozen `DESKTOP_PTC_OPTION` as
+  before, with no `writeTools`, the same four read tools, the same 1500 ms
+  max timeout, two concurrent calls and the same limits. Read-only behavior is
+  unchanged.
+- Present values are strict: only `create_workspace_file` and/or
+  `edit_workspace_file`, comma-separated, nonempty, unique and canonical with
+  no whitespace or empty entries. Any other name (including `apply_patch`,
+  `run_code`, execute or unknown tools), duplicate, malformed value or
+  non-string fails startup with `INVALID_DESKTOP_PTC_WRITE_TOOLS` and a clear
+  message naming `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`, before side effects.
+- Only this trusted host-process startup environment can add `writeTools`. No
+  renderer UI, RPC, model request, tool argument or `config.ptc` field can set
+  or extend it; `createDesktopHost` always supplies its own parsed option to
+  `localWorkspace`. The read tools, max timeout, concurrency and limits above
+  stay unchanged. There is no dedicated PTC UI or write approval panel.
+- Configuring the environment still does not enable PTC. A human must opt the
+  ordinary schema-4 workspace session in through the existing human-only
+  `ptc/mode` RPC for that session birth, exactly as in read-only mode.
+- Nested writes use the **existing normal approval card**. Each concrete call
+  is requested separately with its exact tool name and arguments, effect
+  `write`, `confirmEachCall`, `workspaceEdits: true`, `repeatable: false` and
+  the current normal policy (for example `ask-changes`). The renderer receives
+  it as the usual `approval/pending` item and answers with the usual
+  `approval/decide` `allow`/`deny` (repeat `once`). No PTC-specific renderer
+  component, menu or RPC is added. Outer `run_code` approval never grants any
+  nested write; every nested call, including a second edit after an approved
+  edit, asks fresh. `deny` returns a catchable `denied` guest error and no
+  handler/file effect. Nested approvals never create remembered/session
+  grants.
+- Core marks only genuine host-brokered nested contexts with the trusted
+  `ToolContext.nestedCall: true` marker. Desktop passes `{ nested: true }` to
+  its normal `toolApprovals.ask` only from that marker, never by inspecting a
+  model-chosen call id or arguments. A nested card resolves its RPC and clears
+  the pending approval as soon as the human answers, because nested calls
+  deliberately have no top-level durable `tool/approval` fact; its outcome
+  stays truthful in the outer `ptc/run` receipt. Top-level approval cards keep
+  their existing durable-commit wait, idempotent receipt, repeated-session
+  grants and revocation behavior unchanged, even if a model supplies an id
+  that looks like a PTC nested id.
+
+Threat/readiness boundary: this opt-in widens the PTC guest capability from
+read-only tools to two guarded built-in workspace write tools only for an
+operator who explicitly configured the startup environment. It adds no new
+guest API, filesystem/network primitive, arbitrary package write, execute or
+MCP/CUA tool, and keeps the read-only sandbox, protocol schema validation,
+live-admission checks, approval policy/revision re-evaluation, scheduler
+barriers and limits. The guest still has a capability, not authority: a
+renderer/model/RPC cannot enable the env, bypass the durable PTC mode opt-in,
+reuse an outer approval, skip a nested card, remember a nested grant, or reach
+a write handler after denial. Where the session's normal core policy permits a
+top-level write without an extra prompt (for example an explicitly granted
+full-access policy), the nested call follows the same normal core policy; PTC
+adds no separate bypass. Desktop renders/approves nested writes through the
+ordinary card only; it does not add a dedicated PTC UI, a second approval
+channel, durable top-level ghost facts for nested calls or new rollback
+semantics. The operator remains responsible for deciding whether to grant this
+startup opt-in.
 
 ```js
 const workspace = await localWorkspace(projectDir, {
@@ -255,8 +323,9 @@ Nested calls never write top-level `tool/request`, `tool/approval` or
 `tool/result` facts, so they are never confused with model-issued tool calls
 and the parent session's serialized journal is not mutated concurrently.
 Existing host approval responders receive nested questions through the normal
-`requestApproval` callback; Phase 1 covers that contract and tests, not a new
-Desktop approval panel.
+`requestApproval` callback. Desktop's existing normal `ApprovalRequest` card
+shows and answers them through `approval/pending` / `approval/decide`; there
+is no new Desktop approval panel or PTC-specific UI.
 
 ## Durable result and replay
 
@@ -389,8 +458,10 @@ missing/out of sync with the workspace or outer history. `partial` and
 writes. No retention/rotation policy or relocation allowlist entry is added in
 this slice: PTC run journals are not migrated when a session/workspace is
 relocated, and no Desktop/CLI UI for browsing them is added (host programmatic
-API only). Desktop production PTC behavior remains read-only as documented
-above; recording applies to read-only runs too and adds no write capability.
+API only). Desktop PTC remains read-only by default; when the operator
+explicitly sets `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`, recording applies to those
+guarded write runs too and adds no write capability or approval bypass of its
+own.
 
 ## Limits and tests
 
@@ -440,3 +511,25 @@ wrong birth/session headers and raw row tampering rejected fail-closed;
 injected failing/false recorder producing `PTC_RECORD_UNCONFIRMED` with the
 actual runtime record preserved and no fabricated recording success; and
 ordinary/unexecuted opt-in workspaces creating no `ptc-runs` files.
+
+Desktop guarded-write coverage in
+`apps/desktop/test/ptc-write-tools-host.test.mjs` uses the real Desktop host
+RPC bridge, fake local model request frames, real QuickJS and real built-in
+workspace tools (plus focused `desktopPtcOption` and `toolApprovals` tests):
+it proves the exact frozen read-only default on absent/empty env; strict
+rejection of malformed, duplicate, unknown, whitespace/case-variant and
+non-string values with an env-naming startup error before resource effects;
+unchanged read tools/limits; that configuring the env alone still leaves PTC
+off until the human `ptc/mode` RPC; and that under normal `ask-changes` an
+outer `run_code` card approved once is followed by separate nested cards for
+create denied → denied receipt/file absent, create allowed on a later call →
+file created, edit allowed → file changed, second edit fresh card denied →
+file unchanged. It asserts exact card tool/args/effect/workspaceEdits and
+non-repeatability/non-remembering, distinct tokens, real QuickJS result and
+nested receipts, no deadlock/conflict, no lingering pending approval/grants,
+and only the outer durable `tool/approval` fact. The default E2E also passes a
+spoofed in-process `config.ptc.writeTools` and sets the env only after startup,
+proving neither can widen an already-created host. A spoofed top-level call id
+matching a PTC nested id is tested to remain a normal repeatable top-level
+approval that waits for its durable fact; only core's trusted nested marker
+selects nested resolution.

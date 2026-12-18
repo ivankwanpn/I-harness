@@ -101,9 +101,13 @@ const reject = (code, message) => {
 }
 // Production PTC slice: only audited, explicitly concurrencySafe read-only
 // workspace tools plus the side-effect-free get_tool_details meta-tool are
-// exposed to the QuickJS guest. Enabling the durable per-session mode never
-// mounts run_code without this explicit host configuration; writes/execute/
-// MCP/CUA and unproven tools are omitted.
+// exposed to the QuickJS guest by default. Enabling the durable per-session
+// mode never mounts run_code without this explicit host configuration; writes/
+// execute/MCP/CUA and unproven tools are omitted unless the operator explicitly
+// opts in to the real built-in workspace write tools at Desktop startup.
+const DESKTOP_PTC_WRITE_TOOLS_ENV = 'IH_NEO_DESKTOP_PTC_WRITE_TOOLS'
+const DESKTOP_PTC_ALLOWED_WRITE_TOOLS = Object.freeze(['create_workspace_file', 'edit_workspace_file'])
+const DESKTOP_PTC_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const DESKTOP_PTC_OPTION = Object.freeze({
   tools: Object.freeze(['get_tool_details', 'read_file', 'find_files', 'search_text']),
   maxTimeoutMs: 1500,
@@ -119,6 +123,40 @@ const DESKTOP_PTC_OPTION = Object.freeze({
     maxStructuredStringLength: 20000,
   }),
 })
+/**
+ * Operator-only Desktop PTC configuration.
+ *
+ * Read the trusted host process environment once at startup. Absent or empty
+ * `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` keeps the exact frozen read-only option.
+ * A present value is a strict comma-separated allowlist of exact built-in
+ * workspace write tool names: no trimming, empty entries, duplicates,
+ * non-canonical names or any other tool. Invalid values reject the whole
+ * startup before the host creates any resources.
+ */
+export function desktopPtcOption(env = process.env) {
+  const raw = env?.[DESKTOP_PTC_WRITE_TOOLS_ENV]
+  if (raw === undefined || raw === '') return DESKTOP_PTC_OPTION
+  const fail = (detail) =>
+    localFailure(
+      'INVALID_DESKTOP_PTC_WRITE_TOOLS',
+      `${DESKTOP_PTC_WRITE_TOOLS_ENV} ${detail} Expected a comma-separated list of exact built-in workspace write tool names (create_workspace_file, edit_workspace_file) with no whitespace.`,
+    )
+  if (typeof raw !== 'string') throw fail('must be a string when set.')
+  const names = raw.split(',')
+  const seen = new Set()
+  for (const name of names) {
+    if (name === '') throw fail('contains an empty entry.')
+    if (!DESKTOP_PTC_TOOL_NAME.test(name))
+      throw fail(`contains ${JSON.stringify(name)}, which is not a canonical lowercase tool name.`)
+    if (!DESKTOP_PTC_ALLOWED_WRITE_TOOLS.includes(name))
+      throw fail(
+        `names unsupported tool ${JSON.stringify(name)}; only create_workspace_file and edit_workspace_file are allowed.`,
+      )
+    if (seen.has(name)) throw fail(`lists ${name} more than once.`)
+    seen.add(name)
+  }
+  return Object.freeze({ ...DESKTOP_PTC_OPTION, writeTools: Object.freeze(names) })
+}
 const ptcEligible = (header) =>
   header?.schema === 4 &&
   header.workspaceEdits === true &&
@@ -183,6 +221,10 @@ export function lastApprovalOf(snapshot) {
 
 /** Only a workspace window can own core writers for active turns. */
 export async function createDesktopHost(config, emit, onProcessTransport) {
+  // Operator-only startup configuration: parse and validate the trusted host
+  // environment before creating workspace/runtime resources. Renderer, model,
+  // RPC input and `config.ptc` cannot set, extend or relax this allowlist.
+  const ptcOption = desktopPtcOption()
   if (config.mode === 'home') return createHomeHost(config, emit, onProcessTransport)
   const historyBytes = config.historyBytes === undefined ? undefined : historyByteBudget(config.historyBytes)
   const model = config.model ?? process.env.IH_NEO_MODEL
@@ -235,7 +277,7 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
         computerUse.toolPackage,
         computerUseControl.toolPackage,
       ],
-      ptc: DESKTOP_PTC_OPTION,
+      ptc: ptcOption,
       ptcGate: async ({ sessionId, birth, header }) => {
         try {
           if (!ptcEligible(header)) return false
@@ -2183,6 +2225,7 @@ async function hostForWorkspace(
             if (!approvalOrigins.has(log)) approvalOrigins.set(log, approvalHistory())
             approvalOrigins.get(log).add(value)
           }
+          const approvalOptions = { nested: original.nestedCall === true }
           context.signal.throwIfAborted()
           // Controlled computer-use actions always require explicit human
           // confirmation, including under full-access. They never receive a
@@ -2201,7 +2244,7 @@ async function hostForWorkspace(
               grant: operatorInputs.has(context.inputId) ? policies.current(id, actorBirth) : undefined,
             })
           if (source.reevaluated || source.confirmEachCall)
-            return approvals.ask(call, context, effect, source, audit)
+            return approvals.ask(call, context, effect, source, audit, approvalOptions)
           return reviewer.decide({
             call,
             ctx: context,
@@ -2209,7 +2252,7 @@ async function hostForWorkspace(
             source,
             audit,
             jobs,
-            human: (v) => approvals.ask(call, context, effect, v, audit),
+            human: (v) => approvals.ask(call, context, effect, v, audit, approvalOptions),
           })
         },
         offerProposalTools: Boolean(log.header().proposal),
