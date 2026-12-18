@@ -874,6 +874,93 @@ export function summarizeHttpUsage(httpCalls) {
   }
 }
 
+// Exact DSML-like provider control-frame tags. The observed DeepSeek leak uses
+// fullwidth bars around DSML and local names such as "calls", "invoke" and
+// "parameter"; canonical tool_calls/function_calls and ASCII-bar variants are
+// matched too. Only counts/character locations are returned, never raw tags.
+const DSML_CONTROL_FRAME = /<(\/)?(?:\uFF5C\uFF5C|\|\|)DSML(?:\uFF5C\uFF5C|\|\|)\s*(tool_calls|function_calls|calls|invoke|parameter)(?=[\s>])[^>]*>/g
+
+export function scanProviderControlMarkup(text) {
+  const source = typeof text === 'string' ? text : ''
+  const counts = {}
+  const ranges = []
+  let markupChars = 0
+  for (const match of source.matchAll(DSML_CONTROL_FRAME)) {
+    const closing = match[1] === '/'
+    const name = match[2]
+    const key = `${name}_${closing ? 'close' : 'open'}`
+    counts[key] = (counts[key] ?? 0) + 1
+    markupChars += match[0].length
+    ranges.push([match.index, match.index + match[0].length])
+  }
+  return {
+    found: ranges.length > 0,
+    markerCount: ranges.length,
+    markupChars,
+    counts,
+    firstOffset: ranges.length ? ranges[0][0] : null,
+    lastEnd: ranges.length ? ranges.at(-1)[1] : null,
+    ranges,
+  }
+}
+
+export function assessProviderControlMarkup({ terminals = [], childJournals = [] }) {
+  const locations = []
+  const aggregateCounts = {}
+  let scannedCompletedAnswers = 0
+  let markerCount = 0
+  let markupChars = 0
+  const inspect = (answer, location) => {
+    if (typeof answer !== 'string') return
+    scannedCompletedAnswers++
+    const scan = scanProviderControlMarkup(answer)
+    if (!scan.found) return
+    markerCount += scan.markerCount
+    markupChars += scan.markupChars
+    for (const [key, value] of Object.entries(scan.counts)) {
+      aggregateCounts[key] = (aggregateCounts[key] ?? 0) + value
+    }
+    locations.push({
+      ...location,
+      status: 'completed',
+      answerChars: answer.length,
+      markerCount: scan.markerCount,
+      markupChars: scan.markupChars,
+      counts: scan.counts,
+      firstOffset: scan.firstOffset,
+      lastEnd: scan.lastEnd,
+      ranges: scan.ranges,
+    })
+  }
+  for (const turn of terminals) {
+    if (turn.status !== 'completed') continue
+    inspect(turn.answer, { scope: 'root', inputId: turn.inputId ?? null })
+  }
+  for (const child of childJournals) {
+    for (const turn of child.terminals ?? []) {
+      if (turn.status !== 'completed') continue
+      inspect(turn.answer, {
+        scope: 'child',
+        role: child.role ?? null,
+        memberName: child.name ?? null,
+        sessionId: child.sessionId ?? null,
+        inputId: turn.inputId ?? null,
+      })
+    }
+  }
+  return {
+    unexpectedProviderControlMarkup: markerCount > 0,
+    classification: 'provider_model_output_text_defect_not_tool_calls',
+    treatedAsToolCalls: false,
+    scannedCompletedAnswers,
+    markerCount,
+    markupChars,
+    counts: aggregateCounts,
+    locations,
+    scopeNote: 'Only completed answer text is scanned. Counts, character ranges and locations are retained; raw provider markup is not copied into this assessment field.',
+  }
+}
+
 export function classifyTeamHttpCalls(httpCalls) {
   return httpCalls.map((call) => {
     const names = call.requestBody?.toolNames ?? []
@@ -1219,6 +1306,10 @@ export function evaluateTeam({
   const namesCount = (name) => calls.filter((call) => call.name === name).length
   const subagentCalls = calls.filter((call) => call.name === 'subagent')
   const childFacts = childJournals ?? []
+  const providerControlMarkup = assessProviderControlMarkup({
+    terminals,
+    childJournals: childFacts,
+  })
   const childToolCalls = childFacts.flatMap((child) =>
     (child.toolRequests ?? []).flatMap((request) => request.calls.map((call) => ({ ...call, role: child.role, memberName: child.name }))),
   )
@@ -1440,6 +1531,8 @@ export function evaluateTeam({
     reportAccurate,
     taskVerification: verification,
     taskVerified,
+    unexpectedProviderControlMarkup: providerControlMarkup.unexpectedProviderControlMarkup,
+    providerControlMarkup,
   }
 }
 
@@ -2743,6 +2836,15 @@ export async function run(options) {
         taskVerification: undefined,
         assessment: undefined,
       }
+      if (item.flow === 'team' || item.flow === 'check') {
+        record.toolCallCaps = {
+          rootMaxToolCalls: options.maxToolCalls,
+          childMaxToolCalls: null,
+          rootSource: 'host.mjs localWorkspace root execute receives config.maxToolCalls',
+          childSource:
+            'teammates-actor-host.mjs child loc.execute omits maxToolCalls, so production core SessionTools.limit is undefined (no maxToolCalls cap for child turns)',
+        }
+      }
       evidence.runs.push(record)
       let host
       let checkBoundary
@@ -3187,6 +3289,8 @@ export async function run(options) {
         rootReceipts: item.assessment?.rootReceipts?.length ?? null,
         allRootTurnsTerminal: item.assessment?.allRootTurnsTerminal ?? null,
         rootQuiescent: item.assessment?.rootQuiescent ?? null,
+        unexpectedProviderControlMarkup: item.assessment?.unexpectedProviderControlMarkup ?? null,
+        providerControlMarkupCounts: item.assessment?.providerControlMarkup?.counts ?? {},
         taskVerified: item.assessment?.taskVerified ?? null,
         allTurnsTerminal: item.assessment?.allTurnsTerminal ?? null,
         preCleanupRootStatus: item.teamPreCleanupRoot?.status ?? null,
@@ -3220,6 +3324,8 @@ export async function run(options) {
         rootActiveTurnId: item.assessment?.rootActiveTurnId ?? null,
         rootReceipts: item.assessment?.rootReceipts?.length ?? null,
         allRootTurnsTerminal: item.assessment?.allRootTurnsTerminal ?? null,
+        unexpectedProviderControlMarkup: item.assessment?.unexpectedProviderControlMarkup ?? null,
+        providerControlMarkupCounts: item.assessment?.providerControlMarkup?.counts ?? {},
         taskVerified: item.assessment?.taskVerified ?? null,
         allTurnsTerminal: item.assessment?.allTurnsTerminal ?? null,
         preCleanupRootStatus: item.teamPreCleanupRoot?.status ?? null,

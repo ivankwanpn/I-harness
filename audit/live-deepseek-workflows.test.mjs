@@ -11,8 +11,10 @@ import {
   evaluateTodo,
   evaluateToolLoop,
   GOAL_EXPECTED,
+  assessProviderControlMarkup,
   parseArgs,
   parseSseText,
+  scanProviderControlMarkup,
   summarizeRequestBody,
 } from './live-deepseek-workflows.mjs'
 
@@ -455,6 +457,7 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       rootQuiescent: true,
       allRootTurnsTerminal: true,
       allTurnsTerminal: true,
+      unexpectedProviderControlMarkup: false,
     })
     expect(assessment.rootReceipts).toEqual([expect.objectContaining({ memberId: 'team-1', status: 'completed' })])
     expect(assessment.childReceipts).toEqual([expect.objectContaining({ memberId: 'm1' })])
@@ -618,5 +621,98 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
     })
     expect(idle).toMatchObject({ rootStatus: 'idle', rootActiveTurnId: null, rootQuiescent: true, allRootTurnsTerminal: true, allTurnsTerminal: true, taskVerified: true })
     expect(idle.rootReceipts).toEqual([expect.objectContaining({ memberId: 'team-1', status: 'completed' })])
+  })
+
+  it('flags exact DSML-like provider control markup in completed answers with counts/ranges only', () => {
+    const leaked = [
+      'I will delegate.',
+      '',
+      '<｜｜DSML｜｜ calls>',
+      '<｜｜DSML｜｜ invoke name="subagent">',
+      '<｜｜DSML｜｜ parameter name="role" string="true">implementer</｜｜DSML｜｜ parameter>',
+      '</｜｜DSML｜｜ invoke>',
+      '</｜｜DSML｜｜ calls>',
+      '',
+    ].join('\n')
+    const scan = scanProviderControlMarkup(leaked)
+    expect(scan).toMatchObject({
+      found: true,
+      markerCount: 6,
+      counts: {
+        calls_open: 1,
+        calls_close: 1,
+        invoke_open: 1,
+        invoke_close: 1,
+        parameter_open: 1,
+        parameter_close: 1,
+      },
+    })
+    expect(scan.markupChars).toBeGreaterThan(0)
+    expect(scan.firstOffset).toBe(leaked.indexOf('<｜｜DSML｜｜ calls>'))
+    expect(scan.lastEnd).toBeGreaterThan(scan.firstOffset)
+    expect(scan.ranges).toHaveLength(6)
+    const sanitizedScan = JSON.stringify(scan)
+    expect(sanitizedScan).not.toContain('DSML')
+    expect(sanitizedScan).not.toContain('subagent')
+    expect(sanitizedScan).not.toContain('implementer')
+    expect(scanProviderControlMarkup('<||DSML|| tool_calls>\n<||DSML|| function_calls>\n</||DSML|| function_calls>').counts).toEqual({
+      tool_calls_open: 1,
+      function_calls_open: 1,
+      function_calls_close: 1,
+    })
+    expect(scanProviderControlMarkup('Ordinary answer mentioning DSML is not markup.')).toMatchObject({
+      found: false,
+      markerCount: 0,
+      markupChars: 0,
+    })
+    const assessed = assessProviderControlMarkup({
+      terminals: [
+        { inputId: 'team-1', status: 'completed', answer: leaked },
+        { inputId: 'wake-2', status: 'stopped', answer: '<｜｜DSML｜｜ calls>' },
+      ],
+      childJournals: [
+        {
+          role: 'reviewer',
+          name: 'reviewer-1',
+          sessionId: 'child-1',
+          terminals: [{ inputId: 'child-turn', status: 'completed', answer: 'Clean review: approve.' }],
+        },
+      ],
+    })
+    expect(assessed).toMatchObject({
+      unexpectedProviderControlMarkup: true,
+      classification: 'provider_model_output_text_defect_not_tool_calls',
+      treatedAsToolCalls: false,
+      scannedCompletedAnswers: 2,
+      markerCount: 6,
+      counts: { calls_open: 1, calls_close: 1, invoke_open: 1, invoke_close: 1, parameter_open: 1, parameter_close: 1 },
+    })
+    expect(assessed.locations).toEqual([
+      expect.objectContaining({
+        scope: 'root',
+        inputId: 'team-1',
+        status: 'completed',
+        answerChars: leaked.length,
+        markerCount: 6,
+        firstOffset: scan.firstOffset,
+        lastEnd: scan.lastEnd,
+      }),
+    ])
+    expect(JSON.stringify(assessed)).not.toContain('I will delegate')
+    expect(JSON.stringify(assessed)).not.toContain('implementer')
+    const evaluation = evaluateTeam({
+      httpCalls: [],
+      toolRequests: [],
+      toolResults: [],
+      inputs: [{ inputId: 'team-1', origin: { kind: 'human' }, text: 'task' }],
+      terminals: [{ inputId: 'team-1', status: 'completed', answer: leaked }],
+      teamMode: {},
+      ledger: { exists: false },
+      childJournals: [],
+      verification: { taskCompleted: false },
+    })
+    expect(evaluation.unexpectedProviderControlMarkup).toBe(true)
+    expect(evaluation.providerControlMarkup.treatedAsToolCalls).toBe(false)
+    expect(evaluation.rootToolCallCounts.subagent).toBe(0)
   })
 })
