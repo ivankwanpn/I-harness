@@ -249,6 +249,19 @@ async function hostFixture(prefix, { writes, config = {} } = {}) {
       throw new Error(`Waiting for ${type} after ${trace.join(' -> ')}`, { cause })
     }
   }
+  async function nextAllowing(type, allowed = []) {
+    trace.push('wait:' + type)
+    try {
+      for (;;) {
+        const { value } = await steps.next()
+        const [event] = value
+        if (event.type === type) return event
+        expect(allowed, JSON.stringify(event).slice(0, 1000)).toContain(event.type)
+      }
+    } catch (cause) {
+      throw new Error(`Waiting for ${type} after ${trace.join(' -> ')}`, { cause })
+    }
+  }
   return {
     workspace,
     host,
@@ -256,6 +269,7 @@ async function hostFixture(prefix, { writes, config = {} } = {}) {
     sessionId,
     request,
     next,
+    nextAllowing,
     notices,
     facts,
     file: (name) => path.join(workspace, name),
@@ -528,6 +542,230 @@ it('desktop explicit env: human enable + normal ask-changes cards guard every ne
     { callId: 'call_ptc_write', decision: 'allow' },
   ])
   expect(f.facts.filter((fact) => fact.type === 'tool/result')).toHaveLength(1)
+  expect((await f.request('open')).approval).toBeNull()
+  expect(await f.request('approval/sessions')).toEqual([])
+  expect(await f.request('approval/grants')).toEqual([])
+}, 40000)
+
+it('desktop ask-all: concurrent nested read approvals are presented one at a time with fresh cards and truthful settlements', async () => {
+  const f = await hostFixture('neo-ptc-desktop-concurrent-', { writes: undefined })
+  await writeFile(f.file('a.txt'), 'alpha\n')
+  await writeFile(f.file('b.txt'), 'bravo\n')
+  await f.request('ptc/mode', { enabled: true })
+  const code = [
+    'const settled = await Promise.allSettled([',
+    '  tools.read_file({ path: "a.txt" }),',
+    '  tools.read_file({ path: "b.txt" }),',
+    '])',
+    'return settled.map((result) => result.status === "fulfilled"',
+    '  ? { ok: true, content: result.value.content }',
+    '  : { ok: false, code: result.reason?.code ?? null, message: result.reason?.message ?? String(result.reason) })',
+  ].join('\n')
+  const args = { code, description: 'Concurrent nested reads', timeoutMs: 1400 }
+  await f.request('submit', {
+    inputId: 'parallel-read-input',
+    text: 'Read both files in parallel with ask-all.',
+    mode: 'workspace',
+    approval: 'ask-all',
+  })
+  const first = await f.next('model')
+  expect(first.result).toBeUndefined()
+  first.reply({ tool: 'run_code', id: 'call_parallel_reads', args })
+
+  // The outer run_code is the only durable top-level approval.
+  const outer = (await f.next('approval/pending')).item
+  expect(outer).toMatchObject({
+    inputId: 'parallel-read-input',
+    callId: 'call_parallel_reads',
+    tool: 'run_code',
+  })
+  await expect(f.request('approval/decide', { token: outer.token, decision: 'allow' })).resolves.toMatchObject({
+    token: outer.token,
+    decision: 'allow',
+  })
+
+  // Only the first nested request is shown; the second waits in FIFO order.
+  const cardA = (await f.next('approval/pending')).item
+  expect(cardA).toMatchObject({ inputId: 'parallel-read-input', tool: 'read_file', repeatable: false })
+  expect(cardA.callId).toMatch(/^ptc:run-[^:]+:c1$/)
+  expect(JSON.parse(cardA.argumentsJson)).toEqual({ path: 'a.txt' })
+  expect(cardA.argumentsJson).toBe('{"path":"a.txt"}')
+  await new Promise((resolve) => setTimeout(resolve, 120))
+  expect(
+    f.notices.filter((notice) => notice.type === 'approval/pending' && notice.item?.tool === 'read_file'),
+  ).toHaveLength(1)
+
+  // A decision for a not-yet-presented (or invented) nested token is closed
+  // and never resolves the presented card.
+  const waitingToken = cardA.token.replace(/.$/, (c) => (c === '0' ? '1' : '0'))
+  await expect(
+    f.request('approval/decide', { token: waitingToken, decision: 'allow' }),
+  ).rejects.toMatchObject({ code: 'APPROVAL_CLOSED' })
+  expect((await f.request('open')).approval.token).toBe(cardA.token)
+
+  // Deny the first concrete call; it must not create a remembered grant and
+  // the second queued call receives its own fresh card.
+  await expect(f.request('approval/decide', { token: cardA.token, decision: 'deny' })).resolves.toEqual({
+    token: cardA.token,
+    decision: 'deny',
+  })
+  const cardB = (await f.next('approval/pending')).item
+  expect(cardB.token).not.toBe(cardA.token)
+  expect(cardB.callId).toMatch(/^ptc:run-[^:]+:c2$/)
+  expect(JSON.parse(cardB.argumentsJson)).toEqual({ path: 'b.txt' })
+  expect(cardB.argumentsJson).toBe('{"path":"b.txt"}')
+  // Replaying the stale first-card decision cannot decide the current card.
+  await expect(
+    f.request('approval/decide', { token: cardA.token, decision: 'allow' }),
+  ).rejects.toMatchObject({ code: 'APPROVAL_CLOSED' })
+  expect((await f.request('open')).approval.token).toBe(cardB.token)
+  await expect(
+    f.request('approval/decide', { token: cardB.token, decision: 'allow', repeat: 'session' }),
+  ).rejects.toMatchObject({ code: 'APPROVAL_CLOSED' })
+  await expect(f.request('approval/decide', { token: cardB.token, decision: 'allow' })).resolves.toEqual({
+    token: cardB.token,
+    decision: 'allow',
+  })
+
+  // Promise.allSettled reports exactly one denied and one fulfilled call.
+  const completed = await f.next('model')
+  expect(completed.result.id).toBe('call_parallel_reads')
+  const record = JSON.parse(completed.result.content)
+  expect(record).toMatchObject({
+    type: 'ptc/run',
+    version: 1,
+    status: 'completed',
+    partial: false,
+    value: [
+      { ok: false, code: 'denied', message: 'Tool call was denied by host policy.' },
+      { ok: true, content: 'bravo\n' },
+    ],
+  })
+  const nested = record.calls.filter((call) => call.tool === 'read_file')
+  expect(nested.map((call) => [call.callId, call.args.path, call.effect, call.status, call.dispatched, call.started])).toEqual([
+    ['c1', 'a.txt', 'read', 'settled', true, true],
+    ['c2', 'b.txt', 'read', 'settled', true, true],
+  ])
+  expect(nested[0].outcome).toEqual({ kind: 'denied' })
+  expect(nested[1].outcome).toMatchObject({ kind: 'success', value: { path: 'b.txt', content: 'bravo\n' } })
+  completed.reply({ text: 'Done.' })
+  await f.next('turn/end')
+
+  const cards = f.notices.filter((notice) => notice.type === 'approval/pending' && notice.item).map((notice) => notice.item)
+  expect(cards.map((card) => [card.tool, card.callId, JSON.parse(card.argumentsJson).path])).toEqual([
+    ['run_code', 'call_parallel_reads', undefined],
+    ['read_file', cardA.callId, 'a.txt'],
+    ['read_file', cardB.callId, 'b.txt'],
+  ])
+  expect(new Set(cards.map((card) => card.token)).size).toBe(3)
+  // No ghost nested durable facts/grants; only the outer exchange is durable.
+  expect(f.facts.filter((fact) => fact.type === 'tool/approval')).toMatchObject([
+    { callId: 'call_parallel_reads', decision: 'allow' },
+  ])
+  expect(await f.request('approval/sessions')).toEqual([])
+  expect(await f.request('approval/grants')).toEqual([])
+  expect((await f.request('open')).approval).toBeNull()
+}, 40000)
+
+it('desktop ask-all: runtime timeout cleans presented and queued nested approvals and the session recovers with fresh cards', async () => {
+  const f = await hostFixture('neo-ptc-desktop-timeout-', { writes: undefined })
+  await writeFile(f.file('a.txt'), 'alpha\n')
+  await writeFile(f.file('b.txt'), 'bravo\n')
+  await f.request('ptc/mode', { enabled: true })
+  const parallelCode = [
+    'const settled = await Promise.allSettled([',
+    '  tools.read_file({ path: "a.txt" }),',
+    '  tools.read_file({ path: "b.txt" }),',
+    '])',
+    'return settled.map((result) => result.status)',
+  ].join('\n')
+  await f.request('submit', {
+    inputId: 'timeout-input',
+    text: 'Wait for approval longer than the run timeout.',
+    mode: 'workspace',
+    approval: 'ask-all',
+  })
+  const first = await f.next('model')
+  first.reply({
+    tool: 'run_code',
+    id: 'call_parallel_timeout',
+    args: { code: parallelCode, description: 'Concurrent reads cut short', timeoutMs: 900 },
+  })
+  const outer = (await f.next('approval/pending')).item
+  await f.request('approval/decide', { token: outer.token, decision: 'allow' })
+  const card = (await f.next('approval/pending')).item
+  expect(card).toMatchObject({ tool: 'read_file', repeatable: false })
+  expect(card.callId).toMatch(/^ptc:run-[^:]+:c1$/)
+  expect(JSON.parse(card.argumentsJson)).toEqual({ path: 'a.txt' })
+  // The second read is queued behind this card and neither is decided by a
+  // human. The runtime timeout must abort both and clean the bridge queue.
+  // Depending on cancellation timing, aborting c1 can briefly promote the
+  // already-doomed c2 before the broker aborts c2 in the same revoke pass.
+  const timedOut = await f.nextAllowing('model', ['approval/pending'])
+  expect(timedOut.result.id).toBe('call_parallel_timeout')
+  // A timed-out run is reported as a tool error whose text embeds the PTC record.
+  expect(timedOut.result.content).toContain('PTC_RUN_TIMEOUT: ')
+  const record = JSON.parse(timedOut.result.content.slice(timedOut.result.content.indexOf('{')))
+  expect(record).toMatchObject({ type: 'ptc/run', status: 'cancelled', reason: 'timeout' })
+  const presented = f.notices
+    .filter((notice) => notice.type === 'approval/pending' && notice.item?.inputId === 'timeout-input')
+    .map((notice) => notice.item)
+    .filter((item) => item.tool === 'read_file')
+  expect(presented.length === 1 || presented.length === 2).toBe(true)
+  for (const item of presented) {
+    expect(item).toMatchObject({ tool: 'read_file', repeatable: false })
+    expect(item.callId).toMatch(/^ptc:run-[^:]+:c[12]$/)
+    expect(['a.txt', 'b.txt']).toContain(JSON.parse(item.argumentsJson).path)
+  }
+  expect(new Set(presented.map((item) => item.token)).size).toBe(presented.length)
+  // No card or queue entry survives the timeout; its token is closed.
+  expect((await f.request('open')).approval).toBeNull()
+  expect(await f.request('approval/sessions')).toEqual([])
+  for (const token of new Set([card.token, ...presented.map((item) => item.token)]))
+    await expect(f.request('approval/decide', { token, decision: 'allow' })).rejects.toMatchObject({
+      code: 'APPROVAL_CLOSED',
+    })
+  expect(await f.request('approval/grants')).toEqual([])
+  expect((await f.request('open')).approval).toBeNull()
+  expect(await f.request('approval/sessions')).toEqual([])
+  timedOut.reply({ text: 'Timed out.' })
+  await f.next('turn/end')
+
+  // A later turn gets its own fresh cards and completes normally.
+  await f.request('submit', {
+    inputId: 'timeout-recovery-input',
+    text: 'Read one file after the timed-out run.',
+    mode: 'workspace',
+    approval: 'ask-all',
+  })
+  const second = await f.next('model')
+  second.reply({
+    tool: 'run_code',
+    id: 'call_recovery',
+    args: {
+      code: 'return (await tools.read_file({ path: "a.txt" })).content',
+      description: 'Recovery read',
+      timeoutMs: 1400,
+    },
+  })
+  const outer2 = (await f.next('approval/pending')).item
+  expect(outer2.token).not.toBe(outer.token)
+  await f.request('approval/decide', { token: outer2.token, decision: 'allow' })
+  const nested2 = (await f.next('approval/pending')).item
+  expect(nested2.token).not.toBe(card.token)
+  expect(nested2.callId).toMatch(/^ptc:run-[^:]+:c1$/)
+  expect(nested2.callId).not.toBe(card.callId)
+  expect(nested2.argumentsJson).toBe('{"path":"a.txt"}')
+  await f.request('approval/decide', { token: nested2.token, decision: 'allow' })
+  const recovered = await f.next('model')
+  expect(recovered.result.id).toBe('call_recovery')
+  expect(JSON.parse(recovered.result.content)).toMatchObject({
+    type: 'ptc/run',
+    status: 'completed',
+    value: 'alpha\n',
+  })
+  recovered.reply({ text: 'Recovered.' })
+  await f.next('turn/end')
   expect((await f.request('open')).approval).toBeNull()
   expect(await f.request('approval/sessions')).toEqual([])
   expect(await f.request('approval/grants')).toEqual([])

@@ -42,24 +42,55 @@ export function toolApprovals(changed, grantChanged = () => {}) {
     })
   }
   const pending = new Map(),
-    latest = new Map()
+    latest = new Map(),
+    queues = new Map()
   const inactive = () => localFailure('APPROVAL_CLOSED', '這筆核準已結束。')
+  // A nested host-brokered call has no durable top-level fact. Concurrent
+  // nested calls are admitted one card at a time in FIFO order; only the
+  // presented entry lives in `pending`, so lookups and decisions can never
+  // address a waiting one. An aborted presented entry (timeout/cancel) hands
+  // the card to the next live waiter instead of stranding the queue.
+  function presentNext(id) {
+    const queue = queues.get(id)
+    while (queue?.length) {
+      const next = queue.shift()
+      if (!queue.length) queues.delete(id)
+      // Its own abort listener rejects and removes it; never show an aborted
+      // waiter as the active card.
+      if (next.signal.aborted) continue
+      pending.set(id, next)
+      changed(id, next.item)
+      return
+    }
+    changed(id, null)
+  }
   function remove(entry) {
-    if (pending.get(entry.item.sessionId) !== entry) return
-    pending.delete(entry.item.sessionId)
+    const id = entry.item.sessionId
     entry.signal.removeEventListener('abort', entry.abort)
-    changed(entry.item.sessionId, null)
+    if (pending.get(id) === entry) {
+      pending.delete(id)
+      presentNext(id)
+      return
+    }
+    const queue = queues.get(id)
+    const index = queue?.indexOf(entry) ?? -1
+    if (index === -1) return
+    queue.splice(index, 1)
+    if (!queue.length) queues.delete(id)
   }
   return {
     ask(call, context, effect, source, audit, options = {}) {
       const { sessionId, inputId, start, request, signal } = context
       signal.throwIfAborted()
-      if (pending.has(sessionId)) throw localFailure('APPROVAL_CONFLICT', '此會話已有待核準操作。')
       // Nested host-brokered calls have no top-level durable tool/approval fact:
       // resolve their card directly from the human's choice, never remember a
       // grant, and never leave a decided entry blocking the next nested call.
       // The marker comes only from core's trusted ToolContext.
       const nested = options.nested === true
+      // Only nested-vs-nested waits are queued. A top-level approval keeps its
+      // existing single-pending exchange and still conflicts with anything else.
+      if (pending.has(sessionId) && !(nested && pending.get(sessionId).nested))
+        throw localFailure('APPROVAL_CONFLICT', '此會話已有待核準操作。')
       const choice = Promise.withResolvers(),
         receipt = Promise.withResolvers()
       void receipt.promise.catch(() => {})
@@ -93,7 +124,11 @@ export function toolApprovals(changed, grantChanged = () => {}) {
           receipt.reject(inactive())
         },
       }
-      pending.set(sessionId, entry)
+      if (pending.has(sessionId)) {
+        let queue = queues.get(sessionId)
+        if (!queue) queues.set(sessionId, (queue = []))
+        queue.push(entry)
+      } else pending.set(sessionId, entry)
       signal.addEventListener('abort', entry.abort, { once: true })
       if (admission) {
         entry.decision = 'allow'
@@ -118,7 +153,7 @@ export function toolApprovals(changed, grantChanged = () => {}) {
             choice.reject(e)
             receipt.reject(e)
           })
-      } else changed(sessionId, item)
+      } else if (pending.get(sessionId) === entry) changed(sessionId, item)
       return choice.promise
     },
     get: (id) => (pending.get(id)?.admission ? null : (pending.get(id)?.item ?? null)),
