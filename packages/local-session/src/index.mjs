@@ -90,7 +90,12 @@ export {
   teammatesLedgerIds,
 } from './teammates-ledger.mjs'
 export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
-export { TEAMMATE_ACTOR_CAPABILITIES, createTeammateActorHost } from './teammates-actor-host.mjs'
+export {
+  TEAMMATE_ACTOR_CAPABILITIES,
+  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
+  createTeammateActorHost,
+  normalizeTeammateMaxToolCalls,
+} from './teammates-actor-host.mjs'
 export { TEAMMATES_POLICY_PROMPT, createTeammatesService } from './teammates-service.mjs'
 export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
 export { TEAM_BOARD_JOURNAL_KIND, createTeamBoardService, readTeamBoardPassive, teamBoardJournalId } from './team-board.mjs'

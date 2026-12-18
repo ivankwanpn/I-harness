@@ -1,5 +1,9 @@
 import { pendingMessages, planTeammates } from '@ih-neo/teammates'
-import { createTeammateActorHost, summarizeTeammateTurn } from './teammates-actor-host.mjs'
+import {
+  createTeammateActorHost,
+  normalizeTeammateMaxToolCalls,
+  summarizeTeammateTurn,
+} from './teammates-actor-host.mjs'
 import { createTeammatesLedger } from './teammates-ledger.mjs'
 import { classifyRunningChild } from './teammates-recovery.mjs'
 import { createTeammatesSupervisor } from './teammates-supervisor.mjs'
@@ -20,6 +24,7 @@ export const TEAMMATES_POLICY_PROMPT = [
   'You are the root lead. Use subagent to start fresh role-scoped teammates (architect, implementer, test_engineer, reviewer, diagnostician), list_agents and wait_agent to observe them, send_message to give them work, and interrupt_agent to stop a running descendant when necessary.',
   'Teammates share this workspace and mailbox; each role has a capability ceiling, not extra grants. subagent and send_message return durable acceptance, not completion—wait_agent/list_agents show progress and terminal receipts.',
   'Teammate messages arrive as host-origin inputs. When the host mounts the shared task board, every live member can create, read and manage assigned tasks through team_task_create, team_task_list, team_task_get and team_task_update; only the Lead can reassign. Task changes never wake an idle teammate.',
+  'Role guidance: architect and reviewer are read-only (read/search); reviewer does static review and cannot run commands or tests. implementer has read/search and can edit workspace files when edit is granted; prefer an implementer for actual workspace edits. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks, and only when the host offers that check tool; if no check tool is offered they have read/search only. When executable checks are available, use test_engineer for executable verification. Never ask a teammate to bypass approvals or grants.',
 ].join(' ')
 
 function deepFreeze(value) {
@@ -106,6 +111,7 @@ function rejectedError(result) {
  */
 export async function createTeammatesService(options) {
   if (!isRecord(options)) throw new TypeError('createTeammatesService requires an options object.')
+  const toolCallLimit = normalizeTeammateMaxToolCalls(options.maxToolCalls)
   const {
     workspace,
     root,
@@ -416,6 +422,7 @@ export async function createTeammatesService(options) {
     workspace,
     root: { sessionId: root.sessionId, birth: root.birth },
     config,
+    maxToolCalls: toolCallLimit,
     modelFactory,
     reportFact,
     ...(actorRoot !== undefined ? { actorRoot } : {}),
@@ -814,6 +821,7 @@ export async function createTeammatesService(options) {
     listAgents,
     waitAgent,
     inspect,
+    maxToolCalls: toolCallLimit,
     taskBoard: taskBoard ?? null,
     boardTools,
     reportFact,

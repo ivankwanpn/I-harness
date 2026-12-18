@@ -66,6 +66,7 @@ import {
   readTeamBoardPassive,
   TEAM_BOARD_DEFAULT_MAX_TASKS,
   TEAMMATE_ACTOR_CAPABILITIES,
+  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   teammatesMode,
   ptcMode,
   TEAMMATES_POLICY_PROMPT,
@@ -981,6 +982,7 @@ async function hostForWorkspace(
       ledgerRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'ledger'),
       actorRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'actors'),
       modelFactory: async () => selectedClient(selection, false),
+      maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
       rootSink,
       taskBoard: createTeamBoardService(
         ws.storage,

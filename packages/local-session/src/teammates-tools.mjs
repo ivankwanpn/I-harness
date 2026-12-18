@@ -80,11 +80,16 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'subagent',
       description:
-        'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. Supply a short description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
+        'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests); implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification. Supply a short description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
       inputSchema: {
         type: 'object',
         properties: {
-          role: { type: 'string', enum: [...CHILD_TEAMMATE_ROLES] },
+          role: {
+            type: 'string',
+            enum: [...CHILD_TEAMMATE_ROLES],
+            description:
+              'architect/reviewer: read-only analysis or static review (no commands/tests); implementer: read/search plus workspace edits when edit is granted; test_engineer/diagnostician: read/search plus operator-configured checks only when the host offers that tool, otherwise read/search only.',
+          },
           description: { type: 'string', description: 'Short description of the teammate task.' },
           prompt: { type: 'string', description: 'Initial task prompt delivered to the fresh teammate.' },
           name: { type: 'string', description: 'Optional unique lowercase child name.' },

@@ -14,6 +14,14 @@ import { TEAM_BOARD_TOOL_NAMES, createTeamBoardTools } from './team-board-tools.
 
 const ACTOR_BINDING_KIND = 'ih-neo/teammates-actor'
 const HOST_ORIGIN = Object.freeze({ kind: 'host', purpose: 'teammate' })
+/** Host-owned per-child-turn tool-call budget. Not a model argument or pure policy. */
+export const TEAMMATE_DEFAULT_MAX_TOOL_CALLS = 40
+export function normalizeTeammateMaxToolCalls(value) {
+  const limit = value === undefined ? TEAMMATE_DEFAULT_MAX_TOOL_CALLS : value
+  if (!Number.isSafeInteger(limit) || limit < 1)
+    throw new TypeError('teammates maxToolCalls must be a positive safe integer.')
+  return limit
+}
 const WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
 const READ_TOOLS = new Set(['read_file', 'read_git_changes'])
 const SEARCH_TOOLS = new Set(['find_files', 'search_text'])
@@ -191,6 +199,7 @@ export function summarizeTeammateTurn(settled, usage, limits) {
  */
 export function createTeammateActorHost(options) {
   if (!isRecord(options)) throw new TypeError('createTeammateActorHost requires an options object.')
+  const toolCallLimit = normalizeTeammateMaxToolCalls(options.maxToolCalls)
   const {
     workspace,
     root,
@@ -497,6 +506,7 @@ export function createTeammateActorHost(options) {
       run = await loc.execute(log, model, {
         claimApproval: () => 'ask-all',
         queueSignal: queueController.signal,
+        maxToolCalls: toolCallLimit,
         toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
         operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools],
         requestApproval: (call, context, toolEffect, ...rest) => {
@@ -764,6 +774,7 @@ export function createTeammateActorHost(options) {
     sessionIdFor: (memberId) => actors.get(memberId)?.sessionId,
     readBinding,
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),
+    maxToolCalls: toolCallLimit,
     shutdown,
     close,
   })

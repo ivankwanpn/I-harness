@@ -6,8 +6,12 @@ import {
   createTeammateActorHost as publicCreateTeammateActorHost,
   createTeamBoardService,
   createTeammatesSupervisor,
+  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   localWorkspace,
+  normalizeTeammateMaxToolCalls,
+  withResource,
 } from '@ih-neo/local-session'
+import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { createTeammateActorHost } from '../src/teammates-actor-host.mjs'
 import {
   BIRTH,
@@ -559,5 +563,111 @@ describe('C4 real child actor host', () => {
     const impSession = await ws.location(actorHost.sessionIdFor(impMember.id)).read()
     expect(impSession.header().workspaceEdits).toBe(true)
     await impSession.close()
+  })
+
+  it('enforces a host-owned maxToolCalls budget on a real child turn and fails truthfully with TOOL_CALL_LIMIT', async () => {
+    expect(TEAMMATE_DEFAULT_MAX_TOOL_CALLS).toBe(40)
+    expect(normalizeTeammateMaxToolCalls(undefined)).toBe(40)
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
+      expect(() => normalizeTeammateMaxToolCalls(invalid)).toThrow(/maxToolCalls/)
+      expect(() => createTeammateActorHost({ maxToolCalls: invalid })).toThrow(/maxToolCalls/)
+    }
+    const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-budget-'))
+    onTestFinished(() => rm(directory, { recursive: true, force: true }))
+    const workspaceDir = path.join(directory, 'workspace')
+    await mkdir(workspaceDir)
+    await writeFile(path.join(workspaceDir, 'task.txt'), 'hello\n')
+    const ws = await localWorkspace(workspaceDir, { home: path.join(directory, 'home') })
+    onTestFinished(() => ws.close())
+    const requests = []
+    const modelFactory = () => ({
+      binding,
+      async generate(request) {
+        const tools = (request.tools ?? []).map((tool) => tool.name)
+        requests.push({ tools })
+        request.onUsage?.({
+          attempt: 1,
+          usage: { inputTokens: 4, outputTokens: 1, inputTokenSemantics: 'includes-cache' },
+        })
+        return {
+          type: 'tools',
+          calls: [
+            {
+              id: `loop-read-${requests.length}`,
+              name: 'read_file',
+              argumentsJson: JSON.stringify({ path: 'task.txt' }),
+            },
+          ],
+        }
+      },
+    })
+    const sink = rootSink()
+    let supervisor
+    let actorHost
+    const reportFact = async (fact) => {
+      const revision = (await supervisor.replay()).revision
+      return supervisor.report({ ...fact, expectedRevision: revision })
+    }
+    actorHost = createTeammateActorHost({
+      workspace: ws,
+      root: { sessionId: SESSION, birth: BIRTH },
+      config: actorConfig,
+      modelFactory,
+      reportFact,
+      maxToolCalls: 2,
+    })
+    expect(actorHost.maxToolCalls).toBe(2)
+    onTestFinished(() => actorHost.close())
+    const host = {
+      launchMember: (effect) => actorHost.ports.launchMember(effect),
+      deliverMessage: (effect) =>
+        effect.sessionId === SESSION ? sink.deliverMessage(effect) : actorHost.ports.deliverMessage(effect),
+      startTurn: (effect) => (effect.sessionId === SESSION ? sink.startTurn(effect) : actorHost.ports.startTurn(effect)),
+      interruptTurn: (effect) => actorHost.ports.interruptTurn(effect),
+    }
+    supervisor = createTeammatesSupervisor({
+      storage: ws.storage,
+      root: path.join(directory, 'ledger'),
+      sessionId: SESSION,
+      birth: BIRTH,
+      config: actorConfig,
+      host,
+    })
+    const spawned = await supervisor.dispatch(
+      ROOT_ACTOR,
+      spawnCommand({
+        expectedRevision: 0,
+        operationId: 'spawn-looper-1',
+        name: 'looper',
+        role: 'implementer',
+        description: 'Loop reads until the host budget stops it',
+        brief: 'Keep calling read_file forever.',
+      }),
+    )
+    expect(spawned.status).toBe('applied')
+    const alpha = spawned.state.members.find((member) => member.name === 'looper')
+    await actorHost.waitForTurns(alpha.id)
+    await waitFor(async () => (await supervisor.inspect()).state.receipts.length === 1)
+    const inspected = await supervisor.inspect()
+    expect(inspected.state.receipts[0]).toMatchObject({
+      memberId: alpha.id,
+      turnId: alpha.activeTurnId ?? expect.anything(),
+      status: 'failed',
+    })
+    expect(JSON.parse(inspected.state.receipts[0].summary)).toMatchObject({ status: 'failed', answer: null })
+    expect(inspected.state.members.find((member) => member.id === SESSION)).toMatchObject({
+      status: 'running',
+      activeTurnId: 'root-turn-1',
+    })
+    expect(inspected.state.receipts.filter((receipt) => receipt.memberId === SESSION)).toEqual([])
+    expect(requests.length).toBe(3)
+    expect(requests[0].tools).toContain('read_file')
+    expect(requests[1].tools).toContain('read_file')
+    expect(requests[2].tools).toEqual([])
+    const reader = await ws.location(actorHost.sessionIdFor(alpha.id)).read()
+    const history = await withResource(reader, (log) => openTextEventHistory(log))
+    expect(history.inputs).toHaveLength(1)
+    expect(history.inputs[0]).toMatchObject({ status: 'failed', code: 'TOOL_CALL_LIMIT' })
+    expect(actorHost.errors()).toEqual([])
   })
 })

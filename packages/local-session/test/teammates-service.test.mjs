@@ -1,9 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import {
   TEAMMATE_TOOL_NAMES as PUBLIC_TOOL_NAMES,
+  TEAMMATES_POLICY_PROMPT,
+  TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
   createTeammatesService as publicCreateTeammatesService,
   createTeammatesTools,
   localWorkspace,
@@ -659,5 +661,47 @@ describe('C5a root-facing teammate service and model tools', () => {
     })
     expect(actualEnd.status).toBe('applied')
     expect(await rootMember()).toMatchObject({ status: 'idle', activeTurnId: null })
+  })
+
+  it('validates host-owned child maxToolCalls before opening ledger/actors, defaults to 40, and states truthful role guidance', async () => {
+    expect(TEAMMATE_DEFAULT_MAX_TOOL_CALLS).toBe(40)
+    const f = await setup()
+    expect(f.service.maxToolCalls).toBe(40)
+    for (const invalid of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '2', null]) {
+      await expect(createTeammatesService({ maxToolCalls: invalid })).rejects.toThrow(/maxToolCalls/)
+    }
+    const absent = path.join(f.directory, 'invalid-limit-ledger')
+    await expect(
+      createTeammatesService({
+        workspace: f.ws,
+        root: { sessionId: SESSION, birth: BIRTH, memberId: SESSION },
+        config: actorConfig,
+        ledgerRoot: absent,
+        modelFactory: () => {
+          throw new Error('modelFactory must not be opened for an invalid maxToolCalls')
+        },
+        rootSink: f.rootSink,
+        maxToolCalls: 0,
+      }),
+    ).rejects.toThrow(/maxToolCalls/)
+    await expect(stat(absent)).rejects.toMatchObject({ code: 'ENOENT' })
+
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/reviewer does static review and cannot run commands or tests/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/if no check tool is offered they have read\/search only/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/use test_engineer for executable verification/)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/prefer an implementer for actual workspace edits/i)
+    expect(TEAMMATES_POLICY_PROMPT).toMatch(/Never ask a teammate to bypass approvals or grants/)
+    expect(TEAMMATES_POLICY_PROMPT).not.toMatch(/full-access|bypass approvals\./i)
+    const subagent = createTeammatesTools(f.service).find((tool) => tool.definition.name === 'subagent')
+    expect(subagent.definition.description).toMatch(/durable acceptance only, not completion/i)
+    expect(subagent.definition.description).toMatch(/reviewer cannot run commands or tests/)
+    expect(subagent.definition.description).toMatch(/operator-configured workspace checks when the host offers that check tool/)
+    expect(subagent.definition.description).toMatch(/prefer an implementer for actual workspace edits/i)
+    expect(subagent.definition.description).toMatch(/otherwise they are read\/search only/)
+    expect(subagent.definition.description).toMatch(/use test_engineer for executable verification/i)
+    expect(subagent.definition.inputSchema.properties.role.description).toMatch(/read-only analysis or static review/)
+    expect(subagent.definition.inputSchema.properties.role.description).toMatch(/no commands\/tests/)
+    expect(subagent.definition.inputSchema.properties.role.description).toMatch(/otherwise read\/search only/)
+    expect(subagent.definition.inputSchema.properties.role.description).not.toMatch(/full access|bypass/i)
   })
 })
