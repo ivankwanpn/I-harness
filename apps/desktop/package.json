@@ -17,6 +17,7 @@
     "@ih-neo/local-session": "workspace:*",
     "@ih-neo/session-diagnostics": "workspace:*",
     "@ih-neo/session-fork": "workspace:*",
+    "@ih-neo/workspace-checks": "workspace:*",
     "@ih-neo/workspace-watch": "workspace:*",
     "@tanstack/react-virtual": "3.14.13",
     "@xterm/addon-fit": "0.10.0",

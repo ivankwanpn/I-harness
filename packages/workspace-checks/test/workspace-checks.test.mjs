@@ -204,6 +204,7 @@ describe('@ih-neo/workspace-checks unconfined pilot', () => {
     expect(runner.approvalRequestFor('pass')).toMatchObject({
       checkId: 'pass', title: 'Passing fixture', description: 'Writes a marker then exits zero.',
       argv: [process.execPath, 'fixture.mjs', 'pass', marker], cwd: real, unconfined: true,
+      timeoutMs: 5000,
       warning: WORKSPACE_CHECK_UNCONFINED_WARNING,
     })
     expect(runner.approvalRequestFor('missing')).toBeNull()

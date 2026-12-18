@@ -41,6 +41,8 @@ export interface WorkspaceCheckApprovalRequest {
   /** Exact resolved argv that will be passed to spawn with shell:false. */
   readonly argv: readonly string[]
   readonly cwd: string
+  /** Effective process timeout for this exact invocation. */
+  readonly timeoutMs: number
   readonly unconfined: true
   readonly warning: string
 }
@@ -252,6 +254,7 @@ function approvalRequest(
   check: WorkspaceCheck,
   cwd: string,
   resolvedArgv: readonly string[],
+  timeoutMs: number,
 ): WorkspaceCheckApprovalRequest {
   return Object.freeze({
     checkId: check.id,
@@ -259,6 +262,7 @@ function approvalRequest(
     ...(check.description !== undefined ? { description: check.description } : {}),
     argv: Object.freeze([...resolvedArgv]),
     cwd,
+    timeoutMs,
     unconfined: true as const,
     warning: WORKSPACE_CHECK_UNCONFINED_WARNING,
   })
@@ -404,7 +408,12 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
     if (typeof checkId !== 'string') return null
     const check = byId.get(checkId)
     if (!check) return null
-    return approvalRequest(check, workspaceReal, resolvedArgv(check))
+    return approvalRequest(
+      check,
+      workspaceReal,
+      resolvedArgv(check),
+      check.timeoutMs ?? limits.defaultTimeoutMs,
+    )
   }
 
   function workspaceStillPinned(): boolean {
@@ -466,7 +475,8 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
     if (!approve)
       return Object.freeze({ ...base, status: 'denied' as const, reason: 'approval-unavailable' })
 
-    const request = approvalRequest(check, workspaceReal, argv)
+    const timeoutMs = check.timeoutMs ?? limits.defaultTimeoutMs
+    const request = approvalRequest(check, workspaceReal, argv, timeoutMs)
     let decision: WorkspaceCheckApprovalDecision
     try {
       decision = await approve(request, { signal })
@@ -487,7 +497,6 @@ export function createWorkspaceCheckRunner(options: WorkspaceCheckRunnerOptions)
     if (!workspaceStillPinned())
       return Object.freeze({ ...base, status: 'unavailable' as const, reason: 'workspace-changed' })
 
-    const timeoutMs = check.timeoutMs ?? limits.defaultTimeoutMs
     return await new Promise<WorkspaceCheckReceipt>((resolve) => {
       const stdout = new OutputCollector(limits.maxOutputBytes)
       const stderr = new OutputCollector(limits.maxOutputBytes)

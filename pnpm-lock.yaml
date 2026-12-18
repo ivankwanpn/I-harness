@@ -209,6 +209,9 @@ importers:
       '@ih-neo/ui-language':
         specifier: workspace:*
         version: link:../../packages/ui-language
+      '@ih-neo/workspace-checks':
+        specifier: workspace:*
+        version: link:../../packages/workspace-checks
       '@ih-neo/workspace-watch':
         specifier: workspace:*
         version: link:../../packages/workspace-watch

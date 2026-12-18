@@ -1,0 +1,280 @@
+import { createRequire } from 'node:module'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { createDesktopHost } from '../src/host.mjs'
+import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { WORKSPACE_CHECK_UNCONFINED_WARNING } from '@ih-neo/workspace-checks'
+
+const require = createRequire(import.meta.url)
+const { createWorkspaceCheckConfirmations, workspaceCheckDigest } = require('../src/workspace-check-confirm.cjs')
+const { desktopRequestKinds } = require('../src/desktop-requests.cjs')
+
+afterEach(() => vi.unstubAllEnvs())
+const usage = { prompt_tokens: 24, completion_tokens: 6 }
+const offeredBy = (offered) => new Set(offered)
+function lastUserText(body) {
+  const messages = body?.messages ?? body?.input ?? []
+  const user = [...messages].reverse().find((m) => m.role === 'user' || m.type === 'user')
+  const content = user?.content
+  return typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.map((block) => (typeof block === 'string' ? block : block?.text ?? '')).join('\n')
+      : ''
+}
+
+const fixtureScript = [
+  "import { appendFileSync } from 'node:fs'",
+  "appendFileSync('check-runs.txt', 'checked\\n')",
+  "console.log('CHECK_RESULT passed=3 failed=0')",
+  "console.error('fixture diagnostic')",
+  'process.exit(0)',
+  '',
+].join('\n')
+
+async function fixture({ workspaceChecks, decision = () => true, secondCall = false, corruptResponse = false }) {
+  const root = await mkdtemp(path.join(tmpdir(), 'neo-workspace-check-desktop-'))
+  const workspace = path.join(root, 'workspace')
+  await mkdir(workspace)
+  await writeFile(path.join(workspace, 'task.txt'), 'hello\n')
+  await writeFile(path.join(workspace, 'check-fixture.mjs'), fixtureScript)
+  const home = path.join(root, 'state')
+  const packets = []
+  const childPackets = []
+  let rootSpawned = false
+  const peer = await startLocalModels({
+    usage: () => usage,
+    async handleTool(packet) {
+      const { offered, result, body } = packet
+      const names = offeredBy(offered)
+      const user = lastUserText(body)
+      packets.push({ offered, result, user, model: body?.model })
+      if (names.has('subagent')) {
+        if (!result) return {
+          tool: 'subagent',
+          args: { role: 'test_engineer', name: 'checker', description: 'Run the fixed workspace check', prompt: 'Run the fixed fixture check and report.' },
+          id: 'root-spawn',
+        }
+        if (result.id === 'root-spawn') {
+          rootSpawned = true
+          return { tool: 'wait_agent', args: { targets: ['checker'], timeoutMs: 10000 }, id: 'root-wait' }
+        }
+        if (result.id === 'root-wait') return { text: 'Waiting for workspace check teammate.' }
+        if (user.includes('check completed') || user.includes('unavailable') || user.includes('declined')) return { text: 'Workspace check workflow complete.' }
+        return { text: 'Root acknowledged.' }
+      }
+      childPackets.push({ offered, result, user })
+      if (!names.has('run_workspace_check')) return { text: 'check tool unavailable; check completed' }
+      if (!result) return { tool: 'run_workspace_check', args: { checkId: 'fixture-check' }, id: 'child-check-1' }
+      if (result.id === 'child-check-1' && secondCall)
+        return { tool: 'run_workspace_check', args: { checkId: 'fixture-check' }, id: 'child-check-2' }
+      if (result.id === 'child-check-2') return { text: 'second call finished; check completed' }
+      return { text: 'check completed' }
+    },
+  })
+  vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
+  vi.stubEnv('IH_NEO_MODEL', 'fixture')
+  vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
+  vi.stubEnv('IH_NEO_API_KEY', 'test-only')
+  const notices = []
+  const confirmations = []
+  const hostErrors = []
+  let host
+  const confirmationsCoordinator = createWorkspaceCheckConfirmations({
+    confirm: async (request, { signal }) => {
+      confirmations.push(request)
+      return await decision(request, confirmations.length, signal)
+    },
+  })
+  const handleNotice = async (notice) => {
+    if (notice.type !== 'workspace-check/pending') return
+    try {
+      const pending = await host.request('workspace-check/pending', {
+        requestId: notice.requestId,
+        sessionId: notice.sessionId,
+        birth: notice.birth,
+        visit: 'main-visit-1',
+      })
+      const decided = await confirmationsCoordinator.request({
+        owner: 'main-owner',
+        visit: 'main-visit-1',
+        sessionId: pending.sessionId,
+        birth: pending.birth,
+        requestId: pending.requestId,
+        details: pending.request,
+        isCurrent: () => true,
+      })
+      if (decided.approved) {
+        if (corruptResponse) {
+          // A mismatched digest is a wrong main response: host must cancel the pending entry.
+          await expect(host.request('workspace-check/confirm', {
+            ...decided.grant, checkDigest: '0'.repeat(64), decision: 'allow',
+          })).rejects.toMatchObject({ code: 'WORKSPACE_CHECK_STALE' })
+          // Replaying the original grant after that mismatch must also fail; no approval is remembered.
+          await expect(host.request('workspace-check/confirm', {
+            ...decided.grant, decision: 'allow',
+          })).rejects.toMatchObject({ code: 'WORKSPACE_CHECK_STALE' })
+        } else {
+          await host.request('workspace-check/confirm', { ...decided.grant, decision: 'allow' })
+        }
+      } else if (decided.code === 'denied') {
+        await host.request('workspace-check/confirm', {
+          requestId: pending.requestId, sessionId: pending.sessionId, birth: pending.birth,
+          visit: 'main-visit-1', checkDigest: pending.checkDigest, decision: 'deny',
+        })
+      } else {
+        await host.request('workspace-check/cancel', {
+          requestId: pending.requestId, sessionId: pending.sessionId, birth: pending.birth,
+          visit: 'main-visit-1', checkDigest: pending.checkDigest, reason: decided.code,
+        })
+      }
+    } catch (error) {
+      hostErrors.push(error)
+    }
+  }
+  const open = () =>
+    createDesktopHost(
+      {
+        workspace,
+        home,
+        openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }),
+        ...(workspaceChecks !== undefined ? { workspaceChecks } : {}),
+      },
+      (notice) => {
+        notices.push(notice)
+        if (notice.type === 'workspace-check/pending') void handleNotice(notice)
+      },
+    )
+  host = await open()
+  onTestFinished(async () => {
+    confirmationsCoordinator.cancelAll('test-finished')
+    await host.close().catch(() => {})
+    await peer.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  return {
+    root, workspace, home, peer, packets, childPackets, notices, confirmations, hostErrors,
+    get host() { return host },
+    rootSpawned: () => rootSpawned,
+  }
+}
+
+const checks = [{
+  id: 'fixture-check',
+  title: 'Fixture workspace checks',
+  description: 'Fixed local fixture.',
+  argv: ['node', 'check-fixture.mjs'],
+  timeoutMs: 5000,
+}]
+const workspaceChecks = { checks, roles: ['test_engineer'] }
+
+async function runTeam(f, inputId = 'human-check-1') {
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  // Full-access is deliberately active: it must never bypass the fresh main-process confirmation.
+  const full = await rpc('approval/native-full', {
+    birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
+  })
+  expect(full).toMatchObject({ policy: 'full-access' })
+  await rpc('teammates/mode', { enabled: true })
+  await rpc('submit', {
+    inputId, text: 'Run the fixed workspace check through the test_engineer teammate.', mode: 'workspace', approval: 'full-access',
+  })
+  await vi.waitFor(() => expect(f.rootSpawned()).toBe(true), { timeout: 12000 })
+  return { sessionId, rpc, opened }
+}
+
+it('keeps Desktop Team mode default unchanged without explicit operator config: no testExecute/run_workspace_check and no process', async () => {
+  for (const hidden of ['workspace-check/pending', 'workspace-check/confirm', 'workspace-check/cancel'])
+    expect(desktopRequestKinds).not.toContain(hidden)
+  const f = await fixture({ workspaceChecks: undefined })
+  await runTeam(f)
+  await vi.waitFor(() => expect(f.childPackets.length).toBeGreaterThan(0), { timeout: 12000 })
+  expect(f.childPackets[0].offered).not.toContain('run_workspace_check')
+  expect(f.childPackets[0].offered).not.toContain('edit_workspace_file')
+  expect(f.childPackets[0].offered).toEqual(expect.arrayContaining(['read_file', 'find_files', 'search_text']))
+  expect(f.confirmations).toHaveLength(0)
+  expect(f.notices.some((notice) => notice.type === 'workspace-check/pending')).toBe(false)
+  expect(existsSync(path.join(f.workspace, 'check-runs.txt'))).toBe(false)
+  await vi.waitFor(() => {
+    expect(f.packets.some((packet) => packet.offered.includes('subagent') && packet.user.includes('check tool unavailable'))).toBe(true)
+  }, { timeout: 12000 })
+  expect(f.hostErrors).toEqual([])
+}, 30000)
+
+it('shows a fresh native confirmation bound to the exact host command under full-access; accepts once, runs the real fixture and returns its receipt and usage to the model', async () => {
+  const f = await fixture({ workspaceChecks })
+  await runTeam(f)
+  await vi.waitFor(() => expect(f.childPackets.some((p) => p.result?.id === 'child-check-1')).toBe(true), { timeout: 12000 })
+  expect(f.hostErrors).toEqual([])
+  expect(f.confirmations).toHaveLength(1)
+  expect(f.confirmations[0]).toEqual({
+    checkId: 'fixture-check',
+    title: 'Fixture workspace checks',
+    description: 'Fixed local fixture.',
+    argv: [process.execPath, 'check-fixture.mjs'],
+    cwd: realpathSync.native(f.workspace),
+    timeoutMs: 5000,
+    unconfined: true,
+    warning: WORKSPACE_CHECK_UNCONFINED_WARNING,
+  })
+  const childFrame = f.childPackets.find((p) => !p.result)
+  expect(childFrame.offered).toContain('run_workspace_check')
+  expect(childFrame.offered).not.toContain('edit_workspace_file')
+  const resultPacket = f.childPackets.find((p) => p.result?.id === 'child-check-1')
+  const receipt = JSON.parse(resultPacket.result.content)
+  expect(receipt).toMatchObject({
+    kind: 'workspace-check-receipt', unconfined: true, checkId: 'fixture-check', status: 'passed', exitCode: 0,
+    stdout: 'CHECK_RESULT passed=3 failed=0\n', stderr: 'fixture diagnostic\n', truncated: false, closeObserved: true,
+  })
+  expect(receipt.argv).toEqual([process.execPath, 'check-fixture.mjs'])
+  expect(receipt.cwd).toBe(f.confirmations[0].cwd)
+  expect(receipt.commandDigest).toMatch(/^[a-f0-9]{64}$/)
+  expect(workspaceCheckDigest(f.confirmations[0])).toMatch(/^[a-f0-9]{64}$/)
+  expect(await readFile(path.join(f.workspace, 'check-runs.txt'), 'utf8')).toBe('checked\n')
+  // The child completion fact with nested usage reached the root model turn; the fake model peer saw multiple calls.
+  await vi.waitFor(() => {
+    const roots = f.packets.filter((p) => p.offered.includes('subagent'))
+    expect(roots.some((p) =>
+      p.user.includes('check completed') &&
+      p.user.includes('knownInputTokens') &&
+      p.user.includes('totalTokens'),
+    )).toBe(true)
+  }, { timeout: 12000 })
+  expect(f.peer.calls.length).toBeGreaterThanOrEqual(3)
+  expect(f.notices.some((notice) => notice.type === 'workspace-check/pending')).toBe(true)
+  expect(f.hostErrors).toEqual([])
+}, 30000)
+
+it('asks a second fresh confirmation for a second invocation; denying it spawns nothing; wrong/replayed main response cancels pending and never approves', async () => {
+  const accepted = await fixture({ workspaceChecks, secondCall: true, decision: (_request, index) => index === 1 })
+  await runTeam(accepted)
+  await vi.waitFor(() => expect(accepted.childPackets.some((p) => p.result?.id === 'child-check-2')).toBe(true), { timeout: 12000 })
+  expect(accepted.hostErrors).toEqual([])
+  expect(accepted.confirmations).toHaveLength(2)
+  expect(accepted.confirmations[0]).toEqual(accepted.confirmations[1])
+  const first = JSON.parse(accepted.childPackets.find((p) => p.result?.id === 'child-check-1').result.content)
+  expect(first.status).toBe('passed')
+  const second = accepted.childPackets.find((p) => p.result?.id === 'child-check-2').result
+  const deniedReceipt = JSON.parse(second.content)
+  expect(deniedReceipt).toMatchObject({
+    kind: 'workspace-check-receipt', status: 'denied', reason: 'approval-denied', exitCode: null, closeObserved: null, stdout: '',
+  })
+  expect(await readFile(path.join(accepted.workspace, 'check-runs.txt'), 'utf8')).toBe('checked\n')
+
+  const wrong = await fixture({ workspaceChecks, corruptResponse: true, decision: () => true })
+  await runTeam(wrong, 'human-check-wrong')
+  await vi.waitFor(() => expect(wrong.childPackets.some((p) => p.result?.id === 'child-check-1')).toBe(true), { timeout: 12000 })
+  expect(wrong.hostErrors).toEqual([])
+  expect(wrong.confirmations).toHaveLength(1)
+  const rejectedResult = wrong.childPackets.find((p) => p.result?.id === 'child-check-1').result
+  expect(JSON.parse(rejectedResult.content)).toMatchObject({
+    kind: 'workspace-check-receipt', status: 'denied', exitCode: null, closeObserved: null, stdout: '',
+  })
+  expect(existsSync(path.join(wrong.workspace, 'check-runs.txt'))).toBe(false)
+  expect(wrong.notices.some((notice) => notice.type === 'workspace-check/cancelled')).toBe(true)
+}, 45000)

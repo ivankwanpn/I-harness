@@ -76,6 +76,7 @@ export async function createTeammatesService(options) {
     approveTool,
     authorize,
     taskBoard,
+    workspaceChecks,
   } = options
   if (!isRecord(workspace) || typeof workspace.location !== 'function' || !workspace.storage)
     throw new TypeError('teammates service requires a localWorkspace facade.')
@@ -189,6 +190,7 @@ export async function createTeammatesService(options) {
     ...(actorRoot !== undefined ? { actorRoot } : {}),
     ...(approveTool !== undefined ? { approveTool } : {}),
     ...(taskBoard !== undefined ? { taskBoard } : {}),
+    ...(workspaceChecks !== undefined ? { workspaceChecks } : {}),
   })
 
   async function rehydrate() {

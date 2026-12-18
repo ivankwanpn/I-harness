@@ -20,6 +20,12 @@ const { parseArgs } = require('node:util')
 const { manualBrowser } = require('./manual-browser.cjs')
 const { showAccessDialog } = require('./access-dialog.cjs')
 const { desktopRequestKinds, homeRequestKinds } = require('./desktop-requests.cjs')
+const {
+  createWorkspaceCheckConfirmations,
+  normalizeWorkspaceCheckRequest,
+  workspaceCheckDigest,
+  workspaceCheckDialogText,
+} = require('./workspace-check-confirm.cjs')
 const { readInstallMarker } = require('./setup-language.cjs')
 const { values } = parseArgs({
   args: process.argv.slice(process.defaultApp ? 2 : 1),
@@ -35,6 +41,7 @@ const { values } = parseArgs({
     'max-tool-calls': { type: 'string' },
     'history-bytes': { type: 'string' },
     'request-bytes': { type: 'string' },
+    'workspace-checks': { type: 'string' },
   },
 })
 const portable = app.isPackaged && !process.defaultApp
@@ -69,6 +76,46 @@ const homeKey = Symbol('home')
 const homeRequests = new Set(homeRequestKinds)
 let quitting = false
 let readyToQuit = false
+const mainLifetime = new AbortController()
+async function confirmWorkspaceCheckInMain(details, { signal }) {
+  if (quitting || !win || win.isDestroyed()) return false
+  const view = workspaceCheckDialogText(details)
+  const result = await dialog.showMessageBox(win, {
+    type: 'warning',
+    buttons: ['Deny', 'Allow once'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    title: view.title,
+    message: view.message,
+    detail: view.detail,
+  })
+  return !signal.aborted && !quitting && !win.isDestroyed() && result.response === 1
+}
+const workspaceConfirmations = createWorkspaceCheckConfirmations({
+  confirm: confirmWorkspaceCheckInMain,
+  lifetime: mainLifetime.signal,
+  timeoutMs: 120_000,
+})
+let operatorWorkspaceChecksLoaded = false
+let operatorWorkspaceChecksValue
+/** Trusted startup-only operator config. Renderer params/events never reach this loader. */
+function operatorWorkspaceChecksConfig() {
+  if (operatorWorkspaceChecksLoaded) return operatorWorkspaceChecksValue
+  const file = values['workspace-checks'] ?? process.env.IH_NEO_DESKTOP_WORKSPACE_CHECKS_FILE
+  if (file === undefined) return undefined
+  if (typeof file !== 'string' || !path.isAbsolute(file))
+    throw Error('Workspace checks config must be an explicit absolute JSON file path.')
+  const parsed = JSON.parse(readFileSync(file, 'utf8'))
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    throw Error('Workspace checks config must be a JSON object.')
+  for (const key of Object.keys(parsed))
+    if (!['checks', 'roles', 'node', 'limits'].includes(key))
+      throw Error(`Unknown workspace checks config field: ${key}`)
+  operatorWorkspaceChecksValue = parsed
+  operatorWorkspaceChecksLoaded = true
+  return operatorWorkspaceChecksValue
+}
 function budget(key) {
   if (values[key] === undefined) return
   const value = Number(values[key])
@@ -135,6 +182,8 @@ async function startRuntime() {
   worker.on('message', (msg) => channels.get(msg?.channel)?.receive(msg))
 }
 async function finishRuntime() {
+  workspaceConfirmations.cancelAll('window-closed')
+  mainLifetime.abort()
   await Promise.allSettled([...opening.values()])
   await router.close()
   await Promise.allSettled([...draining])
@@ -171,6 +220,9 @@ function createWindow() {
   for (const event of ['maximize', 'unmaximize'])
     win.on(event, () => router.active?.output({ kind: 'window/state', maximized: win.isMaximized() }))
   win.webContents.on('render-process-gone', () => void router.cancel())
+  win.on('closed', () => {
+    workspaceConfirmations.cancelAll('window-closed')
+  })
   win.webContents.on('did-start-navigation', (event) => {
     if (event.isMainFrame) void router.cancel()
   })
@@ -271,6 +323,24 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
     if (stopped) return
     stopped = true
     online = false
+    const pendingCheck = workspaceConfirmations.pendingFor(channel)
+    workspaceConfirmations.cancelOwner(channel, 'host-stopped')
+    if (pendingCheck)
+      try {
+        send({
+          kind: 'workspace-check/cancel',
+          params: {
+            requestId: pendingCheck.requestId,
+            sessionId: pendingCheck.sessionId,
+            birth: pendingCheck.birth,
+            visit: pendingCheck.visit,
+            checkDigest: pendingCheck.checkDigest,
+            reason: 'host-stopped',
+          },
+        }, () => {})
+      } catch {
+        /* Worker already exited. */
+      }
     for (const w of pending.values()) w.reject(error)
     pending.clear()
     if (!quitting && !closing)
@@ -295,6 +365,139 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
     draining.add(closing)
     void closing.finally(() => draining.delete(closing))
     return closing
+  }
+  async function cancelWorkspaceChecksForView(reason) {
+    const pendingCheck = workspaceConfirmations.pendingFor(channel)
+    if (!pendingCheck) return
+    workspaceConfirmations.cancelOwner(channel, reason)
+    try {
+      await rpc('workspace-check/cancel', {
+        requestId: pendingCheck.requestId,
+        sessionId: pendingCheck.sessionId,
+        birth: pendingCheck.birth,
+        visit: pendingCheck.visit,
+        checkDigest: pendingCheck.checkDigest,
+        reason,
+      })
+    } catch {
+      /* The host may already have cancelled or completed this request. */
+    }
+  }
+  async function handleWorkspaceCheckNotice(event) {
+    if (event.type === 'workspace-check/cancelled') {
+      workspaceConfirmations.cancel(
+        event.requestId,
+        { owner: channel, sessionId: event.sessionId, birth: event.birth },
+        'host-cancelled',
+      )
+      return
+    }
+    if (event.type !== 'workspace-check/pending') return
+    if (
+      quitting ||
+      stopped ||
+      !instance ||
+      !router.isActive(instance) ||
+      !win ||
+      win.isDestroyed() ||
+      win.webContents.getURL() !== trustedUrl
+    ) {
+      try {
+        await rpc('workspace-check/cancel', {
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          birth: event.birth,
+          visit: instance?.visit,
+          reason: 'inactive-view',
+        })
+      } catch {
+        /* Already stale. */
+      }
+      return
+    }
+    const visit = instance.visit
+    let pending
+    try {
+      // Fetch the exact host-side pending request. The notice carries only ids; never trust or
+      // display renderer/model/event-supplied argv/cwd/timeout text.
+      pending = await rpc('workspace-check/pending', {
+        requestId: event.requestId,
+        sessionId: event.sessionId,
+        birth: event.birth,
+        visit,
+      })
+      if (
+        !pending ||
+        pending.requestId !== event.requestId ||
+        pending.sessionId !== event.sessionId ||
+        pending.birth !== event.birth ||
+        pending.visit !== visit
+      )
+        throw failure('WORKSPACE_CHECK_STALE', 'The workspace check request is no longer current.')
+      const details = normalizeWorkspaceCheckRequest(pending.request)
+      const checkDigest = workspaceCheckDigest(details)
+      if (checkDigest !== pending.checkDigest)
+        throw failure('WORKSPACE_CHECK_STALE', 'The workspace check request digest does not match.')
+      const decided = await workspaceConfirmations.request({
+        owner: channel,
+        visit,
+        sessionId: pending.sessionId,
+        birth: pending.birth,
+        requestId: pending.requestId,
+        details,
+        isCurrent: (binding) =>
+          !quitting &&
+          !stopped &&
+          router.isActive(instance) &&
+          instance.visit === visit &&
+          binding.owner === channel &&
+          binding.visit === visit &&
+          !win.isDestroyed() &&
+          win.webContents.getURL() === trustedUrl,
+      })
+      if (decided.approved && decided.grant) {
+        // One-shot main grant: the host independently checks pending id, session, birth, main
+        // visit, digest and its own current view, then consumes the pending entry before allowing
+        // the runner to spawn. A failed answer is never retried or remembered.
+        await rpc('workspace-check/confirm', { ...decided.grant, decision: 'allow' })
+      } else if (decided.code === 'denied') {
+        await rpc('workspace-check/confirm', {
+          requestId: pending.requestId,
+          sessionId: pending.sessionId,
+          birth: pending.birth,
+          visit,
+          checkDigest: pending.checkDigest,
+          decision: 'deny',
+        })
+      } else {
+        await rpc('workspace-check/cancel', {
+          requestId: pending.requestId,
+          sessionId: pending.sessionId,
+          birth: pending.birth,
+          visit,
+          checkDigest: pending.checkDigest,
+          reason: decided.code ?? 'cancelled',
+        })
+      }
+    } catch {
+      workspaceConfirmations.cancel(
+        event.requestId,
+        { owner: channel, sessionId: event.sessionId, birth: event.birth },
+        'main-error',
+      )
+      try {
+        await rpc('workspace-check/cancel', {
+          requestId: event.requestId,
+          sessionId: event.sessionId,
+          birth: event.birth,
+          ...(pending && { checkDigest: pending.checkDigest }),
+          visit,
+          reason: 'main-error',
+        })
+      } catch {
+        /* Fail closed; never replay a decision. */
+      }
+    }
   }
   try {
     channels.set(channel, {
@@ -327,6 +530,13 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         }
         if (msg?.event) {
           if (
+            msg.event.type === 'workspace-check/pending' ||
+            msg.event.type === 'workspace-check/cancelled'
+          ) {
+            void handleWorkspaceCheckNotice(msg.event)
+            return
+          }
+          if (
             msg.event.type === 'models/changed' ||
             (msg.event.settingsWorkspace && msg.event.type === 'question-wait/changed')
           ) {
@@ -352,6 +562,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           )
       },
     })
+    const operatorWorkspaceChecks = home ? undefined : operatorWorkspaceChecksConfig()
     const initialising = rpc('init', {
       deferred: !!router.active,
       bookmarked,
@@ -368,6 +579,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       maxToolCalls: budget('max-tool-calls'),
       historyBytes: budget('history-bytes'),
       maxRequestBytes: budget('request-bytes'),
+      ...(operatorWorkspaceChecks !== undefined && { workspaceChecks: operatorWorkspaceChecks }),
     })
     // The local recovery surface remains available while the worker is starting or disconnected.
     const ready = initialising.then(() => {
@@ -499,6 +711,8 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           event.senderFrame.url !== trustedUrl
         )
           throw failure('INVALID_SENDER', 'Request rejected')
+        if (['open', 'navigation/open', 'search/open'].includes(kind))
+          await cancelWorkspaceChecksForView('view-replaced')
         if (home && !homeRequests.has(kind)) throw failure('WORKSPACE_REQUIRED', '請先開啟工作區。')
         if (home && selecting && (kind === 'settings/change-provider' || kind === 'coding-plans/change'))
           throw failure('WORKSPACE_OPENING', '正在開啟工作區，請稍後再試。')
@@ -867,6 +1081,17 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       },
       leave() {
         accessDialog?.abort()
+        const pendingCheck = workspaceConfirmations.pendingFor(channel)
+        workspaceConfirmations.cancelOwner(channel, 'view-replaced')
+        if (pendingCheck)
+          void rpc('workspace-check/cancel', {
+            requestId: pendingCheck.requestId,
+            sessionId: pendingCheck.sessionId,
+            birth: pendingCheck.birth,
+            visit: pendingCheck.visit,
+            checkDigest: pendingCheck.checkDigest,
+            reason: 'view-replaced',
+          }).catch(() => {})
         viewRevision++
         browsers?.select(undefined)
       },

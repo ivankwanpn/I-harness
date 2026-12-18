@@ -41,6 +41,8 @@ import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
 import { createApprovalReviewer } from './approval-reviewer.mjs'
 import { windowApprovals } from './window-approvals.mjs'
+import workspaceCheckConfirmation from './workspace-check-confirm.cjs'
+import { WORKSPACE_CHECK_TOOL_NAME, createWorkspaceCheckRunner } from '@ih-neo/workspace-checks'
 import {
   COMPUTER_USE_CONTROL_EXTENSION_PACKAGE,
   COMPUTER_USE_EXTENSION_PACKAGE,
@@ -298,10 +300,48 @@ async function hostForWorkspace(
   const teammateModeRoot = path.join(ws.root, '.teammates-mode')
   const ptcModeRoot = path.join(ws.root, '.ptc-mode')
   const teammateServiceRoot = path.join(ws.root, '.teammates-service')
+  // Explicit operator startup config only: renderer/model/child IPC can never add checks.
+  // This pilot is unconfined; absent config keeps read/search/edit and exposes no test tool.
+  let workspaceCheckRuntime
+  if (config.workspaceChecks !== undefined) {
+    const declared = config.workspaceChecks
+    if (declared === null || typeof declared !== 'object' || Array.isArray(declared))
+      throw new TypeError('workspaceChecks startup config must be an object.')
+    for (const key of Object.keys(declared))
+      if (!['checks', 'roles', 'node', 'limits'].includes(key))
+        throw new TypeError(`workspaceChecks startup config contains unsupported field "${key}".`)
+    if (
+      !Array.isArray(declared.roles) ||
+      declared.roles.some((role) => typeof role !== 'string' || !role)
+    )
+      throw new TypeError('workspaceChecks.roles must be an explicit array of child role names.')
+    const base = {
+      workspace: ws.workspace,
+      checks: declared.checks,
+      ...(declared.node !== undefined ? { node: declared.node } : {}),
+      ...(declared.limits !== undefined ? { limits: declared.limits } : {}),
+    }
+    const validated = createWorkspaceCheckRunner({ ...base, approve: async () => false })
+    const roles = Object.freeze([...new Set(declared.roles)])
+    if (roles.length && validated.catalog().length)
+      workspaceCheckRuntime = Object.freeze({
+        roles,
+        catalog: validated.catalog(),
+        createRunner: (sessionId, birth) =>
+          createWorkspaceCheckRunner({
+            ...base,
+            approve: async (request, context) =>
+              await confirmWorkspaceCheck(sessionId, birth, request, context?.signal),
+          }),
+      })
+  }
   // Only capabilities with concrete, enforced child tools are advertised.
-  // testExecute/command/delegate/interrupt remain abstract role ceilings until
-  // the actor host has real tool mappings for them.
-  const teammateCapabilities = [...TEAMMATE_ACTOR_CAPABILITIES]
+  // testExecute is added only for an explicit Desktop workspaceChecks config.
+  const teammateCapabilities = [
+    ...TEAMMATE_ACTOR_CAPABILITIES,
+    ...(workspaceCheckRuntime ? ['testExecute'] : []),
+  ]
+  const workspaceCheckPending = new Map()
   const guideReports = new Map()
   const heldReports = new Map()
   const heldForks = new Map(),
@@ -364,6 +404,144 @@ async function hostForWorkspace(
       if (notice.job.birth && view?.id === id && view.birth && view.birth !== notice.job.birth) return
     }
     emit({ sessionId: id, sequence: ++sequence, ...notice })
+  }
+  const WORKSPACE_CHECK_CONFIRM_TIMEOUT_MS = 120_000
+  function finishWorkspaceCheckPending(requestId, approved, reason, notify = true) {
+    const entry = workspaceCheckPending.get(requestId)
+    if (!entry) return false
+    entry.settled = true
+    clearTimeout(entry.timer)
+    entry.signal?.removeEventListener('abort', entry.onAbort)
+    workspaceCheckPending.delete(requestId)
+    entry.resolve(approved === true)
+    if (notify && !closed)
+      post(entry.sessionId, {
+        type: 'workspace-check/cancelled',
+        birth: entry.birth,
+        requestId,
+        reason,
+      })
+    return true
+  }
+  /**
+   * Bind a fresh human decision to the currently selected view of this actor. Only main can fetch
+   * the exact pending details and answer; the runner awaits this promise and never spawns on deny.
+   */
+  function confirmWorkspaceCheck(sessionId, birth, request, signal) {
+    if (
+      !workspaceCheckRuntime ||
+      closed ||
+      hostLifetime.signal.aborted ||
+      signal?.aborted ||
+      view?.id !== sessionId ||
+      (view?.birth !== undefined && view.birth !== birth)
+    )
+      return Promise.resolve(false)
+    let normalized
+    try {
+      normalized = workspaceCheckConfirmation.normalizeWorkspaceCheckRequest(request)
+    } catch {
+      return Promise.resolve(false)
+    }
+    const requestId = randomUUID()
+    const checkDigest = workspaceCheckConfirmation.workspaceCheckDigest(normalized)
+    const pendingView = view
+    const pendingSelection = selectionVersion
+    return new Promise((resolve) => {
+      const entry = {
+        requestId,
+        sessionId,
+        birth,
+        checkDigest,
+        request: normalized,
+        view: pendingView,
+        selectionVersion: pendingSelection,
+        mainVisit: null,
+        settled: false,
+        resolve,
+        signal,
+        timer: undefined,
+        onAbort: undefined,
+      }
+      workspaceCheckPending.set(requestId, entry)
+      entry.onAbort = () => finishWorkspaceCheckPending(requestId, false, 'aborted')
+      signal?.addEventListener('abort', entry.onAbort, { once: true })
+      entry.timer = setTimeout(
+        () => finishWorkspaceCheckPending(requestId, false, 'timeout'),
+        WORKSPACE_CHECK_CONFIRM_TIMEOUT_MS,
+      )
+      entry.timer.unref?.()
+      if (signal?.aborted) return entry.onAbort()
+      post(sessionId, { type: 'workspace-check/pending', birth, requestId })
+    })
+  }
+  function readWorkspaceCheckPending(p) {
+    if (!p || typeof p.requestId !== 'string' || typeof p.sessionId !== 'string' ||
+        typeof p.birth !== 'string' || typeof p.visit !== 'string' || !p.visit)
+      reject('WORKSPACE_CHECK_INVALID', 'Nothing to confirm.')
+    const entry = workspaceCheckPending.get(p.requestId)
+    if (!entry) reject('WORKSPACE_CHECK_STALE', 'This workspace check confirmation is no longer pending.')
+    if (entry.sessionId !== p.sessionId || entry.birth !== p.birth) {
+      finishWorkspaceCheckPending(p.requestId, false, 'invalid-pending-request')
+      reject('WORKSPACE_CHECK_STALE', 'The workspace check request no longer matches this session.')
+    }
+    if (entry.mainVisit !== null && entry.mainVisit !== p.visit) {
+      finishWorkspaceCheckPending(p.requestId, false, 'invalid-visit')
+      reject('WORKSPACE_CHECK_STALE', 'The workspace check request belongs to a different view.')
+    }
+    entry.mainVisit = p.visit
+    return {
+      requestId: entry.requestId,
+      sessionId: entry.sessionId,
+      birth: entry.birth,
+      visit: entry.mainVisit,
+      checkDigest: entry.checkDigest,
+      request: entry.request,
+    }
+  }
+  function validateWorkspaceCheckAnswer(p, decision) {
+    if (!p || typeof p.requestId !== 'string' || typeof p.sessionId !== 'string' ||
+        typeof p.birth !== 'string' || typeof p.visit !== 'string' ||
+        typeof p.checkDigest !== 'string' || !['allow', 'deny'].includes(decision))
+      reject('WORKSPACE_CHECK_INVALID', 'Invalid workspace check confirmation response.')
+    const entry = workspaceCheckPending.get(p.requestId)
+    if (!entry) reject('WORKSPACE_CHECK_STALE', 'This workspace check confirmation was already used or cancelled.')
+    if (
+      entry.sessionId !== p.sessionId ||
+      entry.birth !== p.birth ||
+      entry.checkDigest !== p.checkDigest ||
+      entry.mainVisit === null ||
+      entry.mainVisit !== p.visit ||
+      entry.view !== view ||
+      entry.selectionVersion !== selectionVersion ||
+      closed ||
+      hostLifetime.signal.aborted
+    ) {
+      finishWorkspaceCheckPending(p.requestId, false, 'stale-or-mismatched-response')
+      reject('WORKSPACE_CHECK_STALE', 'The workspace check request is stale or does not match this view.')
+    }
+    return entry
+  }
+  function answerWorkspaceCheckPending(p, decision) {
+    const entry = validateWorkspaceCheckAnswer(p, decision)
+    finishWorkspaceCheckPending(entry.requestId, decision === 'allow', decision === 'allow' ? 'approved' : 'denied', false)
+    return { confirmed: decision === 'allow', decision }
+  }
+  function cancelWorkspaceCheckPending(p) {
+    if (!p || typeof p.requestId !== 'string' || typeof p.sessionId !== 'string' ||
+        typeof p.birth !== 'string')
+      reject('WORKSPACE_CHECK_INVALID', 'Invalid workspace check cancellation.')
+    const entry = workspaceCheckPending.get(p.requestId)
+    if (!entry) return { cancelled: false }
+    if (
+      entry.sessionId !== p.sessionId ||
+      entry.birth !== p.birth ||
+      (p.checkDigest !== undefined && entry.checkDigest !== p.checkDigest) ||
+      (p.visit !== undefined && entry.mainVisit !== null && entry.mainVisit !== p.visit)
+    )
+      reject('WORKSPACE_CHECK_STALE', 'The workspace check cancellation does not match this pending request.')
+    finishWorkspaceCheckPending(entry.requestId, false, typeof p.reason === 'string' ? p.reason : 'cancelled', false)
+    return { cancelled: true }
   }
   const fileHints = workspaceFileHints(ws.workspace, post)
   async function sourceHeader(id, current) {
@@ -692,6 +870,30 @@ async function hostForWorkspace(
       availableCapabilities: [...teammateCapabilities],
     }
   }
+  const TEAMMATE_READ_TOOLS = new Set(['read_file', 'read_git_changes'])
+  const TEAMMATE_SEARCH_TOOLS = new Set(['find_files', 'search_text'])
+  const TEAMMATE_WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
+  const TEAMMATE_BOARD_TOOLS = new Set(['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'])
+  async function desktopTeammateApprove(call, context, effect, info) {
+    context.signal.throwIfAborted()
+    if (call.name === WORKSPACE_CHECK_TOOL_NAME)
+      return effect === 'execute' &&
+        workspaceCheckRuntime &&
+        info?.workspaceCheck &&
+        info.capabilities?.includes('testExecute') &&
+        workspaceCheckRuntime.roles.includes(info.role)
+        ? 'allow'
+        : 'deny'
+    if (
+      effect === 'read' &&
+      ((TEAMMATE_READ_TOOLS.has(call.name) && info.capabilities.includes('read')) ||
+        (TEAMMATE_SEARCH_TOOLS.has(call.name) && info.capabilities.includes('search')))
+    )
+      return 'allow'
+    if (effect === 'write' && info.canEdit && TEAMMATE_WRITE_TOOLS.has(call.name)) return 'allow'
+    if (effect === 'execute' && TEAMMATE_BOARD_TOOLS.has(call.name)) return 'allow'
+    return 'deny'
+  }
   async function teammateServiceFor(id, birth, client) {
     const existing = teamServices.get(id)
     if (existing?.birth === birth && !existing.closed) return existing
@@ -750,6 +952,14 @@ async function hostForWorkspace(
         return { outcome: 'not-interrupted' }
       },
     }
+    const checkRunner = workspaceCheckRuntime?.createRunner(id, birth)
+    const workspaceChecks = checkRunner
+      ? {
+          runner: checkRunner,
+          catalog: checkRunner.catalog(),
+          roles: [...workspaceCheckRuntime.roles],
+        }
+      : undefined
     const service = await createTeammatesService({
       workspace: ws,
       root: { sessionId: id, birth, memberId: id },
@@ -772,6 +982,7 @@ async function hostForWorkspace(
           },
         },
       ),
+      ...(workspaceChecks ? { workspaceChecks, approveTool: desktopTeammateApprove } : {}),
     })
     const entry = { birth, service, tools: [...createTeammatesTools(service), ...service.boardTools] }
     teamServices.set(id, entry)
@@ -2710,6 +2921,11 @@ async function hostForWorkspace(
     }
     if (connections.has(kind)) return connections.get(kind)(p)
     if (targets.handles(kind)) return targets.request(kind, p)
+    // Main-process only: these kinds are deliberately absent from desktopRequestKinds, so the
+    // renderer cannot fetch pending check details or answer them through neo:request.
+    if (kind === 'workspace-check/pending') return readWorkspaceCheckPending(p)
+    if (kind === 'workspace-check/confirm') return answerWorkspaceCheckPending(p, p?.decision)
+    if (kind === 'workspace-check/cancel') return cancelWorkspaceCheckPending(p)
     if (kind === 'computer-use/pending') return { items: computerUse.pending() }
     if (kind === 'computer-use/answer') return computerUse.answer(p)
     if (kind === 'extensions/change') {
@@ -4242,6 +4458,8 @@ async function hostForWorkspace(
     goalV3Coordinators.clear()
     const teamClosed = Promise.allSettled([...teamServices.values()].map(({ service }) => service.close()))
     teamServices.clear()
+    for (const requestId of [...workspaceCheckPending.keys()])
+      finishWorkspaceCheckPending(requestId, false, 'host-closed', false)
     questions.close()
     void scheduler.close()
     detachServices()

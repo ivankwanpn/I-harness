@@ -9,7 +9,7 @@ E1 實驗性、**明確不隔離（explicitly unconfined）** 的普通工作區
 - `validateCheckCatalog()`：嚴格驗證並深層凍結操作者撰寫的 `CheckCatalog`，拒絕未知欄位（`cwd`、`env`、`shell` 等）、重複 id、空 argv、非字串參數、NUL 與裸可執行檔名。`argv[0]` 只接受絕對執行檔路徑或字面值 `"node"`。
 - `createWorkspaceCheckRunner({ workspace, node?, checks, approve?, limits? })`：建立不可變 runner。省略 `approve`、`checks: []`、沒有 role 或未注入 runner 都是停用／拒絕，不會執行任何東西。
 - 每次 `run(checkId, { signal? })` 都重新呼叫 `approve(request, { signal })`；不记忆、不持久化 allow、沒有 full-access 快捷。只有精確 `true` 或 `"allow"` 才算核准。缺 callback、拒絕、丟錯、已取消、未知 id、工作區被替換都不 spawn。
-- 核准請求包含精確的 `checkId`、`title`、選填 `description`、已解析的 `argv`、真實 `cwd`、`unconfined: true` 和 `UNCONFINED` 警告。
+- 核准請求包含精確的 `checkId`、`title`、選填 `description`、已解析的 `argv`、真實 `cwd`、此後實際使用的 effective `timeoutMs`、`unconfined: true` 和 `UNCONFINED` 警告。
 - 程序以 `spawn(..., { shell: false })` 啟動，沒有 stdin；`cwd` 釘在 canonical real workspace（每次重新核對 realpath 與 dev/ino 身分）。所有 shell 字元只會是單一 argv 字面值。
 - 環境只由最小 allowlist 建立：Windows 為 `SystemRoot`、`WINDIR`、`TEMP`、`TMP`、`ComSpec`；POSIX 為 `PATH`、`LANG`、`LC_ALL`、`TMPDIR`、`TMP`、`TEMP`。不繼承 `HOME`、`USERPROFILE`、API keys、cloud credentials、`NODE_OPTIONS`、proxy 設定等。**已知平台細節：** Windows/Node 仍會在子程序環境區塊自動加入非秘密的基本變數（例如 `USERPROFILE`、`USERNAME`、`PATH`、`SYSTEMDRIVE`）；不要把此 allowlist 當作防止程序讀取主機資料的邊界，程序本身是不隔離的。
 - stdout/stderr 各自只保留最多 `limits.maxOutputBytes`（預設 1 MiB）；超限資料丟棄但 `stdoutTruncated` / `stderrTruncated` / `truncated` 一定為 `true`，不會無聲截斷。
@@ -57,7 +57,7 @@ const receipt = await runner.run('unit')
 
 `node` 是 host 信任的絕對 Node 執行檔路徑；省略時用 `process.execPath`。其他可執行檔必須由操作者在目錄中提供絕對路徑。沒有 API 可讓模型設定 command、args、env、cwd、timeout 或 shell。
 
-## Actor host 接線（選用；production Desktop 未接）
+## Actor host 接線（選用）
 
 `@ih-neo/local-session` 的 `createTeammateActorHost` 可選擇接受：
 
@@ -81,7 +81,36 @@ createTeammateActorHost({
 - 模型若送 `command`、`args`、`cwd`、`env`、`timeoutMs`、`shell` 或任何額外欄位，會在核准 UI 之前直接拒絕，不執行、不呼叫 runner。
 - 專用 `workspaceChecks.approve` 與 runner `approve` 都只接受每次呼叫的新決定；沒有 always-allow、cache、full-access 或環境變數開關。
 
-目前 Desktop 設定和工作區擴充沒有接入這個 pilot：Desktop 預設仍是 read/search/edit，不廣告任何 tests/command 工具。只有直接呼叫 `createTeammateActorHost` 並明確注入 runner/catalog/roles/approval 的 host 才會啟用。
+Desktop 的額外明確 opt-in 主機路徑見下一節。**沒有顯式啟動設定時**，Desktop Team mode 仍只有 read/search/edit，不廣告任何 tests/command 工具，也沒有 `testExecute`。CLI 和其他 host 只有直接呼叫 `createTeammateActorHost` 並明確注入 runner/catalog/roles/approval 才會啟用。
+
+## E3 Desktop 主程序 opt-in 與逐次原生確認
+
+Desktop 預設關閉。只有操作者在啟動時以受信任設定提供完整 JSON catalog 才會開啟（不是 model、renderer、child 或環境變數中的 catalog 內容）：
+
+```json
+{
+  "checks": [
+    {
+      "id": "unit",
+      "title": "Repository unit checks",
+      "description": "Fixed local fixture.",
+      "argv": ["node", "scripts/run-unit.mjs"],
+      "timeoutMs": 60000
+    }
+  ],
+  "roles": ["test_engineer"]
+}
+```
+
+- 啟動方式（二選一）：`ih-neo-desktop --workspace-checks C:\absolute\checks.json`（dev 經 `pnpm neo:desktop -- --workspace-checks ...`），或設定 `IH_NEO_DESKTOP_WORKSPACE_CHECKS_FILE` 為絕對檔案路徑。主程序只在啟動時讀取一次，經 worker init 傳給 `createDesktopHost(config)`；檔案路徑必須絕對、JSON 必須是只含 `checks`／`roles`／`node`／`limits` 的物件。直接內嵌 host 可傳 `createDesktopHost({ workspaceChecks: { checks, roles, node?, limits? } })`。省略時完全停用，frames／工具不變。
+- Host 以 `@ih-neo/workspace-checks` 的 `validateCheckCatalog` 驗證並凍結 catalog，釘在目前 ordinary workspace；只有 `roles` 明列且 effective capabilities 含 `testExecute` 的 child 收到 `run_workspace_check`。`testExecute` 只在該顯式設定存在且非空時加入 Desktop 的 teammate capability 清單；renderer/child 沒有任何 RPC 可修改檢查目錄或角色。
+- **逐次真人確認：** 每次實際 tool invocation 先經 actor host 的 Desktop `approveTool` 作角色／工具政策授權（不是真人確認），然後 `runner.approve` 在 host 建立 pending，post 一個只帶 `requestId/sessionId/birth` 的 notice 給主程序。主程序用自己的 hidden RPC `workspace-check/pending` 取回 host 端精確 details（effective `timeoutMs` 已包含在 `approvalRequestFor` 與 `approve` 的同一 request/digest），驗證 `checkId/title/description/argv/cwd/timeoutMs/unconfined/warning`；notice、renderer、model 或 child 提供的命令文字永不顯示為核准內容。
+- 主程序 `workspace-check-confirm.cjs` coordinator 只接受主程序自己產生的 pending，绑定 owner/channel、main workspace visit、sessionId、birth、requestId、完整 details SHA-256 `checkDigest`。原生 Electron `dialog.showMessageBox`（warning，`Deny` 為 default/cancel，`Allow once` 才是允許）由主程序直接呼叫；renderer 的 general approval UI、`approval/decide`、remembered grants、`approval/native-full`、full-access／ask-all／delegate／scoped policies 及 actor `approveTool` 都不能自動允許此工具。full-access 在 Desktop E2E 中明確開啟也仍會看到 fresh dialog。
+- `workspace-check/pending`、`workspace-check/confirm`、`workspace-check/cancel` **不在** `desktopRequestKinds`／`homeRequestKinds`，且一般 IPC 仍需 trusted window/mainFrame；renderer 無法自取 details、自核准或重播 response。Main 只在 active router instance、相同 visit、非 quitting/stopped、目前頁面仍是 trusted URL 時送出 allow confirmation。
+- Host 在 `workspace-check/confirm` 再獨立核對 pending 的 requestId/sessionId/birth/mainVisit/checkDigest、目前 host `view === pending.view` 與相同 `selectionVersion`；任何不符即取消 pending 並拒絕（fail closed）。成功 allow 前先一次性 consume pending；重播同一 response 或 requestId 都會 stale/replayed，不記憶授權。`workspace-check/cancel`、訊號 abort、host close 或 120 秒 timeout 都解析為 deny，沒有 spawn。Main 在 view 切換（`open`／`navigation/open`／`search/open`）、`leave`、host stop、window closed、`finishRuntime` 或 lifetime abort 時取消 coordinator 並通知 host cancel；若原生視窗未能即時關閉，之後的晚到 Allow 只會得到 stale，不會核准。
+- 確認 allow 後才呼叫 `runner.run`；runner 真正 spawn 前仍有自己的 approve gate，Desktop runner 綁定同一個 host pending prompt（不是 tool-layer policy 的 allow 自動等於 runner allow）。Receipt `passed/failed/denied/...` 回到模型 tool message，nested usage 隨 child terminal fact 回報。
+
+**已驗證範圍與限制：** `apps/desktop/test/workspace-check-confirm.test.mjs` 驗證 coordinator 的 validation/digest/dialog 文字、native callback 真值、busy/replay/stale/cancel/timeout/lifetime，以及晚到 allow 被拒；`apps/desktop/test/workspace-checks-desktop.e2e.test.mjs` 以真實 `createDesktopHost`、真實 local model HTTP peer、真實 actor host、真實 fixture process 及 **main 邊界注入的 fake native `confirm`**（coordinator 的 `confirm` callback）驗證沒有設定時 frames 不變、full-access 仍逐次確認、精確 argv/cwd/timeout/warning、receipt/usage、第二次呼叫第二次確認、否決與錯誤/重播 response 不 spawn。`node apps/desktop/scripts/build.mjs` 已成功。**真正的 Electron 主程序 `dialog.showMessageBox` 未在自動化測試中互動點擊**；main.cjs 的隱藏 RPC/notice 接線以 build、syntax check、純 coordinator 測試與 host RPC E2E 覆蓋，原生對話框文字與 stale 安全由 coordinator 保證。`IH_NEO_DESKTOP_WORKSPACE_CHECKS_FILE` 的啟動讀檔與 main.cjs 接線未在真正 Electron 視窗自動化驗證。Windows 原生 message box 在 abort 後可能仍留在畫面上直到使用者關閉，但該 response 已被 coordinator 取消，不會被當作核准。
 
 ## 獨立性與測試
 
