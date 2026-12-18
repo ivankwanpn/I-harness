@@ -128,9 +128,9 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 
 ## 9. GA4 recovery／product-gap 處置
 
-見 [GA4 recovery and product-gap disposition](ga4-recovery-product-gap-disposition.md)。**未完全 closed**：
+見 [GA4 recovery and product-gap disposition](ga4-recovery-product-gap-disposition.md)。**Operator nonterminal disposition／blocked UI 已交付 `57d216126`**：
 
-- Operator nonterminal quarantine disposition／blocked human UI 仍係 **GA blocker**；現有安全行為係保持 blocked 等 exact verified terminal，拒絕捏造 completed／failed／usage。未有完整 additive unknown-outcome protocol／UI 前不新增半套 API。
+- Host-only `operator-abandon-quarantine`、immutable `abandoned-unknown` disposition、零假 terminal/receipt/usage；pending mail/wake/interrupt cancel、planner suppress、root＋healthy parent一次 unknown notice、late terminal只 audit。真 Desktop integration 覆蓋 Team-off passive read、valid RPC host-stamps、one root notice/input、restart zero model、late audit only；UI per-member confirm/reason＋付費喚醒警告。
 - Root-goal orphan integration 保持 truthful isolation／restart disarmed；未宣稱同一狀態機。
 - CLI 已有 operation-ID `ih-neo goal` lifecycle；Desktop 有 human Goal v3 dock／auto-round；兩者 protocol 不同，作明確可用替代而非冒充 v3 CLI。
 - 新 feature journals 暫冇 relocation allowlists／retention；old `relocate` 不可推論支援。

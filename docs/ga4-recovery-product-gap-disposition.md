@@ -1,8 +1,19 @@
 # GA4 recovery and product-gap disposition
 
-日期：2026-12-18。狀態：**部分 closed by safe alternative／部分仍係 GA blocker**。本文件只記錄實際可用介面與安全邊界，不把 roadmap 當已交付。
+日期：2026-12-18。**後續更新：operator nonterminal disposition 已於 `57d216126` 交付**（host-only `abandoned-unknown`、不偽造 terminal；真 Desktop RPC integration 通過）。下面第 1 節保留原始設計要求，介面已按此落地；未交付部分只剩新 journals 自動 relocation／retention。
 
-## 1. Operator nonterminal quarantine disposition — 尚未交付，GA blocker
+## 1. Operator nonterminal quarantine disposition — 已交付 `57d216126`
+
+### 交付後契約
+
+- Pure host-only command `operator-abandon-quarantine`；member 保留 raw running／activeTurnId／recovery 作 audit，新增 immutable `disposition {outcome:'abandoned-unknown',code,turnId,operatorId,reason}`。唔會新增 `TeammateTurnReceipt`／completion answer／usage。
+- Pending inbound mail／interrupt 明確 cancelled、wake cleared、planner 全部 suppress；root＋healthy direct parent 一次 host notice `operator-disposition`，不是 completion。Idle recipient notice 可能喚醒一個實際付費 turn，UI 明文警告；系統不自動重試 disposition。
+- Late real terminal 只寫 `lateTerminalFact` audit，不清 disposition、不發 receipt/wake/completion；duplicate idempotent、conflict reject。
+- Service host-stamps `operatorId:'desktop-window'`（channel label，不是強驗證自然人）；Desktop human RPC `teammates/quarantine/read`／`abandon` allowlist，Team-off passive read 可看 blocked，action same-birth service 無 parallel writer，reject spoof operator/outcome/receipt/usage／root／unknown／mismatch。
+- UI `TeamRecoveryControl` 分 blocked 與 abandoned-unknown；顯示 operator、reason、code、turn、late fact；每 member 必須 checkbox＋reason，冇 clear-all／auto；警告 unknown side effects/tokens、可能已喚醒付費 turn。
+- Root/actor model tools 仍 exactly five，冇暴露 operator command；nested parent recipient selector implemented/tested but current protocol only root spawns，無 reachable nested transition integration。
+
+### 原始設計要求（已滿足）
 
 現況係刻意 fail closed：
 
@@ -23,7 +34,7 @@
 5. Late real terminal 要 idempotent 保存 fact 但唔可覆寫 abandoned operator decision 或再次完成；history replay／old journals additive migration 要嚴格。
 6. UI 要區分 blocked／abandoned-unknown、顯示 operator 決定原因、保留 Deny／不可一鍵清除全部；tests 要真 crash orphan→UI disposition→late terminal／restart／tamper／stale。
 
-此契約未經設計／TDD 驗收前，本輪**不新增半套 API**；operator nonterminal disposition 保持 open GA blocker。
+以上契約已按 additive host-only 設計落地；歷史決策係未完成設計／TDD 前不新增半套 API，最終 code／tests 見 `57d216126`。
 
 ## 2. Root-goal orphan integration — 安全替代保持隔離
 
@@ -57,7 +68,7 @@ ih-neo goal complete --operation-id ID --evidence TEXT [--evidence TEXT ...] [--
 
 | 項目 | 狀態 |
 | --- | --- |
-| Operator nonterminal disposition + blocked human UI | **Open GA blocker**；未有安全完整契約，拒絕假造 terminal |
+| Operator nonterminal disposition + blocked human UI | **已交付 `57d216126`**：host-only abandoned-unknown、零假 terminal、真 Desktop RPC integration／restart／late audit／UI warnings |
 | Root-goal orphan 整合 | safe isolation／Desktop no auto-resume as documented alternative；冇跨 state machine 自動結算 |
 | CLI goal 可用替代 | 已存在 legacy operation-ID goal CLI＋Desktop v3 human dock；protocol 不同已明示 |
 | 新 journals relocation／retention | 未支援；文件限制，不冒充 completed |
