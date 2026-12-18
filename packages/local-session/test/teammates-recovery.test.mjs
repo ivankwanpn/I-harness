@@ -4,7 +4,7 @@ import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { localWorkspace } from '@ih-neo/local-session'
 import { createTeammateActorHost } from '../src/teammates-actor-host.mjs'
-import { createTeammatesService } from '../src/teammates-service.mjs'
+import { createTeammatesService, readTeammatesOperatorState } from '../src/teammates-service.mjs'
 import { createTeammatesSupervisor } from '../src/teammates-supervisor.mjs'
 import {
   BIRTH,
@@ -654,4 +654,139 @@ describe('G3 Phase2 passive recovery prepass in the real service', () => {
       if (service) await service.close().catch(() => {})
     }
   })
+
+  it('records an operator abandoned-unknown disposition, persists it across restart, and audits a late real terminal without receipts or new model calls', async () => {
+    const env = await createEnvironment()
+    const oldCalls = { generate: [] }
+    const waiters = []
+    const facts = []
+    const old = createPreviousHost({
+      ws: env.ws,
+      ledgerRoot: env.ledgerRoot,
+      rootSink: env.rootSink,
+      modelFactory: blockingModelFactory(oldCalls, waiters),
+      facts,
+    })
+    let service2
+    let service3
+    try {
+      const spawned = await old.supervisor.dispatch(ROOT_ACTOR, spawnCommand())
+      const alpha = spawned.state.members.find((member) => member.name === 'alpha')
+      await waitFor(() => oldCalls.generate.length === 1 && waiters.length === 1, 'old orphan child running')
+      const spy = createSpyFactory()
+      service2 = await createService({ ws: env.ws, ledgerRoot: env.ledgerRoot, rootSink: env.rootSink, modelFactory: spy.factory })
+      expect(spy.calls.generate).toEqual([])
+      expect((await service2.listAgents()).agents.find((agent) => agent.id === alpha.id)).toMatchObject({
+        status: 'blocked',
+        blocked: true,
+        recovery: { code: 'orphan-running', turnId: alpha.activeTurnId },
+      })
+      const abandoned = await service2.operatorResolveQuarantine({
+        memberId: alpha.id,
+        turnId: alpha.activeTurnId,
+        code: 'orphan-running',
+        reason: '  operator confirmed abandoned  ',
+      })
+      expect(abandoned.status).toBe('applied')
+      expect(abandoned.member).toMatchObject({
+        status: 'abandoned-unknown',
+        blocked: false,
+        activeTurnId: alpha.activeTurnId,
+        recovery: { code: 'orphan-running', turnId: alpha.activeTurnId },
+        disposition: {
+          outcome: 'abandoned-unknown',
+          code: 'orphan-running',
+          turnId: alpha.activeTurnId,
+          operatorId: 'desktop-window',
+          reason: 'operator confirmed abandoned',
+        },
+        lastReceipt: null,
+        lateTerminalFact: null,
+      })
+      const listed2 = await service2.listAgents()
+      expect(listed2.agents.find((agent) => agent.id === alpha.id)).toMatchObject({
+        status: 'abandoned-unknown',
+        blocked: false,
+      })
+      const waited2 = await service2.waitAgent({ targets: ['alpha'], timeoutMs: 5000 })
+      expect(waited2).toMatchObject({ timedOut: false, outcome: 'abandoned-unknown', blocked: false, blockedAgents: [] })
+      const state2 = await service2.inspect()
+      const notices = state2.state.messages.filter((message) => message.kind === 'operator-disposition')
+      expect(notices).toHaveLength(1)
+      expect(notices[0]).toMatchObject({ to: SESSION, completion: null, notice: { outcome: 'abandoned-unknown', memberId: alpha.id } })
+      expect(state2.state.receipts).toEqual([])
+      expect(state2.state.messages.some((message) => message.kind === 'completion')).toBe(false)
+      expect(env.rootSink.rootInputs).toHaveLength(1)
+      expect(env.rootSink.rootInputs[0]).toMatchObject({ messageId: notices[0].id, body: expect.stringMatching(/NOT a successful completion/) })
+      expect(spy.calls.factory).toEqual([])
+      expect(spy.calls.generate).toEqual([])
+      const duplicate = await service2.operatorResolveQuarantine({
+        memberId: alpha.id,
+        turnId: alpha.activeTurnId,
+        code: 'orphan-running',
+        reason: 'operator confirmed abandoned',
+      })
+      expect(duplicate.status).toBe('duplicate')
+      await expect(
+        service2.operatorResolveQuarantine({
+          memberId: alpha.id,
+          turnId: alpha.activeTurnId,
+          code: 'orphan-running',
+          reason: 'different explanation',
+        }),
+      ).resolves.toMatchObject({ status: 'rejected', code: 'already-disposed' })
+      expect((await service2.inspect()).state.messages.filter((message) => message.kind === 'operator-disposition')).toHaveLength(1)
+      expect(env.rootSink.rootInputs).toHaveLength(1)
+
+      // A real terminal later committed by the old child is only audited.
+      waiters[0].emit('late actual answer')
+      waiters[0].resolve({ type: 'end' })
+      await waitFor(() => facts.length === 1, 'old host captures late terminal')
+      await old.actorHost.close()
+      const passive = await readTeammatesOperatorState({
+        workspace: env.ws,
+        ledgerRoot: env.ledgerRoot,
+        root: { sessionId: SESSION, birth: BIRTH },
+        config: actorConfig,
+      })
+      expect(passive.abandonedAgents).toEqual([
+        expect.objectContaining({ id: alpha.id, status: 'abandoned-unknown', blocked: false }),
+      ])
+      const spy3 = createSpyFactory()
+      service3 = await createService({ ws: env.ws, ledgerRoot: env.ledgerRoot, rootSink: env.rootSink, modelFactory: spy3.factory })
+      expect(spy3.calls.factory).toEqual([])
+      expect(spy3.calls.generate).toEqual([])
+      expect(env.rootSink.rootInputs).toHaveLength(1)
+      const inspected3 = await service3.inspect()
+      const member3 = inspected3.state.members.find((member) => member.id === alpha.id)
+      expect(member3).toMatchObject({
+        status: 'running',
+        activeTurnId: alpha.activeTurnId,
+        recovery: { code: 'orphan-running', turnId: alpha.activeTurnId },
+        disposition: { outcome: 'abandoned-unknown', reason: 'operator confirmed abandoned' },
+        lateTerminalFact: { turnId: alpha.activeTurnId, status: 'completed', summary: facts[0].summary },
+      })
+      expect(inspected3.state.receipts).toEqual([])
+      expect(inspected3.state.messages.filter((message) => message.kind === 'operator-disposition')).toHaveLength(1)
+      expect(inspected3.state.messages.some((message) => message.kind === 'completion')).toBe(false)
+      const identicalLate = await service3.reportFact(facts[0])
+      expect(identicalLate.status).toBe('duplicate')
+      const conflictingLate = await service3.reportFact({
+        ...facts[0],
+        type: 'turn-failed',
+        summary: JSON.stringify({ status: 'failed', answer: null, usage: { knownInputTokens: 0, outputTokens: 0, totalTokens: 0 } }),
+      })
+      expect(conflictingLate.status).toBe('rejected')
+      expect((await service3.inspect()).state.members.find((member) => member.id === alpha.id)).toMatchObject({
+        disposition: { outcome: 'abandoned-unknown' },
+        lateTerminalFact: { status: 'completed', summary: facts[0].summary },
+      })
+      expect(env.rootSink.rootInputs).toHaveLength(1)
+      expect(spy3.calls.generate).toEqual([])
+    } finally {
+      await service3?.close().catch(() => {})
+      await service2?.close().catch(() => {})
+      await old.actorHost.close().catch(() => {})
+    }
+  }, 30000)
 })

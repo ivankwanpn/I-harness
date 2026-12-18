@@ -97,7 +97,11 @@ export {
   normalizeTeammateMaxOutputTokens,
   normalizeTeammateMaxToolCalls,
 } from './teammates-actor-host.mjs'
-export { TEAMMATES_POLICY_PROMPT, createTeammatesService } from './teammates-service.mjs'
+export {
+  TEAMMATES_POLICY_PROMPT,
+  createTeammatesService,
+  readTeammatesOperatorState,
+} from './teammates-service.mjs'
 export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
 export { TEAM_BOARD_JOURNAL_KIND, createTeamBoardService, readTeamBoardPassive, teamBoardJournalId } from './team-board.mjs'
 export { TEAM_BOARD_DEFAULT_MAX_TASKS } from '@ih-neo/agent-team'

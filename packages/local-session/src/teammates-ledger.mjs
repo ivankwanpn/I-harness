@@ -163,7 +163,7 @@ function normalizeEffect(value) {
     if (
       !isOpaque(value.deliveryKey) ||
       !isOpaque(value.messageId) ||
-      !['message', 'initial', 'completion'].includes(value.kind) ||
+      !['message', 'initial', 'completion', 'operator-disposition'].includes(value.kind) ||
       !isOpaque(value.fromMemberId) ||
       !isOpaque(value.toMemberId) ||
       !isOpaque(value.sessionId) ||

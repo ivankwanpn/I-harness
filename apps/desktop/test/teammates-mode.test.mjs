@@ -774,3 +774,50 @@ it('passes Desktop config.maxOutputTokens to child model requests while preservi
   expect(rootPacket.maxOutputTokens).toBe(321)
   expect(childPacket.maxOutputTokens).toBe(321)
 }, 30000)
+
+it('reads durable quarantine state while Team mode is off and rejects spoofed or root disposition payloads before effects', async () => {
+  const f = await fixture('full')
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', {
+    birth: opened.birth,
+    selectionVersion: opened.selectionVersion,
+    policy: 'full-access',
+  })
+  const read = await rpc('teammates/quarantine/read')
+  expect(read).toMatchObject({ supported: true, blockedAgents: [], abandonedAgents: [] })
+  expect(read.agents.find((agent) => agent.id === sessionId)).toMatchObject({ status: 'idle', blocked: false })
+  await expect(rpc('teammates/quarantine/read', { operatorId: 'forged' })).rejects.toMatchObject({
+    code: 'TEAMMATE_QUARANTINE_PAYLOAD_INVALID',
+  })
+  const valid = {
+    memberId: '~tm-fake-member',
+    turnId: 'turn-fake',
+    code: 'orphan-running',
+    reason: 'valid reason',
+  }
+  for (const spoof of [
+    { ...valid, actor: { kind: 'host' } },
+    { ...valid, operatorId: 'forged' },
+    { ...valid, outcome: 'completed' },
+    { ...valid, receipt: { status: 'completed' } },
+    { ...valid, usage: { totalTokens: 0 } },
+  ])
+    await expect(rpc('teammates/quarantine/abandon', spoof)).rejects.toMatchObject({
+      code: 'TEAMMATE_QUARANTINE_PAYLOAD_INVALID',
+    })
+  await expect(
+    rpc('teammates/quarantine/abandon', { ...valid, memberId: sessionId }),
+  ).rejects.toMatchObject({ code: 'TEAMMATE_QUARANTINE_REJECTED' })
+  await expect(
+    rpc('teammates/quarantine/abandon', { ...valid, memberId: '~tm-unknown' }),
+  ).rejects.toMatchObject({ code: 'TEAMMATE_QUARANTINE_REJECTED' })
+  expect(f.packets).toHaveLength(0)
+  expect(await rpc('teammates/quarantine/read')).toMatchObject({
+    supported: true,
+    blockedAgents: [],
+    abandonedAgents: [],
+  })
+  expect(f.notices.filter((notice) => notice.type === 'teammates/quarantine/changed')).toEqual([])
+}, 30000)

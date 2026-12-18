@@ -107,6 +107,21 @@ export interface TeammateRecovery {
   readonly turnId: TurnId
 }
 
+export const TEAMMATE_DISPOSITION_OUTCOME = 'abandoned-unknown' as const
+export const TEAMMATE_DISPOSITION_MAX_REASON = 2000
+export interface TeammateDisposition {
+  readonly outcome: typeof TEAMMATE_DISPOSITION_OUTCOME
+  readonly code: TeammateRecoveryCode
+  readonly turnId: TurnId
+  readonly operatorId: string
+  readonly reason: string
+}
+export interface TeammateLateTerminalFact {
+  readonly turnId: TurnId
+  readonly status: TeammateTerminalStatus
+  readonly summary: string | null
+}
+
 export interface TeammateMember {
   readonly id: MemberId
   readonly name: string
@@ -125,9 +140,13 @@ export interface TeammateMember {
   readonly wakeId: TeammateWakeId | null
   /** Null unless a host quarantined this running member; never changed by member commands. */
   readonly recovery: TeammateRecovery | null
+  /** Additive host-operator disposition; never clears status/activeTurnId/recovery. */
+  readonly disposition: TeammateDisposition | null
+  /** Additive audit of a real late terminal after disposition; never a receipt. */
+  readonly lateTerminalFact: TeammateLateTerminalFact | null
 }
 
-export type TeammateMessageKind = 'message' | 'initial' | 'completion'
+export type TeammateMessageKind = 'message' | 'initial' | 'completion' | 'operator-disposition'
 export type TeammateMessageStatus = 'pending' | 'acknowledged' | 'cancelled'
 export type TeammateTerminalStatus = 'completed' | 'failed' | 'stopped' | 'interrupted'
 
@@ -142,6 +161,15 @@ export interface TeammateCompletion {
   readonly summary: string | null
 }
 
+export interface TeammateDispositionNotice {
+  readonly outcome: typeof TEAMMATE_DISPOSITION_OUTCOME
+  readonly memberId: MemberId
+  readonly turnId: TurnId
+  readonly code: TeammateRecoveryCode
+  readonly operatorId: string
+  readonly reason: string
+}
+
 export interface TeammateMessage {
   readonly id: MessageId
   readonly kind: TeammateMessageKind
@@ -151,6 +179,7 @@ export interface TeammateMessage {
   readonly status: TeammateMessageStatus
   readonly delivery: TeammateDelivery | null
   readonly completion: TeammateCompletion | null
+  readonly notice: TeammateDispositionNotice | null
 }
 
 export interface TeammateTurnReceipt {
@@ -160,7 +189,7 @@ export interface TeammateTurnReceipt {
   readonly summary: string | null
 }
 
-export type TeammateInterruptStatus = 'pending' | 'interrupted' | 'not-interrupted' | 'ended'
+export type TeammateInterruptStatus = 'pending' | 'interrupted' | 'not-interrupted' | 'ended' | 'cancelled'
 
 export interface TeammateInterrupt {
   readonly requestId: RequestId
@@ -292,6 +321,15 @@ export interface RecoverQuarantineCommand extends CommandBase {
   readonly code: TeammateRecoveryCode
 }
 
+export interface OperatorAbandonQuarantineCommand extends CommandBase {
+  readonly type: 'operator-abandon-quarantine'
+  readonly memberId: MemberId
+  readonly turnId: TurnId
+  readonly code: TeammateRecoveryCode
+  readonly reason: string
+  readonly operatorId: string
+}
+
 export type TeammateCommand =
   | SpawnTeammateCommand
   | LaunchTeammateCommand
@@ -307,6 +345,7 @@ export type TeammateCommand =
   | InterruptResultCommand
   | DisposeMemberCommand
   | RecoverQuarantineCommand
+  | OperatorAbandonQuarantineCommand
 
 export interface TeammateEvent {
   readonly version: 1
@@ -409,6 +448,12 @@ export type TeammateRejectionCode =
   | 'already-quarantined'
   | 'member-quarantined'
   | 'target-quarantined'
+  | 'root-protected'
+  | 'not-quarantined'
+  | 'already-disposed'
+  | 'recovery-mismatch'
+  | 'invalid-reason'
+  | 'invalid-operator'
 
 export interface TeammateApplied {
   readonly kind: 'applied'
@@ -712,6 +757,35 @@ function readCommand(input: unknown): TeammateCommand | undefined {
     })
   }
 
+  if (type === 'operator-abandon-quarantine') {
+    if (
+      !record(input, [
+        'type',
+        'expectedRevision',
+        'memberId',
+        'turnId',
+        'code',
+        'reason',
+        'operatorId',
+      ]) ||
+      typeof input.memberId !== 'string' ||
+      typeof input.turnId !== 'string' ||
+      typeof input.code !== 'string' ||
+      typeof input.reason !== 'string' ||
+      typeof input.operatorId !== 'string'
+    )
+      return undefined
+    return Object.freeze({
+      type: 'operator-abandon-quarantine' as const,
+      expectedRevision,
+      memberId: input.memberId,
+      turnId: input.turnId,
+      code: input.code as TeammateRecoveryCode,
+      reason: input.reason.trim(),
+      operatorId: input.operatorId,
+    })
+  }
+
   return undefined
 }
 
@@ -757,6 +831,15 @@ function makeInitialMessageId(teamId: TeamId, memberId: MemberId): MessageId {
 
 function makeCompletionMessageId(teamId: TeamId, memberId: MemberId, turnId: TurnId): MessageId {
   return `${TEAMMATES_GENERATED_ID_PREFIX}c-${digest(['ih-neo/teammates/v1/completion', teamId, memberId, turnId])}`
+}
+
+function makeDispositionMessageId(
+  teamId: TeamId,
+  memberId: MemberId,
+  turnId: TurnId,
+  recipientId: MemberId,
+): MessageId {
+  return `${TEAMMATES_GENERATED_ID_PREFIX}d-${digest(['ih-neo/teammates/v1/operator-disposition', teamId, memberId, turnId, recipientId])}`
 }
 
 function makeWakeId(teamId: TeamId, memberId: MemberId, revision: number): TeammateWakeId {
@@ -819,6 +902,26 @@ function isLiveMember(member: TeammateMember | undefined): member is TeammateMem
   )
 }
 
+/** Deterministic operator-disposition recipients: root always; healthy distinct non-root parent if any. */
+export function operatorDispositionRecipients(
+  state: { readonly rootId: MemberId; readonly members: readonly TeammateMember[] },
+  member: TeammateMember,
+): readonly MemberId[] {
+  const recipients = [state.rootId]
+  if (member.parentId !== null && member.parentId !== state.rootId) {
+    const parent = state.members.find((item) => item.id === member.parentId)
+    if (
+      parent &&
+      parent.status !== 'dead' &&
+      parent.status !== 'accepted' &&
+      parent.recovery === null &&
+      parent.disposition === null
+    )
+      recipients.push(parent.id)
+  }
+  return Object.freeze(recipients)
+}
+
 function pendingFor(state: { readonly messages: readonly TeammateMessage[] }, memberId: MemberId): TeammateMessage[] {
   return state.messages.filter((message) => message.status === 'pending' && message.to === memberId)
 }
@@ -867,6 +970,8 @@ export function createTeammates(options: TeammatesOptions): TeammateState {
     activeTurnId: null,
     wakeId: null,
     recovery: null,
+    disposition: null,
+    lateTerminalFact: null,
   })
   return snapshot({
     version: 1,
@@ -960,7 +1065,8 @@ export function waitMessages(state: TeammateState, actorInput: TeammateActor): r
   const actor = readActor(actorInput)
   if (!actor || actor.kind !== 'member') return Object.freeze([])
   const member = state.members.find((item) => item.id === actor.id)
-  if (!member || member.status === 'dead' || member.recovery !== null) return Object.freeze([])
+  if (!member || member.status === 'dead' || member.recovery !== null || member.disposition !== null)
+    return Object.freeze([])
   return pendingMessages(state, actor.id)
 }
 
@@ -977,7 +1083,8 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
     if (
       member.status !== 'accepted' ||
       member.spawnOperationId === null ||
-      member.recovery !== null
+      member.recovery !== null ||
+      member.disposition !== null
     )
       continue
     effects.push(
@@ -1002,7 +1109,8 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
       target.sessionId === null ||
       target.status === 'dead' ||
       target.status === 'accepted' ||
-      target.recovery !== null
+      target.recovery !== null ||
+      target.disposition !== null
     )
       continue
     effects.push(
@@ -1025,6 +1133,7 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
       member.wakeId === null ||
       member.sessionId === null ||
       member.recovery !== null ||
+      member.disposition !== null ||
       (member.status !== 'idle' && member.status !== 'offline')
     )
       continue
@@ -1044,7 +1153,7 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
   for (const interrupt of state.interrupts) {
     if (interrupt.status !== 'pending') continue
     const target = state.members.find((member) => member.id === interrupt.targetId)
-    if (!target || target.sessionId === null || target.recovery !== null) continue
+    if (!target || target.sessionId === null || target.recovery !== null || target.disposition !== null) continue
     effects.push(
       Object.freeze({
         type: 'interrupt-turn' as const,
@@ -1124,6 +1233,7 @@ function appendTerminal(
           status: 'pending',
           delivery: null,
           completion: Object.freeze({ outcome: status, summary: summary ?? null }),
+          notice: null,
         }),
       )
       if ((parent.status === 'idle' || parent.status === 'offline') && parent.wakeId === null) {
@@ -1251,6 +1361,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       activeTurnId: null,
       wakeId: null,
       recovery: null,
+      disposition: null,
+      lateTerminalFact: null,
     })
     const members = Object.freeze([...state.members, member])
     let messages = state.messages
@@ -1269,6 +1381,7 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
           status: 'pending',
           delivery: null,
           completion: null,
+          notice: null,
         }),
       ])
     }
@@ -1330,6 +1443,7 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       status: 'pending',
       delivery: null,
       completion: null,
+      notice: null,
     })
     const messages = Object.freeze([...state.messages, message])
     let members = state.members
@@ -1424,6 +1538,33 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
           : command.type === 'turn-stopped'
             ? 'stopped'
             : 'interrupted'
+    if (member.disposition !== null) {
+      if (command.turnId !== member.disposition.turnId || command.turnId !== member.activeTurnId)
+        return rejected('turn-not-active', 'Late terminal turn does not match the retained disposed turn')
+      const late = Object.freeze({
+        turnId: command.turnId,
+        status,
+        summary: command.summary ?? null,
+      })
+      if (member.lateTerminalFact !== null) {
+        const previous = member.lateTerminalFact
+        if (
+          previous.turnId === late.turnId &&
+          previous.status === late.status &&
+          previous.summary === late.summary
+        )
+          return rejected('duplicate-turn', 'Late terminal fact was already recorded identically')
+        return rejected('duplicate-turn', 'Conflicting late terminal fact for the disposed turn')
+      }
+      const updated = freezeMember({ ...member, lateTerminalFact: late })
+      const members = Object.freeze(state.members.map((item) => (item.id === member.id ? updated : item)))
+      return finish(state, actor, command, {
+        members,
+        messages: state.messages,
+        receipts: state.receipts,
+        interrupts: state.interrupts,
+      })
+    }
     const result = appendTerminal(state, member, command.turnId, status, command.summary, revision)
     if (!result.ok) return result.rejection
     return finish(state, actor, command, result)
@@ -1570,6 +1711,102 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     })
     const members = Object.freeze(state.members.map((item) => (item.id === member.id ? updated : item)))
     return finish(state, actor, command, { members, messages: state.messages })
+  }
+
+  if (command.type === 'operator-abandon-quarantine') {
+    if (actor.kind !== 'host')
+      return rejected('unauthorized', 'Only host facts can disposition a quarantined member')
+    if (!isOpaqueId(command.memberId)) return rejected('invalid-member', 'Invalid member id')
+    if (command.memberId === state.rootId)
+      return rejected('root-protected', 'The root lead cannot be abandoned by operator disposition')
+    if (!isOpaqueId(command.operatorId))
+      return rejected('invalid-operator', 'Operator id must be an opaque host-attested identifier')
+    if (!nonblankText(command.reason) || command.reason.length > TEAMMATE_DISPOSITION_MAX_REASON)
+      return rejected('invalid-reason', 'Reason must be nonblank well-formed text within 2000 characters')
+    const member = state.members.find((item) => item.id === command.memberId)
+    if (!member) return rejected('member-not-found', 'Member does not exist')
+    if (!isOpaqueId(command.turnId)) return rejected('invalid-turn', 'Invalid turn id')
+    if (member.disposition !== null)
+      return rejected('already-disposed', 'Member already has an operator disposition')
+    if (member.recovery === null)
+      return rejected('not-quarantined', 'Operator disposition applies only to a quarantined member')
+    if (
+      member.recovery.code !== command.code ||
+      member.recovery.turnId !== command.turnId ||
+      member.status !== 'running' ||
+      member.activeTurnId !== command.turnId
+    )
+      return rejected('recovery-mismatch', 'Code and turn must exactly match the retained quarantine marker')
+    const disposition: TeammateDisposition = Object.freeze({
+      outcome: TEAMMATE_DISPOSITION_OUTCOME,
+      code: member.recovery.code,
+      turnId: member.recovery.turnId,
+      operatorId: command.operatorId,
+      reason: command.reason,
+    })
+    const updated = freezeMember({ ...member, wakeId: null, disposition })
+    const members = Object.freeze(state.members.map((item) => (item.id === member.id ? updated : item)))
+    const messages = state.messages.map((message) =>
+      message.to === member.id && message.status === 'pending'
+        ? freezeMessage({ ...message, status: 'cancelled' as const })
+        : message,
+    )
+    const interrupts = state.interrupts.map((interrupt) =>
+      interrupt.status === 'pending' && interrupt.targetId === member.id
+        ? freezeInterrupt({ ...interrupt, status: 'cancelled' as const })
+        : interrupt,
+    )
+    const recipients = operatorDispositionRecipients(state, member)
+    const notice: TeammateDispositionNotice = Object.freeze({
+      outcome: TEAMMATE_DISPOSITION_OUTCOME,
+      memberId: member.id,
+      turnId: disposition.turnId,
+      code: disposition.code,
+      operatorId: disposition.operatorId,
+      reason: disposition.reason,
+    })
+    const body =
+      `Operator disposition recorded for teammate ${member.name} (${member.id}), turn ${disposition.turnId}: ` +
+      `outcome ${disposition.outcome}, quarantine code ${disposition.code}. This is a host-authored operator disposition, ` +
+      `NOT a successful completion and NOT a terminal turn receipt. The turn was abandoned without verified completion: ` +
+      `side effects are unknown and may have occurred, and token cost is unknown. Do not retry as if no side effects occurred. ` +
+      `Operator: ${disposition.operatorId}. Reason: ${disposition.reason}`
+    let nextMembers = members
+    for (const recipientId of recipients) {
+      const messageId = makeDispositionMessageId(state.teamId, member.id, disposition.turnId, recipientId)
+      if (!messages.some((message) => message.id === messageId))
+        messages.push(
+          freezeMessage({
+            id: messageId,
+            kind: 'operator-disposition',
+            from: member.id,
+            to: recipientId,
+            body,
+            status: 'pending',
+            delivery: null,
+            completion: null,
+            notice,
+          }),
+        )
+      const recipientIndex = nextMembers.findIndex((item) => item.id === recipientId)
+      const recipient = nextMembers[recipientIndex]
+      if (
+        recipient &&
+        (recipient.status === 'idle' || recipient.status === 'offline') &&
+        recipient.wakeId === null
+      ) {
+        nextMembers = nextMembers.map((item) =>
+          item.id === recipientId
+            ? freezeMember({ ...item, wakeId: makeWakeId(state.teamId, item.id, revision) })
+            : item,
+        )
+      }
+    }
+    return finish(state, actor, command, {
+      members: Object.freeze(nextMembers),
+      messages: Object.freeze(messages),
+      interrupts: Object.freeze(interrupts),
+    })
   }
 
   return rejected('invalid-command', 'Unsupported command')

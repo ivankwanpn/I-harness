@@ -61,6 +61,7 @@ import {
   createOperatorQuestions,
   createGoalRunner,
   createTeammatesService,
+  readTeammatesOperatorState,
   createTeammatesTools,
   createTeamBoardService,
   readTeamBoardPassive,
@@ -842,6 +843,45 @@ async function hostForWorkspace(
       }
     } catch {
       return boardEmpty('board-invalid', true, true)
+    }
+  }
+  async function teammateQuarantineStatus(rawId) {
+    const empty = (reasonCode) => ({
+      supported: false,
+      revision: 0,
+      agents: [],
+      blockedAgents: [],
+      abandonedAgents: [],
+      reasonCode,
+    })
+    let id
+    try {
+      id = sessionName(rawId)
+    } catch {
+      return empty('invalid-session')
+    }
+    let meta
+    try {
+      const live = actors.get(id)
+      meta = live?.log
+        ? { birth: live.log.records()[0]?.digest, header: live.log.header() }
+        : await ws.passiveSessionHeader(id)
+    } catch {
+      return empty('unsupported-session')
+    }
+    if (!meta) return empty('not-found')
+    if (!meta.birth || !goalV3Eligible(meta.header)) return empty('unsupported-session')
+    try {
+      const state = await readTeammatesOperatorState({
+        workspace: ws,
+        ledgerRoot: path.join(teammateServiceRoot, meta.birth.slice(0, 16), 'ledger'),
+        root: { sessionId: id, birth: meta.birth },
+        config: teammateConfig(id),
+        authorize: ws.assertWorkspace,
+      })
+      return { supported: true, ...state }
+    } catch {
+      return empty('ledger-invalid')
     }
   }
   async function ptcModeStatus(rawId) {
@@ -3220,6 +3260,12 @@ async function hostForWorkspace(
       return saved
     }
     if (kind === 'teammates/mode/read') return teammatesModeStatus(p?.sessionId)
+    if (kind === 'teammates/quarantine/read') {
+      if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).some((key) => key !== 'sessionId'))
+        reject('TEAMMATE_QUARANTINE_PAYLOAD_INVALID', '隊友隔離查詢只接受 sessionId。')
+      if (view?.id && view.id !== p?.sessionId) reject('VIEW_REPLACED', '請先開啟要查詢的會話。')
+      return teammateQuarantineStatus(p?.sessionId)
+    }
     if (kind === 'team-board/read') return teamBoardStatus(p?.sessionId)
     if (kind === 'ptc/mode/read') return ptcModeStatus(p?.sessionId)
     if (kind === 'create') {
@@ -4067,6 +4113,102 @@ async function hostForWorkspace(
         })
         post(id, { type: 'teammates/mode/changed', enabled: mode.enabled, birth: meta.birth })
         return { enabled: mode.enabled, birth: meta.birth }
+      }
+      case 'teammates/quarantine/abandon': {
+        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟要處置的會話。')
+        if (
+          !p ||
+          typeof p !== 'object' ||
+          Array.isArray(p) ||
+          Object.keys(p).some(
+            (key) => !['sessionId', 'memberId', 'turnId', 'code', 'reason'].includes(key),
+          ) ||
+          typeof p.memberId !== 'string' ||
+          p.memberId.length === 0 ||
+          typeof p.turnId !== 'string' ||
+          p.turnId.length === 0 ||
+          typeof p.code !== 'string' ||
+          p.code.length === 0 ||
+          typeof p.reason !== 'string' ||
+          p.reason.trim().length === 0 ||
+          p.reason.trim().length > 2000
+        )
+          reject('TEAMMATE_QUARANTINE_PAYLOAD_INVALID', '隊友處置只接受 memberId、turnId、code、reason。')
+        let meta
+        try {
+          meta = await ws.passiveSessionHeader(id)
+        } catch {
+          reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友處置。')
+        }
+        if (!meta) reject('TEAMMATE_SESSION_REQUIRED', '請先開啟一般工作區會話。')
+        if (!meta.birth || !goalV3Eligible(meta.header))
+          reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友處置。')
+        let passive
+        try {
+          passive = await readTeammatesOperatorState({
+            workspace: ws,
+            ledgerRoot: path.join(teammateServiceRoot, meta.birth.slice(0, 16), 'ledger'),
+            root: { sessionId: id, birth: meta.birth },
+            config: teammateConfig(id),
+            authorize: ws.assertWorkspace,
+          })
+        } catch {
+          passive = null
+        }
+        if (!passive) reject('TEAMMATE_QUARANTINE_UNAVAILABLE', '無法讀取隊友隔離帳本。')
+        const target = passive.agents.find((agent) => agent.id === p.memberId)
+        const reason = p.reason.trim()
+        if (p.memberId === id) reject('TEAMMATE_QUARANTINE_REJECTED', '根代理受保護，不能套用操作處置。')
+        if (!target) reject('TEAMMATE_QUARANTINE_REJECTED', '找不到指定的隊友。')
+        if (target.disposition != null) {
+          const existing = target.disposition
+          if (
+            existing.turnId !== p.turnId ||
+            existing.code !== p.code ||
+            existing.operatorId !== 'desktop-window' ||
+            existing.reason !== reason
+          )
+            reject('TEAMMATE_QUARANTINE_REJECTED', '此隊友已有不同的操作處置。')
+        }
+        if (target.recovery == null)
+          reject('TEAMMATE_QUARANTINE_REJECTED', '此隊友目前不在隔離狀態。')
+        if (target.recovery.code !== p.code || target.recovery.turnId !== p.turnId)
+          reject('TEAMMATE_QUARANTINE_REJECTED', '隔離代碼或回合不符合目前保留的 recovery 標記。')
+        const entry = await serial(id, async () => {
+          const existing = teamServices.get(id)
+          return (
+            existing?.birth === meta.birth && !existing.closed
+              ? existing
+              : await teammateServiceFor(
+                  id,
+                  meta.birth,
+                  await selectedClient(
+                    choiceOf(
+                      (actors.get(id)?.session.snapshot().inputs.at(-1) ?? view?.snapshot?.inputs?.at(-1))?.binding,
+                    ),
+                    false,
+                  ),
+                )
+          )
+        })
+        // The disposition pump may deliver the host notice through rootSink.submit(),
+        // which itself serializes on this session. Release the host serial first;
+        // service.operatorResolveQuarantine remains internally locked and idempotent.
+        const result = await entry.service.operatorResolveQuarantine({
+          memberId: p.memberId,
+          turnId: p.turnId,
+          code: p.code,
+          reason,
+        })
+        if (result.status === 'rejected')
+          reject('TEAMMATE_QUARANTINE_REJECTED', result.reason ?? `隊友處置被拒絕：${result.code}`)
+        post(id, {
+          type: 'teammates/quarantine/changed',
+          birth: meta.birth,
+          revision: result.revision,
+          memberId: p.memberId,
+        })
+        return result
       }
       case 'ptc/mode': {
         if (typeof p.enabled !== 'boolean') reject('PTC_MODE_INVALID', '程式化工具模式只能是開啟或關閉。')

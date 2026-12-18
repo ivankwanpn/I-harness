@@ -11,7 +11,7 @@ import { rendererLanguage } from '../scripts/renderer-language.mjs'
 const app = fileURLToPath(new URL('../', import.meta.url))
 const entry = `
   export { initializeLanguage, setLanguage, useLanguage, ui } from './ui-language.mjs'
-  export { TeamModeControl } from './TeamModeControl.jsx'
+  export { TeamModeControl, TeamRecoveryControl } from './TeamModeControl.jsx'
 `
 let script, dom, ui, root, stop, main, listeners, bridge, current, calls, setBehavior
 
@@ -128,6 +128,140 @@ async function flush() {
 }
 
 const switchButton = () => main.querySelector('[role="switch"]')
+
+test('TeamRecoveryControl separates blocked from abandoned-unknown and requires per-member explicit confirmation plus reason', async () => {
+  const { window } = dom
+  vi.stubGlobal('window', window)
+  vi.stubGlobal('document', window.document)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const blockedAgent = {
+    id: 'alpha',
+    name: 'alpha',
+    role: 'implementer',
+    status: 'blocked',
+    blocked: true,
+    recovery: { code: 'orphan-running', turnId: 'turn-a-1' },
+    lastReceipt: null,
+  }
+  const abandonedAgent = {
+    id: 'beta',
+    name: 'beta',
+    role: 'reviewer',
+    status: 'abandoned-unknown',
+    blocked: false,
+    recovery: { code: 'orphan-running', turnId: 'turn-b-1' },
+    disposition: {
+      outcome: 'abandoned-unknown',
+      code: 'orphan-running',
+      turnId: 'turn-b-1',
+      operatorId: 'desktop-window',
+      reason: 'operator note for beta',
+    },
+    lateTerminalFact: { turnId: 'turn-b-1', status: 'failed', summary: '{"status":"failed"}' },
+    lastReceipt: null,
+  }
+  let state = {
+    supported: true,
+    revision: 4,
+    agents: [blockedAgent, abandonedAgent],
+    blockedAgents: [blockedAgent],
+    abandonedAgents: [abandonedAgent],
+  }
+  bridge.request = vi.fn(async (kind, params) => {
+    calls.push([kind, params])
+    if (kind === 'teammates/quarantine/read') return { ...state }
+    if (kind === 'teammates/quarantine/abandon') {
+      state = {
+        supported: true,
+        revision: 5,
+        agents: [{ ...blockedAgent, status: 'abandoned-unknown', blocked: false, disposition: { outcome: 'abandoned-unknown', ...params } }, abandonedAgent],
+        blockedAgents: [],
+        abandonedAgents: [abandonedAgent],
+      }
+      return { status: 'applied', revision: 5 }
+    }
+    throw new Error('Unexpected RPC ' + kind)
+  })
+  const { createRoot } = await import('react-dom/client')
+  root = createRoot(main)
+  await act(async () => {
+    root.render(
+      React.createElement(function LanguageRoot() {
+        ui.useLanguage()
+        return React.createElement(ui.TeamRecoveryControl, {
+          bridge,
+          sessionId: 's1',
+          view: { birth: 'b'.repeat(64), pending: [] },
+        })
+      }),
+    )
+  })
+  await flush()
+  expect(calls[0]).toEqual(['teammates/quarantine/read', { sessionId: 's1' }])
+  const blocked = main.querySelector('[data-recovery-group="blocked"]')
+  const abandoned = main.querySelector('[data-recovery-group="abandoned-unknown"]')
+  expect(blocked).toBeTruthy()
+  expect(abandoned).toBeTruthy()
+  expect(blocked.textContent).toContain('alpha')
+  expect(blocked.textContent).not.toContain('beta')
+  expect(abandoned.textContent).toContain('beta')
+  expect(abandoned.textContent).not.toContain('alpha')
+  expect(abandoned.textContent).toContain('operator note for beta')
+  expect(abandoned.textContent).toContain('desktop-window')
+  expect(abandoned.textContent).toContain('turn-b-1')
+  expect(abandoned.textContent).toContain('abandoned-unknown')
+  expect(abandoned.textContent).toContain('副作用與成本未知')
+  expect(abandoned.textContent).toContain('一次付費回合')
+  expect(abandoned.textContent).toContain('不會自動重試')
+  expect(abandoned.textContent).toContain('晚到的 terminal 事實')
+  expect(abandoned.textContent).toContain('failed')
+  // No auto action or clear-all: the only control is the per-member explicit action.
+  expect(calls.filter(([kind]) => kind === 'teammates/quarantine/abandon')).toEqual([])
+  expect(main.textContent).not.toMatch(/全部清除|clear all/i)
+  await act(async () => {
+    blocked.querySelector('button').click()
+  })
+  await flush()
+  const group = blocked.querySelector('[role="group"]')
+  expect(group.textContent).toContain('副作用與 token 成本未知')
+  expect(group.textContent).toContain('可能喚醒閒置中的父代理並觸發一次實際付費回合')
+  expect(group.textContent).toContain('不會自動重試此處置')
+  const textarea = group.querySelector('textarea')
+  const checkbox = group.querySelector('input[type="checkbox"]')
+  const confirm = [...group.querySelectorAll('button')].find((button) => button.textContent.includes('確認記錄未知處置'))
+  expect(confirm.disabled).toBe(true)
+  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set
+  await act(async () => {
+    setter.call(textarea, '  operator verified unknown state  ')
+    textarea.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  await flush()
+  expect(confirm.disabled).toBe(true)
+  await act(async () => {
+    checkbox.click()
+  })
+  await flush()
+  expect(confirm.disabled).toBe(false)
+  await act(async () => {
+    confirm.click()
+  })
+  await flush()
+  expect(calls.filter(([kind]) => kind === 'teammates/quarantine/abandon')).toEqual([
+    [
+      'teammates/quarantine/abandon',
+      {
+        sessionId: 's1',
+        memberId: 'alpha',
+        turnId: 'turn-a-1',
+        code: 'orphan-running',
+        reason: 'operator verified unknown state',
+      },
+    ],
+  ])
+  expect(calls.filter(([kind]) => kind === 'teammates/quarantine/abandon')[0][1]).not.toHaveProperty('operatorId')
+  expect(calls.filter(([kind]) => kind === 'teammates/quarantine/read')).toHaveLength(2)
+  expect(main.querySelector('[data-recovery-group="blocked"]')).toBeNull()
+}, 15000)
 const section = () => main.querySelector('.neo-team-mode')
 
 test('renders an accessible default-off human opt-in, calls only the set RPC on click, and follows response/events', async () => {

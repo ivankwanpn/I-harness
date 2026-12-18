@@ -70,6 +70,7 @@ function receiptView(receipt) {
 
 function agentView(member, state) {
   const blocked = member.recovery !== null
+  const disposed = member.disposition != null
   const lastReceipt = state
     ? receiptView(
         (state.receipts ?? []).filter((receipt) => receipt.memberId === member.id).at(-1),
@@ -79,16 +80,19 @@ function agentView(member, state) {
     id: member.id,
     name: member.name,
     role: member.role,
-    status: blocked ? 'blocked' : member.status,
+    status: disposed ? 'abandoned-unknown' : blocked ? 'blocked' : member.status,
     parentId: member.parentId,
     depth: member.depth,
     isRoot: member.parentId === null,
     description: member.description,
     activeTurnId: member.activeTurnId,
-    blocked,
+    blocked: disposed ? false : blocked,
     recovery: member.recovery,
     lastReceipt,
     failureCode: lastReceipt?.failureCode ?? null,
+    ...(disposed
+      ? { disposition: member.disposition, lateTerminalFact: member.lateTerminalFact ?? null }
+      : {}),
   }
 }
 
@@ -106,6 +110,38 @@ const ROOT_TERMINAL_FACTS = Object.freeze({
 })
 
 /**
+ * Passive durable read of operator-visible teammate recovery/disposition state.
+ * Opens only the feature ledger reader: no actor, model, writer or service pump.
+ */
+export async function readTeammatesOperatorState(options) {
+  if (
+    !isRecord(options) ||
+    !isRecord(options.workspace) ||
+    !options.workspace.storage ||
+    !isRecord(options.root) ||
+    !isNonEmpty(options.root.sessionId) ||
+    !isNonEmpty(options.root.birth) ||
+    !isNonEmpty(options.ledgerRoot) ||
+    !isRecord(options.config)
+  )
+    throw new TypeError('readTeammatesOperatorState requires workspace, ledgerRoot, root and config.')
+  const reader = createTeammatesLedger(options.workspace.storage, options.ledgerRoot, {
+    sessionId: options.root.sessionId,
+    birth: options.root.birth,
+    config: options.config,
+    ...(options.authorize !== undefined ? { authorize: options.authorize } : {}),
+  })
+  const { state } = await reader.read()
+  const agents = state.members.filter((member) => member.status !== 'dead').map((member) => agentView(member, state))
+  return deepFreeze({
+    revision: state.revision,
+    agents,
+    blockedAgents: agents.filter((agent) => agent.blocked),
+    abandonedAgents: agents.filter((agent) => agent.disposition != null),
+  })
+}
+
+/**
  * Compare one reportable host fact with already-durable state. Used only to make
  * stale report retries idempotent: an identical receipt/marker is success and is
  * never appended again; a conflicting fact is left for supervisor.report to reject.
@@ -119,6 +155,15 @@ function reportedFactState(state, fact) {
   }
   const status = TERMINAL_FACT_STATUS[fact.type]
   if (!status) return 'none'
+  const maybeDisposed = state.members.find((item) => item.id === fact.memberId)
+  if (maybeDisposed?.disposition != null) {
+    if (fact.turnId !== maybeDisposed.disposition.turnId) return 'none'
+    const late = maybeDisposed.lateTerminalFact
+    if (late == null) return 'none'
+    return late.turnId === fact.turnId && late.status === status && late.summary === (fact.summary ?? null)
+      ? 'identical'
+      : 'conflict'
+  }
   const receipt = state.receipts.find(
     (item) => item.memberId === fact.memberId && item.turnId === fact.turnId,
   )
@@ -472,7 +517,7 @@ export async function createTeammatesService(options) {
     for (const member of inspected.state.members) {
       if (member.id === rootId || member.parentId === null || member.status === 'dead' || member.status === 'accepted')
         continue
-      if (member.recovery !== null) {
+      if (member.recovery !== null && member.disposition == null) {
         recovery.push(
           deepFreeze({
             memberId: member.id,
@@ -523,6 +568,7 @@ export async function createTeammatesService(options) {
     // Apply truthful terminal facts or quarantine markers before any fresh effects
     // can be planned. Pure `planTeammates` suppresses all work for flagged children.
     for (const { member, decision } of decisions) {
+      if (member.disposition != null && decision.kind !== 'terminal') continue
       if (decision.kind === 'terminal') {
         let result = await reportFact(decision.fact)
         if (result.status === 'rejected') {
@@ -773,6 +819,7 @@ export async function createTeammatesService(options) {
       const ready = pending.length > 0 || quiescent
       const expired = now() >= deadline
       if (ready || timeoutMs === 0 || expired) {
+        const abandoned = selected.filter((member) => member.disposition != null)
         return deepFreeze({
           timedOut: !ready && (timeoutMs === 0 || expired),
           messages: pending,
@@ -780,6 +827,12 @@ export async function createTeammatesService(options) {
           revision: state.revision,
           blocked: blockedAgents.length > 0,
           blockedAgents,
+          ...(abandoned.length > 0
+            ? {
+                outcome:
+                  abandoned.length === selected.length ? 'abandoned-unknown' : 'mixed',
+              }
+            : {}),
         })
       }
       await sleep(Math.max(1, Math.min(pollMs, deadline - now())))
@@ -792,6 +845,68 @@ export async function createTeammatesService(options) {
       ...inspected,
       root: agentView(inspected.state.members.find((member) => member.id === rootId), inspected.state),
       agents: views(inspected.state),
+    })
+  }
+
+  /**
+   * Host-attested operator disposition for one quarantined non-root child turn.
+   * Operator identity is stamped by this trusted service adapter, never accepted
+   * from renderer/model payloads. Exact retry is duplicate with no new event or
+   * notice; a stale revision is retried against current durable state.
+   */
+  async function operatorResolveQuarantine(input) {
+    assertKeys(input, ['memberId', 'turnId', 'code', 'reason'])
+    if (
+      !isNonEmpty(input.memberId) ||
+      !isNonEmpty(input.turnId) ||
+      !isNonEmpty(input.code) ||
+      typeof input.reason !== 'string' ||
+      input.reason.trim().length === 0 ||
+      input.reason.trim().length > 2000
+    )
+      throw localFailure('TEAMMATE_REQUEST_INVALID', '操作 disposition 需要有效的 memberId、turnId、code 與界於 1 至 2000 字元的 reason。')
+    const operatorId = 'desktop-window'
+    const reason = input.reason.trim()
+    return locked(async () => {
+      if (shuttingDown) throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
+      let last
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const { state } = await reader.read()
+        const member = state.members.find((item) => item.id === input.memberId)
+        if (member?.disposition != null) {
+          const existing = member.disposition
+          if (
+            existing.turnId === input.turnId &&
+            existing.code === input.code &&
+            existing.operatorId === operatorId &&
+            existing.reason === reason
+          )
+            return deepFreeze({
+              status: 'duplicate',
+              state,
+              revision: state.revision,
+              effects: planTeammates(state),
+              member: agentView(member, state),
+            })
+        }
+        const result = await supervisor.report(
+          {
+            type: 'operator-abandon-quarantine',
+            memberId: input.memberId,
+            turnId: input.turnId,
+            code: input.code,
+            reason,
+            operatorId,
+            expectedRevision: state.revision,
+          },
+          { pump: true },
+        )
+        last = result
+        if (result.status === 'rejected' && result.code === 'stale-revision') continue
+        const current = result.state?.members?.find((item) => item.id === input.memberId)
+        return current ? deepFreeze({ ...result, member: agentView(current, result.state) }) : result
+      }
+      return last
     })
   }
 
@@ -855,6 +970,7 @@ export async function createTeammatesService(options) {
     listAgents,
     waitAgent,
     inspect,
+    operatorResolveQuarantine,
     maxToolCalls: toolCallLimit,
     maxOutputTokens: outputTokenLimit,
     taskBoard: taskBoard ?? null,

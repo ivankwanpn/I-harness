@@ -27,6 +27,7 @@ const HOST_ONLY_COMMANDS = new Set([
   'interrupt-result',
   'dispose',
   'recover-quarantine',
+  'operator-abandon-quarantine',
 ])
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
