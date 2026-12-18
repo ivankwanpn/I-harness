@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import {
   canReplayContinuation,
   encodeSdkCommandData,
+  isAnthropicServerToolSearchMode,
   replayBlockOrder,
   validationCollector,
   type LLMMessage,
@@ -11,6 +12,7 @@ import type { AnthropicConfig } from '../types.ts'
 import { anthropicCapabilities, hasInterleavedBeta } from './capabilities.ts'
 import { describeCachedBody, type CacheEvidence } from './cache-evidence.ts'
 import { ongoingAnthropicToolTurn } from './logical-turn.ts'
+import type { ResolvedAnthropicToolSearch } from './native-search.ts'
 type Witness = NonNullable<Extract<ProviderContinuation, { kind: 'anthropic' }>['producerWitness']>
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 function digest(domain: string, value: unknown): string { return createHash('sha256').update(`i-harness:${domain}\0`).update(encodeSdkCommandData(value)).digest('hex') }
@@ -25,7 +27,7 @@ export function anthropicWitness(body: Record<string, unknown>, config: Anthropi
 }
 /** Observe mapper preservation/degradation and compare producer wire facts only
  * inside the ongoing tool turn. Completed earlier turns may change mode. */
-export function validateAnthropicNative(body: Record<string, unknown>, config: AnthropicConfig, source: readonly LLMMessage[], cache: CacheEvidence, check: ReturnType<typeof validationCollector>): void {
+export function validateAnthropicNative(body: Record<string, unknown>, config: AnthropicConfig, source: readonly LLMMessage[], cache: CacheEvidence, check: ReturnType<typeof validationCollector>, native?: ResolvedAnthropicToolSearch): void {
   const final = describeCachedBody(body, cache).semantic
   if (!Array.isArray(final.messages)) return
   const assistants = source.filter((message): message is Extract<LLMMessage, { role: 'assistant' }> => message.role === 'assistant')
@@ -35,9 +37,28 @@ export function validateAnthropicNative(body: Record<string, unknown>, config: A
   for (const [wireIndex, wire] of final.messages.entries()) {
     if (!record(wire) || wire.role !== 'assistant') continue
     const original = assistants[ordinal++]
+    const originalContinuation = original?.providerContinuation as ProviderContinuation | undefined
+    const originalNative = originalContinuation?.kind === 'anthropic' ? originalContinuation : undefined
+    const declaredNative = originalNative !== undefined && (
+      originalNative.nativeToolSearch !== undefined || originalNative.nativeItems !== undefined ||
+      originalNative.contentOrder?.some(entry => entry.kind === 'native') === true
+    )
+    const replayingNative = declaredNative && native !== undefined && originalNative !== undefined &&
+      isAnthropicServerToolSearchMode(originalNative.nativeToolSearch?.mode) &&
+      originalNative.nativeToolSearch.mode === native.mode && canReplayContinuation(originalNative, config)
+    if (replayingNative) {
+      const expected = originalNative.nativeItems ?? []
+      const wireNative = Array.isArray(wire.content)
+        ? wire.content.filter(block => record(block) && (block.type === 'server_tool_use' || block.type === 'tool_search_tool_result'))
+        : []
+      if (!expected.length || encodeSdkCommandData(wireNative) !== encodeSdkCommandData(expected)) {
+        check.issue('native-replay', 'native', 'native-replay'); incompatible = true; continue
+      }
+      preserved = true
+    }
     if (!original?.thinkingBlocks?.length) continue
-    const native = original.providerContinuation as ProviderContinuation | undefined
-    const continuation = native?.kind === 'anthropic' ? native : undefined
+    const rawContinuation = original.providerContinuation as ProviderContinuation | undefined
+    const continuation = rawContinuation?.kind === 'anthropic' ? rawContinuation : undefined
     const blocks = Array.isArray(wire.content) ? wire.content.filter(block => record(block) && ['thinking', 'redacted_thinking'].includes(block.type as string)) : []
     const retained = encodeSdkCommandData(blocks) === encodeSdkCommandData(original.thinkingBlocks)
     if (!retained) {

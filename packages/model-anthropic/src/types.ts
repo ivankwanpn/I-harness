@@ -1,6 +1,7 @@
 import type {
   LiveExecutionIdentity,
   ModelFetch,
+  NativeToolSearchProfile,
   PromptCacheConfig,
 } from "@ih-neo/model-wire"
 
@@ -26,4 +27,6 @@ export interface AnthropicConfig {
   /** M59: literal extra request headers (gateway-required). The adapter's own
    * headers win on case-insensitive collisions. */
   headers?: Record<string, string>
+  /** Explicit operator-verified native tool search capability for this route. */
+  nativeToolSearch?: NativeToolSearchProfile
 }

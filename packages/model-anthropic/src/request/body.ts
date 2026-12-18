@@ -9,6 +9,7 @@ import type { AnthropicConfig } from "../types.ts"
 import { toWireMessages } from "./messages.ts"
 import { translateReasoning } from "./reasoning.ts"
 import type { CacheEdit, CacheEvidence } from "./cache-evidence.ts"
+import { resolveAnthropicToolSearch, type ResolvedAnthropicToolSearch } from "./native-search.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -86,7 +87,7 @@ function applyPromptCache(body: Record<string, unknown>, config: PromptCacheConf
 }
 
 /** Build the signed prefix first, then add cache markers only to the wire copy. */
-export function createRequestBody(config: AnthropicConfig, request: LLMRequest, messages: LLMMessage[]):
+export function createRequestBody(config: AnthropicConfig, request: LLMRequest, messages: LLMMessage[], resolvedNative?: ResolvedAnthropicToolSearch):
   | { error: Error }
   | { body: Record<string, unknown>; payload: Record<string, unknown>; cacheEvidence: CacheEvidence } {
   const maxTokens = request.maxOutputTokens ??
@@ -98,8 +99,19 @@ export function createRequestBody(config: AnthropicConfig, request: LLMRequest, 
   const boundedReasoning = reasoning?.thinking.type === "enabled"
     ? { thinking: { type: "enabled" as const, budget_tokens: Math.min(reasoning.thinking.budget_tokens, maxTokens - 1) } }
     : reasoning
-  const wireTools = request.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }))
-  const wireMessages = toWireMessages(config, request, messages, wireTools)
+  const native = resolvedNative ?? resolveAnthropicToolSearch(config, request, request.tools)
+  const wireTools = native
+    ? [
+        native.serverTool,
+        ...request.tools.map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          input_schema: tool.inputSchema,
+          ...(native.authorized.has(tool.name) ? { defer_loading: true } : {}),
+        })),
+      ]
+    : request.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.inputSchema }))
+  const wireMessages = toWireMessages(config, request, messages, wireTools, native)
   const body = {
     ...(config.options ?? {}),
     // Extra route options must not replace the selected model or the

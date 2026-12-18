@@ -344,14 +344,27 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
     const budgetBinding = described?.budgetBinding
     const contextWindow = budgetBinding?.limits.contextTokens?.value
     const maxOutputTokens = budgetBinding?.generation.outputCap?.value
+    const configuredSearch = profile.nativeToolSearch
+    const listedSearchModel = Array.isArray(configuredSearch?.models) &&
+      configuredSearch.models.every((value) => typeof value === "string" && value.length > 0) &&
+      configuredSearch.models.includes(modelId)
     const nativeToolSearch =
+      configuredSearch &&
+      listedSearchModel &&
       profile.protocol === "openai-responses" &&
       !profile.codexSubscription &&
-      (profile.nativeToolSearch?.mode === "hosted" || profile.nativeToolSearch?.mode === "client") &&
-      profile.nativeToolSearch.models.includes(modelId) &&
+      (configuredSearch.mode === "hosted" || configuredSearch.mode === "client") &&
       (profile.baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(profile.baseUrl))
-        ? Object.freeze({ mode: profile.nativeToolSearch.mode })
-        : undefined
+        ? Object.freeze({ mode: configuredSearch.mode })
+        : configuredSearch &&
+          listedSearchModel &&
+          profile.protocol === "anthropic-messages" &&
+          resolvedAuth.kind === "api-key" &&
+          !profile.codexSubscription &&
+          (configuredSearch.mode === "anthropic-server-regex" || configuredSearch.mode === "anthropic-server-bm25") &&
+          /^https:\/\/api\.anthropic\.com\/?$/.test(profile.baseUrl ?? "https://api.anthropic.com")
+          ? Object.freeze({ mode: configuredSearch.mode })
+          : undefined
     try {
       const client = await createBindingClient(
         { initialWait, initialLimit, readWait, readLimit },

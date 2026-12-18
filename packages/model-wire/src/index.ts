@@ -40,11 +40,16 @@ export type {
   ToolCall,
   ToolSchema,
 } from "./types.ts"
-export type { ClientNativeToolSearchRequest, HostedNativeToolSearchRequest, NativeToolSearchDefinition, NativeToolSearchMode, NativeToolSearchProfile, NativeToolSearchRequest, NativeToolSearchRequestBase, ResolvedNativeToolSearch } from "./native-tool-search.ts"
+export type { AnthropicServerNativeToolSearchRequest, AnthropicServerToolSearchMode, ClientNativeToolSearchRequest, HostedNativeToolSearchRequest, NativeToolSearchDefinition, NativeToolSearchMode, NativeToolSearchProfile, NativeToolSearchRequest, NativeToolSearchRequestBase, ResolvedNativeToolSearch } from "./native-tool-search.ts"
 export {
+  ANTHROPIC_SERVER_TOOL_SEARCH_MODES,
+  anthropicServerToolDefinition,
   clientToolSearchEnabled,
   hostedToolSearchEnabled,
+  isAnthropicServerToolSearchMode,
+  isNativeToolSearchMode,
   resolveNativeToolSearch,
+  validateAnthropicToolSearchItems,
   validateClientToolSearchSequence,
   validateHostedToolSearchItem,
   validateHostedToolSearchSequence,
@@ -186,6 +191,7 @@ export {
   deepSeekCallFingerprint,
   ANTHROPIC_MAX_TOKENS_FALLBACK,
   isOfficialDeepSeekApi,
+  isOfficialAnthropicApi,
   isOfficialOpenAIResponses,
   officialXaiRoute,
   resolveXaiEffort,

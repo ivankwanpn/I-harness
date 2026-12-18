@@ -8,6 +8,10 @@ import { ProviderConfigValidationError, createProviderConfig, normalizeLlm } fro
 it('normalizes only explicit hosted native tool search with non-empty unique verified models', () => {
   expect(normalizeLlm({ providers: { p: { nativeToolSearch: { mode: 'hosted', models: ['m1', 'm2', 'm1'] } } } }).providers.p.nativeToolSearch)
     .toEqual({ mode: 'hosted', models: ['m1', 'm2'] })
+  for (const mode of ['anthropic-server-regex', 'anthropic-server-bm25']) {
+    expect(normalizeLlm({ providers: { p: { nativeToolSearch: { mode, models: ['claude-sonnet-4-6', 'claude-sonnet-4-6'] } } } }).providers.p.nativeToolSearch)
+      .toEqual({ mode, models: ['claude-sonnet-4-6'] })
+  }
   for (const value of [
     undefined, null, 'hosted', { mode: 'disabled', models: ['m1'] }, { mode: 'hosted', models: [] },
     { mode: 'hosted', models: [''] }, { mode: 'hosted', models: ['m1', 2] }, { mode: 'hosted' },

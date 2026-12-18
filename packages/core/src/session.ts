@@ -1286,7 +1286,9 @@ class Session implements TextSession {
                 },
               }
             : nativeCandidates.length && {
-                nativeToolSearch: { mode: 'hosted' as const, candidates: nativeCandidates },
+                nativeToolSearch: nativeMode === 'hosted'
+                  ? { mode: 'hosted' as const, candidates: nativeCandidates }
+                  : { mode: nativeMode as 'anthropic-server-regex' | 'anthropic-server-bm25', candidates: nativeCandidates },
               }),
           ...(toolBudgetExhausted && { toolBudgetExhausted: true }),
           ...(h.window && { historyWindow: h.window }),

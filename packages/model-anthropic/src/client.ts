@@ -22,6 +22,7 @@ import { decodeAnthropicStream } from "./stream/decode.ts"
 import { describeContext, outputFacts, capBody } from "./context.ts"
 import { anthropicValidator } from './request/validate.ts'
 import { anthropicWitness } from './request/validate-native.ts'
+import { resolveAnthropicToolSearch } from './request/native-search.ts'
 
 export function createAnthropicClient(config: AnthropicConfig): ModelClient {
   // A host-injected transport is mandatory. Never resolve an unmanaged
@@ -51,7 +52,8 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
     // M14 negative capability: text-only routes never see image bytes.
     const vision = capturedConfig.inputModalities?.includes("image") ?? false
     const messages = await projectImagesForProvider(request.messages, vision, request.signal)
-    const prepared = createRequestBody(capturedConfig, request, messages)
+    const nativeToolSearch = resolveAnthropicToolSearch(capturedConfig, request, request.tools)
+    const prepared = createRequestBody(capturedConfig, request, messages, nativeToolSearch)
     if ("error" in prepared) {
       throw invalidPreparedRequest(prepared.error.message)
     }
@@ -61,7 +63,7 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
     return createPreparedHttpPayload({
       textOutput: observeTextOutput,
       body: payload, request, describe: body => describeContext(body, capturedConfig, cacheEvidence),
-      validate: anthropicValidator(capturedConfig, messages, cacheEvidence),
+      validate: anthropicValidator(capturedConfig, messages, cacheEvidence, nativeToolSearch),
       output: (body, request) => outputFacts(body, request, capturedConfig),
       cap: (body, cap) => capBody(body, cap, request, capturedConfig),
       transport: { label: 'anthropic', fetch: hostFetch,
@@ -78,7 +80,7 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
         },
         async *read(response, _actualBody, control, { prefix, inputWitness }) {
           const request = { ...capturedRequest, ...control }
-          const fold = createAnthropicFold(capturedConfig, () => prefix, () => reportStreamActivity(request, "tool-arguments"), inputWitness)
+          const fold = createAnthropicFold(capturedConfig, () => prefix, () => reportStreamActivity(request, "tool-arguments"), inputWitness, nativeToolSearch)
           yield* decodeAnthropicStream(response.body!, fold, request)
         },
       },

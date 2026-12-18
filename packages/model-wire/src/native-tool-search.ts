@@ -1,6 +1,36 @@
 import { isOfficialOpenAIResponses } from "./routes.ts"
 import { isDeepStrictEqual } from "node:util"
 
+/** Versioned server tools from the official Messages tool-search contract. */
+export const ANTHROPIC_SERVER_TOOL_SEARCH_MODES = [
+  "anthropic-server-regex",
+  "anthropic-server-bm25",
+] as const
+export type AnthropicServerToolSearchMode = (typeof ANTHROPIC_SERVER_TOOL_SEARCH_MODES)[number]
+export type NativeToolSearchMode =
+  | "hosted"
+  | "client"
+  | AnthropicServerToolSearchMode
+
+export function isNativeToolSearchMode(value: unknown): value is NativeToolSearchMode {
+  return value === "hosted" || value === "client" ||
+    value === "anthropic-server-regex" || value === "anthropic-server-bm25"
+}
+
+export function isAnthropicServerToolSearchMode(value: unknown): value is AnthropicServerToolSearchMode {
+  return value === "anthropic-server-regex" || value === "anthropic-server-bm25"
+}
+
+/** Host-owned request tool definition. The model never contributes these fields. */
+export function anthropicServerToolDefinition(mode: AnthropicServerToolSearchMode): {
+  readonly type: "tool_search_tool_regex_20251119" | "tool_search_tool_bm25_20251119"
+  readonly name: "tool_search_tool_regex" | "tool_search_tool_bm25"
+} {
+  return mode === "anthropic-server-regex"
+    ? { type: "tool_search_tool_regex_20251119", name: "tool_search_tool_regex" }
+    : { type: "tool_search_tool_bm25_20251119", name: "tool_search_tool_bm25" }
+}
+
 /** Neutral, data-only request opt-in. Adapters must never infer this from a tool name. */
 export interface NativeToolSearchRequestBase {
   /** Complete authorized candidate subset among request.tools; definitions are sent to the provider. */
@@ -16,8 +46,13 @@ export interface ClientNativeToolSearchRequest extends NativeToolSearchRequestBa
   /** Host-owned JSON schema for the client-executed tool_search arguments. */
   readonly parameters: Readonly<Record<string, unknown>>
 }
-export type NativeToolSearchRequest = HostedNativeToolSearchRequest | ClientNativeToolSearchRequest
-export type NativeToolSearchMode = "hosted" | "client"
+export interface AnthropicServerNativeToolSearchRequest extends NativeToolSearchRequestBase {
+  readonly mode: AnthropicServerToolSearchMode
+}
+export type NativeToolSearchRequest =
+  | HostedNativeToolSearchRequest
+  | ClientNativeToolSearchRequest
+  | AnthropicServerNativeToolSearchRequest
 
 /** Route/profile declaration of a verified provider capability. Omitted means unsupported. */
 export interface NativeToolSearchProfile {
@@ -309,5 +344,50 @@ export function validateClientToolSearchSequence(
     }
   }
   if (pending.size && !options.allowPending) return "client tool search call is missing its paired output"
+  return undefined
+}
+
+/**
+ * Validate the opaque assistant history produced by Anthropic server tool
+ * search. Items are strictly ordered adjacent server_tool_use /
+ * tool_search_tool_result pairs. Tool references are evidence only; they
+ * never install or execute a host tool.
+ */
+export function validateAnthropicToolSearchItems(
+  items: readonly unknown[],
+  options: { mode: AnthropicServerToolSearchMode; authorized?: ReadonlySet<string> },
+): string | undefined {
+  if (!Array.isArray(items) || items.length === 0 || items.length % 2 !== 0)
+    return "Anthropic tool search history must contain paired server tool items"
+  const expected = anthropicServerToolDefinition(options.mode).name
+  const ids = new Set<string>()
+  for (let index = 0; index < items.length; index += 2) {
+    const use = items[index]
+    const result = items[index + 1]
+    if (!plainObject(use) || use.type !== "server_tool_use" || !nonempty(use.id) || ids.has(use.id) ||
+      use.name !== expected || !plainObject(use.input) ||
+      !onlyKeys(use, ["type", "id", "name", "input"]))
+      return "Anthropic server_tool_use item is invalid"
+    ids.add(use.id)
+    if (!plainObject(result) || result.type !== "tool_search_tool_result" ||
+      result.tool_use_id !== use.id || !plainObject(result.content) ||
+      !onlyKeys(result, ["type", "tool_use_id", "content"]))
+      return "Anthropic tool_search_tool_result item is invalid or unpaired"
+    const content = result.content
+    if (!onlyKeys(content, ["type", "tool_references"]) ||
+      content.type !== "tool_search_tool_search_result" ||
+      !Array.isArray(content.tool_references))
+      return "Anthropic tool search result content is invalid"
+    const names = new Set<string>()
+    for (const reference of content.tool_references) {
+      if (!plainObject(reference) || !onlyKeys(reference, ["type", "tool_name"]) ||
+        reference.type !== "tool_reference" || !nonempty(reference.tool_name))
+        return "Anthropic tool reference is invalid"
+      if (names.has(reference.tool_name)) return "Anthropic tool search result repeats a tool reference"
+      names.add(reference.tool_name)
+      if (options.authorized && !options.authorized.has(reference.tool_name))
+        return "Anthropic tool reference is not an authorized deferred tool"
+    }
+  }
   return undefined
 }

@@ -108,7 +108,7 @@ export interface SessionOptions {
     | undefined
   readonly maxToolCalls?: number
   /** Explicit host opt-in for provider-native discovery over the authorized deferred catalog. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' }
+  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25' }
   /** Opt-in bound on overlapping explicitly concurrency-safe read-only tool bodies in one native batch.
    * Default 1 keeps the original serial dispatch path. Values above 1 require the parallel scheduler. */
   readonly maxParallelToolCalls?: number

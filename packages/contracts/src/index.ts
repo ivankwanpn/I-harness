@@ -358,6 +358,7 @@ export interface ModelBody {
         readonly description: string
         readonly parameters: Readonly<Record<string, unknown>>
       }
+    | { readonly mode: 'anthropic-server-regex' | 'anthropic-server-bm25'; readonly candidates: readonly string[] }
   readonly toolBudgetExhausted?: true
 }
 export type ModelInput = ModelBody & typeof modelFormat
@@ -435,7 +436,7 @@ export type ModelReply =
 
 export interface TextModel {
   /** Host-attested explicit capability for provider-native tool search on this resolved model route. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' }
+  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25' }
   /** Declared by a host-qualified adapter, never inferred from the model name. */
   readonly activeContextReset?: 'stateless' | 'request-scope'
   /** Attests a provider rejection known to precede any generated output; a string code alone is not proof. */

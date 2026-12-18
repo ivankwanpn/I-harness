@@ -153,7 +153,7 @@ export function normalizeProviderConfigEntry(raw: unknown): ProviderConfig | und
         : { mode: raw.promptCache.mode, retention: raw.promptCache.retention }
     out.promptCache = promptCache
   }
-  if (isRecord(raw.nativeToolSearch) && (raw.nativeToolSearch.mode === "hosted" || raw.nativeToolSearch.mode === "client")) {
+  if (isRecord(raw.nativeToolSearch) && (raw.nativeToolSearch.mode === "hosted" || raw.nativeToolSearch.mode === "client" || raw.nativeToolSearch.mode === "anthropic-server-regex" || raw.nativeToolSearch.mode === "anthropic-server-bm25")) {
     const models = raw.nativeToolSearch.models
     if (Array.isArray(models) && models.length > 0 && models.every(isNonEmptyString)) {
       const unique = [...new Set(models)]

@@ -72,6 +72,12 @@ export type ProviderContinuation =
       model: string
       providerId?: string
       contentOrder?: ProviderBlockOrderEntry[]
+      /** Validated opaque server_tool_use / tool_search_tool_result pairs. */
+      nativeItems?: Record<string, unknown>[]
+      /** Declares Anthropic server search history; omission keeps legacy replay. */
+      nativeToolSearch?: { mode: import("./native-tool-search.ts").AnthropicServerToolSearchMode }
+      /** Binds opaque native items to their provider-produced content. */
+      nativeSearchFingerprint?: string
       prefixFingerprint?: string
       toolBindings?: { id?: string; name: string; inputJson: string }[]
       producerWitness?: AnthropicProducerWitnessV1
@@ -325,7 +331,7 @@ export interface PreparedModelRequest {
 export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
   /** Explicit host-configured provider-native search capability for this resolved route. */
-  readonly nativeToolSearch?: { readonly mode: "hosted" | "client" }
+  readonly nativeToolSearch?: { readonly mode: import("./native-tool-search.ts").NativeToolSearchMode }
   /**
    * Optional lifecycle hook for resources owned by the adapter (for example
    * an internally constructed SDK client). Hosts that build a client must call

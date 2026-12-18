@@ -58,6 +58,17 @@ export function isOfficialOpenAIResponses(baseUrl: string | undefined): boolean 
   return baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(baseUrl)
 }
 
+/** Direct Anthropic API only: no custom host, path prefix, query or fragment. */
+export function isOfficialAnthropicApi(baseUrl?: string): boolean {
+  const value = baseUrl ?? "https://api.anthropic.com"
+  try {
+    const url = new URL(value)
+    return url.origin === "https://api.anthropic.com" && /^\/?$/.test(url.pathname) && !url.search && !url.hash
+  } catch {
+    return false
+  }
+}
+
 /** The endpoint used by the actual HTTP request and native replay. */
 export function responsesEndpoint(baseUrl: string | undefined, subscription: boolean): string {
   if (subscription) return "https://chatgpt.com/backend-api/codex/responses"

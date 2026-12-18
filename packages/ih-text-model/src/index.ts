@@ -43,6 +43,11 @@ export const MODEL_RETRY_UNCONFIRMED = 'MODEL_RETRY_UNCONFIRMED'
 export const MODEL_RETRY_DECLINED = 'MODEL_RETRY_DECLINED'
 
 type WireCall = { id: string; name: string; args: unknown }
+type NativeSearchMode = 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25'
+const nativeSearchMode = (value: unknown): value is NativeSearchMode =>
+  value === 'hosted' || value === 'client' || value === 'anthropic-server-regex' || value === 'anthropic-server-bm25'
+const anthropicServerSearch = (value: unknown): boolean =>
+  value === 'anthropic-server-regex' || value === 'anthropic-server-bm25'
 type WireMessage =
   | {
       role: 'user'
@@ -62,13 +67,14 @@ interface WireRequest {
   requestScope?: Readonly<{ sessionId: string; turnId: string; isSubagent?: boolean }>
   promptCache?: { key: string; mode?: 'off' }
   nativeToolSearch?:
-    | { mode: 'hosted'; candidates: readonly string[] }
+      | { mode: 'hosted'; candidates: readonly string[] }
     | {
         mode: 'client'
         candidates: readonly string[]
         description: string
         parameters: Readonly<Record<string, unknown>>
       }
+    | { mode: 'anthropic-server-regex' | 'anthropic-server-bm25'; candidates: readonly string[] }
   baseInstructions?: string
   systemPrompt: string
   messages: WireMessage[]
@@ -106,7 +112,7 @@ export interface IhStreamClient {
   /** Resolved protocol from the selected adapter. Gemini functionCall.id is optional. */
   readonly protocol?: string
   /** Host-attested explicit provider-hosted tool search capability for this route. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' }
+  readonly nativeToolSearch?: { readonly mode: NativeSearchMode }
   /** Host attestation that the configured client can start an independent active context. */
   readonly activeContextReset?: ActiveContextReset
   /** Every output start, including opaque reasoning and partial tool calls, is signalled before failure. */
@@ -353,10 +359,9 @@ export function ihTextModel(
       .update(JSON.stringify(calls.map((c) => [c.id, c.name, c.argumentsJson])))
       .digest('hex')
   const reset = client.activeContextReset
-  const nativeToolSearch =
-    client.nativeToolSearch?.mode === 'hosted' || client.nativeToolSearch?.mode === 'client'
-      ? { mode: client.nativeToolSearch.mode }
-      : undefined
+  const nativeToolSearch = nativeSearchMode(client.nativeToolSearch?.mode)
+    ? { mode: client.nativeToolSearch.mode }
+    : undefined
   const expectedResetRoute =
     typeof client.prepare === 'function' ? resetRoute(client.protocol, reset) : undefined
   const activeContextReset = expectedResetRoute ? reset : undefined
@@ -724,8 +729,8 @@ export function ihTextModel(
                   | { kind?: unknown; nativeToolSearch?: { mode?: unknown } }
                   | undefined
                 if (
-                  continuation?.kind === 'openai-responses' &&
-                  (continuation.nativeToolSearch?.mode === 'hosted' || continuation.nativeToolSearch?.mode === 'client')
+                  continuation?.kind === 'openai-responses' && nativeSearchMode(continuation.nativeToolSearch?.mode) && !anthropicServerSearch(continuation.nativeToolSearch?.mode) ||
+                  continuation?.kind === 'anthropic' && anthropicServerSearch(continuation.nativeToolSearch?.mode)
                 )
                   durableNative = structuredClone(frame.providerContinuation)
               }
@@ -883,11 +888,12 @@ export function ihTextModel(
           // Hosted provider search can finish a text-only response with opaque
           // native items but no host calls. Keep that continuation live rather
           // than silently dropping it and replaying a degraded portable turn.
+          const continuationKind = (native?.providerContinuation as { kind?: unknown } | undefined)?.kind
+          const continuationMode = (native?.providerContinuation as { nativeToolSearch?: { mode?: unknown } } | undefined)?.nativeToolSearch?.mode
           const hostedNative = native?.providerContinuation &&
             typeof native.providerContinuation === 'object' &&
-            (native.providerContinuation as { kind?: unknown; nativeToolSearch?: { mode?: unknown } }).kind === 'openai-responses' &&
-            ((native.providerContinuation as { nativeToolSearch?: { mode?: unknown } }).nativeToolSearch?.mode === 'hosted' ||
-              (native.providerContinuation as { nativeToolSearch?: { mode?: unknown } }).nativeToolSearch?.mode === 'client')
+            (continuationKind === 'openai-responses' && nativeSearchMode(continuationMode) && !anthropicServerSearch(continuationMode) ||
+              continuationKind === 'anthropic' && anthropicServerSearch(continuationMode))
           if (native && hostedNative) {
             const blocks = [...(saved?.blocks ?? [])]
             blocks.push({ index: messages.length, text: text.join(''), calls: [], data: native })

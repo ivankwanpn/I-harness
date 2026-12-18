@@ -1,8 +1,10 @@
 import {
   bindVisibleToolIds,
   hasReorderedTools,
+  canonicalJsonFingerprint,
   streamEndedBeforeTerminal,
   stringifyJsonData,
+  validateAnthropicToolSearchItems,
   type LLMStreamEvent,
   type ProviderBlockOrderEntry,
   type ProviderContinuation,
@@ -10,9 +12,10 @@ import {
 } from "@ih-neo/model-wire"
 import type { AnthropicConfig } from "../types.ts"
 import { mapUsage } from "./usage.ts"
+import type { ResolvedAnthropicToolSearch } from "../request/native-search.ts"
 
 /** One response owns all pending blocks, tool bindings, block order and terminal flags. */
-export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "providerId">, prefixFingerprint: () => string, onToolArguments: () => void, producerWitness?: Extract<ProviderContinuation, { kind: 'anthropic' }>['producerWitness']) {
+export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "providerId">, prefixFingerprint: () => string, onToolArguments: () => void, producerWitness?: Extract<ProviderContinuation, { kind: 'anthropic' }>['producerWitness'], nativeToolSearch?: ResolvedAnthropicToolSearch) {
   let truncated = false
   let refused = false
   let toolError: string | undefined
@@ -22,6 +25,9 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
   const toolBindings: { id?: string; name: string; inputJson: string }[] = []
   const pendingThinking = new Map<number, { thinking: string; signature: string }>()
   const pendingToolUses = new Map<number, { id?: string; name: string; argsBuffer: string }>()
+  const pendingServerUses = new Map<number, { id: string; name: string; argsBuffer: string }>()
+  const nativeItems: Record<string, unknown>[] = []
+  let awaitingSearchResult: string | undefined
   // A-01: the Messages wire terminates with message_stop. Its absence means the
   // connection dropped mid-turn; previously EOF was reported as a clean end.
   let receivedStop = false
@@ -53,7 +59,47 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
         toolError = "Anthropic response reused a tool block index"
         return []
       }
-      const block = event.content_block as { type: string; id?: string; name?: string; input?: unknown; text?: string; thinking?: string; signature?: string; data?: string }
+      const block = event.content_block as { type: string; id?: string; name?: string; input?: unknown; text?: string; thinking?: string; signature?: string; data?: string; tool_use_id?: string; content?: unknown }
+      if (block?.type === "server_tool_use") {
+        if (!nativeToolSearch || pendingServerUses.has(index) || blockOrder.has(index) || awaitingSearchResult !== undefined ||
+          typeof block.id !== "string" || !block.id.length || block.name !== nativeToolSearch.serverTool.name ||
+          !block.input || typeof block.input !== "object" || Array.isArray(block.input) ||
+          Object.keys(block).some(key => !["type", "id", "name", "input"].includes(key))) {
+          toolError = "Anthropic malformed or unrequested server_tool_use block"
+          return []
+        }
+        const inline = block.input as Record<string, unknown>
+        pendingServerUses.set(index, {
+          id: block.id,
+          name: block.name,
+          argsBuffer: Object.keys(inline).length ? stringifyJsonData(inline)! : "",
+        })
+        return []
+      }
+      if (block?.type === "tool_search_tool_result") {
+        if (!nativeToolSearch || awaitingSearchResult === undefined || !nativeItems.length || blockOrder.has(index) ||
+          Object.keys(block).some(key => !["type", "tool_use_id", "content"].includes(key))) {
+          toolError = "Anthropic malformed or unpaired tool_search_tool_result block"
+          return []
+        }
+        const lastUse = nativeItems[nativeItems.length - 1]!
+        if (block.tool_use_id !== awaitingSearchResult ||
+          validateAnthropicToolSearchItems([lastUse, block as unknown as Record<string, unknown>], {
+            mode: nativeToolSearch.mode,
+            authorized: nativeToolSearch.authorized,
+          })) {
+          toolError = "Anthropic malformed or unauthorized tool_search_tool_result block"
+          return []
+        }
+        nativeItems.push(structuredClone(block as unknown as Record<string, unknown>))
+        blockOrder.set(index, { kind: "native", index: nativeItems.length - 1 })
+        awaitingSearchResult = undefined
+        return []
+      }
+      if (block?.type === "tool_reference") {
+        toolError = "Anthropic misplaced tool_reference block"
+        return []
+      }
       if (block?.type === "tool_use") {
         startedTools++
         const input = block.input as Record<string, unknown> | undefined
@@ -87,6 +133,13 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
       if (delta?.type === "input_json_delta") {
         const pending = pendingToolUses.get(index)
         if (pending) { pending.argsBuffer += delta.partial_json ?? ""; if (delta.partial_json) onToolArguments() }
+        else {
+          const server = pendingServerUses.get(index)
+          if (server) {
+            server.argsBuffer += delta.partial_json ?? ""
+            if (delta.partial_json) onToolArguments()
+          }
+        }
         return []
       }
       if (delta?.type === "thinking_delta") {
@@ -122,6 +175,24 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
           return []
         }
       }
+      const server = pendingServerUses.get(index)
+      if (server) {
+        pendingServerUses.delete(index)
+        try {
+          const input = JSON.parse(server.argsBuffer.trim() === "" ? "{}" : server.argsBuffer) as unknown
+          if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("not an object")
+          if (!nativeToolSearch) throw new Error("search was not requested")
+          const use = { type: "server_tool_use", id: server.id, name: server.name, input }
+          if (nativeItems.some(item => item.type === "server_tool_use" && item.id === server.id))
+            throw new Error("duplicate server tool id")
+          nativeItems.push(use)
+          blockOrder.set(index, { kind: "native", index: nativeItems.length - 1 })
+          awaitingSearchResult = server.id
+        } catch {
+          toolError = "Anthropic malformed server_tool_use input"
+        }
+        return []
+      }
       return []
     }
     // M72 Ⅰ: Anthropic reports mid-stream failures as an SSE `error` event on
@@ -139,6 +210,10 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
     if (!truncated && !refused) {
       if (toolError) return { type: "error", error: new Error(toolError) }
       if (pendingToolUses.size) return { type: "error", error: new Error("Anthropic response closed with an unfinished tool_use block") }
+      if (pendingServerUses.size || awaitingSearchResult !== undefined ||
+        (nativeItems.length && (!nativeToolSearch ||
+          validateAnthropicToolSearchItems(nativeItems, { mode: nativeToolSearch.mode, authorized: nativeToolSearch.authorized }))))
+        return { type: "error", error: new Error("Anthropic response closed with an invalid tool search history") }
     }
     // M77: each bit is written on its own (a response can be both), and both
     // absent ⇒ the byte-exact `{ type: "end" }` every clean ending returned.
@@ -158,8 +233,9 @@ export function createAnthropicFold(config: Pick<AnthropicConfig, "model" | "pro
       const input: unknown = JSON.parse(binding.inputJson)
       return input !== null && typeof input === 'object' && !Array.isArray(input)
     })
-    const capturedWitness = producerWitness && !truncated && !refused && !pendingThinking.size && !pendingToolUses.size && bindingsComplete ? producerWitness : undefined
-    return { type: "end", ...(truncated ? { truncated: true } : {}), ...(refused ? { refused: true } : {}), ...(thinkingBlocks.length ? { thinkingBlocks } : {}), ...(thinkingBlocks.length || interleaved ? { providerContinuation: { kind: "anthropic", model: config.model, ...(config.providerId ? { providerId: config.providerId } : {}), ...(interleaved ? { contentOrder: [...contentOrder] } : {}), ...(thinkingBlocks.length ? { prefixFingerprint: prefixFingerprint(), ...(capturedWitness ? { producerWitness: capturedWitness } : {}) } : {}), ...(toolBindings.length ? { toolBindings } : {}) } as const } : {}) }
+    const hasNative = nativeItems.length > 0 && nativeToolSearch !== undefined
+    const capturedWitness = producerWitness && !truncated && !refused && !pendingThinking.size && !pendingToolUses.size && !pendingServerUses.size && awaitingSearchResult === undefined && bindingsComplete ? producerWitness : undefined
+    return { type: "end", ...(truncated ? { truncated: true } : {}), ...(refused ? { refused: true } : {}), ...(thinkingBlocks.length ? { thinkingBlocks } : {}), ...(thinkingBlocks.length || interleaved || hasNative ? { providerContinuation: { kind: "anthropic", model: config.model, ...(config.providerId ? { providerId: config.providerId } : {}), ...(interleaved || hasNative ? { contentOrder: [...contentOrder] } : {}), ...(thinkingBlocks.length || hasNative ? { prefixFingerprint: prefixFingerprint(), ...(capturedWitness ? { producerWitness: capturedWitness } : {}) } : {}), ...(hasNative ? { nativeItems, nativeToolSearch: { mode: nativeToolSearch.mode }, nativeSearchFingerprint: canonicalJsonFingerprint(nativeItems) } : {}), ...(toolBindings.length ? { toolBindings } : {}) } as const } : {}) }
   }
   return { handleEvent, finish, get terminal() { return receivedStop } }
 }

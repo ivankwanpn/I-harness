@@ -33,9 +33,17 @@ export interface ProviderPromptCache {
   retention?: "5m" | "1h"
 }
 
-/** Explicit opt-in for provider-native tool search (hosted or client-executed) on verified models. */
+export const NATIVE_TOOL_SEARCH_MODES = [
+  "hosted",
+  "client",
+  "anthropic-server-regex",
+  "anthropic-server-bm25",
+] as const
+export type NativeToolSearchMode = (typeof NATIVE_TOOL_SEARCH_MODES)[number]
+
+/** Explicit opt-in for provider-native tool search on operator-verified models. */
 export interface ProviderNativeToolSearch {
-  mode: "hosted" | "client"
+  mode: NativeToolSearchMode
   models: string[]
 }
 

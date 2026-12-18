@@ -6,10 +6,11 @@ import { validateAnthropicMessages, validateAnthropicTools, validateAnthropicCac
 import { validateAnthropicNative } from './validate-native.ts'
 import type { CacheEvidence } from './cache-evidence.ts'
 import { ongoingAnthropicToolTurn } from './logical-turn.ts'
+import type { ResolvedAnthropicToolSearch } from './native-search.ts'
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** Pure final HTTP grammar, after raw precedence/cache edits and cap lowering. */
-export function anthropicValidator(config: AnthropicConfig, source: readonly LLMMessage[] = [], cache?: CacheEvidence): FinalValidator<unknown> {
+export function anthropicValidator(config: AnthropicConfig, source: readonly LLMMessage[] = [], cache?: CacheEvidence, native?: ResolvedAnthropicToolSearch): FinalValidator<unknown> {
   return body => {
     const check = validationCollector('anthropic-messages')
     if (!record(body)) { check.issue('shape', 'request'); return check.finish() }
@@ -21,8 +22,8 @@ export function anthropicValidator(config: AnthropicConfig, source: readonly LLM
     // Direct Messages says "32 MB" without resolving exact byte units. The
     // measured HTTP packet remains available; no invented cutoff is applied.
     check.gap('limit-unverified')
-    validateAnthropicMessages(body.messages, check)
-    validateAnthropicTools(body.tools, check)
+    validateAnthropicMessages(body.messages, check, native)
+    validateAnthropicTools(body.tools, check, native)
     validateAnthropicCache(body.cache_control, check)
     if (Array.isArray(body.system)) for (const block of body.system) if (record(block)) validateAnthropicCache(block.cache_control, check)
     if (body.metadata !== undefined) {
@@ -77,7 +78,7 @@ export function anthropicValidator(config: AnthropicConfig, source: readonly LLM
         if (forced && cap && (mode === 'enabled' || mode === 'adaptive' && cap.forcedAdaptive === false)) check.issue('parameter-conflict', 'tools')
       }
     }
-    if (cache) validateAnthropicNative(body, config, source, cache, check)
+    if (cache) validateAnthropicNative(body, config, source, cache, check, native)
     return check.finish()
   }
 }

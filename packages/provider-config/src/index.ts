@@ -16,12 +16,14 @@ export { normalizeLlm, normalizeLlmWithLegacy } from "./normalize.ts"
 export {
   INPUT_MODALITIES,
   MAX_TOKENS_FIELDS,
+  NATIVE_TOOL_SEARCH_MODES,
   PROVIDER_PROTOCOLS,
   REASONING_EFFORTS,
 } from "./types.ts"
 export type {
   InputModality,
   MaxTokensField,
+  NativeToolSearchMode,
   ProviderConfig,
   ProviderConfigLlm,
   ProviderConfigLlmInput,

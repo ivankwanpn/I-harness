@@ -337,7 +337,7 @@ export interface SessionModelBinding {
   /** Hash of destination-critical route settings used to guard facade reacquisition. */
   readonly routeIdentity?: string
   /** Host-attested, explicitly configured native tool search capability for this resolved route. */
-  readonly nativeToolSearch?: { readonly mode: "hosted" | "client" }
+  readonly nativeToolSearch?: { readonly mode: "hosted" | "client" | "anthropic-server-regex" | "anthropic-server-bm25" }
 }
 
 export type ModelResolutionState =
