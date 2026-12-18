@@ -7,8 +7,10 @@ import {
   boundFeatureJournal,
   ensureStateRoot,
   migrateBoundStateJournals,
+  ptcMode,
   readStateRoot,
   stateRootManifestPath,
+  teammatesMode,
 } from '@ih-neo/local-session'
 import { localWorkspace } from '@ih-neo/local-session'
 import { featureJournal } from '../src/feature-journal.mjs'
@@ -188,5 +190,96 @@ describe('offline bound state journal migration', () => {
     expect(await readFile(stateRootManifestPath(f.sourceRoot))).toEqual(manifest)
     const leftovers = (await readdir(f.root)).filter((name) => name.includes('.staging-') || name.includes('.locks-'))
     expect(leftovers).toEqual([])
+  })
+
+  it('migrates bound workspace-scoped ptc-mode and teammates-mode under sessions/<workspaceKey>, ignoring sibling session logs and never copying teammate-service subtrees', async () => {
+    const f = await setup()
+    // Real localWorkspace layout: home is the stateRoot, ws.root = stateRoot/sessions/<workspaceKey>.
+    const wsSource = await localWorkspace(path.join(f.root, 'workspace'), { home: f.sourceRoot })
+    onTestFinished(() => wsSource.close())
+    const modeBirth = '4'.repeat(64)
+    const modeBirth2 = '5'.repeat(64)
+    const ptcRoot = path.join(wsSource.root, '.ptc-mode')
+    const teamRoot = path.join(wsSource.root, '.teammates-mode')
+    const ptc = ptcMode(wsSource.storage, ptcRoot, 'session-mode', modeBirth, undefined, { stateRoot: wsSource.stateRoot })
+    const team = teammatesMode(wsSource.storage, teamRoot, 'session-mode', modeBirth2, undefined, { stateRoot: wsSource.stateRoot })
+    await ptc.set(true)
+    await team.set(true)
+    const wKey = path.basename(wsSource.root)
+    const ptcFile = path.join(ptcRoot, modeBirth, FILE)
+    const teamFile = path.join(teamRoot, modeBirth2, FILE)
+    const ptcBytes = await readFile(ptcFile)
+    const teamBytes = await readFile(teamFile)
+    // Sibling session logs and an unselected teammate-service subtree must remain source-only.
+    const siblingFile = path.join(wsSource.root, 'session-sibling', FILE)
+    await mkdir(path.dirname(siblingFile), { recursive: true })
+    await writeFile(siblingFile, 'do-not-copy-session-history\n')
+    const serviceFile = path.join(wsSource.root, '.teammates-service', 'abcd', 'ledger', 'x', FILE)
+    await mkdir(path.dirname(serviceFile), { recursive: true })
+    await writeFile(serviceFile, 'do-not-copy-service\n')
+    const stateId = (await readStateRoot(f.sourceRoot)).stateId
+    const result = await migrateBoundStateJournals({
+      sourceRoot: f.sourceRoot,
+      targetRoot: f.targetRoot,
+      journals: [
+        { area: 'ptc-mode', relativePath: `sessions/${wKey}/.ptc-mode/${modeBirth}` },
+        { area: 'teammates-mode', relativePath: `sessions/${wKey}/.teammates-mode/${modeBirth2}` },
+      ],
+    })
+    expect(result.stateId).toBe(stateId)
+    expect(result.journals.map((entry) => entry.area)).toEqual(['ptc-mode', 'teammates-mode'])
+    expect(await readStateRoot(f.targetRoot)).toEqual({ kind: 'ih-neo/state-root', schema: 1, stateId })
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+    expect(await readFile(path.join(f.targetRoot, 'sessions', wKey, '.ptc-mode', modeBirth, FILE))).toEqual(ptcBytes)
+    expect(await readFile(path.join(f.targetRoot, 'sessions', wKey, '.teammates-mode', modeBirth2, FILE))).toEqual(teamBytes)
+    expect(await readFile(ptcFile)).toEqual(ptcBytes)
+    expect(await readFile(teamFile)).toEqual(teamBytes)
+    expect(await readFile(siblingFile, 'utf8')).toBe('do-not-copy-session-history\n')
+    await expect(stat(path.join(f.targetRoot, 'sessions', wKey, 'session-sibling'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(path.join(f.targetRoot, 'sessions', wKey, '.teammates-service'))).rejects.toMatchObject({ code: 'ENOENT' })
+    // Real localWorkspace on target root reads both modes from the migrated layout.
+    const wsTarget = await localWorkspace(path.join(f.root, 'workspace'), { home: f.targetRoot })
+    onTestFinished(() => wsTarget.close())
+    expect(wsTarget.root).toBe(path.join(f.targetRoot, 'sessions', wKey))
+    await expect(ptcMode(wsTarget.storage, path.join(wsTarget.root, '.ptc-mode'), 'session-mode', modeBirth, undefined, { stateRoot: wsTarget.stateRoot }).read()).resolves.toMatchObject({ enabled: true })
+    await expect(teammatesMode(wsTarget.storage, path.join(wsTarget.root, '.teammates-mode'), 'session-mode', modeBirth2, undefined, { stateRoot: wsTarget.stateRoot }).read()).resolves.toMatchObject({ enabled: true })
+    // Revoked source cannot continue as active; mode bytes remain.
+    await expect(ptcMode(wsSource.storage, ptcRoot, 'session-mode', modeBirth, undefined, { stateRoot: f.sourceRoot }).read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    await expect(teammatesMode(wsSource.storage, teamRoot, 'session-mode', modeBirth2, undefined, { stateRoot: f.sourceRoot }).read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+  })
+
+  it('refuses legacy unbound workspace modes and rejects wrong mode shape or unknown files in the selected owner directory', async () => {
+    const f = await setup()
+    const ws = await localWorkspace(path.join(f.root, 'workspace'), { home: f.sourceRoot })
+    onTestFinished(() => ws.close())
+    const modeBirth = '6'.repeat(64)
+    const wKey = path.basename(ws.root)
+    const legacyRoot = path.join(ws.root, '.ptc-mode')
+    await ptcMode(ws.storage, legacyRoot, 'legacy-mode', modeBirth, undefined).set(true)
+    await ensureStateRoot(f.sourceRoot)
+    await expect(migrateBoundStateJournals({
+      sourceRoot: f.sourceRoot,
+      targetRoot: f.targetRoot,
+      journals: [{ area: 'ptc-mode', relativePath: `sessions/${wKey}/.ptc-mode/${modeBirth}` }],
+    })).rejects.toMatchObject({ code: 'STATE_MIGRATION_LEGACY_UNBOUND' })
+    await expect(stat(f.targetRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    // Wrong shape/area mismatches rejected before writes.
+    for (const bad of [
+      `ptc-mode/${w}/${d}/${modeBirth}`,
+      `sessions/${w}/.ptc-mode/${modeBirth}/extra`,
+      `sessions/${w}/.teammates-mode/${modeBirth}`,
+    ])
+      await expect(migrateBoundStateJournals({
+        sourceRoot: f.sourceRoot,
+        targetRoot: f.targetRoot,
+        journals: [{ area: 'ptc-mode', relativePath: bad }],
+      })).rejects.toMatchObject({ code: 'STATE_MIGRATION_INVALID_LOCATOR' })
+    // Unknown extra file in selected mode owner dir fails closed.
+    await writeFile(path.join(legacyRoot, modeBirth, 'extra.txt'), 'unknown')
+    await expect(migrateBoundStateJournals({
+      sourceRoot: f.sourceRoot,
+      targetRoot: f.targetRoot,
+      journals: [{ area: 'ptc-mode', relativePath: `sessions/${wKey}/.ptc-mode/${modeBirth}` }],
+    })).rejects.toMatchObject({ code: 'STATE_MIGRATION_UNKNOWN_FILE' })
   })
 })

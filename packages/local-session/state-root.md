@@ -25,7 +25,7 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 
 ## Not implemented / explicit gaps
 
-- **Offline migration is API-only (no CLI yet)** and covers only state-scoped `ptc-runs` and `goal-v3-runs`; details below. Workspace-scoped `.ptc-mode`/`.teammates-mode`/teammates ledger are not migrated because their journal roots sit under the workspace root while the state manifest sits at `stateRoot`.
+- **Offline migration covers only allowlisted bound state-scoped `ptc-runs`/`goal-v3-runs` and workspace-scoped `ptc-mode`/`teammates-mode`**; teammate-service subtrees, actor bindings, goals-v3, session logs/history and other journals are not migrated. Details below.
 - **Still unbound:** session-goal (v1/v2), team board, permission audit/plans, model presentation, summaries, workflows and other feature journals outside this selected slice. Direct callers omitting `stateRoot` intentionally remain legacy/unbound (including existing local-session unit fixtures).
 - **`relocateNativeSession` unchanged**; it does not inspect/reject bound teammate journals.
 - **No retention GC/cleanup design.**
@@ -36,8 +36,9 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 `migrateBoundStateJournals({sourceRoot,targetRoot,journals}, options?)` exported from local-session.
 
 - Explicit locator list required: `journals: [{area,relativePath}]`, nonempty, unique/non-overlapping.
-  - Supported areas only: `ptc-runs` (header kind `ih-neo/ptc-runs`) and `goal-v3-runs` (header kind `ih-neo/goal-v3-run`).
-  - `relativePath` must be exactly `<area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>`, POSIX separators, no absolute/traversal/dot/empty segments. No recursive tree scan.
+  - Supported areas: `ptc-runs` (header kind `ih-neo/ptc-runs`), `goal-v3-runs` (`ih-neo/goal-v3-run`), `ptc-mode` (`ih-neo/ptc-mode`) and `teammates-mode` (`ih-neo/teammate-mode`).
+  - State-scoped relativePath: `<area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>`.
+  - Workspace-scoped mode relativePath: `sessions/<64hex workspaceKey>/.ptc-mode/<64hex birth>` or `sessions/<64hex workspaceKey>/.teammates-mode/<64hex birth>` — the real `<stateRoot>/sessions/<workspaceKey>/<ws.root>/.ptc-mode/<birth>/session.v<N>.jsonl` layout. Only that exact allowlisted mode journal generation is copied; sibling session logs/history, other modes and `.teammates-service/*` subtrees are ignored and never copied. POSIX separators only, no absolute/traversal/dot/empty segments; no recursive tree scan.
   - Owner directory (`<journalRoot>/<birth>`) must contain only the single allowlisted commit-log generation file (`session.v<COMMIT_LOG_GENERATION>.jsonl`). Unknown files fail `STATE_MIGRATION_UNKNOWN_FILE`.
 - Roots: absolute canonical real directories; source must exist and have valid `.ih-neo-state.json`; target must be absent or an empty fresh directory; same/nested/overlapping source and target rejected. Each path segment of selected journals and the manifest must be non-symlink/non-reparse; regular generation file only.
 - Source journals must be already bound: raw header must carry `stateBinding` with kind/schema/journalId and stateId exactly equal to source manifest. Missing binding is refused with `STATE_MIGRATION_LEGACY_UNBOUND` (never copied/adopted); missing/invalid source manifest or mismatched binding refused before staging.
@@ -55,3 +56,10 @@ This slice adds the foundational state-root manifest and a bound-journal helper;
 - Distinct command beside unchanged `ih-neo relocate ...` native-session transfer and `ih-neo relocate verify ...`; `--help` includes all three forms.
 - `--source-home` / `--target-home` must be absolute normalized state-root paths (no relative, dot segments, forward-slash non-normalized Windows form). At least one explicit `--journal` is required; unknown flags/positionals, missing colon/relativePath, unknown areas and duplicate locators fail with `CLI_RELOCATE_JOURNAL_USAGE` plus usage/help. Traversal or malformed relative paths reach the migration API and fail `STATE_MIGRATION_INVALID_LOCATOR` before writes.
 - Calls `migrateBoundStateJournals` directly. Success prints one JSON line `{ok:true,stateId,source,target,sourceRevoked:true,journals:[{area,relativePath,sha256,bytes}]}` — no journal row contents or secrets; `source`/`target` are operator-entered root paths only. Migration errors retain their codes (`STATE_MIGRATION_*`, `RELOCATION_REQUIRED`) and exit nonzero with no success JSON or partial-publish claim. No CLI discovery/list command.
+- CLI allowlist is derived from `STATE_JOURNAL_MIGRATION_AREAS`, so `--journal ptc-mode:sessions/<w>/.ptc-mode/<birth>` and `--journal teammates-mode:sessions/<w>/.teammates-mode/<birth>` are accepted beside state-scoped locators.
+
+### Workspace-scoped gap
+
+- `teammates-service` subtree is intentionally not migrated: it contains multiple derived journal ids (event ledger, dispatch ledger under `<birth16>/ledger/<hash>/`) plus per-member actor-binding journals under `<birth16>/actors/<hash>/`; a safe locator would need explicit journal roles/ids and cross-checking header configs/roots. No recursive `.teammates-service` copy and no partial subtree authority claim.
+- `goals-v3` is bound for fresh localWorkspace writes but not yet in the migration allowlist (only `goal-v3-runs` is). `session-goal` v1/v2, team board, permission audit/plans, summaries, workflows etc. remain unbound/unmigrated.
+- Workspace modes are migrated by their actual path under `stateRoot/sessions/<workspaceKey>`, not arbitrary workspace directories; caller must supply the same locator shape.

@@ -10,6 +10,14 @@ import { localFailure } from './resource.mjs'
 export const STATE_JOURNAL_MIGRATION_AREAS = Object.freeze({
   'ptc-runs': 'ih-neo/ptc-runs',
   'goal-v3-runs': 'ih-neo/goal-v3-run',
+  'ptc-mode': 'ih-neo/ptc-mode',
+  'teammates-mode': 'ih-neo/teammate-mode',
+})
+const AREA_SPECS = Object.freeze({
+  'ptc-runs': { kind: 'ih-neo/ptc-runs', pattern: ['ptc-runs', 'H', 'H', 'B'] },
+  'goal-v3-runs': { kind: 'ih-neo/goal-v3-run', pattern: ['goal-v3-runs', 'H', 'H', 'B'] },
+  'ptc-mode': { kind: 'ih-neo/ptc-mode', pattern: ['sessions', 'H', '.ptc-mode', 'B'] },
+  'teammates-mode': { kind: 'ih-neo/teammate-mode', pattern: ['sessions', 'H', '.teammates-mode', 'B'] },
 })
 const fail = (code, message) => localFailure(code, message)
 const hex64 = /^[0-9a-f]{64}$/
@@ -57,14 +65,32 @@ function validateLocators(journals) {
     if (path.posix.isAbsolute(entry.relativePath) || entry.relativePath.split('/').some((part) => !part || part === '.' || part === '..'))
       throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'relativePath must not be absolute, traverse or contain empty/dot segments.')
     const parts = entry.relativePath.split('/')
-    if (parts.length !== 4 || parts[0] !== entry.area || !parts.slice(1).every((part) => hex64.test(part)))
-      throw fail('STATE_MIGRATION_INVALID_LOCATOR', 'relativePath must be <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>.')
+    const spec = AREA_SPECS[entry.area]
+    if (
+      parts.length !== spec.pattern.length ||
+      !parts.every((part, index) => {
+        const token = spec.pattern[index]
+        return token === 'H' || token === 'B' ? hex64.test(part) : token === part
+      })
+    )
+      throw fail(
+        'STATE_MIGRATION_INVALID_LOCATOR',
+        entry.area === 'ptc-mode' || entry.area === 'teammates-mode'
+          ? `relativePath for ${entry.area} must be sessions/<64hex workspaceKey>/.${entry.area}/<64hex birth>.`
+          : `relativePath for ${entry.area} must be <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>.`,
+      )
     for (const other of seen) {
       if (other === entry.relativePath || other.startsWith(entry.relativePath + '/') || entry.relativePath.startsWith(other + '/'))
         throw fail('STATE_MIGRATION_OVERLAP', 'Journal locators overlap or duplicate.')
     }
     seen.push(entry.relativePath)
-    return Object.freeze({ area: entry.area, relativePath: entry.relativePath, birth: parts[3], kind: STATE_JOURNAL_MIGRATION_AREAS[entry.area] })
+    return Object.freeze({
+      area: entry.area,
+      relativePath: entry.relativePath,
+      birth: parts[parts.length - 1],
+      kind: STATE_JOURNAL_MIGRATION_AREAS[entry.area],
+      sessionScoped: spec.pattern[0] === 'sessions',
+    })
   })
   return normalized
 }

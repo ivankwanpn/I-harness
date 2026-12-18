@@ -13,7 +13,9 @@ export const relocateHelp =
   'ih-neo relocate verify --session ID --workspace DIR --archive DIR [--home DIR]\n' +
   'ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]\n' +
   '  Offline bound-state-journal migration only. --source-home/--target-home are absolute normalized state-root paths.\n' +
-  '  Areas: ptc-runs | goal-v3-runs. relativePath: <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>.\n' +
+  '  Areas: ptc-runs | goal-v3-runs | ptc-mode | teammates-mode. relativePath: <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth> for state-scoped,\n' +
+  '  or sessions/<64hex workspaceKey>/.ptc-mode/<64hex birth> | sessions/<64hex workspaceKey>/.teammates-mode/<64hex birth> for workspace-scoped modes.\n' +
+  '  Only the exact allowlisted bound journal generation is copied; sibling session logs/history and teammate-service subtrees are never copied.\n' +
   '  Source must carry a valid state manifest and already-bound journals; target must be absent or an empty fresh directory.\n' +
   '  Legacy unbound journals are refused. Stop all writers first; a brief dual-active window exists before source revocation fails/succeeds.'
 

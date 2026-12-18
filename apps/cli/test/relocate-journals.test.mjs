@@ -10,7 +10,9 @@ import {
   boundFeatureJournal,
   ensureStateRoot,
   localWorkspace,
+  ptcMode,
   readStateRoot,
+  teammatesMode,
 } from '@ih-neo/local-session'
 import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commit-log'
 import { relocateHelp, runRelocateJournals } from '../src/relocate.mjs'
@@ -185,4 +187,33 @@ describe('ih-neo relocate journals CLI', () => {
     expect(await readStateRoot(f.sourceRoot)).not.toBeNull()
     await expect(stat(path.join(f.targetRoot, '.ih-neo-state.json'))).rejects.toMatchObject({ code: 'ENOENT' })
   }, 30000)
+
+  it('accepts workspace-scoped ptc-mode and teammates-mode locators through runRelocateJournals', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'neo-cli-mode-'))
+    onTestFinished(() => rm(root, { recursive: true, force: true }))
+    const workspace = path.join(root, 'workspace')
+    await mkdir(workspace)
+    const sourceRoot = path.join(root, 'source-home')
+    const targetRoot = path.join(root, 'target-home')
+    const wsSource = await localWorkspace(workspace, { home: sourceRoot })
+    onTestFinished(() => wsSource.close())
+    const wKey = path.basename(wsSource.root)
+    const b1 = '7'.repeat(64)
+    const b2 = '8'.repeat(64)
+    await ptcMode(wsSource.storage, path.join(wsSource.root, '.ptc-mode'), 's', b1, undefined, { stateRoot: sourceRoot }).set(true)
+    await teammatesMode(wsSource.storage, path.join(wsSource.root, '.teammates-mode'), 's', b2, undefined, { stateRoot: sourceRoot }).set(true)
+    const receipt = await runRelocateJournals([
+      '--source-home', sourceRoot,
+      '--target-home', targetRoot,
+      '--journal', `ptc-mode:sessions/${wKey}/.ptc-mode/${b1}`,
+      '--journal', `teammates-mode:sessions/${wKey}/.teammates-mode/${b2}`,
+    ])
+    expect(receipt.journals.map((entry) => entry.area)).toEqual(['ptc-mode', 'teammates-mode'])
+    expect(receipt.sourceRevoked).toBe(true)
+    await expect(readStateRoot(sourceRoot)).resolves.toBeNull()
+    const wsTarget = await localWorkspace(workspace, { home: targetRoot })
+    onTestFinished(() => wsTarget.close())
+    await expect(ptcMode(wsTarget.storage, path.join(wsTarget.root, '.ptc-mode'), 's', b1, undefined, { stateRoot: targetRoot }).read()).resolves.toMatchObject({ enabled: true })
+    await expect(teammatesMode(wsTarget.storage, path.join(wsTarget.root, '.teammates-mode'), 's', b2, undefined, { stateRoot: targetRoot }).read()).resolves.toMatchObject({ enabled: true })
+  })
 })

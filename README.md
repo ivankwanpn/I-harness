@@ -76,7 +76,7 @@ I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理
 
 ## 離線狀態日誌搬移（CLI）
 
-`ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]` 只搬移明確列出的已綁定 `ptc-runs`／`goal-v3-runs` 日誌；來源需有效的 state-root manifest，目標需不存在或為空目錄。舊有未綁定日誌會被拒絕而不自動收編。成功輸出一行 JSON receipt；用法錯誤回傳 `CLI_RELOCATE_JOURNAL_USAGE`，遷移錯誤保留 `STATE_MIGRATION_*` 代碼並以非零狀態結束。操作前須停止所有 writer；詳見 [state-root.md](packages/local-session/state-root.md)。
+`ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]` 只搬移明確列出的已綁定 `ptc-runs`／`goal-v3-runs` 日誌，以及 `sessions/<workspaceKey>/.ptc-mode/<birth>`／`sessions/<workspaceKey>/.teammates-mode/<birth>` 工作區模式日誌；只複製精確允許清單檔案，絕不複製其他 session logs/history 或 `.teammates-service` 子樹。來源需有效的 state-root manifest，目標需不存在或為空目錄。舊有未綁定日誌會被拒絕而不自動收編。成功輸出一行 JSON receipt；用法錯誤回傳 `CLI_RELOCATE_JOURNAL_USAGE`，遷移錯誤保留 `STATE_MIGRATION_*` 代碼並以非零狀態結束。操作前須停止所有 writer；詳見 [state-root.md](packages/local-session/state-root.md)。
 
 ## 開發與回報
 
