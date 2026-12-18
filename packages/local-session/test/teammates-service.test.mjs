@@ -531,4 +531,133 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(afterAck.effects).toEqual([])
     expect(afterAck.unresolved).toEqual([])
   })
+
+  it('tracks truthful root turn lifecycle receipts with idempotent stale retries and no fabricated terminal on shutdown', async () => {
+    const f = await setup()
+    const service = f.service
+    const rootMember = async () =>
+      (await service.inspect()).state.members.find((member) => member.id === SESSION)
+
+    const started = await service.rootTurnStarted('human-root-1')
+    expect(started.status).toBe('applied')
+    let inspected = await service.inspect()
+    expect(inspected.state.members.find((member) => member.id === SESSION)).toMatchObject({
+      status: 'running',
+      activeTurnId: 'human-root-1',
+    })
+    expect(inspected.state.receipts).toEqual([])
+
+    const revision = inspected.revision
+    expect((await service.rootTurnStarted('human-root-1')).status).toBe('duplicate')
+    expect((await service.inspect()).revision).toBe(revision)
+    const conflict = await service.rootTurnStarted('human-root-other')
+    expect(conflict).toMatchObject({ status: 'rejected', code: 'turn-already-active' })
+    expect(await rootMember()).toMatchObject({ status: 'running', activeTurnId: 'human-root-1' })
+
+    const usage = { knownInputTokens: 12, outputTokens: 5, totalTokens: 17 }
+    const finished = await service.rootTurnFinished({
+      turnId: 'human-root-1',
+      status: 'completed',
+      answer: 'root answer',
+      usage,
+    })
+    expect(finished.status).toBe('applied')
+    inspected = await service.inspect()
+    expect(inspected.state.members.find((member) => member.id === SESSION)).toMatchObject({
+      status: 'idle',
+      activeTurnId: null,
+    })
+    expect(inspected.state.receipts).toEqual([
+      expect.objectContaining({ memberId: SESSION, turnId: 'human-root-1', status: 'completed' }),
+    ])
+    expect(JSON.parse(inspected.state.receipts[0].summary)).toEqual({
+      status: 'completed',
+      answer: 'root answer',
+      usage,
+    })
+    // Root has no parent: terminal settlement creates no completion message.
+    expect(inspected.state.messages.filter((message) => message.kind === 'completion')).toEqual([])
+    expect(
+      inspected.events
+        .map((event) => event.command)
+        .filter((command) => command.memberId === SESSION)
+        .map((command) => command.type),
+    ).toEqual(['turn-started', 'turn-completed'])
+
+    const finishedRevision = inspected.revision
+    expect(
+      (
+        await service.rootTurnFinished({
+          turnId: 'human-root-1',
+          status: 'completed',
+          answer: 'root answer',
+          usage,
+        })
+      ).status,
+    ).toBe('duplicate')
+    expect((await service.inspect()).revision).toBe(finishedRevision)
+    const conflictingFinish = await service.rootTurnFinished({
+      turnId: 'human-root-1',
+      status: 'failed',
+      usage,
+    })
+    expect(conflictingFinish).toMatchObject({ status: 'rejected', code: 'duplicate-turn' })
+    expect((await service.inspect()).revision).toBe(finishedRevision)
+
+    // Concurrent duplicate reports of the same actual turn settle once.
+    const starts = await Promise.all([
+      service.rootTurnStarted('human-root-race'),
+      service.rootTurnStarted('human-root-race'),
+    ])
+    expect(starts.map((result) => result.status).sort()).toEqual(['applied', 'duplicate'])
+    const finishes = await Promise.all([
+      service.rootTurnFinished({ turnId: 'human-root-race', status: 'failed', usage: null }),
+      service.rootTurnFinished({ turnId: 'human-root-race', status: 'failed', usage: null }),
+    ])
+    expect(finishes.map((result) => result.status).sort()).toEqual(['applied', 'duplicate'])
+    inspected = await service.inspect()
+    expect(inspected.state.receipts.filter((receipt) => receipt.memberId === SESSION)).toHaveLength(2)
+    expect(JSON.parse(inspected.state.receipts[1].summary)).toEqual({
+      status: 'failed',
+      answer: null,
+      usage: { knownInputTokens: null, outputTokens: null, totalTokens: null },
+    })
+    expect(await rootMember()).toMatchObject({ status: 'idle', activeTurnId: null })
+
+    // A lazily observed actual terminal outcome records the matching start only
+    // as durable history for that real turn, then settles it; retries never append again.
+    const late = await service.rootTurnFinished({ turnId: 'human-root-late', status: 'stopped', usage: null })
+    expect(late.status).toBe('applied')
+    inspected = await service.inspect()
+    expect(inspected.state.receipts.filter((receipt) => receipt.memberId === SESSION)).toHaveLength(3)
+    expect(
+      inspected.events
+        .map((event) => event.command)
+        .filter((command) => command.memberId === SESSION && command.turnId === 'human-root-late')
+        .map((command) => command.type),
+    ).toEqual(['turn-started', 'turn-stopped'])
+    const lateRevision = inspected.revision
+    expect(
+      (await service.rootTurnFinished({ turnId: 'human-root-late', status: 'stopped', usage: null })).status,
+    ).toBe('duplicate')
+    expect((await service.inspect()).revision).toBe(lateRevision)
+
+    // Shutdown does not invent a terminal for a still-active root turn.
+    await service.rootTurnStarted('human-root-shutdown')
+    await service.shutdown({ deadlineMs: 0 })
+    inspected = await service.inspect()
+    expect(inspected.state.members.find((member) => member.id === SESSION)).toMatchObject({
+      status: 'running',
+      activeTurnId: 'human-root-shutdown',
+    })
+    expect(inspected.state.receipts.some((receipt) => receipt.turnId === 'human-root-shutdown')).toBe(false)
+    // If the actual actor later reaches its real terminal, that observed fact can still settle it.
+    const actualEnd = await service.rootTurnFinished({
+      turnId: 'human-root-shutdown',
+      status: 'interrupted',
+      usage,
+    })
+    expect(actualEnd.status).toBe('applied')
+    expect(await rootMember()).toMatchObject({ status: 'idle', activeTurnId: null })
+  })
 })

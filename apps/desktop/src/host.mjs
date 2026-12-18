@@ -875,6 +875,19 @@ async function hostForWorkspace(
   const TEAMMATE_SEARCH_TOOLS = new Set(['find_files', 'search_text'])
   const TEAMMATE_WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
   const TEAMMATE_BOARD_TOOLS = new Set(['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'])
+  const TEAMMATE_ROOT_TERMINAL_STATUS = Object.freeze({
+    'turn/end': 'completed',
+    'turn/failed': 'failed',
+    'turn/stopped': 'stopped',
+    'turn/interrupted': 'interrupted',
+  })
+  const TEAMMATE_ROOT_INPUT_TERMINAL_STATUS = Object.freeze({
+    completed: 'completed',
+    failed: 'failed',
+    stopped: 'stopped',
+    cancelled: 'stopped',
+    interrupted: 'interrupted',
+  })
   async function desktopTeammateApprove(call, context, effect, info) {
     context.signal.throwIfAborted()
     if (call.name === WORKSPACE_CHECK_TOOL_NAME)
@@ -927,27 +940,21 @@ async function hostForWorkspace(
         return { inputId: admitted.inputId }
       },
       async startTurn(effect) {
-        if (!rootQueue.length) {
-          const grant = policies.current(id, birth)
-          const approval = grant?.policy === 'full-access' ? 'full-access' : undefined
-          const wakeInputId = 'teammate-wake:' + effect.wakeId
-          const admitted = await submit(
-            id,
-            wakeInputId,
-            'Continue coordinating teammates.',
-            selection,
-            'workspace',
-            undefined,
-            undefined,
-            approval,
-            undefined,
-            undefined,
-            undefined,
-            { kind: 'host', purpose: 'teammate' },
-          )
-          rootQueue.push(admitted.inputId)
+        const current = actors.get(id)
+        const inputs = current?.session.snapshot().inputs ?? []
+        const active = inputs.filter((input) => input.status === 'started').at(-1)
+        if (active) {
+          const queued = rootQueue.indexOf(active.inputId)
+          if (queued >= 0) rootQueue.splice(queued, 1)
+          return { turnId: active.inputId }
         }
-        return { turnId: rootQueue.shift() }
+        while (rootQueue.length) {
+          const turnId = rootQueue.shift()
+          const known = inputs.find((input) => input.inputId === turnId)
+          if (known && TEAMMATE_ROOT_INPUT_TERMINAL_STATUS[known.status]) continue
+          return { turnId }
+        }
+        throw localFailure('TEAMMATE_ROOT_TURN_UNAVAILABLE', '根會話目前沒有可對應的實際回合。')
       },
       async interruptTurn() {
         return { outcome: 'not-interrupted' }
@@ -985,9 +992,94 @@ async function hostForWorkspace(
       ),
       ...(workspaceChecks ? { workspaceChecks, approveTool: desktopTeammateApprove } : {}),
     })
-    const entry = { birth, service, tools: [...createTeammatesTools(service), ...service.boardTools] }
+    const entry = {
+      birth,
+      service,
+      tools: [...createTeammatesTools(service), ...service.boardTools],
+      rootQueue,
+      rootLifecycle: Promise.resolve(),
+      rootError: null,
+      closed: false,
+    }
     teamServices.set(id, entry)
     return entry
+  }
+  function enqueueTeamRootLifecycle(id, entry, task) {
+    entry.rootLifecycle = entry.rootLifecycle.then(async () => {
+      try {
+        await task()
+      } catch (error) {
+        entry.rootError = error
+        if (!closed && teamServices.get(id) === entry)
+          post(id, {
+            type: 'teammates/lifecycle-error',
+            code: typeof error?.code === 'string' ? error.code : 'TEAMMATE_ROOT_LIFECYCLE_FAILED',
+            message:
+              typeof error?.publicMessage === 'string'
+                ? error.publicMessage
+                : typeof error?.message === 'string'
+                  ? error.message
+                  : 'Root turn lifecycle reconciliation failed.',
+          })
+      }
+    })
+    return entry.rootLifecycle
+  }
+  function requireTeamRootFact(result, action) {
+    if (result?.status === 'rejected')
+      throw localFailure(
+        'TEAMMATE_ROOT_FACT_REJECTED',
+        `根會話回合事實被拒絕（${action}）：${result.code ?? 'unknown'}`,
+      )
+    return result
+  }
+  function observeTeamRootTurn(id, entry, actor, fact) {
+    const turnId = fact.inputId
+    if (typeof turnId !== 'string' || !turnId) return
+    const queued = entry.rootQueue.indexOf(turnId)
+    if (queued >= 0) entry.rootQueue.splice(queued, 1)
+    if (fact.type === 'turn/start') {
+      enqueueTeamRootLifecycle(id, entry, async () => {
+        if (entry.closed || teamServices.get(id) !== entry) return
+        requireTeamRootFact(await entry.service.rootTurnStarted(turnId), 'start')
+      })
+      return
+    }
+    const status = TEAMMATE_ROOT_TERMINAL_STATUS[fact.type]
+    if (!status) return
+    const answer = status === 'completed' && typeof fact.answer === 'string' ? fact.answer : null
+    const usage = Promise.resolve()
+      .then(() => actor.loc?.usage(actor.log))
+      .catch(() => null)
+    enqueueTeamRootLifecycle(id, entry, async () => {
+      if (entry.closed || teamServices.get(id) !== entry) return
+      requireTeamRootFact(await entry.service.rootTurnFinished({ turnId, status, answer, usage: await usage }), 'terminal')
+    })
+  }
+  function reconcileTeamRoot(id, entry, actor) {
+    enqueueTeamRootLifecycle(id, entry, async () => {
+      if (entry.closed || teamServices.get(id) !== entry) return
+      const inputs = actor.session.snapshot().inputs
+      const inspected = await entry.service.inspect()
+      const root = inspected.state.members.find((member) => member.id === entry.service.root.memberId)
+      if (root?.status === 'running' && root.activeTurnId) {
+        const actual = inputs.find((input) => input.inputId === root.activeTurnId)
+        const status = actual && TEAMMATE_ROOT_INPUT_TERMINAL_STATUS[actual.status]
+        if (status) {
+          const answer = status === 'completed' && typeof actual.answer === 'string' ? actual.answer : null
+          const usage = await Promise.resolve()
+            .then(() => actor.loc?.usage(actor.log))
+            .catch(() => null)
+          requireTeamRootFact(
+            await entry.service.rootTurnFinished({ turnId: root.activeTurnId, status, answer, usage }),
+            'reconcile-terminal',
+          )
+        }
+      }
+      const active = inputs.filter((input) => input.status === 'started').at(-1)
+      if (active && !entry.closed && teamServices.get(id) === entry)
+        requireTeamRootFact(await entry.service.rootTurnStarted(active.inputId), 'reconcile-start')
+    })
   }
   function goalV3Host(id) {
     async function readInput(inputId) {
@@ -1569,6 +1661,14 @@ async function hostForWorkspace(
     }
     if (notice.type === 'committed') {
       const { fact } = notice.record
+      const rootTeam = teamServices.get(id)
+      if (
+        rootTeam &&
+        !rootTeam.closed &&
+        rootTeam.birth === actor.log.records()[0]?.digest &&
+        (fact.type === 'turn/start' || TEAMMATE_ROOT_TERMINAL_STATUS[fact.type])
+      )
+        observeTeamRootTurn(id, rootTeam, actor, fact)
       if (view?.id === id && view.sourceLookup !== actor.entryAt) {
         view.sourceLookup = actor.entryAt
         view.fileSource = { proposal: actor.log.header().proposal }
@@ -1984,6 +2084,7 @@ async function hostForWorkspace(
       const actor = {
         operatorInputs,
         hooks: execution.hooks,
+        loc: location,
         log,
         execution,
         session,
@@ -1993,6 +2094,7 @@ async function hostForWorkspace(
       }
       actor.unsubscribe = session.subscribe((notice) => observe(id, actor, notice))
       actors.set(id, actor)
+      if (teamActive && team) reconcileTeamRoot(id, team, actor)
       return { actor }
     } catch (cause) {
       try {

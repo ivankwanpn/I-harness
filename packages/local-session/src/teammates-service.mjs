@@ -1,5 +1,5 @@
 import { pendingMessages, planTeammates } from '@ih-neo/teammates'
-import { createTeammateActorHost } from './teammates-actor-host.mjs'
+import { createTeammateActorHost, summarizeTeammateTurn } from './teammates-actor-host.mjs'
 import { createTeammatesLedger } from './teammates-ledger.mjs'
 import { classifyRunningChild } from './teammates-recovery.mjs'
 import { createTeammatesSupervisor } from './teammates-supervisor.mjs'
@@ -62,6 +62,12 @@ const TERMINAL_FACT_STATUS = Object.freeze({
   'turn-failed': 'failed',
   'turn-stopped': 'stopped',
   'turn-interrupted': 'interrupted',
+})
+const ROOT_TERMINAL_FACTS = Object.freeze({
+  completed: 'turn-completed',
+  failed: 'turn-failed',
+  stopped: 'turn-stopped',
+  interrupted: 'turn-interrupted',
 })
 
 /**
@@ -263,6 +269,124 @@ export async function createTeammatesService(options) {
         })
       const result = await supervisor.report(
         { ...fact, expectedRevision: state.revision },
+        { pump: !shuttingDown },
+      )
+      last = result
+      if (result.status === 'rejected' && result.code === 'stale-revision') continue
+      return result
+    }
+    return last
+  }
+  /**
+   * Host-attested lifecycle of the actual root/main Desktop actor (not an
+   * actorHost child). turnId is the real root inputId. Safe to call late or
+   * repeatedly: an already active/settled turn is idempotent, and conflicting
+   * turns are rejected by the pure protocol rather than overwritten.
+   */
+  async function rootTurnStarted(turnId) {
+    if (!isNonEmpty(turnId)) throw new TypeError('rootTurnStarted requires the actual root turn/input id.')
+    let last
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const { state } = await supervisor.replay()
+      const member = state.members.find((item) => item.id === rootId)
+      if (member?.status === 'running' && member.activeTurnId === turnId)
+        return deepFreeze({ status: 'duplicate', state, revision: state.revision, effects: planTeammates(state) })
+      if (state.receipts.some((item) => item.memberId === rootId && item.turnId === turnId))
+        return deepFreeze({
+          status: 'duplicate',
+          lateStartIgnored: true,
+          state,
+          revision: state.revision,
+          effects: planTeammates(state),
+        })
+      const result = await supervisor.report(
+        { type: 'turn-started', memberId: rootId, turnId, expectedRevision: state.revision },
+        { pump: !shuttingDown },
+      )
+      last = result
+      if (result.status === 'rejected' && result.code === 'stale-revision') continue
+      return result
+    }
+    return last
+  }
+
+  async function rootTurnFinished(input) {
+    if (
+      !isRecord(input) ||
+      !isNonEmpty(input.turnId) ||
+      !['completed', 'failed', 'stopped', 'cancelled', 'interrupted'].includes(input.status)
+    )
+      throw new TypeError('rootTurnFinished requires {turnId,status,answer?,usage?}.')
+    const status = input.status === 'cancelled' ? 'stopped' : input.status
+    const factType = ROOT_TERMINAL_FACTS[status]
+    const answer = status === 'completed' && typeof input.answer === 'string' ? input.answer : null
+    const rawUsage = isRecord(input.usage) ? input.usage : null
+    const usage = {
+      knownInputTokens: rawUsage?.knownInputTokens ?? null,
+      outputTokens: rawUsage?.outputTokens ?? null,
+      totalTokens: rawUsage?.totalTokens ?? null,
+    }
+    let summary
+    let last
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const { state } = await supervisor.replay()
+      if (summary === undefined)
+        summary = summarizeTeammateTurn({ status, answer }, usage, state.limits)
+      const receipt = state.receipts.find((item) => item.memberId === rootId && item.turnId === input.turnId)
+      if (receipt) {
+        if (receipt.status === status && receipt.summary === summary)
+          return deepFreeze({ status: 'duplicate', state, revision: state.revision, effects: planTeammates(state) })
+        return deepFreeze({
+          status: 'rejected',
+          code: 'duplicate-turn',
+          reason: 'Root turn already has a different terminal receipt.',
+          state,
+          revision: state.revision,
+          effects: planTeammates(state),
+        })
+      }
+      const member = state.members.find((item) => item.id === rootId)
+      if (!member)
+        return deepFreeze({
+          status: 'rejected',
+          code: 'member-not-found',
+          reason: 'Root member is missing.',
+          state,
+          revision: state.revision,
+          effects: planTeammates(state),
+        })
+      if (member.status === 'running' && member.activeTurnId !== input.turnId)
+        return deepFreeze({
+          status: 'rejected',
+          code: 'turn-already-active',
+          reason: 'A different root turn is active.',
+          state,
+          revision: state.revision,
+          effects: planTeammates(state),
+        })
+      if (member.status !== 'running') {
+        if (member.status === 'dead' || member.status === 'accepted')
+          return deepFreeze({
+            status: 'rejected',
+            code: member.status === 'dead' ? 'member-not-live' : 'member-not-ready',
+            reason: 'Root member cannot run a turn.',
+            state,
+            revision: state.revision,
+            effects: planTeammates(state),
+          })
+        // A lazily attached observer may first see a real terminal outcome.
+        // Record the matching start only as durable history for this exact real
+        // turn, without pumping new work, then settle it below.
+        const started = await supervisor.report(
+          { type: 'turn-started', memberId: rootId, turnId: input.turnId, expectedRevision: state.revision },
+          { pump: false },
+        )
+        if (started.status === 'rejected' && started.code === 'stale-revision') continue
+        if (started.status === 'rejected') return started
+        continue
+      }
+      const result = await supervisor.report(
+        { type: factType, memberId: rootId, turnId: input.turnId, summary, expectedRevision: state.revision },
         { pump: !shuttingDown },
       )
       last = result
@@ -693,6 +817,8 @@ export async function createTeammatesService(options) {
     taskBoard: taskBoard ?? null,
     boardTools,
     reportFact,
+    rootTurnStarted,
+    rootTurnFinished,
     recovery: Object.freeze([...recovery]),
     shutdown,
     close,

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '../../../audit/local-model-server.mjs'
-import { localWorkspace, withResource } from '@ih-neo/local-session'
+import { createTeammatesLedger, localWorkspace, withResource } from '@ih-neo/local-session'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -22,7 +22,7 @@ function lastUserText(body) {
       : ''
 }
 
-async function fixture() {
+async function fixture(scenario = 'full') {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-team-desktop-'))
   const workspace = path.join(root, 'workspace')
   await mkdir(workspace)
@@ -32,6 +32,8 @@ async function fixture() {
   let rootSpawnsBeta = false
   let rootSawReview = false
   let rootSawAlphaCompletion = false
+  let idleWakeSeen = false
+  const childGate = Promise.withResolvers()
   const peer = await startLocalModels({
     usage: () => usage,
     async handleTool(packet) {
@@ -42,6 +44,27 @@ async function fixture() {
       const isRoot = names.has('subagent') || names.has('get_goal')
       if (isRoot) {
         if (!names.has('subagent')) return { text: 'Plain root response.' }
+        if (scenario === 'idle-wake') {
+          if (result?.id === 'call-spawn-gamma') return { text: 'Delegated; ending root turn.' }
+          if (result) return { text: 'Root observed tool result.' }
+          if (user.includes('Delegate and finish now.')) {
+            return {
+              tool: 'subagent',
+              args: {
+                role: 'implementer',
+                name: 'gamma',
+                description: 'Edit the fixture after the root is idle',
+                prompt: 'Edit task.txt by replacing hello with world.',
+              },
+              id: 'call-spawn-gamma',
+            }
+          }
+          if (user.includes('edited task.txt')) {
+            idleWakeSeen = true
+            return { text: 'Idle root processed gamma completion.' }
+          }
+          return { text: 'Idle root acknowledged.' }
+        }
         if (result?.id === 'call-spawn-alpha') {
           return { tool: 'wait_agent', args: { targets: ['alpha'], timeoutMs: 8000 }, id: 'call-wait-alpha' }
         }
@@ -84,6 +107,7 @@ async function fixture() {
         return { text: 'Team root acknowledged.' }
       }
       if (names.has('edit_workspace_file')) {
+        if (scenario === 'idle-wake') await childGate.promise
         if (!result) return { tool: 'read_file', args: { path: 'task.txt' }, id: 'alpha-read' }
         if (result.id === 'alpha-read') {
           const read = JSON.parse(result.content)
@@ -144,6 +168,8 @@ async function fixture() {
       return host
     },
     rootFlags: () => ({ rootSpawnsBeta, rootSawReview, rootSawAlphaCompletion }),
+    idleWakeSeen: () => idleWakeSeen,
+    releaseChild: () => childGate.resolve(),
   }
 }
 
@@ -152,6 +178,30 @@ async function rootSession(f, sessionId) {
   try {
     const reader = await ws.location(sessionId).read()
     return await withResource(reader, (log) => openTextEventHistory(log))
+  } finally {
+    await ws.close().catch(() => {})
+  }
+}
+
+async function rootTeamLedger(f, sessionId, birth) {
+  const ws = await localWorkspace(f.workspace, { home: f.home })
+  try {
+    const ledger = createTeammatesLedger(
+      ws.storage,
+      path.join(ws.root, '.teammates-service', birth.slice(0, 16), 'ledger'),
+      {
+        sessionId,
+        birth,
+        config: {
+          teamId: 'desktop-team:' + sessionId,
+          rootId: sessionId,
+          rootSessionId: sessionId,
+          rootAuthorizedCapabilities: ['read', 'search', 'edit'],
+          availableCapabilities: ['read', 'search', 'edit'],
+        },
+      },
+    )
+    return await ledger.read()
   } finally {
     await ws.close().catch(() => {})
   }
@@ -183,6 +233,50 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
   }, { timeout: 12000 })
   expect(await readFile(path.join(f.workspace, 'task.txt'), 'utf8')).toBe('world\n')
 
+  // The actual Desktop root actor is lifecycle-tracked: human turn plus both
+  // host-origin teammate wake turns each receive truthful durable receipts and
+  // return the pure root member to idle.
+  await vi.waitFor(async () => {
+    const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+    expect(ledger.state.members.find((member) => member.id === sessionId)).toMatchObject({
+      status: 'idle',
+      activeTurnId: null,
+    })
+    expect(ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)).toHaveLength(3)
+  }, { timeout: 12000 })
+  const rootLedger = await rootTeamLedger(f, sessionId, opened.birth)
+  const rootReceipts = rootLedger.state.receipts.filter((receipt) => receipt.memberId === sessionId)
+  expect(rootReceipts).toHaveLength(3)
+  expect(rootReceipts.map((receipt) => receipt.status)).toEqual([
+    'completed',
+    'completed',
+    'completed',
+  ])
+  expect(rootReceipts.map((receipt) => JSON.parse(receipt.summary).answer)).toEqual([
+    'Waiting for teammate completion.',
+    'Waiting for reviewer findings.',
+    'Review findings received. Team workflow complete.',
+  ])
+  for (const receipt of rootReceipts) {
+    const summary = JSON.parse(receipt.summary)
+    expect(summary.usage).toMatchObject({
+      knownInputTokens: expect.any(Number),
+      outputTokens: expect.any(Number),
+      totalTokens: expect.any(Number),
+    })
+  }
+  expect(rootReceipts[0].turnId).toBe('human-team-1')
+  expect(rootReceipts.slice(1).map((receipt) => receipt.turnId)).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/^teammate:/),
+      expect.stringMatching(/^teammate:/),
+    ]),
+  )
+  const rootEvents = rootLedger.events.map((event) => event.command)
+  expect(rootEvents.filter((command) => command.memberId === sessionId && command.type === 'turn-started')).toHaveLength(3)
+  expect(rootEvents.filter((command) => command.memberId === sessionId && command.type === 'turn-completed')).toHaveLength(3)
+  expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
+
   const rootPackets = f.packets.filter((packet) => packet.offered.includes('subagent'))
   expect(rootPackets.length).toBeGreaterThanOrEqual(4)
   for (const packet of rootPackets) {
@@ -213,6 +307,7 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
   // Quiescent restart: same durable ledger/bindings/mode, no duplicate completion input and no extra model turn.
   const beforeTexts = snapshot.inputs.map((input) => input.inputId)
   const beforePackets = f.packets.length
+  const ledgerBeforeReopen = await rootTeamLedger(f, sessionId, opened.birth)
   const reopened = await f.reopen()
   const view = await reopened.request('open', { sessionId })
   expect(view).toMatchObject({ sessionId })
@@ -221,6 +316,163 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
   expect(after.inputs.map((input) => input.inputId)).toEqual(beforeTexts)
   expect(f.packets.length).toBe(beforePackets)
   expect((await readFile(path.join(f.workspace, 'task.txt'), 'utf8'))).toBe('world\n')
+  const ledgerAfterReopen = await rootTeamLedger(f, sessionId, opened.birth)
+  expect(ledgerAfterReopen.state.receipts).toEqual(ledgerBeforeReopen.state.receipts)
+  expect(ledgerAfterReopen.events).toEqual(ledgerBeforeReopen.events)
+  expect(ledgerAfterReopen.state.members.find((member) => member.id === sessionId)).toMatchObject({
+    status: 'idle',
+    activeTurnId: null,
+  })
+}, 30000)
+
+it('wakes an idle root for host-origin teammate completion and returns it to idle with a truthful second turn receipt', async () => {
+  const f = await fixture('idle-wake')
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', {
+    birth: opened.birth,
+    selectionVersion: opened.selectionVersion,
+    policy: 'full-access',
+  })
+  await rpc('teammates/mode', { enabled: true })
+  await rpc('submit', {
+    inputId: 'human-idle-1',
+    text: 'Delegate and finish now.',
+    mode: 'workspace',
+    approval: 'full-access',
+  })
+  // Root finishes its human turn before the child is allowed to complete.
+  await vi.waitFor(async () => {
+    const snapshot = await rootSession(f, sessionId)
+    expect(snapshot.inputs.find((input) => input.inputId === 'human-idle-1')?.status).toBe('completed')
+  }, { timeout: 10000 })
+  await vi.waitFor(async () => {
+    const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+    const root = ledger.state.members.find((member) => member.id === sessionId)
+    expect(root).toMatchObject({ status: 'idle', activeTurnId: null })
+    const receipts = ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)
+    expect(receipts).toHaveLength(1)
+    expect(JSON.parse(receipts[0].summary)).toMatchObject({
+      status: 'completed',
+      answer: 'Delegated; ending root turn.',
+    })
+  }, { timeout: 10000 })
+
+  f.releaseChild()
+  await vi.waitFor(() => expect(f.idleWakeSeen()).toBe(true), { timeout: 10000 })
+  await vi.waitFor(async () => {
+    const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+    const root = ledger.state.members.find((member) => member.id === sessionId)
+    expect(root).toMatchObject({ status: 'idle', activeTurnId: null })
+    const receipts = ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)
+    expect(receipts).toHaveLength(2)
+    expect(JSON.parse(receipts[1].summary)).toMatchObject({
+      status: 'completed',
+      answer: 'Idle root processed gamma completion.',
+    })
+  }, { timeout: 10000 })
+  const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+  const rootReceipts = ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)
+  expect(rootReceipts.map((receipt) => receipt.turnId)).toEqual([
+    'human-idle-1',
+    expect.stringMatching(/^teammate:/),
+  ])
+  const rootEvents = ledger.events.map((event) => event.command)
+  expect(rootEvents.filter((command) => command.memberId === sessionId && command.type === 'turn-started')).toHaveLength(2)
+  expect(rootEvents.filter((command) => command.memberId === sessionId && command.type === 'turn-completed')).toHaveLength(2)
+  expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
+  expect(await readFile(path.join(f.workspace, 'task.txt'), 'utf8')).toBe('world\n')
+}, 30000)
+
+it('reconciles a lazily created service with a persisted pure-running root turn that already completed in the real session', async () => {
+  const f = await fixture('full')
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', {
+    birth: opened.birth,
+    selectionVersion: opened.selectionVersion,
+    policy: 'full-access',
+  })
+  await rpc('submit', {
+    inputId: 'human-pre-team',
+    text: 'Completed before Team mode was enabled.',
+    mode: 'workspace',
+    approval: 'full-access',
+  })
+  await vi.waitFor(async () => {
+    const snapshot = await rootSession(f, sessionId)
+    expect(snapshot.inputs.find((input) => input.inputId === 'human-pre-team')?.status).toBe('completed')
+  }, { timeout: 10000 })
+
+  // Simulate a pre-fix/restarted ledger whose pure root still says running for
+  // the real input that the root session journal shows already completed.
+  const ws = await localWorkspace(f.workspace, { home: f.home })
+  try {
+    const ledger = createTeammatesLedger(
+      ws.storage,
+      path.join(ws.root, '.teammates-service', opened.birth.slice(0, 16), 'ledger'),
+      {
+        sessionId,
+        birth: opened.birth,
+        config: {
+          teamId: 'desktop-team:' + sessionId,
+          rootId: sessionId,
+          rootSessionId: sessionId,
+          rootAuthorizedCapabilities: ['read', 'search', 'edit'],
+          availableCapabilities: ['read', 'search', 'edit'],
+        },
+      },
+    )
+    const before = await ledger.read()
+    const applied = await ledger.apply(
+      { kind: 'host' },
+      {
+        type: 'turn-started',
+        memberId: sessionId,
+        turnId: 'human-pre-team',
+        expectedRevision: before.state.revision,
+      },
+    )
+    expect(applied.status).toBe('applied')
+  } finally {
+    await ws.close().catch(() => {})
+  }
+
+  await rpc('teammates/mode', { enabled: true })
+  await rpc('submit', {
+    inputId: 'human-after-reconcile',
+    text: 'After lazy service reconciliation.',
+    mode: 'workspace',
+    approval: 'full-access',
+  })
+  await vi.waitFor(async () => {
+    const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+    const root = ledger.state.members.find((member) => member.id === sessionId)
+    expect(root).toMatchObject({ status: 'idle', activeTurnId: null })
+    expect(ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)).toHaveLength(2)
+  }, { timeout: 12000 })
+  const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+  const rootReceipts = ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)
+  expect(rootReceipts.map((receipt) => [receipt.turnId, receipt.status])).toEqual([
+    ['human-pre-team', 'completed'],
+    ['human-after-reconcile', 'completed'],
+  ])
+  expect(JSON.parse(rootReceipts[0].summary)).toMatchObject({
+    status: 'completed',
+    answer: 'Plain root response.',
+    usage: {
+      knownInputTokens: expect.any(Number),
+      outputTokens: expect.any(Number),
+      totalTokens: expect.any(Number),
+    },
+  })
+  expect(JSON.parse(rootReceipts[1].summary)).toMatchObject({
+    status: 'completed',
+    answer: 'Team root acknowledged.',
+  })
+  expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 }, 30000)
 
 it('defaults Team mode off, mounts the five tools only while human-enabled, and restores plain behavior when disabled', async () => {
@@ -262,6 +514,37 @@ it('defaults Team mode off, mounts the five tools only while human-enabled, and 
     const snapshot = await rootSession(f, sessionId)
     expect(snapshot.inputs.find((input) => input.inputId === 'human-on-1')?.status).toBe('completed')
   }, { timeout: 10000 })
+  // Lazy service creation after the earlier off-mode turn must not fabricate a
+  // receipt for that completed historical input; only the actual enabled root
+  // turn is tracked and returns the pure root to idle.
+  await vi.waitFor(async () => {
+    const ledger = await rootTeamLedger(f, sessionId, opened.birth)
+    const root = ledger.state.members.find((member) => member.id === sessionId)
+    expect(root).toMatchObject({ status: 'idle', activeTurnId: null })
+    expect(ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)).toHaveLength(1)
+  }, { timeout: 10000 })
+  const humanOnly = await rootTeamLedger(f, sessionId, opened.birth)
+  const humanReceipt = humanOnly.state.receipts.filter((receipt) => receipt.memberId === sessionId)[0]
+  expect(humanReceipt).toMatchObject({ turnId: 'human-on-1', status: 'completed' })
+  expect(JSON.parse(humanReceipt.summary)).toMatchObject({
+    status: 'completed',
+    answer: 'Team root acknowledged.',
+    usage: {
+      knownInputTokens: expect.any(Number),
+      outputTokens: expect.any(Number),
+      totalTokens: expect.any(Number),
+    },
+  })
+  expect(
+    humanOnly.events.filter(
+      (event) => event.command.memberId === sessionId && event.command.type === 'turn-started',
+    ),
+  ).toHaveLength(1)
+  expect(
+    humanOnly.events.filter(
+      (event) => event.command.memberId === sessionId && event.command.type === 'turn-completed',
+    ),
+  ).toHaveLength(1)
 
   expect(await rpc('teammates/mode', { enabled: false })).toEqual({ enabled: false, birth: opened.birth })
   await rpc('submit', {
@@ -273,4 +556,13 @@ it('defaults Team mode off, mounts the five tools only while human-enabled, and 
   await vi.waitFor(() => expect(f.packets.length).toBe(3), { timeout: 10000 })
   expect(f.packets[2].offered).not.toContain('subagent')
   expect(f.packets[2].offered).not.toContain('wait_agent')
+  await vi.waitFor(async () => {
+    const snapshot = await rootSession(f, sessionId)
+    expect(snapshot.inputs.find((input) => input.inputId === 'human-off-2')?.status).toBe('completed')
+  }, { timeout: 10000 })
+  // With Team mode off there is no live root observer: the plain turn adds no
+  // ledger events or receipts and cannot resurrect the old service.
+  const afterOff = await rootTeamLedger(f, sessionId, opened.birth)
+  expect(afterOff.events).toEqual(humanOnly.events)
+  expect(afterOff.state.receipts).toEqual(humanOnly.state.receipts)
 }, 30000)
