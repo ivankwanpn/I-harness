@@ -294,3 +294,11 @@ test('localizes the opt-in control in zh-Hant, zh-Hans and English', async () =>
     hint: '只有你能切換；主代理無法自行開啟。',
   })
 }, 15000)
+
+test('packaged Desktop main RPC allowlist admits both human-only PTC mode operations', () => {
+  const { desktopRequestKinds, homeRequestKinds } = createRequire(import.meta.url)('../src/desktop-requests.cjs')
+  expect(desktopRequestKinds).toContain('ptc/mode/read')
+  expect(desktopRequestKinds).toContain('ptc/mode')
+  // The home surface has no workspace session host and must not gain PTC mutations.
+  expect(homeRequestKinds).not.toContain('ptc/mode')
+})

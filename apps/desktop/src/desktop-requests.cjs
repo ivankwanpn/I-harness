@@ -108,6 +108,8 @@ const desktopRequestKinds = Object.freeze([
   'teammates/mode',
   'teammates/mode/read',
   'team-board/read',
+  'ptc/mode',
+  'ptc/mode/read',
   'approval/reset',
   'approval/grants',
   'settings/reviewer',
