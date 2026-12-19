@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { it, expect, vi } from 'vitest'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!runtime)(

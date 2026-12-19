@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { findTextJournalInput } from '@ih-neo/commit-log-journal'
 

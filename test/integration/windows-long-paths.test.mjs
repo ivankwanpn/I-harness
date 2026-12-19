@@ -3,7 +3,7 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, writeFile, symlink, unlink, cp } from 'node:fs/promises'
 import { newProposalBinding, openGitProposal, trackedAndUnignoredFiles } from '@ih-neo/git-workspace'
-import { fixture } from '../../audit/atomic-patch-fixture.mjs'
+import { fixture } from '@ih-neo/test-support'
 
 it.skipIf(process.platform !== 'win32')(
   'publishes and reopens a proposal with its checkout, file and ref lock beyond MAX_PATH',

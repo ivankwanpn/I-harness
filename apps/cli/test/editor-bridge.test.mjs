@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { createSession } from '@ih-neo/sdk'
 import { once } from 'node:events'
 import { spawn, execFile } from 'node:child_process'

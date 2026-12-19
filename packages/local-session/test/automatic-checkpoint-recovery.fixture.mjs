@@ -9,7 +9,7 @@ import { DEFAULT_HISTORY_BYTES } from '@ih-neo/history-context'
 import { prepareHistorySummary } from '@ih-neo/compaction'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { localWorkspace, selectModel, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import {
   automaticSummaryPrompt,
   summaryInstructions,

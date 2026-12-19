@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const exec = promisify(execFile)
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))

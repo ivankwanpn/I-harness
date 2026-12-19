@@ -4,7 +4,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect, it } from 'vitest'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { findTextJournalInput } from '@ih-neo/commit-log-journal'
 

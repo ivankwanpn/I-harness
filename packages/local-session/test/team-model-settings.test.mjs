@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { localWorkspace, modelDirectory, selectModel, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
 
 const sessionId = 'labels'

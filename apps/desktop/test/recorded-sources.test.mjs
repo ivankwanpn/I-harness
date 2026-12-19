@@ -7,7 +7,7 @@ import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { workspaceReadTool } from '@ih-neo/workspace-tools'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { sourceLink, listRecordedSources, openRecordedSource } from '../src/recorded-sources.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY

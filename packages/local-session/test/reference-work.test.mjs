@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { decodeRecordedSource, recordedExcerpt } from '@ih-neo/history-context'
-import { seedReferences } from '../../../audit/reference-fixture.mjs'
+import { seedReferences } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 async function fixture() {
   const base = await mkdtemp(

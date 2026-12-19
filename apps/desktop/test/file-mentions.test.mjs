@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
 import { fileMention, insertFileMention } from '../src/file-mention.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 it('completes the token at the caret, preserves surrounding text and can descend through a quoted directory', () => {
   const text = '看 @src/old 完成後說明',

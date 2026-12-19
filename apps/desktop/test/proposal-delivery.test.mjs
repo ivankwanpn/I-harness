@@ -7,7 +7,7 @@ import path from 'node:path'
 import { mkdtemp, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { buildDesktop } from '../scripts/build.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
 
 const exec = promisify(execFile),

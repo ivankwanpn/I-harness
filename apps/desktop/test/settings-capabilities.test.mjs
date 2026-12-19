@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!runtime)(
   'adds a real API connection, keeps its secret out of all views and routes the chosen model through it',

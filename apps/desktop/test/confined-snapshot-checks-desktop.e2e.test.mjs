@@ -13,7 +13,7 @@ import {
 } from '@ih-neo/local-session'
 import { WORKSPACE_CHECK_TOOL_NAME } from '@ih-neo/workspace-checks'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const require = createRequire(import.meta.url)
 const { desktopRequestKinds } = require('../src/desktop-requests.cjs')

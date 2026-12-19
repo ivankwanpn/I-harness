@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, onTestFinished, test, vi } from 'vitest'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 const it = test.skipIf(!runtime)

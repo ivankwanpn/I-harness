@@ -10,7 +10,7 @@ import {
   createDesktopComputerUse,
   createDesktopComputerUseControl,
 } from '../src/computer-use.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 afterEach(() => vi.unstubAllEnvs())
 

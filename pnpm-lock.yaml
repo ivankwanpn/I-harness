@@ -88,6 +88,9 @@ importers:
       '@ih-neo/session-commit-log':
         specifier: workspace:*
         version: link:packages/session-commit-log
+      '@ih-neo/test-support':
+        specifier: workspace:*
+        version: link:packages/test-support
       '@ih-neo/workspace-tools':
         specifier: workspace:*
         version: link:packages/workspace-tools
@@ -173,6 +176,9 @@ importers:
       '@ih-neo/session-commit-log':
         specifier: workspace:*
         version: link:../../packages/session-commit-log
+      '@ih-neo/test-support':
+        specifier: workspace:*
+        version: link:../../packages/test-support
       vitest:
         specifier: 3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
@@ -264,6 +270,9 @@ importers:
       '@ih-neo/provider-config':
         specifier: workspace:*
         version: link:../../packages/provider-config
+      '@ih-neo/test-support':
+        specifier: workspace:*
+        version: link:../../packages/test-support
       '@ih-neo/workspace-tools':
         specifier: workspace:*
         version: link:../../packages/workspace-tools
@@ -941,6 +950,9 @@ importers:
       '@ih-neo/model-wire':
         specifier: workspace:*
         version: link:../model-wire
+      '@ih-neo/test-support':
+        specifier: workspace:*
+        version: link:../test-support
       '@types/node':
         specifier: 24.13.3
         version: 24.13.3
@@ -1496,6 +1508,8 @@ importers:
       vitest:
         specifier: 3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
+  packages/test-support: {}
 
   packages/token-meter:
     devDependencies:

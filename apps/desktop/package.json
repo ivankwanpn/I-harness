@@ -35,6 +35,7 @@
   "devDependencies": {
     "@ih-neo/git-workspace": "workspace:*",
     "@ih-neo/provider-config": "workspace:*",
+    "@ih-neo/test-support": "workspace:*",
     "@ih-neo/workspace-tools": "workspace:*",
     "electron": "44.11.5",
     "esbuild": "0.28.2",

@@ -2,7 +2,7 @@ import { it, expect, vi } from 'vitest'
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!runtime)(
   'meters the explicitly chosen reviewer, honors deny and ask, and never sends it the parent transcript',

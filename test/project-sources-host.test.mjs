@@ -7,7 +7,7 @@ import { expect, it, onTestFinished, vi } from 'vitest'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../apps/desktop/src/host.mjs'
 import { projectNavigation } from '../apps/desktop/src/project-navigation.mjs'
-import { startLocalModels } from '../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY || path.resolve(import.meta.dirname, '../.tmp/gateway')
 const file = 'same.txt'

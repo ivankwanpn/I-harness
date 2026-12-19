@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const sessionId = 'guidance'
 const globalPath = '$IH_NEO_HOME/AGENTS.md'

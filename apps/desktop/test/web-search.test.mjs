@@ -8,7 +8,7 @@ import path from 'node:path'
 import { Readable } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
 
 const wire = { send: vi.fn(), page: vi.fn() }

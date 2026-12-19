@@ -5,7 +5,7 @@ import { mkdtemp, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { systemFetch, closeSystemFetch } from '@ih-neo/http-transport'
 
 const gateway = Object.freeze({

@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { it, expect } from 'vitest'
-import { startLocalModels } from '../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 const entry = fileURLToPath(new URL('../../apps/cli/src/cli.mjs', import.meta.url))
 function launch(args, env) {

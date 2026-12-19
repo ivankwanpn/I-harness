@@ -3,7 +3,7 @@ import path from 'node:path'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 it.skipIf(!process.env.IH_AUDIT_GATEWAY)(
   'dispatches the exact review source and route displayed for one committed approval',

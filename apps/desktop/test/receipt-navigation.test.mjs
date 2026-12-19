@@ -8,7 +8,7 @@ import { expect, it } from 'vitest'
 import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { buildDesktop } from '../scripts/build.mjs'
 
 it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(

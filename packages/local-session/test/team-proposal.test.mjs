@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { openGitProposal } from '@ih-neo/git-workspace'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const sessionId = 'timetable'
 const path = 'route.txt'

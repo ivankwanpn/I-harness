@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtempDisposable, readdir } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { fixture as gitFixture } from '../../../audit/atomic-patch-fixture.mjs'
+import { fixture as gitFixture } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY

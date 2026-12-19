@@ -45,6 +45,7 @@
     "@ih-neo/model-bedrock": "workspace:*",
     "@ih-neo/model-gemini": "workspace:*",
     "@ih-neo/session-commit-log": "workspace:*",
+    "@ih-neo/test-support": "workspace:*",
     "@ih-neo/workspace-tools": "workspace:*",
     "@types/node": "24.13.3",
     "cross-spawn": "7.0.6",

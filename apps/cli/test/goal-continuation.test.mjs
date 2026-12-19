@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY,
   entry = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
 function cli(args, env) {

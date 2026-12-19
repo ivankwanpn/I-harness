@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const gateway = process.env.IH_AUDIT_GATEWAY,
   portable = process.env.IH_NEO_INSTRUCTIONS_PORTABLE
 const cli = portable

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { decodeRecordedSource } from '@ih-neo/history-context'
 import { openGitProposal } from '@ih-neo/git-workspace'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { seedProjectReferences } from '../../../audit/project-reference-fixture.mjs'
+import { seedProjectReferences } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!runtime)(
   'records the selected solution, pages its original configs independently from hits and can reopen both without a compiler',

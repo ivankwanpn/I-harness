@@ -2,7 +2,7 @@ import { expect, it, vi, afterEach } from 'vitest'
 import { mkdtemp, mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 afterEach(() => vi.unstubAllEnvs())
 it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(

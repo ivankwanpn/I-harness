@@ -5,8 +5,7 @@ import path from 'node:path'
 import { tmpdir } from 'node:os'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
-import { seedProjectReferences } from '../../../audit/project-reference-fixture.mjs'
+import { seedProjectReferences, startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!runtime)(
   'retains the original graph on a model citation, while the file list of the graph cannot become a source citation',

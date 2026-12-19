@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, realpath } from 'node:fs/promises'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY,
   node = process.env.IH_NEO_QUALIFY_NODE

@@ -8,7 +8,7 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
 import { localWorkspace, modelDirectory, selectModel, withResource } from '@ih-neo/local-session'
 import { resolveSettingsPath } from '@ih-neo/provider-config'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 const cliPath = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))

@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const gateway = process.env.IH_AUDIT_GATEWAY,
   runtime = process.env.IH_NEO_QUALIFY_NODE

@@ -7,7 +7,7 @@ import { setImmediate } from 'node:timers/promises'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY

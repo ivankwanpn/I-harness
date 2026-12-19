@@ -1,7 +1,7 @@
 import { it, expect, vi, onTestFinished } from 'vitest'
 import { watch } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { mkdtemp, mkdir, writeFile, readFile, rm, lstat, readdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'

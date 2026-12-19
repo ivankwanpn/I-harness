@@ -2745,6 +2745,27 @@ switch (name) {
     assert(!result.text.includes('untrusted()'))
     break
   }
+  case 'test-support': {
+    assert.equal(Buffer.from(api.PNG, 'base64').subarray(1, 4).toString(), 'PNG')
+    assert.equal(Buffer.from(api.GIF, 'base64').subarray(0, 4).toString(), 'GIF8')
+    assert.equal(Buffer.from(api.JPEG, 'base64').subarray(0, 3).toString('hex'), 'ffd8ff')
+    assert.equal(Buffer.from(api.WEBP, 'base64').subarray(0, 4).toString(), 'RIFF')
+    assert(api.patch.includes('*** Move to: price.mjs'))
+    const peer = await api.startLocalModels()
+    try {
+      const response = await fetch(peer.baseUrl + '/v1/responses', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'synthetic', input: [] }),
+      })
+      assert.equal(response.status, 200)
+      assert.match(await response.text(), /adapter-ok/)
+      assert.deepEqual(peer.calls, ['responses'])
+    } finally {
+      await peer.close()
+    }
+    break
+  }
   case 'test-catalog': {
     const p = api.inspectTestScripts(
       '{"scripts":{"test":"vitest run test","test:all":"node generate.mjs && vitest run"}}',

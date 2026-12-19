@@ -4,8 +4,7 @@ import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { toolJournalHeader } from '@ih-neo/commit-log-journal'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
-import { fixture as gitFixture } from '../../../audit/atomic-patch-fixture.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { fixture as gitFixture, startLocalModels } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY

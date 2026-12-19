@@ -7,8 +7,7 @@ import { readTextJournal } from '@ih-neo/commit-log-journal'
 import { localWorkspace, withResource, publishToolImages, inspectToolImages } from '@ih-neo/local-session'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 import { selectModel } from '../src/model.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
-import { PNG, GIF } from '../../../test/fixtures/images.mjs'
+import { GIF, PNG, startLocalModels } from '@ih-neo/test-support'
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 afterEach(async () => {

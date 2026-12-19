@@ -5,7 +5,7 @@ import { createDesktopHost } from '../src/host.mjs'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { toolJournalHeader } from '@ih-neo/commit-log-journal'
 import { sourceScope, sourceTab } from '../src/source-tab.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY,
   sessionId = 'notes',
   selection = { profile: null, model: 'source' }

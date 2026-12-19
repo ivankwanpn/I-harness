@@ -30,6 +30,7 @@
   "devDependencies": {
     "@ih-neo/provider-config": "workspace:*",
     "@ih-neo/session-commit-log": "workspace:*",
+    "@ih-neo/test-support": "workspace:*",
     "vitest": "3.2.7"
   }
 }

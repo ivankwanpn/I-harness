@@ -16,7 +16,7 @@ import { openRuntime } from '../src/runtime-modules.mjs'
 import { profileRuntime, selectModel } from '../src/model.mjs'
 import { providerSettings } from '../src/provider-settings.mjs'
 import { setModelRuntimeFactoryForTest } from '../src/model-runtime-host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const retire = ['settings', 'credentials', 'coding-plans', 'provider-runtime/file']
 const gateway = process.env.IH_AUDIT_GATEWAY

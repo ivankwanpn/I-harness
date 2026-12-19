@@ -98,6 +98,7 @@
   },
   "devDependencies": {
     "@ih-neo/model-wire": "workspace:*",
+    "@ih-neo/test-support": "workspace:*",
     "vitest": "3.2.7",
     "@types/node": "24.13.3",
     "typescript": "5.9.3"

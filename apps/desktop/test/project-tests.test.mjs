@@ -7,7 +7,7 @@ import fs from 'node:fs/promises'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { openGitProposal } from '@ih-neo/git-workspace'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY,
   node = process.env.IH_NEO_QUALIFY_NODE,
   fixtureFile = process.env.IH_NEO_QUALIFY_VITEST_PROJECT

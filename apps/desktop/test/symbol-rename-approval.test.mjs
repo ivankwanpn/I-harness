@@ -5,7 +5,7 @@ import { once, EventEmitter } from 'node:events'
 import path from 'node:path'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 afterEach(() => vi.unstubAllEnvs())
 it.skipIf(!process.env.IH_AUDIT_GATEWAY)(

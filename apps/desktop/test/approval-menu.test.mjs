@@ -5,8 +5,7 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
-import { fixture, patch } from '../../../audit/atomic-patch-fixture.mjs'
+import { fixture, patch, startLocalModels } from '@ih-neo/test-support'
 import { buildDesktop } from '../scripts/build.mjs'
 
 it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(

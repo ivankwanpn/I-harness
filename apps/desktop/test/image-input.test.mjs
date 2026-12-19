@@ -4,8 +4,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { createDesktopHost } from '../src/host.mjs'
 import { localWorkspace } from '@ih-neo/local-session'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
-import { PNG, GIF, JPEG, WEBP } from '../../../test/fixtures/images.mjs'
+import { GIF, JPEG, PNG, WEBP, startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 const png = { name: '畫面.png', mediaType: 'image/png', dataBase64: PNG }

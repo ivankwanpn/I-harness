@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { randomBytes, createHash } from 'node:crypto'
 import { localWorkspace, readForkHistory, withResource } from '@ih-neo/local-session'
 import { toolJournalHeader } from '@ih-neo/commit-log-journal'
-import { PNG } from '../fixtures/images.mjs'
+import { PNG } from '@ih-neo/test-support'
 const runtime = process.env.IH_AUDIT_GATEWAY
 const cli = fileURLToPath(new URL('../../apps/cli/src/cli.mjs', import.meta.url))
 const secret = () => randomBytes(32).toString('base64url')

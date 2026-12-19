@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { openGitProposal } from '@ih-neo/git-workspace'
-import { startLocalModels } from '../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 it.skipIf(!runtime)(

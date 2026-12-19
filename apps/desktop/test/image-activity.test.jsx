@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom'
 import React, { act, useState } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { PNG } from '../../../test/fixtures/images.mjs'
+import { PNG } from '@ih-neo/test-support'
 
 vi.mock('../build/retained.mjs', () => ({}))
 

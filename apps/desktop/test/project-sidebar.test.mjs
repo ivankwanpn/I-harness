@@ -8,7 +8,7 @@ import path from 'node:path'
 import { openTextSession } from '@ih-neo/core'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
-import { startLocalModels } from '../../../audit/local-model-server.mjs'
+import { startLocalModels } from '@ih-neo/test-support'
 import { buildDesktop } from '../scripts/build.mjs'
 
 it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
