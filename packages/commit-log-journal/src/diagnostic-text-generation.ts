@@ -1,17 +1,24 @@
 import { Buffer } from 'node:buffer'
-import { createHash } from 'node:crypto'
 import { constants as flags, type BigIntStats } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { join, resolve, win32 } from 'node:path'
 import { scheduler } from 'node:timers/promises'
 import { TextDecoder } from 'node:util'
+import {
+  COMMIT_FORMAT_VERSION,
+  CommitFormatError,
+  GENESIS_PREV,
+  decodeCommit,
+  encodeCommit,
+  generationFileName,
+} from '@ih-neo/session-commit-log'
 
 type Fields = Readonly<Record<string, unknown>>
 type AcceptBirth = (header: Fields, digest: string) => boolean
 
 export interface DiagnosticTextGenerationRecord {
-  readonly v: 15
+  readonly v: typeof COMMIT_FORMAT_VERSION
   readonly seq: number
   readonly prev: string
   readonly at: string
@@ -35,15 +42,9 @@ type FileVersion = {
   readonly file: BigIntStats
 }
 
-const format = 15
 const chunkBytes = 64 * 1024
-const digestPattern = /^[a-f0-9]{64}$/
-const genesis = '0'.repeat(64)
-const payloadKeys = ['at', 'entries', 'ops', 'prev', 'seq', 'v'] as const
 const isFields = (value: unknown): value is Fields =>
   value !== null && typeof value === 'object' && !Array.isArray(value)
-const isDigest = (value: unknown): value is string =>
-  typeof value === 'string' && value.length === 64 && digestPattern.test(value)
 
 const failure = (code: string, message: string) => Object.assign(Error(message), { code })
 const unsupported = () =>
@@ -118,73 +119,29 @@ async function inspect(
   return { root, directory, file }
 }
 
-/** Lexical key order, array order and JSON string escapes match native v15. Freeze the parsed values as we walk. */
-function* canonicalParts(value: unknown): Generator<string> {
-  if (Array.isArray(value)) {
-    yield '['
-    for (const [index, item] of value.entries()) {
-      if (index) yield ','
-      yield* canonicalParts(item)
-    }
-    yield ']'
-    Object.freeze(value)
-  } else if (isFields(value)) {
-    yield '{'
-    for (const [index, key] of Object.keys(value).sort().entries()) {
-      if (index) yield ','
-      yield JSON.stringify(key) + ':'
-      yield* canonicalParts(value[key])
-    }
-    yield '}'
-    Object.freeze(value)
-  } else {
-    yield JSON.stringify(value)
-  }
-}
-
 function verifyRecord(line: string, seq: number, prev: string): DiagnosticTextGenerationRecord {
-  const value: unknown = JSON.parse(line)
-  if (!isFields(value)) throw invalid()
-  if (value.v !== format) throw unsupported()
-  if (
-    Object.keys(value).length !== payloadKeys.length + 1 ||
-    value.seq !== seq ||
-    value.prev !== prev ||
-    !isDigest(value.digest) ||
-    typeof value.at !== 'string' ||
-    !value.at.length ||
-    !Array.isArray(value.entries) ||
-    value.entries.length ||
-    !Array.isArray(value.ops) ||
-    value.ops.length !== 1
-  )
+  let decoded: ReturnType<typeof decodeCommit>
+  try {
+    decoded = decodeCommit(line)
+    if (
+      decoded.seq !== seq ||
+      decoded.prev !== prev ||
+      decoded.entries.length !== 0 ||
+      decoded.ops.length !== 1
+    )
+      throw invalid()
+    const op = decoded.ops[0]!
+    if (seq === 1 ? op.kind !== 'header' : op.kind !== 'meta') throw invalid()
+    // Re-encoding the decoded payload rejects extra keys, alternate JSON
+    // spellings, whitespace and non-canonical key order. decodeCommit froze
+    // the verified record tree.
+    const { digest: _digest, ...payload } = decoded
+    if (encodeCommit(payload) !== line) throw invalid()
+  } catch (error) {
+    if (error instanceof CommitFormatError && error.code === 'version') throw unsupported()
     throw invalid()
-  const op: unknown = value.ops[0]
-  if (
-    !isFields(op) ||
-    Object.keys(op).length !== 2 ||
-    (seq === 1 ? op.kind !== 'header' || !isFields(op.value) : op.kind !== 'meta' || !isFields(op.patch))
-  )
-    throw invalid()
-
-  // Verify the actual native record encoding and hash precisely its payload, excluding the digest field.
-  const hash = createHash('sha256')
-  let offset = 0
-  function consume(part: string, include = true) {
-    if (!line.startsWith(part, offset)) throw invalid()
-    offset += part.length
-    if (include) hash.update(part)
   }
-  consume('{')
-  for (const [index, key] of payloadKeys.entries()) {
-    if (index === 1) consume(',"digest":' + JSON.stringify(value.digest), false)
-    if (index) consume(',')
-    consume(JSON.stringify(key) + ':')
-    for (const part of canonicalParts(value[key])) consume(part)
-  }
-  consume('}')
-  if (offset !== line.length || hash.digest('hex') !== value.digest) throw invalid()
-  return Object.freeze(value) as unknown as DiagnosticTextGenerationRecord
+  return decoded as unknown as DiagnosticTextGenerationRecord
 }
 
 function birthHeader(record: DiagnosticTextGenerationRecord): Fields {
@@ -200,7 +157,7 @@ async function readRecords(file: FileHandle, size: bigint, acceptBirth: AcceptBi
   const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   let pending: string[] | undefined
   let remaining = size
-  let prev = genesis
+  let prev = GENESIS_PREV
   while (remaining > 0n) {
     signal?.throwIfAborted()
     const length = remaining < blockSize ? Number(remaining) : chunkBytes
@@ -261,11 +218,11 @@ export async function captureDiagnosticTextGeneration<Verified>(
   verifyText: (reader: DiagnosticTextGenerationSnapshot) => Verified,
 ): Promise<Verified | undefined> {
   signal?.throwIfAborted()
-  if (generation !== format) throw unsupported()
+  if (generation !== COMMIT_FORMAT_VERSION) throw unsupported()
   if (typeof root !== 'string' || !root.trim()) throw new TypeError('Expected a native journal root')
   const rootPath = resolve(root)
   const directory = join(rootPath, sessionSegment(sessionId))
-  const filePath = join(directory, 'session.v15.jsonl')
+  const filePath = join(directory, generationFileName(generation))
   const observed = await inspect(rootPath, directory, filePath)
   signal?.throwIfAborted()
   if (!observed) return

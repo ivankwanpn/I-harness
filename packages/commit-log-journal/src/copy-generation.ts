@@ -1,7 +1,9 @@
 import type { BigIntStats } from 'node:fs'
-import { link, lstat, mkdir, mkdtemp, open, realpath, rm, rmdir } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, realpath, rm, rmdir, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { durablePublish } from '@ih-neo/fs-lock'
+import { generationFileName } from '@ih-neo/session-commit-log'
 
 type Fields = Readonly<Record<string, unknown>>
 type CopyOp =
@@ -378,7 +380,43 @@ async function assertMissing(directory: string) {
   throw failure('COPY_TARGET_EXISTS', 'Target session location already exists')
 }
 
-async function publish(stagedFile: string, directory: string, fileName: string, verify: () => Promise<void>) {
+async function discardUnconfirmedPublication(stagedFile: string, finalFile: string, stagedVersion: BigIntStats) {
+  const stillOurUnchangedFile = (current: BigIntStats) =>
+    current.isFile() &&
+    current.dev === stagedVersion.dev &&
+    current.ino === stagedVersion.ino &&
+    current.size === stagedVersion.size &&
+    current.birthtimeNs === stagedVersion.birthtimeNs &&
+    current.mtimeNs === stagedVersion.mtimeNs
+  let published: BigIntStats
+  try {
+    published = await lstat(finalFile, { bigint: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  // A failed durability barrier can follow a successful POSIX hard link. Remove
+  // that name only while it still is our unchanged staged inode; a concurrent
+  // writer that replaced, removed or appended to it owns the outcome instead.
+  // Linking updates ctime, so identity uses the remaining full version fields.
+  if (!stillOurUnchangedFile(published)) return
+  let staged: BigIntStats
+  try {
+    staged = await lstat(stagedFile, { bigint: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw error
+  }
+  if (stillOurUnchangedFile(staged)) await unlink(finalFile)
+}
+
+async function publish(
+  stagedFile: string,
+  directory: string,
+  fileName: string,
+  stagedVersion: BigIntStats,
+  verify: () => Promise<void>,
+) {
   try {
     await mkdir(directory)
   } catch (error) {
@@ -386,12 +424,25 @@ async function publish(stagedFile: string, directory: string, fileName: string, 
       throw failure('COPY_TARGET_EXISTS', 'Target session location already exists', error)
     throw error
   }
+  const finalFile = join(directory, fileName)
   try {
     await verify()
-    await link(stagedFile, join(directory, fileName))
+    await durablePublish(stagedFile, finalFile, { replace: false })
   } catch (cause) {
-    // Remove the reservation only if it is still empty. A native writer may have won the link.
+    let rollbackError: unknown
+    try {
+      await discardUnconfirmedPublication(stagedFile, finalFile, stagedVersion)
+    } catch (error) {
+      rollbackError = error
+    }
+    // Remove the reservation only if it is still empty. A native writer may have won publication.
     await rmdir(directory).catch(() => {})
+    if (rollbackError !== undefined)
+      throw new AggregateError(
+        [cause, rollbackError],
+        'Target generation publication failed and its unconfirmed name could not be removed',
+        { cause },
+      )
     if ((cause as NodeJS.ErrnoException).code === 'EEXIST')
       throw failure('COPY_TARGET_EXISTS', 'Target generation already exists', cause)
     throw cause
@@ -430,7 +481,7 @@ export async function copyCommitGeneration<Entry>(
   if (!isFields(targetHeader)) throw new TypeError('Expected a target header object')
   const version = storage.COMMIT_LOG_GENERATION
   if (!Number.isSafeInteger(version) || version < 1) throw new TypeError('Invalid native generation version')
-  const fileName = `session.v${version}.jsonl`
+  const fileName = generationFileName(version)
   const sourceRoot = await realpath(source.root)
   const sourceFile = join(sourceRoot, sourceId, fileName)
   const sourceLocation = { root: sourceRoot, sessionId: sourceId, lockRoot: source.lockRoot }
@@ -551,7 +602,7 @@ export async function copyCommitGeneration<Entry>(
       records: records.length,
       checks: { timestamps: true, entries: true, ops: true, reboundFields },
     }
-    await publish(copiedFile, targetDirectory, fileName, async () => {
+    await publish(copiedFile, targetDirectory, fileName, copiedVersion, async () => {
       if (!sameFileVersion(copiedVersion, await lstat(copiedFile, { bigint: true })))
         throw failure('COPY_VERIFICATION_FAILED', 'Staged generation changed after verification')
       await checkSource()

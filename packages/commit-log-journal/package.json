@@ -28,10 +28,11 @@
     "test": "vitest run test"
   },
   "dependencies": {
-    "@ih-neo/core": "workspace:*"
+    "@ih-neo/core": "workspace:*",
+    "@ih-neo/fs-lock": "workspace:*",
+    "@ih-neo/session-commit-log": "workspace:*"
   },
   "devDependencies": {
-    "@ih-neo/session-commit-log": "workspace:*",
     "@types/node": "24.13.3",
     "typescript": "5.9.3",
     "vitest": "3.2.7"

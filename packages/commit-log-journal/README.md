@@ -35,7 +35,9 @@ if (reader) {
 
 The optional synchronous `acceptBirth(header, digest)` receives the frozen Neo header and its verified native birth digest before later records are decoded. Returning `false` ends capture without projecting history. Accepted generations still need the complete chain and replay checks. Callers checking ownership conflicts between locations should compare workspace and directory identity independently of a requested birth.
 
-The supported subset is canonical, LF-terminated native format 15 with a Neo text-session schema 1, 2 or 3 header, followed by text-fact commits. Capture checks canonical encoding, SHA-256 payload digests, genesis and previous links, and consecutive sequences. Neo's existing decoder and replay verify the facts and transitions. A torn tail and other unsupported or corrupt data fail closed. Capture compares the identities of the root and session directory and checks the full file version on both the selected path and open descriptor. Unrelated sibling changes allow a successful capture when those identities and the selected file version agree. A detected append, replacement, or other unstable capture is unavailable to the diagnostic caller.
+The supported subset is canonical, LF-terminated native format 15 with a Neo text-session schema 1, 2 or 3 header, followed by text-fact commits. The format version, generation file name, genesis digest, decoding, digest check and exact canonical re-encoding come from the public `@ih-neo/session-commit-log` contract. Capture checks canonical encoding, SHA-256 payload digests, genesis and previous links, and consecutive sequences. Neo's existing decoder and replay verify the facts and transitions. A torn tail and other unsupported or corrupt data fail closed. Capture compares the identities of the root and session directory and checks the full file version on both the selected path and open descriptor. Unrelated sibling changes allow a successful capture when those identities and the selected file version agree. A detected append, replacement, or other unstable capture is unavailable to the diagnostic caller.
+
+The diagnostic reader still owns its narrower validation layer: it accepts only the text-ledger subset (empty `entries`, exactly one `header` in the birth commit and one `meta` in each later commit), maps public format errors to its own failure codes, streams bounded chunks, and checks path and descriptor stability. Those rules are not delegated to the commit-log decoder.
 
 Use a trusted root path. Detected symbolic roots, session directories, and generation files are rejected. The final open uses `O_NOFOLLOW` where Node exposes it. Node lacks portable atomic no-follow traversal of a parent directory, so the path checks are an observation of stability and the caller must keep the directory hierarchy trusted. The observer retains the verified records and replay in memory. It reads with a reusable 64 KiB block and buffers only the current LF-delimited record before parsing. The caller owns workspace and birth checks and must project shareable diagnostic fields before export.
 
@@ -91,7 +93,8 @@ try {
 ```
 
 - `source.root` 是 reader 的 native 儲存根目錄。若主機開啟 reader 時指定了 `lockRoot`，請一併傳入 `source.lockRoot`。原語會另開 native reader，比對完整記錄及標頭，檢查檔案尾段，並在發佈前再次比對來源檔案版本和 caller reader。若主機需要在整段搬移及後續切換期間凍結寫入，由主機維持來源靜止。
-- `target.root` 可以新建。其下的 `target.sessionId` 必須全新。可傳入同一檔案系統上、已存在的私有 `stagingRoot`。預設在目標根目錄下建立獨立暫存目錄。暫存 generation 經 native writer 寫入與同步，關閉後以 native reader 重開核對，最後以不可覆蓋的 hard link 一次發佈。檔案系統必須支援 hard link。程序在發佈前中斷時，可能留下暫存目錄或空的目標保留目錄，native reader 對後者會回報 generation 不存在。
+- `target.root` 可以新建。其下的 `target.sessionId` 必須全新。可傳入同一檔案系統上、已存在的私有 `stagingRoot`。預設在目標根目錄下建立獨立暫存目錄。generation 名稱取自 `@ih-neo/session-commit-log` 的 `generationFileName`，暫存 generation 經 native writer 寫入與同步，關閉後以 native reader 重開核對，最後以 `@ih-neo/fs-lock` 的 `durablePublish({ replace: false })` 一次發佈：POSIX 先 hard link 再 fsync 目標父目錄；Windows 使用不帶 `REPLACE_EXISTING` 的 `MoveFileExW` 與 `WRITE_THROUGH`。暫存區須與目標位於同一檔案系統，且平台須支援相應的持久發佈。Windows 發佈會移動暫存檔，POSIX 則保留暫存 hard link 至清理。程序在發佈前中斷時，可能留下暫存目錄或空的目標保留目錄，native reader 對後者會回報 generation 不存在。
+- 發佈遇到獨佔衝突時回報 `COPY_TARGET_EXISTS`，既有最終檔案保持不變。若 POSIX hard link 已建立但隨後目錄 fsync 失敗，原語只會在其他 writer 尚未取代、追加或移除該名稱，且最終名稱仍與原暫存檔同 inode、大小、mtime 和 birthtime 時，移除本次建立的最終名稱（建立 hard link 會更新 ctime，因此不以其判斷）。若該名稱已由其他 writer 擁有，則保留其內容並回報原始錯誤；無法移除本次名稱時回報 `AggregateError`，原始錯誤位於 `cause`。發佈前的失敗會關閉自身開啟的控制代碼、清除暫存目錄，並只在目標保留目錄仍為空時移除它。
 - 每筆記錄的序號、`at` 和 `entries` 都會核對。第一筆使用呼叫者提供的標頭，其餘 ops 預設原樣複製。`doc`、`doc-clear` 及未知 op 會令搬移失敗。來源 reader 由主機關閉，原語關閉自己開啟的 reader、writer 和檔案。
 - 收據的 `source` 和 `target` 各有 `birth`、`head`，格式是 `revision.digest`，birth 的 revision 為 0。`records` 包含 birth。`checks` 記錄已核對的 `timestamps`、`entries` 和 `ops`，以及實際套用的 `reboundFields` 數量。若已完整發佈但無法移除暫存目錄，收據另外帶有 `stagingCleanup` 的路徑及原因。
 
@@ -151,3 +154,5 @@ const receipt = await copyCommitGeneration(storage, {
 ### 原生儲存測試
 
 在倉庫根目錄執行 `pnpm --filter @ih-neo/commit-log-journal test`。測試透過 `IH_NEO_COMMIT_LOG_ENTRY` 指定 native 套件的絕對入口檔案，或用 `IH_NEO_RUNTIME` 指定包含該套件的 gateway 根目錄。Windows 預設查找已安裝的 I-harness Desktop gateway。未提供 native storage 時，測試會略過這組整合案例。案例使用測試專屬的暫存資料。
+
+`durable-publication.test.mjs` 在 Node 24 上驗證最終 generation 經真實 `durablePublish` 發佈的位元組、收據與不可覆蓋性；失敗與競爭注入只攔截最終發佈呼叫，暫存 generation 仍由 native writer 實際寫入。
