@@ -353,7 +353,12 @@ export function workspaceEditTools(
 ): SessionTool[] {
   const root = path.resolve(workspace),
     bound = { dev: original.dev, ino: original.ino }
-  function tool(name: string, description: string, fields: string[]): SessionTool {
+  function tool(
+    name: string,
+    description: string,
+    fields: string[],
+    descriptions: Readonly<Record<string, string>> = {},
+  ): SessionTool {
     return {
       effect: 'write',
       confirmEachCall: true,
@@ -363,7 +368,12 @@ export function workspaceEditTools(
         description,
         inputSchema: {
           type: 'object',
-          properties: Object.fromEntries(fields.map((key) => [key, { type: 'string' }])),
+          properties: Object.fromEntries(
+            fields.map((key) => {
+              const description = descriptions[key]
+              return [key, { type: 'string', ...(description ? { description } : {}) }]
+            }),
+          ),
           required: fields,
           additionalProperties: false,
         },
@@ -376,8 +386,12 @@ export function workspaceEditTools(
   return [
     tool(
       'create_workspace_file',
-      'Create a new UTF-8 file (up to 2 MiB). Use a workspace-relative path with / and an existing parent directory.',
+      'Create a new UTF-8 file (up to 2 MiB). Use a path relative to the workspace root with / separators; missing parent directories inside the workspace are created automatically. Existing files and directories are never overwritten.',
       ['path', 'content'],
+      {
+        path: 'Workspace-relative file path using forward slashes (/), such as src/new.ts. Missing parent directories are created inside the workspace.',
+        content: 'UTF-8 file content; may be empty.',
+      },
     ),
     tool(
       'edit_workspace_file',

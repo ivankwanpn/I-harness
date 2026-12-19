@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants, type BigIntStats } from 'node:fs'
-import { link, lstat, mkdtemp, open, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises'
+import { link, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type { ToolOutput } from '@ih-neo/contracts'
 
@@ -34,7 +34,15 @@ class Refusal extends Error {
 }
 const invalid = () => new Refusal('INVALID_WRITE_ARGUMENTS', 'Supply the required string arguments only.')
 const denied = () =>
-  new Refusal('WORKSPACE_PATH_DENIED', 'Use a regular file under an existing physical workspace directory.')
+  new Refusal(
+    'WORKSPACE_PATH_DENIED',
+    'Use a relative file path inside this physical workspace, without traversal, links, or reserved names.',
+  )
+const parentNotDirectory = (parent: string) =>
+  new Refusal(
+    'WORKSPACE_PARENT_NOT_DIRECTORY',
+    `Cannot create the file because workspace parent "${parent}" is not a directory. Choose another path or move the blocking entry.`,
+  )
 const changed = () => new Refusal('FILE_CHANGED', 'The file changed. Read it again before editing.')
 const exists = () => new Refusal('FILE_EXISTS', 'The requested path is already occupied.')
 const tooLarge = () => new Refusal('FILE_TOO_LARGE', 'Workspace edits support files up to 2 MiB.')
@@ -99,33 +107,128 @@ function replace(bytes: Buffer, oldText: string, newText: string): { text: strin
   return { text: text(source.slice(0, at) + newText + source.slice(at + oldText.length)), line }
 }
 
+type CreatedDirectory = { path: string; info: BigIntStats; parentDepth: number }
+
 // Pin every directory, including the supplied root. Re-check the chain before publishing or removing a name.
 function location(root: string, original: Identity, relative: string) {
   const parts = relative.split('/'),
     parents: Identity[] = [original]
   const file = path.join(root, relative)
-  async function verify(checkNames: boolean, signal?: AbortSignal) {
+  async function physical(dir: string, expected?: Identity) {
+    const current = await lstat(dir, { bigint: true })
+    if (
+      !current.isDirectory() ||
+      current.isSymbolicLink() ||
+      current.dev !== original.dev ||
+      (expected && !identity(current, expected)) ||
+      (await realpath(dir)) !== dir
+    )
+      throw denied()
+    return current
+  }
+  async function noAlias(dir: string, part: string) {
+    const key = folded(part)
+    if ((await readdir(dir)).some((entry) => entry !== part && folded(entry) === key)) throw denied()
+  }
+  async function verifyChain(count: number, checkNames: boolean, signal?: AbortSignal) {
     let dir = root
-    for (const [i, part] of parts.entries()) {
+    for (let i = 0; i < count; i++) {
+      const part = parts[i]!
       signal?.throwIfAborted()
-      const current = await lstat(dir, { bigint: true })
-      if (
-        !current.isDirectory() ||
-        current.isSymbolicLink() ||
-        current.dev !== original.dev ||
-        (parents[i] && !identity(current, parents[i])) ||
-        (await realpath(dir)) !== dir
-      )
-        throw denied()
+      const current = await physical(dir, parents[i])
       parents[i] ??= current
-      if (checkNames) {
-        const key = folded(part)
-        if ((await readdir(dir)).some((entry) => entry !== part && folded(entry) === key)) throw denied()
-      }
+      if (checkNames) await noAlias(dir, part)
       dir = path.join(dir, part)
     }
   }
-  return { file, verify }
+  async function verify(checkNames: boolean, signal?: AbortSignal) {
+    await verifyChain(parts.length, checkNames, signal)
+  }
+  // Walk and pin parents without recursive mkdir. Each new component is added
+  // beneath an already verified physical parent and then pinned by identity.
+  async function ensureParents(signal: AbortSignal, created: CreatedDirectory[]) {
+    let dir = root
+    for (const [i, part] of parts.slice(0, -1).entries()) {
+      signal.throwIfAborted()
+      const parent = await physical(dir, parents[i])
+      parents[i] ??= parent
+      await noAlias(dir, part)
+      const next = path.join(dir, part)
+      let entry: BigIntStats | undefined
+      try {
+        entry = await lstat(next, { bigint: true })
+      } catch (cause) {
+        if (nativeCode(cause) !== 'ENOENT') throw cause
+      }
+      if (!entry) {
+        signal.throwIfAborted()
+        await physical(dir, parents[i])
+        let createdHere = false
+        try {
+          await mkdir(next)
+          createdHere = true
+        } catch (cause) {
+          if (nativeCode(cause) !== 'EEXIST') throw cause
+        }
+        if (createdHere) {
+          const current = await lstat(next, { bigint: true })
+          if (
+            !current.isDirectory() ||
+            current.isSymbolicLink() ||
+            current.dev !== original.dev ||
+            (await realpath(next)) !== next
+          )
+            throw denied()
+          parents[i + 1] = current
+          created.push({ path: next, info: current, parentDepth: i + 1 })
+          signal.throwIfAborted()
+          dir = next
+          continue
+        }
+        try {
+          entry = await lstat(next, { bigint: true })
+        } catch (cause) {
+          if (nativeCode(cause) === 'ENOENT') throw denied()
+          throw cause
+        }
+      }
+      if (entry.isSymbolicLink()) throw denied()
+      if (!entry.isDirectory()) throw parentNotDirectory(parts.slice(0, i + 1).join('/'))
+      if (
+        entry.dev !== original.dev ||
+        (parents[i + 1] && !identity(entry, parents[i + 1]!)) ||
+        (await realpath(next)) !== next
+      )
+        throw denied()
+      parents[i + 1] = entry
+      dir = next
+    }
+  }
+  // Remove only the empty directories this call created, deepest first. A
+  // changed identity, an occupied directory, or a broken parent chain stops
+  // cleanup so competing or user-created entries are left untouched.
+  async function cleanupParents(created: CreatedDirectory[]) {
+    for (let i = created.length - 1; i >= 0; i--) {
+      const item = created[i]!
+      try {
+        await verifyChain(item.parentDepth, false)
+        const current = await lstat(item.path, { bigint: true })
+        if (
+          !current.isDirectory() ||
+          current.isSymbolicLink() ||
+          current.dev !== original.dev ||
+          !identity(current, item.info) ||
+          (await realpath(item.path)) !== item.path
+        )
+          return
+        await rmdir(item.path)
+      } catch (cause) {
+        if (nativeCode(cause) === 'ENOENT') continue
+        return
+      }
+    }
+  }
+  return { file, verify, ensureParents, cleanupParents }
 }
 
 async function singleFile(file: string, dev: bigint) {
@@ -221,13 +324,16 @@ function failure(cause: unknown, signal: AbortSignal, uncertain = false, recover
   switch (nativeCode(cause)) {
     case 'ENOENT':
     case 'ENOTDIR':
-      return { errorCode: 'FILE_NOT_FOUND', content: 'The file or parent directory is missing.' }
+      return { errorCode: 'FILE_NOT_FOUND', content: 'The file or an existing parent directory is no longer available.' }
     case 'EACCES':
     case 'EPERM':
     case 'EROFS':
-      return { errorCode: 'FILE_ACCESS_DENIED', content: 'Permission to write this file was denied.' }
+      return {
+        errorCode: 'FILE_ACCESS_DENIED',
+        content: 'Permission to write this file or create its parent directories was denied. Check the parent directory permissions or choose another workspace path.',
+      }
     default:
-      return { errorCode: 'FILE_WRITE_FAILED', content: 'Could not prepare the workspace file.' }
+      return { errorCode: 'FILE_WRITE_FAILED', content: 'Could not prepare the workspace file or its parent directories.' }
   }
 }
 
@@ -352,6 +458,7 @@ function recoverySlot(dir: string, target: ReturnType<typeof location>, before: 
 async function publish(root: string, original: Identity, input: Request, signal: AbortSignal) {
   const target = location(root, original, input.path)
   const { file, verify } = target
+  const created: CreatedDirectory[] = []
   const temporary = path.join(path.dirname(file), '.ih-' + randomUUID() + '.tmp')
   let pending = false,
     dispatched = false,
@@ -359,6 +466,7 @@ async function publish(root: string, original: Identity, input: Request, signal:
     result: ToolOutput,
     recovery: ReturnType<typeof recoverySlot> | undefined
   try {
+    if ('content' in input) await target.ensureParents(signal, created)
     await verify(true, signal)
     const { before, data, line } = await prepare(file, original.dev, input, signal)
     await verify(false, signal)
@@ -451,6 +559,7 @@ async function publish(root: string, original: Identity, input: Request, signal:
       return failure(cause, signal, true, relative)
     }
   }
+  if (created.length && result.errorCode && !result.outcomeUnknown) await target.cleanupParents(created)
   return result
 }
 

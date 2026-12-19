@@ -10,6 +10,12 @@ vi.mock('node:fs/promises', async (get) => {
   const real = await get()
   return {
     ...real,
+    async mkdir(name, ...rest) {
+      await hooks.beforeMkdir?.(name)
+      const result = await real.mkdir(name, ...rest)
+      await hooks.mkdir?.(name)
+      return result
+    },
     async open(name, flags, ...rest) {
       const handle = await real.open(name, flags, ...rest)
       if (flags === 'wx' && hooks.staged) {
@@ -74,6 +80,11 @@ it('exposes two live, per-call write tools with closed schemas', () => {
     })
     expect(Object.keys(tool.definition.inputSchema.properties)).toEqual(fields)
   }
+  expect(tools[0].definition.description).toMatch(/relative to the workspace root/i)
+  expect(tools[0].definition.description).toMatch(/missing parent directories.*created automatically/i)
+  expect(tools[0].definition.description).toMatch(/never overwritten/i)
+  expect(tools[0].definition.inputSchema.properties.path.description).toMatch(/workspace-relative/i)
+  expect(tools[0].definition.inputSchema.properties.path.description).toMatch(/missing parent directories/i)
 })
 
 it('round trips read_file versions, mode, literal replacement, BOM and mixed line endings without Git', async () => {
@@ -112,16 +123,112 @@ it('round trips read_file versions, mode, literal replacement, BOM and mixed lin
   expect(await fs.readdir(file('docs'))).toEqual(['繁體 中文.md'])
 })
 
-it('only creates absent files in existing directories and validates the complete argument object', async () => {
-  expect((await create({ path: 'missing/a', content: '' })).errorCode).toBe('FILE_NOT_FOUND')
+it('creates absent files in existing directories, auto-creates missing parents, and validates the complete argument object', async () => {
+  expect((await create({ path: 'missing/a', content: '' })).errorCode).toBeUndefined()
   expect((await create({ path: 'a', content: '' })).errorCode).toBeUndefined()
   expect((await create({ path: 'a', content: 'overwrite' })).errorCode).toBe('FILE_EXISTS')
   for (const args of [{ path: 'b' }, { path: 'b', content: 1 }, { path: 'b', content: '', extra: 1 }])
     expect((await create(args)).errorCode).toBe('INVALID_WRITE_ARGUMENTS')
   for (const content of ['x\0', '\ud800', '\udc00'])
     expect((await create({ path: 'b', content })).errorCode).toBe('NOT_A_TEXT_FILE')
-  expect(await fs.readdir(root)).toEqual(['a'])
+  expect(await fs.readdir(root).then((names) => names.sort())).toEqual(['a', 'missing'])
+  expect(await fs.readdir(file('missing'))).toEqual(['a'])
+  expect(await fs.readFile(file('missing/a'), 'utf8')).toBe('')
   expect(await fs.readFile(file('a'), 'utf8')).toBe('')
+})
+
+it('scaffolds deeply nested files, reuses existing parents, and keeps existing files untouched', async () => {
+  await fs.mkdir(file('existing'))
+  await fs.writeFile(file('existing/keep.txt'), 'keep\n')
+  const name = 'existing/habit-loop/src/runtime/errors.mjs'
+  const content = 'export const errors = []\n'
+  const result = await create({ path: name, content })
+  expect(result.errorCode).toBeUndefined()
+  const page = await read(name)
+  expect(page.content).toBe(content)
+  expect(JSON.parse(result.content)).toEqual({
+    path: name,
+    version: page.version,
+    totalBytes: Buffer.byteLength(content),
+  })
+  for (const dir of ['habit-loop', 'habit-loop/src', 'habit-loop/src/runtime']) {
+    expect((await fs.stat(file('existing/' + dir))).isDirectory()).toBe(true)
+  }
+  expect(await fs.readFile(file('existing/keep.txt'), 'utf8')).toBe('keep\n')
+  const sibling = 'existing/habit-loop/src/runtime/index.mjs'
+  expect((await create({ path: sibling, content: 'export {}\n' })).errorCode).toBeUndefined()
+  expect(await fs.readFile(file(sibling), 'utf8')).toBe('export {}\n')
+  expect(await fs.readdir(file('existing/habit-loop/src/runtime')).then((names) => names.sort())).toEqual([
+    'errors.mjs',
+    'index.mjs',
+  ])
+  await fs.mkdir(file('occupied'))
+  expect((await create({ path: 'occupied', content: 'x' })).errorCode).toBe('FILE_EXISTS')
+  expect((await fs.stat(file('occupied'))).isDirectory()).toBe(true)
+})
+
+it('cleans up only its own empty parents after staging failure or cancellation', async () => {
+  await fs.writeFile(file('existing'), 'keep')
+  hooks.staged = () => {
+    throw Error('private disk error')
+  }
+  const failed = await create({ path: 'new/deep/a.txt', content: 'x' })
+  expect(failed).toMatchObject({ errorCode: 'FILE_WRITE_FAILED' })
+  expect(failed.content).not.toContain('private')
+  expect(await fs.readdir(root).then((names) => names.sort())).toEqual(['existing'])
+  expect(await fs.readFile(file('existing'), 'utf8')).toBe('keep')
+  delete hooks.staged
+  const controller = new AbortController()
+  hooks.staged = () => controller.abort()
+  const cancelled = await create({ path: 'cancelled/nested/a.txt', content: 'x' }, controller.signal)
+  expect(cancelled.errorCode).toBe('TOOL_CANCELLED_BEFORE_DISPATCH')
+  expect(cancelled.outcomeUnknown).toBeUndefined()
+  expect(await fs.readdir(root).then((names) => names.sort())).toEqual(['existing'])
+})
+
+it('reports blocked parents and permission failures without losing sibling entries', async () => {
+  await fs.writeFile(file('blocker'), 'keep')
+  const blocked = await create({ path: 'blocker/nested/a.txt', content: 'x' })
+  expect(blocked.errorCode).toBe('WORKSPACE_PARENT_NOT_DIRECTORY')
+  expect(blocked.content).toMatch(/parent "blocker" is not a directory/i)
+  expect(blocked.content).toMatch(/move the blocking entry/i)
+  expect(await fs.readFile(file('blocker'), 'utf8')).toBe('keep')
+  expect(await fs.readdir(root)).toEqual(['blocker'])
+  let calls = 0
+  hooks.beforeMkdir = () => {
+    if (++calls === 2) throw Object.assign(Error('private permission'), { code: 'EACCES' })
+  }
+  const denied = await create({ path: 'new/first/second/a.txt', content: 'x' })
+  expect(denied.errorCode).toBe('FILE_ACCESS_DENIED')
+  expect(denied.content).toMatch(/create its parent directories.*permission/i)
+  expect(denied.content).not.toContain('private')
+  expect(await fs.readdir(root)).toEqual(['blocker'])
+})
+
+it('never replaces a competing file in a newly scaffolded parent and keeps its occupied directories', async () => {
+  let target
+  hooks.beforeLink = async (name) => {
+    if (name === file('new/deep/a.txt')) await fs.writeFile((target = name), 'competitor', { flag: 'wx' })
+  }
+  const result = await create({ path: 'new/deep/a.txt', content: 'ours' })
+  expect(result.errorCode).toBe('FILE_EXISTS')
+  expect(target).toBe(file('new/deep/a.txt'))
+  expect(await fs.readFile(target, 'utf8')).toBe('competitor')
+  expect(await fs.readdir(root)).toEqual(['new'])
+  expect(await fs.readdir(file('new/deep'))).toEqual(['a.txt'])
+})
+
+it('stops parent creation when a created directory is swapped for a junction', async () => {
+  const outside = path.join(tmp, 'race-outside')
+  await fs.mkdir(outside)
+  hooks.mkdir = async (name) => {
+    if (name !== file('race')) return
+    await fs.rmdir(name)
+    await fs.symlink(outside, name, process.platform === 'win32' ? 'junction' : 'dir')
+  }
+  const result = await create({ path: 'race/deep/a.txt', content: 'x' })
+  expect(result.errorCode).toBe('WORKSPACE_PATH_DENIED')
+  expect(await fs.readdir(outside)).toEqual([])
 })
 
 it('requires the current version and exactly one nonempty match, including overlapping matches', async () => {
@@ -183,7 +290,8 @@ it('checks the whole source for binary or invalid UTF-8 beyond the page read and
 it('rejects traversal, VCS internals, alternate spellings, streams and device names for both operations', async () => {
   await fs.mkdir(file('Docs'))
   for (const name of [
-    '', '..', './a', '../a', 'x/../a', '/a', 'a//b', 'a/', 'x\\a', 'C:a', 'C:/a', '\\\\server\\a',
+    '', '..', './a', '../a', 'x/../a', 'missing/../../outside', 'missing/../outside', '/a', '/tmp/outside',
+    'C:a', 'C:/a', 'C:/outside/a', '\\\\server\\a', 'a//b', 'a/', 'x\\a',
     'a\0b', 'x\nfoo', '\ud800', 'a.', 'a ', 'a:stream', 'NUL', 'con .txt', 'conout$', 'com¹.log',
     'Lpt1', '.git', '.Git/config', 'x/.hg/store', '.svn/a', '.bzr/a', 'git~1/a', '.g\u200cit/a',
     'docs/new', 'DOCS',
@@ -213,6 +321,7 @@ it('rejects linked directories inside and outside the root, and files with anoth
   for (const [name, dest] of [['sub', file('inner')], ['external', outside]]) {
     await fs.symlink(dest, file(name), process.platform === 'win32' ? 'junction' : 'dir')
     expect((await create({ path: name + '/b', content: 'x' })).errorCode).toBe('WORKSPACE_PATH_DENIED')
+    expect((await create({ path: name + '/deep/nested/b', content: 'x' })).errorCode).toBe('WORKSPACE_PATH_DENIED')
     expect((await edit({ ...args, path: name + '/other' })).errorCode).toBe('WORKSPACE_PATH_DENIED')
   }
   expect(await fs.readdir(file('inner'))).toEqual([])
