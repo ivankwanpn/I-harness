@@ -1,4 +1,5 @@
 import React from 'react'
+import { GitStatus } from './GitStatus.jsx'
 
 const gitViews = { status: 'Git 狀態', unstaged: '未暫存變更', staged: '已暫存變更' }
 const taskStates = { pending: '待開始', in_progress: '執行中', completed: '已完成', deleted: '已刪除' }
@@ -22,7 +23,7 @@ export function resultPreview(name, output) {
     typeof value.view === 'string' &&
     Object.hasOwn(gitViews, value.view)
   ) {
-    return { title: gitViews[value.view], text: value.text, diff: value.view !== 'status' }
+    return { title: gitViews[value.view], text: value.text, diff: value.view !== 'status', gitStatus: value.view === 'status' }
   }
   if (name === 'read_file' && typeof value.path === 'string' && typeof value.content === 'string') {
     return {
@@ -77,6 +78,12 @@ export function resultPreview(name, output) {
 
 export function ToolResultContent({ preview }) {
   const { title, text, diff, excerpt } = preview
+  if (preview.gitStatus && !excerpt) return (
+    <section className="neo-tool-preview">
+      <header>{title}</header>
+      <GitStatus text={text} />
+    </section>
+  )
   const lines = diff ? text.split('\n') : []
   return (
     <section className="neo-tool-preview">

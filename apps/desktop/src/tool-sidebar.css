@@ -678,6 +678,62 @@
 .neo-git-views button { padding: 5px 9px; border: 0; border-radius: 7px; color: var(--ih-muted); background: transparent; cursor: pointer; font: inherit; font-size: 12px; }
 .neo-git-views button:hover, .neo-git-views button[aria-pressed=true] { background: var(--ih-raised); color: var(--ih-text); }
 .neo-git-status { min-height: 0; overflow: auto; padding: 10px 12px; margin: 0; white-space: pre; font: 12px/1.65 Consolas, monospace; }
+.neo-git-overview {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 4px 12px 16px;
+  font-size: 12px;
+  line-height: 1.55;
+  user-select: text;
+}
+.neo-tool-preview .neo-git-overview {max-height: 34vh; padding: 0 4px 4px 0;}
+.neo-git-branch, .neo-git-clean, .neo-git-overview li, .neo-git-overview h4, .neo-git-overview button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.neo-git-branch { padding: 9px 0; }
+.neo-git-branch svg {color: var(--ih-muted); flex: none;}
+.neo-git-branch bdi {white-space: nowrap; text-overflow: ellipsis; overflow: hidden;}
+.neo-git-branch span {margin-inline-start: auto; color: var(--ih-muted); white-space: nowrap;}
+.neo-git-overview button, .neo-git-overview h4 {
+  padding: 5px 0;
+  margin: 0;
+  background: transparent;
+  color: var(--ih-muted);
+  border: 0;
+  font: inherit;
+  font-weight: 500;
+}
+.neo-git-overview button, .neo-git-overview summary {cursor: pointer;}
+.neo-git-overview button:hover, .neo-git-overview summary:hover {color: var(--ih-text);}
+.neo-git-overview button:focus-visible, .neo-git-overview summary:focus-visible {
+  outline: 2px solid var(--ih-accent);
+  outline-offset: 1px;
+}
+.neo-git-overview section {border-block-start: 1px solid var(--ih-divider); padding-block: 5px 9px;}
+.neo-git-overview ul {margin: 0; padding: 0; list-style: none;}
+.neo-git-overview li {min-height: 28px; padding: 3px 0; align-items: baseline;}
+.neo-git-overview li::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  flex: none;
+  background: var(--ih-accent);
+  border-radius: 50%;
+  align-self: flex-start;
+  margin: 6px 1px 0 3px;
+}
+.neo-git-overview [data-change-group="staged"] li::before, .neo-git-overview li[data-state="A"]::before {background: var(--ih-success);}
+.neo-git-overview [data-change-group="untracked"] li::before, .neo-git-overview [data-change-group="ignored"] li::before {background: var(--ih-muted);}
+.neo-git-overview section li:is([data-state="conflict"], [data-state="D"])::before {background: var(--ih-danger);}
+.neo-git-overview li bdi {overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--ih-font-mono, monospace);}
+.neo-git-overview li small {white-space: nowrap; font-size: 11px; color: var(--ih-muted); margin-inline-start: auto;}
+.neo-git-overview details {border-block-start: 1px solid var(--ih-divider); padding-block: 9px;}
+.neo-git-overview summary {color: var(--ih-muted); font-size: 11px;}
+.neo-git-overview details pre {margin-block-start: 8px; padding: 6px; background: var(--ih-raised); border-radius: 6px;}
+.neo-git-clean svg {color: var(--ih-success);}
 .neo-file-workbench {
   display: flex;
   height: 100%;

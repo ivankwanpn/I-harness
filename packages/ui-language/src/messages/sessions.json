@@ -1,4 +1,11 @@
 {
+  "合併衝突": ["合并冲突","Merge conflicts"],
+  "未追蹤": ["未跟踪","Untracked"],
+  "已忽略": ["已忽略","Ignored"],
+  "工作區沒有變更": ["工作区没有更改","Working tree clean"],
+  "顯示更多變更": ["显示更多更改","Show more changes"],
+  "原始 Git 輸出": ["原始 Git 输出","Raw Git output"],
+  "找不到符合的檔案。": ["找不到匹配的文件。","No matching files."],
   "上次回報": ["上次报告","Previous report"],
   "隊友未提供文字結果。": ["队友没有提供文字结果。","The teammate returned no text."],
   "收到隊友回報": ["收到队友报告","Teammate report received"],

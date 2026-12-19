@@ -2,6 +2,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { ReviewPanel } from '../src/ReviewPanel.jsx'
+import { parseGitStatus } from '../src/GitStatus.jsx'
 
 // Keep the real review, delivery and receipt components. Only the bundled presentation is stubbed.
 vi.mock('../build/retained.mjs', () => ({
@@ -153,8 +154,13 @@ it('inspects live Git status and unstaged content without opening a proposal or 
     },
     current,
   )
+  const overview = find('.neo-git-overview')
+  expect(overview.querySelector('.neo-git-branch bdi').textContent).toBe('main')
+  expect(overview.querySelector('li bdi').textContent).toBe('live.txt')
+  expect(overview.querySelector('li small').textContent).toBe('修改')
+  expect(overview.querySelector('details').open).toBe(false)
   expect(diff()).toContain(' M live.txt')
-  await click('未暫存')
+  await click(overview.querySelector('[data-change-group="unstaged"] button'))
   expect(diff()).toBe('+live work')
   await click('已暫存')
   expect(document.body.textContent).toContain('目前沒有已暫存的檔案')
@@ -164,6 +170,22 @@ it('inspects live Git status and unstaged content without opening a proposal or 
     { sessionId },
   ])
   expect(f.sent('delivery/receipt')).toEqual([])
+})
+
+it('distinguishes both sides of a file change and keeps paths, renames and conflicts literal', () => {
+  const status = parseGitStatus('## main...origin/main [ahead 1]\r\nMM src/price.js\r\n?? 新餐牌 1.txt\r\nR  old.js -> new.js\r\nUU conflict.ts\r\n!! folder/\r\n')
+  expect(status).toMatchObject({ branch: 'main...origin/main [ahead 1]', count: 5 })
+  expect(status.rows.map(({ group, path }) => [group, path])).toEqual([
+    ['staged', 'src/price.js'],
+    ['unstaged', 'src/price.js'],
+    ['untracked', '新餐牌 1.txt'],
+    ['staged', 'old.js -> new.js'],
+    ['conflicts', 'conflict.ts'],
+    ['ignored', 'folder/'],
+  ])
+  expect(parseGitStatus('## main\n')).toEqual({ branch: 'main', count: 0, rows: [] })
+  for (const output of ['partial status', '## main\n??', '## main\nZZ file', '## main\n M a\0file'])
+    expect(parseGitStatus(output)).toBeNull()
 })
 
 async function click(target) {

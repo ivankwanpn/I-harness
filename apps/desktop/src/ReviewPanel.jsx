@@ -14,6 +14,7 @@ import {
 import { ProposalDelivery } from './ProposalDelivery.jsx'
 import { ProposalDecision } from './ProposalDecision.jsx'
 import { useReviewRefresh } from './TurnChanges.jsx'
+import { GitStatus } from './GitStatus.jsx'
 import { jobName, jobStatus } from './BackgroundJobs.jsx'
 import { LightweightDiffPreview } from '../build/retained.mjs'
 
@@ -95,12 +96,12 @@ function WorkspaceReview(props) {
           已暫存
         </button>
       </div>
-      {tab === 'staged' ? <SourceReview {...props} /> : <WorkingChanges key={tab} {...props} tab={tab} />}
+      {tab === 'staged' ? <SourceReview {...props} /> : <WorkingChanges key={tab} {...props} tab={tab} onView={select} />}
     </div>
   )
 }
 
-function WorkingChanges({ bridge, view, tab, openTerminal }) {
+function WorkingChanges({ bridge, view, tab, openTerminal, onView }) {
   const [data, setData] = useState(null)
   const [refresh, reload] = useState(0)
   const { epoch } = useReviewRefresh()
@@ -156,7 +157,7 @@ function WorkingChanges({ bridge, view, tab, openTerminal }) {
       ) : !data.text ? (
         <p>目前沒有未暫存的變更。</p>
       ) : tab === 'status' ? (
-        <pre className="neo-git-status">{data.text}</pre>
+        <GitStatus text={data.text} onView={onView} />
       ) : (
         <div className="neo-reviewed-diff">
           <LightweightDiffPreview text={data.text} />
