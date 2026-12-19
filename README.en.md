@@ -48,7 +48,7 @@ Expand the activity in a reply to see which files the agent read and which tools
 
 - **Long conversations.** Steer the current turn, queue another request or branch from a message. Goals track progress and budgets across turns.
 - **Side-by-side review.** Keep files, diffs, tasks and sources in tabs alongside your conversation. Hover over the ring next to the model for context usage or click for a detailed view.
-- **Optional collaboration.** You can work with one agent, ask it to review the system architecture and any applicable `AGENTS.md` instructions, or delegate read-only tasks to multiple agents. Under **Settings → General**, choose a model and reasoning effort for each role. Approval covers all tasks in a delegation request. Check the models and possible charges before accepting.
+- **Team collaboration.** Enable Team in the model picker. Describe the goal and let the main agent delegate work. Use the team icon above the conversation to see members, shared tasks and reports. Choose role models and reasoning effort under **Settings → Agent preferences**.
 - **Tools and extensions.** Type `/` for commands or `@` to reference a file. Manage skills, MCP servers and language services in Settings, and review the pinned versions and grants of plugin catalog entries. Catalog plugins are not installed, loaded or executed automatically; approved plugin scripts run only when you manually run isolated verification in a proposal workspace. The desktop supports English, Traditional Chinese, Simplified Chinese, and light and dark themes.
 
 ## Models and usage
@@ -68,7 +68,7 @@ Developers can opt in to a real, chargeable DeepSeek validation of the productio
 
 ## Permissions and data
 
-Change the approval mode from the shield beside the message box while a turn is running. The host rechecks pending operations and checks queued requests and the next Goal round before they start. Revoking access may leave processes that have already started running. Open **Chat permissions** from this menu to see which files the agent can read and write, inspect the sandbox or revoke remembered approvals. Select the model for delegated approval separately under **Settings → General**.
+Change the approval mode from the shield beside the message box while a turn is running. The host rechecks pending operations and checks queued requests and the next Goal round before they start. Revoking access may leave processes that have already started running. Open **Chat permissions** from this menu to see which files the agent can read and write, inspect the sandbox or revoke remembered approvals. Select the model for delegated approval separately under **Settings → Agent preferences**.
 
 **Full Access allows local commands to use your operating system account, change files inside or outside the workspace and access the network.** Confirm it in the desktop prompt for the current conversation and window. Reverting a proposal cannot undo direct command effects.
 
