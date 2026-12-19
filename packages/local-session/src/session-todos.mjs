@@ -83,6 +83,7 @@ export function todoWriteTool(serviceFor, sessionId, onChange) {
     // sessions never mount it.
     requiresLiveAdmission: true,
     effect: 'write',
+    sessionLocalWrite: true,
     async execute(args, ctx) {
       ctx.signal.throwIfAborted()
       if (

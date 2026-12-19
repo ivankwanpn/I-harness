@@ -137,6 +137,9 @@ export interface SessionTool {
   readonly requiredApprovalPolicy?: ApprovalPolicy
   /** A connection or listing alone does not authorize this operation's exact arguments. */
   readonly confirmEachCall?: boolean
+  /** Host attestation that a live write only updates this conversation's bookkeeping.
+   * Skips ask-changes only; never overrides confirmEachCall or grants concurrency. */
+  readonly sessionLocalWrite?: boolean
   /** Explicit host attestation that this read-only body is safe to overlap. This is necessary,
    * never sufficient: effect, approval, confirmation, deferral and dynamic policy still apply. */
   readonly concurrencySafe?: boolean | ToolConcurrencyClassifier

@@ -1714,14 +1714,9 @@ class Session implements TextSession {
           if (!tool) return { deferred: true }
           const approval = this.history.approval!
           if (approval.revision !== start) return { deferred: true }
-          const { policy, revision } = approval
-          const { effect, confirmEachCall } = tool
-          const requiresApproval =
-            policy !== 'scoped' && (policy !== 'ask-changes' || effect !== 'read' || confirmEachCall)
           if (
-            revision !== start ||
-            requiresApproval ||
-            confirmEachCall ||
+            tool.requiresApproval(approval.policy) ||
+            tool.confirmEachCall ||
             tool.requiredApprovalPolicy !== undefined
           )
             return { deferred: true }
@@ -1751,14 +1746,12 @@ class Session implements TextSession {
               errorCode: 'TOOL_UNAVAILABLE',
             },
           }
-        const { effect, confirmEachCall } = tool
+        const { confirmEachCall } = tool
         if (confirmEachCall && (policy === 'scoped' || flight.restrictConfirmedTools))
           return {
             result: { content: 'Operator confirmation is required.', errorCode: 'TOOL_APPROVAL_UNAVAILABLE' },
           }
-        const requiresApproval =
-          reevaluated ||
-          (policy !== 'scoped' && (policy !== 'ask-changes' || effect !== 'read' || confirmEachCall))
+        const requiresApproval = reevaluated || tool.requiresApproval(policy)
         const current = reply?.revision === revision ? reply : undefined
         if (requiresApproval && !current) {
           if (!this.requestApproval)
@@ -2240,17 +2233,12 @@ class Session implements TextSession {
           const approval = this.history.approval
           let safe = false
           if (prepared && approval && !forceExclusive.has(index)) {
-            const requiresApproval =
-              approval.policy !== 'scoped' &&
-              (approval.policy !== 'ask-changes' ||
-                prepared.effect !== 'read' ||
-                prepared.confirmEachCall)
             safe = mayOverlapTool({
               effect: prepared.effect,
               confirmEachCall: prepared.confirmEachCall,
               requiredApprovalPolicy: prepared.requiredApprovalPolicy,
               deferred: prepared.deferred,
-              approvalRequired: requiresApproval,
+              approvalRequired: prepared.requiresApproval(approval.policy),
               approvalUnchanged: approval.revision === start,
               registration: prepared.concurrencyRegistration,
               args: prepared.args,
@@ -2373,7 +2361,7 @@ class Session implements TextSession {
                     : `Tool ${normalized.name} is unavailable after the approval mode changed.`,
               },
             }
-          const { effect, confirmEachCall } = prepared
+          const { confirmEachCall } = prepared
           if (confirmEachCall && (policy === 'scoped' || flight.restrictConfirmedTools))
             return {
               result: {
@@ -2381,10 +2369,8 @@ class Session implements TextSession {
                 content: 'Operator confirmation is required.',
               },
             }
-          const requiresApproval =
-            policy !== 'scoped' && (policy !== 'ask-changes' || effect !== 'read' || confirmEachCall)
           const current = reply?.revision === revision ? reply : undefined
-          if (requiresApproval && !current) {
+          if (prepared.requiresApproval(policy) && !current) {
             if (!this.requestApproval)
               return {
                 result: {
@@ -2501,14 +2487,12 @@ class Session implements TextSession {
               errorCode: 'TOOL_UNAVAILABLE',
             },
           }
-        const { effect, confirmEachCall } = tool
+        const { confirmEachCall } = tool
         if (confirmEachCall && (policy === 'scoped' || flight.restrictConfirmedTools))
           return {
             result: { content: 'Operator confirmation is required.', errorCode: 'TOOL_APPROVAL_UNAVAILABLE' },
           }
-        const requiresApproval =
-          reevaluated ||
-          (policy !== 'scoped' && (policy !== 'ask-changes' || effect !== 'read' || confirmEachCall))
+        const requiresApproval = reevaluated || tool.requiresApproval(policy)
         const current = reply?.revision === revision ? reply : undefined
         if (requiresApproval && !current) {
           if (!this.requestApproval)

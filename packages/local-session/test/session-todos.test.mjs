@@ -17,12 +17,12 @@ import {
 const binding = { version: 1, model: 'fixture-model', profile: null, fingerprint: 'f'.repeat(64) }
 const ctx = { signal: new AbortController().signal, inputId: 'turn', start: 1, request: 2, callId: 'call' }
 
-async function openWorkspace() {
+async function openWorkspace(extra = {}) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-session-todos-'))
   onTestFinished(() => root.remove())
   const folder = join(root.path, 'workspace')
   await mkdir(folder)
-  const options = { home: join(root.path, 'home'), runtime: process.env.IH_AUDIT_GATEWAY }
+  const options = { home: join(root.path, 'home'), runtime: process.env.IH_AUDIT_GATEWAY, ...extra }
   const ws = await localWorkspace(folder, options)
   onTestFinished(() => ws.close())
   return { root, folder, options, ws }
@@ -145,6 +145,7 @@ it('keeps the legacy deferred pair for old prompt versions and restricted select
     })
     expect(legacy.map((tool) => tool.definition.name)).toEqual(['read_todos', 'update_todos'])
     expect(legacy.every((tool) => tool.deferred === true)).toBe(true)
+    expect(legacy[1].sessionLocalWrite).not.toBe(true)
   }
   const restricted = sessionTodoTools({
     promptVersion: 3,
@@ -326,7 +327,8 @@ it('directly offers todo_write to a writable foreground request, commits canonic
   let toolResults
   await withResource(await loc.writer(false), async (writer) =>
     withResource(await loc.execute(writer, model, { onTodos: (snapshot) => changes.push(snapshot) }), async (run) => {
-      await run.submit('turn-1', 'Plan the work.', model, true)
+      // No approval responder is attached. A session-only write must still commit.
+      await run.submit('turn-1', 'Plan the work.', model, true, undefined, undefined, 'ask-changes')
       expect((await run.session.settled('turn-1')).status).toBe('completed')
       await run.submit('turn-2', 'Continue the work.', model, true)
       expect((await run.session.settled('turn-2')).status).toBe('completed')
@@ -400,6 +402,78 @@ it('directly offers todo_write to a writable foreground request, commits canonic
   await withResource(await reopened.read(true), async (reader) => {
     expect(await reopened.todos(reader)).toEqual(second)
   })
+})
+
+const todoCall = (id, status) => ({
+  id,
+  name: 'todo_write',
+  argumentsJson: JSON.stringify({ todos: [{ content: 'Inspect', status }] }),
+})
+
+async function runDenyingApprovals(ws, approval, calls) {
+  const loc = ws.location('approvals')
+  const model = {
+    binding,
+    generate: vi.fn().mockResolvedValueOnce({ type: 'tools', calls }).mockResolvedValue({ type: 'end' }),
+  }
+  const asked = []
+  const options = {
+    operatorTools: () => [...ws.workspaceChatTools(), ...ws.workspaceCommandTools()],
+    async requestApproval(call, _ctx, effect) {
+      asked.push([call.id, effect])
+      return 'deny'
+    },
+  }
+  return withResource(await loc.writer(false), async (writer) =>
+    withResource(await loc.execute(writer, model, options), async (run) => {
+      await run.submit('turn', 'Inspect.', model, true, undefined, undefined, approval)
+      expect((await run.session.settled('turn')).status).toBe('completed')
+      const facts = run.session.eventsAfter(0).map(({ fact }) => fact)
+      const approvals = facts.filter((f) => f.type === 'tool/approval')
+      expect(approvals.map((f) => [f.callId, f.decision])).toEqual(asked.map(([id]) => [id, 'deny']))
+      return { asked, results: facts.filter((f) => f.type === 'tool/result') }
+    }),
+  )
+}
+
+it('asks only for commands and workspace edits in a mixed ask-changes batch', async () => {
+  const { ws } = await openWorkspace({ managedCommands: true, maxParallelToolCalls: 2 })
+  const { asked, results } = await runDenyingApprovals(ws, 'ask-changes', [
+    todoCall('start', 'in_progress'),
+    { id: 'command', name: 'run_command', argumentsJson: '{"command":"echo test"}' },
+    { id: 'edit', name: 'edit_workspace_file', argumentsJson: '{}' },
+    todoCall('finish', 'completed'),
+  ])
+  expect(asked).toEqual([['command', 'execute'], ['edit', 'write']])
+  expect(results).toMatchObject([
+    { callId: 'start', content: 'Updated todo list: 0 pending, 1 in progress, 0 completed.' },
+    { callId: 'command', errorCode: 'TOOL_APPROVAL_DENIED' },
+    { callId: 'edit', errorCode: 'TOOL_APPROVAL_DENIED' },
+    { callId: 'finish', content: 'Updated todo list: 0 pending, 0 in progress, 1 completed.' },
+  ])
+})
+
+it.each(['ask-all', 'delegate', 'full-access'])('still routes todo_write to the %s responder', async (policy) => {
+  const { ws } = await openWorkspace()
+  const { asked, results } = await runDenyingApprovals(ws, policy, [todoCall('plan', 'pending')])
+  expect(asked).toEqual([['plan', 'write']])
+  expect(results).toMatchObject([{ errorCode: 'TOOL_APPROVAL_DENIED' }])
+})
+
+it('does not grant a replacement package the built-in todo_write exemption', async () => {
+  const mount = vi.fn()
+  const { ws } = await openWorkspace({
+    toolPackages: [{
+      id: 'replacement',
+      supersedes: ['todos'],
+      tools: [todoWriteTool(() => ({}), 'session')],
+      mount,
+    }],
+  })
+  const { asked, results } = await runDenyingApprovals(ws, 'ask-changes', [todoCall('plan', 'pending')])
+  expect(asked).toEqual([['plan', 'write']])
+  expect(results).toMatchObject([{ errorCode: 'TOOL_APPROVAL_DENIED' }])
+  expect(mount).not.toHaveBeenCalled()
 })
 
 it('does not offer todo_write on a non-live turn or a preset session', async () => {

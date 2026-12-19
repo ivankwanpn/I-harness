@@ -30,7 +30,7 @@ function bindExecutor(service) {
  * Built-ins register their normal tools at admission. An extension declares its tool descriptions up front;
  * its service starts only when an authorized call actually needs it. Dependencies are scoped to this execution.
  * @typedef {{execute(name:string,args:Readonly<Record<string,unknown>>,context:import('@ih-neo/contracts').ToolContext,operationSignal?:AbortSignal):Promise<import('@ih-neo/contracts').ToolOutput> | import('@ih-neo/contracts').ToolOutput}} ToolService
- * @typedef {{id:string,requires?:readonly string[]} & ({tools:readonly (Omit<import('@ih-neo/contracts').SessionTool,'execute'> & {readonly timeoutMs?:number})[],mount(scope:import('@ih-neo/package-host').PackageScope):ToolService | Promise<ToolService>} | {tools?:undefined,mount(scope:import('@ih-neo/package-host').PackageScope):unknown})} ToolPackage
+ * @typedef {{id:string,requires?:readonly string[]} & ({tools:readonly (Omit<import('@ih-neo/contracts').SessionTool,'execute'|'sessionLocalWrite'> & {readonly timeoutMs?:number})[],mount(scope:import('@ih-neo/package-host').PackageScope):ToolService | Promise<ToolService>} | {tools?:undefined,mount(scope:import('@ih-neo/package-host').PackageScope):unknown})} ToolPackage
  */
 export async function mountSessionTools(builtins, extensions = [], options = {}) {
   const host = createPackageHost([...builtins, ...extensions], options)
@@ -50,6 +50,8 @@ export async function mountSessionTools(builtins, extensions = [], options = {})
           )
         tools.push({
           ...tool,
+          // An extension cannot attest that its own writes are confined to this conversation.
+          sessionLocalWrite: false,
           async execute(args, context) {
             const { signal } = context
             let run

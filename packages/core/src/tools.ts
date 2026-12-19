@@ -219,6 +219,7 @@ export class SessionTools {
       run: SessionTool['execute']
       liveOnly: boolean
       effect?: ToolEffect
+      sessionLocalWrite: boolean
       confirm: boolean
       deferred: boolean
       concurrency: ConcurrencyRegistration
@@ -256,6 +257,7 @@ export class SessionTools {
       this.handlers.set(name, {
         run: tool.execute.bind(tool),
         liveOnly: tool.requiresLiveAdmission !== false,
+        sessionLocalWrite: tool.sessionLocalWrite === true,
         confirm: tool.confirmEachCall === true,
         deferred: tool.deferred === true,
         concurrency: captureConcurrencySafety(tool),
@@ -307,6 +309,11 @@ export class SessionTools {
       args,
       effect: handler.effect ?? 'unclassified',
       confirmEachCall: handler.confirm,
+      requiresApproval(policy: ApprovalPolicy): boolean {
+        if (policy !== 'ask-changes') return policy !== 'scoped'
+        const localWrite = handler.effect === 'write' && handler.liveOnly && handler.sessionLocalWrite
+        return handler.confirm || (handler.effect !== 'read' && !localWrite)
+      },
       deferred: handler.deferred,
       concurrencyRegistration: handler.concurrency,
       hasRequiredApprovalPolicy: handler.requiredApprovalPolicy !== undefined,

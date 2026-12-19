@@ -234,7 +234,8 @@ it.each([
   ['throwing classifier', { concurrencySafe: () => { throw Error('state unavailable') } }],
   ['deferred dynamic tool', { concurrencySafe: true, deferred: true }],
   ['unclassified effect even with an affirmative flag', { concurrencySafe: true, effect: 'unclassified' }],
-])('treats a read-only tool with %s as an exclusive barrier', async (_, extra) => {
+  ['session-only write', { effect: 'write', sessionLocalWrite: true }, 'ask-changes'],
+])('treats a tool with %s as an exclusive barrier', async (_, extra, approval) => {
   const j = journal(),
     safe = barrierBatch(['a', 'b'], { extra })
   let requested = 0
@@ -253,7 +254,7 @@ it.each([
     maxParallelToolCalls: 2,
   })
   try {
-    await session.submit('run', 'batch')
+    await session.submit('run', 'batch', { approval })
     await safe.started('a')
     await tick()
     await tick()
@@ -336,6 +337,8 @@ it('re-reads a state-sensitive classifier immediately before launch and falls ba
 
 it.each([
   ['confirmEachCall read tool under ask-changes', { confirmEachCall: true }, 'ask-changes'],
+  ['explicit confirmation for a session write', { effect: 'write', sessionLocalWrite: true, confirmEachCall: true }, 'ask-changes'],
+  ['execute even with a session write flag', { effect: 'execute', sessionLocalWrite: true }, 'ask-changes'],
   ['approval-required safe read under ask-all', {}, 'ask-all'],
 ])('keeps %s exclusive with sequential approvals and ordered receipts', async (_, extra, approval) => {
   const j = journal(),
