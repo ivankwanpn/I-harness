@@ -16,7 +16,7 @@ import { ProposalDecision } from './ProposalDecision.jsx'
 import { useReviewRefresh } from './TurnChanges.jsx'
 import { GitStatus } from './GitStatus.jsx'
 import { jobName, jobStatus } from './BackgroundJobs.jsx'
-import { LightweightDiffPreview } from '../build/retained.mjs'
+import { ReviewDiff } from './ReviewDiff.jsx'
 
 function WorkspaceFolder({ bridge }) {
   const [open, setOpen] = useState(false),
@@ -160,7 +160,7 @@ function WorkingChanges({ bridge, view, tab, openTerminal, onView }) {
         <GitStatus text={data.text} onView={onView} />
       ) : (
         <div className="neo-reviewed-diff">
-          <LightweightDiffPreview text={data.text} />
+          <ReviewDiff text={data.text} />
         </div>
       )}
     </section>
@@ -449,7 +449,7 @@ function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, 
               {source}
               {page.revision ? ' · ' + page.revision.slice(0, 12) : ''}
             </small>
-            <LightweightDiffPreview text={page.diff} />
+            <ReviewDiff text={page.diff} />
           </div>
         ) : (
           <div className="neo-file-empty">

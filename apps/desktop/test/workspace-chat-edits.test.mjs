@@ -494,3 +494,74 @@ it.skipIf(!runtime)(
   },
   30000,
 )
+
+async function editedTurn(f, addFile = false) {
+  const inputId = 'restore'
+  const first = await f.submit(inputId)
+  first.reply(read)
+  const page = await f.model(read.id)
+  const edited = await f.decide(await f.pending(page, edit(versionFrom(page))), 'allow')
+  const saved = await f.finish(addFile ? await f.decide(await f.pending(edited, create), 'allow') : edited)
+  const start = saved.events.find((r) => r.fact.type === 'turn/start').revision
+  const anchor = { birth: saved.birth, start, inputId }
+  const review = await f.request('turn/changes', anchor)
+  expect(review.files.find((x) => x.path === read.args.path)?.restore).toBe('preview')
+  const file = (path = read.args.path) => ({ ...anchor, version: review.version, path })
+  return { anchor, file }
+}
+
+it.skipIf(!runtime).each([false, true])(
+  'restores one verified file without resetting the worktree, index or sibling edits (git=%s)',
+  async (git) => {
+    const f = await fixture({ git })
+    const { anchor, file } = await editedTurn(f, true)
+    const disk = () => readFile(f.file('local.txt'), 'utf8')
+    const created = () => readFile(f.file(create.args.path), 'utf8')
+    expect(await disk()).toBe('edited only\n')
+    const query = file()
+    const preview = await f.request('turn/restore-preview', query)
+    expect(preview).toMatchObject({ path: 'local.txt', action: 'restore', edits: 1, truncated: false })
+    expect(preview.diff).toContain('-edited')
+    expect(preview.diff).toContain('+working')
+    const apply = { ...query, digest: preview.digest }
+    await expect(f.request('turn/restore-file', { ...apply, digest: 'a'.repeat(64) }))
+      .rejects.toMatchObject({ code: 'INVALID_RESTORE' })
+    await f.reopen()
+    await expect(f.request('turn/restore-file', apply)).rejects.toMatchObject({ code: 'INVALID_RESTORE' })
+    await expect(f.request('turn/restore-preview', { ...query, content: 'other' }))
+      .rejects.toMatchObject({ code: 'INVALID_RESTORE' })
+    expect(await disk()).toBe('edited only\n')
+    expect(await f.request('turn/restore-preview', query)).toEqual(preview)
+    const restored = await f.request('turn/restore-file', apply)
+    expect(restored).toEqual({ path: 'local.txt', action: 'restore', restored: true, digest: preview.digest })
+    expect(await disk()).toBe('working only\n')
+    expect(await created()).toBe(create.args.content)
+    await f.reopen()
+    const review = await f.request('turn/changes', anchor)
+    expect(review.files.find((x) => x.path === read.args.path)?.restore).toBe('restored')
+    expect(review.files.find((x) => x.path === create.args.path)?.restore).toBe('preview')
+    await expect(f.request('turn/restore-preview', query)).rejects.toMatchObject({ code: 'ALREADY_RESTORED' })
+    const newFile = file(create.args.path)
+    const remove = await f.request('turn/restore-preview', newFile)
+    expect(remove).toMatchObject({ action: 'remove', path: 'new.txt' })
+    expect(remove.diff).toContain('-新增')
+    await f.request('turn/restore-file', { ...newFile, digest: remove.digest })
+    await expect(created()).rejects.toMatchObject({ code: 'ENOENT' })
+    await f.reopen()
+    expect((await f.request('turn/changes', anchor)).files.every((x) => x.restore === 'restored')).toBe(true)
+    expect(await disk()).toBe('working only\n')
+  },
+  30000,
+)
+
+it.skipIf(!runtime)('keeps an intervening manual edit even after a valid restore preview', async () => {
+  const f = await fixture()
+  const { file } = await editedTurn(f)
+  const query = file()
+  const { digest } = await f.request('turn/restore-preview', query)
+  await writeFile(f.file('local.txt'), 'manual edit\n')
+  await expect(f.request('turn/restore-file', { ...query, digest }))
+    .rejects.toMatchObject({ code: 'RESTORE_FILE_CHANGED' })
+  await expect(f.request('turn/restore-preview', query)).rejects.toMatchObject({ code: 'RESTORE_FILE_CHANGED' })
+  expect(await readFile(f.file('local.txt'), 'utf8')).toBe('manual edit\n')
+}, 30000)

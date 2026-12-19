@@ -65,6 +65,7 @@ import { SideQuestions } from './SideQuestions.jsx'
 import { SessionProgress } from './SessionProgress.jsx'
 import { TeamModeControl } from './TeamModeControl.jsx'
 import { TeamPanel, useTeamActivity } from './TeamPanel.jsx'
+import { conversationFiles } from './conversation-files.mjs'
 import { isTeammateNotice } from './team-results.mjs'
 import { TurnReviews, LiveChanges } from './TurnChanges.jsx'
 import { QuestionCard } from './QuestionCard.jsx'
@@ -388,19 +389,20 @@ function Workbench({ location, tree, videoFor, images }) {
   useEffect(() => { showTeam(null) }, [diagnosticScope, page, jump])
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
-  const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, view?.workspaceEdits, view?.lastApproval)
+  const fileAccess = conversationFiles(view)
+  const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, fileAccess.editDirectory, view?.lastApproval)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
   const fullAccessActive = view?.fullAccessActive === true || view?.live?.approval === 'full-access'
   // A conversation remembers its approval mode across restarts. Full access
   // is still confirmed again for this window before the first message uses it.
   const rememberedApproval =
     approvalPreference === 'full-access' && !fullAccessAvailable
-      ? activeApprovalPolicy('full-access', false, view?.workspaceEdits)
+      ? activeApprovalPolicy('full-access', false, fileAccess.editDirectory)
       : approvalPreference
   const approvalPolicy = view?.live?.approval ?? (fullAccessActive ? 'full-access' : rememberedApproval)
   // Scope labels describe the active grant, not a remembered full-access
   // preference still awaiting native confirmation. The picker keeps the preference.
-  const approvalInForce = activeApprovalPolicy(approvalPolicy, fullAccessActive, view?.workspaceEdits)
+  const approvalInForce = activeApprovalPolicy(approvalPolicy, fullAccessActive, fileAccess.editDirectory)
   const [applyingPolicy, applyPolicy] = useState(false)
   const changingPolicy = useRef(null)
   const [needsApproval, setNeedsApproval] = useState([])
@@ -1145,7 +1147,7 @@ function Workbench({ location, tree, videoFor, images }) {
         ...(recording && { videoId: recording.id }),
         selection: choiceOf(selectedModel),
         ...(refs.length && { images: refs }),
-        mode: view.workspaceEdits ? 'workspace' : view.writable ? 'proposal' : 'read',
+        mode: fileAccess.writeTarget,
         approval,
         ...(view.birth && { attemptBirth: view.birth }),
       },
@@ -1289,7 +1291,7 @@ function Workbench({ location, tree, videoFor, images }) {
     navDrawer.close()
     setIssue('')
     try {
-      const { sessionId } = await bridge.request('create', { mode: 'workspace' })
+      const { sessionId } = await bridge.request('create')
       if (selectedModel)
         save(modelKey(info.sessionScope, sessionId), {
           choice: choiceOf(selectedModel),
@@ -1824,6 +1826,12 @@ function Workbench({ location, tree, videoFor, images }) {
                       <ChevronDown size={13} />
                     </button>
                   </h1>
+                  {fileAccess.snapshot && (
+                    <button type="button" className="neo-snapshot-label" onClick={() => showTool('changes')}
+                      title="變更只保留在提案中，工作區原檔不會自動更新。">
+                      <GitBranch size={13} aria-hidden="true" /> Git 提案
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="neo-icon neo-progress-toggle"
@@ -1904,7 +1912,15 @@ function Workbench({ location, tree, videoFor, images }) {
                     issue={issue}
                   />
                 ) : emptyChat ? (
-                  <h1 className="neo-empty-title">在 {folderName} 開始對話</h1>
+                  <>
+                    <h1 className="neo-empty-title">在 {folderName} 開始對話</h1>
+                    {fileAccess.snapshot && (
+                      <p className="neo-snapshot-note">
+                        <GitBranch size={14} aria-hidden="true" />
+                        變更只保留在提案中，工作區原檔不會自動更新。
+                      </p>
+                    )}
+                  </>
                 ) : view ? (
                   <AttachmentTimeline
                     approval={view.approval}
@@ -2446,7 +2462,7 @@ function Workbench({ location, tree, videoFor, images }) {
           trigger={panel === 'effort' ? effortTrigger : modelTrigger}
           directory={models}
           manage={openPage}
-          team={panel === 'models' && view?.workspaceEdits && !view.proposal && (
+          team={panel === 'models' && fileAccess.editDirectory && (
             <TeamModeControl key={diagnosticScope} bridge={bridge} sessionId={id} view={view} />
           )}
           current={selectedModel}

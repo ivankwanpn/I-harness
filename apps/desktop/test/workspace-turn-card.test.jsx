@@ -292,3 +292,71 @@ it('labels the workspace review panel as recorded edits and explains the cumulat
   expect(panel.querySelector('button.neo-icon').getAttribute('aria-label')).toBe('重新整理本回合記錄的編輯')
   expect(panel.querySelector('.neo-change-file .neo-diff-stat').getAttribute('title')).toBe(cumulative)
 })
+
+const action = (name) => [...document.querySelectorAll('button')].find((button) => button.textContent.trim() === name)
+const editView = () => ({ ...replay(...start, request, result, end), workspaceEdits: true })
+const restorePath = { ...query, path: 'src/a.ts', version: summary.version }
+const preview = {
+  digest: 'b'.repeat(64), path: restorePath.path, action: 'restore', diff: '- x\n+ a', truncated: false,
+}
+function restoreBridge(result = preview) {
+  let restored = false
+  bridge.request.mockImplementation(async (method, p) => {
+    if (method === 'turn/restore-preview') return result
+    if (method === 'turn/restore-file') {
+      restored = true
+      return { path: p.path, action: result.action, digest: result.digest, restored: true }
+    }
+    if (p.path) return { path: p.path, version: summary.version, diff: '- a\n+ x' }
+    return { ...summary, files: [{ ...summary.files[0], restore: restored ? 'restored' : 'preview' }] }
+  })
+}
+
+it('previews the inverse before submitting one pinned restore and refreshes the recorded diff', async () => {
+  restoreBridge()
+  await render(editView(), <TurnReviewPanel tab={tab} />)
+  const wrap = document.querySelector('button[aria-label="自動換行"]')
+  expect(wrap.getAttribute('aria-pressed')).toBe('true')
+  await act(async () => wrap.click())
+  expect(wrap.closest('.neo-review-lines').dataset.wrap).toBe('false')
+  await act(async () => action('預覽復原').click())
+  expect(bridge.request).toHaveBeenLastCalledWith('turn/restore-preview', restorePath)
+  expect(document.querySelector('[role="dialog"] pre').textContent).toBe(preview.diff)
+  expect(action('確認移除新檔')).toBeUndefined()
+  await act(async () => {
+    const submit = action('確認復原此檔案')
+    submit.click()
+    submit.click()
+  })
+  expect(bridge.request.mock.calls.filter(([kind]) => kind === 'turn/restore-file'))
+    .toEqual([['turn/restore-file', { ...restorePath, digest: preview.digest }]])
+  expect(document.querySelector('main').textContent).toContain('已復原 · 歷史差異')
+  expect(action('預覽復原')).toBeUndefined()
+  expect(document.querySelector('.neo-reviewed-diff pre').textContent).toBe('- a\n+ x')
+})
+
+it('explains removal of a newly created file, disables the action while busy and drops it on view change', async () => {
+  restoreBridge({ ...preview, action: 'remove' })
+  const original = editView()
+  await render(original, <TurnReviewPanel tab={tab} />)
+  await act(async () => action('預覽復原').click())
+  expect(action('確認移除新檔').disabled).toBe(false)
+  expect(action('確認復原此檔案')).toBeUndefined()
+  await render({ ...original, pending: [{ status: 'queued' }] }, <TurnReviewPanel tab={tab} />)
+  expect(action('確認移除新檔').disabled).toBe(true)
+  await render({ ...original, selectionVersion: 2 }, <TurnReviewPanel tab={tab} />)
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  expect(bridge.request.mock.calls.some(([kind]) => kind === 'turn/restore-file')).toBe(false)
+})
+
+it.each([{ ...preview, truncated: true }, { ...preview, path: 'b' }, { ...preview, digest: '' }])(
+  'keeps the file unchanged when the preview is incomplete or mismatched',
+  async (invalid) => {
+    restoreBridge(invalid)
+    await render(editView(), <TurnReviewPanel tab={tab} />)
+    await act(async () => action('預覽復原').click())
+    expect(document.querySelector('[role="dialog"] [role="alert"]')).toBeTruthy()
+    expect(action('確認復原此檔案')).toBeUndefined()
+    expect(bridge.request.mock.calls.some(([kind]) => kind === 'turn/restore-file')).toBe(false)
+  },
+)

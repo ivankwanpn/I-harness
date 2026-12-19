@@ -38,7 +38,7 @@ const end = { type: 'turn/end', ...turn, answer: '已更新' }
 // The locator sees original entries. The renderer receives only display records and the write hint.
 function replay(...facts) {
   const entries = new Map()
-  let view = initialView({ sessionId, events: [], headRevision: 0, sequence: 0, pending: [], writable: true })
+  let view = initialView({ sessionId, events: [], headRevision: 0, sequence: 0, pending: [], fileSourceKind: 'proposal', writable: true })
   for (const fact of facts) {
     const revision = entries.size + 1
     const record = { revision, fact }

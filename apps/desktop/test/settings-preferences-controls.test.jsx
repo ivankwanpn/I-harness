@@ -625,7 +625,7 @@ async function openApprovalMenu() {
       <>
         <ApprovalSelect compact value="ask-all" choose={choose} manage={() => setOpen(true)} />
         {open && (
-          <ConversationPermissions bridge={bridge} info={info} view={view} close={() => setOpen(false)} />
+          <ConversationPermissions bridge={bridge} info={info} view={{ ...view, workspaceEdits: true }} close={() => setOpen(false)} />
         )}
       </>
     )
@@ -677,7 +677,9 @@ it('opens conversation permissions from the composer menu without changing the s
   await click('會話權限')
   expect(find('[role="menu"]')).toBeNull()
   expect(find('dialog[open] h2').textContent).toBe('會話權限')
-  expect(runtime.mock.calls).toStrictEqual([[{ sessionId: view.sessionId }]])
+  expect(runtime).not.toHaveBeenCalled()
+  expect(find('dialog').textContent).not.toMatch(/Linux|WSL2|Git 提案/)
+  expect(find('dialog').textContent).toContain('每次都需要你確認')
   expect(grants.mock.calls).toStrictEqual([[{ sessionId: view.sessionId }]])
   await click('關閉')
   expect(find('dialog')).toBeNull()

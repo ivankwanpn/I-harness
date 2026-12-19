@@ -1,3 +1,4 @@
+import { conversationFiles } from './conversation-files.mjs'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { FolderOpen, GitBranch, ShieldCheck, Terminal, Box, ArrowUpRight, X } from 'lucide-react'
@@ -80,14 +81,15 @@ export function ConversationPermissions({
     }
   }, [])
   const local = view?.live ? view.live.approval === 'full-access' : view?.fullAccessActive
-  const workspaceEdits = view?.workspaceEdits && approvalPolicy !== 'scoped'
+  const files = conversationFiles(view)
+  const workspaceEdits = files.editDirectory && approvalPolicy !== 'scoped'
   const [runtime, observed] = useState(null)
   useEffect(() => {
     let active = true,
       sequence = 0
     const sessionId = view?.sessionId
     const refresh = () => {
-      if (!sessionId) return
+      if (!sessionId || !files.snapshot) return
       const revision = ++sequence
       void bridge.request('tests/runtime', { sessionId }).then(
         (value) => {
@@ -107,7 +109,7 @@ export function ConversationPermissions({
       active = false
       off?.()
     }
-  }, [bridge, view?.sessionId])
+  }, [bridge, view?.sessionId, files.snapshot])
   return createPortal(
     <dialog
       className="neo-project-editor neo-chat-permissions"
@@ -192,43 +194,51 @@ export function ConversationPermissions({
             )}
           </Group>
         )}
-        <Group
-          title="沙箱"
-          action={
-            view?.proposal &&
-            openSandbox && (
-              <button type="button" onClick={openSandbox}>
-                設定測試環境
-                <ArrowUpRight size={14} />
-              </button>
-            )
-          }
-        >
-          <dl className="neo-pref-facts">
-            <dt>
-              <Box size={15} />
-              隔離範圍
-            </dt>
-            <dd>
-              {view?.proposal ? '提案的隔離指令與測試' : '僅適用於 Git 提案對話'}
-              <small>使用 Linux 或 WSL2 的唯讀提案副本，隔離網路。實際狀態以工作收據為準。</small>
-            </dd>
-            <dt>
-              <Terminal size={15} />
-              測試環境
-            </dt>
-            <dd>
-              {runtime?.source === 'launch' || info.verification
-                ? 'Linux Node 已選取 · 啟動參數'
-                : runtime?.configured
-                  ? 'Linux Node 已選取 · 此工作區'
-                  : runtime
-                    ? '尚未選擇 Linux Node'
-                    : '尚未核對執行環境'}
-            </dd>
-          </dl>
-          <p className="neo-sandbox-note">手動終端機與完整存取權的本機指令在沙箱外執行。</p>
-        </Group>
+        {files.snapshot ? (
+          <Group
+            title="沙箱"
+            action={
+              view?.proposal &&
+              openSandbox && (
+                <button type="button" onClick={openSandbox}>
+                  設定測試環境
+                  <ArrowUpRight size={14} />
+                </button>
+              )
+            }
+          >
+            <dl className="neo-pref-facts">
+              <dt>
+                <Box size={15} />
+                隔離範圍
+              </dt>
+              <dd>
+                提案的隔離指令與測試
+                <small>使用 Linux 或 WSL2 的唯讀提案副本，隔離網路。實際狀態以工作收據為準。</small>
+              </dd>
+              <dt>
+                <Terminal size={15} />
+                測試環境
+              </dt>
+              <dd>
+                {runtime?.source === 'launch' || info.verification
+                  ? 'Linux Node 已選取 · 啟動參數'
+                  : runtime?.configured
+                    ? 'Linux Node 已選取 · 此工作區'
+                    : runtime
+                      ? '尚未選擇 Linux Node'
+                      : '尚未核對執行環境'}
+              </dd>
+            </dl>
+            <p className="neo-sandbox-note">手動終端機與完整存取權的本機指令在沙箱外執行。</p>
+          </Group>
+        ) : files.editDirectory && (
+          <Group title="本機指令">
+            <p className="neo-sandbox-note">
+              指令從這個資料夾啟動，使用目前的系統帳戶，可能存取其他檔案及網路。執行前會顯示指令和工作目錄，每次都需要你確認。
+            </p>
+          </Group>
+        )}
         {view && <RememberedApprovals key={view.sessionId} bridge={bridge} id={view.sessionId} />}
       </div>
     </dialog>,

@@ -31,7 +31,7 @@ import { sourceLink, sourceRevision, listRecordedSources, openRecordedSource } f
 import { choiceOf, sameSelection } from './model-choice.mjs'
 import { manualTerminals } from './manual-terminals.mjs'
 import { verifyFork, readForkOperation } from '@ih-neo/session-fork'
-import { readForkHistory, restoreInputModel } from '@ih-neo/local-session'
+import { isWorkspaceSession, readForkHistory, restoreInputModel } from '@ih-neo/local-session'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 import { deliveryReview } from './delivery-review.mjs'
 import { projectNavigation, projectCatalog, conversationSources } from './project-navigation.mjs'
@@ -165,11 +165,6 @@ const desktopPtcCapabilities = (option) => {
   const guardedWriteTools = DESKTOP_PTC_ALLOWED_WRITE_TOOLS.some((name) => writeTools.includes(name))
   return { readOnly: !guardedWriteTools, guardedWriteTools }
 }
-const ptcEligible = (header) =>
-  header?.schema === 4 &&
-  header.workspaceEdits === true &&
-  header.proposal === undefined &&
-  header.preset === undefined
 const TURN_ORIGIN_HUMAN = Object.freeze({ kind: 'human' })
 // Old schema-1..3 sessions stay in their format and record no origin.
 const steerOrigin = (log, origin) => (log.header().schema === 4 ? { origin } : undefined)
@@ -294,7 +289,7 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
       ptc: ptcOption,
       ptcGate: async ({ sessionId, birth, header }) => {
         try {
-          if (!ptcEligible(header)) return false
+          if (!isWorkspaceSession(header)) return false
           const root = path.join(ws.root, '.ptc-mode')
           return (await ptcMode(ws.storage, root, sessionId, birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()).enabled === true
         } catch (cause) {
@@ -471,7 +466,7 @@ async function hostForWorkspace(
   const modelConfigured = Boolean(launchChoice)
   const incompleteLaunch = !modelConfigured && Boolean(model || profile || process.env.IH_NEO_BASE_URL)
   const permissions = new Map()
-  const writesAllowed = (id) => permissions.get(id) ?? config.propose === true
+  const proposalEditsEnabled = (id) => permissions.get(id) ?? (config.propose === true && id === initialSession)
   const { directory, selectedClient, invalidate } = desktopModels(ws, config, launchChoice, incompleteLaunch)
   const { subscriptions, routes: connections } = connectionRequests(ws, emit, () => {
     invalidate()
@@ -779,7 +774,7 @@ async function hostForWorkspace(
         owner,
         index: ws.filePickerIndex(
           id,
-          writesAllowed(id),
+          proposalEditsEnabled(id),
           owner.signal,
           actors.get(id)?.log.header() ?? view.fileSource,
         ),
@@ -829,13 +824,8 @@ async function hostForWorkspace(
     const entry = goalV3Coordinators.get(id)
     if (entry) void entry.coordinator.wake().catch(() => {})
   }
-  const goalV3Eligible = (header) =>
-    header?.schema === 4 &&
-    header.workspaceEdits === true &&
-    header.proposal === undefined &&
-    header.preset === undefined
   async function goalV3CoordinatorFor(id, header, birth) {
-    if (!goalV3Eligible(header)) return undefined
+    if (!isWorkspaceSession(header)) return undefined
     const existing = goalV3Coordinators.get(id)
     if (existing?.birth === birth && existing.coordinator.canArm()) return existing.coordinator
     if (existing) {
@@ -855,7 +845,7 @@ async function hostForWorkspace(
   // only the selected, unchanged ordinary chat, never an arbitrary ID.
   function canPrepareChat(id, current = view) {
     return current && current === view && current.id === id && current.version === selectionVersion &&
-      !current.birth && !current.restrictedTools && !writesAllowed(id) && !actors.has(id)
+      !current.birth && !current.restrictedTools && !proposalEditsEnabled(id) && !actors.has(id)
   }
   async function prepareChatMode(id, current) {
     return serial(id, async () => {
@@ -870,10 +860,11 @@ async function hostForWorkspace(
         await loc.check(log.header())
         return { birth: log.records()[0].digest, header: log.header() }
       })
-      if (!canPrepareChat(id, current) || !goalV3Eligible(meta.header))
+      if (!canPrepareChat(id, current) || !isWorkspaceSession(meta.header))
         reject('VIEW_REPLACED', '已切換會話。')
       current.birth = meta.birth
       current.fileSource = { proposal: undefined }
+      current.workspaceEdits = isWorkspaceSession(meta.header)
       return meta
     })
   }
@@ -892,7 +883,7 @@ async function hostForWorkspace(
     }
     if (!meta && canPrepareChat(id)) return { enabled: false, eligible: true, busy: false }
     if (!meta) return { enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
-    if (!meta.birth || !goalV3Eligible(meta.header))
+    if (!meta.birth || !isWorkspaceSession(meta.header))
       return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
     try {
@@ -936,7 +927,7 @@ async function hostForWorkspace(
       return boardEmpty('unsupported-session')
     }
     if (!meta) return boardEmpty('not-found')
-    if (!meta.birth || !goalV3Eligible(meta.header)) return boardEmpty('unsupported-session')
+    if (!meta.birth || !isWorkspaceSession(meta.header)) return boardEmpty('unsupported-session')
     let mode
     try {
       mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace, {
@@ -992,7 +983,7 @@ async function hostForWorkspace(
       return empty('unsupported-session')
     }
     if (!meta) return empty('not-found')
-    if (!meta.birth || !goalV3Eligible(meta.header)) return empty('unsupported-session')
+    if (!meta.birth || !isWorkspaceSession(meta.header)) return empty('unsupported-session')
     try {
       const state = await readTeammatesOperatorState({
         workspace: ws,
@@ -1028,7 +1019,7 @@ async function hostForWorkspace(
     }
     if (!meta && canPrepareChat(id)) return { ...capability, enabled: false, eligible: true, busy: false }
     if (!meta) return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
-    if (!meta.birth || !ptcEligible(meta.header))
+    if (!meta.birth || !isWorkspaceSession(meta.header))
       return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
     try {
@@ -1377,7 +1368,7 @@ async function hostForWorkspace(
         const { input, birth, header } = owner
         // Only the committed host-attested human origin of a real foreground input is accepted.
         if (input.origin?.kind !== 'human' || Object.keys(input.origin).length !== 1) return null
-        if (!goalV3Eligible(header) || !input.binding?.fingerprint || !input.binding?.model) return null
+        if (!isWorkspaceSession(header) || !input.binding?.fingerprint || !input.binding?.model) return null
         const selection = choiceOf(input.binding)
         if (!selection?.model) return null
         let verified
@@ -1468,7 +1459,7 @@ async function hostForWorkspace(
           birth = meta.birth
           header = meta.header
         }
-        if (birth !== anchor.birth || !goalV3Eligible(header))
+        if (birth !== anchor.birth || !isWorkspaceSession(header))
           reject('GOAL_SOURCE_CHANGED', '原會話已變更。')
         if (anchor.approval === 'full-access' && policies.current(id, birth)?.policy !== 'full-access')
           reject('GOAL_APPROVAL_CHANGED', '完整存取權已變更，請重新核對目標。')
@@ -1689,7 +1680,7 @@ async function hostForWorkspace(
     return expected
   }
   async function goalV3ControlAnchorFor(id, header, birth, request) {
-    if (!goalV3Eligible(header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
+    if (!isWorkspaceSession(header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
     if (request.mode !== 'workspace') reject('INVALID_SESSION_MODE', '目標 v3 僅支援工作區模式。')
     const approval = request.approval ?? 'scoped'
     if (!isApprovalPolicy(approval)) reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準設定。')
@@ -1732,7 +1723,7 @@ async function hostForWorkspace(
         activation: 'disarmed',
         coordinator: { present: false, state: 'no-goal', armed: false },
       }
-    if (!goalV3Eligible(meta.header))
+    if (!isWorkspaceSession(meta.header))
       return {
         supported: false,
         reason: meta.header.schema === 4 ? 'ineligible' : 'legacy',
@@ -1810,7 +1801,7 @@ async function hostForWorkspace(
     }
     const meta = await goalV3SessionMeta(id)
     if (!meta?.birth) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
-    if (!goalV3Eligible(meta.header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
+    if (!isWorkspaceSession(meta.header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
     let controlAnchor = null
     if (payload?.start) controlAnchor = await goalV3ControlAnchorFor(id, meta.header, meta.birth, payload.start)
     const store = await ws.goalV3(id, meta.birth)
@@ -1932,6 +1923,7 @@ async function hostForWorkspace(
       if (view?.id === id && view.sourceLookup !== actor.entryAt) {
         view.sourceLookup = actor.entryAt
         view.fileSource = { proposal: actor.log.header().proposal }
+        view.workspaceEdits = isWorkspaceSession(actor.log.header())
         view.sourceHistory = actor.log.header().projectSources && ws.sourceHistory(actor.log.header())
       }
       if (fact.type === 'turn/approval-policy') {
@@ -2137,11 +2129,11 @@ async function hostForWorkspace(
       const actorBirth = log.records()[0].digest
       const operatorInputs = new Map()
       const teamActive =
-        goalV3Eligible(log.header()) &&
+        isWorkspaceSession(log.header()) &&
         (await teammatesMode(ws.storage, teammateModeRoot, id, actorBirth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()).enabled
       const team = teamActive ? await teammateServiceFor(id, actorBirth, client) : undefined
       const workspaceTools =
-        log.header().workspaceEdits === true && !log.header().proposal && !log.header().preset
+        isWorkspaceSession(log.header())
           ? ws.workspaceChatTools()
           : []
       // Commands are a separate authority from workspace edits. They exist only
@@ -2178,7 +2170,7 @@ async function hostForWorkspace(
         },
         operatorTools: (inputId) => {
           const input = operatorInputs.get(inputId)
-          if (!input) return [...(team && log.header().workspaceEdits === true ? workspaceTools : []), ...(team ? team.tools : [])]
+          if (!input) return team ? [...workspaceTools, ...team.tools] : []
           // Teammate actors are built separately from workspaceChatTools only;
           // they never inherit this human-input command grant.
           return [
@@ -2648,7 +2640,7 @@ async function hostForWorkspace(
         (!controlled || !currentPolicy || (!goalTicket && currentPolicy.policy !== approval))
       )
         reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
-      const proposalWrites = (mode === undefined || mode === 'proposal') && writesAllowed(id)
+      const proposalWrites = (mode === undefined || mode === 'proposal') && proposalEditsEnabled(id)
       if (mode === 'proposal' && !proposalWrites)
         reject('PROPOSAL_PERMISSION_REQUIRED', '請先在這個視窗啟用提案編輯。')
       const client = await selectedClient(
@@ -2700,11 +2692,7 @@ async function hostForWorkspace(
         if (videoId !== undefined && actor.session.snapshot().inputs.some(unfinished))
           reject('VIDEO_TURN_BUSY', '請等目前回合結束後再送出影片。')
         const header = actor.log.header()
-        const workspaceSession =
-          mode === 'workspace' &&
-          header.workspaceEdits === true &&
-          !header.proposal &&
-          !header.preset
+        const workspaceSession = mode === 'workspace' && isWorkspaceSession(header)
         const workspaceEdits = (interactive || goalV3Ticket) && workspaceSession
         if (controlled) {
           if (approval === 'full-access' && actor.log.records()[0].digest !== inputBirth)
@@ -2961,7 +2949,7 @@ async function hostForWorkspace(
           ),
           preset: log.header().preset?.model,
           restrictedTools: !!log.header().preset,
-          workspaceEdits: log.header().workspaceEdits === true && !log.header().proposal,
+          workspaceEdits: isWorkspaceSession(log.header()),
           priorReadOnly: await location.priorReadOnly(log).restricted(),
           lastReading: readings.filter((r) => r.start === last?.start).at(-1),
           goalRun: await goalDriver.inspect(id, log.records()[0].digest).catch((e) => ({
@@ -2999,6 +2987,7 @@ async function hostForWorkspace(
     // Launch options describe a fresh chat. A persisted workspace session
     // cannot become a Git proposal when reopened with --propose.
     if (opened && (!opened.proposal || opened.priorReadOnly)) permissions.set(id, false)
+    else if (opened?.proposal && config.propose && !permissions.has(id)) permissions.set(id, true)
     const located = anchor === undefined ? undefined : passage(opened?.snapshot, anchor, 'around')
     view = {
       id,
@@ -3009,6 +2998,7 @@ async function hostForWorkspace(
       snapshot: opened?.snapshot,
       birth: opened?.birth,
       sourceHead: Math.max(opened?.snapshot.headRevision ?? 0, capture.commits.at(-1)?.revision ?? 0),
+      workspaceEdits: opened ? opened.workspaceEdits : !proposalEditsEnabled(id),
       fileSource: opened ? { proposal: opened.proposal } : undefined,
       sourceHistory: opened?.sourceHistory,
       passageAnchor: located?.anchor,
@@ -3157,7 +3147,7 @@ async function hostForWorkspace(
       ...(located && { passage: located }),
       inputCount,
       completedCount,
-      fileSourceKind: opened?.proposal || (!opened && writesAllowed(id)) ? 'proposal' : 'workspace',
+      fileSourceKind: opened?.proposal || (!opened && proposalEditsEnabled(id)) ? 'proposal' : 'workspace',
       jobs: [...visibleJobs.values()],
       heldReports: [...(heldReports.get(JSON.stringify([id, opened?.birth])) ?? [])],
       sequence,
@@ -3168,9 +3158,9 @@ async function hostForWorkspace(
       branch: opened?.branch ?? null,
       lastSelection:
         choiceOf(liveInputs?.findLast(userBinding)?.binding) ?? lastSelection ?? opened?.preset,
-      writable: writesAllowed(id) && (!opened || Boolean(opened.proposal)),
+      writable: proposalEditsEnabled(id) && (!opened || Boolean(opened.proposal)),
       ...(!view.restrictedTools &&
-        (opened ? opened.workspaceEdits : !writesAllowed(id)) && { workspaceEdits: true }),
+        view.workspaceEdits && { workspaceEdits: true }),
       ...(opened?.priorReadOnly && { priorReadOnly: true }),
       pending: inputs.filter(unfinished).map(summary),
       dormantQueue:
@@ -3461,7 +3451,9 @@ async function hostForWorkspace(
     if (kind === 'team-board/read') return teamBoardStatus(p?.sessionId)
     if (kind === 'ptc/mode/read') return ptcModeStatus(p?.sessionId)
     if (kind === 'create') {
-      const mode = p.mode ?? (config.propose ? 'proposal' : 'read')
+      // A launch-time snapshot is scoped to the initial target. Every new chat
+      // opened by the workbench uses its actual working directory.
+      const mode = p.mode ?? 'workspace'
       if (!['workspace', 'read', 'proposal'].includes(mode))
         reject('INVALID_SESSION_MODE', '請選擇對話模式。')
       const id = randomUUID(),
@@ -3550,7 +3542,7 @@ async function hostForWorkspace(
         try {
           const data = await ws.searchText(
             id,
-            writesAllowed(id),
+            proposalEditsEnabled(id),
             actors.get(id)?.log.header() ?? selected.fileSource,
             p.query,
             AbortSignal.any([selected.fileReads.signal, owner.signal]),
@@ -3603,10 +3595,12 @@ async function hostForWorkspace(
               const loaded = await withResource(reader, (log) => ({
                 snapshot: openTextEventHistory(log),
                 binding: log.header().proposal,
+                workspaceEdits: isWorkspaceSession(log.header()),
                 sourceHistory: log.header().projectSources && ws.sourceHistory(log.header()),
               }))
               selected.sourceLookup = loaded.snapshot.entryAt
               selected.fileSource = { proposal: loaded.binding }
+              selected.workspaceEdits = loaded.workspaceEdits
               selected.sourceHistory = loaded.sourceHistory
               lookup = loaded.snapshot.entryAt
               binding = loaded.binding
@@ -3645,7 +3639,7 @@ async function hostForWorkspace(
             current === view &&
             (await ws.fileViewSourceKind(
               id,
-              writesAllowed(id),
+              proposalEditsEnabled(id),
               actors.get(id)?.log.header() ?? current.fileSource,
             )) === 'workspace',
           current.fileReads.signal,
@@ -3661,7 +3655,7 @@ async function hostForWorkspace(
         try {
           return await ws.previewFile(
             id,
-            writesAllowed(id),
+            proposalEditsEnabled(id),
             actors.get(id)?.log.header() ?? current.fileSource,
             args,
             current.fileReads.signal,
@@ -3898,7 +3892,7 @@ async function hostForWorkspace(
           const team = await ws.teams.status(id, p.id, jobs)
           if (team.birth !== current.birth || !team.running)
             reject('TEAM_NOT_ATTACHED', '請從原工作視窗查看這個角色的狀態。')
-          if (!writesAllowed(id) && team.tasks.some((t) => t.role === p.role && t.permission === 'propose'))
+          if (!proposalEditsEnabled(id) && team.tasks.some((t) => t.role === p.role && t.permission === 'propose'))
             reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
           const target = { role: p.role, selection: p.selection }
           if (kind === 'team/preview-model') return ws.teams.previewModel(id, p.id, target, jobs, signal)
@@ -3970,7 +3964,7 @@ async function hostForWorkspace(
         const limits = { maxRequestBytes: config.maxRequestBytes, maxOutputTokens: config.maxOutputTokens }
         if (kind === 'team/resume') {
           const team = await ws.teams.status(id, p.id, jobs)
-          if (!writesAllowed(id) && team.tasks.some((t) => t.permission === 'propose'))
+          if (!proposalEditsEnabled(id) && team.tasks.some((t) => t.permission === 'propose'))
             reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
           const resumed = await ws.teams.resume(id, p.id, p.command, jobs, signal)
           // A manual retry authorizes this work only. It cannot borrow the
@@ -3985,7 +3979,7 @@ async function hostForWorkspace(
           }
           return resumed
         }
-        if (!writesAllowed(id) && Object.values(p.definition?.accessByRole ?? {}).includes('propose'))
+        if (!proposalEditsEnabled(id) && Object.values(p.definition?.accessByRole ?? {}).includes('propose'))
           reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
         if (kind === 'team/preview') return ws.teams.preview(id, p.definition, signal, limits)
         return ws.teams.start(id, p.definition, p.digest, jobs, signal, limits)
@@ -4018,10 +4012,10 @@ async function hostForWorkspace(
             maxOutputTokens: config.maxOutputTokens,
           })
         }
-        if (p.request?.purpose === 'coding' && !writesAllowed(id))
+        if (p.request?.purpose === 'coding' && !proposalEditsEnabled(id))
           reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
         return ws.modelWork.start(id, p.request, jobs, current.fileReads.signal, {
-          workspaceEdits: !writesAllowed(id),
+          workspaceEdits: current.workspaceEdits === true,
           maxRequestBytes: config.maxRequestBytes,
           maxOutputTokens: config.maxOutputTokens,
         })
@@ -4059,17 +4053,17 @@ async function hostForWorkspace(
             p.query,
             jobs,
             current.fileReads.signal,
-            writesAllowed(id),
+            proposalEditsEnabled(id),
           )
         if (kind === 'renames/start')
           return ws.renames.start(id, p.operationId, p.query, jobs, current.fileReads.signal)
         if (kind === 'renames/page') return ws.renames.page(id, p.query, jobs, current.fileReads.signal)
         if (kind === 'renames/observe') return ws.renames.observe(id, p.query, jobs, current.fileReads.signal)
         if (kind === 'renames/apply') {
-          if (!writesAllowed(id))
+          if (!proposalEditsEnabled(id))
             reject('PROPOSAL_WRITES_DISABLED', '請先允許編輯此 Git 提案，再套用已核對的預覽。')
           const result = await serial(id, async () => {
-            if (view !== current || !writesAllowed(id))
+            if (view !== current || !proposalEditsEnabled(id))
               reject('PROPOSAL_WRITES_DISABLED', '會話或提案的編輯設定已變更。')
             return ws.renames.apply(id, p.query, jobs, current.fileReads.signal)
           })
@@ -4238,7 +4232,7 @@ async function hostForWorkspace(
                   id,
                   p.command,
                   p.command.type === 'create'
-                    ? { propose: writesAllowed(id), workspaceEdits: !writesAllowed(id) }
+                    ? { propose: proposalEditsEnabled(id), workspaceEdits: !proposalEditsEnabled(id) }
                     : undefined,
                 ),
               )
@@ -4289,7 +4283,7 @@ async function hostForWorkspace(
         }
         if (!meta && p.enabled && canPrepareChat(id, current)) meta = await prepareChatMode(id, current)
         if (!meta) reject('TEAMMATE_SESSION_REQUIRED', '請先建立一般工作區會話。')
-        if (!meta.birth || !goalV3Eligible(meta.header))
+        if (!meta.birth || !isWorkspaceSession(meta.header))
           reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友模式。')
         const mode = await serial(id, async () => {
           const actor = actors.get(id)
@@ -4336,7 +4330,7 @@ async function hostForWorkspace(
           reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友處置。')
         }
         if (!meta) reject('TEAMMATE_SESSION_REQUIRED', '請先開啟一般工作區會話。')
-        if (!meta.birth || !goalV3Eligible(meta.header))
+        if (!meta.birth || !isWorkspaceSession(meta.header))
           reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友處置。')
         let passive
         try {
@@ -4408,7 +4402,7 @@ async function hostForWorkspace(
         }
         if (!meta && p.enabled && canPrepareChat(id, current)) meta = await prepareChatMode(id, current)
         if (!meta) reject('PTC_SESSION_REQUIRED', '請先建立一般工作區會話。')
-        if (!meta.birth || !ptcEligible(meta.header))
+        if (!meta.birth || !isWorkspaceSession(meta.header))
           reject('PTC_MODE_UNAVAILABLE', '只有一般工作區會話可以使用程式化工具。')
         const mode = await serial(id, async () => {
           const actor = actors.get(id)
@@ -4482,8 +4476,8 @@ async function hostForWorkspace(
             let created
             if (native) {
               const location = ws.location(id, {
-                propose: writesAllowed(id),
-                workspaceEdits: !writesAllowed(id),
+                propose: proposalEditsEnabled(id),
+                workspaceEdits: !proposalEditsEnabled(id),
               })
               const seen = await location.read(true)
               if (seen && !birth) {
@@ -4507,6 +4501,7 @@ async function hostForWorkspace(
             if (!selected.birth) {
               selected.birth = owner
               selected.fileSource = { proposal: created?.proposal }
+              selected.workspaceEdits = isWorkspaceSession(created)
             }
             if (policy === 'delegate') {
               const pref = await ws.reviewerSettings.read()
@@ -4816,12 +4811,46 @@ async function hostForWorkspace(
         const receipt = await serial(id, () => {
           if (view !== current || current.version !== selectionVersion)
             reject('VIEW_REPLACED', '請先開啟原來的提案會話。')
-          if (!writesAllowed(id)) reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
+          if (!proposalEditsEnabled(id)) reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
           if (actors.has(id)) reject('SESSION_BUSY', '請等目前提案工作結束再採納建議。')
           return ws.coding.apply(id, p, jobs, signal)
         })
         post(id, { type: 'proposal/suggestion-applied', revision: receipt.revision })
         return receipt
+      }
+      case 'turn/restore-preview':
+      case 'turn/restore-file': {
+        const current = view
+        const check = () => {
+          if (!current || current !== view || current.id !== id || current.version !== selectionVersion ||
+              !current.birth || p.birth !== current.birth || current.fileReads.signal.aborted)
+            reject('VIEW_REPLACED', '請先開啟這個回合所屬的會話。')
+          if (!current.workspaceEdits || current.restrictedTools || current.fileSource?.proposal)
+            reject('RESTORE_UNAVAILABLE', '只能在原工作目錄復原這次編輯。')
+          if (actors.has(id)) reject('SESSION_BUSY', '請等對話中的工作結束後再復原。')
+        }
+        check()
+        const { sessionId: _, ...query } = p
+        const signal = current.fileReads.signal
+        if (kind === 'turn/restore-preview') {
+          const generation = Symbol()
+          current.restorePreview = { generation }
+          const preview = await ws.fileRestore.preview(id, query, signal)
+          check()
+          if (current.restorePreview?.generation !== generation)
+            reject('VIEW_REPLACED', '請重新選取要復原的檔案。')
+          if (!preview.truncated) current.restorePreview = { digest: preview.digest }
+          return preview
+        }
+        return serial(id, async () => {
+          check()
+          if (!query.digest || query.digest !== current.restorePreview?.digest)
+            reject('INVALID_RESTORE', '請重新選取要復原的檔案。')
+          current.restorePreview = undefined
+          const receipt = await ws.fileRestore.apply(id, query, signal)
+          post(id, { type: 'workspace/restored', birth: current.birth, path: receipt.path })
+          return receipt
+        })
       }
       case 'turn/changes':
       case 'turn/changes-live': {
@@ -4843,7 +4872,7 @@ async function hostForWorkspace(
         check()
         const data = await ws.turnChanges(p, live, current.fileReads.signal)
         check()
-        if (data?.canRewind && (!writesAllowed(id) || actors.has(id))) return { ...data, canRewind: false }
+        if (data?.canRewind && (!proposalEditsEnabled(id) || actors.has(id))) return { ...data, canRewind: false }
         return data
       }
       case 'rewind/preview':
@@ -4857,7 +4886,7 @@ async function hostForWorkspace(
         if (kind === 'rewind/detail') return ws.rewind.detail(id, p.query, signal)
         const receipt = await serial(id, async () => {
           if (!active()) reject('VIEW_REPLACED', '請先開啟原來的提案會話。')
-          if (!writesAllowed(id)) reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
+          if (!proposalEditsEnabled(id)) reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
           if (actors.has(id)) reject('SESSION_BUSY', '請等待目前回合結束後再復原提案。')
           return ws.rewind.apply(id, p.query, signal)
         })
@@ -4869,7 +4898,7 @@ async function hostForWorkspace(
         if (current?.id !== id || current.version !== selectionVersion)
           reject('VIEW_REPLACED', '請先開啟要檢閱的會話。')
         const binding = actors.get(id)?.log.header().proposal ?? current.fileSource?.proposal
-        if (p.sourceId === undefined && !binding && !current.fileSource && writesAllowed(id))
+        if (p.sourceId === undefined && !binding && !current.fileSource && proposalEditsEnabled(id))
           return { source: 'proposal', revision: '', files: [] }
         const { sessionId: _, sourceId, includeSources, ...query } = p
         if (
@@ -5106,7 +5135,7 @@ async function hostForWorkspace(
         (view?.id !== id || policies.current(id, view.birth)?.policy !== 'full-access')
       )
         reject('FULL_ACCESS_UNAVAILABLE', '此主機沒有全機授權。')
-      if (mode === 'proposal' && !writesAllowed(id))
+      if (mode === 'proposal' && !proposalEditsEnabled(id))
         reject('PROPOSAL_PERMISSION_REQUIRED', '請先授權此會話的提案編輯。')
       const client = await selectedClient(choice, false)
       try {

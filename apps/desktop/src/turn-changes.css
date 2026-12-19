@@ -119,6 +119,30 @@
 .neo-turn-review > .neo-turn-stat-note {flex:none;margin:0;padding-block:4px;}
 /* Scroll both axes in the focusable region, not horizontally at the end of a long diff. */
 .neo-turn-review .neo-reviewed-diff {min-height:5rem;overscroll-behavior:contain;}
+.neo-review-lines {min-width:0;max-width:100%}
+.neo-review-lines-actions {display:flex;justify-content:flex-end;align-items:center;margin:2px 0 7px}
+.neo-review-lines-actions button {
+  display:inline-flex;align-items:center;gap:6px;padding:4px 8px;
+  font:inherit;font-size:12px;line-height:1.4;cursor:pointer;
+  border:1px solid transparent;border-radius:6px;background:transparent;color:var(--ih-muted)
+}
+.neo-review-lines-actions button[aria-pressed=true] {background:var(--ih-selected);color:var(--ih-text)}
+.neo-review-lines-actions button:hover {background:var(--ih-hover);color:var(--ih-text)}
+.neo-review-lines-actions button:focus-visible {outline:2px solid var(--ih-accent);outline-offset:2px}
+.neo-review-lines[data-wrap=true] .zc-diff > div {width:100%;min-width:0}
+.neo-review-lines[data-wrap=true] .zc-diff code {
+  min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;
+}
+.neo-review-lines[data-wrap=true] .zc-diff-gutter {align-items:flex-start}
+.neo-review-lines .zc-diff-gutter > span {font-size:11px;min-width:3.5ch;padding:0 3px}
+.neo-review-lines .zc-diff .whitespace-pre {padding-inline:8px}
+.neo-restore-dialog .neo-restore-target {display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ih-text)}
+.neo-restore-target bdi {min-width:0;overflow-wrap:anywhere}
+.neo-restore-preview {min-width:0;min-height:0;overflow:auto}
+.neo-restore-preview .zc-diff {margin-block-start:0}
+.neo-restore-file {display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--ih-text);font:inherit;font-size:12px;background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:7px;padding:5px 8px}
+.neo-restore-file:hover {background:var(--ih-hover)}
+.neo-restored {flex:none;color:var(--ih-muted);font-size:11px;white-space:nowrap}
 .neo-turn-review .neo-reviewed-diff .zc-diff {max-height:none;overflow:visible;margin-top:0;}
 .neo-turn-review .diff-pagination {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;}
 :is(.neo-turn-issue,.neo-turn-changes,.neo-turn-review) :focus-visible,

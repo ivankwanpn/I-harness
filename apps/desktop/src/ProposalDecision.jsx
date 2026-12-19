@@ -1,7 +1,8 @@
 import { adoptionText } from './team-results.mjs'
 import React, { useState, useEffect, useRef } from 'react'
 import { Undo2, Check } from 'lucide-react'
-import { LightweightDiffPreview, SettingsDialog } from '../build/retained.mjs'
+import { SettingsDialog } from '../build/retained.mjs'
+import { ReviewDiff } from './ReviewDiff.jsx'
 import { bridgeErrorCode } from './bridge-errors.mjs'
 
 export function ProposalDecision({
@@ -147,7 +148,7 @@ export function ProposalDecision({
                 <strong>{path}</strong>
               </header>
               {detail?.path === path ? (
-                <LightweightDiffPreview text={detail.diff} />
+                <ReviewDiff text={detail.diff} />
               ) : (
                 !error && <p role="status">讀取差異中…</p>
               )}

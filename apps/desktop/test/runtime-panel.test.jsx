@@ -163,7 +163,8 @@ it('keeps the saved selection available for a manual retry after a failed runtim
   expect(document.body.textContent).not.toContain('無法讀取所選 Node')
 })
 
-async function openPermissions(read, { verification = false, session = view, handlers = {} } = {}) {
+const snapshotView = { ...view, fileSourceKind: 'proposal', proposal: true }
+async function openPermissions(read, { verification = false, session = snapshotView, handlers = {} } = {}) {
   const bridge = bridgeFor({
     'approval/grants': () => [],
     'tests/runtime': read,
@@ -253,6 +254,7 @@ it('revokes a remembered approval only in the displayed conversation and refresh
   const grants = vi.fn().mockResolvedValueOnce([grant]).mockResolvedValue([])
   const revoke = vi.fn()
   const { setMode } = await openPermissions(() => empty, {
+    session: { ...view, workspaceEdits: true },
     handlers: { 'approval/grants': grants, 'approval/revoke': revoke },
   })
   const dialog = document.querySelector('dialog[open]')
@@ -301,7 +303,7 @@ it('waits for a session before reading and shows the launch choice while the run
   expect(read).not.toHaveBeenCalled()
   expect(grants).not.toHaveBeenCalled()
   expect(document.body.textContent).not.toContain('會話的操作範圍')
-  await show(view)
+  await show(snapshotView)
   expect(read.mock.calls).toStrictEqual([[{ sessionId }]])
   expect(grants.mock.calls).toStrictEqual([[{ sessionId }]])
   expectEnvironment('Linux Node 已選取 · 啟動參數')

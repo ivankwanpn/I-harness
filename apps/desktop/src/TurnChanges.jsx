@@ -1,8 +1,10 @@
 import { uiText } from './ui-language.mjs'
 import React, { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, FileDiff, Undo2, RefreshCw } from 'lucide-react'
-import { LightweightDiffPreview } from '../build/retained.mjs'
+import { ReviewDiff } from './ReviewDiff.jsx'
 import { ProposalDecision } from './ProposalDecision.jsx'
+import { WorkspaceRestore } from './WorkspaceRestore.jsx'
+import { conversationFiles } from './conversation-files.mjs'
 import { turnAnchor, turnTab } from './turn-locator.mjs'
 
 const Reviews = createContext(null)
@@ -78,6 +80,7 @@ export function TurnReviews({ bridge, view, tabs, children }) {
   }, [bridge, view?.hasProjectSources])
   const [focus, setFocus] = useState(null)
   const [undo, setUndo] = useState(null)
+  const [restore, setRestore] = useState(null)
   const sessionId = view?.sessionId,
     birth = view?.birth
   const reads = useMemo(
@@ -91,7 +94,9 @@ export function TurnReviews({ bridge, view, tabs, children }) {
   const tip = view?.lastProposalRevision ?? view?.lastRenameRevision
   const current =
     undo?.birth === birth && undo?.sessionId === sessionId && undo?.reads === reads ? undo : null
-  const writable = view?.writable === true && !busy
+  const access = conversationFiles(view)
+  const writable = access.editSnapshot && !busy
+  const canRestore = access.editDirectory && !busy
   const value = useMemo(
     () => ({
       bridge,
@@ -102,6 +107,8 @@ export function TurnReviews({ bridge, view, tabs, children }) {
       liveStart: view?.live?.start,
       lastChange,
       writable,
+      canRestore,
+      restoreFile: (request) => setRestore({ reads, request }),
       expanded,
       reviewRefresh,
       allChanges: () => tabs.show('changes'),
@@ -110,7 +117,7 @@ export function TurnReviews({ bridge, view, tabs, children }) {
       proposalVersion: JSON.stringify([
         view?.lastProposalRevision,
         view?.lastRenameRevision,
-        view?.hasProjectSources && epoch,
+        epoch,
       ]),
       open(anchor, path) {
         const tab = turnTab(anchor)
@@ -131,6 +138,7 @@ export function TurnReviews({ bridge, view, tabs, children }) {
       view?.live?.start,
       lastChange,
       writable,
+      canRestore,
       view?.lastProposalRevision,
       view?.lastRenameRevision,
       view?.hasProjectSources,
@@ -144,6 +152,15 @@ export function TurnReviews({ bridge, view, tabs, children }) {
   return (
     <Reviews.Provider value={value}>
       {children}
+      {restore?.reads === reads && (
+        <WorkspaceRestore
+          bridge={bridge}
+          request={restore.request}
+          enabled={canRestore}
+          close={() => setRestore(null)}
+          onRestored={reviewRefresh.refresh}
+        />
+      )}
       {current && (
         <ProposalDecision
           bridge={bridge}
@@ -208,6 +225,7 @@ function ReviewRetry({ live, error, retry }) {
 function reviewNotice(data) {
   if (data.unavailableSources) return '部分來源已無法核對，僅顯示可檢閱的變更'
   if (data.partial) return '舊改名紀錄無法確認所屬回合，檢閱完整提案'
+  if (data.currentRevision) return uiText('歷史差異。查看目前版本 {revision}', { revision: data.currentRevision.slice(0, 8) })
 }
 
 function reviewStatus(data) {
@@ -249,6 +267,7 @@ function ChangeFile({ file, choose, selected, hint }) {
         <bdi>{file.path.slice(0, split)}</bdi>
         <bdi>{file.path.slice(split)}</bdi>
       </span>
+      {file.restore === 'restored' && <small className="neo-restored">已復原</small>}
       <Counts value={file} hint={hint} />
     </button>
   )
@@ -383,7 +402,7 @@ function TurnReview({ turn, focus }) {
           read({ request, error: uiText('請重新整理此回合的檢閱清單。') })
           return
         }
-        read({ request, diff: r.diff })
+        read({ request, diff: r.diff, truncated: r.truncated === true })
       },
       (e) => {
         if (current) read({ request, error: readError(e) })
@@ -416,7 +435,9 @@ function TurnReview({ turn, focus }) {
       </header>
       {(hint || notice) && (
         <p className="neo-turn-stat-note" role="note">
-          <small>{hint || notice}</small>
+          {data.currentRevision
+            ? <button type="button" className="neo-timeline-source" onClick={ctx.allChanges}>{notice}</button>
+            : <small>{hint || notice}</small>}
         </p>
       )}
       {error ? (
@@ -448,6 +469,12 @@ function TurnReview({ turn, focus }) {
                 {parent.slice(0, 7)} → {revision.slice(0, 7)}
               </code>
             )}
+            {recorded && !live && entry?.restore === 'preview' && ctx.canRestore && (
+              <button className="neo-restore-file" type="button" onClick={() => ctx.restoreFile(request)}>
+                <Undo2 size={13} /> 預覽復原
+              </button>
+            )}
+            {recorded && entry?.restore === 'restored' && <small className="neo-restored">已復原 · 歷史差異</small>}
           </header>
           <div
             className="neo-reviewed-diff"
@@ -459,7 +486,10 @@ function TurnReview({ turn, focus }) {
             {file?.error ? (
               <p role="alert">{file.error}</p>
             ) : file ? (
-              <LightweightDiffPreview text={file.diff} />
+              <>
+                {file.truncated && <p className="neo-turn-stat-note">只顯示部分內容，請先核對完整檔案。</p>}
+                <ReviewDiff text={file.diff} />
+              </>
             ) : (
               <p role="status">讀取差異中…</p>
             )}

@@ -25,6 +25,11 @@
 }
 .neo-progress-stack[hidden] {display:none}
 .neo-thread-heading h1 {flex:1}
+.neo-snapshot-note,.neo-snapshot-label {display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12px}
+.neo-snapshot-note {align-self:center;margin:0 16px 18px;color:var(--ih-muted);text-wrap:balance}
+.neo-snapshot-label {padding:4px 8px;border:1px solid var(--ih-divider);background:var(--ih-field);border-radius:7px;color:var(--ih-text);white-space:nowrap;cursor:pointer}
+.neo-snapshot-label:hover {background:var(--ih-hover)}
+.neo-snapshot-label svg,.neo-snapshot-note svg {flex:none;color:var(--ih-accent)}
 .neo-thread-heading .neo-progress-toggle[aria-expanded=true] {color:var(--ih-text);background:var(--ih-hover);}
 .neo-thread-heading .neo-progress-toggle {margin-inline-start:auto}
 .neo-conversation:not(:has(.neo-progress-stack:not(:empty))) .neo-progress-toggle {display:none}

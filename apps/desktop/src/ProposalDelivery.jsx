@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Check, FileDiff, RefreshCw } from 'lucide-react'
-import { LightweightDiffPreview, SettingsDialog } from '../build/retained.mjs'
+import { SettingsDialog } from '../build/retained.mjs'
+import { ReviewDiff } from './ReviewDiff.jsx'
 
 const stateLabel = { ready: '可套用', matching: '已相符', conflict: '衝突' }
 const actionLabel = { create: '新增', modify: '修改', delete: '刪除' }
@@ -332,7 +333,7 @@ export function ProposalDelivery({
                 </p>
               )}
               {selected?.message && <p role="status">{selected.message}</p>}
-              {shown?.diff && <LightweightDiffPreview text={shown.diff} />}
+              {shown?.diff && <ReviewDiff text={shown.diff} />}
               {shown?.error && <p role="alert">{shown.error}</p>}
               {paths.length > 0 && !failure && (!preview || (selected?.state === 'ready' && !shown)) && (
                 <p role="status">正在核對工作檔…</p>

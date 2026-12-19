@@ -230,6 +230,7 @@ describe.runIf(runtime)('Desktop turn/changes', () => {
     const { base, middle, tip, git } = repo
     const earlier = await changes(first)
     expect(earlier).toMatchObject({
+      currentRevision: tip,
       parent: base,
       revision: middle,
       version: expect.any(String),

@@ -186,6 +186,8 @@ const desktopRequestKinds = Object.freeze([
   'project/sources',
   'turn/changes',
   'turn/changes-live',
+  'turn/restore-preview',
+  'turn/restore-file',
   'rewind/preview',
   'rewind/detail',
   'rewind/apply',
