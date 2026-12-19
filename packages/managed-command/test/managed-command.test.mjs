@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile, mkdir } from 'node:fs/promises'
 import { PassThrough } from 'node:stream'
@@ -11,11 +12,26 @@ import {
 let base, workspace, outputDir, options
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 // Fixture scripts avoid platform-specific quoting of inline programs in this contract suite.
-const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+async function hasExited(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('Invalid fixture PID')
+  try { process.kill(pid, 0) } catch (error) {
+    if (error.code === 'ESRCH') return true
+    throw error
+  }
+  if (process.platform !== 'linux') return false
+  // Unreaped zombies still pass kill(pid, 0). The comm field can itself contain ')'.
+  try {
+    const line = await readFile(`/proc/${pid}/stat`, 'utf8')
+    return line.startsWith(') Z ', line.lastIndexOf(')'))
+  } catch (error) {
+    if (error.code === 'ENOENT') return false // Let the next kill probe confirm reaping.
+    throw error
+  }
+}
 async function dead(pid, timeout = 5000) {
   const until = Date.now() + timeout
-  while (Date.now() < until) { if (!alive(pid)) return true; await sleep(100) }
-  return !alive(pid)
+  while (Date.now() < until) { if (await hasExited(pid)) return true; await sleep(100) }
+  return hasExited(pid)
 }
 async function waitFile(file, timeout = 5000) {
   const until = Date.now() + timeout
@@ -158,7 +174,11 @@ it('aborts a running command and terminates both parent and grandchild', async (
   const controller = new AbortController()
   const running = runManagedCommand({ command: 'node fixture-tree-cancel.mjs', timeoutMs: 20000 }, { ...options, signal: controller.signal })
   const pids = JSON.parse(await waitFile(path.join(workspace, 'cancel-pids.txt')))
-  controller.abort()
+  try {
+    expect(await Promise.all(pids.map(hasExited))).toEqual([false, false])
+  } finally {
+    controller.abort()
+  }
   const receipt = await running
   expect(receipt).toMatchObject({ status: 'cancelled', cancelled: true, timedOut: false, cleanupConfirmed: true, errorCode: 'COMMAND_CANCELLED' })
   expect(await dead(pids[0])).toBe(true)
@@ -212,13 +232,13 @@ it('keeps UTF-8 valid when the byte tail starts inside a multibyte character', a
 })
 
 it('classifies Node asynchronous spawn errors as spawn-failed with a safe code', async () => {
-  const missingEnv = { ...process.env }
-  for (const key of Object.keys(missingEnv)) if (/^systemroot$/i.test(key)) delete missingEnv[key]
-  missingEnv.SYSTEMROOT = 'Z:/neo-definitely-missing-system-root'
-  const missingRoot = { ...options, env: missingEnv }
-  const receipt = await runManagedCommand({ command: 'echo never' }, missingRoot)
+  // POSIX uses a fixed /bin/sh, so substitute only the executable passed to Node.
+  const missingShell = process.platform === 'win32'
+    ? { ...options, env: { SYSTEMROOT: path.join(base, 'missing-system-root') } }
+    : { ...options, spawnImpl: (_, args, opts) => spawn(path.join(base, 'missing-shell'), args, opts) }
+  const receipt = await runManagedCommand({ command: 'echo never' }, missingShell)
   expect(receipt).toMatchObject({ status: 'spawn-failed', errorCode: 'COMMAND_SPAWN_FAILED', spawnErrorCode: 'ENOENT', exitCode: null, stdoutBytes: 0, stderrBytes: 0 })
-  const result = await managedCommandTool(missingRoot).execute({ command: 'echo never' }, { signal: new AbortController().signal })
+  const result = await managedCommandTool(missingShell).execute({ command: 'echo never' }, { signal: new AbortController().signal })
   expect(result.errorCode).toBe('COMMAND_SPAWN_FAILED')
   expect(result.outcomeUnknown).toBeUndefined()
   expect(JSON.parse(result.content).status).toBe('spawn-failed')
@@ -257,7 +277,7 @@ it('prunes only old or excess owned private run directories before starting a ne
   const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
   await utimes(stale, old, old)
   await writeFile(path.join(runs, 'not-ours.txt'), 'keep')
-  const receipt = await runManagedCommand({ command: 'Write-Output retention-check' }, { ...options, outputDir: retention })
+  const receipt = await runManagedCommand({ command: 'echo retention-check' }, { ...options, outputDir: retention })
   expect(receipt.stdout).toContain('retention-check')
   expect((await readdir(runs)).includes('00000000-0000-4000-8000-000000000001')).toBe(false)
   expect((await readdir(runs)).includes('not-ours.txt')).toBe(true)
