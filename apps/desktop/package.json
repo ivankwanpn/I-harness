@@ -33,9 +33,13 @@
     "zustand": "5.0.8"
   },
   "devDependencies": {
+    "@ih-neo/git-workspace": "workspace:*",
+    "@ih-neo/provider-config": "workspace:*",
+    "@ih-neo/workspace-tools": "workspace:*",
     "electron": "44.11.5",
     "esbuild": "0.28.2",
     "jsdom": "30.1.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
   }
 }

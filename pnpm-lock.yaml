@@ -167,9 +167,15 @@ importers:
         specifier: workspace:*
         version: link:../../packages/workspace-runtime
     devDependencies:
+      '@ih-neo/provider-config':
+        specifier: workspace:*
+        version: link:../../packages/provider-config
       '@ih-neo/session-commit-log':
         specifier: workspace:*
         version: link:../../packages/session-commit-log
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
 
   apps/desktop:
     dependencies:
@@ -252,6 +258,15 @@ importers:
         specifier: 5.0.8
         version: 5.0.8(@types/react@19.3.3)(react@19.1.1)
     devDependencies:
+      '@ih-neo/git-workspace':
+        specifier: workspace:*
+        version: link:../../packages/git-workspace
+      '@ih-neo/provider-config':
+        specifier: workspace:*
+        version: link:../../packages/provider-config
+      '@ih-neo/workspace-tools':
+        specifier: workspace:*
+        version: link:../../packages/workspace-tools
       electron:
         specifier: 44.11.5
         version: 44.11.5
@@ -264,6 +279,9 @@ importers:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
 
   packages/acp:
     devDependencies:
@@ -920,6 +938,9 @@ importers:
         specifier: 3.18.7
         version: 3.18.7
     devDependencies:
+      '@ih-neo/model-wire':
+        specifier: workspace:*
+        version: link:../model-wire
       '@types/node':
         specifier: 24.13.3
         version: 24.13.3

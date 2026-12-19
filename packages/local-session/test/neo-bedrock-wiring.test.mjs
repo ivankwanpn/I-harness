@@ -12,7 +12,7 @@ import {
   emptyRegistry,
   memoryConfigStore,
   memoryCredentials,
-} from '../../model-runtime/test/helpers.mjs'
+} from './private/wire-fixtures.mjs'
 import { openRuntime, runtimeEntries } from '../src/runtime-modules.mjs'
 import { selectModel, modelDirectory } from '../src/model.mjs'
 import { createLegacyModelClientBuilder } from '../src/legacy-model-bridge.mjs'

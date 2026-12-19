@@ -28,6 +28,8 @@
     "@ih-neo/computer-use-runtime": "workspace:*"
   },
   "devDependencies": {
-    "@ih-neo/session-commit-log": "workspace:*"
+    "@ih-neo/provider-config": "workspace:*",
+    "@ih-neo/session-commit-log": "workspace:*",
+    "vitest": "3.2.7"
   }
 }

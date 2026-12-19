@@ -10,8 +10,10 @@ import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-jo
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { createLegacyModelClientBuilder, createLegacyProtocolRegistry } from '../src/legacy-model-bridge.mjs'
-import { sse as openaiSse } from '../../model-openai-responses/test/support.mjs'
-import { sse as anthropicSse } from '../../model-anthropic/test/support.mjs'
+import {
+  openAiResponsesSse as openaiSse,
+  anthropicMessagesSse as anthropicSse,
+} from './private/wire-fixtures.mjs'
 
 const openaiModel = 'gpt-5.2'
 const anthropicModel = 'claude-sonnet-4-6'

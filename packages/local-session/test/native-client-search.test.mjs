@@ -7,7 +7,7 @@ import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-jo
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import { createOpenAIClient, OPENAI_RESPONSES_CLIENT_TOOL_SEARCH } from '@ih-neo/model-openai-responses'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
-import { sse } from '../../model-openai-responses/test/support.mjs'
+import { openAiResponsesSse as sse } from './private/wire-fixtures.mjs'
 import { sessionToolCatalog } from '../src/deferred-tools.mjs'
 
 const readTool = {

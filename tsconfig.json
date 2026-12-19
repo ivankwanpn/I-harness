@@ -11,5 +11,5 @@
     "lib": ["ES2023", "ES2024.String", "DOM"],
     "types": ["node"]
   },
-  "include": ["packages/*/src/**/*.ts"]
+  "include": ["packages/*/src/**/*.ts", "packages/local-session/test/types/**/*.mts"]
 }

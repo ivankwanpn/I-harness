@@ -10,7 +10,7 @@ import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-jo
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { createLegacyModelClientBuilder, createLegacyProtocolRegistry } from '../src/legacy-model-bridge.mjs'
-import { sse } from '../../model-anthropic/test/support.mjs'
+import { anthropicMessagesSse as sse } from './private/wire-fixtures.mjs'
 
 const modelId = 'claude-sonnet-4-6'
 const readTool = {

@@ -39,7 +39,7 @@ jobs:
         shell: pwsh
         run: |
           $env:IH_NEO_HOME = Join-Path $env:RUNNER_TEMP "ih-test-home"
-          node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/home-host.test.mjs apps/desktop/test/project-navigation.test.mjs packages/local-session/test/local-settings.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/ih-text-model/test/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
+          node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/home-host.test.mjs apps/desktop/test/project-navigation.test.mjs packages/local-session/test/local-settings.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/local-session/test/adapters/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
       - name: Assemble the portable desktop
         run: pnpm local:portable --out .tmp/desktop
       - name: Check the packaged editor against the desktop source

@@ -11,7 +11,7 @@ import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-jo
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { createLegacyModelClientBuilder, createLegacyProtocolRegistry } from '../src/legacy-model-bridge.mjs'
-import { sse } from '../../model-openai-responses/test/support.mjs'
+import { openAiResponsesSse as sse } from './private/wire-fixtures.mjs'
 
 const readTool = {
   effect: 'read', requiresLiveAdmission: false,

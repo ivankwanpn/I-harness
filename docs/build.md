@@ -41,7 +41,7 @@ The second command reads an existing session called `review`. To send requests, 
 ```powershell
 pnpm check:boundaries
 pnpm typecheck
-node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/home-host.test.mjs apps/desktop/test/project-navigation.test.mjs packages/local-session/test/local-settings.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/ih-text-model/test/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
+node scripts/test-env.mjs node node_modules/vitest/vitest.mjs run --no-cache --minWorkers=1 --maxWorkers=1 test/test-independence.test.mjs test/check-boundaries.test.mjs audit/check-prompt-shape.test.mjs apps/desktop/test/setup-language.test.mjs apps/desktop/test/home-host.test.mjs apps/desktop/test/project-navigation.test.mjs packages/local-session/test/local-settings.test.mjs apps/desktop/test/portable-runtime.test.mjs apps/desktop/test/settings-preferences-controls.test.jsx packages/ih-text-model/test/subscription-shape.test.mjs packages/local-session/test/adapters/subscription-replay.test.mjs packages/local-session/test/subscription-cold-replay.test.mjs apps/desktop/test/live-approval-policy.test.mjs
 ```
 
 這組定向測試涵蓋套件邊界、舊測試獨立性、可攜版、設定、工具參數回放和核准切換，使用自己的暫存 home 與本機測試端點，不需要舊 Gateway。完整回歸另需 [WSL2、Linux Node.js 及指定專案相依項目](project-tests.md)。獨立消費者驗收請使用 `pnpm check:packages`，若使用 `IH_NEO_TEST_ROOT`，請選擇倉庫、舊封存 fixture 和發行程式外的本機暫存目錄。
