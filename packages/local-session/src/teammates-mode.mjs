@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
-import { COMMIT_LOG_GENERATION, decodeCommit, generationPath } from '@ih-neo/session-commit-log'
+import { COMMIT_LOG_GENERATION, generationPath, scanCommitLog } from '@ih-neo/session-commit-log'
 import { featureJournal } from './feature-journal.mjs'
-import { boundFeatureJournal } from './bound-journal.mjs'
+import { boundFeatureJournal, inspectBoundHeader } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 
 export const TEAMMATES_MODE_JOURNAL_KIND = 'ih-neo/teammate-mode'
@@ -13,67 +13,52 @@ export const TEAMMATES_MODE_JOURNAL_KIND = 'ih-neo/teammate-mode'
 export function teammatesMode(storage, root, sessionId, birth, authorize, options) {
   if (!sessionId || !birth) throw new TypeError('teammatesMode requires sessionId and birth.')
   const header = { kind: TEAMMATES_MODE_JOURNAL_KIND, schema: 1, sessionId, birth }
-  const journal = options?.stateRoot
-    ? boundFeatureJournal(storage, root, birth, header, { stateRoot: options.stateRoot })
+  const stateRoot = options?.stateRoot
+  const journal = stateRoot
+    ? boundFeatureJournal(storage, root, birth, header, { stateRoot })
     : featureJournal(storage, root, birth, header)
+  const disabled = () => ({ version: 1, sessionId, birth, enabled: false })
+  const invalid = () => localFailure('TEAMMATES_MODE_INVALID', '隊友模式紀錄無效。')
   const decode = (row) => {
     if (!row || row.version !== 1 || row.sessionId !== sessionId || row.birth !== birth || typeof row.enabled !== 'boolean')
-      throw localFailure('TEAMMATES_MODE_INVALID', '隊友模式紀錄無效。')
+      throw invalid()
     return row
   }
-  const current = (rows, value) => (rows.length ? decode(value(rows.at(-1))) : { version: 1, sessionId, birth, enabled: false })
-  // Status reads are passive: never acquire a snapshot lease or create a lock
-  // directory when the mode journal is absent. Validate the same header and
-  // canonical meta rows as the journal reader.
+  const current = (rows, value) => (rows.length ? decode(value(rows.at(-1))) : disabled())
   async function read() {
-    if (options?.stateRoot) {
-      const decodeValue = (row) => {
-        try {
-          return decode(row)
-        } catch {
-          throw localFailure('TEAMMATES_MODE_INVALID', '隊友模式紀錄無效。')
-        }
-      }
-      return journal.read((rows, value) =>
-        rows.length ? decodeValue(value(rows.at(-1))) : { version: 1, sessionId, birth, enabled: false },
-      )
-    }
-    let text
+    return stateRoot ? journal.read(current) : readPassive()
+  }
+  // The board needs only inline mode metadata, never a retained snapshot or
+  // sidecars. Validate the binding and all rows from the same generation.
+  async function readPassive() {
+    let bytes
     try {
-      text = await readFile(generationPath(root, birth, COMMIT_LOG_GENERATION), 'utf8')
+      bytes = await readFile(generationPath(root, birth, COMMIT_LOG_GENERATION))
     } catch (cause) {
-      if (cause?.code === 'ENOENT') return { version: 1, sessionId, birth, enabled: false }
+      if (cause?.code === 'ENOENT') return disabled()
       throw localFailure('TEAMMATES_MODE_INVALID', '隊友模式紀錄無法讀取。')
     }
+    let scan
     try {
-      if (!text.endsWith('\n')) throw new Error('torn journal')
-      const records = text
-        .slice(0, -1)
-        .split('\n')
-        .map((line) => decodeCommit(line))
-      if (!records.length) throw new Error('empty journal')
-      let previous
-      let saved = { version: 1, sessionId, birth, enabled: false }
-      records.forEach((record, index) => {
-        if (record.seq !== index + 1 || record.prev !== (index === 0 ? '0'.repeat(64) : previous))
-          throw new Error('broken journal chain')
-        previous = record.digest
-        if (index === 0) {
-          const op = record.ops[0]
-          if (record.entries.length || record.ops.length !== 1 || op?.kind !== 'header' || op.value?.kind !== header.kind || op.value?.schema !== header.schema || op.value?.sessionId !== sessionId || op.value?.birth !== birth)
-            throw new Error('invalid header')
-        } else {
-          if (record.entries.length || record.ops.length !== 1 || record.ops[0]?.kind !== 'meta')
-            throw new Error('invalid row')
-          const patch = record.ops[0].patch
-          if (!patch || Object.keys(patch).length !== 1 || !Object.hasOwn(patch, 'value')) throw new Error('invalid patch')
-          saved = decode(patch.value)
-        }
-      })
-      return saved
+      scan = scanCommitLog(bytes)
     } catch {
-      throw localFailure('TEAMMATES_MODE_INVALID', '隊友模式紀錄無效。')
+      throw invalid()
     }
+    const [first, ...rows] = scan.records
+    if (scan.tornBytes || !first || first.entries.length || first.ops.length !== 1 || first.ops[0].kind !== 'header')
+      throw invalid()
+    const actual = first.ops[0].value
+    if (stateRoot) await inspectBoundHeader(actual, header, birth, stateRoot)
+    else if (actual.kind !== header.kind || actual.schema !== header.schema || actual.sessionId !== sessionId || actual.birth !== birth)
+      throw invalid()
+    let saved = disabled()
+    for (const row of rows) {
+      if (row.entries.length || row.ops.length !== 1 || row.ops[0].kind !== 'meta') throw invalid()
+      const { patch } = row.ops[0]
+      if (Object.keys(patch).length !== 1 || !Object.hasOwn(patch, 'value')) throw invalid()
+      saved = decode(patch.value)
+    }
+    return saved
   }
   async function set(enabled) {
     if (typeof enabled !== 'boolean') throw localFailure('TEAMMATES_MODE_INVALID', '隊友模式只能是開啟或關閉。')
@@ -89,5 +74,5 @@ export function teammatesMode(storage, root, sessionId, birth, authorize, option
     }, authorize)
     return saved
   }
-  return Object.freeze({ read, set })
+  return Object.freeze({ read, readPassive, set })
 }

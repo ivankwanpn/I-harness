@@ -26,6 +26,28 @@ async function rawHeader(root, id) {
   }
 }
 
+/** Check the header from the same generation a passive projection decoded. */
+export async function inspectBoundHeader(existing, base, id, stateRoot) {
+  const binding = existing.stateBinding
+  const rest = { ...existing }
+  delete rest.stateBinding
+  if (!isDeepStrictEqual(rest, base))
+    throw localFailure('FEATURE_JOURNAL_INVALID', '無法核對功能紀錄與原始會話。')
+  if (binding === undefined) return { kind: 'legacy', header: base }
+  if (
+    !binding ||
+    typeof binding !== 'object' ||
+    binding.kind !== STATE_ROOT_BINDING_KIND ||
+    binding.schema !== 1 ||
+    binding.journalId !== id ||
+    typeof binding.stateId !== 'string'
+  )
+    throw localFailure('FEATURE_JOURNAL_INVALID', '無法核對功能紀錄與原始會話。')
+  const manifest = await readStateRoot(stateRoot)
+  if (!manifest || manifest.stateId !== binding.stateId) throw relocation()
+  return { kind: 'bound', header: existing }
+}
+
 /**
  * Feature journal with optional state-root identity binding carried in the
  * digest-covered commit header for new writes. Legacy unbound journals remain
@@ -42,24 +64,7 @@ export function boundFeatureJournal(storage, root, id, header, options) {
   const inspect = async () => {
     const existing = await rawHeader(root, id)
     if (existing === null) return { kind: 'missing' }
-    const binding = existing.stateBinding
-    const rest = { ...existing }
-    delete rest.stateBinding
-    if (!isDeepStrictEqual(rest, base))
-      throw localFailure('FEATURE_JOURNAL_INVALID', '無法核對功能紀錄與原始會話。')
-    if (binding === undefined) return { kind: 'legacy', header: base }
-    if (
-      !binding ||
-      typeof binding !== 'object' ||
-      binding.kind !== STATE_ROOT_BINDING_KIND ||
-      binding.schema !== 1 ||
-      binding.journalId !== id ||
-      typeof binding.stateId !== 'string'
-    )
-      throw localFailure('FEATURE_JOURNAL_INVALID', '無法核對功能紀錄與原始會話。')
-    const manifest = await readStateRoot(stateRoot)
-    if (!manifest || manifest.stateId !== binding.stateId) throw relocation()
-    return { kind: 'bound', header: existing }
+    return inspectBoundHeader(existing, base, id, stateRoot)
   }
   async function read(project) {
     const state = await inspect()

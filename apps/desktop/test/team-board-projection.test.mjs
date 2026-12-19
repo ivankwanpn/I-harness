@@ -1,11 +1,68 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
+import { ensureStateRoot, localWorkspace, stateRootManifestPath, teammatesMode } from '@ih-neo/local-session'
 import { startLocalModels } from '@ih-neo/test-support'
 
 afterEach(() => vi.unstubAllEnvs())
+
+it('reads persisted Team mode without creating files, adopting legacy journals or trusting a foreign state root', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'neo-board-mode-'))
+  const workspace = path.join(root, 'workspace')
+  const home = path.join(root, 'state')
+  await mkdir(workspace)
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const host = await createDesktopHost(
+    { workspace, home, openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }) },
+    vi.fn(),
+  )
+  onTestFinished(() => host.close())
+  const ws = await localWorkspace(workspace, { home })
+  onTestFinished(() => ws.close())
+  const modeRoot = path.join(ws.root, '.teammates-mode')
+  const snapshot = async () => (await readdir(root, { recursive: true })).sort()
+  const seed = async (enabled, options) => {
+    const { sessionId } = await host.request('create', { mode: 'workspace' })
+    const { birth } = await ws.passiveSessionHeader(sessionId)
+    const mode = teammatesMode(ws.storage, modeRoot, sessionId, birth, ws.assertWorkspace, options)
+    await mode.set(enabled)
+    const file = ws.storage.generationPath(modeRoot, birth, ws.storage.COMMIT_LOG_GENERATION)
+    return { sessionId, mode, file }
+  }
+  const check = async ({ sessionId, file }, reasonCode) => {
+    const before = await snapshot()
+    const bytes = await readFile(file)
+    expect(await host.request('team-board/read', { sessionId })).toEqual({
+      supported: reasonCode !== 'mode-invalid', enabled: reasonCode === 'board-missing',
+      revision: 0, maxTasks: 256, tasks: [], reasonCode,
+    })
+    expect(await snapshot()).toEqual(before)
+    expect(await readFile(file)).toEqual(bytes)
+  }
+
+  const legacy = await seed(true)
+  await check(legacy, 'board-missing')
+  // A first set(false) persists only the header, not a mode row.
+  await check(await seed(false, { stateRoot: home }), 'team-mode-disabled')
+  const bound = await seed(true, { stateRoot: home })
+  await check(bound, 'board-missing')
+
+  const bytes = await readFile(bound.file)
+  await writeFile(bound.file, bytes.subarray(0, -1))
+  await check(bound, 'mode-invalid')
+  await writeFile(bound.file, await readFile(legacy.file))
+  await check(bound, 'mode-invalid')
+  await writeFile(bound.file, bytes)
+  await rm(stateRootManifestPath(home))
+  await check(bound, 'mode-invalid')
+  await ensureStateRoot(home)
+  await check(bound, 'mode-invalid')
+  await check(legacy, 'board-missing')
+  await legacy.mode.set(false)
+  await check(legacy, 'team-mode-disabled')
+})
 
 it('passively reads the durable board, follows real model-tool mutations and rejects corrupt/unsupported sessions safely', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-team-board-projection-'))
@@ -113,7 +170,9 @@ it('passively reads the durable board, follows real model-tool mutations and rej
   // Restart reopens the same persisted board projection.
   await host.close()
   host = await open()
+  const beforeReopened = await snapshot()
   expect(await read()).toEqual(expected)
+  expect(await snapshot()).toEqual(beforeReopened)
 
   // Corrupt journal is rejected as a safe empty projection, not thrown or partially shown.
   const pathFiles = (await readdir(root, { recursive: true })).map(String)

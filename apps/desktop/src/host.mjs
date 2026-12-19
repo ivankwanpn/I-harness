@@ -909,7 +909,9 @@ async function hostForWorkspace(
     if (!meta.birth || !goalV3Eligible(meta.header)) return boardEmpty('unsupported-session')
     let mode
     try {
-      mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()
+      mode = await teammatesMode(ws.storage, teammateModeRoot, id, meta.birth, ws.assertWorkspace, {
+        stateRoot: ws.stateRoot,
+      }).readPassive()
     } catch {
       return boardEmpty('mode-invalid')
     }
