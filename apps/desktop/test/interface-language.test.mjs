@@ -215,6 +215,43 @@ test('localizes retry and stale-request errors even when the language changes af
     .toEqual(['dismissed', 'dismissed'])
 })
 
+test('localizes both installed-list failures and distinct retries without replaying reads', async () => {
+  const tools = Promise.withResolvers()
+  const skills = Promise.withResolvers()
+  const detail = '建立會話目標 <fixture> ' + 'x'.repeat(500)
+  const request = vi.fn(async (method) => {
+    if (method === 'extensions/scripts') return { entries: [] }
+    if (method === 'extensions/list') return tools.promise
+    if (method === 'market/installed') return skills.promise
+    throw Error(method)
+  })
+  const texts = (selector) => [...document.querySelectorAll(selector)].map((node) => node.textContent)
+  await mountLocalized(ui.InstalledExtensions, { bridge: { request, onEvent: () => () => {} } })
+  await act(async () => ui.setLanguage('en'))
+  expect(texts('[role=status]')).toEqual(['Loading workspace tools…', 'Loading imported marketplace skills…'])
+  await act(async () => {
+    tools.reject(Error(detail))
+    skills.reject(null)
+  })
+  for (const [language, failures, retries, summary] of [
+    ['en', ['Couldn’t load workspace tools.', 'Couldn’t load imported marketplace skills.'],
+      ['Retry loading workspace tools', 'Retry loading marketplace skills'], 'Error details'],
+    ['zh-Hans', ['无法加载工作区工具。', '无法加载从市场导入的技能。'],
+      ['重试加载工作区工具', '重试加载市场技能'], '错误详情'],
+    ['zh-Hant', ['無法載入工作區工具。', '無法載入已匯入的市集技能。'],
+      ['重試載入工作區工具', '重試載入市集技能'], '錯誤詳情'],
+  ]) {
+    await act(async () => ui.setLanguage(language))
+    expect(texts('[role=alert] span')).toEqual(failures)
+    expect(texts('[role=alert] button')).toEqual(retries)
+    expect(texts('[role=alert] summary')).toEqual([summary])
+    const details = document.querySelector('[role=alert] details')
+    expect(details.open).toBe(false)
+    expect(details.textContent).toContain(detail)
+  }
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
 test('uses the runtime computer-use labels and descriptions, not translations of arbitrary extension text', async () => {
   const entries = [
     { ...COMPUTER_USE_EXTENSION_METADATA, enabled: true, kind: 'optional' },

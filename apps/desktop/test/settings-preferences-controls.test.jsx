@@ -93,6 +93,134 @@ function bridgeFor(handlers) {
   }
 }
 
+const installedTools = (revision, enabled) => ({
+  snapshot: { revision },
+  entries: [{ id: 'reader', label: 'Reader', kind: 'optional', enabled }],
+})
+const installedGuide = {
+  id: 'guide', skill: 'Guide', plugin: 'docs', source: 'fixture', commit: 'a'.repeat(40),
+  sha256: 'b'.repeat(64), pin: { pinSha256: 'c'.repeat(64) }, installedKey: 'key', afterRemoval: 'marker',
+}
+
+it('keeps tools usable through a slow, failed and retried skill read without reloading other lists', async () => {
+  const first = Promise.withResolvers()
+  const retry = Promise.withResolvers()
+  const skills = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise)
+  const tools = vi.fn().mockReturnValueOnce(installedTools(7, false)).mockReturnValue(installedTools(8, true))
+  const scripts = vi.fn(() => ({ revision: 0, entries: [] }))
+  const update = vi.fn()
+  const bridge = bridgeFor({
+    'extensions/scripts': scripts,
+    'extensions/list': tools,
+    'extensions/change': update,
+    'market/installed': skills,
+  })
+  await render(<InstalledExtensions bridge={bridge} />)
+  const toggle = named('Reader')
+  expect(toggle.disabled).toBe(false)
+  expect(find('[role=status]').textContent).toBe('正在載入已匯入的市集技能…')
+  await act(async () => first.reject(Error('catalog offline')))
+  expect(find('[role=alert]').textContent).toContain('無法載入已匯入的市集技能。')
+  await act(async () => toggle.click())
+  expect(update).toHaveBeenCalledWith(expect.objectContaining({ expectedRevision: 7, action: 'enable' }))
+  expect(toggle.checked).toBe(true)
+  expect(skills).toHaveBeenCalledTimes(1)
+
+  const again = button('重試載入市集技能')
+  expect(again.type).toBe('button')
+  expect(again.tabIndex).toBe(0)
+  again.focus()
+  await act(async () => again.click())
+  expect(document.activeElement).toBe(again)
+  expect(again.getAttribute('aria-disabled')).toBe('true')
+  expect(find('[role=alert]')).toBeNull()
+  expect(toggle.disabled).toBe(false)
+  await act(async () => again.click())
+  expect(skills).toHaveBeenCalledTimes(2)
+  await act(async () => retry.resolve([installedGuide]))
+  expect(document.body.textContent).toContain(installedGuide.skill)
+  expect(find('[role=status], [role=alert]')).toBeNull()
+  expect(named('Reader')).toBe(toggle)
+  expect(tools).toHaveBeenCalledTimes(2)
+  expect(scripts).toHaveBeenCalledTimes(1)
+})
+
+it('keeps skill checks and action errors independent of a failed tools list and its retry', async () => {
+  const tools = vi.fn().mockRejectedValueOnce(Error()).mockReturnValue(installedTools(4, true))
+  const skills = vi.fn(() => [installedGuide])
+  const useSkill = vi.fn()
+  const bridge = bridgeFor({
+    'extensions/scripts': () => ({ entries: [] }),
+    'extensions/list': tools,
+    'market/installed': skills,
+    'market/read-skill': () => ({ ...installedGuide, pin: { pinSha256: 'changed' } }),
+  })
+  await render(<InstalledExtensions bridge={bridge} useSkill={useSkill} />)
+  expect(find('[role=alert]').textContent).toContain('無法載入工作區工具。')
+  await click('加入輸入框')
+  expect(useSkill).not.toHaveBeenCalled()
+  expect(document.querySelectorAll('[role=alert]')).toHaveLength(2)
+  await click('重試載入工作區工具')
+  expect(named('Reader').checked).toBe(true)
+  expect(document.querySelectorAll('[role=alert]')).toHaveLength(1)
+  expect(find('[role=alert]').textContent).toBe('技能版本已變更。')
+  expect(skills).toHaveBeenCalledTimes(1)
+  expect(tools).toHaveBeenCalledTimes(2)
+})
+
+it('ignores superseded list successes and failures after extensions change during a retry', async () => {
+  const staleTools = Promise.withResolvers()
+  const staleSkills = Promise.withResolvers()
+  const bridge = bridgeFor({
+    'extensions/scripts': () => ({ entries: [] }),
+    'extensions/list': vi.fn()
+      .mockRejectedValueOnce(Error('unavailable'))
+      .mockReturnValueOnce(staleTools.promise)
+      .mockReturnValue(installedTools(5, true)),
+    'market/installed': vi.fn().mockReturnValueOnce(staleSkills.promise).mockReturnValue([installedGuide]),
+  })
+  await render(<InstalledExtensions bridge={bridge} />)
+  await click('重試載入工作區工具')
+  await bridge.emit('extensions/changed')
+  expect(named('Reader').checked).toBe(true)
+  expect(button('移除').disabled).toBe(false)
+  await act(async () => {
+    staleTools.resolve(installedTools(3, false))
+    staleSkills.reject(Error('old failure'))
+  })
+  expect(named('Reader').checked).toBe(true)
+  expect(button('移除').disabled).toBe(false)
+  expect(find('[role=status], [role=alert]')).toBeNull()
+})
+
+it('blocks stale controls during refresh and drops rows and late replies across workspace bridges', async () => {
+  const old = Promise.withResolvers()
+  const current = Promise.withResolvers()
+  const first = bridgeFor({
+    'extensions/scripts': () => ({ entries: [] }),
+    'extensions/list': vi.fn().mockReturnValueOnce(installedTools(1, true)).mockReturnValue(old.promise),
+    'market/installed': () => [installedGuide],
+  })
+  const next = bridgeFor({
+    'extensions/scripts': () => ({ entries: [] }),
+    'extensions/list': () => current.promise,
+    'market/installed': () => [],
+  })
+  await render(<InstalledExtensions bridge={first} />)
+  await first.emit('extensions/changed')
+  expect(named('Reader').disabled).toBe(true)
+  expect(button('移除').disabled).toBe(false)
+  await render(<InstalledExtensions bridge={next} />)
+  expect(named('Reader')).toBeNull()
+  expect(button('移除')).toBeUndefined()
+  await act(async () => old.resolve(installedTools(2, true)))
+  expect(named('Reader')).toBeNull()
+  expect(find('[role=status]').textContent).toBe('正在載入工作區工具…')
+  await act(async () => current.resolve(installedTools(1, false)))
+  expect(named('Reader').checked).toBe(false)
+  expect(named('Reader').disabled).toBe(false)
+})
+
 it('toggles Code Mode in workspace tools without changing required readers', async () => {
   const label = 'Code Mode · 批次讀取檔案'
   let enabled = true,

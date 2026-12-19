@@ -19,6 +19,52 @@ function extensionDescription(row) {
   return row.id === 'computer-use' || row.id === 'computer-use-control' ? ui(row.description) : row.description
 }
 
+function useInstalledList(bridge, method) {
+  const [revision, reload] = React.useReducer((n) => n + 1, 0)
+  const [result, setResult] = useState(null)
+  useEffect(() => {
+    let live = true
+    async function load() {
+      try {
+        const data = await bridge.request(method)
+        if (live) setResult({ bridge, revision, data })
+      } catch (cause) {
+        const detail = typeof cause === 'string' ? cause : cause?.message
+        if (live) setResult({ bridge, revision, failure: { detail } })
+      }
+    }
+    void load()
+    return () => {
+      live = false
+    }
+  }, [bridge, method, revision])
+  // Keep rows mounted during a refresh, but never act on an old snapshot or show another workspace's rows.
+  const current = result?.bridge === bridge ? result : null
+  return { data: current?.data, failure: current?.failure, pending: current?.revision !== revision, reload }
+}
+
+function InstalledListStatus({ source, loading, failed, retry }) {
+  const { pending, failure, reload } = source
+  if (!failure) return pending ? <p role="status">{loading}</p> : null
+  return (
+    <div role={pending ? 'status' : 'alert'}>
+      <div className="neo-pref-subhead">
+        <span>{pending ? loading : failed}</span>
+        <button type="button" aria-disabled={pending} onClick={pending ? undefined : reload}>
+          <RefreshCw size={14} />
+          {retry}
+        </button>
+      </div>
+      {!pending && failure.detail && (
+        <details>
+          <summary>錯誤詳情</summary>
+          {failure.detail}
+        </details>
+      )}
+    </div>
+  )
+}
+
 export function InstalledExtensions({ bridge, useSkill }) {
   const noteId = React.useId()
   const activeDraft = useRef(null)
@@ -28,40 +74,30 @@ export function InstalledExtensions({ bridge, useSkill }) {
       activeDraft.current = null
     }
   }, [useSkill])
-  const [catalog, set] = useState(null),
-    [skills, library] = useState([]),
-    [error, issue] = useState(null),
+  const tools = useInstalledList(bridge, 'extensions/list')
+  const market = useInstalledList(bridge, 'market/installed')
+  const { data: catalog, reload: reloadTools } = tools
+  const { data: skills, reload: reloadSkills } = market
+  const [error, issue] = useState(null),
     [busy, work] = useState(false),
-    [rev, refresh] = useState(0),
     [confirm, remove] = useState(null)
-  useEffect(() => {
-    let live = true
-    const off = bridge.onEvent((e) => {
-      if (e.type === 'extensions/changed') refresh((n) => n + 1)
-    })
-    Promise.all([bridge.request('extensions/list'), bridge.request('market/installed')]).then(
-      ([c, s]) => {
-        if (live) {
-          set(c)
-          library(s)
+  useEffect(
+    () =>
+      bridge.onEvent((e) => {
+        if (e.type === 'extensions/changed') {
+          reloadTools()
+          reloadSkills()
         }
-      },
-      (cause) => {
-        if (live) issue({ cause })
-      },
-    )
-    return () => {
-      live = false
-      off()
-    }
-  }, [bridge, rev])
-  async function run(fn, bundleId) {
+      }),
+    [bridge, reloadTools, reloadSkills],
+  )
+  async function run(source, fn, bundleId) {
     if (busy) return
     work(true)
     issue(null)
     try {
       await fn()
-      refresh((n) => n + 1)
+      source.reload()
     } catch (cause) {
       issue({ cause, bundleId })
     } finally {
@@ -72,7 +108,12 @@ export function InstalledExtensions({ bridge, useSkill }) {
     <div className="neo-feature-form neo-installed-settings">
       <ScriptGrants bridge={bridge} />
       {error && <p role="alert">{extensionFailure(error)}</p>}
-      {!catalog && !error && <p role="status">正在讀取工作區擴充…</p>}
+      <InstalledListStatus
+        source={tools}
+        loading="正在載入工作區工具…"
+        failed="無法載入工作區工具。"
+        retry="重試載入工作區工具"
+      />
       {catalog && (
         <div className="neo-pref-subhead">
           <h4>工作區工具</h4>
@@ -117,9 +158,10 @@ export function InstalledExtensions({ bridge, useSkill }) {
                 aria-describedby={noteId + '-' + r.id}
                 type="checkbox"
                 checked={r.enabled}
-                disabled={busy || r.kind !== 'optional'}
+                disabled={busy || tools.pending || r.kind !== 'optional'}
                 onChange={() =>
                   run(
+                    tools,
                     () =>
                       bridge.request('extensions/change', {
                         operationId: crypto.randomUUID(),
@@ -135,8 +177,14 @@ export function InstalledExtensions({ bridge, useSkill }) {
           ))}
         </div>
       )}
-      <p>工具變更在下次載入時生效。正在執行的工作會繼續使用原設定。</p>
-      {!!skills.length && (
+      {catalog && <p>工具變更在下次載入時生效。正在執行的工作會繼續使用原設定。</p>}
+      <InstalledListStatus
+        source={market}
+        loading="正在載入已匯入的市集技能…"
+        failed="無法載入已匯入的市集技能。"
+        retry="重試載入市集技能"
+      />
+      {!!skills?.length && (
         <>
           <h4>已匯入的市集技能</h4>
           <div className="neo-pref-card">
@@ -151,9 +199,9 @@ export function InstalledExtensions({ bridge, useSkill }) {
                 </span>
                 <div>
                   <button
-                    disabled={busy || !useSkill}
+                    disabled={busy || market.pending || !useSkill}
                     onClick={() =>
-                      run(async () => {
+                      run(market, async () => {
                         const v = await bridge.request('market/read-skill', { id: s.id })
                         if (
                           !v ||
@@ -170,10 +218,10 @@ export function InstalledExtensions({ bridge, useSkill }) {
                     加入輸入框
                   </button>
                   <button
-                    disabled={busy}
+                    disabled={busy || market.pending}
                     onClick={() =>
                       confirm === s.installedKey + s.afterRemoval
-                        ? run(() =>
+                        ? run(market, () =>
                             bridge.request('market/remove', {
                               id: s.id,
                               sha256: s.sha256,
