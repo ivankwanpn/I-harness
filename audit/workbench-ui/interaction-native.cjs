@@ -788,10 +788,25 @@ const server = http.createServer(async (req, res) => {
             15000,
             'reopen',
           )
+          // Completed activity is folded on reload. Open the public work
+          // log containing the fixture's progress summary, as a reader would.
+          await wait(() => ui(`(() => {
+            if (document.querySelector('.timeline-reasoning-trigger')) return true
+            const prompt = [...document.querySelectorAll('.timeline-user')].find(
+              (row) => row.textContent.includes('請用公開進度摘要再說明結果。'),
+            )
+            if (!prompt) return false
+            const stage = [...document.querySelectorAll('.work-stage-heading')].find(
+              (row) => prompt.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
+            )
+            if (!stage) return false
+            if (stage.getAttribute('aria-expanded') === 'false') stage.click()
+            return true
+          })()`), 12000, 'reopened work log')
           await wait(
             () => ui("!!document.querySelector('.timeline-reasoning-trigger')"),
             12000,
-            'restored reasoning',
+            'restored progress summary',
           )
           await wait(
             () =>
