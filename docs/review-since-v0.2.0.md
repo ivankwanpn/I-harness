@@ -3,8 +3,8 @@
 - 文件日期：2026-12-19（Asia/Hong_Kong）
 - Repository：**ivankwanpn/I-harness**
 - 已發佈穩定基準：GitHub Release **v0.2.0** → commit **5625241bc601572cc027c836fd1f8f6f8c173fbd**
-- 功能 HEAD：branch **feat/codex-tool-output** → **28d6eee5874e20bfb314d31dc41e0684066c1b2a**
-- 範圍：功能 HEAD **28d6eee58** 為止；本文件隨後以同一身份獨立 commit／push，不修改功能程式碼
+- 原始功能審核快照：branch **feat/codex-tool-output** → **28d6eee5874e20bfb314d31dc41e0684066c1b2a**（獨立審核讀取的是下一筆文件提交 a184d5243）
+- 獨立審核後修正：**1540924f81c91a53fd5a9d5959e1cc512eff12cf**；本文 §3–§8 保留原始快照之審核內容並更正失實處，修正及仍餘項目見 §10
 - 狀態：**feature branch 審核文件；未合併 main、未建立新穩定版、未改 published rc4／installed app。**
 
 ## 0. 給審核者的一頁摘要
@@ -122,7 +122,7 @@ a4054635c、3f2ee4c7f、8975e4a37、b66bb16db、36a519c50、80d56afcf、547d609c
 
 0df8f37cc、c0ef4752a、774eb9f19、a0fa9aacd、8fdb3b8b2、0a196d399、79fcc07c5、6f8098705、987957051、7d0c421f8。
 
-- Offline staged migration CLI **ih-neo relocate journals**：dry-run／staging／tamper checks再 explicit apply。
+- Offline staged migration CLI **ih-neo relocate journals**：直接執行 staged copy、tamper checks、durable intent、revoke-before-publish；**冇 dry-run／--apply**。只有 **journals-retain** 預設唯讀、需 --apply 才清除已核對副本。（原文誤稱 journals 先預演，已按獨立審核更正；見 §10。）
 - Allowlist 八區：state-scoped ptc-runs／goal-v3-runs／goals-v3；workspace-scoped ptc-mode／teammates-mode；逐個 teammates-events／teammates-dispatch／teammates-actor。
 - Retention 預設唯讀，--apply 才刪精確來源重複 generation；無自動排程 GC／age-size policy、無跨 apps rollback。
 - Durable intent／revoke-before-publish／leases；**不守 lease raw writer仍可 race**；舊 pre-fix dual-active 要人手處理；不是所有 journals 已遷。
@@ -170,7 +170,7 @@ fb090e011、7fde7f37a、5229741b5、da8f9b980、7fa65a8d1、3988e048f、06f536a4
 真 Max 長任務顯示「模型寫到2,328行、34 tests，但Neo冇工具跑，只能承認 runtime未驗證」。因此依 DSH policy seam、Pi簡潔child lifecycle、ZCode process-tree cleanup、**OpenCode V2保守授權方向**新增：
 
 - 新獨立 **packages/managed-command**（@ih-neo/managed-command）：manifest／public JS entry／types／README／tests齊；packed consumer可獨立用，runtime零外部依賴，contracts僅type dependency。
-- Ordinary Desktop explicit **managedCommands:true**；只實際送出且獲准寫 workspace的**人類輸入**收到；read-only、teammates、proposal、preset、無live input不繼承。
+- Ordinary Desktop explicit **managedCommands:true**；工具只對實際送出且屬 writable workspace 的輸入開啟。獨立審核確認 **Goal v3 自動續跑回合也可以收到 run_command 工具清單**（由原始 writable input 的 goalV3Ticket 延續）；佢仍不能自動執行，每次呼叫都要真人 fresh approval，等待期間由 host/core hold 機制暫停。Read-only、teammates、proposal、preset、無 live input 不繼承。原文把「誰可提出工具」講成只限人類回合，已更正；見 §10。
 - **effect:'execute'、confirmEachCall:true、requiresLiveAdmission:true**；獨立 workspaceCommandTools()，唔混入workspace writes／PTC。
 - **Full-access都唔自動放行**：host明確將run_command同cua_control排喺full-access bypass外，必經真人approvals.ask；每次／重試新token；card只有拒絕／允許一次，無記住／always。
 - Card 顯示完整原文 command、canonical workspace cwd、timeout、host-user權限警告、其他檔案／network可達、非沙盒、stdin closed、程序樹限制、只限今次。
@@ -276,3 +276,69 @@ Root最後managed command combined **26 passed**、tsc exit0、boundaries 93 pac
 Feature branch有真實、可重跑、多層次證據，保留negative／incomplete結果，亦修過多個真run找到的defect。作 **operator-supervised本機Windows x64工作台** 審核，工程上可交付審查；如要宣稱universal GA／不受信任程式碼安全執行／所有protocols完整產品化，§6仍有實作同驗證gap。
 
 本次只授權身份核查、文件、commit／push現有feature branch。**未做亦未獲本次授權**：merge main、stable version bump、新tag／GitHub release、覆寫rc4、簽章、更新installed app。
+
+
+## 10. 獨立審核回應（2026-12-19）：先修三個 High
+
+用戶提供獨立審核 review.md：審核對象 feat/codex-tool-output @ a184d5243（Linux、Node24.22.3、112 test files：1,246 pass／12 fail／2 Windows-only skip；93 package boundaries pass、tsc pass）。該報告沒有改原始碼。本輪只針對三個 High 做修正，**沒有宣稱其他 medium／平台差異／歷史全量測試已修完**。
+
+### 10.1 已修：High 1 部分 journal migration 令未選取日誌不可讀
+
+**確認**：原實作把 explicit subset 複製到 target，再把 source 整個 manifest revoke；bound reader 需要 active manifest，因此 source 的其他 owned bound journal 報 RELOCATION_REQUIRED，target 又冇該 journal；原檔仍在但普通流程不能存取。原報告 §3.8 把 relocate journals 誤稱為 dry-run 亦已在上文更正；只有 journals-repair／journals-retain 預設唯讀，relocate journals 會直接搬。
+
+**修復（1540924f8）**：
+
+- Fresh migration 先做固定深度、只覆蓋八個 allowlist production on-disk roots 的 no-follow inventory；所有 binding.stateId 等於 source stateId 的 owned bound journals 必須全部列入 explicit selection。否則在任何 lease／staging／intent／revoke 前 fail closed **STATE_MIGRATION_INCOMPLETE_COVERAGE**，列出精確 missing locators 及要加嘅 --journal 參數。
+- 持 source leases 後、寫 durable intent 前再 inventory；新出現而未選取的 owned journal 立即中止，未 revoke。
+- 舊 partial durable intent：target 仲未 active 時用既有安全 rollback 還原 source，不 resumed；target 已 active但 journal set 不完整就 **STATE_MIGRATION_PARTIAL_STATE**，保留 evidence，唔會假報 alreadyPublished。
+- 已成功 partial migrate 而 stranded 的狀態唔自動 rollback（避免雙 active）：新增 **planStateJournalRepair／applyStateJournalRepair** 及 CLI **ih-neo relocate journals-repair --source-home ... --target-home ... [--journal ...] [--apply]**。Plan 嚴格唯讀；--apply 要明確確認 token，檢查 active target／matching revoked marker／冇 pending intent，用真 production reader 驗 source bytes bound 到 target stateId，再逐個 missing journal 複製。
+- Repair 用 atomic exclusive mkdir(ownerDir)＋exclusive open generation wx（唔再 rename 覆蓋任何既有 dir）；target conflict／bytes 不同／已存在路徑一律拒絕人工處理，絕不 overwrite／merge；已完成相同 bytes 重跑 idempotent；multi-file 係 per-item，有部分成功會保留 truthful receipt，CLI 對 ok:false 現在設非零 exit code。
+- Source 全程保持 revoked，repair-forward 只令 active target 完整，不製造 dual-active。
+
+**仍有限制**：Inventory 只保證 allowlisted on-disk production roots；不能發現 low-level API 寫去任意 allowlist 外 root 的 journal。Offline assumption：native leases 只協調 source 上守 lease writer，唔凍結新 journal ID／raw writer。Repair 用 portable Node path-based check＋write，已用 realpath／dev＋ino 多次重檢但仍有祖先目錄被惡意並行替換嘅 check-to-use TOCTOU window；source leases 唔保護 target。新 repair 唔會覆蓋既有空目錄；若 crash／失敗留下自己空 owner dir，之後 plan 會列 conflict 要人工處理，其他 missing 可安全重試。未在 Linux 動態重跑；Windows real FS tests pass。
+
+**驗證**：真實 bound .ptc-mode＋goals-v3 只選 PTC → 拒 STATE_MIGRATION_INCOMPLETE_COVERAGE names goals-v3，source 檔／manifest byte-identical、target absent、冇 intent／staging／lock；補齊後兩者都可讀。舊 partial intent afterIntent／afterRevoke rollback，afterPublish refuse；repair plan 唯讀、確認、多 area、真實 readers、idempotent、conflict/tamper no-overwrite、check後空dir race conflict；spawned CLI partial failure 非零＋restore可續修。Root migration／recovery／durability／retention／lease／repair／CLI **7 files passed**（最終全套見10.4）。
+
+### 10.2 已修：High 2 測試失敗和通過時間線同樣顯示已完成
+
+**確認**：run_command receipt truthfully 回 exitCode1／0，但舊 Desktop 只對 run_local_command 解析；run_command 走 generic success check。**保留模型契約**：低階 receipt／ToolOutput 無改動，非零 exit 仍是 completed receipt，模型收到相同真 exit code；只改 Desktop 投影／呈現。
+
+**修復（1540924f8）**：
+
+- shell-result 認 managed stdoutTruncated／stderrTruncated、signal、embedded errorCode；shellFailed 將 numeric exitCode非零、failed／spawn-failed、被 signal 終止或冇有效 numeric exit code 判失敗；timeout／cancel／unknown交由 wait state。
+- Desktop view 對 run_command 自行由 stored output 推導 failed，唔改 fact.errorCode／row.output；live 同 reopen／restored 都走同一 projection，所以舊已記錄非零 receipt 都顯示正確。
+- Shell card 顯示原文 command、stdout/stderr、結束碼；collapsed summary：exit0 →「結束碼 0／已完成」綠勾；exit7 →「結束碼 7／執行失敗」warning、唔會出綠勾；被 SIGKILL 等 signal 終止 →「結束碼 未知 · SIGKILL／執行失敗」。
+- 長輸出 stdoutTruncated／stderrTruncated 在 summary 顯示節錄，Shell footer 亦標節錄；args 被截時 fallback recorded summary 並標非完整，唔洩漏片段。
+- 新真 process 測試用 managedCommandTool exit7／exit0，經 displayRecord→timelineRows→ToolActivity；亦用真 receipt signal 終止 fake spawn測 live／restored，及 4096 preview recovery。
+
+**仍有限制**：另設 ActiveTurnEvidence／history-context 的 evidence page 按 fact.errorCode 計算，模型契約不變下非零 run_command 在該獨立診斷面板仍可能列 generic completed；主 timeline、ModelPresentation failure disclosure、Shell card已修。未做最新 Windows packaged renderer 實機截圖；用真 receipt／journal projection＋JSDOM component tests。
+
+### 10.3 已修：High 3 cleanup-unconfirmed 核心暫停但桌面缺少工具詳情／恢復指引
+
+**確認**：COMMAND_CLEANUP_UNCONFIRMED＋outcomeUnknown true 已令 core hold，但 shared isUnconfirmedToolCode 未收錄，host unconfirmedTool／Desktop 恢復卡及 row unknown／notDispatched 投影缺席；COMMAND_TIMEOUT／COMMAND_CANCELLED亦只顯示 generic error。冇觀察到後續工具被誤執行。
+
+**修復（1540924f8）**：
+
+- Core shared isUnconfirmedToolCode 加入 COMMAND_CLEANUP_UNCONFIRMED，維持 core 保存結果／hold／queue 行為，模型契約不改。
+- Desktop unconfirmedTool 對 run_command 投影 bounded、control-safe 原指令（最多512字元）；新 run_command 恢復卡顯示原請求指令、tool／callId／request、原請求與結果 links、明確指引：指令可能已執行或仍有衍生物背景執行；先檢查程序／工作區檔案／已保存輸出；「我已核對，結束本回合」只結束，不會重送、不承諾殺仍在跑程序、不自動啟動 queued work。
+- view classification live／restore 同一規則：cleanup unconfirmed→結果未知／unknown hold，後續同批 sibling notDispatched；COMMAND_TIMEOUT→等待逾時；COMMAND_CANCELLED→已取消。React escape原指令；en／zh-Hans／zh-Hant catalog新增4條文案。
+- Core＋Desktop測試：unknown hold sibling not dispatched／resume rejected、真實 core tool-outcome；command projection安全長度、guidance、escape render、timeout/cancel mapping、舊工具 generic behavior保留。
+
+**仍有限制**：呢個恢復卡只處理 runtime cleanup uncertainty，不會終止可能仍在跑的後代；需要 operator 自己核對系統程序。未有 live Electron packaged E2E；由 host projection直接測試、component tests及root suite覆蓋。
+
+### 10.4 本輪實跑、未修項目與下一步
+
+**Root 最終驗證（bundled Node24.22.3）**：
+
+- Migration／recovery／durability／retention／lease／repair／CLI＋core outcome＋Desktop shell-result／managed-command-timeline／unconfirmed projection／recovery JSX／wait-state＋ui-language：**14 test files、112 tests pass**。
+- TypeScript --noEmit pass；check-boundaries **93 packages、0 violations、0 legacy debt**。
+- Independent reviewer follow-up 確認 signal、修復 no-replace、ancestor TOCTOU明示、CLI非零四點已處理；協作中四項 findings 全關閉。Reviewer 及 agents 另跑過相關 suites，root 以112 pass為準。
+- 未重跑完整 monorepo all-tests／full check:packages／真 Windows packaged CUA／真 DeepSeek API；原報告的 Linux container 12 failures 中平台／過時測試分類未在本輪全數修；QuickJS assertion observation未定位。
+
+**本次刻意未修的 other findings（medium）**：
+
+4. 狀態目錄位於工作區內（例如工作區＝使用者主目錄而 IH_NEO_HOME 預設喺~/.ih-neo）時，managed command factory 因 outputDir 必須喺工作區外而令 Desktop host open fail。應保留 private output 限制但降級為 command unavailable，仍可讀寫 opening。未修，屬下一輪 priority。
+5. 原生会话 relocation inventory 未同步 new bound goals-v3 header／state manifest；舊 goal-v3-relocation tests仍反映過時預期／真正 relocation 失敗。未修，應明示支援版本／按新 workspace identity 重建驗證，保留 legacy regression。
+6. Goal v3 auto round可提出 run_command 清單：上文§4已按事實更正；仍每次真人核准，但 waiting／resume behavior未有新 live E2E。未改為禁止自動回合提出，docs已明示「可提出」與「可執行需誰核准」分開。
+
+原報告的 12 failures 包括 Linux／Windows platform assumptions、POSIX hardlink/rename injection、舊 test fixture等；不應把它們當成今次 High 已全部修好或產品全部綠燈。建議下一步：先由 auditor重跑三 High target cases（Windows target），再處理 medium4–6，最後才考慮提升 release channel。
