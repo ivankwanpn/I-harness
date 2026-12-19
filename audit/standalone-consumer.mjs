@@ -4952,7 +4952,21 @@ switch (name) {
         return { dispatched: true }
       },
     }
-    const cua = api.createCua({ native, consent, session: scope })
+    // The standalone fake host owns the same input gate as a real host.
+    // Verify fail-closed behavior before exercising the synthetic click.
+    const unconfigured = api.createCua({ native, consent, session: scope })
+    const gated = (await unconfigured.getApp('app-demo')).getWindow('w1')
+    await gated.getScreenshot()
+    await assert.rejects(() => gated.click({ x: 100, y: 50 }), (error) => error?.code === 'INPUT_GAP_TIMEOUT')
+    assert.equal(sent.length, 0)
+    const cua = api.createCua({
+      native, consent, session: scope,
+      beforeInput: async ({ method, useSystemInput }) => {
+        assert.equal(method, 'click')
+        assert.equal(useSystemInput, false)
+        return 'proceed'
+      },
+    })
     assert.equal((await cua.getState()).browsers.length, 0)
     const app = await cua.getApp('app-demo')
     const window = app.getWindow('w1')

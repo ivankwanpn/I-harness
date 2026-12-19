@@ -158,7 +158,7 @@ export function summaryTranscriptPrompt(
  * Build the user message that carries a checkpoint into model context.
  * DSH frames the summary as established background between explicit tags.
  */
-export function compactionSummaryMessage(summary: string): Message {
+export function compactionSummaryMessage(summary: string): Extract<Message, { role: 'user' }> {
   if (typeof summary !== 'string' || !summary.trim())
     throw new TypeError('Expected a non-empty compaction summary.')
   return Object.freeze({

@@ -215,6 +215,7 @@ export async function createConfinedSnapshotCheckRuntime(options) {
     })
   }
 
+  /** @param {string} checkId @param {{signal?: AbortSignal}} [options] */
   async function run(checkId, { signal } = {}) {
     const entry = typeof checkId === 'string' ? byId.get(checkId) : undefined
     if (!entry) throw Object.assign(new Error('Unknown confined snapshot check catalog id.'), { code: 'INVALID_CONFINED_SNAPSHOT_CHECK_ARGUMENT' })
@@ -265,6 +266,7 @@ export async function createConfinedSnapshotCheckRuntime(options) {
     })
   }
 
+  /** @param {string} commandId @param {{signal?: AbortSignal}} [options] */
   async function runCommand(commandId, { signal } = {}) {
     const entry = typeof commandId === 'string' ? byCommandId.get(commandId) : undefined
     if (!entry) throw Object.assign(new Error('Unknown confined snapshot command catalog id.'), { code: 'INVALID_CONFINED_SNAPSHOT_COMMAND_ARGUMENT' })
@@ -300,7 +302,12 @@ export async function createConfinedSnapshotCheckRuntime(options) {
   })
 }
 
-/** Operator-to-host convenience: missing env config returns undefined so no tool is advertised. */
+/**
+ * Operator-to-host convenience: missing env config returns undefined so no tool is advertised.
+ * @param {{env?: NodeJS.ProcessEnv, readFile?: typeof readFileSync, workspace?: string,
+ *   runSnapshotCheck?: typeof runConfinedSnapshotCheck,
+ *   runSnapshotCommand?: typeof runConfinedSnapshotCommand}} [options]
+ */
 export async function createConfinedSnapshotCheckRuntimeFromEnv({ env = process.env, readFile = readFileSync, workspace, runSnapshotCheck, runSnapshotCommand } = {}) {
   const config = loadConfinedSnapshotCheckOperatorConfig({ env, readFile })
   if (config === undefined) return undefined

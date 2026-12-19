@@ -881,7 +881,7 @@ export const publicTypeExamples = new Map([
       reservedCompletionTokens: 16000,
     })
     const fires: boolean = api.shouldCompact(100000, budget)
-    const sample: Parameters<typeof api.estimateTokens>[0]
+    const sample: Parameters<typeof api.estimateTokens>[0] = { role: 'user', content: 'Hello' }
     const tokens: number = api.estimateTokens(sample)
     const boundaries: ReturnType<typeof api.turnBoundary>[] = turns.map((turn) => api.turnBoundary(turn))
     const selection: api.CompactionSelection | undefined = api.prepareCompaction({

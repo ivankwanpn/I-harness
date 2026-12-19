@@ -158,11 +158,13 @@ export interface ReadOnlyComputerUseRuntimeOptions {
   readonly presentApplicationAccess: PresentApplicationAccess
 }
 
+type ReadOnlyToolPackage = ComputerUseToolPackage & { readonly id: typeof COMPUTER_USE_EXTENSION_ID }
+
 export interface ReadOnlyComputerUseRuntime {
   readonly enabled: true
   readonly mode: 'read'
   /** Filtered SessionTool package: static metadata offers only cua_observe. */
-  readonly toolPackage: ComputerUseToolPackage
+  readonly toolPackage: ReadOnlyToolPackage
   /**
    * Bind the host-owned trusted image publisher used by cua_observe
    * getScreenshot. Before binding, screenshots fail closed without opening a
@@ -483,7 +485,7 @@ function readOnlyObserveMetadata(tools: readonly ComputerUseToolMetadata[]): Com
 function wrapReadOnlyToolPackage(
   innerPackage: ComputerUseToolPackage,
   screenshots: ScreenshotCapturePipeline,
-): ComputerUseToolPackage {
+): ReadOnlyToolPackage {
   const tools = Object.freeze([readOnlyObserveMetadata(innerPackage.tools)])
   return Object.freeze({
     id: 'computer-use' as const,
@@ -583,7 +585,7 @@ function wrapControlledToolPackage(
   })
 }
 
-function decorateToolPackage(packageValue: ComputerUseToolPackage, desktop: boolean): ComputerUseToolPackage {
+function decorateToolPackage(packageValue: ReadOnlyToolPackage, desktop: boolean): ReadOnlyToolPackage {
   const decorated = {
     ...packageValue,
     label: COMPUTER_USE_EXTENSION_LABEL,
@@ -593,7 +595,7 @@ function decorateToolPackage(packageValue: ComputerUseToolPackage, desktop: bool
     // package is a workspace extension, defaulting to off.
     ...(desktop ? { defaultEnabled: false } : { workspaceExtension: false }),
   }
-  return Object.freeze(decorated) as ComputerUseToolPackage
+  return Object.freeze(decorated)
 }
 
 function decorateControlledToolPackage(
@@ -616,9 +618,9 @@ function decorateControlledToolPackage(
   return Object.freeze(decorated) as ComputerUseToolPackage
 }
 
-interface RuntimeAssembly {
+interface RuntimeAssembly<T extends ComputerUseToolPackage = ComputerUseToolPackage> {
   readonly host: ComputerUseHost
-  readonly toolPackage: ComputerUseToolPackage
+  readonly toolPackage: T
   readonly sessionConversations: Set<string>
   readonly trackScope: (scope: ConsentScope) => void
 }
@@ -628,7 +630,7 @@ function assembleReadOnlyRuntime(
   presenter: ComputerUsePresenter,
   screenshots: ScreenshotCapturePipeline,
   consentStore?: ConsentStore,
-): RuntimeAssembly {
+): RuntimeAssembly<ReadOnlyToolPackage> {
   const host: ComputerUseHost = createComputerUseHost({
     native,
     presenter,
