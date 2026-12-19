@@ -6,9 +6,9 @@ import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
 import { desktopForkClient } from '../src/fork-client.mjs'
 const runtime = process.env.IH_AUDIT_GATEWAY
-it.skipIf(!runtime)(
-  'keeps a caller ticket through a lost reply and restores the unsent draft from the same independent branch',
-  async () => {
+it.skipIf(!runtime).each([true, false])(
+  'recovers an unsent draft and the directory capability from the original fork after reply loss (workspace=%s)',
+  async (workspaceEdits) => {
     const root = await mkdtemp(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'desktop-branch-')),
       workspace = path.join(root, 'repo'),
       home = path.join(root, 'state'),
@@ -16,7 +16,7 @@ it.skipIf(!runtime)(
     await mkdir(workspace)
     const config = { workspace, home, desktopHome, runtime }
     await withResource(await localWorkspace(workspace, config), async (ws) => {
-      const loc = ws.location('parent'),
+      const loc = ws.location('parent', { workspaceEdits }),
         model = {
           async generate(req, emit) {
             emit('reply ' + req.messages.at(-1).content)
@@ -89,6 +89,14 @@ it.skipIf(!runtime)(
       )
       expect(JSON.stringify(result)).not.toContain(ticket.proof)
       const opened = await host.request('open', { sessionId: target })
+      expect(Boolean(opened.workspaceEdits)).toBe(workspaceEdits)
+      expect(opened.fullAccessActive).toBe(false)
+      expect(opened.proposal).toBeNull()
+      expect(opened.fileSourceKind).toBe('workspace')
+      for (const method of ['teammates/mode/read', 'ptc/mode/read']) {
+        const status = await host.request(method, { sessionId: target })
+        expect(status).toMatchObject({ eligible: workspaceEdits, enabled: false })
+      }
       expect(opened).toMatchObject({
         pending: [],
         headRevision: 0,

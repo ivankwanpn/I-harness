@@ -84,6 +84,8 @@ await withResource(await openLocalSettings({ home }), async ({ prices }) => {
 
 ## 工作區對話
 
+對話分支會保留經核對的來源工作目錄能力。新的對話只沿用指定範圍內的歷史，原來的核准紀錄、執行中的工作和 Team 成員不會轉交。若需要獨立檔案，使用 `await ws.prepareWorktree(signal)` 預覽，由使用者確認後呼叫 `await plan.create(plan.digest, signal)`。將回傳的實體路徑及目錄身分交給普通工作區的開啟流程。這項選用操作只適用於有提交紀錄的 Git 根目錄。
+
 主機以 `ws.location(id, { workspaceEdits: true })` 將對話綁定至使用者選取的實體工作目錄。普通資料夾、Git 專案和已檢出的工作樹使用同一入口。`isWorkspaceSession(header)` 核對工作目錄能力，主機仍須在使用者發起的回合核對輸入和授權，透過 `operatorTools` 提供 `ws.workspaceChatTools()`。寫入工具依核准模式直接建立或編輯文字檔。Git 檢閱與明確指定的隔離快照均為選用操作。
 
 已完成回合的 `ws.turnChanges` 可在個別檔案標示 `restore: 'preview'` 或 `'restored'`。前者表示有足夠紀錄可嘗試核對。主機向 `ws.fileRestore.preview(sessionId, { birth, start, inputId, version, path }, signal)` 取得反向差異，只對完整且已由使用者核對的預覽呼叫 `ws.fileRestore.apply(sessionId, { ...request, digest }, signal)`。僅處理由此對話直接執行且有成功收據的檔案編輯。命令或外部編輯器的寫入不在範圍內。執行前會重新核對對話、工作目錄、歷次變更和磁碟版本。成功後另記復原收據，保留原對話與差異。若收到 `RESTORE_UNCONFIRMED`，請先檢查實際檔案。

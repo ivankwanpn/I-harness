@@ -11,6 +11,7 @@ import { promptVersion } from './prompts.mjs'
 import { mkdir } from 'node:fs/promises'
 import { captureForkHistory, readForkHistory } from './fork-history.mjs'
 import { withResource, localFailure } from './resource.mjs'
+import { isWorkspaceSession } from './workspace-access.mjs'
 
 export function workspaceForks({
   storage,
@@ -47,7 +48,7 @@ export function workspaceForks({
       const reader = await passive(id)
       return reader && withResource(reader, (r) => r.header())
     },
-    async create(id, fields) {
+    async create(id, fields, directoryEdits) {
       available()
       await assertWorkspace()
       const root = await storageRoot(id, true)
@@ -67,6 +68,7 @@ export function workspaceForks({
             workspaceLayout: 'physical-directory',
             branchTitle,
             ...fields,
+            ...(directoryEdits && { workspaceEdits: true }),
           },
         },
       )
@@ -150,16 +152,23 @@ export function workspaceForks({
   async function acquire(ticket, { recover = false, sourceProof } = {}) {
     available()
     const op = readForkOperation(ticket?.operation)
+    // Bind this one fork to the source we actually captured, not to a flag
+    // from the caller. An existing birth keeps its original capabilities.
+    // A new chat never inherits the source's grants, actors or Git proposal.
+    let directoryEdits = false
     const handle = await openFork(
-      port,
+      { ...port, create: (id, fields) => port.create(id, fields, directoryEdits) },
       op,
       ticket?.proof,
       recover
         ? undefined
         : () =>
-            source(op.sourceSessionId, sourceProof, (r) =>
-              captureForkHistory(r, op, images(op.sourceSessionId).load),
-            ),
+            source(op.sourceSessionId, sourceProof, async (r) => {
+              const history = await captureForkHistory(r, op, images(op.sourceSessionId).load)
+              directoryEdits = isWorkspaceSession(r.header()) &&
+                !(await location(op.sourceSessionId).priorReadOnly(r).restricted())
+              return history
+            }),
     )
     let released = false
     const lease = {
