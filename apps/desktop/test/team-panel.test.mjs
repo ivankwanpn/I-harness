@@ -98,7 +98,7 @@ beforeEach(() => {
       }
       if (kind === 'team/list') return statuses.runs ?? []
       if (kind === 'job')
-        return { result: { text: '**Search** passed. ![remote](https://example.invalid/logo)' } }
+        return { result: { text: statuses.result ?? '**Search** passed. ![remote](https://example.invalid/logo)' } }
       if (kind === 'teammates/quarantine/read') return { agents: statuses.agents ?? [] }
       if (kind === 'team-board/read') return structuredClone(statuses.board)
       throw new Error('Unexpected RPC ' + kind)
@@ -165,7 +165,7 @@ test('no conversation means no mode request or mutation', async () => {
 })
 
 const close = vi.fn()
-function Panel({ value = view, job }) {
+function Panel({ value = view, job, choices }) {
   const data = ui.useTeamActivity(bridge, value, true)
   return React.createElement(ui.TeamPanel, {
     key: value.birth,
@@ -173,6 +173,7 @@ function Panel({ value = view, job }) {
     data,
     view: value,
     focusJob: job,
+    choices,
     close,
   })
 }
@@ -212,6 +213,32 @@ test('the separate team overlay follows assigned work and never exposes manual d
       .dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
   )
   expect(close).toHaveBeenCalledWith(true)
+})
+
+test('expands a verified review into its provider, inputs and summary without exposing internal IDs', async () => {
+  const choices = ['north', 'south'].map((profile) => ({
+    profile, model: 'Astra', providerLabel: 'Company', protocol: 'openai-responses',
+  }))
+  statuses.result = JSON.stringify({ verdict: 'approve', summary: 'Both checks passed.', evidence: ['hidden-id'] })
+  statuses.runs = [{
+    birth, id: 't1', fromChat: true, phase: 'completed', running: false,
+    roles: { architect: {}, reviewer: {} },
+    tasks: [
+      { id: 'a', role: 'architect', operationId: 'op1', status: 'completed', brief: 'Look up the source' },
+      {
+        role: 'reviewer', permission: 'review', operationId: 'op2', jobId: 'j', status: 'completed',
+        selection: { profile: 'south', model: 'Astra', reasoningEffort: 'max' },
+        protocol: 'openai-responses', receipt: { approved: true }, files: ['src/price.ts'], dependsOn: ['a'],
+      },
+    ],
+  }]
+  await mount(Panel, { job: 'j', choices })
+  expect(main.querySelector('.neo-member-route').textContent).toBe('Company (south) · Astra · Max')
+  expect(main.textContent).toContain('src/price.ts')
+  expect(main.textContent).toContain('依賴：架構分析')
+  expect(main.textContent).toContain('複核通過')
+  expect(main.textContent).toContain('Both checks passed.')
+  expect(main.textContent).not.toContain('hidden-id')
 })
 
 test('members without shared tasks are visible and switching sessions drops old activity', async () => {

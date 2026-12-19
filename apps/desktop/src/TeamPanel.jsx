@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import { teammateReport } from './team-results.mjs'
+import messageMarkdown from './message-markdown.mjs'
+import { adoptionText, teammateReport } from './team-results.mjs'
 import { ChevronRight, Users, X } from 'lucide-react'
 import { AgentLine, taskState } from './AgentLine.jsx'
 import { roleName, roles } from './team-labels.mjs'
-import { effortText } from './model-choice.mjs'
+import { effortText, providerText, sameProtocolModel } from './model-choice.mjs'
 import { uiText, useLanguage } from './ui-language.mjs'
 import { TeamBoardControl } from './TeamBoardControl.jsx'
 import './team.css'
@@ -72,7 +72,7 @@ function Report({ text }) {
   return (
     <div className="neo-member-result">
       <Markdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[messageMarkdown]}
         skipHtml
         disallowedElements={['img', 'a', 'input']}
         unwrapDisallowed
@@ -80,6 +80,47 @@ function Report({ text }) {
         {text}
       </Markdown>
     </div>
+  )
+}
+
+function RouteDetails({ selection, protocol, choices = [], role }) {
+  const route = selection && choices.find((item) =>
+    sameProtocolModel({ ...selection, protocol: protocol ?? selection.protocol }, item),
+  )
+  const provider = providerText(route, choices) || selection?.profile
+  return (
+    <small className="neo-member-route">
+      {[role, provider, selection?.model, selection && effortText(selection.reasoningEffort)].filter(Boolean).join(' · ')}
+    </small>
+  )
+}
+
+// Only a validated host receipt establishes a verdict. Never treat arbitrary
+// assistant JSON as an approval, even if it has the same field names.
+function memberText(task, text) {
+  if (task.permission !== 'review' || typeof text !== 'string') return text
+  const expected = task.receipt?.approved === true ? 'approve' : task.status === 'rejected' ? 'reject' : null
+  if (!expected) return text
+  try {
+    const reply = JSON.parse(text)
+    if (reply?.verdict === expected && typeof reply.summary === 'string' && reply.summary.trim())
+      return reply.summary
+  } catch {}
+  return text
+}
+
+function ProposalStatus({ bridge, sessionId, jobId }) {
+  const [preview, setPreview] = useState()
+  useEffect(() => {
+    let active = true
+    bridge.request('coding/preview', { sessionId, id: jobId }).then(
+      (reply) => { if (active) setPreview(reply) },
+      () => { if (active) setPreview(null) },
+    )
+    return () => { active = false }
+  }, [bridge, sessionId, jobId])
+  return preview === undefined ? null : (
+    <small className="neo-team-adoption" role="status">{adoptionText(preview)}</small>
   )
 }
 
@@ -105,7 +146,7 @@ function MemberResult({ bridge, sessionId, task }) {
   if (receipt.error) return <p role="alert">無法讀取工作收據。</p>
   return (
     <>
-      {receipt.text && <Report text={receipt.text} />}
+      {receipt.text && <Report text={memberText(task, receipt.text)} />}
       {receipt.code && receipt.code !== task.code && <code>{receipt.code}</code>}
     </>
   )
@@ -141,7 +182,7 @@ function Member({ label, model, status, description, children, initial = false }
   )
 }
 
-function TeamRun({ bridge, view, team, focusJob }) {
+function TeamRun({ bridge, view, team, focusJob, choices }) {
   const completed = team.tasks.filter((task) => task.status === 'completed').length
   const held = view.heldReports?.includes(team.id)
   const delivered = view.records?.some(
@@ -160,6 +201,7 @@ function TeamRun({ bridge, view, team, focusJob }) {
       </div>
       {team.tasks.map((task) => {
         const route = task.selection ?? team.roles[task.role]?.selection
+        const change = team.changes?.find((item) => item.operationId === task.operationId)
         return (
           <Member
             key={task.operationId}
@@ -169,14 +211,29 @@ function TeamRun({ bridge, view, team, focusJob }) {
             model={route?.model}
             description={task.brief}
           >
-            {route && (
-              <small>
-                {route.model} · {effortText(route.reasoningEffort)}
-              </small>
+            {route && <RouteDetails selection={route} protocol={task.protocol} choices={choices} />}
+            {task.files?.length > 0 && <small>{task.files.join(' · ')}</small>}
+            {task.dependsOn?.length > 0 && (
+              <small>{uiText('依賴：{deps}', {
+                deps: task.dependsOn.map((id) => {
+                  const prior = team.tasks.find((item) => item.id === id)
+                  return prior ? roleName(team, prior.role) : id
+                }).join(', '),
+              })}</small>
             )}
+            {change && <small role="status">{change.decided ? '等待原工作停止' : '主代理評估中 · 原工作繼續執行'}</small>}
             {task.code && <code>{task.code}</code>}
             {task.receipt?.approved && <small>複核通過</small>}
-            <MemberResult key={task.jobId} bridge={bridge} sessionId={view.sessionId} task={task} />
+            {task.permission === 'propose' && task.status === 'completed' && task.jobId ? (
+              <ProposalStatus
+                key={[task.jobId, team.revision, view.completedCount, view.writable].join(':')}
+                bridge={bridge}
+                sessionId={view.sessionId}
+                jobId={task.jobId}
+              />
+            ) : (
+              <MemberResult key={task.jobId} bridge={bridge} sessionId={view.sessionId} task={task} />
+            )}
           </Member>
         )
       })}
@@ -193,7 +250,7 @@ function TeamRun({ bridge, view, team, focusJob }) {
 
 // The panel is a view of the lead's work, never a second dispatch surface.
 // A child may exist without a board entry and a board task without a child.
-export function TeamPanel({ bridge, view, close, trigger, data, focusJob }) {
+export function TeamPanel({ bridge, view, close, trigger, data, focusJob, choices }) {
   useLanguage()
   const panel = useRef(null)
   const { sessionId } = view
@@ -248,10 +305,11 @@ export function TeamPanel({ bridge, view, close, trigger, data, focusJob }) {
               status={member.status === 'idle' ? (member.lastReceipt?.status ?? 'idle') : member.status}
               description={member.description}
             >
-              <small>
-                {Object.hasOwn(roles, member.role) ? roles[member.role] : member.role}
-                {member.selection && ' · ' + effortText(member.selection.reasoningEffort)}
-              </small>
+              <RouteDetails
+                role={Object.hasOwn(roles, member.role) ? roles[member.role] : member.role}
+                selection={member.selection}
+                choices={choices}
+              />
               {member.failureCode && <code>{member.failureCode}</code>}
               {member.lastReceipt?.summary && (
                 <>
@@ -264,7 +322,7 @@ export function TeamPanel({ bridge, view, close, trigger, data, focusJob }) {
         </section>
       )}
       {data?.teams.map((team) => (
-        <TeamRun key={team.id} bridge={bridge} view={view} team={team} focusJob={focusJob} />
+        <TeamRun key={team.id} bridge={bridge} view={view} team={team} focusJob={focusJob} choices={choices} />
       ))}
       <TeamBoardControl showInactive bridge={bridge} sessionId={sessionId} view={view} />
       {data && !data.error && !data.members.length && !data.teams.length && (

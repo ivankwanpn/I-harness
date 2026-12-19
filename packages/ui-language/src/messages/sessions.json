@@ -1,4 +1,5 @@
 {
+  "等待原工作停止": ["等待原工作停止","Waiting for the previous job to stop"],
   "合併衝突": ["合并冲突","Merge conflicts"],
   "未追蹤": ["未跟踪","Untracked"],
   "已忽略": ["已忽略","Ignored"],

@@ -1878,6 +1878,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     bridge={bridge}
                     view={view}
                     data={teamData}
+                    choices={models?.choices}
                     focusJob={teamFor.job}
                     close={closeTeam}
                     trigger={teamTrigger}

@@ -78,6 +78,12 @@ export async function buildDesktop() {
       {
         name: 'neo-recorded-activity',
         setup(builder) {
+          // Use the same parser for retained timeline replies and Team
+          // reports. The adapter's own remark-gfm import must stay external.
+          builder.onResolve({ filter: /^remark-gfm$/ }, (args) => {
+            if (path.relative(path.join(retained, 'session', 'Timeline.tsx'), args.importer) !== '') return
+            return { path: path.join(app, 'src', 'message-markdown.mjs') }
+          })
           builder.onResolve({ filter: /\/i18n(?:\.ts)?$/ }, (args) => {
             if (
               path.relative(
@@ -122,6 +128,7 @@ export async function buildDesktop() {
     '@tanstack/react-virtual',
     'lucide-react',
     'react-markdown',
+    'remark-cjk-friendly/parseOnly',
     'remark-gfm',
     'zustand',
   ])
