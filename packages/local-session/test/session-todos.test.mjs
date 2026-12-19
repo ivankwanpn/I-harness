@@ -3,6 +3,7 @@ import { mkdir, mkdtempDisposable, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
+import { toolContextJournalHeader } from '@ih-neo/commit-log-journal'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { sessionToolCatalog } from '../src/deferred-tools.mjs'
 import { foregroundPrompt, promptVersion } from '../src/prompts.mjs'
@@ -145,7 +146,9 @@ it('keeps the legacy deferred pair for old prompt versions and restricted select
     })
     expect(legacy.map((tool) => tool.definition.name)).toEqual(['read_todos', 'update_todos'])
     expect(legacy.every((tool) => tool.deferred === true)).toBe(true)
-    expect(legacy[1].sessionLocalWrite).not.toBe(true)
+    expect(legacy[1]).toMatchObject({
+      requiresLiveAdmission: true, effect: 'write', sessionLocalWrite: true,
+    })
   }
   const restricted = sessionTodoTools({
     promptVersion: 3,
@@ -158,6 +161,8 @@ it('keeps the legacy deferred pair for old prompt versions and restricted select
     todoTools(undefined, 'session', undefined).map((tool) => tool.definition),
   )
   expect(restricted.every((tool) => tool.deferred === true)).toBe(true)
+  expect(restricted[1].sessionLocalWrite).not.toBe(true)
+  expect(todoTools(undefined, 'session', undefined)[1].sessionLocalWrite).not.toBe(true)
 })
 
 it('keeps the version-2 foreground prompt body identical and puts todo guidance only in the tool description', () => {
@@ -412,31 +417,70 @@ const todoCall = (id, status) => ({
   argumentsJson: JSON.stringify({ todos: [{ content: 'Inspect', status }] }),
 })
 
-async function runDenyingApprovals(ws, approval, calls) {
+async function runDenyingApprovals(ws, approval, calls, { legacyTodos = false } = {}) {
   const loc = ws.location('approvals')
-  const model = {
-    binding,
-    generate: vi.fn().mockResolvedValueOnce({ type: 'tools', calls }).mockResolvedValue({ type: 'end' }),
-  }
+  const generate = vi.fn()
+  if (legacyTodos) generate.mockResolvedValueOnce({ type: 'tools', calls: [
+    { id: 'discover', name: 'tool_search', argumentsJson: '{"names":["update_todos"]}' },
+  ] })
+  const model = { binding, generate: generate.mockResolvedValueOnce({ type: 'tools', calls }).mockResolvedValue({ type: 'end' }) }
   const asked = []
   const options = {
     operatorTools: () => [...ws.workspaceChatTools(), ...ws.workspaceCommandTools()],
     async requestApproval(call, _ctx, effect) {
+      if (legacyTodos && call.id === 'discover' && effect === 'read') return 'allow'
       asked.push([call.id, effect])
       return 'deny'
     },
   }
-  return withResource(await loc.writer(false), async (writer) =>
+  return withResource(await loc.writer(legacyTodos), async (writer) =>
     withResource(await loc.execute(writer, model, options), async (run) => {
       await run.submit('turn', 'Inspect.', model, true, undefined, undefined, approval)
       expect((await run.session.settled('turn')).status).toBe('completed')
       const facts = run.session.eventsAfter(0).map(({ fact }) => fact)
       const approvals = facts.filter((f) => f.type === 'tool/approval')
-      expect(approvals.map((f) => [f.callId, f.decision])).toEqual(asked.map(([id]) => [id, 'deny']))
-      return { asked, results: facts.filter((f) => f.type === 'tool/result') }
+      expect(approvals.map((f) => [f.callId, f.decision])).toEqual([
+        ...(legacyTodos && approval === 'ask-all' ? [['discover', 'allow']] : []),
+        ...asked.map(([id]) => [id, 'deny']),
+      ])
+      return { asked, results: facts.filter((f) => f.type === 'tool/result' && f.callId !== 'discover') }
     }),
   )
 }
+
+it.each(['ask-changes', 'ask-all'])('applies %s to legacy update_todos in a reopened foreground journal', async (policy) => {
+  const { ws } = await openWorkspace()
+  const sessionId = 'approvals'
+  await withResource(await ws.storage.createCommitLog(
+    { root: ws.root, sessionId },
+    { header: {
+      ...toolContextJournalHeader(sessionId),
+      workspace: process.platform === 'win32' ? ws.workspace.toLowerCase() : ws.workspace,
+      directoryId: ws.directoryId,
+      promptVersion: 2,
+    } },
+  ), () => {})
+  const update = (revision, change) => ({
+    id: 'todo-' + revision,
+    name: 'update_todos',
+    argumentsJson: JSON.stringify({ revision, changes: [change] }),
+  })
+  const { asked, results } = await runDenyingApprovals(ws, policy, [
+    update(0, { type: 'add', id: 'check', content: 'Review' }),
+    update(1, { type: 'edit', id: 'check', status: 'completed' }),
+    { id: 'edit', name: 'edit_workspace_file', argumentsJson: '{}' },
+  ], { legacyTodos: true })
+  if (policy === 'ask-changes') {
+    expect(asked).toEqual([['edit', 'write']])
+    expect(JSON.parse(results[1].content)).toMatchObject({
+      status: 'applied', snapshot: { revision: 2, items: [{ id: 'check', status: 'completed' }] },
+    })
+  } else {
+    expect(asked).toEqual([['todo-0', 'write'], ['todo-1', 'write'], ['edit', 'write']])
+    expect(results[0].errorCode).toBe('TOOL_APPROVAL_DENIED')
+  }
+  expect(results[2].errorCode).toBe('TOOL_APPROVAL_DENIED')
+})
 
 it('asks only for commands and workspace edits in a mixed ask-changes batch', async () => {
   const { ws } = await openWorkspace({ managedCommands: true, maxParallelToolCalls: 2 })

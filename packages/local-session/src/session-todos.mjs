@@ -170,10 +170,10 @@ export function todoWriteTool(serviceFor, sessionId, onChange) {
 export function sessionTodoTools({ promptVersion, writable, serviceFor, sessionId, onChange }) {
   return promptVersion !== undefined && promptVersion >= 3 && writable
     ? [todoWriteTool(serviceFor, sessionId, onChange)]
-    : todoTools(serviceFor, sessionId, onChange)
+    : todoTools(serviceFor, sessionId, onChange, writable === true)
 }
 
-export function todoTools(serviceFor, sessionId, onChange) {
+export function todoTools(serviceFor, sessionId, onChange, writable = false) {
   const read = {
     deferred: true,
     definition: {
@@ -224,6 +224,9 @@ export function todoTools(serviceFor, sessionId, onChange) {
     },
     requiresLiveAdmission: true,
     effect: 'write',
+    // An older foreground session edits the very same local todo journal.
+    // Do not extend this to restricted actors, proposals or replacement packages.
+    ...(writable && { sessionLocalWrite: true }),
     async execute(args, ctx) {
       ctx.signal.throwIfAborted()
       if (Object.keys(args).some((k) => k !== 'changes' && k !== 'revision'))
