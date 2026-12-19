@@ -1,5 +1,7 @@
 # Neo 主動工作流 GA sign-off（scoped, Windows x64）
 
+> 這份簽核只適用於下列版本與指定流程。後來的桌面版曾在系統代理環境遇到打包問題。後續修正與尚未驗證的發版情境見[桌面驗收紀錄](desktop-acceptance-2026-12-19.md)。
+
 日期：2026-12-18。Branch `feat/codex-tool-output`，GA code baseline `7fa65a8d1`（audit example/docs after `06f536a49`；最新 docs commit 随后）。**未合併 main、未 publish／tag／upload／改 release／更新 installed app。**
 
 ## 判定

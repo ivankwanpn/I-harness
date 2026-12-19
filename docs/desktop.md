@@ -1,5 +1,7 @@
 # Neo Desktop 工作台
 
+[2026-12-19 桌面驗收紀錄](desktop-acceptance-2026-12-19.md)涵蓋 Team 與待辦的核準行為、真實訂閱、系統代理及免安裝版驗證。
+
 > 本頁適用於 [2026 年 12 月 15 日更新的 v0.2.0](releases/v0.2.0.md#專案與對話)。舊版建立的唯讀與提案會話保留原本的操作範圍。
 
 [網頁搜尋、讀取網址和 Code Mode 的設定與使用](goal-web-and-tool-settings.md)

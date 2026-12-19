@@ -1,5 +1,7 @@
 # Neo 主動工作流 production-readiness 報告
 
+> 本文保留 2026-12-18 的測試結果與當時入口。後續介面和一般工作區核準行為已變更。請以[桌面驗收紀錄](desktop-acceptance-2026-12-19.md)和[工作台使用說明](desktop.md)為準。
+
 日期：2026-12-18（Asia/Hong_Kong）
 
 分支：`feat/codex-tool-output`
@@ -8,7 +10,7 @@
 
 > **最新判定（後續 GA round）：見 [scoped GA sign-off](ga-signoff-neo-active-workflows.md)。** Windows x64 operator-supervised delivered workflows 已簽核 scoped GA，附 explicit preview/risk-gate exclusions 同 full CUA audit environment exception。以下原始 preview 判定保留作修復前基線；仍未發布／改 release。 本報告不改版本、不建立 tag／release、不合併 `main`。既有 `v0.2.1-neo-rc.3` 安裝及 release 保持原狀。
 
-> **目前 UI 位置更正（後續）：** renderer 的 Tools 選單只啟動工作；Team 控制（`TeamModeControl`）、PTC 人類 opt-in（`PtcModeControl`）與 compact 唯讀 `TeamBoardControl` 位於右側欄切換按鈕旁的工具列切換所開的既有 Neo 浮動「模型工作能力」面板，沒有新增側欄分頁／頁面／套件按鈕。PTC 預設仍唯讀；只有 operator 啟動環境 `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` 明選受控寫入工具時，host status 的 `readOnly:false, guardedWriteTools:true` 才會令控制項顯示受控寫入措辭；每個巢狀寫入呼叫仍逐次使用既有 normal approval card。Recovery 目前仍沒有 renderer GUI，屬 operator host API/diagnostics。以下 packaged GUI 與 GA4 的舊 Tools-menu 位置／UI 點擊記錄保留作歷史證據，不代表最新 UI；host RPC 授權／gates／journals 不變。
+> **當時的介面配置**　 renderer 的 Tools 選單只啟動工作；Team 控制（`TeamModeControl`）、PTC 人類 opt-in（`PtcModeControl`）與 compact 唯讀 `TeamBoardControl` 位於右側欄切換按鈕旁的工具列切換所開的既有 Neo 浮動「模型工作能力」面板，沒有新增側欄分頁／頁面／套件按鈕。PTC 預設仍唯讀；只有 operator 啟動環境 `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` 明選受控寫入工具時，host status 的 `readOnly:false, guardedWriteTools:true` 才會令控制項顯示受控寫入措辭；每個巢狀寫入呼叫仍逐次使用既有 normal approval card。Recovery 目前仍沒有 renderer GUI，屬 operator host API/diagnostics。以下 packaged GUI 與 GA4 的舊 Tools-menu 位置／UI 點擊記錄保留作歷史證據，不代表最新 UI；host RPC 授權／gates／journals 不變。
 
 > **Post-rc4 DSH-gap follow-up：** published rc4 notes 保留歷史；branch 其後加入 migration／retention native kernel writer lease coordination，及 Desktop F2 guarded PTC nested writes operator opt-in `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`（預設 read-only；normal per-call approval card；nested approvals non-repeatable/no grants/deadlock fixed）。未重新發佈／覆寫 rc4。
 
