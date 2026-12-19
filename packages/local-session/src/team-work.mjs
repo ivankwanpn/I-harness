@@ -346,7 +346,7 @@ export function teamWork({
     return show(id, row)
   }
   return {
-    models: { read: roleModels.read, save: roleModels.save },
+    models: { read: roleModels.read, save: roleModels.save, openMember: roleModels.openMember },
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

@@ -3,6 +3,7 @@ import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { deriveCapabilities } from '@ih-neo/teammates'
+import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import {
   WORKSPACE_CHECK_TOOL_NAME,
   WORKSPACE_CHECK_UNCONFINED_WARNING,
@@ -680,7 +681,11 @@ export function createTeammateActorHost(options) {
     let run
     let queueController
     try {
+      // Never redirect an existing teammate's history to a subsequently
+      // selected role default. Reopen only its previously admitted model.
+      const prior = !freshBinding && openTextEventHistory(log).inputs.at(-1)
       const rawModel = await modelFactory({
+        ...(prior && { previousBinding: prior.binding ?? null }),
         memberId: effect.memberId,
         name: effect.name,
         role: effect.role,

@@ -1,4 +1,5 @@
 {
+  "無法核對隊友先前使用的模型。": ["无法核对队友先前使用的模型。","Couldn’t verify the model this teammate used previously."],
   "這個會話已有正在維護的目標。": ["此会话已在跟踪一个目标。", "This session is already tracking a goal."],
   "請重新讀取並啟用目標。": ["请重新加载并启用目标。", "Reload and enable the goal."],
   "這條模型路由無法核對；未啟動持續工作。": ["无法验证此模型路由，因此未启动持续工作。", "The model route couldn’t be verified, so continuous work didn’t start."],

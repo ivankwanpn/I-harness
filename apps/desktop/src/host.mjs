@@ -31,7 +31,7 @@ import { sourceLink, sourceRevision, listRecordedSources, openRecordedSource } f
 import { choiceOf, sameSelection } from './model-choice.mjs'
 import { manualTerminals } from './manual-terminals.mjs'
 import { verifyFork, readForkOperation } from '@ih-neo/session-fork'
-import { readForkHistory } from '@ih-neo/local-session'
+import { readForkHistory, restoreInputModel } from '@ih-neo/local-session'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 import { deliveryReview } from './delivery-review.mjs'
 import { projectNavigation, projectCatalog, conversationSources } from './project-navigation.mjs'
@@ -1156,7 +1156,15 @@ async function hostForWorkspace(
       config: teammateConfig(id),
       ledgerRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'ledger'),
       actorRoot: path.join(teammateServiceRoot, birth.slice(0, 16), 'actors'),
-      modelFactory: async () => selectedClient(selection, false),
+      modelFactory: async ({ role, previousBinding }) => {
+        if (previousBinding !== undefined) {
+          if (!previousBinding) throw localFailure('MODEL_BINDING_UNVERIFIABLE', '無法核對隊友先前使用的模型。')
+          return restoreInputModel(ws.load, previousBinding, ws.load.signal)
+        }
+        const active = actors.get(id)?.session.snapshot().inputs.findLast((input) => input.status === 'started')
+        const parent = choiceOf(active?.binding) ?? selection
+        return ws.teams.models.openMember(role, parent, (choice) => selectedClient(choice, false))
+      },
       maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
       ...(config.maxOutputTokens !== undefined ? { maxOutputTokens: config.maxOutputTokens } : {}),
       rootSink,

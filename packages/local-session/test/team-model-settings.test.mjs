@@ -105,6 +105,27 @@ async function fixture() {
   return { open, expectIdle, configureSouth, north, south, packets }
 }
 
+it('pins live teammates to their role or shared route, refuses drift and keeps the lead independent', async () => {
+  const f = await fixture()
+  await f.open(async (ws) => {
+    const open = (role) => ws.teams.models.openMember(role, leader, (selection) => selectModel(ws.load, selection))
+    const bound = async (role) => {
+      const client = await open(role)
+      try { return client.binding }
+      finally { await client.dispose?.() }
+    }
+    expect(await bound('reviewer')).toMatchObject(leader)
+    await save(ws, 0, null, shared)
+    await save(ws, 1, 'reviewer', reviewer)
+    expect(await bound('reviewer')).toMatchObject(reviewer)
+    expect(await bound('architect')).toMatchObject(shared)
+    await f.configureSouth({ baseURL: f.north.baseUrl })
+    await expect(open('architect')).rejects.toMatchObject({ code: 'ROLE_ROUTE_CHANGED' })
+    expect(await bound('reviewer')).toMatchObject(reviewer)
+    expect(f.packets).toEqual([])
+  })
+}, 20000)
+
 it('uses override, role, shared and leader in order without changing foreground or review authority', async () => {
   const f = await fixture()
   const input = { ...plan, overrides: { counter: southBirch } }

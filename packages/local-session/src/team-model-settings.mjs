@@ -85,6 +85,19 @@ export function teamModelSettings({ storage, root, scope, authorize, teamChoices
   return {
     pins: read,
     read: settings,
+    // A live child has no operator-authored batch definition. Resolve the
+    // operator's current role pin, or inherit the lead when neither is set.
+    // Compare the actual client, not a separate preflight that could go stale.
+    async openMember(role, inherit, open) {
+      if (!role || !validKey(role)) throw invalid()
+      const { pins } = await read()
+      const pin = pins.get(role) ?? pins.get(null)
+      if (!pin) return open(inherit)
+      const client = await open(pin.selection)
+      if (sameRoute(routeProof(client), pin.route)) return client
+      await client.dispose?.()
+      throw unverified()
+    },
     async save(revision, { role, selection, effortOnly = false }, signal = new AbortController().signal) {
       if (
         !Number.isSafeInteger(revision) ||

@@ -47,6 +47,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
         result,
         user,
         model: body?.model,
+        effort: body?.reasoning_effort ?? body?.reasoning?.effort,
         maxOutputTokens: body?.max_tokens ?? body?.max_completion_tokens ?? null,
       })
       const isRoot = names.has('subagent') || names.has('get_goal')
@@ -201,6 +202,16 @@ async function fixture(scenario = 'full', hostConfig = {}) {
   vi.stubEnv('IH_NEO_MODEL', 'fixture')
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
   vi.stubEnv('IH_NEO_API_KEY', 'test-only')
+  const config = path.join(root, 'config')
+  await mkdir(config)
+  vi.stubEnv('IH_CONFIG_DIR', config)
+  vi.stubEnv('NEO_TEAM_MODE_TEST', 'synthetic')
+  await writeFile(path.join(config, 'settings.json'), JSON.stringify({
+    llm: { providers: { local: {
+      protocol: 'openai-completions', apiKeyEnv: 'NEO_TEAM_MODE_TEST', baseURL: peer.baseUrl,
+      models: ['shared', 'review'].map((id) => ({ id, name: id })),
+    } } },
+  }))
   const notices = []
   const open = () =>
     createDesktopHost(
@@ -281,6 +292,9 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
   const { sessionId } = await f.host.request('create', { mode: 'workspace' })
   const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
   const opened = await rpc('open')
+  const select = (model, reasoningEffort) => ({ profile: 'local', model, reasoningEffort })
+  await f.host.request('settings/save-role-model', { role: null, revision: 0, selection: select('shared', 'high') })
+  await f.host.request('settings/save-role-model', { role: 'reviewer', revision: 1, selection: select('review', 'low') })
   const full = await rpc('approval/native-full', {
     birth: opened.birth,
     selectionVersion: opened.selectionVersion,
@@ -364,6 +378,9 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
       !packet.offered.includes('subagent'),
   )
   expect(reviewerPackets.length).toBeGreaterThanOrEqual(2)
+  expect(implementerPackets.every((p) => p.model === 'shared' && p.effort === 'high')).toBe(true)
+  expect(reviewerPackets.every((p) => p.model === 'review' && p.effort === 'low')).toBe(true)
+  expect(f.packets.filter((p) => p.offered.includes('subagent')).every((p) => p.model === 'fixture')).toBe(true)
 
   const snapshot = await rootSession(f, sessionId)
   const teammateInputs = snapshot.inputs.filter((input) => input.origin?.kind === 'host' && input.origin.purpose === 'teammate')
@@ -567,6 +584,8 @@ it('defaults Team mode off, mounts the five tools only while human-enabled, and 
   await vi.waitFor(async () => {
     const snapshot = await rootSession(f, sessionId)
     expect(snapshot.inputs.find((input) => input.inputId === 'human-off-1')?.status).toBe('completed')
+    // A durable terminal frame can land just before the actor publishes idle.
+    expect((await rpc('teammates/mode/read')).busy).toBe(false)
   }, { timeout: 10000 })
 
   expect(await rpc('teammates/mode', { enabled: true })).toEqual({ enabled: true, birth: opened.birth })
@@ -583,6 +602,7 @@ it('defaults Team mode off, mounts the five tools only while human-enabled, and 
   await vi.waitFor(async () => {
     const snapshot = await rootSession(f, sessionId)
     expect(snapshot.inputs.find((input) => input.inputId === 'human-on-1')?.status).toBe('completed')
+    expect((await rpc('teammates/mode/read')).busy).toBe(false)
   }, { timeout: 10000 })
   // Lazy service creation after the earlier off-mode turn must not fabricate a
   // receipt for that completed historical input; only the actual enabled root
