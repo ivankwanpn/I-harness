@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -56,7 +57,10 @@ it('shows the exact raw command, working directory, default timeout, honest warn
   expect(text).toContain('允許執行這條指令嗎？')
   expect(text).toContain('系統 shell')
   expect(text).toContain('C:\\work\\project')
-  expect(text).toContain('120000')
+  expect(card().querySelector('.neo-command-time').textContent).toBe('逾時：2 分鐘')
+  expect(card().querySelector('.neo-permission-detail').textContent).toContain('120000')
+  expect(card().querySelector('.neo-command-impact').textContent).toContain('工作區外')
+  expect(card().querySelector('footer').textContent).toContain('每次都會詢問')
   expect(text).toContain('Windows/POSIX')
   expect(text).toContain('使用者帳戶')
   expect(text).toContain('其他可存取的檔案')
@@ -77,6 +81,64 @@ it('shows the exact raw command, working directory, default timeout, honest warn
   expect(decide.mock.calls).toEqual([['command-token', 'allow', 'once']])
 })
 
+// jsdom parses CSS but doesn't evaluate viewport queries or measure pixels.
+// Activate the applicable height rules and verify which panes own scrolling.
+it.each([[660, 470], [660, 540], [1280, 900]])('reserves command and decision rows at %i×%i', async (width, height) => {
+  window.innerWidth = width
+  window.innerHeight = height
+  const style = document.createElement('style')
+  style.textContent = readFileSync(new URL('../src/interaction-surfaces.css', import.meta.url), 'utf8')
+  document.head.append(style)
+  for (const rule of [...style.sheet.cssRules]) {
+    const max = rule.media?.mediaText.match(/max-height:\s*(\d+)px/)
+    if (max && height <= Number(max[1])) {
+      const active = document.createElement('style')
+      active.textContent = [...rule.cssRules].map((child) => child.cssText).join('\n')
+      document.head.append(active)
+    }
+  }
+  await render(<ApprovalRequest item={commandItem({ command: 'echo example\n'.repeat(300) })} />)
+  card().querySelector('details').open = true
+  const css = (selector) => window.getComputedStyle(selector ? card().querySelector(selector) : card())
+  expect(css().display).toBe('flex')
+  expect(css().flexDirection).toBe('column')
+  expect(css().overflow).toBe('clip')
+  expect(css('footer').flexShrink).toBe('0')
+  expect(css('.neo-command-approval').flexShrink).toBe('0')
+  expect(css('.neo-permission-body').overflow).toBe('auto')
+  expect(css('.neo-permission-body').minHeight).toBe('0px')
+  expect(css('.neo-permission-command').overflow).toBe('auto')
+  if (height <= 540) {
+    const cardLimit = parseFloat(css().maxHeight)
+    const commandLimit = parseFloat(css('.neo-permission-command').maxHeight)
+    expect(cardLimit).toBeLessThan(height / 2)
+    expect(commandLimit).toBeGreaterThan(50)
+    expect(cardLimit - commandLimit).toBeGreaterThan(130)
+  }
+})
+
+it('keeps the exact command and decisions outside the keyboard-scrollable details pane', async () => {
+  const command = 'node --version\n'.repeat(90) + 'echo end'
+  const decide = vi.fn()
+  await render(<ApprovalRequest item={commandItem({ command, timeoutMs: 1250 })} decide={decide} />)
+  const pane = card().querySelector('.neo-permission-body')
+  const code = card().querySelector('.neo-permission-command')
+  const raw = pane.querySelector('.neo-permission-detail')
+  expect(code.textContent).toBe(command)
+  expect(card().querySelector('.neo-command-time').textContent).toBe('逾時：1.25 秒')
+  expect(pane.contains(code)).toBe(false)
+  expect(raw.open).toBe(false)
+  await act(async () => raw.querySelector('summary').click())
+  expect(raw.open).toBe(true)
+  for (const target of [code, pane, raw.querySelector('pre'), ...buttons()]) {
+    expect(target.tabIndex).toBe(0)
+    target.focus()
+    expect(document.activeElement).toBe(target)
+  }
+  for (const action of buttons()) expect(pane.contains(action)).toBe(false)
+  expect(decide).not.toHaveBeenCalled()
+})
+
 it('shows an explicit numeric timeout and never renders an always option on deny', async () => {
   const decide = vi.fn()
   await render(
@@ -86,6 +148,7 @@ it('shows an explicit numeric timeout and never renders an always option on deny
     />,
   )
   const text = card().textContent
+  expect(card().querySelector('.neo-command-time').textContent).toBe('逾時：45 秒')
   expect(text).toContain('45000')
   expect(text).not.toContain('120000')
   expect(card().querySelector('.neo-permission-command').textContent).toBe('node --version')

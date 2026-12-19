@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { activeApprovalPolicy, useApprovalPolicy } from '../src/ToolApproval.jsx'
+import { activeApprovalPolicy, ApprovalSelect, useApprovalPolicy } from '../src/ToolApproval.jsx'
 import { preferenceKey, savedApproval } from '../src/workspace-preferences.mjs'
 
 vi.mock('../build/retained.mjs', () => ({ listenForegroundEscape: () => () => {} }))
@@ -63,6 +63,24 @@ afterEach(async () => {
 })
 
 const render = (element) => act(async () => root.render(element))
+it('explains the built-in session exception and per-call controls in the actual policy menu', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+  window.HTMLElement.prototype.scrollIntoView = vi.fn()
+  const choose = vi.fn()
+  await render(<ApprovalSelect value="ask-changes" fullAccess choose={choose} />)
+  const trigger = document.querySelector('.composer-approval-trigger')
+  trigger.getBoundingClientRect = () => ({ width: 150, height: 30, left: 20, top: 40, bottom: 70 })
+  await act(async () => trigger.click())
+  const description = (name) => {
+    const option = document.querySelector(`[role="menuitemradio"][aria-label="${name}"]`)
+    return document.getElementById(option.getAttribute('aria-describedby')).textContent
+  }
+  expect(description('寫入或執行前詢問')).toMatch(/內建會話待辦.*todo_write.*免問/)
+  expect(description('完整存取權')).toMatch(/run_command.*cua_control.*逐次詢問/)
+  expect(description('要求核准')).toContain('每次工具操作')
+  expect(choose).not.toHaveBeenCalled()
+})
+
 const currentPolicy = () => document.querySelector('[data-testid="policy"]').textContent
 async function click(mode) {
   const button = Array.from(document.querySelectorAll('button')).find(

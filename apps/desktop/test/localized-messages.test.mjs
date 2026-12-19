@@ -250,6 +250,33 @@ test.each([
   },
 )
 
+test.each([
+  ['edit_workspace_file', { path: '設定.js', version: 'x', oldText: '設定 > 500', newText: '設定 >= 500' },
+    '.neo-change-preview', 'File version', '文件版本', '設定 >= 500'],
+  ['apply_patch', { input: '*** Begin Patch\n*** Delete File: 設定.js\n*** End Patch' },
+    '.neo-change-preview', 'One decision covers changes to 1 file.', '一次批准全部 1 个文件', '設定.js'],
+  ['todo_write', { todos: [{ content: '設定', status: 'in_progress' }] },
+    '.neo-preview-todos', 'In progress', '进行中', '設定'],
+  ['run_command', { command: 'echo 設定', timeoutMs: 2500 },
+    '.neo-approval-request', 'Timeout: 2.5 s', '超时：2.5 秒', 'echo 設定'],
+])('localizes pending %s without translating the proposed content or deciding', async (tool, args, selector, en, hans, literal) => {
+  const decide = vi.fn()
+  const item = { tool, argumentsJson: JSON.stringify(args), source: { workspace: '/fixture' }, token: 'pending' }
+  const main = await mount(ui.ApprovalRequest, { item, decide })
+  for (const [lang, expected] of [['en', en], ['zh-Hans', hans]]) {
+    await act(async () => ui.setLanguage(lang))
+    expect(main.querySelector(selector).textContent).toContain(expected)
+    expect(main.querySelector(selector).textContent).toContain(literal)
+    expect(main.querySelector('.neo-permission-detail pre').textContent).toBe(item.argumentsJson)
+    if (lang === 'en' && tool === 'run_command') {
+      expect(main.querySelector('h3').textContent).toBe('Run this command?')
+      expect(main.querySelector('.neo-command-impact').textContent).toContain('Not sandboxed.')
+      expect(main.querySelector('footer').textContent).toContain('Approval required every time.')
+    }
+  }
+  expect(decide).not.toHaveBeenCalled()
+})
+
 test('projects localized approval origins without exposing grant or reviewer metadata', () => {
   const history = approvalHistory()
   const turn = { inputId: 'a', start: 2 }

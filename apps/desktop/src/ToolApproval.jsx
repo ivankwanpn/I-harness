@@ -1,6 +1,7 @@
 import { uiText } from './ui-language.mjs'
 import { roles } from './team-labels.mjs'
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChangePreview, fileAction, TodoPreview, UnavailablePreview } from './ApprovalPreview.jsx'
 import { RenameWarnings } from './RenameWarnings.jsx'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, FileText, Shield, ShieldAlert, ShieldCheck, MessagesSquare } from 'lucide-react'
@@ -11,7 +12,7 @@ import { preferenceKey, savedApproval, loggedApproval, rememberedPolicy } from '
 const choices = {
   'ask-changes': {
     label: '寫入或執行前詢問',
-    description: '可直接讀取，寫入或執行工具前會先詢問你。',
+    description: '讀取操作、內建會話待辦更新（todo_write）可免問。其他寫入或執行前會先詢問。',
     Icon: ShieldAlert,
   },
   'ask-all': { label: '要求核准', description: '每次工具操作都先請你核准。', Icon: Shield },
@@ -22,7 +23,7 @@ const choices = {
   },
   'full-access': {
     label: '完整存取權',
-    description: '以目前使用者身分執行本機指令，可直接改動檔案、使用網路，無須逐次確認。',
+    description: '可用你的帳戶權限直接改檔、連網。執行指令（run_command）和控制電腦（cua_control）仍會逐次詢問。',
     Icon: ShieldAlert,
   },
   scoped: {
@@ -462,6 +463,13 @@ function controlKeys(args) {
   if (!chord && !modifiers.length) return undefined
   return [...modifiers, ...(chord ? [chord] : [])].join(' + ')
 }
+function commandDeadline(ms) {
+  if (!Number.isSafeInteger(ms) || ms < 100 || ms > 600000) return '逾時設定無效'
+  return ms % 60000 === 0
+    ? uiText('逾時：{count} 分鐘', { count: ms / 60000 })
+    : uiText('逾時：{count} 秒', { count: ms / 1000 })
+}
+
 export function ApprovalRequest({ item, project, decide, openPreview }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
@@ -479,24 +487,22 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
       setBusy(false)
     }
   }
-  let args = {}
-  try {
-    args = JSON.parse(item.argumentsJson)
-  } catch {}
+  const args = useMemo(() => {
+    try {
+      const value = JSON.parse(item.argumentsJson)
+      if (value && typeof value === 'object' && !Array.isArray(value)) return value
+    } catch {
+      // Keep the original request and both decisions available even without a preview.
+    }
+    return {}
+  }, [item.argumentsJson])
   const work = item.source.modelWork,
     service = item.source.service,
     files = work?.files?.map((f) => f.path) ?? []
-  const changed =
-    typeof args.input === 'string'
-      ? [...args.input.matchAll(/^\*\*\* (?:Add|Update|Delete|Move to) File: (.+)$/gm)].map((m) => m[1])
-      : []
-  const targets = files.length
-    ? files
-    : changed.length
-      ? changed
-      : typeof args.path === 'string'
-        ? [args.path]
-        : []
+  const action = fileAction(item.tool)
+  const todo = item.tool === 'todo_write'
+  const command = item.tool === 'run_command'
+  const targets = files.length ? files : !action && !todo && typeof args.path === 'string' ? [args.path] : []
   const known = {
     web_search: '允許搜尋網頁嗎？',
     web_fetch: '允許讀取這個網址嗎？',
@@ -506,6 +512,12 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
     edit_source_workspace_file: '允許直接修改工作區檔案嗎？',
     decide_role_model:
       args.decision === 'keep' ? '允許主代理保留目前工作嗎？' : '允許主代理在確認停止後改派這項工作嗎？',
+    todo_write: '允許更新此會話的待辦清單嗎？',
+    create_file: '允許在 Git 提案中建立檔案嗎？',
+    create_source_file: '允許在 Git 提案中建立檔案嗎？',
+    edit_file: '允許修改這份 Git 提案嗎？',
+    edit_source_file: '允許修改這份 Git 提案嗎？',
+    apply_source_patch: '允許修改這份 Git 提案嗎？',
     apply_patch: '允許修改這份 Git 提案嗎？',
     apply_symbol_rename: '允許套用這份符號重新命名預覽嗎？',
     start_tests: '允許執行提案的測試嗎？',
@@ -520,10 +532,9 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
     cua_control: '允許模型控制這台電腦嗎？',
     run_command: '允許執行這條指令嗎？',
   }
-  const onceOnly = item.tool === 'cua_control' || item.tool === 'run_command'
+  const onceOnly = command || item.tool === 'cua_control' || item.source.confirmEachCall || item.source.reevaluated
   const repeatable = Boolean(item.repeatable) && !onceOnly
-  const commandTimeoutMs =
-    typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) ? args.timeoutMs : 120000
+  const commandTimeoutMs = args.timeoutMs ?? 120000
   const controlAction =
     typeof args.action === 'string'
       ? args.action
@@ -554,15 +565,29 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
     <section className="neo-approval-request" aria-label="待核準操作" aria-describedby={title}>
       <header className="neo-permission-heading">
         <span className="neo-permission-icon">
-          <ShieldAlert size={18} aria-hidden="true" />
+          <ShieldAlert size={16} aria-hidden="true" />
         </span>
-        <div>
-          <small>需要你的核准{project ? ' · ' + project : ''}</small>
-          <h3 id={title}>{heading}</h3>
-        </div>
+        <h3 id={title}>{heading}</h3>
+        {action === 'patch' && <small><code>{item.tool}</code></small>}
+        {project && <small className="neo-approval-project" title={project}>{project}</small>}
+        {command && <small className="neo-command-time">{commandDeadline(commandTimeoutMs)}</small>}
       </header>
-      <div className="neo-permission-body">
+      {command && (
+        <div className="neo-command-approval">
+          {typeof args.command === 'string' && args.command.trim() ? (
+            <pre className="neo-permission-command" dir="ltr" tabIndex={0} aria-label="系統 shell 指令">
+              {args.command}
+            </pre>
+          ) : <UnavailablePreview />}
+        </div>
+      )}
+      <div className="neo-permission-body" role="group" aria-labelledby={title} tabIndex={0}>
         {item.source.reevaluated && <p role="status">核准模式已變更，請重新核對這筆操作。</p>}
+        {!todo && item.source.projectSource?.id && (
+          <p className="neo-permission-brief">
+            來源資料夾 · <bdi>{item.source.workspace}</bdi>
+          </p>
+        )}
         {work?.kind === 'team' ? (
           <div className="neo-team-approval">
             <p>各角色只會收到指定的任務、檔案及相依結果。每次模型請求可能計費。</p>
@@ -611,29 +636,15 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
               <>，將收到審閱說明{files.length ? '及以下 ' + files.length + ' 個檔案' : '，未附上檔案'}。</>
             )}
           </p>
-        ) : item.tool === 'run_command' ? (
-          <div className="neo-command-approval">
-            <p>將使用<strong>系統 shell</strong>執行以下指令：</p>
-            <pre className="neo-permission-command">{typeof args.command === 'string' ? args.command : ''}</pre>
-            <dl className="neo-approval-source">
-              <dt>工作目錄</dt>
-              <dd>
-                <code>{item.source.workspace}</code>
-              </dd>
-              <dt>逾時</dt>
-              <dd>
-                <code>{String(commandTimeoutMs)}</code> 毫秒
-              </dd>
-            </dl>
-            <p>
-              這條指令會以你目前的 Windows/POSIX
-              使用者帳戶執行，可以讀寫其他可存取的檔案並使用網路。<strong>工作區只是起始目錄，不是沙箱。</strong>
-              標準輸入已關閉；逾時或停止時會嘗試終止整個程序樹，但不保證能終止惡意逃脫的子程序。
-            </p>
-            <p>
-              這次核准只適用於這一次呼叫，指令不會被記住，也不能設定為永遠允許；即使使用完整存取權也仍會逐次詢問。
-            </p>
+        ) : command ? (
+          <div className="neo-command-impact">
+            <p><strong>不是沙箱。</strong>指令可用你的權限讀寫工作區外的檔案、使用網路。</p>
+            <p>系統 shell · 工作目錄 <code dir="ltr">{item.source.workspace}</code></p>
           </div>
+        ) : action ? (
+          <ChangePreview action={action} args={args} />
+        ) : todo ? (
+          <TodoPreview todos={args.todos} />
         ) : item.tool === 'cua_control' ? (
           <div className="neo-control-approval">
             <p>
@@ -868,14 +879,11 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
             </p>
           )
         )}
-        {item.source.projectSource?.id && (
+        {!todo && item.source.workspaceEdits && (
           <p className="neo-permission-brief">
-            來源資料夾 · <bdi>{item.source.workspace}</bdi>
-          </p>
-        )}
-        {item.source.workspaceEdits && (
-          <p className="neo-permission-brief">
-            這次操作會直接寫入工作區。既有檔案的內容如有變動，修改將會停止。
+            {action === 'create'
+              ? '直接在工作區建立檔案，不會覆寫既有檔案。'
+              : '這次操作會直接寫入工作區。既有檔案的內容如有變動，修改將會停止。'}
           </p>
         )}
         {brief && <p className="neo-permission-brief">{brief}</p>}
@@ -895,7 +903,14 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
           </p>
         )}
         <details className="neo-permission-detail">
-          <summary>查看完整請求</summary>
+          <summary>{command ? '執行細節與完整請求' : '查看完整請求'}</summary>
+          {command && (
+            <>
+              <p>這條指令會以你目前的 Windows/POSIX 使用者帳戶執行，可以讀寫其他可存取的檔案並使用網路。工作區只是起始目錄，不是沙箱。</p>
+              <p>標準輸入已關閉；逾時或停止時會嘗試終止整個程序樹，但不保證能終止惡意逃脫的子程序。</p>
+              <p>核准只適用於這一次呼叫，授權不會被記住，也不能設定為永遠允許；即使使用完整存取權也仍會逐次詢問。</p>
+            </>
+          )}
           <dl className="neo-approval-source">
             <dt>工具</dt>
             <dd>{item.tool}</dd>
@@ -905,8 +920,30 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
                 <dd>{project}</dd>
               </>
             )}
-            <dt>工作區</dt>
-            <dd>{item.source.workspace}</dd>
+            {!todo && (
+              <>
+                <dt>{command ? '工作目錄' : '工作區'}</dt>
+                <dd>{item.source.workspace}</dd>
+              </>
+            )}
+            {command && typeof commandTimeoutMs === 'number' && (
+              <>
+                <dt>逾時</dt>
+                <dd>{commandTimeoutMs} 毫秒</dd>
+              </>
+            )}
+            {action && typeof args.revision === 'string' && (
+              <>
+                <dt>提案版本</dt>
+                <dd>{args.revision}</dd>
+              </>
+            )}
+            {action && typeof args.version === 'string' && (
+              <>
+                <dt>檔案版本</dt>
+                <dd>{args.version}</dd>
+              </>
+            )}
             {work && (
               <>
                 <dt>模型路由</dt>
@@ -947,14 +984,14 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
                 <dd>{service.endpoint ?? service.executable}</dd>
               </>
             )}
-            {item.source.proposalRef && (
+            {!todo && item.source.proposalRef && (
               <>
                 <dt>會話提案</dt>
                 <dd>{item.source.proposalRef}</dd>
               </>
             )}
           </dl>
-          <pre aria-label="完整工具參數">
+          <pre aria-label="完整工具參數" tabIndex={0} dir="ltr">
             {item.tool === 'cua_control' ? truncateControlValue(boundedControlTree(args), 800) : item.argumentsJson}
           </pre>
         </details>
@@ -963,6 +1000,8 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
         <small>
           {work
             ? '每次請求都可能產生模型費用。'
+            : command
+              ? '只限本次，每次都會詢問。'
               : repeatable
                 ? '展開可允許此會話持續使用相同操作。'
                 : '只限本次操作。'}

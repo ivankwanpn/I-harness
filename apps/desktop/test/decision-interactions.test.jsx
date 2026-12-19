@@ -63,6 +63,135 @@ const approval = {
   source: { workspace: 'fixture' },
   repeatable: true,
 }
+async function preview(tool, args, source = {}) {
+  const decide = vi.fn()
+  const item = {
+    ...approval,
+    tool,
+    effect: 'write',
+    argumentsJson: typeof args === 'string' ? args : JSON.stringify(args),
+    source: { ...approval.source, ...source },
+    repeatable: false,
+  }
+  await render(<ApprovalRequest item={item} decide={decide} />)
+  const raw = document.querySelector('.neo-permission-detail')
+  expect(raw.open).toBe(false)
+  expect(raw.querySelector('pre').textContent).toBe(item.argumentsJson)
+  expect(decide).not.toHaveBeenCalled()
+  return { decide, raw, body: document.querySelector('.neo-permission-body') }
+}
+const diffRows = () => all('.neo-preview-lines [data-kind]').map((row) => [row.dataset.kind, row.textContent])
+const version = '1234567890abcdef'.repeat(4)
+const edit = { path: 'shipping.mjs', version, oldText: 'total > 500', newText: 'total >= 500' }
+
+it.each(['edit_workspace_file', 'edit_source_workspace_file', 'edit_file', 'edit_source_file'])(
+  'shows the proposed operator, path and exact version before deciding %s',
+  async (tool) => {
+    const workspaceEdits = tool.includes('workspace')
+    const { raw, body, decide } = await preview(tool, { ...edit, ...(!workspaceEdits && { revision: 'r1' }) }, {
+      workspaceEdits,
+      ...(tool.includes('source') && { projectSource: { id: 'mounted' }, workspace: 'other-folder' }),
+    })
+    expect(diffRows()).toEqual([['delete', '-total > 500'], ['add', '+total >= 500']])
+    expect(body.querySelector('mark').textContent).toBe('=')
+    expect(body.querySelector('.neo-preview-path bdi').textContent).toBe(edit.path)
+    expect(body.querySelector('.neo-preview-path [title]').title).toBe(version)
+    expect(raw.querySelector('dl').textContent).toContain(version)
+    if (workspaceEdits) expect(body.querySelector('.neo-permission-brief:last-of-type').textContent).toContain('修改將會停止')
+    else expect(body.querySelector('.neo-preview-version').textContent).toContain('r1')
+    if (tool.includes('source')) expect(body.querySelector('.neo-permission-brief').textContent).toContain('other-folder')
+    await click(button('允許一次'))
+    expect(decide.mock.calls).toEqual([[approval.token, 'allow', 'once']])
+  },
+)
+
+it('focuses a small edit inside long unchanged context and distinguishes line endings and Unicode', async () => {
+  const prefix = 'unchanged\n'.repeat(5000)
+  await preview('edit_workspace_file', {
+    ...edit, oldText: prefix + '🐈\r\nrest', newText: prefix + '🐕\nrest',
+  })
+  expect(diffRows()).toEqual([['delete', '-🐈␍␊'], ['add', '+🐕␊']])
+  expect(all('mark').map((el) => el.textContent)).toEqual(['🐈', '🐕'])
+  await preview('edit_workspace_file', { ...edit, newText: '' })
+  expect(diffRows()).toEqual([['delete', '-total > 500']])
+  expect(document.querySelector('.neo-preview-file').textContent).toContain('保留檔案')
+})
+
+it.each(['create_file', 'create_source_file', 'create_workspace_file', 'create_source_workspace_file'])(
+  'distinguishes an empty file from missing content and bounds the visible %s preview', async (tool) => {
+    const path = 'docs/example.md'
+    await preview(tool, { path, content: '' })
+    expect(document.querySelector('.neo-preview-file').textContent).toContain('建立空白檔案')
+    const content = '<img src=x>\n' + 'x'.repeat(30000) + '\nline\n'.repeat(3000) + 'last row'
+    const { body, raw } = await preview(tool, { path, content })
+    expect(body.querySelector('img')).toBeNull()
+    expect(diffRows()[0]).toEqual(['add', '+<img src=x>'])
+    expect(diffRows().length).toBeLessThan(200)
+    expect(body.querySelector('.neo-preview-lines').textContent.length).toBeLessThan(3000)
+    expect(body.querySelector('.neo-preview-notice').textContent).toContain('僅顯示部分')
+    const full = body.querySelector('.neo-preview-full')
+    expect(full.querySelector('pre')).toBeNull()
+    await act(async () => {
+      full.querySelector('summary').click()
+      await new Promise((resolve) => full.addEventListener('toggle', resolve, { once: true }))
+    })
+    expect(full.querySelector('pre').textContent).toBe(content)
+    await act(async () => raw.querySelector('summary').click())
+    expect(raw.open).toBe(true)
+    expect(JSON.parse(raw.querySelector('pre').textContent).content).toBe(content)
+  },
+)
+
+it.each(['apply_patch', 'apply_source_patch'])('groups %s moves, creates and deletes under one decision', async (tool) => {
+  const input = [
+    '*** Begin Patch', '*** Update File: a.js', '*** Move to: b.js', '@@', ' context', '-a', '+b',
+    '*** Add File: c.js', '+<script>literal</script>', '*** Delete File: old.txt', '*** End Patch',
+  ].join('\r\n')
+  const { body, decide } = await preview(tool, { input, versions: { 'a.js': version }, revision: 'rev-2' })
+  const files = all('details.neo-preview-file')
+  expect(body.querySelector('.neo-change-preview').textContent).toContain('一次核准全部 3 個檔案')
+  expect(files.map((f) => f.querySelector('bdi').textContent)).toEqual(['a.js → b.js', 'c.js', 'old.txt'])
+  expect(files[0].open).toBe(true)
+  expect(files[0].querySelector('[title]').title).toBe(version)
+  expect(files[2].textContent).toContain('刪除整個檔案')
+  expect(body.querySelector('script')).toBeNull()
+  await act(async () => files[1].querySelector('summary').click())
+  expect(files[1].open).toBe(true)
+  expect(diffRows().slice(-3)).toEqual([['delete', '-a'], ['add', '+b'], ['add', '+<script>literal</script>']])
+  expect(decide).not.toHaveBeenCalled()
+  await click(button('拒絕'))
+  expect(decide.mock.calls).toEqual([[approval.token, 'deny', 'once']])
+})
+
+it.each([
+  ['create_workspace_file', { path: 'missing.txt' }],
+  ['edit_workspace_file', { ...edit, newText: null }],
+  ['edit_workspace_file', 'null'],
+  ['apply_patch', { input: 'not a patch\n+line' }],
+  ['apply_patch', '{broken'],
+  ['todo_write', { todos: [{ status: '__proto__', content: 'unsafe' }] }],
+])('keeps %s reviewable and deniable without a preview', async (tool, args) => {
+  const { body, decide } = await preview(tool, args)
+  expect(body.querySelector('.neo-preview-notice').textContent).toContain('無法產生預覽')
+  if (args.input) expect(body.querySelector('.neo-permission-command').textContent).toBe(args.input)
+  expect(all('button').map(label)).toEqual(['拒絕', '允許一次'])
+  await click(button('拒絕'))
+  expect(decide.mock.calls).toEqual([[approval.token, 'deny', 'once']])
+})
+
+it('shows the proposed whole session list and distinguishes clearing it from a workspace write', async () => {
+  const todos = ['completed', 'in_progress', 'pending'].map((status, i) => ({ content: `task <${i}>`, status }))
+  const source = { policy: 'ask-all', workspaceEdits: true }
+  const { body } = await preview('todo_write', { todos }, source)
+  expect(body.textContent).toContain('取代此會話的全部待辦')
+  expect(body.textContent).not.toContain('直接寫入工作區')
+  expect(all('.neo-preview-todos li').map((el) => el.textContent)).toEqual([
+    '已完成task <0>', '進行中task <1>', '待處理task <2>',
+  ])
+  await preview('todo_write', { todos: [] }, source)
+  expect(body.textContent).toContain('會清空此會話的待辦清單')
+})
+
 const more = '更多允許選項'
 const session = '此會話持續允許相同操作'
 
