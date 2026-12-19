@@ -2,6 +2,7 @@ import React, { useId, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Users, X } from 'lucide-react'
 import { uiText, useLanguage } from './ui-language.mjs'
+import { PtcModeControl } from './PtcModeControl.jsx'
 import { TeamModeControl } from './TeamModeControl.jsx'
 import { TeamBoardControl } from './TeamBoardControl.jsx'
 
@@ -93,6 +94,7 @@ export function ModelWorkPanel({ open, onOpenChange, bridge, sessionId, view, di
             </header>
             <div className="neo-model-work-panel-body">
               <TeamModeControl bridge={bridge} sessionId={sessionId} view={view} />
+              <PtcModeControl bridge={bridge} sessionId={sessionId} view={view} />
               <TeamBoardControl compact bridge={bridge} sessionId={sessionId} view={view} />
             </div>
           </div>,

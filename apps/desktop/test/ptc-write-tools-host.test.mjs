@@ -299,6 +299,13 @@ it('desktop default/no env: real RPC PTC run cannot see or call write tools and 
     'return { surface, createType: typeof tools.create_workspace_file, editType: typeof tools.edit_workspace_file, createError, editError }',
   ].join('\n')
   await f.request('ptc/mode', { enabled: true })
+  expect(await f.request('ptc/mode/read')).toEqual({
+    enabled: true,
+    eligible: true,
+    busy: false,
+    readOnly: true,
+    guardedWriteTools: false,
+  })
   await f.submit('readonly-input', 'Probe the default read-only guest.')
   const first = await f.next('model')
   expect(first.result).toBeUndefined()
@@ -346,9 +353,22 @@ it('desktop explicit env: human enable + normal ask-changes cards guard every ne
   expect(plain.offered).not.toContain('run_code')
   plain.reply({ text: 'PTC is still off.' })
   await f.next('turn/end')
-  expect(await f.request('ptc/mode/read')).toEqual({ enabled: false, eligible: true, busy: false })
+  expect(await f.request('ptc/mode/read')).toEqual({
+    enabled: false,
+    eligible: true,
+    busy: false,
+    readOnly: false,
+    guardedWriteTools: true,
+  })
 
   await f.request('ptc/mode', { enabled: true })
+  expect(await f.request('ptc/mode/read')).toEqual({
+    enabled: true,
+    eligible: true,
+    busy: false,
+    readOnly: false,
+    guardedWriteTools: true,
+  })
   const code = [
     'const surface = Object.keys(tools).sort()',
     'const caught = []',

@@ -74,10 +74,18 @@ The Desktop host wires this as a human-only operator RPC/gate, not a current GUI
   default frozen option or add any other tool.
   Desktop limits are low but practical for `read_file`'s default 16 KiB page
   and JSON search results (8 calls, 32 KiB frame/output, 20,000-char strings).
-- `ptc/mode/read` returns `{ enabled, eligible, busy, reasonCode? }` passively
-  for ordinary schema-4 nonpreset/nonproposal workspace sessions; legacy,
-  preset, proposal, read-only/non-workspace and unknown sessions are
-  ineligible, and missing/invalid ids are safe reads.
+- `ptc/mode/read` returns `{ enabled, eligible, busy, readOnly, guardedWriteTools,
+  reasonCode? }` passively for ordinary schema-4 nonpreset/nonproposal
+  workspace sessions; legacy, preset, proposal, read-only/non-workspace and
+  unknown sessions are ineligible, and missing/invalid ids plus mode-read
+  failures stay safe and read-only. Every status result includes the host
+  capability projection `readOnly`/`guardedWriteTools`, derived only from the
+  trusted startup PTC option actually supplied to `localWorkspace`: absent or
+  empty `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` gives `readOnly:true,
+  guardedWriteTools:false`; an operator-enabled allowed `create_workspace_file`
+  and/or `edit_workspace_file` gives `readOnly:false, guardedWriteTools:true`.
+  Toggling mode does not change either field, and renderer/RPC/config/model
+  input cannot supply or override them.
 - `ptc/mode { sessionId, enabled }` is the only toggle. It rejects while a
   turn is active (`PTC_MODE_BUSY`), persists to the mode journal, releases any
   cached actor so the next request re-runs the gate (off => no `run_code`,
@@ -87,12 +95,26 @@ The Desktop host wires this as a human-only operator RPC/gate, not a current GUI
   on only if the human had enabled it for this birth, and is never
   auto-enabled. Toggling off releases the actor and the next request omits
   `run_code`; active turns cannot be toggled underneath a running guest.
-- Current Desktop UI correction: PTC is an operator host API/diagnostics
-  capability and has **no GUI control** in the renderer. The human-only
-  `ptc/mode/read` and `ptc/mode` RPCs remain allowlisted and enforced by the
-  host. `PtcModeControl` is retained as a standalone component with
-  component-level tests, but is not imported or mounted by the renderer,
-  Tools menu, permissions dialog or Todo panel.
+- Current Desktop human opt-in UI: `PtcModeControl` is mounted in the existing
+  floating **Model-work capabilities** (`模型工作能力`) panel opened by the
+  existing toolbar toggle, right after `TeamModeControl` and before the compact
+  read-only `TeamBoardControl`. No new sidebar tab, page, package button or
+  menu item is added. The control is an accessible `role="switch"`, default
+  off, with the existing eligible/busy/human-only durable semantics unchanged:
+  a human click sends only `ptc/mode {sessionId, enabled}`; reads, session/birth
+  changes and matching `ptc/mode/changed` events use the same RPCs as before.
+  The model, peer agents and renderer cannot turn it on.
+- Capability wording is host-driven and fail-closed. In the default read-only
+  mode the heading is `程式化工具（唯讀）` / "Programmatic tools (read-only)" and
+  the description says sandboxed programmatic calls offer only read tools and
+  cannot write, run commands or access the network. Only when the status
+  explicitly reports both `readOnly:false` and `guardedWriteTools:true` does
+  the heading become `程式化工具` / "Programmatic tools" and the description
+  explain that the operator enabled guarded write tools, each nested write
+  call requires individual approval, and arbitrary shell commands/network are
+  still unavailable. Missing or contradictory capability fields keep the
+  read-only wording. This control is only the mode opt-in; nested writes still
+  use the existing normal approval cards described below.
 
   Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
 server request frames, and real QuickJS on a fixture workspace: default-off
@@ -133,7 +155,9 @@ workspace, runtime or other host resource is created:
   renderer UI, RPC, model request, tool argument or `config.ptc` field can set
   or extend it; `createDesktopHost` always supplies its own parsed option to
   `localWorkspace`. The read tools, max timeout, concurrency and limits above
-  stay unchanged. There is no dedicated PTC UI or write approval panel.
+  stay unchanged. The PTC switch only changes the durable session mode and
+  reflects the host-reported capability; it cannot enable or alter write tools.
+  There is no dedicated write approval panel.
 - Configuring the environment still does not enable PTC. A human must opt the
   ordinary schema-4 workspace session in through the existing human-only
   `ptc/mode` RPC for that session birth, exactly as in read-only mode.
@@ -142,8 +166,8 @@ workspace, runtime or other host resource is created:
   `write`, `confirmEachCall`, `workspaceEdits: true`, `repeatable: false` and
   the current normal policy (for example `ask-changes`). The renderer receives
   it as the usual `approval/pending` item and answers with the usual
-  `approval/decide` `allow`/`deny` (repeat `once`). No PTC-specific renderer
-  component, menu or RPC is added. Outer `run_code` approval never grants any
+  `approval/decide` `allow`/`deny` (repeat `once`). No PTC-specific approval
+  panel, menu or RPC is added. Outer `run_code` approval never grants any
   nested write; every nested call, including a second edit after an approved
   edit, asks fresh. `deny` returns a catchable `denied` guest error and no
   handler/file effect. Nested approvals never create remembered/session
@@ -170,9 +194,9 @@ renderer/model/RPC cannot enable the env, bypass the durable PTC mode opt-in,
 reuse an outer approval, skip a nested card, remember a nested grant, or reach
 a write handler after denial. Where the session's normal core policy permits a
 top-level write without an extra prompt (for example an explicitly granted
-full-access policy), the nested call follows the same normal core policy; PTC
-adds no separate bypass. Desktop renders/approves nested writes through the
-ordinary card only; it does not add a dedicated PTC UI, a second approval
+  full-access policy), the nested call follows the same normal core policy; PTC
+  adds no separate bypass. Desktop renders/approves nested writes through the
+  ordinary card only; it does not add a dedicated PTC approval UI, a second approval
 channel, durable top-level ghost facts for nested calls or new rollback
 semantics. The operator remains responsible for deciding whether to grant this
 startup opt-in.
@@ -533,3 +557,19 @@ proving neither can widen an already-created host. A spoofed top-level call id
 matching a PTC nested id is tested to remain a normal repeatable top-level
 approval that waits for its durable fact; only core's trusted nested marker
 selects nested resolution.
+
+Desktop PTC UI and capability coverage:
+`apps/desktop/test/ptc-mode-control.test.mjs` tests the host-driven read-only and
+operator-enabled guarded-write wording in all three languages, fail-closed
+handling of missing/contradictory capability fields, default-off/busy/ineligible
+states, and that the set RPC sends only `{sessionId, enabled}`.
+`apps/desktop/test/model-work-panel.test.mjs` mounts the real floating panel and
+checks that Team, PTC and the read-only board appear there; the PTC switch reads
+`ptc/mode/read`, toggles only through `ptc/mode`, keeps the host capability
+wording and does not toggle Team. `apps/desktop/test/tool-menu.test.mjs` keeps
+the Tools menu, Todo panel, permissions surface and recovery control free of
+PTC. `apps/desktop/test/ptc-mode-host.test.mjs` verifies default and
+operator-enabled status fields across host restarts, ignores spoofed capability
+fields, and keeps durable human-only toggling. The real guarded-write E2E in
+`apps/desktop/test/ptc-write-tools-host.test.mjs` additionally asserts the
+capability fields before/after human enable and with/without the operator env.

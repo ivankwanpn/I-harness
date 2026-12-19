@@ -54,6 +54,7 @@ beforeEach(() => {
   calls = []
   statuses = {
     team: { enabled: false, eligible: true, busy: false },
+    ptc: { enabled: false, eligible: true, busy: false, readOnly: true, guardedWriteTools: false },
     board: {
       supported: true,
       enabled: true,
@@ -82,6 +83,11 @@ beforeEach(() => {
       if (kind === 'teammates/mode/read') return { ...statuses.team }
       if (kind === 'teammates/mode') {
         statuses.team = { ...statuses.team, enabled: params.enabled, busy: false }
+        return { enabled: params.enabled, birth }
+      }
+      if (kind === 'ptc/mode/read') return { ...statuses.ptc }
+      if (kind === 'ptc/mode') {
+        statuses.ptc = { ...statuses.ptc, enabled: params.enabled, busy: false }
         return { enabled: params.enabled, birth }
       }
       if (kind === 'team-board/read') return structuredClone(statuses.board)
@@ -143,7 +149,7 @@ async function mount() {
 const trigger = () => main.querySelector('button[aria-haspopup="dialog"]')
 const panel = () => dom.window.document.querySelector('.neo-model-work-panel')
 
-test('toolbar toggle opens only Team mode and the compact read-only Team board in the Neo floating panel', async () => {
+test('toolbar toggle opens Team mode, PTC opt-in and the compact read-only Team board in the Neo floating panel', async () => {
   await mount()
   const button = trigger()
   expect(button).toBeTruthy()
@@ -167,9 +173,10 @@ test('toolbar toggle opens only Team mode and the compact read-only Team board i
   expect(heading.textContent).toBe('模型工作能力')
   expect([...dialog.querySelector('.neo-model-work-panel-body').children].map((el) => el.className)).toEqual([
     'neo-team-mode',
+    'neo-ptc-mode',
     'neo-team-board compact',
   ])
-  expect(dialog.querySelector('.neo-ptc-mode, .neo-team-recovery, .neo-ptc-mode-toggle')).toBeNull()
+  expect(dialog.querySelector('.neo-team-recovery')).toBeNull()
   expect(dialog.querySelector('[role="menu"], [role="menuitem"], .neo-tools-groups')).toBeNull()
   expect(dialog.querySelector('.neo-todo-progress, .neo-tasks')).toBeNull()
   expect(dialog.querySelector('input,textarea,select,[role="checkbox"]')).toBeNull()
@@ -177,13 +184,17 @@ test('toolbar toggle opens only Team mode and the compact read-only Team board i
   expect([...dialog.querySelectorAll('button')].map((el) => el.getAttribute('aria-label') ?? el.textContent.trim())).toEqual([
     '關閉模型工作能力面板',
     expect.stringContaining('預設關閉'),
+    expect.stringContaining('預設關閉'),
   ])
   expect(dialog.querySelector('.neo-team-board').textContent).toContain('Inspect API')
+  expect(dialog.querySelector('.neo-ptc-mode').textContent).toContain('程式化工具（唯讀）')
+  expect(dialog.querySelector('.neo-ptc-mode').textContent).toContain('預設只提供唯讀工具')
   expect(calls).toEqual([
     ['teammates/mode/read', { sessionId: 's1' }],
+    ['ptc/mode/read', { sessionId: 's1' }],
     ['team-board/read', { sessionId: 's1' }],
   ])
-  expect(calls.some(([kind]) => /ptc|quarantine/.test(kind))).toBe(false)
+  expect(calls.some(([kind]) => /quarantine|ptc\/mode$/.test(kind))).toBe(false)
 
   const close = dialog.querySelector('button[aria-label="關閉模型工作能力面板"]')
   await act(async () => close.click())
@@ -235,7 +246,10 @@ test('the panel keeps the human-only Team toggle and passive board projection ex
   expect(board.textContent).toContain('Read handlers')
   expect(board.textContent).toContain('write scopes overlap with task-2')
   expect(board.querySelector('button, input, select, textarea, [role="switch"]')).toBeNull()
-  expect(dialog.querySelector('.neo-ptc-mode, .neo-team-recovery, [data-recovery-group]')).toBeNull()
+  const ptc = dialog.querySelector('.neo-ptc-mode')
+  expect(ptc.querySelector('[role="switch"]').getAttribute('aria-checked')).toBe('false')
+  expect(ptc.textContent).toContain('預設只提供唯讀工具')
+  expect(dialog.querySelector('.neo-team-recovery, [data-recovery-group]')).toBeNull()
 
   await act(async () => teamSwitch.click())
   await flush()
@@ -245,7 +259,7 @@ test('the panel keeps the human-only Team toggle and passive board projection ex
   expect(calls.filter(([kind]) => kind === 'teammates/mode').every(([, params]) => Object.keys(params).sort().join() === 'enabled,sessionId')).toBe(true)
   expect(dialog.querySelector('.neo-team-mode [role="switch"]').getAttribute('aria-checked')).toBe('true')
   expect(calls.some(([kind]) => kind === 'ptc/mode' || kind === 'teammates/quarantine/abandon')).toBe(false)
-  expect(calls.some(([kind]) => !['teammates/mode/read', 'teammates/mode', 'team-board/read'].includes(kind))).toBe(false)
+  expect(calls.some(([kind]) => !['teammates/mode/read', 'teammates/mode', 'ptc/mode/read', 'team-board/read'].includes(kind))).toBe(false)
 
   await act(async () => ui.setLanguage('en'))
   await flush()
@@ -256,4 +270,37 @@ test('the panel keeps the human-only Team toggle and passive board projection ex
   await flush()
   expect(trigger().getAttribute('aria-label')).toBe('模型工作能力')
   expect(panel().querySelector('strong').textContent).toBe('模型工作能力')
+}, 15000)
+
+test('the mounted PTC control reflects host capability wording and toggles only the human mode RPC', async () => {
+  statuses.ptc = { enabled: false, eligible: true, busy: false, readOnly: false, guardedWriteTools: true }
+  await mount()
+  await act(async () => trigger().click())
+  await flush()
+  const dialog = panel()
+  const ptc = dialog.querySelector('.neo-ptc-mode')
+  const ptcSwitch = ptc.querySelector('[role="switch"]')
+  expect(ptc.querySelector('h3').textContent).toBe('程式化工具')
+  expect(ptc.textContent).toContain('在受限沙箱中執行程式化呼叫')
+  expect(ptc.textContent).toContain('操作者已啟用受控寫入工具')
+  expect(ptc.textContent).toContain('每個巢狀寫入呼叫都須個別核准')
+  expect(ptc.textContent).toContain('不能執行任意 shell 指令或存取網路')
+  expect(ptcSwitch.getAttribute('aria-checked')).toBe('false')
+  expect(ptcSwitch.disabled).toBe(false)
+  expect(calls.filter(([kind]) => kind === 'ptc/mode/read')).toEqual([
+    ['ptc/mode/read', { sessionId: 's1' }],
+  ])
+
+  await act(async () => ptcSwitch.click())
+  await flush()
+  expect(calls.filter(([kind]) => kind === 'ptc/mode')).toEqual([
+    ['ptc/mode', { sessionId: 's1', enabled: true }],
+  ])
+  expect(calls.filter(([kind]) => kind === 'ptc/mode').every(([, params]) => Object.keys(params).sort().join() === 'enabled,sessionId')).toBe(true)
+  expect(dialog.querySelector('.neo-ptc-mode [role="switch"]').getAttribute('aria-checked')).toBe('true')
+  expect(dialog.querySelector('.neo-ptc-mode [role="switch"]').textContent).toContain('已開啟')
+  expect(dialog.querySelector('.neo-team-mode [role="switch"]').getAttribute('aria-checked')).toBe('false')
+  expect(dialog.querySelector('.neo-ptc-mode h3').textContent).toBe('程式化工具')
+  expect(dialog.querySelector('.neo-ptc-mode').textContent).toContain('操作者已啟用受控寫入工具')
+  expect(calls.some(([kind]) => /quarantine|teammates\/mode$/.test(kind))).toBe(false)
 }, 15000)

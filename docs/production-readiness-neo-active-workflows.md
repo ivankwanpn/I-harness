@@ -8,7 +8,7 @@
 
 > **最新判定（後續 GA round）：見 [scoped GA sign-off](ga-signoff-neo-active-workflows.md)。** Windows x64 operator-supervised delivered workflows 已簽核 scoped GA，附 explicit preview/risk-gate exclusions 同 full CUA audit environment exception。以下原始 preview 判定保留作修復前基線；仍未發布／改 release。 本報告不改版本、不建立 tag／release、不合併 `main`。既有 `v0.2.1-neo-rc.3` 安裝及 release 保持原狀。
 
-> **目前 UI 位置更正（後續）：** renderer 的 Tools 選單只啟動工作；與 DSH 對應的 Team 控制（`TeamModeControl` + compact 唯讀 `TeamBoardControl`）位於右側欄切換按鈕旁的工具列切換所開專用 Neo 浮動「模型工作能力」面板。PTC 與 recovery 目前沒有 renderer GUI，屬 operator host API/diagnostics；其 JSX 僅保留 standalone component-level 測試，未掛載於任何 renderer 畫面。以下 packaged GUI 與 GA4 的舊 Tools-menu 位置／UI 點擊記錄保留作歷史證據，不代表最新 UI；host RPC／gates／journals 不變。
+> **目前 UI 位置更正（後續）：** renderer 的 Tools 選單只啟動工作；Team 控制（`TeamModeControl`）、PTC 人類 opt-in（`PtcModeControl`）與 compact 唯讀 `TeamBoardControl` 位於右側欄切換按鈕旁的工具列切換所開的既有 Neo 浮動「模型工作能力」面板，沒有新增側欄分頁／頁面／套件按鈕。PTC 預設仍唯讀；只有 operator 啟動環境 `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` 明選受控寫入工具時，host status 的 `readOnly:false, guardedWriteTools:true` 才會令控制項顯示受控寫入措辭；每個巢狀寫入呼叫仍逐次使用既有 normal approval card。Recovery 目前仍沒有 renderer GUI，屬 operator host API/diagnostics。以下 packaged GUI 與 GA4 的舊 Tools-menu 位置／UI 點擊記錄保留作歷史證據，不代表最新 UI；host RPC 授權／gates／journals 不變。
 
 > **Post-rc4 DSH-gap follow-up：** published rc4 notes 保留歷史；branch 其後加入 migration／retention native kernel writer lease coordination，及 Desktop F2 guarded PTC nested writes operator opt-in `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`（預設 read-only；normal per-call approval card；nested approvals non-repeatable/no grants/deadlock fixed）。未重新發佈／覆寫 rc4。
 
@@ -18,7 +18,7 @@
 | --- | --- | --- |
 | E1 gated workspace checks | `@ih-neo/workspace-checks`、Desktop startup-only operator catalog、fresh main-process confirmation | 真 child test_engineer 呼叫、真 Node process、passed/failed/denied receipts；**explicitly unconfined** |
 | E2 六角色 workflow | 真 Desktop fake-adapter test-fix-retest-review、role capability truth | reviewer 無 edit；test_engineer 無 direct edit、只有 operator checks 時可 execute |
-| F PTC | QuickJS WASM guest、read-only Desktop human opt-in、host-programmatic opt-in writes、independent durable ptc-runs journal | Desktop **仍然 read-only**；nested writes 沒有 production approval UI；quickjs isolation 不是 OS sandbox |
+| F PTC | QuickJS WASM guest、Desktop human opt-in 控制項（既有「模型工作能力」浮動面板）、預設 read-only、operator env opt-in guarded writes、independent durable ptc-runs journal | Desktop 預設 read-only；operator 啟用後每個巢狀寫入經既有 normal per-call approval card；PTC control 只切換 durable mode 並顯示 host capability，不能啟用寫入工具；quickjs isolation 不是 OS sandbox |
 | G1 board | passive durable read model、dedicated floating panel 的 compact read-only human projection | 真模型自然使用 board 仍 0；human 無繞過 CAS 嘅編輯 |
 | G2 provider-native tool search | OpenAI hosted + client-executed；Anthropic Messages server regex/bm25、durable native replay、explicit provider-config wire | OpenAI hosted recording fetch production-path pass；OpenAI client 以 controlled fake SSE＋real core/local-session round-trip／reopen 通過；**Anthropic R3** 以 controlled fake SSE＋settings→runtime→production bridge→ih-text-model→core→recording fetch 下一 user turn replay 通過（未另測 reopen）；**OpenAI／Anthropic live account 均未測** |
 | G3 teammates recovery | pure quarantine、passive pre-open classify、真 OS forced-kill proof、Desktop bounded close-drain | root lifecycle 同 close race 已修；operator nonterminal disposition host API 已交付（目前無 recovery GUI，見 §9）；goal coordinator orphan integration 未完成 |
@@ -84,7 +84,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 ## 4. 安全與資源邊界
 
 - Workspace check 係 **unconfined host-user code execution**；不是沙盒。explicit opt-in、fixed operator argv、shell:false、fresh consent、bounded output/timeout／cancel tree kill limitations、truthful receipts。不要對不受信任 repo 開啟。
-- PTC QuickJS 係 engine-level isolation；Desktop production 只讀、沒有 writeTools staging／UI。Host-programmatic writes 每個 nested call 正常 policy approval、非 outer blanket。沒有 OS sandbox／seccomp／VM guarantee。
+- PTC QuickJS 係 engine-level isolation；Desktop production 預設只讀，operator startup env 明選後才有 guarded write tools，每次巢狀寫入沿用正常 policy approval、非 outer blanket。PTC control 只顯示能力及切換人類 opt-in，沒有獨立寫入核准面板。沒有 OS sandbox／seccomp／VM guarantee。
 - Teammate children default host-owned `maxToolCalls=40` per turn；Desktop configured cap applies both root/children；model 不能設定／提高。Root absent cap behavior不變。超過 cap truthful failed／TOOL_CALL_LIMIT。
 - 真 OS forced-kill recovery：started ambiguous → quarantine，不自動付費喚醒；verified completed terminal → 零 provider call 恢復一次。Stubborn provider 可能仍在遠端消耗未知費用；Neo 唔知 invoice。
 - 新 durable journals 用 featureJournal／commit-log integrity。無 relocation allowlists／retention policy／operator manual reconcile；搬 home 後未保證自動認可。
@@ -94,7 +94,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 1. **Team natural completion reliability**：真模型 runs timeout；需診斷 reviewer failures、wait/retry/stop policy、completion criteria；不能只拉長 wall。
 2. **Todo/Board/PTC voluntary adoption** 未證明；需更大公平樣本／更有價值 programmatic 用例，且接受 negative。
 3. **OS confinement**：tests／PTC／writes 無抵抗 host-user 惡意 code 的 OS boundary；full Electron security review 未做。
-4. **PTC write UX**：Desktop 仍 read-only；host-programmatic writes 未有 nested approval display；journal relocation／retention 未做。
+4. **PTC write UX**：Desktop 預設仍 read-only；operator-enabled guarded writes 使用既有 normal approval card 顯示及核准每次巢狀寫入；PTC control 只顯示 host capability，沒有獨立 PTC 寫入面板；journal relocation／retention 未做。
 5. **其他 provider-native wire**：已實作 default-off controlled slices：OpenAI hosted/client-executed search、OpenAI hosted programmatic、Anthropic server search（regex/bm25）與 Anthropic hosted programmatic wire（gates/fold/replay/config plumbing）；Anthropic programmatic 非完整 host container lifecycle、request 固定 20260120；OpenAI／Anthropic live account 均未驗；Anthropic client `tool_reference` host-originated emission／error-result stream 未實作。
 6. **Recovery operator UX**：blocked teammates 冇 UI／manual disposition；root/main orphan 與 goal coordinator 未整合；quarantine pending mail 唔自動 resume。
 7. **CLI v3 goal／relocation**：冇新 CLI v3 goal entry（Desktop human dock／host API 可作替代）；新 journals 冇 relocation allowlists。
@@ -124,7 +124,7 @@ Team2 root 在耗盡工具預算後嘅 tools-disabled final request（HTTP#26）
 ## 7. GA2 security/threat gate 決定
 
 - 真 OS confinement 未實作：workspace checks 明確永久列為 **operator-only preview**，不算 GA sandbox。新 startup config 必須 `acknowledgeUnconfinedPreview:true`，缺少／false／非 true 拒絕；保留每次 fresh native consent、fixed argv、bounded receipts。詳見 [unconfined preview threat gate](unconfined-workspace-checks-preview-threat-gate.md)。
-- PTC Desktop production 繼續 **read-only**；host-programmatic nested writes 只 operator-only advanced API，冇 production Desktop UI／outer blanket；QuickJS engine isolation 不是 OS sandbox。此為書面 risk gate，不假稱已完成 OS 隔離。
+- PTC Desktop production 預設 **read-only**；operator startup env 明選後才啟用 guarded write tools，冇 outer blanket，每筆巢狀寫入沿用既有 normal per-call approval card；人類 PTC mode control 只切換 durable opt-in 並反映 host 回報能力。QuickJS engine isolation 不是 OS sandbox。此為書面 risk gate，不假稱已完成 OS 隔離。
 
 ## 8. GA3 public protocols 正式處置
 

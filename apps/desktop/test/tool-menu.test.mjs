@@ -205,7 +205,7 @@ test('the Todo panel still renders only session todos, without model-work contro
   expect(calls).toEqual([['todos', { sessionId: 's1' }]])
 }, 15000)
 
-test('current renderer mounts, Tools, permissions and Todo do not mount PTC or recovery controls', async () => {
+test('only the floating model-work panel mounts the PTC opt-in; Tools, permissions, Todo and recovery stay separate', async () => {
   const sources = Object.fromEntries(
     await Promise.all(
       ['renderer.jsx', 'ToolSidebar.jsx', 'ConversationPermissions.jsx', 'ModelWorkPanel.jsx'].map(
@@ -213,13 +213,15 @@ test('current renderer mounts, Tools, permissions and Todo do not mount PTC or r
       ),
     ),
   )
-  for (const [file, source] of Object.entries(sources))
-    expect(source, file + ' must not import or mount PTC/recovery UI').not.toMatch(
+  for (const file of ['renderer.jsx', 'ToolSidebar.jsx', 'ConversationPermissions.jsx'])
+    expect(sources[file], file + ' must not import or mount PTC/recovery UI').not.toMatch(
       /\b(?:PtcModeControl|TeamRecoveryControl)\b/,
     )
-  const mounts = [...sources['ModelWorkPanel.jsx'].matchAll(/<(Team\w+Control)\b/g)].map((match) => match[1])
-  expect(mounts).toEqual(['TeamModeControl', 'TeamBoardControl'])
+  expect(sources['ModelWorkPanel.jsx']).not.toMatch(/\bTeamRecoveryControl\b/)
+  const mounts = [...sources['ModelWorkPanel.jsx'].matchAll(/<(PtcModeControl|Team\w+Control)\b/g)].map((match) => match[1])
+  expect(mounts).toEqual(['TeamModeControl', 'PtcModeControl', 'TeamBoardControl'])
   expect(sources['renderer.jsx']).toContain('<ModelWorkPanel')
   expect(sources['renderer.jsx']).not.toContain('TeamModeControl')
+  expect(sources['renderer.jsx']).not.toContain('PtcModeControl')
   expect(sources['renderer.jsx']).not.toContain('TeamBoardControl')
 })

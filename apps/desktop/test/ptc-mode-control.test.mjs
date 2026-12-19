@@ -49,7 +49,7 @@ beforeEach(() => {
   main = window.document.querySelector('main')
   listeners = new Set()
   calls = []
-  current = { enabled: false, eligible: true, busy: false }
+  current = { enabled: false, eligible: true, busy: false, readOnly: true, guardedWriteTools: false }
   setBehavior = undefined
   bridge = {
     request: vi.fn(async (kind, params) => {
@@ -141,7 +141,8 @@ test('renders an accessible default-off human opt-in, calls only the set RPC on 
   expect(button.textContent).toContain('預設關閉')
   expect(section().textContent).toContain('程式化工具（唯讀）')
   expect(section().textContent).toContain('預設關閉。')
-  expect(section().textContent).toContain('唯讀程式化工具呼叫')
+  expect(section().textContent).toContain('在受限沙箱中執行程式化呼叫')
+  expect(section().textContent).toContain('預設只提供唯讀工具')
   expect(section().textContent).toContain('只有你能切換')
   expect(section().textContent).not.toContain('error')
   for (const attr of ['aria-labelledby', 'aria-describedby']) {
@@ -164,7 +165,7 @@ test('renders an accessible default-off human opt-in, calls only the set RPC on 
   expect(switchButton().textContent).toContain('已開啟')
 
   // External/durable event refresh for the active session and birth.
-  current = { enabled: false, eligible: true, busy: false }
+  current = { enabled: false, eligible: true, busy: false, readOnly: true, guardedWriteTools: false }
   await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
   await flush()
   expect(switchButton().getAttribute('aria-checked')).toBe('false')
@@ -172,7 +173,7 @@ test('renders an accessible default-off human opt-in, calls only the set RPC on 
 
   // Events for another session or birth do not reload the current status.
   const readsBefore = calls.filter(([kind]) => kind === 'ptc/mode/read').length
-  current = { enabled: true, eligible: true, busy: false }
+  current = { enabled: true, eligible: true, busy: false, readOnly: true, guardedWriteTools: false }
   await emit({ type: 'ptc/mode/changed', sessionId: 'other', birth: 'b'.repeat(64) })
   await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'c'.repeat(64) })
   await flush()
@@ -188,21 +189,21 @@ test('renders an accessible default-off human opt-in, calls only the set RPC on 
 }, 15000)
 
 test('disables during busy/unavailable reads, reports localized reasons, and handles failures safely', async () => {
-  current = { enabled: false, eligible: true, busy: true, reasonCode: 'busy' }
+  current = { enabled: false, eligible: true, busy: true, readOnly: true, guardedWriteTools: false, reasonCode: 'busy' }
   await mount()
   await flush()
   expect(switchButton().disabled).toBe(true)
   expect(switchButton().textContent).toContain('預設關閉')
   expect(section().textContent).toContain('回合進行中，結束後才能切換。')
 
-  current = { enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
+  current = { enabled: false, eligible: false, busy: false, readOnly: true, guardedWriteTools: false, reasonCode: 'not-found' }
   await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
   await flush()
   expect(switchButton().disabled).toBe(true)
   expect(switchButton().textContent).toContain('尚未建立')
   expect(section().textContent).toContain('送出第一則訊息後即可選擇程式化工具。')
 
-  current = { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
+  current = { enabled: false, eligible: false, busy: false, readOnly: true, guardedWriteTools: false, reasonCode: 'unsupported-session' }
   await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
   await flush()
   expect(switchButton().disabled).toBe(true)
@@ -210,7 +211,7 @@ test('disables during busy/unavailable reads, reports localized reasons, and han
   expect(section().textContent).toContain('只有你工作區中的一般會話可以使用程式化工具。')
 
   // Live/pending view state also disables the control even if the last read was idle.
-  current = { enabled: true, eligible: true, busy: false }
+  current = { enabled: true, eligible: true, busy: false, readOnly: true, guardedWriteTools: false }
   await rerender({ view: { birth: 'b'.repeat(64), live: { inputId: 'turn' }, pending: [] } })
   await flush()
   expect(switchButton().disabled).toBe(true)
@@ -235,11 +236,11 @@ test('disables during busy/unavailable reads, reports localized reasons, and han
     if (kind === 'ptc/mode/read') return { ...current }
     throw Object.assign(new Error('busy'), { code: 'PTC_MODE_BUSY' })
   })
-  current = { enabled: false, eligible: true, busy: false }
+  current = { enabled: false, eligible: true, busy: false, readOnly: true, guardedWriteTools: false }
   await rerender({ sessionId: 's4', view: { birth: 'e'.repeat(64), pending: [] } })
   await flush()
   const beforeBusy = switchButton().getAttribute('aria-checked')
-  current = { enabled: false, eligible: true, busy: true, reasonCode: 'busy' }
+  current = { enabled: false, eligible: true, busy: true, readOnly: true, guardedWriteTools: false, reasonCode: 'busy' }
   await act(async () => {
     switchButton().click()
     await new Promise((resolve) => setTimeout(resolve, 0))
@@ -255,8 +256,51 @@ test('disables during busy/unavailable reads, reports localized reasons, and han
   ])
 }, 15000)
 
+test('distinguishes operator-enabled guarded writes from the read-only default and fails closed on incomplete capability status', async () => {
+  current = { enabled: false, eligible: true, busy: false, readOnly: false, guardedWriteTools: true }
+  await mount()
+  await flush()
+  expect(section().querySelector('h3')?.textContent).toBe('程式化工具')
+  expect(section().textContent).toContain('在受限沙箱中執行程式化呼叫')
+  expect(section().textContent).toContain('操作者已啟用受控寫入工具')
+  expect(section().textContent).toContain('每個巢狀寫入呼叫都須個別核准')
+  expect(section().textContent).toContain('不能執行任意 shell 指令或存取網路')
+  expect(section().textContent).not.toContain('預設只提供唯讀工具')
+  expect(switchButton().getAttribute('aria-checked')).toBe('false')
+  expect(switchButton().textContent).toContain('預設關閉')
+
+  await act(async () => {
+    switchButton().click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  expect(calls.filter(([kind]) => kind === 'ptc/mode')).toEqual([
+    ['ptc/mode', { sessionId: 's1', enabled: true }],
+  ])
+  expect(calls.filter(([kind]) => kind === 'ptc/mode').every(([, params]) => Object.keys(params).sort().join() === 'enabled,sessionId')).toBe(true)
+  expect(switchButton().getAttribute('aria-checked')).toBe('true')
+  // The durable mode change must not lose or invent the host capability fields.
+  expect(section().querySelector('h3')?.textContent).toBe('程式化工具')
+  expect(section().textContent).toContain('操作者已啟用受控寫入工具')
+
+  for (const capability of [
+    {},
+    { readOnly: false },
+    { guardedWriteTools: true },
+    { readOnly: true, guardedWriteTools: true },
+    { readOnly: 'false', guardedWriteTools: true },
+  ]) {
+    current = { enabled: true, eligible: true, busy: false, ...capability }
+    await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
+    await flush()
+    expect(section().querySelector('h3')?.textContent).toBe('程式化工具（唯讀）')
+    expect(section().textContent).toContain('預設只提供唯讀工具')
+    expect(section().textContent).not.toContain('受控寫入工具')
+    expect(switchButton().getAttribute('aria-checked')).toBe('true')
+  }
+}, 15000)
+
 test('localizes the opt-in control in zh-Hant, zh-Hans and English', async () => {
-  current = { enabled: false, eligible: true, busy: false }
+  current = { enabled: false, eligible: true, busy: false, readOnly: true, guardedWriteTools: false }
   await mount()
   await flush()
   const check = async (language, expected) => {
@@ -266,32 +310,54 @@ test('localizes the opt-in control in zh-Hant, zh-Hans and English', async () =>
     })
     expect(section().querySelector('h3')?.textContent).toBe(expected.heading)
     expect(switchButton().textContent).toContain(expected.state)
-    expect(section().textContent).toContain(expected.description)
+    for (const fragment of expected.description) expect(section().textContent).toContain(fragment)
     expect(section().textContent).toContain(expected.hint)
   }
   await check('zh-Hant', {
     heading: '程式化工具（唯讀）',
     state: '預設關閉',
-    description: '受限沙箱中執行簡短的唯讀程式化工具呼叫',
+    description: ['在受限沙箱中執行程式化呼叫', '預設只提供唯讀工具'],
     hint: '只有你能切換；主代理無法自行開啟。',
   })
   await check('en', {
     heading: 'Programmatic tools (read-only)',
     state: 'Off by default',
-    description: 'short read-only programmatic tool calls in a restricted sandbox',
+    description: ['make programmatic calls in a restricted sandbox', 'by default only read tools are offered'],
     hint: 'Only you can change this; the main agent can’t turn it on by itself.',
   })
   await check('zh-Hans', {
     heading: '程序化工具（只读）',
     state: '默认关闭',
-    description: '受限沙箱中执行简短的只读程序化工具调用',
+    description: ['在受限沙箱中执行程序化调用', '默认只提供只读工具'],
     hint: '只有你能切换；主代理无法自行开启。',
   })
   await check('zh-Hant', {
     heading: '程式化工具（唯讀）',
     state: '預設關閉',
-    description: '受限沙箱中執行簡短的唯讀程式化工具呼叫',
+    description: ['在受限沙箱中執行程式化呼叫', '預設只提供唯讀工具'],
     hint: '只有你能切換；主代理無法自行開啟。',
+  })
+
+  current = { enabled: false, eligible: true, busy: false, readOnly: false, guardedWriteTools: true }
+  await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
+  await flush()
+  await check('zh-Hant', {
+    heading: '程式化工具',
+    state: '預設關閉',
+    description: ['操作者已啟用受控寫入工具', '每個巢狀寫入呼叫都須個別核准', '不能執行任意 shell 指令或存取網路'],
+    hint: '只有你能切換；主代理無法自行開啟。',
+  })
+  await check('en', {
+    heading: 'Programmatic tools',
+    state: 'Off by default',
+    description: ['the operator has enabled guarded write tools', 'each nested write call requires individual approval', 'cannot execute arbitrary shell commands or access the network'],
+    hint: 'Only you can change this; the main agent can’t turn it on by itself.',
+  })
+  await check('zh-Hans', {
+    heading: '程序化工具',
+    state: '默认关闭',
+    description: ['操作者已启用受控写入工具', '每个嵌套写入调用都须单独批准', '不能执行任意 shell 命令或访问网络'],
+    hint: '只有你能切换；主代理无法自行开启。',
   })
 }, 15000)
 

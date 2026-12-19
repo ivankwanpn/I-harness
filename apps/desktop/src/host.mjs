@@ -158,6 +158,13 @@ export function desktopPtcOption(env = process.env) {
   }
   return Object.freeze({ ...DESKTOP_PTC_OPTION, writeTools: Object.freeze(names) })
 }
+// Status-only projection of the trusted startup option. Unavailable or
+// malformed reads stay on the read-only wording side of the UI.
+const desktopPtcCapabilities = (option) => {
+  const writeTools = Array.isArray(option?.writeTools) ? option.writeTools : []
+  const guardedWriteTools = DESKTOP_PTC_ALLOWED_WRITE_TOOLS.some((name) => writeTools.includes(name))
+  return { readOnly: !guardedWriteTools, guardedWriteTools }
+}
 const ptcEligible = (header) =>
   header?.schema === 4 &&
   header.workspaceEdits === true &&
@@ -226,6 +233,7 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
   // environment before creating workspace/runtime resources. Renderer, model,
   // RPC input and `config.ptc` cannot set, extend or relax this allowlist.
   const ptcOption = desktopPtcOption()
+  const ptcCapabilities = Object.freeze(desktopPtcCapabilities(ptcOption))
   if (config.mode === 'home') return createHomeHost(config, emit, onProcessTransport)
   const historyBytes = config.historyBytes === undefined ? undefined : historyByteBudget(config.historyBytes)
   const model = config.model ?? process.env.IH_NEO_MODEL
@@ -310,6 +318,7 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
       launchChoice,
       computerUse,
       computerUseControl,
+      ptcCapabilities,
     )
   } catch (cause) {
     return withResource(ws, () =>
@@ -330,6 +339,7 @@ async function hostForWorkspace(
   launchChoice,
   computerUse,
   computerUseControl,
+  ptcCapabilities,
 ) {
   if (config.expectedDirectoryId && config.expectedDirectoryId !== ws.directoryId)
     reject('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
@@ -958,25 +968,27 @@ async function hostForWorkspace(
     }
   }
   async function ptcModeStatus(rawId) {
+    const capability = ptcCapabilities
     let id
     try {
       id = sessionName(rawId)
     } catch {
-      return { enabled: false, eligible: false, busy: false, reasonCode: 'invalid-session' }
+      return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'invalid-session' }
     }
     let meta
     try {
       meta = await ws.passiveSessionHeader(id)
     } catch {
-      return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
+      return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     }
-    if (!meta) return { enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
+    if (!meta) return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
     if (!meta.birth || !ptcEligible(meta.header))
-      return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
+      return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     const busy = Boolean(actors.get(id)?.session.snapshot().inputs.some(unfinished))
     try {
       const mode = await ptcMode(ws.storage, ptcModeRoot, id, meta.birth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()
       return {
+        ...capability,
         enabled: mode.enabled === true,
         eligible: true,
         busy,
@@ -984,7 +996,7 @@ async function hostForWorkspace(
       }
     } catch (cause) {
       if (cause?.code === 'RELOCATION_REQUIRED') throw cause
-      return { enabled: false, eligible: false, busy, reasonCode: 'mode-invalid' }
+      return { ...capability, enabled: false, eligible: false, busy, reasonCode: 'mode-invalid' }
     }
   }
   function teammateConfig(id) {

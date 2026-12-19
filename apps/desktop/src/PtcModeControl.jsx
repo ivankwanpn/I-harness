@@ -1,9 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { uiText, useLanguage } from './ui-language.mjs'
 
-// Programmatic tools (read-only) is a human-only durable opt-in for this
-// ordinary workspace session. It is not mounted in the current renderer; the
-// opt-in is available only through the human host RPC/diagnostics surface.
+// Programmatic tools is a human-only durable opt-in for this ordinary
+// workspace session, mounted beside Live teammates in ModelWorkPanel. The
+// host alone reports whether the operator enabled guarded write tools; the
+// switch never sends capability fields.
 export function PtcModeControl({ bridge, sessionId, view }) {
   useLanguage()
   const headingId = useId()
@@ -39,6 +40,8 @@ export function PtcModeControl({ bridge, sessionId, view }) {
             enabled: result?.enabled === true,
             eligible: result?.eligible === true,
             busy: result?.busy === true,
+            readOnly: result?.readOnly !== false,
+            guardedWriteTools: result?.guardedWriteTools === true,
             ...(result?.reasonCode ? { reasonCode: result.reasonCode } : {}),
           })
           setReadFailed(false)
@@ -71,6 +74,7 @@ export function PtcModeControl({ bridge, sessionId, view }) {
 
   const eligible = status?.eligible === true
   const enabled = status?.enabled === true
+  const guardedWrites = status?.readOnly === false && status?.guardedWriteTools === true
   const busy =
     eligible &&
     (status?.busy === true ||
@@ -125,9 +129,13 @@ export function PtcModeControl({ bridge, sessionId, view }) {
     <section className="neo-ptc-mode" aria-labelledby={headingId}>
       <div className="neo-ptc-mode-head">
         <div>
-          <h3 id={headingId}>{uiText('程式化工具（唯讀）')}</h3>
+          <h3 id={headingId}>{uiText(guardedWrites ? '程式化工具' : '程式化工具（唯讀）')}</h3>
           <p className="neo-ptc-mode-desc" id={descriptionId}>
-            {uiText('預設關閉。允許主代理在受限沙箱中執行簡短的唯讀程式化工具呼叫；不能寫入、執行指令或存取網路。')}
+            {uiText(
+              guardedWrites
+                ? '預設關閉。允許主代理在受限沙箱中執行程式化呼叫；除唯讀工具外，操作者已啟用受控寫入工具，每個巢狀寫入呼叫都須個別核准；不能執行任意 shell 指令或存取網路。'
+                : '預設關閉。允許主代理在受限沙箱中執行程式化呼叫；預設只提供唯讀工具，不能寫入、執行指令或存取網路。',
+            )}
           </p>
         </div>
         <button
