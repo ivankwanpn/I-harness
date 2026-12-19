@@ -173,12 +173,13 @@ const ptcEligible = (header) =>
 const TURN_ORIGIN_HUMAN = Object.freeze({ kind: 'human' })
 // Old schema-1..3 sessions stay in their format and record no origin.
 const steerOrigin = (log, origin) => (log.header().schema === 4 ? { origin } : undefined)
-const summary = ({ inputId, status, start, text, admitted, code, binding, images, approval }) => ({
+const summary = ({ inputId, status, start, text, admitted, code, binding, images, approval, origin }) => ({
   inputId,
   status,
   start,
   admitted,
   text,
+  ...(origin?.kind === 'host' && origin.purpose === 'teammate' && { origin }),
   ...(approval && { approval }),
   ...(images && { images }),
   code,
@@ -848,6 +849,33 @@ async function hostForWorkspace(
       return undefined
     }
   }
+  // The very first workspace chat is virtual until the first user action.
+  // Reading a mode stays passive. Explicitly enabling one can materialize
+  // only the selected, unchanged ordinary chat, never an arbitrary ID.
+  function canPrepareChat(id, current = view) {
+    return current && current === view && current.id === id && current.version === selectionVersion &&
+      !current.birth && !current.restrictedTools && !writesAllowed(id) && !actors.has(id)
+  }
+  async function prepareChatMode(id, current) {
+    return serial(id, async () => {
+      if (!canPrepareChat(id, current)) reject('VIEW_REPLACED', '已切換會話。')
+      const loc = ws.location(id, { workspaceEdits: true })
+      const seen = await loc.read(true)
+      if (seen) {
+        await seen.close()
+        reject('VIEW_REPLACED', '已切換會話。')
+      }
+      const meta = await withResource(await loc.writer(false), async (log) => {
+        await loc.check(log.header())
+        return { birth: log.records()[0].digest, header: log.header() }
+      })
+      if (!canPrepareChat(id, current) || !goalV3Eligible(meta.header))
+        reject('VIEW_REPLACED', '已切換會話。')
+      current.birth = meta.birth
+      current.fileSource = { proposal: undefined }
+      return meta
+    })
+  }
   async function teammatesModeStatus(rawId) {
     let id
     try {
@@ -861,6 +889,7 @@ async function hostForWorkspace(
     } catch {
       return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     }
+    if (!meta && canPrepareChat(id)) return { enabled: false, eligible: true, busy: false }
     if (!meta) return { enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
     if (!meta.birth || !goalV3Eligible(meta.header))
       return { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
@@ -972,7 +1001,12 @@ async function hostForWorkspace(
         config: teammateConfig(id),
         authorize: ws.assertWorkspace,
       })
-      return { supported: true, ...state }
+      const agents = await Promise.all(state.agents.map(async (agent) => {
+        if (agent.isRoot) return agent
+        const selection = await ws.passiveTeammateModel(id, meta.birth, agent.id).catch(() => undefined)
+        return selection ? { ...agent, selection } : agent
+      }))
+      return { supported: true, ...state, agents }
     } catch {
       return empty('ledger-invalid')
     }
@@ -991,6 +1025,7 @@ async function hostForWorkspace(
     } catch {
       return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
     }
+    if (!meta && canPrepareChat(id)) return { ...capability, enabled: false, eligible: true, busy: false }
     if (!meta) return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'not-found' }
     if (!meta.birth || !ptcEligible(meta.header))
       return { ...capability, enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
@@ -1070,7 +1105,7 @@ async function hostForWorkspace(
       return 'allow'
     if (effect === 'write' && info.canEdit && TEAMMATE_WRITE_TOOLS.has(call.name)) return 'allow'
     if (effect === 'read' && TEAMMATE_BOARD_READ_TOOLS.has(call.name)) return 'allow'
-    if (effect === 'execute' && TEAMMATE_BOARD_MUTATE_TOOLS.has(call.name)) return 'allow'
+    if (effect === 'write' && TEAMMATE_BOARD_MUTATE_TOOLS.has(call.name)) return 'allow'
     return 'deny'
   }
   async function teammateServiceFor(id, birth, client) {
@@ -2170,8 +2205,12 @@ async function hostForWorkspace(
             },
           },
         },
-        onTeamReport: receiveTeamReport,
-        onTeamIssue: (teamId) => holdTeamReport(id, actorBirth, teamId),
+        // One operator switch controls both live teammates and deferred
+        // read-only team delegation. Existing reports remain readable.
+        ...(team && {
+          onTeamReport: receiveTeamReport,
+          onTeamIssue: (teamId) => holdTeamReport(id, actorBirth, teamId),
+        }),
         queueSignal: hostLifetime.signal,
         onPresentation: (notice) => {
           if (notice.type === 'model/input-meter') {
@@ -3013,6 +3052,7 @@ async function hostForWorkspace(
           inputId: f.inputId,
           admitted: record.revision,
           text: f.text,
+          ...(f.origin?.kind === 'host' && { origin: f.origin }),
           ...(f.binding && { binding: f.binding }),
           ...(f.approval && { approval: f.approval }),
           status: 'queued',
@@ -4237,12 +4277,15 @@ async function hostForWorkspace(
       case 'video/return':
         return videos.accept(p)
       case 'teammates/mode': {
+        if (typeof p.enabled !== 'boolean') reject('TEAMMATES_MODE_INVALID', '請選擇是否啟用 Team。')
+        const current = view
         let meta
         try {
           meta = await ws.passiveSessionHeader(id)
         } catch {
           reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友模式。')
         }
+        if (!meta && p.enabled && canPrepareChat(id, current)) meta = await prepareChatMode(id, current)
         if (!meta) reject('TEAMMATE_SESSION_REQUIRED', '請先建立一般工作區會話。')
         if (!meta.birth || !goalV3Eligible(meta.header))
           reject('TEAMMATES_MODE_UNAVAILABLE', '只有一般工作區會話可以使用隊友模式。')
@@ -4354,12 +4397,14 @@ async function hostForWorkspace(
       }
       case 'ptc/mode': {
         if (typeof p.enabled !== 'boolean') reject('PTC_MODE_INVALID', '程式化工具模式只能是開啟或關閉。')
+        const current = view
         let meta
         try {
           meta = await ws.passiveSessionHeader(id)
         } catch {
           reject('PTC_MODE_UNAVAILABLE', '只有一般工作區會話可以使用程式化工具。')
         }
+        if (!meta && p.enabled && canPrepareChat(id, current)) meta = await prepareChatMode(id, current)
         if (!meta) reject('PTC_SESSION_REQUIRED', '請先建立一般工作區會話。')
         if (!meta.birth || !ptcEligible(meta.header))
           reject('PTC_MODE_UNAVAILABLE', '只有一般工作區會話可以使用程式化工具。')
@@ -4465,7 +4510,7 @@ async function hostForWorkspace(
               const pref = await ws.reviewerSettings.read()
               check()
               if (!pref?.reviewer)
-                reject('REVIEWER_NOT_CONFIGURED', '請先在「設定 → 一般」選擇代審模型。')
+                reject('REVIEWER_NOT_CONFIGURED', '請先在「設定 → 代理偏好」選擇代審模型。')
             }
             if (policy !== undefined) policies.select(id, { policy, birth: owner })
             const count = approvals.clearForPolicy(id, owner)
@@ -4518,7 +4563,7 @@ async function hostForWorkspace(
           if (current.policy === policy) return current
           const pref = policy === 'delegate' ? await ws.reviewerSettings.read() : undefined
           if (!pref?.reviewer && policy === 'delegate')
-            reject('REVIEWER_NOT_CONFIGURED', '請先在「設定 → 一般」選擇代審模型。')
+            reject('REVIEWER_NOT_CONFIGURED', '請先在「設定 → 代理偏好」選擇代審模型。')
           requireOwner()
           const capture = { policy, birth }
           actor.policyChange = { birth, inputId, start, expectedRevision, policy, capture }

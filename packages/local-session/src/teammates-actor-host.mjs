@@ -487,7 +487,7 @@ export function createTeammateActorHost(options) {
       return 'allow'
     if (effect === 'write' && info.canEdit && WRITE_TOOLS.has(call.name)) return 'allow'
     if (effect === 'read' && TEAM_BOARD_READ_TOOL_NAMES.includes(call.name)) return 'allow'
-    if (effect === 'execute' && TEAM_BOARD_MUTATE_TOOL_NAMES.includes(call.name)) return 'allow'
+    if (effect === 'write' && TEAM_BOARD_MUTATE_TOOL_NAMES.includes(call.name)) return 'allow'
     return 'deny'
   }
 

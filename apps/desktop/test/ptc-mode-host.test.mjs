@@ -11,6 +11,32 @@ afterEach(() => vi.unstubAllEnvs())
 const finishedFact = (fact) => ['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact?.type)
 const READ_ONLY = { readOnly: true, guardedWriteTools: false }
 
+it.each(['ptc', 'teammates'])('allows enabling %s before the first message without creating sessions on read', async (key) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'neo-first-mode-'))
+  const workspace = path.join(root, 'workspace')
+  const home = path.join(root, 'state')
+  await mkdir(workspace)
+  const host = await createDesktopHost({ workspace, home }, () => {})
+  onTestFinished(async () => {
+    await host.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const sessionId = 'main'
+  const ask = (kind, fields = {}) => host.request(kind, { sessionId, ...fields })
+  const opened = await ask('open')
+  expect(opened.birth).toBeUndefined()
+  const before = await readdir(root, { recursive: true })
+  expect(await ask(key + '/mode/read')).toMatchObject({ eligible: true, enabled: false })
+  expect(await readdir(root, { recursive: true })).toEqual(before)
+  await expect(ask(key + '/mode', { sessionId: 'not-current', enabled: true })).rejects.toThrow()
+  const mode = await ask(key + '/mode', { enabled: true })
+  expect(mode.enabled).toBe(true)
+  expect(await ask('open')).toMatchObject({ birth: mode.birth, inputCount: 0, workspaceEdits: true })
+  expect(await ask(key + '/mode/read')).toMatchObject({ eligible: true, enabled: true })
+  const other = key === 'ptc' ? 'teammates' : 'ptc'
+  expect(await ask(other + '/mode/read')).toMatchObject({ eligible: true, enabled: false })
+}, 20000)
+
 it('keeps PTC mode default-off and passive, toggles only by human RPC, persists for the birth, and rejects unsupported sessions', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-ptc-mode-status-'))
   const workspace = path.join(root, 'workspace')

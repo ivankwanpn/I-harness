@@ -33,7 +33,7 @@ function messageText({ content }) {
   return typeof content === 'string' ? content : content.map((block) => block.text).join('')
 }
 
-async function fixture(approval) {
+async function fixture(approval, teamEnabled = true) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-chat-team-'))
   onTestFinished(() => root.remove())
   const workspace = join(root.path, 'workspace')
@@ -116,7 +116,7 @@ async function fixture(approval) {
     await host.close()
   })
   await host.request('settings/save-role-model', { revision: 0, role: task.role, selection: reader })
-  const { sessionId } = await host.request('create', { mode: 'read' })
+  const { sessionId } = await host.request('create', { mode: 'workspace' })
   const request = (kind, params) => host.request(kind, { sessionId, ...params })
   const preview = (assignment = task) =>
     request('team/preview', {
@@ -173,6 +173,7 @@ async function fixture(approval) {
   }
 
   const opened = await request('open')
+  if (teamEnabled) await request('teammates/mode', { enabled: true })
   expect(opened).toMatchObject({
     inputCount: 0,
     jobs: [],
@@ -201,8 +202,8 @@ async function fixture(approval) {
   const found = await nextMain()
   expect(found.result.id).toBe('discover')
   const names = JSON.parse(found.result.content).items.map((item) => item.name)
-  expect(names).toEqual(approval === 'scoped' ? [] : [tool])
-  expect(found.offered.includes(tool)).toBe(approval !== 'scoped')
+  expect(names).toEqual(teamEnabled && approval !== 'scoped' ? [tool] : [])
+  expect(found.offered.includes(tool)).toBe(teamEnabled && approval !== 'scoped')
   return {
     workspace,
     sessionId,
@@ -428,6 +429,14 @@ it('accepts the configured read-only role from a confirmed parent without lendin
   const next = f.facts('input/admitted').at(-1)
   await f.answer(delivery, next.inputId, synthesis)
   expect(f.workers).toHaveLength(1)
+}, 30000)
+
+it('does not offer either live coworkers or deferred delegation with Team off', async () => {
+  const f = await fixture('ask-changes', false)
+  for (const name of ['start_team', 'subagent', 'team_task_create', 'send_message', 'wait_agent'])
+    expect(f.found.offered).not.toContain(name)
+  await f.answer(f.found, f.seed.inputId, 'Team is disabled.')
+  await expectNoJobs(f)
 }, 30000)
 
 it('keeps paid delegation out of scoped chat discovery', async () => {

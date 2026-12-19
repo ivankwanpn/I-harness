@@ -114,7 +114,9 @@ export function createTeamBoardTools(service, options = {}) {
   }
 
   const create = {
-    effect: 'execute',
+    // Like todo_write, this only appends session bookkeeping. It never launches a worker.
+    effect: 'write',
+    sessionLocalWrite: true,
     requiresLiveAdmission: true,
     definition: {
       name: 'team_task_create',
@@ -234,12 +236,14 @@ export function createTeamBoardTools(service, options = {}) {
   }
 
   const update = {
-    effect: 'execute',
+    // Like todo_write, this only appends session bookkeeping. It never launches a worker.
+    effect: 'write',
+    sessionLocalWrite: true,
     requiresLiveAdmission: true,
     definition: {
       name: 'team_task_update',
       description:
-        'Compare-and-set one shared task using its current revision. Actions: claim (self only), release, edit, set_dependencies, complete, reopen, delete; reassign is Lead-only. Unauthorized or stale updates are rejected.',
+        'Compare-and-set one shared task using its current revision. Actions: claim (self only), release, edit, set_dependencies, complete, reopen, delete; reassign is Lead-only. For claim, release, complete, reopen or delete send only taskId, expectedRevision and action. Unauthorized or stale updates are rejected.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -290,6 +294,12 @@ export function createTeamBoardTools(service, options = {}) {
             'team_task_update requires taskId, positive integer expectedRevision and a supported action.',
           )
         const action = args.action
+        // Some structured-output adapters fill the optional nullable slot
+        // even for claim/complete. Only edit can use null to clear details.
+        if (action !== 'edit' && args.details === null) {
+          args = { ...args }
+          delete args.details
+        }
         const extras =
           action === 'edit'
             ? ['title', 'details', 'writeScopes']
@@ -299,7 +309,7 @@ export function createTeamBoardTools(service, options = {}) {
                 ? ['assignee']
                 : []
         if (!exactly(args, ['taskId', 'expectedRevision', 'action'], extras))
-          return fail('INVALID_TEAM_TASK_ARGUMENT', `team_task_update action ${action} received unsupported fields.`)
+          return fail('INVALID_TEAM_TASK_ARGUMENT', `team_task_update action ${action} received unsupported fields. Allowed: ${['taskId', 'expectedRevision', 'action', ...extras].join(', ')}.`)
         if (action === 'edit') {
           if (args.title === undefined && args.details === undefined && args.writeScopes === undefined)
             return fail('INVALID_TEAM_TASK_ARGUMENT', 'edit requires title, details or writeScopes.')

@@ -93,7 +93,7 @@ function permitted(tool, effect, args, source) {
       !source.proposalRef &&
       !source.projectSource &&
       ((effect === 'read' && (tool === 'team_task_list' || tool === 'team_task_get')) ||
-        (effect === 'execute' && (tool === 'team_task_create' || tool === 'team_task_update')))
+        (effect === 'write' && (tool === 'team_task_create' || tool === 'team_task_update')))
     )
   if (source.confirmEachCall) return false
   // Goal v3 controls are ordinary workspace-session tools. Under an existing

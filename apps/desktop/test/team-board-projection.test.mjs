@@ -64,7 +64,7 @@ it('reads persisted Team mode without creating files, adopting legacy journals o
   await check(legacy, 'team-mode-disabled')
 })
 
-it('passively reads the durable board, follows real model-tool mutations and rejects corrupt/unsupported sessions safely', async () => {
+it.each(['ask-changes', 'full-access'])('reads the board and records valid local updates without approval churn in %s', async (approval) => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-team-board-projection-'))
   const workspace = path.join(root, 'workspace')
   const home = path.join(root, 'state')
@@ -80,7 +80,7 @@ it('passively reads the durable board, follows real model-tool mutations and rej
       if (result?.id === 'create-task') {
         return {
           tool: 'team_task_update',
-          args: { taskId: 'task-1', expectedRevision: 1, action: 'claim' },
+          args: { taskId: 'task-1', expectedRevision: 1, action: 'claim', details: null },
           id: 'claim-task',
         }
       }
@@ -126,7 +126,7 @@ it('passively reads the durable board, follows real model-tool mutations and rej
   expect(await snapshot()).toEqual(beforeOff)
 
   const opened = await host.request('open', { sessionId })
-  await host.request('approval/native-full', {
+  if (approval === 'full-access') await host.request('approval/native-full', {
     sessionId, birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
   })
   expect(await host.request('teammates/mode', { sessionId, enabled: true })).toEqual({
@@ -143,7 +143,7 @@ it('passively reads the durable board, follows real model-tool mutations and rej
   // Real Desktop root model tools create and claim task-1 through durable service callbacks.
   await host.request('submit', {
     sessionId, inputId: 'human-board-1', text: 'Create and claim a shared task.',
-    mode: 'workspace', approval: 'full-access',
+    mode: 'workspace', approval,
   })
   await vi.waitFor(
     () => expect(notices.filter((notice) => notice.type === 'team-board/changed' && notice.sessionId === sessionId)).toHaveLength(2),
@@ -151,6 +151,7 @@ it('passively reads the durable board, follows real model-tool mutations and rej
   )
   const events = notices.filter((notice) => notice.type === 'team-board/changed' && notice.sessionId === sessionId)
   expect(events.map((event) => event.revision)).toEqual([1, 2])
+  expect(notices.filter((event) => event.type === 'approval/pending')).toEqual([])
   for (const event of events) expect(event).toMatchObject({ sessionId, birth: opened.birth })
   expect(packets.some((packet) => packet.offered.includes('team_task_create'))).toBe(true)
   expect(packets.some((packet) => packet.offered.includes('team_task_update'))).toBe(true)

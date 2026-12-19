@@ -90,6 +90,7 @@ export {
   teammatesLedgerIds,
 } from './teammates-ledger.mjs'
 export { createTeammatesSupervisor } from './teammates-supervisor.mjs'
+import { teammateChildSessionId } from './teammates-actor-host.mjs'
 export {
   TEAMMATE_ACTOR_CAPABILITIES,
   TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
@@ -259,7 +260,7 @@ import { typeCheckTool } from './typecheck.mjs'
 import { sessionImageStore, inspectInputImages, inspectToolImages } from './images.mjs'
 export { readImageFiles, checkImagePayloads, inspectToolImages } from './images.mjs'
 export { historyByteBudget }
-export { selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
+export { selectModel, restoreInputModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
 export { verifyNativeRelocation } from './relocation/verify.mjs'
 export { relocateNativeSession } from './relocation/transfer.mjs'
 export {
@@ -2841,6 +2842,18 @@ export async function localWorkspace(directory, options = {}) {
         },
         observeLocalOwner,
       )
+    },
+    /** Show the route actually admitted for this member, never the current defaults. */
+    async passiveTeammateModel(sessionId, birth, memberId) {
+      await assertWorkspace()
+      const child = teammateChildSessionId({ sessionId, birth }, memberId)
+      const snapshot = await diagnosticGeneration(child, undefined, undefined)
+      const binding = snapshot?.history().inputs.at(-1)?.binding
+      if (!binding?.model) return undefined
+      return {
+        model: binding.model,
+        ...(binding.reasoningEffort && { reasoningEffort: binding.reasoningEffort }),
+      }
     },
     /** Passive header/birth snapshot for host projections that must not acquire a session lease. */
     async passiveSessionHeader(id) {

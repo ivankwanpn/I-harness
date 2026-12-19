@@ -94,8 +94,14 @@ describe('durable local-session shared task board', () => {
       id: 'task-2', revision: 1, blockedBy: ['task-1'], ready: false,
     })
 
+    for (const extra of [{ details: 'overwrite' }, { owner: null }, { title: 'rename' }]) {
+      const invalid = await run(alphaTools.byName.team_task_update, {
+        taskId: 'task-1', expectedRevision: 1, action: 'claim', ...extra,
+      }, ctx('child-alpha', 'invalid'))
+      expect(invalid.result.errorCode).toBe('INVALID_TEAM_TASK_ARGUMENT')
+    }
     const claimed = await run(alphaTools.byName.team_task_update, {
-      taskId: 'task-1', expectedRevision: 1, action: 'claim',
+      taskId: 'task-1', expectedRevision: 1, action: 'claim', details: null,
     }, ctx('child-alpha', 'claim'))
     expect(claimed.value.task).toMatchObject({
       status: 'in_progress', ownerId: alpha.id, ownerName: 'alpha', revision: 2,
@@ -134,9 +140,9 @@ describe('durable local-session shared task board', () => {
       status: 'in_progress', ownerId: beta.id, ownerName: 'beta', revision: 3,
     })
     const completed = await run(root.byName.team_task_update, {
-      taskId: 'task-1', expectedRevision: 3, action: 'complete',
+      taskId: 'task-1', expectedRevision: 3, action: 'complete', details: null,
     }, ctx(SESSION, 'complete'))
-    expect(completed.value.task).toMatchObject({ status: 'completed', ownerId: beta.id, revision: 4 })
+    expect(completed.value.task).toMatchObject({ status: 'completed', ownerId: beta.id, revision: 4, details: 'Read handlers' })
     expect((await run(root.byName.team_task_get, { taskId: 'task-2' })).value.task.ready).toBe(true)
     const reopened = await run(root.byName.team_task_update, {
       taskId: 'task-1', expectedRevision: 4, action: 'reopen',
