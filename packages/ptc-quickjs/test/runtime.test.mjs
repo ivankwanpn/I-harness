@@ -594,13 +594,17 @@ describe('limits, failures and lifecycle', () => {
   })
 
   test('host wait pause lets a nested call outlast the original deadline, then CPU timeout still applies', async () => {
+    // The active budget includes starting the worker and loading the WASM
+    // runtime. The host wait still exceeds that entire budget.
+    const budget = 1000
+    const wait = budget + 250
     const runtime = makeRuntime({
-      execution: { timeoutMs: 200 },
+      execution: { timeoutMs: budget },
       handlers: {
         hold: async ({ args }) => {
           const resume = runtime.pauseTimeout()
           try {
-            await delay(450)
+            await delay(wait)
             return { label: args.label }
           } finally {
             resume()
@@ -612,7 +616,7 @@ describe('limits, failures and lifecycle', () => {
     const result = await runtime.run({
       code: `const value = await tools.hold({ label: 'approval' }); return { value };`,
     })
-    expect(Date.now() - started).toBeGreaterThanOrEqual(400)
+    expect(Date.now() - started).toBeGreaterThanOrEqual(budget)
     expect(result).toMatchObject({
       status: 'completed',
       partial: false,
@@ -630,12 +634,12 @@ describe('limits, failures and lifecycle', () => {
     // The pause extends the backup interrupt deadline too: CPU work after a
     // long approval still receives its remaining budget and is bounded.
     const loopRuntime = makeRuntime({
-      execution: { timeoutMs: 250 },
+      execution: { timeoutMs: budget },
       handlers: {
         hold: async () => {
           const resume = loopRuntime.pauseTimeout()
           try {
-            await delay(500)
+            await delay(wait)
             return { label: 'allowed' }
           } finally {
             resume()
@@ -647,20 +651,25 @@ describe('limits, failures and lifecycle', () => {
     const looped = await loopRuntime.run({
       code: `await tools.hold({ label: 'allowed' }); for (;;) {}`,
     })
-    expect(Date.now() - loopStart).toBeLessThan(3000)
+    expect(Date.now() - loopStart).toBeLessThan(wait + budget + 1500)
     expect(looped).toMatchObject({ status: 'cancelled', reason: 'timeout', partial: false })
     expect(looped.calls[0]).toMatchObject({ tool: 'hold', status: 'settled' })
   })
 
   test('an awaited pause propagates a policy denial without host side effects', async () => {
     let wrote = false
+    const budget = 1000
     const runtime = makeRuntime({
-      execution: { timeoutMs: 200 },
+      execution: { timeoutMs: budget },
       handlers: {
+        echo: ({ args }) => {
+          wrote = true
+          return { text: args.text }
+        },
         hold: async () => {
           const resume = runtime.pauseTimeout()
           try {
-            await delay(450)
+            await delay(budget + 250)
             const denied = new Error('The user declined this tool call.')
             denied.ptcPolicyDenied = true
             throw denied
@@ -674,6 +683,7 @@ describe('limits, failures and lifecycle', () => {
       code: `
         try {
           await tools.hold({ label: 'write' });
+          await tools.echo({ text: 'should never reach the host' });
           return { ok: true };
         } catch (error) {
           return { ok: false, code: error.code, message: error.message };

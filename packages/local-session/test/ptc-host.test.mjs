@@ -517,7 +517,7 @@ it('cancels a running guest, preserves truthful partial evidence, and keeps the 
   })
 })
 
-it('returns syntax, runtime and stack failures as structured model results without crashing the session', async () => {
+it('returns syntax, runtime, stack and memory failures as structured model results without crashing the session', async () => {
   const { folder, home } = await setup('errors')
   const fixture = fixturePackage()
   const ws = await localWorkspace(folder, {
@@ -530,7 +530,9 @@ it('returns syntax, runtime and stack failures as structured model results witho
     ['syntax', 'return (', 'compile-error'],
     ['throw', "throw new Error('boom')", 'guest-error'],
     ['stack', 'const again = () => again(); again()', 'guest-error'],
-    ['memory', 'const buffers = []; while (true) { buffers.push(new Uint8Array(1024 * 1024)); }', 'memory-limit'],
+    // One allocation exceeds the 8 MiB host limit deterministically. The
+    // QuickJS runtime suite separately exercises gradual heap exhaustion.
+    ['memory', 'return new Uint8Array(16 * 1024 * 1024).length', 'memory-limit'],
   ]
   for (const [name, code, expectedCode] of cases) {
     const requests = []
@@ -539,7 +541,7 @@ it('returns syntax, runtime and stack failures as structured model results witho
       await run.submit(`error-${name}-input`, `Run ${name}.`, model, true)
       expect((await run.session.settled(`error-${name}-input`)).status).toBe('completed')
       const resultFact = toolFacts(run).find((fact) => fact.type === 'tool/result')
-      expect(resultFact.errorCode).toBe('PTC_RUN_FAILED')
+      expect(resultFact.errorCode, name).toBe('PTC_RUN_FAILED')
       const record = readRecordedPtcRun(resultFact.content)
       expect(record).toMatchObject({ status: 'failed', error: { code: expectedCode }, partial: false })
       expect(record.error.message.length).toBeGreaterThan(0)
