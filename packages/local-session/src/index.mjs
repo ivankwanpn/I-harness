@@ -172,6 +172,7 @@ import {
   stagedWorkspaceDiff,
   gitChangesTool,
   readGitChanges,
+  prepareGitWorktree,
   openGitProposal,
   proposalBinding,
   trackedAndUnignoredFiles,
@@ -2983,6 +2984,12 @@ export async function localWorkspace(directory, options = {}) {
       return search({ ...source, ...(revision && { revision }) }, args, signal, progress)
     },
     rewind: proposalRewind(withProposal),
+    async prepareWorktree(signal) {
+      await assertWorkspace()
+      const plan = await prepareGitWorktree(workspace, path.join(stateRoot, 'worktrees'), signal)
+      await assertWorkspace()
+      return plan
+    },
     fileRestore,
     turnChanges: turnChanges(withProposal, sources, withLog, fileRestore),
     presets: sessionPresets({ location, extensions, load, sessionScope }),

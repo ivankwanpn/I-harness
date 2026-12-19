@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { windowsDiscoveryRoot, withWindowsGitPaths } from './windows-git-paths.ts'
+import { prepareTree } from './worktree.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import { access, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { constants } from 'node:fs'
@@ -444,12 +445,12 @@ async function repository(workspace: string) {
     )
       throw new Refusal(
         'GIT_REPOSITORY_REQUIRED',
-        'Proposal mode requires a local Git working repository with an existing commit.',
+        'Select a local Git working directory.',
       )
     throw cause
   }
   if (path.relative(cwd, actual) !== '')
-    throw new Refusal('GIT_ROOT_REQUIRED', 'Select the repository root as the proposal workspace.')
+    throw new Refusal('GIT_ROOT_REQUIRED', 'Select the repository root as the working directory.')
   const dirs = [cwd, gitDir, common]
   const identity = async () => {
     const parts = await Promise.all(
@@ -496,6 +497,11 @@ async function checkoutConversion(repo: Repository, signal: AbortSignal): Promis
     if (!(error instanceof Error && 'exitCode' in error && error.exitCode === 1)) throw error
   }
   return []
+}
+
+/** Preview a detached working directory. Roots are chosen by the host, never by the model. */
+export function prepareGitWorktree(workspace: string, root: string, signal: AbortSignal) {
+  return prepareTree(workspace, root, signal, { open: repository, conversion: checkoutConversion })
 }
 
 /** Queries shared by the workspace review panel and the optional model tool. */
