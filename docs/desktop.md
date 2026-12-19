@@ -113,7 +113,7 @@ DSH 讓每個連上的終端畫面有獨立輸出預算，重新附接時先交�
 
 ### 受管理的本機指令（`run_command`）
 
-桌面主機以 `managedCommands: true` 明確開啟指令能力，設定中的其他欄位不能悄悄關掉。工作區只建立一個 `run_command` 工具（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出放在狀態目錄的 `managed-command-output`。核準卡以唯讀文字區塊顯示未截斷的原始指令，列出固定工作目錄 `item.source.workspace` 與 `timeoutMs`（未提供時顯示 120000 毫秒），並明載帳戶權限、網路、非沙箱、關閉標準輸入、程序樹終止限制與只限本次；即使事件標記為可重複，也只提供「拒絕」與「允許一次」。
+桌面主機以 `managedCommands: true` 明確開啟指令能力，設定中的其他欄位不能悄悄關掉。工作區只建立一個 `run_command` 工具（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出放在狀態目錄的 `managed-command-output`；每次新執行前會清理超過7日或超出最近32次的舊執行目錄，原始輸出仍可能含秘密，唔會上傳或遮罩。核準卡以唯讀文字區塊顯示未截斷的原始指令，列出固定工作目錄 `item.source.workspace` 與 `timeoutMs`（未提供時顯示 120000 毫秒），並明載帳戶權限、網路、非沙箱、關閉標準輸入、程序樹終止限制與只限本次；即使事件標記為可重複，也只提供「拒絕」與「允許一次」。
 
 只有普通工作區會話（標頭 `workspaceEdits === true`、沒有提案或預設角色）且屬於實際送出並獲准寫入工作區的人類輸入，才會把這個工具加入該輸入；無輸入的隊友回退路徑、唯讀輸入、隊友角色代理、提案與預設角色都不會取得。`run_command` 不屬於 `workspaceChatTools`，不會變成 `workspaceEdits` 寫入工具或 PTC 的內建建立／編輯工具。主機的 `requestApproval` 在完整存取權的自動核准分支把 `run_command`（連同 `cua_control`）排除，交由人工核准；其餘模式本來就因 `confirmEachCall` 詢問，`scoped` 則由核心停用逐次確認工具。拒絕不啟動程序，允許只執行該次呼叫，下一次或重試都要新的核準。[本機工作區 facade](../packages/local-session/src/index.mjs) · [桌面主機](../apps/desktop/src/host.mjs) · [核準卡](../apps/desktop/src/ToolApproval.jsx)
 

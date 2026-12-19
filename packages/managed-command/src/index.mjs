@@ -1,6 +1,6 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdir, open, realpath, rm, stat, unlink } from 'node:fs/promises'
+import { mkdir, open, readdir, realpath, rm, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 
@@ -11,6 +11,8 @@ export const MIN_TIMEOUT_MS = 100
 export const MAX_COMMAND_CHARS = 32768
 export const MAX_OUTPUT_BYTES = 32768
 export const MAX_SPILL_BYTES = 16 * 1024 * 1024
+export const OUTPUT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+export const MAX_RETAINED_RUNS = 32
 
 export const RUN_COMMAND_DESCRIPTION =
   'Run one foreground, non-interactive command in the workspace using the platform shell (Windows PowerShell on Windows, /bin/sh on POSIX). Use this to run tests, builds, or other project commands. The command receives the exact text in command; standard input is closed and background jobs are not supported. A nonzero exit code is a normal command result, not a tool failure. Every call requires a fresh operator approval. The child runs with the host user authority: the working directory is only its starting directory, not a sandbox, and it may read or write other accessible files and use the network.'
@@ -139,19 +141,64 @@ class BoundedOutput {
         })
     }
   }
-  async finish(removeEmptyRunDir) {
+  async finish() {
     await this.writes
-    if (this.handle) await this.handle.close().catch(() => {})
-    if (this.spillPath && !this.spillBytes) await unlink(this.spillPath).catch(() => {})
-    const text = Buffer.concat(this.chunks, this.retainedBytes).toString('utf8')
+    if (this.handle) {
+      await this.handle.close().catch(() => { this.spillError = true })
+      this.handle = undefined
+    }
+    if (this.spillError) {
+      // A failed or partial raw spill is never reported as a retrievable output.
+      if (this.spillPath) await unlink(this.spillPath).catch(() => {})
+      this.spillBytes = 0
+    } else if (this.spillPath && !this.spillBytes) {
+      await unlink(this.spillPath).catch(() => {})
+    }
+    let tail = Buffer.concat(this.chunks, this.retainedBytes)
+    if (this.truncated && tail.length) {
+      // The byte cutoff may land inside a UTF-8 character. Drop only leading
+      // continuation bytes so the model-facing tail stays valid UTF-8.
+      let start = 0
+      while (start < tail.length && (tail[start] & 0xc0) === 0x80) start++
+      if (start) tail = tail.subarray(start)
+    }
     return {
-      text,
+      text: tail.toString('utf8'),
       truncated: this.truncated,
       totalBytes: this.totalBytes,
       ...(this.spillBytes > 0 && !this.spillError ? { spillPath: this.spillPath } : {}),
       ...(this.spillTruncated ? { spillTruncated: true } : {}),
       ...(this.spillError ? { spillError: true } : {}),
     }
+  }
+}
+
+const RUN_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+// Host-private raw output is unredacted. Bound both age and count before each new run.
+async function pruneOutputRuns(outputDir) {
+  const root = path.join(outputDir, 'runs')
+  let entries
+  try {
+    entries = await readdir(root, { withFileTypes: true })
+  } catch {
+    return
+  }
+  const now = Date.now()
+  const owned = []
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !RUN_NAME.test(entry.name)) continue
+    try {
+      const info = await stat(path.join(root, entry.name), { bigint: false })
+      if (!info.isDirectory()) continue
+      owned.push({ name: entry.name, mtimeMs: info.mtimeMs })
+    } catch {}
+  }
+  owned.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  for (let index = 0; index < owned.length; index++) {
+    const item = owned[index]
+    if (index >= MAX_RETAINED_RUNS - 1 || now - item.mtimeMs > OUTPUT_RETENTION_MS)
+      await rm(path.join(root, item.name), { recursive: true, force: false }).catch(() => {})
   }
 }
 
@@ -248,6 +295,7 @@ export async function runManagedCommand(args, options) {
   let runDir
   if (outputDir) {
     try {
+      await pruneOutputRuns(outputDir)
       runDir = path.join(outputDir, 'runs', runId)
       await mkdir(path.join(runDir, 'tmp'), { recursive: true, mode: 0o700 })
       await mkdir(path.join(runDir, 'home'), { recursive: true, mode: 0o700 })
@@ -260,7 +308,10 @@ export async function runManagedCommand(args, options) {
   if (platform === 'win32') {
     const systemRoot = Object.entries(base).find(([key]) => key.toUpperCase() === 'SYSTEMROOT')?.[1] || 'C:\\Windows'
     executable = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
-    shellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);', request.command + '; exit $LASTEXITCODE']
+    // Preserve native exit codes and PowerShell cmdlet failures ($?). A plain
+    // 'exit $LASTEXITCODE' would turn an unset native code after Write-Error into 0.
+    const epilogue = '\nif (-not $?) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 1 }; if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 0'
+    shellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', '$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);', request.command + epilogue]
   } else {
     executable = '/bin/sh'
     shellArgs = ['-c', request.command]
@@ -280,14 +331,15 @@ export async function runManagedCommand(args, options) {
       ...(out.spillPath ? { stdout: out.spillPath } : {}),
       ...(err.spillPath ? { stderr: err.spillPath } : {}),
       ...(out.spillTruncated || err.spillTruncated ? { truncated: true } : {}),
-      ...(out.spillError || err.spillError ? { error: true } : {}),
     }
     if (runDir && Object.keys(outputFiles).length === 0 && cleanupConfirmed !== false) await rm(runDir, { recursive: true, force: true }).catch(() => {})
+    const outputError = out.spillError || err.spillError
     return Object.freeze({
       status, ...(errorCode ? { errorCode } : {}), ...(spawnErrorCode ? { spawnErrorCode } : {}),
       exitCode, signal: exitSignal, timedOut, cancelled, durationMs: Math.max(0, Math.round(performance.now() - startedAt)), cwd: workspace,
       stdout: out.text, stderr: err.text, stdoutTruncated: out.truncated, stderrTruncated: err.truncated, stdoutBytes: out.totalBytes, stderrBytes: err.totalBytes,
       cleanupConfirmed, timeoutMs: request.timeoutMs, authority: 'host-user', sandbox: false,
+      ...(outputError ? { outputError: true } : {}),
       ...(Object.keys(outputFiles).length ? { outputFiles: Object.freeze(outputFiles) } : {}),
     })
   }
@@ -298,36 +350,39 @@ export async function runManagedCommand(args, options) {
       child = spawnImpl(executable, shellArgs, { cwd: workspace, env: base, shell: false, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: platform !== 'win32' })
     } catch (error) {
       const code = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : undefined
-      stdout.finish().then(() => stderr.finish()).then(() => receipt({ status: 'spawn-failed', errorCode: 'COMMAND_SPAWN_FAILED', ...(code ? { spawnErrorCode: code } : {}) })).then(resolve, reject)
+      receipt({ status: 'spawn-failed', errorCode: 'COMMAND_SPAWN_FAILED', ...(code ? { spawnErrorCode: code } : {}) }).then(resolve, reject)
       return
     }
     let done = false
     let stopReason = null
     let killPromise = null
     let exit = null
-    let stdoutClosed = false
-    let stderrClosed = false
-    let closeSeen = false
     let timer
     let resolveClosed
     const closed = new Promise((resolveClose) => { resolveClosed = resolveClose })
-    const finish = async (errorCode) => {
+    const finish = async ({ errorCode, spawnErrorCode, spawnFailed = false } = {}) => {
       if (done) return
       done = true
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
       let cleanupConfirmed = null
-      let status = 'completed'
+      let status = spawnFailed ? 'spawn-failed' : 'completed'
       if (stopReason) {
         cleanupConfirmed = await killPromise
         status = cleanupConfirmed ? (stopReason === 'timeout' ? 'timed-out' : 'cancelled') : 'cleanup-unconfirmed'
-      } else if (!exit) {
+        if (!cleanupConfirmed) {
+          // An escaped descendant may still own inherited pipes. Stop reading
+          // them and settle as explicitly unconfirmed instead of hanging forever.
+          try { child.stdout?.destroy() } catch {}
+          try { child.stderr?.destroy() } catch {}
+        }
+      } else if (!exit && !spawnFailed) {
         status = 'cleanup-unconfirmed'
         cleanupConfirmed = false
       }
       const failureCode = errorCode ?? (status === 'cleanup-unconfirmed' ? 'COMMAND_CLEANUP_UNCONFIRMED' : stopReason === 'timeout' ? 'COMMAND_TIMEOUT' : stopReason === 'abort' ? 'COMMAND_CANCELLED' : undefined)
       try {
-        resolve(await receipt({ status, exitCode: exit?.code ?? null, exitSignal: exit?.signal ?? null, timedOut: stopReason === 'timeout', cancelled: stopReason === 'abort', cleanupConfirmed, errorCode: failureCode }))
+        resolve(await receipt({ status, exitCode: exit?.code ?? null, exitSignal: exit?.signal ?? null, timedOut: stopReason === 'timeout', cancelled: stopReason === 'abort', cleanupConfirmed, errorCode: failureCode, spawnErrorCode }))
       } catch (error) {
         reject(error)
       }
@@ -335,31 +390,24 @@ export async function runManagedCommand(args, options) {
     const onAbort = () => {
       if (done || stopReason) return
       stopReason = 'abort'
-      killPromise = terminateTree(child, platform, closed, 5000).then((confirmed) => confirmed)
-      killPromise.then((confirmed) => { if (!confirmed && closeSeen) finish() })
+      killPromise = terminateTree(child, platform, closed, 5000).then((confirmed) => confirmed, () => false)
+      void killPromise.then(() => finish())
     }
-    if (child.stdout) child.stdout.on('data', (chunk) => stdout.push(chunk))
-    if (child.stderr) child.stderr.on('data', (chunk) => stderr.push(chunk))
-    if (child.stdout) child.stdout.once('close', () => { stdoutClosed = true })
-    if (child.stderr) child.stderr.once('close', () => { stderrClosed = true })
+    if (child.stdout) child.stdout.on('data', (chunk) => { if (!done) stdout.push(chunk) })
+    if (child.stderr) child.stderr.on('data', (chunk) => { if (!done) stderr.push(chunk) })
     child.once('error', (error) => {
       if (done) return
       const code = typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? error.code : undefined
-      if (!exit) exit = { code: null, signal: null }
-      finish('COMMAND_SPAWN_FAILED')
-      // Some spawn errors still emit close; done guards duplicate settlement.
-      void code
+      void finish({ errorCode: 'COMMAND_SPAWN_FAILED', ...(code ? { spawnErrorCode: code } : {}), spawnFailed: true })
     })
     child.once('exit', (code, exitSignal) => {
       exit = { code: typeof code === 'number' ? code : null, signal: exitSignal ?? null }
     })
     child.once('close', (code, exitSignal) => {
-      closeSeen = true
       resolveClosed()
       if (!exit && !done) exit = { code: typeof code === 'number' ? code : null, signal: exitSignal ?? null }
-      // If a stop was requested, wait for the tree-kill confirmation promise.
       if (!stopReason) void finish()
-      else void killPromise?.then(() => finish())
+      // A requested stop settles only after its bounded kill/confirmation promise.
     })
     if (signal) {
       signal.addEventListener('abort', onAbort, { once: true })
@@ -368,8 +416,8 @@ export async function runManagedCommand(args, options) {
     timer = setTimeout(() => {
       if (done || stopReason) return
       stopReason = 'timeout'
-      killPromise = terminateTree(child, platform, closed, 5000).then((confirmed) => confirmed)
-      killPromise.then((confirmed) => { if (!confirmed && closeSeen) finish() })
+      killPromise = terminateTree(child, platform, closed, 5000).then((confirmed) => confirmed, () => false)
+      void killPromise.then(() => finish())
     }, request.timeoutMs)
   })
 }

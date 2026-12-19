@@ -20,9 +20,10 @@ Neo 普通工作區使用的前景命令生命週期。套件只負責**啟動�
 - 不會繼承完整環境。Windows 只保留系統必要 allowlist（SystemRoot、WINDIR、ComSpec、PATHEXT、PATH 等），POSIX 只保留 PATH、安全 locale。設定 `outputDir` 時 HOME/USERPROFILE（或 Windows TEMP/TMP）指向此次 private run dir；其他 API key/token 不會傳承。任意命令仍可讀本機檔案或憑證，環境清理唔係 sandbox。
 - timeout 預設 **120000 ms**，範圍 100–600000 ms；`AbortSignal` 會取消。未 spawn 前取消回 `cancelled-before-spawn`；啟動後 timeout／取消會嘗試殺 process tree。Windows 用 taskkill /PID /T /F；POSIX 用 detached process group 的 TERM→KILL。
 - 終止樹有平台限制：Windows taskkill 只追當時可見樹，root 已早退或子程序逃脫時可能未確認。不能確認時回 `cleanup-unconfirmed`，工具輸出另有 `outcomeUnknown:true`；唔會自動重試。成敗／不確定性以 receipt 為準。
-- stdout/stderr 持續 drain。各 stream 只在記憶體保留最後 `32768` bytes（tail），仍報告總 bytes 和 `*Truncated`。唔會因 output 過大停讀 pipe。
-- 如果提供 `outputDir`：此次 run 建 `runs/<uuid>/`（mode 0700 意圖；Windows ACL 由 OS），完整原始輸出寫 private 檔（mode 0600 意圖），每 stream 上限 16 MiB，超出標 `outputFiles.truncated:true`。只會在真正有輸出時保留檔案；路徑放 `receipt.outputFiles`。原文不遮罩秘密，host 要負責保留期限／清理／存取權限。`outputDir` 必須在工作區外。
-- 非零 exit 係正常 `completed` receipt，有 `exitCode`；唔會拋錯或自動重跑。`errorCode` 只表示 timeout、取消、spawn/清理失敗等。
+- stdout/stderr 持續 drain。各 stream 只在記憶體保留最後 `32768` bytes（tail），仍報告總 bytes 和 `*Truncated`。唔會因 output 過大停讀 pipe。Tail cutoff 若落在 UTF-8 字元中間，會移走開頭 continuation bytes，model-facing 字串保持有效 UTF-8。
+- 如果提供 `outputDir`：此次 run 建 `runs/<uuid>/`（mode 0700 意圖；Windows ACL 由 OS），完整原始輸出寫 private 檔（mode 0600 意圖），每 stream 上限 16 MiB，超出標 `outputFiles.truncated:true`。只會在真正有輸出時保留檔案；路徑放 `receipt.outputFiles`。原文不遮罩秘密；每次新 run 前會 prune 自己 UUID 命名嘅 run dirs，保留最多 **32 個**且只限 **7 日**（`OUTPUT_RETENTION_MS`／`MAX_RETAINED_RUNS`），唔會刪其他檔。寫 spill 失敗會關閉並移除 partial file，receipt 標 `outputError:true` 而唔會交出無效路徑。`outputDir` 必須在工作區外、由 host 揀 private state path。
+- 非零 exit 係正常 `completed` receipt，有 `exitCode`；唔會拋錯或自動重跑。Windows PowerShell 會保留 native exit code，cmdlet 錯誤（`Write-Error`／找不到項目）即使未設定 `$LASTEXITCODE` 也會回非零；terminating error／parse error 亦如實非零。Unix shell 維持既有 exit 語義。
+- 若 timeout／取消後未能確認程序樹終止，最多等候 bounded grace 後回 `cleanup-unconfirmed`／`outcomeUnknown`，唔會因逃脫後代仍持有 pipe 而無限卡住；已保留輸出仍然有效。
 
 ## 範例
 

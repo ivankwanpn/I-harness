@@ -1,4 +1,6 @@
-import { mkdtemp, readFile, realpath, rm, stat, writeFile, mkdir, mkdir as makeDir } from 'node:fs/promises'
+import { EventEmitter } from 'node:events'
+import { mkdtemp, readFile, readdir, realpath, rm, stat, utimes, writeFile, mkdir } from 'node:fs/promises'
+import { PassThrough } from 'node:stream'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, expect, it } from 'vitest'
@@ -176,4 +178,80 @@ it('maps spawn failures to an explicit failed receipt and tool error without cla
 it('refuses an output directory inside the workspace and missing configuration', () => {
   expect(() => managedCommandTool({ ...options, outputDir: path.join(workspace, 'private') })).toThrow(/outside the workspace/)
   expect(() => managedCommandTool({ ...options, workspace: 'relative' })).toThrow(/canonical absolute/)
+})
+it('preserves PowerShell cmdlet and terminating failures as nonzero exits, not false success', async () => {
+  for (const command of ["Write-Error 'cmdlet-boom'", "Get-Item 'Z:\\\\neo-definitely-missing-item-xyz'", "throw 'terminating-boom'"]) {
+    const receipt = await runManagedCommand({ command, timeoutMs: 15000 }, options)
+    expect(receipt.status).toBe('completed')
+    expect(receipt.exitCode === 0, command + ' => ' + JSON.stringify(receipt)).toBe(false)
+    expect(typeof receipt.exitCode).toBe('number')
+  }
+})
+
+it('keeps UTF-8 valid when the byte tail starts inside a multibyte character', async () => {
+  await writeFile(path.join(workspace, 'fixture-utf8-boundary.mjs'), "process.stdout.write('你' + 'A'.repeat(32766)); process.stderr.write('€' + 'B'.repeat(32766))")
+  const receipt = await runManagedCommand({ command: 'node fixture-utf8-boundary.mjs' }, options)
+  expect(receipt).toMatchObject({ status: 'completed', exitCode: 0, stdoutTruncated: true, stderrTruncated: true })
+  expect(receipt.stdout).not.toContain('\uFFFD')
+  expect(receipt.stderr).not.toContain('\uFFFD')
+  expect(receipt.stdout).toBe('A'.repeat(32766))
+  expect(receipt.stderr).toBe('B'.repeat(32766))
+  expect(Buffer.from(receipt.stdout, 'utf8').toString('utf8')).toBe(receipt.stdout)
+  await writeFile(path.join(workspace, 'fixture-utf8-four.mjs'), "process.stdout.write('😀' + 'C'.repeat(32765))")
+  const four = await runManagedCommand({ command: 'node fixture-utf8-four.mjs' }, options)
+  expect(four.stdoutTruncated).toBe(true)
+  expect(four.stdout).toBe('C'.repeat(32765))
+  expect(four.stdout).not.toContain('\uFFFD')
+})
+
+it('classifies Node asynchronous spawn errors as spawn-failed with a safe code', async () => {
+  const missingEnv = { ...process.env }
+  for (const key of Object.keys(missingEnv)) if (/^systemroot$/i.test(key)) delete missingEnv[key]
+  missingEnv.SYSTEMROOT = 'Z:/neo-definitely-missing-system-root'
+  const missingRoot = { ...options, env: missingEnv }
+  const receipt = await runManagedCommand({ command: 'echo never' }, missingRoot)
+  expect(receipt).toMatchObject({ status: 'spawn-failed', errorCode: 'COMMAND_SPAWN_FAILED', spawnErrorCode: 'ENOENT', exitCode: null, stdoutBytes: 0, stderrBytes: 0 })
+  const result = await managedCommandTool(missingRoot).execute({ command: 'echo never' }, { signal: new AbortController().signal })
+  expect(result.errorCode).toBe('COMMAND_SPAWN_FAILED')
+  expect(result.outcomeUnknown).toBeUndefined()
+  expect(JSON.parse(result.content).status).toBe('spawn-failed')
+})
+
+it('settles cleanup-unconfirmed instead of hanging when a root exited and an escaped descendant holds pipes', async () => {
+  const binRoot = path.join(base, 'empty-system-root')
+  await mkdir(binRoot)
+  const fakeSpawn = () => {
+    const child = new EventEmitter()
+    child.pid = 2147483646
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => true
+    queueMicrotask(() => child.emit('exit', 0, null))
+    return child
+  }
+  const started = Date.now()
+  const receipt = await runManagedCommand({ command: 'escaped-child', timeoutMs: 120 }, {
+    workspace, identity: options.identity, outputDir: path.join(base, 'cleanup-spill'), env: { ...process.env, SystemRoot: binRoot }, spawnImpl: fakeSpawn,
+  })
+  expect(Date.now() - started).toBeLessThan(15000)
+  expect(receipt).toMatchObject({ status: 'cleanup-unconfirmed', errorCode: 'COMMAND_CLEANUP_UNCONFIRMED', timedOut: true, cleanupConfirmed: false, sandbox: false })
+  const result = await managedCommandTool({ workspace, identity: options.identity, env: { ...process.env, SystemRoot: binRoot }, spawnImpl: fakeSpawn }).execute({ command: 'escaped-child', timeoutMs: 120 }, { signal: new AbortController().signal })
+  expect(result.errorCode).toBe('COMMAND_CLEANUP_UNCONFIRMED')
+  expect(result.outcomeUnknown).toBe(true)
+  expect(JSON.parse(result.content).status).toBe('cleanup-unconfirmed')
+}, 25000)
+
+it('prunes only old or excess owned private run directories before starting a new run', async () => {
+  const retention = path.join(base, 'retention-output')
+  const runs = path.join(retention, 'runs')
+  const stale = path.join(runs, '00000000-0000-4000-8000-000000000001')
+  await mkdir(stale, { recursive: true })
+  await writeFile(path.join(stale, 'stdout.log'), 'stale raw output possibly secret')
+  const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000)
+  await utimes(stale, old, old)
+  await writeFile(path.join(runs, 'not-ours.txt'), 'keep')
+  const receipt = await runManagedCommand({ command: 'Write-Output retention-check' }, { ...options, outputDir: retention })
+  expect(receipt.stdout).toContain('retention-check')
+  expect((await readdir(runs)).includes('00000000-0000-4000-8000-000000000001')).toBe(false)
+  expect((await readdir(runs)).includes('not-ours.txt')).toBe(true)
 })

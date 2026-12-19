@@ -25,6 +25,7 @@ const readOnly = [
   'hooks',
   'http-transport',
   'image-validation',
+  'managed-command',
   'mcp-authorization',
   'media',
   'model-catalog',
@@ -5402,6 +5403,134 @@ switch (name) {
     assert.ok(effects.some((effect) => effect.type === 'deliver-message' && effect.toMemberId === alpha.id))
     assert.deepEqual(JSON.parse(JSON.stringify(api.replayTeammates(initial, JSON.parse(JSON.stringify(events))))), JSON.parse(JSON.stringify(state)))
     checks = { events: events.length, members: state.members.length, pendingDeliveries: effects.length }
+    break
+  }
+  case 'managed-command': {
+    assert.equal(api.MANAGED_COMMAND_TOOL_NAME, 'run_command')
+    assert.equal(api.DEFAULT_TIMEOUT_MS, 120000)
+    assert.equal(api.MIN_TIMEOUT_MS, 100)
+    assert.equal(api.MAX_TIMEOUT_MS, 600000)
+    assert.equal(api.MAX_COMMAND_CHARS, 32768)
+    assert.equal(api.MAX_OUTPUT_BYTES, 32768)
+    assert.equal(api.MAX_SPILL_BYTES, 16 * 1024 * 1024)
+    assert.match(api.RUN_COMMAND_DESCRIPTION, /fresh operator approval/)
+    const request = api.validateManagedCommandRequest({ command: 'echo never executed' })
+    assert.deepEqual(request, { command: 'echo never executed', timeoutMs: 120000 })
+    assert.equal(Object.isFrozen(request), true)
+    assert.equal(api.validateManagedCommandRequest({ command: 'echo', timeoutMs: 1500 }).timeoutMs, 1500)
+    const invalidRequests = [
+      undefined,
+      null,
+      [],
+      {},
+      { command: '' },
+      { command: '   ' },
+      { command: 42 },
+      { command: 'echo', extra: true },
+      { command: 'echo\0hidden' },
+      { command: 'echo', timeoutMs: 99 },
+      { command: 'echo', timeoutMs: 600001 },
+      { command: 'echo', timeoutMs: 1.5 },
+      { command: 'echo', timeoutMs: '100' },
+      { command: 'x'.repeat(api.MAX_COMMAND_CHARS + 1) },
+    ]
+    for (const args of invalidRequests)
+      assert.throws(() => api.validateManagedCommandRequest(args), { code: 'COMMAND_INVALID' })
+
+    // The consumer directory is only inspected as a workspace identity. All spawn
+    // seams below are injected refusals: this example never starts a shell or writes a file.
+    const root = await fs.realpath(process.cwd())
+    const info = await fs.stat(root, { bigint: true })
+    assert.equal(info.isDirectory(), true)
+    let spawnCalls = 0
+    const refuseSpawn = () => {
+      spawnCalls += 1
+      throw Error('The packed consumer must never start a shell.')
+    }
+    const options = {
+      workspace: root,
+      identity: { dev: info.dev, ino: info.ino },
+      assertWorkspace: async () => {},
+      spawnImpl: refuseSpawn,
+    }
+    const controller = new AbortController()
+    controller.abort()
+    const cancelled = await api.runManagedCommand(request, { ...options, signal: controller.signal })
+    assert.equal(spawnCalls, 0)
+    assert.equal(Object.isFrozen(cancelled), true)
+    assert.deepEqual(cancelled, {
+      status: 'cancelled-before-spawn',
+      errorCode: 'COMMAND_CANCELLED',
+      cancelled: true,
+      timedOut: false,
+      exitCode: null,
+      signal: null,
+      durationMs: 0,
+      cwd: root,
+      stdout: '',
+      stderr: '',
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      stdoutBytes: 0,
+      stderrBytes: 0,
+      cleanupConfirmed: null,
+      timeoutMs: 120000,
+      authority: 'host-user',
+      sandbox: false,
+    })
+
+    const spawnFailed = await api.runManagedCommand(
+      { command: 'echo never spawned' },
+      {
+        ...options,
+        signal: new AbortController().signal,
+        spawnImpl: () => {
+          spawnCalls += 1
+          throw Object.assign(new Error('synthetic spawn refusal'), { code: 'EACCES' })
+        },
+      },
+    )
+    assert.equal(spawnCalls, 1)
+    assert.equal(spawnFailed.status, 'spawn-failed')
+    assert.equal(spawnFailed.errorCode, 'COMMAND_SPAWN_FAILED')
+    assert.equal(spawnFailed.spawnErrorCode, 'EACCES')
+    assert.equal(spawnFailed.exitCode, null)
+    assert.equal(spawnFailed.cancelled, false)
+    assert.equal(spawnFailed.timedOut, false)
+    assert.equal(spawnFailed.cwd, root)
+    assert.equal(spawnFailed.stdout, '')
+    assert.equal(spawnFailed.stderr, '')
+    assert.equal(spawnFailed.authority, 'host-user')
+    assert.equal(spawnFailed.sandbox, false)
+
+    const tool = api.managedCommandTool(options)
+    assert.equal(tool.definition.name, 'run_command')
+    assert.equal(tool.effect, 'execute')
+    assert.equal(tool.confirmEachCall, true)
+    assert.equal(tool.requiresLiveAdmission, true)
+    assert.deepEqual(tool.definition.inputSchema.required, ['command'])
+    assert.deepEqual(Object.keys(tool.definition.inputSchema.properties).sort(), ['command', 'timeoutMs'])
+    assert.equal(tool.definition.inputSchema.properties.command.type, 'string')
+    assert.equal(tool.definition.inputSchema.properties.timeoutMs.type, 'integer')
+    assert.equal(tool.definition.inputSchema.additionalProperties, false)
+    const spawnsBeforeTool = spawnCalls
+    const invalidToolResult = await tool.execute({ command: '' }, context)
+    assert.equal(invalidToolResult.errorCode, 'COMMAND_INVALID')
+    assert.equal(JSON.parse(invalidToolResult.content).status, 'refused')
+    const cancelledToolResult = await tool.execute(
+      { command: 'echo never executed' },
+      { ...context, signal: controller.signal },
+    )
+    assert.equal(JSON.parse(cancelledToolResult.content).status, 'cancelled-before-spawn')
+    assert.equal(JSON.parse(cancelledToolResult.content).errorCode, 'COMMAND_CANCELLED')
+    assert.equal(spawnCalls, spawnsBeforeTool)
+    checks = {
+      tool: tool.definition.name,
+      invalidRequests: invalidRequests.length,
+      cancelled: cancelled.status,
+      spawnFailed: spawnFailed.status,
+      spawnCalls,
+    }
     break
   }
   default:

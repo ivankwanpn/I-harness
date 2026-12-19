@@ -40,7 +40,7 @@ pnpm neo acknowledge --workspace . --session review --input-id INPUT_ID --start 
 
 ## 受管理的本機指令（`@ih-neo/managed-command`）
 
-本機指令是與工作區檔案修改分開的授權。`localWorkspace(directory, { managedCommands: true })` 是唯一開關，預設 `false`，非布林值會以 `INVALID_MANAGED_COMMANDS` 拒絕；未開啟時不載入指令套件、不建立工具，`workspaceCommandTools()` 固定回傳空的凍結快照。開啟時只建立一個 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出目錄固定在工作區狀態根目錄下的 `managed-command-output`。每次呼叫 `workspaceCommandTools()` 都回傳新的凍結陣列，內含同一個工具實例；它不會出現在 `workspaceChatTools()`，所以既有 `workspaceEdits` 寫入授權和 PTC 的建立／編輯內建工具都不會順便取得執行能力。
+本機指令是與工作區檔案修改分開的授權。`localWorkspace(directory, { managedCommands: true })` 是唯一開關，預設 `false`，非布林值會以 `INVALID_MANAGED_COMMANDS` 拒絕；未開啟時不載入指令套件、不建立工具，`workspaceCommandTools()` 固定回傳空的凍結快照。開啟時只建立一個 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出目錄固定在工作區狀態根目錄下的 `managed-command-output`；套件會保留最近7日／最多32次執行原始輸出，並在每次新執行前清理過期目錄。每次呼叫 `workspaceCommandTools()` 都回傳新的凍結陣列，內含同一個工具實例；它不會出現在 `workspaceChatTools()`，所以既有 `workspaceEdits` 寫入授權和 PTC 的建立／編輯內建工具都不會順便取得執行能力。
 
 桌面主機在建立工作區時明確傳入 `managedCommands: true`，且只對普通工作區會話（標頭 `workspaceEdits === true`、沒有提案或預設角色）準備指令工具；實際授予仍以每次人類輸入的 `workspaceEdits` 為準，無輸入的隊友回退路徑、唯讀輸入、隊友角色代理、提案與預設角色都不包含。工具請求的 journal 仍以 `effect: 'execute'` 記錄，只有 `write` 的工作區工具和來源會被標成 `workspaceEdits`。完整存取權的自動核准分支明確排除 `run_command`，因此每次呼叫（包含同一回合的重試）都要新的真人核準；拒絕不會啟動程序。
 

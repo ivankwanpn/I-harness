@@ -6,10 +6,9 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { startLocalModels } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
 
-const runtime = process.env.IH_AUDIT_GATEWAY
 afterEach(() => vi.unstubAllEnvs())
 
-it.skipIf(!runtime)(
+it(
   'full-access still asks a human for every run_command: deny spawns nothing, allow runs once, a second call asks again',
   async () => {
     const base = await mkdtemp(path.join(tmpdir(), 'neo-managed-command-host-'))
@@ -55,7 +54,6 @@ it.skipIf(!runtime)(
       {
         workspace,
         home,
-        runtime,
         // Product policy must override even an explicit attempt to disable it.
         managedCommands: false,
         openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }),

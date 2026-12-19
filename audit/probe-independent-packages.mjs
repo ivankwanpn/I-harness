@@ -1832,6 +1832,33 @@ export const publicTypeExamples = new Map([
     void [defaults.timeoutMs, status, closed, closing]
   `,
   ],
+  [
+    'managed-command',
+    `
+    const toolName: 'run_command' = api.MANAGED_COMMAND_TOOL_NAME
+    const defaultTimeoutMs: number = api.DEFAULT_TIMEOUT_MS
+    const request: Readonly<Required<api.ManagedCommandRequest>> = api.validateManagedCommandRequest({
+      command: 'echo never executed',
+      timeoutMs: api.MIN_TIMEOUT_MS,
+    })
+    const options: api.ManagedCommandOptions = {
+      workspace: '/workspace',
+      identity: { dev: 1n, ino: 2n },
+      assertWorkspace: async () => {},
+    }
+    const tool: ReturnType<typeof api.managedCommandTool> = api.managedCommandTool(options)
+    const receipt: Promise<api.ManagedCommandReceipt> = api.runManagedCommand(request, {
+      ...options,
+      signal: new AbortController().signal,
+    })
+    const status: api.ManagedCommandStatus = 'cancelled-before-spawn'
+    // @ts-expect-error A command receipt can never claim a sandbox.
+    const sandboxed: api.ManagedCommandReceipt['sandbox'] = true
+    // @ts-expect-error Only command and timeoutMs are accepted by the public request type.
+    const invalid: api.ManagedCommandRequest = { command: 'echo', cwd: '/tmp' }
+    void [toolName, defaultTimeoutMs, request, tool, receipt, status, sandboxed, invalid]
+  `,
+  ],
 ])
 
 /** Optional `only` limits consumer installation/typecheck/tests to selected package folder ids; needed tarballs are still built through the normal pack path. */

@@ -7,6 +7,8 @@ export const MIN_TIMEOUT_MS: number
 export const MAX_COMMAND_CHARS: number
 export const MAX_OUTPUT_BYTES: number
 export const MAX_SPILL_BYTES: number
+export const OUTPUT_RETENTION_MS: number
+export const MAX_RETAINED_RUNS: number
 export const RUN_COMMAND_DESCRIPTION: string
 
 export interface ManagedCommandOptions {
@@ -39,7 +41,8 @@ export interface ManagedCommandReceipt {
   readonly timeoutMs: number
   readonly authority: 'host-user'
   readonly sandbox: false
-  readonly outputFiles?: Readonly<{ stdout?: string; stderr?: string; truncated?: true; error?: true }>
+  readonly outputError?: true
+  readonly outputFiles?: Readonly<{ stdout?: string; stderr?: string; truncated?: true }>
 }
 export function validateManagedCommandRequest(args: unknown): Readonly<Required<ManagedCommandRequest>>
 export function runManagedCommand(args: unknown, options: ManagedCommandOptions & { readonly signal?: AbortSignal }): Promise<ManagedCommandReceipt>
