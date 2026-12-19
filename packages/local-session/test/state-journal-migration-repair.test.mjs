@@ -6,7 +6,9 @@ import { describe, expect, it, onTestFinished } from 'vitest'
 import {
   STATE_MIGRATION_INTENT_FILE,
   STATE_REPAIR_CONFIRM_TOKEN,
+  STATE_RETENTION_CONFIRM_TOKEN,
   applyStateJournalRepair,
+  applyStateJournalRetention,
   boundFeatureJournal,
   ensureStateRoot,
   localWorkspace,
@@ -396,8 +398,14 @@ describe('recovery guards for old partial durable intents', () => {
         code: 'STATE_MIGRATION_PARTIAL_STATE',
         stateId: f.stateId,
         missing: [{ area: 'goal-v3-runs', relativePath: f.goalRel }],
+        pendingIntent: true,
+        manualReviewRequired: true,
       })
       expect(error.publicMessage).toContain(`goal-v3-runs:${f.goalRel}`)
+      expect(error.publicMessage).toMatch(/manual review/i)
+      expect(error.publicMessage).toMatch(/pending durable intent/i)
+      expect(error.publicMessage).toMatch(/nothing is deleted automatically before explicit operator confirmation/i)
+      expect(error.publicMessage).toMatch(/only after the intent is explicitly resolved/i)
       expect(error.rolledBack).toBeUndefined()
     }
     expect(await readFile(f.intentFile)).toEqual(intentBytes)
@@ -418,6 +426,230 @@ describe('recovery guards for old partial durable intents', () => {
 })
 
 describe('explicit repair-forward of already-partial completed migrations', () => {
+  it('retention blocks source PTC duplicate cleanup with pending-repair while owned Goal is missing from target, and allows cleanup only after repair-forward completes', async () => {
+    const f = await partialFixture()
+    const ptcOnly = [f.journals[0]]
+    const blockedPlan = await planStateJournalRetention({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: ptcOnly })
+    expect(blockedPlan).toMatchObject({ ok: true, eligible: false, alreadyRetained: false, reason: 'pending-repair' })
+    expect(blockedPlan.journals).toEqual([
+      expect.objectContaining({
+        area: 'ptc-runs',
+        relativePath: f.ptcRel,
+        status: 'ineligible',
+        reason: 'pending-repair',
+        errorCode: 'STATE_RETENTION_PENDING_REPAIR',
+        pendingRepair: [{ area: 'goal-v3-runs', relativePath: f.goalRel }],
+      }),
+    ])
+    await expect(applyStateJournalRetention(
+      { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: ptcOnly },
+      { confirm: STATE_RETENTION_CONFIRM_TOKEN },
+    )).rejects.toMatchObject({ code: 'STATE_RETENTION_PLAN_INELIGIBLE' })
+    expect(await readFile(f.ptcFile)).toEqual(f.ptcBytes)
+    expect(await readFile(f.targetPtcFile)).toEqual(f.ptcBytes)
+    expect(await exists(f.goalFile)).toBe(true)
+    await expect(stat(f.targetGoalFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    // Repair Goal first; retention still sees source PTC duplicate intact and only then allows cleanup.
+    const repaired = await applyStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot }, { confirm: STATE_REPAIR_CONFIRM_TOKEN })
+    expect(repaired).toMatchObject({ ok: true, applied: true, stateId: f.stateId })
+    expect(await readFile(f.targetGoalFile)).toEqual(f.goalBytes)
+    const readyPlan = await planStateJournalRetention({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: ptcOnly })
+    expect(readyPlan).toMatchObject({ ok: true, eligible: true, alreadyRetained: false })
+    expect(readyPlan.journals).toEqual([
+      expect.objectContaining({ area: 'ptc-runs', relativePath: f.ptcRel, status: 'eligible', sha256: sha(f.ptcBytes), bytes: f.ptcBytes.length }),
+    ])
+    const retained = await applyStateJournalRetention(
+      { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: ptcOnly },
+      { confirm: STATE_RETENTION_CONFIRM_TOKEN },
+    )
+    expect(retained).toMatchObject({ ok: true, applied: true })
+    await expect(stat(f.ptcFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(f.targetPtcFile)).toEqual(f.ptcBytes)
+    expect(await readFile(f.targetGoalFile)).toEqual(f.goalBytes)
+  })
+
+  it('old retained-first state (PTC source generation already removed leaving empty owner dir, target valid) repairs missing Goal; PTC is already-present/source-retained, read-only plan, source stays revoked, repeat idempotent', async () => {
+    const f = await partialFixture()
+    await rm(f.ptcFile)
+    expect(await readdir(path.dirname(f.ptcFile))).toEqual([])
+    const sourceBefore = await tree(f.sourceRoot)
+    const targetBefore = await tree(f.targetRoot)
+    const plan = await planStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot })
+    expect(plan).toMatchObject({ ok: true, stateId: f.stateId, eligible: true, alreadyComplete: false })
+    expect(plan.journals).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'missing', sha256: sha(f.goalBytes), bytes: f.goalBytes.length },
+      { area: 'ptc-runs', relativePath: f.ptcRel, status: 'already-present', reason: 'source-retained', retained: true, sha256: sha(f.ptcBytes), bytes: f.ptcBytes.length },
+    ])
+    expect(await tree(f.sourceRoot)).toEqual(sourceBefore)
+    expect(await tree(f.targetRoot)).toEqual(targetBefore)
+    const explicitGoal = await planStateJournalRepair({
+      sourceRoot: f.sourceRoot, targetRoot: f.targetRoot,
+      journals: [{ area: 'goal-v3-runs', relativePath: f.goalRel }],
+    })
+    expect(explicitGoal).toMatchObject({ ok: true, eligible: true, alreadyComplete: false })
+    expect(explicitGoal.journals).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'missing', sha256: sha(f.goalBytes), bytes: f.goalBytes.length },
+    ])
+    const applied = await applyStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot }, { confirm: STATE_REPAIR_CONFIRM_TOKEN })
+    expect(applied).toMatchObject({ ok: true, applied: true, stateId: f.stateId })
+    expect(applied.results).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'repaired', sha256: sha(f.goalBytes), bytes: f.goalBytes.length },
+      { area: 'ptc-runs', relativePath: f.ptcRel, status: 'already-present', sha256: sha(f.ptcBytes), bytes: f.ptcBytes.length, retained: true },
+    ])
+    expect(await readFile(f.targetGoalFile)).toEqual(f.goalBytes)
+    expect(await readFile(f.targetPtcFile)).toEqual(f.ptcBytes)
+    await realReadTarget(f, 'goal-v3-runs')
+    await realReadTarget(f, 'ptc-runs')
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+    expect(await exists(f.revokedMarker)).toBe(true)
+    await expect(stat(f.ptcFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(path.dirname(f.ptcFile))).toEqual([])
+    expect(await readFile(f.goalFile)).toEqual(f.goalBytes)
+    const repeatPlan = await planStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot })
+    expect(repeatPlan).toMatchObject({ ok: true, eligible: false, alreadyComplete: true })
+    expect(repeatPlan.journals.map((item) => item.status)).toEqual(['already-present', 'already-present'])
+    expect(repeatPlan.journals[1]).toMatchObject({ area: 'ptc-runs', reason: 'source-retained', retained: true })
+    const targetAfter = await tree(f.targetRoot)
+    const repeated = await applyStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot }, { confirm: true })
+    expect(repeated).toMatchObject({ ok: true, applied: false })
+    expect(repeated.results.map((item) => item.status)).toEqual(['already-present', 'already-present'])
+    expect(repeated.results[1]).toMatchObject({ retained: true })
+    expect(await tree(f.targetRoot)).toEqual(targetAfter)
+    expect(await readFile(f.targetGoalFile)).toEqual(f.goalBytes)
+  })
+
+  it('retained branch validates full target journal with production readers: corrupt target PTC body with source PTC already removed is target-invalid conflict, never already-present/ok, and apply has no success', async () => {
+    const f = await partialFixture()
+    const corruptedPtc = Buffer.concat([f.ptcBytes, Buffer.from('corrupt-target-ptc-body-row\n')])
+    await writeFile(f.targetPtcFile, corruptedPtc)
+    await rm(f.ptcFile)
+    expect(await readdir(path.dirname(f.ptcFile))).toEqual([])
+    const sourceBefore = await tree(f.sourceRoot)
+    const targetBefore = await tree(f.targetRoot)
+    const plan = await planStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot })
+    expect(plan).toMatchObject({ ok: true, eligible: false, alreadyComplete: false, reason: 'target-conflict' })
+    expect(plan.journals).toEqual([
+      expect.objectContaining({ area: 'goal-v3-runs', relativePath: f.goalRel, status: 'missing' }),
+      expect.objectContaining({
+        area: 'ptc-runs', relativePath: f.ptcRel, status: 'conflict', reason: 'target-invalid',
+        errorCode: expect.any(String),
+      }),
+    ])
+    expect(plan.journals.some((item) => item.status === 'already-present' || item.retained === true)).toBe(false)
+    expect(await tree(f.sourceRoot)).toEqual(sourceBefore)
+    expect(await tree(f.targetRoot)).toEqual(targetBefore)
+    const explicitPtc = await planStateJournalRepair({
+      sourceRoot: f.sourceRoot, targetRoot: f.targetRoot,
+      journals: [{ area: 'ptc-runs', relativePath: f.ptcRel }],
+    })
+    expect(explicitPtc).toMatchObject({ ok: true, eligible: false, alreadyComplete: false })
+    expect(explicitPtc.journals).toEqual([
+      expect.objectContaining({ area: 'ptc-runs', relativePath: f.ptcRel, status: 'conflict', reason: 'target-invalid' }),
+    ])
+    await expect(applyStateJournalRepair(
+      { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot },
+      { confirm: STATE_REPAIR_CONFIRM_TOKEN },
+    )).rejects.toMatchObject({ code: 'STATE_REPAIR_CONFLICT' })
+    expect(await readFile(f.targetPtcFile)).toEqual(corruptedPtc)
+    await expect(stat(f.ptcFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(f.targetGoalFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+  })
+
+  it('retention gate validates every owned target journal with production readers: corrupt other target Goal body blocks source PTC cleanup (pending-repair, zero deletion)', async () => {
+    const f = await workspaceFixture()
+    const seeded = await seedRunPair(f)
+    const stateId = (await readStateRoot(f.sourceRoot)).stateId
+    await migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: seeded.journals })
+    const ptcBytes = await readFile(seeded.ptcFile)
+    const goalBytes = await readFile(seeded.goalFile)
+    const targetPtcFile = path.join(f.targetRoot, seeded.ptcRel, FILE)
+    const targetGoalFile = path.join(f.targetRoot, seeded.goalRel, FILE)
+    const corruptedGoal = Buffer.concat([goalBytes, Buffer.from('corrupt-target-goal-body-row\n')])
+    await writeFile(targetGoalFile, corruptedGoal)
+    const sourceBefore = await tree(f.sourceRoot)
+    const targetBefore = await tree(f.targetRoot)
+    const ptcOnly = [seeded.journals[0]]
+    const plan = await planStateJournalRetention({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: ptcOnly })
+    expect(plan).toMatchObject({ ok: true, eligible: false, alreadyRetained: false, reason: 'pending-repair' })
+    expect(plan.journals).toEqual([
+      expect.objectContaining({
+        area: 'ptc-runs', relativePath: seeded.ptcRel, status: 'ineligible',
+        reason: 'pending-repair', errorCode: 'STATE_RETENTION_PENDING_REPAIR',
+        pendingRepair: [{ area: 'goal-v3-runs', relativePath: seeded.goalRel }],
+      }),
+    ])
+    expect(await tree(f.sourceRoot)).toEqual(sourceBefore)
+    expect(await tree(f.targetRoot)).toEqual(targetBefore)
+    await expect(applyStateJournalRetention(
+      { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: ptcOnly },
+      { confirm: STATE_RETENTION_CONFIRM_TOKEN },
+    )).rejects.toMatchObject({ code: 'STATE_RETENTION_PLAN_INELIGIBLE' })
+    expect(await readFile(seeded.ptcFile)).toEqual(ptcBytes)
+    expect(await readFile(seeded.goalFile)).toEqual(goalBytes)
+    expect(await readFile(targetPtcFile)).toEqual(ptcBytes)
+    expect(await readFile(targetGoalFile)).toEqual(corruptedGoal)
+    await expect(readStateRoot(f.targetRoot)).resolves.toMatchObject({ stateId })
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+  })
+
+  it('unexplained missing source generation with no target is per-item ineligible source-missing-generation and does not block explicit Goal repair', async () => {
+    const f = await partialFixture()
+    await rm(f.ptcFile)
+    await rm(path.join(f.targetRoot, 'ptc-runs'), { recursive: true })
+    const sourceBefore = await tree(f.sourceRoot)
+    const targetBefore = await tree(f.targetRoot)
+    const fullPlan = await planStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot })
+    expect(fullPlan.ok).toBe(true)
+    expect(fullPlan.eligible).toBe(false)
+    expect(fullPlan.alreadyComplete).toBe(false)
+    expect(fullPlan.journals).toEqual([
+      expect.objectContaining({ area: 'goal-v3-runs', relativePath: f.goalRel, status: 'missing' }),
+      expect.objectContaining({
+        area: 'ptc-runs', relativePath: f.ptcRel, status: 'ineligible',
+        reason: 'source-missing-generation', errorCode: 'STATE_MIGRATION_COVERAGE_UNKNOWN',
+      }),
+    ])
+    expect(await tree(f.sourceRoot)).toEqual(sourceBefore)
+    expect(await tree(f.targetRoot)).toEqual(targetBefore)
+    const explicitPtc = await planStateJournalRepair({
+      sourceRoot: f.sourceRoot, targetRoot: f.targetRoot,
+      journals: [{ area: 'ptc-runs', relativePath: f.ptcRel }],
+    })
+    expect(explicitPtc.journals).toEqual([
+      expect.objectContaining({ area: 'ptc-runs', relativePath: f.ptcRel, status: 'ineligible', reason: 'source-missing-generation' }),
+    ])
+    const goalLocator = { area: 'goal-v3-runs', relativePath: f.goalRel }
+    const explicitGoal = await planStateJournalRepair({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [goalLocator] })
+    expect(explicitGoal).toMatchObject({ ok: true, eligible: true, alreadyComplete: false })
+    expect(explicitGoal.journals).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'missing', sha256: sha(f.goalBytes), bytes: f.goalBytes.length },
+    ])
+    const repaired = await applyStateJournalRepair(
+      { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [goalLocator] },
+      { confirm: STATE_REPAIR_CONFIRM_TOKEN },
+    )
+    expect(repaired).toMatchObject({ ok: true, applied: true, stateId: f.stateId })
+    expect(repaired.results).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'repaired', sha256: sha(f.goalBytes), bytes: f.goalBytes.length },
+    ])
+    expect(await readFile(f.targetGoalFile)).toEqual(f.goalBytes)
+    await expect(stat(path.join(f.targetRoot, 'ptc-runs'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(stat(f.ptcFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+    expect(await exists(f.revokedMarker)).toBe(true)
+    const repeated = await applyStateJournalRepair(
+      { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [goalLocator] },
+      { confirm: true },
+    )
+    expect(repeated).toMatchObject({ ok: true, applied: false })
+    expect(repeated.results.map((item) => item.status)).toEqual(['already-present'])
+    await expect(applyStateJournalRepair(
+      { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [{ area: 'ptc-runs', relativePath: f.ptcRel }] },
+      { confirm: true },
+    )).rejects.toMatchObject({ code: 'STATE_REPAIR_PLAN_INELIGIBLE' })
+  })
+
   it('plans read-only, requires explicit confirmation, repairs multiple missing areas with real readers, preserves revoked source, and repeats idempotently', async () => {
     const f = await partialFixture({ includeGoals: true })
     const sourceBefore = await tree(f.sourceRoot)

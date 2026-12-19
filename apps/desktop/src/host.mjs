@@ -2744,13 +2744,21 @@ async function hostForWorkspace(
       const request = origin?.record?.fact
       if (
         request?.type === 'tool/request' &&
+        origin.record.revision === record.fact.request &&
         request.inputId === record.fact.inputId &&
-        request.start === record.fact.start &&
-        !record.fact.errorCode
+        request.start === record.fact.start
       ) {
         const call = request.calls.find((c) => c.id === record.fact.callId)
-        const change = call && workspaceFileChange(call.name, call.argumentsJson, record.fact.content)
-        if (change) row.change = change
+        if (call) {
+          // Display-only canonical tool identity for standalone result rows at
+          // a history page boundary. Only a host-verified matching request and
+          // call can supply it; model-facing facts stay unchanged.
+          row.toolName = call.name
+          if (!record.fact.errorCode) {
+            const change = workspaceFileChange(call.name, call.argumentsJson, record.fact.content)
+            if (change) row.change = change
+          }
+        }
       }
     }
     const repeat = committedRepeatNotice(record.fact)

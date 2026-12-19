@@ -331,6 +331,7 @@ export function timelineRows(records, steering = [], historical = false, pending
     approvalOrigin,
     change: fileChange,
     durationMs,
+    toolName,
   } of records) {
     const turn = { id: f.inputId, complete: terminal.has(f.inputId) }
     const message = (role, text) => ({
@@ -528,14 +529,16 @@ export function timelineRows(records, steering = [], historical = false, pending
           id,
           kind: 'tool',
           name:
-            source?.kind === 'read'
-              ? 'read_file'
-              : source?.kind === 'search'
-                ? 'search_text'
-                : source?.kind === 'references' &&
-                    ['read_references', 'find_references'].includes(source.tool)
-                  ? source.tool
-                  : f.callId,
+            typeof toolName === 'string' && toolName
+              ? toolName
+              : source?.kind === 'read'
+                ? 'read_file'
+                : source?.kind === 'search'
+                  ? 'search_text'
+                  : source?.kind === 'references' &&
+                      ['read_references', 'find_references'].includes(source.tool)
+                    ? source.tool
+                    : f.callId,
           turn,
           groupScope: f.inputId,
         }

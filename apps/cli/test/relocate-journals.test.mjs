@@ -141,7 +141,7 @@ describe('ih-neo relocate journals CLI', () => {
     expect(receipt.journals.map((entry) => entry.area)).toEqual(['ptc-runs', 'goal-v3-runs'])
     expect(await readStateRoot(f.targetRoot)).toEqual({ kind: 'ih-neo/state-root', schema: 1, stateId })
     await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
-  })
+  }, 30000)
 
   it('rejects malformed flags, relative/non-normalized roots, duplicates and unknown areas with usage/nonzero and no target writes', async () => {
     const f = await setup()

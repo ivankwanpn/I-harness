@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, rmdir, stat, unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import * as defaultStorage from '@ih-neo/session-commit-log'
 import { COMMIT_LOG_GENERATION, acquireCommitLease, decodeCommit, generationFileName } from '@ih-neo/session-commit-log'
@@ -152,12 +153,15 @@ function partialStateError(missing, intent) {
   const error = fail(
     'STATE_MIGRATION_PARTIAL_STATE',
     `Migration target is already active but incomplete; missing state-owned bound journal(s): ${locators.join(', ')}. ` +
-      'Source stays revoked, target and durable intent are preserved for explicit repair-forward (relocate journals-repair).',
+      'Source stays revoked. Target and the pending durable intent are preserved as evidence; nothing is deleted automatically before explicit operator confirmation. ' +
+      'Manual review is required: first resolve the pending durable intent through supported recovery or explicit operator resolution; only after the intent is explicitly resolved may journals-repair be run (repair refuses while any intent remains pending).',
   )
   error.missing = frozenMissing
   error.stateId = intent.stateId
   error.targetRoot = intent.targetRoot
   error.sourceRoot = intent.sourceRoot
+  error.pendingIntent = true
+  error.manualReviewRequired = true
   return error
 }
 
@@ -229,7 +233,7 @@ function decodeJournalHeader(bytes) {
  * foreign-stateId journals are ignored; uncertain expected-shape candidates
  * fail closed STATE_MIGRATION_COVERAGE_UNKNOWN.
  */
-async function inventoryOwnedSourceJournals(sourceRoot, stateId) {
+async function inventoryBoundOwnedDetailed(sourceRoot, stateId, { allowMissingGeneration = false } = {}) {
   const patterns = []
   const seenPatterns = new Set()
   for (const area of Object.keys(AREA_SPECS)) {
@@ -288,13 +292,22 @@ async function inventoryOwnedSourceJournals(sourceRoot, stateId) {
   }
   for (const { pattern } of patterns) await walk(sourceRoot, [], pattern, 0)
   const owned = []
+  const missingOwners = []
   for (const relativePath of [...owners.keys()].sort()) {
     const file = path.join(sourceRoot, ...relativePath.split('/'), FILE)
     let info
     try {
       info = await lstat(file)
     } catch (cause) {
-      if (cause?.code === 'ENOENT') throw coverageUnknown(`${relativePath}/${FILE}`, 'missing-generation')
+      if (cause?.code === 'ENOENT') {
+        if (allowMissingGeneration) {
+          const parts = relativePath.split('/')
+          const areas = Object.keys(AREA_SPECS).filter((area) => patternMatches(AREA_SPECS[area], parts))
+          missingOwners.push(Object.freeze({ relativePath, areas: Object.freeze(areas) }))
+          continue
+        }
+        throw coverageUnknown(`${relativePath}/${FILE}`, 'missing-generation')
+      }
       throw coverageUnknown(`${relativePath}/${FILE}`, 'unreadable')
     }
     if (info.isSymbolicLink()) throw coverageUnknown(`${relativePath}/${FILE}`, 'symlink-reparse')
@@ -330,7 +343,14 @@ async function inventoryOwnedSourceJournals(sourceRoot, stateId) {
     if (binding.stateId !== stateId) continue
     owned.push({ area, relativePath })
   }
-  return Object.freeze(sortLocators(owned).map((item) => Object.freeze(item)))
+  return Object.freeze({
+    owned: Object.freeze(sortLocators(owned).map((item) => Object.freeze(item))),
+    missingOwners: Object.freeze(missingOwners.sort((a, b) => (a.relativePath < b.relativePath ? -1 : a.relativePath > b.relativePath ? 1 : 0))),
+  })
+}
+
+async function inventoryOwnedSourceJournals(sourceRoot, stateId) {
+  return (await inventoryBoundOwnedDetailed(sourceRoot, stateId)).owned
 }
 
 async function assertCompleteCoverage(sourceRoot, stateId, journals) {
@@ -399,6 +419,43 @@ async function validateStaged(storage, journalRootBase, entry, stateRoot = journ
     )
     await store.state()
   }
+}
+
+/**
+ * Run production readers with all native snapshot lease artifacts redirected
+ * to a private OS-temp lock root (never under sourceRoot/targetRoot) and
+ * removed afterwards. Read-only plans therefore do not mutate either state
+ * root while still exercising real bound/ledger/goal readers.
+ */
+async function withReaderLockStorage(storage, task) {
+  const lockRoot = await mkdtemp(path.join(tmpdir(), 'neo-state-reader-locks-'))
+  try {
+    const wrapped = {
+      ...storage,
+      openCommitLog: (options, mode, ...rest) => storage.openCommitLog({ ...options, lockRoot }, mode, ...rest),
+    }
+    return await task(wrapped)
+  } finally {
+    await rm(lockRoot, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+/**
+ * Validate one target generation with the full production reader stack
+ * against targetRoot's active manifest stateId, and re-check target root and
+ * generation identity/digest to reject concurrent replacement/corruption.
+ */
+async function validateTargetEntryWithReaders(storage, targetRoot, locator, entry) {
+  await checkedDirectory(targetRoot, 'targetRoot')
+  await validateStaged(storage, targetRoot, entry, targetRoot)
+  const after = await inspectSourceFile(targetRoot, locator)
+  if (
+    after.stateId !== entry.stateId || after.digest !== entry.digest || after.size !== entry.size ||
+    after.dev !== entry.dev || after.ino !== entry.ino || after.mtimeNs !== entry.mtimeNs
+  )
+    throw fail('STATE_MIGRATION_TARGET_CHANGED', 'Target journal changed or failed identity recheck during production reader validation.')
+  await checkedDirectory(targetRoot, 'targetRoot')
+  return after
 }
 
 /** Read only the digest-covered header/path to derive the native writer lease target. */
@@ -1324,7 +1381,7 @@ const freezeRepairPlan = (plan) =>
  * missing / already-present / conflict / ineligible without any write, lock
  * or temp artifact.
  */
-export async function planStateJournalRepair(input) {
+export async function planStateJournalRepair(input, options = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw fail('STATE_MIGRATION_INVALID_INPUT', 'planStateJournalRepair requires {sourceRoot,targetRoot} or {sourceRoot,targetRoot,journals}.')
   if (Object.keys(input).some((key) => !['sourceRoot', 'targetRoot', 'journals'].includes(key)))
@@ -1349,14 +1406,98 @@ export async function planStateJournalRepair(input) {
     })
   }
   const stateId = roots.stateId
-  const owned = await inventoryOwnedSourceJournals(sourceRoot, stateId)
+  const storage = options.storage ?? defaultStorage
+  const { owned, missingOwners } = await inventoryBoundOwnedDetailed(sourceRoot, stateId, { allowMissingGeneration: true })
   const ownedKeys = new Set(owned.map(journalKey))
+  const retainedByKey = new Map()
+  const targetInvalidByKey = new Map()
+  const unexplainedItems = []
+  const missingOwnerMatches = (locator) =>
+    missingOwners.some((owner) => owner.relativePath === locator.relativePath && owner.areas.includes(locator.area))
+  if (missingOwners.length) {
+    await withReaderLockStorage(storage, async (validatingStorage) => {
+      for (const owner of missingOwners) {
+        let retained = null
+        let invalid = null
+        for (const area of owner.areas) {
+          let probe
+          try {
+            probe = validateLocators([{ area, relativePath: owner.relativePath }])[0]
+          } catch {
+            continue
+          }
+          let target
+          try {
+            target = await inspectSourceFile(targetRoot, probe)
+          } catch {
+            continue
+          }
+          if (target.stateId !== stateId) continue
+          try {
+            // A valid header/digest-covered binding is not enough: the full
+            // journal body must pass production readers against target stateId
+            // before it may be accepted as already-present/source-retained.
+            await validateTargetEntryWithReaders(validatingStorage, targetRoot, probe, target)
+          } catch (cause) {
+            invalid = Object.freeze({
+              area,
+              relativePath: probe.relativePath,
+              status: 'conflict',
+              reason: 'target-invalid',
+              errorCode: typeof cause?.code === 'string' ? cause.code : 'STATE_MIGRATION_INVALID_JOURNAL',
+            })
+            targetInvalidByKey.set(journalKey(probe), invalid)
+            break
+          }
+          retained = Object.freeze({
+            area,
+            relativePath: probe.relativePath,
+            status: 'already-present',
+            reason: 'source-retained',
+            retained: true,
+            sha256: target.digest,
+            bytes: Number(target.size),
+          })
+          retainedByKey.set(journalKey(probe), retained)
+          break
+        }
+        if (!retained && !invalid) {
+          const area = owner.areas[0] ?? null
+          unexplainedItems.push(Object.freeze({
+            ...(area ? { area } : {}),
+            relativePath: owner.relativePath,
+            status: 'ineligible',
+            reason: 'source-missing-generation',
+            errorCode: 'STATE_MIGRATION_COVERAGE_UNKNOWN',
+          }))
+        }
+      }
+    })
+  }
   let candidates
   if (explicit) {
     const items = []
     for (const locator of sortLocators(explicit)) {
+      if (targetInvalidByKey.has(journalKey(locator))) {
+        items.push(targetInvalidByKey.get(journalKey(locator)))
+        continue
+      }
+      if (retainedByKey.has(journalKey(locator))) {
+        items.push(retainedByKey.get(journalKey(locator)))
+        continue
+      }
       if (!ownedKeys.has(journalKey(locator))) {
-        items.push({ area: locator.area, relativePath: locator.relativePath, status: 'ineligible', reason: 'not-owned-source' })
+        if (missingOwnerMatches(locator)) {
+          items.push({
+            area: locator.area,
+            relativePath: locator.relativePath,
+            status: 'ineligible',
+            reason: 'source-missing-generation',
+            errorCode: 'STATE_MIGRATION_COVERAGE_UNKNOWN',
+          })
+        } else {
+          items.push({ area: locator.area, relativePath: locator.relativePath, status: 'ineligible', reason: 'not-owned-source' })
+        }
         continue
       }
       items.push(await planRepairItem(sourceRoot, targetRoot, stateId, locator))
@@ -1378,6 +1519,14 @@ export async function planStateJournalRepair(input) {
   candidates = owned
   const items = []
   for (const locator of candidates) items.push(await planRepairItem(sourceRoot, targetRoot, stateId, validateLocators([locator])[0]))
+  for (const retained of retainedByKey.values()) items.push(retained)
+  for (const invalid of targetInvalidByKey.values()) items.push(invalid)
+  for (const unexplained of unexplainedItems) items.push(unexplained)
+  items.sort((a, b) => {
+    const left = `${a.area ?? ''}:${a.relativePath}`
+    const right = `${b.area ?? ''}:${b.relativePath}`
+    return left < right ? -1 : left > right ? 1 : 0
+  })
   const allOk = items.length > 0 && items.every((item) => item.status === 'missing' || item.status === 'already-present')
   const eligible = allOk && items.some((item) => item.status === 'missing')
   const alreadyComplete = allOk && items.every((item) => item.status === 'already-present')
@@ -1480,7 +1629,7 @@ export async function applyStateJournalRepair(input, options = {}) {
     throw fail('STATE_REPAIR_CONFIRMATION_REQUIRED', 'Journal repair apply requires explicit operator confirmation.')
   if (options.beforePublishItem !== undefined && typeof options.beforePublishItem !== 'function')
     throw fail('STATE_MIGRATION_INVALID_INPUT', 'beforePublishItem hook must be a function.')
-  const plan = await planStateJournalRepair(input)
+  const plan = await planStateJournalRepair(input, options.storage ? { storage: options.storage } : undefined)
   if (plan.journals.some((item) => item.status === 'conflict')) {
     const error = fail('STATE_REPAIR_CONFLICT', 'Repair target contains conflicting existing bytes/paths; refusing automatic merge/overwrite, manual resolution required.')
     error.plan = plan
@@ -1494,7 +1643,12 @@ export async function applyStateJournalRepair(input, options = {}) {
   const storage = options.storage ?? defaultStorage
   const locators = plan.journals.map((item) => validateLocators([{ area: item.area, relativePath: item.relativePath }])[0])
   const leaseTargets = []
-  for (const locator of locators) leaseTargets.push(await inspectLeaseTarget(plan.sourceRoot, locator))
+  for (const [index, locator] of locators.entries()) {
+    // Already-cleaned retained-source items have no source generation file to
+    // lease; their target validity is rechecked by the fresh single-item plan.
+    if (plan.journals[index].retained) continue
+    leaseTargets.push(await inspectLeaseTarget(plan.sourceRoot, locator))
+  }
   const lockRoot = path.join(path.dirname(plan.targetRoot), `.${path.basename(plan.targetRoot)}.repair-locks-${randomBytes(8).toString('hex')}`)
   const results = []
   let leases = []
@@ -1513,11 +1667,30 @@ export async function applyStateJournalRepair(input, options = {}) {
           sourceRoot: plan.sourceRoot,
           targetRoot: plan.targetRoot,
           journals: [{ area: item.area, relativePath: item.relativePath }],
-        })
+        }, options.storage ? { storage: options.storage } : undefined)
         const check = fresh.journals[0]
         if (item.status === 'already-present') {
+          if (check?.status === 'conflict')
+            throw fail('STATE_REPAIR_CONFLICT', 'Repair target journal failed production reader verification; manual resolution required.')
           if (!fresh.alreadyComplete || check?.status !== 'already-present' || check.sha256 !== item.sha256 || check.bytes !== item.bytes)
             throw fail('STATE_REPAIR_CHANGED', 'Repair item changed before verification.')
+          if (Boolean(check.retained) !== Boolean(item.retained))
+            throw fail('STATE_REPAIR_CHANGED', 'Repair retained-source classification changed before verification.')
+          if (item.retained) {
+            // Source generation was already cleaned/removed by verified
+            // retention (empty owner dir remains). Target was freshly
+            // re-inspected by the single-item plan above as a valid bound
+            // journal matching target stateId + planned bytes/size.
+            results.push(Object.freeze({
+              area: item.area,
+              relativePath: item.relativePath,
+              status: 'already-present',
+              sha256: item.sha256,
+              bytes: item.bytes,
+              retained: true,
+            }))
+            continue
+          }
           const source = await inspectSourceFile(plan.sourceRoot, locator)
           if (source.stateId !== plan.stateId || source.digest !== item.sha256 || Number(source.size) !== item.bytes)
             throw fail('STATE_REPAIR_CHANGED', 'Source journal changed before verification.')
@@ -1642,7 +1815,7 @@ export async function applyStateJournalRepair(input, options = {}) {
  * renames anything. Eligible only for already-migrated, source-revoked,
  * byte-identical target copies with exact expected bound generation files.
  */
-export async function planStateJournalRetention(input) {
+export async function planStateJournalRetention(input, options = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw fail('STATE_MIGRATION_INVALID_INPUT', 'planStateJournalRetention requires {sourceRoot,targetRoot,journals}.')
   if (Object.keys(input).some((key) => !['sourceRoot', 'targetRoot', 'journals'].includes(key)))
@@ -1651,6 +1824,7 @@ export async function planStateJournalRetention(input) {
   const targetRoot = validateRoot(input.targetRoot, 'targetRoot')
   if (samePath(sourceRoot, targetRoot) || within(sourceRoot, targetRoot) || within(targetRoot, sourceRoot))
     throw fail('STATE_MIGRATION_OVERLAP', 'sourceRoot and targetRoot must not be equal or nested.')
+  const storage = options.storage ?? defaultStorage
   const locators = validateLocators(input.journals)
   let roots
   try {
@@ -1659,6 +1833,16 @@ export async function planStateJournalRetention(input) {
     if (cause?.code === 'STATE_MIGRATION_UNSAFE_PATH') roots = { ok: false, reason: 'unsafe-root' }
     else throw catchRetentionRoot(cause)
   }
+  let pendingRepair = []
+  let pendingCoverageCode = null
+  if (roots.ok) {
+    try {
+      pendingRepair = await pendingRetentionRepair(sourceRoot, targetRoot, roots.stateId, storage)
+    } catch (cause) {
+      pendingCoverageCode = typeof cause?.code === 'string' ? cause.code : 'STATE_MIGRATION_COVERAGE_UNKNOWN'
+    }
+  }
+  const repairPending = pendingCoverageCode !== null || pendingRepair.length > 0
   const journals = []
   for (const locator of locators) {
     const entry = { area: locator.area, relativePath: locator.relativePath, status: 'ineligible' }
@@ -1666,6 +1850,12 @@ export async function planStateJournalRetention(input) {
       entry.reason = roots.reason
       journals.push(entry)
       continue
+    }
+    const markPendingRepair = () => {
+      entry.reason = 'pending-repair'
+      entry.errorCode = 'STATE_RETENTION_PENDING_REPAIR'
+      if (pendingRepair.length) entry.pendingRepair = pendingRepair
+      if (pendingCoverageCode !== null) entry.coverageErrorCode = pendingCoverageCode
     }
     const sourceFile = path.join(sourceRoot, ...locator.relativePath.split('/'), FILE)
     const targetFile = path.join(targetRoot, ...locator.relativePath.split('/'), FILE)
@@ -1695,6 +1885,11 @@ export async function planStateJournalRetention(input) {
       continue
     }
     if (sourceMissing) {
+      if (pendingRepair.length > 0 || pendingCoverageCode !== null) {
+        markPendingRepair()
+        journals.push(entry)
+        continue
+      }
       entry.status = 'already-retained'
       entry.reason = 'source-absent'
       entry.sha256 = target.digest
@@ -1721,6 +1916,15 @@ export async function planStateJournalRetention(input) {
       journals.push(entry)
       continue
     }
+    if (pendingRepair.length > 0 || pendingCoverageCode !== null) {
+      // Another owned source bound journal is missing/invalid on target (or
+      // source coverage could not be established safely). Never delete a
+      // verified duplicate while another owned bound journal could still be
+      // stranded off-target, even though this item itself looks eligible.
+      markPendingRepair()
+      journals.push(entry)
+      continue
+    }
     entry.status = 'eligible'
     entry.sha256 = source.digest
     entry.bytes = Number(source.size)
@@ -1735,6 +1939,7 @@ export async function planStateJournalRetention(input) {
     eligible: allReady && journals.some((entry) => entry.status === 'eligible'),
     alreadyRetained: allReady && journals.every((entry) => entry.status === 'already-retained'),
     ...(!roots.ok ? { reason: roots.reason } : {}),
+    ...(roots.ok && repairPending ? { reason: 'pending-repair', pendingRepair: Object.freeze([...pendingRepair]) } : {}),
     journals: Object.freeze(journals.map((entry) => Object.freeze(entry))),
   })
 }
@@ -1742,6 +1947,45 @@ export async function planStateJournalRetention(input) {
 function catchRetentionRoot(cause) {
   if (cause?.code === 'STATE_MIGRATION_INVALID_ROOT') return cause
   return cause
+}
+
+/**
+ * Detect state-owned bound source journals that do not yet have a valid bound
+ * journal at the same identity on the active target. Source-side cleanup of
+ * verified duplicates must wait until explicit repair-forward completes,
+ * otherwise removing one source duplicate could strand other owned journals.
+ * Tolerates already-cleaned source entries (missing generation with retained
+ * target) without treating empty candidate dirs as coverage failure here.
+ */
+async function pendingRetentionRepair(sourceRoot, targetRoot, stateId, storage) {
+  const { owned } = await inventoryBoundOwnedDetailed(sourceRoot, stateId, { allowMissingGeneration: true })
+  const pending = []
+  await withReaderLockStorage(storage, async (validatingStorage) => {
+    for (const item of owned) {
+      const locator = validateLocators([item])[0]
+      let target
+      try {
+        target = await inspectSourceFile(targetRoot, locator)
+      } catch {
+        pending.push({ area: item.area, relativePath: item.relativePath })
+        continue
+      }
+      if (target.stateId !== stateId) {
+        pending.push({ area: item.area, relativePath: item.relativePath })
+        continue
+      }
+      try {
+        // Gate every owned target journal on full production reader
+        // validation (body/chain/rows) under target identity checks, not just
+        // digest-covered header/binding inspection. A corrupt other target
+        // journal blocks all source-duplicate cleanup.
+        await validateTargetEntryWithReaders(validatingStorage, targetRoot, locator, target)
+      } catch {
+        pending.push({ area: item.area, relativePath: item.relativePath })
+      }
+    }
+  })
+  return Object.freeze(pending.map((item) => Object.freeze(item)))
 }
 
 /**
@@ -1758,7 +2002,7 @@ export async function applyStateJournalRetention(input, options = {}) {
     options.apply !== true
   )
     throw fail('STATE_RETENTION_CONFIRMATION_REQUIRED', 'Retention apply requires explicit operator confirmation.')
-  const plan = await planStateJournalRetention(input)
+  const plan = await planStateJournalRetention(input, options.storage ? { storage: options.storage } : undefined)
   if (
     !plan.journals.every((entry) => entry.status === 'eligible' || entry.status === 'already-retained')
   ) {
@@ -1790,7 +2034,7 @@ export async function applyStateJournalRetention(input, options = {}) {
           sourceRoot: input.sourceRoot,
           targetRoot: input.targetRoot,
           journals: [{ area: item.area, relativePath: item.relativePath }],
-        })
+        }, options.storage ? { storage: options.storage } : undefined)
         const check = fresh.journals[0]
         if (!fresh.ok || check.status !== 'eligible' || check.sha256 !== item.sha256 || check.bytes !== item.bytes)
           throw fail('STATE_RETENTION_CHANGED', 'Source/target changed before retention unlink.')
