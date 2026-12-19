@@ -694,12 +694,27 @@ export function ToolSidebar({
     return () => rail.removeEventListener('wheel', onWheel)
   }, [])
   useLayoutEffect(() => {
-    const tab = strip.current?.querySelector('[aria-selected="true"]')
-    if (tab) {
-      tab.parentElement.scrollIntoView({ inline: 'nearest', block: 'nearest' })
-      tab.focus({ preventScroll: true })
+    const rail = strip.current
+    const item = rail.querySelector('.neo-side-tab.active')
+    if (!item) return
+    // Reveal the whole item (including its close button) without scrolling or focusing the panel.
+    function reveal() {
+      const bounds = rail.getBoundingClientRect()
+      const tab = item.getBoundingClientRect()
+      if (tab.right > bounds.right) rail.scrollLeft += Math.ceil(tab.right - bounds.right)
+      else if (tab.left < bounds.left) rail.scrollLeft += Math.floor(tab.left - bounds.left)
     }
-  }, [current])
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(rail)
+    // A translated or renamed preceding tab can shift the selection without resizing the rail.
+    for (const child of rail.children) {
+      observer.observe(child)
+      if (child === item) break
+    }
+    return () => observer.disconnect()
+  }, [tabs, current])
+  useLayoutEffect(focusCurrent, [current])
   async function closeTab(key) {
     let page
     try {
@@ -712,7 +727,10 @@ export function ToolSidebar({
       return
     }
     setTabError('')
-    const focused = store.snapshot().current === key
+    const before = store.snapshot()
+    const closing = strip.current?.children[before.tabs.indexOf(key)]
+    // Closing a background tab doesn't change the selection, but can remove the focused button.
+    if (before.current !== key && closing?.contains(document.activeElement)) focusCurrent()
     store.close(key, page)
     if (key.startsWith('file:'))
       setFileSelections((previous) => {
@@ -720,8 +738,7 @@ export function ToolSidebar({
         next.delete(key)
         return next
       })
-    if (focused && !store.snapshot().visible) returnFocus()
-    else if (focused) requestAnimationFrame(focusCurrent)
+    if (before.current === key && !store.snapshot().visible) returnFocus()
   }
   guestAction.current = (action) => {
     if (action === 'new') store.newTab()
@@ -852,16 +869,18 @@ export function ToolSidebar({
                 </div>
               )
             })}
-            <button
-              className="neo-icon neo-add-tab"
-              aria-label="新增分頁"
-              title="新增分頁"
-              onClick={() => store.newTab()}
-            >
-              <Plus size={16} />
-            </button>
           </div>
           <button
+            type="button"
+            className="neo-icon neo-add-tab"
+            aria-label="新增分頁"
+            title="新增分頁"
+            onClick={() => store.newTab()}
+          >
+            <Plus size={16} />
+          </button>
+          <button
+            type="button"
             className="neo-icon"
             aria-label="收合右側欄"
             title="收合右側欄"

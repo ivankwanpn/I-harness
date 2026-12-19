@@ -500,19 +500,18 @@
   border-block-end: 1px solid color-mix(in srgb, var(--ih-divider) 74%, transparent);
 }
 .neo-side-tabs {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
-  scroll-padding-inline: 16px 38px;
 }
 .neo-side-tab {
   position: relative;
   flex: 0 0 auto;
-  min-width: min(96px,70%);
-  max-width: min(220px,82%);
+  min-width: 96px;
+  max-width: min(220px, 100%);
   gap: 2px;
   height: 28px;
   border: 0;
@@ -580,16 +579,16 @@
 .neo-side-tab.active button[role='tab'] {
   padding-inline-end: 1px;
 }
+.neo-side-tab button:focus-visible {
+  outline-offset: -2px;
+}
 .neo-side-header .neo-icon {
+  flex: none;
   width: 28px;
   height: 28px;
 }
 .neo-add-tab {
-  position: sticky;
-  inset-inline-end: 0;
-  z-index: 1;
-  flex: none;
-  background: var(--ih-bg);
+  margin-inline-end: auto;
 }
 .neo-launch-page {
   height: 100%;

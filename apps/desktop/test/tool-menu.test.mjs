@@ -8,6 +8,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { rendererLanguage } from '../scripts/renderer-language.mjs'
+import { sidebarTabs } from '../src/sidebar-tabs.mjs'
 
 const app = fileURLToPath(new URL('../', import.meta.url))
 const entry = `
@@ -38,9 +39,14 @@ beforeEach(() => {
   const { window } = dom
   window.HTMLElement.prototype.scrollIntoView = () => {}
   class ResizeObserver {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    static callbacks = new Map()
+    constructor(callback) { this.callback = callback }
+    observe(node) { ResizeObserver.callbacks.set(node, this.callback) }
+    unobserve(node) { ResizeObserver.callbacks.delete(node) }
+    disconnect() {
+      for (const [node, callback] of ResizeObserver.callbacks)
+        if (callback === this.callback) this.unobserve(node)
+    }
   }
   window.ResizeObserver = ResizeObserver
   const module = {}
@@ -279,6 +285,124 @@ test('short approvals leave a full progress row and a separate timeline scrollpo
   main.querySelector('.neo-approval-request').remove()
   expect(floor('.neo-progress-stack')).toBe(0)
   expect(css('.composer-input').maxHeight).toBe(normalInput)
+})
+
+async function renderToolTabs(keys) {
+  await reactRoot()
+  const store = sidebarTabs(window.localStorage, 'tool-tabs')
+  for (const key of keys) store.show(key)
+  store.show('files')
+  store.openFile('shipping.mjs', 'files')
+  const bridge = {
+    onEvent: () => () => {},
+    async request(kind) {
+      if (kind === 'previewFile') throw new Error('Preview unavailable')
+      return { items: [] }
+    },
+  }
+  const view = { sessionId: 's1', jobs: [] }
+  function SidebarRoot() {
+    ui.useLanguage()
+    const layout = React.useSyncExternalStore(store.subscribe, store.snapshot)
+    return React.createElement(ui.ToolSidebar, { layout, store, bridge, view, workspace: 'fixture' })
+  }
+  await act(async () => root.render(React.createElement(SidebarRoot)))
+  return { store, rail: main.querySelector('.neo-side-tabs'), add: main.querySelector('.neo-add-tab') }
+}
+
+test('overflow reserves separate header actions and reveals the full file tab after shrink without taking focus', async () => {
+  const { rail, add } = await renderToolTabs([
+    'todos', 'context', 'notes', 'goal', 'outputs', 'jobs', 'skills', 'model-work', 'changes',
+  ])
+  const style = document.createElement('style')
+  style.textContent = await readFile(path.join(app, 'src/tool-sidebar.css'), 'utf8')
+  document.head.append(style)
+  const css = window.getComputedStyle
+  expect(rail.getAttribute('role')).toBe('tablist')
+  expect(rail.children).toHaveLength(10)
+  expect(rail.nextElementSibling).toBe(add)
+  expect(css(rail.parentElement).display).toBe('flex')
+  expect(css(rail).overflowX).toBe('auto')
+  expect(parseFloat(css(rail).minWidth)).toBe(0)
+  expect(['sticky', 'fixed', 'absolute']).not.toContain(css(add).position)
+  expect(css(add).flexShrink).toBe('0')
+  expect(add.tabIndex).toBe(0)
+  const item = rail.querySelector('.active')
+  const tab = item.querySelector('[role=tab]')
+  expect(tab.title).toBe('shipping.mjs')
+  expect(document.activeElement).toBe(tab)
+  expect(css(item.querySelector('.neo-close-tab')).opacity).toBe('1')
+
+  // jsdom has no layout. Replay the 660×470 report: the old 358px viewport included + and its gap.
+  const reserved = parseFloat(css(add).width) + parseFloat(css(rail.parentElement).gap)
+  let width = 390, end = 1272 - reserved - 0.2
+  Object.defineProperties(rail, {
+    clientWidth: { get: () => width },
+    scrollWidth: { value: 1272 - reserved },
+  })
+  rail.scrollLeft = 873
+  rail.getBoundingClientRect = () => ({ left: 239, right: 239 + width })
+  item.getBoundingClientRect = () => {
+    const right = 239 + end - rail.scrollLeft
+    return { left: right - 132, right }
+  }
+  const { callbacks } = window.ResizeObserver
+  add.focus()
+  callbacks.get(rail)()
+  expect(rail.scrollLeft).toBe(873)
+  width = 358 - reserved
+  callbacks.get(rail)()
+  expect(rail.scrollLeft).toBe(914)
+  expect(item.getBoundingClientRect().right).toBeLessThanOrEqual(rail.getBoundingClientRect().right)
+  expect(document.activeElement).toBe(add)
+
+  await act(async () => ui.setLanguage('en'))
+  expect(add.getAttribute('aria-label')).toBe('New tab')
+  expect(tab.nextElementSibling.getAttribute('aria-label')).toMatch(/^Close tab ·\s+shipping\.mjs$/)
+  end -= 205 // Shorter preceding labels move the same selected file past the left edge.
+  callbacks.get(rail.firstElementChild)()
+  expect(item.getBoundingClientRect().left).toBeGreaterThanOrEqual(rail.getBoundingClientRect().left)
+  expect(document.activeElement).toBe(add)
+  const left = rail.scrollLeft
+  const wheel = new window.WheelEvent('wheel', { deltaY: -80, cancelable: true })
+  rail.dispatchEvent(wheel)
+  expect(wheel.defaultPrevented).toBe(true)
+  expect(rail.scrollLeft).toBe(left - 80)
+  await act(async () => root.render(null))
+  expect(callbacks.has(rail)).toBe(false)
+})
+
+test('file close, add and keyboard navigation keep distinct targets and a single focused tab', async () => {
+  const path = 'src/' + 'long-name-'.repeat(12) + '.mjs'
+  const { store, rail, add } = await renderToolTabs(['jobs', 'file:' + path])
+  const selected = () => rail.querySelector('[aria-selected=true]')
+  const press = (key) => act(async () => {
+    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }))
+  })
+  const file = selected()
+  expect(main.querySelector('.neo-file-document [role=alert]').textContent).toBe('Preview unavailable')
+  const background = rail.querySelector(`[title="${path}"]`)
+  const close = background.nextElementSibling
+  close.focus()
+  await act(async () => close.click())
+  expect(document.activeElement).toBe(file)
+  expect(store.snapshot().tabs).toEqual(['jobs', 'file:shipping.mjs'])
+  await act(async () => file.nextElementSibling.click())
+  expect(store.snapshot().tabs).toEqual(['jobs'])
+  const jobs = selected()
+  expect(document.activeElement).toBe(jobs)
+  add.focus()
+  await act(async () => add.click())
+  expect(store.snapshot().current).toMatch(/^new:/)
+  expect(document.activeElement).toBe(selected())
+  expect(rail.querySelectorAll('[role=tab][tabindex="0"]')).toHaveLength(1)
+  await press('ArrowLeft')
+  expect(document.activeElement).toBe(jobs)
+  await press('End')
+  expect(store.snapshot().current).toMatch(/^new:/)
+  await press('Delete')
+  expect(store.snapshot().tabs).toEqual(['jobs'])
+  expect(document.activeElement).toBe(jobs)
 })
 
 test('the Todo panel still renders only session todos, without model-work controls or extra RPCs', async () => {
