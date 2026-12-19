@@ -61,7 +61,7 @@ function belongsToLatestTurn(list, view) {
 
 export function SessionTodos({ bridge, view, compact = false, showAll }) {
   const { list, error, retry } = useTodoSnapshot(bridge, view.sessionId)
-  const [expandedTurn, choose] = useState(null)
+  const [collapsedTurn, collapse] = useState(null)
   const listId = React.useId()
   if (error)
     return (
@@ -94,7 +94,7 @@ export function SessionTodos({ bridge, view, compact = false, showAll }) {
     current = list.items.find((i) => i.status === 'in_progress'),
     active = running && current,
     allDone = done === total,
-    open = !compact || expandedTurn === list.turn.start
+    open = !compact || collapsedTurn !== list.turn.start
   const visible = compact && !allDone ? list.items.filter((i) => i.status !== 'completed') : list.items
   let title = '待辦'
   if (!latest) title = '先前的待辦'
@@ -131,7 +131,7 @@ export function SessionTodos({ bridge, view, compact = false, showAll }) {
             type="button"
             aria-controls={listId}
             aria-expanded={open}
-            onClick={() => choose(open ? null : list.turn.start)}
+            onClick={() => collapse(open ? list.turn.start : null)}
           >
             {summary}
             <ChevronDown size={14} aria-hidden="true" />

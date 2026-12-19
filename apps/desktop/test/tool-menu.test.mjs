@@ -149,7 +149,7 @@ test('ToolMenu only launches work: grouped launch items, no capability panels or
   expect(navigate).toHaveBeenCalledWith('files')
 }, 15000)
 
-test('progress stays in flow, retires the previous turn and accepts only newer session snapshots', async () => {
+test('progress floats over the thread, opens each new turn and rejects stale snapshots', async () => {
   await reactRoot()
   const style = document.createElement('style')
   style.textContent = await readFile(path.join(app, 'src/workbench.css'), 'utf8')
@@ -188,12 +188,16 @@ test('progress stays in flow, retires the previous turn and accepts only newer s
   const todo = () => stack.querySelector('.neo-todo-progress')
   const layout = window.getComputedStyle(stack)
   expect(window.getComputedStyle(stack.parentElement).flexDirection).toBe('column')
-  expect(['absolute', 'fixed']).not.toContain(layout.position)
+  expect(layout.position).toBe('absolute')
+  expect(window.getComputedStyle(stack.parentElement).position).toBe('relative')
   expect(layout.overflow).toBe('auto')
   expect(layout.maxHeight).toContain('%')
   expect(todo().dataset.running).toBe('true')
   const toggle = todo().querySelector('[aria-expanded]')
-  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(todo().querySelector('ul').parentElement.hidden).toBe(false)
+  await act(async () => toggle.click())
+  expect(todo().querySelector('ul').parentElement.hidden).toBe(true)
   await act(async () => toggle.click())
   expect(todo().querySelector('ul').parentElement.hidden).toBe(false)
   await act(async () => todo().querySelector('.neo-icon').click())
@@ -202,7 +206,6 @@ test('progress stays in flow, retires the previous turn and accepts only newer s
   expect(todo().querySelector('[aria-label="尚未完成"]')).toBeTruthy()
   await act(async () => toggle.click())
   expect(toggle.textContent).toContain('尚未完成：修正免運')
-  await act(async () => toggle.click())
   await render(second, [start(first), start(second)])
   await publish(shipping)
   expect(todo()).toBeNull()
@@ -212,7 +215,7 @@ test('progress stays in flow, retires the previous turn and accepts only newer s
   await publish(returns)
   await publish(shipping)
   expect(todo().textContent).toContain('查退貨政策')
-  expect(todo().querySelector('[aria-expanded]').getAttribute('aria-expanded')).toBe('false')
+  expect(todo().querySelector('[aria-expanded]').getAttribute('aria-expanded')).toBe('true')
   expect(todo().dataset.running).toBe('true')
   await publish({ ...returns, revision: 3, items: [{ ...returns.items[0], status: 'completed' }] })
   await render(null, [start(second)])
@@ -229,7 +232,7 @@ test('progress stays in flow, retires the previous turn and accepts only newer s
   expect(bridge.request).toHaveBeenCalledTimes(1)
 })
 
-test('short approvals leave a full progress row and a separate timeline scrollport', async () => {
+test('short approvals keep floating progress inside the thread and the dock scrollable', async () => {
   const { document, getComputedStyle } = dom.window
   main.className = 'neo-conversation'
   main.innerHTML = `
@@ -264,7 +267,7 @@ test('short approvals leave a full progress row and a separate timeline scrollpo
     expect(row).toBeGreaterThanOrEqual(33) // 12px × 1.4 + 14px padding + borders
     expect(floor('.neo-thread-body') - row - 4).toBeGreaterThanOrEqual(32)
     expect(['auto', 'scroll']).not.toContain(css('.neo-thread-body').overflowY)
-    expect(css('.neo-progress-stack').display).toBe('flex')
+    expect(css('.neo-progress-stack').position).toBe('absolute')
     expect(css('.neo-progress-stack').overflow).toBe('auto')
     expect(css('.neo-todo-progress header').position).toBe('static')
     expect(css('.neo-dock').overflowY).toBe('auto')

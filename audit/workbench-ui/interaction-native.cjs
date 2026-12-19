@@ -482,21 +482,25 @@ const server = http.createServer(async (req, res) => {
             const dock = document.querySelector('.neo-dock').getBoundingClientRect()
             const progress = panel.querySelector('progress')
             return {
-              separate: rect.height > 0 && rect.bottom <= timeline.top && timeline.height > 0 &&
-                timeline.bottom <= dock.top + 1 && rect.left >= timeline.left && rect.right <= timeline.right,
-              spinner: !!panel.querySelector('header .neo-progress-running'),
-              done: progress.value, count: progress.max, active: panel.querySelector('header strong').innerText,
+              floating: getComputedStyle(panel).position === 'absolute' && rect.height > 0 &&
+                rect.top >= timeline.top - 1 && rect.bottom <= dock.top + 1 && timeline.height > 0 &&
+                rect.left >= timeline.left && rect.right <= timeline.right && rect.width < timeline.width,
+              spinner: !!panel.querySelector('li .neo-progress-running'),
+              done: progress.value, count: progress.max,
+              active: panel.querySelector('li[data-status=in_progress]')?.innerText.trim(),
             }
           })()`)
           proof.todo = await progressLayout()
           if (
-            !proof.todo.separate ||
+            !proof.todo.floating ||
             proof.todo.active !== '比對月結報表' ||
             !proof.todo.spinner ||
             proof.todo.done !== 2 ||
             proof.todo.count !== 5
           )
             throw Error('Missing automatic to-do summary')
+          await click("document.querySelector('.neo-progress-stack .neo-todo-progress [aria-expanded=true]')")
+          await wait(() => ui("!document.querySelector('.neo-progress-stack li')?.offsetHeight"), 4000, 'collapsed todo list')
           await click("document.querySelector('.neo-progress-stack .neo-todo-progress [aria-expanded=false]')")
           await wait(() => ui("!!document.querySelector('.neo-progress-stack li')?.offsetHeight"), 4000, 'expanded todo list')
           proof.todo.rowPitch = await ui(
@@ -536,7 +540,7 @@ const server = http.createServer(async (req, res) => {
               win.setContentSize(width, height)
               await wait(() => ui(`innerWidth===${width} && innerHeight===${height}`), 5000, 'progress viewport')
               const layout = await progressLayout()
-              if (!layout.separate) throw Error(`Progress overlaps chat at ${width}×${height}`)
+              if (!layout.floating) throw Error(`Progress is outside its thread at ${width}×${height}`)
               await capture(`overview-${width}`)
             }
             win.setContentSize(1920, 1040)

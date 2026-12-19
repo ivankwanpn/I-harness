@@ -18,11 +18,10 @@
 .neo-thread-body {position:relative;isolation:isolate;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;}
 .neo-empty-chat .neo-thread-body {flex:none;}
 .neo-progress-stack {
-  /* Share the thread's available height with the timeline, never cover its controls. */
-  flex:none;min-height:0;max-height:min(180px,32%);margin:0 clamp(10px,2cqw,24px) 4px;
-  display:flex;flex-wrap:wrap;align-items:flex-start;align-content:flex-start;
-  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
-  background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:var(--ih-radius-control);
+  position:absolute;z-index:3;inset:3px 18px auto auto;width:min(100% - 30px,clamp(204px,22cqw,278px));
+  max-height:min(56vh,calc(100% - 18px));min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:var(--ih-radius-overlay);
+  box-shadow:0 5px 19px rgb(0 0 0 / 10%),var(--neo-shadow);
 }
 .neo-progress-stack[hidden] {display:none}
 .neo-thread-heading h1 {flex:1}
@@ -35,12 +34,11 @@
 .neo-todo-progress header strong+span {margin-inline-start:auto;flex:none;font-size:12px;color:var(--ih-muted);font-variant-numeric:tabular-nums;}
 .neo-todo-progress header button:hover {background:var(--ih-hover)}
 .neo-progress-stack>* {min-width:0;max-width:100%;}
-.neo-progress-stack>.neo-todo-progress {flex:1 1 220px;}
-.neo-progress-stack>section:not(.neo-todo-progress) {padding:2px 5px;}
-.neo-progress-stack>details[open] {flex:1 0 100%;border-block-start:1px solid var(--ih-divider);}
+.neo-progress-stack>section:not(.neo-todo-progress) {padding:6px;}
+.neo-progress-stack>*+* {border-block-start:1px solid var(--ih-divider);}
 .neo-progress-stack summary {display:flex;align-items:center;gap:6px;padding:7px 10px;cursor:pointer;font-size:12px;line-height:1.4;color:var(--ih-muted);}
 .neo-progress-stack summary:hover {background:var(--ih-hover);color:var(--ih-text);}
-.neo-progress-stack details[open] summary svg {transform:rotate(180deg);}
+.neo-progress-stack details[open]>summary svg:last-child {transform:rotate(180deg);}
 .neo-progress-stack details section {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));padding:0 5px 4px;}
 @media (max-height:540px) {
   .neo-progress-stack .neo-todo-progress header {position:static;}
@@ -90,12 +88,10 @@
 .neo-todo-issue,.neo-todo-caption {padding:8px 12px;font-size:12px;overflow-wrap:anywhere;color:var(--ih-muted)}
 .neo-todo-issue summary {cursor:pointer}
 @container neo-chat (max-width:520px) {
-  .neo-progress-stack {max-height:min(122px,30%);}
-  .neo-progress-stack>.neo-todo-progress {flex-basis:180px;}
+  .neo-progress-stack {width:min(210px,calc(100% - 28px));max-height:min(35vh,calc(100% - 18px));}
 }
 @media (max-height:720px) {
-  /* Reserve a full progress row, its gap and a scrollable timeline row. Extra
-     dock content (e.g. queued drafts) must not push either out of the thread. */
+  /* Leave space to reach both the floating progress controls and the timeline. */
   .neo-conversation:has(.neo-approval-request) .neo-thread-body:has(> .neo-progress-stack:not([hidden],:empty)) {min-height:70px;}
   .neo-conversation:has(.neo-approval-request) .neo-progress-stack {min-height:34px;}
   .neo-conversation:has(.neo-approval-request) .timeline {padding-block:3px;}
