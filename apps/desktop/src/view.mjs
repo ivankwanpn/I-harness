@@ -187,7 +187,7 @@ export function applyNotice(view, notice) {
       if (Number.isSafeInteger(view.inputCount)) next.inputCount = view.inputCount + 1
       next.issue = null
       const selection = choiceOf(f.binding)
-      if (selection) next.lastSelection = selection
+      if (selection && f.origin?.kind !== 'host') next.lastSelection = selection
       next.pending = [
         ...view.pending,
         {

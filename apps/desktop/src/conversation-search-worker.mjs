@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { parentPort, workerData } from 'node:worker_threads'
 import { scheduler } from 'node:timers/promises'
 import { conversationTitle, openTextEventHistory } from '@ih-neo/commit-log-journal'
-import { localWorkspace, withResource } from '@ih-neo/local-session'
+import { isTeammateTranscript, localWorkspace, withResource } from '@ih-neo/local-session'
 
 // This thread only opens journals for reading. It retains public text while the search dialog is open.
 const cache = new Map(),
@@ -50,6 +50,7 @@ async function document(ws, item, search, labels) {
   if (!reader) return
   return withResource(reader, async (log) => {
     signal.throwIfAborted()
+    if (isTeammateTranscript(item.id, log)) return
     const history = openTextEventHistory(log)
     const birth = log.records()[0].digest
     const title = ws.titles.label(labels, birth, conversationTitle(log)) ?? item.id

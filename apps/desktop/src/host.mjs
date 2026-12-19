@@ -206,22 +206,23 @@ function parseChoice(choice) {
  * the fact that establishes it. A scoped admission omits `approval`, so a
  * missing field means scoped instead of "no choice recorded". A turn/start
  * makes its admitted input's mode effective, unless a later
- * turn/approval-policy fact for that turn changed it.
+ * turn/approval-policy fact for that turn changed it. A host delivery runs
+ * under its own policy. Receiving one is never a new operator preference.
  */
 export function lastApprovalOf(snapshot) {
   if (!snapshot) return undefined
   const admitted = new Map()
   for (let revision = 1; revision <= snapshot.headRevision; revision++) {
     const fact = snapshot.entryAt(revision)?.record.fact
-    if (fact?.type === 'input/admitted') admitted.set(fact.inputId, fact.approval ?? 'scoped')
+    if (fact?.type === 'input/admitted')
+      admitted.set(fact.inputId, fact.origin?.kind === 'host' ? null : fact.approval ?? 'scoped')
   }
   for (let revision = snapshot.headRevision; revision >= 1; revision--) {
     const entry = snapshot.entryAt(revision)
     const fact = entry?.record.fact
     let policy
-    if (fact?.type === 'turn/approval-policy') policy = fact.policy
-    else if (fact?.type === 'input/admitted') policy = fact.approval ?? 'scoped'
-    else if (fact?.type === 'turn/start') policy = admitted.get(fact.inputId)
+    if (fact?.type === 'turn/approval-policy' && admitted.get(fact.inputId) !== null) policy = fact.policy
+    else if (fact?.type === 'input/admitted' || fact?.type === 'turn/start') policy = admitted.get(fact.inputId)
     if (isApprovalPolicy(policy))
       return entry.at === undefined ? { policy } : { policy, at: entry.at }
   }
@@ -3025,7 +3026,8 @@ async function hostForWorkspace(
     const states = new Map(
       (opened?.snapshot.inputs ?? []).filter(unfinished).map((input) => [input.inputId, { ...input }]),
     )
-    let lastSelection = choiceOf(opened?.snapshot.inputs.findLast((i) => i.binding)?.binding) ?? null
+    const userBinding = (input) => input.origin?.kind !== 'host' && input.binding
+    let lastSelection = choiceOf(opened?.snapshot.inputs.findLast(userBinding)?.binding) ?? null
     let inputCount = opened?.snapshot.inputs.length ?? 0
     let completedCount = opened?.snapshot.inputs.filter((input) => input.status === 'completed').length ?? 0
     let lastStart =
@@ -3045,7 +3047,7 @@ async function hostForWorkspace(
       if (f.type === 'turn/start') lastStart = record.revision
       if (f.type === 'input/admitted') {
         inputCount++
-        if (f.binding) lastSelection = choiceOf(f.binding)
+        if (userBinding(f)) lastSelection = choiceOf(f.binding)
       }
       if (f.type === 'input/admitted')
         states.set(f.inputId, {
@@ -3165,7 +3167,7 @@ async function hostForWorkspace(
       title: opened?.title ?? opened?.branch?.title,
       branch: opened?.branch ?? null,
       lastSelection:
-        choiceOf(liveInputs?.findLast((i) => i.binding)?.binding) ?? lastSelection ?? opened?.preset,
+        choiceOf(liveInputs?.findLast(userBinding)?.binding) ?? lastSelection ?? opened?.preset,
       writable: writesAllowed(id) && (!opened || Boolean(opened.proposal)),
       ...(!view.restrictedTools &&
         (opened ? opened.workspaceEdits : !writesAllowed(id)) && { workspaceEdits: true }),

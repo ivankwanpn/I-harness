@@ -100,6 +100,28 @@ it('uses the policy effective at the latest turn start when a queued scoped inpu
   })
 })
 
+it('never takes a teammate delivery or its runtime policy for an operator choice', () => {
+  const delivery = [
+    { type: 'input/admitted', inputId: 'notice', origin: { kind: 'host', purpose: 'teammate' } },
+    { type: 'turn/start', inputId: 'notice' },
+    { type: 'turn/approval-policy', inputId: 'notice', policy: 'full-access' },
+  ]
+  expect(lastApprovalOf(snapshot(delivery))).toBeUndefined()
+  const choices = [
+    { type: 'input/admitted', inputId: 'ask', origin: { kind: 'human' }, approval: 'ask-changes' },
+    { type: 'turn/start', inputId: 'ask', at: '2026-12-19T14:00:00.000Z' },
+    { type: 'turn/end', inputId: 'ask', start: 2, answer: 'done' },
+  ]
+  for (const count of [1, 2, 3]) {
+    expect(lastApprovalOf(snapshot([...choices, ...delivery.slice(0, count)]))).toEqual({
+      policy: 'ask-changes', at: '2026-12-19T14:00:00.000Z',
+    })
+  }
+  expect(lastApprovalOf(snapshot([...choices, ...delivery,
+    { type: 'input/admitted', inputId: 'next', origin: { kind: 'human' } },
+  ]))).toEqual({ policy: 'scoped' })
+})
+
 it('keeps older logs without a recorded choice on their default and accepts snapshots without commit times', () => {
   expect(lastApprovalOf(undefined)).toBeUndefined()
   expect(lastApprovalOf({ headRevision: 0, entryAt: () => undefined })).toBeUndefined()

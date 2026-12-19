@@ -793,14 +793,28 @@ export function readCommittedOutputAt(
 /** The same first user message supplies titles to the sidebar and the desktop finder. */
 export function conversationTitle(log: LogReader): string | undefined {
   checkHeader(log)
-  const first = log.records()[1]
+  const records = log.records()
+  const first = records[1]
   if (!first) {
     const header = log.header()
     return header.fork && typeof header.branchTitle === 'string' ? header.branchTitle : undefined
   }
-  const { fact } = fromRecord(first, log.header().schema)
+  const { schema } = log.header()
+  let { fact } = fromRecord(first, schema)
   if (fact.type !== 'input/admitted')
     throw Error('Expected an admitted input at the start of the conversation')
+  // Some older desktop builds exposed actor transcripts as conversations.
+  // Their first human message can follow one or more automated deliveries.
+  if (fact.origin?.kind === 'host') {
+    for (let index = 2; index < records.length; index++) {
+      const next = fromRecord(records[index]!, schema).fact
+      if (next.type === 'input/admitted' && next.origin?.kind !== 'host') {
+        fact = next
+        break
+      }
+    }
+    if (fact.origin?.kind === 'host') return undefined
+  }
   const line = fact.text.trimStart().slice(0, 100).split(/\r?\n/u, 1)[0]?.trimEnd()
   return line?.replace(/[\uD800-\uDBFF]$/u, '') || fact.images?.[0]?.name
 }
@@ -808,6 +822,7 @@ export function conversationTitle(log: LogReader): string | undefined {
 function publicText(fact: TurnFact) {
   switch (fact.type) {
     case 'input/admitted':
+      if (fact.origin?.kind === 'host') return
       return {
         role: 'user',
         text:

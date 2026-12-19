@@ -261,6 +261,24 @@ import { sessionImageStore, inspectInputImages, inspectToolImages } from './imag
 export { readImageFiles, checkImagePayloads, inspectToolImages } from './images.mjs'
 export { historyByteBudget }
 export { selectModel, restoreInputModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
+
+/** Keep actor transcripts available to recovery, diagnostics and usage reporting.
+ * Only hide managed, host-only sessions from user conversation surfaces. Older
+ * builds allowed opening a child, so preserve it if a human ever wrote there.
+ * @param {string} id
+ * @param {Parameters<typeof readTextJournal>[0]} log
+ */
+export function isTeammateTranscript(id, log) {
+  if (!/^teammates-[a-f0-9]{32}$/.test(id)) return false
+  let delivered = false
+  for (const { fact } of readTextJournal(log)) {
+    if (fact.type === 'steer/admitted' || fact.type === 'aside/admitted') return false
+    if (fact.type !== 'input/admitted') continue
+    if (fact.origin?.kind !== 'host' || fact.origin.purpose !== 'teammate') return false
+    delivered = true
+  }
+  return delivered
+}
 export { verifyNativeRelocation } from './relocation/verify.mjs'
 export { relocateNativeSession } from './relocation/transfer.mjs'
 export {
@@ -836,6 +854,7 @@ export async function localWorkspace(directory, options = {}) {
       return {
         belongs,
         title: belongs ? conversationTitle(log) : undefined,
+        teammate: belongs && isTeammateTranscript(sessionId, log),
         birth: belongs ? log.records()[0]?.digest : undefined,
         oldPreferences: header.workspaceLayout === undefined,
         dev: file.dev,
@@ -2164,7 +2183,7 @@ export async function localWorkspace(directory, options = {}) {
         let title, legacyLocation, birth
         if (slot === 'path') {
           const owner = await legacySession(id)
-          if (!owner?.belongs) continue
+          if (!owner?.belongs || owner.teammate) continue
           title = titles.label(labels, owner.birth, owner.title)
           birth = owner.birth
           legacyLocation = owner.oldPreferences
@@ -2172,9 +2191,11 @@ export async function localWorkspace(directory, options = {}) {
           const reader = await location(id).read(true)
           if (!reader) continue
           title = await withResource(reader, (log) => {
+            if (isTeammateTranscript(id, log)) return
             birth = log.records()[0].digest
             return titles.label(labels, birth, conversationTitle(log))
           })
+          if (!birth) continue
         }
         result.push({
           id,

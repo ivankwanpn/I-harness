@@ -6,6 +6,55 @@ import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { commitLogJournal } from '@ih-neo/commit-log-journal'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
+it.skipIf(!runtime)('keeps actor-only transcripts out of navigation and search without hiding human sessions', async () => {
+  const root = await mkdtemp(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-search-team-'))
+  const config = { runtime, workspace: path.join(root, 'work'), home: path.join(root, 'state') }
+  await mkdir(config.workspace)
+  const ws = await localWorkspace(config.workspace, config)
+  const actor = 'teammates-' + 'a'.repeat(32)
+  const namedByUser = 'teammates-' + 'b'.repeat(32)
+  const mixed = 'teammates-' + 'c'.repeat(32)
+  const host = { kind: 'host', purpose: 'teammate' }
+  const human = { kind: 'human' }
+  async function seed(id, origins) {
+    await withResource(await ws.location(id).writer(false), async (log) => {
+      const journal = commitLogJournal(log)
+      const detach = journal.subscribe(() => {})
+      let revision = 0
+      try {
+        for (const origin of origins) {
+          const inputId = 'sample-' + revision
+          const text = origin === host ? 'private-actor-payload' : 'public-work-request'
+          await journal.append(revision++, { type: 'input/admitted', inputId, text, origin })
+          await journal.append(revision++, { type: 'turn/start', inputId })
+          const start = revision
+          await journal.append(revision++, { type: 'turn/end', inputId, start, answer: 'done' })
+        }
+      } finally {
+        detach()
+      }
+    })
+  }
+  await seed(actor, [host])
+  await seed(namedByUser, [human])
+  await seed(mixed, [host, human])
+  await seed('main', [human, host])
+  const h = await createDesktopHost(config, () => {})
+  const search = (query) => h.request('search/start', { dialog: 'find', id: crypto.randomUUID(), scope: 'workspace', query })
+  try {
+    const visible = ['main', namedByUser, mixed].sort()
+    const listed = await h.request('list')
+    expect(listed.map(({ id }) => id).sort()).toEqual(visible)
+    expect(listed.find((row) => row.id === mixed).title).toBe('public-work-request')
+    expect((await search('public-work-request')).hits.map((row) => row.sessionId).sort()).toEqual(visible)
+    expect((await search('private-actor-payload')).hits).toEqual([])
+    expect((await search(actor)).hits).toEqual([])
+    expect((await ws.candidates()).some((row) => row.id === actor)).toBe(true)
+  } finally {
+    await h.close()
+  }
+})
+
 it.skipIf(!runtime)(
   'drops the superseded search while its reader is active and releases the next search on close',
   async () => {

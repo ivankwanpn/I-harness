@@ -75,6 +75,22 @@ const chunk = (offset, text, sequence) => ({
   text,
   sequence,
 })
+it('shows the actual delivery model without overwriting the operator’s composer selection', () => {
+  const chosen = { profile: 'north', model: 'cedar', reasoningEffort: 'max' }
+  const teammate = { profile: 'south', model: 'juniper' }
+  const state = initialView({
+    sessionId: id, sequence: 0, events: [], pending: [], headRevision: 0, live: null, lastSelection: chosen,
+  })
+  const result = applyNotice(state, {
+    type: 'committed', sessionId: id, sequence: 1,
+    record: { revision: 1, fact: {
+      ...admitted.fact, origin: { kind: 'host', purpose: 'teammate' }, binding: teammate,
+    } },
+  })
+  expect(result.lastSelection).toEqual(chosen)
+  expect(result.pending[0].selection).toEqual(teammate)
+})
+
 it('keeps the active model and the independently queued selection across activity and a renderer snapshot', () => {
   const north = { profile: 'north', model: 'cedar' },
     south = { profile: 'south', model: 'cedar' }
