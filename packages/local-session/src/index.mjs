@@ -203,6 +203,9 @@ import { projectSourceHistory } from './project-source-history.mjs'
 import { projectDeliveries } from './project-delivery.mjs'
 import { operatorProposal, proposalRewind } from './proposal-rewind.mjs'
 import { turnChanges } from './turn-changes.mjs'
+import { workspaceRestores } from './workspace-restore.mjs'
+import { isWorkspaceSession } from './workspace-access.mjs'
+export { isWorkspaceSession } from './workspace-access.mjs'
 import { workflows } from './workflows.mjs'
 import { sessionPresets, presetTools } from './session-presets.mjs'
 import { parseAgentPreset } from '@ih-neo/agent-preset'
@@ -1485,7 +1488,7 @@ export async function localWorkspace(directory, options = {}) {
       )
       try {
         const workspaceWrites =
-          operatorTools && !preset && !retainReadOnly && !proposal && log.header().workspaceEdits === true
+          operatorTools && !retainReadOnly && isWorkspaceSession(log.header())
         const extraSources =
           log.header().projectSources && lookupProject && !preset
             ? await projectSourceTools({
@@ -1514,10 +1517,7 @@ export async function localWorkspace(directory, options = {}) {
           typeof goalV3Coordinator.wake === 'function' &&
           goalV3Coordinator.sessionId === sessionId &&
           goalV3Coordinator.birth === goalBirth &&
-          log.header().schema === 4 &&
-          log.header().workspaceEdits === true &&
-          !preset &&
-          !proposal &&
+          isWorkspaceSession(log.header()) &&
           !retainReadOnly &&
           log.mode === 'write' &&
           writers.get(log) === sessionId
@@ -2321,6 +2321,11 @@ export async function localWorkspace(directory, options = {}) {
     })
   }
   const withProposal = operatorProposal(workspace, location, assertWorkspace)
+  const fileRestore = workspaceRestores({
+    storage,
+    root: path.join(stateRoot, 'workspace-restores', workspaceKey, directoryId),
+    location, assertWorkspace, workspace, identity: info,
+  })
   const withLog = async (sessionId, signal, fn) => {
     signal.throwIfAborted()
     await assertWorkspace()
@@ -2978,7 +2983,8 @@ export async function localWorkspace(directory, options = {}) {
       return search({ ...source, ...(revision && { revision }) }, args, signal, progress)
     },
     rewind: proposalRewind(withProposal),
-    turnChanges: turnChanges(withProposal, sources, withLog),
+    fileRestore,
+    turnChanges: turnChanges(withProposal, sources, withLog, fileRestore),
     presets: sessionPresets({ location, extensions, load, sessionScope }),
     workflow: workflows({
       location,

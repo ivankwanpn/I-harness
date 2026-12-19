@@ -418,7 +418,7 @@ function readWorkspaceStep(call, result) {
   if (!receipt || typeof receipt !== 'object' || receipt.path !== args.path) throw unconfirmed()
   if (call.name === 'create_workspace_file') {
     if (typeof args.content !== 'string') throw unconfirmed()
-    return { kind: 'create', path: args.path, content: args.content }
+    return { kind: 'create', path: args.path, content: args.content, version: receipt.version }
   }
   if (typeof args.oldText !== 'string' || !args.oldText || typeof args.newText !== 'string')
     throw unconfirmed()
@@ -427,6 +427,9 @@ function readWorkspaceStep(call, result) {
     path: args.path,
     oldText: args.oldText,
     newText: args.newText,
+    priorVersion: args.version,
+    version: receipt.version,
+    restore: receipt.restore,
     // Receipts written by this build record the 1-based line of the match in
     // the file as read. Older receipts fall back to a block-relative hunk.
     ...(Number.isSafeInteger(receipt.line) && receipt.line >= 1 ? { line: receipt.line } : {}),
@@ -597,19 +600,7 @@ function renderFileDetail(steps, path) {
   return { diff: lines.join('\n') + '\n', truncated }
 }
 
-/**
- * Review one turn of a workspace chat. Returns the same summary and detail
- * shapes the proposal review returns for the turn card and the review panel.
- * Detail `diff` is bounded display text; it carries EOL markers for visibility
- * and a truncation marker when unchanged context or rows were omitted.
- * @param log - read handle positioned on the session's text journal.
- * @param request - validated turn review request.
- * @param live - whether the turn is still running.
- * @param signal - cancellation signal.
- * @returns the summary, the file detail, or null when the turn changed no files.
- */
-export async function workspaceTurnChanges(log, request, live, signal) {
-  const { birth, start, inputId, path, version: requested } = request
+export async function workspaceTurnEdits(log, { birth, start, inputId }, live, signal) {
   const header = log.header()
   if (header.workspaceEdits !== true || header.proposal !== undefined) throw invalid()
   if (log.records()[0].digest !== birth) throw invalid()
@@ -653,6 +644,45 @@ export async function workspaceTurnChanges(log, request, live, signal) {
       ]),
     )
     .digest('hex')
+  return { steps, version, history }
+}
+
+const recordedVersion = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
+export function canRestoreStep(step) {
+  if (!recordedVersion(step.version)) return false
+  return step.kind === 'create' ||
+    (recordedVersion(step.priorVersion) && recordedVersion(step.restore?.original) &&
+      Number.isSafeInteger(step.restore?.offset) && step.restore.offset >= 0)
+}
+
+// Materialize only the inverse of the recorded spans. Never include unrelated
+// file contents in a preview sent to the renderer or in a model message.
+export function inversePreview(steps, filename) {
+  const inverse = steps.toReversed().map((step) => ({
+    path: filename,
+    kind: 'edit',
+    oldText: step.kind === 'create' ? step.content : step.newText,
+    newText: step.kind === 'create' ? '' : step.oldText,
+    line: step.line ?? 1,
+  }))
+  return renderFileDetail(inverse, filename)
+}
+
+/**
+ * Review one turn of a workspace chat. Returns the same summary and detail
+ * shapes the proposal review returns for the turn card and the review panel.
+ * Detail `diff` is bounded display text; it carries EOL markers for visibility
+ * and a truncation marker when unchanged context or rows were omitted.
+ * @param log - read handle positioned on the session's text journal.
+ * @param request - validated turn review request.
+ * @param live - whether the turn is still running.
+ * @param signal - cancellation signal.
+ * @returns the summary, the file detail, or null when the turn changed no files.
+ */
+export async function workspaceTurnChanges(log, request, live, signal, restores) {
+  const { path, version: requested } = request
+  const { steps, version } = await workspaceTurnEdits(log, request, live, signal)
   if (path !== undefined) {
     if (steps.length === 0) throw unconfirmed()
     if (!steps.some((step) => step.path === path) || version !== requested) throw changed()
@@ -682,9 +712,14 @@ export async function workspaceTurnChanges(log, request, live, signal) {
     file.deletions += info.deletions
   }
   const rows = []
+  const restored = !live && restores ? await restores.completed(request) : new Set()
+  const blocked = new Set(steps.filter((step) => !canRestoreStep(step)).map((step) => step.path))
   for (const file of files.values())
     rows.push({
       path: file.path,
+      ...(!live && restores && !blocked.has(file.path) && {
+        restore: restored.has(file.path) ? 'restored' : 'preview',
+      }),
       status: file.status,
       insertions: file.insertions,
       deletions: file.deletions,

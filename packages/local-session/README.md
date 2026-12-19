@@ -84,7 +84,9 @@ await withResource(await openLocalSettings({ home }), async ({ prices }) => {
 
 ## 工作區對話
 
-主機以 `ws.location(id, { workspaceEdits: true })` 建立一般工作區會話。這項紀錄只標示會話類型。主機仍須在使用者發起的回合核對輸入和授權，透過 `operatorTools` 提供 `ws.workspaceChatTools()`。查詢 Git 為選用操作。寫入工具會依核准模式直接建立或編輯文字檔。重新開啟既有唯讀或提案會話會保留原有範圍。
+主機以 `ws.location(id, { workspaceEdits: true })` 將對話綁定至使用者選取的實體工作目錄。普通資料夾、Git 專案和已檢出的工作樹使用同一入口。`isWorkspaceSession(header)` 核對工作目錄能力，主機仍須在使用者發起的回合核對輸入和授權，透過 `operatorTools` 提供 `ws.workspaceChatTools()`。寫入工具依核准模式直接建立或編輯文字檔。Git 檢閱與明確指定的隔離快照均為選用操作。
+
+已完成回合的 `ws.turnChanges` 可在個別檔案標示 `restore: 'preview'` 或 `'restored'`。前者表示有足夠紀錄可嘗試核對。主機向 `ws.fileRestore.preview(sessionId, { birth, start, inputId, version, path }, signal)` 取得反向差異，只對完整且已由使用者核對的預覽呼叫 `ws.fileRestore.apply(sessionId, { ...request, digest }, signal)`。僅處理由此對話直接執行且有成功收據的檔案編輯。命令或外部編輯器的寫入不在範圍內。執行前會重新核對對話、工作目錄、歷次變更和磁碟版本。成功後另記復原收據，保留原對話與差異。若收到 `RESTORE_UNCONFIRMED`，請先檢查實際檔案。
 
 `localWorkspace(directory, { managedCommands: true })` 是另一個明確的主機開關，預設關閉。開啟後 `ws.workspaceCommandTools()` 回傳凍結快照，內含獨立的 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`）。命令不是 `workspaceChatTools()` 的寫入工具，主機必須只對實際獲授權的輸入提供；命令以 canonical workspace 為 cwd、使用 scrubbed environment、有限 tail 輸出及狀態目錄下的 private spill（原始輸出最多保留7日、32次執行，之後在下次執行前清理），逾時／取消會嘗試終止程序樹，未能確認時回報不確定。這不是 OS sandbox，核准只涵蓋該次呼叫。
 

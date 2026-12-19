@@ -136,17 +136,23 @@ async function reviewProposal(withProposal, sources, request, live, signal) {
     const result = await proposal.reviewTurn({ steps, path, version }, signal)
     if (path !== undefined) return result
     if (!result.statistics.files) return null
-    const canRewind =
-      !partial &&
-      !live &&
-      !history.inputs.some((i) => i.status === 'started' || i.status === 'queued') &&
-      (await proposal.status()).revision === result.revision
+    // A turn's receipt is immutable. Undoing the proposal changes the tip,
+    // not the edits recorded in its timeline. Read the tip for display too.
+    const tip = !live && !partial ? (await proposal.status()).revision : undefined
+    const canRewind = tip === result.revision &&
+      !history.inputs.some((i) => i.status === 'started' || i.status === 'queued')
     signal.throwIfAborted()
-    return { ...result, parent: steps[0].parent, canRewind, ...(partial && { partial }) }
+    return {
+      ...result,
+      parent: steps[0].parent,
+      canRewind,
+      ...(tip && tip !== result.revision && { currentRevision: tip }),
+      ...(partial && { partial }),
+    }
   })
 }
 
-export function turnChanges(withProposal, sources, withLog) {
+export function turnChanges(withProposal, sources, withLog, restores) {
   return function review(request, live, signal) {
     const { sessionId, birth, start, inputId, path, version } = request
     if (
@@ -167,7 +173,7 @@ export function turnChanges(withProposal, sources, withLog) {
       const header = log.header()
       if (header.proposal !== undefined) return { kind: 'proposal' }
       if (header.workspaceEdits !== true) return { kind: 'none' }
-      return { kind: 'workspace', data: await workspaceTurnChanges(log, request, live, signal) }
+      return { kind: 'workspace', data: await workspaceTurnChanges(log, request, live, signal, restores) }
     }).then((outcome) => {
       if (outcome.kind === 'proposal') return reviewProposal(withProposal, sources, request, live, signal)
       if (outcome.kind === 'workspace') return outcome.data
