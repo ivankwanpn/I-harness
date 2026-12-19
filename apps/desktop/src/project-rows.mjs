@@ -1,4 +1,12 @@
-export const folderLabel = (row) => row.name || row.path.split(/[\\/]/).filter(Boolean).at(-1) || row.path
+import { uiText } from './ui-language.mjs'
+
+export function folderLabel(row) {
+  if (row.name) return row.name
+  const parts = row.path.split(/[\\/]/).filter(Boolean)
+  const leaf = parts.at(-1) || row.path
+  const tree = parts.at(-2) === 'worktrees' && leaf.match(/^(.+) \(worktree ([1-9]\d*)\)$/)
+  return tree ? uiText('{project} · 工作樹 {number}', { project: tree[1], number: tree[2] }) : leaf
+}
 
 // The manager and conversation tree project the same catalog. A folder from
 // an earlier version remains visible as a one-folder project until edited.

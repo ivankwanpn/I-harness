@@ -142,8 +142,8 @@ async function verifiedFolder(requested, bookmark) {
     throw failure('WORKSPACE_CHANGED', '工作區資料夾已變更，請從「開啟工作區」重新選取。')
   return { folder, identity, directoryId }
 }
-async function openWorkspace(requested, initial = false, bookmark) {
-  const { folder, identity, directoryId } = await verifiedFolder(requested, bookmark)
+async function openWorkspace(requested, initial = false, bookmark, expected = bookmark) {
+  const { folder, identity, directoryId } = await verifiedFolder(requested, expected)
   if (quitting || win.isDestroyed()) throw failure('HOST_CLOSING', '桌面程式正在關閉。')
   const key = JSON.stringify([process.platform === 'win32' ? folder.toLowerCase() : folder, directoryId])
   if (opening.has(key)) return opening.get(key)
@@ -633,6 +633,23 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       selecting = true
       try {
         let requested, bookmark
+        if (kind === 'navigation/worktree') {
+          const selected = viewRevision
+          if (params?.sessionId !== instance.selectedId || !params?.digest)
+            throw failure('WORKTREE_CHANGED', '工作位置或 Git 狀態已變更，請重新核對。')
+          // The active worker, never renderer input, supplies a physical folder
+          // and its identity. Reuse ordinary workspace navigation from here.
+          const created = await rpc('worktree/create', params)
+          if (quitting || closing || win.isDestroyed() || !router.isActive(instance) || selected !== viewRevision)
+            return { opened: false, created: true }
+          try {
+            const target = await openWorkspace(created.path, false, undefined, created)
+            if (!router.isActive(instance) || selected !== viewRevision) return { opened: false, created: true }
+            return await router.propose(instance, target, { create: true })
+          } catch {
+            throw failure('WORKTREE_OPEN_FAILED', '工作樹已建立。請從「開啟工作區」選取下方位置。')
+          }
+        }
         if (kind === 'projects/pick-sources') {
           if (
             typeof params?.draft !== 'string' ||
@@ -717,7 +734,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           event.senderFrame.url !== trustedUrl
         )
           throw failure('INVALID_SENDER', 'Request rejected')
-        if (['open', 'navigation/open', 'search/open'].includes(kind))
+        if (['open', 'navigation/open', 'navigation/worktree', 'search/open'].includes(kind))
           await cancelWorkspaceChecksForView('view-replaced')
         if (home && !homeRequests.has(kind)) throw failure('WORKSPACE_REQUIRED', '請先開啟工作區。')
         if (home && selecting && (kind === 'settings/change-provider' || kind === 'coding-plans/change'))
@@ -989,6 +1006,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         }
         if (
           kind === 'navigation/choose' ||
+          kind === 'navigation/worktree' ||
           kind === 'navigation/open' ||
           kind === 'navigation/register' ||
           kind === 'projects/pick-sources' ||

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtempDisposable, readdir } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { fixture as gitFixture } from '@ih-neo/test-support'
@@ -63,7 +63,7 @@ async function desktop(root, workspace) {
     host,
     expectOnlySessions,
     createConversation: async () =>
-      openBlank(await host.request('create', { mode: 'workspace' }), 'workspace'),
+      openBlank(await host.request('create'), 'workspace'),
     createProposal: async () => openBlank(await host.request('create', { mode: 'proposal' }), 'proposal'),
   }
 }
@@ -160,3 +160,51 @@ it.skipIf(!runtime)(
   },
   20000,
 )
+
+it.skipIf(!runtime)('navigates to a physical checkout with ordinary chat capabilities and no proposal ref', async () => {
+  const root = await testRoot()
+  const { repo, head, git, localState } = await gitFixture(root)
+  const original = await localState()
+  const { host, createConversation, createProposal } = await desktop(root, repo)
+  const { sessionId } = await createConversation()
+  const preview = () => host.request('worktree/preview', { sessionId })
+  const create = (digest, extra) => host.request('worktree/create', { sessionId, digest, ...extra })
+  const first = await preview()
+  expect(first).toMatchObject({
+    available: true, source: repo, head, changes: { paths: 1, staged: 1, unstaged: 1, untracked: 0 },
+  })
+  await expect(create(first.digest, { path: repo })).rejects.toMatchObject({ code: 'WORKTREE_CHANGED' })
+  const second = await preview()
+  await expect(create(first.digest)).rejects.toMatchObject({ code: 'WORKTREE_CHANGED' })
+  await host.request('open', { sessionId })
+  await expect(create(second.digest)).rejects.toMatchObject({ code: 'WORKTREE_CHANGED' })
+  const plan = await preview()
+  const made = await create(plan.digest)
+  expect(made.path).toBe(plan.target)
+  await expect(create(plan.digest)).rejects.toMatchObject({ code: 'WORKTREE_CHANGED' })
+  const linked = await desktop(root, made.path)
+  expect(await linked.host.request('bootstrap')).toMatchObject({ workspace: made.path, directoryId: made.directoryId })
+  const chat = await linked.createConversation()
+  expect(chat.workspaceEdits).toBe(true)
+  const actual = await readFile(path.join(made.path, 'local.txt'), 'utf8')
+  expect(actual.replaceAll('\r\n', '\n')).toBe('base\n')
+  expect(await linked.host.request('previewFile', { sessionId: chat.sessionId, path: 'local.txt' }))
+    .toMatchObject({ source: 'workspace', content: actual })
+  for (const method of ['teammates/mode/read', 'ptc/mode/read'])
+    expect(await linked.host.request(method, { sessionId: chat.sessionId })).toMatchObject({ eligible: true })
+  expect(git('for-each-ref', 'refs/ih-neo/')).toBe('')
+  expect(await localState()).toEqual(original)
+  const isolated = await createProposal()
+  await expect(host.request('worktree/preview', { sessionId: isolated.sessionId }))
+    .rejects.toMatchObject({ code: 'WORKTREE_CHANGED' })
+}, 50000)
+
+it.skipIf(!runtime)('opens a plain folder without requiring Git or creating a worktree', async () => {
+  const root = await testRoot()
+  const folder = path.join(root, 'plain')
+  await mkdir(folder)
+  const { host, createConversation } = await desktop(root, folder)
+  const { sessionId } = await createConversation()
+  expect(await host.request('worktree/preview', { sessionId })).toEqual({ available: false, reason: 'folder' })
+  expect(await readdir(folder)).toEqual([])
+}, 15000)

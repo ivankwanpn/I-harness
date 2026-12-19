@@ -130,7 +130,7 @@ function workspaceRouter() {
       return replaced()
     }
     if (kind === 'window/location') return { ok: true, value: { visit: active.visit, home: active.home } }
-    if (pending && ['navigation/choose', 'navigation/open', 'search/open'].includes(kind))
+    if (pending && ['navigation/choose', 'navigation/open', 'navigation/worktree', 'search/open'].includes(kind))
       return { ok: true, value: { opened: false } }
     // A terminal can finish starting after its requesting visit has gone.
     // Retire just the newly launched instance. A repeated start of an existing

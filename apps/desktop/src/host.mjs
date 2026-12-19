@@ -1,4 +1,5 @@
 import { workspaceFileHints } from './workspace-file-hints.mjs'
+import { worktreeRequests } from './worktree.mjs'
 import path from 'node:path'
 import { workspacePreferences, isWorkspacePreference, sessionName } from './workspace-settings.mjs'
 import { desktopModels } from './desktop-models.mjs'
@@ -3177,6 +3178,7 @@ async function hostForWorkspace(
       proposal: opened?.proposal?.ref ?? null,
     }
   }
+  const worktrees = worktreeRequests(ws, () => view?.version === selectionVersion ? view : null, (id) => actors.has(id))
   async function request(kind, p = {}, diagnosticSignal) {
     if (closed) reject('HOST_CLOSED', 'The desktop host closed.')
     if (kind === 'bootstrap')
@@ -3468,6 +3470,9 @@ async function hostForWorkspace(
     }
     const id = sessionName(p.sessionId)
     switch (kind) {
+      case 'worktree/preview':
+      case 'worktree/create':
+        return serial(id, () => worktrees(kind, id, p))
       case 'terminal/start':
       case 'terminal/attach':
       case 'terminal/input':

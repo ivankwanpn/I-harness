@@ -384,6 +384,34 @@ textarea:focus-visible {
   margin:0 auto 16px; max-width:min(85%, 44rem); text-align:center;
   font-size:clamp(1.25rem, 2.2vw, 1.8rem); font-weight:550; overflow-wrap:anywhere;
 }
+.neo-location-link {
+  display:inline-flex; align-items:center; gap:5px; min-width:0; max-width:100%;
+  padding:3px 5px; color:inherit; background:none; font:inherit; letter-spacing:inherit;
+  border:0; border-radius:7px; cursor:pointer;
+}
+.neo-location-link svg {flex:none;color:var(--ih-subtle)}
+.neo-location-link bdi {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.neo-location-link:hover:not(:disabled) {background:var(--ih-hover);color:var(--ih-text)}
+.settings-dialog.neo-location-dialog {width:min(490px,94vw)}
+.neo-location-dialog .settings-dialog-content {padding:16px 20px;max-height:76vh;overflow:auto}
+.neo-location-dialog .settings-dialog-content p {margin:6px 0;font-size:13px;line-height:1.55;color:var(--ih-muted)}
+.neo-location-dialog .settings-dialog-content [role=alert] {color:var(--ih-danger)}
+.neo-location-dialog :is(.neo-location-current,.neo-location-rev,h3,footer) {display:flex;align-items:center;gap:7px}
+.neo-location-dialog section {border-top:1px solid var(--ih-divider);margin-top:14px;padding-top:16px}
+.neo-location-dialog h3 {font-size:14px;font-weight:600;color:var(--ih-text);margin:0 0 7px}
+.neo-location-dialog bdi {overflow-wrap:anywhere;line-height:1.5;user-select:text;font-size:13px}
+.neo-location-current bdi {flex:1;min-width:0;color:var(--ih-text)}
+.neo-location-rev {margin-block:12px;font-weight:550;min-width:0}
+.neo-location-rev :is(code,svg) {flex:none;color:var(--ih-muted);font-size:12px;font-weight:400}
+.neo-location-changes {padding:8px 12px;border-radius:8px;background:var(--ih-field);margin-bottom:14px}
+.neo-location-changes div {display:flex;gap:6px 16px;flex-wrap:wrap;font-size:12px;margin-block:5px}
+.neo-location-changes b {margin-inline-start:2px;font-variant-numeric:tabular-nums}
+.neo-location-target {display:grid;gap:4px;margin-block:12px 6px}
+.neo-location-target span {color:var(--ih-muted);font-size:12px}
+.neo-location-dialog footer {margin-top:16px;justify-content:flex-end;flex-wrap:wrap}
+.neo-location-submit {border:0;border-radius:8px;background:var(--ih-text);color:var(--ih-bg);font:inherit;font-size:13px;padding:8px 14px;cursor:pointer}
+.neo-location-submit:disabled {opacity:.5;cursor:default}
+.neo-location-submit:hover:not(:disabled) {opacity:.88}
 .neo-brand {
   font-size: 1.18rem;
   font-weight: 650;

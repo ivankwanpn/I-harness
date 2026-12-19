@@ -26,7 +26,7 @@ function read(result) {
     { code: error.code },
   )
 }
-async function switchTo(ticket) {
+async function switchTo(ticket, worktreeModel) {
   const invoke = (kind, params = {}) => ipcRenderer.invoke('neo:request', kind, params, ticket).then(read)
   let config, history
   try {
@@ -37,7 +37,7 @@ async function switchTo(ticket) {
     throw Error('WORKSPACE_UNAVAILABLE')
   }
   const destination = await invoke('window/workspace-ready', { ok: true })
-  for (const notify of [...visits]) notify({ ...destination, config, history })
+  for (const notify of [...visits]) notify({ ...destination, config, history, ...(worktreeModel && { worktreeModel }) })
 }
 // Pin calls to the view that issued them, even if it has since unmounted.
 function port(visit) {
@@ -49,9 +49,18 @@ function port(visit) {
       return call(kind, params)
     },
     async request(kind, params = {}) {
+      // Carry only the user's model choice to the first chat at the new
+      // location. It is not a grant and does not enter the native Git request.
+      let worktreeModel
+      if (kind === 'navigation/worktree' && params.selection) {
+        const { profile, model, reasoningEffort } = params.selection
+        worktreeModel = { profile, model, reasoningEffort }
+        const { selection, ...locator } = params
+        params = locator
+      }
       const value = read(await call(kind, params))
-      if (['navigation/choose', 'navigation/open', 'search/open'].includes(kind) && value?.workspaceTicket) {
-        await switchTo(value.workspaceTicket)
+      if (['navigation/choose', 'navigation/open', 'navigation/worktree', 'search/open'].includes(kind) && value?.workspaceTicket) {
+        await switchTo(value.workspaceTicket, worktreeModel)
         return { opened: true, ...(kind === 'search/open' && { accepted: true }) }
       }
       return value

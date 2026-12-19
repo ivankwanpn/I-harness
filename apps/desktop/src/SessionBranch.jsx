@@ -2,7 +2,7 @@ import { uiText } from './ui-language.mjs'
 import React, { useEffect, useRef, useState } from 'react'
 import { SettingsDialog } from '../build/retained.mjs'
 
-export function BranchDialog({ bridge, sessionId, close, create, showRelations }) {
+export function BranchDialog({ bridge, sessionId, close, create, showRelations, sharesDirectory }) {
   const [rows, setRows] = useState([]),
     [next, setNext] = useState(null),
     [selected, setSelected] = useState(''),
@@ -57,6 +57,7 @@ export function BranchDialog({ bridge, sessionId, close, create, showRelations }
       onClose={close}
       initialFocusSelector="select"
     >
+      {sharesDirectory && <p>新對話會在同一個目錄工作，共用磁碟上的檔案。這個操作不會建立 Git 分支。</p>}
       <button type="button" className="neo-action" onClick={showRelations}>
         查看相關會話
       </button>

@@ -4,6 +4,7 @@
 // Only the single active renderer visit (pinned by workspace-router.cjs) can call these.
 const desktopRequestKinds = Object.freeze([
   'navigation/list',
+  'worktree/preview',
   'navigation/sessions',
   'projects/discard',
   'projects/save',

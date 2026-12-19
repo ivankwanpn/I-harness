@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Gauge,
   GitBranch,
+  MessagesSquare,
   ListChecks,
   Paperclip,
   PanelLeft,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react'
 import { ComposerSurface, TitleBar } from '../build/retained.mjs'
 import { WorkbenchNavigation } from './WorkbenchNavigation.jsx'
+import { WorkspaceLocation } from './WorkspaceLocation.jsx'
 import { applyNotice, composerModel, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
 import { unconfirmedToolGuidance } from './unconfirmed-tool.mjs'
 import { ModelPicker } from './ModelPicker.jsx'
@@ -81,7 +83,7 @@ import { HistoricalConversation } from './HistoricalConversation.jsx'
 import { WorkbenchSettings } from './WorkbenchSettings.jsx'
 import { ProjectLibrary } from './ProjectLibrary.jsx'
 import { titleFor } from './ProjectSessions.jsx'
-import { projectRows } from './project-rows.mjs'
+import { folderLabel, projectRows } from './project-rows.mjs'
 import { WorkspaceStart } from './WorkspaceStart.jsx'
 import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostics.jsx'
 import { initializeAppearance } from './Appearance.jsx'
@@ -1281,7 +1283,7 @@ function Workbench({ location, tree, videoFor, images }) {
       if (scope.current === here) setModeBusy(false)
     }
   }
-  const create = async () => {
+  const create = async (initialChoice) => {
     if (!info || creationLock.current || navigation.opening || offline || modeBusy) return
     const origin = scope.current
     creationLock.current = true
@@ -1292,9 +1294,10 @@ function Workbench({ location, tree, videoFor, images }) {
     setIssue('')
     try {
       const { sessionId } = await bridge.request('create')
-      if (selectedModel)
+      const choice = initialChoice ?? selectedModel
+      if (choice)
         save(modelKey(info.sessionScope, sessionId), {
-          choice: choiceOf(selectedModel),
+          choice: choiceOf(choice),
           windowId: info.windowId,
         })
       setCatalog((items) => [{ id: sessionId, updatedAt: Date.now() }, ...items])
@@ -1471,7 +1474,7 @@ function Workbench({ location, tree, videoFor, images }) {
   useEffect(() => {
     if (requestedNew.current && info) {
       requestedNew.current = false
-      void create()
+      void create(location.worktreeModel)
     }
   }, [info])
   useEffect(() => {
@@ -1563,9 +1566,9 @@ function Workbench({ location, tree, videoFor, images }) {
               ? '先前選擇的模型目前無法使用，請重新選擇。'
               : '選擇模型後即可送出訊息。'
           : null
-  const folderName =
-    navigation.state?.folders.find((f) => f.id === info?.sessionScope)?.name ??
-    (info?.workspace?.split(/[\\/]/).filter(Boolean).at(-1) || info?.workspace)
+  const folderName = info?.workspace && folderLabel(
+    navigation.state?.folders.find((f) => f.id === info.sessionScope) ?? { path: info.workspace },
+  )
   const header = page ? (
     <TitleBar
       bridge={chromeBridge}
@@ -1614,16 +1617,18 @@ function Workbench({ location, tree, videoFor, images }) {
       >
         <PanelsTopLeft size={15} /> 工具
       </button>
-      <button
-        className="neo-icon"
-        type="button"
-        aria-label="建立會話分支"
-        title="建立會話分支"
-        disabled={!view || offline || Boolean(page)}
-        onClick={() => setPanel('branch')}
-      >
-        <GitBranch size={16} />
-      </button>
+      {view?.completedCount > 0 && (
+        <button
+          className="neo-icon"
+          type="button"
+          aria-label="建立會話分支"
+          title="從已完成的回答開始另一段對話"
+          disabled={offline || Boolean(page)}
+          onClick={() => setPanel('branch')}
+        >
+          <MessagesSquare size={16} />
+        </button>
+      )}
       {!toolLayout.visible && (
         <button
           className="neo-icon"
@@ -1810,9 +1815,13 @@ function Workbench({ location, tree, videoFor, images }) {
             <main className={'neo-conversation' + (emptyChat ? ' neo-empty-chat' : '')}>
               {view && !emptyChat && (
                 <header className="neo-thread-heading">
-                  <span className="neo-session-folder" title={info.workspace}>
-                    {folderName}
-                  </span>
+                  {fileAccess.editDirectory ? (
+                    <button type="button" className="neo-session-folder neo-location-link"
+                      aria-label="工作位置" aria-haspopup="dialog" title={info.workspace}
+                      disabled={offline} onClick={() => setPanel('location')}>
+                      <bdi>{folderName}</bdi><ChevronDown size={12} aria-hidden="true" />
+                    </button>
+                  ) : <span className="neo-session-folder" title={info.workspace}>{folderName}</span>}
                   <h1 title={titleFor(names, id)}>
                     <button
                       type="button"
@@ -1913,7 +1922,16 @@ function Workbench({ location, tree, videoFor, images }) {
                   />
                 ) : emptyChat ? (
                   <>
-                    <h1 className="neo-empty-title">在 {folderName} 開始對話</h1>
+                    <h1 className="neo-empty-title">
+                      {fileAccess.editDirectory ? (
+                        <button type="button" className="neo-location-link" aria-label="工作位置"
+                          title={info.workspace} aria-haspopup="dialog" disabled={offline}
+                          onClick={() => setPanel('location')}>
+                          <span>在 {folderName} 開始對話</span>
+                          <ChevronDown size={17} aria-hidden="true" />
+                        </button>
+                      ) : <span>在 {folderName} 開始對話</span>}
+                    </h1>
                     {fileAccess.snapshot && (
                       <p className="neo-snapshot-note">
                         <GitBranch size={14} aria-hidden="true" />
@@ -2475,6 +2493,11 @@ function Workbench({ location, tree, videoFor, images }) {
           close={closeModelPicker}
         />
       )}
+      {panel === 'location' && fileAccess.editDirectory && view && (
+        <WorkspaceLocation key={id} bridge={bridge} view={view} workspace={info.workspace}
+          selection={available ? choiceOf(selectedModel) : null}
+          disabled={offline || navigation.opening} close={() => setPanel(null)} />
+      )}
       {panel === 'branch' && view && (
         <BranchDialog
           key={id}
@@ -2482,6 +2505,7 @@ function Workbench({ location, tree, videoFor, images }) {
           sessionId={id}
           close={() => setPanel(null)}
           create={branchSession}
+          sharesDirectory={fileAccess.editDirectory}
           showRelations={() => showTool('relations')}
         />
       )}
