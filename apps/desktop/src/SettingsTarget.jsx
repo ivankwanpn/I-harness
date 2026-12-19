@@ -81,13 +81,19 @@ export function useSettingsTarget(bridge, info, nav) {
   }
   function picker(hint) {
     return (
-      <div className="neo-settings-target">
+      <details className="neo-settings-target" open={!chosen.workspace || Boolean(error)}>
+        <summary>
+          <FolderOpen size={15} aria-hidden="true" />
+          {chosen.workspace ? (
+            <><span>工作區</span><strong title={chosen.workspace}>{folderLabel({ path: chosen.workspace })}</strong></>
+          ) : <strong>選擇工作區</strong>}
+        </summary>
         <div className="neo-target-row">
-          <label htmlFor="setting-workspace">設定範圍</label>
+          <label htmlFor="setting-workspace">切換工作區</label>
           {options.length > 0 && (
             <select
               id="setting-workspace"
-              aria-label="設定範圍"
+              aria-label="切換工作區"
               title={chosen.workspace || undefined}
               value={chosen.sessionScope ?? ''}
               disabled={busy}
@@ -108,7 +114,7 @@ export function useSettingsTarget(bridge, info, nav) {
         </div>
         <small>{!chosen.workspace ? hint : '選擇要管理的工作區，不會切換對話。'}</small>
         {error && <small role="alert">{error}</small>}
-      </div>
+      </details>
     )
   }
   return { info: chosen, bridge: scoped, conversation: !pick && !!info.sessionScope, picker }

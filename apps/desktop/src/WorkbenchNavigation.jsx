@@ -32,7 +32,7 @@ export function WorkbenchNavigation({
       ? 'projects'
       : page === 'search' || page === 'usage'
         ? page
-        : ['extensions', 'mcp', 'language', 'market'].includes(page)
+        : ['extensions', 'mcp', 'language', 'market', 'web-search'].includes(page)
           ? 'extensions'
           : page
             ? 'settings'

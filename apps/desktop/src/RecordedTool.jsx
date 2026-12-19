@@ -2,6 +2,7 @@ import React, { useId, useMemo, useState } from 'react'
 import { useText } from './retained-language.mjs'
 import { languageOf, tokenizeLine } from './diff-highlight.mjs'
 import { shellFailed, shellResult } from './shell-result.mjs'
+import { resultPreview, ToolResultContent } from './ToolResultContent.jsx'
 import {
   Check,
   ChevronRight,
@@ -30,6 +31,17 @@ import {
 const names = new Map([
   ['video_read', ['讀取影片', Film]],
   ['code_mode', ['批次讀取檔案', Files]],
+  ['read_git_changes', ['檢閱 Git 變更', CodeXml, 'path']],
+  ['run_code', ['執行 PTC 程式', CodeXml, 'description']],
+  ['team_task_create', ['建立共享任務', ListChecks, 'title']],
+  ['team_task_update', ['更新共享任務', ListChecks, 'taskId']],
+  ['team_task_list', ['查看共享任務', ListChecks]],
+  ['team_task_get', ['讀取共享任務', ListChecks, 'taskId']],
+  ['subagent', ['啟動隊友', Users, 'description']],
+  ['list_agents', ['查看隊友', Users]],
+  ['send_message', ['傳訊給隊友', Users, 'target']],
+  ['wait_agent', ['等待隊友回報', Users]],
+  ['interrupt_agent', ['中斷隊友工作', Users, 'target']],
   ['decide_role_model', ['評估角色換模', Users]],
   ['start_team', ['啟動唯讀分工', Users]],
   ['video_metadata', ['查看影片資訊', Film]],
@@ -451,6 +463,8 @@ export function ToolActivity({
   const failed = Boolean(isError) || shellFailed(shellOutput)
   const exitCode = typeof shellOutput?.exitCode === 'number' ? shellOutput.exitCode : undefined
   const truncated = meta.truncated === true || shellOutput?.truncated === true
+  const preview = expanded && resultReceived && !failed && !truncated && !waitState
+    ? resultPreview(name, output) : null
   const state = toolRowState({
     resultReceived,
     isError: failed,
@@ -497,7 +511,13 @@ export function ToolActivity({
       </button>
       {expanded && (
         <div id={id} className="neo-recorded-details">
-          {change ? (
+          {preview && !change ? (
+            <>
+              <ToolResultContent preview={preview} />
+              <RawDetails name={name} args={args} output={output} resultReceived={resultReceived}
+                isError={failed} waitState={waitState} meta={meta} />
+            </>
+          ) : change ? (
             <>
               <FileChange change={change} />
               <RawDetails

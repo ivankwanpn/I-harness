@@ -483,10 +483,10 @@ test('the Todo panel still renders only session todos, without model-work contro
   expect(calls).toEqual([['todos', { sessionId: 's1' }]])
 }, 15000)
 
-test('only the floating model-work panel mounts the PTC opt-in; Tools, permissions, Todo and recovery stay separate', async () => {
+test('only the current chat settings mount PTC and live teammate opt-ins; Tools, permissions, Todo and recovery stay separate', async () => {
   const sources = Object.fromEntries(
     await Promise.all(
-      ['renderer.jsx', 'ToolSidebar.jsx', 'ConversationPermissions.jsx', 'ModelWorkPanel.jsx'].map(
+      ['renderer.jsx', 'ToolSidebar.jsx', 'ConversationPermissions.jsx', 'SessionToolSettings.jsx', 'TeamPanel.jsx', 'ModelWork.jsx', 'WorkbenchSettings.jsx'].map(
         async (file) => [file, await readFile(new URL('../src/' + file, import.meta.url), 'utf8')],
       ),
     ),
@@ -495,11 +495,16 @@ test('only the floating model-work panel mounts the PTC opt-in; Tools, permissio
     expect(sources[file], file + ' must not import or mount PTC/recovery UI').not.toMatch(
       /\b(?:PtcModeControl|TeamRecoveryControl)\b/,
     )
-  expect(sources['ModelWorkPanel.jsx']).not.toMatch(/\bTeamRecoveryControl\b/)
-  const mounts = [...sources['ModelWorkPanel.jsx'].matchAll(/<(PtcModeControl|Team\w+Control)\b/g)].map((match) => match[1])
-  expect(mounts).toEqual(['TeamModeControl', 'PtcModeControl', 'TeamBoardControl'])
-  expect(sources['renderer.jsx']).toContain('<ModelWorkPanel')
-  expect(sources['renderer.jsx']).not.toContain('TeamModeControl')
+  expect(sources['SessionToolSettings.jsx']).not.toMatch(/\bTeamRecoveryControl\b/)
+  const mounts = [...sources['SessionToolSettings.jsx'].matchAll(/<(PtcModeControl|Team\w+Control)\b/g)].map((match) => match[1])
+  expect(mounts).toEqual(['PtcModeControl'])
+  expect(sources['TeamPanel.jsx']).toContain('<TeamBoardControl')
+  expect(sources['TeamPanel.jsx']).not.toMatch(/team\/(start|preview|resume|cancel|change-model)|teammates\/mode['"]/)
+  expect(sources['renderer.jsx']).toContain('<TeamPanel')
+  expect(sources['ModelWork.jsx']).not.toContain('TeamPanel')
+  expect(sources['renderer.jsx']).not.toContain('ModelWorkPanel')
+  expect(sources['WorkbenchSettings.jsx']).toContain('<SessionToolSettings')
+  expect(sources['renderer.jsx']).toContain('<TeamModeControl')
   expect(sources['renderer.jsx']).not.toContain('PtcModeControl')
   expect(sources['renderer.jsx']).not.toContain('TeamBoardControl')
 })

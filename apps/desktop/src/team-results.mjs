@@ -1,5 +1,23 @@
 import { uiText } from './ui-language.mjs'
 
+export const isTeammateNotice = (input) =>
+  input?.origin?.kind === 'host' && input.origin.purpose === 'teammate'
+
+// Only project trusted host deliveries. Do not sniff ordinary user messages
+// for JSON or mutate the durable report used to resume the conversation.
+export function teammateReport(text) {
+  if (typeof text !== 'string') return ''
+  try {
+    const report = JSON.parse(text)
+    if (['completed', 'failed', 'stopped', 'interrupted'].includes(report?.status)) {
+      if (typeof report.answer === 'string' && report.answer) return report.answer
+      if (typeof report.code === 'string') return report.code
+      return uiText('隊友未提供文字結果。')
+    }
+  } catch {}
+  return text
+}
+
 const revision = (v) => typeof v === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v)
 export function adoptionText(preview) {
   if (!preview || !revision(preview.parentRevision) || !revision(preview.revision)) return '版本待確認'

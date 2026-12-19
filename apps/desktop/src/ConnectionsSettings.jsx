@@ -568,7 +568,9 @@ export function ConnectionsSettings({ bridge, navigate }) {
             <div className="neo-pref-card neo-pref-empty">
               <Cable size={21} />
               <strong>尚未設定 API 連線</strong>
-              <span>可新增端點，或從下方的內建供應商選擇。</span>
+              <span>{available.length
+                ? '可新增端點，或從下方的內建供應商選擇。'
+                : '按「新增 API 連線」連接模型，或在下方管理 ChatGPT 訂閱。'}</span>
             </div>
           )}
           {available.length > 0 && (

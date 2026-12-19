@@ -1,8 +1,22 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, RefreshCw, Search } from 'lucide-react'
+import { Check, RefreshCw, Search, Settings2, Cable } from 'lucide-react'
 import { listenForegroundEscape } from '../build/retained.mjs'
 import { effortText, sameProtocolModel, providerText } from './model-choice.mjs'
+
+// Keep punctuation that distinguishes model versions. Treat word separators
+// uniformly and let a query span provider, display name and model ID.
+const normalize = (value) =>
+  (value ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s_‐‑–—-]+/gu, ' ')
+    .trim()
+function modelMatches(item, query) {
+  if (!query) return true
+  const fields = [item.profile, item.providerLabel, item.model, item.label].map(normalize)
+  return query.split(' ').every((term) => fields.some((field) => field.includes(term)))
+}
 
 export function ModelPicker({
   kind,
@@ -17,20 +31,17 @@ export function ModelPicker({
   chooseEffort,
   close,
   menuId,
+  manage,
+  team,
 }) {
   const effort = kind === 'effort'
   const panel = useRef(null)
   const search = useRef(null)
   const [query, setQuery] = useState('')
-  const term = query.trim().toLocaleLowerCase()
+  const term = normalize(query)
   const groups = new Map()
   for (const item of directory?.choices ?? []) {
-    if (
-      ![item.profile, item.providerLabel, item.model, item.label].some((s) =>
-        s?.toLocaleLowerCase().includes(term),
-      )
-    )
-      continue
+    if (!modelMatches(item, term)) continue
     if (!groups.has(item.profile)) groups.set(item.profile, [])
     groups.get(item.profile).push(item)
   }
@@ -39,17 +50,21 @@ export function ModelPicker({
     const anchor = trigger.current
     const menu = panel.current
     if (!anchor || !menu) return
+    const initialHeight = Math.max(menu.offsetHeight, menu.scrollHeight)
     const position = () => {
       const rect = anchor.getBoundingClientRect()
       const width = menu.offsetWidth
       const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width))
       menu.style.left = left + 'px'
+      // An upward picker must not move its search box as the list shrinks.
       const above = rect.top - 14,
         below = window.innerHeight - rect.bottom - 14,
-        up = above >= Math.min(menu.scrollHeight, 340) || above > below
+        up = above >= initialHeight || above > below
       menu.style.bottom = up ? window.innerHeight - rect.top + 6 + 'px' : 'auto'
       menu.style.top = up ? 'auto' : rect.bottom + 6 + 'px'
-      menu.style.maxHeight = Math.max(0, up ? above : below) + 'px'
+      const space = Math.max(0, up ? above : below)
+      menu.style.maxHeight = space + 'px'
+      if (!effort) menu.style.minHeight = up ? Math.min(space, initialHeight) + 'px' : ''
     }
     position()
     if (search.current) search.current.focus()
@@ -76,7 +91,7 @@ export function ModelPicker({
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('focusin', outside)
     }
-  }, [trigger, close])
+  }, [trigger, close, effort])
 
   const navigate = (e) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
@@ -169,7 +184,7 @@ export function ModelPicker({
                     <button
                       type="button"
                       data-option
-                      key={item.model}
+                      key={JSON.stringify([item.protocol, item.model])}
                       className="model-picker-option ih-menu-item"
                       title={modelLabel(item)}
                       aria-label={modelLabel(item)}
@@ -184,11 +199,34 @@ export function ModelPicker({
               )
             })}
             {!loading && !error && !groups.size && (
-              <p role="status" className="model-picker-empty">
-                {term ? '沒有符合的模型。' : '尚未設定可用模型。請到 IH 的供應商設定新增。'}
-              </p>
+              <div role="status" className="model-picker-empty">
+                {directory?.choices?.length ? (
+                  '沒有符合的模型。'
+                ) : (
+                  <>
+                    <Cable size={19} aria-hidden="true" />
+                    <strong>尚未連接模型</strong>
+                    <span>
+                      {manage ? '使用 ChatGPT 訂閱或新增 API 連線。' : '請到「供應商與模型」新增連線。'}
+                    </span>
+                  </>
+                )}
+              </div>
             )}
           </div>
+          {manage && (
+            <div className="neo-model-manage">
+              {team}
+              {!directory?.choices?.length && (
+                <button type="button" className="ih-menu-item" onClick={() => manage('coding-plans')}>
+                  <Cable size={14} /> ChatGPT 訂閱
+                </button>
+              )}
+              <button type="button" className="ih-menu-item" onClick={() => manage('providers')}>
+                <Settings2 size={14} /> 供應商與模型
+              </button>
+            </div>
+          )}
         </>
       )}
     </div>,

@@ -1,4 +1,6 @@
 {
+  "開啟本機資料夾，從現有程式碼開始對話。": ["打开本地文件夹，从现有代码开始对话。","Open a local folder to start a conversation about your code."],
+  "最近專案": ["最近项目","Recent projects"],
   "請先重新讀取專案清單。": ["请先重新加载项目列表。", "Reload the project list first."],
   "未分組工作區": ["未分组的工作区", "Ungrouped workspaces"],
   "開啟工作區": ["打开工作区", "Open workspace"],

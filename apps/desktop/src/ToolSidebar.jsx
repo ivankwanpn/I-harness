@@ -1016,7 +1016,6 @@ export function ToolSidebar({
           )}
           {current === 'model-work' && (
             <ModelWork
-              approval={approvalPolicy}
               workShortcut={workShortcut}
               showRelations={() => store.show('relations')}
               key={view.sessionId}

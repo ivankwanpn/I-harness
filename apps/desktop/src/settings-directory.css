@@ -8,12 +8,37 @@
   flex-wrap: wrap;
 }
 .neo-settings-target {
-  margin-block: 22px;
-  padding: 14px 18px;
+  margin-block: 14px 20px;
+  min-width: 0;
+  font-size: 13px;
+}
+.neo-settings-target[open] {
+  padding: 10px 14px;
   border: 1px solid var(--ih-divider);
   border-radius: var(--ih-radius-panel);
   background: var(--pref-card, var(--ih-panel));
-  min-width: 0;
+}
+.neo-settings-target summary {
+  display:flex;align-items:center;gap:8px;width:fit-content;max-width:100%;list-style:none;
+  padding:5px 8px;border-radius:var(--ih-radius-control);cursor:pointer;color:var(--ih-muted);
+}
+.neo-settings-target summary:hover {background:var(--ih-hover);color:var(--ih-text)}
+.neo-settings-target summary strong {min-width:0;font-weight:550;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:var(--ih-text)}
+.neo-settings-target summary svg,.neo-settings-target summary span {flex:none}
+.neo-settings-target summary::after {content:"";width:5px;height:5px;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg);margin:-3px 4px 0;flex:none}
+.neo-settings-target[open] summary::after {transform:rotate(225deg);margin-top:2px}
+.neo-settings-target[open] .neo-target-row {margin-block-start:9px}
+.neo-session-tools .neo-pref-card > section {background:transparent;padding:15px 18px}
+.neo-session-tools .neo-pref-card > section:last-child {border-bottom:0}
+.neo-session-tools .neo-pref-card h3 {margin:0 0 5px;font-size:14px;font-weight:550}
+.neo-session-tools .neo-pref-card p {line-height:1.55;font-size:12px;max-width:65ch}
+.neo-session-tools .neo-pref-card [role=switch] {flex:none;white-space:nowrap;display:flex;align-items:center;gap:7px}
+.neo-session-tools .neo-mode-details {font-size:12px;color:var(--ih-muted);margin-top:6px}
+.neo-session-tools .neo-mode-details > summary {cursor:pointer;width:fit-content}
+.neo-session-tools .neo-mode-details > p {margin:.4em 0 0}
+.neo-session-tools [data-busy=false]:not([role=alert]) {margin:0}
+@container (max-width:400px) {
+  .neo-session-tools .neo-team-mode-head,.neo-session-tools .neo-ptc-mode-head {flex-wrap:wrap}
 }
 .neo-settings-target .neo-target-row > label {
   font-size: 13px;

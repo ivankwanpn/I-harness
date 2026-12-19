@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { uiText, useLanguage } from './ui-language.mjs'
 
 // Programmatic tools is a human-only durable opt-in for this ordinary
@@ -20,22 +20,25 @@ export function PtcModeControl({ bridge, sessionId, view }) {
   const lock = useRef(false)
   const currentSession = useRef(sessionId)
   currentSession.current = sessionId
+  const turnBusy = Boolean(view?.live || view?.unconfirmed || view?.pending?.length)
 
   useEffect(() => {
     let active = true
+    let latest = 0
     setLoading(true)
     setReadFailed(false)
     setToggleFailed(false)
     const load = () => {
+      const request = ++latest
       if (!sessionId || !bridge?.request)
         return Promise.resolve().then(() => {
-          if (!active) return
+          if (!active || request !== latest) return
           setStatus({ enabled: false, eligible: false, busy: false, reasonCode: 'invalid-session' })
           setLoading(false)
         })
       return bridge.request('ptc/mode/read', { sessionId }).then(
         (result) => {
-          if (!active) return
+          if (!active || request !== latest) return
           setStatus({
             enabled: result?.enabled === true,
             eligible: result?.eligible === true,
@@ -48,7 +51,7 @@ export function PtcModeControl({ bridge, sessionId, view }) {
           setLoading(false)
         },
         () => {
-          if (!active) return
+          if (!active || request !== latest) return
           setStatus(null)
           setReadFailed(true)
           setLoading(false)
@@ -70,17 +73,14 @@ export function PtcModeControl({ bridge, sessionId, view }) {
       active = false
       off?.()
     }
-  }, [bridge, sessionId, view?.birth, reload])
+  }, [bridge, sessionId, view?.birth, reload, turnBusy])
 
   const eligible = status?.eligible === true
   const enabled = status?.enabled === true
   const guardedWrites = status?.readOnly === false && status?.guardedWriteTools === true
   const busy =
     eligible &&
-    (status?.busy === true ||
-      Boolean(view?.live) ||
-      Boolean(view?.unconfirmed) ||
-      (Array.isArray(view?.pending) && view.pending.length > 0))
+    (status?.busy === true || turnBusy)
   const reason = status?.reasonCode
 
   let buttonLabel
@@ -129,14 +129,22 @@ export function PtcModeControl({ bridge, sessionId, view }) {
     <section className="neo-ptc-mode" aria-labelledby={headingId}>
       <div className="neo-ptc-mode-head">
         <div>
-          <h3 id={headingId}>{uiText(guardedWrites ? '程式化工具' : '程式化工具（唯讀）')}</h3>
+          <h3 id={headingId}>PTC · {uiText('程式化工具')}</h3>
           <p className="neo-ptc-mode-desc" id={descriptionId}>
-            {uiText(
-              guardedWrites
+            {guardedWrites
+              ? uiText('用一段程式串連搜尋、讀檔和編輯。每次寫入都會單獨核准。')
+              : uiText('用一段程式串連搜尋、讀檔和整理結果。目前只開放讀取，不影響一般對話的編輯權限。')}
+          </p>
+          <details className="neo-mode-details">
+            <summary>工具限制</summary>
+            <p>
+              {uiText(
+                guardedWrites
                 ? '預設關閉。允許主代理在受限沙箱中執行程式化呼叫；除唯讀工具外，操作者已啟用受控寫入工具，每個巢狀寫入呼叫都須個別核准；不能執行任意 shell 指令或存取網路。'
                 : '預設關閉。允許主代理在受限沙箱中執行程式化呼叫；預設只提供唯讀工具，不能寫入、執行指令或存取網路。',
-            )}
-          </p>
+              )}
+            </p>
+          </details>
         </div>
         <button
           type="button"

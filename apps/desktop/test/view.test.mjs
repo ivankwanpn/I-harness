@@ -1,6 +1,15 @@
 import { expect, it } from 'vitest'
 import { applyNotice, composerModel, earlierPage, initialView, timelineRows } from '../src/view.mjs'
 
+it('displays teammate reports as team activity and preserves identical user-authored JSON verbatim', () => {
+  const text = JSON.stringify({ status: 'completed', answer: 'Looks good', usage: {} })
+  const fact = { type: 'input/admitted', inputId: 'teammate:sample', text }
+  const [message] = timelineRows([{ revision: 1, fact }])
+  expect(message).toMatchObject({ kind: 'message', role: 'user', text })
+  const [report] = timelineRows([{ revision: 1, fact: { ...fact, origin: { kind: 'host', purpose: 'teammate' } } }])
+  expect(report).toMatchObject({ kind: 'other', label: 'team', detail: 'Looks good' })
+})
+
 it('renders the composer before its session and model directory arrive, then scopes preferences to the chosen conversation', () => {
   const north = { profile: 'north', model: 'cedar' }
   const south = { profile: 'south', model: 'cedar' }

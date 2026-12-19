@@ -232,6 +232,8 @@ it('toggles Code Mode in workspace tools without changing required readers', asy
     revision++
   })
   const bridge = bridgeFor({
+    'teammates/mode/read': () => ({ eligible: true, enabled: false }),
+    'ptc/mode/read': () => ({ eligible: true, enabled: false, readOnly: true }),
     'extensions/list': () => ({
       snapshot: { revision },
       entries: [
@@ -386,7 +388,7 @@ it.each(['子代理', '思考强度', 'role', 'subagent'])('finds role preferenc
   await render(<WorkbenchSettings info={info} section="about" navigate={navigate} />)
   await change(named('搜尋設定'), term)
   await key(named('搜尋設定'), 'Enter')
-  expect(navigate.mock.calls).toEqual([['general']])
+  expect(navigate.mock.calls).toEqual([['agents']])
 })
 
 it.each(['電腦使用', '只读观察', '受控操作', 'Computer use', 'controlled actions', 'computer-use-control'])(
@@ -686,13 +688,13 @@ it('opens conversation permissions from the composer menu without changing the s
 const choice = { profile: 'first', model: 'example' }
 const replacement = { ...choice, profile: 'second' }
 
-async function openGeneral(handlers) {
+async function openAgentPreferences(handlers) {
   const bridge = bridgeFor({
     'settings/question-wait': () => ({ revision: 1, idleMinutes: 5 }),
     'settings/role-models': () => ({ revision: 2, shared: null, byRole: {} }),
     ...handlers,
   })
-  await render(<WorkbenchSettings section="general" info={info} bridge={bridge} />)
+  await render(<WorkbenchSettings section="agents" info={info} bridge={bridge} />)
   return bridge
 }
 
@@ -704,21 +706,20 @@ it('keeps the review model after role preferences with its own selection and rev
     revision: revision + 1,
     reviewer: selection && { selection },
   }))
-  await openGeneral({
+  await openAgentPreferences({
     models,
     'settings/role-models': () => ({ revision: 3, byRole: { reviewer: role } }),
     'settings/reviewer': read,
     'settings/save-reviewer': save,
   })
-  const groups = [...find('[data-settings-page="general"]').querySelectorAll(':scope > .neo-pref-group')]
+  const groups = [...find('[data-settings-page="agents"]').querySelectorAll(':scope > .neo-pref-group')]
   expect(groups.map((group) => group.querySelector('h4').textContent)).toEqual([
-    '對話',
     '問題卡',
     '背景工作',
     '子代理的模型偏好',
     '代審模型',
   ])
-  const [roles, reviewer] = groups.slice(3, 5)
+  const [roles, reviewer] = groups.slice(2, 4)
   const roleModel = () =>
     roles.querySelector('[aria-label="獨立複核"] [aria-label^="工作模型"]').textContent.trim()
   expect(roleModel()).toBe('role-model')
@@ -747,7 +748,7 @@ it('keeps the review model after role preferences with its own selection and rev
 it('keeps an unsaved reviewer across model refreshes without falling back to another profile', async () => {
   let choices = [choice, replacement]
   const save = vi.fn(({ selection }) => ({ revision: 5, reviewer: { selection } }))
-  const bridge = await openGeneral({
+  const bridge = await openAgentPreferences({
     'settings/reviewer': () => ({ revision: 4, reviewer: { selection: choice } }),
     'settings/save-reviewer': save,
     models: () => ({ choices, preferred: choice }),
@@ -783,6 +784,8 @@ it('discards a pending skill read on session change without writing to either dr
   const pending = Promise.withResolvers()
   const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(result)
   const bridge = bridgeFor({
+    'teammates/mode/read': () => ({ eligible: true, enabled: false }),
+    'ptc/mode/read': () => ({ eligible: true, enabled: false, readOnly: true }),
     'extensions/list': () => ({ entries: [] }),
     'extensions/scripts': () => ({ revision: 0, entries: [] }),
     'market/installed': () => [skill],
@@ -925,7 +928,7 @@ it('retains a failed reviewer save across a model event until the user explicitl
   const save = vi.fn(async () => {
     throw Error('代審設定已由其他視窗變更')
   })
-  const bridge = await openGeneral({
+  const bridge = await openAgentPreferences({
     'settings/reviewer': () => ({ revision: 4, reviewer: { selection: choice } }),
     'settings/save-reviewer': save,
     models: () => ({ choices: [choice, replacement], preferred: choice }),
@@ -964,7 +967,7 @@ it('does not revert the reviewer when catalog and reviewer reads finish after a 
     .fn()
     .mockResolvedValueOnce({ choices, preferred: choice })
     .mockReturnValueOnce(catalog.promise)
-  const bridge = await openGeneral({
+  const bridge = await openAgentPreferences({
     'settings/reviewer': read,
     'settings/save-reviewer': () => pending.promise,
     models,

@@ -357,9 +357,9 @@ test('renders an accessible default-off human opt-in, calls only the set RPC on 
   expect(button.getAttribute('aria-checked')).toBe('false')
   expect(button.disabled).toBe(false)
   expect(button.textContent).toContain('預設關閉')
-  expect(section().textContent).toContain('即時隊友')
-  expect(section().textContent).toContain('預設關閉。')
-  expect(section().textContent).toContain('手動分工')
+  expect(section().textContent).toContain('Team 團隊協作')
+  expect(section().textContent).toContain('模型用量')
+  expect(section().textContent).not.toContain('手動分工')
   expect(section().textContent).toContain('只有你能切換')
   expect(section().textContent).not.toContain('error')
   for (const attr of ['aria-labelledby', 'aria-describedby']) {
@@ -418,14 +418,14 @@ test('disables during busy/unavailable reads, reports localized reasons, and han
   await flush()
   expect(switchButton().disabled).toBe(true)
   expect(switchButton().textContent).toContain('尚未建立')
-  expect(section().textContent).toContain('送出第一則訊息後即可選擇即時隊友。')
+  expect(section().textContent).toContain('送出第一則訊息後即可啟用 Team。')
 
   current = { enabled: false, eligible: false, busy: false, reasonCode: 'unsupported-session' }
   await emit({ type: 'teammates/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
   await flush()
   expect(switchButton().disabled).toBe(true)
   expect(switchButton().textContent).toContain('不可用')
-  expect(section().textContent).toContain('只有你工作區中的一般會話可以使用即時隊友。')
+  expect(section().textContent).toContain('只有一般工作區會話可以啟用 Team。')
 
   // Live/pending view state also disables the control even if the last read was idle.
   current = { enabled: true, eligible: true, busy: false }
@@ -445,7 +445,7 @@ test('disables during busy/unavailable reads, reports localized reasons, and han
   await flush()
   expect(switchButton().disabled).toBe(true)
   expect(switchButton().textContent).toContain('不可用')
-  expect(main.querySelector('[role="alert"]')?.textContent).toContain('無法讀取即時隊友設定，請稍後再試。')
+  expect(main.querySelector('[role="alert"]')?.textContent).toContain('無法讀取 Team 設定，請稍後再試。')
 
   // Busy rejection from set refreshes the status instead of claiming success.
   bridge.request.mockImplementation(async (kind, params) => {
@@ -488,27 +488,27 @@ test('localizes the opt-in control in zh-Hant, zh-Hans and English', async () =>
     expect(section().textContent).toContain(expected.hint)
   }
   await check('zh-Hant', {
-    heading: '即時隊友',
+    heading: 'Team 團隊協作',
     state: '預設關閉',
-    description: '與唯讀的「手動分工」批次不同',
+    description: '協調隊友和共享任務',
     hint: '只有你能切換；主代理無法自行開啟。',
   })
   await check('en', {
-    heading: 'Live teammates',
+    heading: 'Team collaboration',
     state: 'Off by default',
-    description: 'Separate from the read-only manual assignments batch.',
+    description: 'coordinate teammates and shared tasks',
     hint: 'Only you can change this; the main agent can’t turn it on by itself.',
   })
   await check('zh-Hans', {
-    heading: '实时队友',
+    heading: 'Team 团队协作',
     state: '默认关闭',
-    description: '与只读的“手动分工”批次不同',
+    description: '协调队友和共享任务',
     hint: '只有你能切换；主代理无法自行开启。',
   })
   await check('zh-Hant', {
-    heading: '即時隊友',
+    heading: 'Team 團隊協作',
     state: '預設關閉',
-    description: '與唯讀的「手動分工」批次不同',
+    description: '協調隊友和共享任務',
     hint: '只有你能切換；主代理無法自行開啟。',
   })
 }, 15000)

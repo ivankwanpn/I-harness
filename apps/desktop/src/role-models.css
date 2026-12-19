@@ -32,14 +32,3 @@
   .neo-role-pref .neo-role-reset {grid-column:2;grid-row:1;}
   .neo-role-settings>p,.neo-role-bottom {padding-inline:14px;}
 }
-.neo-team-change>button,.neo-role-transfer>header {display:flex;flex-wrap:wrap;align-items:center;gap:8px;}
-.neo-role-transfer,.neo-role-transfer>div:not(.neo-work-route) {display:grid;gap:9px;min-width:0;}
-.neo-role-transfer p {font-size:12px;line-height:1.55;color:var(--ih-muted);overflow-wrap:anywhere;margin:0;}
-.neo-role-transfer {border:1px solid var(--ih-divider);border-radius:12px;background:var(--ih-panel);padding:12px;}
-.neo-role-transfer>header {justify-content:space-between;}
-.neo-team .neo-team-change>button {font-size:11px;color:var(--ih-muted);border:none;background:transparent;padding:3px;min-height:22px;margin-inline-start:25px;}
-.neo-team .neo-team-change>button:hover {color:var(--ih-text);background:var(--ih-hover);}
-.neo-team .neo-team-change>small {display:block;padding:0 8px 8px 26px;}
-.neo-team .neo-team-adoption {display:block;overflow-wrap:anywhere;padding:2px 5px 9px 26px;}
-.neo-role-transfer .neo-work-route {display:flex;flex-wrap:wrap;}
-.neo-role-transfer .neo-work-route button {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;}

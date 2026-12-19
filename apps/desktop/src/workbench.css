@@ -15,10 +15,10 @@
 .neo-extension-tabs button[aria-selected=true] {background:var(--ih-field);border-color:var(--ih-divider);}
 .neo-delivery-hint {display:flex;gap:6px;align-items:center;color:var(--ih-muted);font-size:12px;}
 .neo-delivery-hint button {border:0;background:transparent;color:inherit;}
-.neo-thread-body {position:relative;isolation:isolate;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;}
+.neo-thread-body {--neo-activity-width:min(calc(100% - 30px),clamp(320px,26cqw,360px));position:relative;isolation:isolate;display:flex;flex-direction:column;flex:1;min-height:0;min-width:0;}
 .neo-empty-chat .neo-thread-body {flex:none;}
 .neo-progress-stack {
-  position:absolute;z-index:3;inset:3px 18px auto auto;width:min(100% - 30px,clamp(204px,22cqw,278px));
+  position:absolute;z-index:3;inset:3px 18px auto auto;width:var(--neo-activity-width);
   max-height:min(56vh,calc(100% - 18px));min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
   background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:var(--ih-radius-overlay);
   box-shadow:0 5px 19px rgb(0 0 0 / 10%),var(--neo-shadow);
@@ -88,7 +88,8 @@
 .neo-todo-issue,.neo-todo-caption {padding:8px 12px;font-size:12px;overflow-wrap:anywhere;color:var(--ih-muted)}
 .neo-todo-issue summary {cursor:pointer}
 @container neo-chat (max-width:520px) {
-  .neo-progress-stack {width:min(210px,calc(100% - 28px));max-height:min(35vh,calc(100% - 18px));}
+  .neo-thread-body {--neo-activity-width:min(288px,calc(100% - 28px));}
+  .neo-progress-stack {max-height:min(35vh,calc(100% - 18px));}
 }
 @media (max-height:720px) {
   /* Leave space to reach both the floating progress controls and the timeline. */
@@ -348,6 +349,32 @@ textarea:focus-visible {
 }
 .neo-no-matches { padding:6px 8px; color:var(--ih-muted); font-size:.86rem; }
 .neo-empty-chat { justify-content:center; }
+.neo-empty-chat .neo-thread-body:has(.neo-workspace-start) {flex:1;overflow:auto}
+.neo-dock[hidden] {display:none}
+.neo-workspace-start {
+  width:min(550px,calc(100% - 40px));padding-block:32px;margin:auto;
+  display:grid;align-content:center;justify-items:start;gap:10px;
+}
+.neo-workspace-start h1 {margin:0;font-size:clamp(21px,3.3cqw,27px);font-weight:600;letter-spacing:-.025em}
+.neo-workspace-start p {margin:0;color:var(--ih-muted);font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.neo-workspace-start p[role=alert] {color:var(--ih-danger)}
+.neo-start-actions {display:flex;gap:9px;flex-wrap:wrap;margin-top:12px}
+.neo-workspace-start button {
+  display:flex;align-items:center;gap:8px;color:var(--ih-text);background:transparent;
+  border:1px solid var(--ih-divider);border-radius:var(--ih-radius-control);
+  padding:10px 14px;font:inherit;font-size:13px;cursor:pointer;text-align:start;
+}
+.neo-workspace-start button:hover {background:var(--ih-hover)}
+.neo-start-actions button:first-child {background:var(--ih-text);color:var(--ih-bg);font-weight:550;}
+.neo-start-actions button:first-child:hover {opacity:.88}
+.neo-start-actions button:last-child {color:var(--ih-muted);border-color:transparent}
+.neo-start-projects {width:100%;min-width:0;display:grid;grid-template-columns:minmax(0,1fr);margin-top:20px}
+.neo-start-projects h2 {margin:0 0 7px;font-size:12px;font-weight:500;color:var(--ih-muted)}
+.neo-start-projects button {border:none;padding:11px 8px;gap:12px}
+.neo-start-projects button :is(span,strong) {overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.neo-start-projects button strong {max-width:48%;font-weight:500;flex-shrink:0}
+.neo-start-projects button span {color:var(--ih-muted);font-size:12px;flex:1}
+.neo-start-projects button svg {flex:none;color:var(--ih-muted)}
 .neo-empty-title {
   margin:0 auto 16px; max-width:min(85%, 44rem); text-align:center;
   font-size:clamp(1.25rem, 2.2vw, 1.8rem); font-weight:550; overflow-wrap:anywhere;
@@ -881,7 +908,14 @@ textarea:focus-visible {
 .neo-model { min-width: 0; max-width: min(12rem, 22vw); }
 .neo-model span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .neo-model svg { flex: none; }
-.neo-model-menu { width: min(280px, calc(100vw - 16px)); }
+.neo-model-menu {width:min(310px,calc(100vw - 16px));display:flex;flex-direction:column;overflow:auto;}
+.neo-model-menu .model-picker-list {min-height:0;scrollbar-width:thin}
+.neo-model-menu .model-picker-empty {display:grid;justify-items:center;text-align:center;gap:6px;padding:15px 8px;line-height:1.5}
+.neo-model-menu .model-picker-empty strong {color:var(--ih-text);font-weight:550}
+.neo-model-menu .model-picker-option span {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.neo-model-manage {margin-top:auto;flex:none;border-top:1px solid var(--ih-divider);padding-top:4px}
+.neo-model-menu .neo-model-manage .ih-menu-item {justify-content:start;color:var(--ih-muted);gap:8px}
+.neo-model-menu .neo-model-manage .ih-menu-item:hover {color:var(--ih-text)}
 .neo-effort { font-size: 12px; color: var(--ih-muted); }
 .neo-effort-menu { width: 126px; }
 @container session-composer (max-width: 365px) {

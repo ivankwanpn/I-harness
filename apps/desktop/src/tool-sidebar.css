@@ -105,28 +105,7 @@
   font-size: 15px;
   font-weight: 600;
 }
-.neo-model-work-panel-body {
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-.neo-model-work-panel .neo-team-board.compact {
-  gap: 5px;
-  padding: 9px 12px;
-  background: transparent;
-}
-.neo-model-work-panel .neo-team-board.compact .neo-team-board-desc,
-.neo-model-work-panel .neo-team-board.compact .neo-team-board-details {
-  font-size: 11.5px;
-}
-.neo-model-work-panel .neo-team-board.compact .neo-team-board-list {
-  max-height: 180px;
-}
-.neo-model-work-panel .neo-team-board.compact .neo-team-board-task {
-  gap: 3px;
-  padding: 6px 7px;
-}
+
 .neo-tools-groups {
   padding: 8px;
   overflow: auto;
@@ -173,6 +152,15 @@
   overflow-wrap: anywhere;
   line-height: 1.35;
 }
+.neo-model-menu .neo-team-mode {
+  padding:8px 9px 10px;margin-bottom:4px;
+  border-bottom:1px solid var(--ih-divider);background:transparent;
+}
+.neo-model-menu .neo-team-mode-head {display:grid;grid-template-columns:1fr auto;gap:5px 12px;align-items:center}
+.neo-model-menu .neo-team-mode-head>div {display:contents}
+.neo-model-menu .neo-team-mode h3 {margin:0;font-weight:550}
+.neo-model-menu .neo-team-mode-desc {grid-row:2;grid-column:1/-1}
+.neo-model-menu .neo-team-mode-toggle {background:none;border:0;padding:3px 0;min-height:22px;font-size:12px;color:var(--ih-muted)}
 .neo-team-mode {
   display: grid;
   gap: 7px;
@@ -263,123 +251,6 @@
 }
 .neo-team-mode-error {
   color: var(--ih-danger);
-}
-.neo-team-board {
-  display: grid;
-  gap: 7px;
-  padding: 11px 14px 10px;
-  border-bottom: 1px solid var(--ih-divider);
-  background: color-mix(in srgb, var(--ih-selected) 20%, var(--ih-bg));
-}
-.neo-team-board-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-.neo-team-board h3 {
-  margin: 0 0 3px;
-  color: var(--ih-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-.neo-team-board-desc,
-.neo-team-board-summary,
-.neo-team-board-empty,
-.neo-team-board-error,
-.neo-team-board-meta,
-.neo-team-board-details,
-.neo-team-board-line {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.4;
-}
-.neo-team-board-desc,
-.neo-team-board-meta {
-  color: var(--ih-muted);
-}
-.neo-team-board-revision {
-  flex: none;
-  color: var(--ih-muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-.neo-team-board-summary {
-  color: var(--ih-muted);
-}
-.neo-team-board-error {
-  color: var(--ih-danger);
-}
-.neo-team-board-empty {
-  padding: 7px 8px;
-  border: 1px dashed var(--ih-divider);
-  border-radius: var(--ih-radius-control);
-  color: var(--ih-muted);
-}
-.neo-team-board-list,
-.neo-team-board-warnings {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.neo-team-board-list {
-  max-height: 230px;
-  overflow: auto;
-}
-.neo-team-board-task {
-  display: grid;
-  gap: 4px;
-  padding: 7px 8px;
-  border: 1px solid var(--ih-divider);
-  border-radius: var(--ih-radius-control);
-  background: var(--ih-bg);
-}
-.neo-team-board-task-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.neo-team-board-title {
-  min-width: 0;
-  color: var(--ih-text);
-  font-size: 12px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.neo-team-board-status {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--ih-hover);
-  color: var(--ih-muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-.neo-team-board-status[data-status='in_progress'] {
-  color: var(--ih-accent);
-}
-.neo-team-board-status[data-status='completed'] {
-  color: var(--ih-text);
-}
-.neo-team-board-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.neo-team-board-details,
-.neo-team-board-line {
-  color: var(--ih-text);
-  overflow-wrap: anywhere;
-}
-.neo-team-board-warnings {
-  color: var(--ih-muted);
-  font-size: 11px;
-}
-.neo-team-board-warnings li::before {
-  content: '⚠ ';
 }
 .neo-ptc-mode {
   display: grid;

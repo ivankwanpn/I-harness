@@ -90,6 +90,22 @@ async function render(props) {
   return dom.window.document.querySelector('main')
 }
 
+it('shows the captured Git diff with literal lines and keeps the original result accessible', async () => {
+  const text = 'diff --git a/價目 b/價目\n@@ -1 +1 @@\n-18\n+22\n'
+  const main = await render({ name: 'read_git_changes', output: JSON.stringify({ view: 'unstaged', text }) })
+  expect(main.querySelector('.neo-tool-preview pre').textContent).toBe(text)
+  expect(main.querySelector('[data-diff-line=added]').textContent).toBe('+22\n')
+  expect(main.querySelector('details.neo-recorded-raw').open).toBe(false)
+})
+it('never projects truncated or failed tool responses as complete previews', async () => {
+  const output = JSON.stringify({ path: 'a.txt', content: 'file contents' })
+  for (const flags of [{ isError: true }, { envelope: { truncated: true } }]) {
+    const main = await render({ name: 'read_file', output, ...flags })
+    expect(main.querySelector('.neo-tool-preview')).toBeNull()
+    expect(main.textContent).toContain('file contents')
+  }
+})
+
 it('labels workspace edits and renders the inline diff with counts, lines and the duration', async () => {
   const main = await render({
     name: 'edit_workspace_file',

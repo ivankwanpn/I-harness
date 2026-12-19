@@ -4,6 +4,7 @@ import { asidesAfter, steerLabels, steeringAfter, verificationPhase } from './re
 import { choiceOf } from './model-choice.mjs'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
 import { shellFailed, shellResult } from './shell-result.mjs'
+import { isTeammateNotice, teammateReport } from './team-results.mjs'
 export const phaseText = {
   requesting: '等待模型回應',
   receiving: '模型已開始回應',
@@ -50,7 +51,7 @@ export function applyNotice(view, notice) {
     return view
   const next = { ...view, sequence: notice.sequence }
   if (
-    notice.type === 'committed' &&
+    ['committed', 'ptc/mode/changed', 'teammates/mode/changed'].includes(notice.type) &&
     !next.birth &&
     typeof notice.birth === 'string' &&
     /^[0-9a-f]{64}$/.test(notice.birth)
@@ -193,6 +194,7 @@ export function applyNotice(view, notice) {
           inputId: f.inputId,
           text: f.text,
           status: 'queued',
+          ...(isTeammateNotice(f) && { origin: f.origin }),
           ...(f.images && { images: f.images }),
           admitted: r.revision,
           ...(f.approval && { approval: f.approval }),
@@ -357,7 +359,17 @@ export function timelineRows(records, steering = [], historical = false, pending
       })
       continue
     }
-    if (f.type === 'input/admitted' && origin?.kind === 'goal') {
+    if (f.type === 'input/admitted' && isTeammateNotice(f)) {
+      rows.push({
+        id: 'teammate-report:' + revision,
+        kind: 'other',
+        label: 'team',
+        title: uiText('收到隊友回報'),
+        detail: teammateReport(f.text),
+        seqs: [revision],
+        turn,
+      })
+    } else if (f.type === 'input/admitted' && origin?.kind === 'goal') {
       rows.push({
         id: 'goal-input:' + revision,
         kind: 'other',

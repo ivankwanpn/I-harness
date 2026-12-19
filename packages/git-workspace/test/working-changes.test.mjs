@@ -6,9 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { readGitChanges } from '@ih-neo/git-workspace'
 
 let base, root
-const git = (...args) => execFileSync('git', ['--no-optional-locks', '-c', 'core.quotePath=false', ...args], {
-  cwd: root, encoding: 'utf8', windowsHide: true,
-})
+const git = (...args) =>
+  execFileSync('git', ['--no-optional-locks', '-c', 'core.quotePath=false', ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+  })
 const changes = (view, file) =>
   readGitChanges(root, async () => {}, { view, path: file }, new AbortController().signal)
 

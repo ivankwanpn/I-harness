@@ -504,6 +504,12 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
   const command = item.tool === 'run_command'
   const targets = files.length ? files : !action && !todo && typeof args.path === 'string' ? [args.path] : []
   const known = {
+    subagent: '允許主代理啟動這位隊友嗎？',
+    send_message: '允許把訊息傳給隊友嗎？',
+    interrupt_agent: '允許中斷隊友的工作嗎？',
+    team_task_create: '允許建立共享任務嗎？',
+    team_task_update: '允許更新共享任務嗎？',
+    run_code: '允許執行這段 PTC 程式嗎？',
     web_search: '允許搜尋網頁嗎？',
     web_fetch: '允許讀取這個網址嗎？',
     create_workspace_file: '允許在工作區建立檔案嗎？',
@@ -645,6 +651,29 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
           <ChangePreview action={action} args={args} />
         ) : todo ? (
           <TodoPreview todos={args.todos} />
+        ) : item.tool === 'subagent' && typeof args.role === 'string' && typeof args.prompt === 'string' ? (
+          <div className="neo-team-approval">
+            <strong>{Object.hasOwn(roles, args.role) ? roles[args.role] : args.role}</strong>
+            {typeof args.description === 'string' && <p>{args.description}</p>}
+            <p className="neo-assignment-brief" dir="auto">{args.prompt}</p>
+            <small>隊友會收到上述任務，並依角色權限使用工作區工具。會消耗模型用量。</small>
+          </div>
+        ) : ['send_message', 'interrupt_agent'].includes(item.tool) && typeof args.target === 'string' ? (
+          <div className="neo-team-approval">
+            <strong>{args.target}</strong>
+            {typeof args.message === 'string' && <p className="neo-assignment-brief" dir="auto">{args.message}</p>}
+          </div>
+        ) : ['team_task_create', 'team_task_update'].includes(item.tool) ? (
+          <div className="neo-team-approval">
+            <strong>{[args.taskId, args.action, args.title].filter((v) => typeof v === 'string').join(' · ')}</strong>
+            {typeof args.details === 'string' && <p className="neo-assignment-brief" dir="auto">{args.details}</p>}
+            <small>只更新目前會話的共享任務板。</small>
+          </div>
+        ) : item.tool === 'run_code' && typeof args.code === 'string' ? (
+          <div className="neo-team-approval">
+            {typeof args.description === 'string' && <p>{args.description}</p>}
+            <pre className="neo-permission-command" tabIndex={0} dir="ltr">{args.code}</pre>
+          </div>
         ) : item.tool === 'cua_control' ? (
           <div className="neo-control-approval">
             <p>

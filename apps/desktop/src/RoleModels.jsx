@@ -5,7 +5,6 @@ import {
   CodeXml,
   FlaskConical,
   Plus,
-  Repeat2,
   RotateCcw,
   ScanSearch,
   Stethoscope,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react'
 import { WorkModelControl } from './WorkControls.jsx'
 import { sameProtocolModel, providerText, effortText } from './model-choice.mjs'
-import { roleName, roles } from './team-labels.mjs'
+import { roles } from './team-labels.mjs'
 import { uiText } from './ui-language.mjs'
 import './role-models.css'
 
@@ -314,130 +313,6 @@ export function RoleModelSettings({ bridge, directory }) {
             重新讀取角色設定
           </button>
         </div>
-      )}
-    </div>
-  )
-}
-
-export function ChangeRoleModel({ bridge, team, task, leader, approval, routes, refresh, sessionId }) {
-  const [proposal, pick] = useState(),
-    [check, review] = useState(null),
-    [open, expand] = useState(false)
-  const [busy, setBusy] = useState(false),
-    [issue, report] = useState(''),
-    [notice, notify] = useState('')
-  const change = team.changes?.find((c) => c.operationId === task.operationId)
-  const current = task.selection ?? team.roles[task.role]?.selection
-  const candidate = selectedRoute(routes, proposal ?? current)
-  const reviewing = check?.tasks.some((t) => t.status === 'claimed')
-  const eligible = team.running && ['pending', 'claimed'].includes(task.status)
-  if (!eligible) return null
-  async function send() {
-    if (busy || !candidate) return
-    setBusy(true)
-    report('')
-    try {
-      const params = { sessionId, id: team.id, role: task.role, selection: modelChoice(candidate) }
-      if (!check) {
-        review(await bridge.request('team/preview-model', params))
-        return
-      }
-      const result = await bridge.request('team/change-model', {
-        ...params,
-        digest: check.digest,
-        leader: modelChoice(leader),
-        approval,
-      })
-      review(null)
-      expand(false)
-      pick(undefined)
-      notify(
-        result.review === 'unavailable'
-          ? '主代理未收到要求，進行中的工作會繼續。'
-          : result.review === 'requested'
-            ? '已請主代理評估，原工作照常進行。'
-            : '已更新尚未派出的任務。',
-      )
-    } catch (e) {
-      review(null)
-      report(e.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <div className="neo-team-change">
-      {change ? (
-        <small role="status">
-          {change.decided ? '正在核對原工作的停止收據…' : '主代理評估中 · 原工作繼續執行'}
-        </small>
-      ) : open ? (
-        <div className="neo-role-transfer">
-          <header>
-            <b>{roleName(team, task.role)}</b>
-            <button
-              type="button"
-              aria-label="取消更換"
-              onClick={() => {
-                expand(false)
-                review(null)
-                pick(undefined)
-                report('')
-              }}
-            >
-              <X size={15} />
-            </button>
-          </header>
-          {!check && (
-            <WorkModelControl
-              routes={routes}
-              current={candidate}
-              select={(m) => pick(modelChoice(m))}
-              refresh={refresh}
-            />
-          )}
-          <small>
-            {details(routes, current)} → {details(routes, check?.selection ?? candidate)}
-          </small>
-          {check && (
-            <>
-              {check.tasks.map((entry) => (
-                <div key={entry.operationId}>
-                  <b>{entry.brief}</b>
-                  {entry.files.map((f) => (
-                    <small key={f.path}>
-                      {f.path} · {f.bytes.toLocaleString()} B
-                    </small>
-                  ))}
-                  {entry.dependsOn.length > 0 && <small>會附上已核對的前置任務結果。</small>}
-                </div>
-              ))}
-              <p>僅變更這支團隊的分工。新模型會收到任務說明和上列內容，用量分開計算。</p>
-              {reviewing && (
-                <p>
-                  進行中的工作交由主代理決定是否停止。評估可能產生模型費用。未確認停止前，原工作不會重派。
-                </p>
-              )}
-            </>
-          )}
-          {issue && <p role="alert">{issue}</p>}
-          <button type="button" disabled={busy || !proposal || !candidate} onClick={send}>
-            {!check ? '核對變更' : reviewing ? '請主代理評估' : '套用至待派任務'}
-          </button>
-        </div>
-      ) : (
-        <>
-          <button
-            type="button"
-            onClick={() => {
-              expand(true)
-              notify('')
-            }}
-          >
-            <Repeat2 size={12} /> 更換模型
-          </button>
-          {notice && <small role="status">{notice}</small>}
-        </>
       )}
     </div>
   )

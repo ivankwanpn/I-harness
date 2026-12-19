@@ -1,587 +1,278 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Users, ArrowRight, ChevronLeft, CircleCheck, AlertCircle, LoaderCircle, Plus, X } from 'lucide-react'
-import { WorkModelControl, ReviewFiles } from './WorkControls.jsx'
-import { effortText, sameModel } from './model-choice.mjs'
-import { uiText } from './ui-language.mjs'
-import { roles, roleName } from './team-labels.mjs'
-import { useRoleSettings, ChangeRoleModel, selectedRoute } from './RoleModels.jsx'
-import { useReviewRefresh } from './TurnChanges.jsx'
-import { adoptionText, completionText } from './team-results.mjs'
+import Markdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { teammateReport } from './team-results.mjs'
+import { ChevronRight, Users, X } from 'lucide-react'
+import { AgentLine, taskState } from './AgentLine.jsx'
+import { roleName, roles } from './team-labels.mjs'
+import { effortText } from './model-choice.mjs'
+import { uiText, useLanguage } from './ui-language.mjs'
+import { TeamBoardControl } from './TeamBoardControl.jsx'
 import './team.css'
 
-const labels = {
-  pending: '待開始',
-  claimed: '執行中',
-  completed: '已完成',
-  failed: '失敗',
-  blocked: '受阻',
-  active: '執行中',
-  partial: '部分完成',
-  stopped: '已停止',
-  cancelled: '已取消',
-  unknown: '結果待確認',
-  rejected: '未通過',
-}
-function selection(route) {
-  if (!route) return
-  return {
-    profile: route.profile ?? null,
-    model: route.model,
-    ...(route.protocol && { protocol: route.protocol }),
-    ...(route.reasoningEffort && { reasoningEffort: route.reasoningEffort }),
-  }
-}
-function recipient(routes, choice) {
-  const route = routes.find((r) => sameModel(r, choice))
-  return [
-    route?.providerLabel || choice?.profile,
-    choice?.model,
-    choice?.reasoningEffort && effortText(choice.reasoningEffort),
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
-
-function Adoption({ team, task, bridge, view }) {
-  const { epoch } = useReviewRefresh()
-  const [observation, set] = useState(null)
-  const jobId = task.jobId
-  const sessionId = view.sessionId
-  const change = view.live?.changeRevision ?? view.records?.findLast((r) => r.changeRevision)?.changeRevision
-  const key = JSON.stringify([
-    jobId,
-    sessionId,
-    view.birth,
-    view.lastRenameRevision,
-    view.lastProposalRevision,
-    change,
-    epoch,
-    team.revision,
-  ])
+// Subscribe once per conversation. Only read the roster while its panel is open.
+export function useTeamActivity(bridge, view, open) {
+  const sessionId = view?.sessionId
+  const birth = view?.birth
+  const jobs = view?.jobs?.some((j) => j.operationId?.startsWith('team-v1-'))
+  const revision =
+    open &&
+    view?.records?.findLast(
+      (r) =>
+        ['turn/end', 'turn/stopped', 'turn/failed'].includes(r.fact.type) ||
+        (r.fact.type === 'tool/result' &&
+          ['subagent', 'send_message', 'wait_agent', 'list_agents', 'interrupt_agent'].includes(r.toolName)),
+    )?.revision
+  const [data, setData] = useState(null)
   useEffect(() => {
     let active = true
-    void bridge.request('coding/preview', { sessionId, id: jobId }).then(
-      (value) => {
-        if (active) set({ key, value })
+    if (!sessionId || !birth || (!open && !jobs)) return
+    let sequence = 0
+    async function load() {
+      const n = ++sequence
+      const [runs, roster] = await Promise.allSettled([
+        bridge.request('team/list', { sessionId }),
+        open ? bridge.request('teammates/quarantine/read', { sessionId }) : null,
+      ])
+      if (!active || n !== sequence) return
+      setData({
+        sessionId,
+        birth,
+        teams: (runs.value ?? []).filter((row) => row.birth === birth).reverse(),
+        members: (roster.value?.agents ?? []).filter((agent) => !agent.isRoot),
+        error:
+          runs.status === 'rejected' ||
+          roster.status === 'rejected' ||
+          roster.value?.reasonCode === 'ledger-invalid',
+      })
+    }
+    const off = bridge.onEvent?.((event) => {
+      if (event.sessionId !== sessionId || (event.birth && event.birth !== birth)) return
+      if (
+        [
+          'team/changed',
+          'team/report-held',
+          'teammates/quarantine/changed',
+          'teammates/mode/changed',
+          'team-board/changed',
+        ].includes(event.type)
+      )
+        void load()
+    })
+    void load()
+    return () => {
+      active = false
+      off?.()
+    }
+  }, [bridge, sessionId, birth, revision, open, jobs])
+  return data && data.sessionId === sessionId && data.birth === birth ? data : null
+}
+
+function Report({ text }) {
+  return (
+    <div className="neo-member-result">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        disallowedElements={['img', 'a', 'input']}
+        unwrapDisallowed
+      >
+        {text}
+      </Markdown>
+    </div>
+  )
+}
+
+function MemberResult({ bridge, sessionId, task }) {
+  const [receipt, set] = useState(null)
+  useEffect(() => {
+    if (!task.jobId || ['claimed', 'pending'].includes(task.status)) return
+    let active = true
+    bridge.request('job', { sessionId, id: task.jobId }).then(
+      (job) => {
+        if (active) set({ text: job?.result?.text ?? job?.result?.summary?.text, code: job?.code })
       },
       () => {
-        if (active) set({ key, value: null })
+        if (active) set({ error: true })
       },
     )
     return () => {
       active = false
     }
-  }, [bridge, key, sessionId, jobId])
-  const ready = observation?.key === key
-  const result = ready ? observation.value : null
+  }, [bridge, sessionId, task.jobId, task.status])
+  if (!task.jobId || ['claimed', 'pending'].includes(task.status)) return null
+  if (!receipt) return <p role="status">正在讀取工作收據…</p>
+  if (receipt.error) return <p role="alert">無法讀取工作收據。</p>
   return (
-    <small className="neo-team-adoption" role="status">
-      {ready ? adoptionText(result) : '正在核對版本…'}
-    </small>
+    <>
+      {receipt.text && <Report text={receipt.text} />}
+      {receipt.code && receipt.code !== task.code && <code>{receipt.code}</code>}
+    </>
   )
 }
 
-function TeamResults({
-  teams,
-  run,
-  busy,
-  showReceipt,
-  routes,
-  bridge,
-  view,
-  choice,
-  approvalPolicy,
-  refresh,
-  focusJob,
-}) {
-  const [diagnoses, set] = useState({})
+function Member({ label, model, status, description, children, initial = false }) {
+  const [open, setOpen] = useState(initial)
   const row = useRef(null)
   useEffect(() => {
-    if (focusJob && row.current) row.current.scrollIntoView?.({ block: 'nearest' })
-  }, [focusJob, teams.length])
-  if (!teams.length) return null
+    if (initial && row.current) {
+      row.current.querySelector('summary').focus({ preventScroll: true })
+      row.current.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [initial])
   return (
-    <section className="neo-team-history">
-      <h3>團隊紀錄</h3>
-      {teams.map((team) => {
-        const complete = team.tasks.filter((t) => t.status === 'completed').length
-        const unknown = team.phase === 'active' && !team.running
-        const held =
-          view.heldReports?.includes(team.id) ||
-          (team.fromChat &&
-            team.phase === 'completed' &&
-            team.tasks.some(
-              (task) =>
-                task.jobId && view.jobs?.some((job) => job.id === task.jobId && job.trigger === 'operator'),
-            ))
-        return (
-          <article key={team.id} className="neo-team-result">
-            <header>
-              <strong>{team.tasks[0]?.brief}</strong>
-              <span>
-                {uiText('已完成 {count} / {total} 項任務', { count: complete, total: team.tasks.length })}
-              </span>
-            </header>
-            {held && <small role="status">結果保留在這裡，沒有自動送回主代理。</small>}
-            {team.fromChat && (unknown || team.phase === 'blocked') && (
-              <small>繼續執行可能產生模型費用。結果只會留在這裡。</small>
-            )}
-            <ul>
-              {team.tasks.map((t) => {
-                const on = team.running && t.status === 'claimed'
-                const again =
-                  !team.running &&
-                  team.phase === 'blocked' &&
-                  ['stopped', 'partial', 'failed'].includes(t.status)
-                return (
-                  <li key={t.operationId} ref={focusJob && t.jobId === focusJob ? row : null}>
-                    <button
-                      type="button"
-                      className="neo-team-evidence"
-                      disabled={!t.jobId}
-                      onClick={() => showReceipt(t.jobId)}
-                    >
-                      {on ? (
-                        <LoaderCircle size={14} className="neo-team-spinner" />
-                      ) : t.status === 'completed' ? (
-                        <CircleCheck size={14} />
-                      ) : t.status === 'pending' ? (
-                        <span />
-                      ) : (
-                        <AlertCircle size={14} />
-                      )}
-                      <span>
-                        <b>{roleName(team, t.role)}</b>
-                        <small>{recipient(routes, t.selection ?? team.roles[t.role]?.selection)}</small>
-                      </span>
-                      <small>
-                        {unknown && t.status === 'claimed'
-                          ? '結果待確認'
-                          : t.receipt?.approved
-                            ? '複核通過'
-                            : (labels[t.status] ?? t.status)}
-                      </small>
-                    </button>
-                    {t.code && <small>{t.code}</small>}
-                    <ChangeRoleModel
-                      bridge={bridge}
-                      team={team}
-                      task={t}
-                      leader={choice}
-                      approval={approvalPolicy}
-                      routes={routes}
-                      refresh={refresh}
-                      sessionId={view.sessionId}
-                    />
-                    {t.permission === 'propose' && t.status === 'completed' && t.jobId && (
-                      <Adoption team={team} task={t} bridge={bridge} view={view} />
-                    )}
-                    {again && (
-                      <div className="neo-team-retry">
-                        {t.needsDiagnosis && (
-                          <input
-                            placeholder="失敗原因與已改變的條件"
-                            aria-label="重試說明"
-                            value={diagnoses[t.operationId] ?? ''}
-                            onChange={(e) => set((s) => ({ ...s, [t.operationId]: e.target.value }))}
-                          />
-                        )}
-                        <button
-                          type="button"
-                          disabled={busy || (t.needsDiagnosis && !diagnoses[t.operationId]?.trim())}
-                          onClick={() =>
-                            run('resume', {
-                              id: team.id,
-                              command: {
-                                revision: team.revision,
-                                operationId: t.operationId,
-                                diagnosis: diagnoses[t.operationId],
-                              },
-                            })
-                          }
-                        >
-                          重試此任務
-                        </button>
-                      </div>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-            <footer>
-              <span>{unknown ? '等待核對' : (completionText(team) ?? labels[team.phase])}</span>
-              {unknown && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => run('resume', { id: team.id, command: { revision: team.revision } })}
-                >
-                  核對並繼續
-                </button>
-              )}
-              {(unknown || team.running || team.phase === 'blocked') && (
-                <button type="button" disabled={busy} onClick={() => run('cancel', { id: team.id })}>
-                  停止這支團隊
-                </button>
-              )}
-            </footer>
-          </article>
-        )
-      })}
-    </section>
+    <details
+      ref={row}
+      className="neo-member"
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        <AgentLine name={label} model={model} state={status} />
+        <ChevronRight size={13} aria-hidden="true" />
+      </summary>
+      {open && (
+        <div className="neo-member-body">
+          {description && <p>{description}</p>}
+          {children}
+        </div>
+      )}
+    </details>
   )
 }
 
-function approval(preview, routes) {
+function TeamRun({ bridge, view, team, focusJob }) {
+  const completed = team.tasks.filter((task) => task.status === 'completed').length
+  const held = view.heldReports?.includes(team.id)
+  const delivered = view.records?.some(
+    ({ fact }) =>
+      (fact.type === 'input/admitted' && fact.inputId === 'team-report:' + team.id) ||
+      (fact.type === 'steer/admitted' && fact.steerId === 'team-report:' + team.id),
+  )
+  const unknown = team.phase === 'active' && !team.running
   return (
-    <section className="neo-team-preview">
-      <h3>確認分工與傳送範圍</h3>
-      <p>{preview.tasks[0].brief}</p>
-      <ul>
-        {preview.tasks.map((t) => (
-          <li key={t.id}>
-            <b>{roleName(preview, t.role)}</b>
-            <small>
-              {recipient(routes, preview.roles[t.role].selection)} · {preview.roles[t.role].protocol}
-            </small>
-            {t.dependsOn.length > 0 && (
+    <section className="neo-team-run">
+      <div className="neo-team-kicker">
+        <strong>{team.fromChat ? '主代理分工' : '團隊紀錄'}</strong>
+        <span>
+          {uiText('已完成 {count} / {total} 項任務', { count: completed, total: team.tasks.length })}
+        </span>
+      </div>
+      {team.tasks.map((task) => {
+        const route = task.selection ?? team.roles[task.role]?.selection
+        return (
+          <Member
+            key={task.operationId}
+            label={roleName(team, task.role)}
+            status={taskState(team, task)}
+            initial={!!focusJob && task.jobId === focusJob}
+            model={route?.model}
+            description={task.brief}
+          >
+            {route && (
               <small>
-                {uiText('接收 {names} 的結果', {
-                  names: t.dependsOn
-                    .map((id) => roleName(preview, preview.tasks.find((s) => s.id === id).role))
-                    .join(' · '),
-                })}
+                {route.model} · {effortText(route.reasoningEffort)}
               </small>
             )}
-          </li>
-        ))}
-      </ul>
-      {preview.revision && <small>Git 提案 · {preview.revision.slice(0, 10)}</small>}
-      {preview.tasks[0].sources.map((f) => (
-        <div key={f.path}>
-          {f.path} · {f.bytes.toLocaleString()} B
-        </div>
-      ))}
-      <p>每位成員會收到任務說明和所選檔案全文。複核者也會收到前置任務的結果。每次模型請求可能產生費用。</p>
-      {preview.tasks.some((t) => t.permission === 'propose') && (
-        <small>通過複核後仍需你手動採納編輯建議。</small>
-      )}
+            {task.code && <code>{task.code}</code>}
+            {task.receipt?.approved && <small>複核通過</small>}
+            <MemberResult key={task.jobId} bridge={bridge} sessionId={view.sessionId} task={task} />
+          </Member>
+        )
+      })}
+      {held ? (
+        <p className="neo-team-note">結果保留在這裡，沒有自動送回主代理。</p>
+      ) : delivered ? (
+        <p className="neo-team-note">結果已交回主代理。</p>
+      ) : unknown ? (
+        <p className="neo-team-note">結果待確認</p>
+      ) : null}
     </section>
   )
 }
 
-export function TeamPanel({
-  bridge,
-  view,
-  ctx,
-  choice,
-  routes,
-  refresh,
-  showReceipt,
-  approval: approvalPolicy,
-  focusJob,
-}) {
-  const sessionId = view.sessionId
-  const preferences = useRoleSettings(bridge, true)
-  const [teams, show] = useState([]),
-    [brief, write] = useState(''),
-    [files, pick] = useState([])
-  const [editing, toggle] = useState(false),
-    [overrides, route] = useState({}),
-    [extra, custom] = useState([])
-  const [check, setCheck] = useState(null),
-    [error, issue] = useState(''),
-    [busy, setBusy] = useState(false)
-  const epoch = useRef(0),
-    lock = useRef(false)
-  const canEdit = Boolean(view.writable && ctx?.revision)
-  const [manual, expandManual] = useState(false)
-  const roleKey = (key) => extra.find((r) => r.key === key)?.name.trim() ?? key
-  const members = [
-    ...(editing ? ['implementer'] : ['architect', 'test_engineer']),
-    ...extra.map((r) => r.key),
-    'reviewer',
-  ]
-  const leader = selection(choice)
-  const roleIds = members.map(roleKey)
-  const duplicateRole =
-    new Set(roleIds).size !== members.length ||
-    extra.some((t) => Object.hasOwn(roles, t.name.trim()) || t.name.trim() === '__proto__')
+// The panel is a view of the lead's work, never a second dispatch surface.
+// A child may exist without a board entry and a board task without a child.
+export function TeamPanel({ bridge, view, close, trigger, data, focusJob }) {
+  useLanguage()
+  const panel = useRef(null)
+  const { sessionId } = view
   useEffect(() => {
-    let active = true,
-      serial = 0
-    const load = () => {
-      const tag = ++serial
-      bridge.request('team/list', { sessionId }).then(
-        (rows) => {
-          if (active && tag === serial) show(rows)
-        },
-        (err) => {
-          if (active && tag === serial) issue(err.message)
-        },
-      )
+    const outside = (event) => {
+      if (!panel.current?.contains(event.target) && !trigger?.current?.contains(event.target)) close()
     }
-    const off = bridge.onEvent?.((e) => {
-      if (e.type === 'team/changed' && e.sessionId === sessionId && (!view.birth || view.birth === e.birth))
-        load()
-    })
-    load()
+    const escape = (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229)
+        return
+      if (event.target.closest?.('dialog, [role="dialog"], [role="menu"]')) return
+      event.preventDefault()
+      close(true)
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
     return () => {
-      active = false
-      epoch.current++
-      off?.()
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
     }
-  }, [bridge, sessionId, view.birth])
-  function definition() {
-    const tasks = members.map((key) => ({
-      id: key,
-      role: roleKey(key),
-      brief: brief.trim(),
-      files,
-      dependsOn: key === 'reviewer' ? members.slice(0, -1) : [],
-    }))
-    return {
-      id: crypto.randomUUID(),
-      leader,
-      roles: Object.fromEntries(
-        extra.map((t) => [t.name.trim(), { name: t.name.trim(), description: t.description.trim() }]),
-      ),
-      accessByRole: { reviewer: 'review', ...(editing && { implementer: 'propose' }) },
-      overrides: Object.fromEntries(
-        members.filter((key) => overrides[key]).map((key) => [roleKey(key), selection(overrides[key])]),
-      ),
-      tasks,
-      policy: { concurrency: members.length - 1, requireReview: true },
-    }
-  }
-  async function run(action, params = {}) {
-    if (lock.current) return
-    const tag = epoch.current
-    lock.current = true
-    setBusy(true)
-    issue('')
-    try {
-      const value = await bridge.request('team/' + action, { sessionId, ...params })
-      if (epoch.current !== tag) return
-      if (action === 'preview') setCheck({ definition: params.definition, preview: value })
-      else {
-        if (action === 'start') {
-          setCheck(null)
-          write('')
-          pick([])
-          expandManual(false)
-        }
-        show((previous) =>
-          previous.some((t) => t.id === value.id && t.revision >= value.revision)
-            ? previous
-            : [value, ...previous.filter((s) => s.id !== value.id)],
-        )
-      }
-    } catch (err) {
-      if (epoch.current === tag) {
-        issue(err.message)
-        if (action === 'start') setCheck(null)
-      }
-    } finally {
-      lock.current = false
-      if (epoch.current === tag) setBusy(false)
-    }
-  }
-  const update = (key, attrs) =>
-    custom((items) => items.map((item) => (item.key === key ? { ...item, ...attrs } : item)))
-  const selected = (key) => {
-    const byRole = preferences.saved?.byRole ?? {}
-    const role = roleKey(key)
-    const current =
-      overrides[key] ??
-      (Object.hasOwn(byRole, role) ? byRole[role] : null) ??
-      preferences.saved?.shared ??
-      leader
-    return selectedRoute(routes, current)
-  }
+  }, [close, trigger])
   return (
-    <div className="neo-team">
-      {!check && (
-        <TeamResults
-          teams={teams}
-          busy={busy}
-          run={run}
-          showReceipt={showReceipt}
-          routes={routes}
-          bridge={bridge}
-          view={view}
-          choice={choice}
-          approvalPolicy={approvalPolicy}
-          refresh={refresh}
-          focusJob={focusJob}
-        />
-      )}
-      {preferences.error && <p role="alert">{preferences.error}</p>}
-      {!teams.length && !check && (
-        <p>
-          {approvalPolicy === 'scoped'
-            ? '目前可手動分工。若要在對話中提出分工，請使用可詢問的核准模式。'
-            : '在主會話說明要分頭處理的工作。核准委派後，可在這裡查看進度和結果。'}
+    <aside id="neo-session-team" aria-label="團隊協作" className="neo-team-float" ref={panel}>
+      <header>
+        <Users size={15} aria-hidden="true" />
+        <strong>團隊協作</strong>
+        <button type="button" className="neo-icon" onClick={() => close(true)} aria-label="關閉團隊面板">
+          <X size={15} />
+        </button>
+      </header>
+      {!data && (
+        <p className="neo-team-note" role="status">
+          正在讀取團隊進度…
         </p>
       )}
-      {check ? (
-        <>
-          {approval(check.preview, routes)}
-          <div className="neo-team-actions">
-            <button type="button" disabled={busy} onClick={() => setCheck(null)}>
-              <ChevronLeft size={14} />
-              返回編輯
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              className="neo-team-primary"
-              onClick={() => run('start', { definition: check.definition, digest: check.preview.digest })}
-            >
-              啟動團隊 <ArrowRight size={14} />
-            </button>
-          </div>
-        </>
-      ) : (
-        <details
-          className="neo-manual-team"
-          open={manual}
-          onToggle={(e) => expandManual(e.currentTarget.open)}
-        >
-          <summary>
-            <Users size={16} /> 手動分工
-          </summary>
-          <div className="neo-manual-team-body">
-            {!ctx?.exists ? (
-              <p>請先送出一則訊息，再從這個會話建立團隊。</p>
-            ) : (
-              <>
-                {canEdit && (
-                  <div className="neo-work-kinds" role="group" aria-label="協作方式">
-                    <button type="button" aria-pressed={!editing} onClick={() => toggle(false)}>
-                      平行分析
-                    </button>
-                    <button type="button" aria-pressed={editing} onClick={() => toggle(true)}>
-                      提案與複核
-                    </button>
-                  </div>
-                )}
-                <label>
-                  共同任務
-                  <textarea
-                    rows={3}
-                    value={brief}
-                    onChange={(e) => write(e.target.value)}
-                    placeholder="說明目標、限制和驗收條件"
-                  />
-                </label>
-                <ReviewFiles
-                  bridge={bridge}
-                  id={sessionId}
-                  paths={files}
-                  change={pick}
-                  revision={ctx.revision ?? null}
-                  sourceChanged={refresh}
-                />
-                <p>
-                  {editing
-                    ? '在獨立提案建立建議，再交給另一名成員複核。'
-                    : '成員各自分析後，複核者會比對所有結果。全程唯讀。'}
-                </p>
-                <ol className="neo-team-roles">
-                  {members.map((key, index) => {
-                    const user = extra.find((r) => r.key === key)
-                    const current = selected(key)
-                    return (
-                      <li key={key}>
-                        <header>
-                          <span>{index + 1}</span>
-                          <b>{roles[key] ?? '自訂角色'}</b>
-                          {overrides[key] && (
-                            <button type="button" onClick={() => route((prev) => ({ ...prev, [key]: null }))}>
-                              使用預設
-                            </button>
-                          )}
-                          {user && (
-                            <button
-                              type="button"
-                              aria-label="移除角色"
-                              onClick={() => custom((prev) => prev.filter((r) => r.key !== key))}
-                            >
-                              <X size={14} />
-                            </button>
-                          )}
-                        </header>
-                        {user && (
-                          <>
-                            <input
-                              aria-label="角色名稱"
-                              placeholder="角色名稱"
-                              value={user.name}
-                              maxLength={128}
-                              onChange={(e) => update(key, { name: e.target.value })}
-                            />
-                            <small>名稱也是角色 ID，可沿用設定中的模型偏好。</small>
-                            <textarea
-                              aria-label="角色職責"
-                              placeholder="說明這位成員應檢查什麼"
-                              rows={2}
-                              value={user.description}
-                              onChange={(e) => update(key, { description: e.target.value })}
-                            />
-                          </>
-                        )}
-                        <WorkModelControl
-                          routes={routes}
-                          current={current}
-                          select={(m) => route((prev) => ({ ...prev, [key]: selection(m) }))}
-                          refresh={refresh}
-                        />
-                        <small>
-                          {current
-                            ? [current.providerLabel, current.protocol].filter(Boolean).join(' · ')
-                            : '請選擇可用的模型'}
-                        </small>
-                      </li>
-                    )
-                  })}
-                </ol>
-                {duplicateRole && <p role="alert">請為每個角色使用不同的名稱。</p>}
-                <div className="neo-team-actions">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      custom((prev) => [
-                        ...prev,
-                        { key: 'role-' + crypto.randomUUID(), name: '', description: '' },
-                      ])
-                    }
-                  >
-                    <Plus size={14} />
-                    新增角色
-                  </button>
-                  <button
-                    className="neo-team-primary"
-                    type="button"
-                    disabled={
-                      busy ||
-                      duplicateRole ||
-                      !brief.trim() ||
-                      members.some((k) => !selected(k)) ||
-                      (editing && (!files.length || !canEdit)) ||
-                      extra.some((item) => !item.name.trim() || !item.description.trim())
-                    }
-                    onClick={() => run('preview', { definition: definition() })}
-                  >
-                    預覽分工 <ArrowRight size={14} />
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </details>
+      {data?.error && (
+        <p className="neo-team-note" role="alert">
+          部分團隊紀錄無法讀取。
+        </p>
       )}
-      {error && <p role="alert">{error}</p>}
-    </div>
+      {data?.members.length > 0 && (
+        <section>
+          <div className="neo-team-kicker">
+            <strong>子代理</strong>
+            <span>{data.members.length}</span>
+          </div>
+          {data.members.map((member) => (
+            <Member
+              key={member.id}
+              label={member.name}
+              model={member.selection?.model}
+              status={member.status === 'idle' ? (member.lastReceipt?.status ?? 'idle') : member.status}
+              description={member.description}
+            >
+              <small>
+                {Object.hasOwn(roles, member.role) ? roles[member.role] : member.role}
+                {member.selection && ' · ' + effortText(member.selection.reasoningEffort)}
+              </small>
+              {member.failureCode && <code>{member.failureCode}</code>}
+              {member.lastReceipt?.summary && (
+                <>
+                  {member.status === 'running' && <small>上次回報</small>}
+                  <Report text={teammateReport(member.lastReceipt.summary)} />
+                </>
+              )}
+            </Member>
+          ))}
+        </section>
+      )}
+      {data?.teams.map((team) => (
+        <TeamRun key={team.id} bridge={bridge} view={view} team={team} focusJob={focusJob} />
+      ))}
+      <TeamBoardControl showInactive bridge={bridge} sessionId={sessionId} view={view} />
+      {data && !data.error && !data.members.length && !data.teams.length && (
+        <div className="neo-team-empty">
+          <strong>等候主代理分工</strong>
+          <p>在對話中請主代理分工。成員、進度與結果會顯示在這裡。</p>
+        </div>
+      )}
+    </aside>
   )
 }

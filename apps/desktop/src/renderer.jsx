@@ -63,11 +63,13 @@ import {
 } from './model-choice.mjs'
 import { SideQuestions } from './SideQuestions.jsx'
 import { SessionProgress } from './SessionProgress.jsx'
+import { TeamModeControl } from './TeamModeControl.jsx'
+import { TeamPanel, useTeamActivity } from './TeamPanel.jsx'
+import { isTeammateNotice } from './team-results.mjs'
 import { TurnReviews, LiveChanges } from './TurnChanges.jsx'
 import { QuestionCard } from './QuestionCard.jsx'
 import { createQuestionDrafts } from './question-drafts.mjs'
 import { ToolMenu, ToolSidebar } from './ToolSidebar.jsx'
-import { ModelWorkPanel } from './ModelWorkPanel.jsx'
 import { sidebarKey, sidebarTabs } from './sidebar-tabs.mjs'
 import { sourceTab } from './source-tab.mjs'
 import { launchers, panelTools } from './PanelLaunchers.jsx'
@@ -79,6 +81,7 @@ import { WorkbenchSettings } from './WorkbenchSettings.jsx'
 import { ProjectLibrary } from './ProjectLibrary.jsx'
 import { titleFor } from './ProjectSessions.jsx'
 import { projectRows } from './project-rows.mjs'
+import { WorkspaceStart } from './WorkspaceStart.jsx'
 import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostics.jsx'
 import { initializeAppearance } from './Appearance.jsx'
 import { initializeLanguage, useLanguage } from './ui-language.mjs'
@@ -338,6 +341,8 @@ function Workbench({ location, tree, videoFor, images }) {
     [draft, setDraft] = useState({ text: '' }),
     [attachments, setAttachments] = useState([])
   const [progressOpen, setProgressOpen] = useState(true)
+  const [teamFor, showTeam] = useState(null)
+  const teamTrigger = useRef(null)
   const [sending, setSending] = useState(false),
     [creating, setCreating] = useState(false),
     [stopping, setStopping] = useState(false),
@@ -346,6 +351,15 @@ function Workbench({ location, tree, videoFor, images }) {
     [paging, setPaging] = useState(false)
   const view = openedView?.sessionId === id ? openedView : null
   const diagnosticScope = JSON.stringify([info?.sessionScope ?? null, id ?? null, view?.birth ?? null])
+  const teamOpen = teamFor?.scope === diagnosticScope
+  const teamData = useTeamActivity(bridge, view, teamOpen)
+  const teamActive = teamData?.teams.some((team) => team.running) ||
+    view?.jobs?.some((job) => job.operationId?.startsWith('team-v1-') && job.owned &&
+      ['accepted', 'preparing', 'running', 'output', 'draining'].includes(job.status))
+  const closeTeam = useCallback((focus = false) => {
+    showTeam(null)
+    if (focus) teamTrigger.current?.focus({ preventScroll: true })
+  }, [])
   const [diagnosticFor, setDiagnosticFor] = useState(null)
   const showDiagnostics = () => setDiagnosticFor(diagnosticScope)
   const tabScope = sidebarKey(info, id)
@@ -371,6 +385,7 @@ function Workbench({ location, tree, videoFor, images }) {
   const [page, setPage] = useState(null)
   const [jump, setJump] = useState(null),
     lastReveal = useRef(0)
+  useEffect(() => { showTeam(null) }, [diagnosticScope, page, jump])
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
   const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, view?.workspaceEdits, view?.lastApproval)
@@ -828,7 +843,7 @@ function Workbench({ location, tree, videoFor, images }) {
         notice.type === 'workspace/file-hint'
       )
         return
-      if (notice.type === 'committed' && notice.record.fact.type === 'input/admitted') {
+      if (notice.type === 'committed' && notice.record.fact.type === 'input/admitted' && !isTeammateNotice(notice.record.fact)) {
         rememberTitle(
           id,
           notice.record.origin?.objective ||
@@ -1622,14 +1637,6 @@ function Workbench({ location, tree, videoFor, images }) {
           <PanelRightOpen size={15} />
         </button>
       )}
-      <ModelWorkPanel
-        open={panel === 'capabilities'}
-        onOpenChange={(next) => setPanel(next ? 'capabilities' : null)}
-        bridge={bridge}
-        sessionId={id}
-        view={view}
-        disabled={!view}
-      />
       <button
         className="neo-icon"
         aria-label="重新讀取對話"
@@ -1822,22 +1829,26 @@ function Workbench({ location, tree, videoFor, images }) {
                     className="neo-icon neo-progress-toggle"
                     aria-label="切換會話進度"
                     title="切換會話進度"
-                    aria-expanded={progressOpen}
+                    aria-expanded={progressOpen && !teamOpen}
                     aria-controls="neo-session-progress"
-                    onClick={() => setProgressOpen((v) => !v)}
+                    onClick={() => {
+                      closeTeam()
+                      setProgressOpen((v) => teamOpen || !v)
+                    }}
                   >
                     <ListChecks size={16} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
-                    className="neo-icon"
-                    aria-label="委派審閱"
-                    title="委派審閱"
-                    disabled={offline}
-                    onClick={() => {
-                      setWorkShortcut({ id: crypto.randomUUID(), mode: 'review' })
-                      showTool('model-work')
-                    }}
+                    ref={teamTrigger}
+                    className="neo-icon neo-team-toggle"
+                    aria-label="查看團隊進度"
+                    title="查看團隊進度"
+                    aria-expanded={teamOpen}
+                    aria-controls={teamOpen ? 'neo-session-team' : undefined}
+                    data-active={teamActive || undefined}
+                    disabled={offline || Boolean(jump)}
+                    onClick={() => showTeam(teamOpen ? null : { scope: diagnosticScope })}
                   >
                     <Users size={16} aria-hidden="true" />
                   </button>
@@ -1849,11 +1860,9 @@ function Workbench({ location, tree, videoFor, images }) {
               <div className="neo-thread-body">
                 {view && !emptyChat && !jump && (
                   <SessionProgress
-                    showTeam={(job) => {
-                      setWorkShortcut({ id: crypto.randomUUID(), mode: 'team', job })
-                      showTool('model-work')
-                    }}
-                    visible={progressOpen}
+                    teams={teamData?.teams}
+                    showTeam={(job) => showTeam({ scope: diagnosticScope, job })}
+                    visible={progressOpen && !teamOpen}
                     bridge={bridge}
                     view={view}
                     key={id}
@@ -1861,6 +1870,17 @@ function Workbench({ location, tree, videoFor, images }) {
                     selected={toolLayout.visible ? toolLayout.current : null}
                     showTool={showTool}
                     openSource={openSource}
+                  />
+                )}
+                {teamOpen && view && !emptyChat && !jump && (
+                  <TeamPanel
+                    key={diagnosticScope}
+                    bridge={bridge}
+                    view={view}
+                    data={teamData}
+                    focusJob={teamFor.job}
+                    close={closeTeam}
+                    trigger={teamTrigger}
                   />
                 )}
                 {view?.passage?.revision > 0 && jump?.anchor === view.passage.anchor ? (
@@ -1876,7 +1896,12 @@ function Workbench({ location, tree, videoFor, images }) {
                     latest={() => setJump(null)}
                   />
                 ) : withoutWorkspace ? (
-                  <h1 className="neo-empty-title">新對話</h1>
+                  <WorkspaceStart
+                    navigation={navigation}
+                    create={() => manageProjects(true)}
+                    connect={() => openPage('providers')}
+                    issue={issue}
+                  />
                 ) : emptyChat ? (
                   <h1 className="neo-empty-title">在 {folderName} 開始對話</h1>
                 ) : view ? (
@@ -1901,12 +1926,7 @@ function Workbench({ location, tree, videoFor, images }) {
                 )}
                 <CompactionNotice status={compaction} done={compactionDone} />
               </div>
-              <div className="neo-dock">
-                {withoutWorkspace && !navDrawer.visible && (navigation.openError || navigation.error) && (
-                  <div className="neo-delivery-hint" role="alert">
-                    {navigation.openError || navigation.error}
-                  </div>
-                )}
+              <div className="neo-dock" hidden={withoutWorkspace}>
                 {view?.live?.changeRevision && !jump && <LiveChanges turn={view.live} />}
                 {!withoutWorkspace &&
                   (!info ||
@@ -1984,8 +2004,12 @@ function Workbench({ location, tree, videoFor, images }) {
                 {queued.map((item) => (
                   <div className="neo-queued" key={item.inputId}>
                     <span>
-                      排隊中{item.selection ? ' · ' + modelText(item.selection) : ''}
-                      {item.images?.length ? ' · ' + item.images.length + ' 張圖片' : ''} · {item.text}
+                      {isTeammateNotice(item) ? '隊友已回報，等待主代理整理。' : (
+                        <>
+                          排隊中{item.selection ? ' · ' + modelText(item.selection) : ''}
+                          {item.images?.length ? ' · ' + item.images.length + ' 張圖片' : ''} · {item.text}
+                        </>
+                      )}
                     </span>
                     <button
                       className="neo-icon"
@@ -2420,6 +2444,10 @@ function Workbench({ location, tree, videoFor, images }) {
           kind={panel}
           trigger={panel === 'effort' ? effortTrigger : modelTrigger}
           directory={models}
+          manage={openPage}
+          team={panel === 'models' && view?.workspaceEdits && !view.proposal && (
+            <TeamModeControl key={diagnosticScope} bridge={bridge} sessionId={id} view={view} />
+          )}
           current={selectedModel}
           loading={modelLoading}
           error={modelError}

@@ -1,8 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { uiText, useLanguage } from './ui-language.mjs'
 
 // Live teammates is a human-only opt-in for this ordinary workspace session.
-// It is deliberately separate from the legacy read-only TeamPanel batch flow.
+// Progress is observed separately in the read-only conversation panel.
 export function TeamModeControl({ bridge, sessionId, view }) {
   useLanguage()
   const headingId = useId()
@@ -18,22 +18,25 @@ export function TeamModeControl({ bridge, sessionId, view }) {
   const lock = useRef(false)
   const currentSession = useRef(sessionId)
   currentSession.current = sessionId
+  const turnBusy = Boolean(view?.live || view?.unconfirmed || view?.pending?.length)
 
   useEffect(() => {
     let active = true
+    let latest = 0
     setLoading(true)
     setReadFailed(false)
     setToggleFailed(false)
     const load = () => {
+      const request = ++latest
       if (!sessionId || !bridge?.request)
         return Promise.resolve().then(() => {
-          if (!active) return
+          if (!active || request !== latest) return
           setStatus({ enabled: false, eligible: false, busy: false, reasonCode: 'invalid-session' })
           setLoading(false)
         })
       return bridge.request('teammates/mode/read', { sessionId }).then(
         (result) => {
-          if (!active) return
+          if (!active || request !== latest) return
           setStatus({
             enabled: result?.enabled === true,
             eligible: result?.eligible === true,
@@ -44,7 +47,7 @@ export function TeamModeControl({ bridge, sessionId, view }) {
           setLoading(false)
         },
         () => {
-          if (!active) return
+          if (!active || request !== latest) return
           setStatus(null)
           setReadFailed(true)
           setLoading(false)
@@ -66,16 +69,13 @@ export function TeamModeControl({ bridge, sessionId, view }) {
       active = false
       off?.()
     }
-  }, [bridge, sessionId, view?.birth, reload])
+  }, [bridge, sessionId, view?.birth, reload, turnBusy])
 
   const eligible = status?.eligible === true
   const enabled = status?.enabled === true
   const busy =
     eligible &&
-    (status?.busy === true ||
-      Boolean(view?.live) ||
-      Boolean(view?.unconfirmed) ||
-      (Array.isArray(view?.pending) && view.pending.length > 0))
+    (status?.busy === true || turnBusy)
   const reason = status?.reasonCode
 
   let buttonLabel
@@ -90,10 +90,10 @@ export function TeamModeControl({ bridge, sessionId, view }) {
   else if (busy) hint = uiText('回合進行中，結束後才能切換。')
   else if (!status) hint = ''
   else if (!eligible) {
-    if (reason === 'not-found') hint = uiText('送出第一則訊息後即可選擇即時隊友。')
+    if (reason === 'not-found') hint = uiText('送出第一則訊息後即可啟用 Team。')
     else if (reason === 'invalid-session') hint = uiText('請先開啟工作區會話。')
-    else if (reason === 'mode-invalid') hint = uiText('無法讀取即時隊友設定，請稍後再試。')
-    else hint = uiText('只有你工作區中的一般會話可以使用即時隊友。')
+    else if (reason === 'mode-invalid') hint = uiText('無法讀取 Team 設定，請稍後再試。')
+    else hint = uiText('只有一般工作區會話可以啟用 Team。')
   } else hint = uiText('只有你能切換；主代理無法自行開啟。')
 
   async function toggle() {
@@ -124,9 +124,9 @@ export function TeamModeControl({ bridge, sessionId, view }) {
     <section className="neo-team-mode" aria-labelledby={headingId}>
       <div className="neo-team-mode-head">
         <div>
-          <h3 id={headingId}>{uiText('即時隊友')}</h3>
+          <h3 id={headingId}>{uiText('Team 團隊協作')}</h3>
           <p className="neo-team-mode-desc" id={descriptionId}>
-            {uiText('預設關閉。讓主代理在對話中啟動、傳訊及等待子代理，共用這個工作區；與唯讀的「手動分工」批次不同。')}
+            {uiText('讓主代理在這個工作區協調隊友和共享任務。多位隊友會增加模型用量。')}
           </p>
         </div>
         <button
@@ -149,11 +149,11 @@ export function TeamModeControl({ bridge, sessionId, view }) {
       {(toggleFailed || readFailed) && (
         <p className="neo-team-mode-error" role="alert">
           {readFailed
-            ? uiText('無法讀取即時隊友設定，請稍後再試。')
-            : uiText('無法切換即時隊友模式，請再試一次。')}
+            ? uiText('無法讀取 Team 設定，請稍後再試。')
+            : uiText('無法切換 Team，請再試一次。')}
         </p>
       )}
-      <p className="neo-team-mode-hint" id={hintId} role="status" data-busy={busy ? 'true' : undefined}>
+      <p className="neo-team-mode-hint" hidden={eligible && !busy && !saving} id={hintId} role="status" data-busy={busy ? 'true' : undefined}>
         {hint}
       </p>
     </section>

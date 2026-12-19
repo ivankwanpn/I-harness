@@ -32,7 +32,7 @@ function WorkPreferences({ bridge, scope }) {
     </>
   )
 }
-export function GeneralSettings({ bridge, scope, sort, setSort, targetPicker }) {
+export function GeneralSettings({ sort, setSort }) {
   return (
     <>
       <Group title="對話">
@@ -45,6 +45,12 @@ export function GeneralSettings({ bridge, scope, sort, setSort, targetPicker }) 
           </select>
         </label>
       </Group>
+    </>
+  )
+}
+export function AgentSettings({ bridge, scope, targetPicker }) {
+  return (
+    <>
       {targetPicker}
       {scope && (
         <Group title="問題卡">

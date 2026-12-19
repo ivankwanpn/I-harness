@@ -12,6 +12,8 @@ const other = { id: 'other', path: '/fixture/other', project: null }
 const view = { sessionId: 'current-chat', proposal: true, writable: true }
 const prices = { priceList: { revision: 0, catalog: [] }, priceStamp: 'empty' }
 const workspaceReads = {
+  'teammates/mode/read': { enabled: false, eligible: true },
+  'ptc/mode/read': { enabled: false, eligible: true, readOnly: true },
   'settings/question-wait': { revision: 1, idleMinutes: 5 },
   'settings/role-models': { revision: 1, shared: null, byRole: {} },
   'settings/reviewer': { revision: 1, reviewer: null },
@@ -42,6 +44,7 @@ const pages = {
   providers: '供應商與模型',
   'coding-plans': 'Coding Plan 訂閱',
   usage: '用量統計',
+  agents: '代理偏好',
   extensions: '擴充管理',
   automations: '排程與自動化',
   about: '關於 I-Harness',
@@ -214,7 +217,7 @@ describe.each([
   ['home', home],
   ['an open workspace', workspace],
 ])('settings from %s', (_, info) => {
-  it('opens all nine pages in menu order without choosing a folder', async () => {
+  it('opens all settings pages in menu order without choosing a folder', async () => {
     await mount('about', info)
     expect(menu().map(text)).toEqual(Object.values(pages))
     for (const [key, title] of Object.entries(pages)) {
@@ -223,7 +226,7 @@ describe.each([
     }
   })
 
-  it('opens the same nine pages in order from the narrow selector', async () => {
+  it('opens the same settings pages in order from the narrow selector', async () => {
     await mount('about', info)
     const options = [...narrow().options].map((el) => [el.value, text(el)])
     expect(options).toEqual(Object.entries(pages))
@@ -240,7 +243,7 @@ describe.each([
     expect(navigate.mock.calls).toStrictEqual([[key]])
   })
 
-  it('finds the review model in General and has no execution permissions destination', async () => {
+  it('finds the review model in Agent preferences and has no execution permissions destination', async () => {
     const { navigate, request } = await mount('about', info)
     const input = named('搜尋設定')
     await change(input, '執行權限')
@@ -249,8 +252,8 @@ describe.each([
       input.dispatchEvent(new window.KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }))
     })
     expect(navigate).not.toHaveBeenCalled()
-    const section = await search('代審模型', 'general')
-    expect(navigate.mock.calls).toStrictEqual([['general']])
+    const section = await search('代審模型', 'agents')
+    expect(navigate.mock.calls).toStrictEqual([['agents']])
     expectScope(section)
     expect(text(section)).toContain('代審模型')
     if (info.sessionScope) {
@@ -267,7 +270,7 @@ describe.each([
     const { discard, request } = await mount('projects', info)
     const section = expectPage('projects')
     expect(named('搜尋專案', section).disabled).toBe(false)
-    expect(named('設定範圍', section)).toBeNull()
+    expect(named('切換工作區', section)).toBeNull()
     expect(text(section)).toContain('建立專案來整理對話和來源資料夾')
     await click(button('建立', section))
     const editor = document.querySelector('dialog[open]')
@@ -286,14 +289,14 @@ describe.each([
 })
 
 it.each(['代審模型', '代审模型', 'Review model', '代我核准'])(
-  'reveals the review model group in General when searching for %s',
+  'reveals the review model group in Agent preferences when searching for %s',
   async (term) => {
     let revealed
     window.HTMLElement.prototype.scrollIntoView = function () {
       revealed = this
     }
     await mount('about', workspace)
-    const section = await search(term, 'general')
+    const section = await search(term, 'agents')
     expect(section.contains(revealed)).toBe(true)
     expect(revealed.querySelector('h4').textContent).toBe('代審模型')
     expect(button('儲存代審模型', revealed)).toBeDefined()
@@ -303,7 +306,7 @@ it.each(['代審模型', '代审模型', 'Review model', '代我核准'])(
 it.each([
   ['MCP', 'extensions', 'mcp'],
   ['LSP', 'extensions', 'language'],
-  ['角色', 'general', 'general'],
+  ['角色', 'agents', 'agents'],
 ])('keeps the %s destination while waiting for a settings target', async (term, key, destination) => {
   const { navigate } = await mount()
   const section = await search(term, key)
@@ -339,7 +342,7 @@ it('keeps send and sort choices across page changes before selecting a workspace
   expect(sort().value).toBe('name')
 })
 
-it.each(['general', 'usage', 'extensions', 'automations'])(
+it.each(['agents', 'usage', 'extensions', 'automations'])(
   'offers a settings target on %s without starting workspace services',
   async (key) => {
     await mount(key)
@@ -390,21 +393,21 @@ it('waits for an explicit target after picker cancellation, then writes only thr
     kind === 'settings/save-question-wait' ? { revision: 2, idleMinutes: 10 } : workspaceReads[kind],
   )
   const release = vi.fn()
-  const { request } = await mount('general', home, {
+  const { request } = await mount('agents', home, {
     folders: [other],
     handlers: { 'settings/choose-folder': choose, 'settings/for-folder': scoped, 'settings/unbind': release },
   })
-  expect(named('設定範圍').value).toBe('')
+  expect(named('切換工作區').value).toBe('')
   expect(named('問題無人回答時')).toBeNull()
   expect(request).not.toHaveBeenCalled()
   await click(button('其他資料夾'))
   expect(choose.mock.calls).toStrictEqual([[{}]])
   expect(scoped).not.toHaveBeenCalled()
-  expect(named('設定範圍').value).toBe('')
+  expect(named('切換工作區').value).toBe('')
   expect(named('問題無人回答時')).toBeNull()
-  await change(named('設定範圍'), other.id)
+  await change(named('切換工作區'), other.id)
   expect(choose.mock.calls).toStrictEqual([[{}], [{ folderId: other.id }]])
-  expect(named('設定範圍').title).toBe(other.path)
+  expect(named('切換工作區').title).toBe(other.path)
   expect(named('問題無人回答時').value).toBe('5')
   await change(named('問題無人回答時'), '10')
   expect(named('問題無人回答時').value).toBe('10')
@@ -421,10 +424,11 @@ it('waits for an explicit target after picker cancellation, then writes only thr
     kind: 'settings/save-question-wait',
     params: { revision: 1, idleMinutes: 10 },
   })
-  await change(named('設定範圍'), '')
+  await change(named('切換工作區'), '')
   expect(release.mock.calls).toStrictEqual([[{ token: target.token }]])
   expect(named('問題無人回答時')).toBeNull()
   expect(button('儲存代審模型')).toBeUndefined()
+  await change(narrow(), 'general')
   expect(named('回合進行中按送出').disabled).toBe(false)
 })
 
@@ -446,7 +450,7 @@ it('reads and saves the reviewer only for the chosen workspace without borrowing
     return workspaceReads[kind]
   }
   const release = vi.fn()
-  const { request } = await mount('general', workspace, {
+  const { request } = await mount('agents', workspace, {
     folders: [other],
     handlers: {
       'settings/choose-folder': () => target,
@@ -454,13 +458,13 @@ it('reads and saves the reviewer only for the chosen workspace without borrowing
       'settings/unbind': release,
     },
   })
-  expect(named('設定範圍').value).toBe(workspace.sessionScope)
+  expect(named('切換工作區').value).toBe(workspace.sessionScope)
   expect(request).toHaveBeenCalledWith('settings/reviewer')
-  expect(button('儲存代審模型', expectPage('general')).disabled).toBe(true)
+  expect(button('儲存代審模型', expectPage('agents')).disabled).toBe(true)
   const before = request.mock.calls.length
-  await change(named('設定範圍'), other.id)
-  expect(named('設定範圍').value).toBe(other.id)
-  expect(expectPage('general').querySelector('input[type="checkbox"]')).toBeNull()
+  await change(named('切換工作區'), other.id)
+  expect(named('切換工作區').value).toBe(other.id)
+  expect(expectPage('agents').querySelector('input[type="checkbox"]')).toBeNull()
   await click(button('工作模型 · original'))
   await click(button('replacement · other'))
   expect(request.mock.calls.slice(before)).toStrictEqual([
@@ -474,25 +478,25 @@ it('reads and saves the reviewer only for the chosen workspace without borrowing
   await click(button('儲存代審模型'))
   expect(button('工作模型 · replacement')).toBeDefined()
   await change(narrow(), 'automations')
-  expect(named('設定範圍').value).toBe(other.id)
+  expect(named('切換工作區').value).toBe(other.id)
   expect(button('新增排程').disabled).toBe(true)
   expect(text(panel('automations'))).toContain('請先開啟要接收提醒或任務的會話')
   expect(request.mock.calls.slice(afterPick)).toStrictEqual([
     forFolder('settings/save-reviewer', { revision: 7, selection }),
     forFolder('automations/list'),
   ])
-  await change(named('設定範圍'), workspace.sessionScope)
+  await change(named('切換工作區'), workspace.sessionScope)
   expect(release.mock.calls).toStrictEqual([[{ token: target.token }]])
   expect(button('新增排程').disabled).toBe(false)
-  await change(narrow(), 'general')
-  expect(named('設定範圍').value).toBe(workspace.sessionScope)
+  await change(narrow(), 'agents')
+  expect(named('切換工作區').value).toBe(workspace.sessionScope)
   expect(button('工作模型 · replacement')).toBeUndefined()
-  expect(button('儲存代審模型', expectPage('general')).disabled).toBe(true)
+  expect(button('儲存代審模型', expectPage('agents')).disabled).toBe(true)
 })
 
 it('releases a late picker result without reading or applying its settings after unmount', async () => {
   const pending = Promise.withResolvers()
-  const { request } = await mount('general', home, {
+  const { request } = await mount('agents', home, {
     handlers: { 'settings/choose-folder': () => pending.promise, 'settings/unbind': () => true },
   })
   await click(button('選擇資料夾'))

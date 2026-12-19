@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import React, { useEffect, useId, useRef, useState } from 'react'
 import { uiText, useLanguage } from './ui-language.mjs'
 
 const statusLabel = (status) =>
@@ -11,24 +11,24 @@ const statusLabel = (status) =>
         : status
 
 // Read-only human projection of the durable live teammate task board.
-// This control never mutates tasks and stays absent unless Team mode's board is active.
-export function TeamBoardControl({ bridge, sessionId, view, compact = false }) {
+// The team overlay may explain an inactive board. Merely inspecting it never enables Team.
+export function TeamBoardControl({ bridge, sessionId, view, showInactive = false }) {
   useLanguage()
   const headingId = useId()
   const listId = useId()
   const [board, setBoard] = useState(null)
   const [loading, setLoading] = useState(true)
   const [readFailed, setReadFailed] = useState(false)
-  const [reload, setReload] = useState(0)
   const requestId = useRef(0)
   const currentSession = useRef(sessionId)
   currentSession.current = sessionId
 
   useEffect(() => {
     let active = true
-    const sequence = ++requestId.current
+    setBoard(null)
     setLoading(true)
     const load = () => {
+      const sequence = ++requestId.current
       if (!sessionId || !bridge?.request) {
         if (active && sequence === requestId.current && currentSession.current === sessionId) {
           setBoard(null)
@@ -53,6 +53,7 @@ export function TeamBoardControl({ bridge, sessionId, view, compact = false }) {
         },
         () => {
           if (!active || sequence !== requestId.current || currentSession.current !== sessionId) return
+          setBoard(null)
           setReadFailed(true)
           setLoading(false)
         },
@@ -70,13 +71,24 @@ export function TeamBoardControl({ bridge, sessionId, view, compact = false }) {
       active = false
       off?.()
     }
-  }, [bridge, sessionId, view, reload])
+  }, [bridge, sessionId, view?.birth, view?.selectionVersion])
 
   const enabled = board?.supported === true && board?.enabled === true
-  if (!enabled && !readFailed) return null
-  const invalid = board?.reasonCode === 'board-invalid'
+  const invalid = ['board-invalid', 'mode-invalid'].includes(board?.reasonCode)
+  if (showInactive && !enabled && !invalid && !readFailed && !loading) {
+    return (
+      <section className="neo-team-board" data-inactive="true" aria-labelledby={headingId}>
+        <div className="neo-team-kicker"><h3 id={headingId}>{uiText('共享任務板')}</h3></div>
+        <p className="neo-team-board-empty">{uiText(board?.reasonCode === 'team-mode-disabled'
+          ? '在模型選單開啟 Team，主代理就能建立共享任務。'
+          : '此會話不支援共享任務。')}</p>
+      </section>
+    )
+  }
+  if (!enabled && !readFailed && !invalid) return null
   const showError = readFailed || invalid
-  const tasks = board?.tasks ?? []
+  const tasks = showError ? [] : (board?.tasks ?? []).filter((task) => task.status !== 'deleted')
+  const byId = new Map(tasks.map((task) => [task.id, task]))
 
   let summary
   if (loading) summary = uiText('正在讀取共享任務…')
@@ -84,25 +96,17 @@ export function TeamBoardControl({ bridge, sessionId, view, compact = false }) {
 
   return (
     <section
-      className={'neo-team-board' + (compact ? ' compact' : '')}
+      className="neo-team-board"
       aria-labelledby={headingId}
       aria-busy={loading || undefined}
       data-session={sessionId}
     >
-      <div className="neo-team-board-head">
-        <div>
-          <h3 id={headingId}>{uiText('共享任務板')}</h3>
-          <p className="neo-team-board-desc">
-            {uiText('唯讀：顯示目前即時隊友的共享任務，不能在此新增、認領或重新指派。')}
-          </p>
-        </div>
-        <span className="neo-team-board-revision">
-          {uiText('修訂 {revision}', { revision: board?.revision ?? 0 })}
+      <div className="neo-team-kicker">
+        <h3 id={headingId}>{uiText('共享任務板')}</h3>
+        <span role="status" title={uiText('修訂 {revision}', { revision: board?.revision ?? 0 })}>
+          {!showError && summary}
         </span>
       </div>
-      <p className="neo-team-board-summary" role="status" aria-live="polite">
-        {summary}
-      </p>
       {showError && (
         <p className="neo-team-board-error" role="alert">
           {invalid
@@ -119,31 +123,28 @@ export function TeamBoardControl({ bridge, sessionId, view, compact = false }) {
         <ul className="neo-team-board-list" id={listId} aria-label={uiText('共享任務')}>
           {tasks.map((task) => (
             <li key={task.id} className="neo-team-board-task" data-status={task.status}>
-              <div className="neo-team-board-task-head">
-                <strong className="neo-team-board-title">{task.title}</strong>
-                <span className="neo-team-board-status" data-status={task.status}>
-                  {statusLabel(task.status)}
-                </span>
-              </div>
-              <p className="neo-team-board-meta">
-                <code>{task.id}</code>
-                <span>
-                  {uiText('負責人：{owner}', {
+              <details className="neo-member" name={listId}>
+                <summary>
+                  <i className="neo-task-dot" data-state={task.status} aria-hidden="true" />
+                  <span title={task.title}>{task.title}</span>
+                  <small data-state={task.status}>{task.status === 'pending' && task.ready === false && task.blockedBy?.length ? uiText('等待前置任務') : statusLabel(task.status)}</small>
+                  <span aria-hidden="true" className="neo-task-arrow">›</span>
+                </summary>
+                <div className="neo-member-body">
+                  {task.details && <p>{task.details}</p>}
+                  <small>{uiText('負責人：{owner}', {
                     owner: task.ownerName ?? task.ownerId ?? uiText('未指派'),
-                  })}
-                </span>
-              </p>
-              {task.details && <p className="neo-team-board-details">{task.details}</p>}
-              {Array.isArray(task.blockedBy) && task.blockedBy.length > 0 && (
-                <p className="neo-team-board-line">
-                  {uiText('依賴：{deps}', { deps: task.blockedBy.join(', ') })}
-                </p>
-              )}
-              {Array.isArray(task.writeScopes) && task.writeScopes.length > 0 && (
-                <p className="neo-team-board-line">
-                  {uiText('寫入範圍：{scopes}', { scopes: task.writeScopes.join(', ') })}
-                </p>
-              )}
+                  })}</small>
+                  {task.blockedBy?.length > 0 && (
+                    <small>{uiText('依賴：{deps}', {
+                      deps: task.blockedBy.map((id) => byId.get(id)?.title ?? id).join(', '),
+                    })}</small>
+                  )}
+                  {task.writeScopes?.length > 0 && (
+                    <small>{uiText('寫入範圍：{scopes}', { scopes: task.writeScopes.join(', ') })}</small>
+                  )}
+                </div>
+              </details>
               {Array.isArray(task.writeScopeWarnings) && task.writeScopeWarnings.length > 0 && (
                 <ul className="neo-team-board-warnings" aria-label={uiText('寫入範圍重疊警告')}>
                   {task.writeScopeWarnings.map((warning) => (

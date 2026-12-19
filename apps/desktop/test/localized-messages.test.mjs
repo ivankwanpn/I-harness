@@ -97,7 +97,7 @@ async function mount(Component, props) {
   return main
 }
 
-const reviewer = '請先在「設定 → 一般」選擇代審模型。'
+const reviewer = '請先在「設定 → 代理偏好」選擇代審模型。'
 const unavailable = '原本選擇的模型已無法使用，請重新選擇。'
 
 test('localizes native request and delivery failures without changing codes or retry text', async () => {
@@ -130,10 +130,10 @@ test('localizes native request and delivery failures without changing codes or r
   for (const [lang, hint, message] of [
     [
       'en',
-      'Choose a review model in Settings → General first.',
+      'Choose a review model in Settings → Agent preferences first.',
       'The selected model is no longer available. Choose another model.',
     ],
-    ['zh-Hans', '请先在“设置 → 常规”选择代审模型。', '原先选择的模型已不可用，请重新选择。'],
+    ['zh-Hans', '请先在“设置 → 代理偏好”选择代审模型。', '原先选择的模型已不可用，请重新选择。'],
     ['zh-Hant', reviewer, unavailable],
   ]) {
     ui.setLanguage(lang)

@@ -1,4 +1,7 @@
 {
+  "尚未連接模型": ["尚未连接模型","No model connected"],
+  "使用 ChatGPT 訂閱或新增 API 連線。": ["使用 ChatGPT 订阅或新增 API 连接。","Use a ChatGPT subscription or add an API connection."],
+  "請到「供應商與模型」新增連線。": ["请到「供应商与模型」新增连接。","Add a connection in Providers and models."],
   "搜尋服務": ["搜索服务","Search provider"],
   "讀取網址": ["读取网址","Fetch URL"],
   "網頁讀取服務": ["网页读取服务","Fetch provider"],

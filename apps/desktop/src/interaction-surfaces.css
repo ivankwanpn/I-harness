@@ -217,6 +217,14 @@ summary.neo-preview-path:hover {background:var(--ih-hover);}
 .neo-recorded-raw > summary {cursor:pointer;color:var(--ih-muted);font-size:12px;}
 .neo-recorded-raw > div {display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--ih-muted);margin-top:8px;}
 .neo-recorded-raw pre {color:var(--ih-text);white-space:pre-wrap;overflow-wrap:anywhere;max-height:22vh;padding:0;overflow:auto;scrollbar-width:thin;margin:6px 0 0;font:12px/1.6 var(--ih-font-mono,monospace);user-select:text;}
+.neo-tool-preview {min-width:0;overflow:hidden;overflow-wrap:anywhere}
+.neo-tool-preview header {font-size:12px;font-weight:550;line-height:1.5;margin-bottom:7px}
+.neo-tool-preview pre {font:12px/1.65 var(--ih-font-mono,monospace);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:34vh;user-select:text;margin:0}
+.neo-tool-preview pre span[data-diff-line] {box-decoration-break:clone}
+.neo-tool-preview [data-diff-line=added] {color:var(--ih-success);background:color-mix(in srgb,var(--ih-success) 12%,transparent)}
+.neo-tool-preview [data-diff-line=removed] {color:var(--ih-danger);background:color-mix(in srgb,var(--ih-danger) 12%,transparent)}
+.neo-tool-preview [data-diff-line=hunk] {color:var(--ih-accent)}
+.neo-output-original>summary {cursor:pointer;font-size:12px;color:var(--ih-muted);margin:8px 0}
 .neo-operation-issue {display:grid;grid-template-columns:minmax(0,1fr);gap:5px;padding:11px 13px;border-radius:12px;border:1px solid color-mix(in srgb,var(--ih-danger) 26%,var(--ih-divider));background:color-mix(in srgb,var(--ih-danger) 6%,var(--ih-bg));font-size:13px;line-height:1.55;color:var(--ih-text);overflow-wrap:anywhere;}
 .neo-operation-issue header {display:flex;align-items:center;gap:7px;color:var(--ih-danger);}
 .neo-operation-issue p {margin:0;}

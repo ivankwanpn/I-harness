@@ -2,6 +2,7 @@ import { uiText } from './ui-language.mjs'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ChevronRight, Copy, RefreshCw, Search } from 'lucide-react'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
+import { resultPreview, ToolResultContent } from './ToolResultContent.jsx'
 
 const source = (r) =>
   r.provenance === 'native'
@@ -136,6 +137,9 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
   }
   const query = address.query,
     chosen = result?.kind === 'read' ? result.record : null
+  const preview = chosen?.exact && !chosen.errorCode && !address.match && query.line === undefined &&
+    result.offset === 0 && result.text.length === result.totalUnits
+    ? resultPreview(chosen.tool, result.text) : null
   return (
     <section className="neo-side-content neo-recorded-outputs" aria-label="工具輸出">
       <header>
@@ -193,11 +197,12 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
             <p role="note">這份本機紀錄證明已停止等候。外部操作是否完成或已撤銷，仍需另行核對。</p>
           )}
           {!chosen.exact && <p role="note">這份歷史保留了模型當時看到的文字，無法核對原始工具回傳。</p>}
-          <small>
-            呼叫 <code>{chosen.callId}</code> · 來源會話 <code>{chosen.sourceSessionId}</code>
-          </small>
+          {preview && <ToolResultContent preview={preview} />}
           <details className="neo-output-proof">
             <summary>核對參照與完整文字</summary>
+            <small>
+              呼叫 <code>{chosen.callId}</code> · 來源會話 <code>{chosen.sourceSessionId}</code>
+            </small>
             <p>
               <code aria-label="輸出參照">{chosen.ref}</code>{' '}
               <button
@@ -221,39 +226,42 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
               </small>
             )}
           </details>
-          <form
-            className="neo-output-line"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const n = Number(line)
-              if (Number.isSafeInteger(n) && n > 0) go({ kind: 'read', ref: chosen.ref, line: n })
-            }}
-          >
-            <label>
-              跳到回傳文字的行{' '}
-              <input
-                type="number"
-                min="1"
-                step="1"
-                value={line}
-                onChange={(e) => setLine(e.target.value)}
-                aria-label="回傳文字行號"
+          <details key={chosen.ref + '/' + Boolean(preview)} className="neo-output-original" open={!preview}>
+            <summary>原始資料</summary>
+            <form
+              className="neo-output-line"
+              onSubmit={(e) => {
+                e.preventDefault()
+                const n = Number(line)
+                if (Number.isSafeInteger(n) && n > 0) go({ kind: 'read', ref: chosen.ref, line: n })
+              }}
+            >
+              <label>
+                跳到回傳文字的行{' '}
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  value={line}
+                  onChange={(e) => setLine(e.target.value)}
+                  aria-label="回傳文字行號"
+                />
+              </label>
+              <button type="submit" className="neo-action" disabled={!line}>
+                前往
+              </button>
+            </form>
+            <small>
+              UTF-16 位置 {nf(result.offset)}–{nf(result.offset + result.text.length)} / {nf(result.totalUnits)}
+            </small>
+            <pre tabIndex={0} aria-label="已保存的輸出文字">
+              <Highlight
+                text={result.text}
+                at={address.match ? address.match.offset - result.offset : -1}
+                length={address.match?.length}
               />
-            </label>
-            <button type="submit" className="neo-action" disabled={!line}>
-              前往
-            </button>
-          </form>
-          <small>
-            UTF-16 位置 {nf(result.offset)}–{nf(result.offset + result.text.length)} / {nf(result.totalUnits)}
-          </small>
-          <pre tabIndex={0} aria-label="已保存的輸出文字">
-            <Highlight
-              text={result.text}
-              at={address.match ? address.match.offset - result.offset : -1}
-              length={address.match?.length}
-            />
-          </pre>
+            </pre>
+          </details>
           {result.nextOffset != null && (
             <button
               type="button"

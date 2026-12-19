@@ -139,7 +139,7 @@ test('renders an accessible default-off human opt-in, calls only the set RPC on 
   expect(button.getAttribute('aria-checked')).toBe('false')
   expect(button.disabled).toBe(false)
   expect(button.textContent).toContain('預設關閉')
-  expect(section().textContent).toContain('程式化工具（唯讀）')
+  expect(section().textContent).toContain('PTC · 程式化工具')
   expect(section().textContent).toContain('預設關閉。')
   expect(section().textContent).toContain('在受限沙箱中執行程式化呼叫')
   expect(section().textContent).toContain('預設只提供唯讀工具')
@@ -260,7 +260,7 @@ test('distinguishes operator-enabled guarded writes from the read-only default a
   current = { enabled: false, eligible: true, busy: false, readOnly: false, guardedWriteTools: true }
   await mount()
   await flush()
-  expect(section().querySelector('h3')?.textContent).toBe('程式化工具')
+  expect(section().querySelector('h3')?.textContent).toBe('PTC · 程式化工具')
   expect(section().textContent).toContain('在受限沙箱中執行程式化呼叫')
   expect(section().textContent).toContain('操作者已啟用受控寫入工具')
   expect(section().textContent).toContain('每個巢狀寫入呼叫都須個別核准')
@@ -279,7 +279,7 @@ test('distinguishes operator-enabled guarded writes from the read-only default a
   expect(calls.filter(([kind]) => kind === 'ptc/mode').every(([, params]) => Object.keys(params).sort().join() === 'enabled,sessionId')).toBe(true)
   expect(switchButton().getAttribute('aria-checked')).toBe('true')
   // The durable mode change must not lose or invent the host capability fields.
-  expect(section().querySelector('h3')?.textContent).toBe('程式化工具')
+  expect(section().querySelector('h3')?.textContent).toBe('PTC · 程式化工具')
   expect(section().textContent).toContain('操作者已啟用受控寫入工具')
 
   for (const capability of [
@@ -292,7 +292,7 @@ test('distinguishes operator-enabled guarded writes from the read-only default a
     current = { enabled: true, eligible: true, busy: false, ...capability }
     await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
     await flush()
-    expect(section().querySelector('h3')?.textContent).toBe('程式化工具（唯讀）')
+    expect(section().querySelector('h3')?.textContent).toBe('PTC · 程式化工具')
     expect(section().textContent).toContain('預設只提供唯讀工具')
     expect(section().textContent).not.toContain('受控寫入工具')
     expect(switchButton().getAttribute('aria-checked')).toBe('true')
@@ -314,25 +314,25 @@ test('localizes the opt-in control in zh-Hant, zh-Hans and English', async () =>
     expect(section().textContent).toContain(expected.hint)
   }
   await check('zh-Hant', {
-    heading: '程式化工具（唯讀）',
+    heading: 'PTC · 程式化工具',
     state: '預設關閉',
     description: ['在受限沙箱中執行程式化呼叫', '預設只提供唯讀工具'],
     hint: '只有你能切換；主代理無法自行開啟。',
   })
   await check('en', {
-    heading: 'Programmatic tools (read-only)',
+    heading: 'PTC · Programmatic tools',
     state: 'Off by default',
     description: ['make programmatic calls in a restricted sandbox', 'by default only read tools are offered'],
     hint: 'Only you can change this; the main agent can’t turn it on by itself.',
   })
   await check('zh-Hans', {
-    heading: '程序化工具（只读）',
+    heading: 'PTC · 程序化工具',
     state: '默认关闭',
     description: ['在受限沙箱中执行程序化调用', '默认只提供只读工具'],
     hint: '只有你能切换；主代理无法自行开启。',
   })
   await check('zh-Hant', {
-    heading: '程式化工具（唯讀）',
+    heading: 'PTC · 程式化工具',
     state: '預設關閉',
     description: ['在受限沙箱中執行程式化呼叫', '預設只提供唯讀工具'],
     hint: '只有你能切換；主代理無法自行開啟。',
@@ -342,19 +342,19 @@ test('localizes the opt-in control in zh-Hant, zh-Hans and English', async () =>
   await emit({ type: 'ptc/mode/changed', sessionId: 's1', birth: 'b'.repeat(64) })
   await flush()
   await check('zh-Hant', {
-    heading: '程式化工具',
+    heading: 'PTC · 程式化工具',
     state: '預設關閉',
     description: ['操作者已啟用受控寫入工具', '每個巢狀寫入呼叫都須個別核准', '不能執行任意 shell 指令或存取網路'],
     hint: '只有你能切換；主代理無法自行開啟。',
   })
   await check('en', {
-    heading: 'Programmatic tools',
+    heading: 'PTC · Programmatic tools',
     state: 'Off by default',
     description: ['the operator has enabled guarded write tools', 'each nested write call requires individual approval', 'cannot execute arbitrary shell commands or access the network'],
     hint: 'Only you can change this; the main agent can’t turn it on by itself.',
   })
   await check('zh-Hans', {
-    heading: '程序化工具',
+    heading: 'PTC · 程序化工具',
     state: '默认关闭',
     description: ['操作者已启用受控写入工具', '每个嵌套写入调用都须单独批准', '不能执行任意 shell 命令或访问网络'],
     hint: '只有你能切换；主代理无法自行开启。',

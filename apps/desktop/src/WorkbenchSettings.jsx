@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react'
 import { useSettingsTarget } from './SettingsTarget.jsx'
 import { DevicePrices } from './UsagePricing.jsx'
 import './settings-directory.css'
-import { BarChart3, Folder, Info, SlidersHorizontal, Network } from 'lucide-react'
+import { BarChart3, Folder, Info, SlidersHorizontal, Network, Users } from 'lucide-react'
 import { ServiceSettings } from './ServiceSettings.jsx'
 import { WebSearchSettings } from './WebSearchSettings.jsx'
 import { InstalledExtensions, Marketplace } from './ExtensionSettings.jsx'
@@ -14,21 +14,24 @@ import { CalendarClock } from 'lucide-react'
 import { Cable, Sparkles } from 'lucide-react'
 import { Palette, Search } from 'lucide-react'
 import { UsageStatistics } from './UsageStatistics.jsx'
-import { GeneralSettings, AboutSettings } from './PreferenceSections.jsx'
+import { SessionToolSettings } from './SessionToolSettings.jsx'
+import { GeneralSettings, AgentSettings, AboutSettings } from './PreferenceSections.jsx'
 import { ProjectLibrary } from './ProjectLibrary.jsx'
 
 const intros = {
-  general: '調整訊息送出方式、等候時間、背景模型和子代理分工。',
+  general: '設定這台裝置的對話操作與排列方式。',
+  agents: '為工作區指定角色模型、背景工作和問題等候時間。',
   extensions: '管理工作區裡的技能、外部工具與語言服務。',
   about: '查看目前版本和這台裝置的會話診斷。',
 }
 const sections = [
-  ['general', '一般', SlidersHorizontal, '問題 略過 追問 佇列 引導 順序 背景工作'],
+  ['general', '一般', SlidersHorizontal, '追問 佇列 引導 順序'],
   ['appearance', '外觀與主題', Palette, '深色 淺色 配色 跟隨系統 語言'],
   ['projects', '專案與工作區', Folder, '資料夾 分組 目錄'],
   ['providers', '供應商與模型', Cable, 'API 金鑰 連線 協議 端點'],
   ['coding-plans', 'Coding Plan 訂閱', Sparkles, 'ChatGPT Codex 額度'],
   ['usage', '用量統計', BarChart3, '命中率 快取 緩存 權杖 Token cache 費用 計價 價目 重試 輸入比較'],
+  ['agents', '代理偏好', Users, '角色模型 問題 略過 背景工作'],
   ['extensions', '擴充管理', Network, '已安裝 外掛 技能 市集 MCP 伺服器 語言服務 LSP plugin'],
   ['automations', '排程與自動化', CalendarClock, '任務 提醒 定時'],
   ['about', '關於 I-Harness', Info, '版本 本機 診斷'],
@@ -36,12 +39,12 @@ const sections = [
 const groups = [
   ['偏好設定', ['general', 'appearance', 'projects']],
   ['模型與用量', ['providers', 'coding-plans', 'usage']],
-  ['代理設定', ['extensions', 'automations']],
+  ['代理設定', ['agents', 'extensions', 'automations']],
   ['', ['about']],
 ]
 const normalize = (value) => value.normalize('NFKC').trim().toLowerCase()
 const scopeHints = {
-  general: '選擇要設定問題等待時間、背景模型、子代理和代審模型的工作區。',
+  agents: '選擇要設定問題等待時間、背景模型、子代理和代審模型的工作區。',
   usage: '選擇工作區以查看供應商、模型和會話用量。',
   extensions: '選擇工作區以管理已安裝的技能、外掛和工具。',
   market: '選擇工作區以瀏覽市集和安裝技能。',
@@ -94,7 +97,7 @@ export function WorkbenchSettings({
   const revealGroup = useRef(null)
   const matches = sections.filter(([key, label, , terms]) => {
     if (
-      key === 'general' &&
+      key === 'agents' &&
       (roleTerms.includes(term) || reviewTerms.includes(term)) &&
       !['模型', 'model'].includes(term)
     )
@@ -103,7 +106,7 @@ export function WorkbenchSettings({
       [
         searchNames(label),
         searchNames(terms),
-        key === 'extensions' ? searchNames('Code Mode · 批次讀取檔案') + ' code_mode' : '',
+        key === 'extensions' ? searchNames('Code Mode · 批次讀取檔案') + ' code_mode ptc run_code ' + ' ' + searchNames('程式化工具') : '',
         key === 'extensions'
           ? [searchNames('電腦使用 · 唯讀觀察與截圖'), searchNames('電腦使用 · 受控操作'), 'computer-use-control'].join(' ')
           : '',
@@ -114,7 +117,7 @@ export function WorkbenchSettings({
   })
   function open(key) {
     revealGroup.current =
-      key === 'general' && term
+      key === 'agents' && term
         ? reviewTerms.includes(term)
           ? '.neo-pref-review'
           : roleTerms.includes(term)
@@ -142,7 +145,7 @@ export function WorkbenchSettings({
     if (container) container.scrollTop = 0
   }, [sectionKey])
   useLayoutEffect(() => {
-    if (sectionKey !== 'general' || !revealGroup.current || term) return
+    if (sectionKey !== 'agents' || !revealGroup.current || term) return
     const panel = menu.current?.closest('.neo-settings')?.querySelector(revealGroup.current)
     revealGroup.current = null
     panel?.scrollIntoView?.({ block: 'center' })
@@ -273,6 +276,9 @@ export function WorkbenchSettings({
             </div>
             <div role="tabpanel" id={tabId + '-panel'} aria-labelledby={tabId + '-' + section} tabIndex={0}>
               {picker}
+              {folder && section === 'extensions' && (
+                <SessionToolSettings bridge={bridge} view={conversation} />
+              )}
               {folder &&
                 (section === 'extensions' ? (
                   <InstalledExtensions
@@ -295,14 +301,9 @@ export function WorkbenchSettings({
             </div>
           </>
         )}
-        {section === 'general' && (
-          <GeneralSettings
-            bridge={target.bridge}
-            scope={scope}
-            sort={sort}
-            setSort={setSort}
-            targetPicker={picker}
-          />
+        {section === 'general' && <GeneralSettings sort={sort} setSort={setSort} />}
+        {section === 'agents' && (
+          <AgentSettings bridge={target.bridge} scope={scope} targetPicker={picker} />
         )}
         {section === 'projects' && <ProjectLibrary nav={nav} />}
         {section === 'about' && <AboutSettings build={info.build} showDiagnostics={showDiagnostics} />}

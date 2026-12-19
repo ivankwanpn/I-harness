@@ -1,11 +1,12 @@
 import { uiText } from './ui-language.mjs'
 import React, { useEffect, useMemo, useState } from 'react'
-import { Bot, ChevronDown, Files, GitCompare, FileSearch, ListChecks, ArrowUpRight } from 'lucide-react'
+import { ChevronDown, Files, GitCompare, FileSearch, ListChecks, ArrowUpRight } from 'lucide-react'
+import { AgentLine, taskState } from './AgentLine.jsx'
+import { roleName } from './team-labels.mjs'
 import { SessionTodos } from './SessionTodos.jsx'
 import { useReviewRefresh } from './TurnChanges.jsx'
 import { projectChangeCounts } from './project-activity.mjs'
 import { jobName, jobStatus, jobSummary } from './BackgroundJobs.jsx'
-import { roleName } from './team-labels.mjs'
 
 export function progressSources(rows) {
   const unique = new Map()
@@ -93,50 +94,14 @@ function useChanges(bridge, view) {
   return result?.key === key ? result : undefined
 }
 
-function useTeamNames(bridge, view) {
-  const [saved, record] = useState(null)
-  const sessionId = view.sessionId,
-    birth = view.birth
-  const roster = useMemo(
-    () =>
-      (view.jobs ?? [])
-        .filter((j) => j.operationId?.startsWith('team-v1-'))
-        .map((j) => j.id)
-        .sort()
-        .join(','),
-    [view.jobs],
-  )
-  useEffect(() => {
-    if (!roster || !birth) return
-    let active = true
-    void bridge.request('team/list', { sessionId }).then(
-      (teams) => {
-        if (!active) return
-        const jobs = new Map()
-        for (const team of teams)
-          if (team.birth === birth)
-            for (const task of team.tasks)
-              if (task.jobId) jobs.set(task.jobId, { team, role: task.role, task })
-        record({ sessionId, birth, jobs })
-      },
-      () => {},
-    )
-    return () => {
-      active = false
-    }
-  }, [bridge, sessionId, birth, roster])
-  return (job) => {
-    const item = saved?.sessionId === sessionId && saved.birth === birth && saved.jobs.get(job.id)
-    return item
-      ? roleName(item.team, item.role) +
-          ' · ' +
-          (job.binding?.model ?? item.team.roles[item.role].selection.model)
-      : job.title || jobName(job)
-  }
-}
-
-export function SessionProgress({ bridge, view, rows, selected, showTool, showTeam, openSource, visible }) {
-  const childName = useTeamNames(bridge, view)
+export function SessionProgress({ bridge, view, rows, selected, showTool, showTeam, teams, openSource, visible }) {
+  const assignments = useMemo(() => {
+    const map = new Map()
+    for (const team of teams ?? [])
+      for (const task of team.tasks)
+        if (task.jobId) map.set(task.jobId, { team, task })
+    return map
+  }, [teams])
   const { openRoot } = useReviewRefresh()
   const changes = useChanges(bridge, view)
   const stats = changes?.statistics
@@ -185,32 +150,27 @@ export function SessionProgress({ bridge, view, rows, selected, showTool, showTe
           </button>
         </section>
       )}
-      {view.heldReports?.length > 0 && showTeam && selected !== 'model-work' && (
-        <section>
-          <button type="button" onClick={() => showTeam()}>
-            <Bot size={14} />
-            <span>查看未送回主代理的團隊結果</span>
-            <small>{view.heldReports.length}</small>
-          </button>
-        </section>
-      )}
       <MoreList title="子代理" items={children} initiallyOpen>
-        {(job) => (
-          <button
-            key={job.id}
-            type="button"
-            title={childName(job) + (job.title ? ' · ' + job.title : '')}
-            onClick={() =>
-              job.operationId?.startsWith('team-v1-') && showTeam
-                ? showTeam(job.id)
-                : showTool('job:' + job.id)
-            }
-          >
-            <Bot size={14} />
-            <span>{childName(job)}</span>
-            <small>{jobStatus(job)}</small>
-          </button>
-        )}
+        {(job) => {
+          const assignment = assignments.get(job.id)
+          const name = assignment ? roleName(assignment.team, assignment.task.role) : job.title || jobName(job)
+          return (
+            <button
+              key={job.id}
+              type="button"
+              title={job.title || name}
+              onClick={() => job.operationId?.startsWith('team-v1-') && showTeam
+                ? showTeam(job.id) : showTool('job:' + job.id)}
+            >
+              <AgentLine
+                name={name}
+                model={job.binding?.model ?? assignment?.task.selection?.model}
+                state={assignment ? taskState(assignment.team, assignment.task) : job.status}
+                status={assignment ? undefined : jobStatus(job)}
+              />
+            </button>
+          )
+        }}
       </MoreList>
       {jobs.length > 0 && selected !== 'jobs' && (
         <section>
