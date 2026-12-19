@@ -196,7 +196,7 @@ async function check(win) {
       'workspace action in the sidebar',
     )
     assert.equal(
-      await run(win, "!!document.querySelector('.neo-conversation .session-composer textarea:disabled')"),
+      await run(win, "!!document.querySelector('.neo-workspace-start button:enabled') && !document.querySelector('.session-composer textarea')?.offsetWidth"),
       true,
     )
     assert.equal(
@@ -267,8 +267,9 @@ async function check(win) {
           ),
         'provider settings',
       )
-      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-mobile option').length"), 9)
-      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-menu button').length"), 9)
+      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-mobile option').length"), 10)
+      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-menu button').length"), 10)
+      assert.equal(await run(win, "document.querySelectorAll('.neo-settings-mobile option[value=agents]').length"), 1)
       await capture(win, 'workbench-settings-' + fixture.language)
       await click(win, '.neo-connections .neo-pref-toolbar .neo-pref-primary')
       await until(

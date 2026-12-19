@@ -56,10 +56,10 @@ function scenario() {
     const messages = body.messages
     const turns = messages.filter((m) => m.content && ['user', 'assistant'].includes(m.role)).map(messageText)
     if (!calls.length) {
-      check(!result && turns.includes(question) && offered.includes('find_tools') && !offered.includes('start_team'),
+      check(!result && turns.includes(question) && offered.includes('tool_search') && !offered.includes('start_team'),
         '主會話未先探索分工工具')
-      accept('find_tools')
-      return { tool: 'find_tools', id: 'discover', args: { names: ['start_team'] } }
+      accept('tool_search')
+      return { tool: 'tool_search', id: 'discover', args: { names: ['start_team'] } }
     }
     if (result?.id === 'discover') {
       const { items } = JSON.parse(result.content)
@@ -137,7 +137,7 @@ function scenario() {
       }
     },
     approve(version) {
-      check(!approvedVersion && version?.trim() && equal(calls, ['find_tools', 'start_team']), '核准時序錯誤')
+      check(!approvedVersion && version?.trim() && equal(calls, ['tool_search', 'start_team']), '核准時序錯誤')
       approvedVersion = version
     },
     finishReader(index) {
@@ -250,6 +250,11 @@ function renderer(win, test, folder) {
         info.profile === 'control' && info.model === 'book' && document.documentElement.lang === 'zh-Hant' &&
         !document.querySelector('.neo-manual-team[open], .neo-approval-request')
     }, sessionId), '預期繁中唯讀主會話')
+    await tap('.session-composer .neo-model')
+    await wait(() => ui(() => document.querySelector('.neo-team-mode-toggle:enabled')?.getAttribute('aria-checked') === 'false'), 'Team starts off')
+    await tap('.neo-team-mode-toggle')
+    await wait(() => ui(() => document.querySelector('.neo-team-mode-toggle:enabled')?.getAttribute('aria-checked') === 'true'), 'Team is enabled')
+    await tap('.session-composer .neo-model')
     await ui(observe, sessionId)
     await tap('.session-composer .composer-approval-trigger')
     await tap('.composer-approval-menu [role="menuitemradio"][aria-label="寫入或執行前詢問"]')
@@ -422,6 +427,15 @@ async function verify(win, test, peer, folder, mode) {
       rows.length === 3 && members.every(({ label }) => rows.some((row) => row.getClientRects().length &&
         row.querySelector('span')?.textContent === label + ' · book' && row.querySelector('small')?.textContent === '已完成'))
   }, question, synthesis, members), '原對話的整合回覆與三個已完成的角色')
+  await page.tap('.neo-team-toggle')
+  await wait(() => ui(() => {
+    const panel = document.getElementById('neo-session-team')
+    return panel && getComputedStyle(panel).position === 'absolute' &&
+      panel.querySelectorAll('.neo-team-run .neo-member').length === 3 &&
+      !panel.querySelector('form, [role=switch], .neo-team-primary, .neo-manual-team')
+  }), '唯讀團隊浮窗')
+  await page.tap('.neo-team-run .neo-member summary')
+  await wait(() => ui(() => !!document.querySelector('.neo-team-run .neo-member-result')), '展開已交回的團隊結果')
   await page.capture(screenshots[1])
   const team = await teamAt(['completed', 'completed', 'completed'])
   requests.recorded = await verifyJobs(request, team, parent, test)

@@ -231,6 +231,9 @@ async function manageProjects(win) {
 async function verifyPendingNavigation(win, peer) {
   win.setSize(1160, 790)
   await until(() => ui(win, 'window.innerWidth>1000'), 'wide project navigation')
+  // Chromium reports innerWidth before the media-query change event and
+  // React's drawer update. Inspect the completed wide layout before toggling.
+  await ui(win, 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))')
   const turn = async (text) => {
     await input(win, '.session-composer textarea', text)
     await click(win, by('送出訊息'))

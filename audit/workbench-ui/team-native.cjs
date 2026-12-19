@@ -35,8 +35,7 @@ const members = [
   },
 ]
 const readers = members.slice(0, 2)
-const route = (member) => member.provider + ' · ' + member.model
-const screenshots = ['team-plan.png', 'team-preview.png', 'team-result.png']
+const screenshots = ['team-empty.png', 'team-parallel.png', 'team-result.png']
 const peers = []
 const holds = []
 
@@ -243,87 +242,59 @@ function renderer(win, test) {
     return outcome
   }
   async function openTeam() {
-    await tap('button[aria-label="工作台工具"]')
-    await tap('.neo-tools-menu [role=menuitem]', '子會話與歷史摘要')
-    await tap('.neo-model-work [aria-label="工作類型"] button', '團隊協作')
-    await wait(() => ui(() => !!document.querySelector('.neo-team textarea')), 'team in existing session')
+    if (!await ui(() => Boolean(document.getElementById('neo-session-team')))) await tap('.neo-team-toggle')
+    await wait(() => ui(() => {
+      const panel = document.getElementById('neo-session-team')
+      return !!panel && getComputedStyle(panel).position === 'absolute' &&
+        !panel.querySelector('.neo-team-primary, .neo-manual-team, form, input, textarea, select, [role=switch]')
+    }), 'read-only Team overlay')
   }
   return { ui, wait, tap, fill, capture, ready, answered, send, openTeam }
 }
 
 async function plan(page, test, bytes, proof) {
-  const { ui, wait, tap, fill, capture } = page
+  const { ui, wait, capture } = page
   await page.openTeam()
-  check(await ui(() => document.querySelector('.neo-team-primary')?.disabled &&
-    !document.querySelector('.neo-team [aria-label="協作方式"], .neo-team-history')), 'Empty read-only plan')
-  await tap('.neo-manual-team > summary', '手動分工')
-  await fill('.neo-team textarea', brief)
-  await tap('.neo-team .neo-review-chips button', '加入檔案')
-  await fill('.neo-team [aria-label="搜尋要分享的檔案"]', 'README.md')
-  await tap('.neo-file-menu [role="option"][title="README.md"]', 'README.md')
-
-  // The first reader follows the conversation. Pick the same model ID on a different provider for the second.
-  for (const [index, member] of members.entries()) {
-    if (index === 0) continue
-    const row = '.neo-team-roles > li:nth-child(' + (index + 1) + ')'
-    await tap(row + ' button[aria-label^="工作模型"]')
-    await tap('.model-picker-group[aria-label="' + member.provider + '"] button[data-option]', member.model)
-  }
-  await wait(() => ui((members, brief) => {
-    const rows = document.querySelectorAll('.neo-team-roles > li')
-    return document.querySelector('.neo-team textarea')?.value === brief &&
-      document.querySelectorAll('.neo-team .neo-review-chips > span').length === 1 &&
-      !!document.querySelector('.neo-team [aria-label="移除 README.md"]') &&
-      !!document.querySelector('.neo-team-primary:enabled') && rows.length === members.length &&
-      members.every(({ label, model, provider, protocol }, index) => {
-        const row = rows[index]
-        return row.querySelector('header b')?.textContent === label &&
-          row.querySelector('[aria-label^="工作模型"]')?.textContent.trim() === model &&
-          row.querySelector(':scope > small')?.textContent === provider + ' · ' + protocol
-      })
-  }, members, brief), 'selected roles and file')
-  await capture(screenshots[0], '.neo-team')
+  await wait(() => ui(() => Boolean(document.querySelector('.neo-team-empty'))), 'empty Team overlay')
+  await capture(screenshots[0], '.neo-team-float')
   proof.beforePreview = test.count(1)
-
-  await tap('.neo-team-primary', '預覽分工')
-  await wait(() => ui(() => !!document.querySelector('.neo-team-preview')), 'team preview')
-  check(await ui((members, brief, bytes) => {
-    const preview = document.querySelector('.neo-team-preview')
-    const rows = preview.querySelectorAll('li')
-    const sources = preview.querySelectorAll(':scope > div')
-    return preview.querySelector('p')?.textContent === brief &&
-      sources.length === 1 && sources[0].textContent === 'README.md · ' + bytes.toLocaleString() + ' B' &&
-      rows.length === members.length && members.every(({ label, provider, model, protocol }, i) => {
-        const row = rows[i]
-        const fields = row.querySelectorAll('small')
-        return row.querySelector('b')?.textContent === label &&
-          fields[0]?.textContent === [provider, model, protocol].join(' · ') &&
-          (i < 2 ? fields.length === 1 : fields[1]?.textContent === '接收 架構分析 · 測試檢視 的結果')
-      })
-  }, members, brief, bytes), 'Preview route, dependencies or file scope')
-  await capture(screenshots[1], '.neo-team')
+  // Seed an existing team through the public fixture host. The user only
+  // observes; chat-authorized dispatch is covered by delegate-native.cjs.
+  const selection = ({ profile, model }) => ({ profile, model })
+  const definition = {
+    id: 'ledger-review', leader: selection(members[0]), policy: { concurrency: 2 },
+    overrides: Object.fromEntries(members.slice(1).map((member) => [member.id, selection(member)])),
+    accessByRole: { reviewer: 'review' },
+    tasks: members.map(({ id }) => ({
+      id, role: id, brief, files: ['README.md'],
+      dependsOn: id === 'reviewer' ? readers.map((m) => m.id) : [],
+    })),
+  }
+  const preview = await ui((args) => window.neo.request('team/preview', args), { sessionId, definition })
+  check(preview.tasks.length === members.length && preview.tasks.every((task, index) => {
+    const member = members[index]
+    const role = preview.roles[member.id]
+    return task.id === member.id && role.selection.profile === member.profile &&
+      role.selection.model === member.model && role.protocol === member.protocol &&
+      task.sources.length === 1 && task.sources[0].path === 'README.md' && task.sources[0].bytes === bytes &&
+      task.dependsOn.join() === definition.tasks[index].dependsOn.join()
+  }), 'Preview route, dependencies or file scope')
   proof.afterPreview = test.count(1)
+  return { sessionId, definition, digest: preview.digest }
 }
 
 async function progress(page, statuses) {
-  const done = statuses.filter((s) => s === '已完成').length
-  const routes = members.map((member, i) => [member.label, route(member), statuses[i]])
-  await page.wait(() => page.ui((brief, routes, done) => {
-    const results = document.querySelectorAll('.neo-team-result')
-    const result = results[0]
-    if (results.length !== 1 || result.querySelector('header strong')?.textContent !== brief) return false
-    const rows = result.querySelectorAll('.neo-team-evidence')
-    return result.querySelector('header span')?.textContent.trim() === '已完成 ' + done + ' / 3 項任務' &&
-      result.querySelector('footer span')?.textContent === (done === 3 ? '唯讀分析完成' : '執行中') &&
-      (done !== 3 || !result.querySelector('footer button')) &&
-      rows.length === routes.length && routes.every(([label, recipient, status], i) => {
-        const row = rows[i]
-        return row.querySelector('b')?.textContent === label &&
-          row.querySelector('span small')?.textContent === recipient &&
-          row.querySelector(':scope > small')?.textContent === (i===2&&status==='已完成'?'複核通過':status) &&
-          row.disabled === (status === '待開始')
-      })
-  }, brief, routes, done), 'team status ' + statuses.join(' / '))
+  await page.openTeam()
+  const done = statuses.filter((status) => status === '已完成').length
+  const routes = members.map((m, index) => [m.label + ' · ' + m.model, statuses[index]])
+  await page.wait(() => page.ui((routes, done) => {
+    const panel = document.querySelector('.neo-team-run')
+    const rows = panel?.querySelectorAll('.neo-member summary')
+    return panel?.querySelector('.neo-team-kicker span')?.textContent.trim() === '已完成 ' + done + ' / 3 項任務' &&
+      rows.length === routes.length && routes.every(([name, status], i) =>
+        rows[i].querySelector('.neo-agent-label')?.textContent === name &&
+        rows[i].querySelector('.neo-agent-state')?.textContent === status)
+  }, routes, done), 'team status ' + statuses.join(' / '))
   return statuses
 }
 
@@ -365,16 +336,26 @@ async function verify(win, test, bytes) {
   await page.ready()
   proof.foreground.opening = await page.send(opening, 'opening')
   proof.requests.opening = test.count(1)
-  await plan(page, test, bytes, proof.requests)
+  const planned = await plan(page, test, bytes, proof.requests)
 
   // Neither stream can end until both have reached the peers and the foreground has answered.
   for (const peer of peers.slice(0, 2)) holds.push(peer.holdNextEnd(60000))
   test.allow('architect', 'test_engineer')
-  await tap('.neo-team-primary', '啟動團隊')
+  await ui((args) => window.neo.request('team/start', args), planned)
   await wait(() => test.calls.length === 3, 'both concurrent readers')
   const active = ['執行中', '執行中', '待開始']
   proof.parallel = await progress(page, active)
   proof.requests.parallel = test.count(3)
+  for (const [i, reader] of readers.entries()) {
+    const selector = '.neo-team-run .neo-member:nth-of-type(' + (i + 1) + ')'
+    await tap(selector + ' summary')
+    await wait(() => ui((selector, provider, brief) => {
+      const body = document.querySelector(selector + ' .neo-member-body')
+      return body?.textContent.includes(brief) && body.textContent.includes('README.md') &&
+        body.querySelector('.neo-member-route')?.textContent.includes(provider)
+    }, selector, reader.provider, brief), 'provider disambiguation')
+  }
+  await page.capture(screenshots[1], '.neo-team-float')
   proof.foreground.whileHeld = await page.send(followup, 'followup')
   await progress(page, active)
   proof.requests.foregroundWhileHeld = test.count(4)
@@ -387,19 +368,23 @@ async function verify(win, test, bytes) {
   const identity = await completed(page, test)
   proof.requests.completed = test.count(5)
   proof.review = { matchedReceipts: test.evidence.length, approved: true }
-  await wait(()=>ui(()=>['架構分析','測試檢視','獨立複核'].every(label=>document.querySelector('.neo-progress-stack')?.innerText.includes(label))),'team members in progress overlay')
-  await page.capture(screenshots[2], '.neo-team-history')
-
   async function openReceipt() {
-    await tap('.neo-team-result li:nth-child(3) .neo-team-evidence')
-    await wait(() => ui((verdict) =>
-      document.querySelector('.neo-tool-tab-body .neo-model-result')?.textContent === verdict, test.verdict),
-      'review verdict in job receipt')
+    const selector = '.neo-team-run .neo-member:last-of-type'
+    await tap(selector + ' summary')
+    const { summary } = JSON.parse(test.verdict)
+    await wait(() => ui((selector, summary) => {
+      const node = document.querySelector(selector + ' .neo-member-body')
+      return node?.querySelector('.neo-member-result')?.textContent === summary &&
+        node.textContent.includes('複核通過') && node.textContent.includes('架構分析, 測試檢視') &&
+        !node.textContent.includes('"evidence"')
+    }, selector, summary), 'verified verdict and prerequisites in Team overlay')
   }
   await openReceipt()
-  await tap('.neo-side-tab[data-tool-kind="model-work"] [role="tab"]')
-  await tap('.neo-model-work [aria-label="工作類型"] button', '團隊協作')
+  await page.capture(screenshots[2], '.neo-team-float')
   check(await completed(page, test) === identity, 'History changed after viewing receipt')
+  await tap('.neo-team-float header button')
+  await wait(() => ui(() => ['架構分析', '測試檢視', '獨立複核'].every((label) =>
+    document.querySelector('.neo-progress-stack')?.innerText.includes(label))), 'team members in progress overlay')
 
   await tap('button[aria-label="新增會話"]')
   const fresh = await wait(() => ui((original) => {

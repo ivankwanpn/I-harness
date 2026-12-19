@@ -31,7 +31,7 @@ const wait = async (fn, ms, n) => {
       const t = body.messages.findLast((m) => m.role === 'user')?.content ?? ''
       packets.push({ model: body.model, topic: t.includes('無人回答') ? 'question' : 'normal' })
       if (t.includes('無人回答')) {
-        if (!result) return { tool: 'find_tools', id: 'find', args: { names: ['ask_user_questions'] } }
+        if (!result) return { tool: 'tool_search', id: 'find', args: { names: ['ask_user_questions'] } }
         if (result.id === 'find')
           return {
             tool: 'ask_user_questions',
@@ -156,16 +156,19 @@ const wait = async (fn, ms, n) => {
           const sample = '工作區 · 介面語言 · English · test.md'
           await set("document.querySelector('.session-composer .composer-input')", sample)
           await gear()
-          await tap('.neo-settings nav button', '一般')
+          await tap('.neo-settings nav button', '代理偏好')
+          await wait(() => ui("!!document.querySelector('[aria-label=問題無人回答時]:enabled')"), 8000, 'Loaded question wait')
           await set('document.querySelector(\'[aria-label="問題無人回答時"]\')', '1')
+          await wait(() => ui("document.querySelector('[aria-label=問題無人回答時]:enabled')?.value==='1'"), 8000, 'Saved question wait')
+          await tap('.neo-settings nav button', '一般')
           await set('document.querySelector(\'[aria-label="回合進行中按送出"]\')', 'steer')
           await capture('general')
           await tap('.neo-settings nav button', '專案與工作區')
           await wait(() => ui("!!document.querySelector('.project-library .project-row')"), 4000, 'Workspace directory')
           await capture('projects')
-          await tap('.neo-settings nav button', '一般')
+          await tap('.neo-settings nav button', '代理偏好')
           await wait(() => ui("!!document.querySelector('.neo-pref-review .neo-pref-note')"),4000,'Review model')
-          assert.equal(await ui("document.querySelectorAll('.neo-settings-menu button').length"),9)
+          assert.equal(await ui("document.querySelectorAll('.neo-settings-menu button').length"),10)
           assert.equal(await ui("document.querySelector('.neo-pref-review').previousElementSibling.querySelector('h4').textContent"),'子代理的模型偏好')
           assert.equal(await ui("document.querySelector('.neo-pref-review').nextElementSibling === null"),true)
           await ui("document.querySelector('.neo-pref-review').scrollIntoView({block:'center'})")
@@ -478,11 +481,12 @@ const wait = async (fn, ms, n) => {
           await tap('.neo-settings nav button', 'Appearance and theme')
           await tap('.neo-interface-language button','繁體中文')
           proof.languageReopened=true
+          await tap('.neo-settings nav button', '代理偏好')
+          await wait(() => ui("document.querySelector('[aria-label=問題無人回答時]')?.value==='1'"), 10000, 'Restored question wait')
           await tap('.neo-settings nav button', '一般')
           await wait(
             () =>
-              ui(`document.querySelector('[aria-label="問題無人回答時"]')?.value==='1' &&
-            document.querySelector('[aria-label="回合進行中按送出"]')?.value==='steer'`),
+              ui(`document.querySelector('[aria-label="回合進行中按送出"]')?.value==='steer'`),
             10000,
             'Restored settings',
           )
@@ -521,7 +525,10 @@ const wait = async (fn, ms, n) => {
             if (widths[0] + 1 < widths[1] || widths[2] + 1 < widths[3])
               throw Error('Clipped narrow settings ' + pane + ' ' + widths)
           }
-          if (panes.length !== 9 || panes.includes('access')) throw Error('Wrong settings categories')
+          assert.deepEqual(panes.toSorted(), [
+            'general', 'appearance', 'projects', 'providers', 'coding-plans',
+            'usage', 'agents', 'extensions', 'automations', 'about',
+          ].toSorted(), 'Wrong settings categories')
           win.setSize(...size)
           await back()
           await click("document.querySelector('.session-composer .composer-approval-trigger')")

@@ -121,62 +121,61 @@ async function openTeam({ ui, tap, fill, wait, request }) {
   }, answer), 'committed opening answer')
   const parent = await request('review')
   check(parent.source === 'proposal' && parent.revision && parent.files.length === 0, 'Expected a clean Git proposal')
-  await tap('button[aria-label="工作台工具"]')
-  await tap('.neo-tools-menu [role=menuitem]', '子會話與歷史摘要')
-  await tap('.neo-model-work [aria-label="工作類型"] button', '團隊協作')
+  await tap('.neo-team-toggle')
+  await wait(() => ui(() => document.querySelector('.neo-team-float .neo-team-empty') &&
+    !document.querySelector('.neo-manual-team, .neo-team-primary')), 'read-only proposal history')
   return parent.revision
 }
 
-async function preview({ ui, tap, fill, wait }, revision, task) {
-  await tap('.neo-manual-team:not([open]) > summary', '手動分工')
-  await tap('.neo-team [aria-label="協作方式"] button', '提案與複核')
-  await fill('.neo-team textarea', task)
-  await wait(() => ui((task) =>
-    document.querySelector('.neo-team textarea')?.value === task &&
-    document.querySelector('.neo-team [aria-label="協作方式"] button[aria-pressed="true"]')?.textContent.trim() === '提案與複核' &&
-    document.querySelector('.neo-team-primary')?.disabled, task), 'file required for editing')
-  await tap('.neo-team .neo-review-chips button', '加入檔案')
-  await fill('.neo-team [aria-label="搜尋要分享的檔案"]', file)
-  await tap('.neo-file-menu [role="option"][title="README.md"]', file)
-  if (task === brief) {
-    const reviewer = members[1]
-    await tap('.neo-team-roles > li:nth-child(2) button[aria-label^="工作模型"]')
-    await tap('.model-picker-group[aria-label="' + reviewer.provider + '"] button[data-option]', reviewer.model)
+// Seed archived proposal work via the isolated host. No dispatch, role editing,
+// adoption or permission controls belong to the observational Team popup.
+async function preview({ request }, revision, task) {
+  const definition = {
+    id: task === brief ? 'april' : 'april-again',
+    leader: { profile: members[0].profile, model: members[0].model },
+    overrides: { reviewer: { profile: members[1].profile, model: members[1].model } },
+    accessByRole: { implementer: 'propose', reviewer: 'review' },
+    policy: { concurrency: 2, requireReview: true },
+    tasks: members.map((m, i) => ({
+      id: m.id, role: m.id, brief: task, files: [file], dependsOn: i ? ['implementer'] : [],
+    })),
   }
-  await tap('.neo-team-primary', '預覽分工')
-  await wait(() => ui((members, task, revision, bytes) => {
-    const panel = document.querySelector('.neo-team-preview')
-    if (!panel?.getClientRects().length) return false
-    const rows = panel.querySelectorAll('li'), files = panel.querySelectorAll(':scope > div')
-    return panel.querySelector('p')?.textContent === task &&
-      panel.querySelector(':scope > small')?.textContent === 'Git 提案 · ' + revision.slice(0, 10) &&
-      panel.textContent.includes('通過複核後仍需你手動採納編輯建議。') &&
-      files.length === 1 && files[0].textContent === 'README.md · ' + bytes.toLocaleString() + ' B' &&
-      rows.length === 2 && members.every(({ label, provider, model }, i) => {
-        const fields = rows[i].querySelectorAll('small')
-        return rows[i].querySelector('b')?.textContent === label &&
-          fields[0]?.textContent === [provider, model, 'openai-compatible'].join(' · ') &&
-          fields.length === i + 1 && (!i || fields[1].textContent === '接收 編輯建議 的結果')
-      })
-  }, members, task, revision, bytes), 'proposal preview, file, roles and manual adoption notice')
+  const preview = await request('team/preview', { definition })
+  check(preview.revision === revision && preview.tasks.length === 2 && preview.policy.requireReview &&
+    preview.tasks.every((row, i) => {
+      const member = members[i]
+      const role = preview.roles[member.id]
+      return row.brief === task && row.sources[0]?.path === file && row.sources[0]?.bytes === bytes &&
+        row.permission === member.permission && role.selection.profile === member.profile &&
+        role.selection.model === member.model && role.protocol === 'openai-compatible' &&
+        equal(row.dependsOn, definition.tasks[i].dependsOn)
+    }), 'Wrong task, file scope, review destination or source')
+  return { definition, digest: preview.digest }
 }
 
-async function result({ ui, wait }, parent, pending) {
+async function result({ ui, tap, wait }, parent, pending) {
+  if (!await ui(() => Boolean(document.querySelector('.neo-team-float')))) await tap('.neo-team-toggle')
+  await wait(() => ui(() => document.querySelectorAll('.neo-team-run .neo-member').length === 2), 'proposal results')
+  for (let i = 1; i <= 2; i++) {
+    const selector = '.neo-team-run .neo-member:nth-of-type(' + i + ')'
+    if (!await ui((selector) => document.querySelector(selector).open, selector)) await tap(selector + ' summary')
+  }
   await wait(() => ui((members, brief, parent, pending) => {
-    const cards = document.querySelectorAll('.neo-team-result')
+    const cards = document.querySelectorAll('.neo-team-run')
     const card = cards[0]
-    if (cards.length !== 1 || !card.getClientRects().length) return false
-    const rows = card.querySelectorAll('.neo-team-evidence')
+    if (cards.length !== 1 || !card.getClientRects().length || card.querySelector('form, button')) return false
+    const rows = card.querySelectorAll('.neo-member')
     const adoption = pending ? '尚未通過複核' : '待你採納 · 父提案 ' + parent.slice(0, 10)
-    const status = pending ? '執行中' : '複核通過'
-    return card.querySelector('header strong')?.textContent === brief &&
-      card.querySelector('header span')?.textContent.trim() === '已完成 ' + (pending ? 1 : 2) + ' / 2 項任務' &&
-      card.querySelector('footer span')?.textContent === status &&
-      card.querySelector('li:first-child .neo-team-adoption')?.textContent === adoption &&
-      rows.length === 2 && members.every(({ label, provider, model }, i) =>
-        !rows[i].disabled && rows[i].querySelector('b')?.textContent === label &&
-        rows[i].querySelector('span small')?.textContent === provider + ' · ' + model &&
-        rows[i].querySelector(':scope > small')?.textContent === (i ? status : '已完成'))
+    return card.querySelector('.neo-team-kicker span')?.textContent.trim() ===
+        '已完成 ' + (pending ? 1 : 2) + ' / 2 項任務' &&
+      card.querySelector('.neo-team-adoption')?.textContent === adoption &&
+      (pending || rows[1].textContent.includes('複核通過')) &&
+      members.every(({ label, provider, model }, i) => {
+        const row = rows[i]
+        return row.textContent.includes(brief) && row.querySelector('.neo-agent-label')?.textContent === label + ' · ' + model &&
+          row.querySelector('.neo-member-route')?.textContent.includes(provider) &&
+          row.querySelector('.neo-agent-state')?.textContent === (i && pending ? '執行中' : '已完成')
+      })
   }, members, brief, parent, pending), pending ? 'review required' : 'approved, awaiting adoption')
 }
 
@@ -243,8 +242,7 @@ async function inspect(page, parent, pending) {
   return { id: team.id, revision: team.revision, tasks: team.tasks, digest: p.digest }
 }
 
-async function revoke({ tap, ui, wait }) {
-  // Open chat permissions without unmounting the already valid second preview.
+async function revoke({ tap, ui, wait, request }, preview) {
   await tap('.session-composer .composer-approval-trigger')
   await tap('.composer-approval-manage')
   const box = '.neo-chat-permissions .neo-setting-row input[type="checkbox"]'
@@ -260,15 +258,9 @@ async function revoke({ tap, ui, wait }) {
     el.closest('label')?.textContent.includes('允許後續訊息編輯此提案') && !el.checked && !el.disabled &&
     el.closest('.neo-pref-group').querySelector('.neo-pref-tag')?.textContent === '唯讀'), box), 'revocation')
   await tap('.neo-chat-permissions header button')
-  check(await ui((task) => document.querySelector('.neo-team-preview p')?.textContent === task, secondBrief),
-    'Lost the pending preview before revocation check')
-  await tap('.neo-team-primary', '啟動團隊')
-  await wait(() => ui(() => {
-    const error = document.querySelector('.neo-team > p[role="alert"]')
-    return error?.getClientRects().length && error.textContent.includes('PROPOSAL_WRITES_DISABLED') &&
-      !document.querySelector('.neo-team-preview, .neo-team [aria-label="協作方式"]') &&
-      document.querySelector('.neo-team-primary')?.disabled
-  }), 'refusal of the previously previewed team')
+  const refused = await request('team/start', preview).then(() => false,
+    (error) => error.message.includes('PROPOSAL_WRITES_DISABLED'))
+  check(refused, 'Revoked proposal should no longer accept the original preview')
 }
 
 async function verify(win) {
@@ -276,16 +268,16 @@ async function verify(win) {
   const page = renderer(win)
   const parent = await openTeam(page)
   const requests = { opening: count(1) }
-  await preview(page, parent, brief)
-  await page.capture('proposal-team-preview.png', '.neo-team-preview')
+  const planned = await preview(page, parent, brief)
   check((await page.request('team/list')).length === 0, 'Preview dispatched work')
   requests.preview = count(1)
 
   gate = peers[1].holdNextEnd(60000)
   test.start(parent)
-  await page.tap('.neo-team-primary', '啟動團隊')
+  await page.request('team/start', planned)
   await page.wait(() => test.review, 'review of the child edit')
   await result(page, parent, true)
+  await page.capture('proposal-team-pending.png', '.neo-team-float')
   const held = await inspect(page, parent, true)
   requests.reviewing = count(3)
   gate.release()
@@ -294,14 +286,14 @@ async function verify(win) {
   const ids = done.tasks.map((t) => t.jobId)
   check(held.id === done.id && held.digest === done.digest && held.tasks.every((t, i) =>
     t.jobId === ids[i] && t.operationId === done.tasks[i].operationId), 'Review replaced a task or suggestion')
-  await page.capture('proposal-team-approved.png', '.neo-team-result')
+  await page.capture('proposal-team-approved.png', '.neo-team-float')
   requests.approved = count(3)
 
-  await preview(page, parent, secondBrief)
+  const second = await preview(page, parent, secondBrief)
   requests.secondPreview = count(3)
-  await revoke(page)
+  await revoke(page, second)
   await result(page, parent, false)
-  await page.capture('proposal-team-revoked.png', '.neo-team > p[role="alert"]')
+  await page.capture('proposal-team-revoked.png', '.neo-team-float')
   check(equal(await inspect(page, parent, false), done), 'Revocation changed the completed team')
   check(await page.ui((ids) => {
     const { jobs, turns, off } = window.proposalProbe

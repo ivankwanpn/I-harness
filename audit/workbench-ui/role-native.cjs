@@ -31,7 +31,6 @@ const requested = { profile: 'control', model: 'alternate' }
 const providers = { control: '對帳組', analysis: '分析組' }
 const protocol = 'openai-compatible'
 const recipient = (route) => providers[route.profile] + ' · ' + route.model
-const details = (route) => recipient(route) + ' · ' + protocol
 const members = [
   {
     id: 'date', role: 'architect', label: '架構分析', selection: original, source: 'role',
@@ -93,7 +92,7 @@ function scenario() {
       return { text: opening }
     }
     if (!result) {
-      check(jobId && text.includes(tool) && offered.includes('find_tools') && !offered.includes(tool),
+      check(jobId && text.includes(tool) && offered.includes('tool_search') && !offered.includes(tool),
         'Unexpected review or premature decision tool')
       const history = body.messages.filter((m) => m.content && ['user', 'assistant'].includes(m.role)).map(messageText)
       check(history.includes(question) && history.includes(opening), 'Review left the original conversation')
@@ -146,7 +145,7 @@ function scenario() {
     finish(kind) {
       check(holds.has(kind), 'Response was not waiting')
       holds.get(kind).resolve(kind === 'review'
-        ? { tool: 'find_tools', id: 'discover', args: { names: [tool] } }
+        ? { tool: 'tool_search', id: 'discover', args: { names: [tool] } }
         : { text: members.find((m) => m.role === kind).reply })
       holds.delete(kind)
     },
@@ -301,7 +300,7 @@ function renderer(win, test) {
 
 async function settings(page) {
   const { ui, wait, tap, fill, pick, capture, request } = page
-  const panel = '.neo-settings [data-settings-page="general"] .neo-role-settings'
+  const panel = '.neo-settings [data-settings-page="agents"] .neo-role-settings'
   const row = (key) => panel + ' [data-role-key="' + key + '"]'
   const editor = panel + ' .neo-role-bottom'
   const custom = 'ledger_auditor'
@@ -358,7 +357,7 @@ async function settings(page) {
   }
   const open = async () => {
     await tap('button[aria-label="設定"]')
-    await tap('.neo-settings nav button', '一般')
+    await tap('.neo-settings nav button', '代理偏好')
   }
   await open()
   await shown({ revision: 0, byRole: {} })
@@ -406,24 +405,12 @@ async function settings(page) {
 }
 
 async function startTeam(page, test) {
+  // Use the fixture host to stage an in-flight job from a previous session.
+  // The panel must remain an observer even when the host reviews a change.
   const { tap, wait, ui, request } = page
-  await tap('button[aria-label="工作台工具"]')
-  await tap('.neo-tools-menu [role=menuitem]', '子會話與歷史摘要')
-  await tap('.neo-model-work [aria-label="工作類型"] button', '團隊協作')
-  await tap('.neo-manual-team > summary','手動分工')
-  await wait(() => ui((members, providers, protocol) => {
-    const rows = document.querySelectorAll('.neo-team-roles > li')
-    return !document.querySelector('.neo-team-history, .neo-team [aria-label="協作方式"]') &&
-      members.every(({ label, selection }, index) => {
-        const row = rows[index]
-        return row?.querySelector('header b')?.textContent === label &&
-          row.querySelector('[aria-label^="工作模型"]')?.textContent.trim() === selection.model &&
-          row.querySelector(':scope > small')?.textContent === providers[selection.profile] + ' · ' + protocol
-      })
-  }, members, providers, protocol), 'team defaults from settings')
-
-  // Only the two independent read jobs are staged through IPC. The operator uses the UI to request review.
-  await tap('.neo-manual-team > summary','手動分工')
+  await tap('.neo-team-toggle')
+  await wait(() => ui(() => document.getElementById('neo-session-team') &&
+    !document.querySelector('.neo-manual-team, .neo-team-primary')), 'read-only Team viewer')
   const plan = await request('team/preview', { sessionId, definition })
   for (const member of members) {
     const role = plan.roles[member.role]
@@ -439,29 +426,20 @@ async function startTeam(page, test) {
 // finishes first, while the leader's HTTP response is still withheld.
 async function progress(page, baseline, completed, reviewing) {
   const { ui, wait } = page
-  const statuses = [completed === 2, completed >= 1]
-  const rows = members.map((m, i) => [m.label, recipient(m.selection), statuses[i] ? '已完成' : '執行中'])
+  const rows = members.map((m, index) => [m.label, m.selection.model,
+    completed === 2 || (completed === 1 && index === 1) ? '已完成' : '執行中'])
   await wait(() => ui((rows, completed, reviewing) => {
-    const panels = document.querySelectorAll('.neo-team-result')
-    const panel = panels[0]
-    const tasks = panel?.querySelectorAll('ul > li')
-    if (panels.length !== 1 || tasks.length !== 2 ||
-      panel.querySelector('header span')?.textContent.trim() !== '已完成 ' + completed + ' / 2 項任務' ||
-      panel.querySelector('footer span')?.textContent !== (completed === 2 ? '唯讀分析完成' : '執行中')) return false
-    return rows.every(([label, route, status], i) => {
-      const row = tasks[i]
-      const evidence = row.querySelector('.neo-team-evidence')
-      const change = row.querySelector('.neo-team-change')
-      const pending = reviewing && i === 0
-      return evidence?.getClientRects().length && evidence.querySelector('b')?.textContent === label &&
-        evidence.querySelector('span small')?.textContent === route &&
-        evidence.querySelector(':scope > small')?.textContent === status &&
-        (status === '已完成' ? !change : pending
-          ? change?.querySelector('[role="status"]')?.textContent === '主代理評估中 · 原工作繼續執行' &&
-            !change.querySelector('button')
-          : change?.querySelector(':scope > button:enabled')?.textContent.trim() === '更換模型')
+    const panel = document.getElementById('neo-session-team')
+    const tasks = panel?.querySelectorAll('.neo-team-run .neo-member')
+    if (tasks?.length !== 2 || panel.querySelector('.neo-team-kicker span')?.textContent.trim() !==
+      '已完成 ' + completed + ' / 2 項任務' || panel.querySelector('form, .neo-team-change, .neo-manual-team')) return false
+    if (reviewing !== Boolean(tasks[0].querySelector('.neo-member-body [role=status]'))) return false
+    return rows.every(([label, model, status], i) => {
+      const row = tasks[i].querySelector('summary')
+      return row.getClientRects().length && row.querySelector('.neo-agent-label')?.textContent === label + ' · ' + model &&
+        row.querySelector('.neo-agent-state')?.textContent === status
     })
-  }, rows, completed, reviewing), 'team UI with ' + completed + ' completed and review ' + reviewing)
+  }, rows, completed, reviewing), 'Team overlay with ' + completed + ' completed and review ' + reviewing)
   return inspectJobs(page, baseline, completed, reviewing)
 }
 
@@ -503,34 +481,23 @@ async function inspectJobs({ wait, request }, baseline, completed, reviewing) {
 }
 
 async function previewChange(page) {
-  const { ui, wait, pick, tap, capture } = page
-  const change = '.neo-team-result ul > li:first-child .neo-team-change'
-  const panel = change + ' .neo-role-transfer'
-  await tap(change + ' > button', '更換模型')
-  await wait(() => ui((panel, model) => {
-    const node = document.querySelector(panel)
-    return node?.querySelector('.neo-work-route button')?.textContent.trim() === model &&
-      node.querySelector(':scope > button:disabled')?.textContent.trim() === '核對變更'
-  }, panel, original.model), 'original model before choice')
-  await pick(panel, requested)
-  await tap(panel + ' > button', '核對變更')
-  await wait(() => ui((panel, label, route, brief, bytes) => {
-    const node = document.querySelector(panel)
-    const tasks = node?.querySelectorAll(':scope > div')
-    return node?.querySelector('header b')?.textContent === label &&
-      node.querySelector(':scope > small')?.textContent === route &&
-      tasks.length === 1 && tasks[0].querySelector('b')?.textContent === brief &&
-      tasks[0].querySelectorAll('small').length === 1 &&
-      tasks[0].querySelector('small').textContent === 'README.md · ' + bytes.toLocaleString() + ' B' &&
-      node.textContent.includes('新模型會收到任務說明和上列內容') &&
-      node.textContent.includes('進行中的工作交由主代理決定是否停止') &&
-      node.textContent.includes('評估可能產生模型費用') &&
-      node.textContent.includes('未確認停止前，原工作不會重派') &&
-      node.querySelector(':scope > button:enabled')?.textContent.trim() === '請主代理評估'
-  }, panel, target.label, details(original) + ' → ' + details(requested), target.brief, Buffer.byteLength(readme)),
-  'operator review of destination, affected task, file and cost')
-  await capture('role-change.png', panel)
-  return panel + ' > button'
+  await page.tap('.neo-team-run .neo-member summary')
+  await page.wait(() => page.ui((source, brief) => {
+    const node = document.querySelector('.neo-team-run .neo-member-body')
+    return node?.textContent.includes(brief) && node.textContent.includes('README.md') &&
+      node.querySelector('.neo-member-route')?.textContent.includes(source) && !node.querySelector('button')
+  }, recipient(original), target.brief), 'original role assignment in Team viewer')
+  const params = { sessionId, id: teamId, role: target.role, selection: requested }
+  const preview = await page.request('team/preview-model', params)
+  const [task] = preview.tasks
+  check(preview.tasks.length === 1 && task.brief === target.brief && equal(task.from, original) &&
+    equal(preview.selection, requested) &&
+    equal(task.files, [{ path: 'README.md', bytes: Buffer.byteLength(readme) }]), 'Wrong role change preview')
+  await page.capture('role-change.png', '.neo-team-run')
+  return async () => {
+    const review = await page.request('team/change-model', { ...params, digest: preview.digest, leader, approval: 'scoped' })
+    check(review.changed === 0 && review.review === 'requested', 'Expected a pending leader review')
+  }
 }
 
 async function verify(win, test) {
@@ -546,13 +513,13 @@ async function verify(win, test) {
   await inspectJobs(page, running, 0, false)
   requests.preview = test.count(3)
   test.allowReview(running[0].jobId)
-  await page.tap(confirm, '請主代理評估')
+  await confirm()
   await page.wait(() => test.calls.includes('review'), 'leader review')
   const pending = await progress(page, running, 0, true)
   requests.review = test.count(4)
   test.finish(sibling.role)
   const duringReview = await progress(page, running, 1, true)
-  await page.capture('role-review.png', '.neo-team-result')
+  await page.capture('role-review.png', '.neo-team-run')
   requests.siblingCompleted = test.count(4)
 
   test.finish('review')
@@ -562,7 +529,7 @@ async function verify(win, test) {
   test.finish(target.role)
   const completed = await progress(page, running, 2, false)
   check(equal(await page.request('settings/role-models'), preferences), 'Change request altered preferences')
-  await page.capture('role-keep.png', '.neo-team-result')
+  await page.capture('role-keep.png', '.neo-team-run')
   requests.completed = test.count(6)
   return {
     mode, sessionId, screenshots: page.screenshots, preferences, requests, order: test.calls,
