@@ -302,7 +302,7 @@
   "已達輪數上限": ["已达轮数上限", "Round limit reached"],
   "已受阻": ["已受阻", "Blocked"],
   "第 {round} 輪，共 {max} 輪": ["第 {round} 轮，共 {max} 轮", "Round {round} of {max}"],
-  "已用 {used} tokens": ["已用 {used} tokens", "{used} tokens used"],
+  "自動續輪已計 {used} tokens": ["自动续轮已计 {used} tokens", "Auto-continuations charged {used} tokens"],
   "繼續目標": ["继续目标", "Continue goal"],
   "標記完成": ["标记完成", "Mark complete"],
   "標記受阻": ["标记受阻", "Mark blocked"],

@@ -235,7 +235,7 @@ export function GoalV3Dock({
         <small className="neo-goal-v3-progress">
           {goal.roundsStarted > 0 &&
             uiText('第 {round} 輪，共 {max} 輪', { round: goal.roundsStarted, max: goal.maxGoalRounds }) + ' · '}
-          {uiText('已用 {used} tokens', { used: tokens })}
+          {uiText('自動續輪已計 {used} tokens', { used: tokens })}
           {goal.budgetTokens != null ? ' / ' + goal.budgetTokens.toLocaleString() : ''}
         </small>
       </div>
