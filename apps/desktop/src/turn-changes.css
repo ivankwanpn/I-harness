@@ -21,7 +21,30 @@
   font:inherit;
   font-size:13px;
 }
+.neo-turn-issue {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  justify-items:start;
+  gap:3px;
+  margin-block:4px;
+  font-size:12px;
+  color:var(--ih-muted);
+  overflow-wrap:anywhere;
+}
+.neo-turn-issue:has(.neo-live-changes) {justify-items:center;}
+.neo-turn-issue > span {max-height:min(12vh,6em);overflow:auto;white-space:pre-wrap;}
+.neo-turn-issue [role="alert"],.neo-turn-review [role="alert"] {color:var(--ih-danger);}
+.neo-turn-issue button {max-width:100%;white-space:normal;}
+.neo-turn-issue button[aria-disabled="true"] {cursor:progress;}
+.neo-turn-issue svg {flex:none;}
 .neo-diff-stat {white-space:nowrap;font-variant-numeric:tabular-nums;}
+:is(.neo-live-changes,.neo-turn-changes,.neo-turn-review) .neo-diff-stat {
+  min-width:0;
+  max-width:100%;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.neo-change-file .neo-diff-stat {flex:none;max-width:48%;text-align:end;}
 .neo-turn-changes {
   container-type:inline-size;
   overflow:hidden;
@@ -68,17 +91,38 @@
 .neo-turn-changes .neo-change-more {padding:8px 12px;width:100%;border-radius:0;background:var(--change-surface);}
 .neo-change-file > span:first-child {display:flex;min-width:0;white-space:pre;direction:ltr;}
 .neo-change-file bdi {overflow:hidden;text-overflow:ellipsis;}
-.neo-change-file bdi:first-child,.neo-change-file small,.neo-turn-review code,.neo-diff-stat small {color:var(--ih-muted);}
+.neo-change-file bdi:first-child,.neo-change-file small,.neo-turn-review header code,.neo-diff-stat small {color:var(--ih-muted);}
 .neo-change-file bdi:last-child {flex-shrink:0;max-width:100%;}
 .neo-turn-changes .neo-change-file:is(:hover,:focus-visible),
 .neo-turn-review .neo-change-file:is(:hover,:focus-visible),
 .neo-turn-changes :is(header button,.neo-change-more):hover,
 .neo-live-changes:hover {background:var(--ih-hover);color:var(--ih-text);}
 .neo-turn-review .neo-change-file[aria-pressed="true"] {background:var(--ih-selected);}
-.neo-turn-review header > .neo-diff-stat {flex:none;max-width:55%;}
-.neo-turn-review .neo-reviewed-diff .zc-diff {max-height:none;}
-.neo-turn-review code {font-size:11px;}
+.neo-turn-review {overflow:auto;}
+.neo-turn-review > header {flex:none;}
+.neo-turn-review > header:first-child {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) fit-content(48%) auto;
+}
+.neo-turn-review > header:first-child > span {white-space:normal;overflow-wrap:anywhere;}
+.neo-turn-review > header:first-child .neo-icon {grid-column:3;}
+.neo-turn-review > header:has(.neo-turn-path) {flex-wrap:wrap;}
+.neo-turn-review header .neo-turn-path {
+  flex:1 1 9rem;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  overflow:auto;
+  max-height:3lh;
+}
+.neo-turn-review header code {font-size:11px;white-space:nowrap;}
 .neo-turn-review p {overflow-wrap:anywhere;}
+.neo-turn-review > .neo-turn-stat-note {flex:none;margin:0;padding-block:4px;}
+/* Scroll both axes in the focusable region, not horizontally at the end of a long diff. */
+.neo-turn-review .neo-reviewed-diff {min-height:5rem;overscroll-behavior:contain;}
+.neo-turn-review .neo-reviewed-diff .zc-diff {max-height:none;overflow:visible;margin-top:0;}
+.neo-turn-review .diff-pagination {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;}
+:is(.neo-turn-issue,.neo-turn-changes,.neo-turn-review) :focus-visible,
+.neo-live-changes:focus-visible {outline:2px solid var(--ih-accent);outline-offset:-2px;}
 @container (max-width:410px) {
   .neo-turn-file-icon {display:none;}
   .neo-turn-changes header {gap:4px;padding:8px;flex-wrap:wrap;}

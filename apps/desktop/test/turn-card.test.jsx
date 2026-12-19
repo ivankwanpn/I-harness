@@ -233,8 +233,73 @@ it.each([
   await render(finished)
   expect(bridge.request).toHaveBeenCalledTimes(2)
   expect(panel().querySelector('pre')).toBeNull()
+  expect(panel().querySelector('[role="status"]')).toBeNull()
+  expect(panel().querySelector('[role="alert"]').textContent).toBe('請重新整理此回合的檢閱清單。')
   await click(button('重新整理本回合變更'))
   expect(panel().querySelector('pre').textContent).toBe('+ api/index.ts')
+  expect(panel().querySelector('[role="alert"]')).toBeNull()
+})
+
+it('clears the previous preview when refreshing the same file and version, even on a failed read', async () => {
+  tabs.show(turnTab(anchor))
+  await render(finished)
+  await click(button('新增 · ' + chosen, panel()))
+  expect(panel().querySelector('pre').textContent).toBe('+ ' + chosen)
+  const pending = Promise.withResolvers()
+  bridge.request.mockResolvedValueOnce(summary).mockReturnValueOnce(pending.promise)
+  const refresh = button('重新整理本回合變更')
+  refresh.focus()
+  await click(refresh)
+  expect(panel().querySelector('pre')).toBeNull()
+  expect(panel().querySelector('[role="status"]').textContent).toBe('讀取差異中…')
+  await act(async () => pending.reject(Error('REVIEW_CHANGED')))
+  expect(panel().querySelector('[role="alert"]').textContent).toBe('REVIEW_CHANGED')
+  expect(document.activeElement).toBe(refresh)
+  await click(refresh)
+  expect(panel().querySelector('[role="alert"]')).toBeNull()
+  expect(panel().querySelector('pre').textContent).toBe('+ ' + chosen)
+  const diff = panel().querySelector('.neo-reviewed-diff')
+  expect(diff.tabIndex).toBe(0)
+  expect(diff.getAttribute('aria-label')).toContain(chosen)
+})
+
+it('keeps refresh available when all sources are unavailable and flags a partial file list', async () => {
+  tabs.show(turnTab(anchor))
+  bridge.request
+    .mockResolvedValueOnce({ ...summary, unavailableSources: 2, statistics: { files: 0 }, files: [] })
+    .mockResolvedValueOnce({ ...summary, unavailableSources: 1, canRewind: false })
+  await render(finished)
+  expect(panel().querySelector('[role="status"]').textContent).toBe('此回合的變更來源已無法存取。')
+  expect(bridge.request).toHaveBeenCalledTimes(1)
+  await click(button('重新整理本回合變更'))
+  expect(panel().textContent).toContain('部分來源已無法核對，僅顯示可檢閱的變更')
+  expect(panel().querySelector('pre').textContent).toBe('+ api/index.ts')
+})
+
+it('checks the same turn again after reselection before displaying its saved long path and diff', async () => {
+  const path = 'src/' + '深層目錄/'.repeat(30) + 'index.ts'
+  const listing = {
+    ...summary,
+    files: summary.files.map((file) => (file.path === chosen ? { ...file, path } : file)),
+  }
+  const pending = Promise.withResolvers()
+  bridge.request
+    .mockResolvedValueOnce(listing)
+    .mockResolvedValueOnce(detail(path, '+ old selection'))
+    .mockReturnValueOnce(pending.promise)
+  tabs.show(turnTab(anchor))
+  tabs.rememberTurn(turnTab(anchor), path)
+  await render({ ...finished, selectionVersion: 1 })
+  expect(panel().querySelector('pre').textContent).toBe('+ old selection')
+  await render({ ...finished, selectionVersion: 2 })
+  expect(panel().querySelector('pre')).toBeNull()
+  expect(panel().querySelector('[role="status"]').textContent).toBe('載入中…')
+  await act(async () => pending.resolve({ ...listing }))
+  const label = panel().querySelector('.neo-turn-path')
+  expect(label.textContent).toBe(path)
+  expect(label.tabIndex).toBe(0)
+  expect(panel().querySelector('.neo-reviewed-diff').getAttribute('aria-label')).toContain(path)
+  expect(panel().querySelector('pre').textContent).toBe('+ ' + path)
 })
 
 it('scopes persisted tabs by session and refuses a previous birth before requesting any data', async () => {
@@ -307,7 +372,11 @@ it('respects a host refusal and allows retry after a failed summary read', async
     .mockResolvedValueOnce({ ...summary, canRewind: false })
   await render(finished, <TurnChangeCard turn={edits} />)
   expect(card()).toBeNull()
-  await click(button('無法核對回合變更，重試'))
+  const retry = button('無法核對回合變更，重試')
+  const issue = document.querySelector('[role="alert"]')
+  expect(issue.textContent).toBe('無法核對')
+  expect(retry.getAttribute('aria-describedby')).toBe(issue.id)
+  await click(retry)
   expect(bridge.request.mock.calls).toEqual([
     ['turn/changes', query],
     ['turn/changes', query],

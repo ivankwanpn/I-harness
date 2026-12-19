@@ -6,6 +6,7 @@ import { LiveChanges, TurnChangeCard, TurnReviewPanel, TurnReviews } from '../sr
 import { displayRecord } from '../src/records.mjs'
 import { sidebarKey, sidebarTabs } from '../src/sidebar-tabs.mjs'
 import { changeRevision, turnTab } from '../src/turn-locator.mjs'
+import { locale, setLanguage } from '../src/ui-language.mjs'
 import { applyNotice, initialView, timelineRows } from '../src/view.mjs'
 
 vi.mock('../build/retained.mjs', () => ({
@@ -137,6 +138,119 @@ function render(view, content) {
     )
   })
 }
+
+// The live proof can finish on either side of the terminal notice. Workspace
+// summaries deliberately keep the same version when no further edit was made.
+const approvedEdit = [
+  ...start,
+  { ...request, calls: [{ id: 'read', name: 'read_file', argumentsJson: '{"path":"src/a.ts"}' }] },
+  { ...result, callId: 'read', content: '{"path":"src/a.ts","version":"v1"}' },
+  request,
+  { type: 'tool/approval', ...turn, request: 5, callId: 'edit', decision: 'allow' },
+  { ...result, request: 5 },
+]
+const nextQuestion = [
+  ...approvedEdit,
+  end,
+  { type: 'input/admitted', inputId: 'next', text: '下一個問題' },
+  { type: 'turn/start', inputId: 'next' },
+]
+const tab = turnTab({ birth, ...turn })
+
+it.each([
+  'INVALID_TURN_REVIEW_REQUEST · 請重新選取這個回合。',
+  'TURN_CHANGED · 這一輪已結束，請從對話查看變更。',
+])('keeps the finished edit when a live read is refused after the next question: %s', async (reason) => {
+  const delayed = Promise.withResolvers()
+  bridge.request.mockReturnValueOnce(delayed.promise)
+  const live = replay(...approvedEdit)
+  expect(live.live.changeRevision).toBe(7)
+  await render(
+    live,
+    <>
+      <LiveChanges turn={live.live} />
+      <TurnReviewPanel tab={tab} />
+    </>,
+  )
+  expect(bridge.request.mock.calls).toEqual([['turn/changes-live', query]])
+
+  const next = replay(...nextQuestion)
+  expect(next.live.inputId).toBe('next')
+  const changes = timelineRows(next.records).find((row) => row.changes).changes
+  expect(changes).toEqual({ ...turn, changeRevision: 7 })
+  await render(
+    next,
+    <>
+      <TurnChangeCard turn={changes} />
+      <TurnReviewPanel tab={tab} />
+    </>,
+  )
+  await act(async () => delayed.reject(Error(reason)))
+  expect(bridge.request).toHaveBeenLastCalledWith('turn/changes', {
+    ...query,
+    version: summary.version,
+    path: 'src/a.ts',
+  })
+  expect(document.querySelector('.neo-live-changes, [role="alert"]')).toBeNull()
+  expect(document.body.textContent).not.toContain(reason)
+  expect(document.querySelector('.neo-turn-changes').textContent).toContain('src/a.ts')
+  expect(document.querySelector('.neo-reviewed-diff pre').textContent).toBe('- a\n+ x')
+})
+
+it('does not carry a live detail refusal into the finished review of the same version and path', async () => {
+  const reason = 'TURN_CHANGED · 這一輪已結束，請從對話查看變更。'
+  const pending = Promise.withResolvers()
+  bridge.request
+    .mockResolvedValueOnce(summary)
+    .mockRejectedValueOnce(Error(reason))
+    .mockResolvedValueOnce({ ...summary })
+    .mockReturnValueOnce(pending.promise)
+  await render(replay(...approvedEdit), <TurnReviewPanel tab={tab} />)
+  expect(document.querySelector('[role="alert"]').textContent).toBe(reason)
+  await render(replay(...nextQuestion), <TurnReviewPanel tab={tab} />)
+  const file = { version: summary.version, path: 'src/a.ts' }
+  expect(bridge.request).toHaveBeenLastCalledWith('turn/changes', { ...query, ...file })
+  expect(document.querySelector('[role="alert"]')).toBeNull()
+  expect(document.querySelector('[role="status"]').textContent).toBe('讀取差異中…')
+  await act(async () => pending.resolve({ ...file, diff: '+ x' }))
+  expect(document.querySelector('.neo-reviewed-diff pre').textContent).toBe('+ x')
+})
+
+it('keeps a current live failure visible and the focused retry usable after a second failure', async () => {
+  const previous = locale()
+  vi.stubGlobal('localStorage', window.localStorage)
+  setLanguage('en')
+  try {
+    const pending = Promise.withResolvers()
+    const reason = 'INVALID_TURN_REVIEW_REQUEST · Select this turn again.'
+    bridge.request.mockRejectedValueOnce(Error(reason)).mockReturnValueOnce(pending.promise)
+    const live = replay(...approvedEdit)
+    await render(live, <LiveChanges turn={live.live} />)
+    const retry = document.querySelector('button')
+    const alert = document.querySelector('[role="alert"]')
+    expect(alert.textContent).toBe(reason)
+    expect(retry.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(retry.textContent).toBe('Recheck changes for this turn')
+    retry.focus()
+    await act(async () => retry.click())
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(document.querySelector('[role="status"]').textContent).toBe('Loading…')
+    expect(document.activeElement).toBe(retry)
+    await act(async () => retry.click())
+    expect(bridge.request).toHaveBeenCalledTimes(2)
+    await act(async () => pending.reject(Error('Unavailable')))
+    expect(document.querySelector('[role="alert"]').textContent).toBe('Unavailable')
+    expect(document.activeElement).toBe(retry)
+    await act(async () => retry.click())
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    expect(document.querySelector('.neo-live-changes').textContent).toContain(
+      'This turn recorded edit operations on 1 file',
+    )
+    expect(bridge.request.mock.calls).toEqual(Array(3).fill(['turn/changes-live', query]))
+  } finally {
+    setLanguage(previous)
+  }
+})
 
 it('shows the live chip for an active workspace turn and the card after it ends', async () => {
   const cumulative = '依每次已記錄的編輯加總，非檔案最終淨變更'

@@ -1,5 +1,5 @@
 import { uiText } from './ui-language.mjs'
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import React, { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, FileDiff, Undo2, RefreshCw } from 'lucide-react'
 import { LightweightDiffPreview } from '../build/retained.mjs'
 import { ProposalDecision } from './ProposalDecision.jsx'
@@ -15,6 +15,7 @@ const format = (n) => n.toLocaleString()
 // the first parent against the last revision. Label the two truthfully.
 const isRecordedEdits = (data) => data?.source === 'workspace'
 const recordedEditsHint = () => uiText('依每次已記錄的編輯加總，非檔案最終淨變更')
+const readError = (error) => error?.message || error?.code || uiText('無法讀取')
 
 // The chip, a mounted historical row and its open sidebar share one in-flight proof.
 // Drop obsolete work when a long virtual list is scrolled or a new write arrives.
@@ -38,7 +39,7 @@ function reviewReads(bridge, sessionId) {
             for (const notify of item.listeners) notify({ data, key })
           },
           (error) => {
-            for (const notify of item.listeners) notify({ error: error.message, key })
+            for (const notify of item.listeners) notify({ error: readError(error), key })
           },
         )
         .finally(() => {
@@ -171,11 +172,49 @@ function useSummary(turn) {
   const key = JSON.stringify([anchor, method, write, proposalVersion, revision])
   const checkUndo =
     !live && turn.changeRevision != null && ctx.writable && (!lastChange || lastChange === write)
-  useEffect(() => reads(key, method, anchor, set), [reads, key, method, anchor, checkUndo])
-  const current = result?.key === key ? result : undefined
+  useEffect(
+    () => reads(key, method, anchor, (value) => set({ ...value, reads })),
+    [reads, key, method, anchor, checkUndo],
+  )
+  const current = result?.key === key && result.reads === reads ? result : undefined
   const data = current?.data
+  const retrying = !current && revision > 0 && result?.reads === reads && Boolean(result.error)
   const canRewind = Boolean(data?.canRewind && !data.partial && checkUndo)
-  return { ctx, anchor, live, method, data, error: current?.error, retry, canRewind }
+  return { ctx, anchor, live, method, data, error: current?.error, retry, retrying, canRewind }
+}
+
+function ReviewRetry({ live, error, retry }) {
+  const description = useId()
+  return (
+    <div className="neo-turn-issue">
+      <span id={description} role={error ? 'alert' : 'status'}>
+        {error ?? uiText('載入中…')}
+      </span>
+      <button
+        type="button"
+        className={live ? 'neo-live-changes' : 'neo-timeline-source'}
+        title={error}
+        aria-describedby={description}
+        aria-disabled={!error}
+        onClick={error ? retry : undefined}
+      >
+        <RefreshCw size={live ? 13 : 14} />
+        {live ? uiText('重新核對本回合變更') : uiText('無法核對回合變更，重試')}
+      </button>
+    </div>
+  )
+}
+
+function reviewNotice(data) {
+  if (data.unavailableSources) return '部分來源已無法核對，僅顯示可檢閱的變更'
+  if (data.partial) return '舊改名紀錄無法確認所屬回合，檢閱完整提案'
+}
+
+function reviewStatus(data) {
+  if (data === undefined) return uiText('載入中…')
+  if (data?.unavailableSources) return '此回合的變更來源已無法存取。'
+  if (data?.partial) return '舊改名紀錄無法確認所屬回合，請從「檢閱」查看完整提案。'
+  return '這個回合沒有檔案差異。'
 }
 
 function Counts({ value, hint }) {
@@ -216,14 +255,8 @@ function ChangeFile({ file, choose, selected, hint }) {
 }
 
 export function LiveChanges({ turn }) {
-  const { ctx, live, data, anchor, error, retry } = useSummary(turn)
-  if (error)
-    return (
-      <button type="button" className="neo-live-changes" title={error} onClick={retry}>
-        <RefreshCw size={13} />
-        重新核對本回合變更
-      </button>
-    )
+  const { ctx, live, data, anchor, error, retry, retrying } = useSummary(turn)
+  if (error || retrying) return <ReviewRetry live error={error} retry={retry} />
   if (!live || !data?.statistics?.files) return null
   const recorded = isRecordedEdits(data)
   const hint = recorded ? recordedEditsHint() : undefined
@@ -242,31 +275,20 @@ export function LiveChanges({ turn }) {
 }
 
 export function TurnChangeCard({ turn }) {
-  const { ctx, anchor, data, canRewind, error, retry } = useSummary(turn)
+  const { ctx, anchor, data, canRewind, error, retry, retrying } = useSummary(turn)
   const [expanded, expand] = useState(() => ctx.expanded.has(turn.start))
   const toggle = () => {
     if (expanded) ctx.expanded.delete(turn.start)
     else ctx.expanded.add(turn.start)
     expand(!expanded)
   }
-  if (error)
-    return (
-      <button type="button" className="neo-timeline-source" onClick={retry} title={error}>
-        <RefreshCw size={14} />
-        無法核對回合變更，重試
-      </button>
-    )
+  if (error || retrying) return <ReviewRetry error={error} retry={retry} />
   if (!data) return null
-  const note = data.unavailableSources ? (
+  const notice = reviewNotice(data)
+  const note = notice && (
     <button type="button" className="neo-timeline-source" onClick={ctx.allChanges}>
-      部分來源已無法核對，僅顯示可檢閱的變更
+      {notice}
     </button>
-  ) : (
-    data.partial && (
-      <button type="button" className="neo-timeline-source" onClick={ctx.allChanges}>
-        舊改名紀錄無法確認所屬回合，檢閱完整提案
-      </button>
-    )
   )
   if (!data.statistics?.files) return note
   const files = data.files
@@ -340,34 +362,43 @@ function TurnReview({ turn, focus }) {
   const entry = data?.files?.find((file) => file.path === path)
   const parent = entry?.parent ?? data?.parent
   const revision = entry?.revision ?? data?.revision
-  const version = data?.version
+  // Live and completed workspace reads can have identical versions. A detail
+  // (including a refusal) belongs only to this read of this summary and path.
+  const request = useMemo(
+    () => (path && data?.version ? { sessionId, ...anchor, version: data.version, path } : null),
+    [sessionId, anchor, data, path],
+  )
   useEffect(() => {
     if (focus?.path && previousFocus.current !== focus) choose(focus.path)
     previousFocus.current = focus
   }, [focus])
   useEffect(() => {
-    if (!path || !version) return
+    if (!request) return
     let current = true
     tree.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
-    void bridge.request(method, { sessionId, ...anchor, version, path }).then(
+    void bridge.request(method, request).then(
       (r) => {
-        if (current && r.version === version && r.path === path) read(r)
+        if (!current) return
+        if (r?.version !== request.version || r.path !== request.path || typeof r.diff !== 'string') {
+          read({ request, error: uiText('請重新整理此回合的檢閱清單。') })
+          return
+        }
+        read({ request, diff: r.diff })
       },
       (e) => {
-        if (current) read({ version, path, error: e.message })
+        if (current) read({ request, error: readError(e) })
       },
     )
     return () => {
       current = false
     }
-  }, [bridge, method, sessionId, anchor, path, version, data])
-  const file = detail && detail.version === version && detail.path === path ? detail : null
-  if (data?.unavailableSources && !data.statistics?.files)
-    return <p role="status">此回合的變更來源已無法存取。</p>
-  if (data?.partial && !data.statistics)
-    return <p role="status">舊改名紀錄無法確認所屬回合，請從「檢閱」查看完整提案。</p>
+  }, [bridge, method, request])
+  const file = detail?.request === request ? detail : null
   const recorded = isRecordedEdits(data)
   const hint = recorded ? recordedEditsHint() : undefined
+  const hasFiles = data?.statistics?.files > 0
+  const notice = hasFiles && reviewNotice(data)
+  const refresh = recorded ? uiText('重新整理本回合記錄的編輯') : uiText('重新整理本回合變更')
   return (
     <section
       className="neo-reviewed-file neo-turn-review"
@@ -376,27 +407,22 @@ function TurnReview({ turn, focus }) {
       <header>
         <span>
           {live ? '進行中' : recorded ? uiText('本回合記錄的編輯') : '本回合'}
-          {data && ' · ' + uiText('{count} 個檔案', { count: format(data.statistics.files) })}
+          {hasFiles && ' · ' + uiText('{count} 個檔案', { count: format(data.statistics.files) })}
         </span>
-        {data && <Counts value={data.statistics} hint={hint} />}
-        <button
-          type="button"
-          className="neo-icon"
-          aria-label={recorded ? uiText('重新整理本回合記錄的編輯') : '重新整理本回合變更'}
-          onClick={retry}
-        >
+        {hasFiles && <Counts value={data.statistics} hint={hint} />}
+        <button type="button" className="neo-icon" aria-label={refresh} title={refresh} onClick={retry}>
           <RefreshCw size={14} />
         </button>
       </header>
-      {recorded && (
+      {(hint || notice) && (
         <p className="neo-turn-stat-note" role="note">
-          <small>{hint}</small>
+          <small>{hint || notice}</small>
         </p>
       )}
       {error ? (
         <p role="alert">{error}</p>
-      ) : !data ? (
-        <p role="status">{data === null ? '這個回合沒有檔案差異。' : '正在核對提案…'}</p>
+      ) : !hasFiles ? (
+        <p role="status">{reviewStatus(data)}</p>
       ) : (
         <>
           <div ref={tree} className="neo-turn-files">
@@ -414,14 +440,22 @@ function TurnReview({ turn, focus }) {
             ))}
           </div>
           <header>
-            <span title={path}>{path}</span>
+            <span className="neo-turn-path" dir="ltr" title={path} tabIndex={0} key={path}>
+              {path}
+            </span>
             {parent && revision && (
               <code title={parent + ' → ' + revision}>
                 {parent.slice(0, 7)} → {revision.slice(0, 7)}
               </code>
             )}
           </header>
-          <div className="neo-reviewed-diff" key={version + path}>
+          <div
+            className="neo-reviewed-diff"
+            key={data.version + path}
+            role="region"
+            aria-label={uiText('檔案差異') + ' · ' + path}
+            tabIndex={0}
+          >
             {file?.error ? (
               <p role="alert">{file.error}</p>
             ) : file ? (
