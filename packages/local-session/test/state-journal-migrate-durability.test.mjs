@@ -8,6 +8,7 @@ import {
   ensureStateRoot,
   localWorkspace,
   migrateBoundStateJournals,
+  planStateJournalRetention,
   readStateRoot,
   stateRootManifestPath,
 } from '@ih-neo/local-session'
@@ -15,6 +16,7 @@ import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commi
 
 const control = vi.hoisted(() => ({
   calls: [],
+  renames: [],
   publishHook: null,
   failSync: null,
 }))
@@ -41,6 +43,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal()
   return {
     ...actual,
+    rename: async (existing, next) => {
+      await actual.rename(existing, next)
+      control.renames.push({ existing, next })
+    },
     open: async (file, flags, mode) => {
       const handle = await actual.open(file, flags, mode)
       if (!control.failSync || typeof file !== 'string' || !control.failSync(file, flags)) return handle
@@ -59,6 +65,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 afterEach(() => {
   control.calls.length = 0
+  control.renames.length = 0
   control.publishHook = null
   control.failSync = null
 })
@@ -162,7 +169,7 @@ describe('state-root and migration durable publication coupling', () => {
     await expect(ensureStateRoot(syncRoot)).resolves.toMatchObject({ kind: 'ih-neo/state-root' })
   })
 
-  it('migration publishes intent, revocation marker and target through fs-lock durablePublish no-replace', async () => {
+  it('migration publishes intent and revocation marker without replacement and uses the platform directory publication primitive', async () => {
     const f = await setupMigration()
     const seen = []
     control.publishHook = ({ existing, next, options }) => {
@@ -184,8 +191,10 @@ describe('state-root and migration durable publication coupling', () => {
     expect(path.dirname(revoke.next)).toBe(f.sourceRoot)
     expect(revoke.next).toMatch(/\.ih-neo-state\.revoked-[0-9a-f]{16}\.json$/)
 
-    const publish = seen.find((call) => call.next === f.targetRoot)
-    expect(publish).toMatchObject({ options: { replace: false } })
+    const publish = (process.platform === 'win32' ? seen : control.renames).find((call) => call.next === f.targetRoot)
+    expect(publish).toBeDefined()
+    if (process.platform === 'win32') expect(publish).toMatchObject({ options: { replace: false } })
+    expect(path.dirname(publish.existing)).toBe(f.root)
     expect(path.basename(publish.existing)).toMatch(/^\.target-home\.staging-[0-9a-f]{16}$/)
     expect(publish.existing).not.toBe(f.targetRoot)
 
@@ -280,9 +289,16 @@ describe('state-root and migration durable publication coupling', () => {
 
   it('target publication reported as failed after taking effect is not rolled back or claimed as published, and recovery converges', async () => {
     const f = await setupMigration()
-    control.publishHook = ({ existing, next }) => next === f.targetRoot && existing !== f.sourceManifest ? 'fail-after' : null
-    const failure = await migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: f.journals }).catch((error) => error)
+    const input = { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: f.journals }
+    if (process.platform === 'win32') {
+      control.publishHook = ({ next }) => next === f.targetRoot ? 'fail-after' : null
+    } else {
+      // POSIX publishes directories by rename followed by a strict parent fsync.
+      control.failSync = (file, flags) => file === f.root && flags === 'r' && control.renames.some(({ next }) => next === f.targetRoot)
+    }
+    const failure = await migrateBoundStateJournals(input).catch((error) => error)
     control.publishHook = null
+    control.failSync = null
     expect(failure).toMatchObject({ code: 'STATE_MIGRATION_RECOVERY_CONFLICT', published: false })
     expect(failure.rolledBack).toBeUndefined()
     // The target name became visible despite the reported failure: recovery
@@ -294,7 +310,8 @@ describe('state-root and migration durable publication coupling', () => {
     expect(await exists(intent.revokedMarker)).toBe(true)
     expect(await readFile(f.targetFile)).toEqual(f.bytes)
 
-    const recovered = await migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: f.journals })
+    await expect(planStateJournalRetention(input)).resolves.toMatchObject({ eligible: false, alreadyRetained: false, reason: 'pending-intent' })
+    const recovered = await migrateBoundStateJournals(input)
     expect(recovered).toMatchObject({ stateId: f.stateId, recovered: true, recovery: 'alreadyPublished' })
     expect(await activeRoots(f)).toEqual(['target'])
     expect(await exists(f.intentFile)).toBe(false)

@@ -10,6 +10,7 @@ import {
   ensureStateRoot,
   localWorkspace,
   migrateBoundStateJournals,
+  planStateJournalRetention,
   readStateRoot,
   recoverStateJournalMigration,
   stateRootManifestPath,
@@ -135,6 +136,33 @@ describe('crash-recoverable bound journal migration', () => {
   }
 
   function targetRootFor(f) { return f.targetRoot }
+
+  it('refuses subset retention after publish until recovery has verified and cleared the original intent', async () => {
+    const f = await setup()
+    const input = { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: f.journals }
+    const ptcOnly = { ...input, journals: [f.journals[0]] }
+    await expect(migrateBoundStateJournals(input, { testCrashAt: 'afterPublish' }))
+      .rejects.toMatchObject({ code: 'STATE_MIGRATION_TEST_CRASH' })
+    const intent = await readFile(f.intentFile)
+    const plan = await planStateJournalRetention(ptcOnly)
+    expect(plan).toMatchObject({
+      eligible: false, alreadyRetained: false, reason: 'pending-intent', publicMessage: expect.stringContaining('recoverStateJournalMigration'),
+      journals: [{ ...f.journals[0], status: 'ineligible', reason: 'pending-intent' }],
+    })
+    await expect(applyStateJournalRetention(ptcOnly, { confirm: STATE_RETENTION_CONFIRM_TOKEN })).rejects.toMatchObject({
+      code: 'STATE_RETENTION_PLAN_INELIGIBLE', publicMessage: plan.publicMessage, plan: { reason: 'pending-intent' },
+    })
+    expect(await readFile(f.intentFile)).toEqual(intent)
+    expect(await readFile(f.ptcFile)).toEqual(f.ptcBytes)
+    expect(await readFile(f.goalFile)).toEqual(f.goalBytes)
+    expect(await readFile(f.targetPtcFile)).toEqual(f.ptcBytes)
+    expect(await readFile(f.targetGoalFile)).toEqual(f.goalBytes)
+    await expect(recoverStateJournalMigration(input)).resolves.toMatchObject({ recovered: true, recovery: 'alreadyPublished' })
+    expect(await exists(f.intentFile)).toBe(false)
+    await expect(applyStateJournalRetention(ptcOnly, { confirm: true })).resolves.toMatchObject({ ok: true, applied: true })
+    expect(await exists(f.ptcFile)).toBe(false)
+    expect(await readFile(f.goalFile)).toEqual(f.goalBytes)
+  }, 30000)
 
   it('staging missing/corrupt after revoke with target absent rolls back source manifest, cleans staging+intent and reports recoverable diagnostic', async () => {
     for (const damage of ['missing', 'corrupt']) {

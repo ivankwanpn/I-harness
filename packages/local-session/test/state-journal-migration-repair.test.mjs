@@ -518,6 +518,68 @@ describe('explicit repair-forward of already-partial completed migrations', () =
     expect(await readFile(f.targetGoalFile)).toEqual(f.goalBytes)
   })
 
+  it('rejects a digest-valid but unreplayable Goal event after retention, including when cleaning only another journal', async () => {
+    const f = await workspaceFixture()
+    const seeded = await seedRunPair(f, { includeGoals: true })
+    const roots = { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot }
+    const goal = seeded.journals[2]
+    const ptc = seeded.journals[0]
+    const ptcBytes = await readFile(seeded.ptcFile)
+    await migrateBoundStateJournals({ ...roots, journals: seeded.journals })
+    await applyStateJournalRetention({ ...roots, journals: [goal] }, { confirm: true })
+    const targetRoot = path.join(f.targetRoot, 'goals-v3', w, d)
+    const journal = boundFeatureJournal(f.ws.storage, targetRoot, birthGoals, seeded.goalsHeader, { stateRoot: f.targetRoot })
+    await journal.append(1, { version: 3, seq: 2, command: {} })
+    const store = sessionGoalV3(f.ws.storage, targetRoot, seeded.goalsHeader.sessionId, birthGoals, async () => {}, { stateRoot: f.targetRoot })
+    await expect(store.state()).rejects.toMatchObject({ code: 'GOAL_V3_JOURNAL_INVALID' })
+    const repair = await planStateJournalRepair({ ...roots, journals: [goal] })
+    expect(repair).toMatchObject({ alreadyComplete: false, journals: [{ status: 'conflict', reason: 'target-invalid', errorCode: 'GOAL_V3_JOURNAL_INVALID' }] })
+    for (const locator of [goal, ptc]) {
+      const selection = { ...roots, journals: [locator] }
+      expect(await planStateJournalRetention(selection)).toMatchObject({
+        eligible: false, alreadyRetained: false, reason: 'pending-repair', pendingRepair: [goal],
+        journals: [{ ...locator, status: 'ineligible', reason: 'pending-repair', errorCode: 'STATE_RETENTION_PENDING_REPAIR' }],
+      })
+      await expect(applyStateJournalRetention(selection, { confirm: true })).rejects.toMatchObject({ code: 'STATE_RETENTION_PLAN_INELIGIBLE' })
+    }
+    expect(await readFile(seeded.ptcFile)).toEqual(ptcBytes)
+    expect(await exists(seeded.goalsFile)).toBe(false)
+  }, 30000)
+
+  it('uses ptcMode.read for unsupported v2 rows even when the source is retained or byte-identical', async () => {
+    const { sourceRoot, targetRoot, ws } = await workspaceFixture()
+    const sessionId = 'repair-ptc-mode'
+    const locator = { area: 'ptc-mode', relativePath: `sessions/${w}/.ptc-mode/${birthPtc}` }
+    const input = { sourceRoot, targetRoot, journals: [locator] }
+    const modeRoot = (root) => path.join(root, 'sessions', w, '.ptc-mode')
+    const mode = (root) => ptcMode(ws.storage, modeRoot(root), sessionId, birthPtc, undefined, { stateRoot: root })
+    await mode(sourceRoot).set(true)
+    await migrateBoundStateJournals(input)
+    await applyStateJournalRetention(input, { confirm: true })
+    expect(await planStateJournalRepair(input)).toMatchObject({ alreadyComplete: true })
+    const header = { kind: 'ih-neo/ptc-mode', schema: 1, sessionId, birth: birthPtc }
+    const journal = boundFeatureJournal(ws.storage, modeRoot(targetRoot), birthPtc, header, { stateRoot: targetRoot })
+    await journal.append(1, { version: 2, sessionId, birth: birthPtc, enabled: false })
+    await expect(mode(targetRoot).read()).rejects.toMatchObject({ code: 'PTC_MODE_INVALID' })
+    const sourceFile = path.join(sourceRoot, locator.relativePath, FILE)
+    const targetFile = path.join(targetRoot, locator.relativePath, FILE)
+    const bytes = await readFile(targetFile)
+    for (const retained of [true, false]) {
+      if (!retained) await writeFile(sourceFile, bytes)
+      for (const request of [input, { sourceRoot, targetRoot }]) {
+        expect(await planStateJournalRepair(request)).toMatchObject({
+          eligible: false, alreadyComplete: false, reason: 'target-conflict',
+          journals: [{ ...locator, status: 'conflict', reason: 'target-invalid', errorCode: 'PTC_MODE_INVALID' }],
+        })
+      }
+      await expect(applyStateJournalRepair(input, { confirm: true })).rejects.toMatchObject({ code: 'STATE_REPAIR_CONFLICT' })
+      expect(await planStateJournalRetention(input)).toMatchObject({ eligible: false, alreadyRetained: false, pendingRepair: [locator] })
+      await expect(applyStateJournalRetention(input, { confirm: true })).rejects.toMatchObject({ code: 'STATE_RETENTION_PLAN_INELIGIBLE' })
+      expect(await exists(sourceFile)).toBe(!retained)
+      expect(await readFile(targetFile)).toEqual(bytes)
+    }
+  }, 30000)
+
   it('retained branch validates full target journal with production readers: corrupt target PTC body with source PTC already removed is target-invalid conflict, never already-present/ok, and apply has no success', async () => {
     const f = await partialFixture()
     const corruptedPtc = Buffer.concat([f.ptcBytes, Buffer.from('corrupt-target-ptc-body-row\n')])

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import {
+  STATE_MIGRATION_INTENT_FILE,
   STATE_RETENTION_CONFIRM_TOKEN,
   applyStateJournalRetention,
   boundFeatureJournal,
@@ -106,6 +107,85 @@ describe('offline state journal retention', () => {
     expect(repeatedApply.results.map((item) => item.status)).toEqual(['already-retained', 'already-retained'])
     expect(await readFile(f.targetPtcFile)).toEqual(f.ptcBytes)
   })
+
+  it('rechecks for an intent appearing during the leased target read before unlinking', async () => {
+    const f = await setup()
+    const input = { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [f.journals[0]] }
+    const intent = path.join(f.sourceRoot, STATE_MIGRATION_INTENT_FILE)
+    let reads = 0
+    const storage = {
+      ...f.ws.storage,
+      async openCommitLog(options, mode, ...rest) {
+        if (options.sessionId === birth && ++reads === 2) await writeFile(intent, 'incomplete-intent')
+        return f.ws.storage.openCommitLog(options, mode, ...rest)
+      },
+    }
+    const result = await applyStateJournalRetention(input, { confirm: true, storage })
+    expect(result).toMatchObject({
+      ok: false, applied: false,
+      results: [{ status: 'failed', reason: 'STATE_RETENTION_PENDING_INTENT', publicMessage: expect.stringContaining('recoverStateJournalMigration') }],
+    })
+    expect(await readFile(intent, 'utf8')).toBe('incomplete-intent')
+    expect(await readFile(f.ptcFile)).toEqual(f.ptcBytes)
+    expect(await readFile(f.targetPtcFile)).toEqual(f.ptcBytes)
+    await rm(intent)
+    await expect(applyStateJournalRetention(input, { confirm: true })).resolves.toMatchObject({ ok: true, applied: true })
+  }, 30000)
+
+  it('invalidates the leased replay when a just-retained target changes between unlinks', async () => {
+    const f = await setup()
+    const [ptc, goal] = f.journals
+    const input = { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [goal, ptc] }
+    const damaged = Buffer.from(f.goalBytes)
+    damaged[damaged.length - 1] = 0x20 // Same size, missing newline.
+    const storage = {
+      ...f.ws.storage,
+      async openCommitLog(options, mode, ...rest) {
+        if (options.sessionId === birth && !(await readdir(path.dirname(f.goalFile))).includes(FILE))
+          await writeFile(f.targetGoalFile, damaged)
+        return f.ws.storage.openCommitLog(options, mode, ...rest)
+      },
+    }
+    const result = await applyStateJournalRetention(input, { confirm: true, storage })
+    expect(result).toMatchObject({
+      ok: false, applied: true,
+      results: [{ ...goal, status: 'removed' }, { ...ptc, status: 'failed', reason: 'STATE_RETENTION_CHANGED' }],
+    })
+    expect(await readFile(f.targetGoalFile)).toEqual(damaged)
+    expect(await readFile(f.ptcFile)).toEqual(f.ptcBytes)
+    await writeFile(f.targetGoalFile, f.goalBytes)
+    await expect(applyStateJournalRetention(input, { confirm: true })).resolves.toMatchObject({
+      ok: true, results: [{ status: 'already-retained' }, { status: 'removed' }],
+    })
+  }, 30000)
+
+  it('blocks repeat and unrelated cleanup for a torn retained Goal, then permits both after restore', async () => {
+    const f = await setup()
+    const roots = { sourceRoot: f.sourceRoot, targetRoot: f.targetRoot }
+    const [ptc, goal] = f.journals
+    const goalOnly = { ...roots, journals: [goal] }
+    await applyStateJournalRetention(goalOnly, { confirm: true })
+    await expect(stat(f.goalFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    const torn = f.goalBytes.subarray(0, -1)
+    await writeFile(f.targetGoalFile, torn)
+    const reader = boundFeatureJournal(f.ws.storage, path.join(f.targetRoot, 'goal-v3-runs', w, d), birth2, f.goalHeader, { stateRoot: f.targetRoot })
+    await expect(reader.read((rows, value) => rows.map(value))).rejects.toMatchObject({ code: 'FEATURE_JOURNAL_INVALID' })
+    for (const locator of [goal, ptc]) {
+      const input = { ...roots, journals: [locator] }
+      expect(await planStateJournalRetention(input)).toMatchObject({
+        eligible: false, alreadyRetained: false, reason: 'pending-repair', pendingRepair: [goal],
+        journals: [{ ...locator, status: 'ineligible', reason: 'pending-repair', errorCode: 'STATE_RETENTION_PENDING_REPAIR' }],
+      })
+      await expect(applyStateJournalRetention(input, { confirm: true })).rejects.toMatchObject({ code: 'STATE_RETENTION_PLAN_INELIGIBLE' })
+    }
+    expect(await readFile(f.ptcFile)).toEqual(f.ptcBytes)
+    expect(await readFile(f.targetGoalFile)).toEqual(torn)
+    await writeFile(f.targetGoalFile, f.goalBytes)
+    expect(await planStateJournalRetention(goalOnly)).toMatchObject({ alreadyRetained: true })
+    await expect(applyStateJournalRetention({ ...roots, journals: f.journals }, { confirm: true })).resolves.toMatchObject({
+      ok: true, applied: true, results: [{ status: 'removed' }, { status: 'already-retained' }],
+    })
+  }, 30000)
 
   it('refuses still-active source, missing/foreign target, tampered target, unknown source file and symlink with no deletion', async () => {
     // Active source (not migrated) refused.
