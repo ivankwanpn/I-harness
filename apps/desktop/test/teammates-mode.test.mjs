@@ -382,8 +382,8 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
   expect(reviewerPackets.every((p) => p.model === 'review' && p.effort === 'low')).toBe(true)
   expect(f.packets.filter((p) => p.offered.includes('subagent')).every((p) => p.model === 'fixture')).toBe(true)
   const activity = await rpc('teammates/quarantine/read')
-  expect(activity.agents.find((a) => a.role === 'reviewer').selection).toEqual({ model: 'review', reasoningEffort: 'low' })
-  expect(activity.agents.find((a) => a.role === 'implementer').selection).toEqual({ model: 'shared', reasoningEffort: 'high' })
+  expect(activity.agents.find((a) => a.role === 'reviewer').selection).toEqual(select('review', 'low'))
+  expect(activity.agents.find((a) => a.role === 'implementer').selection).toEqual(select('shared', 'high'))
 
   const snapshot = await rootSession(f, sessionId)
   const teammateInputs = snapshot.inputs.filter((input) => input.origin?.kind === 'host' && input.origin.purpose === 'teammate')

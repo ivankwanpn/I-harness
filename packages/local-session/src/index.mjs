@@ -2873,6 +2873,7 @@ export async function localWorkspace(directory, options = {}) {
       if (!binding?.model) return undefined
       return {
         model: binding.model,
+        ...(binding.profile && { profile: binding.profile }),
         ...(binding.reasoningEffort && { reasoningEffort: binding.reasoningEffort }),
       }
     },
