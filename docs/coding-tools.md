@@ -38,6 +38,14 @@ pnpm neo acknowledge --workspace . --session review --input-id INPUT_ID --start 
 
 若回覆遺失，可用原本的 `--input-id` 與完整原文再次執行 `ask`。對已結算的輸入，CLI 從已驗證的 JSONL 前綴取回原結果與退出碼，可以在模型離線、另一程序持有 writer 時執行。即使尾端有半行尚未提交，查收據也會保留該半行及其他排隊訊息。同一 ID 換了原文會收到 `INPUT_ID_CONFLICT`。尚未確認的已開始回合沿用原處理方式。
 
+## 受管理的本機指令（`@ih-neo/managed-command`）
+
+本機指令是與工作區檔案修改分開的授權。`localWorkspace(directory, { managedCommands: true })` 是唯一開關，預設 `false`，非布林值會以 `INVALID_MANAGED_COMMANDS` 拒絕；未開啟時不載入指令套件、不建立工具，`workspaceCommandTools()` 固定回傳空的凍結快照。開啟時只建立一個 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出目錄固定在工作區狀態根目錄下的 `managed-command-output`。每次呼叫 `workspaceCommandTools()` 都回傳新的凍結陣列，內含同一個工具實例；它不會出現在 `workspaceChatTools()`，所以既有 `workspaceEdits` 寫入授權和 PTC 的建立／編輯內建工具都不會順便取得執行能力。
+
+桌面主機在建立工作區時明確傳入 `managedCommands: true`，且只對普通工作區會話（標頭 `workspaceEdits === true`、沒有提案或預設角色）準備指令工具；實際授予仍以每次人類輸入的 `workspaceEdits` 為準，無輸入的隊友回退路徑、唯讀輸入、隊友角色代理、提案與預設角色都不包含。工具請求的 journal 仍以 `effect: 'execute'` 記錄，只有 `write` 的工作區工具和來源會被標成 `workspaceEdits`。完整存取權的自動核准分支明確排除 `run_command`，因此每次呼叫（包含同一回合的重試）都要新的真人核準；拒絕不會啟動程序。
+
+[`managed-command-host.test.mjs`](../apps/desktop/test/managed-command-host.test.mjs) 覆蓋完整存取權下的拒絕不啟動、允許只啟動一次及第二次呼叫重新詢問；[`managed-command-approval.test.jsx`](../apps/desktop/test/managed-command-approval.test.jsx) 覆蓋卡片原文、目錄、逾時、警告、React 轉義與只限本次的按鈕；[`managed-commands.test.mjs`](../packages/local-session/test/managed-commands.test.mjs) 覆蓋 facade 預設關閉、選項驗證、工具形狀與凍結快照。套件本身的低階執行、逾時與程序樹清理由 `@ih-neo/managed-command` 自己的測試負責。[桌面說明](desktop.md#受管理的本機指令run_command) · [核準及沙箱次序](projects-and-approvals.md#沙箱與核準的執行次序)
+
 ## 依檔名探索工作區
 
 `find_files` 和桌面的 `@` 選單使用同一個檔名索引。空查詢或結尾的 `/` 會列出直接子項，其餘查詢依相對路徑和檔名比對。每頁預設傳回 30 項，`nextCursor` 可配合同一查詢讀取後續頁面。游標包含來源和名稱清單的指紋。清單或查詢已改時，重新從第一頁開始。

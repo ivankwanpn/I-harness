@@ -1,0 +1,29 @@
+{
+  "name": "@ih-neo/managed-command",
+  "version": "0.1.0-dev.0",
+  "private": true,
+  "description": "Foreground managed command lifecycle: strict request validation, scrubbed environment, bounded output, timeout and process-tree cancellation. Not an OS sandbox.",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "types": "./src/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "default": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "vitest run test"
+  },
+  "dependencies": {
+    "@ih-neo/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "3.2.7"
+  }
+}

@@ -59,6 +59,7 @@
     "@ih-neo/ih-text-model": "workspace:*",
     "@ih-neo/image-validation": "workspace:*",
     "@ih-neo/language-service": "workspace:*",
+    "@ih-neo/managed-command": "workspace:*",
     "@ih-neo/mcp-client": "workspace:*",
     "@ih-neo/model-usage": "workspace:*",
     "@ih-neo/output-retention": "workspace:*",

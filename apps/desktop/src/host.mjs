@@ -279,6 +279,9 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
   try {
     ws = await localWorkspace(config.workspace, {
       ...config,
+      // Product policy: command execution is explicitly enabled for desktop
+      // workspaces and cannot be silently disabled by a spread of config.
+      managedCommands: true,
       launchChoice,
       lookupProject: config.desktopHome ? lookupProject : undefined,
       toolPackages: [
@@ -2090,6 +2093,9 @@ async function hostForWorkspace(
         log.header().workspaceEdits === true && !log.header().proposal && !log.header().preset
           ? ws.workspaceChatTools()
           : []
+      // Commands are a separate authority from workspace edits. They exist only
+      // for the same ordinary workspace gate and are granted per input below.
+      const workspaceCommands = workspaceTools.length ? ws.workspaceCommandTools() : []
       const goalV3Coordinator = await goalV3CoordinatorFor(id, log.header(), actorBirth)
       execution = await location.execute(log, client, {
         claimApproval: ({ inputId, fresh, policy }) => {
@@ -2122,8 +2128,11 @@ async function hostForWorkspace(
         operatorTools: (inputId) => {
           const input = operatorInputs.get(inputId)
           if (!input) return [...(team && log.header().workspaceEdits === true ? workspaceTools : []), ...(team ? team.tools : [])]
+          // Teammate actors are built separately from workspaceChatTools only;
+          // they never inherit this human-input command grant.
           return [
             ...(input.workspaceEdits ? workspaceTools : []),
+            ...(input.workspaceEdits ? workspaceCommands : []),
             ...policies.localTools(id, actorBirth),
             ...(team ? team.tools : []),
           ]
@@ -2253,7 +2262,7 @@ async function hostForWorkspace(
           // host-attested automatic full-access allowance.
           if (
             source.policy === 'full-access' &&
-            !(source.confirmEachCall && call.name === 'cua_control')
+            !(source.confirmEachCall && (call.name === 'cua_control' || call.name === 'run_command'))
           )
             return policies.decide({
               call,

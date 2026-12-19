@@ -1,0 +1,179 @@
+import { mkdtemp, readFile, realpath, rm, stat, writeFile, mkdir, mkdir as makeDir } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { afterAll, beforeAll, expect, it } from 'vitest'
+import {
+  DEFAULT_TIMEOUT_MS, MAX_OUTPUT_BYTES, managedCommandTool, runManagedCommand,
+} from '../src/index.mjs'
+
+let base, workspace, outputDir, options
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Fixture scripts avoid platform-specific quoting of inline programs in this contract suite.
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+async function dead(pid, timeout = 5000) {
+  const until = Date.now() + timeout
+  while (Date.now() < until) { if (!alive(pid)) return true; await sleep(100) }
+  return !alive(pid)
+}
+async function waitFile(file, timeout = 5000) {
+  const until = Date.now() + timeout
+  while (Date.now() < until) { try { return await readFile(file, 'utf8') } catch { await sleep(80) } }
+  throw new Error('Timed out waiting for child marker ' + path.basename(file))
+}
+
+beforeAll(async () => {
+  const temp = await realpath(os.tmpdir())
+  base = await mkdtemp(path.join(temp, 'neo-managed-command-'))
+  workspace = path.join(base, 'work')
+  outputDir = path.join(base, 'private-output')
+  await mkdir(workspace)
+  const fixtures = {
+    'fixture-success.mjs': 'console.log(process.cwd()); console.log(["FAKE_API_TOKEN","OPENAI_API_KEY"].map(k=>process.env[k]||"absent").join(",")); console.log(Boolean(process.env.PATH)); console.error("stderr-proof"); console.log("你好")',
+    'fixture-env.mjs': 'console.log(process.env.TEMP)',
+    'fixture-exit.mjs': 'process.exit(7)',
+    'fixture-stdin.mjs': 'process.stdin.on("data",()=>{console.log("DATA");process.exit(9)});process.stdin.on("end",()=>console.log("EOF"));process.stdin.resume()',
+    'fixture-marker.mjs': 'import {writeFileSync} from "node:fs"; writeFileSync("invalid-marker.txt","bad")',
+    'fixture-changed.mjs': 'import {writeFileSync} from "node:fs"; writeFileSync("changed-marker.txt","bad")',
+    'fixture-large.mjs': 'process.stdout.write("A".repeat(100000));process.stderr.write("B".repeat(100000));process.stdout.write("END-OUT");process.stderr.write("END-ERR")',
+  }
+  for (const [name, source] of Object.entries(fixtures)) await writeFile(path.join(workspace, name), source)
+  const tree = 'import {spawn} from "node:child_process";import fs from "node:fs";const child=spawn(process.execPath,["-e","setInterval(()=>{},1000)"],{stdio:"ignore"});fs.writeFileSync("PIDS_FILE",JSON.stringify([process.pid,child.pid]));setInterval(()=>{},1000)'
+  await writeFile(path.join(workspace, 'fixture-tree-timeout.mjs'), tree.replace('PIDS_FILE', 'timeout-pids.txt'))
+  await writeFile(path.join(workspace, 'fixture-tree-cancel.mjs'), tree.replace('PIDS_FILE', 'cancel-pids.txt'))
+  const identity = await stat(workspace, { bigint: true })
+  const env = { ...process.env, FAKE_API_TOKEN: 'must-not-leak', OPENAI_API_KEY: 'must-not-leak', PATH: process.env.PATH }
+  options = {
+    workspace, identity: { dev: identity.dev, ino: identity.ino }, outputDir, env,
+    assertWorkspace: async () => { await stat(workspace, { bigint: true }) },
+  }
+})
+afterAll(async () => { await rm(base, { recursive: true, force: true }) })
+
+it('declares one execute tool requiring fresh per-call approval and an honest authority warning', () => {
+  const tool = managedCommandTool(options)
+  expect(tool.definition.name).toBe('run_command')
+  expect(tool.effect).toBe('execute')
+  expect(tool.confirmEachCall).toBe(true)
+  expect(tool.requiresLiveAdmission).toBe(true)
+  expect(tool.concurrencySafe).toBeUndefined()
+  expect(tool.definition.inputSchema).toMatchObject({ type: 'object', required: ['command'], additionalProperties: false })
+  expect(Object.keys(tool.definition.inputSchema.properties)).toEqual(['command', 'timeoutMs'])
+  expect(tool.definition.inputSchema.properties.timeoutMs.type).toBe('integer')
+  expect(tool.definition.description).toMatch(/fresh operator approval/)
+  expect(tool.definition.description).toMatch(/not a sandbox/)
+  expect(tool.definition.description).toMatch(/network/)
+  expect(Object.isFrozen(tool)).toBe(true)
+  expect(Object.isFrozen(tool.definition.inputSchema)).toBe(true)
+})
+
+it('runs a real foreground command in the pinned cwd with scrubbed env, bounded streams and private spill', async () => {
+  const receipt = await runManagedCommand({ command: 'node fixture-success.mjs' }, options)
+  expect(receipt).toMatchObject({ status: 'completed', exitCode: 0, timedOut: false, cancelled: false, cleanupConfirmed: null, authority: 'host-user', sandbox: false, cwd: workspace, stdoutTruncated: false, stderrTruncated: false, timeoutMs: DEFAULT_TIMEOUT_MS })
+  const lines = receipt.stdout.trimEnd().split(/\r?\n/)
+  expect(lines[0]).toBe(workspace)
+  expect(lines[1]).toBe('absent,absent')
+  expect(lines[2]).toBe('true')
+  expect(lines[3]).toBe('你好')
+  expect(receipt.stderr.trim()).toBe('stderr-proof')
+  expect(path.dirname(receipt.outputFiles.stdout)).toContain(path.join('private-output', 'runs'))
+  expect(await readFile(receipt.outputFiles.stdout, 'utf8')).toBe(receipt.stdout)
+  expect(await readFile(receipt.outputFiles.stderr, 'utf8')).toBe(receipt.stderr)
+  if (process.platform === 'win32') {
+    const temp = (await runManagedCommand({ command: 'node fixture-env.mjs' }, options)).stdout.trim()
+    expect(temp.startsWith(outputDir)).toBe(true)
+    expect(temp).not.toBe(process.env.TEMP)
+  }
+})
+
+it('preserves a nonzero exit as a normal completed receipt without retrying', async () => {
+  const receipt = await runManagedCommand({ command: 'node fixture-exit.mjs' }, options)
+  expect(receipt.status).toBe('completed')
+  expect(receipt.exitCode).toBe(7)
+  expect(receipt.errorCode).toBeUndefined()
+})
+
+it('closes stdin so interactive readers observe EOF instead of hanging', async () => {
+  const receipt = await runManagedCommand({ command: 'node fixture-stdin.mjs', timeoutMs: 5000 }, options)
+  expect(receipt).toMatchObject({ status: 'completed', exitCode: 0 })
+  expect(receipt.stdout.trim()).toBe('EOF')
+})
+
+it('validates strict schema and refuses invalid requests without spawning', async () => {
+  const marker = path.join(workspace, 'invalid-marker.txt')
+  const command = 'node fixture-marker.mjs'
+  const tool = managedCommandTool(options)
+  const signal = new AbortController().signal
+  for (const args of [{}, { command: '' }, { command: '   ' }, { command: 'echo ok', cwd: workspace }, { command: 'echo ok', env: {} }, { command: 'a\0b' }, { command: 'a', timeoutMs: 0 }, { command: 'a', timeoutMs: 600001 }, { command: '\ud800' }]) {
+    const result = await tool.execute(args, { signal })
+    expect(result.errorCode).toBe('COMMAND_INVALID')
+    expect(JSON.parse(result.content).status).toBe('refused')
+  }
+  expect((await tool.execute({ command, timeoutMs: 'fast' }, { signal })).errorCode).toBe('COMMAND_INVALID')
+  await expect(runManagedCommand({ command, timeoutMs: 99 }, options)).rejects.toMatchObject({ code: 'COMMAND_INVALID' })
+  await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('refuses a changed workspace identity or abort before spawn', async () => {
+  const marker = path.join(workspace, 'changed-marker.txt')
+  const command = 'node fixture-changed.mjs'
+  await expect(runManagedCommand({ command }, { ...options, identity: { dev: options.identity.dev, ino: options.identity.ino + 1n } })).rejects.toMatchObject({ code: 'COMMAND_WORKSPACE_CHANGED' })
+  const aborted = new AbortController(); aborted.abort()
+  const receipt = await runManagedCommand({ command }, { ...options, signal: aborted.signal })
+  expect(receipt).toMatchObject({ status: 'cancelled-before-spawn', errorCode: 'COMMAND_CANCELLED', cancelled: true, stdoutBytes: 0, stderrBytes: 0 })
+  const tool = managedCommandTool(options)
+  expect(await tool.execute({ command }, { signal: aborted.signal })).toMatchObject({ errorCode: 'COMMAND_CANCELLED' })
+  await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('drains large stdout/stderr without deadlock and keeps bounded UTF-8 tails while spilling raw output privately', async () => {
+  const receipt = await runManagedCommand({ command: 'node fixture-large.mjs' }, options)
+  expect(receipt).toMatchObject({ status: 'completed', exitCode: 0, stdoutTruncated: true, stderrTruncated: true, stdoutBytes: 100007, stderrBytes: 100007 })
+  expect(Buffer.byteLength(receipt.stdout)).toBe(MAX_OUTPUT_BYTES)
+  expect(Buffer.byteLength(receipt.stderr)).toBe(MAX_OUTPUT_BYTES)
+  expect(receipt.stdout.endsWith('END-OUT')).toBe(true)
+  expect(receipt.stderr.endsWith('END-ERR')).toBe(true)
+  expect(receipt.stdout).not.toContain('\uFFFD')
+  const fullOut = await readFile(receipt.outputFiles.stdout)
+  expect(fullOut.length).toBe(100007)
+  expect(fullOut.subarray(0, 10).toString()).toBe('AAAAAAAAAA')
+  expect((await readFile(receipt.outputFiles.stderr)).length).toBe(100007)
+})
+
+it('times out and terminates a real parent/grandchild process tree, reporting confirmed cleanup', async () => {
+  const receipt = await runManagedCommand({ command: 'node fixture-tree-timeout.mjs', timeoutMs: 1800 }, options)
+  expect(receipt.timedOut).toBe(true)
+  expect(['timed-out', 'cleanup-unconfirmed']).toContain(receipt.status)
+  const pids = JSON.parse(await waitFile(path.join(workspace, 'timeout-pids.txt')))
+  expect(pids).toHaveLength(2)
+  expect(receipt.cleanupConfirmed).toBe(true)
+  expect(receipt.status).toBe('timed-out')
+  expect(receipt.errorCode).toBe('COMMAND_TIMEOUT')
+  expect(await dead(pids[0])).toBe(true)
+  expect(await dead(pids[1])).toBe(true)
+}, 20000)
+
+it('aborts a running command and terminates both parent and grandchild', async () => {
+  const controller = new AbortController()
+  const running = runManagedCommand({ command: 'node fixture-tree-cancel.mjs', timeoutMs: 20000 }, { ...options, signal: controller.signal })
+  const pids = JSON.parse(await waitFile(path.join(workspace, 'cancel-pids.txt')))
+  controller.abort()
+  const receipt = await running
+  expect(receipt).toMatchObject({ status: 'cancelled', cancelled: true, timedOut: false, cleanupConfirmed: true, errorCode: 'COMMAND_CANCELLED' })
+  expect(await dead(pids[0])).toBe(true)
+  expect(await dead(pids[1])).toBe(true)
+}, 20000)
+
+it('maps spawn failures to an explicit failed receipt and tool error without claiming execution', async () => {
+  const broken = { ...options, spawnImpl: () => { throw Object.assign(new Error('missing'), { code: 'ENOENT' }) } }
+  const receipt = await runManagedCommand({ command: 'echo never' }, broken)
+  expect(receipt).toMatchObject({ status: 'spawn-failed', errorCode: 'COMMAND_SPAWN_FAILED', spawnErrorCode: 'ENOENT', stdoutBytes: 0, stderrBytes: 0 })
+  const result = await managedCommandTool(broken).execute({ command: 'echo never' }, { signal: new AbortController().signal })
+  expect(result.errorCode).toBe('COMMAND_SPAWN_FAILED')
+  expect(result.outcomeUnknown).toBeUndefined()
+  expect(JSON.parse(result.content).status).toBe('spawn-failed')
+})
+
+it('refuses an output directory inside the workspace and missing configuration', () => {
+  expect(() => managedCommandTool({ ...options, outputDir: path.join(workspace, 'private') })).toThrow(/outside the workspace/)
+  expect(() => managedCommandTool({ ...options, workspace: 'relative' })).toThrow(/canonical absolute/)
+})

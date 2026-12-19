@@ -518,9 +518,12 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
     read_mcp_resource: '允許把所選資源交給模型嗎？',
     start_typecheck: '允許執行型別檢查嗎？',
     cua_control: '允許模型控制這台電腦嗎？',
+    run_command: '允許執行這條指令嗎？',
   }
-  const onceOnly = item.tool === 'cua_control'
+  const onceOnly = item.tool === 'cua_control' || item.tool === 'run_command'
   const repeatable = Boolean(item.repeatable) && !onceOnly
+  const commandTimeoutMs =
+    typeof args.timeoutMs === 'number' && Number.isFinite(args.timeoutMs) ? args.timeoutMs : 120000
   const controlAction =
     typeof args.action === 'string'
       ? args.action
@@ -529,8 +532,8 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
         : undefined
   const controlAppHandle = controlHandle(args.appHandle)
   const controlWindowId = controlHandle(args.windowId)
-  const controlTargetText = onceOnly ? controlTarget(args) : undefined
-  const controlKeysText = onceOnly ? controlKeys(args) : undefined
+  const controlTargetText = item.tool === 'cua_control' ? controlTarget(args) : undefined
+  const controlKeysText = item.tool === 'cua_control' ? controlKeys(args) : undefined
   const brief = work?.kind === 'review' && typeof args.brief === 'string' ? args.brief : null
   const heading =
     work?.kind === 'team'
@@ -608,6 +611,29 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
               <>，將收到審閱說明{files.length ? '及以下 ' + files.length + ' 個檔案' : '，未附上檔案'}。</>
             )}
           </p>
+        ) : item.tool === 'run_command' ? (
+          <div className="neo-command-approval">
+            <p>將使用<strong>系統 shell</strong>執行以下指令：</p>
+            <pre className="neo-permission-command">{typeof args.command === 'string' ? args.command : ''}</pre>
+            <dl className="neo-approval-source">
+              <dt>工作目錄</dt>
+              <dd>
+                <code>{item.source.workspace}</code>
+              </dd>
+              <dt>逾時</dt>
+              <dd>
+                <code>{String(commandTimeoutMs)}</code> 毫秒
+              </dd>
+            </dl>
+            <p>
+              這條指令會以你目前的 Windows/POSIX
+              使用者帳戶執行，可以讀寫其他可存取的檔案並使用網路。<strong>工作區只是起始目錄，不是沙箱。</strong>
+              標準輸入已關閉；逾時或停止時會嘗試終止整個程序樹，但不保證能終止惡意逃脫的子程序。
+            </p>
+            <p>
+              這次核准只適用於這一次呼叫，指令不會被記住，也不能設定為永遠允許；即使使用完整存取權也仍會逐次詢問。
+            </p>
+          </div>
         ) : item.tool === 'cua_control' ? (
           <div className="neo-control-approval">
             <p>
@@ -929,7 +955,7 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
             )}
           </dl>
           <pre aria-label="完整工具參數">
-            {onceOnly ? truncateControlValue(boundedControlTree(args), 800) : item.argumentsJson}
+            {item.tool === 'cua_control' ? truncateControlValue(boundedControlTree(args), 800) : item.argumentsJson}
           </pre>
         </details>
       </div>

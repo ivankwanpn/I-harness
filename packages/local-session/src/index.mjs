@@ -397,7 +397,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string,options?:Readonly<Record<string,unknown>>},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},nativeProgrammatic?:{mode:'openai-hosted'|'anthropic-hosted-code-execution',programmaticOnly?:readonly string[],explicitDirect?:boolean},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string,options?:Readonly<Record<string,unknown>>},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},nativeProgrammatic?:{mode:'openai-hosted'|'anthropic-hosted-code-execution',programmaticOnly?:readonly string[],explicitDirect?:boolean},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number},managedCommands?:boolean}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -451,6 +451,10 @@ export async function localWorkspace(directory, options = {}) {
     (nativeProgrammatic.explicitDirect !== undefined && typeof nativeProgrammatic.explicitDirect !== 'boolean')
   ))
     throw localFailure('INVALID_NATIVE_PROGRAMMATIC', 'nativeProgrammatic must be {mode:"openai-hosted", programmaticOnly?:string[], explicitDirect?:boolean} when supplied.')
+  // Explicit host opt-in only. The managed command package is imported lazily
+  // and never loaded for ordinary workspaces that do not enable it.
+  if (options.managedCommands !== undefined && typeof options.managedCommands !== 'boolean')
+    throw localFailure('INVALID_MANAGED_COMMANDS', 'managedCommands must be a boolean when supplied.')
   // Session options are always neutral. Legacy host aliases are translated
   // here to the owning adapter's public canonical capability name.
   const resolvedModelExtension =
@@ -496,6 +500,17 @@ export async function localWorkspace(directory, options = {}) {
       path.relative(workspace, await realpath(workspace)) !== ''
     )
       throw localFailure('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新開啟。')
+  }
+  let managedCommandsSnapshot
+  if (options.managedCommands === true) {
+    const { managedCommandTool } = await import('@ih-neo/managed-command')
+    const tool = managedCommandTool({
+      workspace,
+      identity: { dev: info.dev, ino: info.ino },
+      assertWorkspace,
+      outputDir: path.join(stateRoot, 'managed-command-output'),
+    })
+    managedCommandsSnapshot = Object.freeze([tool])
   }
   const settings = await openSettings()
   const sources = projectSources({
@@ -2387,6 +2402,8 @@ export async function localWorkspace(directory, options = {}) {
       gitChangesTool(workspace, assertWorkspace),
       ...workspaceEditTools(workspace, info),
     ],
+    /** Separate command authority, enabled only by the explicit managedCommands host opt-in. */
+    workspaceCommandTools: () => Object.freeze(managedCommandsSnapshot ? [...managedCommandsSnapshot] : []),
     webSearch: webSearch.settings,
     titles,
     forks,

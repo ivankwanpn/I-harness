@@ -21,7 +21,7 @@
 
 兩種操作都限於最多 2 MiB 的 UTF-8 檔案，修改後也須符合上限。**變更直接寫入本機，無須到「檢閱」套用。** 這些操作無須 Git 或完整存取權。
 
-若要讓模型執行本機指令，必須在桌面另行確認「完整存取權」。授權只對目前視窗的這段對話生效。本機指令可以使用系統帳戶的檔案及網路權限。[完整存取權及撤回](sandbox-and-approval.md#完整存取權與執行中切換)
+需要執行本機指令時，普通對話會按需提供受管理的 `run_command` 工具。它和檔案寫入分開授權：只有實際送出、且允許寫入工作區的人類輸入才看得到；唯讀輸入、隊友、Git 提案與預設角色不含這個工具。每次呼叫都顯示只限本次的核准卡，列出完整原文指令、固定工作目錄與逾時；即使選了「完整存取權」也仍由你人工核准，不能記住或一律允許。指令以目前的 Windows/POSIX 系統帳戶執行，工作區只是起始目錄而非沙箱，可以讀寫其他可存取的檔案及使用網路；標準輸入已關閉，逾時或停止時會嘗試終止程序樹，但不保證能終止惡意逃脫的子程序。[完整存取權及撤回](sandbox-and-approval.md#完整存取權與執行中切換)
 
 ## 工作台與模型
 
@@ -110,6 +110,12 @@ DSH 讓每個連上的終端畫面有獨立輸出預算，重新附接時先交�
 控制需要先把對話核準模式切換離開預設的 `scoped`（例如「寫入或執行前詢問」`ask-changes`、要求核准、代我核准；完整存取權也仍會逐次確認）。`scoped` 下核心不提供／不執行需確認的工具，於 native 前拒絕；`ask-changes`、`ask-all`、`delegate` 與 `full-access` 每次 `cua_control` 都顯示只限本次的核準卡，沒有「一律允許」選項；卡片列出動作、opaque 應用／視窗代碼、指標動作的目標座標（`click`／`mouseMove`／`drag`／`scroll` 只接受 `{x,y}`、可選 `relative:true` 0..999；`elementId` 指標目標在 native 前以 `INVALID_ARGUMENT` 拒絕，僅 `invoke`／`performAction`／`setValue`／`selectText` 使用 UIA 元素代碼）、按鈕、修飾鍵與輸入文字／值（有界截斷、React 轉義），並警告可改動前景應用程式或送出資料。唯讀觀察在預設 `scoped` 仍可使用，且不會觸發系統輸入提示。核准後 runtime 另於每個會話首次系統輸入時顯示一次「允許模型在這段會話中控制滑鼠和鍵盤嗎？」提示；只有「允許此次會話」（`granted`）、「拒絕」（`denied`）、「取消」（`dismissed`），不保存、無 always 選項，拒絕／取消對該會話持續有效。控制應用同意卡則明載截圖與控制能力、可改動應用／送出資料、不再唯讀，以及系統輸入需另行授權；一律允許只寫入 `grants-control.json`。共用的 broker 以 `kind: 'application' | 'system-input'` 區分提示，依種類驗證回答字面值、拒絕錯誤 session／未知 id，關閉時全部以取消結束。
 
 驗收：Desktop 全部 `computer-use*.test.*`、`decision-interactions`、`settings-preferences-controls` 通過；新增 [computer-use-control.test.mjs](../apps/desktop/test/computer-use-control.test.mjs) 覆蓋分開授權、每會話系統提示、撤銷／關閉、目錄依賴、`ask-changes` 逐次核准與 `scoped` 拒絕；[computer-use-tool-approval.test.jsx](../apps/desktop/test/computer-use-tool-approval.test.jsx) 覆蓋 `cua_control` 卡片截斷與轉義；`local-session` [workspace-extensions.test.mjs](../packages/local-session/test/workspace-extensions.test.mjs) 覆蓋 `requires`／`defaultEnabled`／`supersedes` 與只掛載控制套件。`buildDesktop()` 成功。
+
+### 受管理的本機指令（`run_command`）
+
+桌面主機以 `managedCommands: true` 明確開啟指令能力，設定中的其他欄位不能悄悄關掉。工作區只建立一個 `run_command` 工具（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`），命令輸出放在狀態目錄的 `managed-command-output`。核準卡以唯讀文字區塊顯示未截斷的原始指令，列出固定工作目錄 `item.source.workspace` 與 `timeoutMs`（未提供時顯示 120000 毫秒），並明載帳戶權限、網路、非沙箱、關閉標準輸入、程序樹終止限制與只限本次；即使事件標記為可重複，也只提供「拒絕」與「允許一次」。
+
+只有普通工作區會話（標頭 `workspaceEdits === true`、沒有提案或預設角色）且屬於實際送出並獲准寫入工作區的人類輸入，才會把這個工具加入該輸入；無輸入的隊友回退路徑、唯讀輸入、隊友角色代理、提案與預設角色都不會取得。`run_command` 不屬於 `workspaceChatTools`，不會變成 `workspaceEdits` 寫入工具或 PTC 的內建建立／編輯工具。主機的 `requestApproval` 在完整存取權的自動核准分支把 `run_command`（連同 `cua_control`）排除，交由人工核准；其餘模式本來就因 `confirmEachCall` 詢問，`scoped` 則由核心停用逐次確認工具。拒絕不啟動程序，允許只執行該次呼叫，下一次或重試都要新的核準。[本機工作區 facade](../packages/local-session/src/index.mjs) · [桌面主機](../apps/desktop/src/host.mjs) · [核準卡](../apps/desktop/src/ToolApproval.jsx)
 
 ## 本機服務
 

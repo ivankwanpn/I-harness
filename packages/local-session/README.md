@@ -80,6 +80,8 @@ await withResource(await openLocalSettings({ home }), async ({ prices }) => {
 
 主機以 `ws.location(id, { workspaceEdits: true })` 建立一般工作區會話。這項紀錄只標示會話類型。主機仍須在使用者發起的回合核對輸入和授權，透過 `operatorTools` 提供 `ws.workspaceChatTools()`。查詢 Git 為選用操作。寫入工具會依核准模式直接建立或編輯文字檔。重新開啟既有唯讀或提案會話會保留原有範圍。
 
+`localWorkspace(directory, { managedCommands: true })` 是另一個明確的主機開關，預設關閉。開啟後 `ws.workspaceCommandTools()` 回傳凍結快照，內含獨立的 `run_command`（`effect: 'execute'`、`confirmEachCall: true`、`requiresLiveAdmission: true`）。命令不是 `workspaceChatTools()` 的寫入工具，主機必須只對實際獲授權的輸入提供；命令以 canonical workspace 為 cwd、使用 scrubbed environment、有限 tail 輸出及狀態目錄下的 private spill，逾時／取消會嘗試終止程序樹。這不是 OS sandbox，核准只涵蓋該次呼叫。
+
 ## 工具產生的圖片
 
 主機可在執行中的會話裡以 `await ws.publishToolImages(sessionId, payloads, signal)`（或匯出的 `publishToolImages(ws, sessionId, payloads, signal)`）保存可信工具產生的截圖或其他圖片。`payloads` 每項為 `{ mediaType, dataBase64, name? }` 或 `{ mediaType, bytes, name? }`（`bytes` 為 `Buffer`／`Uint8Array`）；驗證沿用使用者附件的 PNG／JPEG／WebP／GIF 解碼器、數量、大小、尺寸與名稱限制。它只接受目前持有原會話 writer 的 `execute` 執行期間，將位元組以 SHA-256 內容定址寫入該會話的 `.images` 目錄，回傳不可變的 `InputImage[]` 供工具的 `ToolOutput.images` 使用。模型無法指定檔案路徑；無效位元組、嵌入路徑或非使用中的會話分別以 `INVALID_IMAGE_ATTACHMENT`／`IMAGE_WRITER_REQUIRED` 拒絕。已提交工具結果的圖片會隨日誌重播，在模型步驟由同一圖片存放區載入；重開時的 `reconcile` 保留 `input/admitted` 與 `tool/result` 引用的檔案並清除未被引用的暫存圖片。分支歷史與唯讀搬移保留工具圖片的參照，不把模型輸入當成任意檔案存取。

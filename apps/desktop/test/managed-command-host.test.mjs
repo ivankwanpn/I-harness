@@ -1,0 +1,184 @@
+import { EventEmitter, on } from 'node:events'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
+import { startLocalModels } from '@ih-neo/test-support'
+import { createDesktopHost } from '../src/host.mjs'
+
+const runtime = process.env.IH_AUDIT_GATEWAY
+afterEach(() => vi.unstubAllEnvs())
+
+it.skipIf(!runtime)(
+  'full-access still asks a human for every run_command: deny spawns nothing, allow runs once, a second call asks again',
+  async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'neo-managed-command-host-'))
+    const workspace = path.join(base, 'workspace')
+    const home = path.join(base, 'state')
+    const settings = path.join(base, 'settings')
+    await mkdir(workspace)
+    await mkdir(settings)
+    await writeFile(path.join(workspace, 'marker.txt'), 'marker\n')
+    onTestFinished(async () => {
+      await rm(base, { recursive: true, force: true })
+    })
+    vi.stubEnv('IH_CONFIG_DIR', settings)
+    vi.stubEnv('IH_NEO_HOME', home)
+    vi.stubEnv('IH_NEO_SEARCH_ENDPOINT', undefined)
+    for (const key of ['GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE']) vi.stubEnv(key, undefined)
+    vi.stubEnv('GIT_CONFIG_GLOBAL', '/dev/null')
+    vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1')
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', base)
+
+    const bus = new EventEmitter()
+    const steps = on(bus, 'step', { signal: AbortSignal.timeout(30000) })
+    const emit = (event) => bus.emit('step', event)
+    async function next(type) {
+      const [event] = (await steps.next()).value
+      expect(event.type, event.code ?? event.item?.tool ?? event.result?.content).toBe(type)
+      return event
+    }
+    const peer = await startLocalModels({
+      handleTool({ offered, result }) {
+        const gate = Promise.withResolvers()
+        emit({ type: 'model', offered, result, reply: gate.resolve })
+        return gate.promise
+      },
+    })
+    onTestFinished(() => peer.close())
+    vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
+    vi.stubEnv('IH_NEO_MODEL', 'fixture')
+    vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
+    vi.stubEnv('IH_NEO_API_KEY', 'synthetic')
+
+    const host = await createDesktopHost(
+      {
+        workspace,
+        home,
+        runtime,
+        // Product policy must override even an explicit attempt to disable it.
+        managedCommands: false,
+        openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }),
+      },
+      (event) => {
+        if (event.type === 'fault' || (event.type === 'approval/pending' && event.item)) emit(event)
+        if (event.type !== 'committed') return
+        const { fact } = event.record
+        if (['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type)) emit(fact)
+      },
+    )
+    let release
+    onTestFinished(async () => {
+      release?.({ text: 'Stopped.' })
+      await steps.return()
+      await host.close()
+    })
+    const { sessionId } = await host.request('create', { mode: 'workspace' })
+    const request = (kind, params) => host.request(kind, { sessionId, ...params })
+    const view = await request('open')
+    expect(view).toMatchObject({ workspaceEdits: true, proposal: null })
+    await expect(
+      request('approval/native-full', {
+        birth: view.birth,
+        selectionVersion: view.selectionVersion,
+        policy: 'full-access',
+      }),
+    ).resolves.toMatchObject({ policy: 'full-access' })
+    expect(await request('open')).toMatchObject({ fullAccessActive: true })
+
+    const canonicalWorkspace = await realpath(workspace)
+    const script = "require('fs').appendFileSync('spawn.log','1')"
+    const args = {
+      command:
+        process.platform === 'win32'
+          ? `& "${process.execPath}" -e "${script}"`
+          : `"${process.execPath}" -e "${script}"`,
+      timeoutMs: 30000,
+    }
+    const spawnLog = path.join(workspace, 'spawn.log')
+    const log = async () => (await readFile(spawnLog, 'utf8').catch(() => '')).length
+
+    async function submit(inputId) {
+      await request('submit', { inputId, text: 'Run the command.', mode: 'workspace', approval: 'full-access' })
+      return next('model')
+    }
+    async function ask(step, call) {
+      expect(step.offered).toContain('run_command')
+      step.reply(call)
+      const { item } = await next('approval/pending')
+      expect(item).toMatchObject({
+        sessionId,
+        callId: call.id,
+        tool: 'run_command',
+        effect: 'execute',
+        argumentsJson: JSON.stringify(call.args),
+        repeatable: false,
+        source: {
+          policy: 'full-access',
+          confirmEachCall: true,
+          workspace: canonicalWorkspace,
+          proposalRef: null,
+        },
+      })
+      expect(item.source.workspaceEdits).not.toBe(true)
+      expect(item.source).not.toHaveProperty('workspaceEdits')
+      return item
+    }
+    async function decide(item, decision) {
+      await request('approval/decide', { token: item.token, decision })
+      return next('model')
+    }
+
+    // A read-only human input gets workspace reads but no command authority.
+    await request('submit', {
+      inputId: 'read-only',
+      text: 'Only read.',
+      mode: 'read',
+      approval: 'full-access',
+    })
+    let step = await next('model')
+    expect(step.offered).toContain('read_file')
+    expect(step.offered).not.toContain('run_command')
+    step.reply({ text: 'Read only done.' })
+    await next('turn/end')
+
+    // Denied under full-access: never automatically allowed, never spawned.
+    step = await submit('deny-command')
+    const denied = await ask(step, { tool: 'run_command', id: 'cmd-denied', args })
+    expect(await log()).toBe(0)
+    step = await decide(denied, 'deny')
+    expect(step.result.id).toBe('cmd-denied')
+    expect(step.result.content).toContain('TOOL_APPROVAL_DENIED')
+    expect(await log()).toBe(0)
+    step.reply({ text: 'Denied.' })
+    await next('turn/end')
+
+    // One approved call runs once; the next call needs a fresh human decision.
+    step = await submit('allow-twice')
+    const first = await ask(step, { tool: 'run_command', id: 'cmd-first', args })
+    expect(await log()).toBe(0)
+    step = await decide(first, 'allow')
+    expect(step.result.id).toBe('cmd-first')
+    expect(await log(), step.result.content).toBe(1)
+    step.reply({ tool: 'run_command', id: 'cmd-second', args })
+    const { item: second } = await next('approval/pending')
+    expect(second).toMatchObject({
+      sessionId,
+      callId: 'cmd-second',
+      tool: 'run_command',
+      effect: 'execute',
+      repeatable: false,
+      source: { policy: 'full-access', confirmEachCall: true, workspace: canonicalWorkspace },
+    })
+    expect(second.token).not.toBe(first.token)
+    expect(await log()).toBe(1)
+    step = await decide(second, 'deny')
+    expect(step.result.id).toBe('cmd-second')
+    expect(step.result.content).toContain('TOOL_APPROVAL_DENIED')
+    expect(await log()).toBe(1)
+    step.reply({ text: 'Second call denied.' })
+    await next('turn/end')
+    release = undefined
+  },
+  60000,
+)

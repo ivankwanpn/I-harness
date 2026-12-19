@@ -802,6 +802,9 @@ importers:
       '@ih-neo/language-service':
         specifier: workspace:*
         version: link:../language-service
+      '@ih-neo/managed-command':
+        specifier: workspace:*
+        version: link:../managed-command
       '@ih-neo/mcp-authorization':
         specifier: workspace:*
         version: link:../mcp-authorization
@@ -959,6 +962,16 @@ importers:
       typescript:
         specifier: 5.9.3
         version: 5.9.3
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
+
+  packages/managed-command:
+    dependencies:
+      '@ih-neo/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
       vitest:
         specifier: 3.2.7
         version: 3.2.7(@types/debug@4.1.13)(@types/node@24.13.3)(jsdom@30.1.0)(yaml@2.9.0)
