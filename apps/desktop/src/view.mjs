@@ -29,6 +29,10 @@ export function composerModel({
   preferred,
 }) {
   const chosenHere = preference && preference.sessionId === sessionId ? preference.choice : null
+  // A remembered selection was cleared because its route left the catalog.
+  // Keep the composer empty instead of silently adopting another model.
+  if (draftChoice == null && preference && preference.sessionId === sessionId && preference.cleared === true)
+    return null
   return (
     draftChoice ?? chosenHere ?? launchChoice ?? (incompleteLaunch ? null : (lastChoice ?? preferred ?? null))
   )

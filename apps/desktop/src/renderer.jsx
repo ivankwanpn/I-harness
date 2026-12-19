@@ -34,6 +34,12 @@ import {
   admissionMatches,
   attemptGenerationChanged,
 } from './composer-delivery.mjs'
+import {
+  takeComposerRecovery,
+  writeComposerRecovery,
+  clearComposerRecovery,
+  clearComposerRecoveries,
+} from './composer-recovery.mjs'
 import { FileComposer } from './FileComposer.jsx'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
 import { CompactionNotice } from './CompactionNotice.jsx'
@@ -45,7 +51,15 @@ import { useVideoLibrary, VideoAttachment } from './RecordingFrames.jsx'
 import { SessionTitle } from './SessionTitle.jsx'
 import { imagePayload, forkImageItems } from './image-input.mjs'
 import { imageLimits } from '@ih-neo/core'
-import { choiceOf, effortText, sameModel, sameSelection } from './model-choice.mjs'
+import {
+  choiceOf,
+  dropRememberedModel,
+  effortText,
+  modelAvailable,
+  sameModel,
+  sameSelection,
+  staleRememberedModel,
+} from './model-choice.mjs'
 import { SideQuestions } from './SideQuestions.jsx'
 import { SessionProgress } from './SessionProgress.jsx'
 import { TurnReviews, LiveChanges } from './TurnChanges.jsx'
@@ -83,6 +97,16 @@ import './turn-changes.css'
 
 const productName = 'I-Harness'
 const imageActivityKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
+// Which owner this renderer has active. A page reload starts with null and may
+// restore its saved composer; navigating to another owner clears it instead.
+let activeComposerRecovery = null
+function recoveryStorage() {
+  try {
+    return globalThis.localStorage ?? null
+  } catch {
+    return null
+  }
+}
 function saved(k, fallback) {
   try {
     return JSON.parse(localStorage.getItem(k)) ?? fallback
@@ -568,6 +592,18 @@ function Workbench({ location, tree, videoFor, images }) {
     editor = useRef()
   const selectKey = info && preferenceKey(info.sessionScope, 'selected'),
     titleKey = info && preferenceKey(info.sessionScope, 'titles')
+  const recoveryKey = info && id ? JSON.stringify([info.sessionScope, id]) : null
+  const rememberRecovery = (currentDraft = draftRef.current, currentAttempt = attemptRef.current) => {
+    if (!recoveryKey || activeComposerRecovery !== recoveryKey) return
+    writeComposerRecovery(recoveryStorage(), info.sessionScope, id, {
+      draft: currentDraft,
+      attempt: currentAttempt,
+    })
+  }
+  const forgetRecovery = () => {
+    if (!recoveryKey || activeComposerRecovery !== recoveryKey) return
+    clearComposerRecovery(recoveryStorage(), info.sessionScope, id)
+  }
   const titles = useRef({})
   const rememberTitle = useCallback(
     (session, text, replace = false) => {
@@ -588,6 +624,12 @@ function Workbench({ location, tree, videoFor, images }) {
       .then(([config, history]) => {
         if (!active) return
         if (withoutWorkspace) {
+          // Leaving the workbench for Home abandons the previous owner's recovery.
+          // A fresh launch already at Home keeps the saved row until a workspace opens.
+          if (activeComposerRecovery !== null) {
+            clearComposerRecoveries(recoveryStorage())
+            activeComposerRecovery = null
+          }
           setInfo(config)
           return
         }
@@ -655,13 +697,16 @@ function Workbench({ location, tree, videoFor, images }) {
     setPanel(null)
     setModeBusy(false)
     const remembered = saved(modelKey(info.sessionScope, id), null)
-    setPreference({
-      sessionId: id,
-      choice:
+    setPreference((current) => {
+      if (
         remembered &&
         ((!info.modelConfigured && !info.incompleteLaunch) || remembered.windowId === info.windowId)
-          ? remembered.choice
-          : null,
+      )
+        return { sessionId: id, choice: remembered.choice }
+      // Reloading the same conversation must not discard an in-memory clear
+      // that already removed the unavailable selection from storage.
+      if (!remembered && current?.sessionId === id && current.cleared === true) return current
+      return { sessionId: id, choice: null }
     })
     setStopping(false)
     setCompacting(false)
@@ -674,15 +719,25 @@ function Workbench({ location, tree, videoFor, images }) {
     applyPolicy(false)
     const owner = info.sessionScope + '\u0000' + id
     if (composerOwner.current !== owner) {
+      // A different workspace or conversation starts clean. Only a genuine
+      // start of this owner (reload or first open in this renderer) restores.
+      const switching = activeComposerRecovery !== null && activeComposerRecovery !== recoveryKey
+      if (switching) clearComposerRecoveries(recoveryStorage())
+      const recovered = switching
+        ? { draft: { text: '' }, attempt: null }
+        : takeComposerRecovery(recoveryStorage(), info.sessionScope, id)
+      activeComposerRecovery = recoveryKey
       composerOwner.current = owner
       const initial = prefill.current.get(id)
       prefill.current.delete(id)
-      attemptRef.current = null
-      setAttempt(null)
-      const local = { text: initial?.text ?? '' }
+      const restoredAttempt = initial ? null : recovered.attempt
+      attemptRef.current = restoredAttempt
+      setAttempt(restoredAttempt)
+      const local = initial ? { text: initial.text ?? '' } : recovered.draft
       draftRef.current = local
       setDraft(local)
       setAttachments(initial?.attachments ?? [])
+      if (initial && local.text) rememberRecovery(local, null)
     }
     let buffer = [],
       ready = false
@@ -773,7 +828,7 @@ function Workbench({ location, tree, videoFor, images }) {
     [view?.records, view?.steering, view?.question?.scope, id, language],
   )
   const launchSelection = info?.modelConfigured ? { profile: info.profile, model: info.model } : null
-  const selectedModel =
+  const candidateModel =
     view &&
     composerModel({
       draftChoice: draft.selection,
@@ -784,11 +839,24 @@ function Workbench({ location, tree, videoFor, images }) {
       lastChoice: view?.lastSelection,
       preferred: models?.preferred,
     })
-  const available = Boolean(
-    selectedModel &&
-      ((launchSelection?.profile === null && sameModel(launchSelection, selectedModel)) ||
-        models?.choices.some((c) => sameModel(c, selectedModel))),
-  )
+  const available = modelAvailable(candidateModel, models?.choices, launchSelection)
+  // Never keep showing a model the loaded catalog no longer offers. An explicit
+  // launch choice is still shown so its configuration error remains inspectable.
+  const selectedModel =
+    candidateModel && models && !available && !sameModel(candidateModel, launchSelection)
+      ? null
+      : candidateModel
+  useEffect(() => {
+    if (!info || !id || !models) return
+    const stale = staleRememberedModel(preference, id, models.choices, launchSelection)
+    if (!stale) return
+    dropRememberedModel(recoveryStorage(), modelKey(info.sessionScope, id), stale)
+    setPreference((current) =>
+      current?.sessionId === id && sameModel(current.choice, stale)
+        ? { sessionId: id, choice: null, cleared: true }
+        : current,
+    )
+  }, [info, id, models, preference, launchSelection])
   const compaction = compactionStatus(view?.jobs, compacting, selectedModel?.model)
   const effortLevels =
     models?.choices.find((choice) => sameModel(choice, selectedModel))?.reasoningEfforts ?? []
@@ -808,6 +876,7 @@ function Workbench({ location, tree, videoFor, images }) {
     if (attemptRef.current || sendingLock.current) return false
     draftRef.current = value
     setDraft(value)
+    rememberRecovery(value, null)
   }
   const updateImages = (operation) => {
     if (!view || !imageKey || imageActivity.busy() || sendingLock.current || attemptRef.current) return
@@ -881,6 +950,7 @@ function Workbench({ location, tree, videoFor, images }) {
           if (payload.videoId) videos.release(payload.videoId)
           attemptRef.current = null
           setAttempt(null)
+          rememberRecovery(draftRef.current, null)
           setIssue(
             result.error?.code === 'DRAFT_SESSION_CHANGED' ? '原會話已變更，這筆嘗試未送入目前會話。原文已保留；先前的訊息可能已入列，重新送出會建立新的訊息身分，請先確認再送出。' : '未送出。' + hint,
           )
@@ -894,6 +964,7 @@ function Workbench({ location, tree, videoFor, images }) {
       setAttempt(null)
       draftRef.current = { text: '' }
       setDraft({ text: '' })
+      forgetRecovery()
       if (kind === 'submit') setAttachments([])
       setIssue('')
       if (kind === 'submit') {
@@ -905,6 +976,7 @@ function Workbench({ location, tree, videoFor, images }) {
         if (fresh && !delivered) {
           attemptRef.current = null
           setAttempt(null)
+          rememberRecovery(draftRef.current, null)
         }
         setIssue(e.message)
       }
@@ -932,6 +1004,7 @@ function Workbench({ location, tree, videoFor, images }) {
     const attempt = { kind, id: payload[field], payload }
     attemptRef.current = attempt
     setAttempt(attempt)
+    rememberRecovery(draftRef.current, attempt)
     return deliverAttempt(attempt, prepare, true)
   }
   const retryAttempt = async () => {
@@ -943,10 +1016,12 @@ function Workbench({ location, tree, videoFor, images }) {
       if (current.payload?.videoId) videos.release(current.payload.videoId)
       attemptRef.current = null
       setAttempt(null)
+      rememberRecovery(draftRef.current, null)
       setIssue('原會話已變更，這筆嘗試未送入目前會話。原文已保留；先前的訊息可能已入列，重新送出會建立新的訊息身分，請先確認再送出。')
       requestAnimationFrame(() => editor.current?.focus())
       return
     }
+    rememberRecovery(draftRef.current, current)
     const prepare =
       current.kind === 'submit'
         ? () => (attachments.length ? Promise.all(attachments.map((i) => imagePayload(i.blob, i.ref))) : undefined)
@@ -1321,6 +1396,7 @@ function Workbench({ location, tree, videoFor, images }) {
     if (!attemptRef.current || sendingLock.current) return
     attemptRef.current = null
     setAttempt(null)
+    rememberRecovery(draftRef.current, null)
     setIssue('')
     requestAnimationFrame(() => editor.current?.focus())
   }

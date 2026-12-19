@@ -14,6 +14,22 @@ it('renders the composer before its session and model directory arrive, then sco
   expect(
     composerModel({ ...initial, preferred: north, lastChoice: south, incompleteLaunch: true }),
   ).toBeNull()
+  // Clearing a remembered unavailable model must not silently adopt the launch,
+  // preferred or last-used model as a replacement.
+  const cleared = { sessionId: 's', choice: null, cleared: true }
+  expect(
+    composerModel({
+      draftChoice: undefined,
+      sessionId: 's',
+      preference: cleared,
+      launchChoice: north,
+      lastChoice: south,
+      preferred: north,
+    }),
+  ).toBeNull()
+  // The marker belongs to its session; a valid remembered choice stays untouched.
+  expect(composerModel({ sessionId: 'other', preference: cleared, preferred: north })).toEqual(north)
+  expect(composerModel({ sessionId: 's', preference: { sessionId: 's', choice: south }, preferred: north })).toBe(south)
 })
 
 const id = 's',
