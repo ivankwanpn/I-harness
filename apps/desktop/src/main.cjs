@@ -820,12 +820,12 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           }
         }
         // The renderer starts these passive requests together on a cold launch.
-        // An early model directory miss would disable media and effort until the picker opened.
+        // A cold worker must not look like a failed model directory or consent queue.
         if (
           !online &&
           !stopped &&
           !quitting &&
-          ((home && kind !== 'window/control') || ['bootstrap', 'list', 'models'].includes(kind))
+          ((home && kind !== 'window/control') || ['bootstrap', 'list', 'models', 'computer-use/pending'].includes(kind))
         )
           await ready
         if (
