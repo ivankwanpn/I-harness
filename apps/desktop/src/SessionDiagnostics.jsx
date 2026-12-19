@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useLayoutEffect, useRef, useState } from 'react'
 import { Copy, Download, RefreshCw, X } from 'lucide-react'
 import {
   projectSessionDiagnostics,
@@ -148,7 +148,8 @@ export function SessionDiagnostics({ bridge, capture, close }) {
     show(projectSessionDiagnostics(value))
     work(false)
   }
-  useEffect(() => {
+  // Close while still connected so the browser can restore focus to the opener.
+  useLayoutEffect(() => {
     const el = dialog.current
     el.showModal()
     void refresh()

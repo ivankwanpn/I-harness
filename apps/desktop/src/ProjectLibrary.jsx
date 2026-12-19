@@ -305,9 +305,14 @@ export function ProjectLibrary({ nav, initial, opened }) {
   function sortBy(by) {
     order({ by, desc: sort.by === by ? !sort.desc : by === 'updatedAt' })
   }
+  function closeMenuToTrigger() {
+    // The menu item unmounts before showModal() records the return focus.
+    overlay.current?.querySelector('button')?.focus({ preventScroll: true })
+    showMenu(null)
+  }
   function start(row) {
     issue('')
-    showMenu(null)
+    closeMenuToTrigger()
     ask(null)
     edit({ project: row, revision: nav.state.revision })
   }
@@ -346,8 +351,7 @@ export function ProjectLibrary({ nav, initial, opened }) {
       onKeyDown={(e) => {
         if (e.key === 'Escape' && (menu || confirm)) {
           e.preventDefault()
-          overlay.current?.querySelector('button')?.focus({ preventScroll: true })
-          showMenu(null)
+          closeMenuToTrigger()
           ask(null)
         }
       }}
@@ -451,7 +455,7 @@ export function ProjectLibrary({ nav, initial, opened }) {
                     </button>
                     <button
                       onClick={() => {
-                        showMenu(null)
+                        closeMenuToTrigger()
                         showArchive(row.id)
                       }}
                     >

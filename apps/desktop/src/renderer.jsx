@@ -1646,15 +1646,19 @@ function Workbench({ location, tree, videoFor, images }) {
       className={'neo-workbench' + (navDrawer.docked && !page ? '' : ' sidebar-hidden')}
       onKeyDown={(event) => {
         if (
-          page &&
-          !panel &&
-          event.key === 'Escape' &&
-          !event.defaultPrevented &&
-          !event.nativeEvent.isComposing
-        ) {
-          event.preventDefault()
-          closePage()
-        }
+          !page ||
+          panel ||
+          event.key !== 'Escape' ||
+          event.repeat ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229
+        )
+          return
+        // Let the foreground dialog handle Escape, including native cancel and any veto.
+        if (event.target.closest('dialog, [role="dialog"], [role="alertdialog"]')) return
+        event.preventDefault()
+        closePage()
       }}
     >
       <WorkbenchNavigation

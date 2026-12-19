@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MessageSquare, ShieldAlert, X, SquarePen } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { folderLabel } from './project-rows.mjs'
@@ -264,7 +264,7 @@ export function ArchiveConversations({ nav, project, close }) {
     }
   }
   const selectedRows = rows.filter((r) => selected.has(r.key))
-  useEffect(() => {
+  useLayoutEffect(() => {
     const m = modal.current
     if (m.showModal) m.showModal()
     else m.setAttribute('open', '')
