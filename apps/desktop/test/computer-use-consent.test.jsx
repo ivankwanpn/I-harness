@@ -157,6 +157,63 @@ it('replays pending prompts on mount, clears them on a null notice, and reports 
   expect(document.querySelector('.neo-computer-consent-error')).toBeNull()
 })
 
+it('keeps focus off approval, isolates shortcuts and dismisses only the current prompt with Escape', async () => {
+  const original = document.body.appendChild(document.createElement('input'))
+  original.focus()
+  const bridge = bridgeFor({
+    'computer-use/pending': () => ({ items: [item, { kind: 'system-input', requestId: 'r2', sessionId: 's2' }] }),
+  })
+  await render(<ComputerUseConsent bridge={bridge} />)
+  const shortcut = vi.fn()
+  window.addEventListener('keydown', shortcut)
+  const key = (key, init) => act(async () => {
+    document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', {
+      key, bubbles: true, cancelable: true, ...init,
+    }))
+  })
+  const body = dialog().querySelector('.neo-permission-body')
+  expect(dialog().matches('dialog[open]')).toBe(true)
+  expect(document.activeElement).toBe(body)
+  expect(body.contains(dialog().querySelector('h3'))).toBe(true)
+  expect(body.contains(dialog().querySelector('footer'))).toBe(false)
+  await key('Enter')
+  await key('r', { ctrlKey: true, altKey: true })
+  await key('Escape', { isComposing: true })
+  expect(shortcut).not.toHaveBeenCalled()
+  expect(bridge.calls).toHaveLength(1)
+  button('允許此次會話').focus()
+  await key('Escape')
+  expect(document.activeElement).toBe(dialog().querySelector('.neo-permission-body'))
+  expect(document.activeElement).not.toBe(body)
+  expect(dialog().textContent).toContain('s2')
+  await key('Escape', { repeat: true })
+  expect(bridge.calls.slice(1)).toEqual([
+    { method: 'computer-use/answer', params: { requestId: item.requestId, sessionId: item.sessionId, decision: 'dismissed' } },
+  ])
+  await act(async () => {
+    const cancel = new window.Event('cancel', { cancelable: true })
+    dialog().dispatchEvent(cancel)
+    expect(cancel.defaultPrevented).toBe(true)
+  })
+  expect(bridge.calls.at(-1).params).toEqual({ requestId: 'r2', sessionId: 's2', decision: 'dismissed' })
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(original)
+})
+
+it('does not lose live notices or revive a cancelled request when the pending snapshot arrives late', async () => {
+  let finish
+  const bridge = bridgeFor({ 'computer-use/pending': () => new Promise((resolve) => { finish = resolve }) })
+  await render(<ComputerUseConsent bridge={bridge} />)
+  await bridge.emit({ type: 'computer-use/pending', requestId: item.requestId, item: null })
+  const next = { ...item, name: 'New app', requestId: 'next', sessionId: 'new-session' }
+  await bridge.emit({ type: 'computer-use/pending', item: next })
+  await act(async () => finish({ items: [item] }))
+  expect(dialog().querySelector('h3').textContent).toContain('New app')
+  await click('拒絕')
+  expect(bridge.calls.at(-1).params).toEqual({ requestId: 'next', sessionId: 'new-session', decision: 'deny' })
+  expect(dialog()).toBeNull()
+})
+
 it('renders the system-input session prompt with only session-only system decisions', async () => {
   const bridge = bridgeFor()
   await render(<ComputerUseConsent bridge={bridge} />)

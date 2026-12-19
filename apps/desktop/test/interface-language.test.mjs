@@ -7,6 +7,10 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { localizeSource, rendererLanguage } from '../scripts/renderer-language.mjs'
+import {
+  COMPUTER_USE_CONTROL_EXTENSION_METADATA,
+  COMPUTER_USE_EXTENSION_METADATA,
+} from '@ih-neo/computer-use-runtime'
 
 const app = fileURLToPath(new URL('../', import.meta.url))
 const src = path.join(app, 'src')
@@ -19,6 +23,9 @@ const fixture = `
   export { initializeLanguage, setLanguage, locale, preferenceKey } from './ui-language.mjs'
   export { Appearance } from './Appearance.jsx'
   export { CodingPlansSettings } from './ConnectionsSettings.jsx'
+  export { ComputerUseConsent } from './ComputerUseConsent.jsx'
+  export { InstalledExtensions } from './ExtensionSettings.jsx'
+  export { ToolActivity, toolLabel } from './RecordedTool.jsx'
   export { useLanguage }
   export { UsageHighlights } from './UsageRequests.jsx'
   export { matchingSlash, slashCommands } from './SlashMenu.jsx'
@@ -80,6 +87,7 @@ beforeEach(() => {
     window,
     document: window.document,
     localStorage: window.localStorage,
+    crypto: window.crypto,
   })
   ui = module.exports
   stop = ui.initializeLanguage()
@@ -94,6 +102,161 @@ afterEach(async () => {
     dom.window.close()
     vi.unstubAllGlobals()
   }
+})
+
+// Mount the actual JSX transformed by rendererLanguage, with the same locale subscription as Workbench.
+async function mountLocalized(Component, props) {
+  vi.stubGlobal('window', dom.window)
+  vi.stubGlobal('document', dom.window.document)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const { createRoot } = await import('react-dom/client')
+  root = createRoot(document.querySelector('main'))
+  function View() {
+    ui.useLanguage()
+    return React.createElement(Component, props)
+  }
+  await act(async () => root.render(React.createElement(View)))
+}
+
+test('refreshes recorded tool names without rewriting commands, tool IDs or output', async () => {
+  const command = 'echo  "建立會話目標"\r\n\techo "{app} $&"'
+  const output = '檢視工具定義'
+  await mountLocalized(ui.ToolActivity, {
+    name: 'run_command', args: { command }, expanded: true, resultReceived: true, output,
+  })
+  for (const [language, labels] of [
+    ['en', ['Create session goal', 'Update session goal', 'View tool definition']],
+    ['zh-Hans', ['创建会话目标', '更新会话目标', '查看工具定义']],
+    ['zh-Hant', ['建立會話目標', '更新會話目標', '檢視工具定義']],
+  ]) {
+    await act(async () => ui.setLanguage(language))
+    expect(['create_goal', 'update_goal', 'get_tool_details'].map(ui.toolLabel)).toEqual(labels)
+    expect(ui.toolLabel('建立會話目標')).toBe('建立會話目標')
+    const block = document.querySelector('.neo-recorded-shell-command')
+    expect(block.querySelector('[aria-hidden=true]').textContent).toBe('$ ')
+    expect(block.lastChild.textContent).toBe(command)
+    expect(document.querySelector('.neo-recorded-shell-output').textContent).toBe(output)
+  }
+})
+
+test.each(['read', 'control', 'system-input'])('localizes live %s consent without replaying or widening it', async (mode) => {
+  const system = mode === 'system-input'
+  const name = '設定 {app} $& <Demo> ' + 'x'.repeat(260)
+  const path = 'C:\\檔案\\' + 'y'.repeat(260) + '\\應用程式.exe'
+  const item = { kind: system ? mode : 'application', mode, requestId: 'r', sessionId: 's', name, executablePaths: [path] }
+  const bridge = { onEvent: () => () => {}, request: vi.fn(async () => ({ items: [item] })) }
+  await mountLocalized(ui.ComputerUseConsent, { bridge })
+  const dialog = document.querySelector('dialog')
+  const options = () => [...dialog.querySelectorAll('button')].map((b) => b.textContent)
+  const copy = () => dialog.textContent.replaceAll(name, '').replaceAll(path, '')
+  await act(async () => ui.setLanguage('en'))
+  expect(dialog.getAttribute('aria-label')).toBe('Computer use approval')
+  expect(copy()).not.toMatch(/\p{Script=Han}/u)
+  expect(options()).toEqual(system
+    ? ['Allow for this session', 'Deny', 'Cancel']
+    : ['Allow for this session', 'Always allow this app', 'Deny', 'Always deny this app', 'Cancel'])
+  if (system) {
+    expect(copy()).toContain('quiet wait')
+    expect(copy()).toContain('cannot be saved permanently')
+  } else {
+    expect(dialog.querySelector('h3').textContent).toBe(`Allow the model to ${mode === 'control' ? 'read and control' : 'read'} “${name}”?`)
+    expect(dialog.querySelector('dd code').textContent).toBe(path)
+    expect(copy()).toContain('send screenshots to the model. Screenshots may contain sensitive information.')
+    expect(copy()).toContain('takes precedence over any approval')
+    expect(copy()).toContain(mode === 'control' ? 'separate “System input” permission' : 'cannot click, type')
+  }
+  if (mode !== 'read') expect(copy()).toContain('confirm each action')
+  await act(async () => ui.setLanguage('zh-Hans'))
+  expect(dialog.getAttribute('aria-label')).toBe('电脑使用权限审批')
+  expect(copy()).not.toMatch(/[電腦會權讀圖檔傳鍵應執無儲許認]/u)
+  expect(options()).toEqual(system
+    ? ['仅本次会话允许', '拒绝', '取消']
+    : ['仅本次会话允许', '始终允许此应用', '拒绝', '始终拒绝此应用', '取消'])
+  if (system) {
+    expect(copy()).toContain('控制鼠标和键盘')
+    expect(copy()).toContain('单独确认')
+  } else {
+    expect(dialog.querySelector('h3').textContent).toBe(`允许模型${mode === 'control' ? '读取并控制' : '读取'}“${name}”吗？`)
+    expect(dialog.querySelector('dd code').textContent).toBe(path)
+    expect(copy()).toContain('将截图发送给模型')
+    expect(copy()).toContain(mode === 'control' ? '与只读观察分开保存' : '模型仍不能点击')
+  }
+  await act(async () => dialog.querySelector('button').click())
+  expect(bridge.request.mock.calls).toEqual([
+    ['computer-use/pending'],
+    ['computer-use/answer', { requestId: 'r', sessionId: 's', decision: system ? 'granted' : 'allow' }],
+  ])
+})
+
+test('localizes retry and stale-request errors even when the language changes after failure', async () => {
+  const item = { requestId: 'r', sessionId: 's', kind: 'system-input' }
+  const request = vi.fn()
+    .mockRejectedValueOnce(Error('offline'))
+    .mockResolvedValueOnce({ items: [item] })
+    .mockRejectedValueOnce(Error())
+    .mockResolvedValueOnce({ items: [item] })
+    .mockRejectedValueOnce(Error('COMPUTER_USE_REQUEST_UNKNOWN · This computer-use request is no longer pending.'))
+    .mockResolvedValueOnce({ items: [] })
+  const alert = () => document.querySelector('[role=alert]').textContent
+  ui.setLanguage('en')
+  await mountLocalized(ui.ComputerUseConsent, { bridge: { request, onEvent: () => () => {} } })
+  expect(alert()).toContain('Could not load pending computer use requests.')
+  await act(async () => document.querySelector('[role=alert] button').click())
+  const cancel = () => act(async () => document.querySelector('footer button:last-child').click())
+  await cancel()
+  expect(alert()).toBe('Could not submit your decision. Try again.')
+  await act(async () => ui.setLanguage('zh-Hans'))
+  expect(alert()).toBe('无法提交此决定，请重试。')
+  expect(request).toHaveBeenCalledTimes(4)
+  await cancel()
+  expect(document.querySelector('dialog')).toBeNull()
+  expect(alert()).toContain('此电脑使用请求已不再等待批准。')
+  expect(request.mock.calls.filter(([method]) => method === 'computer-use/answer').map(([, p]) => p.decision))
+    .toEqual(['dismissed', 'dismissed'])
+})
+
+test('uses the runtime computer-use labels and descriptions, not translations of arbitrary extension text', async () => {
+  const entries = [
+    { ...COMPUTER_USE_EXTENSION_METADATA, enabled: true, kind: 'optional' },
+    { ...COMPUTER_USE_CONTROL_EXTENSION_METADATA, enabled: false, kind: 'optional' },
+    { id: 'custom', label: 'custom', description: '建立會話目標', enabled: false, kind: 'optional' },
+  ]
+  const request = vi.fn(async (method, params) => {
+    if (method === 'extensions/scripts') return { revision: 0, entries: [] }
+    if (method === 'market/installed') return []
+    if (method === 'extensions/list') return { entries, snapshot: { revision: 3 } }
+    if (method === 'extensions/change') {
+      const code = params.bundleId === 'computer-use-control' ? 'DEPENDENCY_DISABLED' : 'REQUIRED_BY_ENABLED'
+      throw Error('EXTENSION_CHANGE_' + code + ' · 擴充選擇未更新')
+    }
+    throw Error(method)
+  })
+  await mountLocalized(ui.InstalledExtensions, { bridge: { request, onEvent: () => () => {} } })
+  const [read, control, custom] = document.querySelectorAll('.neo-setting-row input')
+  const note = (input) => document.getElementById(input.getAttribute('aria-describedby')).textContent
+  await act(async () => ui.setLanguage('en'))
+  expect(read.getAttribute('aria-label')).toBe('Computer use · Read-only observation and screenshots')
+  expect(control.getAttribute('aria-label')).toBe('Computer use · Controlled actions')
+  expect(note(read)).toContain('Screenshots may contain sensitive information.')
+  expect(note(read)).toContain(' · Enabled')
+  expect(note(control)).toContain(' · Not enabled · Change the conversation’s approval mode')
+  expect(note(control)).toContain('“Ask before writing or executing” (ask-changes)')
+  expect(note(read) + note(control)).not.toMatch(/\p{Script=Han}/u)
+  expect(note(custom)).toBe('建立會話目標 · Not enabled')
+  await act(async () => control.click())
+  expect(document.querySelector('[role=alert]').textContent).toContain('Enable “Computer use · Read-only')
+  await act(async () => ui.setLanguage('zh-Hans'))
+  expect(document.querySelector('[role=alert]').textContent).toContain('请先启用')
+  expect(read.getAttribute('aria-label')).toBe('电脑使用 · 只读观察与截图')
+  expect(control.getAttribute('aria-label')).toBe('电脑使用 · 受控操作')
+  expect(note(read)).toContain('将窗口截图发送给模型')
+  expect(note(control)).toContain('系统鼠标、键盘')
+  expect(note(control)).toContain('尚未启用 · 请将对话的批准模式')
+  expect(note(control)).toContain('默认的 scoped 模式')
+  await act(async () => read.click())
+  expect(document.querySelector('[role=alert]').textContent).toContain('请先停用“电脑使用 · 受控操作”')
+  expect(request.mock.calls.filter(([method]) => method === 'extensions/change').map(([, p]) => [p.bundleId, p.action]))
+    .toEqual([['computer-use-control', 'enable'], ['computer-use', 'disable']])
 })
 
 test('switches device sign-in instructions without repeating requests or translating the code', async () => {

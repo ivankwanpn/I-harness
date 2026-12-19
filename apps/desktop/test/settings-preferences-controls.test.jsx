@@ -261,6 +261,17 @@ it.each(['子代理', '思考强度', 'role', 'subagent'])('finds role preferenc
   expect(navigate.mock.calls).toEqual([['general']])
 })
 
+it.each(['電腦使用', '只读观察', '受控操作', 'Computer use', 'controlled actions', 'computer-use-control'])(
+  'opens installed extensions when searching for computer use via %s',
+  async (term) => {
+    const navigate = vi.fn()
+    await render(<WorkbenchSettings info={info} section="about" navigate={navigate} />)
+    await change(named('搜尋設定'), term)
+    await key(named('搜尋設定'), 'Enter')
+    expect(navigate.mock.calls).toEqual([['extensions']])
+  },
+)
+
 it.each(['Code Mode', 'code_mode', '批次讀取', '批量读取', 'batch file reads'])(
   'finds the Code Mode control through %s',
   async (term) => {

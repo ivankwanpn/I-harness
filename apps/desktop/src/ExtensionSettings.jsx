@@ -2,8 +2,25 @@ import React, { useEffect, useRef, useState } from 'react'
 import { Box, Download, RefreshCw } from 'lucide-react'
 import { ui, uiText } from './ui-language.mjs'
 import { ScriptGrants } from './ScriptGrants.jsx'
+import { bridgeErrorCode } from './bridge-errors.mjs'
 const capabilityLabel = (c) => [c.field, c.label, c.declaredIn].filter(Boolean).join(' · ')
+
+function extensionFailure({ bundleId, cause }) {
+  const code = bridgeErrorCode(cause)
+  if (bundleId === 'computer-use-control' && code === 'EXTENSION_CHANGE_DEPENDENCY_DISABLED')
+    return '請先啟用「電腦使用 · 唯讀觀察與截圖」，再啟用受控操作。'
+  if (bundleId === 'computer-use' && code === 'EXTENSION_CHANGE_REQUIRED_BY_ENABLED')
+    return '請先停用「電腦使用 · 受控操作」，再停用唯讀觀察與截圖。'
+  return cause.message
+}
+
+function extensionDescription(row) {
+  // Only the bundled computer-use descriptions are authored UI. Other packages supply their own text.
+  return row.id === 'computer-use' || row.id === 'computer-use-control' ? ui(row.description) : row.description
+}
+
 export function InstalledExtensions({ bridge, useSkill }) {
+  const noteId = React.useId()
   const activeDraft = useRef(null)
   React.useLayoutEffect(() => {
     activeDraft.current = useSkill
@@ -13,7 +30,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
   }, [useSkill])
   const [catalog, set] = useState(null),
     [skills, library] = useState([]),
-    [error, issue] = useState(''),
+    [error, issue] = useState(null),
     [busy, work] = useState(false),
     [rev, refresh] = useState(0),
     [confirm, remove] = useState(null)
@@ -29,8 +46,8 @@ export function InstalledExtensions({ bridge, useSkill }) {
           library(s)
         }
       },
-      (e) => {
-        if (live) issue(e.message)
+      (cause) => {
+        if (live) issue({ cause })
       },
     )
     return () => {
@@ -38,15 +55,15 @@ export function InstalledExtensions({ bridge, useSkill }) {
       off()
     }
   }, [bridge, rev])
-  async function run(fn) {
+  async function run(fn, bundleId) {
     if (busy) return
     work(true)
-    issue('')
+    issue(null)
     try {
       await fn()
       refresh((n) => n + 1)
-    } catch (e) {
-      issue(e.message)
+    } catch (cause) {
+      issue({ cause, bundleId })
     } finally {
       work(false)
     }
@@ -54,7 +71,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
   return (
     <div className="neo-feature-form neo-installed-settings">
       <ScriptGrants bridge={bridge} />
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{extensionFailure(error)}</p>}
       {!catalog && !error && <p role="status">正在讀取工作區擴充…</p>}
       {catalog && (
         <div className="neo-pref-subhead">
@@ -74,6 +91,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
               <span>
                 {r.label === r.id ? r.label : ui(r.label)}
                 <small
+                  id={noteId + '-' + r.id}
                   className={
                     r.id === 'computer-use' || r.id === 'computer-use-control'
                       ? 'neo-computer-use-note'
@@ -81,7 +99,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
                   }
                 >
                   {r.description
-                    ? r.description + ' · ' + (r.enabled ? '已啟用' : '尚未啟用')
+                    ? extensionDescription(r) + ' · ' + (r.enabled ? '已啟用' : '尚未啟用')
                     : r.id === 'code-mode'
                       ? '允許模型按需合併搜尋和讀檔。關閉後仍可逐次讀取。'
                       : r.kind === 'core'
@@ -96,17 +114,20 @@ export function InstalledExtensions({ bridge, useSkill }) {
               </span>
               <input
                 aria-label={r.label === r.id ? r.label : ui(r.label)}
+                aria-describedby={noteId + '-' + r.id}
                 type="checkbox"
                 checked={r.enabled}
                 disabled={busy || r.kind !== 'optional'}
                 onChange={() =>
-                  run(() =>
-                    bridge.request('extensions/change', {
-                      operationId: crypto.randomUUID(),
-                      expectedRevision: catalog.snapshot.revision,
-                      bundleId: r.id,
-                      action: r.enabled ? 'disable' : 'enable',
-                    }),
+                  run(
+                    () =>
+                      bridge.request('extensions/change', {
+                        operationId: crypto.randomUUID(),
+                        expectedRevision: catalog.snapshot.revision,
+                        bundleId: r.id,
+                        action: r.enabled ? 'disable' : 'enable',
+                      }),
+                    r.id,
                   )
                 }
               />

@@ -104,6 +104,9 @@ export function WorkbenchSettings({
         searchNames(label),
         searchNames(terms),
         key === 'extensions' ? searchNames('Code Mode · 批次讀取檔案') + ' code_mode' : '',
+        key === 'extensions'
+          ? [searchNames('電腦使用 · 唯讀觀察與截圖'), searchNames('電腦使用 · 受控操作'), 'computer-use-control'].join(' ')
+          : '',
         key === 'extensions' ? searchNames('網頁搜尋') + ' web_fetch web_search deepseek search api ' + searchNames('讀取網址') : '',
         key === 'appearance' ? searchNames('介面語言') + ' ' + languages.map((v) => v.label).join(' ') : '',
       ].join(' '),

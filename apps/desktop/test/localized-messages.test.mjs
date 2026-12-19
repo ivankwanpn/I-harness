@@ -277,6 +277,33 @@ test.each([
   expect(decide).not.toHaveBeenCalled()
 })
 
+test('keeps computer control once-only and typed text verbatim in both translated previews', async () => {
+  const decide = vi.fn()
+  const text = '允許此次會話 {app} $&'
+  const item = {
+    tool: 'cua_control', effect: 'execute', repeatable: true, token: 'pending',
+    source: { workspace: '/fixture' },
+    argumentsJson: JSON.stringify({ action: 'typeText', appHandle: '應用程式', text }),
+  }
+  const main = await mount(ui.ApprovalRequest, { item, decide })
+  for (const [language, title, warning, once] of [
+    ['en', 'Allow the model to control this computer?', 'It can change the foreground app or send data. It is not read-only.', 'Approval is for this action only.'],
+    ['zh-Hans', '允许模型控制这台电脑吗？', '可以更改桌面上的前台应用程序或发送数据，不再只是只读观察。', '每次控制仅限本次操作，必须逐次批准。'],
+  ]) {
+    await act(async () => ui.setLanguage(language))
+    const preview = main.querySelector('.neo-control-approval')
+    expect(main.querySelector('h3').textContent).toBe(title)
+    expect(preview.textContent).toContain(warning)
+    expect(preview.textContent).toContain(once)
+    expect([...preview.querySelectorAll('dd code')].map((node) => node.textContent)).toEqual([
+      'typeText', '應用程式', JSON.stringify(text),
+    ])
+    expect(main.querySelectorAll('footer button')).toHaveLength(2)
+    expect(main.querySelector('.neo-repeat-trigger')).toBeNull()
+  }
+  expect(decide).not.toHaveBeenCalled()
+})
+
 test('projects localized approval origins without exposing grant or reviewer metadata', () => {
   const history = approvalHistory()
   const turn = { inputId: 'a', start: 2 }
