@@ -118,6 +118,55 @@ it('advertises tool_search and get_tool_details, routes legacy input, and expose
   expect(live.takeSelected()).toEqual([])
 })
 
+it('inspects only direct definitions visible to the current input without selecting or running them', async () => {
+  const { tools, read, execute } = fixtures()
+  const direct = (name, options = {}) => ({
+    ...read, deferred: false, definition: { ...read.definition, name }, ...options,
+  })
+  const catalog = sessionToolCatalog([...tools,
+    direct('always_available'),
+    direct('live_only', { requiresLiveAdmission: true }),
+    direct('policy_only', { requiredApprovalPolicy: 'ask-all' }),
+    direct('confirmation_only', { confirmEachCall: true }),
+  ])
+  const calls = ['always_available', 'live_only', 'policy_only', 'confirmation_only', 'not_real']
+  const output = []
+  const model = {
+    async generate(request) {
+      if (request.messages.some((m) => m.role === 'tool')) {
+        output.push(...request.messages.filter((m) => m.role === 'tool'))
+        return { type: 'end' }
+      }
+      return { type: 'tools', calls: calls.map((name) => call(name, 'get_tool_details', { name })) }
+    },
+  }
+  const session = await openTextSession(journal().store, model, {
+    tools: catalog.initial, openToolDiscovery: catalog.open,
+  })
+  try {
+    await session.submit('cold', 'Read definitions only.', { allowLiveTools: false, approval: 'scoped' })
+    expect(await session.settled('cold')).toMatchObject({ status: 'completed' })
+  } finally {
+    await session.close()
+  }
+  expect(output).toHaveLength(calls.length)
+  expect(JSON.parse(output[0].content)).toEqual({
+    ...read.definition, name: 'always_available', effect: 'read', availability: 'available',
+  })
+  for (const result of output.slice(1)) {
+    expect(result.errorCode, result.callId).toBe('TOOL_NOT_FOUND')
+    expect(result.content).toBe(output.at(-1).content)
+  }
+  expect(execute).not.toHaveBeenCalled()
+  const live = catalog.open(true, 'ask-changes')
+  const lookup = vi.fn(() => ({ ...read.definition, name: 'always_available', effect: 'read' }))
+  live.bindDirectLookup(lookup)
+  const nested = await live.additionalTools[0].execute({ name: 'always_available' }, { ...ctx, nestedCall: true })
+  expect(nested.errorCode).toBe('TOOL_NOT_FOUND')
+  expect(lookup).not.toHaveBeenCalled()
+  expect(live.takeSelected()).toEqual([])
+})
+
 it('keeps search_tools as an injected profile alias with identical whitespace/search and schema text', async () => {
   const { tools } = fixtures()
   const canonical = sessionToolCatalog(tools, 3).open(true, 'scoped')

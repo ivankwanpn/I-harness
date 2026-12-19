@@ -1144,6 +1144,19 @@ class Session implements TextSession {
         if (scoped?.length) flight.tools = new SessionTools({ tools: scoped }, flight.tools)
         flight.discovery = this.openToolDiscovery?.(flight.liveAdmission, this.history.approval!.policy)
         if (flight.discovery) {
+          // Capture only this input's direct tools, before adding the discovery
+          // controls or deferred candidates. A policy change can narrow them.
+          const direct = flight.tools
+          flight.discovery.bindDirectLookup?.((name) => {
+            if (this.flight !== flight || controller.signal.aborted || this.closed || this.fault) return
+            const visible = direct.offered(
+              flight.liveAdmission,
+              this.history.approval?.policy,
+              flight.restrictConfirmedTools,
+            )
+            const definition = visible.find((item) => item.name === name)
+            if (definition) return { ...definition, effect: direct.effectOf(name) }
+          })
           flight.tools = new SessionTools(
             { tools: [flight.discovery.tool, ...(flight.discovery.additionalTools ?? [])] },
             flight.tools,

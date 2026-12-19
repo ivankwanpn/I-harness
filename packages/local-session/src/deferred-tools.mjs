@@ -33,7 +33,11 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
     })
     const selected = new Set(),
       queued = new Map()
+    let directLookup
     return {
+      bindDirectLookup(lookup) {
+        directLookup = lookup
+      },
       tool: {
         effect: 'read',
         requiresLiveAdmission: false,
@@ -104,7 +108,7 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
           definition: {
             name: names.details,
             description:
-              'Inspect the full public definition and input schema of one currently authorized deferred tool. Read-only: does not select, authorize, grant or execute the tool. Unknown and unauthorized names are indistinguishable.',
+              'Inspect the public definition and input schema of an already offered or authorized deferred tool. Read-only: does not select, authorize, grant or execute the tool. Unknown and unauthorized names are indistinguishable.',
             inputSchema: {
               type: 'object',
               additionalProperties: false,
@@ -131,7 +135,18 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
                 errorCode: 'INVALID_TOOL_DETAILS_REQUEST',
                 content: 'Provide exactly one canonical tool name.',
               }
-            const details = catalog.inspect(args.name)
+            let details = catalog.inspect(args.name)
+            // The programmatic guest has its own allowlist and deferred-only
+            // metadata contract. It must not inherit the foreground catalog.
+            if (!details && !ctx.nestedCall) {
+              const offered = directLookup?.(args.name)
+              if (offered) {
+                details = createToolCatalog({
+                  tools: [{ ...offered, availability: 'available' }],
+                  allowedNames: [args.name],
+                }).inspect(args.name)
+              }
+            }
             if (!details)
               return {
                 errorCode: 'TOOL_NOT_FOUND',

@@ -78,6 +78,9 @@ it.each(['ask-changes', 'full-access'])('reads the board and records valid local
       const { offered, result } = packet
       packets.push({ offered, result })
       if (result?.id === 'create-task') {
+        return { tool: 'get_tool_details', args: { name: 'team_task_update' }, id: 'inspect-task' }
+      }
+      if (result?.id === 'inspect-task') {
         return {
           tool: 'team_task_update',
           args: { taskId: 'task-1', expectedRevision: 1, action: 'claim', details: null },
@@ -155,6 +158,13 @@ it.each(['ask-changes', 'full-access'])('reads the board and records valid local
   for (const event of events) expect(event).toMatchObject({ sessionId, birth: opened.birth })
   expect(packets.some((packet) => packet.offered.includes('team_task_create'))).toBe(true)
   expect(packets.some((packet) => packet.offered.includes('team_task_update'))).toBe(true)
+  const inspected = packets.find((packet) => packet.result?.id === 'inspect-task')
+  expect(JSON.parse(inspected.result.content)).toMatchObject({
+    name: 'team_task_update',
+    availability: 'available',
+    effect: 'write',
+    inputSchema: { properties: { expectedRevision: { type: 'integer' }, action: expect.any(Object) } },
+  })
   const expected = {
     supported: true,
     enabled: true,

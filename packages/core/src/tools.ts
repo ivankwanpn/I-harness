@@ -100,6 +100,10 @@ export interface SessionOptions {
         additionalTools?: readonly SessionTool[]
         /** Historical input names mapped to the canonical control handler. Never advertised. */
         inputAliases?: Readonly<Record<string, string>>
+        /** Inspect an already offered definition in this turn without selecting a handler. */
+        bindDirectLookup?(
+          lookup: (name: string) => (ToolDefinition & { readonly effect: ToolEffect }) | undefined,
+        ): void
         /** Authorized deferred candidate handlers available only under explicit native search opt-in. */
         nativeCandidates?(): readonly SessionTool[]
         /** Pure authorized metadata search over that deferred candidate subset. */
