@@ -42,22 +42,19 @@ async function disposeQuietly(client) {
     /* Preserve the primary error when cleanup also fails. */
   }
 }
-// Transfer ownership to the background runner only when jobs.start actually
-// invokes it. Early aborts, duplicate-job returns, stage setup failures and
-// throws from jobs.start all leave ownership here and dispose the client.
+// Only an invoked runner takes ownership. The caller's catch handles throws
+// before transfer; a successful duplicate/early stop can return without a runner.
 async function startOwnedJob(client, ownership, start, runner) {
-  try {
-    return await start(async (...args) => {
-      ownership.transferred = true
-      try {
-        return await runner(...args)
-      } finally {
-        await client?.dispose?.()
-      }
-    })
-  } finally {
-    if (!ownership.transferred) await disposeQuietly(client)
-  }
+  const job = await start(async (...args) => {
+    ownership.transferred = true
+    try {
+      return await runner(...args)
+    } finally {
+      await client?.dispose?.()
+    }
+  })
+  if (!ownership.transferred) await disposeQuietly(client)
+  return job
 }
 const cutOf = (t, id) => ({ sourceSessionId: t.sourceSessionId ?? id, inputId: t.inputId, end: t.end })
 const nonblank = (v) => typeof v === 'string' && v.trim().length > 0
@@ -408,6 +405,7 @@ export function createModelWork({
   async function approval(call, ctx, defaults) {
     const kind = toolKind(call.name)
     if (!kind) return
+    approvals.delete(ctx)
     const args = JSON.parse(call.argumentsJson)
     if (
       !only(
@@ -422,35 +420,57 @@ export function createModelWork({
       input = intent({ ...args, kind, operationId }),
       id = ctx.sessionId
     const signal = defaults.approvalSignal ?? ctx.signal
-    const client = await resolveModel(input.selection, defaults.maxOutputTokens, signal)
+    const { maxOutputTokens, maxRequestBytes } = defaults
+    signal.throwIfAborted()
+    const client = await resolveModel(input.selection, maxOutputTokens, signal)
+    let authorized, preview
     try {
-      return await withResource(await location(id).read(), async (log) => {
+      signal.throwIfAborted()
+      // Denial need not abort the question or invoke the launcher. Only keep a
+      // resource-free client in the weak grant. SDK owners must be released now,
+      // and subscriptions must repeat the host's live account check at launch.
+      const pin = !client.dispose && client.billingKind !== 'subscription'
+      const route = routeProof(client)
+      if (!pin && !route)
+        fail('MODEL_BINDING_UNVERIFIABLE', '無法在核準後核對這個模型路由。')
+      const { birth, evidence, summary } = await withResource(await location(id).read(), async (log) => {
         const birth = log.records()[0].digest
         const evidence =
-          kind === 'review'
-            ? await reviewSource(log.header(), input, signal, defaults.maxRequestBytes)
-            : undefined
+          kind === 'review' ? await reviewSource(log.header(), input, signal, maxRequestBytes) : undefined
         const summary =
           kind === 'summary' ? summaryFor(id, birth, await turnsOf(log), input, client, operationId) : undefined
-        signal.throwIfAborted()
-        approvals.set(ctx, { birth, evidence, summary, requestDigest: hash(input) })
-        return {
-          kind,
-          model: client.binding.model,
-          fingerprint: client.binding.fingerprint,
-          profile: client.binding.profile,
-          protocol: client.protocol,
-          ...(evidence && { revision: evidence.revision, files: evidence.files.map((f) => f.source) }),
-          ...(summary && {
-            through: summary.source.through,
-            turnCount: summary.source.turnCount,
-            sourceDigest: summary.source.sha256,
-          }),
-        }
+        return { birth, evidence, summary }
       })
+      authorized = {
+        birth,
+        evidence,
+        summaryKey: summary?.key,
+        requestDigest: hash(input),
+        signal,
+        maxOutputTokens,
+        route,
+        billingKind: client.billingKind,
+        client: pin ? client : undefined,
+      }
+      preview = {
+        kind,
+        model: client.binding.model,
+        fingerprint: client.binding.fingerprint,
+        profile: client.binding.profile,
+        protocol: client.protocol,
+        ...(evidence && { revision: evidence.revision, files: evidence.files.map((f) => ({ ...f.source })) }),
+        ...(summary && {
+          through: summary.source.through,
+          turnCount: summary.source.turnCount,
+          sourceDigest: summary.source.sha256,
+        }),
+      }
     } finally {
       await client.dispose?.()
     }
+    signal.throwIfAborted()
+    approvals.set(ctx, authorized)
+    return preview
   }
   async function context(id, before, signal) {
     const log = await location(id).read(true)
@@ -526,7 +546,7 @@ export function createModelWork({
     let reader = await loc.read(true)
     if (!reader) {
       if (team) throw teamChanged()
-      if (input.kind !== 'review' || input.revision)
+      if (parentCall || input.kind !== 'review' || input.revision)
         fail('MODEL_WORK_SESSION_MISSING', '請先選擇有原始資料的會話。')
       chosen = await resolveModel(input.selection, outputLimit, signal)
       try {
@@ -553,7 +573,10 @@ export function createModelWork({
       if (team && (birth !== team.birth || scope !== team.scope)) throw teamChanged()
       if (
         parentCall &&
-        (!authorized || authorized.birth !== birth || authorized.requestDigest !== requestDigest)
+        (!authorized ||
+          authorized.birth !== birth ||
+          authorized.requestDigest !== requestDigest ||
+          authorized.maxOutputTokens !== outputLimit)
       )
         fail('MODEL_WORK_APPROVAL_CHANGED', '此次模型工作與已核準的來源不符。')
       const trigger = automatic
@@ -581,15 +604,23 @@ export function createModelWork({
       }
       if (coding) await confirmSource(signal)
       client =
-          automatic?.client ??
-          chosen ??
-          (await resolveModel(input.selection, outputLimit, signal))
+        authorized?.client ??
+        automatic?.client ??
+        chosen ??
+        (await resolveModel(input.selection, outputLimit, signal))
       if (chosen) {
         if (client !== chosen) await disposeQuietly(chosen)
         chosen = undefined
       }
+      signal.throwIfAborted()
       const binding = client.binding,
         protocol = client.protocol
+      if (
+        authorized &&
+        (client.billingKind !== authorized.billingKind ||
+          (authorized.route ? !sameRoute(routeProof(client), authorized.route) : client !== authorized.client))
+      )
+        fail('MODEL_WORK_APPROVAL_CHANGED', '此次模型路由與已核準的連線不符，請重新核準。')
       if (team && !sameRoute(routeProof(client), team.route)) throw teamChanged()
       if (
         !binding ||
@@ -785,7 +816,7 @@ export function createModelWork({
           request.operationId,
           summaryPrior,
         )
-      if (authorized && authorized.summary?.key !== prepared.key)
+      if (authorized && authorized.summaryKey !== prepared.key)
         fail('SUMMARY_SOURCE_CHANGED', '要傳送的歷史已變更，請重新核準。')
       const source = prepared.source
       const anchor = source.through.sourceSessionId === id ? log.records()[source.through.end]?.digest : birth
@@ -1108,7 +1139,9 @@ export function createModelWork({
       async execute(args, ctx) {
         const authorized = approvals.get(ctx)
         approvals.delete(ctx)
-        if (!authorized) fail('MODEL_WORK_APPROVAL_REQUIRED', '此次模型工作沒有當前的核準。')
+        if (!authorized || ctx.sessionId !== id)
+          fail('MODEL_WORK_APPROVAL_REQUIRED', '此次模型工作沒有當前的核準。')
+        authorized.signal.throwIfAborted()
         const result = await start(
           id,
           { ...args, kind, operationId: operationOf(ctx) },

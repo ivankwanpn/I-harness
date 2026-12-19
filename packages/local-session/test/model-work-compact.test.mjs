@@ -47,6 +47,54 @@ async function rig() {
   return { open, requests, peer }
 }
 
+it('binds each approved history prefix and its cache key to the connection shown before the wait', async () => {
+  const { open, requests } = await rig()
+  const next = await startLocalModels({ handleTool: () => ({ text: 'Second route summary.' }) })
+  onTestFinished(() => next.close())
+  await withResource(await open(), async (ws) => {
+    await withResource(ws.backgroundJobs(), async (jobs) => {
+      const sessionId = 'approved-summary'
+      await seed(ws, sessionId, 2)
+      const { label: _label, ...through } = (await ws.modelWork.context(sessionId)).cuts[0]
+      const args = { selection, through }
+      const call = { name: 'start_history_summary', argumentsJson: JSON.stringify(args) }
+      const tool = ws.modelWork.tools(sessionId, jobs, {}).find((t) => t.definition.name === call.name)
+      const first = { sessionId, inputId: 'parent', start: 8, request: 9, callId: 'one', signal: ws.load.signal }
+      const launch = async (ctx) => {
+        const { content } = await tool.execute(args, ctx)
+        return jobs.join(sessionId, JSON.parse(content).id)
+      }
+      const preview = await ws.modelWork.approval(call, first, {})
+      expect(preview).toMatchObject({ kind: 'summary', through, turnCount: 2 })
+      await seed(ws, sessionId, 1, turnAnswer, 2)
+      vi.stubEnv('IH_NEO_BASE_URL', next.baseUrl)
+      const job = await launch(first)
+      expect(job).toMatchObject({
+        status: 'completed',
+        trigger: 'approved-tool',
+        revision: preview.sourceDigest,
+        binding: { fingerprint: preview.fingerprint },
+        result: { summary: { text: summaryText } },
+      })
+      expect(requests).toHaveLength(1)
+      const sent = JSON.stringify(requests[0].messages)
+      expect(sent).toContain('Verified ledger entry 1')
+      expect(sent).not.toContain('Verified ledger entry 2')
+      expect(next.calls).toEqual([])
+      await expect(launch(first)).rejects.toMatchObject({ code: 'MODEL_WORK_APPROVAL_REQUIRED' })
+
+      const second = { ...first, callId: 'two' }
+      const changed = await ws.modelWork.approval(call, second, {})
+      expect(changed.fingerprint).not.toBe(preview.fingerprint)
+      const fresh = await launch(second)
+      expect(fresh).toMatchObject({ status: 'completed', binding: { fingerprint: changed.fingerprint } })
+      expect(fresh.summaryKey).not.toBe(job.summaryKey)
+      expect(next.calls).toEqual(['chat'])
+      expect(requests).toHaveLength(1)
+    })
+  })
+})
+
 it('compacts the older turns with the selected model, keeps the recent suffix and applies the checkpoint', async () => {
   const { open, requests, peer } = await rig()
   await withResource(await open(), async (ws) => {
