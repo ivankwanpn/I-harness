@@ -1,4 +1,6 @@
 {
+  "無法啟動代理連線。這次請求尚未送出，請檢查系統代理設定和應用程式安裝。": ["无法启动代理连接。本次请求尚未发送，请检查系统代理设置和应用安装。","The proxy connection could not start. This request was not sent. Check your system proxy settings and app installation."],
+  "透過代理連線時發生錯誤。請檢查網路和系統代理，並先核對已收到的結果再重試。": ["通过代理连接时出错。请检查网络和系统代理，并在重试前核对已收到的结果。","The request through the proxy failed. Check your network and system proxy, then review any results before retrying."],
   "允許主代理啟動這位隊友嗎？": ["允许主代理启动这位队友吗？","Let the main agent start this teammate?"],
   "允許把訊息傳給隊友嗎？": ["允许把消息发给队友吗？","Send this message to a teammate?"],
   "允許中斷隊友的工作嗎？": ["允许中断队友的工作吗？","Interrupt this teammate?"],

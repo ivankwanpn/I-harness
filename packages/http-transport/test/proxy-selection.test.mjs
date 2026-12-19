@@ -224,7 +224,7 @@ describe('injected system proxy resolver', () => {
       const error = await transport
         .fetch('https://api.example.test/fail-resolver')
         .catch((caught) => caught)
-      expect(error).toEqual(new Error('System automatic proxy resolution failed.'))
+      expect(error).toEqual(Object.assign(new Error('System automatic proxy resolution failed.'), { code: 'PROXY_UNAVAILABLE' }))
       expect(error.message).not.toContain('private resolver')
       expect(stub.calls).toHaveLength(0)
 

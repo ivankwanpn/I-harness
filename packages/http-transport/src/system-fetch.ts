@@ -40,8 +40,11 @@ export interface SystemFetch {
 
 const execute = promisify(execFile)
 const INTERNET_SETTINGS = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+// Keep the route, headers and native cause private. A failure before issuing a
+// request must remain distinct from an uncertain failure after dispatch.
+const proxyUnavailable = (message: string) => Object.assign(new Error(message), { code: "PROXY_UNAVAILABLE" })
 const configurationError = () =>
-  new Error("The configured proxy is invalid or unsupported. Use an HTTP or HTTPS proxy.")
+  proxyUnavailable("The configured proxy is invalid or unsupported. Use an HTTP or HTTPS proxy.")
 const abortError = () => new DOMException("The request was aborted.", "AbortError")
 
 /** Parses only named current-user Internet Settings values; never logs raw output. */
@@ -218,7 +221,7 @@ function manualProxy(settings: WindowsProxySettings, url: URL): string | undefin
 
 function resolvedProxy(raw: string | undefined): string | undefined {
   if (typeof raw !== "string" || !raw.trim())
-    throw new Error("System automatic proxy resolution returned no route.")
+    throw proxyUnavailable("System automatic proxy resolution returned no route.")
   const first = raw.split(";")[0]!.trim()
   if (first.toUpperCase() === "DIRECT") return undefined
   const match = /^(PROXY|HTTP|HTTPS)\s+(\S+)$/i.exec(first)
@@ -248,7 +251,7 @@ export function createSystemFetch(options: SystemFetchOptions = {}): SystemFetch
       cache = Promise.resolve()
         .then(reader)
         .catch(() => {
-          throw new Error("Windows system proxy settings could not be read.")
+          throw proxyUnavailable("Windows system proxy settings could not be read.")
         })
     }
     return cache
@@ -266,7 +269,7 @@ export function createSystemFetch(options: SystemFetchOptions = {}): SystemFetch
       try {
         resolved = await options.resolveProxy(url.href)
       } catch {
-        throw new Error("System automatic proxy resolution failed.")
+        throw proxyUnavailable("System automatic proxy resolution failed.")
       }
       return resolvedProxy(resolved)
     }
@@ -277,7 +280,7 @@ export function createSystemFetch(options: SystemFetchOptions = {}): SystemFetch
       config.autoDetect ||
       config.autoConfigEnabled
     ) {
-      throw new Error(
+      throw proxyUnavailable(
         "Windows PAC/WPAD proxy configuration requires a trusted system proxy resolver; direct fallback is disabled.",
       )
     }
@@ -326,7 +329,7 @@ export function createSystemFetch(options: SystemFetchOptions = {}): SystemFetch
         if (signal.aborted) throw abortError()
       } catch {
         if (signal.aborted) throw abortError()
-        throw new Error("The selected proxy request failed. Check the proxy connection and configuration.")
+        throw proxyUnavailable("The selected proxy request failed. Check the proxy connection and configuration.")
       }
       // Owner failures deliberately remain outside transport redaction. The
       // returned synchronous issue check follows every proxy/dispatcher await.
@@ -339,7 +342,9 @@ export function createSystemFetch(options: SystemFetchOptions = {}): SystemFetch
         return await globalThis.fetch(input, proxied)
       } catch {
         if (signal.aborted) throw abortError()
-        throw new Error("The selected proxy request failed. Check the proxy connection and configuration.")
+        throw Object.assign(new Error("The selected proxy request failed. Check the proxy connection and configuration."), {
+          code: "PROXY_REQUEST_FAILED",
+        })
       }
     },
     async close() {

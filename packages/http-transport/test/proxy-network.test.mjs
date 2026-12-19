@@ -50,6 +50,7 @@ describe('loopback-only proxy network behaviour', () => {
         .fetch('http://upstream.example.test/no-direct-fallback')
         .catch((caught) => caught)
       expect(error).toBeInstanceOf(Error)
+      expect(error.code).toBe('PROXY_REQUEST_FAILED')
       expect(error.message).toBe(
         'The selected proxy request failed. Check the proxy connection and configuration.',
       )

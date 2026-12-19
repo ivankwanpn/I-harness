@@ -12,6 +12,8 @@ const explanations = {
   ROUTE_NOT_FOUND: '供應商找不到模型或 API 端點。請核對模型 ID、網址與通訊協定。',
   TIMEOUT: '模型回應逾時。請稍後重試。',
   TRANSPORT: '無法連上模型服務。請檢查網路或供應商端點。',
+  PROXY_UNAVAILABLE: '無法啟動代理連線。這次請求尚未送出，請檢查系統代理設定和應用程式安裝。',
+  PROXY_REQUEST_FAILED: '透過代理連線時發生錯誤。請檢查網路和系統代理，並先核對已收到的結果再重試。',
   TLS: '無法建立安全的供應商連線。請檢查端點或憑證設定。',
   SERVER: '供應商服務暫時出錯。請稍後重試。',
   MALFORMED_RESPONSE: '模型回傳了無法讀取的內容。請查看診斷資料。',

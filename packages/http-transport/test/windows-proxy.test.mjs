@@ -285,7 +285,7 @@ describe('Windows system proxy selection', () => {
       read,
       async ({ stub, transport }) => {
         const error = await transport.fetch('https://api.example.test/fail').catch((caught) => caught)
-        expect(error).toEqual(new Error(READ_ERROR))
+        expect(error).toEqual(Object.assign(new Error(READ_ERROR), { code: 'PROXY_UNAVAILABLE' }))
         expect(error.message).not.toContain('secret-proxy-value')
         await expect(transport.fetch('https://api.example.test/still-failing')).rejects.toThrow(READ_ERROR)
         expect(read).toHaveBeenCalledTimes(1)
@@ -308,7 +308,7 @@ describe('Windows system proxy selection', () => {
       },
       async ({ stub, transport }) => {
         const error = await transport.fetch('https://api.example.test/sync').catch((caught) => caught)
-        expect(error).toEqual(new Error(READ_ERROR))
+        expect(error).toEqual(Object.assign(new Error(READ_ERROR), { code: 'PROXY_UNAVAILABLE' }))
         expect(stub.calls).toHaveLength(0)
       },
     )
