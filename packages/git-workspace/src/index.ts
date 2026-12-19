@@ -478,6 +478,26 @@ async function repository(workspace: string) {
 type Repository = Awaited<ReturnType<typeof repository>>
 export type ProposalCommand = Repository['command']
 
+// Match checkout normalization for live reviews, without inheriting arbitrary
+// system/user Git commands, filters or diff drivers in the read process.
+async function checkoutConversion(repo: Repository, signal: AbortSignal): Promise<string[]> {
+  try {
+    const value = line(
+      await repo.command(['config', '--get', 'core.autocrlf'], {
+        readCheckoutSettings: true,
+        maximum: 64,
+        signal,
+      }),
+    ).toLowerCase()
+    // The repository's config remains in effect, including explicit opt-outs.
+    if (value === 'input') return ['-c', 'core.autocrlf=input']
+    if (['true', 'on', 'yes', '1'].includes(value)) return ['-c', 'core.autocrlf=true']
+  } catch (error) {
+    if (!(error instanceof Error && 'exitCode' in error && error.exitCode === 1)) throw error
+  }
+  return []
+}
+
 /** Queries shared by the workspace review panel and the optional model tool. */
 export async function readGitChanges(
   workspace: string,
@@ -502,10 +522,11 @@ export async function readGitChanges(
           '--no-renames',
           ...(view === 'staged' ? ['--cached'] : []),
         ]
-  const output = await repo.command([...options, '--ignore-submodules=all', '--', ...target], {
-    signal,
-    maximum: 64 * 1024,
-  })
+  const conversion = view === 'staged' ? [] : await checkoutConversion(repo, signal)
+  const output = await repo.command(
+    ['-c', 'core.quotePath=false', ...conversion, ...options, '--ignore-submodules=all', '--', ...target],
+    { signal, maximum: 64 * 1024 },
+  )
   await assertWorkspace()
   return { view, text: output.toString('utf8') }
 }
