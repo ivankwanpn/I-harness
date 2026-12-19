@@ -122,7 +122,7 @@ a4054635c、3f2ee4c7f、8975e4a37、b66bb16db、36a519c50、80d56afcf、547d609c
 
 0df8f37cc、c0ef4752a、774eb9f19、a0fa9aacd、8fdb3b8b2、0a196d399、79fcc07c5、6f8098705、987957051、7d0c421f8。
 
-- Offline staged migration CLI **ih-neo relocate journals**：直接執行 staged copy、tamper checks、durable intent、revoke-before-publish；**冇 dry-run／--apply**。只有 **journals-retain** 預設唯讀、需 --apply 才清除已核對副本。（原文誤稱 journals 先預演，已按獨立審核更正；見 §10。）
+- Offline staged migration CLI **ih-neo relocate journals**：直接執行 staged copy、tamper checks、durable intent、revoke-before-publish；**冇 dry-run／--apply**。只有 **journals-retain** 同 **journals-repair** 預設唯讀；前者需 --apply 才清除已核對副本，後者需 --apply 才補搬。（原文誤稱 journals 先預演，已按獨立審核更正；見 §10。）
 - Allowlist 八區：state-scoped ptc-runs／goal-v3-runs／goals-v3；workspace-scoped ptc-mode／teammates-mode；逐個 teammates-events／teammates-dispatch／teammates-actor。
 - Retention 預設唯讀，--apply 才刪精確來源重複 generation；無自動排程 GC／age-size policy、無跨 apps rollback。
 - Durable intent／revoke-before-publish／leases；**不守 lease raw writer仍可 race**；舊 pre-fix dual-active 要人手處理；不是所有 journals 已遷。
@@ -342,3 +342,44 @@ Feature branch有真實、可重跑、多層次證據，保留negative／incompl
 6. Goal v3 auto round可提出 run_command 清單：上文§4已按事實更正；仍每次真人核准，但 waiting／resume behavior未有新 live E2E。未改為禁止自動回合提出，docs已明示「可提出」與「可執行需誰核准」分開。
 
 原報告的 12 failures 包括 Linux／Windows platform assumptions、POSIX hardlink/rename injection、舊 test fixture等；不應把它們當成今次 High 已全部修好或產品全部綠燈。建議下一步：先由 auditor重跑三 High target cases（Windows target），再處理 medium4–6，最後才考慮提升 release channel。
+
+
+## 11. 第二輪獨立複審回應（2026-12-19）：舊資料清理次序、跨頁時間線、提示準確性
+
+審核 bbb53812a 的第二份 review (1).md 確認上次三個 High 原始案例全部通過（inventory 拒單獨選 PTC、同頁 exit1/0 分得清、cleanup unknown 有恢復詳情及 notDispatched；Goal auto round 補測 waiting hold／fresh consent 後收到 exit0 輸出42並完成）。Linux Node24 第二輪統計：122 檔／1,323 pass／13 fail／2 Windows-only skip；TypeScript、93-package boundaries pass。新發現如下，本輪修正 commit **850da7a90da0097e8454bba22fb780e1034517a1**。
+
+### 11.1 已修 High：舊 partial 清理副本次序可阻斷補修
+
+**確認**：舊版 partial source revoked／target active；若先 journals-retain --apply 清理已對應 target 的 source PTC generation，只留空 owner dir。其後 repair inventory 將空目錄視為 missing-generation 的 COVERAGE_UNKNOWN，連只想補搬 Goal 都被擋，source Goal 仍 RELOCATION_REQUIRED、target 仍缺 Goal。原檔未被刪。
+
+**修復**：
+
+- Retention plan／apply 先檢查：除今次清理項目外，所有 source-owned bound journals 必須在 active target 同一身分有有效 journal；仲有 missing／invalid target 就一律 pending-repair／ineligible／STATE_RETENTION_PENDING_REPAIR，apply 拒絕且零刪除。完成 repair 後先可以清理已核對副本。
+- 額外 independent follow-up 確認 gate 同 retained repair 只睇 header 唔夠：若 target 其他 owned journal header 正常但 body corrupt，retention仍可能誤刪 source duplicate；或者 source已清理但 target body corrupt，repair可能誤報 already-present／ok:true。因此兩者而家都用 production reader 完整驗 target（root canonical、generation dev／ino／size／digest 及 body／rows），lock artifacts 導向私有 OS temp 並清理，令 plan 對 source／target 保持唯讀。Reader／target 失敗 → target-invalid conflict／ineligible，絕不 ok:true／already-present；retention 則 pending-repair、零刪除。Corrupt retained target 同 corrupt other target 均有真 FS 回歸。
+- Explicit repair inventory 改 relaxed 模式：source generation 已清理留空 dir、但 target 同一 owned identity／stateId 有有效 production-reader journal → 該項 already-present／source-retained；其他 missing Goal 仍可補，套用時再只讀 target 驗證。原因不明 source缺檔而 target又冇有效 journal → 只將該項列 ineligible／source-missing-generation，不再阻擋其他可修項目；fresh full migration／recovery 仍保持嚴格 COVERAGE_UNKNOWN fail-closed。
+- Pending durable intent（未結束、active target incomplete）維持拒絕 repair、不自動刪 intent。STATE_MIGRATION_PARTIAL_STATE 訊息改為：保留 source、target及 pending durable intent evidence，人工核對，未明確確認前唔會自動刪除；必須先由受支援 recovery／operator action 解決 intent，之後方可 repair。唔再指向當下不可用指令。
+- 新回歸：舊 partial原版先retain被阻／零刪除，repair Goal後retain先可清PTC；模擬舊版已留空目錄→plan唯讀列PTC source-retained、Goal missing，apply補Goal、source維持revoked、重跑idempotent；真正 source+target兩邊都缺PTC只列ineligible仍可修Goal；corrupt retained target不假成功；corrupt other target retention gate阻止刪任何source。
+
+### 11.2 已修 High：長對話跨頁 restore 的失敗結果仍可能被標成功
+
+**確認**：真 host 建立68筆 journal，最新64筆由 result-only row 開始，其 tool/request 在上一頁。之前 display projection 只為 duration／edit 回查 request，冇帶 tool name；timelineRows冇 request時 fallback到callId，非零判定要求 name等於 run_command，所以最新頁失敗命令變generic success；載入 earlierPage 後先變 failed。
+
+**修復**：
+
+- Host timelineRecord 對 tool/result 回查 request，只有 origin.record.revision 等於 fact.request、type tool/request、inputId、start 及 calls.find(callId)全部核對一致，才加 **display-only row.toolName=call.name**；唔寫入 journal、唔改 model-facing fact／receipt。即使 result有errorCode亦可帶 identity。
+- Desktop timelineRows standalone result row優先採用已核對 toolName，再沿用source mapping／callId fallback；shellFailed／truncated等現有投影即時生效。
+- 新增真 host + localWorkspace seeded journal整合測試：initialView最新頁完全冇tool/request、所有command results都result-only；earlierPage合併後逐項比較 exit0／nonzero1／SIGKILL signal／short stdoutTruncated／long preview truncated。Before／after row name、isError、waitState、errorCode、truncated、output一致；ToolActivity JSDOM摘要／狀態一致：exit0「結束碼0／已完成」，exit1「執行失敗」，signal「結束碼未知·SIGKILL／執行失敗」，長輸出「節錄」。修正前真係以 undefined vs run_command失敗。
+
+### 11.3 驗證及仍未修
+
+**Root 最終 hardened run（bundled Node24.22.3）**：migration/recovery/durability/retention/lease/repair/CLI＋pagination＋timeline＋shell-result **10 test files、81 tests pass**；tsc pass；boundaries 93 packages、0 violations、0 legacy debt。上一輪 broader suite 14 files／112 pass 已通過；本輪改動後 root 重跑上述受影響81。Independent reviewer 另外真 FS reproduction找到兩個 reader-validation缺口，已修並由 migration agent／root重測，最終 migration full focused **7 files／59 tests pass**（包含於root hardened run）。
+
+**仍未修／未宣稱**：
+
+- 第二輪 review 的 medium：狀態目錄在工作區內仍令 Desktop host open失敗；native session relocation仍未支援新 bound goals-v3 格式。兩者繼續列下一輪，未偷改為已修。
+- 原 review 的 Linux 13 failures／2 skips 未全部處理：包括 CLI path-platform假設、耐久性故障注入對POSIX rename唔命中、command Windows假設／PID存在判定、team-board鎖檔、Goal舊格式tests。Windows最終 root subsets pass唔等於 Linux全綠。
+- QuickJS合跑 JS_FreeRuntime assertion observation未定位；獨立重跑21 runtime＋29 host例時未重現。
+- 未重跑完整 monorepo、full check:packages、最新 Windows packaged Electron、真 DeepSeek API／upstream services。現有 Windows real process、真 FS、host seeded replay與JSDOM evidence只證明相應層。
+- Repair／retention文件已明示 portable Node ancestor TOCTOU window、source leases只保source、pending intent要人手處理；新 no-replace exclusive mkdir/open wx唔消除祖先競爭。
+
+建議 auditor 以新 HEAD 850da7a90重跑第二輪 check-repair.mjs、check-pagination.mjs 及原三個 High cases；medium4／5仍係下一輪產品工作。
