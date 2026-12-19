@@ -61,6 +61,7 @@ it('retains validated hosted native continuation on a text-only turn and replays
   const seen = []
   let call = 0
   const model = ihTextModel({
+    retainProviderContinuation: (value) => value?.kind === 'openai-responses' && value.nativeToolSearch?.mode === 'hosted',
     async *stream(request) {
       seen.push(structuredClone(request.messages))
       if (call++ === 0) {

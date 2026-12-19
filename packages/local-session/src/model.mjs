@@ -426,6 +426,10 @@ export async function selectModel(
     ...(billingKind && { billingKind }),
     protocol,
     imageInput,
+    ...(client.extensions?.length && { extensions: client.extensions }),
+    ...(typeof client.retainProviderContinuation === 'function' && {
+      retainProviderContinuation: (continuation) => client.retainProviderContinuation(continuation),
+    }),
     ...(nativeToolSearch && { nativeToolSearch }),
     ...(nativeProgrammatic && { nativeProgrammatic }),
   }

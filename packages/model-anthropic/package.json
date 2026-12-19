@@ -22,6 +22,7 @@
     "test": "vitest run test"
   },
   "dependencies": {
+    "@ih-neo/contracts": "workspace:*",
     "@ih-neo/model-wire": "workspace:*"
   },
   "devDependencies": {

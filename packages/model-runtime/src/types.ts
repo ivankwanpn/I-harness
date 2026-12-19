@@ -139,6 +139,13 @@ export interface PreparedModelRequest {
 
 export interface ModelClient {
   readonly executionIdentity?: LiveExecutionIdentity
+  /** Adapter-published opaque model extension ports. Forwarded unchanged. */
+  readonly extensions?: readonly unknown[]
+  /** Adapter-owned predicate for durable provider continuation replay. */
+  readonly retainProviderContinuation?: (continuation: unknown) => boolean
+  /** Adapter-attested legacy capability aliases, when the concrete client declares them. */
+  readonly nativeToolSearch?: { readonly mode: string }
+  readonly nativeProgrammatic?: { readonly mode: string }
   /** Release adapter-owned resources (for example a real SDK client). Idempotent. */
   dispose?(): Promise<void> | void
   stream(request: ModelRequest): AsyncIterable<ModelStreamEvent>
@@ -340,9 +347,9 @@ export interface SessionModelBinding {
   /** Hash of destination-critical route settings used to guard facade reacquisition. */
   readonly routeIdentity?: string
   /** Host-attested, explicitly configured native tool search capability for this resolved route. */
-  readonly nativeToolSearch?: { readonly mode: "hosted" | "client" | "anthropic-server-regex" | "anthropic-server-bm25" }
+  readonly nativeToolSearch?: { readonly mode: string }
   /** Host-attested, explicitly configured hosted programmatic capability for this resolved route. */
-  readonly nativeProgrammatic?: { readonly mode: "openai-hosted" | "anthropic-hosted-code-execution" }
+  readonly nativeProgrammatic?: { readonly mode: string }
 }
 
 export type ModelResolutionState =

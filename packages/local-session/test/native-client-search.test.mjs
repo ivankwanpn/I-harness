@@ -5,7 +5,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
-import { createOpenAIClient } from '@ih-neo/model-openai-responses'
+import { createOpenAIClient, OPENAI_RESPONSES_CLIENT_TOOL_SEARCH } from '@ih-neo/model-openai-responses'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { sse } from '../../model-openai-responses/test/support.mjs'
 import { sessionToolCatalog } from '../src/deferred-tools.mjs'
@@ -76,8 +76,8 @@ async function fixture(sessionId) {
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const options = { root, sessionId }
   let log = await neoCommitLog.createCommitLog(options, { header: turnOriginJournalHeader(sessionId) })
-  const open = (responses, calls, config) => openTextSession(commitLogJournal(log), modelWith(responses, calls, config), {
-    tools: [], nativeToolSearch: { mode: 'client' }, openToolDiscovery: discovery(),
+  const open = (responses, calls, config, extra = {}) => openTextSession(commitLogJournal(log), modelWith(responses, calls, config), {
+    tools: [], ...(extra.modelExtension ? {} : { nativeToolSearch: { mode: 'client' } }), openToolDiscovery: discovery(), ...extra,
   })
   return { get log() { return log }, options, open, reopen: async () => { await log.close(); log = await neoCommitLog.openCommitLog(options, 'write'); return log } }
 }
@@ -141,4 +141,26 @@ it('local catalog nativeSearch never returns unauthorized handlers or mutates se
   expect(live.nativeSearch({ names: ['read'], query: 'read' })).toEqual([])
   expect(live.nativeSearch(null)).toEqual([])
   expect(live.takeSelected()).toEqual([])
+})
+
+it('selects the adapter-owned client-search loop through an opaque host-selected capability', async () => {
+  const f = await fixture('native-client-neutral-capability')
+  const calls = []
+  const session = await f.open(
+    [searchFrames(), functionCallFrames(), textFrames('Neutral extension finished.')],
+    calls,
+    {},
+    { modelExtension: { capability: OPENAI_RESPONSES_CLIENT_TOOL_SEARCH } },
+  )
+  try {
+    await session.submit('turn-neutral', 'Use the note through the neutral port.')
+    expect(await session.settled('turn-neutral')).toMatchObject({ status: 'completed', answer: 'Neutral extension finished.' })
+    expect(calls).toHaveLength(3)
+    expect(calls[0].body.tools[0]).toMatchObject({ type: 'tool_search', execution: 'client' })
+    expect(calls[0].body.tools.filter((tool) => tool.defer_loading === true).map((tool) => tool.name)).toEqual(['read'])
+    expect(calls[0].body).not.toHaveProperty('extension')
+    expect(types(calls[1].body)).toEqual(['user', 'tool_search_call', 'tool_search_output'])
+    expect(calls[1].body.input[2]).toEqual(hostOutput())
+    expect(types(calls[2].body)).toEqual(['user', 'tool_search_call', 'tool_search_output', 'function_call', 'function_call_output'])
+  } finally { await session.close() }
 })

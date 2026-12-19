@@ -28,6 +28,7 @@ import { decodeResponseStream } from "./stream/decode.ts"
 import { describeContext, outputFacts } from "./context.ts"
 import { responsesValidator } from "./request/validate.ts"
 import { assertResponsesRequestIngress } from "./request/ingress.ts"
+import { withOpenAIResponsesExtensions } from "./extensions.ts"
 
 function authFailure(message: string): Error {
   const facts = safeModelFailureFacts({ code: "AUTH", message })!
@@ -255,5 +256,5 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
       configurable: false,
       writable: false,
     })
-  return client
+  return withOpenAIResponsesExtensions(client, config)
 }

@@ -68,6 +68,11 @@ it("runs from raw TypeScript under plain Node 24 without legacy packages", async
 it("exposes the built dist entry with declarations, public behavior and no legacy imports", async () => {
   const built = await import(pathToFileURL(join(packageRoot, "dist", "index.js")).href)
   expect(Object.keys(built).sort()).toEqual([
+    "ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH",
+    "ANTHROPIC_MESSAGES_PROGRAMMATIC",
+    "ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH",
+    "anthropicExtensionPorts",
+    "anthropicNativeCapabilities",
     "createAnthropicClient",
     "parseSSE",
     "translateReasoning",
@@ -102,7 +107,8 @@ it("exposes the built dist entry with declarations, public behavior and no legac
   )
   expect(events).toEqual([{ type: "text/chunk", text: "dist-ok" }, { type: "end" }])
   const manifest = JSON.parse(await fsp.readFile(join(packageRoot, "package.json"), "utf8"))
-  expect(Object.keys(manifest.dependencies)).toEqual(["@ih-neo/model-wire"])
+  expect(Object.keys(manifest.dependencies)).toEqual(["@ih-neo/contracts", "@ih-neo/model-wire"])
+  expect(manifest.dependencies["@ih-neo/contracts"]).toBe("workspace:*")
   expect(manifest.dependencies["@ih-neo/model-wire"]).toBe("workspace:*")
   const declarations = await fsp.readFile(join(packageRoot, "dist", "index.d.ts"), "utf8")
   expect(declarations).toContain("createAnthropicClient")

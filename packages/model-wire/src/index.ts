@@ -43,6 +43,7 @@ export type {
 export type { AnthropicServerNativeToolSearchRequest, AnthropicServerToolSearchMode, ClientNativeToolSearchRequest, HostedNativeToolSearchRequest, NativeToolSearchDefinition, NativeToolSearchMode, NativeToolSearchProfile, NativeToolSearchRequest, NativeToolSearchRequestBase, ResolvedNativeToolSearch } from "./native-tool-search.ts"
 export {
   ANTHROPIC_SERVER_TOOL_SEARCH_MODES,
+  NATIVE_TOOL_SEARCH_MODES,
   anthropicServerToolDefinition,
   clientToolSearchEnabled,
   hostedToolSearchEnabled,
@@ -73,10 +74,12 @@ export type {
 export {
   ANTHROPIC_CODE_EXECUTION_VERSION,
   ANTHROPIC_HOSTED_CODE_EXECUTION_MODE,
+  NATIVE_PROGRAMMATIC_MODES,
   OPENAI_HOSTED_PROGRAMMATIC_MODE,
   anthropicCodeExecutionToolDefinition,
   programmaticToolsEnabled,
   resolveAnthropicProgrammatic,
+  isNativeProgrammaticMode,
   validateAnthropicCallerRecords,
   validateAnthropicCodeExecutionItem,
   validateAnthropicCodeExecutionItems,

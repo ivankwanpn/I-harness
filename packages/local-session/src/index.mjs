@@ -389,7 +389,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -401,6 +401,7 @@ export async function localWorkspace(directory, options = {}) {
     lookupProject,
     toolDiscoveryProfile = 'canonical',
     maxParallelToolCalls = 1,
+    modelExtension,
     nativeToolSearch,
     nativeProgrammatic,
   } = options
@@ -424,6 +425,13 @@ export async function localWorkspace(directory, options = {}) {
   toolDiscoveryNames(toolDiscoveryProfile)
   if (!Number.isSafeInteger(maxParallelToolCalls) || maxParallelToolCalls < 1)
     throw localFailure('INVALID_TOOL_PARALLELISM', 'maxParallelToolCalls must be a positive integer.')
+  if (modelExtension !== undefined && (
+    modelExtension === null || typeof modelExtension !== 'object' || Array.isArray(modelExtension) ||
+    typeof modelExtension.capability !== 'string' || !modelExtension.capability.trim()
+  ))
+    throw localFailure('INVALID_MODEL_EXTENSION', 'modelExtension must be {capability} with a non-empty adapter-owned token when supplied.')
+  if (modelExtension !== undefined && (nativeToolSearch !== undefined || nativeProgrammatic !== undefined))
+    throw localFailure('INVALID_MODEL_EXTENSION', 'Choose modelExtension or the legacy native capability aliases, not both.')
   if (nativeToolSearch !== undefined &&
     (nativeToolSearch === null || typeof nativeToolSearch !== 'object' || !['hosted', 'client', 'anthropic-server-regex', 'anthropic-server-bm25'].includes(nativeToolSearch.mode)))
     throw localFailure('INVALID_NATIVE_TOOL_SEARCH', 'nativeToolSearch must be {mode:"hosted"|"client"|"anthropic-server-regex"|"anthropic-server-bm25"} when supplied.')
@@ -1675,8 +1683,9 @@ export async function localWorkspace(directory, options = {}) {
           restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
           maxRequestBytes,
           maxParallelToolCalls,
-          ...(nativeToolSearch && { nativeToolSearch: { mode: nativeToolSearch.mode } }),
-          ...(nativeProgrammatic && {
+          ...(modelExtension && { modelExtension: { capability: modelExtension.capability } }),
+          ...(modelExtension === undefined && nativeToolSearch && { nativeToolSearch: { mode: nativeToolSearch.mode } }),
+          ...(modelExtension === undefined && nativeProgrammatic && {
             nativeProgrammatic: {
               mode: nativeProgrammatic.mode,
               ...(nativeProgrammatic.programmaticOnly?.length && { programmaticOnly: [...nativeProgrammatic.programmaticOnly] }),

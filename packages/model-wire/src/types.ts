@@ -263,6 +263,8 @@ export interface LLMRequest {
   nativeToolSearch?: import("./native-tool-search.ts").NativeToolSearchRequest
   /** Explicit OpenAI-hosted programmatic tool calling capability. Omitted means default off. */
   nativeProgrammatic?: import("./native-programmatic.ts").NativeProgrammaticRequest
+  /** Opaque adapter-bound extension request. Forwarded unchanged by transport helpers. */
+  extension?: unknown
   signal?: AbortSignal
   maxOutputTokens?: number
 }
@@ -287,6 +289,7 @@ export interface RuntimeModelRequest {
   promptCache?: { mode?: "off" | "default"; key?: string }
   nativeToolSearch?: unknown
   nativeProgrammatic?: unknown
+  extension?: unknown
   maxOutputTokens?: number
   signal?: AbortSignal
   sessionId?: string

@@ -107,11 +107,19 @@ export interface SessionOptions {
       }
     | undefined
   readonly maxToolCalls?: number
-  /** Explicit host opt-in for provider-native discovery over the authorized deferred catalog. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25' }
-  /** Explicit host opt-in for provider-hosted programmatic tool calling over authorized deferred candidates. */
+  /** Host-selected opaque model extension capability. The adapter owns its meaning and wire encoding. */
+  readonly modelExtension?: { readonly capability: string }
+  /**
+   * @deprecated Compatibility host alias. `mode` is matched as an opaque
+   * capability token against adapter-published ports; core never interprets it.
+   */
+  readonly nativeToolSearch?: { readonly mode: string }
+  /**
+   * @deprecated Compatibility host alias, including host-owned classification
+   * flags pending adapter-side translation. Core passes the token through.
+   */
   readonly nativeProgrammatic?: {
-    readonly mode: 'openai-hosted' | 'anthropic-hosted-code-execution'
+    readonly mode: string
     readonly programmaticOnly?: readonly string[]
     readonly explicitDirect?: boolean
   }

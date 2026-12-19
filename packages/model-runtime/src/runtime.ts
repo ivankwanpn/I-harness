@@ -345,43 +345,6 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
     const budgetBinding = described?.budgetBinding
     const contextWindow = budgetBinding?.limits.contextTokens?.value
     const maxOutputTokens = budgetBinding?.generation.outputCap?.value
-    const configuredSearch = profile.nativeToolSearch
-    const listedSearchModel = Array.isArray(configuredSearch?.models) &&
-      configuredSearch.models.every((value) => typeof value === "string" && value.length > 0) &&
-      configuredSearch.models.includes(modelId)
-    const nativeToolSearch =
-      configuredSearch &&
-      listedSearchModel &&
-      profile.protocol === "openai-responses" &&
-      !profile.codexSubscription &&
-      (configuredSearch.mode === "hosted" || configuredSearch.mode === "client") &&
-      (profile.baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(profile.baseUrl))
-        ? Object.freeze({ mode: configuredSearch.mode })
-        : configuredSearch &&
-          listedSearchModel &&
-          profile.protocol === "anthropic-messages" &&
-          resolvedAuth.kind === "api-key" &&
-          !profile.codexSubscription &&
-          (configuredSearch.mode === "anthropic-server-regex" || configuredSearch.mode === "anthropic-server-bm25") &&
-          /^https:\/\/api\.anthropic\.com\/?$/.test(profile.baseUrl ?? "https://api.anthropic.com")
-          ? Object.freeze({ mode: configuredSearch.mode })
-          : undefined
-    const configuredProgrammatic = profile.nativeProgrammatic
-    const listedProgrammaticModel =
-      configuredProgrammatic &&
-      Array.isArray(configuredProgrammatic.models) &&
-      configuredProgrammatic.models.every((value) => typeof value === "string" && value.length > 0) &&
-      configuredProgrammatic.models.includes(modelId)
-    const nativeProgrammatic =
-      listedProgrammaticModel && configuredProgrammatic.mode === "openai-hosted" &&
-      profile.protocol === "openai-responses" && resolvedAuth.kind === "api-key" && !profile.codexSubscription &&
-      (profile.baseUrl === undefined || /^https:\/\/api\.openai\.com(?:\/v1)?\/?$/.test(profile.baseUrl))
-        ? Object.freeze({ mode: configuredProgrammatic.mode })
-        : listedProgrammaticModel && configuredProgrammatic.mode === "anthropic-hosted-code-execution" &&
-            profile.protocol === "anthropic-messages" && resolvedAuth.kind === "api-key" && !profile.codexSubscription &&
-            /^https:\/\/api\.anthropic\.com\/?$/.test(profile.baseUrl ?? "https://api.anthropic.com")
-          ? Object.freeze({ mode: configuredProgrammatic.mode })
-          : undefined
     try {
       const client = await createBindingClient(
         { initialWait, initialLimit, readWait, readLimit },
@@ -390,20 +353,10 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
         view,
         modelId,
       )
-      if (nativeToolSearch)
-        Object.defineProperty(client, "nativeToolSearch", {
-          value: nativeToolSearch,
-          enumerable: false,
-          configurable: false,
-          writable: false,
-        })
-      if (nativeProgrammatic)
-        Object.defineProperty(client, "nativeProgrammatic", {
-          value: nativeProgrammatic,
-          enumerable: false,
-          configurable: false,
-          writable: false,
-        })
+      // Capabilities are owned and validated by the concrete adapter. The
+      // runtime forwards only what the built client itself attests.
+      const nativeToolSearch = client.nativeToolSearch
+      const nativeProgrammatic = client.nativeProgrammatic
       const binding = {
           ...(described
             ? { contextMetadata: described.metadata, budgetBinding: described.budgetBinding }

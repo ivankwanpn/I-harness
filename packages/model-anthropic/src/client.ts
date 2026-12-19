@@ -24,6 +24,7 @@ import { anthropicValidator } from './request/validate.ts'
 import { anthropicWitness } from './request/validate-native.ts'
 import { resolveAnthropicToolSearch } from './request/native-search.ts'
 import { resolveAnthropicProgrammaticFor } from './request/native-programmatic.ts'
+import { anthropicNativeCapabilities, withAnthropicExtensions } from './extensions.ts'
 
 export function createAnthropicClient(config: AnthropicConfig): ModelClient {
   // A host-injected transport is mandatory. Never resolve an unmanaged
@@ -111,5 +112,20 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
       configurable: false,
       writable: false,
     })
-  return client
+  const native = anthropicNativeCapabilities(config)
+  if (native.nativeToolSearch)
+    Object.defineProperty(client, "nativeToolSearch", {
+      value: native.nativeToolSearch,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  if (native.nativeProgrammatic)
+    Object.defineProperty(client, "nativeProgrammatic", {
+      value: native.nativeProgrammatic,
+      enumerable: false,
+      configurable: false,
+      writable: false,
+    })
+  return withAnthropicExtensions(client, config)
 }

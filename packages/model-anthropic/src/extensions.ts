@@ -1,0 +1,220 @@
+import type {
+  ModelExtensionCapability,
+  ModelExtensionLookup,
+  ModelExtensionPort,
+  ModelExtensionRequest,
+  ToolDefinition,
+} from "@ih-neo/contracts"
+import {
+  invalidPreparedRequest,
+  normalizeModelRequest,
+  snapshotModelData,
+  type ModelClient,
+  type PreparedModelRequest,
+} from "@ih-neo/model-wire"
+import type { AnthropicConfig } from "./types.ts"
+
+export const ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH = "anthropic.messages.tool-search.regex"
+export const ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH = "anthropic.messages.tool-search.bm25"
+export const ANTHROPIC_MESSAGES_PROGRAMMATIC = "anthropic.messages.programmatic.hosted"
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+
+const official = (baseUrl: string | undefined) => {
+  try {
+    const url = new URL(baseUrl ?? "https://api.anthropic.com")
+    return url.origin === "https://api.anthropic.com" && /^\/?$/.test(url.pathname) && !url.search && !url.hash
+  } catch {
+    return false
+  }
+}
+
+const listed = (models: unknown, model: string): boolean =>
+  Array.isArray(models) &&
+  models.length > 0 &&
+  models.every((value) => typeof value === "string" && value.length > 0) &&
+  models.includes(model)
+
+/** Adapter-owned capability gate; absent or unverified profiles stay on the ordinary wire. */
+export function anthropicNativeCapabilities(config: Pick<AnthropicConfig, "apiKey" | "baseUrl" | "model" | "nativeToolSearch" | "nativeProgrammatic">): {
+  nativeToolSearch?: { readonly mode: "anthropic-server-regex" | "anthropic-server-bm25" }
+  nativeProgrammatic?: { readonly mode: "anthropic-hosted-code-execution" }
+} {
+  if (!official(config.baseUrl) || typeof config.apiKey !== "string" || !config.apiKey.length) return {}
+  const search = config.nativeToolSearch
+  const nativeToolSearch =
+    (search?.mode === "anthropic-server-regex" || search?.mode === "anthropic-server-bm25") &&
+    listed(search.models, config.model)
+      ? Object.freeze({ mode: search.mode })
+      : undefined
+  const programmatic = config.nativeProgrammatic
+  const nativeProgrammatic =
+    programmatic?.mode === "anthropic-hosted-code-execution" && listed(programmatic.models, config.model)
+      ? Object.freeze({ mode: programmatic.mode })
+      : undefined
+  return {
+    ...(nativeToolSearch ? { nativeToolSearch } : {}),
+    ...(nativeProgrammatic ? { nativeProgrammatic } : {}),
+  }
+}
+
+type Payload =
+  | { readonly kind: "tool-search"; readonly mode: "anthropic-server-regex" | "anthropic-server-bm25"; readonly candidates: readonly string[] }
+  | { readonly kind: "programmatic"; readonly mode: "anthropic-hosted-code-execution"; readonly candidates: readonly string[] }
+
+function candidateNames(candidates: readonly ToolDefinition[]): readonly string[] {
+  if (!Array.isArray(candidates) || candidates.length === 0)
+    throw new TypeError("Model extension candidates must be a non-empty array")
+  const names: string[] = []
+  for (const candidate of candidates) {
+    if (
+      !candidate ||
+      typeof candidate !== "object" ||
+      typeof candidate.name !== "string" ||
+      !candidate.name.trim() ||
+      typeof candidate.description !== "string" ||
+      !isRecord(candidate.inputSchema) ||
+      names.includes(candidate.name)
+    )
+      throw new TypeError("Model extension candidates must be unique authorized tool definitions")
+    names.push(candidate.name)
+  }
+  return Object.freeze(names)
+}
+
+function canonical(capability: string): boolean {
+  return capability === ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH ||
+    capability === ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH ||
+    capability === ANTHROPIC_MESSAGES_PROGRAMMATIC
+}
+
+function makePort(
+  capability: ModelExtensionCapability,
+  payload: Omit<Payload, "candidates">,
+): ModelExtensionPort {
+  return Object.freeze({
+    capability,
+    bind(candidates: readonly ToolDefinition[], _lookup: ModelExtensionLookup): ModelExtensionRequest {
+      return Object.freeze({ capability, payload: Object.freeze({ ...payload, candidates: candidateNames(candidates) }) })
+    },
+  })
+}
+
+/** Published ports. Legacy rc4 mode strings are adapter-owned aliases for host translation. */
+export function anthropicExtensionPorts(config: AnthropicConfig): readonly ModelExtensionPort[] {
+  const caps = anthropicNativeCapabilities(config)
+  const ports: ModelExtensionPort[] = []
+  if (caps.nativeToolSearch?.mode === "anthropic-server-regex") {
+    const payload = { kind: "tool-search" as const, mode: "anthropic-server-regex" as const }
+    ports.push(makePort(ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH, payload), makePort("anthropic-server-regex", payload))
+  }
+  if (caps.nativeToolSearch?.mode === "anthropic-server-bm25") {
+    const payload = { kind: "tool-search" as const, mode: "anthropic-server-bm25" as const }
+    ports.push(makePort(ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH, payload), makePort("anthropic-server-bm25", payload))
+  }
+  if (caps.nativeProgrammatic?.mode === "anthropic-hosted-code-execution") {
+    const payload = { kind: "programmatic" as const, mode: "anthropic-hosted-code-execution" as const }
+    ports.push(makePort(ANTHROPIC_MESSAGES_PROGRAMMATIC, payload), makePort("anthropic-hosted-code-execution", payload))
+  }
+  return Object.freeze(ports)
+}
+
+function decodePayload(extension: ModelExtensionRequest): Payload {
+  if (!isRecord(extension) || typeof extension.capability !== "string" || !isRecord(extension.payload))
+    throw invalidPreparedRequest("Invalid Anthropic Messages model extension request")
+  const payload = extension.payload as unknown as Payload
+  const candidates = payload.candidates
+  if (
+    !Array.isArray(candidates) ||
+    candidates.length === 0 ||
+    candidates.some((name) => typeof name !== "string" || !name.trim()) ||
+    new Set(candidates).size !== candidates.length
+  )
+    throw invalidPreparedRequest("Anthropic Messages model extension requires unique authorized candidates")
+  if (payload.kind === "tool-search") {
+    const canonicalCap = payload.mode === "anthropic-server-regex"
+      ? ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH
+      : payload.mode === "anthropic-server-bm25"
+        ? ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH
+        : undefined
+    if (!canonicalCap || (extension.capability !== canonicalCap && extension.capability !== payload.mode))
+      throw invalidPreparedRequest("Anthropic Messages tool search capability does not match its payload")
+    return payload
+  }
+  if (
+    payload.kind !== "programmatic" ||
+    payload.mode !== "anthropic-hosted-code-execution" ||
+    (extension.capability !== ANTHROPIC_MESSAGES_PROGRAMMATIC && extension.capability !== payload.mode)
+  )
+    throw invalidPreparedRequest("Anthropic Messages programmatic capability does not match its payload")
+  return payload
+}
+
+export function retainAnthropicProviderContinuation(value: unknown): boolean {
+  if (!isRecord(value) || value.kind !== "anthropic") return false
+  const search = isRecord(value.nativeToolSearch) ? value.nativeToolSearch.mode : undefined
+  const programmatic = isRecord(value.nativeProgrammatic) ? value.nativeProgrammatic.mode : undefined
+  return programmatic === "anthropic-hosted-code-execution" ||
+    search === "anthropic-server-regex" ||
+    search === "anthropic-server-bm25"
+}
+
+/** Adapter-owned translation of neutral extension requests into Messages wire options. */
+export function withAnthropicExtensions(base: ModelClient, config: AnthropicConfig): ModelClient {
+  const extensions = anthropicExtensionPorts(config)
+  const baseValidate = base.validateBeforeSnapshot?.bind(base)
+  function wireRequest(originalRequest: Parameters<NonNullable<ModelClient["prepare"]>>[0]) {
+    const extension = originalRequest.extension as ModelExtensionRequest | undefined
+    if (extension === undefined) return originalRequest
+    const payload = decodePayload(extension)
+    const request = snapshotModelData({ ...originalRequest, extension: undefined })
+    delete (request as { extension?: unknown }).extension
+    if (payload.kind === "tool-search") {
+      return {
+        ...request,
+        nativeToolSearch: { mode: payload.mode, candidates: [...payload.candidates] },
+      }
+    }
+    return {
+      ...request,
+      nativeProgrammatic: { mode: payload.mode, candidates: [...payload.candidates] },
+    }
+  }
+  const wrapped: ModelClient = {
+    prepare: (request) => base.prepare!(wireRequest(request)),
+    async *stream(request) {
+      let prepared: PreparedModelRequest
+      try {
+        prepared = await base.prepare!(wireRequest(request))
+      } catch (error) {
+        if (!(error instanceof Error) || !(error as Error & { legacyErrorEvent?: boolean }).legacyErrorEvent) throw error
+        yield { type: "error", error }
+        return
+      }
+      yield* prepared.stream()
+    },
+  }
+  Object.defineProperty(wrapped, "validateBeforeSnapshot", {
+    value: (request: Parameters<NonNullable<ModelClient["validateBeforeSnapshot"]>>[0]) => {
+      baseValidate?.(request)
+      if (request.extension !== undefined) decodePayload(request.extension as ModelExtensionRequest)
+    },
+    enumerable: false,
+  })
+  for (const key of ["executionIdentity", "nativeToolSearch", "nativeProgrammatic", "dispose"] as const) {
+    const source = base as unknown as Record<string, unknown>
+    if (key in source) {
+      const value = key === "dispose" && typeof source.dispose === "function" ? (source.dispose as Function).bind(base) : source[key]
+      Object.defineProperty(wrapped, key, { value, enumerable: key === "executionIdentity", configurable: false, writable: false })
+    }
+  }
+  Object.defineProperty(wrapped, "extensions", { value: extensions, enumerable: false, configurable: false, writable: false })
+  Object.defineProperty(wrapped, "retainProviderContinuation", {
+    value: retainAnthropicProviderContinuation,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  })
+  return wrapped
+}

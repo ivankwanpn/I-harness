@@ -8,6 +8,8 @@ import {
   type ActiveTurnWindow,
   type ModelRequest,
   type ModelSize,
+  type ModelExtensionLookup,
+  type ModelExtensionPort,
   type TurnOrigin,
 } from '@ih-neo/contracts'
 import { fitActiveStep } from './active-step.ts'
@@ -126,7 +128,17 @@ type Flight = {
   policyStop?: string
   effectRevision: number
   continuation?: object
-  nativeToolSearchCandidates?: readonly string[]
+  extension?: {
+    port: ModelExtensionPort
+    lookup: ModelExtensionLookup
+    candidates: readonly string[]
+  }
+  capabilityCandidates?: readonly string[]
+  legacyProgrammatic?: {
+    mode: string
+    programmaticOnly?: readonly string[]
+    explicitDirect?: boolean
+  }
   pages?: ToolResultPages
   toolViews?: Map<number, Message>
   pagedResults?: number
@@ -226,6 +238,7 @@ class Session implements TextSession {
   private readonly openToolDiscovery: SessionOptions['openToolDiscovery']
   private readonly nativeToolSearch: SessionOptions['nativeToolSearch']
   private readonly nativeProgrammatic: SessionOptions['nativeProgrammatic']
+  private readonly modelExtension: SessionOptions['modelExtension']
   private readonly claimApproval: SessionOptions['claimApproval']
   private readonly requestApproval: SessionOptions['requestApproval']
   private readonly separateApprovalSignal: boolean
@@ -268,6 +281,7 @@ class Session implements TextSession {
     this.openToolDiscovery = options.openToolDiscovery
     this.nativeToolSearch = options.nativeToolSearch
     this.nativeProgrammatic = options.nativeProgrammatic
+    this.modelExtension = options.modelExtension
     this.claimApproval = options.claimApproval
     if (this.claimApproval !== undefined && typeof this.claimApproval !== 'function')
       throw new TurnError('session', 'INVALID_CLAIM_APPROVAL', journal.sessionId)
@@ -1172,24 +1186,41 @@ class Session implements TextSession {
           }
         } else flight.model = this.model!
       }
-      const nativeMode = this.nativeToolSearch?.mode
-      const programmaticHosted = this.nativeProgrammatic !== undefined &&
-        flight.model?.nativeProgrammatic?.mode === this.nativeProgrammatic.mode ? this.nativeProgrammatic : undefined
-      if (
-        first &&
-        ((nativeMode !== undefined && flight.model?.nativeToolSearch?.mode === nativeMode) || programmaticHosted !== undefined) &&
-        flight.discovery &&
-        typeof flight.discovery.nativeCandidates === 'function'
-      ) {
+      const selectedCapability =
+        this.modelExtension?.capability ?? this.nativeToolSearch?.mode ?? this.nativeProgrammatic?.mode
+      if (first && selectedCapability !== undefined && flight.discovery && typeof flight.discovery.nativeCandidates === 'function') {
+        const port = flight.model?.extensions?.find((candidate) => candidate.capability === selectedCapability)
+        if (!port) {
+          // Host opt-in without a matching adapter-published port is inert; the
+          // ordinary tool list and request bytes remain unchanged.
+        } else {
         const candidates = flight.discovery.nativeCandidates()
         if (candidates.length) {
-          // Both the host session opt-in and the resolved provider-config
-          // capability are required before any deferred candidate is mounted
-          // or advertised. Non-opted routes keep the exact legacy tool list.
+          // Both the host selection and the adapter-published port are
+          // required. Core mounts only the host-authorized deferred catalog
+          // and never inspects provider names, modes or wire schema.
           flight.tools = new SessionTools({ tools: candidates }, flight.tools)
-          flight.nativeToolSearchCandidates = Object.freeze(
-            candidates.map((tool) => tool.definition.name),
-          )
+          const names = Object.freeze(candidates.map((tool) => tool.definition.name))
+          flight.capabilityCandidates = names
+          const legacyProgrammatic = this.modelExtension === undefined &&
+            this.nativeToolSearch === undefined &&
+            this.nativeProgrammatic !== undefined &&
+            (this.nativeProgrammatic.programmaticOnly?.length || this.nativeProgrammatic.explicitDirect)
+          if (legacyProgrammatic) flight.legacyProgrammatic = { ...this.nativeProgrammatic! }
+          else {
+            const lookup: ModelExtensionLookup = async (call) => {
+              const found = flight.discovery?.nativeSearch?.(call.arguments) ?? []
+              return found
+                .filter((tool) => names.includes(tool.definition.name))
+                .map((tool) => ({
+                  name: tool.definition.name,
+                  description: tool.definition.description,
+                  inputSchema: tool.definition.inputSchema,
+                }))
+            }
+            flight.extension = { port, lookup, candidates: names }
+          }
+        }
         }
       }
       const selector = this.selectHistory
@@ -1249,12 +1280,21 @@ class Session implements TextSession {
         const tools = toolBudgetExhausted
           ? []
           : h.tools.offered(flight.liveAdmission, approval?.policy, flight.restrictConfirmedTools)
-        const nativeCandidates = !toolBudgetExhausted && flight.nativeToolSearchCandidates
-          ? flight.nativeToolSearchCandidates.filter((name) => tools.some((tool) => tool.name === name))
+        const nativeCandidates = !toolBudgetExhausted && flight.capabilityCandidates
+          ? flight.capabilityCandidates.filter((name) => tools.some((tool) => tool.name === name))
           : []
-        const clientSearch = nativeMode === 'client' && nativeCandidates.length > 0
-        const programmaticCandidates = programmaticHosted && nativeCandidates.length > 0 ? nativeCandidates : []
-        const programmaticOnly = programmaticHosted?.programmaticOnly?.filter((name) => programmaticCandidates.includes(name)) ?? []
+        const extension = flight.extension && nativeCandidates.length > 0
+          ? flight.extension.port.bind(
+              nativeCandidates.map((name) => tools.find((tool) => tool.name === name)!),
+              flight.extension.lookup,
+            )
+          : undefined
+        if (extension && extension.capability !== flight.extension!.port.capability)
+          throw this.problem('INVALID_MODEL_EXTENSION', id)
+        const legacyProgrammaticCandidates = !toolBudgetExhausted && flight.legacyProgrammatic && nativeCandidates.length > 0
+          ? nativeCandidates
+          : []
+        const programmaticOnly = flight.legacyProgrammatic?.programmaticOnly?.filter((name) => legacyProgrammaticCandidates.includes(name)) ?? []
         return {
           ...modelFormat,
           sessionId: this.journal.sessionId,
@@ -1276,48 +1316,15 @@ class Session implements TextSession {
             : this.history.context(h.prior, flight.toolViews),
           historyMessageCount: h.prior?.length ?? this.history.completedMessageCount,
           tools,
-          ...(clientSearch
-            ? {
-                nativeToolSearch: {
-                  mode: 'client' as const,
-                  candidates: nativeCandidates,
-                  description:
-                    'Search authorized deferred tools by topic or exact canonical names. Returns full host-held tool definitions needed before calling them.',
-                  parameters: {
-                    type: 'object',
-                    additionalProperties: false,
-                    properties: {
-                      query: { type: 'string', description: 'Name or topic keywords. Empty browses eligible tools.' },
-                      names: { type: 'array', items: { type: 'string' }, description: 'Exact canonical tool names.' },
-                      offset: { type: 'integer', minimum: 0, description: 'Zero-based result offset.' },
-                    },
-                  },
-                },
-                onClientToolSearch: (call: { readonly arguments: Readonly<Record<string, unknown>> }) => {
-                  const found = flight.discovery?.nativeSearch?.(call.arguments) ?? []
-                  return found
-                    .filter((tool) => nativeCandidates.includes(tool.definition.name))
-                    .map((tool) => ({
-                      name: tool.definition.name,
-                      description: tool.definition.description,
-                      inputSchema: tool.definition.inputSchema,
-                    }))
-                },
-              }
-            : programmaticCandidates.length
-              ? {
-                  nativeProgrammatic: {
-                    mode: programmaticHosted!.mode,
-                    candidates: programmaticCandidates,
-                    ...(programmaticOnly.length && { programmaticOnly }),
-                    ...(programmaticHosted!.explicitDirect && { explicitDirect: true }),
-                  },
-                }
-            : nativeCandidates.length && {
-                nativeToolSearch: nativeMode === 'hosted'
-                  ? { mode: 'hosted' as const, candidates: nativeCandidates }
-                  : { mode: nativeMode as 'anthropic-server-regex' | 'anthropic-server-bm25', candidates: nativeCandidates },
-              }),
+          ...(extension && { extension }),
+          ...(legacyProgrammaticCandidates.length && {
+            nativeProgrammatic: {
+              mode: flight.legacyProgrammatic!.mode,
+              candidates: legacyProgrammaticCandidates,
+              ...(programmaticOnly.length && { programmaticOnly }),
+              ...(flight.legacyProgrammatic!.explicitDirect && { explicitDirect: true }),
+            },
+          }),
           ...(toolBudgetExhausted && { toolBudgetExhausted: true }),
           ...(h.window && { historyWindow: h.window }),
           ...(continuation && { continuation }),

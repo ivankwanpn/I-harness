@@ -245,15 +245,21 @@ it('offers only the complete authorized native candidate subset and lets opted c
   const view = journal()
   const requests = []
   let step = 0
+  const capability = 'test.adapter/authorized-native-discovery'
   const model = {
-    nativeToolSearch: { mode: 'hosted' },
+    extensions: [{
+      capability,
+      bind(candidates) {
+        return { capability, payload: Object.freeze({ candidates: Object.freeze(candidates.map((tool) => tool.name)) }) }
+      },
+    }],
     async generate(request, emit) {
       requests.push({
         tools: request.tools.map((tool) => tool.name),
-        native: request.nativeToolSearch,
+        native: request.extension,
       })
       if (step++ === 0) {
-        expect(request.nativeToolSearch).toEqual({ mode: 'hosted', candidates: ['note_read', 'admin_delete'] })
+        expect(request.extension).toEqual({ capability, payload: { candidates: ['note_read', 'admin_delete'] } })
         return {
           type: 'tools',
           calls: [
@@ -272,7 +278,7 @@ it('offers only the complete authorized native candidate subset and lets opted c
   const session = await openTextSession(view.store, model, {
     tools: catalog.initial,
     openToolDiscovery: catalog.open,
-    nativeToolSearch: { mode: 'hosted' },
+    modelExtension: { capability },
   })
   try {
     await session.submit('native-turn', 'Read the note or call a hidden tool.')
@@ -282,7 +288,7 @@ it('offers only the complete authorized native candidate subset and lets opted c
   }
   expect(requests[0].tools).toEqual(['tool_search', 'get_tool_details', 'note_read', 'admin_delete'])
   expect(requests[0].tools).not.toContain('unregistered_tool')
-  expect(requests[1].native).toEqual({ mode: 'hosted', candidates: ['note_read', 'admin_delete'] })
+  expect(requests[1].native).toEqual({ capability, payload: { candidates: ['note_read', 'admin_delete'] } })
   expect(execute).toHaveBeenCalledTimes(1)
   expect(admin.execute).not.toHaveBeenCalled()
   const results = view.data.filter(({ fact }) => fact.type === 'tool/result').map(({ fact }) => fact)

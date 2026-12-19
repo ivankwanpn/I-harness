@@ -6,9 +6,14 @@ export const OPENAI_HOSTED_PROGRAMMATIC_MODE = "openai-hosted" as const
 /** Official Anthropic Messages hosted code-execution Programmatic Tool Calling mode. Default off. */
 export const ANTHROPIC_HOSTED_CODE_EXECUTION_MODE = "anthropic-hosted-code-execution" as const
 export type AnthropicHostedCodeExecutionMode = typeof ANTHROPIC_HOSTED_CODE_EXECUTION_MODE
-export type NativeProgrammaticMode =
-  | typeof OPENAI_HOSTED_PROGRAMMATIC_MODE
-  | typeof ANTHROPIC_HOSTED_CODE_EXECUTION_MODE
+export const NATIVE_PROGRAMMATIC_MODES = [
+  OPENAI_HOSTED_PROGRAMMATIC_MODE,
+  ANTHROPIC_HOSTED_CODE_EXECUTION_MODE,
+] as const
+export type NativeProgrammaticMode = (typeof NATIVE_PROGRAMMATIC_MODES)[number]
+export function isNativeProgrammaticMode(value: unknown): value is NativeProgrammaticMode {
+  return typeof value === "string" && (NATIVE_PROGRAMMATIC_MODES as readonly string[]).includes(value)
+}
 
 /** Explicit verified provider-hosted programmatic capability for this route. */
 export interface NativeProgrammaticProfile {

@@ -962,6 +962,9 @@ importers:
 
   packages/model-anthropic:
     dependencies:
+      '@ih-neo/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@ih-neo/model-wire':
         specifier: workspace:*
         version: link:../model-wire
@@ -1041,6 +1044,9 @@ importers:
 
   packages/model-openai-responses:
     dependencies:
+      '@ih-neo/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@ih-neo/model-wire':
         specifier: workspace:*
         version: link:../model-wire

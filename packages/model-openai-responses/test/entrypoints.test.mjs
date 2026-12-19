@@ -83,8 +83,13 @@ it("runs from raw TypeScript under plain Node 24 without legacy packages", async
 it("exposes the built dist entry with declarations, public behavior and no legacy imports", async () => {
   const built = await import(pathToFileURL(join(packageRoot, "dist", "index.js")).href)
   expect(Object.keys(built).sort()).toEqual([
+    "OPENAI_RESPONSES_CLIENT_TOOL_SEARCH",
+    "OPENAI_RESPONSES_HOSTED_TOOL_SEARCH",
+    "OPENAI_RESPONSES_PROGRAMMATIC",
     "createOpenAIClient",
+    "openAIResponsesExtensionPorts",
     "parseSSE",
+    "retainOpenAIResponsesProviderContinuation",
     "translateReasoning",
   ])
   expect(typeof built.createOpenAIClient).toBe("function")
@@ -167,7 +172,8 @@ it("exposes the built dist entry with declarations, public behavior and no legac
     expect(text, file.name).not.toMatch(/globalThis\.fetch|systemFetch/)
   }
   const manifest = JSON.parse(await fsp.readFile(join(packageRoot, "package.json"), "utf8"))
-  expect(Object.keys(manifest.dependencies).sort()).toEqual(["@ih-neo/model-wire"])
+  expect(Object.keys(manifest.dependencies).sort()).toEqual(["@ih-neo/contracts", "@ih-neo/model-wire"])
+  expect(manifest.dependencies["@ih-neo/contracts"]).toBe("workspace:*")
   expect(manifest.dependencies["@ih-neo/model-wire"]).toBe("workspace:*")
   expect(Object.keys(manifest.devDependencies).sort()).toEqual([
     "@types/node",

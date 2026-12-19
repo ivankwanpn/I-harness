@@ -23,6 +23,30 @@ export interface ToolDefinition {
   readonly inputSchema: Readonly<Record<string, unknown>>
 }
 
+/**
+ * Adapter-owned model extension capability. The value is opaque to core:
+ * only the adapter that published a port knows its vocabulary, payload and
+ * continuation rules. Core compares the host-selected token by identity.
+ */
+export type ModelExtensionCapability = string
+
+/** Host-authorized tool lookup invoked by an adapter while serving an extension request. */
+export type ModelExtensionLookup = (call: {
+  readonly arguments: Readonly<Record<string, unknown>>
+}) => readonly ToolDefinition[] | Promise<readonly ToolDefinition[]>
+
+/** Opaque adapter request produced by binding one host-selected capability to authorized tools. */
+export interface ModelExtensionRequest {
+  readonly capability: ModelExtensionCapability
+  readonly payload: unknown
+}
+
+/** Adapter-published port. The adapter owns request encoding, validation and any follow-up loop. */
+export interface ModelExtensionPort {
+  readonly capability: ModelExtensionCapability
+  bind(candidates: readonly ToolDefinition[], lookup: ModelExtensionLookup): ModelExtensionRequest
+}
+
 export interface ToolContext {
   /** Whether this input may use live-only tools. Descriptive only. The core enforces admission. */
   readonly liveAdmission?: boolean
@@ -354,19 +378,20 @@ export interface ModelBody {
   readonly purpose?: 'aside' | 'review' | 'summary'
   readonly messages: readonly Message[]
   readonly tools?: readonly ToolDefinition[]
-  /** Explicit provider-native tool search over these complete authorized candidate names. */
-  readonly nativeToolSearch?:
-    | { readonly mode: 'hosted'; readonly candidates: readonly string[] }
-    | {
-        readonly mode: 'client'
-        readonly candidates: readonly string[]
-        readonly description: string
-        readonly parameters: Readonly<Record<string, unknown>>
-      }
-    | { readonly mode: 'anthropic-server-regex' | 'anthropic-server-bm25'; readonly candidates: readonly string[] }
-  /** Explicit OpenAI-hosted programmatic tool calling with host-owned tool classifications. */
+  /**
+   * @deprecated Compatibility request aliases from before neutral model
+   * extensions. Values are opaque to contracts and core; adapters translate
+   * them at their own boundary. New callers use `ModelRequest.extension`.
+   */
+  readonly nativeToolSearch?: {
+    readonly mode: string
+    readonly candidates: readonly string[]
+    readonly description?: string
+    readonly parameters?: Readonly<Record<string, unknown>>
+  }
+  /** @deprecated Compatibility classification alias; see `nativeToolSearch`. */
   readonly nativeProgrammatic?: {
-    readonly mode: 'openai-hosted' | 'anthropic-hosted-code-execution'
+    readonly mode: string
     readonly candidates: readonly string[]
     readonly programmaticOnly?: readonly string[]
     readonly explicitDirect?: boolean
@@ -424,12 +449,8 @@ export interface ModelRequest extends ModelBody, Partial<typeof modelFormat> {
   readonly onReasoningText?: (text: string) => void
   /** Adapter-owned, live-only state from the preceding model step of this turn. */
   readonly continuation?: object
-  /** Host-mediated client tool search. Returned definitions must be host-held authorized tools. */
-  readonly onClientToolSearch?: (call: {
-    readonly id: string
-    readonly call_id: string
-    readonly arguments: Readonly<Record<string, unknown>>
-  }) => Promise<readonly ToolDefinition[]> | readonly ToolDefinition[]
+  /** Opaque, host-authorized model extension request bound to this step. */
+  readonly extension?: ModelExtensionRequest
 }
 
 export const modelActivityPhases = Object.freeze([
@@ -449,10 +470,10 @@ export type ModelReply =
   | { readonly type: 'tools'; readonly calls: readonly ToolCall[]; readonly continuation?: object; readonly providerContinuation?: unknown }
 
 export interface TextModel {
-  /** Host-attested explicit capability for provider-native tool search on this resolved model route. */
-  readonly nativeToolSearch?: { readonly mode: 'hosted' | 'client' | 'anthropic-server-regex' | 'anthropic-server-bm25' }
-  /** Host-attested explicit OpenAI-hosted programmatic capability on this resolved route. */
-  readonly nativeProgrammatic?: { readonly mode: 'openai-hosted' | 'anthropic-hosted-code-execution' }
+  /** Adapter-published extension ports. Core matches a host-selected token by identity only. */
+  readonly extensions?: readonly ModelExtensionPort[]
+  /** Adapter-owned predicate deciding whether a provider continuation is safe to journal and replay. */
+  readonly retainProviderContinuation?: (continuation: unknown) => boolean
   /** Declared by a host-qualified adapter, never inferred from the model name. */
   readonly activeContextReset?: 'stateless' | 'request-scope'
   /** Attests a provider rejection known to precede any generated output; a string code alone is not proof. */

@@ -7,14 +7,16 @@ export const ANTHROPIC_SERVER_TOOL_SEARCH_MODES = [
   "anthropic-server-bm25",
 ] as const
 export type AnthropicServerToolSearchMode = (typeof ANTHROPIC_SERVER_TOOL_SEARCH_MODES)[number]
-export type NativeToolSearchMode =
-  | "hosted"
-  | "client"
-  | AnthropicServerToolSearchMode
+/** Provider-owned tool-search mode vocabulary, centralized for adapters and settings validation. */
+export const NATIVE_TOOL_SEARCH_MODES = [
+  "hosted",
+  "client",
+  ...ANTHROPIC_SERVER_TOOL_SEARCH_MODES,
+] as const
+export type NativeToolSearchMode = (typeof NATIVE_TOOL_SEARCH_MODES)[number]
 
 export function isNativeToolSearchMode(value: unknown): value is NativeToolSearchMode {
-  return value === "hosted" || value === "client" ||
-    value === "anthropic-server-regex" || value === "anthropic-server-bm25"
+  return typeof value === "string" && (NATIVE_TOOL_SEARCH_MODES as readonly string[]).includes(value)
 }
 
 export function isAnthropicServerToolSearchMode(value: unknown): value is AnthropicServerToolSearchMode {

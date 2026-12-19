@@ -358,6 +358,10 @@ export function projectGuidance({
   function wrap(model, systemPrompt) {
     return {
       ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
+      ...(model.extensions?.length && { extensions: model.extensions }),
+      ...(model.retainProviderContinuation && {
+        retainProviderContinuation: (continuation) => model.retainProviderContinuation(continuation),
+      }),
       ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
       ...(model.nativeProgrammatic && { nativeProgrammatic: model.nativeProgrammatic }),
       ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
