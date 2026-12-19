@@ -152,7 +152,7 @@ describe('offline bound state journal migration', () => {
     const s = await seed(f)
     const ownerDir = path.dirname(s.ptcFile)
     await writeFile(path.join(ownerDir, 'unknown.txt'), 'no')
-    await expect(migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [s.locators[0]] })).rejects.toMatchObject({ code: 'STATE_MIGRATION_UNKNOWN_FILE' })
+    await expect(migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: s.locators })).rejects.toMatchObject({ code: 'STATE_MIGRATION_UNKNOWN_FILE' })
     await rm(path.join(ownerDir, 'unknown.txt'))
     // Replace the journal directory with a junction/symlink to a real copied journal.
     const realDir = path.join(f.root, 'real-journal')
@@ -167,7 +167,7 @@ describe('offline bound state journal migration', () => {
       if (process.platform !== 'win32') throw cause
     }
     if (linked) {
-      await expect(migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: [s.locators[0]] })).rejects.toMatchObject({ code: 'STATE_MIGRATION_UNSAFE_PATH' })
+      await expect(migrateBoundStateJournals({ sourceRoot: f.sourceRoot, targetRoot: f.targetRoot, journals: s.locators })).rejects.toMatchObject({ code: 'STATE_MIGRATION_COVERAGE_UNKNOWN', reason: 'symlink-reparse' })
     }
     await expect(stat(f.targetRoot)).rejects.toMatchObject({ code: 'ENOENT' })
   })
@@ -338,7 +338,7 @@ describe('offline bound state journal migration', () => {
     const siblingFile = path.join(wsSource.root, 'session-sibling', FILE)
     await mkdir(path.dirname(siblingFile), { recursive: true })
     await writeFile(siblingFile, 'sibling-session-history\n')
-    const otherServiceFile = path.join(wsSource.root, '.teammates-service', 'dededededededede', 'ledger', ids.events, FILE)
+    const otherServiceFile = path.join(wsSource.root, '.teammates-service', 'dededededededede', 'unrelated-role', ids.events, FILE)
     await mkdir(path.dirname(otherServiceFile), { recursive: true })
     await writeFile(otherServiceFile, 'other-birth-service\n')
     const journals = [

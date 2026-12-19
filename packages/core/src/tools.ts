@@ -39,7 +39,8 @@ export function isUnconfirmedToolCode(code: unknown): boolean {
     code === 'TOOL_TIMEOUT_OUTCOME_UNKNOWN' ||
     code === 'TOOL_CANCELLED_OUTCOME_UNKNOWN' ||
     code === 'TOOL_EXECUTION_OUTCOME_UNKNOWN' ||
-    code === 'PROCESS_INPUT_UNCONFIRMED'
+    code === 'PROCESS_INPUT_UNCONFIRMED' ||
+    code === 'COMMAND_CLEANUP_UNCONFIRMED'
   )
 }
 export interface SessionOptions {

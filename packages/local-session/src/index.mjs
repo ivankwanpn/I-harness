@@ -277,9 +277,12 @@ export {
 export {
   STATE_JOURNAL_MIGRATION_AREAS,
   STATE_MIGRATION_INTENT_FILE,
+  STATE_REPAIR_CONFIRM_TOKEN,
   STATE_RETENTION_CONFIRM_TOKEN,
+  applyStateJournalRepair,
   applyStateJournalRetention,
   migrateBoundStateJournals,
+  planStateJournalRepair,
   planStateJournalRetention,
   recoverStateJournalMigration,
 } from './state-journal-migrate.mjs'

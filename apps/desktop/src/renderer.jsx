@@ -20,6 +20,7 @@ import {
 import { ComposerSurface, TitleBar } from '../build/retained.mjs'
 import { WorkbenchNavigation } from './WorkbenchNavigation.jsx'
 import { applyNotice, composerModel, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
+import { unconfirmedToolGuidance } from './unconfirmed-tool.mjs'
 import { ModelPicker } from './ModelPicker.jsx'
 import { AutomaticSummary } from './AutomaticSummary.jsx'
 import { InputMeterPanel } from './InputMeter.jsx'
@@ -233,6 +234,79 @@ function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
         {children}
       </TurnReviews>
     </GoalProvider>
+  )
+}
+
+export function UnconfirmedRecovery({ unconfirmed, sessionId, birth, onJump, onOpenOutput, onAcknowledge }) {
+  const tool = unconfirmed?.tool,
+    guidance = tool ? unconfirmedToolGuidance(tool) : null
+  return (
+    <div className={tool ? 'neo-alert neo-effect-review' : 'neo-alert'}>
+      {tool ? (
+        <div className="neo-uncertain-tool">
+          <strong>外部操作結果待確認</strong>
+          <span>
+            <code>{tool.name}</code> · 呼叫 <code>{tool.callId}</code> · 請求 #{tool.request}
+          </span>
+          {tool.target && (
+            <span>
+              原請求目標 <code>{tool.target}</code>
+            </span>
+          )}
+          {tool.version && (
+            <span>
+              原請求版本 <code>{tool.version}</code>
+            </span>
+          )}
+          {tool.command && (
+            <span>
+              原請求指令 <code>{tool.command}</code>
+            </span>
+          )}
+          {guidance ? (
+            guidance.map((line) => <span key={line}>{line}</span>)
+          ) : (
+            <span>
+              工具已送出，可能已生效。請先核對外部結果。確認只會結束本回合，不會重送這個呼叫或啟動佇列。
+            </span>
+          )}
+          <div className="neo-effect-links">
+            {tool.requestAnchor && (
+              <button
+                className="neo-action"
+                onClick={() =>
+                  onJump({
+                    sessionId,
+                    anchor: tool.requestAnchor,
+                    expectedBirth: birth,
+                  })
+                }
+              >
+                查看送出的請求
+              </button>
+            )}
+            {tool.ref && (
+              <button
+                className="neo-action"
+                onClick={() =>
+                  onOpenOutput({
+                    ref: tool.ref,
+                    revision: tool.revision,
+                  })
+                }
+              >
+                查看這次呼叫的紀錄
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        '這個視窗無法確認前一回合的結果。'
+      )}
+      <button className="neo-action" onClick={onAcknowledge}>
+        {tool ? '我已核對，結束本回合' : '確認此回合已中斷'}
+      </button>
+    </div>
   )
 }
 
@@ -1869,75 +1943,22 @@ function Workbench({ location, tree, videoFor, images }) {
                   )}
                 </div>
                 {view?.unconfirmed && (
-                  <div className={view.unconfirmed.tool ? 'neo-alert neo-effect-review' : 'neo-alert'}>
-                    {view.unconfirmed.tool ? (
-                      <div className="neo-uncertain-tool">
-                        <strong>外部操作結果待確認</strong>
-                        <span>
-                          <code>{view.unconfirmed.tool.name}</code> · 呼叫{' '}
-                          <code>{view.unconfirmed.tool.callId}</code> · 請求 #{view.unconfirmed.tool.request}
-                        </span>
-                        {view.unconfirmed.tool.target && (
-                          <span>
-                            原請求目標 <code>{view.unconfirmed.tool.target}</code>
-                          </span>
-                        )}
-                        {view.unconfirmed.tool.version && (
-                          <span>
-                            原請求版本 <code>{view.unconfirmed.tool.version}</code>
-                          </span>
-                        )}
-                        <span>
-                          工具已送出，可能已生效。請先核對外部結果。確認只會結束本回合，不會重送這個呼叫或啟動佇列。
-                        </span>
-                        <div className="neo-effect-links">
-                          {view.unconfirmed.tool.requestAnchor && (
-                            <button
-                              className="neo-action"
-                              onClick={() =>
-                                setJump({
-                                  sessionId: id,
-                                  anchor: view.unconfirmed.tool.requestAnchor,
-                                  expectedBirth: view.birth,
-                                })
-                              }
-                            >
-                              查看送出的請求
-                            </button>
-                          )}
-                          {view.unconfirmed.tool.ref && (
-                            <button
-                              className="neo-action"
-                              onClick={() =>
-                                openOutput({
-                                  ref: view.unconfirmed.tool.ref,
-                                  revision: view.unconfirmed.tool.revision,
-                                })
-                              }
-                            >
-                              查看這次呼叫的紀錄
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      '這個視窗無法確認前一回合的結果。'
-                    )}
-                    <button
-                      className="neo-action"
-                      onClick={async () => {
-                        if (
-                          await action('acknowledge', {
-                            inputId: view.unconfirmed.inputId,
-                            start: view.unconfirmed.start,
-                          })
-                        )
-                          reload((n) => n + 1)
-                      }}
-                    >
-                      {view.unconfirmed.tool ? '我已核對，結束本回合' : '確認此回合已中斷'}
-                    </button>
-                  </div>
+                  <UnconfirmedRecovery
+                    unconfirmed={view.unconfirmed}
+                    sessionId={id}
+                    birth={view.birth}
+                    onJump={setJump}
+                    onOpenOutput={openOutput}
+                    onAcknowledge={async () => {
+                      if (
+                        await action('acknowledge', {
+                          inputId: view.unconfirmed.inputId,
+                          start: view.unconfirmed.start,
+                        })
+                      )
+                        reload((n) => n + 1)
+                    }}
+                  />
                 )}
                 {view?.dormantQueue && queued.length > 0 && (
                   <button

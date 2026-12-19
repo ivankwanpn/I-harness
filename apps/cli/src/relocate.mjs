@@ -3,9 +3,12 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   STATE_JOURNAL_MIGRATION_AREAS,
+  STATE_REPAIR_CONFIRM_TOKEN,
   STATE_RETENTION_CONFIRM_TOKEN,
+  applyStateJournalRepair,
   applyStateJournalRetention,
   migrateBoundStateJournals,
+  planStateJournalRepair,
   planStateJournalRetention,
   relocateNativeSession,
   verifyNativeRelocation,
@@ -20,13 +23,18 @@ export const relocateHelp =
   '  relativePath: <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth> for state-scoped,\n' +
   '  or sessions/<64hex workspaceKey>/.ptc-mode/<64hex birth> | sessions/<64hex workspaceKey>/.teammates-mode/<64hex birth> for workspace-scoped modes.\n' +
   '  Teammate service journals: sessions/<64hex workspaceKey>/.teammates-service/<16hex birthPrefix>/<ledger|actors>/<64hex journalId> (roles: teammates-events / teammates-dispatch use ledger, teammates-actor uses actors).\n' +
-  '  Only the exact explicitly listed bound journal generation is copied; sibling session logs/history and unlisted teammate-service subtrees are never copied.\n' +
+  '  Fresh migration requires COMPLETE coverage of every state-owned bound journal in the eight allowlisted on-disk roots: whole-manifest selection revocation is fail-closed STATE_MIGRATION_INCOMPLETE_COVERAGE listing missing locators and --journal additions. Valid legacy/unbound, foreign-stateId and out-of-shape entries are ignored; expected-shape uncertain/corrupt/symlink candidates fail STATE_MIGRATION_COVERAGE_UNKNOWN. Only the exact explicitly listed bound journal generations are copied; sibling session logs/history and unlisted subtrees are never copied.\n' +
   '  Source must carry a valid state manifest and already-bound journals; target must be absent or an empty fresh directory.\n' +
   '  Legacy unbound journals are refused. Stop all writers first (native leases block legitimate Neo writers; raw writers are not protected). Revoke-before-publish + durable source intent prevent transient dual-active; rerun the same command after a crash to auto-recover (receipt recovered:true, recovery resumed|alreadyPublished).'
   + '\nih-neo relocate journals-retain --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...] [--apply]\n' +
   '  Default is a read-only dry-run retention plan. --apply explicitly deletes ONLY verified duplicated source generation files.\n' +
   '  Requires valid revoked source marker matching active target stateId, exact bound source/target byte+size match; never deletes target, revoked marker, dirs or sibling logs. Repeated apply reports already-retained idempotently.\n' +
   '  No automatic/age-based retention. Same eight allowlisted areas and relativePath shapes as relocate journals.'
+  + '\nih-neo relocate journals-repair --source-home DIR --target-home DIR [--journal <area>:<relativePath> ...] [--apply]\n' +
+  '  Explicit repair-forward for an already-partial completed migration (active target same stateId, matching valid source revoked marker, no active source manifest, no pending intent).\n' +
+  '  Default is a read-only plan (never mutates). --apply requires explicit confirmation, verifies real bound readers against target stateId under source writer leases, and creates only verified missing owned bound journals via exclusive mkdir(ownerDir) + exclusive open generation file wx/fsync/postverify, without replacing any existing file or dir.\n' +
+  '  Already-present identical target copies are idempotent; differing target bytes/paths are conflict/manual and never overwritten or merged. An interrupted empty/incomplete target owner dir is truthful conflict/ineligible on later plan/apply (manual resolution; never auto-deleted/overwritten). Source stays revoked; active target is never rolled back automatically. Portable Node path checks/writes retain a check-to-use ancestor replacement race (source leases coordinate source only, not target).\n' +
+  '  Optional --journal locators restrict the plan; omitted means all state-owned bound journals from the allowlisted on-disk inventory. --apply prints the complete JSON receipt and exits nonzero when receipt.ok is not true (partial per-item failure).'
 
 const journalUsage = (message) => {
   const error = Object.assign(new Error(message), {
@@ -146,6 +154,53 @@ export async function runRelocateJournalsRetain(args) {
     : planStateJournalRetention(input)
 }
 
+/**
+ * Read-only repair-forward plan by default; with explicit --apply runs the
+ * verified missing-journal copy-forward API. Returns the JSON-safe receipt.
+ */
+export async function runRelocateJournalsRepair(args) {
+  let v
+  try {
+    ;({ values: v } = parseArgs({
+      args,
+      options: {
+        'source-home': { type: 'string' },
+        'target-home': { type: 'string' },
+        journal: { type: 'string', multiple: true },
+        apply: { type: 'boolean' },
+      },
+      strict: true,
+      allowPositionals: false,
+    }))
+  } catch {
+    throw journalUsage('Invalid relocate journals-repair arguments.')
+  }
+  const sourceRoot = stateRootPath(v['source-home'], '--source-home')
+  const targetRoot = stateRootPath(v['target-home'], '--target-home')
+  let journals
+  if (v.journal !== undefined) {
+    if (!Array.isArray(v.journal) || v.journal.length === 0)
+      throw journalUsage('--journal must provide at least one <area>:<relativePath> locator when supplied.')
+    const seen = new Set()
+    journals = v.journal.map((raw) => {
+      if (typeof raw !== 'string' || raw.split(':').length !== 2)
+        throw journalUsage('--journal must be exactly <area>:<relativePath>.')
+      const [area, relativePath] = raw.split(':')
+      if (!Object.hasOwn(STATE_JOURNAL_MIGRATION_AREAS, area))
+        throw journalUsage(`Unknown journal area: ${area || '(empty)'}.`)
+      if (!relativePath) throw journalUsage('Journal relativePath is required.')
+      const key = `${area}:${relativePath}`
+      if (seen.has(key)) throw journalUsage(`Duplicate journal locator: ${key}.`)
+      seen.add(key)
+      return { area, relativePath }
+    })
+  }
+  const input = { sourceRoot, targetRoot, ...(journals ? { journals } : {}) }
+  return v.apply
+    ? applyStateJournalRepair(input, { confirm: STATE_REPAIR_CONFIRM_TOKEN })
+    : planStateJournalRepair(input)
+}
+
 export async function runRelocate(args) {
   if (args.includes('--help')) {
     console.log(relocateHelp)
@@ -157,6 +212,15 @@ export async function runRelocate(args) {
   }
   if (args[0] === 'journals-retain') {
     console.log(JSON.stringify(await runRelocateJournalsRetain(args.slice(1))))
+    return
+  }
+  if (args[0] === 'journals-repair') {
+    const receipt = await runRelocateJournalsRepair(args.slice(1))
+    // Keep the complete truthful receipt (including per-item failures) on
+    // stdout, but a partial/failed repair ({ok:false,applied:true|false}) is a
+    // nonzero CLI outcome rather than a silent success.
+    console.log(JSON.stringify(receipt))
+    if (receipt.ok !== true) process.exitCode = 1
     return
   }
   const verify = args[0] === 'verify'

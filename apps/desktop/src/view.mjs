@@ -3,7 +3,7 @@ import { failureExplanation } from './failure-message.mjs'
 import { asidesAfter, steerLabels, steeringAfter, verificationPhase } from './records.mjs'
 import { choiceOf } from './model-choice.mjs'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
-import { shellResult } from './shell-result.mjs'
+import { shellFailed, shellResult } from './shell-result.mjs'
 export const phaseText = {
   requesting: '等待模型回應',
   receiving: '模型已開始回應',
@@ -556,9 +556,9 @@ export function timelineRows(records, steering = [], historical = false, pending
       }
       const waitState = isUnconfirmedToolCode(f.errorCode)
         ? 'unknown'
-        : f.errorCode === 'TOOL_TIMEOUT'
+        : f.errorCode === 'TOOL_TIMEOUT' || f.errorCode === 'COMMAND_TIMEOUT'
           ? 'timed-out'
-          : f.errorCode === 'TOOL_CANCELLED'
+          : f.errorCode === 'TOOL_CANCELLED' || f.errorCode === 'COMMAND_CANCELLED'
             ? 'cancelled'
             : undefined
       // The core fences the turn on an unknown side effect, so only later
@@ -584,6 +584,13 @@ export function timelineRows(records, steering = [], historical = false, pending
         row.name === 'run_local_command' &&
         typeof f.outputPreview === 'string' &&
         shellResult(f.outputPreview)?.status === 'running'
+      // A managed run_command records a nonzero exit as a completed process
+      // without a ToolOutput errorCode. Project it as a failed row here so a
+      // process merely ending is never shown as generic success, live or restored.
+      const commandFailed =
+        row.name === 'run_command' &&
+        typeof f.outputPreview === 'string' &&
+        shellFailed(shellResult(f.outputPreview))
       Object.assign(row, {
         resultReceived: true,
         ...(f.errorCode && { errorCode: f.errorCode }),
@@ -594,7 +601,7 @@ export function timelineRows(records, steering = [], historical = false, pending
         output: f.errorCode ? f.errorCode + ' · ' + f.outputPreview : f.outputPreview,
         ...(waitState
           ? { waitState }
-          : f.errorCode
+          : f.errorCode || commandFailed
             ? { isError: true }
             : backgroundRunning
               ? { waitState: 'running' }

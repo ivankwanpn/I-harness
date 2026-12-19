@@ -19,7 +19,7 @@ import {
   migrateBoundStateJournals,
 } from '@ih-neo/local-session'
 import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commit-log'
-import { relocateHelp, runRelocateJournals } from '../src/relocate.mjs'
+import { relocateHelp, runRelocateJournals, runRelocateJournalsRepair } from '../src/relocate.mjs'
 
 const run = promisify(execFile)
 const cli = fileURLToPath(new URL('../src/cli.mjs', import.meta.url))
@@ -83,6 +83,10 @@ describe('ih-neo relocate journals CLI', () => {
     expect(relocateHelp).toContain('ptc-runs | goal-v3-runs')
     expect(relocateHelp).toMatch(/Legacy unbound journals are refused/)
     expect(relocateHelp).toMatch(/Stop all writers first/)
+    expect(relocateHelp).toContain('ih-neo relocate journals-repair --source-home DIR --target-home DIR')
+    expect(relocateHelp).toMatch(/Default is a read-only plan/)
+    expect(relocateHelp).toMatch(/--apply requires explicit confirmation/)
+    expect(relocateHelp).toMatch(/without replacing any existing file or dir/)
   })
 
   it('runRelocateJournals migrates real bound journals and returns concise JSON-safe receipt fields', async () => {
@@ -354,5 +358,131 @@ describe('ih-neo relocate journals CLI', () => {
       await expect(readStateRoot(sourceRoot)).resolves.toBeNull()
       expect(await readFile(path.join(targetRoot, rel, FILE))).toEqual(bytes)
     }
+  }, 40000)
+
+  it('relocate journals-repair is a read-only plan by default, applies explicit verified missing copies through spawned Node24 CLI, and repeats idempotently', async () => {
+    const f = await setup()
+    const stateId = (await readStateRoot(f.sourceRoot)).stateId
+    const ptcBytes = await readFile(f.ptcFile)
+    const goalBytes = await readFile(f.goalFile)
+    await runRelocateJournals([
+      '--source-home', f.sourceRoot,
+      '--target-home', f.targetRoot,
+      '--journal', `ptc-runs:${f.ptcRel}`,
+      '--journal', `goal-v3-runs:${f.goalRel}`,
+    ])
+    const targetGoalFile = path.join(f.targetRoot, f.goalRel, FILE)
+    await rm(path.join(f.targetRoot, 'goal-v3-runs'), { recursive: true })
+    await expect(stat(targetGoalFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    const targetBefore = (await readdir(f.targetRoot, { recursive: true })).sort()
+    const plan = await runRelocateJournalsRepair(['--source-home', f.sourceRoot, '--target-home', f.targetRoot])
+    expect(plan).toMatchObject({ ok: true, stateId, eligible: true, alreadyComplete: false })
+    expect(plan.journals).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'missing', sha256: sha(goalBytes), bytes: goalBytes.length },
+      { area: 'ptc-runs', relativePath: f.ptcRel, status: 'already-present', sha256: sha(ptcBytes), bytes: ptcBytes.length },
+    ])
+    expect((await readdir(f.targetRoot, { recursive: true })).sort()).toEqual(targetBefore)
+    await expect(stat(targetGoalFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    for (const bad of [
+      ['--target-home', f.targetRoot],
+      ['--source-home', f.sourceRoot],
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--journal', 'ptc-runs'],
+      ['--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--forged'],
+    ]) {
+      await expect(runRelocateJournalsRepair(bad)).rejects.toMatchObject({ code: 'CLI_RELOCATE_JOURNAL_USAGE', publicMessage: expect.stringContaining('relocate journals-repair') })
+    }
+    const applied = await cliRun([
+      'relocate', 'journals-repair',
+      '--source-home', f.sourceRoot,
+      '--target-home', f.targetRoot,
+      '--journal', `goal-v3-runs:${f.goalRel}`,
+      '--apply',
+    ])
+    expect(applied.code, applied.stderr).toBe(0)
+    const receipt = JSON.parse(applied.stdout.trim())
+    expect(receipt).toMatchObject({ ok: true, applied: true, stateId })
+    expect(receipt.results).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'repaired', sha256: sha(goalBytes), bytes: goalBytes.length },
+    ])
+    expect(JSON.stringify(receipt)).not.toContain('goal-one')
+    expect(await readFile(targetGoalFile)).toEqual(goalBytes)
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+    expect(await readStateRoot(f.targetRoot)).toMatchObject({ stateId })
+    const again = await cliRun(['relocate', 'journals-repair', '--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--apply'])
+    expect(again.code, again.stderr).toBe(0)
+    const repeated = JSON.parse(again.stdout.trim())
+    expect(repeated).toMatchObject({ ok: true, applied: false })
+    expect(repeated.results.map((item) => item.status)).toEqual(['already-present', 'already-present'])
+    expect(await readFile(targetGoalFile)).toEqual(goalBytes)
+    expect(await readFile(f.goalFile)).toEqual(goalBytes)
+  }, 40000)
+
+  it('spawned CLI journals-repair refuses conflicting target bytes with nonzero exit and never overwrites/merges', async () => {
+    const f = await setup()
+    await runRelocateJournals([
+      '--source-home', f.sourceRoot,
+      '--target-home', f.targetRoot,
+      '--journal', `ptc-runs:${f.ptcRel}`,
+      '--journal', `goal-v3-runs:${f.goalRel}`,
+    ])
+    const targetGoalFile = path.join(f.targetRoot, f.goalRel, FILE)
+    const goalBytes = await readFile(f.goalFile)
+    const conflictBytes = Buffer.concat([goalBytes, Buffer.from('conflict\n')])
+    await writeFile(targetGoalFile, conflictBytes)
+    const result = await cliRun(['relocate', 'journals-repair', '--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--apply'])
+    expect(result.code).not.toBe(0)
+    expect(result.stdout.trim()).toBe('')
+    expect(result.stderr).toContain('STATE_REPAIR_CONFLICT')
+    expect(await readFile(targetGoalFile)).toEqual(conflictBytes)
+    expect(await readFile(f.goalFile)).toEqual(goalBytes)
+  }, 30000)
+
+  it('spawned CLI journals-repair --apply prints truthful partial {ok:false,applied:true} receipt and exits nonzero when first item repaired and second source is corrupted, then resumes after restore', async () => {
+    const f = await setup()
+    const stateId = (await readStateRoot(f.sourceRoot)).stateId
+    const ptcBytes = await readFile(f.ptcFile)
+    const goalBytes = await readFile(f.goalFile)
+    await runRelocateJournals([
+      '--source-home', f.sourceRoot,
+      '--target-home', f.targetRoot,
+      '--journal', `ptc-runs:${f.ptcRel}`,
+      '--journal', `goal-v3-runs:${f.goalRel}`,
+    ])
+    const targetGoalFile = path.join(f.targetRoot, f.goalRel, FILE)
+    const targetPtcFile = path.join(f.targetRoot, f.ptcRel, FILE)
+    await rm(path.join(f.targetRoot, 'goal-v3-runs'), { recursive: true })
+    await rm(path.join(f.targetRoot, 'ptc-runs'), { recursive: true })
+    const corrupted = Buffer.concat([ptcBytes, Buffer.from('corrupted-unverified-row\n')])
+    await writeFile(f.ptcFile, corrupted)
+    const args = ['relocate', 'journals-repair', '--source-home', f.sourceRoot, '--target-home', f.targetRoot, '--apply']
+    const partial = await cliRun(args)
+    expect(partial.code).not.toBe(0)
+    expect(partial.stderr.trim()).toBe('')
+    const receipt = JSON.parse(partial.stdout.trim())
+    expect(receipt).toMatchObject({ ok: false, applied: true, stateId })
+    expect(receipt.results).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'repaired', sha256: sha(goalBytes), bytes: goalBytes.length },
+      expect.objectContaining({ area: 'ptc-runs', relativePath: f.ptcRel, status: 'failed' }),
+    ])
+    expect(receipt.results[1].reason).toEqual(expect.any(String))
+    // First repaired item is retained; corrupted second item was not published.
+    expect(await readFile(targetGoalFile)).toEqual(goalBytes)
+    await expect(stat(targetPtcFile)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readFile(f.ptcFile)).toEqual(corrupted)
+    expect(await readFile(f.goalFile)).toEqual(goalBytes)
+    expect(await readStateRoot(f.targetRoot)).toMatchObject({ stateId })
+    await expect(readStateRoot(f.sourceRoot)).resolves.toBeNull()
+    // Restore original source bytes: rerun repairs only remaining missing item and exits 0.
+    await writeFile(f.ptcFile, ptcBytes)
+    const resumed = await cliRun(args)
+    expect(resumed.code, resumed.stderr).toBe(0)
+    const resumedReceipt = JSON.parse(resumed.stdout.trim())
+    expect(resumedReceipt).toMatchObject({ ok: true, applied: true, stateId })
+    expect(resumedReceipt.results).toEqual([
+      { area: 'goal-v3-runs', relativePath: f.goalRel, status: 'already-present', sha256: sha(goalBytes), bytes: goalBytes.length },
+      { area: 'ptc-runs', relativePath: f.ptcRel, status: 'repaired', sha256: sha(ptcBytes), bytes: ptcBytes.length },
+    ])
+    expect(await readFile(targetPtcFile)).toEqual(ptcBytes)
+    expect(await readFile(targetGoalFile)).toEqual(goalBytes)
   }, 40000)
 })

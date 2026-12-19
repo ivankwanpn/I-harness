@@ -1,8 +1,21 @@
 import { expect, it, vi } from 'vitest'
-import { openTextSession, replayTextHistory } from '@ih-neo/core'
+import { isUnconfirmedToolCode, openTextSession, replayTextHistory } from '@ih-neo/core'
 
 const batch = ['first', 'second'].map((id) => ({ id, name: 'operation', argumentsJson: '{}' }))
 const held = { code: 'TURN_OUTCOME_UNKNOWN', inputId: 'run' }
+
+it('recognises every shared unconfirmed outcome code, including unconfirmed command cleanup', () => {
+  for (const code of [
+    'TOOL_TIMEOUT_OUTCOME_UNKNOWN',
+    'TOOL_CANCELLED_OUTCOME_UNKNOWN',
+    'TOOL_EXECUTION_OUTCOME_UNKNOWN',
+    'PROCESS_INPUT_UNCONFIRMED',
+    'COMMAND_CLEANUP_UNCONFIRMED',
+  ])
+    expect(isUnconfirmedToolCode(code), code).toBe(true)
+  for (const code of ['COMMAND_TIMEOUT', 'COMMAND_CANCELLED', 'TOOL_TIMEOUT', undefined, null, 7])
+    expect(isUnconfirmedToolCode(code), String(code)).toBe(false)
+})
 
 function fixture(effect, run, calls = batch) {
   const records = [],
@@ -151,6 +164,15 @@ it.each([
     { content: 'deadline', errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN', outcomeUnknown: true },
     'TOOL_TIMEOUT_OUTCOME_UNKNOWN',
   ],
+  [
+    'unconfirmed command cleanup',
+    {
+      content: JSON.stringify({ status: 'cleanup-unconfirmed', cleanupConfirmed: false }),
+      errorCode: 'COMMAND_CLEANUP_UNCONFIRMED',
+      outcomeUnknown: true,
+    },
+    'COMMAND_CLEANUP_UNCONFIRMED',
+  ],
 ])('preserves the hold for %s after dispatch', async (_, output, errorCode) => {
   const f = fixture('execute', async () => output, [batch[0]])
   const prepare = vi.fn(),
@@ -163,6 +185,49 @@ it.each([
     expect(prepare).not.toHaveBeenCalled()
     expect(f.generate).toHaveBeenCalledOnce()
   } finally {
+    await session.close()
+  }
+})
+
+it('keeps the turn paused for unconfirmed command cleanup without dispatching a sibling or starting queued work', async () => {
+  const output = {
+    content: JSON.stringify({ status: 'cleanup-unconfirmed', cleanupConfirmed: false }),
+    errorCode: 'COMMAND_CLEANUP_UNCONFIRMED',
+    outcomeUnknown: true,
+  }
+  const issued = Promise.withResolvers(),
+    release = Promise.withResolvers(),
+    f = fixture('execute', async () => {
+      issued.resolve()
+      await release.promise
+      return output
+    }),
+    session = await f.open()
+  try {
+    await session.submit('run', 'run a managed command')
+    await issued.promise
+    await session.submit('next', 'later')
+    const waiting = session.settled('run')
+    release.resolve()
+    await expect(waiting).rejects.toMatchObject(held)
+    expect(session.unconfirmedTurn).toBe('run')
+    expect(f.execute).toHaveBeenCalledOnce()
+    expect(f.execute.mock.calls[0][1].callId).toBe('first')
+    expect(f.records.filter((r) => r.fact.type === 'tool/result')).toMatchObject([
+      {
+        fact: {
+          callId: 'first',
+          errorCode: 'COMMAND_CLEANUP_UNCONFIRMED',
+          content: output.content,
+        },
+      },
+    ])
+    expect(f.generate).toHaveBeenCalledOnce()
+    expect(session.input('next')?.status).toBe('queued')
+    await expect(session.submit('other', 'still blocked')).rejects.toMatchObject(held)
+    await expect(session.resumeQueuedInput('next', session.input('next').admitted)).rejects.toMatchObject(held)
+  } finally {
+    release.resolve()
     await session.close()
   }
 })

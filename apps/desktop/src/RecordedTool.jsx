@@ -1,7 +1,7 @@
 import React, { useId, useMemo, useState } from 'react'
 import { useText } from './retained-language.mjs'
 import { languageOf, tokenizeLine } from './diff-highlight.mjs'
-import { shellResult } from './shell-result.mjs'
+import { shellFailed, shellResult } from './shell-result.mjs'
 import {
   Check,
   ChevronRight,
@@ -83,6 +83,7 @@ const names = new Map([
   ['read_command_output', ['讀取指令輸出', Terminal]],
   ['start_project_command', ['執行專案指令', Terminal, 'entry']],
   ['start_project_shell', ['執行隔離指令', Terminal, 'command']],
+  ['run_command', ['執行終端指令', Terminal, 'command']],
   ['run_local_command', ['執行本機指令', Terminal, 'command']],
   ['check_local_command', ['查看本機指令', Terminal]],
   ['stop_local_command', ['停止本機指令', Terminal]],
@@ -138,6 +139,15 @@ function durationText(ms) {
   const minutes = Math.floor(seconds / 60)
   const rest = seconds % 60
   return rest ? minutes + 'm ' + rest + 's' : minutes + 'm'
+}
+
+function exitText(result, exitCode, t) {
+  return (
+    t('結束碼') +
+    ' ' +
+    (typeof exitCode === 'number' ? exitCode : t('未知')) +
+    (result?.signal ? ' · ' + result.signal : '')
+  )
 }
 
 // The copied patch is plain unified diff text. EOL markers are display-only
@@ -279,11 +289,11 @@ function ShellCard({
     <section className="neo-recorded-shell" aria-label="Shell">
       <header>
         <span className="neo-recorded-shell-title">Shell</span>
-        {result && typeof result.exitCode === 'number' && (
-          <span className="neo-recorded-shell-exit">
-            {t('結束碼')} {result.exitCode}
-          </span>
-        )}
+        {result &&
+          result.status !== 'running' &&
+          (typeof result.exitCode === 'number' || result.exitCode === null || result.signal) && (
+            <span className="neo-recorded-shell-exit">{exitText(result, result.exitCode, t)}</span>
+          )}
         <button
           type="button"
           className="neo-recorded-copy"
@@ -434,12 +444,16 @@ export function ToolActivity({
           ? arg + ' · ' + t('已省略部分內容，展開查看')
           : arg
       : undefined
-  const shell = name === 'run_local_command'
+  const shell = name === 'run_local_command' || name === 'run_command'
+  const managedShell = name === 'run_command'
   const command = shell ? commandInfo.text : ''
   const shellOutput = shell && resultReceived ? shellResult(output) : undefined
+  const failed = Boolean(isError) || shellFailed(shellOutput)
+  const exitCode = typeof shellOutput?.exitCode === 'number' ? shellOutput.exitCode : undefined
+  const truncated = meta.truncated === true || shellOutput?.truncated === true
   const state = toolRowState({
     resultReceived,
-    isError,
+    isError: failed,
     waitState,
     meta,
     running: shellOutput?.status === 'running',
@@ -472,6 +486,10 @@ export function ToolActivity({
               {t('請求至結果 {duration}', { duration: durationText(durationMs) })}
             </span>
           )}
+          {managedShell && shellOutput && shellOutput.status !== 'running' && (
+            <span className="neo-recorded-exit">{exitText(shellOutput, exitCode, t)}</span>
+          )}
+          {managedShell && truncated && <span className="neo-recorded-exit">{t(' · 節錄')}</span>}
           <Mark size={13} aria-hidden="true" />
           {status}
         </span>
@@ -487,7 +505,7 @@ export function ToolActivity({
                 args={args}
                 output={output}
                 resultReceived={resultReceived}
-                isError={isError}
+                isError={failed}
                 waitState={waitState}
                 meta={meta}
               />
@@ -500,7 +518,7 @@ export function ToolActivity({
                 result={shellOutput}
                 output={output}
                 resultReceived={resultReceived}
-                truncated={meta.truncated === true || shellOutput?.truncated === true}
+                truncated={truncated}
                 status={status}
                 Mark={Mark}
               />
@@ -509,7 +527,7 @@ export function ToolActivity({
                 args={args}
                 output={output}
                 resultReceived={resultReceived}
-                isError={isError}
+                isError={failed}
                 waitState={waitState}
                 meta={meta}
               />
@@ -525,7 +543,7 @@ export function ToolActivity({
                 <>
                   <div>
                     <small>
-                      {resultHeading(isError, waitState, meta)}
+                      {resultHeading(failed, waitState, meta)}
                       {meta.truncated ? ' · 節錄' : ''}
                     </small>
                   </div>
