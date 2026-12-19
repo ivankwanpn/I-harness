@@ -362,8 +362,6 @@ export function projectGuidance({
       ...(model.retainProviderContinuation && {
         retainProviderContinuation: (continuation) => model.retainProviderContinuation(continuation),
       }),
-      ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
-      ...(model.nativeProgrammatic && { nativeProgrammatic: model.nativeProgrammatic }),
       ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
       async generate(req, emit) {
         const state = stateFor(req),

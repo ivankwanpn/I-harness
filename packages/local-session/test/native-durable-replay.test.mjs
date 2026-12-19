@@ -5,7 +5,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
-import { createOpenAIClient } from '@ih-neo/model-openai-responses'
+import { createOpenAIClient, OPENAI_RESPONSES_HOSTED_TOOL_SEARCH } from '@ih-neo/model-openai-responses'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { openAiResponsesSse as sse } from './private/wire-fixtures.mjs'
 
@@ -90,7 +90,7 @@ function modelWith(responses, calls, config = {}) {
 function sessionOptions() {
   return {
     tools: [],
-    nativeToolSearch: { mode: 'hosted' },
+    modelExtension: { capability: OPENAI_RESPONSES_HOSTED_TOOL_SEARCH },
     openToolDiscovery: () => ({
       tool: searchTool,
       additionalTools: [],

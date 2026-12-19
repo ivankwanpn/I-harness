@@ -108,20 +108,10 @@ export interface SessionOptions {
     | undefined
   readonly maxToolCalls?: number
   /** Host-selected opaque model extension capability. The adapter owns its meaning and wire encoding. */
-  readonly modelExtension?: { readonly capability: string }
-  /**
-   * @deprecated Compatibility host alias. `mode` is matched as an opaque
-   * capability token against adapter-published ports; core never interprets it.
-   */
-  readonly nativeToolSearch?: { readonly mode: string }
-  /**
-   * @deprecated Compatibility host alias, including host-owned classification
-   * flags pending adapter-side translation. Core passes the token through.
-   */
-  readonly nativeProgrammatic?: {
-    readonly mode: string
-    readonly programmaticOnly?: readonly string[]
-    readonly explicitDirect?: boolean
+  readonly modelExtension?: {
+    readonly capability: string
+    /** Opaque host policy forwarded only to the selected adapter port's bind. */
+    readonly options?: Readonly<Record<string, unknown>>
   }
   /** Opt-in bound on overlapping explicitly concurrency-safe read-only tool bodies in one native batch.
    * Default 1 keeps the original serial dispatch path. Values above 1 require the parallel scheduler. */

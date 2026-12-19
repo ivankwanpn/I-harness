@@ -793,7 +793,7 @@ export function createWaitingGuard(client, policy) {
       configurable: false,
       writable: false,
     })
-  for (const key of ['extensions', 'retainProviderContinuation', 'nativeToolSearch', 'nativeProgrammatic']) {
+  for (const key of ['extensions', 'retainProviderContinuation']) {
     if (!(key in client)) continue
     Object.defineProperty(wrapped, key, {
       get: () => client[key],
@@ -958,7 +958,7 @@ export function createRetryingClient(client, policy, metadata) {
       configurable: false,
       writable: false,
     })
-  for (const key of ['extensions', 'retainProviderContinuation', 'nativeToolSearch', 'nativeProgrammatic']) {
+  for (const key of ['extensions', 'retainProviderContinuation']) {
     if (!(key in client)) continue
     Object.defineProperty(wrapped, key, {
       get: () => client[key],
@@ -1138,7 +1138,7 @@ export function createLegacyModelClientBuilder(_load, { fetch = systemFetch } = 
         configurable: false,
         writable: false,
       })
-    for (const key of ['extensions', 'retainProviderContinuation', 'nativeToolSearch', 'nativeProgrammatic']) {
+    for (const key of ['extensions', 'retainProviderContinuation']) {
       if (!(key in rawClient)) continue
       Object.defineProperty(builder, key, {
         get: () => rawClient[key],

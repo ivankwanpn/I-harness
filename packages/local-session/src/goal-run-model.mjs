@@ -301,8 +301,6 @@ export function guardGoalModel(model, { store, sessionId, birth, binding, domain
     ...(model.retainProviderContinuation && {
       retainProviderContinuation: (continuation) => model.retainProviderContinuation(continuation),
     }),
-    ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
-    ...(model.nativeProgrammatic && { nativeProgrammatic: model.nativeProgrammatic }),
     ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
     generate: (r, emit) => issue(r, () => model.generate(r, emit)),
     ...(model.prepare && {

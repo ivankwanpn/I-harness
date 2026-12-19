@@ -6,6 +6,7 @@ import { createCredentialStore } from '@ih-neo/credential-refs'
 import { createProviderConfig } from '@ih-neo/provider-config'
 import { createModelRuntime } from '@ih-neo/model-runtime'
 import { openTextSession } from '@ih-neo/core'
+import { ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH } from '@ih-neo/model-anthropic'
 import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
@@ -86,14 +87,14 @@ it('wires Anthropic server search from settings/runtime through core and replays
   })
   const resolved = await runtime.resolveModel({ sessionSelection: { provider: 'anthropic', model: modelId } })
   expect(resolved.status).toBe('ready')
-  expect(resolved.binding.nativeToolSearch).toEqual({ mode: 'anthropic-server-regex' })
+  expect(resolved.binding.client.extensions.map((port) => port.capability)).toEqual([ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH])
   const logRoot = path.join(directory, 'sessions')
   await mkdir(logRoot)
   const sessionId = 'native-anthropic-session'
   const log = await neoCommitLog.createCommitLog({ root: logRoot, sessionId }, { header: turnOriginJournalHeader(sessionId) })
   const session = await openTextSession(commitLogJournal(log), ihTextModel(resolved.binding.client), {
     tools: [],
-    nativeToolSearch: { mode: 'anthropic-server-regex' },
+    modelExtension: { capability: ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH },
     openToolDiscovery: () => ({
       tool: searchTool, additionalTools: [], nativeCandidates: () => [readTool], takeSelected: () => [],
     }),

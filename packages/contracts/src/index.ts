@@ -29,6 +29,8 @@ export interface ToolDefinition {
  * continuation rules. Core compares the host-selected token by identity.
  */
 export type ModelExtensionCapability = string
+/** Adapter-owned bind options. Opaque to contracts and core; never provider wire data. */
+export type ModelExtensionOptions = Readonly<Record<string, unknown>>
 
 /** Host-authorized tool lookup invoked by an adapter while serving an extension request. */
 export type ModelExtensionLookup = (call: {
@@ -44,7 +46,7 @@ export interface ModelExtensionRequest {
 /** Adapter-published port. The adapter owns request encoding, validation and any follow-up loop. */
 export interface ModelExtensionPort {
   readonly capability: ModelExtensionCapability
-  bind(candidates: readonly ToolDefinition[], lookup: ModelExtensionLookup): ModelExtensionRequest
+  bind(candidates: readonly ToolDefinition[], lookup: ModelExtensionLookup, options?: ModelExtensionOptions): ModelExtensionRequest
 }
 
 export interface ToolContext {
@@ -378,24 +380,6 @@ export interface ModelBody {
   readonly purpose?: 'aside' | 'review' | 'summary'
   readonly messages: readonly Message[]
   readonly tools?: readonly ToolDefinition[]
-  /**
-   * @deprecated Compatibility request aliases from before neutral model
-   * extensions. Values are opaque to contracts and core; adapters translate
-   * them at their own boundary. New callers use `ModelRequest.extension`.
-   */
-  readonly nativeToolSearch?: {
-    readonly mode: string
-    readonly candidates: readonly string[]
-    readonly description?: string
-    readonly parameters?: Readonly<Record<string, unknown>>
-  }
-  /** @deprecated Compatibility classification alias; see `nativeToolSearch`. */
-  readonly nativeProgrammatic?: {
-    readonly mode: string
-    readonly candidates: readonly string[]
-    readonly programmaticOnly?: readonly string[]
-    readonly explicitDirect?: boolean
-  }
   readonly toolBudgetExhausted?: true
 }
 export type ModelInput = ModelBody & typeof modelFormat
@@ -416,8 +400,6 @@ export function modelInput(
     ...(request.instructions !== undefined && { instructions: request.instructions }),
     ...(request.tools !== undefined && { tools: request.tools }),
     ...(request.purpose && { purpose: request.purpose }),
-    ...(request.nativeToolSearch !== undefined && { nativeToolSearch: request.nativeToolSearch }),
-    ...(request.nativeProgrammatic !== undefined && { nativeProgrammatic: request.nativeProgrammatic }),
     ...(request.toolBudgetExhausted && { toolBudgetExhausted: true as const }),
   })
 }

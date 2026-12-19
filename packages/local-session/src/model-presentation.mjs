@@ -260,8 +260,6 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
     ...(model.retainProviderContinuation && {
       retainProviderContinuation: (continuation) => model.retainProviderContinuation(continuation),
     }),
-    ...(model.nativeToolSearch && { nativeToolSearch: model.nativeToolSearch }),
-    ...(model.nativeProgrammatic && { nativeProgrammatic: model.nativeProgrammatic }),
     ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
     async generate(r, emit) {
       const call = prepare(r)

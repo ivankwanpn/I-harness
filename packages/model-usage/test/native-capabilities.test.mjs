@@ -10,9 +10,11 @@ const request = () => ({
   messages: [{ role: 'user', content: 'synthetic prompt' }],
 })
 
-it('forwards adapter-attested capabilities, including hosted programmatic calling, through the metering wrapper', async () => {
-  const nativeProgrammatic = Object.freeze({ mode: 'openai-hosted' })
-  const nativeToolSearch = Object.freeze({ mode: 'hosted' })
+it('forwards adapter-published opaque extensions and other attested capabilities through the metering wrapper', async () => {
+  const extensions = Object.freeze([
+    Object.freeze({ capability: 'native-programmatic', bind: () => Object.freeze({ capability: 'native-programmatic', payload: Object.freeze({}) }) }),
+    Object.freeze({ capability: 'opaque-extension', bind: () => Object.freeze({ capability: 'opaque-extension', payload: Object.freeze({}) }) }),
+  ])
   const futureCapability = Object.freeze({ mode: 'opaque' })
   const rejection = Error('rejected before output')
   const record = vi.fn()
@@ -25,8 +27,7 @@ it('forwards adapter-attested capabilities, including hosted programmatic callin
   const isContextRejection = vi.fn((error) => error === rejection)
   const model = meteredModel(
     {
-      nativeProgrammatic,
-      nativeToolSearch,
+      extensions,
       activeContextReset: 'request-scope',
       futureCapability,
       isContextRejection,
@@ -36,8 +37,7 @@ it('forwards adapter-attested capabilities, including hosted programmatic callin
     { record, recordError: vi.fn() },
   )
 
-  expect(model.nativeProgrammatic).toBe(nativeProgrammatic)
-  expect(model.nativeToolSearch).toBe(nativeToolSearch)
+  expect(model.extensions).toBe(extensions)
   expect(model.activeContextReset).toBe('request-scope')
   expect(model.futureCapability).toBe(futureCapability)
   expect(model.isContextRejection).not.toBe(isContextRejection)
@@ -60,8 +60,7 @@ it('does not invent absent capabilities on the metering wrapper', () => {
     { async generate() { return { type: 'end' } } },
     { record: vi.fn(), recordError: vi.fn() },
   )
-  expect(model).not.toHaveProperty('nativeProgrammatic')
-  expect(model).not.toHaveProperty('nativeToolSearch')
+  expect(model).not.toHaveProperty('extensions')
   expect(model).not.toHaveProperty('activeContextReset')
   expect(model).not.toHaveProperty('isContextRejection')
   expect(model).not.toHaveProperty('prepare')

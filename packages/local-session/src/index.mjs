@@ -214,7 +214,14 @@ export { localFailure, withResource }
 export { createOperatorQuestions } from './operator-questions.mjs'
 export { codingSubscriptions } from './coding-subscriptions.mjs'
 export { patchStatus } from './patch-status.mjs'
-import { restoreInputModel, selectModel, modelDirectory, hasDirectModelRoute } from './model.mjs'
+import {
+  restoreInputModel,
+  selectModel,
+  modelDirectory,
+  hasDirectModelRoute,
+  legacyToolSearchCapabilities,
+  legacyProgrammaticCapabilities,
+} from './model.mjs'
 import { cacheContinuity, comparisonReceiptHash } from './cache-continuity.mjs'
 import { subscriptionHistory } from './subscription-history.mjs'
 import { createModelWork } from './model-work.mjs'
@@ -389,7 +396,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string,options?:Readonly<Record<string,unknown>>},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},nativeProgrammatic?:{mode:'openai-hosted'|'anthropic-hosted-code-execution',programmaticOnly?:readonly string[],explicitDirect?:boolean},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -427,21 +434,40 @@ export async function localWorkspace(directory, options = {}) {
     throw localFailure('INVALID_TOOL_PARALLELISM', 'maxParallelToolCalls must be a positive integer.')
   if (modelExtension !== undefined && (
     modelExtension === null || typeof modelExtension !== 'object' || Array.isArray(modelExtension) ||
-    typeof modelExtension.capability !== 'string' || !modelExtension.capability.trim()
+    typeof modelExtension.capability !== 'string' || !modelExtension.capability.trim() ||
+    (modelExtension.options !== undefined && (modelExtension.options === null || typeof modelExtension.options !== 'object' || Array.isArray(modelExtension.options)))
   ))
-    throw localFailure('INVALID_MODEL_EXTENSION', 'modelExtension must be {capability} with a non-empty adapter-owned token when supplied.')
+    throw localFailure('INVALID_MODEL_EXTENSION', 'modelExtension must be {capability, options?} with a non-empty adapter-owned token when supplied.')
   if (modelExtension !== undefined && (nativeToolSearch !== undefined || nativeProgrammatic !== undefined))
     throw localFailure('INVALID_MODEL_EXTENSION', 'Choose modelExtension or the legacy native capability aliases, not both.')
   if (nativeToolSearch !== undefined &&
-    (nativeToolSearch === null || typeof nativeToolSearch !== 'object' || !['hosted', 'client', 'anthropic-server-regex', 'anthropic-server-bm25'].includes(nativeToolSearch.mode)))
+    (nativeToolSearch === null || typeof nativeToolSearch !== 'object' || !Object.hasOwn(legacyToolSearchCapabilities, nativeToolSearch.mode)))
     throw localFailure('INVALID_NATIVE_TOOL_SEARCH', 'nativeToolSearch must be {mode:"hosted"|"client"|"anthropic-server-regex"|"anthropic-server-bm25"} when supplied.')
   if (nativeProgrammatic !== undefined && (
     nativeProgrammatic === null || typeof nativeProgrammatic !== 'object' || Array.isArray(nativeProgrammatic) ||
-    (nativeProgrammatic.mode !== 'openai-hosted' && nativeProgrammatic.mode !== 'anthropic-hosted-code-execution') ||
+    !Object.hasOwn(legacyProgrammaticCapabilities, nativeProgrammatic.mode) ||
     (nativeProgrammatic.programmaticOnly !== undefined && (!Array.isArray(nativeProgrammatic.programmaticOnly) || nativeProgrammatic.programmaticOnly.some((name) => typeof name !== 'string' || !name.length) || new Set(nativeProgrammatic.programmaticOnly).size !== nativeProgrammatic.programmaticOnly.length)) ||
     (nativeProgrammatic.explicitDirect !== undefined && typeof nativeProgrammatic.explicitDirect !== 'boolean')
   ))
     throw localFailure('INVALID_NATIVE_PROGRAMMATIC', 'nativeProgrammatic must be {mode:"openai-hosted", programmaticOnly?:string[], explicitDirect?:boolean} when supplied.')
+  // Session options are always neutral. Legacy host aliases are translated
+  // here to the owning adapter's public canonical capability name.
+  const resolvedModelExtension =
+    modelExtension !== undefined
+      ? { capability: modelExtension.capability, ...(modelExtension.options !== undefined && { options: modelExtension.options }) }
+      : nativeToolSearch !== undefined
+        ? { capability: legacyToolSearchCapabilities[nativeToolSearch.mode] }
+        : nativeProgrammatic !== undefined
+          ? {
+              capability: legacyProgrammaticCapabilities[nativeProgrammatic.mode],
+              ...((nativeProgrammatic.programmaticOnly?.length || nativeProgrammatic.explicitDirect) && {
+                options: {
+                  ...(nativeProgrammatic.programmaticOnly?.length && { programmaticOnly: [...nativeProgrammatic.programmaticOnly] }),
+                  ...(nativeProgrammatic.explicitDirect && { explicitDirect: true }),
+                },
+              }),
+            }
+          : undefined
   const { stateRoot, sessionsRoot, openSettings } = localState(options)
   const workspace = await realpath(path.resolve(directory))
   const guideLimit = configuredInstructionBytes(instructionBytes)
@@ -1374,12 +1400,7 @@ export async function localWorkspace(directory, options = {}) {
               ...recordUsage,
             })
         const presented = presentModel(
-          guides.wrap(
-            selected.nativeProgrammatic && !metered.nativeProgrammatic
-              ? { ...metered, nativeProgrammatic: selected.nativeProgrammatic }
-              : metered,
-            systemPrompt,
-          ),
+          guides.wrap(metered, systemPrompt),
           presentationStore(sessionId, log),
           selected.binding,
           onPresentation,
@@ -1683,15 +1704,7 @@ export async function localWorkspace(directory, options = {}) {
           restoreModel: async (binding, signal) => adapter(await restoreInputModel(load, binding, signal)),
           maxRequestBytes,
           maxParallelToolCalls,
-          ...(modelExtension && { modelExtension: { capability: modelExtension.capability } }),
-          ...(modelExtension === undefined && nativeToolSearch && { nativeToolSearch: { mode: nativeToolSearch.mode } }),
-          ...(modelExtension === undefined && nativeProgrammatic && {
-            nativeProgrammatic: {
-              mode: nativeProgrammatic.mode,
-              ...(nativeProgrammatic.programmaticOnly?.length && { programmaticOnly: [...nativeProgrammatic.programmaticOnly] }),
-              ...(nativeProgrammatic.explicitDirect && { explicitDirect: true }),
-            },
-          }),
+          ...(resolvedModelExtension && { modelExtension: resolvedModelExtension }),
           ...(ptcMount && { nestedToolCalls: true }),
           tools: catalog.initial,
           openToolDiscovery: catalog.open,

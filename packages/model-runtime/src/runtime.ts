@@ -354,9 +354,8 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
         modelId,
       )
       // Capabilities are owned and validated by the concrete adapter. The
-      // runtime forwards only what the built client itself attests.
-      const nativeToolSearch = client.nativeToolSearch
-      const nativeProgrammatic = client.nativeProgrammatic
+      // built client exposes opaque extension ports; the binding forwards none
+      // of the adapter's provider-specific capability fields.
       const binding = {
           ...(described
             ? { contextMetadata: described.metadata, budgetBinding: described.budgetBinding }
@@ -374,8 +373,6 @@ export function createModelRuntime(options: CreateModelRuntimeOptions): ModelRun
           ...(contextWindow !== undefined ? { contextWindow } : {}),
           ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
           ...(profile.inputModalities?.includes("image") ? { imageInput: true as const } : {}),
-          ...(nativeToolSearch ? { nativeToolSearch } : {}),
-          ...(nativeProgrammatic ? { nativeProgrammatic } : {}),
       }
       Object.defineProperty(binding, "routeIdentity", {
         value: routeIdentityOf(

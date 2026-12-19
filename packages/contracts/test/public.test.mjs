@@ -28,31 +28,23 @@ it('keeps provider continuations, abort signals and local request identities out
   )
 })
 
-it('projects explicit native tool search and programmatic options without changing their shape', () => {
+it('projects only portable model data and never live extension or legacy provider fields', () => {
   const messages = [{ role: 'user', content: 'find and invoke an authorized tool' }]
-  const nativeToolSearch = {
-    mode: 'client',
-    candidates: ['read', 'write'],
-    description: 'Search authorized tools',
-    parameters: { type: 'object', properties: { query: { type: 'string' } } },
+  const extension = {
+    capability: 'test.adapter/tool-extension',
+    payload: { candidates: ['read', 'write'], opaque: true },
   }
-  const nativeProgrammatic = {
-    mode: 'openai-hosted',
-    candidates: ['read', 'write'],
-    programmaticOnly: ['write'],
-    explicitDirect: true,
-  }
-  const wire = modelInput({ messages, nativeToolSearch, nativeProgrammatic })
-  expect(Object.isFrozen(wire)).toBe(true)
-  expect(wire.nativeToolSearch).toEqual(nativeToolSearch)
-  expect(wire.nativeProgrammatic).toEqual(nativeProgrammatic)
-  expect(JSON.parse(JSON.stringify(wire))).toEqual({
-    ...modelFormat,
+  const wire = modelInput({
     messages,
-    nativeToolSearch,
-    nativeProgrammatic,
+    extension,
+    nativeToolSearch: { mode: 'legacy-live-field' },
+    nativeProgrammatic: { mode: 'legacy-live-field' },
+    toolBudgetExhausted: true,
   })
-  const plain = modelInput({ messages })
-  expect(plain).not.toHaveProperty('nativeToolSearch')
-  expect(plain).not.toHaveProperty('nativeProgrammatic')
+  expect(Object.isFrozen(wire)).toBe(true)
+  expect(wire).toEqual({ ...modelFormat, messages, toolBudgetExhausted: true })
+  expect(JSON.parse(JSON.stringify(wire))).toEqual({ ...modelFormat, messages, toolBudgetExhausted: true })
+  expect(wire).not.toHaveProperty('extension')
+  expect(wire).not.toHaveProperty('nativeToolSearch')
+  expect(wire).not.toHaveProperty('nativeProgrammatic')
 })

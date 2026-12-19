@@ -134,11 +134,6 @@ type Flight = {
     candidates: readonly string[]
   }
   capabilityCandidates?: readonly string[]
-  legacyProgrammatic?: {
-    mode: string
-    programmaticOnly?: readonly string[]
-    explicitDirect?: boolean
-  }
   pages?: ToolResultPages
   toolViews?: Map<number, Message>
   pagedResults?: number
@@ -236,8 +231,6 @@ class Session implements TextSession {
   private readonly tools: SessionTools
   private readonly toolsForInput: SessionOptions['toolsForInput']
   private readonly openToolDiscovery: SessionOptions['openToolDiscovery']
-  private readonly nativeToolSearch: SessionOptions['nativeToolSearch']
-  private readonly nativeProgrammatic: SessionOptions['nativeProgrammatic']
   private readonly modelExtension: SessionOptions['modelExtension']
   private readonly claimApproval: SessionOptions['claimApproval']
   private readonly requestApproval: SessionOptions['requestApproval']
@@ -279,8 +272,6 @@ class Session implements TextSession {
     this.tools = new SessionTools(options)
     this.toolsForInput = options.toolsForInput
     this.openToolDiscovery = options.openToolDiscovery
-    this.nativeToolSearch = options.nativeToolSearch
-    this.nativeProgrammatic = options.nativeProgrammatic
     this.modelExtension = options.modelExtension
     this.claimApproval = options.claimApproval
     if (this.claimApproval !== undefined && typeof this.claimApproval !== 'function')
@@ -1186,8 +1177,7 @@ class Session implements TextSession {
           }
         } else flight.model = this.model!
       }
-      const selectedCapability =
-        this.modelExtension?.capability ?? this.nativeToolSearch?.mode ?? this.nativeProgrammatic?.mode
+      const selectedCapability = this.modelExtension?.capability
       if (first && selectedCapability !== undefined && flight.discovery && typeof flight.discovery.nativeCandidates === 'function') {
         const port = flight.model?.extensions?.find((candidate) => candidate.capability === selectedCapability)
         if (!port) {
@@ -1202,24 +1192,17 @@ class Session implements TextSession {
           flight.tools = new SessionTools({ tools: candidates }, flight.tools)
           const names = Object.freeze(candidates.map((tool) => tool.definition.name))
           flight.capabilityCandidates = names
-          const legacyProgrammatic = this.modelExtension === undefined &&
-            this.nativeToolSearch === undefined &&
-            this.nativeProgrammatic !== undefined &&
-            (this.nativeProgrammatic.programmaticOnly?.length || this.nativeProgrammatic.explicitDirect)
-          if (legacyProgrammatic) flight.legacyProgrammatic = { ...this.nativeProgrammatic! }
-          else {
-            const lookup: ModelExtensionLookup = async (call) => {
-              const found = flight.discovery?.nativeSearch?.(call.arguments) ?? []
-              return found
-                .filter((tool) => names.includes(tool.definition.name))
-                .map((tool) => ({
-                  name: tool.definition.name,
-                  description: tool.definition.description,
-                  inputSchema: tool.definition.inputSchema,
-                }))
-            }
-            flight.extension = { port, lookup, candidates: names }
+          const lookup: ModelExtensionLookup = async (call) => {
+            const found = flight.discovery?.nativeSearch?.(call.arguments) ?? []
+            return found
+              .filter((tool) => names.includes(tool.definition.name))
+              .map((tool) => ({
+                name: tool.definition.name,
+                description: tool.definition.description,
+                inputSchema: tool.definition.inputSchema,
+              }))
           }
+          flight.extension = { port, lookup, candidates: names }
         }
         }
       }
@@ -1287,14 +1270,11 @@ class Session implements TextSession {
           ? flight.extension.port.bind(
               nativeCandidates.map((name) => tools.find((tool) => tool.name === name)!),
               flight.extension.lookup,
+              this.modelExtension?.options,
             )
           : undefined
         if (extension && extension.capability !== flight.extension!.port.capability)
           throw this.problem('INVALID_MODEL_EXTENSION', id)
-        const legacyProgrammaticCandidates = !toolBudgetExhausted && flight.legacyProgrammatic && nativeCandidates.length > 0
-          ? nativeCandidates
-          : []
-        const programmaticOnly = flight.legacyProgrammatic?.programmaticOnly?.filter((name) => legacyProgrammaticCandidates.includes(name)) ?? []
         return {
           ...modelFormat,
           sessionId: this.journal.sessionId,
@@ -1317,14 +1297,6 @@ class Session implements TextSession {
           historyMessageCount: h.prior?.length ?? this.history.completedMessageCount,
           tools,
           ...(extension && { extension }),
-          ...(legacyProgrammaticCandidates.length && {
-            nativeProgrammatic: {
-              mode: flight.legacyProgrammatic!.mode,
-              candidates: legacyProgrammaticCandidates,
-              ...(programmaticOnly.length && { programmaticOnly }),
-              ...(flight.legacyProgrammatic!.explicitDirect && { explicitDirect: true }),
-            },
-          }),
           ...(toolBudgetExhausted && { toolBudgetExhausted: true }),
           ...(h.window && { historyWindow: h.window }),
           ...(continuation && { continuation }),

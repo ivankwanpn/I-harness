@@ -8,6 +8,8 @@ import { createModelRuntime } from '@ih-neo/model-runtime'
 import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
+import { OPENAI_RESPONSES_PROGRAMMATIC } from '@ih-neo/model-openai-responses'
+import { ANTHROPIC_MESSAGES_PROGRAMMATIC } from '@ih-neo/model-anthropic'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { createLegacyModelClientBuilder, createLegacyProtocolRegistry } from '../src/legacy-model-bridge.mjs'
 import {
@@ -20,6 +22,16 @@ const anthropicModel = 'claude-sonnet-4-6'
 const openaiMode = 'openai-hosted'
 const anthropicMode = 'anthropic-hosted-code-execution'
 const container = { id: 'container_xyz789', expires_at: '2026-01-20T14:30:00Z', skills: null }
+const openaiExtension = (options) => ({
+  modelExtension: { capability: OPENAI_RESPONSES_PROGRAMMATIC, ...(options && { options }) },
+})
+const anthropicExtension = (options) => ({
+  modelExtension: { capability: ANTHROPIC_MESSAGES_PROGRAMMATIC, ...(options && { options }) },
+})
+function bindProgrammatic(client, capability, tools, options) {
+  const port = client.extensions.find((entry) => entry.capability === capability)
+  return port.bind(tools.filter((tool) => tool.name === 'read' || tool.name === 'write'), async () => [], options)
+}
 
 function tools() {
   const executed = { read: [], write: [], other: [] }
@@ -169,10 +181,9 @@ it('OpenAI hosted programmatic opt-in reaches the official wire, executes only t
     providers: { openai: openaiProvider({ nativeProgrammatic: { mode: openaiMode, models: [openaiModel] } }) },
     sse: openaiSse,
   })
-  expect(f.binding.nativeProgrammatic).toEqual({ mode: openaiMode })
-  expect(f.binding.client.nativeProgrammatic).toEqual({ mode: openaiMode })
+  expect(f.binding.client.extensions.map((port) => port.capability)).toEqual([OPENAI_RESPONSES_PROGRAMMATIC])
   f.responses.push(openaiProgramFrames(), openaiTextFrames('Tool finished.'), openaiTextFrames('Next turn.'))
-  const sessionOptions = { nativeProgrammatic: { mode: openaiMode, programmaticOnly: ['write'], explicitDirect: true } }
+  const sessionOptions = openaiExtension({ programmaticOnly: ['write'], explicitDirect: true })
   let session = await f.openSession(f.binding, sessionOptions)
   try {
     await session.submit('turn-1', 'Use the note.')
@@ -244,10 +255,9 @@ it.each([
   ['unlisted-model', openaiProvider({ nativeProgrammatic: { mode: openaiMode, models: ['gpt-5.2-other'] } })],
 ])('OpenAI nativeProgrammatic %s stays on the ordinary wire even with host session opt-in', async (_name, provider) => {
   const f = await productionFixture({ providers: { openai: provider }, sse: openaiSse })
-  expect(f.binding.nativeProgrammatic).toBeUndefined()
-  expect(f.binding.client.nativeProgrammatic).toBeUndefined()
+  expect(f.binding.client.extensions).toEqual([])
   f.responses.push(openaiOtherCallFrames(), openaiTextFrames('Ordinary finished.'))
-  const session = await f.openSession(f.binding, { nativeProgrammatic: { mode: openaiMode, programmaticOnly: ['write'], explicitDirect: true } })
+  const session = await f.openSession(f.binding, openaiExtension({ programmaticOnly: ['write'], explicitDirect: true }))
   try {
     await session.submit('turn-1', 'Use ordinary tool.')
     expect(await session.settled('turn-1')).toMatchObject({ status: 'completed', answer: 'Ordinary finished.' })
@@ -273,16 +283,16 @@ it('OpenAI cross-route fallback strips hosted program items and caller while kee
     sse: openaiSse,
   })
   f.responses.push(openaiProgramFrames(), openaiTextFrames('Tool finished.'))
-  let session = await f.openSession(f.binding, { nativeProgrammatic: { mode: openaiMode, programmaticOnly: ['write'] } })
+  let session = await f.openSession(f.binding, openaiExtension({ programmaticOnly: ['write'] }))
   try {
     await session.submit('turn-1', 'Use the note.')
     expect(await session.settled('turn-1')).toMatchObject({ status: 'completed', answer: 'Tool finished.' })
   } finally { await session.close() }
   await f.reopen()
   const plain = await f.resolve('gateway')
-  expect(plain.nativeProgrammatic).toBeUndefined()
+  expect(plain.client.extensions).toEqual([])
   f.responses.push(openaiTextFrames('Portable answer.'))
-  session = await f.openSession(plain, { nativeProgrammatic: { mode: openaiMode, programmaticOnly: ['write'] } })
+  session = await f.openSession(plain, openaiExtension({ programmaticOnly: ['write'] }))
   try {
     await session.submit('turn-2', 'Portable follow up.')
     expect(await session.settled('turn-2')).toMatchObject({ status: 'completed', answer: 'Portable answer.' })
@@ -304,7 +314,7 @@ it('OpenAI malformed provider program output fails before handler execution and 
     sse: openaiSse,
   })
   f.responses.push(openaiProgramFrames({ includeOutput: false }))
-  let session = await f.openSession(f.binding, { nativeProgrammatic: { mode: openaiMode } })
+  let session = await f.openSession(f.binding, openaiExtension())
   try {
     await session.submit('turn-bad', 'Bad program.')
     expect(await session.settled('turn-bad')).toMatchObject({ status: 'failed' })
@@ -322,7 +332,7 @@ it('OpenAI malformed provider program output fails before handler execution and 
   const request = (messages) => ({
     sessionId: 'native-programmatic-replay', inputId: 'replay', start: 1, messages,
     tools: replayFixture.catalog.wireTools,
-    nativeProgrammatic: { mode: openaiMode, candidates: ['read', 'write'], programmaticOnly: ['write'], explicitDirect: true },
+    extension: bindProgrammatic(replayFixture.binding.client, OPENAI_RESPONSES_PROGRAMMATIC, replayFixture.catalog.wireTools, { programmaticOnly: ['write'], explicitDirect: true }),
     signal,
   })
   const first = await model.generate(request([{ role: 'user', content: 'hello' }]), () => {})
@@ -414,10 +424,9 @@ it('Anthropic hosted code execution opt-in reaches the official wire, executes o
     providers: { anthropic: anthropicProvider({ nativeProgrammatic: { mode: anthropicMode, models: [anthropicModel] } }) },
     provider: 'anthropic', model: anthropicModel, sse: anthropicSse,
   })
-  expect(f.binding.nativeProgrammatic).toEqual({ mode: anthropicMode })
-  expect(f.binding.client.nativeProgrammatic).toEqual({ mode: anthropicMode })
+  expect(f.binding.client.extensions.map((port) => port.capability)).toEqual([ANTHROPIC_MESSAGES_PROGRAMMATIC])
   f.responses.push(anthropicPauseFrames(), anthropicFinalFrames('Final answer'), anthropicTextFrames('Follow up.'))
-  const sessionOptions = { nativeProgrammatic: { mode: anthropicMode, programmaticOnly: ['write'], explicitDirect: true } }
+  const sessionOptions = anthropicExtension({ programmaticOnly: ['write'], explicitDirect: true })
   let session = await f.openSession(f.binding, sessionOptions)
   try {
     await session.submit('turn-1', 'Use the note.')
@@ -506,10 +515,9 @@ it.each([
   const f = await productionFixture({
     providers: { anthropic: provider }, provider: 'anthropic', model: anthropicModel, sse: anthropicSse,
   })
-  expect(f.binding.nativeProgrammatic).toBeUndefined()
-  expect(f.binding.client.nativeProgrammatic).toBeUndefined()
+  expect(f.binding.client.extensions).toEqual([])
   f.responses.push(anthropicOtherFrames(), anthropicTextFrames('Ordinary finished.'))
-  const session = await f.openSession(f.binding, { nativeProgrammatic: { mode: anthropicMode, programmaticOnly: ['write'], explicitDirect: true } })
+  const session = await f.openSession(f.binding, anthropicExtension({ programmaticOnly: ['write'], explicitDirect: true }))
   try {
     await session.submit('turn-1', 'Use ordinary tool.')
     expect(await session.settled('turn-1')).toMatchObject({ status: 'completed', answer: 'Ordinary finished.' })
@@ -541,16 +549,16 @@ it('Anthropic cross-route fallback strips code execution items/container/callers
     provider: 'anthropic', model: anthropicModel, sse: anthropicSse,
   })
   f.responses.push(anthropicPauseFrames(), anthropicFinalFrames('Final answer'))
-  let session = await f.openSession(f.binding, { nativeProgrammatic: { mode: anthropicMode, programmaticOnly: ['write'], explicitDirect: true } })
+  let session = await f.openSession(f.binding, anthropicExtension({ programmaticOnly: ['write'], explicitDirect: true }))
   try {
     await session.submit('turn-1', 'Use the note.')
     expect(await session.settled('turn-1')).toMatchObject({ status: 'completed', answer: 'Final answer' })
   } finally { await session.close() }
   await f.reopen()
   const plain = await f.resolve('anthropic-plain')
-  expect(plain.nativeProgrammatic).toBeUndefined()
+  expect(plain.client.extensions).toEqual([])
   f.responses.push(anthropicTextFrames('Portable answer.'))
-  session = await f.openSession(plain, { nativeProgrammatic: { mode: anthropicMode, programmaticOnly: ['write'], explicitDirect: true } })
+  session = await f.openSession(plain, anthropicExtension({ programmaticOnly: ['write'], explicitDirect: true }))
   try {
     await session.submit('turn-2', 'Portable follow up.')
     expect(await session.settled('turn-2')).toMatchObject({ status: 'completed', answer: 'Portable answer.' })
@@ -580,7 +588,7 @@ it('Anthropic malformed provider pause and tampered/missing-container replay fai
       provider: 'anthropic', model: anthropicModel, sse: anthropicSse,
     })
     f.responses.push(frames)
-    const session = await f.openSession(f.binding, { nativeProgrammatic: { mode: anthropicMode } })
+    const session = await f.openSession(f.binding, anthropicExtension())
     try {
       await session.submit('turn-bad', 'Bad pause.')
       expect(await session.settled('turn-bad')).toMatchObject({ status: 'failed' })
@@ -599,7 +607,7 @@ it('Anthropic malformed provider pause and tampered/missing-container replay fai
   const request = (messages) => ({
     sessionId: 'native-programmatic-replay', inputId: 'replay', start: 1, messages,
     tools: f.catalog.wireTools,
-    nativeProgrammatic: { mode: anthropicMode, candidates: ['read', 'write'], programmaticOnly: ['write'], explicitDirect: true },
+    extension: bindProgrammatic(f.binding.client, ANTHROPIC_MESSAGES_PROGRAMMATIC, f.catalog.wireTools, { programmaticOnly: ['write'], explicitDirect: true }),
     signal,
   })
   const first = await model.generate(request([{ role: 'user', content: 'hello' }]), () => {})

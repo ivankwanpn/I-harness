@@ -80,9 +80,6 @@ interface WireRequest {
   promptCache?: { key: string; mode?: 'off' }
   /** Opaque, adapter-owned extension bound by the host layer. */
   extension?: ModelExtensionRequest
-  /** @deprecated Compatibility aliases, forwarded without interpretation. */
-  nativeToolSearch?: ModelRequest['nativeToolSearch']
-  nativeProgrammatic?: ModelRequest['nativeProgrammatic']
   baseInstructions?: string
   systemPrompt: string
   messages: WireMessage[]
@@ -500,8 +497,6 @@ export function ihTextModel(
       tools: fields?.tools ?? [...(input.tools ?? [])],
       ...promptParts(systemPrompt, { ...input, historyWindow: request.historyWindow }),
       ...(request.extension !== undefined && { extension: request.extension }),
-      ...(request.nativeToolSearch !== undefined && { nativeToolSearch: request.nativeToolSearch }),
-      ...(request.nativeProgrammatic !== undefined && { nativeProgrammatic: request.nativeProgrammatic }),
       signal,
       onStreamActivity(kind) {
         if (!issued || signal.aborted || ended || drained) return

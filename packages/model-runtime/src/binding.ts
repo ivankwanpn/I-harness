@@ -674,7 +674,7 @@ export async function createBindingClient(
     })
   // Adapter-published capabilities follow the active concrete client, including
   // after a live policy rebuild. Core/model wrappers treat them as opaque.
-  for (const key of ["extensions", "retainProviderContinuation", "nativeToolSearch", "nativeProgrammatic"] as const) {
+  for (const key of ["extensions", "retainProviderContinuation"] as const) {
     Object.defineProperty(client, key, {
       get: () => (activeClient as unknown as Record<string, unknown>)[key],
       enumerable: false,

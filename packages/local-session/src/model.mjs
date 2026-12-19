@@ -5,10 +5,20 @@ import { managed, onlyAccount, subscriptionFingerprint, subscriptionSelection } 
 import { activeContextResetForGateway } from '@ih-neo/ih-text-model'
 import { systemFetch } from '@ih-neo/http-transport'
 import { createOpenAICompatibleClient } from '@ih-neo/model-openai-compatible'
-import { createAnthropicClient } from '@ih-neo/model-anthropic'
+import {
+  createAnthropicClient,
+  ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH,
+  ANTHROPIC_MESSAGES_PROGRAMMATIC,
+  ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH,
+} from '@ih-neo/model-anthropic'
 import { createGeminiClient } from '@ih-neo/model-gemini'
 import { createBedrockClient } from '@ih-neo/model-bedrock'
-import { createOpenAIClient as createOpenAIResponsesClient } from '@ih-neo/model-openai-responses'
+import {
+  createOpenAIClient as createOpenAIResponsesClient,
+  OPENAI_RESPONSES_CLIENT_TOOL_SEARCH,
+  OPENAI_RESPONSES_HOSTED_TOOL_SEARCH,
+  OPENAI_RESPONSES_PROGRAMMATIC,
+} from '@ih-neo/model-openai-responses'
 import { snapshotModelData } from '@ih-neo/model-runtime'
 import { createProfileModelRuntime } from './model-runtime-host.mjs'
 // Offline projection of provider-runtime's public binding.reasoningEfforts, checked against both qualified runtimes.
@@ -16,6 +26,20 @@ import qualifiedEfforts from './reasoning-protocols.json' with { type: 'json' }
 const invalid = (code, message, cause) =>
   Object.assign(new Error(message, { cause }), { code, publicMessage: message })
 const hostedProfile = /^codex-sub-[0-9a-f]{16}$/
+
+// Host/profile settings still spell the rc4 mode names. This composition layer
+// translates them to the owning adapter's public capability names; core and the
+// text-model bridge only ever see the opaque neutral token.
+export const legacyToolSearchCapabilities = Object.freeze({
+  hosted: OPENAI_RESPONSES_HOSTED_TOOL_SEARCH,
+  client: OPENAI_RESPONSES_CLIENT_TOOL_SEARCH,
+  'anthropic-server-regex': ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH,
+  'anthropic-server-bm25': ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH,
+})
+export const legacyProgrammaticCapabilities = Object.freeze({
+  'openai-hosted': OPENAI_RESPONSES_PROGRAMMATIC,
+  'anthropic-hosted-code-execution': ANTHROPIC_MESSAGES_PROGRAMMATIC,
+})
 
 // Production protocol table: all five protocols are Neo-owned adapters.
 // Chat, Responses, Messages and Gemini receive the host-owned systemFetch;
@@ -250,8 +274,7 @@ export async function selectModel(
     contextLimits,
     billingKind,
     activeContextReset,
-    nativeToolSearch,
-    nativeProgrammatic,
+    modelExtension,
     directCacheMode,
     fingerprint,
     imageInput = false
@@ -290,8 +313,8 @@ export async function selectModel(
     client = bound.client
     protocol = bound.protocol
     imageInput = bound.imageInput === true
-    nativeToolSearch = ['hosted', 'client', 'anthropic-server-regex', 'anthropic-server-bm25'].includes(bound.nativeToolSearch?.mode) ? { mode: bound.nativeToolSearch.mode } : undefined
-    nativeProgrammatic = bound.nativeProgrammatic?.mode === 'openai-hosted' || bound.nativeProgrammatic?.mode === 'anthropic-hosted-code-execution' ? { mode: bound.nativeProgrammatic.mode } : undefined
+    const exposedCapability = client.extensions?.[0]?.capability
+    modelExtension = typeof exposedCapability === 'string' && exposedCapability.length ? { capability: exposedCapability } : undefined
     const meta = bound.contextMetadata
     fingerprint =
       meta?.identityCoverage === 'complete' && /^[0-9a-f]{64}$/.test(meta.bindingConfigFingerprint)
@@ -430,8 +453,7 @@ export async function selectModel(
     ...(typeof client.retainProviderContinuation === 'function' && {
       retainProviderContinuation: (continuation) => client.retainProviderContinuation(continuation),
     }),
-    ...(nativeToolSearch && { nativeToolSearch }),
-    ...(nativeProgrammatic && { nativeProgrammatic }),
+    ...(modelExtension && { modelExtension }),
   }
   if (typeof client.dispose !== 'function') {
     return {

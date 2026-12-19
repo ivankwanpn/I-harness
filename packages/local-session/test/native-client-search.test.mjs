@@ -77,7 +77,7 @@ async function fixture(sessionId) {
   const options = { root, sessionId }
   let log = await neoCommitLog.createCommitLog(options, { header: turnOriginJournalHeader(sessionId) })
   const open = (responses, calls, config, extra = {}) => openTextSession(commitLogJournal(log), modelWith(responses, calls, config), {
-    tools: [], ...(extra.modelExtension ? {} : { nativeToolSearch: { mode: 'client' } }), openToolDiscovery: discovery(), ...extra,
+    tools: [], modelExtension: { capability: OPENAI_RESPONSES_CLIENT_TOOL_SEARCH }, openToolDiscovery: discovery(), ...extra,
   })
   return { get log() { return log }, options, open, reopen: async () => { await log.close(); log = await neoCommitLog.openCommitLog(options, 'write'); return log } }
 }

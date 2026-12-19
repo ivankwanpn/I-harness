@@ -5,7 +5,7 @@ import { expect, it, onTestFinished } from 'vitest'
 import { createCredentialStore } from '@ih-neo/credential-refs'
 import { createProviderConfig } from '@ih-neo/provider-config'
 import { createModelRuntime } from '@ih-neo/model-runtime'
-import { createOpenAIClient } from '@ih-neo/model-openai-responses'
+import { createOpenAIClient, OPENAI_RESPONSES_HOSTED_TOOL_SEARCH } from '@ih-neo/model-openai-responses'
 import { openTextSession } from '@ih-neo/core'
 import { commitLogJournal, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { ihTextModel } from '@ih-neo/ih-text-model'
@@ -81,7 +81,7 @@ async function productionFixture(providerConfig) {
     const model = ihTextModel(resolved.binding.client)
     return openTextSession(commitLogJournal(log), model, {
       tools: [],
-      nativeToolSearch: { mode: 'hosted' },
+      modelExtension: { capability: OPENAI_RESPONSES_HOSTED_TOOL_SEARCH },
       openToolDiscovery: () => ({
         tool: searchTool, additionalTools: [], nativeCandidates: () => [readTool], takeSelected: () => [],
       }),
@@ -97,7 +97,7 @@ const baseProvider = {
 
 it('explicit provider-config nativeToolSearch reaches official Responses HTTP body and durable next user turn', async () => {
   const f = await productionFixture({ ...baseProvider, nativeToolSearch: { mode: 'hosted', models: ['gpt-5.2'] } })
-  expect(f.resolved.binding.nativeToolSearch).toEqual({ mode: 'hosted' })
+  expect(f.resolved.binding.client.extensions.map((port) => port.capability)).toEqual([OPENAI_RESPONSES_HOSTED_TOOL_SEARCH])
   f.responses.push(hostedFrames('Found via hosted search.'), plainFrames('Follow up.'))
   const session = await f.openSession()
   try {
@@ -131,7 +131,7 @@ it.each([
   ['custom-url', { ...baseProvider, baseURL: 'https://gateway.example.test/v1', nativeToolSearch: { mode: 'hosted', models: ['gpt-5.2'] } }],
 ])('keeps default/fallback legacy body when provider-config native search is %s', async (_name, provider) => {
   const f = await productionFixture(provider)
-  expect(f.resolved.binding.nativeToolSearch).toBeUndefined()
+  expect(f.resolved.binding.client.extensions).toEqual([])
   f.responses.push(plainFrames('Legacy answer.'))
   const session = await f.openSession()
   try {

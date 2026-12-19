@@ -1,6 +1,7 @@
 import type {
   ModelExtensionCapability,
   ModelExtensionLookup,
+  ModelExtensionOptions,
   ModelExtensionPort,
   ModelExtensionRequest,
   ToolDefinition,
@@ -101,7 +102,13 @@ export function anthropicNativeCapabilities(config: Pick<AnthropicConfig, "apiKe
 
 type Payload =
   | { readonly kind: "tool-search"; readonly mode: "anthropic-server-regex" | "anthropic-server-bm25"; readonly candidates: readonly string[] }
-  | { readonly kind: "programmatic"; readonly mode: "anthropic-hosted-code-execution"; readonly candidates: readonly string[] }
+  | {
+      readonly kind: "programmatic"
+      readonly mode: "anthropic-hosted-code-execution"
+      readonly candidates: readonly string[]
+      readonly programmaticOnly?: readonly string[]
+      readonly explicitDirect?: boolean
+    }
 
 function candidateNames(candidates: readonly ToolDefinition[]): readonly string[] {
   if (!Array.isArray(candidates) || candidates.length === 0)
@@ -135,10 +142,43 @@ function makePort(
 ): ModelExtensionPort {
   return Object.freeze({
     capability,
-    bind(candidates: readonly ToolDefinition[], _lookup: ModelExtensionLookup): ModelExtensionRequest {
-      return Object.freeze({ capability, payload: Object.freeze({ ...payload, candidates: candidateNames(candidates) }) })
+    bind(candidates: readonly ToolDefinition[], _lookup: ModelExtensionLookup, options?: ModelExtensionOptions): ModelExtensionRequest {
+      const names = candidateNames(candidates)
+      if (payload.kind !== "programmatic") {
+        if (options !== undefined) throw new TypeError("Anthropic Messages tool search does not accept bind options")
+        return Object.freeze({ capability, payload: Object.freeze({ ...payload, candidates: names }) })
+      }
+      return Object.freeze({ capability, payload: Object.freeze({ ...payload, ...programmaticBindOptions(options, names), candidates: names }) })
     },
   })
+}
+
+function programmaticBindOptions(
+  options: ModelExtensionOptions | undefined,
+  candidates: readonly string[],
+): Pick<Extract<Payload, { kind: "programmatic" }>, "programmaticOnly" | "explicitDirect"> {
+  if (options === undefined) return {}
+  if (!isRecord(options) || (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null))
+    throw new TypeError("Anthropic Messages programmatic bind options must be a plain object")
+  for (const key of Object.keys(options))
+    if (key !== "programmaticOnly" && key !== "explicitDirect")
+      throw new TypeError(`Anthropic Messages programmatic bind options do not accept ${JSON.stringify(key)}`)
+  const programmaticOnly = options.programmaticOnly
+  if (
+    programmaticOnly !== undefined &&
+    (!Array.isArray(programmaticOnly) ||
+      programmaticOnly.some((name) => typeof name !== "string" || !name.length) ||
+      new Set(programmaticOnly).size !== programmaticOnly.length ||
+      programmaticOnly.some((name) => !candidates.includes(name)))
+  )
+    throw new TypeError("Anthropic Messages programmaticOnly must be unique authorized candidate names")
+  const explicitDirect = options.explicitDirect
+  if (explicitDirect !== undefined && typeof explicitDirect !== "boolean")
+    throw new TypeError("Anthropic Messages explicitDirect must be a boolean")
+  return {
+    ...(programmaticOnly?.length ? { programmaticOnly: Object.freeze([...programmaticOnly]) } : {}),
+    ...(explicitDirect === true ? { explicitDirect: true } : {}),
+  }
 }
 
 /** Published ports. Legacy rc4 mode strings are adapter-owned aliases for host translation. */
@@ -147,15 +187,15 @@ export function anthropicExtensionPorts(config: AnthropicConfig): readonly Model
   const ports: ModelExtensionPort[] = []
   if (caps.nativeToolSearch?.mode === "anthropic-server-regex") {
     const payload = { kind: "tool-search" as const, mode: "anthropic-server-regex" as const }
-    ports.push(makePort(ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH, payload), makePort("anthropic-server-regex", payload))
+    ports.push(makePort(ANTHROPIC_MESSAGES_REGEX_TOOL_SEARCH, payload))
   }
   if (caps.nativeToolSearch?.mode === "anthropic-server-bm25") {
     const payload = { kind: "tool-search" as const, mode: "anthropic-server-bm25" as const }
-    ports.push(makePort(ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH, payload), makePort("anthropic-server-bm25", payload))
+    ports.push(makePort(ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH, payload))
   }
   if (caps.nativeProgrammatic?.mode === "anthropic-hosted-code-execution") {
     const payload = { kind: "programmatic" as const, mode: "anthropic-hosted-code-execution" as const }
-    ports.push(makePort(ANTHROPIC_MESSAGES_PROGRAMMATIC, payload), makePort("anthropic-hosted-code-execution", payload))
+    ports.push(makePort(ANTHROPIC_MESSAGES_PROGRAMMATIC, payload))
   }
   return Object.freeze(ports)
 }
@@ -178,16 +218,26 @@ function decodePayload(extension: ModelExtensionRequest): Payload {
       : payload.mode === "anthropic-server-bm25"
         ? ANTHROPIC_MESSAGES_BM25_TOOL_SEARCH
         : undefined
-    if (!canonicalCap || (extension.capability !== canonicalCap && extension.capability !== payload.mode))
+    if (!canonicalCap || extension.capability !== canonicalCap)
       throw invalidPreparedRequest("Anthropic Messages tool search capability does not match its payload")
     return payload
   }
   if (
     payload.kind !== "programmatic" ||
     payload.mode !== "anthropic-hosted-code-execution" ||
-    (extension.capability !== ANTHROPIC_MESSAGES_PROGRAMMATIC && extension.capability !== payload.mode)
+    extension.capability !== ANTHROPIC_MESSAGES_PROGRAMMATIC
   )
     throw invalidPreparedRequest("Anthropic Messages programmatic capability does not match its payload")
+  if (
+    payload.programmaticOnly !== undefined &&
+    (!Array.isArray(payload.programmaticOnly) ||
+      payload.programmaticOnly.some((name) => typeof name !== "string" || !name.trim()) ||
+      new Set(payload.programmaticOnly).size !== payload.programmaticOnly.length ||
+      payload.programmaticOnly.some((name) => !candidates.includes(name)))
+  )
+    throw invalidPreparedRequest("Anthropic Messages programmaticOnly must be unique authorized candidate names")
+  if (payload.explicitDirect !== undefined && typeof payload.explicitDirect !== "boolean")
+    throw invalidPreparedRequest("Anthropic Messages explicitDirect must be a boolean")
   return payload
 }
 
@@ -218,7 +268,12 @@ export function withAnthropicExtensions(base: ModelClient, config: AnthropicConf
     }
     return {
       ...request,
-      nativeProgrammatic: { mode: payload.mode, candidates: [...payload.candidates] },
+      nativeProgrammatic: {
+        mode: payload.mode,
+        candidates: [...payload.candidates],
+        ...(payload.programmaticOnly?.length ? { programmaticOnly: [...payload.programmaticOnly] } : {}),
+        ...(payload.explicitDirect === true ? { explicitDirect: true } : {}),
+      },
     }
   }
   const wrapped: ModelClient = {
@@ -242,7 +297,7 @@ export function withAnthropicExtensions(base: ModelClient, config: AnthropicConf
     },
     enumerable: false,
   })
-  for (const key of ["executionIdentity", "nativeToolSearch", "nativeProgrammatic", "dispose"] as const) {
+  for (const key of ["executionIdentity", "dispose"] as const) {
     const source = base as unknown as Record<string, unknown>
     if (key in source) {
       const value = key === "dispose" && typeof source.dispose === "function" ? (source.dispose as Function).bind(base) : source[key]

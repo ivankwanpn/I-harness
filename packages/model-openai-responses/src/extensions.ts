@@ -1,6 +1,7 @@
 import type {
   ModelExtensionCapability,
   ModelExtensionLookup,
+  ModelExtensionOptions,
   ModelExtensionPort,
   ModelExtensionRequest,
   ToolDefinition,
@@ -45,6 +46,8 @@ type ProgrammaticPayload = {
   readonly kind: "programmatic"
   readonly mode: "openai-hosted"
   readonly candidates: readonly string[]
+  readonly programmaticOnly?: readonly string[]
+  readonly explicitDirect?: boolean
 }
 
 type Payload = SearchPayload | ProgrammaticPayload
@@ -89,16 +92,51 @@ function makePort(
 ): ModelExtensionPort {
   return Object.freeze({
     capability,
-    bind(candidates: readonly ToolDefinition[], lookup: ModelExtensionLookup): ModelExtensionRequest {
+    bind(candidates: readonly ToolDefinition[], lookup: ModelExtensionLookup, options?: ModelExtensionOptions): ModelExtensionRequest {
       const names = candidateNames(candidates)
       if (payload.kind === "tool-search" && payload.mode === "client" && typeof lookup !== "function")
         throw new TypeError("Client tool search requires a host-authorized lookup")
-      const bound = payload.kind === "tool-search" && payload.mode === "client"
-        ? { ...payload, candidates: names, lookup }
-        : { ...payload, candidates: names }
+      let bound: Record<string, unknown>
+      if (payload.kind === "programmatic") {
+        const classification = programmaticBindOptions(options, names)
+        bound = { ...payload, ...classification, candidates: names }
+      } else {
+        if (options !== undefined) throw new TypeError("OpenAI Responses tool search does not accept bind options")
+        bound = payload.mode === "client"
+          ? { ...payload, candidates: names, lookup }
+          : { ...payload, candidates: names }
+      }
       return Object.freeze({ capability, payload: Object.freeze(bound) })
     },
   })
+}
+
+function programmaticBindOptions(
+  options: ModelExtensionOptions | undefined,
+  candidates: readonly string[],
+): Pick<ProgrammaticPayload, "programmaticOnly" | "explicitDirect"> {
+  if (options === undefined) return {}
+  if (!isRecord(options) || (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null))
+    throw new TypeError("OpenAI Responses programmatic bind options must be a plain object")
+  for (const key of Object.keys(options))
+    if (key !== "programmaticOnly" && key !== "explicitDirect")
+      throw new TypeError(`OpenAI Responses programmatic bind options do not accept ${JSON.stringify(key)}`)
+  const programmaticOnly = options.programmaticOnly
+  if (
+    programmaticOnly !== undefined &&
+    (!Array.isArray(programmaticOnly) ||
+      programmaticOnly.some((name) => typeof name !== "string" || !name.length) ||
+      new Set(programmaticOnly).size !== programmaticOnly.length ||
+      programmaticOnly.some((name) => !candidates.includes(name)))
+  )
+    throw new TypeError("OpenAI Responses programmaticOnly must be unique authorized candidate names")
+  const explicitDirect = options.explicitDirect
+  if (explicitDirect !== undefined && typeof explicitDirect !== "boolean")
+    throw new TypeError("OpenAI Responses explicitDirect must be a boolean")
+  return {
+    ...(programmaticOnly?.length ? { programmaticOnly: Object.freeze([...programmaticOnly]) } : {}),
+    ...(explicitDirect === true ? { explicitDirect: true } : {}),
+  }
 }
 
 const OPENAI_NATIVE_TOOL_SEARCH_MODES = ["hosted", "client"] as const
@@ -146,7 +184,7 @@ export function openAIResponsesExtensionPorts(config: Pick<OpenAIConfig, "native
   const ports: ModelExtensionPort[] = []
   if (config.nativeToolSearch?.mode === "hosted") {
     const payload = { kind: "tool-search" as const, mode: "hosted" as const }
-    ports.push(makePort(OPENAI_RESPONSES_HOSTED_TOOL_SEARCH, payload), makePort("hosted", payload))
+    ports.push(makePort(OPENAI_RESPONSES_HOSTED_TOOL_SEARCH, payload))
   }
   if (config.nativeToolSearch?.mode === "client") {
     const payload = {
@@ -155,11 +193,11 @@ export function openAIResponsesExtensionPorts(config: Pick<OpenAIConfig, "native
       description: CLIENT_SEARCH_DESCRIPTION,
       parameters: CLIENT_SEARCH_PARAMETERS,
     }
-    ports.push(makePort(OPENAI_RESPONSES_CLIENT_TOOL_SEARCH, payload), makePort("client", payload))
+    ports.push(makePort(OPENAI_RESPONSES_CLIENT_TOOL_SEARCH, payload))
   }
   if (config.nativeProgrammatic?.mode === "openai-hosted") {
     const payload = { kind: "programmatic" as const, mode: "openai-hosted" as const }
-    ports.push(makePort(OPENAI_RESPONSES_PROGRAMMATIC, payload), makePort("openai-hosted", payload))
+    ports.push(makePort(OPENAI_RESPONSES_PROGRAMMATIC, payload))
   }
   return Object.freeze(ports)
 }
@@ -181,12 +219,12 @@ function decodePayload(extension: ModelExtensionRequest): {
     throw invalidPreparedRequest("OpenAI Responses model extension requires unique authorized candidates")
   if (payload.kind === "tool-search") {
     if (payload.mode === "hosted") {
-      if (extension.capability !== OPENAI_RESPONSES_HOSTED_TOOL_SEARCH && extension.capability !== "hosted")
+      if (extension.capability !== OPENAI_RESPONSES_HOSTED_TOOL_SEARCH)
         throw invalidPreparedRequest("OpenAI Responses hosted tool search capability does not match its payload")
       return { payload, mode: "hosted" }
     }
     if (payload.mode === "client") {
-      if (extension.capability !== OPENAI_RESPONSES_CLIENT_TOOL_SEARCH && extension.capability !== "client")
+      if (extension.capability !== OPENAI_RESPONSES_CLIENT_TOOL_SEARCH)
         throw invalidPreparedRequest("OpenAI Responses client tool search capability does not match its payload")
       if (
         typeof payload.description !== "string" ||
@@ -200,9 +238,19 @@ function decodePayload(extension: ModelExtensionRequest): {
   } else if (payload.kind === "programmatic") {
     if (
       payload.mode !== "openai-hosted" ||
-      (extension.capability !== OPENAI_RESPONSES_PROGRAMMATIC && extension.capability !== "openai-hosted")
+      extension.capability !== OPENAI_RESPONSES_PROGRAMMATIC
     )
       throw invalidPreparedRequest("OpenAI Responses programmatic capability does not match its payload")
+    if (
+      payload.programmaticOnly !== undefined &&
+      (!Array.isArray(payload.programmaticOnly) ||
+        payload.programmaticOnly.some((name) => typeof name !== "string" || !name.trim()) ||
+        new Set(payload.programmaticOnly).size !== payload.programmaticOnly.length ||
+        payload.programmaticOnly.some((name) => !names.includes(name)))
+    )
+      throw invalidPreparedRequest("OpenAI Responses programmaticOnly must be unique authorized candidate names")
+    if (payload.explicitDirect !== undefined && typeof payload.explicitDirect !== "boolean")
+      throw invalidPreparedRequest("OpenAI Responses explicitDirect must be a boolean")
     return { payload, mode: "openai-hosted" }
   }
   throw invalidPreparedRequest("Unsupported OpenAI Responses model extension payload")
@@ -224,6 +272,8 @@ function legacyRequest(payload: Payload): Record<string, unknown> {
     nativeProgrammatic: {
       mode: "openai-hosted",
       candidates: [...payload.candidates],
+      ...(payload.programmaticOnly?.length ? { programmaticOnly: [...payload.programmaticOnly] } : {}),
+      ...(payload.explicitDirect === true ? { explicitDirect: true } : {}),
     },
   }
 }
@@ -491,7 +541,7 @@ export function withOpenAIResponsesExtensions(base: ModelClient, config: OpenAIC
     },
   }
   Object.defineProperty(wrapped, "validateBeforeSnapshot", { value: validateBeforeSnapshot, enumerable: false })
-  for (const key of ["executionIdentity", "nativeToolSearch", "nativeProgrammatic", "dispose"] as const) {
+  for (const key of ["executionIdentity", "dispose"] as const) {
     const source = base as unknown as Record<string, unknown>
     if (key in source) {
       const value = key === "dispose" && typeof source.dispose === "function" ? (source.dispose as Function).bind(base) : source[key]
