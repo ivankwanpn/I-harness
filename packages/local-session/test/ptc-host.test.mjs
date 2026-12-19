@@ -353,10 +353,14 @@ it('bounds an infinite guest loop with a structured timeout result and keeps the
 it('pauses the guest wall deadline while a nested human approval is pending, then resumes to allow or deny', async () => {
   const { folder, home } = await setup('approval-wait')
   const fixture = fixturePackage()
+  // Include worker and WASM startup in the budget. Each individual wait still
+  // exceeds the entire program limit, even on a fast machine.
+  const timeoutMs = 1000
+  const waitMs = timeoutMs + 250
   const ws = await localWorkspace(folder, {
     home,
     toolPackages: [fixture.pkg],
-    ptc: { tools: ['fixture_read'], execution: { timeoutMs: 200 }, maxTimeoutMs: 500 },
+    ptc: { tools: ['fixture_read'], execution: { timeoutMs }, maxTimeoutMs: timeoutMs },
   })
   onTestFinished(() => ws.close())
   const code = [
@@ -368,12 +372,12 @@ it('pauses the guest wall deadline while a nested human approval is pending, the
   const approvals = []
   let nestedWaitMs = 0
   const requests = []
-  const model = singleCallModel(requests, { code, timeoutMs: 200, description: 'human approval exceeds runtime deadline' })
+  const model = singleCallModel(requests, { code, timeoutMs, description: 'human approval exceeds runtime deadline' })
   const requestApproval = async (nestedCall, ctx) => {
     const id = JSON.parse(nestedCall.argumentsJson).id
     if (nestedCall.name === 'fixture_read') {
-      nestedWaitMs += 450
-      await new Promise((resolve) => setTimeout(resolve, 450))
+      nestedWaitMs += waitMs
+      await new Promise((resolve) => setTimeout(resolve, waitMs))
     }
     approvals.push({ name: nestedCall.name, id, nestedCall: ctx.nestedCall === true })
     if (nestedCall.name === 'fixture_read') return id === 'delayed-deny' ? 'deny' : 'allow'
@@ -386,7 +390,9 @@ it('pauses the guest wall deadline while a nested human approval is pending, the
     expect(Date.now() - started).toBeGreaterThanOrEqual(nestedWaitMs)
     const facts = toolFacts(run)
     const resultFact = facts.find((fact) => fact.type === 'tool/result')
-    expect(resultFact.errorCode).toBeUndefined()
+    expect(resultFact.errorCode, JSON.stringify({
+      approvals, nestedWaitMs, elapsed: Date.now() - started, result: resultFact.content,
+    })).toBeUndefined()
     const record = readRecordedPtcRun(resultFact.content)
     expect(record).toMatchObject({
       status: 'completed',
@@ -829,10 +835,10 @@ it('exposes audited built-in workspace read tools with truthful JSON and structu
   onTestFinished(() => ws.close())
   const code = [
     'const results = await Promise.all([',
-    "  tools.read_file({ path: 'a.txt' }),",
-    "  tools.read_file({ path: 'b.txt' }),",
-    "  tools.find_files({ query: 'a' }),",
-    "  tools.search_text({ pattern: 'needle' }),",
+    "  tools.read_file({ path: 'a.txt', offset: null, version: null, maxBytes: null, inline: null }),",
+    "  tools.read({ path: 'b.txt' }),",
+    "  tools.find({ query: 'a' }),",
+    "  tools.grep({ pattern: 'needle' }),",
     '])',
     'let binaryError',
     'try { await tools.read_file({ path: "bin" }) } catch (error) { binaryError = { code: error.code, message: error.message } }',
@@ -1026,9 +1032,9 @@ it('executes opted built-in create/edit with individual per-call approval and du
   onTestFinished(() => ws.close())
   const code = [
     'const surface = Object.keys(tools).sort()',
-    'const created = await tools.create_workspace_file({ path: "created.txt", content: "alpha\\nbeta\\n" })',
+    'const created = await tools.write({ path: "created.txt", content: "alpha\\nbeta\\n" })',
     'const first = await tools.read_file({ path: "created.txt" })',
-    'const edited = await tools.edit_workspace_file({ path: "created.txt", version: first.version, oldText: "beta", newText: "BETA" })',
+    'const edited = await tools.edit({ path: "created.txt", version: first.version, oldText: "beta", newText: "BETA" })',
     'const second = await tools.read_file({ path: "created.txt" })',
     'let stale',
     'try { await tools.edit_workspace_file({ path: "created.txt", version: first.version, oldText: "alpha", newText: "ALPHA" }) } catch (error) { stale = { code: error.code, message: error.message } }',

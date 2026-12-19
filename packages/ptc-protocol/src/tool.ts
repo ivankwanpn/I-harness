@@ -65,10 +65,14 @@ export type PtcJsonSchema =
 /** Host-only trusted metadata. Never derive authority from guest input. */
 export interface PtcToolDescriptor {
   readonly name: string
+  /** Optional additional spelling in the generated SDK. Wire identity stays canonical. */
+  readonly guestAlias?: string
   readonly description: string
   readonly effect: PtcToolEffect
   /** Explicit host metadata; not inferred from `effect`. SDKs do not expose it. */
   readonly concurrencySafe: boolean
+  /** Host opt-in for reads whose optional arguments use null to signal omission. */
+  readonly omitNullOptionals?: true
   readonly inputSchema: PtcObjectSchema
   readonly outputSchema?: PtcJsonSchema
 }
@@ -321,7 +325,7 @@ export function parseToolDescriptor(input: unknown): PtcToolDescriptor {
     if (typeof key !== 'string') {
       throw new PtcValidationError('INVALID_DESCRIPTOR', 'tool descriptor must not have symbol keys')
     }
-    if (!['name', 'description', 'effect', 'concurrencySafe', 'inputSchema', 'outputSchema'].includes(key)) {
+    if (!['name', 'guestAlias', 'description', 'effect', 'concurrencySafe', 'omitNullOptionals', 'inputSchema', 'outputSchema'].includes(key)) {
       throw new PtcValidationError('INVALID_DESCRIPTOR', `unknown tool descriptor field: ${key}`)
     }
   }
@@ -329,6 +333,9 @@ export function parseToolDescriptor(input: unknown): PtcToolDescriptor {
   if (!isCanonicalToolName(name)) {
     throw new PtcValidationError('INVALID_NAME', 'tool name must match /^[a-z][a-z0-9_]{0,63}$/')
   }
+  const guestAlias = input.guestAlias
+  if (guestAlias !== undefined && (!isCanonicalToolName(guestAlias) || guestAlias === name))
+    throw new PtcValidationError('INVALID_DESCRIPTOR', 'invalid or redundant SDK alias')
   const description = input.description
   if (
     typeof description !== 'string' ||
@@ -348,6 +355,9 @@ export function parseToolDescriptor(input: unknown): PtcToolDescriptor {
   if (typeof input.concurrencySafe !== 'boolean') {
     throw new PtcValidationError('INVALID_DESCRIPTOR', 'concurrencySafe must be explicit boolean metadata')
   }
+  if (input.omitNullOptionals !== undefined && (input.omitNullOptionals !== true || effect !== 'read')) {
+    throw new PtcValidationError('INVALID_DESCRIPTOR', 'omitNullOptionals is only supported on read tools')
+  }
   const inputSchema = parseJsonSchema(input.inputSchema)
   if (inputSchema.type !== 'object') {
     throw new PtcValidationError('INVALID_DESCRIPTOR', 'inputSchema must describe an object')
@@ -358,7 +368,9 @@ export function parseToolDescriptor(input: unknown): PtcToolDescriptor {
     name,
     description,
     effect: effect as PtcToolEffect,
+    ...(guestAlias !== undefined && { guestAlias }),
     concurrencySafe: input.concurrencySafe,
+    ...(input.omitNullOptionals === true && { omitNullOptionals: true as const }),
     inputSchema,
     ...(outputSchema === undefined ? {} : { outputSchema }),
   })
@@ -376,6 +388,11 @@ export function parseToolDescriptors(input: unknown): readonly PtcToolDescriptor
       throw new PtcValidationError('INVALID_DESCRIPTOR', `duplicate tool name: ${descriptor.name}`)
     }
     names.add(descriptor.name)
+    if (descriptor.guestAlias) {
+      if (names.has(descriptor.guestAlias))
+        throw new PtcValidationError('INVALID_DESCRIPTOR', 'duplicate SDK alias: ' + descriptor.guestAlias)
+      names.add(descriptor.guestAlias)
+    }
     descriptors.push(descriptor)
   }
   return Object.freeze(descriptors)
@@ -393,6 +410,17 @@ export function validateToolArguments(
   const cloned = cloneJsonValue(args, dataLimits)
   if (!isPlainJsonRecord(cloned) || Array.isArray(cloned)) {
     throw new PtcValidationError('INVALID_VALUE', 'tool arguments must be a JSON object', '$.args')
+  }
+  if (descriptor.effect === 'read' && descriptor.omitNullOptionals === true) {
+    const { properties = {}, required = [] } = descriptor.inputSchema
+    const normalized: Record<string, PtcJsonValue> = Object.create(null)
+    for (const [key, value] of Object.entries(cloned)) {
+      if (value === null && Object.hasOwn(properties, key) &&
+        properties[key]?.type !== 'null' && !required.includes(key)) continue
+      normalized[key] = value as PtcJsonValue
+    }
+    validateValueAgainstSchema(descriptor.inputSchema, normalized, '$.args')
+    return normalized
   }
   validateValueAgainstSchema(descriptor.inputSchema, cloned, '$.args')
   return cloned as PtcJsonObject

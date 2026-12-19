@@ -266,6 +266,7 @@ function descriptorForTool(tool) {
     description: tool.definition.description,
     effect: 'read',
     concurrencySafe: true,
+    ...(name === 'read_file' && { omitNullOptionals: true }),
     inputSchema: convertSchema(tool.definition.inputSchema, `$.${name}`),
   })
 }
@@ -534,6 +535,23 @@ export function createPtcRunCodeTool({
     names.push(name)
     writeNames.push(name)
   }
+  // Use familiar coding-agent spellings in programs only when the concrete
+  // implementation is already present. Never shadow another host tool.
+  const aliases = new Map([
+    ['read_file', ['read', '{path}']],
+    ['find_files', ['find', '{query}']],
+    ['search_text', ['grep', '{pattern, regex?, glob?}']],
+    ['create_workspace_file', ['write', '{path, content} (new files only)']],
+    ['edit_workspace_file', ['edit', '{path, version, oldText, newText} (one exact match)']],
+  ])
+  const methods = []
+  for (const [index, descriptor] of descriptors.entries()) {
+    const entry = aliases.get(descriptor.name)
+    if (!entry || names.includes(entry[0])) continue
+    const [guestAlias, signature] = entry
+    descriptors[index] = Object.freeze({ ...descriptor, guestAlias })
+    methods.push('tools.' + guestAlias + ' ' + signature)
+  }
   const descriptorByName = new Map(descriptors.map((descriptor) => [descriptor.name, descriptor]))
   // Immutable descriptor/tool binding for independently recorded run evidence.
   // It covers names, descriptions, effects, concurrency safety and schemas,
@@ -544,8 +562,13 @@ export function createPtcRunCodeTool({
   const readAllowlistText = readNames.join(', ')
   const writeAllowlistText = writeNames.join(', ')
   const description =
-    'Run a short read-only JavaScript program in a confined QuickJS guest. The code is the body of an async function; `tools` is in scope and every call returns a Promise. Use `return` for a JSON result. Available tools: ' +
+    (writeNames.length ? 'Run a short JavaScript program' : 'Run a short read-only JavaScript program') +
+    ' in a confined QuickJS guest. The code is the body of an async function; `tools` is in scope and every call returns a Promise. Use `return` for a JSON result. Available tools: ' +
     readAllowlistText +
+    (methods.length ? '. JavaScript aliases: ' + methods.join('; ') : '') +
+    (readNames.includes('read_file')
+      ? '. Start with await tools.read_file({path:"README.md"}); omit unused fields. For another page use the returned version and nextOffset as offset'
+      : '') +
     '. Each tool call is authorized separately by host policy; a denial rejects that call with a catchable error. No filesystem, network, timers or host APIs exist in the guest.' +
     (writeNames.length > 0
       ? ` Host-opted nested workspace writes: ${writeAllowlistText}. The program is otherwise confined, but these write tools change workspace files when each individual nested call is approved by normal host policy; approval of the outer run_code never authorizes a nested write, and a denied or cancelled write rejects that call with a catchable error.`

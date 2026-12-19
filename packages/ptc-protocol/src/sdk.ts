@@ -239,7 +239,13 @@ function jsTool(name: string): string {
 /** Validate descriptors and generate JavaScript + TypeScript guest SDK source. */
 export function generateGuestSdk(input: readonly PtcToolDescriptor[]): PtcGeneratedSdk {
   const tools = parseToolDescriptors(input)
-  const javascript = [JS_RUNTIME_PREFIX, ...tools.map((tool) => jsTool(tool.name)), JS_RUNTIME_SUFFIX].join('')
+  // The alias calls the exact same closure. The broker, approvals, quotas and
+  // receipts see one canonical tool; enumeration still lists it once.
+  const methods = tools.map(({ name, guestAlias }) => jsTool(name) + (guestAlias
+    ? '    Object.defineProperty(tools, ' + JSON.stringify(guestAlias) +
+      ', { value: tools[' + JSON.stringify(name) + '] });\n'
+    : ''))
+  const javascript = [JS_RUNTIME_PREFIX, ...methods, JS_RUNTIME_SUFFIX].join('')
   const declarations: string[] = [
     "import type { PtcCallResultFrame, PtcJsonValue } from '@ih-neo/ptc-protocol';",
     '',
@@ -256,6 +262,8 @@ export function generateGuestSdk(input: readonly PtcToolDescriptor[]): PtcGenera
       '  /** ' + safeDescription(tool.description) + ' */',
       `  ${JSON.stringify(tool.name)}(args: ${argType}): Promise<${resultType}>;`,
     )
+    if (tool.guestAlias)
+      declarations.push(`  readonly ${JSON.stringify(tool.guestAlias)}: PtcTools[${JSON.stringify(tool.name)}];`)
   }
   declarations.push(
     '}',

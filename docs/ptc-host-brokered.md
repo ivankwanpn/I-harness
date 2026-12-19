@@ -95,26 +95,15 @@ The Desktop host wires this as a human-only operator RPC/gate, not a current GUI
   on only if the human had enabled it for this birth, and is never
   auto-enabled. Toggling off releases the actor and the next request omits
   `run_code`; active turns cannot be toggled underneath a running guest.
-- Current Desktop human opt-in UI: `PtcModeControl` is mounted in the existing
-  floating **Model-work capabilities** (`模型工作能力`) panel opened by the
-  existing toolbar toggle, right after `TeamModeControl` and before the compact
-  read-only `TeamBoardControl`. No new sidebar tab, page, package button or
-  menu item is added. The control is an accessible `role="switch"`, default
-  off, with the existing eligible/busy/human-only durable semantics unchanged:
-  a human click sends only `ptc/mode {sessionId, enabled}`; reads, session/birth
-  changes and matching `ptc/mode/changed` events use the same RPCs as before.
-  The model, peer agents and renderer cannot turn it on.
-- Capability wording is host-driven and fail-closed. In the default read-only
-  mode the heading is `程式化工具（唯讀）` / "Programmatic tools (read-only)" and
-  the description says sandboxed programmatic calls offer only read tools and
-  cannot write, run commands or access the network. Only when the status
-  explicitly reports both `readOnly:false` and `guardedWriteTools:true` does
-  the heading become `程式化工具` / "Programmatic tools" and the description
-  explain that the operator enabled guarded write tools, each nested write
-  call requires individual approval, and arbitrary shell commands/network are
-  still unavailable. Missing or contradictory capability fields keep the
-  read-only wording. This control is only the mode opt-in; nested writes still
-  use the existing normal approval cards described below.
+- Enable **PTC** in **Settings → Manage extensions → Installed** for the current chat.
+  The host decides which tools are available. The switch never grants write access.
+  For an empty, selected workspace chat, the first explicit opt-in creates the
+  session header. Browsing the settings alone remains passive.
+- The generated SDK also supports short names for mounted tools. Use
+  `tools.read({path})`, `tools.find({query})` and `tools.grep({pattern})`.
+  With the matching host opt-in, `tools.write` creates a new file only and
+  `tools.edit` requires the version and an exact match. All aliases reuse
+  the original tool, per-call approvals, limits and durable receipt identity.
 
   Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
 server request frames, and real QuickJS on a fixture workspace: default-off

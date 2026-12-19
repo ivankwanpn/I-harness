@@ -19,6 +19,22 @@ function resultFor(request, value) {
   return { protocol: 1, type: 'call-result', callId: request.callId, status: 'success', value }
 }
 
+test('short method names share the canonical SDK function and never shadow another tool', async () => {
+  const read = { ...readFileTool, guestAlias: 'read' }
+  const { sdk, createPtcTools } = loadSdk([read])
+  const tools = createPtcTools(async (request) => {
+    assert.equal(request.tool, 'read_file')
+    return resultFor(request, 7)
+  })
+  assert.equal(tools.read, tools.read_file)
+  assert.equal(await tools.read({ path: 'notes' }), 7)
+  assert.deepEqual(Object.keys(tools), ['read_file'])
+  assert.match(sdk.typescript, /"read": PtcTools\["read_file"\]/)
+  assert.throws(() => generateGuestSdk([read, { ...readFileTool, name: 'read' }]))
+  assert.throws(() => generateGuestSdk([{ ...readFileTool, name: 'read' }, read]))
+  assert.throws(() => generateGuestSdk([{ ...read, guestAlias: 'constructor' }]))
+})
+
 test('generated SDK source is descriptor-driven and escapes documentation and names', () => {
   const hostile = parseToolDescriptor({
     ...readFileTool,

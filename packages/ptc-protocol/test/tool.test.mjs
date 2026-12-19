@@ -11,6 +11,18 @@ import {
 } from '../src/index.ts'
 import { canonicalTools, expectCode, plain, readFileTool, writeFileTool, echoTool } from './fixtures.mjs'
 
+test('read-only opt-in omits typed optional nulls without weakening required or unknown fields', () => {
+  const args = Object.freeze({ path: 'a.txt', limit: null })
+  const d = parseToolDescriptor({ ...readFileTool, omitNullOptionals: true })
+  assert.deepEqual(plain(validateToolArguments(d, args)), { path: 'a.txt' })
+  assert.equal(args.limit, null)
+  assert.throws(() => validateToolArguments(parseToolDescriptor(readFileTool), args))
+  assert.throws(() => validateToolArguments(d, { path: null }))
+  assert.throws(() => validateToolArguments(d, { path: 'a', unknown: null }))
+  assert.throws(() => validateToolArguments(d, { path: 'a', limit: 0 }))
+  assert.throws(() => parseToolDescriptor({ ...writeFileTool, omitNullOptionals: true }))
+})
+
 test('descriptors are validated strictly and normalize objects to closed by default', () => {
   const descriptor = parseToolDescriptor(readFileTool)
   assert.equal(descriptor.name, 'read_file')
