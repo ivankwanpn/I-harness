@@ -133,6 +133,7 @@ import {
   readRecordedPtcRun,
   validatePtcToolDeclarations,
 } from './ptc-host.mjs'
+import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
@@ -1674,20 +1675,24 @@ export async function localWorkspace(directory, options = {}) {
                     })
               // An expired route has no recipient the operator could approve.
               if (call.name === 'start_team' && preview?.kind !== 'team') return 'deny'
-              return requestApproval(
-                call,
-                ctx,
-                effect,
-                preview,
-                call.name === 'start_project_tests'
-                  ? await testWorkflow.approval(ctx, verifyNode, approvalSignal)
-                  : undefined,
-                ['start_project_command', 'start_project_shell'].includes(call.name)
-                  ? await commands.approval(ctx, call, verifyNode, approvalSignal)
-                  : undefined,
-                policyInfo,
-                approvalSignal,
-                projectSource,
+              return withPtcApprovalWait(
+                ctx.nestedCall === true ? ctx.callId : undefined,
+                async () =>
+                  requestApproval(
+                    call,
+                    ctx,
+                    effect,
+                    preview,
+                    call.name === 'start_project_tests'
+                      ? await testWorkflow.approval(ctx, verifyNode, approvalSignal)
+                      : undefined,
+                    ['start_project_command', 'start_project_shell'].includes(call.name)
+                      ? await commands.approval(ctx, call, verifyNode, approvalSignal)
+                      : undefined,
+                    policyInfo,
+                    approvalSignal,
+                    projectSource,
+                  ),
               )
             }),
           openToolResultPages: (owner) =>

@@ -32,6 +32,12 @@ export interface QuickJsFrameEnvelope {
   readonly frame: string
 }
 
+export interface QuickJsDeadlineEnvelope {
+  readonly kind: 'deadline'
+  readonly runId: string
+  readonly softDeadlineAt: number
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return isPlainJsonRecord(value)
 }
@@ -85,6 +91,18 @@ export function parseFrameEnvelope(input: unknown, expectedRunId: string): Quick
     throw new Error('worker envelope frame must be a non-empty string')
   }
   return Object.freeze({ kind: 'frame', runId: expectedRunId, frame: input.frame })
+}
+
+export function parseDeadlineEnvelope(input: unknown, expectedRunId: string): QuickJsDeadlineEnvelope {
+  if (!isRecord(input)) throw new Error('worker deadline envelope must be a plain object')
+  exactKeys(input, ['kind', 'runId', 'softDeadlineAt'], 'worker deadline envelope')
+  if (input.kind !== 'deadline') throw new Error('worker deadline envelope kind must be "deadline"')
+  if (input.runId !== expectedRunId) throw new Error('worker deadline envelope runId does not match this run')
+  return Object.freeze({
+    kind: 'deadline',
+    runId: expectedRunId,
+    softDeadlineAt: positiveInteger(input.softDeadlineAt, 'softDeadlineAt'),
+  })
 }
 
 export function assertCanonicalRunId(runId: string): void {

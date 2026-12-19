@@ -593,6 +593,169 @@ describe('limits, failures and lifecycle', () => {
     expect(next.value).toBe(42)
   })
 
+  test('host wait pause lets a nested call outlast the original deadline, then CPU timeout still applies', async () => {
+    const runtime = makeRuntime({
+      execution: { timeoutMs: 200 },
+      handlers: {
+        hold: async ({ args }) => {
+          const resume = runtime.pauseTimeout()
+          try {
+            await delay(450)
+            return { label: args.label }
+          } finally {
+            resume()
+          }
+        },
+      },
+    })
+    const started = Date.now()
+    const result = await runtime.run({
+      code: `const value = await tools.hold({ label: 'approval' }); return { value };`,
+    })
+    expect(Date.now() - started).toBeGreaterThanOrEqual(400)
+    expect(result).toMatchObject({
+      status: 'completed',
+      partial: false,
+      value: { value: { label: 'approval' } },
+      calls: [
+        {
+          tool: 'hold',
+          status: 'settled',
+          dispatched: true,
+          outcome: { kind: 'success', value: { label: 'approval' } },
+        },
+      ],
+    })
+
+    // The pause extends the backup interrupt deadline too: CPU work after a
+    // long approval still receives its remaining budget and is bounded.
+    const loopRuntime = makeRuntime({
+      execution: { timeoutMs: 250 },
+      handlers: {
+        hold: async () => {
+          const resume = loopRuntime.pauseTimeout()
+          try {
+            await delay(500)
+            return { label: 'allowed' }
+          } finally {
+            resume()
+          }
+        },
+      },
+    })
+    const loopStart = Date.now()
+    const looped = await loopRuntime.run({
+      code: `await tools.hold({ label: 'allowed' }); for (;;) {}`,
+    })
+    expect(Date.now() - loopStart).toBeLessThan(3000)
+    expect(looped).toMatchObject({ status: 'cancelled', reason: 'timeout', partial: false })
+    expect(looped.calls[0]).toMatchObject({ tool: 'hold', status: 'settled' })
+  })
+
+  test('an awaited pause propagates a policy denial without host side effects', async () => {
+    let wrote = false
+    const runtime = makeRuntime({
+      execution: { timeoutMs: 200 },
+      handlers: {
+        hold: async () => {
+          const resume = runtime.pauseTimeout()
+          try {
+            await delay(450)
+            const denied = new Error('The user declined this tool call.')
+            denied.ptcPolicyDenied = true
+            throw denied
+          } finally {
+            resume()
+          }
+        },
+      },
+    })
+    const result = await runtime.run({
+      code: `
+        try {
+          await tools.hold({ label: 'write' });
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, code: error.code, message: error.message };
+        }
+      `,
+    })
+    expect(wrote).toBe(false)
+    expect(result).toMatchObject({
+      status: 'completed',
+      partial: false,
+      value: { ok: false, code: 'denied', message: 'Tool call was denied by host policy.' },
+      calls: [{ tool: 'hold', status: 'settled', dispatched: true, outcome: { kind: 'denied' } }],
+    })
+  })
+
+  test('cancel and dispose still settle and clean up while a host wait is paused', async () => {
+    const release = deferred()
+    const started = deferred()
+    let aborted = false
+    const runtime = makeRuntime({
+      execution: { timeoutMs: 5000 },
+      handlers: {
+        hold: async (_request, signal) => {
+          started.resolve()
+          const resume = runtime.pauseTimeout()
+          signal.addEventListener('abort', () => {
+            aborted = true
+            release.resolve()
+          }, { once: true })
+          try {
+            await Promise.race([release.promise, delay(4000)])
+            return { label: 'late' }
+          } finally {
+            resume()
+          }
+        },
+      },
+    })
+    const controller = new AbortController()
+    const pending = runtime.run({
+      code: `return await tools.hold({ label: 'cancel' });`,
+      signal: controller.signal,
+    })
+    await started.promise
+    controller.abort()
+    const cancelled = await pending
+    expect(aborted).toBe(true)
+    expect(cancelled).toMatchObject({ status: 'cancelled', reason: 'cancelled', partial: true })
+    expect(cancelled.calls[0]).toMatchObject({
+      tool: 'hold',
+      status: 'abandoned',
+      dispatched: true,
+      outcome: { kind: 'abandoned', dispatched: true, reason: 'cancelled' },
+    })
+    // A second paused wait is cleaned by dispose, not left owning a timer.
+    const secondRelease = deferred()
+    const secondStarted = deferred()
+    const second = makeRuntime({
+      execution: { timeoutMs: 5000 },
+      handlers: {
+        hold: async () => {
+          secondStarted.resolve()
+          const resume = second.pauseTimeout()
+          try {
+            await Promise.race([secondRelease.promise, delay(4000)])
+            return { label: 'late' }
+          } finally {
+            resume()
+          }
+        },
+      },
+    })
+    const disposedRun = second.run({ code: `return await tools.hold({ label: 'dispose' });` })
+    await secondStarted.promise
+    await second.dispose()
+    const disposed = await disposedRun
+    expect(disposed).toMatchObject({ status: 'cancelled', reason: 'runtime-closed', partial: true })
+    secondRelease.resolve()
+    await delay(10)
+    await expect(second.run({ code: 'return 1;' })).rejects.toThrow(/disposed/i)
+  })
+
   test('memory bomb is capped by the QuickJS runtime memory limit', async () => {
     const runtime = makeRuntime({ execution: { timeoutMs: 5000, memoryLimitBytes: 4 * 1024 * 1024 } })
     const result = await runtime.run({

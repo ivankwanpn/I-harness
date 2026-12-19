@@ -75,7 +75,7 @@ Everything is exported from the package root (`@ih-neo/ptc-quickjs`):
 | Export | Description |
 | --- | --- |
 | `createQuickJsPtcRuntime(options)` | Creates a runtime. Each `run()` gets a fresh worker thread, QuickJS wasm module and broker. |
-| `QuickJsPtcRuntime` | `{ limits, execution, closed, run(options), dispose(), [Symbol.asyncDispose]() }` |
+| `QuickJsPtcRuntime` | `{ limits, execution, closed, run(options), pauseTimeout(), dispose(), [Symbol.asyncDispose]() }` |
 | `QuickJsPtcRuntimeOptions` | `{ tools, handlers, authorize, limits?, execution?, scheduler? }` |
 | `QuickJsPtcRunOptions` | `{ code, description?, signal? }` |
 | `QuickJsExecutionLimits` / `DEFAULT_QUICKJS_EXECUTION_LIMITS` | Wall, script, QuickJS memory/stack and worker resource limits |
@@ -127,6 +127,20 @@ return { sum: reply.sum, x: x.text, y: y.text };
 | Result exceeds output/frame/shape limits | `failed` | `error.code: 'output-limit'` (never truncated). |
 | Worker error/crash or invalid worker envelope/frame | `failed` or `cancelled` | `error.code: 'runtime-error'`/`'guest-error'`/`'internal-error'` if a fail frame could reach the broker; otherwise broker revoke reason `'runtime-failed'` (or `'timeout'` if the parent deadline won). |
 | Per-call policy denial / bad args / unknown tool / call limit / handler throw | inside a `completed` guest run | Each admitted call is a `calls` record (`denied`, `error` with protocol code, `success`); the guest sees a catchable `PtcToolCallError`. Invalid, unknown, duplicate and excess calls are rejected by the broker without running authorize/handler and (except admitted-limit errors) do not consume `maxCalls`. |
+
+### Host waits and the wall deadline
+
+`runtime.pauseTimeout()` excludes time spent waiting on the host from active
+runs' wall deadline and returns an idempotent release; pauses nest. The elapsed
+paused time is added to the parent-owned hard deadline on release, and the
+worker receives a validated `deadline` envelope so the QuickJS soft interrupt
+backup is moved by the same amount before a pending call result can resume the
+guest. This is intended for waits while the guest is blocked on a host reply,
+such as a human approval decision. It is not a general suspension of CPU
+limits: already-spent time is not restored, a synchronous infinite loop still
+hits the parent deadline/worker interrupt, and an approval-timeout bug cannot
+be hidden by granting or bypassing approval. Cancellation, `dispose()` and
+worker shutdown remain immediate and do not wait for paused work.
 
 A guest runtime error after some successful calls still returns `failed` with
 those call records preserved (`partial` is true only when a dispatched call was
@@ -226,7 +240,7 @@ Protected boundaries:
 
 | Limit | Default | Enforced by |
 | --- | --- | --- |
-| `timeoutMs` | 5000 | Parent wall timer + worker terminate; worker interrupt handler has a +75 ms soft deadline backup |
+| `timeoutMs` | 5000 | Parent active wall timer (excludes `pauseTimeout()` waits) + worker terminate; worker interrupt handler has a +75 ms soft deadline backup extended with each validated host deadline update |
 | `maxScriptBytes` | 131072 | Parent `run()` validation |
 | `memoryLimitBytes` | 33554432 (32 MiB) | QuickJS runtime `setMemoryLimit` |
 | `maxStackSizeBytes` | 524288 (512 KiB) | QuickJS runtime `setMaxStackSize` |
@@ -313,6 +327,8 @@ generated `tools.*` calls, loops/conditionals, overlap and mapping under
 `Promise.all`, per-call denial/authorization failure, schema-invalid args,
 handler errors, `maxCalls`, optional scheduler, hostile global/prototype/
 dynamic-import/forbidden-key attempts, wall-timeout of an infinite loop,
+host-wait pause beyond the original deadline (allow, denial, post-wait CPU
+timeout, cancel/dispose cleanup),
 memory bomb capping, huge output/frame/shape rejection, compile/runtime/
 non-JSON/stack failures, late handler settlement after timeout, cancellation
 before and during runs, disposal and configuration validation.

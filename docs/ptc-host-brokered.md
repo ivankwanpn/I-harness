@@ -487,9 +487,52 @@ explicitly sets `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`, recording applies to those
 guarded write runs too and adds no write capability or approval bypass of its
 own.
 
+## Human approval wait is excluded from the guest timeout
+
+The wall deadline bounds guest execution and host tool work, not the time a
+person takes to read and answer an approval card. Without this distinction a
+normal PTC nested write (`run_code` → `create_workspace_file` → native
+approval card) could hit `PTC_RUN_TIMEOUT` while the card was still waiting for
+a human, abandoning the dispatched handler before any file was written.
+
+- `@ih-neo/ptc-quickjs` exposes `runtime.pauseTimeout()`: pauses nest, the
+  returned release is idempotent, and release adds only the elapsed paused time
+  to the parent-owned hard deadline before re-arming the timer. It also sends a
+  validated internal deadline update to the worker so QuickJS's soft interrupt
+  backup moves with the parent deadline. CPU time spent before or after the
+  wait is still bounded; an infinite loop still times out and can be terminated.
+- `local-session` registers a pause only for the exact internally generated
+  `ptc:<runId>:<callId>` while its real `invokeNestedTool` is pending. Its
+  `requestApproval` wrapper pauses only when core marks the context with the
+  trusted `nestedCall: true` marker and that exact call id is registered.
+  Top-level approvals, model-chosen ids resembling PTC ids, slow target-tool
+  handlers, scheduler queue time before a handler starts, and other host work
+  do not pause the guest budget. No approval is granted, cached or bypassed by
+  pausing; allow/deny still comes from the normal per-call card and propagates
+  as success/`denied`.
+- Explicit turn cancellation, `AbortSignal`, runtime `dispose()` and close
+  still abort and clean pending approvals immediately, including while paused.
+  The abandoned/partial evidence rules are unchanged. The Desktop option stays
+  at `maxTimeoutMs: 1500`; `normalizePtcConfig` now permits explicitly
+  configured `maxTimeoutMs` up to 300000 ms (5 minutes) for longer active work
+  when a host chooses it. Approval waiting itself can exceed the active budget.
+
+Regression coverage uses real QuickJS and real Desktop host/RPC:
+`packages/ptc-quickjs/test/runtime.test.mjs` pauses a 200 ms budget across a
+450 ms host wait (allow succeeds; policy denial is catchable with no host
+write; CPU loop after a 500 ms wait still times out; cancel/dispose clean up).
+`packages/local-session/test/ptc-host.test.mjs` drives two 450 ms human approval
+waits under a 200 ms run budget through real core/session composition (allow
+executes, deny never reaches the target handler). The Desktop guarded-write E2E
+waits 1000 ms on each of two native cards under a 700 ms timeout: allow creates
+the file, deny leaves the second file absent and returns `denied`, with normal
+receipts and no lingering approvals or grants. Existing slow-host-handler and
+queued-behind-barrier timeout tests remain in place.
+
 ## Limits and tests
 
-Defaults are intentionally low: 750 ms wall timeout (1500 ms max override),
+Defaults are intentionally low: 750 ms active wall timeout (Desktop still uses
+1500 ms max override; explicit host configuration may request up to 300000 ms),
 6 calls, 8 KiB frame/output, 8 MiB guest heap, 128 KiB guest stack, 4096-byte
 script and 2 concurrent nested calls. All are host-configurable through the
 opt-in object.

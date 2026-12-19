@@ -36,7 +36,7 @@ import {
   type QuickJSHandle,
   type QuickJSRuntime,
 } from 'quickjs-emscripten'
-import { parseFrameEnvelope, parseInitData, type QuickJsInitData } from './envelopes.ts'
+import { parseDeadlineEnvelope, parseFrameEnvelope, parseInitData, type QuickJsInitData } from './envelopes.ts'
 
 const MAX_JOBS_PER_BATCH = 10_000
 const MAX_ERROR_MESSAGE_LENGTH = 1024
@@ -61,6 +61,7 @@ let resultHandle: QuickJSHandle | null = null
 let jsonParse: QuickJSHandle | null = null
 let jsonStringify: QuickJSHandle | null = null
 let sendCallFn: QuickJSHandle | null = null
+let softDeadlineAt = 0
 const ownedHandles: QuickJSHandle[] = []
 const pendingCalls = new Map<string, QuickJSDeferredPromise>()
 const state: WorkerState = { disposed: false, outcomeSent: false, interruptReason: null }
@@ -564,8 +565,9 @@ async function runGuest(parsedInit: QuickJsInitData): Promise<void> {
     runtime = QuickJS.newRuntime()
     runtime.setMemoryLimit(parsedInit.worker.memoryLimitBytes)
     runtime.setMaxStackSize(parsedInit.worker.maxStackSizeBytes)
+    softDeadlineAt = parsedInit.worker.softDeadlineAt
     runtime.setInterruptHandler(() => {
-      if (Date.now() >= parsedInit.worker.softDeadlineAt) {
+      if (Date.now() >= softDeadlineAt) {
         state.interruptReason = 'timeout'
         return true
       }
@@ -640,6 +642,19 @@ async function runGuest(parsedInit: QuickJsInitData): Promise<void> {
 
 channel.on('message', (raw: unknown) => {
   if (state.disposed || state.outcomeSent || init === null || limits === null) return
+  if (isPlainJsonRecord(raw) && raw.kind === 'deadline') {
+    let envelope
+    try {
+      envelope = parseDeadlineEnvelope(raw, init.runId)
+    } catch {
+      sendFail('internal-error', 'Host supervisor sent an invalid deadline envelope.')
+      return
+    }
+    // Host-authoritative deadline extension while the guest is idle waiting
+    // for a host call result. Never move the soft deadline backwards.
+    if (envelope.softDeadlineAt >= softDeadlineAt) softDeadlineAt = envelope.softDeadlineAt
+    return
+  }
   let envelope
   try {
     envelope = parseFrameEnvelope(raw, init.runId)

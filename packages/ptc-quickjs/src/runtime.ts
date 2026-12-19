@@ -105,6 +105,14 @@ export interface QuickJsPtcRuntime {
   readonly execution: QuickJsExecutionLimits
   readonly closed: boolean
   run(options: QuickJsPtcRunOptions): Promise<PtcRunResult>
+  /**
+   * Temporarily exclude host-side waiting from the wall deadline of runs that
+   * are currently active. The returned release is idempotent; pauses nest.
+   * Intended for waits while the guest is blocked on a host reply (for example
+   * a human tool-approval decision). CPU time already spent is not restored,
+   * and the parent-owned hard deadline remains authoritative.
+   */
+  pauseTimeout(): () => void
   dispose(): Promise<void>
   [Symbol.asyncDispose](): Promise<void>
 }
@@ -177,6 +185,7 @@ function workerEntryUrl(): URL {
 
 interface ActiveRun {
   cancel: (reason: 'cancelled' | 'runtime-closed') => void
+  pauseTimeout: () => () => void
   done: Promise<PtcRunResult>
 }
 
@@ -223,6 +232,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
   const scheduler = parsedOptions.scheduler
   const activeRuns = new Set<ActiveRun>()
   let closed = false
+  const MAX_TIMER_DELAY_MS = 0x7fffffff
 
   const runtime: QuickJsPtcRuntime = {
     limits,
@@ -269,6 +279,9 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
       let workerExited = false
       let terminatePromise: Promise<number> | null = null
       let timeoutTimer: ReturnType<typeof setTimeout> | null = null
+      let pauseDepth = 0
+      let pausedAt: number | null = null
+      let deadlineAt = Date.now() + execution.timeoutMs
       let cancelSelf: ((reason: 'cancelled' | 'runtime-closed') => void) | null = null
       let runRecord: ActiveRun | null = null
 
@@ -294,7 +307,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         sdkSource: sdk.javascript,
         limits,
         worker: Object.freeze({
-          softDeadlineAt: Date.now() + execution.timeoutMs + SOFT_DEADLINE_GRACE_MS,
+          softDeadlineAt: deadlineAt + SOFT_DEADLINE_GRACE_MS,
           memoryLimitBytes: execution.memoryLimitBytes,
           maxStackSizeBytes: execution.maxStackSizeBytes,
         }),
@@ -335,6 +348,67 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
           }
         }
         return terminatePromise
+      }
+
+      const armTimeoutTimer = (): void => {
+        if (timeoutTimer !== null) {
+          clearTimeout(timeoutTimer)
+          timeoutTimer = null
+        }
+        if (stopping || finalized || pauseDepth > 0) return
+        const remaining = deadlineAt - Date.now()
+        if (remaining <= 0) {
+          requestStop('timeout')
+          return
+        }
+        timeoutTimer = setTimeout(() => {
+          timeoutTimer = null
+          if (stopping || finalized || pauseDepth > 0) return
+          if (Date.now() < deadlineAt) {
+            armTimeoutTimer()
+            return
+          }
+          requestStop('timeout')
+        }, Math.min(remaining, MAX_TIMER_DELAY_MS))
+      }
+
+      const pauseRunTimeout = (): (() => void) => {
+        let released = false
+        if (stopping || finalized) return () => {}
+        pauseDepth += 1
+        if (pauseDepth === 1) {
+          pausedAt = Date.now()
+          if (timeoutTimer !== null) {
+            clearTimeout(timeoutTimer)
+            timeoutTimer = null
+          }
+        }
+        return () => {
+          if (released) return
+          released = true
+          if (pauseDepth === 0) return
+          pauseDepth -= 1
+          if (pauseDepth > 0 || stopping || finalized) return
+          const now = Date.now()
+          if (pausedAt !== null) deadlineAt += Math.max(0, now - pausedAt)
+          pausedAt = null
+          // The worker's soft interrupt deadline is a backup for CPU-bound
+          // guests. Move it with the parent-authoritative deadline before the
+          // pending call result can wake the guest.
+          if (!guestOutcomeSeen && !workerExited) {
+            try {
+              worker.postMessage({
+                kind: 'deadline',
+                runId,
+                softDeadlineAt: deadlineAt + SOFT_DEADLINE_GRACE_MS,
+              })
+            } catch {
+              fatalRuntime('runtime-error', 'The guest worker could not receive a deadline update.')
+              return
+            }
+          }
+          armTimeoutTimer()
+        }
       }
 
       const stopWorkerBounded = async (): Promise<void> => {
@@ -451,9 +525,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
       }
       if (signal !== undefined) signal.addEventListener('abort', onAbort, { once: true })
 
-      timeoutTimer = setTimeout(() => {
-        requestStop('timeout')
-      }, execution.timeoutMs)
+      armTimeoutTimer()
 
       cancelSelf = (reason: 'cancelled' | 'runtime-closed'): void => {
         requestStop(reason)
@@ -472,9 +544,18 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         await stopWorkerBounded()
         return result
       })
-      runRecord = { cancel: cancelSelf, done: finalPromise }
+      runRecord = { cancel: cancelSelf, pauseTimeout: pauseRunTimeout, done: finalPromise }
       activeRuns.add(runRecord)
       return await finalPromise
+    },
+    pauseTimeout(): () => void {
+      const releases = [...activeRuns].map((run) => run.pauseTimeout())
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        for (const release of releases) release()
+      }
     },
     async dispose(): Promise<void> {
       closed = true

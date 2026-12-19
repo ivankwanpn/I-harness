@@ -350,6 +350,63 @@ it('bounds an infinite guest loop with a structured timeout result and keeps the
   })
 })
 
+it('pauses the guest wall deadline while a nested human approval is pending, then resumes to allow or deny', async () => {
+  const { folder, home } = await setup('approval-wait')
+  const fixture = fixturePackage()
+  const ws = await localWorkspace(folder, {
+    home,
+    toolPackages: [fixture.pkg],
+    ptc: { tools: ['fixture_read'], execution: { timeoutMs: 200 }, maxTimeoutMs: 500 },
+  })
+  onTestFinished(() => ws.close())
+  const code = [
+    'const results = []',
+    "try { results.push(await tools.fixture_read({ id: 'delayed-allow' })) } catch (error) { results.push('ERR:' + error.code) }",
+    "try { results.push(await tools.fixture_read({ id: 'delayed-deny' })) } catch (error) { results.push('ERR:' + error.code) }",
+    'return { results }',
+  ].join('\n')
+  const approvals = []
+  let nestedWaitMs = 0
+  const requests = []
+  const model = singleCallModel(requests, { code, timeoutMs: 200, description: 'human approval exceeds runtime deadline' })
+  const requestApproval = async (nestedCall, ctx) => {
+    const id = JSON.parse(nestedCall.argumentsJson).id
+    if (nestedCall.name === 'fixture_read') {
+      nestedWaitMs += 450
+      await new Promise((resolve) => setTimeout(resolve, 450))
+    }
+    approvals.push({ name: nestedCall.name, id, nestedCall: ctx.nestedCall === true })
+    if (nestedCall.name === 'fixture_read') return id === 'delayed-deny' ? 'deny' : 'allow'
+    return 'allow'
+  }
+  await withActive(ws, 'approval-wait-turn', model, { requestApproval }, async (run) => {
+    const started = Date.now()
+    await run.submit('approval-wait-input', 'Wait for both human decisions.', model, true, undefined, undefined, 'ask-all')
+    expect((await run.session.settled('approval-wait-input')).status).toBe('completed')
+    expect(Date.now() - started).toBeGreaterThanOrEqual(nestedWaitMs)
+    const facts = toolFacts(run)
+    const resultFact = facts.find((fact) => fact.type === 'tool/result')
+    expect(resultFact.errorCode).toBeUndefined()
+    const record = readRecordedPtcRun(resultFact.content)
+    expect(record).toMatchObject({
+      status: 'completed',
+      partial: false,
+      value: { results: ['result:delayed-allow', 'ERR:denied'] },
+    })
+    expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.outcome.kind])).toEqual([
+      ['fixture_read', 'settled', true, 'success'],
+      ['fixture_read', 'settled', true, 'denied'],
+    ])
+  })
+  // The denied nested call never reached the target tool handler.
+  expect(fixture.readCalls.map((args) => args.id)).toEqual(['delayed-allow'])
+  expect(approvals).toEqual([
+    { name: 'run_code', id: undefined, nestedCall: false },
+    { name: 'fixture_read', id: 'delayed-allow', nestedCall: true },
+    { name: 'fixture_read', id: 'delayed-deny', nestedCall: true },
+  ])
+}, 20000)
+
 it('abandons an in-flight nested call on wall timeout, records partial truth, and ignores the late result', async () => {
   const { folder, home } = await setup('late')
   const held = gate()
@@ -662,6 +719,7 @@ it('fails closed on invalid, unavailable, write, dynamically-classified or empty
     [{ tools: [] }, 'INVALID_PTC_CONFIG'],
     [{ tools: ['fixture_read', 'fixture_read'] }, 'INVALID_PTC_CONFIG'],
     [{ tools: ['fixture_read'], maxTimeoutMs: 0 }, 'INVALID_PTC_CONFIG'],
+    [{ tools: ['fixture_read'], maxTimeoutMs: 300001 }, 'INVALID_PTC_CONFIG'],
     [{ tools: ['fixture_read'], maxConcurrentCalls: 99 }, 'INVALID_PTC_CONFIG'],
     [{ tools: ['fixture_read'], limits: { maxCalls: 0 } }, 'INVALID_PTC_CONFIG'],
     [{ tools: ['fixture_read'], unknown: true }, 'INVALID_PTC_CONFIG'],
@@ -676,6 +734,9 @@ it('fails closed on invalid, unavailable, write, dynamically-classified or empty
   }
   const spy = vi.fn()
   expect(spy).not.toHaveBeenCalled()
+  expect(
+    normalizePtcConfig({ tools: ['fixture_read'], execution: { timeoutMs: 300000 }, maxTimeoutMs: 300000 }).maxTimeoutMs,
+  ).toBe(300000)
   // The same workspace opens cleanly without the opt-in option.
   const ws = await localWorkspace(folder, base)
   await ws.close()

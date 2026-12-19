@@ -15,9 +15,12 @@
  */
 import { createHash } from 'node:crypto'
 import { localFailure } from './resource.mjs'
+import { registerPtcApprovalWait } from './ptc-approval-wait.mjs'
 
 export const PTC_RUN_RESULT_TYPE = 'ptc/run'
 export const PTC_RUN_RESULT_VERSION = 1
+/** Upper bound for an explicitly configured active-execution budget (5 minutes). */
+const MAX_PTC_TIMEOUT_MS = 300_000
 
 /** Intentionally small defaults. Hosts may lower or raise them within the validated bounds. */
 export const DEFAULT_PTC_HOST_CONFIG = Object.freeze({
@@ -149,8 +152,8 @@ export function normalizePtcConfig(input) {
     throw configFailure('ptc.maxConcurrentCalls must be an integer from 1 to 8.')
   const maxTimeoutMs =
     input.maxTimeoutMs ?? Math.max(DEFAULT_PTC_HOST_CONFIG.maxTimeoutMs, execution.timeoutMs)
-  if (!positiveInteger(maxTimeoutMs) || maxTimeoutMs > 30000)
-    throw configFailure('ptc.maxTimeoutMs must be an integer from 1 to 30000.')
+  if (!positiveInteger(maxTimeoutMs) || maxTimeoutMs > MAX_PTC_TIMEOUT_MS)
+    throw configFailure(`ptc.maxTimeoutMs must be an integer from 1 to ${MAX_PTC_TIMEOUT_MS}.`)
   if (execution.timeoutMs > maxTimeoutMs)
     throw configFailure('ptc.execution.timeoutMs must not exceed ptc.maxTimeoutMs.')
   return Object.freeze({
@@ -623,14 +626,21 @@ export function createPtcRunCodeTool({
           // against this trusted descriptor's closed schema. Core re-checks the
           // live tool, its per-call policy and (for writes) confirmEachCall;
           // the outer run_code approval is never reused as nested approval.
-          const output = await invokeNestedTool(
-            {
-              id: `ptc:${request.runId}:${request.callId}`,
-              name: request.tool,
-              argumentsJson: JSON.stringify(request.args),
-            },
-            { signal },
-          )
+          const nestedCallId = `ptc:${request.runId}:${request.callId}`
+          const unregisterWait = registerPtcApprovalWait(nestedCallId, () => runtime.pauseTimeout())
+          let output
+          try {
+            output = await invokeNestedTool(
+              {
+                id: nestedCallId,
+                name: request.tool,
+                argumentsJson: JSON.stringify(request.args),
+              },
+              { signal },
+            )
+          } finally {
+            unregisterWait()
+          }
           if (output?.errorCode) {
             const detail = typeof output.content === 'string' && output.content ? output.content : ''
             const error = new Error(
