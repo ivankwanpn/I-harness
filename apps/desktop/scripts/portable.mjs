@@ -32,6 +32,7 @@ export const workerExternalModules = Object.freeze([
   'yaml',
   'vscode-languageserver-protocol',
   'koffi',
+  'undici',
 ])
 /** Plain desktop runtime sources copied beside the bundled worker and renderer. */
 export const desktopRuntimeSourceFiles = Object.freeze([
@@ -230,6 +231,33 @@ export function portableManifest({
     runtimeBytes: 0,
     files,
   }
+}
+
+/** Exercise the lazy proxy import without sending a request or reading a user's proxy settings. */
+export async function verifyStagedProxy(node, application, workerBuild) {
+  const imports = Object.values(workerBuild.metafile.outputs).flatMap((entry) => entry.imports)
+  if (!imports.some((entry) =>
+    entry.path === 'undici' && entry.external && entry.kind === 'dynamic-import'
+  )) throw Error('The system proxy dependency must remain a Node-resolved dynamic import.')
+  const source = `import { fileURLToPath } from 'node:url';
+const entry = fileURLToPath(import.meta.resolve('undici'));
+const {ProxyAgent} = await import('undici');
+const dispatcher = new ProxyAgent({uri:'http://127.0.0.1:9',proxyTunnel:true});
+try {
+  if (typeof dispatcher.dispatch !== 'function') throw Error('Invalid proxy dispatcher');
+} finally { await dispatcher.close() }
+console.log(JSON.stringify({entry}));`
+  const { stdout } = await exec(node, ['--input-type=module', '-e', source], {
+    cwd: path.join(application, 'src'),
+    env: { SystemRoot: process.env.SystemRoot, PATH: path.dirname(node) },
+    windowsHide: true,
+    timeout: 30000,
+  })
+  const { entry } = JSON.parse(stdout.trim())
+  const root = path.join(application, 'node_modules', 'undici')
+  if (!inside(root, entry)) throw Error('The proxy dispatcher resolved outside the portable application.')
+  const { version } = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
+  return { version, dispatcher: 'ProxyAgent' }
 }
 
 /** Load the staged koffi native binding from the same application/src context as the bundled workers. */
@@ -610,6 +638,13 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       'vscode-languageserver-protocol',
       path.join(application, 'node_modules'),
     )
+    // Preserve undici's CommonJS entry. Inlining it into a split ESM chunk
+    // makes the first proxied request fail on its require('node:assert').
+    await stageNodeModule(
+      path.join(repo, 'packages/http-transport'),
+      'undici',
+      path.join(application, 'node_modules'),
+    )
     // koffi loads its platform native package from beside its own package directory.
     await stageNodeModule(
       path.join(repo, 'packages/fs-lock'),
@@ -667,7 +702,10 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       path.join(notices, 'renderer-packages'),
     )
     const workerPackages = await rendererLicenses(
-      Object.keys(workerBuild.metafile.inputs).map((entry) => path.resolve(repo, entry)),
+      [
+        ...Object.keys(workerBuild.metafile.inputs).map((entry) => path.resolve(repo, entry)),
+        path.join(application, 'node_modules', 'undici', 'package.json'),
+      ],
       path.join(notices, 'worker-packages'),
     )
     await copyFile(executable, path.join(bin, 'node.exe'))
@@ -676,6 +714,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       throw Error('A Neo portable must not contain a legacy gateway directory.')
     const nodeInfo = await verifyBundledNode(path.join(bin, 'node.exe'), resources)
     await verifyStagedLock(path.join(bin, 'node.exe'), application)
+    const proxyRuntime = await verifyStagedProxy(path.join(bin, 'node.exe'), application, workerBuild)
     const ptcRuntime = await verifyStagedPtcRuntime(path.join(bin, 'node.exe'), src, workerBuild)
     const vaultHelper = path.join(src, 'dpapi-worker.mjs')
     await copyFile(path.join(repo, 'packages/cache-checkpoints/src/dpapi-worker.mjs'), vaultHelper)
@@ -726,6 +765,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       payloadSha256,
       node: nodeInfo.version,
       electron: manifest.electron,
+      proxyRuntime,
       ptcRuntime: { value: ptcRuntime.value, calls: ptcRuntime.calls, timeout: ptcRuntime.timeout },
     }
   } finally {

@@ -20,6 +20,7 @@ import {
   stageNodeModule,
   verifyStagedPtcRuntime,
   verifyStagedLock,
+  verifyStagedProxy,
   workerExternalModules,
   windowsNativeWorkerSource,
 } from '../scripts/portable.mjs'
@@ -52,6 +53,7 @@ it('keeps the Neo worker externals staged and generates a plain CLI launcher wit
     'yaml',
     'vscode-languageserver-protocol',
     'koffi',
+    'undici',
   ])
   expect(portableCliEntry).toBe("await import('./src/cli-engine.mjs')\n")
   expect(portableCliEntry).not.toMatch(/IH_NEO_RUNTIME|gateway|@i-harness\//i)
@@ -162,6 +164,17 @@ it(
     const workerReaches = (name) => referencing.some((chunk) => reachable(name).has(chunk))
     expect(workerReaches('worker.mjs')).toBe(true)
     expect(workerReaches('cli-engine.mjs')).toBe(true)
+    const proxyImports = [...outputs].filter(([, info]) =>
+      info.imports.some((entry) => entry.path === 'undici' && entry.external && entry.kind === 'dynamic-import'),
+    )
+    for (const entry of ['worker.mjs', 'cli-engine.mjs'])
+      expect(proxyImports.some(([chunk]) => reachable(entry).has(chunk))).toBe(true)
+    const application = path.dirname(src)
+    await stageNodeModule(path.join(repoRoot, 'packages/http-transport'), 'undici', path.join(application, 'node_modules'))
+    await expect(verifyStagedProxy(process.execPath, application, result))
+      .resolves.toEqual({ dispatcher: 'ProxyAgent', version: '7.30.3' })
+    await expect(verifyStagedProxy(process.execPath, application, { metafile: { outputs: {} } }))
+      .rejects.toThrow('Node-resolved dynamic import')
 
     const inputs = new Set(Object.keys(result.metafile.inputs).map((name) => name.replaceAll('\\', '/')))
     for (const input of [
