@@ -1,4 +1,10 @@
 {
+  "讓主代理在對話上方列出待辦事項並更新進度。": ["允许主代理在对话上方列出待办事项并更新进度。","Let the lead show a checklist above the conversation and update its progress."],
+  "讓模型查找及閱讀這個專案的技能說明。": ["允许模型查找和阅读此项目的技能说明。","Let the model find and read skills in this project."],
+  "讓模型使用已連接的服務。各工具仍需遵守對話的核準設定。": ["允许模型使用已连接的服务。各工具仍需遵守对话的批准设置。","Let the model use connected services. Tools follow the conversation’s approval settings."],
+  "讓模型針對 Git 提案執行已設定的驗證工作。": ["允许模型针对 Git 提案执行已配置的验证任务。","Let the model run configured checks on Git proposals."],
+  "讓模型查閱工作區筆記、追蹤目標和讀取先前的工具輸出。": ["允许模型查阅工作区笔记、跟踪目标和读取之前的工具输出。","Let the model access workspace notes, track goals and read previous tool output."],
+  "讓模型安排背景工作及整理會話摘要。": ["允许模型安排后台工作并整理会话摘要。","Let the model schedule background work and summarize conversations."],
   "等待原工作停止": ["等待原工作停止","Waiting for the previous job to stop"],
   "合併衝突": ["合并冲突","Merge conflicts"],
   "未追蹤": ["未跟踪","Untracked"],

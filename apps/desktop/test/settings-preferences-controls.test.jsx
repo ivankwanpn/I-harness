@@ -251,7 +251,9 @@ it('toggles Code Mode in workspace tools without changing required readers', asy
   expect(named(label).checked).toBe(true)
   await act(async () => named(label).click())
   expect(named(label).checked).toBe(false)
-  expect(named('會話與必要檔案工具').disabled).toBe(true)
+  expect(document.querySelector('[aria-label="會話與必要檔案工具"]')).toBeNull()
+  expect(document.querySelectorAll('.neo-workspace-tools input')).toHaveLength(1)
+  expect(find('.neo-installed-settings .neo-pref-subhead').textContent).toContain('0／1 已啟用')
   await act(async () => named(label).click())
   expect(named(label).checked).toBe(true)
   expect(update.mock.calls.map(([p]) => p.action)).toEqual(['disable', 'enable'])
@@ -295,7 +297,7 @@ it('shows computer-use as a default-off read-only screenshot-aware warning in wo
   expect(named(label).checked).toBe(false)
 })
 
-it('shows controlled computer use as a separate default-off row with scoped-mode guidance', async () => {
+it('keeps controlled computer use separate and shows the supplied warning only once', async () => {
   const readLabel = '電腦使用 · 唯讀觀察與截圖'
   const controlLabel = '電腦使用 · 受控操作'
   const readDescription = '唯讀觀察與截圖描述'
@@ -341,10 +343,8 @@ it('shows controlled computer use as a separate default-off row with scoped-mode
   expect(notes).toHaveLength(2)
   const controlNote = notes.find((text) => text.includes(controlDescription))
   expect(controlNote).toContain('尚未啟用')
-  expect(controlNote).toContain('ask-changes')
-  expect(controlNote).toContain('scoped')
-  expect(controlNote).toContain('每次控制仍會逐次請你確認')
-  expect(controlNote).toContain('唯讀觀察在預設 scoped 模式即可使用')
+  expect(controlNote).toBe(controlDescription + ' · 尚未啟用')
+  expect(controlNote).not.toMatch(/scoped|ask-changes/)
   await act(async () => named(controlLabel).click())
   expect(update.mock.calls.map(([p]) => [p.bundleId, p.action])).toEqual([
     ['computer-use-control', 'enable'],

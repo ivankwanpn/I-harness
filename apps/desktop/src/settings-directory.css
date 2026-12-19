@@ -31,14 +31,43 @@
 .neo-session-tools .neo-pref-card > section {background:transparent;padding:15px 18px}
 .neo-session-tools .neo-pref-card > section:last-child {border-bottom:0}
 .neo-session-tools .neo-pref-card h3 {margin:0 0 5px;font-size:14px;font-weight:550}
-.neo-session-tools .neo-pref-card p {line-height:1.55;font-size:12px;max-width:65ch}
-.neo-session-tools .neo-pref-card [role=switch] {flex:none;white-space:nowrap;display:flex;align-items:center;gap:7px}
+.neo-session-tools .neo-pref-card p {line-height:1.55;font-size:12px;text-wrap:pretty}
+.neo-preferences .neo-session-tools button.neo-ptc-mode-toggle[role=switch] {
+  flex:none;align-self:center;padding:6px 0;background:transparent;border:0;box-shadow:none;
+}
+.neo-session-tools .neo-ptc-mode-head {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px}
+.neo-session-tools .neo-ptc-mode-head>div {min-width:0}
+.neo-session-tools .neo-ptc-mode-track {
+  width:38px;height:22px;padding:2px;border:1px solid var(--ih-divider);background:var(--ih-pressed)
+}
+.neo-session-tools .neo-ptc-mode-track>span {width:16px;height:16px;background:var(--ih-muted)}
+.neo-session-tools .neo-ptc-mode-toggle[aria-checked=true] .neo-ptc-mode-track>span {
+  transform:translateX(16px);background:var(--ih-bg)
+}
+.neo-session-tools .neo-ptc-mode-state {
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap
+}
+.neo-preferences .neo-session-tools + .neo-installed-settings {margin-block-start:28px}
+.neo-preferences .neo-installed-settings .neo-pref-card.neo-workspace-tools {
+  background:var(--pref-card);border:1px solid var(--pref-rule);border-radius:14px
+}
+.neo-preferences .neo-installed-settings .neo-workspace-tools .neo-setting-row {
+  flex-wrap:nowrap;padding:15px 18px;gap:16px
+}
+.neo-preferences .neo-workspace-tools .neo-setting-row>span:first-child {min-width:0;text-wrap:pretty}
+.neo-preferences .neo-installed-settings > .neo-script-grants {margin-block-start:14px}
+.neo-preferences .neo-installed-settings > p {margin:0}
 .neo-session-tools .neo-mode-details {font-size:12px;color:var(--ih-muted);margin-top:6px}
 .neo-session-tools .neo-mode-details > summary {cursor:pointer;width:fit-content}
 .neo-session-tools .neo-mode-details > p {margin:.4em 0 0}
 .neo-session-tools [data-busy=false]:not([role=alert]) {margin:0}
-@container (max-width:400px) {
-  .neo-session-tools .neo-team-mode-head,.neo-session-tools .neo-ptc-mode-head {flex-wrap:wrap}
+@media (prefers-reduced-motion:reduce) {
+  .neo-session-tools .neo-ptc-mode-track,.neo-session-tools .neo-ptc-mode-track>span {transition:none}
+}
+@media (forced-colors:active) {
+  .neo-session-tools .neo-ptc-mode-track {border-color:ButtonText}
+  .neo-session-tools .neo-ptc-mode-track>span {forced-color-adjust:none;background:ButtonText}
+  .neo-session-tools .neo-ptc-mode-toggle[aria-checked=true] .neo-ptc-mode-track>span {background:Highlight}
 }
 .neo-settings-target .neo-target-row > label {
   font-size: 13px;

@@ -16,7 +16,20 @@ function extensionFailure({ bundleId, cause }) {
 
 function extensionDescription(row) {
   // Only the bundled computer-use descriptions are authored UI. Other packages supply their own text.
-  return row.id === 'computer-use' || row.id === 'computer-use-control' ? ui(row.description) : row.description
+  if (row.description) {
+    const text = row.id === 'computer-use' || row.id === 'computer-use-control' ? ui(row.description) : row.description
+    return text + ' · ' + (row.enabled ? '已啟用' : '尚未啟用')
+  }
+  switch (row.id) {
+    case 'code-mode': return '允許模型按需合併搜尋和讀檔。關閉後仍可逐次讀取。'
+    case 'todos': return '讓主代理在對話上方列出待辦事項並更新進度。'
+    case 'project-skills': return '讓模型查找及閱讀這個專案的技能說明。'
+    case 'connected-services': return '讓模型使用已連接的服務。各工具仍需遵守對話的核準設定。'
+    case 'verification': return '讓模型針對 Git 提案執行已設定的驗證工作。'
+    case 'workspace-context': return '讓模型查閱工作區筆記、追蹤目標和讀取先前的工具輸出。'
+    case 'model-work': return '讓模型安排背景工作及整理會話摘要。'
+    default: return row.enabled ? '已啟用' : '已停用'
+  }
 }
 
 function useInstalledList(bridge, method) {
@@ -77,6 +90,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
   const tools = useInstalledList(bridge, 'extensions/list')
   const market = useInstalledList(bridge, 'market/installed')
   const { data: catalog, reload: reloadTools } = tools
+  const options = catalog?.entries.filter((row) => row.kind === 'optional') ?? []
   const { data: skills, reload: reloadSkills } = market
   const [error, issue] = useState(null),
     [busy, work] = useState(false),
@@ -106,7 +120,6 @@ export function InstalledExtensions({ bridge, useSkill }) {
   }
   return (
     <div className="neo-feature-form neo-installed-settings">
-      <ScriptGrants bridge={bridge} />
       {error && <p role="alert">{extensionFailure(error)}</p>}
       <InstalledListStatus
         source={tools}
@@ -119,15 +132,15 @@ export function InstalledExtensions({ bridge, useSkill }) {
           <h4>工作區工具</h4>
           <small>
             {uiText('{count}／{total} 已啟用', {
-              count: catalog.entries.filter((r) => r.enabled).length,
-              total: catalog.entries.length,
+              count: options.filter((row) => row.enabled).length,
+              total: options.length,
             })}
           </small>
         </div>
       )}
       {catalog && (
-        <div className="neo-pref-card">
-          {catalog.entries.map((r) => (
+        <div className="neo-pref-card neo-workspace-tools">
+          {options.map((r) => (
             <label className="neo-setting-row" key={r.id}>
               <span>
                 {r.label === r.id ? r.label : ui(r.label)}
@@ -139,18 +152,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
                       : undefined
                   }
                 >
-                  {r.description
-                    ? extensionDescription(r) + ' · ' + (r.enabled ? '已啟用' : '尚未啟用')
-                    : r.id === 'code-mode'
-                      ? '允許模型按需合併搜尋和讀檔。關閉後仍可逐次讀取。'
-                      : r.kind === 'core'
-                        ? '內建必要功能'
-                        : r.enabled
-                          ? '已啟用'
-                          : '已停用'}
-                  {r.id === 'computer-use-control'
-                    ? ' · 需先將對話的核準模式切換離開預設的「依已授權範圍執行」（scoped），例如選「寫入或執行前詢問」（ask-changes）或「要求核准」；每次控制仍會逐次請你確認。唯讀觀察在預設 scoped 模式即可使用。'
-                    : ''}
+                  {extensionDescription(r)}
                 </small>
               </span>
               <input
@@ -158,7 +160,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
                 aria-describedby={noteId + '-' + r.id}
                 type="checkbox"
                 checked={r.enabled}
-                disabled={busy || tools.pending || r.kind !== 'optional'}
+                disabled={busy || tools.pending}
                 onChange={() =>
                   run(
                     tools,
@@ -178,6 +180,7 @@ export function InstalledExtensions({ bridge, useSkill }) {
         </div>
       )}
       {catalog && <p>工具變更在下次載入時生效。正在執行的工作會繼續使用原設定。</p>}
+      <ScriptGrants bridge={bridge} />
       <InstalledListStatus
         source={market}
         loading="正在載入已匯入的市集技能…"

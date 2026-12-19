@@ -82,7 +82,7 @@ export const COMPUTER_USE_EXTENSION_METADATA = Object.freeze({
 export const COMPUTER_USE_CONTROL_EXTENSION_ID = 'computer-use-control' as const
 export const COMPUTER_USE_CONTROL_EXTENSION_LABEL = '電腦使用 · 受控操作'
 export const COMPUTER_USE_CONTROL_EXTENSION_DESCRIPTION =
-  '允許模型在您逐次核准後，以系統滑鼠、鍵盤及 UI Automation 操作授權的應用程式（可能修改應用內容或傳送資料）。受控操作需要先將對話的核准模式切換為「寫入或執行前詢問」等可逐次確認的模式（預設的作用域模式僅支援唯讀觀察）；每次操作仍會個別顯示核准提示，首次使用系統輸入及每個新應用也會先取得您的同意。'
+  '使用滑鼠和鍵盤操作已授權的應用，可能修改應用內容或傳送資料。請先開啟唯讀觀察，選擇「寫入或執行前詢問」或「要求核准」等逐次核准模式。系統輸入和每個新應用都要先授權，每次操作仍會個別顯示核准提示。'
 
 /** Catalog metadata shared by the Desktop controlled extension and metadata-only descriptors. */
 export const COMPUTER_USE_CONTROL_EXTENSION_METADATA = Object.freeze({

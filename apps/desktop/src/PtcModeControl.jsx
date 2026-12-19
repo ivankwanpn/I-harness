@@ -160,7 +160,7 @@ export function PtcModeControl({ bridge, sessionId, view }) {
           <span className="neo-ptc-mode-track" aria-hidden="true">
             <span />
           </span>
-          <span id={stateId}>{buttonLabel}</span>
+          <span id={stateId} className="neo-ptc-mode-state">{buttonLabel}</span>
         </button>
       </div>
       {(toggleFailed || readFailed) && (
@@ -170,7 +170,7 @@ export function PtcModeControl({ bridge, sessionId, view }) {
             : uiText('無法切換程式化工具模式，請再試一次。')}
         </p>
       )}
-      <p className="neo-ptc-mode-hint" id={hintId} role="status" data-busy={busy ? 'true' : undefined}>
+      <p className="neo-ptc-mode-hint" hidden={eligible && !busy && !saving} id={hintId} role="status" data-busy={busy ? 'true' : undefined}>
         {hint}
       </p>
     </section>
