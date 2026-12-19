@@ -101,8 +101,48 @@ function makePort(
   })
 }
 
+const OPENAI_NATIVE_TOOL_SEARCH_MODES = ["hosted", "client"] as const
+const OPENAI_NATIVE_PROGRAMMATIC_MODES = ["openai-hosted"] as const
+
+function validateOpenAINativeProfile(
+  key: "nativeToolSearch" | "nativeProgrammatic",
+  value: unknown,
+  allowedModes: readonly string[],
+): void {
+  if (value === undefined) return
+  const invalid = (detail: string): TypeError =>
+    new TypeError(`OpenAI Responses ${key} configuration is invalid: ${detail}`)
+  if (!isRecord(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null))
+    throw invalid("expected a plain object")
+  const profile = value as Record<string, unknown>
+  for (const field of Object.keys(profile))
+    if (field !== "mode" && field !== "models") throw invalid(`unknown field ${JSON.stringify(field)}`)
+  if (typeof profile.mode !== "string" || !allowedModes.includes(profile.mode))
+    throw invalid(`unknown mode ${JSON.stringify(profile.mode)}; expected one of ${allowedModes.join(", ")}`)
+  const models = profile.models
+  if (
+    !Array.isArray(models) || models.length === 0 ||
+    models.some((model: unknown) => typeof model !== "string" || model.length === 0) ||
+    new Set(models).size !== models.length
+  )
+    throw invalid("models must be a non-empty unique array of non-empty model ids")
+}
+
+/**
+ * Adapter-owned configuration gate. Unknown modes or malformed profiles fail
+ * construction closed instead of silently falling back to the ordinary wire;
+ * a well-formed profile on an ineligible route/model stays default-off.
+ */
+export function validateOpenAINativeConfig(
+  config: Pick<OpenAIConfig, "nativeToolSearch" | "nativeProgrammatic">,
+): void {
+  validateOpenAINativeProfile("nativeToolSearch", config.nativeToolSearch, OPENAI_NATIVE_TOOL_SEARCH_MODES)
+  validateOpenAINativeProfile("nativeProgrammatic", config.nativeProgrammatic, OPENAI_NATIVE_PROGRAMMATIC_MODES)
+}
+
 /** Adapter-owned port catalogue. Legacy mode tokens are explicit compatibility aliases. */
 export function openAIResponsesExtensionPorts(config: Pick<OpenAIConfig, "nativeToolSearch" | "nativeProgrammatic">): readonly ModelExtensionPort[] {
+  validateOpenAINativeConfig(config)
   const ports: ModelExtensionPort[] = []
   if (config.nativeToolSearch?.mode === "hosted") {
     const payload = { kind: "tool-search" as const, mode: "hosted" as const }

@@ -24,7 +24,7 @@ import { anthropicValidator } from './request/validate.ts'
 import { anthropicWitness } from './request/validate-native.ts'
 import { resolveAnthropicToolSearch } from './request/native-search.ts'
 import { resolveAnthropicProgrammaticFor } from './request/native-programmatic.ts'
-import { anthropicNativeCapabilities, withAnthropicExtensions } from './extensions.ts'
+import { anthropicNativeCapabilities, validateAnthropicNativeConfig, withAnthropicExtensions } from './extensions.ts'
 
 export function createAnthropicClient(config: AnthropicConfig): ModelClient {
   // A host-injected transport is mandatory. Never resolve an unmanaged
@@ -34,6 +34,7 @@ export function createAnthropicClient(config: AnthropicConfig): ModelClient {
       "Anthropic client requires an injected fetch transport (config.fetch)",
     )
   const hostFetch = config.fetch
+  validateAnthropicNativeConfig(config)
   const baseUrl = config.baseUrl ?? "https://api.anthropic.com"
   // Native producer metadata is validated against the caller's original object.
   // Snapshotting turns accessors into plain data and drops inherited or

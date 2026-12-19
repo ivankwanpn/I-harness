@@ -28,7 +28,7 @@ import { decodeResponseStream } from "./stream/decode.ts"
 import { describeContext, outputFacts } from "./context.ts"
 import { responsesValidator } from "./request/validate.ts"
 import { assertResponsesRequestIngress } from "./request/ingress.ts"
-import { withOpenAIResponsesExtensions } from "./extensions.ts"
+import { validateOpenAINativeConfig, withOpenAIResponsesExtensions } from "./extensions.ts"
 
 function authFailure(message: string): Error {
   const facts = safeModelFailureFacts({ code: "AUTH", message })!
@@ -102,6 +102,7 @@ export function createOpenAIClient(config: OpenAIConfig): ModelClient {
       "OpenAI Responses client requires an injected fetch transport (config.fetch)",
     )
   const hostFetch = config.fetch
+  validateOpenAINativeConfig(config)
   const codexSubscription = config.codexSubscription === true
   const baseUrl = config.baseUrl
   if (codexSubscription && baseUrl !== undefined && !/^https:\/\/chatgpt\.com\/backend-api\/codex\/?$/.test(baseUrl)) {

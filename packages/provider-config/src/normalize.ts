@@ -1,4 +1,4 @@
-import { isNonEmptyString, isPositiveInteger, isRecord, setOwn } from "./util.ts"
+import { clonePlainJsonObject, isNonEmptyString, isPositiveInteger, isRecord, setOwn } from "./util.ts"
 import {
   INPUT_MODALITIES,
   MAX_TOKENS_FIELDS,
@@ -10,7 +10,6 @@ import {
   type ProviderDefaultModel,
   type ProviderModel,
   type ProviderPromptCache,
-  type ProviderNativeToolSearch,
   type ProviderProtocol,
 } from "./types.ts"
 
@@ -154,20 +153,12 @@ export function normalizeProviderConfigEntry(raw: unknown): ProviderConfig | und
         : { mode: raw.promptCache.mode, retention: raw.promptCache.retention }
     out.promptCache = promptCache
   }
-  if (isRecord(raw.nativeToolSearch) && (raw.nativeToolSearch.mode === "hosted" || raw.nativeToolSearch.mode === "client" || raw.nativeToolSearch.mode === "anthropic-server-regex" || raw.nativeToolSearch.mode === "anthropic-server-bm25")) {
-    const models = raw.nativeToolSearch.models
-    if (Array.isArray(models) && models.length > 0 && models.every(isNonEmptyString)) {
-      const unique = [...new Set(models)]
-      const nativeToolSearch: ProviderNativeToolSearch = { mode: raw.nativeToolSearch.mode, models: unique }
-      out.nativeToolSearch = nativeToolSearch
-    }
-  }
-  if (isRecord(raw.nativeProgrammatic) && (raw.nativeProgrammatic.mode === "openai-hosted" || raw.nativeProgrammatic.mode === "anthropic-hosted-code-execution")) {
-    const models = raw.nativeProgrammatic.models
-    if (Array.isArray(models) && models.length > 0 && models.every(isNonEmptyString)) {
-      out.nativeProgrammatic = { mode: raw.nativeProgrammatic.mode, models: [...new Set(models)] }
-    }
-  }
+  // Legacy operator keys stay on disk, but their mode/model vocabulary belongs
+  // to protocol adapters. Generic config only admits a plain frozen JSON object.
+  const nativeToolSearch = clonePlainJsonObject(raw.nativeToolSearch)
+  if (nativeToolSearch !== undefined) out.nativeToolSearch = nativeToolSearch
+  const nativeProgrammatic = clonePlainJsonObject(raw.nativeProgrammatic)
+  if (nativeProgrammatic !== undefined) out.nativeProgrammatic = nativeProgrammatic
   if (isProviderProtocol(raw.protocol)) out.protocol = raw.protocol
   if (Object.keys(out).length === 0) return undefined
   return out

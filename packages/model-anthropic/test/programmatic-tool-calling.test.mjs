@@ -111,7 +111,6 @@ describe("Anthropic hosted programmatic tool calling", () => {
       [config({ baseUrl: "https://gateway.example.test" }), requestFor()],
       [config({ baseUrl: "https://api.anthropic.com/v1" }), requestFor()],
       [config({ apiKey: "" }), requestFor()],
-      [config({ nativeProgrammatic: { mode: "openai-hosted", models: [model] } }), requestFor()],
     ]) {
       const c = []
       const client = api.createAnthropicClient({ ...cfg, fetch: recordingFetch([{ type: "message_start", message: {} }, { type: "message_stop" }], c) })

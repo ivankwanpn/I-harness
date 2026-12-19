@@ -231,8 +231,14 @@ it('OpenAI hosted programmatic opt-in reaches the official wire, executes only t
 })
 
 it.each([
+  ['OpenAI adapter rejects Anthropic mode', () => ({ providers: { openai: openaiProvider({ nativeProgrammatic: { mode: anthropicMode, models: [openaiModel] } }) }, sse: openaiSse })],
+  ['Anthropic adapter rejects OpenAI mode', () => ({ providers: { anthropic: anthropicProvider({ nativeProgrammatic: { mode: openaiMode, models: [anthropicModel] } }) }, provider: 'anthropic', model: anthropicModel, sse: anthropicSse })],
+])('cross-provider nativeProgrammatic mode fails closed at construction: %s', async (_name, options) => {
+  await expect(productionFixture(options())).rejects.toThrow(/expected 'invalid' to be 'ready'/)
+})
+
+it.each([
   ['absent', openaiProvider()],
-  ['wrong-mode', openaiProvider({ nativeProgrammatic: { mode: anthropicMode, models: [openaiModel] } })],
   ['unlisted-model', openaiProvider({ nativeProgrammatic: { mode: openaiMode, models: ['gpt-5.2-other'] } })],
 ])('OpenAI nativeProgrammatic %s stays on the ordinary wire even with host session opt-in', async (_name, provider) => {
   const f = await productionFixture({ providers: { openai: provider }, sse: openaiSse })
@@ -493,7 +499,6 @@ it('Anthropic hosted code execution opt-in reaches the official wire, executes o
 
 it.each([
   ['absent', anthropicProvider()],
-  ['wrong-mode', anthropicProvider({ nativeProgrammatic: { mode: openaiMode, models: [anthropicModel] } })],
   ['unlisted-model', anthropicProvider({ nativeProgrammatic: { mode: anthropicMode, models: ['claude-sonnet-4-5'] } })],
 ])('Anthropic nativeProgrammatic %s stays on the ordinary wire even with host session opt-in', async (_name, provider) => {
   const f = await productionFixture({

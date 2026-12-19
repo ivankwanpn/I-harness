@@ -121,11 +121,14 @@ it('explicit provider-config nativeToolSearch reaches official Responses HTTP bo
   } finally { await session.close() }
 })
 
+it('fails closed at adapter construction for unknown stale-disabled native mode', async () => {
+  await expect(productionFixture({ ...baseProvider, nativeToolSearch: { mode: 'disabled', models: ['gpt-5.2'] } })).rejects.toThrow(/expected 'invalid' to be 'ready'/)
+})
+
 it.each([
   ['absent', { ...baseProvider }],
   ['unlisted-model', { ...baseProvider, nativeToolSearch: { mode: 'hosted', models: ['gpt-5.2-other'] } }],
   ['custom-url', { ...baseProvider, baseURL: 'https://gateway.example.test/v1', nativeToolSearch: { mode: 'hosted', models: ['gpt-5.2'] } }],
-  ['stale-disabled', { ...baseProvider, nativeToolSearch: { mode: 'disabled', models: ['gpt-5.2'] } }],
 ])('keeps default/fallback legacy body when provider-config native search is %s', async (_name, provider) => {
   const f = await productionFixture(provider)
   expect(f.resolved.binding.nativeToolSearch).toBeUndefined()

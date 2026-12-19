@@ -33,25 +33,19 @@ export interface ProviderPromptCache {
   retention?: "5m" | "1h"
 }
 
-export const NATIVE_TOOL_SEARCH_MODES = [
-  "hosted",
-  "client",
-  "anthropic-server-regex",
-  "anthropic-server-bm25",
-] as const
-export type NativeToolSearchMode = (typeof NATIVE_TOOL_SEARCH_MODES)[number]
+/**
+ * Opaque plain frozen JSON object stored under the legacy `nativeToolSearch` /
+ * `nativeProgrammatic` on-disk keys. This generic settings package deliberately
+ * owns no provider mode vocabulary; each protocol adapter validates the shape,
+ * allowed modes, models and route eligibility before enabling a capability.
+ */
+export type ProviderNativeSetting = Readonly<Record<string, unknown>>
 
-/** Explicit opt-in for provider-native tool search on operator-verified models. */
-export interface ProviderNativeToolSearch {
-  mode: NativeToolSearchMode
-  models: string[]
-}
+/** Legacy on-disk key `nativeToolSearch`; vocabulary is owned by the protocol adapter. */
+export type ProviderNativeToolSearch = ProviderNativeSetting
 
-/** Explicit opt-in for OpenAI-hosted programmatic tool calling on verified models. */
-export interface ProviderNativeProgrammatic {
-  mode: "openai-hosted" | "anthropic-hosted-code-execution"
-  models: string[]
-}
+/** Legacy on-disk key `nativeProgrammatic`; vocabulary is owned by the protocol adapter. */
+export type ProviderNativeProgrammatic = ProviderNativeSetting
 
 /**
  * Normalized known fields of one `llm.providers.<id>` entry. `apiKeyEnv` and

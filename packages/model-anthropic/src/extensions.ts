@@ -36,11 +36,51 @@ const listed = (models: unknown, model: string): boolean =>
   models.every((value) => typeof value === "string" && value.length > 0) &&
   models.includes(model)
 
+const ANTHROPIC_NATIVE_TOOL_SEARCH_MODES = ["anthropic-server-regex", "anthropic-server-bm25"] as const
+const ANTHROPIC_NATIVE_PROGRAMMATIC_MODES = ["anthropic-hosted-code-execution"] as const
+
+function validateAnthropicNativeProfile(
+  key: "nativeToolSearch" | "nativeProgrammatic",
+  value: unknown,
+  allowedModes: readonly string[],
+): void {
+  if (value === undefined) return
+  const invalid = (detail: string): TypeError =>
+    new TypeError(`Anthropic Messages ${key} configuration is invalid: ${detail}`)
+  if (!isRecord(value) || (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null))
+    throw invalid("expected a plain object")
+  const profile = value as Record<string, unknown>
+  for (const field of Object.keys(profile))
+    if (field !== "mode" && field !== "models") throw invalid(`unknown field ${JSON.stringify(field)}`)
+  if (typeof profile.mode !== "string" || !allowedModes.includes(profile.mode))
+    throw invalid(`unknown mode ${JSON.stringify(profile.mode)}; expected one of ${allowedModes.join(", ")}`)
+  const models = profile.models
+  if (
+    !Array.isArray(models) || models.length === 0 ||
+    models.some((model: unknown) => typeof model !== "string" || model.length === 0) ||
+    new Set(models).size !== models.length
+  )
+    throw invalid("models must be a non-empty unique array of non-empty model ids")
+}
+
+/**
+ * Adapter-owned configuration gate. Unknown modes or malformed profiles fail
+ * construction closed instead of silently falling back to the ordinary wire;
+ * a well-formed profile on an ineligible route/model stays default-off.
+ */
+export function validateAnthropicNativeConfig(
+  config: Pick<AnthropicConfig, "nativeToolSearch" | "nativeProgrammatic">,
+): void {
+  validateAnthropicNativeProfile("nativeToolSearch", config.nativeToolSearch, ANTHROPIC_NATIVE_TOOL_SEARCH_MODES)
+  validateAnthropicNativeProfile("nativeProgrammatic", config.nativeProgrammatic, ANTHROPIC_NATIVE_PROGRAMMATIC_MODES)
+}
+
 /** Adapter-owned capability gate; absent or unverified profiles stay on the ordinary wire. */
 export function anthropicNativeCapabilities(config: Pick<AnthropicConfig, "apiKey" | "baseUrl" | "model" | "nativeToolSearch" | "nativeProgrammatic">): {
   nativeToolSearch?: { readonly mode: "anthropic-server-regex" | "anthropic-server-bm25" }
   nativeProgrammatic?: { readonly mode: "anthropic-hosted-code-execution" }
 } {
+  validateAnthropicNativeConfig(config)
   if (!official(config.baseUrl) || typeof config.apiKey !== "string" || !config.apiKey.length) return {}
   const search = config.nativeToolSearch
   const nativeToolSearch =

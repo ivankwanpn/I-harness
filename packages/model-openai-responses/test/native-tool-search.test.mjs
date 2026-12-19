@@ -119,6 +119,34 @@ describe("OpenAI Responses hosted native tool search", () => {
     expect(oldSerialized).not.toContain("tool_search")
   })
 
+  it("rejects unknown or malformed native configuration at construction instead of silently using the ordinary wire", () => {
+    const fetch = recordingFetch([{ type: "message_completed" }], [])
+    const bad = [
+      { nativeToolSearch: null },
+      { nativeToolSearch: [] },
+      { nativeToolSearch: "hosted" },
+      { nativeToolSearch: { mode: "disabled", models: ["gpt-5.2"] } },
+      { nativeToolSearch: { mode: "anthropic-server-regex", models: ["gpt-5.2"] } },
+      { nativeToolSearch: { mode: "hosted", models: [] } },
+      { nativeToolSearch: { mode: "hosted", models: [""] } },
+      { nativeToolSearch: { mode: "hosted", models: ["gpt-5.2", "gpt-5.2"] } },
+      { nativeToolSearch: { mode: "hosted", models: ["gpt-5.2"], extra: true } },
+      { nativeToolSearch: { mode: "hosted" } },
+      { nativeProgrammatic: { mode: "anthropic-hosted-code-execution", models: ["gpt-5.2"] } },
+      { nativeProgrammatic: { mode: "disabled", models: ["gpt-5.2"] } },
+      { nativeProgrammatic: { mode: "openai-hosted", models: [] } },
+      { nativeProgrammatic: { mode: "openai-hosted", models: ["gpt-5.2"], extra: true } },
+    ]
+    for (const override of bad) {
+      expect(() => api.createOpenAIClient({ ...baseConfig(), ...override, fetch }), JSON.stringify(override)).toThrow(/configuration is invalid/)
+    }
+    expect(() => api.openAIResponsesExtensionPorts({ nativeToolSearch: { mode: "disabled", models: ["gpt-5.2"] } }))
+      .toThrow(/configuration is invalid/)
+    // Absent stays default-off and valid profiles on ineligible routes still construct.
+    expect(() => api.createOpenAIClient({ ...baseConfig(), fetch })).not.toThrow()
+    expect(() => api.createOpenAIClient({ ...nativeConfig({ baseUrl: "https://gateway.example.test/v1" }), fetch })).not.toThrow()
+  })
+
   it("streams only the ordinary function call and retains hosted items as opaque native continuation", async () => {
     const { events, continuation } = await run(nativeConfig(), nativeBaseRequest(), hostedFrames())
     expect(events.filter((event) => event.type === "tool_call")).toEqual([

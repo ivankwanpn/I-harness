@@ -158,6 +158,7 @@ Store 是無狀態的交易式讀寫介面，所有寫入在共享的「逐正�
 - `promptCache` 只在有合法 `mode`（`off`／`automatic`）且 `retention` 為 absent／`5m`／`1h` 時保留；`mutateLlm` 寫入時另檢查嵌套編輯後仍具必填 `mode`。`usageInStream: false` 是有效宣告，不可用 truthiness 丟棄。`headers` 只保留非空名稱與非空字串值。
 - `defaultModel.reasoningEffort` 讀取時把 legacy `"none"` 映射成 `"off"`；正規化保留其他字串以便舊檔往返（與舊 normalize 相同）。`mutateLlm` 的 schema 只接受封閉集合 `off`／`low`／`medium`／`high`／`xhigh`／`max`，並要求非空字串欄位。`setLlm` 像舊 `set` 一樣先正規化而非 schema 驗證 enum。
 - provider 無任何已知有效欄位時不進正規化檢視；`defaultModel` 預設 `{ provider: '', model: '' }`（不填入任何模型預設）；`videoAudio` 需要非空 provider 與 model。
+- `nativeToolSearch`／`nativeProgrammatic` 是 legacy 落盤鍵，但本套件不再擁有供應商 mode／model 詞彙：只驗證並深拷貝成 deeply-frozen 的 plain JSON object（拒絕 null、array、class instance、accessor、cycle、非有限數字、undefined／function／symbol／bigint 等），原樣 pass through（含未知 mode、models 內容與未知子欄位）；mode／models／route 資格由各 protocol adapter 建構或解析時驗證，無效設定在 adapter 失敗關閉，不會靜默退回 ordinary wire。未設定時欄位維持 absent。`mutateLlm` 對這兩個鍵只接受整個 opaque plain JSON object 的 `set`／`unset`，不再枚舉巢狀 schema。
 
 ## Legacy `tui.providers` fallback
 
@@ -188,4 +189,5 @@ Store 是無狀態的交易式讀寫介面，所有寫入在共享的「逐正�
 - [`test/read-and-normalize.test.mjs`](test/read-and-normalize.test.mjs)：路徑解析優先順序與 `IH_CONFIG_DIR`、缺失檔預設與不建檔、凍結 legacy oracle 的完整有效／canonical 檢視、讀取不寫入／不洩漏憑證參照、註解讀取、損壞與不可讀語意、正規化別名。
 - [`test/mutations.test.mjs`](test/mutations.test.mjs)：`setLlm` 建檔格式與模式、CAS 過期與守衛優先於驗證、無效 ops 不寫入、`mutateLlm` 與凍結 legacy `mutateSection` 檢視一致、未知欄位與註解往返（含重複註解）、`setLlm` 替換保留未知欄位、兩實例並行佇列與守衛競爭、外部編輯戳記／revision 衝突、寫入失敗保留舊檔且佇列可續用、拒絕覆寫損壞／不可讀文件；另回歸涵蓋 `videoAudio` 未知子欄位（有效／無效已知值、mutate／set）、寫入時清理無效已知 provider 欄位與無 `id` model 列同時保留合法未知欄位、以及新檔無尾端換行／既有檔尾端換行保留。
 - [`test/legacy-tui.test.mjs`](test/legacy-tui.test.mjs)：legacy `tui.providers` fallback 投影與協議別名、`activeProviderId` 預設、同名 canonical 合併、單列 CAS 移除與未知欄位保留（含空 rows、未知 pin 欄位、無未知 pin 欄位的舊刪除行為）、no-op 與缺失檔。
+- [`test/native-tool-search.test.mjs`](test/native-tool-search.test.mjs)：legacy native 落盤鍵的 opaque plain frozen JSON 形狀驗證、正規化 pass-through、`setLlm`／`mutateLlm` 原子拒絕非物件與未知詞彙放行。
 - [`test/entrypoints.test.mjs`](test/entrypoints.test.mjs)：純 Node 24 直接匯入原始 TypeScript，以及建置後 `dist` 入口與宣告。

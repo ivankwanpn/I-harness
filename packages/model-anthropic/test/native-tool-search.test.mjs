@@ -133,6 +133,35 @@ describe("Anthropic server tool search", () => {
     }
   })
 
+  it("rejects unknown or malformed native configuration at construction instead of silently using the ordinary wire", () => {
+    const fetch = recordingFetch([{ type: "message_stop" }], [])
+    const bad = [
+      { nativeToolSearch: null },
+      { nativeToolSearch: [] },
+      { nativeToolSearch: "anthropic-server-regex" },
+      { nativeToolSearch: { mode: "hosted", models: [model] } },
+      { nativeToolSearch: { mode: "disabled", models: [model] } },
+      { nativeToolSearch: { mode: "anthropic-server-regex", models: [] } },
+      { nativeToolSearch: { mode: "anthropic-server-regex", models: [""] } },
+      { nativeToolSearch: { mode: "anthropic-server-regex", models: [model, model] } },
+      { nativeToolSearch: { mode: "anthropic-server-regex", models: [model], extra: true } },
+      { nativeToolSearch: { mode: "anthropic-server-regex" } },
+      { nativeProgrammatic: { mode: "openai-hosted", models: [model] } },
+      { nativeProgrammatic: { mode: "anthropic-hosted-code-execution", models: [] } },
+      { nativeProgrammatic: { mode: "anthropic-hosted-code-execution", models: [model], extra: true } },
+      // Well-formed recognized profiles on unverified routes/models stay default-off, but malformed shapes never do.
+      { nativeToolSearch: { mode: "anthropic-server-regex", models: [model], extra: undefined } },
+    ]
+    for (const override of bad) {
+      expect(() => api.createAnthropicClient({ ...config(), ...override, fetch }), JSON.stringify(override)).toThrow(/configuration is invalid/)
+    }
+    expect(() => api.anthropicNativeCapabilities({ apiKey: "sk-ant-synthetic-native", baseUrl: official, model, nativeToolSearch: { mode: "disabled", models: [model] } }))
+      .toThrow(/configuration is invalid/)
+    // Absent stays default-off and valid profiles on ineligible routes still construct.
+    expect(() => api.createAnthropicClient({ ...config({ nativeToolSearch: undefined, nativeProgrammatic: undefined }), fetch })).not.toThrow()
+    expect(() => api.createAnthropicClient({ ...config({ baseUrl: "https://gateway.example.test" }), fetch })).not.toThrow()
+  })
+
   it("folds multiple paired search results as opaque provider evidence and publishes only the ordinary tool call", async () => {
     const { calls, events, prepared, end } = await run(config({ nativeToolSearch: profile({ models: [model] }) }),
       requestFor({ nativeToolSearch: { mode, candidates: ["read", "write"] } }), searchFrames({ second: true }))

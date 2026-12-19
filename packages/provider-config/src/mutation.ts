@@ -18,7 +18,7 @@ import {
   type ProviderConfigOp,
   type ProviderModel,
 } from "./types.ts"
-import { cloneJson, copyOwn, hasOwn, isNonEmptyString, isPositiveInteger, isRecord, setOwn } from "./util.ts"
+import { cloneJson, clonePlainJsonObject, copyOwn, hasOwn, isNonEmptyString, isPositiveInteger, isRecord, setOwn } from "./util.ts"
 
 function invalid(message: string): never {
   throw new ProviderConfigValidationError(message)
@@ -27,7 +27,7 @@ function invalid(message: string): never {
 // ---- schema (llm slice only; mirrors the legacy section schema) -----------
 
 interface FieldSpec {
-  type: "string" | "number" | "boolean" | "enum" | "array" | "object"
+  type: "string" | "number" | "boolean" | "enum" | "array" | "object" | "opaque"
   enum?: readonly string[]
   validate?: (value: unknown) => string | undefined
   fields?: Record<string, FieldSpec>
@@ -71,22 +71,10 @@ const PROVIDER_FIELDS: Record<string, FieldSpec> = {
     },
     required: ["mode"],
   },
-  nativeToolSearch: {
-    type: "object",
-    fields: {
-      mode: { type: "enum", enum: ["hosted", "client", "anthropic-server-regex", "anthropic-server-bm25"] },
-      models: { type: "array", items: { type: "string" } },
-    },
-    required: ["mode", "models"],
-  },
-  nativeProgrammatic: {
-    type: "object",
-    fields: {
-      mode: { type: "enum", enum: ["openai-hosted", "anthropic-hosted-code-execution"] },
-      models: { type: "array", items: { type: "string" } },
-    },
-    required: ["mode", "models"],
-  },
+  // Legacy keys remain, but only as opaque plain JSON objects: the protocol
+  // adapter owns mode/model vocabulary and route eligibility.
+  nativeToolSearch: { type: "opaque" },
+  nativeProgrammatic: { type: "opaque" },
   models: { type: "array", items: { type: "object", fields: MODEL_FIELDS, required: ["id"] } },
 }
 
@@ -149,6 +137,12 @@ function validateValue(spec: FieldSpec, value: unknown, where: string): void {
       }
       if (spec.items !== undefined) {
         value.forEach((entry, index) => validateValue(spec.items as FieldSpec, entry, `${where}[${index}]`))
+      }
+      return
+    }
+    case "opaque": {
+      if (clonePlainJsonObject(value) === undefined) {
+        invalid(`${where}: expected a plain JSON object, got ${describeType(value)}`)
       }
       return
     }
@@ -617,25 +611,14 @@ export function applyLlmOpsInPlace(
           `providers.${id}.promptCache`,
         )
       }
-      if (isRecord(provider) && hasOwn(provider, "nativeToolSearch")) {
-        validateValue(
-          PROVIDER_FIELDS.nativeToolSearch as FieldSpec,
-          provider.nativeToolSearch,
-          `providers.${id}.nativeToolSearch`,
-        )
-        const value = provider.nativeToolSearch as { mode: string; models: string[] }
-        if (!value.models.length || new Set(value.models).size !== value.models.length)
-          invalid(`providers.${id}.nativeToolSearch.models: expected non-empty unique model ids`)
-      }
-      if (isRecord(provider) && hasOwn(provider, "nativeProgrammatic")) {
-        validateValue(
-          PROVIDER_FIELDS.nativeProgrammatic as FieldSpec,
-          provider.nativeProgrammatic,
-          `providers.${id}.nativeProgrammatic`,
-        )
-        const value = provider.nativeProgrammatic as { mode: string; models: string[] }
-        if (!value.models.length || new Set(value.models).size !== value.models.length)
-          invalid(`providers.${id}.nativeProgrammatic.models: expected non-empty unique model ids`)
+      for (const key of ["nativeToolSearch", "nativeProgrammatic"] as const) {
+        if (isRecord(provider) && hasOwn(provider, key)) {
+          validateValue(
+            PROVIDER_FIELDS[key] as FieldSpec,
+            provider[key],
+            `providers.${id}.${key}`,
+          )
+        }
       }
     }
   }

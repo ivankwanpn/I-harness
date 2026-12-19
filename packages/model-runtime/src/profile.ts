@@ -68,15 +68,20 @@ export function cloneModels(models: readonly ModelDescriptor[]): ModelDescriptor
   }))
 }
 
+/** Copy a legacy native setting opaquely; adapters own its fields and validation. */
+function cloneNativeSetting(setting: ProviderNativeToolSearch): ProviderNativeToolSearch {
+  return JSON.parse(JSON.stringify(setting)) as ProviderNativeToolSearch
+}
+
 export function cloneProviderConfig(config: ProviderConfig): ProviderConfig {
   return {
     ...config,
     ...(config.promptCache !== undefined ? { promptCache: { ...config.promptCache } } : {}),
     ...(config.nativeToolSearch !== undefined
-      ? { nativeToolSearch: { mode: config.nativeToolSearch.mode, models: [...config.nativeToolSearch.models] } }
+      ? { nativeToolSearch: cloneNativeSetting(config.nativeToolSearch) }
       : {}),
     ...(config.nativeProgrammatic !== undefined
-      ? { nativeProgrammatic: { mode: config.nativeProgrammatic.mode, models: [...config.nativeProgrammatic.models] } }
+      ? { nativeProgrammatic: cloneNativeSetting(config.nativeProgrammatic) }
       : {}),
     ...(config.models !== undefined
       ? {
@@ -187,14 +192,14 @@ export function providerView(
         ? { promptCache: { ...template.promptCache } }
         : {}),
     ...(user?.nativeToolSearch !== undefined
-      ? { nativeToolSearch: { mode: user.nativeToolSearch.mode, models: [...user.nativeToolSearch.models] } }
+      ? { nativeToolSearch: cloneNativeSetting(user.nativeToolSearch) }
       : template?.nativeToolSearch !== undefined
-        ? { nativeToolSearch: { mode: template.nativeToolSearch.mode, models: [...template.nativeToolSearch.models] } }
+        ? { nativeToolSearch: cloneNativeSetting(template.nativeToolSearch) }
         : {}),
     ...(user?.nativeProgrammatic !== undefined
-      ? { nativeProgrammatic: { mode: user.nativeProgrammatic.mode, models: [...user.nativeProgrammatic.models] } }
+      ? { nativeProgrammatic: cloneNativeSetting(user.nativeProgrammatic) }
       : template?.nativeProgrammatic !== undefined
-        ? { nativeProgrammatic: { mode: template.nativeProgrammatic.mode, models: [...template.nativeProgrammatic.models] } }
+        ? { nativeProgrammatic: cloneNativeSetting(template.nativeProgrammatic) }
         : {}),
     models,
     ...(template?.defaultModel !== undefined ? { defaultModel: template.defaultModel } : {}),
@@ -233,10 +238,10 @@ export function runtimeProfile(
     ...(view.usageInStream !== undefined ? { usageInStream: view.usageInStream } : {}),
     ...(view.promptCache !== undefined ? { promptCache: { ...view.promptCache } } : {}),
     ...(view.nativeToolSearch !== undefined
-      ? { nativeToolSearch: { mode: view.nativeToolSearch.mode, models: [...view.nativeToolSearch.models] } }
+      ? { nativeToolSearch: cloneNativeSetting(view.nativeToolSearch) }
       : {}),
     ...(view.nativeProgrammatic !== undefined
-      ? { nativeProgrammatic: { mode: view.nativeProgrammatic.mode, models: [...view.nativeProgrammatic.models] } }
+      ? { nativeProgrammatic: cloneNativeSetting(view.nativeProgrammatic) }
       : {}),
     models: view.models.map((model) => model.id),
     ...(apiKey !== undefined ? { apiKey } : {}),
@@ -352,10 +357,10 @@ export function directoryRow(
     ...(view.catalog !== undefined ? { catalog: view.catalog } : {}),
     ...(view.promptCache !== undefined ? { promptCache: { ...view.promptCache } } : {}),
     ...(view.nativeToolSearch !== undefined
-      ? { nativeToolSearch: { mode: view.nativeToolSearch.mode, models: [...view.nativeToolSearch.models] } }
+      ? { nativeToolSearch: cloneNativeSetting(view.nativeToolSearch) }
       : {}),
     ...(view.nativeProgrammatic !== undefined
-      ? { nativeProgrammatic: { mode: view.nativeProgrammatic.mode, models: [...view.nativeProgrammatic.models] } }
+      ? { nativeProgrammatic: cloneNativeSetting(view.nativeProgrammatic) }
       : {}),
   }
 }
