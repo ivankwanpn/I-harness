@@ -29,7 +29,7 @@
   "在模型選單開啟 Team，主代理就能建立共享任務。": ["在模型菜单开启 Team，主代理就能创建共享任务。","Turn on Team in the model picker to let the main agent create shared tasks."],
   "此會話不支援共享任務。": ["此对话不支持共享任务。","Shared tasks aren’t available in this chat."],
   "等待前置任務": ["等待前置任务","Waiting on dependencies"],
-  "讓主代理在這個工作區協調隊友和共享任務。多位隊友會增加模型用量。": ["让主代理在这个工作区协调队友和共享任务。多位队友会增加模型用量。","Let the main agent coordinate teammates and shared tasks in this workspace. Additional teammates increase model usage."],
+  "讓主代理在本次對話中協調隊友和共享任務。多位隊友會增加模型用量。": ["让主代理在本次对话中协调队友和共享任务。多位队友会增加模型用量。","Let the main agent coordinate teammates and shared tasks in this conversation. Additional teammates increase model usage."],
   "無法讀取工作收據。": ["无法读取工作收据。","Couldn’t load the task result."],
   "主代理分工": ["主代理分工","Delegated work"],
   "待命": ["待命","Idle"],

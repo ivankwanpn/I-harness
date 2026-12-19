@@ -203,6 +203,13 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
       requireMatch(mobile?.options[i]?.value === key, 'page option ' + key)
       if (!narrow) requireMatch((item?.getAttribute('aria-current') === 'page') === (page === key), 'active ' + key)
     }
+    if (page === 'extensions') {
+      const session = one('.neo-session-tools .neo-ptc-mode-track')
+      const workspace = one('.neo-workspace-tools input[type=checkbox]')
+      requireMatch(visible(session) && visible(workspace) &&
+        Math.abs(session.getBoundingClientRect().right - workspace.getBoundingClientRect().right) <= 1,
+        'session and workspace tool switches aligned')
+    }
     if (page === 'agents') {
       expect(one('.neo-role-settings .neo-role-add'), 'role option',
         ['自訂角色', '自定义角色', 'Custom role'][index])

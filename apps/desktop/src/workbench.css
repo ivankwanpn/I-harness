@@ -453,7 +453,8 @@ textarea:focus-visible {
   .neo-settings-mobile { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 15px; font-size:13px; color:var(--ih-muted); }
   .neo-settings-mobile select { max-width:72%; }
 }
-.neo-settings-layout section { width: 100%; max-width: 720px; padding: clamp(18px, 3cqw, 36px); min-width: 0; }
+/* Only the page owns the layout gutter. Nested settings sections fill their card. */
+.neo-settings-layout > section { width: 100%; max-width: 720px; padding: clamp(18px, 3cqw, 36px); min-width: 0; }
 .neo-settings-layout h3 { margin: 0 0 18px; font-size: 15px; font-weight: 600; }
 .neo-setting-path { display: grid; gap: 5px; margin-bottom: 12px; }
 .neo-setting-path small, .neo-setting-values dt, .neo-setting-row > span { color: var(--ih-muted); }
@@ -464,7 +465,7 @@ textarea:focus-visible {
   border-radius: var(--ih-radius-control); padding: 5px 9px; min-width: 0; max-width: 100%; font-size: 13px;
 }
 .neo-settings-layout select { max-width: 65%; }
-.neo-settings-layout section:has(.neo-usage-statistics) { max-width: 990px; }
+.neo-settings-layout > section:has(.neo-usage-statistics) { max-width: 990px; }
 .neo-usage-statistics { display: grid; gap: 13px; container-type: inline-size; }
 .neo-settings-layout .neo-expense { width: 100%; max-width: none; box-sizing: border-box; border: 1px solid var(--ih-divider); border-radius: var(--ih-radius-panel, 12px); padding: 13px 15px; }
 .neo-expense p { margin: 6px 0 2px; overflow-wrap: anywhere; }

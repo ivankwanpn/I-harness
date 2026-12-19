@@ -263,8 +263,11 @@ async function verifyPendingNavigation(win, peer) {
   assert.equal(await ui(win, "document.querySelector('.neo-question-card input').value"), '原會話的草稿')
   assert.equal(peer.calls.length, calls)
   await click(win, '.neo-question-send')
+  // The streamed preview can already contain the final sentence. Wait for
+  // the idle composer so the next choice targets the next message rather
+  // than racing a live policy change against the ending turn.
   await until(
-    () => ui(win, "document.querySelector('.timeline')?.textContent.includes('問題驗收完成')"),
+    () => ui(win, "document.querySelector('.timeline')?.textContent.includes('問題驗收完成') && !!document.querySelector('.session-composer button[aria-label=送出訊息]')"),
     'answered once',
   )
   assert.equal(peer.calls.length, calls + 1)

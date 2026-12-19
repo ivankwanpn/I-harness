@@ -126,7 +126,7 @@ export function TeamModeControl({ bridge, sessionId, view }) {
         <div>
           <h3 id={headingId}>{uiText('Team 團隊協作')}</h3>
           <p className="neo-team-mode-desc" id={descriptionId}>
-            {uiText('讓主代理在這個工作區協調隊友和共享任務。多位隊友會增加模型用量。')}
+            {uiText('讓主代理在本次對話中協調隊友和共享任務。多位隊友會增加模型用量。')}
           </p>
         </div>
         <button
