@@ -18,6 +18,8 @@ const fixture = `
   import { uiText, searchNames, useLanguage } from './ui-language.mjs'
   export { initializeLanguage, setLanguage, locale, preferenceKey } from './ui-language.mjs'
   export { Appearance } from './Appearance.jsx'
+  export { CodingPlansSettings } from './ConnectionsSettings.jsx'
+  export { useLanguage }
   export { UsageHighlights } from './UsageRequests.jsx'
   export { matchingSlash, slashCommands } from './SlashMenu.jsx'
   export { fields, amount, coverage } from './usage-display.mjs'
@@ -92,6 +94,41 @@ afterEach(async () => {
     dom.window.close()
     vi.unstubAllGlobals()
   }
+})
+
+test('switches device sign-in instructions without repeating requests or translating the code', async () => {
+  const { window } = dom
+  vi.stubGlobal('window', window)
+  vi.stubGlobal('document', window.document)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const { createRoot } = await import('react-dom/client')
+  root = createRoot(document.querySelector('main'))
+  const bridge = {
+    onEvent: () => () => {},
+    request: vi.fn(async (kind) => {
+      if (kind === 'coding-plans/read') return { status: 'pending', login: { code: 'TEST-ONLY' } }
+      return kind === 'coding-plans/open-login'
+    }),
+  }
+  function Settings() {
+    ui.useLanguage()
+    return React.createElement(ui.CodingPlansSettings, { bridge })
+  }
+  await act(async () => root.render(React.createElement(Settings)))
+  await act(async () => document.querySelector('.neo-plan-login .neo-pref-primary').click())
+  for (const [language, notice, action] of [
+    ['en', 'Browser open requested', 'Reopen authorization page'],
+    ['zh-Hans', '已请求系统打开浏览器', '重新打开授权页面'],
+    ['zh-Hant', '已請求系統開啟瀏覽器', '重新開啟授權頁'],
+  ]) {
+    await act(async () => ui.setLanguage(language))
+    const login = document.querySelector('.neo-plan-login')
+    expect(login.textContent).toContain(notice)
+    expect(login.textContent).toContain(action)
+    expect(login.textContent).toContain('https://auth.openai.com/codex/device')
+    expect(login.querySelector('code').textContent).toBe('TEST-ONLY')
+  }
+  expect(bridge.request.mock.calls).toEqual([['coding-plans/read'], ['coding-plans/open-login']])
 })
 
 test('refreshes display tables, templates and counts without translating keys or substitutions', () => {

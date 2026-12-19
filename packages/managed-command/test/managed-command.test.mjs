@@ -176,7 +176,14 @@ it('maps spawn failures to an explicit failed receipt and tool error without cla
 })
 
 it('refuses an output directory inside the workspace and missing configuration', () => {
-  expect(() => managedCommandTool({ ...options, outputDir: path.join(workspace, 'private') })).toThrow(/outside the workspace/)
+  for (const outputDir of [workspace, path.join(workspace, 'private')]) {
+    expect(() => managedCommandTool({ ...options, outputDir })).toThrow(
+      expect.objectContaining({
+        code: 'COMMAND_OUTPUT_LOCATION_INVALID',
+        message: expect.stringMatching(/outside the workspace/),
+      }),
+    )
+  }
   expect(() => managedCommandTool({ ...options, workspace: 'relative' })).toThrow(/canonical absolute/)
 })
 it('preserves PowerShell cmdlet and terminating failures as nonzero exits, not false success', async () => {

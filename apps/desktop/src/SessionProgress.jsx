@@ -29,25 +29,29 @@ export function progressSources(rows) {
   return [...unique.values()]
 }
 
-function MoreList({ title, items, children }) {
+function MoreList({ title, items, children, initiallyOpen = false }) {
   const [shown, show] = useState(3)
   if (!items.length) return null
   return (
-    <section aria-label={title}>
-      <h3>{title}</h3>
-      {items.slice(0, shown).map(children)}
-      {items.length > shown ? (
-        <button type="button" className="neo-progress-more" onClick={() => show((n) => n + 6)}>
-          再顯示 {Math.min(items.length - shown, 6)} 項 <ChevronDown size={12} />
-        </button>
-      ) : (
-        shown > 3 && (
-          <button type="button" className="neo-progress-more" onClick={() => show(3)}>
-            顯示較少
+    <details open={initiallyOpen}>
+      <summary>
+        {title} <span>{items.length}</span> <ChevronDown size={14} aria-hidden="true" />
+      </summary>
+      <section aria-label={title}>
+        {items.slice(0, shown).map(children)}
+        {items.length > shown ? (
+          <button type="button" className="neo-progress-more" onClick={() => show((n) => n + 6)}>
+            再顯示 {Math.min(items.length - shown, 6)} 項 <ChevronDown size={12} />
           </button>
-        )
-      )}
-    </section>
+        ) : (
+          shown > 3 && (
+            <button type="button" className="neo-progress-more" onClick={() => show(3)}>
+              顯示較少
+            </button>
+          )
+        )}
+      </section>
+    </details>
   )
 }
 
@@ -153,17 +157,10 @@ export function SessionProgress({ bridge, view, rows, selected, showTool, showTe
   return (
     <aside className="neo-progress-stack" id="neo-session-progress" hidden={!visible} aria-label="會話進度">
       {selected !== 'todos' && (
-        <SessionTodos
-          compact
-          bridge={bridge}
-          sessionId={view.sessionId}
-          running={Boolean(view.live)}
-          showAll={() => showTool('todos')}
-        />
+        <SessionTodos compact bridge={bridge} view={view} showAll={() => showTool('todos')} />
       )}
       {stats?.files > 0 && (
         <section aria-label="變更">
-          <h3>變更</h3>
           <button
             type="button"
             onClick={() => {
@@ -197,7 +194,7 @@ export function SessionProgress({ bridge, view, rows, selected, showTool, showTe
           </button>
         </section>
       )}
-      <MoreList title="子代理" items={children}>
+      <MoreList title="子代理" items={children} initiallyOpen>
         {(job) => (
           <button
             key={job.id}

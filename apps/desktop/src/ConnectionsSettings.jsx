@@ -1,9 +1,12 @@
 import { ui, uiText } from './ui-language.mjs'
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { bridgeErrorCode } from './bridge-errors.mjs'
 import { CatalogPicker } from './CatalogPicker.jsx'
 import { ModelEditor } from './ModelEditor.jsx'
 import {
   Cable,
+  Copy,
+  ExternalLink,
   ChevronDown,
   ChevronRight,
   KeyRound,
@@ -703,10 +706,108 @@ function SubscriptionContexts({ rows, busy, act }) {
   )
 }
 
+// The main process independently checks the current login and opens this
+// exact page. Never construct a link from a response or include the code.
+const devicePage = 'https://auth.openai.com/codex/device'
+
+function DeviceAuthorization({ bridge, code, busy, recheck, cancel }) {
+  const [browser, setBrowser] = useState('idle')
+  const [copy, setCopy] = useState('idle')
+  async function openPage() {
+    setBrowser('opening')
+    try {
+      const accepted = await bridge.request('coding-plans/open-login')
+      setBrowser(accepted === true ? 'requested' : 'failed')
+    } catch (error) {
+      if (bridgeErrorCode(error) === 'SUBSCRIPTION_SIGN_IN_CLOSED') {
+        setBrowser('closed')
+        void recheck()
+      } else setBrowser('failed')
+    }
+  }
+  async function copyAddress() {
+    setCopy('copying')
+    try {
+      await navigator.clipboard.writeText(devicePage)
+      setCopy('copied')
+    } catch {
+      setCopy('failed')
+    }
+  }
+  return (
+    <div className="neo-plan-login">
+      {browser === 'closed' ? (
+        <p role="alert">這次授權已結束，請重新檢查登入狀態。</p>
+      ) : code ? (
+        <>
+          <strong>1. 開啟 OpenAI 授權頁</strong>
+          <div className="neo-device-page">
+            <span dir="ltr">{devicePage}</span>
+            <button type="button" onClick={copyAddress} disabled={copy === 'copying'} aria-live="polite">
+              {copy === 'copied' ? <Check size={14} /> : <Copy size={14} />}
+              {copy === 'copied' ? '已複製網址' : '複製網址'}
+            </button>
+          </div>
+          {copy === 'failed' && <p role="alert">無法複製，請選取網址手動複製。</p>}
+          <button
+            type="button"
+            className="neo-pref-primary"
+            disabled={busy || browser === 'opening'}
+            onClick={openPage}
+          >
+            <ExternalLink size={15} />
+            {browser === 'requested' || browser === 'failed' ? '重新開啟授權頁' : '開啟授權頁'}
+          </button>
+          <p role={browser === 'failed' ? 'alert' : 'status'}>
+            {browser === 'opening'
+              ? '正在請求系統開啟瀏覽器…'
+              : browser === 'requested'
+                ? '已請求系統開啟瀏覽器。若沒有看到新頁面，請在自己的裝置上手動開啟上方網址。'
+                : browser === 'failed'
+                  ? '無法開啟瀏覽器。請重試，或在自己的裝置上手動開啟上方網址。'
+                  : '請按「開啟授權頁」，或在自己的裝置上手動開啟上方網址。'}
+          </p>
+          <strong>2. 輸入驗證碼並確認授權</strong>
+          <div className="neo-device-code">
+            <code dir="ltr">{code}</code>
+            <small>僅在上方的 OpenAI 網址輸入，請勿分享驗證碼。</small>
+          </div>
+          <p role="status">正在等待 OpenAI 確認授權。完成後若仍未連接，請重新檢查登入。</p>
+        </>
+      ) : (
+        <p role="status">此視窗沒有驗證碼。請回到開始登入的視窗，或取消後重新登入。</p>
+      )}
+      <div className="neo-price-actions">
+        <button type="button" disabled={busy} onClick={recheck}>
+          <RefreshCw size={14} />
+          重新檢查登入
+        </button>
+        <button type="button" disabled={busy} onClick={cancel}>
+          取消登入
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function OpenAiSubscription({ bridge }) {
   const generation = useRef(0)
-  const [data, set] = useState(null),
-    [busy, lock] = useState(false),
+  const [{ data, attempt, ended }, update] = useState({ data: null, attempt: 0 })
+  function set(next, action) {
+    update((prev) => ({
+      data: next,
+      // Keep browser feedback on focus/refresh but never carry it into a new attempt.
+      attempt: prev.attempt + Number(next?.login?.code !== prev.data?.login?.code),
+      ended: !next || next.status === 'pending' || next.status === 'connected'
+        ? null
+        : action === 'cancel'
+          ? 'cancelled'
+          : prev.data?.status === 'pending' || action === 'start'
+            ? 'ended'
+            : prev.ended,
+    }))
+  }
+  const [busy, lock] = useState(false),
     [error, issue] = useState(''),
     [confirm, ask] = useState(false),
     [nonce, reload] = useState(0)
@@ -783,12 +884,12 @@ function OpenAiSubscription({ bridge }) {
       })
       if (serial === generation.current) {
         if (action === 'start' && r.status === 'pending' && reconcileStart.current) queued.current = true
-        else set(r)
+        else set(r, action)
       }
       ask(false)
     } catch (e) {
       if (serial === generation.current) {
-        issue(e.message)
+        issue(action === 'start' ? '無法取得驗證碼。請檢查連線，再按「使用 ChatGPT 繼續」。' : e.message)
         if (
           [
             'SUBSCRIPTION_CHANGED',
@@ -850,6 +951,15 @@ function OpenAiSubscription({ bridge }) {
                 ? '請重新授權目前的帳號。想使用其他帳號時，請先登出。'
                 : '登入 ChatGPT 後，可在 I-Harness 中選用訂閱提供的 Codex 模型。'}
             </p>
+            <p role="status">
+              {busy && acting.current === 'start'
+                ? '正在向 OpenAI 取得驗證碼…'
+                : ended === 'cancelled'
+                  ? '已取消登入。'
+                  : ended
+                    ? '這次登入已結束或驗證碼已過期。請重新登入以取得新碼。'
+                    : '下一步會顯示驗證碼，不會自動開啟瀏覽器。'}
+            </p>
             <button type="button" className="neo-pref-primary" disabled={busy} onClick={() => act('start')}>
               使用 ChatGPT 繼續
               <ArrowRight size={15} />
@@ -857,29 +967,14 @@ function OpenAiSubscription({ bridge }) {
           </div>
         )}
         {pending && (
-          <div className="neo-plan-login">
-            <p role="status">請在 OpenAI 授權頁完成登入。驗證碼僅供你本人使用。</p>
-            {data.login && <code>{data.login.code}</code>}
-            <div className="neo-price-actions">
-              {data.login && (
-                <button
-                  type="button"
-                  className="neo-pref-primary"
-                  disabled={busy}
-                  onClick={() => bridge.request('coding-plans/open-login').catch((e) => issue(e.message))}
-                >
-                  開啟授權頁
-                </button>
-              )}
-              <button type="button" disabled={busy} onClick={() => refresh.current?.()}>
-                <RefreshCw size={14} />
-                重新檢查登入
-              </button>
-              <button type="button" disabled={busy} onClick={() => act('cancel')}>
-                取消登入
-              </button>
-            </div>
-          </div>
+          <DeviceAuthorization
+            key={attempt}
+            bridge={bridge}
+            code={data.login?.code}
+            busy={busy}
+            recheck={() => refresh.current?.()}
+            cancel={() => act('cancel')}
+          />
         )}
         {connected && (
           <div className="neo-setting-row">

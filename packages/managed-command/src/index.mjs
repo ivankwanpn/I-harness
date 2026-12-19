@@ -52,7 +52,9 @@ function checkOptions(options) {
     throw new TypeError('identity must carry bigint dev and ino from the opened workspace.')
   if (assertWorkspace !== undefined && typeof assertWorkspace !== 'function') throw new TypeError('assertWorkspace must be a function.')
   if (outputDir !== undefined && (typeof outputDir !== 'string' || !path.isAbsolute(outputDir) || insideWorkspace(workspace, path.resolve(outputDir))))
-    throw new TypeError('outputDir must be an absolute private path outside the workspace.')
+    throw Object.assign(new TypeError('outputDir must be an absolute private path outside the workspace.'), {
+      code: 'COMMAND_OUTPUT_LOCATION_INVALID',
+    })
   const actualPlatform = platform ?? process.platform
   if (typeof actualPlatform !== 'string') throw new TypeError('platform must be a string.')
   if (spawnImpl !== undefined && typeof spawnImpl !== 'function') throw new TypeError('spawnImpl must be a function.')

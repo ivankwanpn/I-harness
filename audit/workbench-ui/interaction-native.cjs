@@ -39,6 +39,8 @@ const server = http.createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(chunks).toString()),
       last = body.messages.at(-1),
       prompt = body.messages.findLast((m) => m.role === 'user')?.content ?? ''
+    const wholeList = body.tools?.some((tool) => tool.function?.name === 'todo_write')
+    const tasks = ['確認四月結帳日', '核對 README 與對帳說明', '比對月結報表', '整理異常項目', '回報檢查結果']
     requests.push({ model: body.model, prompt, tools: body.tools?.length ?? 0 })
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     const send = (v) => res.write('data: ' + JSON.stringify(v) + '\n\n'),
@@ -97,13 +99,15 @@ const server = http.createServer(async (req, res) => {
       emit({ content: '四月於 30 日結帳。' })
     } else if (prompt.includes('確認清單全部完成')) {
       if (last.role !== 'tool' || last.tool_call_id === 'find-finish') {
-        const discover = last.role !== 'tool'
-        const args = discover
-          ? { names: ['update_todos'] }
-          : {
-              revision: 1,
-              changes: [2, 3, 4].map((i) => ({ type: 'edit', id: 'item-' + i, status: 'completed' })),
-            }
+        const discover = !wholeList && last.role !== 'tool'
+        const args = wholeList
+          ? { todos: tasks.map((content) => ({ content, status: 'completed' })) }
+          : discover
+            ? { names: ['update_todos'] }
+            : {
+                revision: 1,
+                changes: [2, 3, 4].map((i) => ({ type: 'edit', id: 'item-' + i, status: 'completed' })),
+              }
         emit({
           role: 'assistant',
           tool_calls: [
@@ -111,7 +115,10 @@ const server = http.createServer(async (req, res) => {
               index: 0,
               id: discover ? 'find-finish' : 'finish-list',
               type: 'function',
-              function: { name: discover ? 'find_tools' : 'update_todos', arguments: JSON.stringify(args) },
+              function: {
+                name: wholeList ? 'todo_write' : discover ? 'find_tools' : 'update_todos',
+                arguments: JSON.stringify(args),
+              },
             },
           ],
         })
@@ -138,19 +145,16 @@ const server = http.createServer(async (req, res) => {
         return
       }
       if (last.role !== 'tool' || last.tool_call_id === 'find-todos') {
-        const pick = last.role !== 'tool'
-        const changes = [
-          '確認四月結帳日',
-          '核對 README 與對帳說明',
-          '比對月結報表',
-          '整理異常項目',
-          '回報檢查結果',
-        ].map((content, i) => ({
-          type: 'add',
-          id: 'item-' + i,
+        const pick = !wholeList && last.role !== 'tool'
+        const todos = tasks.map((content, i) => ({
           content,
           status: i < 2 ? 'completed' : i === 2 ? 'in_progress' : 'pending',
         }))
+        const args = wholeList
+          ? { todos }
+          : pick
+            ? { names: ['update_todos'] }
+            : { revision: 0, changes: todos.map((item, i) => ({ type: 'add', id: 'item-' + i, ...item })) }
         emit({
           role: 'assistant',
           tool_calls: [
@@ -159,8 +163,8 @@ const server = http.createServer(async (req, res) => {
               id: pick ? 'find-todos' : 'update',
               type: 'function',
               function: {
-                name: pick ? 'find_tools' : 'update_todos',
-                arguments: JSON.stringify(pick ? { names: ['update_todos'] } : { revision: 0, changes }),
+                name: wholeList ? 'todo_write' : pick ? 'find_tools' : 'update_todos',
+                arguments: JSON.stringify(args),
               },
             },
           ],
@@ -471,17 +475,30 @@ const server = http.createServer(async (req, res) => {
             9000,
             'automatic remaining work without opening sidebar',
           )
-          proof.todo = await ui(
-            `(()=>{const panel=document.querySelector('.neo-progress-stack'),a=panel.getBoundingClientRect(),b=document.querySelector('.neo-timeline-area').getBoundingClientRect(),prog=panel.querySelector('progress');return {right:a.right<b.right&&a.right>b.right-32,overlay:a.left>b.left&&a.left<b.right&&a.top<b.top+12&&panel.offsetHeight>60,spinner:!!panel.querySelector('.neo-progress-running'),done:prog.value,count:prog.max,active:panel.querySelector('[data-status=in_progress]').innerText}})()`,
-          )
+          const progressLayout = () => ui(`(() => {
+            const panel = document.querySelector('.neo-progress-stack')
+            const rect = panel.getBoundingClientRect()
+            const timeline = document.querySelector('.neo-timeline-area').getBoundingClientRect()
+            const dock = document.querySelector('.neo-dock').getBoundingClientRect()
+            const progress = panel.querySelector('progress')
+            return {
+              separate: rect.height > 0 && rect.bottom <= timeline.top && timeline.height > 0 &&
+                timeline.bottom <= dock.top + 1 && rect.left >= timeline.left && rect.right <= timeline.right,
+              spinner: !!panel.querySelector('header .neo-progress-running'),
+              done: progress.value, count: progress.max, active: panel.querySelector('header strong').innerText,
+            }
+          })()`)
+          proof.todo = await progressLayout()
           if (
-            !proof.todo.right ||
-            !proof.todo.overlay ||
+            !proof.todo.separate ||
+            proof.todo.active !== '比對月結報表' ||
             !proof.todo.spinner ||
             proof.todo.done !== 2 ||
             proof.todo.count !== 5
           )
             throw Error('Missing automatic to-do summary')
+          await click("document.querySelector('.neo-progress-stack .neo-todo-progress [aria-expanded=false]')")
+          await wait(() => ui("!!document.querySelector('.neo-progress-stack li')?.offsetHeight"), 4000, 'expanded todo list')
           proof.todo.rowPitch = await ui(
             `(()=>{const rows=[...document.querySelectorAll('.neo-progress-stack li')];return rows[1].getBoundingClientRect().top-rows[0].getBoundingClientRect().top})()`,
           )
@@ -505,7 +522,7 @@ const server = http.createServer(async (req, res) => {
           await wait(
             () => ui('document.querySelector(".neo-progress-stack").hidden'),
             4000,
-            'hidden floating progress',
+            'hidden progress strip',
           )
           const off = await geometry()
           if (JSON.stringify(on) !== JSON.stringify(off))
@@ -515,6 +532,13 @@ const server = http.createServer(async (req, res) => {
           await capture('overview')
           const originalSize = win.getContentSize()
           try {
+            for (const [width, height] of [[1160, 790], [660, 470]]) {
+              win.setContentSize(width, height)
+              await wait(() => ui(`innerWidth===${width} && innerHeight===${height}`), 5000, 'progress viewport')
+              const layout = await progressLayout()
+              if (!layout.separate) throw Error(`Progress overlaps chat at ${width}×${height}`)
+              await capture(`overview-${width}`)
+            }
             win.setContentSize(1920, 1040)
             await wait(() => ui('innerWidth>1300'), 5000, 'wide desktop')
             await capture('overview-wide')

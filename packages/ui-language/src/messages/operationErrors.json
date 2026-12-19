@@ -17,6 +17,7 @@
   "圖片解碼器未完成驗證。": ["图片解码器未完成验证。", "The image decoder didn’t finish verification."],
   "原圖存放區只能由這個會話持有的寫入者修改。": ["只有此会话的写入器才能修改原图存储区。", "Only this session’s writer can modify the original image store."],
   "工作區資料夾已變更，請重新開啟。": ["工作区文件夹已更改，请重新打开。", "The workspace folder has changed. Reopen it."],
+  "命令輸出必須存放在工作區外。請用「開啟工作區」改選不包含 Neo 資料目錄的專案資料夾，或將 IH_NEO_HOME 設為工作區外的目錄後重新啟動 Neo。": ["命令输出必须保存在工作区外。请用“打开工作区”改选不包含 Neo 数据目录的项目文件夹，或将 IH_NEO_HOME 设为工作区外的目录后重启 Neo。", "Command output must be stored outside the workspace. Use “Open workspace” to choose a project folder that doesn’t contain the Neo data directory, or set IH_NEO_HOME to a directory outside the workspace and restart Neo."],
   "模型工作的原會話已變更。": ["模型任务的原会话已更改。", "The original session for this model job has changed."],
   "會話的位置不是一般檔案。": ["会话路径指向的不是普通文件。", "The session path doesn’t point to a regular file."],
   "同一會話有兩份已綁定的紀錄，請先核對來源。": ["同一会话绑定了两条记录，请先核对来源。", "Two records are bound to the same session. Verify their sources first."],

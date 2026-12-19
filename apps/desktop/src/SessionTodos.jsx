@@ -48,9 +48,20 @@ function useTodoSnapshot(bridge, sessionId) {
   }, [bridge, sessionId, refresh])
   return { list: list?.sessionId === sessionId ? list : null, error, retry: () => update((n) => n + 1) }
 }
-export function SessionTodos({ bridge, sessionId, compact = false, running = false, showAll }) {
-  const { list, error, retry } = useTodoSnapshot(bridge, sessionId)
-  const [expanded, choose] = useState(null)
+
+// A queued input does not retire the current list. Only a new turn does.
+// If the writer is unknown, keep the snapshot available as history only.
+function belongsToLatestTurn(list, view) {
+  const turn = list.turn
+  if (!turn?.inputId || !Number.isSafeInteger(turn.start)) return false
+  if (view.live) return turn.start === view.live.start && turn.inputId === view.live.inputId
+  const last = view.records?.findLast((r) => r.fact.type === 'turn/start')
+  return last?.revision === turn.start && last.fact.inputId === turn.inputId
+}
+
+export function SessionTodos({ bridge, view, compact = false, showAll }) {
+  const { list, error, retry } = useTodoSnapshot(bridge, view.sessionId)
+  const [expandedTurn, choose] = useState(null)
   const listId = React.useId()
   if (error)
     return (
@@ -75,16 +86,24 @@ export function SessionTodos({ bridge, sessionId, compact = false, running = fal
         <p>代理整理工作步驟後，清單會顯示在這裡。</p>
       </div>
     )
+  const latest = belongsToLatestTurn(list, view)
+  if (compact && !latest) return null
+  const running = latest && Boolean(view.live)
   const total = list.items.length,
     done = list.items.filter((i) => i.status === 'completed').length,
     current = list.items.find((i) => i.status === 'in_progress'),
     active = running && current,
     allDone = done === total,
-    open = !compact || (expanded ?? true)
-  // Completed steps remain in the full tab. At completion retain the
-  // entire check list here too, respecting the operator's own disclosure.
+    open = !compact || expandedTurn === list.turn.start
   const visible = compact && !allDone ? list.items.filter((i) => i.status !== 'completed') : list.items
-  const title = allDone ? '待辦已完成' : !open ? (current ?? visible[0]).content : '待辦'
+  let title = '待辦'
+  if (!latest) title = '先前的待辦'
+  else if (allDone) title = '待辦已完成'
+  else if (!open) {
+    title = current && !running
+      ? uiText('尚未完成：{task}', { task: current.content })
+      : (current ?? visible[0]).content
+  }
   const summary = (
     <>
       {allDone ? (
@@ -108,7 +127,12 @@ export function SessionTodos({ bridge, sessionId, compact = false, running = fal
     >
       <header>
         {compact ? (
-          <button type="button" aria-controls={listId} aria-expanded={open} onClick={() => choose(!open)}>
+          <button
+            type="button"
+            aria-controls={listId}
+            aria-expanded={open}
+            onClick={() => choose(open ? null : list.turn.start)}
+          >
             {summary}
             <ChevronDown size={14} aria-hidden="true" />
           </button>
@@ -154,11 +178,13 @@ export function SessionTodos({ bridge, sessionId, compact = false, running = fal
         </ul>
         {!compact && (
           <p className="neo-todo-caption">
-            {done === total
-              ? '全部完成'
-              : !running && current
-                ? '回合已結束，保留上次記錄的進度。'
-                : uiText('剩餘 {count} 項', { count: total - done })}
+            {!latest && view.live
+              ? '這是先前的清單，本回合尚未更新待辦。'
+              : allDone
+                ? '全部完成'
+                : !running && current
+                  ? '回合已結束，保留上次記錄的進度。'
+                  : uiText('剩餘 {count} 項', { count: total - done })}
           </p>
         )}
       </div>

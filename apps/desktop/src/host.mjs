@@ -304,6 +304,11 @@ export async function createDesktopHost(config, emit, onProcessTransport) {
   } catch (cause) {
     await computerUse.close().catch(() => {})
     await computerUseControl.close().catch(() => {})
+    if (cause?.code === 'COMMAND_OUTPUT_LOCATION_INVALID')
+      reject(
+        cause.code,
+        '命令輸出必須存放在工作區外。請用「開啟工作區」改選不包含 Neo 資料目錄的專案資料夾，或將 IH_NEO_HOME 設為工作區外的目錄後重新啟動 Neo。',
+      )
     throw cause
   }
   try {

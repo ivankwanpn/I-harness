@@ -975,12 +975,7 @@ export function ToolSidebar({
           )}
           {current === 'todos' && (
             <div className="neo-side-content">
-              <SessionTodos
-                key={view.sessionId}
-                bridge={bridge}
-                sessionId={view.sessionId}
-                running={Boolean(view.live)}
-              />
+              <SessionTodos key={view.sessionId} bridge={bridge} view={view} />
             </div>
           )}
           {current === 'instructions' && (

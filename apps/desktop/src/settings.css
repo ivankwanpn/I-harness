@@ -216,8 +216,14 @@
 .neo-plan-context .neo-setting-row>span {overflow-wrap:anywhere;}
 .neo-plan-context button span {color:var(--ih-muted);}
 .composer-approval-trigger[data-full-access] {color:var(--ih-warning, #c98526);}
-.neo-plan-login {padding:19px 20px;display:grid;gap:14px;justify-items:start;}
-.neo-plan-login code {font-size:19px;letter-spacing:.08em;user-select:text;}
+.neo-plan-login {padding:18px 20px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;justify-items:start;}
+.neo-plan-login .neo-device-page {display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-width:0;}
+.neo-device-page span {user-select:all;overflow-wrap:anywhere;font-size:13px;color:var(--ih-text);}
+.neo-plan-login .neo-device-code {display:flex;gap:8px 14px;align-items:center;flex-wrap:wrap;min-width:0;}
+.neo-plan-login code {padding:6px 12px;background:var(--pref-control);border:1px solid var(--pref-rule);border-radius:var(--ih-radius-control);font-size:19px;letter-spacing:.08em;user-select:all;overflow-wrap:anywhere;}
+.neo-plan-login small,.neo-preferences .neo-plan-login p {margin:0;font-size:13px;line-height:1.55;color:var(--ih-muted);}
+.neo-preferences .neo-plan-login [role=alert] {color:var(--ih-danger);}
+.neo-plan-login>strong {font-size:14px;font-weight:550;}
 .neo-preferences .neo-plan-windows {gap:0;list-style:none;}
 .neo-plan-windows li {padding:17px 20px;}
 .neo-plan-windows li+li {border-top:1px solid var(--pref-rule);}

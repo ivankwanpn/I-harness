@@ -17,7 +17,10 @@ export function sessionTodoList(storage, root, sessionId, birth, authorize) {
     sessionId,
     birth,
   })
-  return createSessionTodos({
+  // Each tool call / desktop read gets its own service. Even on replay the
+  // displayed snapshot belongs to the last *committed* row, not the caller.
+  let latest
+  const service = createSessionTodos({
     load(id, operationId) {
       if (id !== sessionId) throw localFailure('TODO_SESSION_CHANGED', '待辦清單所屬會話已變更。')
       return journal.read((rows, value) => {
@@ -25,6 +28,7 @@ export function sessionTodoList(storage, root, sessionId, birth, authorize) {
         const last = value(rows.at(-1))
         if (last.snapshot?.revision !== rows.length || last.snapshot.sessionId !== sessionId)
           throw localFailure('TODO_RECORD_INVALID', '無法核對待辦清單的版本。')
+        latest = last
         const saved =
           operationId && rows.findLast((row) => value(row).receipt?.request.operationId === operationId)
         return { snapshot: last.snapshot, receipt: saved ? value(saved).receipt : undefined }
@@ -35,6 +39,24 @@ export function sessionTodoList(storage, root, sessionId, birth, authorize) {
       return journal.append(expectedRevision, { snapshot, receipt }, authorize)
     },
   })
+  return {
+    ...service,
+    forDisplay(snapshot) {
+      if (latest?.snapshot.revision !== snapshot.revision) return snapshot
+      // Keep the receipt and the model-facing snapshot private and unchanged.
+      try {
+        const coordinate = JSON.parse(latest.receipt.request.operationId)
+        if (Array.isArray(coordinate)) {
+          const [inputId, start] = coordinate
+          if (typeof inputId === 'string' && inputId && Number.isSafeInteger(start) && start > 0)
+            return { ...snapshot, turn: { inputId, start } }
+        }
+      } catch {
+        // Older entries without a turn coordinate are still readable as history.
+      }
+      return snapshot
+    },
+  }
 }
 
 function countsMessage(counts) {
@@ -114,7 +136,7 @@ export function todoWriteTool(serviceFor, sessionId, onChange) {
         throw cause
       }
       if (result.status === 'applied' || result.status === 'replayed') {
-        onChange?.(result.snapshot)
+        onChange?.(service.forDisplay?.(result.snapshot) ?? result.snapshot)
         return { content: countsMessage(result.counts) }
       }
       if (result.status === 'operation-id-reused') {
@@ -128,7 +150,7 @@ export function todoWriteTool(serviceFor, sessionId, onChange) {
             : todo,
         )
         if (JSON.stringify(result.todos) === JSON.stringify(requested)) {
-          onChange?.(result.snapshot)
+          onChange?.(service.forDisplay?.(result.snapshot) ?? result.snapshot)
           return { content: countsMessage(result.counts) }
         }
       }
@@ -207,9 +229,10 @@ export function todoTools(serviceFor, sessionId, onChange) {
       if (Object.keys(args).some((k) => k !== 'changes' && k !== 'revision'))
         return { errorCode: 'INVALID_TODO_REQUEST', content: 'Expected revision and changes.' }
       const operationId = JSON.stringify([ctx.inputId, ctx.start, ctx.request, ctx.callId])
+      const service = serviceFor(ctx.signal)
       let result
       try {
-        result = await serviceFor(ctx.signal).update(sessionId, {
+        result = await service.update(sessionId, {
           operationId,
           expectedRevision: args.revision,
           changes: args.changes,
@@ -218,7 +241,8 @@ export function todoTools(serviceFor, sessionId, onChange) {
         if (cause instanceof TypeError) return { errorCode: 'INVALID_TODO_REQUEST', content: cause.message }
         throw cause
       }
-      if (result.status === 'applied' || result.status === 'replayed') onChange?.(result.snapshot)
+      if (result.status === 'applied' || result.status === 'replayed')
+        onChange?.(service.forDisplay?.(result.snapshot) ?? result.snapshot)
       return {
         content: JSON.stringify(result),
         ...(['conflict', 'operation-id-reused'].includes(result.status) && {

@@ -373,6 +373,7 @@ it('directly offers todo_write to a writable foreground request, commits canonic
   const [first, second] = changes
   expect(first).toEqual({
     sessionId,
+    turn: { inputId: 'turn-1', start: toolResults[0].fact.start },
     revision: 1,
     items: [
       { id: expect.any(String), content: 'Inspect the code', status: 'completed' },
@@ -383,6 +384,7 @@ it('directly offers todo_write to a writable foreground request, commits canonic
   // Reordering and completing keeps the existing IDs; new work gets a new ID.
   expect(second).toEqual({
     sessionId,
+    turn: { inputId: 'turn-2', start: toolResults[1].fact.start },
     revision: 2,
     items: [
       { id: first.items[2].id, content: 'Run the checks', status: 'completed' },
