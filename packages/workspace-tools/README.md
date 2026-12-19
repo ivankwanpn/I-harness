@@ -30,6 +30,12 @@ const files = [
 - 路徑以 `/` 分隔，限工作區內的實體目錄和一般檔案；`create_workspace_file` 不會沿連結或 `..` 在另外的位置建立目錄。拒絕絕對路徑、走訪、連結、junction、多重硬連結、VCS 中繼資料、裝置名稱與路徑別名。輸入和結果上限均為 2 MiB，須為不含 NUL 的有效 UTF-8。唯讀檔及帶特殊權限位元的檔案不可編輯。
 - 成功後實際讀回核對，`content` 是含 `path`、`version`、`totalBytes` 的 JSON。`edit_workspace_file` 另含 `line`，是 `oldText` 在修改前檔案中的起始行號（1 起始），供差異預覽標示行號。發佈前取消會清理可確認身分的暫存檔。若無法確認發佈或清理結果，回傳 `outcomeUnknown: true` 與錯誤碼，請先檢查工作區再決定後續操作。
 
+### 預覽與復原單一檔案
+
+成功的編輯收據另含 `restore.offset` 和 `restore.original`，分別是替換起點的 UTF-16 位移及修改前檔案原始位元組的 SHA-256。主機可由已提交的呼叫和成功收據重建 `WorkspaceEditStep[]`，依發生順序呼叫公開的 `prepareWorkspaceRestore(workspace, original, path, steps, signal)`。這是主機操作，不會註冊模型工具。資料只可來自經主機核對的日誌。
+
+預覽回傳 `action`、`currentBytes`、`restoredBytes`、`digest` 和一次性的 `apply(digest, signal)`。主機展示反向差異並取得確認後才執行。第一步為新增、內容和所有版本均與收據吻合時，`remove` 只移除該新檔。其餘 `restore` 只還原該檔內容，保留原有編碼、換行與一般權限。檔案版本、內容或父目錄變動時會拒絕。工具不操作 Git 索引或其他檔案，亦不刪除父目錄。
+
 ### 競寫與復原
 
 編輯前先確認檔案系統支援硬連結。工具在同一父目錄建立獨佔的 `.ih-edit-XXXXXX` 復原目錄，將目標按原檔名移入，再核對移出的檔案身分、大小、修改時間、權限、擁有者及完整位元組。核對相符才用硬連結發佈新版，目標位置若被搶先佔用，連結操作會失敗。讀回新版並再次核對移出的檔案後，才移除舊檔。清理只移除已核對的項目及空目錄。

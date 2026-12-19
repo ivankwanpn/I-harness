@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { workspaceEditTools, workspaceReadTool } from '@ih-neo/workspace-tools'
+import { prepareWorkspaceRestore, workspaceEditTools, workspaceReadTool } from '@ih-neo/workspace-tools'
 
 // Actual disk operations, with a few deterministic interleavings around publication.
 const hooks = vi.hoisted(() => ({}))
@@ -108,7 +108,8 @@ it('round trips read_file versions, mode, literal replacement, BOM and mixed lin
   const receipt = JSON.parse(result.content)
   expect(receipt.version).not.toBe(version)
   expect(receipt.line).toBe(2)
-  const { line: reportedLine, ...saved } = receipt
+  const { line: reportedLine, restore, ...saved } = receipt
+  expect(restore).toEqual({ offset: content.indexOf('old'), original: expect.stringMatching(/^[a-f0-9]{64}$/) })
   expect(reportedLine).toBe(2)
   expect(await read(name, { version: receipt.version })).toMatchObject({
     ...saved,
@@ -601,4 +602,85 @@ it('reports the line of the replaced text as read before the edit', async () => 
   const first = await edit({ path: 'lines.txt', version: JSON.parse(third.content).version, oldText: 'one\ntwo', newText: 'ONE\nTWO' })
   expect(first.errorCode).toBeUndefined()
   expect(JSON.parse(first.content).line).toBe(1)
+})
+
+async function recordEdit(name, oldText, newText) {
+  const priorVersion = (await read(name)).version
+  const result = await edit({ path: name, version: priorVersion, oldText, newText })
+  expect(result.errorCode).toBeUndefined()
+  const {version, restore} = JSON.parse(result.content)
+  return {kind:'edit', oldText, newText, priorVersion, version, restore}
+}
+
+const prepareUndo = (name, steps, signal = context().signal) =>
+  prepareWorkspaceRestore(root, bound, name, steps, signal)
+
+it('restores the exact first bytes after repeated replacements, deletions, BOM and mixed line endings', async () => {
+  const src = '\uFEFFfirst🥤\r\nswap\ncommon\r\nend\r'
+  await fs.writeFile(file('a'), src)
+  const chain = [await recordEdit('a', 'swap', 'common'), await recordEdit('a', 'end\r', '')]
+  const review = await prepareUndo('a', chain)
+  expect(review.action).toBe('restore')
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('\uFEFFfirst🥤\r\ncommon\ncommon\r\n')
+  await expect(review.apply('wrong', context().signal)).rejects.toMatchObject({code:'FILE_CHANGED'})
+  const result = await review.apply(review.digest, context().signal)
+  expect(result.errorCode).toBeUndefined()
+  expect(await fs.readFile(file('a'), 'utf8')).toBe(src)
+  await expect(review.apply(review.digest, context().signal)).rejects.toMatchObject({code:'FILE_CHANGED'})
+  await expect(prepareUndo('a', chain)).rejects.toMatchObject({code:'FILE_CHANGED'})
+})
+
+it('restores a replacement that leaves the file empty without accepting empty matches in the model edit tool', async () => {
+  await fs.writeFile(file('a'), 'all')
+  const undo = await prepareUndo('a', [await recordEdit('a', 'all', '')])
+  expect((await undo.apply(undo.digest, context().signal)).errorCode).toBeUndefined()
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('all')
+})
+
+it('does not restore over a later user edit even if the visible text matches', async () => {
+  await fs.writeFile(file('a'), 'old')
+  const chain = [await recordEdit('a', 'old', 'new')]
+  const undo = await prepareUndo('a', chain)
+  await fs.rename(file('a'), file('kept'))
+  await fs.writeFile(file('a'), 'new')
+  expect((await undo.apply(undo.digest, context().signal)).errorCode).toBe('FILE_CHANGED')
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('new')
+  await expect(prepareUndo('a', chain)).rejects.toMatchObject({code:'FILE_CHANGED'})
+})
+
+it('refuses broken version chains, altered offsets, foreign roots, aliases and shared inodes', async () => {
+  await fs.writeFile(file('a'), 'abcd')
+  const first = await recordEdit('a','bc','ef')
+  const second = await recordEdit('a','d','g')
+  await expect(prepareUndo('a',[first,{...second,priorVersion:first.priorVersion}])).rejects.toMatchObject({code:'FILE_CHANGED'})
+  await expect(prepareUndo('a',[{...first,restore:{...first.restore,offset:2}},second])).rejects.toMatchObject({code:'FILE_CHANGED'})
+  await expect(prepareUndo('a',[{...first,restore:{...first.restore,original:'0'.repeat(64)}},second])).rejects.toMatchObject({code:'FILE_CHANGED'})
+  await expect(prepareUndo('../a',[first,second])).rejects.toMatchObject({code:'WORKSPACE_PATH_DENIED'})
+  await expect(prepareWorkspaceRestore(root, {...bound,ino:bound.ino+1n}, 'a',[first,second],context().signal)).rejects.toMatchObject({code:'WORKSPACE_PATH_DENIED'})
+  await fs.link(file('a'),file('other'))
+  await expect(prepareUndo('a',[first,second])).rejects.toMatchObject({code:'WORKSPACE_PATH_DENIED'})
+  expect(await fs.readFile(file('a'),'utf8')).toBe('aefg')
+})
+
+it('can remove only the verified file created by this turn and leaves the parent and siblings alone', async () => {
+  const name='nested/價格.mjs', content='new file'
+  const result = await create({path:name,content})
+  const first={kind:'create',content,version:JSON.parse(result.content).version}
+  const chain = [first,await recordEdit(name,'new','revised')]
+  await fs.writeFile(file('nested/sibling'),'keep')
+  await expect(prepareUndo(name,[{...first,content:'foreign'},chain[1]])).rejects.toMatchObject({code:'FILE_CHANGED'})
+  const undo=await prepareUndo(name,chain)
+  expect(undo.action).toBe('remove')
+  expect((await undo.apply(undo.digest,context().signal)).errorCode).toBeUndefined()
+  expect(await fs.readdir(file('nested'))).toEqual(['sibling'])
+  expect(await fs.readFile(file('nested/sibling'),'utf8')).toBe('keep')
+})
+
+it('keeps a file created by the agent if it was edited after the preview or the operation was cancelled', async () => {
+  const result=await create({path:'a',content:'original'})
+  const undo=await prepareUndo('a',[{kind:'create',content:'original',version:JSON.parse(result.content).version}])
+  await expect(undo.apply(undo.digest, AbortSignal.abort())).rejects.toMatchObject({name:'AbortError'})
+  await fs.writeFile(file('a'),'manual')
+  expect((await undo.apply(undo.digest,context().signal)).errorCode).toBe('FILE_CHANGED')
+  expect(await fs.readFile(file('a'),'utf8')).toBe('manual')
 })

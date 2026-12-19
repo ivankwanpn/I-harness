@@ -89,7 +89,10 @@ function request(create: boolean, args: Readonly<Record<string, unknown>>): Requ
   return { path: name, version: args.version, oldText, newText }
 }
 
-function replace(bytes: Buffer, oldText: string, newText: string): { text: string; line: number } {
+const fingerprint = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+type EditProof = { offset: number; original: string }
+
+function replace(bytes: Buffer, oldText: string, newText: string) {
   let source: string
   try {
     source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
@@ -104,7 +107,7 @@ function replace(bytes: Buffer, oldText: string, newText: string): { text: strin
   // The 1-based line of the replaced span in the file as it was read. Diffs
   // show this line so a review can find the edit in the saved file.
   const line = source.slice(0, at).split('\n').length
-  return { text: text(source.slice(0, at) + newText + source.slice(at + oldText.length)), line }
+  return { text: text(source.slice(0, at) + newText + source.slice(at + oldText.length)), line, offset: at }
 }
 
 type CreatedDirectory = { path: string; info: BigIntStats; parentDepth: number }
@@ -276,13 +279,15 @@ async function contents(file: string, info: BigIntStats, signal?: AbortSignal, f
 }
 
 type Original = { info: BigIntStats; bytes: Buffer }
+// This branch is never accepted by request() or exposed to a model tool.
+type Restoration = { path: string; version: string; restoredBytes: Buffer; reviewedBytes: Buffer }
 
 async function prepare(
   file: string,
   dev: bigint,
-  input: Request,
+  input: Request | Restoration,
   signal: AbortSignal,
-): Promise<{ before?: Original; data: Buffer; line?: number }> {
+): Promise<{ before?: Original; data: Buffer; line?: number; proof?: EditProof }> {
   if ('content' in input) {
     try {
       await lstat(file)
@@ -297,11 +302,16 @@ async function prepare(
   if ((before.mode & 0o7000n) || !(before.mode & 0o222n)) throw denied()
   // Require write access to the original even when the directory permits replacing a read-only file.
   const source = await contents(file, before, signal, constants.O_RDWR)
+  if ('restoredBytes' in input) {
+    if (!source.equals(input.reviewedBytes)) throw changed()
+    return { before: { info: before, bytes: source }, data: input.restoredBytes }
+  }
   const replaced = replace(source, input.oldText, input.newText)
   return {
     before: { info: before, bytes: source },
     data: Buffer.from(replaced.text),
     line: replaced.line,
+    proof: { offset: replaced.offset, original: fingerprint(source) },
   }
 }
 
@@ -372,9 +382,13 @@ function recoverySlot(dir: string, target: ReturnType<typeof location>, before: 
       throw denied()
   }
 
-  async function prepare(temporary: string, own: Identity) {
+  async function pin() {
     owner = await lstat(dir, { bigint: true })
     await verify()
+  }
+
+  async function prepare(temporary: string, own: Identity) {
+    await pin()
     if (!identity(own, await regular(temporary, before.info.dev))) throw denied()
     // Find out whether no-replace publication and recovery are supported before displacing any user data.
     const probe = path.join(dir, path.basename(temporary))
@@ -398,16 +412,22 @@ function recoverySlot(dir: string, target: ReturnType<typeof location>, before: 
     await checkOriginal(saved, captured, before)
   }
 
-  async function discard(published: BigIntStats) {
+  async function discard(published?: BigIntStats) {
     await verify()
     const current = await singleFile(saved, before.info.dev)
     if (!captured || !stable(current, captured)) throw changed()
     await checkOriginal(saved, current, before)
-    if (
-      !stable(await lstat(target.file, { bigint: true }), published) ||
-      !stable(await lstat(saved, { bigint: true }), current)
-    )
-      throw changed()
+    if (published) {
+      if (!stable(await lstat(target.file, { bigint: true }), published)) throw changed()
+    } else {
+      try {
+        await lstat(target.file)
+        throw changed()
+      } catch (cause) {
+        if (nativeCode(cause) !== 'ENOENT') throw cause
+      }
+    }
+    if (!stable(await lstat(saved, { bigint: true }), current)) throw changed()
     await unlink(saved)
     state = 'empty'
   }
@@ -452,10 +472,10 @@ function recoverySlot(dir: string, target: ReturnType<typeof location>, before: 
     await rmdir(dir)
   }
 
-  return { prepare, capture, discard, close, retained: () => (state === 'empty' ? dir : saved) }
+  return { prepare, pin, capture, discard, close, retained: () => (state === 'empty' ? dir : saved) }
 }
 
-async function publish(root: string, original: Identity, input: Request, signal: AbortSignal) {
+async function publish(root: string, original: Identity, input: Request | Restoration, signal: AbortSignal) {
   const target = location(root, original, input.path)
   const { file, verify } = target
   const created: CreatedDirectory[] = []
@@ -468,7 +488,7 @@ async function publish(root: string, original: Identity, input: Request, signal:
   try {
     if ('content' in input) await target.ensureParents(signal, created)
     await verify(true, signal)
-    const { before, data, line } = await prepare(file, original.dev, input, signal)
+    const { before, data, line, proof } = await prepare(file, original.dev, input, signal)
     await verify(false, signal)
     signal.throwIfAborted()
     const handle = await open(temporary, 'wx', 0o600)
@@ -546,6 +566,7 @@ async function publish(root: string, original: Identity, input: Request, signal:
             version: version(after),
             totalBytes: Number(after.size),
             ...(line !== undefined && { line }),
+            ...(proof && { restore: proof }),
           }),
         }
   } catch (cause) {
@@ -584,5 +605,148 @@ export async function changeWorkspaceFile(
     }
   } catch (cause) {
     return failure(cause, signal)
+  }
+}
+
+/** The host reconstructs these steps from persisted successful calls, in commit order. */
+export type WorkspaceEditStep =
+  | { readonly kind: 'create'; readonly content: string; readonly version: string }
+  | {
+      readonly kind: 'edit'
+      readonly version: string
+      readonly priorVersion: string
+      readonly oldText: string
+      readonly newText: string
+      readonly restore: Readonly<EditProof>
+    }
+
+function inverse(current: Buffer, steps: readonly WorkspaceEditStep[]): Buffer | null {
+  let textNow: string
+  try {
+    textNow = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(current)
+  } catch {
+    throw notText()
+  }
+  text(textNow)
+  for (let index = steps.length - 1; index >= 0; index--) {
+    const step = steps[index]!
+    if (!/^[a-f0-9]{64}$/.test(step.version)) throw invalid()
+    if (step.kind === 'create') {
+      if (index !== 0 || textNow !== text(step.content)) throw changed()
+      return null
+    }
+    if (step.kind !== 'edit' || !step.restore || !/^[a-f0-9]{64}$/.test(step.priorVersion))
+      throw invalid()
+    if (index > 0 && steps[index - 1]!.version !== step.priorVersion) throw changed()
+    const { offset, original } = step.restore
+    const from = text(step.newText)
+    const to = text(step.oldText)
+    if (
+      !to || from === to || !Number.isSafeInteger(offset) || offset < 0 || offset > textNow.length ||
+      !textNow.startsWith(from, offset)
+    ) throw changed()
+    // Never search for a replacement string: deletions, repeated text and
+    // changes to the same span would otherwise be ambiguous.
+    textNow = text(textNow.slice(0, offset) + to + textNow.slice(offset + from.length))
+    if (fingerprint(Buffer.from(textNow)) !== original) throw changed()
+  }
+  const bytes = Buffer.from(textNow)
+  if (bytes.equals(current)) throw new Refusal('NO_CHANGE', 'This file already has its original content.')
+  return bytes
+}
+
+// Only an attested creation can be removed. Move it into the same protected
+// recovery slot used by editing. A racing replacement is never unlinked.
+async function removeCreation(
+  target: ReturnType<typeof location>,
+  before: Original,
+  signal: AbortSignal,
+): Promise<ToolOutput> {
+  await target.verify(true, signal)
+  if (!stable(await lstat(target.file, { bigint: true }), before.info)) throw changed()
+  const dir = await mkdtemp(path.join(path.dirname(target.file), '.ih-edit-'))
+  const slot = recoverySlot(dir, target, before)
+  let result: ToolOutput
+  let issued = false
+  try {
+    await slot.pin()
+    await slot.capture(signal)
+    signal.throwIfAborted()
+    issued = true
+    await slot.discard()
+    result = { content: JSON.stringify({ removed: true }) }
+  } catch (cause) {
+    result = failure(cause, signal, issued)
+  }
+  try {
+    await slot.close()
+  } catch (cause) {
+    return failure(cause, signal, true, path.relative(path.dirname(dir), slot.retained()).split(path.sep).join('/'))
+  }
+  return result
+}
+
+/**
+ * Prepare a single-file operator decision. The caller owns the original
+ * journal and supplies no replacement bytes from the renderer. Inspection
+ * neither mutates the workspace nor opens a file for writing. The returned
+ * operation rechecks the exact approved version, permissions and bytes.
+ */
+export async function prepareWorkspaceRestore(
+  workspace: string,
+  original: Pick<BigIntStats, 'dev' | 'ino'>,
+  filename: string,
+  steps: readonly WorkspaceEditStep[],
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  const root = path.resolve(workspace)
+  if (root.split(path.sep).some(protectedName)) throw denied()
+  if (!steps.length || steps.length > 256) throw invalid()
+  const relative = request(true, { path: filename, content: '' }).path
+  const bound = { dev: original.dev, ino: original.ino }
+  const target = location(root, bound, relative)
+  await target.verify(true, signal)
+  const tip = steps.at(-1)!.version
+  const info = await regular(target.file, bound.dev)
+  if (version(info) !== tip) throw changed()
+  if ((info.mode & 0o7000n) || !(info.mode & 0o222n)) throw denied()
+  const bytes = await contents(target.file, info, signal)
+  await target.verify(true, signal)
+  const restored = inverse(bytes, steps)
+  const key = folded(target.file)
+  const digest = fingerprint(Buffer.from(JSON.stringify([
+    'file-restore/1', relative, tip, fingerprint(bytes), restored === null ? null : fingerprint(restored),
+  ])))
+  let used = false
+  return {
+    path: relative,
+    version: tip,
+    digest,
+    action: restored === null ? 'remove' as const : 'restore' as const,
+    currentBytes: bytes.length,
+    restoredBytes: restored?.length ?? 0,
+    async apply(confirmation: string, active: AbortSignal): Promise<ToolOutput> {
+      if (used || confirmation !== digest) throw changed()
+      active.throwIfAborted()
+      if (busy.has(key)) throw new Refusal('FILE_BUSY', 'Another workspace write is in progress for this file.')
+      used = true
+      busy.add(key)
+      try {
+        await target.verify(true, active)
+        if (restored === null) {
+          const current = await contents(target.file, info, active, constants.O_RDWR)
+          if (!current.equals(bytes)) throw changed()
+          return await removeCreation(target, { info, bytes }, active)
+        }
+        return await publish(root, bound, {
+          path: relative, version: tip, restoredBytes: restored, reviewedBytes: bytes,
+        }, active)
+      } catch (cause) {
+        return failure(cause, active)
+      } finally {
+        busy.delete(key)
+      }
+    },
   }
 }

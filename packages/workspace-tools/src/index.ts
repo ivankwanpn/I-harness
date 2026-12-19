@@ -9,6 +9,7 @@ import type { ContentSink } from './content-search.ts'
 export { searchContent, searchTextTool, searchTextDefinition } from './content-search.ts'
 export { workingFileNames, indexFileNames, searchFileIndex, findFilesTool, findFilesDefinition } from './file-search.ts'
 export { indexSourceText } from './source-text.ts'
+export { prepareWorkspaceRestore, type WorkspaceEditStep } from './workspace-file.ts'
 export type { SourceRange, SourceTextIndex } from './source-text.ts'
 
 const MAX_PAGE = 64 * 1024
