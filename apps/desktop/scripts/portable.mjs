@@ -48,6 +48,11 @@ export const desktopRuntimeSourceFiles = Object.freeze([
 ])
 /** Canonical Windows computer-use provider worker copied beside its emitted bundle. */
 export const windowsNativeWorkerSource = 'packages/computer-use-windows/src/worker.ps1'
+/** Hardened QuickJS PTC worker bundled beside the chunks that resolve `./worker.js`. */
+export const ptcWorkerSource = 'packages/ptc-quickjs/src/worker.ts'
+// quickjs-emscripten loads this asset relative to the bundled worker entry
+// (`new URL("emscripten-module.wasm", import.meta.url)`).
+export const ptcWorkerWasmAsset = 'emscripten-module.wasm'
 // esbuild preserves new URL('./worker.ps1', import.meta.url) in the emitted ESM
 // chunk, so the asset must live next to every emitted chunk that references it.
 const windowsNativeWorkerReference =
@@ -377,8 +382,113 @@ export function portableWorkerBuildOptions(outdir) {
 /** Bundle the portable worker/CLI chunks and stage the Windows computer-use worker asset. */
 export async function buildPortableWorkers(outdir) {
   const result = await build(portableWorkerBuildOptions(outdir))
+  const ptcWorker = await buildPortablePtcWorker(outdir)
   const windowsWorkerAssets = await stageWindowsNativeWorker(outdir)
-  return { ...result, windowsWorkerAssets }
+  return {
+    ...result,
+    // Worker-package notices are derived from every bundled input, so include
+    // the separately emitted QuickJS worker and its wasm variant's packages.
+    metafile: {
+      inputs: { ...result.metafile.inputs, ...ptcWorker.metafile.inputs },
+      outputs: { ...result.metafile.outputs, ...ptcWorker.metafile.outputs },
+    },
+    windowsWorkerAssets,
+    ptcWorkerAssets: ptcWorker.assets,
+  }
+}
+
+/** Locate the wasm binary used by the release-sync variant in the bundled worker. */
+function quickJsWorkerWasmPath() {
+  const fromPtcPackage = createRequire(path.join(repo, 'packages/ptc-quickjs/package.json'))
+  const quickJsManifest = fromPtcPackage.resolve('quickjs-emscripten/package.json')
+  const fromQuickJs = createRequire(quickJsManifest)
+  return fromQuickJs.resolve('@jitl/quickjs-wasmfile-release-sync/wasm')
+}
+
+/** Bundle the TypeScript QuickJS PTC worker and stage the wasm it loads beside itself. */
+export async function buildPortablePtcWorker(outdir) {
+  const outfile = path.join(outdir, 'worker.js')
+  const result = await build({
+    absWorkingDir: repo,
+    entryPoints: { worker: ptcWorkerSource },
+    outfile,
+    mainFields: workerMainFields,
+    format: 'esm',
+    platform: 'node',
+    target: 'node24',
+    bundle: true,
+    legalComments: 'eof',
+    metafile: true,
+    logLevel: 'warning',
+  })
+  const wasm = path.join(outdir, ptcWorkerWasmAsset)
+  await copyFile(quickJsWorkerWasmPath(), wasm, constants.COPYFILE_EXCL)
+  return { ...result, assets: [outfile, wasm] }
+}
+
+/**
+ * Exercise the PTC runtime chunk emitted into the staged application dir. The
+ * probe imports the actual packaged runtime, which must resolve its sibling
+ * `worker.js`; the worker must load its staged wasm, call a host tool through
+ * the protocol and enforce its wall deadline. No source/dist fallback exists.
+ */
+export async function verifyStagedPtcRuntime(node, outdir, workerBuild) {
+  const workerFile = path.join(outdir, 'worker.js')
+  const wasmFile = path.join(outdir, ptcWorkerWasmAsset)
+  for (const file of [workerFile, wasmFile]) {
+    if (!(await exists(file))) throw Error('The staged PTC QuickJS asset is missing: ' + file)
+  }
+  const runtimeChunks = Object.entries(workerBuild.metafile.outputs)
+    .filter(([, info]) => info.exports?.includes('createQuickJsPtcRuntime'))
+    .map(([name]) => path.resolve(repo, name))
+  if (runtimeChunks.length !== 1)
+    throw Error(
+      'Expected one bundled PTC runtime chunk, found ' + runtimeChunks.length + ': ' + runtimeChunks.join(', '),
+    )
+  const runtimeChunk = runtimeChunks[0]
+  if (!inside(path.resolve(outdir), runtimeChunk))
+    throw Error('The bundled PTC runtime chunk escaped the staged worker directory: ' + runtimeChunk)
+  const probeSource = [
+    `const { createQuickJsPtcRuntime } = await import(${JSON.stringify(pathToFileURL(runtimeChunk).href)})`,
+    `if (typeof createQuickJsPtcRuntime !== 'function') throw Error('The packaged PTC runtime export is unavailable.')`,
+    'const runtime = createQuickJsPtcRuntime({',
+    `  tools: [{ name: 'add', description: 'Add two integers.', effect: 'read', concurrencySafe: true,`,
+    `    inputSchema: { type: 'object', properties: { a: { type: 'integer' }, b: { type: 'integer' } }, required: ['a', 'b'] },`,
+    `    outputSchema: { type: 'object', properties: { sum: { type: 'integer' } }, required: ['sum'] } }],`,
+    `  handlers: { add: async ({ args }) => ({ sum: args.a + args.b }) },`,
+    `  authorize: () => 'allow',`,
+    `  execution: { timeoutMs: 1500, maxScriptBytes: 4096, memoryLimitBytes: 8 * 1024 * 1024,`,
+    `    workerMaxOldGenerationSizeMb: 16, workerMaxYoungGenerationSizeMb: 8, workerStackSizeMb: 1, terminateGraceMs: 500 },`,
+    '})',
+    'try {',
+    `  const result = await runtime.run({ code: 'const first = await tools.add({ a: 19, b: 23 }); return first.sum;' })`,
+    `  if (result.status !== 'completed' || result.value !== 42 || result.calls?.length !== 1)`,
+    `    throw Error('The packaged PTC worker failed its bounded tool call: ' + JSON.stringify({ status: result.status, value: result.value, calls: result.calls?.length }))`,
+    `  const timed = await runtime.run({ code: 'for (;;) {}' })`,
+    `  if (timed.status !== 'cancelled' || timed.reason !== 'timeout')`,
+    `    throw Error('The packaged PTC worker did not enforce its wall deadline: ' + JSON.stringify({ status: timed.status, reason: timed.reason }))`,
+    `  console.log(JSON.stringify({ ok: true, protocol: result.protocol, value: result.value, calls: result.calls.length, timeout: timed.reason }))`,
+    '} finally { await runtime.dispose() }',
+    '',
+  ].join('\n')
+  const probeDir = await mkdtemp(path.join(outdir, '.ptc-runtime-probe-'))
+  const probeFile = path.join(probeDir, 'probe.mjs')
+  try {
+    await writeFile(probeFile, probeSource, { flag: 'wx' })
+    const { stdout } = await exec(node, [probeFile], {
+      cwd: outdir,
+      env: { SystemRoot: process.env.SystemRoot, PATH: path.dirname(node) },
+      windowsHide: true,
+      timeout: 30000,
+      maxBuffer: 256 * 1024,
+    })
+    const result = JSON.parse(stdout.trim().split(/\r?\n/).at(-1))
+    if (!result.ok || result.value !== 42 || result.calls !== 1 || result.timeout !== 'timeout')
+      throw Error('The packaged PTC worker returned an unexpected probe result: ' + stdout.trim())
+    return { ...result, runtimeChunk, worker: workerFile, wasm: wasmFile }
+  } finally {
+    await rm(probeDir, { recursive: true, force: true })
+  }
 }
 
 // The compiler worker loads sibling modules and TypeScript's declaration files by relative path.
@@ -566,6 +676,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       throw Error('A Neo portable must not contain a legacy gateway directory.')
     const nodeInfo = await verifyBundledNode(path.join(bin, 'node.exe'), resources)
     await verifyStagedLock(path.join(bin, 'node.exe'), application)
+    const ptcRuntime = await verifyStagedPtcRuntime(path.join(bin, 'node.exe'), src, workerBuild)
     const vaultHelper = path.join(src, 'dpapi-worker.mjs')
     await copyFile(path.join(repo, 'packages/cache-checkpoints/src/dpapi-worker.mjs'), vaultHelper)
     await exec(path.join(bin, 'node.exe'), [vaultHelper, '--self-check'], {
@@ -615,6 +726,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       payloadSha256,
       node: nodeInfo.version,
       electron: manifest.electron,
+      ptcRuntime: { value: ptcRuntime.value, calls: ptcRuntime.calls, timeout: ptcRuntime.timeout },
     }
   } finally {
     if (!published) {

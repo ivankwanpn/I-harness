@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { execFile } from 'node:child_process'
-import { mkdtemp, mkdir, readFile, readdir, writeFile, access, cp, realpath } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, readdir, writeFile, access, cp, realpath, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,8 +15,10 @@ import {
   nodeLicense,
   portableCliEntry,
   portableManifest,
+  ptcWorkerWasmAsset,
   stageWindowsNativeWorker,
   stageNodeModule,
+  verifyStagedPtcRuntime,
   verifyStagedLock,
   workerExternalModules,
   windowsNativeWorkerSource,
@@ -251,6 +253,51 @@ it(
       'neo-computer-use-note',
     ])
       expect(rendererText, marker).toContain(marker)
+  },
+  120000,
+)
+
+it(
+  'bundles the PTC QuickJS worker and wasm beside the packaged runtime chunks and runs bounded guest code',
+  async () => {
+    const root = await mkdtemp(path.join(evidenceRoot, 'neo-portable-ptc-'))
+    const src = path.join(root, 'resources', 'app', 'src')
+    await mkdir(src, { recursive: true })
+    const result = await buildPortableWorkers(src)
+    const workerFile = path.join(src, 'worker.js')
+    const wasmFile = path.join(src, ptcWorkerWasmAsset)
+    expect(result.ptcWorkerAssets).toEqual([workerFile, wasmFile])
+    // The desktop entry keeps its worker.mjs name; the PTC worker is worker.js.
+    await access(path.join(src, 'worker.mjs'))
+    await access(path.join(src, 'worker.ps1'))
+    const workerText = await readFile(workerFile, 'utf8')
+    expect(workerText).toContain('new URL("emscripten-module.wasm", import.meta.url)')
+    expect(workerText).not.toMatch(/from\s+["']quickjs-emscripten|from\s+["']@ih-neo\/ptc-protocol|from\s+["']@jitl\//)
+    const bundledInputs = new Set(Object.keys(result.metafile.inputs).map((name) => name.replaceAll('\\', '/')))
+    for (const input of [
+      'packages/ptc-quickjs/src/worker.ts',
+      'packages/ptc-quickjs/src/envelopes.ts',
+      'packages/ptc-protocol/src/broker.ts',
+    ])
+      expect(bundledInputs.has(input), input).toBe(true)
+    expect([...bundledInputs].some((input) => input.includes('quickjs-wasmfile-release-sync'))).toBe(true)
+    expect(
+      Object.values(result.metafile.outputs).some((info) => info.exports?.includes('createQuickJsPtcRuntime')),
+    ).toBe(true)
+
+    const info = await verifyStagedPtcRuntime(process.execPath, src, result)
+    expect(info).toMatchObject({ ok: true, protocol: 1, value: 42, calls: 1, timeout: 'timeout' })
+    expect((await readdir(src)).some((name) => name.startsWith('.ptc-runtime-probe-'))).toBe(false)
+
+    // A missing bundled asset fails closed instead of falling back to packages/dist.
+    await rename(workerFile, path.join(root, 'worker.js.removed'))
+    await expect(verifyStagedPtcRuntime(process.execPath, src, result)).rejects.toThrow(
+      'staged PTC QuickJS asset is missing',
+    )
+    await rename(path.join(root, 'worker.js.removed'), workerFile)
+    await rename(wasmFile, path.join(root, 'wasm.removed'))
+    await expect(verifyStagedPtcRuntime(process.execPath, src, result)).rejects.toThrow(ptcWorkerWasmAsset)
+    await rename(path.join(root, 'wasm.removed'), wasmFile)
   },
   120000,
 )
