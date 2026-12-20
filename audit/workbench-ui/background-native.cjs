@@ -157,6 +157,30 @@ async function run() {
   await launch(originalFolder, sessionId)
   await wait(() => ui(() => document.querySelector('.timeline')?.textContent.includes('adapter-ok')), 'back to original chat')
   assert.equal((await ui(() => window.neo.request('bootstrap'))).workspace, originalFolder)
+  // Revealing the latest chat in the current workspace carries a sequence
+  // for acknowledgement, but no historical anchor. Test both entry points
+  // after a second launch without manually reselecting the sidebar row.
+  await ui(() => {
+    window.priorThread = document.querySelector('.neo-thread-heading')
+    window.neo.onEvent((event) => {
+      if (event.type === 'navigation/reveal' && event.target.sessionId === 'tray-work' && !event.target.anchor)
+        window.returnedToLatest = true
+    })
+    const input = document.querySelector('.composer-input')
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(input, 'unsent on relaunch')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await launch(originalFolder, sessionId)
+  await wait(() => ui(() => window.returnedToLatest && !window.priorThread.isConnected &&
+    document.querySelector('.timeline')?.textContent.includes('adapter-ok')), 'same-workspace launch reopened the latest chat')
+  assert.equal(await ui(() => document.querySelector('.composer-input')?.value), 'unsent on relaunch')
+  assert.equal(await ui(() => !!document.querySelector('.neo-team-toggle:enabled')), true, 'Team after a same-workspace launch')
+  await ui(() => document.querySelector('.neo-team-toggle').click())
+  await wait(() => ui(() => !!document.querySelector('#neo-session-team')), 'Team panel after relaunch')
+  await ui(() => document.querySelector('.neo-progress-toggle').click())
+  await wait(() => ui(() => !!document.querySelector('#neo-session-progress:not([hidden])') &&
+    !document.querySelector('#neo-session-team')), 'progress panel after relaunch')
+  assert.equal(peer.calls.length, 1)
   await launch(secondFolder, 'unavailable-chat')
   await wait(() => ui(() => document.body.innerText.includes('已保留目前的工作位置')), 'a missing chat keeps the first folder')
   assert.equal((await ui(() => window.neo.request('bootstrap'))).workspace, originalFolder)
@@ -172,7 +196,7 @@ async function run() {
   assert.equal(peer.calls.length, 1)
   const proof = { mode, sessionId, tray: true, menu: menuLabels(), toggled: true, hiddenDuringRequest: true,
     completedWhileHidden: true, click: true, doubleClick: true, secondLaunch: true, originalWindow: true,
-    explicitLaunch: true, missingChatKeptWorkspace: true, launchDuringReload: true,
+    latestRelaunchPanels: true, draftPreserved: true, explicitLaunch: true, missingChatKeptWorkspace: true, launchDuringReload: true,
     counts, calls: peer.calls.length, openWindows: BrowserWindow.getAllWindows().length }
   await fs.writeFile(path.join(dir, 'verified.json'), JSON.stringify(proof, null, 2), { flag: 'wx' })
   await peer.close()

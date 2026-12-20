@@ -398,7 +398,10 @@ function Workbench({ location, tree, videoFor, images }) {
   const [jump, setJump] = useState(null),
     lastReveal = useRef(0)
   useEffect(() => { showTeam(null) }, [diagnosticScope, page, jump])
-  const progress = useProgressDisplay(bridge, view, diagnosticScope, Boolean(teamOpen || page || jump))
+  // Reopening the current workspace also sends a reveal sequence, even
+  // when the target is the live thread. Only an anchored passage is history.
+  const historical = Boolean(jump?.anchor && view?.passage?.revision > 0 && jump.anchor === view.passage.anchor)
+  const progress = useProgressDisplay(bridge, view, diagnosticScope, Boolean(teamOpen || page || historical))
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
   navigation.label = (value) => titleFor(names, value)
@@ -1912,6 +1915,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     title="切換會話進度"
                     aria-expanded={progress.visible}
                     aria-controls="neo-session-progress"
+                    disabled={offline || historical}
                     onClick={() => {
                       closeTeam()
                       progress.toggle()
@@ -1931,7 +1935,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     aria-expanded={teamOpen}
                     aria-controls={teamOpen ? 'neo-session-team' : undefined}
                     data-active={teamActive || undefined}
-                    disabled={offline || Boolean(jump)}
+                    disabled={offline || historical}
                     onClick={() => showTeam(teamOpen ? null : { scope: diagnosticScope })}
                   >
                     <Users size={16} aria-hidden="true" />
@@ -1942,7 +1946,7 @@ function Workbench({ location, tree, videoFor, images }) {
                 <InheritedConversation key={id} bridge={bridge} id={id} count={view.branch.inheritedTurns} />
               )}
               <div className="neo-thread-body" ref={progress.thread}>
-                {view && !emptyChat && !jump && (
+                {view && !emptyChat && !historical && (
                   <SessionProgress
                     agents={agents}
                     openAgent={openAgent}
@@ -1955,7 +1959,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     showTool={showTool}
                   />
                 )}
-                {teamOpen && view && !emptyChat && !jump && (
+                {teamOpen && view && !emptyChat && !historical && (
                   <TeamPanel
                     key={diagnosticScope}
                     bridge={bridge}
@@ -1967,7 +1971,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     trigger={teamTrigger}
                   />
                 )}
-                {view?.passage?.revision > 0 && jump?.anchor === view.passage.anchor ? (
+                {historical ? (
                   <HistoricalConversation
                     openOutput={openOutput}
                     openSource={openSource}
@@ -2028,7 +2032,7 @@ function Workbench({ location, tree, videoFor, images }) {
                 <CompactionNotice status={compaction} done={compactionDone} />
               </div>
               <div className="neo-dock" hidden={withoutWorkspace}>
-                {view?.live?.changeRevision && !jump && <LiveChanges turn={view.live} />}
+                {view?.live?.changeRevision && !historical && <LiveChanges turn={view.live} />}
                 {!withoutWorkspace &&
                   (!info ||
                     offline ||
