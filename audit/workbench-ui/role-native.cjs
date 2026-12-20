@@ -425,17 +425,21 @@ async function startTeam(page, test) {
 // Check the visible status, durable operation and actual job at each boundary. The unrelated job
 // finishes first, while the leader's HTTP response is still withheld.
 async function progress(page, baseline, completed, reviewing) {
-  const { ui, wait } = page
+  const { ui, wait, tap } = page
+  if (!await ui(() => !!document.getElementById('neo-session-team'))) await tap('.neo-team-toggle')
   const rows = members.map((m, index) => [m.label, m.selection.model,
     completed === 2 || (completed === 1 && index === 1) ? '已完成' : '執行中'])
   await wait(() => ui((rows, completed, reviewing) => {
     const panel = document.getElementById('neo-session-team')
-    const tasks = panel?.querySelectorAll('.neo-team-run .neo-member')
+    const tasks = panel?.querySelectorAll('.neo-team-run button.neo-member')
     if (tasks?.length !== 2 || panel.querySelector('.neo-team-kicker span')?.textContent.trim() !==
-      '已完成 ' + completed + ' / 2 項任務' || panel.querySelector('form, .neo-team-change, .neo-manual-team')) return false
-    if (reviewing !== Boolean(tasks[0].querySelector('.neo-member-body [role=status]'))) return false
+      '已完成 ' + completed + ' / 2 項任務' ||
+      panel.querySelector('form, .neo-team-change, .neo-manual-team, .neo-member-body, .neo-member-result')) return false
+    const review = [...document.querySelectorAll('.neo-agent-page [role=status]')]
+      .some((el) => el.textContent.includes('主代理評估中 · 原工作繼續執行'))
+    if (reviewing !== review) return false
     return rows.every(([label, model, status], i) => {
-      const row = tasks[i].querySelector('summary')
+      const row = tasks[i]
       return row.getClientRects().length && row.querySelector('.neo-agent-label')?.textContent === label + ' · ' + model &&
         row.querySelector('.neo-agent-state')?.textContent === status
     })
@@ -481,19 +485,21 @@ async function inspectJobs({ wait, request }, baseline, completed, reviewing) {
 }
 
 async function previewChange(page) {
-  await page.tap('.neo-team-run .neo-member summary')
+  await page.tap('.neo-team-run button.neo-member')
   await page.wait(() => page.ui((source, brief) => {
-    const node = document.querySelector('.neo-team-run .neo-member-body')
-    return node?.textContent.includes(brief) && node.textContent.includes('README.md') &&
-      node.querySelector('.neo-member-route')?.textContent.includes(source) && !node.querySelector('button')
-  }, recipient(original), target.brief), 'original role assignment in Team viewer')
+    const node = document.querySelector('.neo-agent-page')
+    return node?.getClientRects().length && !document.getElementById('neo-session-team') &&
+      node.textContent.includes(brief) && node.textContent.includes('README.md') &&
+      node.querySelector('.neo-member-route')?.textContent.includes(source) &&
+      !node.querySelector('form, input, select, textarea, .neo-team-change, .neo-manual-team')
+  }, recipient(original), target.brief), 'original role assignment in the independent agent page')
   const params = { sessionId, id: teamId, role: target.role, selection: requested }
   const preview = await page.request('team/preview-model', params)
   const [task] = preview.tasks
   check(preview.tasks.length === 1 && task.brief === target.brief && equal(task.from, original) &&
     equal(preview.selection, requested) &&
     equal(task.files, [{ path: 'README.md', bytes: Buffer.byteLength(readme) }]), 'Wrong role change preview')
-  await page.capture('role-change.png', '.neo-team-run')
+  await page.capture('role-change.png', '.neo-agent-page')
   return async () => {
     const review = await page.request('team/change-model', { ...params, digest: preview.digest, leader, approval: 'scoped' })
     check(review.changed === 0 && review.review === 'requested', 'Expected a pending leader review')
@@ -519,7 +525,7 @@ async function verify(win, test) {
   requests.review = test.count(4)
   test.finish(sibling.role)
   const duringReview = await progress(page, running, 1, true)
-  await page.capture('role-review.png', '.neo-team-run')
+  await page.capture('role-review.png', '.neo-agent-page')
   requests.siblingCompleted = test.count(4)
 
   test.finish('review')
@@ -529,7 +535,7 @@ async function verify(win, test) {
   test.finish(target.role)
   const completed = await progress(page, running, 2, false)
   check(equal(await page.request('settings/role-models'), preferences), 'Change request altered preferences')
-  await page.capture('role-keep.png', '.neo-team-run')
+  await page.capture('role-keep.png', '.neo-agent-page')
   requests.completed = test.count(6)
   return {
     mode, sessionId, screenshots: page.screenshots, preferences, requests, order: test.calls,

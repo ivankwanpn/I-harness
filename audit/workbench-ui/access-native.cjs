@@ -174,7 +174,8 @@ async function start() {
           await click('.composer-approval-menu button[aria-label="' + name + '"]')
         }
         try {
-          await visible('依已授權範圍執行')
+          // New workspace conversations ask before writes or execution.
+          await visible('寫入或執行前詢問')
           const identity = await ui(() => window.neo.request('bootstrap'))
           assert.equal(identity.fullAccessAvailable, true)
           const blocked = await ui(async (sessionId) => {
