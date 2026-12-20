@@ -415,3 +415,106 @@ it('reports stopped root terminal facts when cancel is immediately followed by c
     await reopenWs.close().catch(() => {})
   }
 }, 45_000)
+
+// Stopping the lead's read-only wait must not stop the reviewer or consume
+// a completion that arrives later. Both paths use the desktop request handler.
+it.each([false, true])('cancels a live wait and delivers the later report exactly once (PTC %s)', async (program) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'neo-team-wait-'))
+  const workspace = path.join(root, 'workspace')
+  const home = path.join(root, 'state')
+  await mkdir(workspace)
+  const probe = await localWorkspace(workspace, { home })
+  const child = Promise.withResolvers()
+  const reports = []
+  let rootCalls = 0, childCalls = 0, requests = 0, waiting = false
+  const peer = await startLocalModels({
+    usage: () => usage,
+    async handleTool({ offered, result, body }) {
+      if (!offered.includes('subagent') && !offered.includes('run_code')) {
+        childCalls++
+        await child.promise
+        return { text: 'Independent review finished.' }
+      }
+      rootCalls++
+      if (rootCalls > 2) {
+        reports.push(lastUserText(body))
+        return { text: 'Received the review.' }
+      }
+      const wait = result?.id === 'start-review'
+      const tool = wait ? 'wait_agent' : 'subagent'
+      const args = wait ? { targets: ['peer'] } : {
+        role: 'reviewer', name: 'peer', description: 'Check the work', prompt: 'Review it.',
+      }
+      return {
+        id: wait ? 'wait-review' : 'start-review',
+        tool: program ? 'run_code' : tool,
+        args: program ? { code: 'inspect(await tools.' + tool + '(' + JSON.stringify(args) + '))' } : args,
+      }
+    },
+  })
+  vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
+  vi.stubEnv('IH_NEO_MODEL', 'fixture')
+  vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
+  vi.stubEnv('IH_NEO_API_KEY', 'test-only')
+  let host
+  onTestFinished(async () => {
+    child.resolve()
+    await host?.close()
+    await peer.close()
+    await probe.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const storage = {
+    ...probe.storage,
+    async openCommitLog(options, mode) {
+      const log = await probe.storage.openCommitLog(options, mode)
+      if (requests === 2 && mode === 'read' && path.basename(options.root) === 'ledger') waiting = true
+      return log
+    },
+  }
+  host = await createDesktopHost({
+    workspace, home, storage, openLocalRunner: async () => ({ shell: 'powershell', run: vi.fn() }),
+  }, (n) => { if (n.record?.fact.type === 'tool/request') requests++ })
+  const { sessionId } = await host.request('create', { mode: 'workspace' })
+  const rpc = (kind, args = {}) => host.request(kind, { sessionId, ...args })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', {
+    birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
+  })
+  await rpc('teammates/mode', { enabled: true })
+  if (program) await rpc('ptc/mode', { enabled: true })
+  const inputId = 'lead-wait'
+  await rpc('submit', { inputId, text: 'Ask for a review.', mode: 'workspace', approval: 'full-access' })
+  await vi.waitFor(() => {
+    expect(childCalls).toBe(1)
+    expect(waiting).toBe(true)
+  }, { timeout: 15000 })
+
+  const stopping = rpc('cancel', { inputId })
+  let timer
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Stop waited for the 30 second tool deadline.')), 5000)
+    })
+    expect(await Promise.race([stopping, deadline])).toMatchObject({ status: 'stopped' })
+  } finally {
+    clearTimeout(timer)
+  }
+  expect(rootCalls).toBe(2)
+  const history = async () => withResource(await probe.location(sessionId).read(), (log) => openTextEventHistory(log))
+  const first = await history()
+  const facts = Array.from({ length: first.headRevision }, (_, i) => first.entryAt(i + 1).record.fact)
+  const result = facts.find((f) => f.type === 'tool/result' && f.callId === 'wait-review')
+  expect(result.errorCode).toBe(program ? 'PTC_RUN_CANCELLED' : 'TEAMMATE_ABORTED')
+  if (program) expect(JSON.parse(result.content).calls).toMatchObject([{ tool: 'wait_agent', started: true }])
+  expect(facts.at(-1).type).toBe('turn/stopped')
+  child.resolve()
+  await vi.waitFor(async () => {
+    const entries = (await history()).inputs
+    expect(entries.map((input) => input.status)).toEqual(['stopped', 'completed'])
+    expect(entries[1].origin).toMatchObject({ kind: 'host', purpose: 'teammate' })
+  }, { timeout: 15000 })
+  expect(reports).toEqual([expect.stringContaining('Independent review finished.')])
+  expect(rootCalls).toBe(3)
+  expect(childCalls).toBe(1)
+}, 45000)

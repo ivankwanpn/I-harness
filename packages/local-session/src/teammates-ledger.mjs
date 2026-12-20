@@ -10,6 +10,7 @@ import {
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
+import { notifyTeammateCommit } from './teammates-wait.mjs'
 
 /** Feature-journal kinds for the pure teammates event log and supervisor dispatch receipts. */
 export const TEAMMATES_LEDGER_KIND = 'ih-neo/teammates'
@@ -464,6 +465,7 @@ export function createTeammatesLedger(storage, root, options) {
       })
       return next.event
     }, authorize)
+    if (outcome.status === 'applied') notifyTeammateCommit(root, ids.events)
     return outcome
   }
 

@@ -10,15 +10,14 @@ import { classifyRunningChild } from './teammates-recovery.mjs'
 import { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 import { createTeamBoardTools } from './team-board-tools.mjs'
 import { localFailure } from './resource.mjs'
+import { waitForTeammateState } from './teammates-wait.mjs'
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const isNonEmpty = (value) => typeof value === 'string' && value.length > 0
-const DEFAULT_POLL_MS = 10
 const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_TIMEOUT_MS = 300_000
 const DEFAULT_SHUTDOWN_DEADLINE_MS = 3_000
 const MAX_SHUTDOWN_DEADLINE_MS = 60_000
-const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 export const TEAMMATES_POLICY_PROMPT = [
   'Team mode is enabled for this root workspace session.',
@@ -248,6 +247,7 @@ export async function createTeammatesService(options) {
   let supervisor
   let actorHost
   let tail = Promise.resolve()
+  const stopWaiting = new AbortController()
   let shuttingDown = false
   let shutdownPromise
   const locked = (task) => {
@@ -793,14 +793,7 @@ export async function createTeammatesService(options) {
     const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_TIMEOUT_MS)
       throw localFailure('TEAMMATE_REQUEST_INVALID', 'timeoutMs 必須是 0 至 300000 的整數。')
-    const sleep = timing.sleep ?? defaultSleep
-    const pollMs = timing.pollMs ?? DEFAULT_POLL_MS
-    const now = timing.now ?? Date.now
-    if (typeof sleep !== 'function' || typeof now !== 'function' || !Number.isSafeInteger(pollMs) || pollMs < 1)
-      throw new TypeError('waitAgent timing ports are invalid.')
-    const deadline = now() + timeoutMs
-    for (;;) {
-      const { state } = await reader.read()
+    return waitForTeammateState(ledgerRoot, reader, stopWaiting.signal, timeoutMs, timing, (state, expired) => {
       const live = state.members.filter((member) => member.status !== 'dead')
       let selected
       if (targets !== undefined && targets.length) {
@@ -825,7 +818,6 @@ export async function createTeammatesService(options) {
           )
         : allSelectedBlocked
       const ready = pending.length > 0 || quiescent
-      const expired = now() >= deadline
       if (ready || timeoutMs === 0 || expired) {
         const abandoned = selected.filter((member) => member.disposition != null)
         return deepFreeze({
@@ -843,8 +835,7 @@ export async function createTeammatesService(options) {
             : {}),
         })
       }
-      await sleep(Math.max(1, Math.min(pollMs, deadline - now())))
-    }
+    })
   }
 
   async function inspect() {
@@ -920,6 +911,7 @@ export async function createTeammatesService(options) {
 
   let closing
   function close() {
+    stopWaiting.abort()
     closing ??= actorHost.close()
     return closing
   }
@@ -945,6 +937,7 @@ export async function createTeammatesService(options) {
     const deadlineMs = options.deadlineMs ?? DEFAULT_SHUTDOWN_DEADLINE_MS
     const previous = tail
     shuttingDown = true
+    stopWaiting.abort()
     shutdownPromise = (async () => {
       await previous.catch(() => {})
       let summary

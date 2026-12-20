@@ -236,7 +236,7 @@ export function createTeammatesTools(service, options = {}) {
             ...(args.targets !== undefined ? { targets: args.targets } : {}),
             ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
           },
-          timing,
+          { ...timing, signal: ctx.signal },
         )
         return {
           content: JSON.stringify({

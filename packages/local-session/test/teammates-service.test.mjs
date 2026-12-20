@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -776,5 +777,103 @@ describe('C5a root-facing teammate service and model tools', () => {
     expect(waitTool.definition.description).toMatch(/failureCode/)
     const listTool = createTeammatesTools(f.service).find((tool) => tool.definition.name === 'list_agents')
     expect(listTool.definition.description).toMatch(/MODEL_TRUNCATED/)
+  })
+})
+
+// A blocked clock removes polling from these scenarios. Only a committed
+// transition, cancellation or service shutdown can release a parked waiter.
+function parkedWait() {
+  const gate = Promise.withResolvers()
+  const calls = []
+  return {
+    calls,
+    timing: { sleep(ms) { calls.push(ms); return gate.promise } },
+    release: () => gate.resolve(),
+  }
+}
+
+async function observeWait(pending) {
+  let timer
+  try {
+    return await Promise.race([
+      pending,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Wait did not wake')), 2000) }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+describe('Team wait lifecycle', () => {
+  it('returns the original cancellation without waiting for the deadline or interrupting the selected child', async () => {
+    const f = await setup()
+    const gate = parkedWait()
+    const stop = new AbortController()
+    const tools = createTeammatesTools(f.service, gate.timing)
+    const wait = tools.find((tool) => tool.definition.name === 'wait_agent')
+    try {
+      const started = await f.run('subagent', {
+        role: 'architect', name: 'slow', description: 'Slow review', prompt: 'Hold until interrupted.',
+      }, 'spawn-slow')
+      expect(started.value.accepted).toBe(true)
+      await waitFor(() => f.slowStarted === 1)
+      const pending = wait.execute({ targets: ['slow'] }, { ...f.ctx('cancel-wait'), signal: stop.signal })
+      await waitFor(() => gate.calls.length > 0)
+      stop.abort()
+      expect(await observeWait(pending)).toMatchObject({ errorCode: 'TEAMMATE_ABORTED' })
+      expect(gate.calls).toHaveLength(1)
+      expect(gate.calls[0]).toBeGreaterThanOrEqual(1000)
+      expect(f.slowAborted).toBe(false)
+      expect(f.rootSink.rootInputs).toHaveLength(0)
+      expect((await f.service.listAgents()).agents.find((a) => a.name === 'slow').status).toBe('running')
+      expect(getEventListeners(stop.signal, 'abort')).toHaveLength(0)
+    } finally {
+      gate.release()
+      await f.service.shutdown({ deadlineMs: 4000 })
+    }
+  })
+
+  it('wakes concurrent waits before root delivery returns and leaves the report pending until acknowledged', async () => {
+    const f = await setup()
+    const gate = parkedWait()
+    const deliver = f.rootSink.holdNextDelivery()
+    const control = new AbortController()
+    try {
+      const wait = () => f.service.waitAgent({ timeoutMs: 30000 }, { ...gate.timing, signal: control.signal })
+      const first = wait(), second = wait()
+      await waitFor(() => gate.calls.length === 2)
+      const started = await f.run('subagent', {
+        role: 'reviewer', name: 'alpha', description: 'Check', prompt: 'Review the file.',
+      }, 'review')
+      expect(started.value.accepted).toBe(true)
+      await waitFor(() => f.rootSink.held?.started, 'held completion')
+      const results = await observeWait(Promise.all([first, second]))
+      for (const result of results) {
+        expect(result.timedOut).toBe(false)
+        expect(result.messages).toMatchObject([{ to: SESSION, kind: 'completion', status: 'pending' }])
+      }
+      expect(results[0].revision).toBe(results[1].revision)
+      expect(f.rootSink.rootInputs).toHaveLength(0)
+      expect(getEventListeners(control.signal, 'abort')).toHaveLength(0)
+    } finally {
+      deliver()
+      gate.release()
+    }
+    await waitFor(() => f.rootSink.rootInputs.length === 1)
+    expect((await f.service.inspect()).state.messages.filter((m) => m.kind === 'completion')).toHaveLength(1)
+  })
+
+  it.each(['shutdown', 'close'])('releases parked waits on %s without fabricating a timeout', async (method) => {
+    const f = await setup()
+    const gate = parkedWait()
+    try {
+      const pending = f.service.waitAgent({ timeoutMs: 30000 }, gate.timing).catch((error) => error.code)
+      await waitFor(() => gate.calls.length === 1)
+      await f.service[method]()
+      expect(await observeWait(pending)).toBe('TEAMMATE_SERVICE_SHUTTING_DOWN')
+      await expect(f.service.waitAgent({ timeoutMs: 0 })).rejects.toMatchObject({ code: 'TEAMMATE_SERVICE_SHUTTING_DOWN' })
+    } finally {
+      gate.release()
+    }
   })
 })
