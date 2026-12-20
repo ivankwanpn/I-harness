@@ -117,7 +117,11 @@ export function programActivity(content) {
     const { args, tool, outcome } = call
     const process = tool === 'run_command' || tool === 'run_local_command' ? outcome.value : undefined
     const exit = Number.isSafeInteger(process?.exitCode) ? process.exitCode : undefined
+    // Stopping the observer cancels the wait, not the child. A dispatched
+    // write with no receipt must still be presented as unknown.
+    const stoppedWait = tool === 'wait_agent' && run.status === 'cancelled' && call.started && outcome.kind === 'abandoned'
     const state = outcome.kind === 'denied' ? 'denied'
+      : stoppedWait ? run.reason === 'timeout' ? 'timed-out' : 'cancelled'
       : outcome.kind === 'abandoned' ? call.started ? 'unknown' : 'disabled'
       : outcome.kind === 'cancelled' || process?.cancelled ? 'cancelled'
       : outcome.kind !== 'success' || (exit !== undefined && exit !== 0) || process?.timedOut ? 'failed'

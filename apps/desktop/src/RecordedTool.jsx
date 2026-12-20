@@ -281,7 +281,7 @@ function FileChange({ change }) {
 
 function resultHeading(isError, waitState, meta) {
   const waiting = waitState ?? meta.waitState
-  return isError || (waiting && waiting !== 'running') ? '錯誤詳情' : '結果'
+  return isError || (waiting && waiting !== 'running' && waiting !== 'cancelled') ? '錯誤詳情' : '結果'
 }
 
 function ShellCard({

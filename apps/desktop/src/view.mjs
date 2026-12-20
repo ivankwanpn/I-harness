@@ -576,9 +576,9 @@ export function timelineRows(records, steering = [], historical = false, pending
       }
       const waitState = isUnconfirmedToolCode(f.errorCode)
         ? 'unknown'
-        : f.errorCode === 'TOOL_TIMEOUT' || f.errorCode === 'COMMAND_TIMEOUT'
+        : ['TOOL_TIMEOUT', 'COMMAND_TIMEOUT', 'PTC_RUN_TIMEOUT'].includes(f.errorCode)
           ? 'timed-out'
-          : f.errorCode === 'TOOL_CANCELLED' || f.errorCode === 'COMMAND_CANCELLED'
+          : ['TOOL_CANCELLED', 'COMMAND_CANCELLED', 'PTC_RUN_CANCELLED', 'TEAMMATE_ABORTED'].includes(f.errorCode)
             ? 'cancelled'
             : undefined
       // The core fences the turn on an unknown side effect, so only later

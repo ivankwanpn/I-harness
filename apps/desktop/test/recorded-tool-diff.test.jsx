@@ -669,3 +669,41 @@ it('bounds long activity lists, preserving both ends and all failure counts', ()
   expect(program.rows.at(-1).detail).toBe('63')
   expect(programActivity('{"type":"ptc/run","version":1,"status":"completed","calls":[]}')).toBeUndefined()
 })
+
+it.each([
+  ['wait_agent', 'TEAMMATE_ABORTED', 'cancelled', '已取消'],
+  ['run_code', 'PTC_RUN_CANCELLED', 'cancelled', '已取消'],
+  ['run_code', 'PTC_RUN_TIMEOUT', 'timed-out', '等待逾時'],
+  ['run_code', 'PTC_RUN_FAILED', 'failed', '執行失敗'],
+])('shows the recorded %s outcome for %s', async (name, errorCode, state, label) => {
+  const request = displayRecord({
+    revision: 3,
+    fact: { type: 'tool/request', inputId: 'i', start: 2, text: '', calls: [{ id: 'a', name, argumentsJson: '{}' }] },
+  })
+  const content = JSON.stringify({
+    type: 'ptc/run', version: 1, registry: true,
+    status: state === 'failed' ? 'failed' : 'cancelled',
+    reason: state === 'timed-out' ? 'timeout' : 'cancelled',
+    calls: [
+      { tool: 'wait_agent', started: true, outcome: { kind: 'abandoned' } },
+      { tool: 'edit_workspace_file', started: true, outcome: { kind: 'abandoned' } },
+      { tool: 'wait_agent', started: false, outcome: { kind: 'abandoned' } },
+    ],
+  })
+  const result = displayRecord({
+    revision: 4,
+    fact: { type: 'tool/result', inputId: 'i', start: 2, request: 3, callId: 'a', errorCode, content },
+  })
+  if (name === 'run_code') result.program = programActivity(content)
+  const row = timelineRows([request, result]).find((entry) => entry.kind === 'tool')
+  expect(row.errorCode).toBe(errorCode)
+  const main = await render({ ...row, envelope: { program: row.program } })
+  expect(main.querySelector('.neo-recorded-tool').dataset.toolState).toBe(state)
+  expect(main.querySelector('.neo-recorded-status').textContent).toContain(label)
+  if (state === 'cancelled') expect(main.textContent).not.toContain('錯誤詳情')
+  if (name === 'run_code') {
+    expect(row.program.rows.map((step) => step.state)).toEqual([
+      state === 'failed' ? 'unknown' : state, 'unknown', 'disabled',
+    ])
+  }
+})
