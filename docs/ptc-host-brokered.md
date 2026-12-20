@@ -1,11 +1,42 @@
-# Host-brokered PTC Phase 1 vertical slice (D4c)
+# Programmatic tool calling
 
-This slice wires the real hardened `@ih-neo/ptc-quickjs` guest runtime and
-`@ih-neo/ptc-protocol` broker into an **explicit, fail-closed opt-in** on
-`localWorkspace`. There is no default `run_code` advertisement and no fallback
-to `eval`, `vm`, or a non-isolated runtime.
+Desktop can present one `run_code` tool to the model. The program uses the tools already available to the current agent. A host embedding the library can also register a fixed, explicitly selected set of tools.
 
-## Host opt-in
+## Desktop
+
+In **Settings → Manage extensions → Installed → Current conversation**, enable **PTC**. The switch starts off. A new workspace conversation can enable it before the first message. A running turn must finish before a change. The choice belongs to the conversation and survives a restart. Presets and legacy Git proposal sessions keep their own interfaces. Code Mode is a separate workspace extension for batched file reads.
+
+With the switch enabled, the model receives a typed SDK and the `run_code` entry point. The host keeps the original tool handlers. At each step, core first filters the catalog for live admission, the selected role, the input and its references, the current approval policy and any tools selected by discovery. Only those bindings can be called inside this program. A name in the SDK cannot be invoked through a separate direct provider call. Newly selected tools appear on the next step. A malformed third-party schema is excluded and reported in the program description. The host does not widen its argument schema.
+
+```ts
+const file = await tools.read_file({ path: 'src/fee.ts' })
+const values: number[] = file.content.split('\\n').map((row: string) => row.length)
+inspect(values.length)
+```
+
+A later program within the same turn can reuse the results.
+
+```ts
+inspect(Math.max(...values))
+```
+
+Top-level declarations, destructured bindings and helper functions can survive between successful programs. Each execution gets the current SDK. Redeclaring a name is allowed. A helper retains its lexical bindings. A fresh input, a policy revision, disposal, interruption, failure or an undrained worker can clear the state. No source code runs a second time to restore a binding. Treat missing variables as a reason to retrieve the relevant input again.
+
+The model sees inspected values and call statuses. A JSON return value is also accepted if the program used no explicit output. Project instructions and goal evidence remain host observations. The journal records the original arguments, results and decisions for local review. Reading history, viewing a source or opening the work log only reads the existing records. A file edit followed by a script error remains visible in the review. Single-file restoration checks the current file against the original receipts again before applying the preview.
+
+## Permissions
+
+The program executes inside a QuickJS worker. File access, commands and other external operations go through the host. Starting a program grants none of its child operations. Under `ask-changes`, searches, reads and session bookkeeping proceed under the same rules as direct calls. The normal approval card displays the specific write or execution request. A denied call rejects in the program. Requests that require explicit confirmation still follow the normal Desktop decision path under full access. An existing restricted, read-only or role-specific selection stays restricted.
+
+The host serializes writes and commands. Up to ten safe reads may run together. The default active budget is 120 seconds and a caller may request at most 300 seconds. The call allowance scales with the selected time at 1,024 calls per minute, with a minimum of one and an upper bound of 2,048. Invalid attempts count. The script limit is 64 KiB. A frame is limited to 256 KiB and one value to 192 KiB. Typed program traffic has a 16 MiB aggregate limit. Human approval waits pause the execution deadline. Cancellation still takes effect during an approval wait.
+
+## Embedding
+
+`localWorkspace(projectDir, { home, ptc: { mode: 'registry' } })` selects the scoped entry. A host may supply `ptcGate({ sessionId, birth, header })` to opt in individual conversations. Desktop persists that choice in the session's `ptcMode` journal. `ptc/mode/read` reports `inheritsTools: true` in registry mode. The set request accepts `sessionId` and `enabled`. It cannot supply a different tool list. Excluding PTC from the host options leaves the normal direct surface unchanged.
+
+The fixed catalog API below remains available to library consumers. Specify exactly one of `mode: 'registry'` or the explicit `tools` list with optional `writeTools`.
+
+## Fixed catalog for embedded hosts
 
 ```js
 const workspace = await localWorkspace(projectDir, {
@@ -38,91 +69,14 @@ const workspace = await localWorkspace(projectDir, {
   `PTC_RUNTIME_UNAVAILABLE`).
 - Phase 1 mounts `run_code` only for ordinary workspace sessions and only
   mounts tools declared by workspace `toolPackages` plus the built-in
-  `get_tool_details`. Presets, Git proposals, Desktop/CLI default surfaces and
+  `get_tool_details`. Presets, Git proposals, CLI default surfaces and
   other built-in domain tools are outside this slice.
 
-### D4d Desktop opt-in gate (additive)
+### Activation and recording
 
-`localWorkspace` also accepts an optional host-only
-`ptcGate({ sessionId, birth, header }) => boolean | Promise<boolean>`. The
-explicit `ptc` production configuration remains mandatory: with no `ptc`
-option a gate can never mount `run_code`. When both are supplied, the gate is
-re-read for every actor/session open and only literal `true` enables mounting;
-throws, rejections and other return values fail closed (no `run_code`).
+Use the gate to decide whether a given workspace conversation may start programs. The host rechecks the session identity before storing the setting. A switch while a turn is still running is rejected. Only a human request may change the switch.
 
-`@ih-neo/local-session` exports the durable per-session-birth mode store
-`ptcMode(storage, root, sessionId, birth, authorize)` (`kind:
-'ih-neo/ptc-mode'`), default off, with a passive `read()` that creates no
-lock/state files and a `set(boolean)` usable only by a human host path. The
-mutation is separate from the turn journal; no model tool, tool argument or
-guest program can change it. A new session/birth always starts off.
-
-The Desktop host wires this as a human-only operator RPC/gate, not a current GUI control:
-
-- The default production config (`DESKTOP_PTC_OPTION`) explicitly exports only
-  `get_tool_details`, `read_file`, `find_files` and `search_text`. The three
-  workspace tools carry `concurrencySafe: true` at their trusted
-  `@ih-neo/workspace-tools` registration after audit (read_file: per-call
-  read-only handle closed in finally, no shared cache, abort-checked;
-  find_files/search_text: fresh per-call scan/index or isolated search worker,
-  no shared result/cursor state). The local-session proposal wrapper explicitly
-  overrides its cached find_files/search_text readers to non-overlapping; PTC
-  remains limited to ordinary nonproposal workspace sessions. By default no
-  write/edit, execute, MCP, CUA, deferred or dynamically classified tool is
-  exposed. The operator-only startup opt-in below is the sole Desktop exception
-  for the two real built-in workspace write tools; it does not change the
-  default frozen option or add any other tool.
-  Desktop limits are low but practical for `read_file`'s default 16 KiB page
-  and JSON search results (8 calls, 32 KiB frame/output, 20,000-char strings).
-- `ptc/mode/read` returns `{ enabled, eligible, busy, readOnly, guardedWriteTools,
-  reasonCode? }` passively for ordinary schema-4 nonpreset/nonproposal
-  workspace sessions; legacy, preset, proposal, read-only/non-workspace and
-  unknown sessions are ineligible, and missing/invalid ids plus mode-read
-  failures stay safe and read-only. Every status result includes the host
-  capability projection `readOnly`/`guardedWriteTools`, derived only from the
-  trusted startup PTC option actually supplied to `localWorkspace`: absent or
-  empty `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` gives `readOnly:true,
-  guardedWriteTools:false`; an operator-enabled allowed `create_workspace_file`
-  and/or `edit_workspace_file` gives `readOnly:false, guardedWriteTools:true`.
-  Toggling mode does not change either field, and renderer/RPC/config/model
-  input cannot supply or override them.
-- `ptc/mode { sessionId, enabled }` is the only toggle. It rejects while a
-  turn is active (`PTC_MODE_BUSY`), persists to the mode journal, releases any
-  cached actor so the next request re-runs the gate (off => no `run_code`,
-  on + explicit host config => `run_code`), and emits
-  `ptc/mode/changed`.
-- On a normal Desktop host restart the durable opt-in is read again: it remains
-  on only if the human had enabled it for this birth, and is never
-  auto-enabled. Toggling off releases the actor and the next request omits
-  `run_code`; active turns cannot be toggled underneath a running guest.
-- Enable **PTC** in **Settings → Manage extensions → Installed** for the current chat.
-  The host decides which tools are available. The switch never grants write access.
-  For an empty, selected workspace chat, the first explicit opt-in creates the
-  session header. Browsing the settings alone remains passive.
-- The generated SDK also supports short names for mounted tools. Use
-  `tools.read({path})`, `tools.find({query})` and `tools.grep({pattern})`.
-  With the matching host opt-in, `tools.write` creates a new file only and
-  `tools.edit` requires the version and an exact match. All aliases reuse
-  the original tool, per-call approvals, limits and durable receipt identity.
-
-  Desktop E2E coverage uses the real Desktop RPC bridge, fake local model
-server request frames, and real QuickJS on a fixture workspace: default-off
-request omits `run_code`; human enable makes the next request offer `run_code`;
-the model calls `run_code` with `Promise.all` of `read_file`, `search_text`,
-`find_files` and `get_tool_details`, then a paged large `read_file` and a
-structured binary/image read error. It verifies actual outputs and six nested
-receipts, that the guest SDK exposes only those four read tools (no
-create/edit tool), that disable omits `run_code` on the next request, and that
-  the durable opt-in persists across a normal host reopen.
-
-## F2 explicit host opt-in: controlled nested writes
-
-The default remains the read-only slice above. The **only** way guest code can
-reach a write is an explicit host-supplied `ptc.writeTools` allowlist. The
-default production Desktop option (`DESKTOP_PTC_OPTION` in
-`apps/desktop/src/host.mjs`) intentionally does **not** include it.
-
-### Desktop operator-only guarded-write opt-in
+### Compatibility for deployments with a restricted catalog
 
 An operator starting the trusted Desktop host process may explicitly set
 `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` to a comma-separated list of exact built-in
@@ -130,11 +84,11 @@ write tool names. `desktopPtcOption(env = process.env)` in
 `apps/desktop/src/host.mjs` is parsed once by `createDesktopHost` before any
 workspace, runtime or other host resource is created:
 
-- Absent or empty (`''`) returns the exact same frozen `DESKTOP_PTC_OPTION` as
-  before, with no `writeTools`, the same four read tools, the same 1500 ms
-  max timeout, two concurrent calls and the same limits. Read-only behavior is
-  unchanged.
-- Present values are strict: only `create_workspace_file` and/or
+- An unset environment variable selects the scoped registry described above.
+- An explicitly empty value selects four read bindings. The host supplies
+  `read_file`, `find_files`, `search_text` and `get_tool_details`.
+  Fixed Desktop bindings use a 1,500 ms ceiling and two parallel calls.
+- A nonempty value accepts `create_workspace_file` and/or
   `edit_workspace_file`, comma-separated, nonempty, unique and canonical with
   no whitespace or empty entries. Any other name (including `apply_patch`,
   `run_code`, execute or unknown tools), duplicate, malformed value or
@@ -143,7 +97,7 @@ workspace, runtime or other host resource is created:
 - Only this trusted host-process startup environment can add `writeTools`. No
   renderer UI, RPC, model request, tool argument or `config.ptc` field can set
   or extend it; `createDesktopHost` always supplies its own parsed option to
-  `localWorkspace`. The read tools, max timeout, concurrency and limits above
+  `localWorkspace`. In this compatibility configuration the read tools, timeout and concurrency
   stay unchanged. The PTC switch only changes the durable session mode and
   reflects the host-reported capability; it cannot enable or alter write tools.
   There is no dedicated write approval panel.
@@ -292,7 +246,7 @@ nested calls and no rollback journal. Reopening a workspace replays the stored
 `ptc/run` record without starting QuickJS or re-executing any read/write
 handler.
 
-## Runtime and per-call policy
+## Runtime and per-call policy for fixed bindings
 
 `run_code` accepts only `{ code, description?, timeoutMs? }` (unknown fields
 are rejected before any worker starts). Guest code is the body of an async
@@ -462,19 +416,7 @@ recorder, and injection for failure tests is via `recordRun`.
 
 ### Limits of F3
 
-The run journal is **additional evidence, not a transaction or rollback log**.
-It is appended only after the guest runtime has already executed tools and
-returned, so a crash (or failed append) between real file side effects and the
-append—or between append and the outer `tool/result` commit—can leave evidence
-missing/out of sync with the workspace or outer history. `partial` and
-`handlerInvoked`/`started` preserve what the runtime knew; they do not undo
-writes. No retention/rotation policy or relocation allowlist entry is added in
-this slice: PTC run journals are not migrated when a session/workspace is
-relocated, and no Desktop/CLI UI for browsing them is added (host programmatic
-API only). Desktop PTC remains read-only by default; when the operator
-explicitly sets `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`, recording applies to those
-guarded write runs too and adds no write capability or approval bypass of its
-own.
+Run recording adds evidence after a program finishes. A crash between a file change and journal append can leave a changed file without a receipt. Review the working directory in that case. The relocation protocol includes explicitly listed, bound PTC journals. The inspector reads committed receipts, including successful direct workspace edits in a program that subsequently failed. Restoration requires complete evidence and an unchanged target. Command side effects require their own verification.
 
 ## Human approval wait is excluded from the guest timeout
 
@@ -501,10 +443,8 @@ a human, abandoning the dispatched handler before any file was written.
   as success/`denied`.
 - Explicit turn cancellation, `AbortSignal`, runtime `dispose()` and close
   still abort and clean pending approvals immediately, including while paused.
-  The abandoned/partial evidence rules are unchanged. The Desktop option stays
-  at `maxTimeoutMs: 1500`; `normalizePtcConfig` now permits explicitly
-  configured `maxTimeoutMs` up to 300000 ms (5 minutes) for longer active work
-  when a host chooses it. Approval waiting itself can exceed the active budget.
+  The abandoned/partial evidence rules are unchanged. The fixed Desktop catalog has a 1,500 ms ceiling. The scoped Desktop registry
+  uses 120,000 ms by default. Approval waiting can exceed the active budget.
 
 Regression coverage uses real QuickJS and real Desktop host/RPC:
 `packages/ptc-quickjs/test/runtime.test.mjs` pauses a 200 ms budget across a
@@ -520,7 +460,7 @@ queued-behind-barrier timeout tests remain in place.
 
 ## Limits and tests
 
-Defaults are intentionally low: 750 ms active wall timeout (Desktop still uses
+The library defaults to a 750 ms active wall timeout (the fixed Desktop catalog uses
 1500 ms max override; explicit host configuration may request up to 300000 ms),
 6 calls, 8 KiB frame/output, 8 MiB guest heap, 128 KiB guest stack, 4096-byte
 script and 2 concurrent nested calls. All are host-configurable through the
@@ -568,40 +508,10 @@ injected failing/false recorder producing `PTC_RECORD_UNCONFIRMED` with the
 actual runtime record preserved and no fabricated recording success; and
 ordinary/unexecuted opt-in workspaces creating no `ptc-runs` files.
 
-Desktop guarded-write coverage in
-`apps/desktop/test/ptc-write-tools-host.test.mjs` uses the real Desktop host
-RPC bridge, fake local model request frames, real QuickJS and real built-in
-workspace tools (plus focused `desktopPtcOption` and `toolApprovals` tests):
-it proves the exact frozen read-only default on absent/empty env; strict
-rejection of malformed, duplicate, unknown, whitespace/case-variant and
-non-string values with an env-naming startup error before resource effects;
-unchanged read tools/limits; that configuring the env alone still leaves PTC
-off until the human `ptc/mode` RPC; and that under normal `ask-changes` an
-outer `run_code` card approved once is followed by separate nested cards for
-create denied → denied receipt/file absent, create allowed on a later call →
-file created, edit allowed → file changed, second edit fresh card denied →
-file unchanged. It asserts exact card tool/args/effect/workspaceEdits and
-non-repeatability/non-remembering, distinct tokens, real QuickJS result and
-nested receipts, no deadlock/conflict, no lingering pending approval/grants,
-and only the outer durable `tool/approval` fact. The default E2E also passes a
-spoofed in-process `config.ptc.writeTools` and sets the env only after startup,
-proving neither can widen an already-created host. A spoofed top-level call id
-matching a PTC nested id is tested to remain a normal repeatable top-level
-approval that waits for its durable fact; only core's trusted nested marker
-selects nested resolution.
+### Desktop checks
 
-Desktop PTC UI and capability coverage:
-`apps/desktop/test/ptc-mode-control.test.mjs` tests the host-driven read-only and
-operator-enabled guarded-write wording in all three languages, fail-closed
-handling of missing/contradictory capability fields, default-off/busy/ineligible
-states, and that the set RPC sends only `{sessionId, enabled}`.
-`apps/desktop/test/model-work-panel.test.mjs` mounts the real floating panel and
-checks that Team, PTC and the read-only board appear there; the PTC switch reads
-`ptc/mode/read`, toggles only through `ptc/mode`, keeps the host capability
-wording and does not toggle Team. `apps/desktop/test/tool-menu.test.mjs` keeps
-the Tools menu, Todo panel, permissions surface and recovery control free of
-PTC. `apps/desktop/test/ptc-mode-host.test.mjs` verifies default and
-operator-enabled status fields across host restarts, ignores spoofed capability
-fields, and keeps durable human-only toggling. The real guarded-write E2E in
-`apps/desktop/test/ptc-write-tools-host.test.mjs` additionally asserts the
-capability fields before/after human enable and with/without the operator env.
+- `apps/desktop/test/ptc-mode-host.test.mjs` checks availability, persistence, busy-state handling and the explicitly restricted catalog.
+- `apps/desktop/test/ptc-write-tools-host.test.mjs` covers one-shot decisions, denied edits, nested commands, restoration after failure, scoped reads, project instructions, and tools selected on a later step.
+- `apps/desktop/test/teammates-mode.test.mjs` runs a reviewer and a shared board through both direct and program calls.
+- `apps/desktop/test/goal-citations.test.mjs` and `apps/desktop/test/sidebar-conversations.test.mjs` check source provenance and the lifetime of an explicit reference.
+- `audit/workbench-ui/ptc-native.cjs` runs the settings, handoff note, single approval, work log and restore path in the development and portable desktop applications.

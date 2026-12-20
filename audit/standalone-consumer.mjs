@@ -5381,7 +5381,18 @@ switch (name) {
       assert.deepEqual(result.calls.map((record) => record.outcome.kind), ['success'])
       assert.deepEqual(calls, [[20, 22]])
       assert.equal(authorized, 1)
-      checks = { status: result.status, calls: result.calls.length, authorized }
+      const scope = api.createQuickJsPtcScope()
+      try {
+        const first = await runtime.run({
+          scope, language: 'typescript', code: 'const saved: number = (await tools.add({ a: 2, b: 9 })).sum',
+        })
+        assert.equal(first.status, 'completed')
+        const next = await runtime.run({ scope, language: 'typescript', code: 'inspect(saved)' })
+        assert.equal(next.value, 11)
+        assert.deepEqual(calls, [[20, 22], [2, 9]])
+        assert.equal(authorized, 2)
+        checks = { status: result.status, calls: calls.length, authorized, reusedValue: next.value }
+      } finally { await scope.dispose() }
     } finally {
       await runtime.dispose()
     }

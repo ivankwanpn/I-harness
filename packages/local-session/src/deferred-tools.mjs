@@ -5,7 +5,7 @@ import { createToolCatalog, toolDiscoveryNames } from '@ih-neo/tool-discovery'
  * next model request consumes the selected names. `profile` is injected by the host/model adapter;
  * it is never read from mutable process environment.
  */
-export function sessionToolCatalog(tools, version = 2, canDelegate = () => false, { profile = 'canonical' } = {}) {
+export function sessionToolCatalog(tools, version = 2, canDelegate = () => false, { profile = 'canonical', programRegistry = false } = {}) {
   const names = toolDiscoveryNames(profile)
   const optional = tools.filter((t) => t.deferred === true)
   const initial = tools.filter((t) => t.deferred !== true)
@@ -136,9 +136,9 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
                 content: 'Provide exactly one canonical tool name.',
               }
             let details = catalog.inspect(args.name)
-            // The programmatic guest has its own allowlist and deferred-only
-            // metadata contract. It must not inherit the foreground catalog.
-            if (!details && !ctx.nestedCall) {
+            // Registry programs can query the same scoped metadata as a direct
+            // call. Fixed host programs retain their deferred-only contract.
+            if (!details && (!ctx.nestedCall || programRegistry)) {
               const offered = directLookup?.(args.name)
               if (offered) {
                 details = createToolCatalog({

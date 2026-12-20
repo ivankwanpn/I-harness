@@ -49,13 +49,14 @@ function safeDescription(description: string): string {
 }
 
 function tsType(schema: PtcJsonSchema): string {
+  if ('anyOf' in schema) return '(' + schema.anyOf.map(tsType).join(' | ') + ')'
   switch (schema.type) {
     case 'null':
       return 'null'
     case 'boolean':
       return 'boolean'
     case 'string':
-      return 'string'
+      return schema.enum ? schema.enum.map((v) => JSON.stringify(v)).join(' | ') : 'string'
     case 'number':
     case 'integer':
       return 'number'

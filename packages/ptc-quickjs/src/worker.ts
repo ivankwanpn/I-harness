@@ -14,6 +14,8 @@
  *   are copied into the guest via JSON text, and settle guest promises.
  */
 import { parentPort, workerData } from 'node:worker_threads'
+import { stripTypeScriptTypes } from 'node:module'
+import { compileScopedProgram, scopeDriver } from './scoped-program.ts'
 import {
   PtcValidationError,
   decodeFrame,
@@ -66,6 +68,8 @@ const ownedHandles: QuickJSHandle[] = []
 const pendingCalls = new Map<string, QuickJSDeferredPromise>()
 const state: WorkerState = { disposed: false, outcomeSent: false, interruptReason: null }
 let revoked = false
+let driver: QuickJSHandle | null = null
+let savedNames: readonly string[] = []
 
 function safeDisposeHandle(handle: QuickJSHandle | null | undefined): void {
   if (handle === null || handle === undefined) return
@@ -143,7 +147,8 @@ function disposeQuickJs(): void {
   resultHandle = null
   safeDisposeHandle(jsonParse)
   safeDisposeHandle(jsonStringify)
-  safeDisposeHandle(sendCallFn)
+  safeDisposeHandle(driver)
+  driver = null
   jsonParse = null
   jsonStringify = null
   sendCallFn = null
@@ -200,12 +205,26 @@ function sendFail(code: string, rawMessage: unknown, fallback = 'Guest execution
 function sendComplete(wire: string): void {
   if (state.outcomeSent) return
   state.outcomeSent = true
+  // Never carry an outstanding call or a pending microtask into a different
+  // admission. A clean scope keeps only its guest VM and captured bindings.
+  const keep = init?.language === 'scoped-typescript' && driver && !revoked &&
+    pendingCalls.size === 0 && !runtime?.hasPendingJob()
+  if (keep) {
+    safeDisposeHandle(resultHandle)
+    resultHandle = null
+    for (const handle of ownedHandles) safeDisposeHandle(handle)
+    ownedHandles.length = 0
+    sendCallFn = null
+  }
   try {
+    if (keep) channel.postMessage({ kind: 'retained', runId: init!.runId })
     channel.postMessage({ kind: 'frame', runId: init!.runId, frame: wire })
   } catch {
-    // parent exit handler reports the failure
+    disposeQuickJs()
+    channel.close()
+    return
   }
-  disposeQuickJs()
+  if (!keep) disposeQuickJs()
 }
 
 function handleErrorText(raw: string): { readonly code: string; readonly message: string } {
@@ -552,37 +571,72 @@ function initialize(): void {
   void runGuest(parsedInit)
 }
 
+// Type erasure is the only host transformation. All values, formatting and calls
+// remain in the bounded guest. No function constructed here executes on Node.
+function typedProgram(source: string): string {
+  const body = stripTypeScriptTypes(
+    '(async function (tools, inspect, console) {\n"use strict";\n' + source + '\n})',
+    { mode: 'strip' },
+  )
+  return [
+    '(async function (tools) {',
+    '  "use strict";',
+    '  const output = [];',
+    '  function inspect(...values) {',
+    '    for (const value of values) {',
+    '      let snapshot;',
+    '      try { snapshot = JSON.stringify(value); } catch {}',
+    '      output.push(snapshot === undefined ? String(value) : JSON.parse(snapshot));',
+    '    }',
+    '  }',
+    '  const console = Object.freeze({ log: inspect, info: inspect, warn: inspect, error: inspect });',
+    '  const value = await (' + body + ')(tools, inspect, console);',
+    '  if (output.length) return output.length === 1 ? output[0] : output;',
+    '  return value === undefined ? null : value;',
+    '})',
+  ].join('\n')
+}
+
 async function runGuest(parsedInit: QuickJsInitData): Promise<void> {
-  let QuickJS: Awaited<ReturnType<typeof newQuickJSWASMModule>>
   try {
-    QuickJS = await newQuickJSWASMModule(RELEASE_SYNC)
-  } catch {
-    sendFail('runtime-error', 'The QuickJS WebAssembly module could not be loaded.')
-    return
-  }
-  if (state.outcomeSent) return
-  try {
-    runtime = QuickJS.newRuntime()
-    runtime.setMemoryLimit(parsedInit.worker.memoryLimitBytes)
-    runtime.setMaxStackSize(parsedInit.worker.maxStackSizeBytes)
     softDeadlineAt = parsedInit.worker.softDeadlineAt
-    runtime.setInterruptHandler(() => {
-      if (Date.now() >= softDeadlineAt) {
-        state.interruptReason = 'timeout'
-        return true
+    if (!runtime || !context) {
+      const QuickJS = await newQuickJSWASMModule(RELEASE_SYNC)
+      if (state.outcomeSent) return
+      runtime = QuickJS.newRuntime()
+      runtime.setInterruptHandler(() => {
+        if (Date.now() >= softDeadlineAt) {
+          state.interruptReason = 'timeout'
+          return true
+        }
+        return false
+      })
+      runtime.setMemoryLimit(parsedInit.worker.memoryLimitBytes)
+      runtime.setMaxStackSize(parsedInit.worker.maxStackSizeBytes)
+      context = runtime.newContext()
+      const jsonObject = context.getProp(context.global, 'JSON')
+      try {
+        jsonParse = context.getProp(jsonObject, 'parse')
+        jsonStringify = context.getProp(jsonObject, 'stringify')
+      } finally {
+        jsonObject.dispose()
       }
-      return false
-    })
-    context = runtime.newContext()
-    const currentContext = context
-    const jsonObject = currentContext.getProp(currentContext.global, 'JSON')
-    try {
-      jsonParse = currentContext.getProp(jsonObject, 'parse')
-      jsonStringify = currentContext.getProp(jsonObject, 'stringify')
-    } finally {
-      jsonObject.dispose()
+      if (parsedInit.language === 'scoped-typescript') {
+        const created = context.evalCode(scopeDriver, 'ptc-scope.js', { type: 'global' })
+        if (created.error) {
+          safeDisposeHandle(created.error)
+          sendFail('runtime-error', 'The scoped TypeScript environment could not start.')
+          return
+        }
+        driver = created.value
+      }
     }
-    sendCallFn = currentContext.newFunction('sendCall', sendCallRequest)
+    const currentContext = context
+    const owner = parsedInit.runId
+    sendCallFn = currentContext.newFunction('sendCall', (request) => {
+      if (init?.runId !== owner) throw new Error('This tool binding belongs to an earlier step. Use tools again.')
+      return sendCallRequest(request)
+    })
     ownedHandles.push(sendCallFn)
 
     const sdkResult = currentContext.evalCode(parsedInit.sdkSource, 'ptc-sdk.js', { type: 'global' })
@@ -606,14 +660,28 @@ async function runGuest(parsedInit: QuickJsInitData): Promise<void> {
     const toolsHandle = toolsResult.value as QuickJSHandle
     ownedHandles.push(toolsHandle)
 
-    const wrapper = [
-      '(function (tools) {',
-      '  "use strict";',
-      '  return (async function () {',
-      parsedInit.code,
-      '  })();',
-      '})',
-    ].join('\n')
+    let wrapper: string
+    try {
+      if (parsedInit.language === 'scoped-typescript') {
+        const program = compileScopedProgram(parsedInit.code, savedNames)
+        wrapper = program.code
+        savedNames = program.names
+      } else {
+        wrapper = parsedInit.language === 'typescript'
+          ? typedProgram(parsedInit.code)
+          : [
+              '(function (tools) {',
+              '  "use strict";',
+              '  return (async function () {',
+              parsedInit.code,
+              '  })();',
+              '})',
+            ].join('\n')
+      }
+    } catch (cause) {
+      sendFail('compile-error', cause instanceof Error ? cause.message : 'Invalid TypeScript program.')
+      return
+    }
     const wrapperResult = currentContext.evalCode(wrapper, 'ptc-guest.js', { type: 'global' })
     const wrapperError = wrapperResult.error
     if (wrapperError !== undefined) {
@@ -623,7 +691,9 @@ async function runGuest(parsedInit: QuickJsInitData): Promise<void> {
       return
     }
     const wrapperFn = wrapperResult.value as QuickJSHandle
-    const callResult = currentContext.callFunction(wrapperFn, currentContext.undefined, toolsHandle)
+    const callResult = driver
+      ? currentContext.callFunction(driver, currentContext.undefined, wrapperFn, toolsHandle)
+      : currentContext.callFunction(wrapperFn, currentContext.undefined, toolsHandle)
     safeDisposeHandle(wrapperFn)
     const callError = callResult.error
     if (callError !== undefined) {
@@ -641,6 +711,22 @@ async function runGuest(parsedInit: QuickJsInitData): Promise<void> {
 }
 
 channel.on('message', (raw: unknown) => {
+  if (state.outcomeSent && !state.disposed && driver && isPlainJsonRecord(raw) && raw.kind === 'init') {
+    try {
+      const next = parseInitData(raw)
+      if (next.language !== 'scoped-typescript' || next.runId === init?.runId)
+        throw new Error('Invalid program owner.')
+      init = next
+      limits = next.limits
+      state.outcomeSent = false
+      state.interruptReason = null
+      void runGuest(next)
+    } catch {
+      disposeQuickJs()
+      channel.close()
+    }
+    return
+  }
   if (state.disposed || state.outcomeSent || init === null || limits === null) return
   if (isPlainJsonRecord(raw) && raw.kind === 'deadline') {
     let envelope

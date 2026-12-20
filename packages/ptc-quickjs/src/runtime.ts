@@ -31,6 +31,7 @@ import {
   type PtcToolDescriptor,
 } from '@ih-neo/ptc-protocol'
 import { parseFrameEnvelope, type QuickJsInitData } from './envelopes.ts'
+import { acquireScope, type QuickJsPtcScope } from './scope.ts'
 
 const SOFT_DEADLINE_GRACE_MS = 75
 const MAX_DESCRIPTION_LENGTH = 4096
@@ -92,6 +93,10 @@ export interface QuickJsPtcRuntimeOptions {
 }
 
 export interface QuickJsPtcRunOptions {
+  /** Erase TypeScript syntax inside the worker before QuickJS compilation. No Node evaluation. */
+  readonly language?: 'typescript'
+  /** Optional single-owner memory shared by consecutive TypeScript programs. */
+  readonly scope?: QuickJsPtcScope
   /** Program body of an async guest function. `tools` is in scope; use `return` for the result. */
   readonly code: string
   /** Optional human description; never passed to the guest. */
@@ -118,7 +123,7 @@ export interface QuickJsPtcRuntime {
 }
 
 const RUNTIME_OPTION_KEYS = ['tools', 'handlers', 'authorize', 'limits', 'execution', 'scheduler'] as const
-const RUN_OPTION_KEYS = ['code', 'description', 'signal'] as const
+const RUN_OPTION_KEYS = ['code', 'description', 'signal', 'language', 'scope'] as const
 const EXECUTION_KEYS: readonly (keyof QuickJsExecutionLimits)[] = [
   'timeoutMs',
   'maxScriptBytes',
@@ -243,6 +248,10 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
     async run(input: QuickJsPtcRunOptions): Promise<PtcRunResult> {
       if (closed) throw new Error('PTC runtime is disposed')
       const runOptions = assertPlainOptions(input, RUN_OPTION_KEYS, 'run options') as unknown as QuickJsPtcRunOptions
+      if (runOptions.scope !== undefined && (!runOptions.scope || runOptions.language !== 'typescript'))
+        throw new PtcValidationError('INVALID_VALUE', 'scope requires a TypeScript guest')
+      if (runOptions.language !== undefined && runOptions.language !== 'typescript')
+        throw new PtcValidationError('INVALID_VALUE', 'unsupported guest language')
       if (typeof runOptions.code !== 'string' || runOptions.code.length === 0) {
         throw new PtcValidationError('INVALID_VALUE', 'code must be a non-empty string')
       }
@@ -304,6 +313,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         kind: 'init',
         runId,
         code: runOptions.code,
+        ...(runOptions.language && { language: runOptions.scope ? 'scoped-typescript' as const : runOptions.language }),
         sdkSource: sdk.javascript,
         limits,
         worker: Object.freeze({
@@ -317,9 +327,32 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         maxYoungGenerationSizeMb: execution.workerMaxYoungGenerationSizeMb,
         stackSizeMb: execution.workerStackSizeMb,
       }
-      const worker = new Worker(workerEntryUrl(), { workerData, resourceLimits })
-      worker.unref()
-
+      const lease = runOptions.scope && acquireScope(runOptions.scope, JSON.stringify([
+        resourceLimits, execution.memoryLimitBytes, execution.maxStackSizeBytes,
+      ]))
+      let worker: Worker
+      try {
+        // The guest module is always a file. It does not inherit eval options
+        // or preloads from an embedding CLI launched via stdin.
+        worker = lease?.prior ?? new Worker(workerEntryUrl(), {
+          workerData, resourceLimits, execArgv: ['--disable-warning=ExperimentalWarning'],
+        })
+        lease?.attach(worker)
+        worker.unref()
+      } catch (error) {
+        lease?.release(false)
+        throw error
+      }
+      let retained = false
+      let attempts = 0
+      let frameBytes = 0
+      function acceptFrame(wire: string) {
+        if (!runOptions.language) return true
+        frameBytes += Buffer.byteLength(wire)
+        if (frameBytes <= 16 * 1024 * 1024) return true
+        fatalRuntime('output-limit', 'Program traffic exceeded 16 MiB. Inspect smaller pages in a new program.')
+        return false
+      }
       const sendHostFrame = (frame: PtcCallResultFrame): void => {
         if (stopping || finalized || guestOutcomeSeen || workerExited) return
         let wire: string
@@ -330,6 +363,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
           return
         }
         try {
+          if (!acceptFrame(wire)) return
           worker.postMessage({ kind: 'frame', runId, frame: wire })
         } catch {
           fatalRuntime('runtime-error', 'The guest worker could not receive a call result.')
@@ -464,8 +498,12 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         void stopWorkerBounded()
       }
 
-      worker.on('message', (raw: unknown) => {
+      const onMessage = (raw: unknown) => {
         if (stopping || finalized || workerExited) return
+        if (lease && isPlainJsonRecord(raw) && raw.kind === 'retained' && raw.runId === runId) {
+          retained = true
+          return
+        }
         let envelope
         try {
           envelope = parseFrameEnvelope(raw, runId)
@@ -473,6 +511,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
           fatalRuntime('internal-error', 'Guest worker sent an invalid envelope.')
           return
         }
+        if (!acceptFrame(envelope.frame)) return
         let frame: PtcGuestToHostFrame
         try {
           frame = decodeFrame(envelope.frame, { direction: 'guest-to-host', limits }) as PtcGuestToHostFrame
@@ -485,6 +524,10 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
           return
         }
         if (frame.type === 'call') {
+          if (runOptions.language && ++attempts > limits.maxCalls) {
+            fatalRuntime('call-limit', 'The program exceeded its limit of ' + limits.maxCalls + ' tool calls.')
+            return
+          }
           const receipt = broker.receiveGuestFrame(frame)
           if (receipt.kind === 'call-accepted') {
             void receipt.response.then((response) => {
@@ -508,17 +551,27 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
           return
         }
         fatalRuntime('invalid-frame', 'Guest worker sent an unexpected frame type.')
-      })
-      worker.on('error', (error: Error) => {
+      }
+      const onError = (error: Error) => {
         if (stopping || finalized) return
         const detail = typeof error?.message === 'string' ? `Guest worker error: ${error.message}` : 'Guest worker error.'
         fatalRuntime('runtime-error', detail)
-      })
-      worker.on('exit', (code: number) => {
+      }
+      const onExit = (code: number) => {
         workerExited = true
         if (stopping || finalized) return
         fatalRuntime('runtime-error', `Guest worker exited unexpectedly (code ${code}).`)
-      })
+      }
+      worker.on('message', onMessage)
+      worker.on('error', onError)
+      worker.on('exit', onExit)
+      if (lease?.prior) {
+        try {
+          worker.postMessage(workerData)
+        } catch {
+          fatalRuntime('runtime-error', 'Unable to resume the scoped program environment.')
+        }
+      }
 
       const onAbort = (): void => {
         requestStop('cancelled')
@@ -541,7 +594,13 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         }
         if (signal !== undefined) signal.removeEventListener('abort', onAbort)
         if (runRecord !== null) activeRuns.delete(runRecord)
-        await stopWorkerBounded()
+        const keep = !!lease && retained && !workerExited && result.status === 'completed' && !result.partial
+        if (keep) {
+          worker.off('message', onMessage)
+          worker.off('error', onError)
+          worker.off('exit', onExit)
+        } else await stopWorkerBounded()
+        lease?.release(keep)
         return result
       })
       runRecord = { cancel: cancelSelf, pauseTimeout: pauseRunTimeout, done: finalPromise }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { scheduler } from 'node:timers/promises'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { localFailure } from './resource.mjs'
+import { programReceipts } from './ptc-receipts.mjs'
 
 // Turn changes for workspace chats. Workspace edits change files in place and
 // leave no Git proposal, so the review is derived from the committed tool
@@ -406,6 +407,32 @@ function forEachStepRow(info, preview, limit, emit) {
   }
 }
 
+// Only broker receipts are evidence. A program's return value, inspected
+// data and text that merely mentions a tool must never authorize a restore.
+// A later exception or refusal does not undo earlier successful writes.
+function programWrites(call, result) {
+  const edits = programReceipts(call, result)
+  if (!edits) {
+    // Invalid or unconfirmed edit evidence blocks an undo, even if this
+    // turn also has a different, fully recorded edit of the same file.
+    let value
+    try { value = JSON.parse(result.content) } catch { return [] }
+    if (value?.type === 'ptc/run' && Array.isArray(value.calls) &&
+        value.calls.some((item) => workspaceWrites.has(item?.tool) && item.outcome?.kind === 'success'))
+      throw unconfirmed()
+    return []
+  }
+  return edits.flatMap((edit) => {
+    if (!workspaceWrites.has(edit.call.name) || edit.result.errorCode) return []
+    if (edit.effect !== 'write') throw unconfirmed()
+    return [readWorkspaceStep(edit.call, edit.result)]
+  })
+}
+
+export function hasWorkspaceProgramEdits(call, result) {
+  try { return programWrites(call, result).length > 0 } catch { return false }
+}
+
 function readWorkspaceStep(call, result) {
   let args, receipt
   try {
@@ -621,14 +648,17 @@ export async function workspaceTurnEdits(log, { birth, start, inputId }, live, s
       ended = true
       break
     }
-    if (f.type !== 'tool/result' || f.errorCode) continue
+    if (f.type !== 'tool/result') continue
     const origin = history.entryAt(f.request)?.record.fact
     if (origin?.type !== 'tool/request' || origin.inputId !== inputId || origin.start !== start)
       throw unconfirmed()
     const call = origin.calls.find((c) => c.id === f.callId)
     if (!call) throw unconfirmed()
-    if (!workspaceWrites.has(call.name)) continue
-    steps.push(readWorkspaceStep(call, f))
+    if (call.name === 'run_code') {
+      for (const step of programWrites(call, f)) steps.push(step)
+    } else if (!f.errorCode && workspaceWrites.has(call.name)) {
+      steps.push(readWorkspaceStep(call, f))
+    }
   }
   if (!live && !ended) throw invalid()
   const version = createHash('sha256')

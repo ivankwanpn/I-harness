@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  generateGuestSdk,
   isCanonicalParameterName,
   isCanonicalToolName,
   parseJsonSchema,
@@ -21,6 +22,29 @@ test('read-only opt-in omits typed optional nulls without weakening required or 
   assert.throws(() => validateToolArguments(d, { path: 'a', unknown: null }))
   assert.throws(() => validateToolArguments(d, { path: 'a', limit: 0 }))
   assert.throws(() => parseToolDescriptor({ ...writeFileTool, omitNullOptionals: true }))
+})
+
+test('keeps enum and explicit null semantics through TypeScript and native validation', () => {
+  const action = { type: 'string', enum: ['claim', 'edit'] }
+  const details = { anyOf: [{ type: 'null' }, { type: 'string', minLength: 1 }] }
+  const descriptor = parseToolDescriptor({
+    ...readFileTool, omitNullOptionals: true,
+    inputSchema: { type: 'object', properties: { action, details }, required: ['action'] },
+  })
+  action.enum[0] = 'unknown'
+  assert.deepEqual(plain(validateToolArguments(descriptor, { action: 'claim', details: null })),
+    { action: 'claim', details: null })
+  const sdk = generateGuestSdk([descriptor]).typescript
+  assert.match(sdk, /"claim" \| "edit"/u)
+  assert.match(sdk, /null \| string/u)
+  assert.throws(() => validateToolArguments(descriptor, { action: 'unknown' }))
+  assert.throws(() => validateToolArguments(descriptor, { action: 'edit', details: 42 }))
+  for (const invalid of [{ anyOf: [] }, { anyOf: [null] }, { type: 'string', enum: [1] },
+    { type: 'string', enum: ['x', 'x'] }, { anyOf: [{ type: 'string' }], other: 1 }])
+    expectCode(() => parseJsonSchema(invalid), 'INVALID_SCHEMA')
+  const cyclic = { anyOf: [] }
+  cyclic.anyOf.push(cyclic)
+  expectCode(() => parseJsonSchema(cyclic), 'INVALID_SCHEMA')
 })
 
 test('descriptors are validated strictly and normalize objects to closed by default', () => {

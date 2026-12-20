@@ -1,0 +1,118 @@
+import { generateGuestSdk, isCanonicalToolName, parseToolDescriptor } from '@ih-neo/ptc-protocol'
+import { localFailure } from './resource.mjs'
+
+// One live actor owns this object. Values and functions never leave its
+// worker or survive a new input, policy revision, stop, restart or replay.
+export async function programMemory(readRevision) {
+  const { createQuickJsPtcScope } = await import('@ih-neo/ptc-quickjs')
+  let active
+  let closed = false
+  let closing = Promise.resolve()
+  function retire(inputId) {
+    if (!active || (inputId !== undefined && inputId !== active.inputId)) return closing
+    const previous = active
+    active = undefined
+    closing = previous.scope.dispose()
+    return closing
+  }
+  return {
+    async acquire(ctx) {
+      if (active && (active.start !== ctx.start || active.inputId !== ctx.inputId ||
+          active.revision !== readRevision())) await retire()
+      await closing
+      ctx.signal.throwIfAborted()
+      if (closed) throw new Error('The program owner has closed.')
+      if (!active) active = {
+        start: ctx.start,
+        inputId: ctx.inputId,
+        revision: readRevision(),
+        scope: createQuickJsPtcScope(),
+      }
+      return active.scope
+    },
+    retire,
+    close() { closed = true; return retire() },
+  }
+}
+
+// Bind only the catalog that core prepared for this exact step. The guest
+// cannot select a host, workspace, input, role, approval or tool by string.
+export function registryDescriptors(bindings, convert, rejected) {
+  const descriptors = []
+  for (const { definition, effect, concurrencySafe } of bindings) {
+    const { name, description, inputSchema } = definition
+    // One unsupported extension cannot take the entire conversation down.
+    // Leave it out of both the executable SDK and the advertised bindings.
+    try {
+      if (!isCanonicalToolName(name) || name === 'run_code')
+        throw localFailure('INVALID_PTC_TOOL', 'Invalid PTC registry binding: ' + name)
+      descriptors.push(parseToolDescriptor({
+        name,
+        description: description || name,
+        effect,
+        concurrencySafe: effect === 'read' && concurrencySafe === true,
+        ...(effect === 'read' && { omitNullOptionals: true }),
+        inputSchema: convert(inputSchema, '$.' + name, true),
+      }))
+    } catch (error) {
+      if (!['INVALID_PTC_TOOL', 'INVALID_SCHEMA', 'INVALID_DESCRIPTOR'].includes(error?.code)) throw error
+      rejected.push(name)
+    }
+  }
+  if (!descriptors.length)
+    throw localFailure('INVALID_PTC_TOOL', 'No compatible PTC tools in this step.')
+  return descriptors
+}
+
+export function registryDescription(descriptors, config, rejected) {
+  const sdk = generateGuestSdk(descriptors).typescript
+  const declarations = sdk.slice(sdk.indexOf('export interface PtcTools'), sdk.indexOf('export declare function'))
+  const has = (name) => descriptors.some((d) => d.name === name)
+  return [
+    'Use run_code for tool calls. Only run_code is directly callable. The following tools are bindings inside the program.',
+    'Write the body of an async TypeScript function (JavaScript or erasable types). Await each call. Call inspect(...values) to show selected results. Without inspect, return a JSON value. Top-level declarations and functions persist in memory within this turn. Reuse or redeclare names. The SDK is rebound each step. Errors, cancellation, permission changes and new turns can clear memory. Re-read only missing data.',
+    'Group independent reads with Promise.all. Check actual results, especially after changes. Calls follow current permissions, including individual approvals. The guest has no direct host, filesystem, network or process access.',
+    'The host returns selected output and call statuses. Uninspected intermediate data stays local. Earlier completed effects are not rolled back if the program later fails.',
+    rejected.length && 'Unavailable program bindings due to unsupported schemas: ' + rejected.join(', '),
+    'Active time ' + config.execution.timeoutMs + ' ms by default. Up to ' + config.limits.maxCalls + ' calls. Use small pages for large inputs.',
+    has('read_file') && 'Example: const file = await tools.read_file({path:"README.md"}); inspect(file.content)',
+    has('edit_workspace_file') && 'Use the read_file version and a unique oldText including surrounding context for exact edits. Preserve existing uncommitted changes.',
+    has('report_goal_round') && 'Inspect each source modelContext.goalEvidence.id. Report citations in a later program, after this result is recorded.',
+    has('run_command') && 'For a project command, call await tools.run_command({command:"..."}) and inspect its result.',
+    (has('tool_search') || has('search_tools')) && 'To discover more tools call tools.' +
+      (has('tool_search') ? 'tool_search' : 'search_tools') + ' and inspect the result. Selected bindings arrive with the NEXT program.',
+    'type PtcJsonValue = null | boolean | number | string | PtcJsonValue[] | { [key: string]: PtcJsonValue };',
+    'declare function inspect(...values: unknown[]): void;',
+    'declare const tools: PtcTools;',
+    declarations.trim(),
+  ].filter(Boolean).join('\n')
+}
+
+// This projection runs on both live turns and replay. Exact receipts remain
+// in the journal and review UI. Never include raw read responses or input
+// arguments merely because a program used them internally.
+export function programResultText(call, fact) {
+  if (call.name !== 'run_code') return
+  let record
+  try { record = JSON.parse(fact.content) } catch { return }
+  if (record?.type !== 'ptc/run' || record?.version !== 1 || record?.registry !== true ||
+      !Array.isArray(record.calls)) return
+  const calls = record.calls.map((c) => ({
+    tool: c?.tool,
+    status: c?.outcome?.kind ?? c?.status,
+    ...(c?.outcome?.value?.modelContext?.goalEvidence?.id &&
+      { goalEvidence: c.outcome.value.modelContext.goalEvidence }),
+    ...(c?.outcome?.error && { error: c.outcome.error }),
+    ...(c?.outcome?.kind === 'abandoned' && { started: c.started, reason: c.outcome.reason }),
+  }))
+  return JSON.stringify({
+    type: 'ptc/run', version: 1, status: record.status, partial: record.partial,
+    ...(Object.hasOwn(record, 'value') && { value: record.value }),
+    ...(record.error && { error: record.error }),
+    ...(record.reason && { reason: record.reason }),
+    ...(record.status !== 'completed' && { memoryCleared: true }),
+    ...(record.recording && { recording: record.recording }),
+    ...(record.omittedImages && { omittedImages: record.omittedImages }),
+    calls,
+  })
+}

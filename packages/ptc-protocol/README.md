@@ -1,17 +1,6 @@
 # @ih-neo/ptc-protocol
 
-**D4 Phase 1 — design foundation only.** This package defines and tests the
-host/guest contract for one-shot, host-brokered programmatic tool calling
-(PTC). It is not wired into core, does **not** advertise or implement a
-model-facing `run_code` tool, does not choose or launch a JavaScript runtime,
-and provides **no sandbox or isolation**. QuickJS/worker/process adapters,
-wall/CPU deadlines, host transport and model presentation remain later work.
-
-The package is pure TypeScript with no runtime dependencies. All validation,
-copying, SDK generation and broker transitions are plain in-process data
-operations; they are not a security boundary on their own. Use them at a real
-runtime boundary where the host receives text/bytes through its own decoder
-and never hands live guest objects or guest proxies to host code.
+This package defines the host and guest contract for programmatic tool calling. It provides strict JSON validation, SDK generation, and a broker for a single program. Each subsequent program gets its own broker even when the same execution scope stays alive. The host supplies authorization and handlers. QuickJS is packaged separately.
 
 ## Public surface
 
@@ -128,11 +117,12 @@ Supported JSON Schema subset:
 - `type`: `object`, `array`, `string`, `number`, `integer`, `boolean`, `null` (one string type only)
 - object: `properties`, `required`, `additionalProperties` (boolean only). **Omitted `additionalProperties` means `false`.** `required` entries must name declared properties.
 - array: required `items`, optional `minItems`, `maxItems`
-- string: `minLength`, `maxLength` (UTF-16 code units)
+- Strings accept `minLength` and `maxLength` in UTF-16 code units and an optional list of distinct strings in `enum`. The only accepted patterns are the two built-in identifier formats and the nonblank format.
+- `anyOf` accepts one to 32 supported alternatives. An explicit null alternative is preserved for nullable fields.
 - number/integer: finite `minimum`, `maximum`
 - boolean/null: no other keywords
 
-Unknown keywords (for example `pattern`, `format`, `enum`, `oneOf`, `$ref`,
+Unknown keywords (for example `format`, `oneOf`, `$ref`,
 `patternProperties`) are rejected. Parameter names must match
 `/^[A-Za-z_][A-Za-z0-9_]{0,63}$/` and may not be dangerous prototype names.
 Schemas are checked for cycles and bounded depth. `validateToolArguments`
@@ -251,29 +241,12 @@ status, value?, error? }` where status is `pending`, `success`, `error`,
 `denied`, `cancelled`, or `abandoned`. Replay never re-executes or
 re-authorizes calls.
 
-## Phase 1 host integration and remaining gaps
+## Host integration
 
-`@ih-neo/local-session` now composes this broker with the real QuickJS runtime
-for an explicit, opt-in read-only Phase 1 slice on `localWorkspace` (`ptc`
-option); see [`docs/ptc-host-brokered.md`](../../docs/ptc-host-brokered.md).
-The broker also treats an adapter-thrown error marked `ptcPolicyDenied === true`
-as an explicit `{ kind: 'denied' }` outcome, so core per-call policy denial is a
-truthful denial receipt rather than a generic tool failure. The following
-remain outside this foundation:
+Use the [local-session adapter](../../docs/ptc-host-brokered.md) with either the current tool registry or a fixed catalog. Its QuickJS worker consumes the generated SDK. A policy denial is recorded as a denied call. The host stores receipts and can project selected results to the model without adding all intermediate values to the message.
 
-- This package itself remains transport/runtime-free; the hardened QuickJS
-  runtime lives in `@ih-neo/ptc-quickjs` and the Phase 1 `run_code` adapter in
-  `@ih-neo/local-session`. Presets, proposals, Desktop/CLI default mounting,
-  write/execute/MCP/CUA tools and per-call cancellation APIs remain out of the
-  Phase 1 slice.
-- Independent-package audit catalogs now include both PTC packages:
-  `audit/probe-independent-packages.mjs` (`publicTypeExamples`) and
-  `audit/standalone-consumer.mjs` runtime cases, both in the read-only set.
-  Targeted offline packaging/install/consumer/typecheck verification:
-  `node audit/probe-independent-packages.mjs <output-dir> --only ptc-protocol,ptc-quickjs`.
-  The root manifest does not declare a direct workspace devDependency on
-  these packages; the audit installs their packed tarballs into fresh
-  consumers. A full unfiltered `pnpm check:packages` run is separate and can
-  still be affected by unrelated workspace package prepack issues.
-- Raw-text duplicate JSON key rejection, if desired, belongs in a strict wire
-  parser before/with the future transport adapter.
+The standalone consumer check installs the packed dependencies, type-checks the public declarations and runs an example outside the repository.
+
+```sh
+node audit/probe-independent-packages.mjs <output-dir> --only ptc-protocol,ptc-quickjs
+```

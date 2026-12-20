@@ -69,7 +69,7 @@ function code(e) {
     ? e.code
     : 'INSTRUCTION_SOURCE_UNAVAILABLE'
 }
-const fileTools = new Set(['read_file', 'list_directory', 'create_file', 'edit_file', 'apply_patch'])
+const fileTools = new Set(['read_file', 'list_directory', 'create_file', 'edit_file', 'apply_patch', 'run_code'])
 // A stopped read plan can still report successfully completed reads.
 const canCarryGuidance = (tool, failed) => tool === 'code_mode' || (!failed && fileTools.has(tool))
 const signature = (f) =>
@@ -162,7 +162,7 @@ export function projectGuidance({
     return true
   }
   const turns = new WeakMap()
-  async function discover(targets, signal, includeRoot, revision) {
+  async function discover(targets, signal, includeRoot, revision, owner = signal) {
     const empty = { kind, directories: [], files: [] }
     if (!limit) return empty
     let directories
@@ -174,7 +174,7 @@ export function projectGuidance({
     if (!directories.length) return empty
     try {
       const source = await openSource(signal, revision)
-      const scoped = turns.get(signal)?.userLocation?.projectSource?.(source) ?? source
+      const scoped = turns.get(owner)?.userLocation?.projectSource?.(source) ?? source
       return await discoverGuides(scoped, targets, {
         signal,
         maxBytes: limit,
@@ -306,7 +306,7 @@ export function projectGuidance({
           req.approval === 'ask-all' &&
           limit &&
           req.purpose !== 'aside' &&
-          req.tools?.some((t) => t.name === 'read_file')
+          req.tools?.some((t) => t.name === 'read_file' || t.name === 'run_code')
             ? explicit
             : '',
           req.instructions,
@@ -420,7 +420,7 @@ export function projectGuidance({
       ...tool,
       async execute(args, ctx) {
         const output = await tool.execute(args, ctx),
-          state = turns.get(ctx.signal)
+          state = turns.get(ctx.turnSignal ?? ctx.signal)
         if (
           !canCarryGuidance(name, output.errorCode) ||
           !mayDiscover(state) ||
@@ -457,8 +457,9 @@ export function projectGuidance({
             ctx.signal,
             state.deferredRoot || rootWrite,
             reads.at(-1).revision,
+            ctx.turnSignal ?? ctx.signal,
           )
-          if (!mayDiscover(state)) return output
+          if (ctx.signal.aborted || !mayDiscover(state)) return output
           if (chain.issue) {
             notice(ctx, 'lookup', chain, 'unavailable')
             return output
@@ -472,17 +473,23 @@ export function projectGuidance({
               files.push({ scope, path: prior.path, status: 'removed', bytes: 0 })
           }
           if (!files.length) return output
-          const projected = modelGuides(files),
-            context = JSON.stringify({ kind: 'project-instructions', files: projected })
+          const id = ctx.turnSignal && ctx.outerCallId ? ctx.outerCallId : ctx.callId
+          const prior = state.pending.get(id)
+          const all = prior ? [...prior.chain.files, ...files] : files
+          const projected = modelGuides(all)
+          const context = JSON.stringify({ kind: 'project-instructions', files: projected })
           remember(state.pendingScopes, projected)
-          state.pending.set(ctx.callId, {
+          state.pending.set(id, {
             guidance: { kind: 'project-instructions', files: projected },
             original: output.content,
             decorated: renderToolContent(output.content, context),
             context,
             files: projected,
-            chain: { ...chain, files },
+            chain: { ...chain, files: all },
           })
+          // Program output is selected by the guest. Attach host guidance
+          // separately to the enclosing step, regardless of that selection.
+          if (ctx.turnSignal && ctx.outerCallId) return output
           return { ...output, modelContext: context }
         } catch (error) {
           if (!ctx.signal.aborted)
@@ -493,5 +500,20 @@ export function projectGuidance({
       },
     }
   }
-  return { wrap, afterTool }
+  function afterProgram(tool) {
+    return {
+      ...tool,
+      async execute(args, ctx) {
+        const output = await tool.execute(args, ctx)
+        const state = turns.get(ctx.turnSignal ?? ctx.signal)
+        const pending = state?.pending.get(ctx.callId)
+        if (!pending || !mayDiscover(state) || state.id !== ctx.inputId || state.start !== ctx.start)
+          return output
+        return { ...output, modelContext: JSON.stringify({
+          ...(readToolContext(output.modelContext) ?? {}), ...pending.guidance,
+        }) }
+      },
+    }
+  }
+  return { wrap, afterTool, afterProgram }
 }

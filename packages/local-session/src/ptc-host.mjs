@@ -1,21 +1,12 @@
-/**
- * D4c Phase 1 opt-in host-brokered PTC host adapter.
- *
- * This module is deliberately independent of a live session: the local-session
- * composition wires `createPtcRunCodeTool` into the model tool catalog only when
- * the host explicitly passes `localWorkspace(dir, { ptc: { tools: [...] } })`.
- * Guest code executes in the real `@ih-neo/ptc-quickjs` hardened QuickJS-ng WASM
- * worker runtime. Only explicitly attested read-only, concurrency-safe session
- * tools are adapted by default. A host may additionally opt in to the real
- * built-in workspace write tools via `ptc.writeTools`; those run exclusively
- * behind a scheduler barrier and every nested call (read or write) still goes
- * through core policy via `ToolContext.invokeNestedTool` (per-call approval
- * mode/confirmation/responder). The outer `run_code` approval is never a
- * blanket grant for nested work.
- */
+// A fixed embedded host supplies an explicit tool list. The Desktop registry
+// instead receives the catalog filtered by core for the selected step. Both
+// paths execute in QuickJS and re-enter core policy for every host call.
 import { createHash } from 'node:crypto'
+import { readToolContext, renderToolContent } from '@ih-neo/contracts'
+import { imageLimits } from '@ih-neo/core'
 import { localFailure } from './resource.mjs'
 import { registerPtcApprovalWait } from './ptc-approval-wait.mjs'
+import { registryDescription, registryDescriptors } from './ptc-registry.mjs'
 
 export const PTC_RUN_RESULT_TYPE = 'ptc/run'
 export const PTC_RUN_RESULT_VERSION = 1
@@ -46,7 +37,7 @@ export const DEFAULT_PTC_HOST_CONFIG = Object.freeze({
   }),
 })
 
-const CONFIG_KEYS = ['tools', 'writeTools', 'limits', 'execution', 'maxTimeoutMs', 'maxConcurrentCalls']
+const CONFIG_KEYS = ['mode', 'tools', 'writeTools', 'limits', 'execution', 'maxTimeoutMs', 'maxConcurrentCalls']
 const LIMIT_KEYS = ['maxCalls', 'maxFrameBytes', 'maxOutputBytes', 'maxStructuredDepth', 'maxStructuredKeys', 'maxStructuredStringLength']
 const EXECUTION_KEYS = [
   'timeoutMs',
@@ -95,12 +86,16 @@ export function normalizePtcConfig(input) {
   for (const key of Object.keys(input)) {
     if (!CONFIG_KEYS.includes(key)) throw configFailure(`Unknown ptc option: ${key}`)
   }
-  if (!Array.isArray(input.tools) || input.tools.length === 0) {
+  const registry = input.mode === 'registry'
+  if (input.mode !== undefined && !registry) throw configFailure('Unknown ptc.mode.')
+  if (registry && (input.tools !== undefined || input.writeTools !== undefined))
+    throw configFailure('The scoped registry cannot be combined with static PTC tool lists.')
+  if (!registry && (!Array.isArray(input.tools) || input.tools.length === 0)) {
     throw configFailure('ptc.tools must be a non-empty allowlist of canonical tool names.')
   }
   const seen = new Set()
   const tools = []
-  for (const name of input.tools) {
+  for (const name of input.tools ?? []) {
     if (
       typeof name !== 'string' ||
       !PTC_NAME.test(name) ||
@@ -148,8 +143,8 @@ export function normalizePtcConfig(input) {
     }
   }
   const maxConcurrentCalls = input.maxConcurrentCalls ?? DEFAULT_PTC_HOST_CONFIG.maxConcurrentCalls
-  if (!positiveInteger(maxConcurrentCalls) || maxConcurrentCalls > 8)
-    throw configFailure('ptc.maxConcurrentCalls must be an integer from 1 to 8.')
+  if (!positiveInteger(maxConcurrentCalls) || maxConcurrentCalls > 10)
+    throw configFailure('ptc.maxConcurrentCalls must be an integer from 1 to 10.')
   const maxTimeoutMs =
     input.maxTimeoutMs ?? Math.max(DEFAULT_PTC_HOST_CONFIG.maxTimeoutMs, execution.timeoutMs)
   if (!positiveInteger(maxTimeoutMs) || maxTimeoutMs > MAX_PTC_TIMEOUT_MS)
@@ -157,6 +152,7 @@ export function normalizePtcConfig(input) {
   if (execution.timeoutMs > maxTimeoutMs)
     throw configFailure('ptc.execution.timeoutMs must not exceed ptc.maxTimeoutMs.')
   return Object.freeze({
+    ...(registry && { mode: 'registry' }),
     tools: Object.freeze(tools),
     writeTools: Object.freeze(writeTools),
     limits: Object.freeze(limits),
@@ -185,16 +181,30 @@ export async function loadPtcQuickJsRuntime() {
 }
 
 /** Convert the closed core tool JSON Schema into the strict PTC schema subset. */
-function convertSchema(input, path) {
+function convertSchema(input, path, registry = false) {
   const fail = (message) => {
     throw localFailure('INVALID_PTC_TOOL', `Tool schema ${path}: ${message}`)
   }
   if (!isRecord(input)) fail('must be an object')
+  if (input.anyOf !== undefined) {
+    if (!Array.isArray(input.anyOf) || !input.anyOf.length || input.anyOf.length > 32 ||
+        Object.keys(input).some((k) => k !== 'anyOf' && k !== 'description'))
+      fail('invalid anyOf schema')
+    return { anyOf: input.anyOf.map((s, i) => convertSchema(s, path + '.anyOf[' + i + ']', registry)) }
+  }
+  if (registry && Array.isArray(input.type)) {
+    // Native model-work selections use ["string", "null"] for a profile.
+    // Keep an explicit null distinct from omitting a required argument.
+    if (!input.type.length || input.type.length > 32 ||
+        input.type.some((t) => typeof t !== 'string') ||
+        Object.keys(input).some((k) => k !== 'type' && k !== 'description')) fail('invalid type union')
+    return { anyOf: input.type.map((type) => convertSchema({ type }, path, true)) }
+  }
   const type = input.type
   const allowed = {
     object: ['type', 'properties', 'required', 'additionalProperties', 'description'],
     array: ['type', 'items', 'minItems', 'maxItems', 'description'],
-    string: ['type', 'minLength', 'maxLength', 'description'],
+    string: ['type', 'minLength', 'maxLength', 'description', 'enum', 'pattern'],
     integer: ['type', 'minimum', 'maximum', 'description'],
     number: ['type', 'minimum', 'maximum', 'description'],
     boolean: ['type', 'description'],
@@ -212,7 +222,7 @@ function convertSchema(input, path) {
       for (const [name, schema] of Object.entries(input.properties)) {
         if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) || FORBIDDEN_NAMES.has(name))
           fail(`invalid parameter name ${name}`)
-        properties[name] = convertSchema(schema, `${path}.properties.${name}`)
+        properties[name] = convertSchema(schema, `${path}.properties.${name}`, registry)
       }
       out.properties = properties
     }
@@ -224,17 +234,25 @@ function convertSchema(input, path) {
     if (input.additionalProperties !== undefined) {
       if (typeof input.additionalProperties !== 'boolean') fail('additionalProperties must be boolean')
       out.additionalProperties = input.additionalProperties
+    } else if (registry && !input.properties && !input.required) {
+      // A JSON-schema object with no declared fields can carry the named
+      // tool's arguments, e.g. code_mode.steps[].args. The callee checks them.
+      out.additionalProperties = true
     }
     return out
   }
   if (type === 'array') {
     if (!Object.hasOwn(input, 'items')) fail('array requires items')
-    const out = { type: 'array', items: convertSchema(input.items, `${path}.items`) }
+    const out = { type: 'array', items: convertSchema(input.items, `${path}.items`, registry) }
     for (const key of ['minItems', 'maxItems']) if (input[key] !== undefined) out[key] = input[key]
     return out
   }
   if (type === 'string') {
-    const out = { type: 'string' }
+    const out = {
+      type: 'string',
+      ...(input.enum !== undefined && { enum: input.enum }),
+      ...(input.pattern !== undefined && { pattern: input.pattern }),
+    }
     for (const key of ['minLength', 'maxLength']) if (input[key] !== undefined) out[key] = input[key]
     return out
   }
@@ -466,10 +484,8 @@ function baseRecord(code, fields) {
 
 /**
  * Build the model-facing `run_code` session tool for one opted-in workspace.
- * Only allowlisted, newly attested read-only concurrency-safe tools and
- * explicitly opted-in real built-in workspace write tools are passed to the
- * real QuickJS runtime; execute, unclassified, deferred, dynamically-classified
- * and any tool-package write tools are rejected at composition time.
+ * Fixed hosts expose configured descriptors. A registry entry receives the
+ * final live bindings, including tools selected on the previous step.
  *
  * @param {{
  *   config: ReturnType<typeof normalizePtcConfig>,
@@ -477,6 +493,8 @@ function baseRecord(code, fields) {
  *   tools: readonly any[],
  *   hasDeferred: boolean,
  *   trustedWriteTools?: readonly any[],
+ *   bindings?: readonly any[],
+ *   memory?: { acquire(ctx: any): Promise<import('@ih-neo/ptc-quickjs').QuickJsPtcScope> },
  *   recordRun?: (record: object, metadata: object) => Promise<unknown> | unknown,
  * }} options
  */
@@ -486,6 +504,8 @@ export function createPtcRunCodeTool({
   tools,
   hasDeferred,
   trustedWriteTools = [],
+  bindings,
+  memory,
   recordRun,
 }) {
   if (recordRun !== undefined && typeof recordRun !== 'function')
@@ -500,8 +520,12 @@ export function createPtcRunCodeTool({
     const name = tool?.definition?.name
     if (typeof name === 'string' && !builtinWrites.has(name)) builtinWrites.set(name, tool)
   }
-  const descriptors = []
-  const names = []
+  const registry = config.mode === 'registry'
+  if (registry && (!Array.isArray(bindings) || !bindings.length))
+    throw localFailure('INVALID_PTC_TOOL', 'The live program entry needs a bound tool catalog.')
+  const rejectedBindings = []
+  const descriptors = registry ? registryDescriptors(bindings, convertSchema, rejectedBindings) : []
+  const names = descriptors.map((d) => d.name)
   const readNames = []
   const writeNames = []
   for (const name of config.tools) {
@@ -561,7 +585,7 @@ export function createPtcRunCodeTool({
   const descriptorTools = Object.freeze(descriptors.map((descriptor) => descriptor.name))
   const readAllowlistText = readNames.join(', ')
   const writeAllowlistText = writeNames.join(', ')
-  const description =
+  const description = registry ? registryDescription(descriptors, config, rejectedBindings) :
     (writeNames.length ? 'Run a short JavaScript program' : 'Run a short read-only JavaScript program') +
     ' in a confined QuickJS guest. The code is the body of an async function; `tools` is in scope and every call returns a Promise. Use `return` for a JSON result. Available tools: ' +
     readAllowlistText +
@@ -575,8 +599,10 @@ export function createPtcRunCodeTool({
       : '')
 
   const tool = {
-    // Without an explicit host write opt-in this remains the read-only slice.
+    // The entry itself only computes. Every actual effect returns to core for
+    // its own decision. The legacy fixed host keeps its outer approval.
     effect: writeNames.length > 0 ? 'write' : 'read',
+    ...(registry && { requiresLiveAdmission: false }),
     // The guest may run arbitrary bounded computation and broker several calls;
     // never overlap its outer body with sibling tool bodies in this slice.
     concurrencySafe: false,
@@ -590,7 +616,9 @@ export function createPtcRunCodeTool({
         properties: {
           code: {
             type: 'string',
-            description: 'Body of an async function using `tools.<name>(args)` and `return` for its JSON result.',
+            description: registry
+              ? 'Async TypeScript function body. Await tools and use inspect(value) to show the result.'
+              : 'Body of an async function using tools.<name>(args) and return for its JSON result.',
           },
           description: {
             type: 'string',
@@ -634,6 +662,9 @@ export function createPtcRunCodeTool({
       // never enters this handler. The outer durable record adds these truthful
       // per-call fields without changing the broker/protocol record shape.
       const invokedCalls = new Set()
+      const images = []
+      let imageBytes = 0, omittedImages = 0
+      let unknownCode
       for (const descriptor of descriptors) {
         handlers[descriptor.name] = async (request, signal) => {
           if (typeof request?.callId === 'string') invokedCalls.add(request.callId)
@@ -664,6 +695,17 @@ export function createPtcRunCodeTool({
           } finally {
             unregisterWait()
           }
+          if (registry && output?.outcomeUnknown) unknownCode = output.errorCode ?? 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
+          if (registry && output?.images?.length) {
+            for (const image of output.images) {
+              if (images.length >= imageLimits.count || imageBytes + image.bytes > imageLimits.total) {
+                omittedImages++
+                continue
+              }
+              imageBytes += image.bytes
+              images.push(image)
+            }
+          }
           if (output?.errorCode) {
             const detail = typeof output.content === 'string' && output.content ? output.content : ''
             const error = new Error(
@@ -677,7 +719,9 @@ export function createPtcRunCodeTool({
             if (output.errorCode === 'TOOL_APPROVAL_DENIED') error.ptcPolicyDenied = true
             throw error
           }
-          const content = typeof output?.content === 'string' ? output.content : ''
+          const raw = typeof output?.content === 'string' ? output.content : ''
+          const extra = registry && readToolContext(output?.modelContext)
+          const content = extra ? renderToolContent(raw, output.modelContext) : raw
           try {
             return JSON.parse(content)
           } catch {
@@ -705,7 +749,10 @@ export function createPtcRunCodeTool({
                 ? 'allow'
                 : 'deny'
             })(),
-          limits: config.limits,
+          limits: registry ? {
+            ...config.limits,
+            maxCalls: Math.min(config.limits.maxCalls, Math.max(1, Math.floor(effectiveTimeout * 1024 / 60000))),
+          } : config.limits,
           execution: { ...config.execution, timeoutMs: effectiveTimeout },
           scheduler,
         })
@@ -728,6 +775,8 @@ export function createPtcRunCodeTool({
       try {
         const result = await runtime.run({
           code,
+          ...(registry && { language: 'typescript' }),
+          ...(registry && memory && { scope: await memory.acquire(ctx) }),
           ...(description !== undefined && { description }),
           signal: ctx.signal,
         })
@@ -750,9 +799,15 @@ export function createPtcRunCodeTool({
                 ? 'PTC_RUN_TIMEOUT'
                 : 'PTC_RUN_CANCELLED'
               : undefined
+        const recorded = registry ? {
+          ...record, registry: true, ...(omittedImages && { omittedImages }),
+        } : record
         const runtimeOutput = {
-          content: JSON.stringify(record),
+          content: JSON.stringify(recorded),
+          ...(registry && { inline: true }),
           ...(runtimeErrorCode !== undefined && { errorCode: runtimeErrorCode }),
+          ...(unknownCode && { errorCode: unknownCode, outcomeUnknown: true }),
+          ...(registry && images.length && !unknownCode && !runtimeErrorCode && { images }),
         }
         if (recordRun !== undefined) {
           // Persist the exact canonical runtime record before returning the
@@ -779,8 +834,10 @@ export function createPtcRunCodeTool({
           if (!confirmed) {
             return {
               errorCode: 'PTC_RECORD_UNCONFIRMED',
+              ...(registry && { inline: true }),
+              ...(unknownCode && { outcomeUnknown: true }),
               content: JSON.stringify({
-                ...record,
+                ...recorded,
                 recording: {
                   status: 'unconfirmed',
                   errorCode: 'PTC_RECORD_UNCONFIRMED',

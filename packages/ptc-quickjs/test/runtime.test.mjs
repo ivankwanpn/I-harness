@@ -128,6 +128,27 @@ async function waitFor(predicate, label, timeoutMs = 4000) {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('real QuickJS guest execution through generated SDK', () => {
+  test('erases types in the worker, captures snapshots and never revisits a tool on a syntax error', async () => {
+    const seen = []
+    const runtime = makeRuntime({ execution: { timeoutMs: 5000 }, authorize: (r) => {
+      seen.push(r.tool)
+      return 'allow'
+    } })
+    const typed = (code) => runtime.run({ language: 'typescript', code })
+    const result = await typed([
+      "type RecordRow = { sum: number }",
+      "const answer: RecordRow = await tools.add({a:3,b:4})",
+      "inspect(answer); answer.sum++",
+      "console.log(answer.sum, typeof process, typeof require, typeof fetch)",
+    ].join('\n'))
+    expect(result).toMatchObject({ status: 'completed', value: [{ sum: 7 }, 8, 'undefined', 'undefined', 'undefined'] })
+    expect(await typed('return 8 as number')).toMatchObject({ status: 'completed', value: 8 })
+    expect(await typed('await tools.add({a:1,b:1}); enum Bad { Unexpected }'))
+      .toMatchObject({ status: 'failed', error: { code: 'compile-error' } })
+    expect(seen).toEqual(['add'])
+    expect(await typed('inspect(typeof answer)')).toMatchObject({ status: 'completed', value: 'undefined' })
+    await expect(runtime.run({ language: 'node', code: 'return 1' })).rejects.toThrow()
+  })
   test('computes with conditionals and loops, calls tools.*, and returns a structured result', async () => {
     const seen = []
     const handled = []
@@ -1102,5 +1123,80 @@ describe('runtime configuration validation', () => {
     await expect(runtime.run({ code: `return '${'x'.repeat(100)}';` })).rejects.toThrow(/maxScriptBytes/i)
     await expect(runtime.run({ code: 'return 1;', description: 'bad\uD800' })).rejects.toThrow(/description/i)
     await expect(runtime.run({ code: 'return 1;', signal: {} })).rejects.toThrow(/AbortSignal/)
+  })
+})
+
+describe('agent-owned in-memory programs', () => {
+  test('keeps bindings without replay, allows redeclaration and rebinds retained helpers to the current catalog', async () => {
+    const { createQuickJsPtcScope } = await import('../src/index.ts')
+    const scope = createQuickJsPtcScope()
+    const log = []
+    const run = async (code, tools, label) => {
+      const runtime = createQuickJsPtcRuntime({
+        tools: TEST_TOOLS.filter(t => tools.includes(t.name)),
+        handlers: Object.fromEntries(tools.map(name => [name, async ({ args }) => {
+          log.push([label, name])
+          return name === 'echo' ? { text: label + args.text } : { sum: args.a + args.b }
+        }])),
+        authorize: () => 'allow',
+        execution: { timeoutMs: 5000 },
+      })
+      try { return await runtime.run({ scope, language: 'typescript', code }) }
+      finally { await runtime.dispose() }
+    }
+    try {
+      expect(await run([
+        'const { sum: original } = await tools.add({a:1,b:2})',
+        'let counter: number = 4',
+        'const lookup = async (n: number) => (await tools.echo({text:String(n)})).text',
+        'function retained() { return original }',
+        'if (true) { var branch = 9; let localValue = 2 }',
+        'inspect(original)',
+      ].join('\n'), ['add'], 'one')).toMatchObject({ status: 'completed', value: 3 })
+      expect(await run([
+        'const original = 7',
+        'counter += 1',
+        'inspect(original, retained(), counter, branch, typeof localValue, typeof tools.add, await lookup(6))',
+      ].join('\n'), ['echo'], 'two')).toMatchObject({ status: 'completed', value: [7,3,5,9,'undefined','undefined','two6'] })
+      const third = await run('return [counter, original, await lookup(8)]', ['echo'], 'three')
+      expect(third.value).toEqual([5,7,'three8'])
+      expect(log).toEqual([['one','add'],['two','echo'],['three','echo']])
+      expect((await run('throw Error("stop here")', ['echo'], 'four')).status).toBe('failed')
+      expect((await run('inspect(typeof counter)', ['echo'], 'five')).value).toBe('undefined')
+    } finally { await scope.dispose() }
+    await expect(run('inspect(77)', ['echo'], 'closed')).rejects.toThrow(/unavailable/)
+  })
+
+  test('a new scope never shares variables and a timed-out scope loses its state', async () => {
+    const { createQuickJsPtcScope } = await import('../src/index.ts')
+    const scope = createQuickJsPtcScope(), other = createQuickJsPtcScope()
+    const normal = makeRuntime({execution:{timeoutMs:5000}})
+    const short = makeRuntime({execution:{timeoutMs:350}})
+    const run = (worker, scope, code) => worker.run({ scope, language:'typescript',code })
+    try {
+      expect((await run(normal,scope,'const memo = 7; inspect(memo)')).value).toBe(7)
+      expect((await run(normal,other,'inspect(typeof memo)')).value).toBe('undefined')
+      expect((await run(normal,scope,'inspect(memo)')).value).toBe(7)
+      const stopped = await run(short,scope,'while(true){}')
+      expect(['cancelled','failed']).toContain(stopped.status)
+      expect((await run(normal,scope,'inspect(typeof memo)')).value).toBe('undefined')
+    } finally {
+      await scope.dispose()
+      await other.dispose()
+    }
+  })
+  test('invalid attempts count against the typed call budget and cannot run later actions', async () => {
+    const dispatched = []
+    const runtime = makeRuntime({ limits:{maxCalls:2}, execution:{timeoutMs:5000}, authorize: (r)=>{
+      dispatched.push(r.tool)
+      return 'allow'
+    } })
+    const result = await runtime.run({
+      language:'typescript',
+      code:'for(let i=0;i<3;i++){try{await tools.add({a:1})}catch{}}; await tools.add({a:1,b:2})',
+    })
+    expect(result.status).toBe('failed')
+    expect(result.error?.code).toBe('call-limit')
+    expect(dispatched).toEqual([])
   })
 })

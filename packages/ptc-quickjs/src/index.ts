@@ -1,3 +1,4 @@
+export { createQuickJsPtcScope, type QuickJsPtcScope } from './scope.ts'
 export {
   createQuickJsPtcRuntime,
   DEFAULT_QUICKJS_EXECUTION_LIMITS,

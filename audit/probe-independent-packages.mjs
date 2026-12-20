@@ -832,6 +832,8 @@ export const publicTypeExamples = new Map([
     'local-session',
     `
     declare const workspace: Awaited<ReturnType<typeof api.localWorkspace>>
+    const optIn: NonNullable<Parameters<typeof api.localWorkspace>[1]> = { ptc: { mode: 'registry' } }
+    void optIn
     async function readDiagnostics(birth: string) {
       const report = await workspace.diagnostics('main', {
         birth,
@@ -1823,6 +1825,9 @@ export const publicTypeExamples = new Map([
       execution: { timeoutMs: 1000, memoryLimitBytes: 1024 * 1024 },
     })
     const defaults: api.QuickJsExecutionLimits = api.DEFAULT_QUICKJS_EXECUTION_LIMITS
+    const scope: api.QuickJsPtcScope = api.createQuickJsPtcScope()
+    await runtime.run({ scope, language: 'typescript', code: 'const x: number = 7' })
+    await scope.dispose()
     const result = await runtime.run({ code: 'return await tools.add({ a: 20, b: 22 });' })
     const status = result.status
     const closed: boolean = runtime.closed
@@ -1901,20 +1906,19 @@ export async function checkPackages(output, { only } = {}) {
   }
   const consumerRoots =
     requestedIds === null ? [...local.values()] : [...local.values()].filter((entry) => requestedIds.has(entry.id))
-  let packFilters = ['./packages/*']
-  if (requestedIds !== null) {
-    const selected = new Set()
-    const include = (entry) => {
-      if (selected.has(entry.pkg.name)) return
-      selected.add(entry.pkg.name)
-      for (const dependency of Object.keys(entry.pkg.dependencies ?? {})) {
-        const child = local.get(dependency)
-        if (child !== undefined) include(child)
-      }
+  // An --only consumer still needs the complete workspace dependency tree.
+  // Every local node must contribute its own external, offline overrides.
+  const selected = new Set()
+  const include = (entry) => {
+    if (selected.has(entry)) return
+    selected.add(entry)
+    for (const name of Object.keys({ ...entry.pkg.dependencies, ...entry.pkg.optionalDependencies })) {
+      const child = local.get(name)
+      if (child) include(child)
     }
-    for (const entry of consumerRoots) include(entry)
-    packFilters = [...selected]
   }
+  for (const entry of consumerRoots) include(entry)
+  const packFilters = requestedIds === null ? ['./packages/*'] : [...selected].map(entry => entry.name)
   await run(
     'pnpm',
     [
@@ -1928,7 +1932,7 @@ export async function checkPackages(output, { only } = {}) {
     repo,
     env,
   )
-  const pending = [...consumerRoots]
+  const pending = [...selected]
   const installed = new Map()
   const packed = new Set()
   for (const parent of pending) {

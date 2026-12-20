@@ -2,6 +2,7 @@ import { readSelectedTextRecords } from '@ih-neo/commit-log-journal'
 import { decodeRecordedSource, recordedExcerpt } from '@ih-neo/history-context'
 import { goalDigest } from './goal-run-store.mjs'
 import { localFailure } from './resource.mjs'
+import { programReceipts } from './ptc-receipts.mjs'
 const catalogs = new WeakMap()
 const fail = (c, m) => {
   throw localFailure(c, m)
@@ -83,7 +84,7 @@ export function goalSources(log, data) {
     if (fact.type === 'tool/request') {
       for (const c of fact.calls)
         if (indirectTools.has(c.name)) indirect.add(goalToolKey(round.number, revision, c.id))
-      const chosen = fact.calls.filter((c) => sourceTool(c.name))
+      const chosen = fact.calls.filter((c) => sourceTool(c.name) || c.name === 'run_code')
       if (chosen.length)
         calls.set(revision, {
           start: fact.start,
@@ -92,10 +93,26 @@ export function goalSources(log, data) {
         })
       continue
     }
-    if (fact.type !== 'tool/result' || fact.errorCode) continue
+    if (fact.type !== 'tool/result') continue
     const batch = calls.get(fact.request),
       call = batch?.items.get(fact.callId)
     if (!call || batch.start !== fact.start || batch.inputId !== fact.inputId) continue
+    if (call.name === 'run_code') {
+      const effects = programReceipts(call, fact) ?? []
+      const group = groups.get(fact.inputId)
+      group[group.length - 1] = { ...record, effects }
+      for (const item of effects) {
+        const id = goalToolKey(round.number, fact.request, item.call.id)
+        if (indirectTools.has(item.call.name)) indirect.add(id)
+        if (item.result.errorCode || !sourceTool(item.call.name)) continue
+        rows.set(id, {
+          id, round: round.number, anchor: anchor + '.p' + item.index,
+          call: item.call, fact: item.result,
+        })
+      }
+      continue
+    }
+    if (fact.errorCode) continue
     const id = goalToolKey(round.number, fact.request, fact.callId)
     rows.set(id, { id, round: round.number, anchor, call, fact })
   }
@@ -259,18 +276,23 @@ export function goalSources(log, data) {
     return evidence(c.id) ?? absent()
   }
   function page({ before, limit = 12 } = {}) {
-    if (!natural(limit) || !limit || limit > 24 || (before !== undefined && (!natural(before) || before < 1)))
+    const nested = typeof before === 'string' && /^[1-9]\d{0,15}\.[a-f0-9]{64}\.p[1-9]\d{0,5}$/.test(before)
+    if (!natural(limit) || !limit || limit > 24 ||
+        (!nested && before !== undefined && (!natural(before) || before < 1)))
       invalid()
     const list = [...rows.values()].reverse(),
       items = []
     let next = null
-    for (const r of list) {
+    const start = nested ? list.findIndex((r) => r.anchor === before) + 1 : 0
+    if (nested && !start) invalid()
+    for (const r of list.slice(start)) {
       const at = Number(r.anchor.split('.')[0])
-      if (before !== undefined && at >= before) continue
+      if (!nested && before !== undefined && at >= before) continue
       const e = evidence(r.id)
       if (!e) continue
       if (items.length === limit) {
-        next = Number(items.at(-1).source.anchor.split('.')[0])
+        const last = items.at(-1).source.anchor
+        next = last.includes('.p') ? last : Number(last.split('.')[0])
         break
       }
       items.push({ ...e, round: r.round })

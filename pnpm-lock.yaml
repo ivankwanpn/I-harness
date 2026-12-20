@@ -862,6 +862,9 @@ importers:
       '@ih-neo/provider-config':
         specifier: workspace:*
         version: link:../provider-config
+      '@ih-neo/ptc-protocol':
+        specifier: workspace:*
+        version: link:../ptc-protocol
       '@ih-neo/ptc-quickjs':
         specifier: workspace:*
         version: link:../ptc-quickjs
@@ -1302,6 +1305,9 @@ importers:
       '@ih-neo/ptc-protocol':
         specifier: workspace:*
         version: link:../ptc-protocol
+      acorn:
+        specifier: 8.19.2
+        version: 8.19.2
       quickjs-emscripten:
         specifier: 0.32.0
         version: 0.32.0
@@ -2557,6 +2563,11 @@ packages:
 
   '@xterm/xterm@5.5.0':
     resolution: {integrity: sha512-hqJHYaQb5OptNunnyAnkHyM8aCjZ1MEIDTQu1iIbbTD/xops91NB5yq1ZK/dC2JDbVWtF23zUtl9JE2NqwT87A==}
+
+  acorn@8.19.2:
+    resolution: {integrity: sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==}
+    engines: {node: '>=0.4.0'}
+    hasBin: true
 
   assertion-error@2.0.1:
     resolution: {integrity: sha512-Izi8RQcffqCeNVgFigKli1ssklIbpHnCYc6AknXGYoB6grJqyeby7jv12JUQgmTAnIDnbck1uxksT4dzN3PWBA==}
@@ -4085,6 +4096,8 @@ snapshots:
   '@xterm/headless@5.5.0': {}
 
   '@xterm/xterm@5.5.0': {}
+
+  acorn@8.19.2: {}
 
   assertion-error@2.0.1: {}
 

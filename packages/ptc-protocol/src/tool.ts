@@ -40,6 +40,8 @@ export interface PtcArraySchema {
 }
 export interface PtcStringSchema {
   readonly type: 'string'
+  readonly enum?: readonly string[]
+  readonly pattern?: string
   readonly minLength?: number
   readonly maxLength?: number
 }
@@ -54,7 +56,12 @@ export interface PtcBooleanSchema {
 export interface PtcNullSchema {
   readonly type: 'null'
 }
+export interface PtcUnionSchema {
+  readonly type?: never
+  readonly anyOf: readonly PtcJsonSchema[]
+}
 export type PtcJsonSchema =
+  | PtcUnionSchema
   | PtcObjectSchema
   | PtcArraySchema
   | PtcStringSchema
@@ -77,6 +84,13 @@ export interface PtcToolDescriptor {
   readonly outputSchema?: PtcJsonSchema
 }
 
+// Allow the built-in identifier and nonblank formats. Do not evaluate arbitrary
+// regular expressions from a discovered tool schema.
+const supportedPatterns = new Map([
+  ['\\S', /\S/],
+  ['^[A-Za-z0-9_-]+$', /^[A-Za-z0-9_-]+$/],
+  ['^[A-Za-z_][A-Za-z0-9_-]{0,63}$', /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/],
+])
 const PARAMETER_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const MAX_SCHEMA_DEPTH = 64
 const MAX_DESCRIPTION_LENGTH = 4096
@@ -142,6 +156,15 @@ function parseSchemaAt(
   ancestors.add(record)
   try {
     const type = record.type
+    if (type === undefined && Object.hasOwn(record, 'anyOf')) {
+      onlyKeywords(record, ['anyOf'], path)
+      const options = record.anyOf
+      if (!Array.isArray(options) || !options.length || options.length > 32)
+        schemaFail('anyOf must be a non-empty bounded array', path)
+      const anyOf = Array.from(options, (schema, i) =>
+        parseSchemaAt(schema, path + '.anyOf[' + i + ']', depth + 1, ancestors))
+      return Object.freeze({ anyOf: Object.freeze(anyOf) })
+    }
     if (typeof type !== 'string' || !SCHEMA_TYPES.has(type)) {
       schemaFail('schema type must be one of the supported JSON types', `${path}.type`)
     }
@@ -208,7 +231,21 @@ function parseSchemaAt(
         })
       }
       case 'string': {
-        onlyKeywords(record, ['type', 'minLength', 'maxLength'], path)
+        onlyKeywords(record, ['type', 'minLength', 'maxLength', 'enum', 'pattern'], path)
+        const pattern = record.pattern
+        if (pattern !== undefined && (typeof pattern !== 'string' || !supportedPatterns.has(pattern)))
+          schemaFail('unsupported string pattern', path)
+        let values: string[] | undefined
+        if (Object.hasOwn(record, 'enum')) {
+          const choices = record.enum
+          if (!Array.isArray(choices) || !choices.length || choices.length > 1024)
+            schemaFail('enum must be a non-empty bounded array', path)
+          const copy = Array.from(choices)
+          if (copy.some((item) => typeof item !== 'string' || !isWellFormedUnicode(item)) ||
+            new Set(copy).size !== copy.length)
+            schemaFail('enum must contain distinct strings', path)
+          values = copy
+        }
         const minLength = optionalNonNegativeInteger(record, 'minLength', path)
         const maxLength = optionalNonNegativeInteger(record, 'maxLength', path)
         if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) {
@@ -216,6 +253,8 @@ function parseSchemaAt(
         }
         return Object.freeze({
           type: 'string',
+          ...(values && { enum: Object.freeze(values) }),
+          ...(pattern !== undefined && { pattern }),
           ...(minLength === undefined ? {} : { minLength }),
           ...(maxLength === undefined ? {} : { maxLength }),
         })
@@ -261,6 +300,16 @@ export function validateValueAgainstSchema(
   value: PtcJsonValue,
   path = '$',
 ): PtcJsonValue {
+  if ('anyOf' in schema) {
+    for (const alternative of schema.anyOf) {
+      try {
+        return validateValueAgainstSchema(alternative, value, path)
+      } catch (error) {
+        if (!(error instanceof PtcValidationError) || error.code !== 'SCHEMA_MISMATCH') throw error
+      }
+    }
+    return mismatch('expected a value matching anyOf', path)
+  }
   switch (schema.type) {
     case 'null':
       if (value !== null) mismatch('expected null', path)
@@ -270,6 +319,9 @@ export function validateValueAgainstSchema(
       return value
     case 'string':
       if (typeof value !== 'string') mismatch('expected string', path)
+      if (schema.pattern !== undefined && !supportedPatterns.get(schema.pattern)?.test(value))
+        mismatch('string does not match the expected format', path)
+      if (schema.enum && !schema.enum.includes(value)) mismatch('not an allowed string', path)
       if (schema.minLength !== undefined && value.length < schema.minLength) {
         mismatch(`string is shorter than minLength ${schema.minLength}`, path)
       }
@@ -416,7 +468,7 @@ export function validateToolArguments(
     const normalized: Record<string, PtcJsonValue> = Object.create(null)
     for (const [key, value] of Object.entries(cloned)) {
       if (value === null && Object.hasOwn(properties, key) &&
-        properties[key]?.type !== 'null' && !required.includes(key)) continue
+        properties[key]?.type !== 'null' && properties[key]?.type !== undefined && !required.includes(key)) continue
       normalized[key] = value as PtcJsonValue
     }
     validateValueAgainstSchema(descriptor.inputSchema, normalized, '$.args')

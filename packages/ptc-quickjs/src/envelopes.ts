@@ -21,6 +21,7 @@ export interface QuickJsInitData {
   readonly kind: 'init'
   readonly runId: string
   readonly code: string
+  readonly language?: 'typescript' | 'scoped-typescript'
   readonly sdkSource: string
   readonly limits: PtcLimits
   readonly worker: QuickJsWorkerLimits
@@ -58,7 +59,11 @@ function positiveInteger(value: unknown, label: string): number {
 
 export function parseInitData(input: unknown): QuickJsInitData {
   if (!isRecord(input)) throw new Error('worker init data must be a plain object')
-  exactKeys(input, ['kind', 'runId', 'code', 'sdkSource', 'limits', 'worker'], 'worker init data')
+  const typed = Object.hasOwn(input, 'language')
+  if (typed && input.language !== 'typescript' && input.language !== 'scoped-typescript')
+    throw new Error('worker language must be typescript')
+  exactKeys(input, ['kind', 'runId', 'code', 'sdkSource', 'limits', 'worker',
+    ...(typed ? ['language'] : [])], 'worker init data')
   if (input.kind !== 'init') throw new Error('worker init kind must be "init"')
   const runId = input.runId
   if (typeof runId !== 'string' || !isCanonicalRunId(runId)) throw new Error('worker runId must be canonical')
@@ -72,6 +77,7 @@ export function parseInitData(input: unknown): QuickJsInitData {
     kind: 'init',
     runId: Object.freeze(runId),
     code: input.code,
+    ...(typed && { language: input.language as 'typescript' | 'scoped-typescript' }),
     sdkSource: input.sdkSource,
     limits,
     worker: Object.freeze({

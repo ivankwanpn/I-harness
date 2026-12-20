@@ -108,6 +108,14 @@ export function goalJobView(row) {
     },
   }
 }
+function* observedOperations(entries) {
+  for (const record of entries) {
+    if (!record.effects) yield record
+    else for (const step of record.effects)
+      yield { revision: record.revision, fact: step.result, nested: step.call }
+  }
+}
+
 export function goalRoundObservation(log, inputId, data, rawJobs = []) {
   const info = data.rounds.get(inputId),
     sources = goalSources(log, data),
@@ -125,7 +133,9 @@ export function goalRoundObservation(log, inputId, data, rawJobs = []) {
     end = null,
     lastEffect = 0,
     reportAt = 0
-  for (const { revision, fact: f } of entries) {
+  let order = 0
+  for (const { revision, fact: f, nested } of observedOperations(entries)) {
+    order++
     if (f.type === 'turn/start') {
       input.start = revision
       input.status = 'started'
@@ -144,7 +154,7 @@ export function goalRoundObservation(log, inputId, data, rawJobs = []) {
     )
       end = { revision, type: f.type }
     if (f.type !== 'tool/result') continue
-    const call = requests.get(f.request + '|' + f.callId)
+    const call = nested ?? requests.get(f.request + '|' + f.callId)
     if (!call) continue
     if (call.name === 'report_goal_round') {
       if (!f.errorCode) {
@@ -152,14 +162,14 @@ export function goalRoundObservation(log, inputId, data, rawJobs = []) {
           const v = JSON.parse(f.content)
           if (v.recorded === true) {
             report = readGoalRoundReport(v.report) ?? null
-            reportAt = revision
+            reportAt = order
           }
         } catch {}
       }
       continue
     }
     if (ignored.has(call.name) || sources.isIndirect(goalToolKey(info.number, f.request, f.callId))) continue
-    lastEffect = revision
+    lastEffect = order
     // A job acknowledgement identifies work; only its terminal receipt can attest completion.
     let v
     try {

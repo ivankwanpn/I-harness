@@ -1,22 +1,31 @@
 # @ih-neo/ptc-quickjs
 
-**D4b — hardened QuickJS guest runtime (independent package).** This package
-executes untrusted ECMAScript guest programs in a fresh QuickJS-ng WebAssembly
-context inside a dedicated Node `worker_threads` worker, while every tool call
-is brokered, validated and authorized by the host through
-`@ih-neo/ptc-protocol`'s `PtcRunBroker`.
+Run JavaScript or type-erasable TypeScript in QuickJS-ng WebAssembly in a Node worker. The embedding host supplies descriptors, handlers and per-call authorization. The protocol broker validates the values crossing the worker boundary. The local-session package supplies the [Desktop adapter](../../docs/ptc-host-brokered.md).
 
-It does **not** itself wire into core or `local-session`, advertise or
-implement a model-facing `run_code` tool, or provide UI/model presentation.
-The host must construct the runtime and supply tool descriptors, handlers and a
-per-call `authorize` callback. The D4c Phase 1 opt-in host adapter lives in
-`@ih-neo/local-session` (`ptc` option on `localWorkspace`) and is documented in
-[`docs/ptc-host-brokered.md`](../../docs/ptc-host-brokered.md).
+The runtime uses pinned versions of QuickJS Emscripten and Acorn. Node strips TypeScript syntax inside the worker. Acorn identifies top-level bindings. Only QuickJS evaluates the program.
 
-Runtime dependency: `quickjs-emscripten@0.32.0` (MIT, pinned exact; brings in
-`quickjs-emscripten-core@0.32.0` and the `@jitl/quickjs-wasmfile-*@0.32.0`
-variants, all recorded with registry integrity hashes in `pnpm-lock.yaml`).
-Workspace dependency: `@ih-neo/ptc-protocol`. No other external dependencies.
+## Consecutive programs
+
+The default call runs in a new worker. To preserve declarations on successful TypeScript calls, create a scope for a single owner and dispose it when that owner's turn ends.
+
+```ts
+import { createQuickJsPtcScope } from '@ih-neo/ptc-quickjs'
+
+const scope = createQuickJsPtcScope()
+try {
+  await runtime.run({ scope, language: 'typescript', code: 'const prices: number[] = [7, 11]' })
+  const total = await runtime.run({
+    scope, language: 'typescript', code: 'inspect(prices.reduce((sum, n) => sum + n, 0))',
+  })
+  if (total.status === 'completed') console.log(total.value)
+} finally {
+  await scope.dispose()
+}
+```
+
+A scope can be leased by one program at a time. Each invocation has a fresh broker and current tool bindings. Previous variable values and helper functions stay in the guest. A declaration may reuse a name and a closure retains its earlier lexical bindings. Never share the same scope across permission revisions or user inputs. An error, unresolved work, cancellation, timeout, worker loss or disposal may clear memory.
+
+TypeScript programs can select output with `inspect(...values)` or the guest's `console.log`, `info`, `warn` and `error` functions. These write to the same result buffer. An explicit return value is used if nothing was inspected. Invalid calls count against the program's configured quota, and the host enforces an aggregate 16 MiB frame budget. The default JavaScript entry point keeps its original function-body semantics.
 
 ## Quick start
 
@@ -74,10 +83,11 @@ Everything is exported from the package root (`@ih-neo/ptc-quickjs`):
 
 | Export | Description |
 | --- | --- |
-| `createQuickJsPtcRuntime(options)` | Creates a runtime. Each `run()` gets a fresh worker thread, QuickJS wasm module and broker. |
+| `createQuickJsPtcRuntime(options)` | Creates a runtime with a new broker for every program. A caller can supply a scope to retain the guest. |
+| `createQuickJsPtcScope()` | Creates an in-memory scope with an asynchronous `dispose()` method. |
 | `QuickJsPtcRuntime` | `{ limits, execution, closed, run(options), pauseTimeout(), dispose(), [Symbol.asyncDispose]() }` |
 | `QuickJsPtcRuntimeOptions` | `{ tools, handlers, authorize, limits?, execution?, scheduler? }` |
-| `QuickJsPtcRunOptions` | `{ code, description?, signal? }` |
+| `QuickJsPtcRunOptions` | `{ code, description?, signal?, language?, scope? }` |
 | `QuickJsExecutionLimits` / `DEFAULT_QUICKJS_EXECUTION_LIMITS` | Wall, script, QuickJS memory/stack and worker resource limits |
 | `QuickJsPtcToolHandler` | `(request: PtcCallRequest, signal: AbortSignal) => MaybePromise<PtcJsonValue>` |
 | `QuickJsPtcScheduler` | Optional `{ schedule(request, signal, task) }` host concurrency policy |
@@ -90,7 +100,7 @@ invalid call (empty/non-string code, unknown fields, bad `description`,
 non-`AbortSignal` `signal`, script over `maxScriptBytes`, or a disposed runtime).
 Guest syntax/runtime errors never reject `run()`; they are structured results.
 
-### Guest program contract
+### Default JavaScript program contract
 
 `code` is the body of an async guest function with `tools` in lexical scope:
 
@@ -224,15 +234,7 @@ Protected boundaries:
   `reason`); `partial` is true when a dispatched call was abandoned. Late
   replies from the terminated worker are never admitted because the broker is
   closing and the worker is gone.
-- **Lifecycle cleanup.** Each run disposes all QuickJS handles, pending guest
-  promises, the context and runtime in the worker, then the parent terminates
-  and awaits worker exit (bounded by `terminateGraceMs`). A debug-variant
-  (`DEBUG_SYNC` + `TestQuickJSWASMModule`) run during development reported no
-  allocated QuickJS handles on success, tool-error, compile-error, throw,
-  invalid-result and output-limit paths. A worker killed for a hard wall
-  timeout cannot run guest-side cleanup; the parent force-terminates the thread
-  and unrefs it, so its wasm memory is released with the thread. `dispose()`
-  cancels active runs, waits for them, and rejects new runs.
+- **Lifecycle.** A one-shot run releases its context and worker when the broker settles. A scope keeps the VM only after a completed program with no pending guest jobs or calls. Per-run handlers are detached before the worker can be reused. Disposing the scope terminates the idle worker. A hard timeout terminates the worker even if guest cleanup cannot run.
 
 ### Limits and defaults
 
@@ -268,11 +270,10 @@ Error codes in fail frames are canonical protocol codes: `compile-error`,
   exploits. The worker does inherit the parent process environment at the OS
   level, but that environment is never passed into the QuickJS context.
 - **No core integration inside this package.** This package still exposes only
-  the runtime primitive. The opt-in Phase 1 `run_code` advertisement, per-call
+  the runtime primitive. The `run_code` entry point, per-call
   policy bridge, durable structured result and replay reader are composed by
   `@ih-neo/local-session` (`ptc` option); see
-  [`docs/ptc-host-brokered.md`](../../docs/ptc-host-brokered.md). No default
-  model prompt, UI or Desktop presentation is added.
+  [`docs/ptc-host-brokered.md`](../../docs/ptc-host-brokered.md). The Desktop setting belongs to the application.
 - **No per-call cancel API or CPU-time accounting.** Run-level cancellation via
   `AbortSignal`/`dispose()` and wall timeout exist; the worker understands
   protocol `cancel`/`revoke` frames but the public API does not expose
@@ -281,9 +282,7 @@ Error codes in fail frames are canonical protocol codes: `compile-error`,
 - **Cancellation/timeout does not roll back side effects.** A submitted host
   handler receives an aborted `AbortSignal`, is recorded as `abandoned` with
   `dispatched: true`, and may finish later; its late settlement is ignored.
-- **No timers/console/modules/network.** Guest code gets ECMAScript + tools
-  only. There is no logging capture, no ESM loader, no `setTimeout`/`fetch`,
-  no snapshot/resume, and no SharedArrayBuffer/host shared memory bridge.
+- **Guest APIs.** The guest has no module loader, host network, process APIs, timers or shared-memory bridge. The optional TypeScript console captures values inside QuickJS.
   (QuickJS's `SharedArrayBuffer`/`Atomics` intrinsics can only share memory
   within the guest's own wasm realm and cannot block the parent thread.)
 - **No determinism for Date/Math.random.** Guests may observe wall-clock time

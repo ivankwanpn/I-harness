@@ -1,4 +1,5 @@
 import { completedTextTurns } from '@ih-neo/core'
+import { programResultText } from './ptc-registry.mjs'
 
 // Host notices are addressed to a single turn. Use the admitted identity,
 // never a phrase match on a user's text. Journal evidence is kept verbatim.
@@ -11,6 +12,7 @@ export function completedInputText(source) {
 }
 export const completedContext = Object.freeze({
   inputText: completedInputText,
+  toolResultText: programResultText,
   omitToolBatch: (calls, afterNotice) =>
     calls.some(
       ({ name }) =>

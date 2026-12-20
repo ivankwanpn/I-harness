@@ -79,7 +79,8 @@ export {
   sanitizeError as sanitizeComputerUseHostError,
 } from '@ih-neo/computer-use-host'
 export { readRepeatNotice, committedRepeatNotice } from './tool-repetition.mjs'
-export { workspaceFileChange } from './workspace-turn-changes.mjs'
+export { workspaceFileChange, hasWorkspaceProgramEdits } from './workspace-turn-changes.mjs'
+export { programReceipts } from './ptc-receipts.mjs'
 export { isGoalInput } from './goal-run-store.mjs'
 export { createGoalRunner } from './goal-runner.mjs'
 export { sessionGoalV3, SESSION_GOAL_V3_JOURNAL_KIND } from './session-goal-v3.mjs'
@@ -135,6 +136,7 @@ import {
   validatePtcToolDeclarations,
 } from './ptc-host.mjs'
 import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
+import { programMemory } from './ptc-registry.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
@@ -424,7 +426,7 @@ export async function openLocalSettings(options = {}) {
 /** Both hosts bind a journal to the same physical directory before requesting a writer. The optional
  * legacy `runtime` option is accepted for compatibility only and never read or loaded.
  * @param {string} directory
- * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string,options?:Readonly<Record<string,unknown>>},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},nativeProgrammatic?:{mode:'openai-hosted'|'anthropic-hosted-code-execution',programmaticOnly?:readonly string[],explicitDirect?:boolean},ptc?:{tools:readonly string[],writeTools?:readonly string[],limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number},managedCommands?:boolean}} [options]
+ * @param {{home?: string, runtime?: string | RuntimeServices, storage?: CommitLogStorage, lookupProject?:(owner:string)=>Promise<ProjectSelection|undefined>,toolPackages?: readonly ToolPackage[],instructionBytes?:number,launchChoice?:{profile:string|null, model:string}|null,toolDiscoveryProfile?:'canonical'|'mcp',maxParallelToolCalls?:number,modelExtension?:{capability:string,options?:Readonly<Record<string,unknown>>},nativeToolSearch?:{mode:'hosted'|'client'|'anthropic-server-regex'|'anthropic-server-bm25'},nativeProgrammatic?:{mode:'openai-hosted'|'anthropic-hosted-code-execution',programmaticOnly?:readonly string[],explicitDirect?:boolean},ptc?:false|(({mode:'registry'}|{tools:readonly string[],writeTools?:readonly string[]})&{limits?:Record<string,number>,execution?:Record<string,number>,maxTimeoutMs?:number,maxConcurrentCalls?:number}),managedCommands?:boolean}} [options]
  */
 export async function localWorkspace(directory, options = {}) {
   if (typeof directory !== 'string' || !directory.trim())
@@ -1127,7 +1129,7 @@ export async function localWorkspace(directory, options = {}) {
         await Promise.allSettled(models.map((model) => model.dispose?.()))
       }
       // Published only after image reconciliation succeeds; outer setup failures still use this cleanup.
-      let toolImageSession
+      let toolImageSession, ptcMemory
       const releaseToolImages = () => {
         if (toolImageSession !== undefined && activeToolImages.get(sessionId) === toolImageSession) activeToolImages.delete(sessionId)
       }
@@ -1548,9 +1550,10 @@ export async function localWorkspace(directory, options = {}) {
           ...(extraSources.length ? [...mounted, ...extraSources] : mounted),
           ...goalV3Mounted,
         ])
-        // Phase 1 vertical slice: only an ordinary workspace session with
-        // explicit host opt-in mounts run_code. Presets/proposals are excluded.
-        let ptcMount
+        // A scoped entry is created for each model step after role, admission,
+        // permission and deferred-selection filtering. Fixed bindings keep the
+        // programmatic host API's original additive behavior.
+        let ptcMount, toolEntry
         let tools = baseTools
         if (ptcConfig && ptcRuntimeFactory && !preset && !proposal) {
           // Host gate is additive: explicit `ptc` config remains mandatory,
@@ -1590,15 +1593,23 @@ export async function localWorkspace(directory, options = {}) {
               assertWorkspace,
               { stateRoot },
             )
-            ptcMount = createPtcRunCodeTool({
+            const makeProgram = (bindings) => createPtcRunCodeTool({
               config: ptcConfig,
               createRuntime: ptcRuntimeFactory,
               tools: baseTools,
               hasDeferred: baseTools.some((tool) => tool.deferred === true),
               trustedWriteTools,
+              bindings,
+              memory: ptcMemory,
               recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),
             })
-            tools = [...baseTools, ptcMount.tool]
+            if (ptcConfig.mode === 'registry') {
+              ptcMemory = await programMemory(() => session?.approvalState()?.revision)
+              toolEntry = (bindings) => guides.afterProgram(makeProgram(bindings).tool)
+            } else {
+              ptcMount = makeProgram()
+              tools = [...baseTools, ptcMount.tool]
+            }
           }
         }
         const planTool =
@@ -1636,7 +1647,7 @@ export async function localWorkspace(directory, options = {}) {
           ),
           log.header().promptVersion ?? 1,
           () => !!delegation?.eligible(session?.approvalState()?.inputId),
-          { profile: toolDiscoveryProfile },
+          { profile: toolDiscoveryProfile, programRegistry: !!toolEntry },
         )
         // Only the embedding host can register handlers. A repository file,
         // model call, or history replay cannot subscribe or extend this grant.
@@ -1750,7 +1761,8 @@ export async function localWorkspace(directory, options = {}) {
           maxRequestBytes,
           maxParallelToolCalls,
           ...(resolvedModelExtension && { modelExtension: resolvedModelExtension }),
-          ...(ptcMount && { nestedToolCalls: true }),
+          ...((ptcMount || toolEntry) && { nestedToolCalls: true }),
+          ...(toolEntry && { toolEntry }),
           tools: catalog.initial,
           openToolDiscovery: catalog.open,
           maxToolCalls,
@@ -1775,6 +1787,7 @@ export async function localWorkspace(directory, options = {}) {
             notice.record.fact.type,
           )
         ) {
+          void ptcMemory?.retire(notice.record.fact.inputId)
           videos.delete(notice.record.fact.inputId)
           delegation?.retire(notice.record.fact.inputId)
           modelWork.teams.endModelReview(sessionId, notice.record.fact.inputId)
@@ -1990,6 +2003,7 @@ export async function localWorkspace(directory, options = {}) {
             throw cause
           } finally {
             releaseToolImages()
+            await ptcMemory?.close()
             await disposeSelectedModels()
           }
         })())
@@ -2007,6 +2021,7 @@ export async function localWorkspace(directory, options = {}) {
       }
       } catch (error) {
         releaseToolImages()
+        await ptcMemory?.close()
         await disposeSelectedModels()
         throw error
       }
