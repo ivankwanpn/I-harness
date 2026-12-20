@@ -94,7 +94,7 @@ import { folderLabel, projectRows } from './project-rows.mjs'
 import { WorkspaceStart } from './WorkspaceStart.jsx'
 import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostics.jsx'
 import { initializeAppearance } from './Appearance.jsx'
-import { initializeLanguage, useLanguage } from './ui-language.mjs'
+import { initializeLanguage, ui, useLanguage } from './ui-language.mjs'
 import { GoalBar, GoalProvider } from './GoalDock.jsx'
 import { GoalV3Dock } from './GoalV3Dock.jsx'
 import { displayBridge } from './display-bridge.mjs'
@@ -772,6 +772,7 @@ function Workbench({ location, tree, videoFor, images }) {
       })
     const off = bridge.onEvent((event) => {
       if (event.type === 'navigation/reveal') showReveal(event.target)
+      if (event.type === 'navigation/launch-error') setIssue(ui(event.message))
       if (
         event.type === 'committed' &&
         ['input/admitted', 'turn/end', 'turn/stopped', 'turn/failed'].includes(event.record.fact.type)

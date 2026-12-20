@@ -7,6 +7,7 @@ const path = require('node:path')
 const fs = require('node:fs/promises')
 const { setTimeout: delay } = require('node:timers/promises')
 const assert = require('node:assert/strict')
+const exec = require('node:util').promisify(require('node:child_process').execFile)
 
 const dir = process.env.IH_NEO_QA_FOLDER
 const profile = process.env.IH_NEO_DESKTOP_HOME
@@ -132,8 +133,38 @@ async function run() {
   const counts = await ui(() => window.trayProof)
   assert.deepEqual(counts, { started: 1, ended: 1, stopped: 0 })
   assert.equal(peer.calls.length, 1)
+  const originalFolder = (await ui(() => window.neo.request('bootstrap'))).workspace
+  const secondFolder = path.join(dir, '第二個 專案')
+  await fs.mkdir(secondFolder)
+  const launch = async (workspace, sessionId) => {
+    if (mode === 'dev') {
+      // Start the real desktop entry with the same profile, not the fixture entry.
+      await exec(process.execPath, [
+        path.join(code, 'main.cjs'), '--workspace', workspace, ...(sessionId ? ['--session', sessionId] : []),
+      ], { cwd: dir, windowsHide: true, timeout: 20000 })
+    } else {
+      // The portable QA executable boots this probe itself. Exercise its
+      // main-process event path without recursively running another probe.
+      app.emit('second-instance', {}, [], dir, { workspace, sessionId })
+    }
+  }
+  win.close()
+  await wait(() => !win.isVisible(), 'hidden before explicit workspace launch')
+  await launch(secondFolder)
+  await wait(() => ui(() => !!document.querySelector('.neo-empty-title')?.textContent.includes('第二個 專案') &&
+    !!document.querySelector('.composer-input:enabled')), 'second launch opened its requested folder')
+  assert.equal((await ui(() => window.neo.request('bootstrap'))).workspace, secondFolder)
+  await launch(originalFolder, sessionId)
+  await wait(() => ui(() => document.querySelector('.timeline')?.textContent.includes('adapter-ok')), 'back to original chat')
+  assert.equal((await ui(() => window.neo.request('bootstrap'))).workspace, originalFolder)
+  await launch(secondFolder, 'unavailable-chat')
+  await wait(() => ui(() => document.body.innerText.includes('已保留目前的工作位置')), 'a missing chat keeps the first folder')
+  assert.equal((await ui(() => window.neo.request('bootstrap'))).workspace, originalFolder)
+  assert.equal(contents.id, owner)
+  assert.equal(peer.calls.length, 1)
   const proof = { mode, sessionId, tray: true, menu: menuLabels(), toggled: true, hiddenDuringRequest: true,
     completedWhileHidden: true, click: true, doubleClick: true, secondLaunch: true, originalWindow: true,
+    explicitLaunch: true, missingChatKeptWorkspace: true,
     counts, calls: peer.calls.length, openWindows: BrowserWindow.getAllWindows().length }
   await fs.writeFile(path.join(dir, 'verified.json'), JSON.stringify(proof, null, 2), { flag: 'wx' })
   await peer.close()

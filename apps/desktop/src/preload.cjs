@@ -39,6 +39,11 @@ async function switchTo(ticket, worktreeModel) {
   const destination = await invoke('window/workspace-ready', { ok: true })
   for (const notify of [...visits]) notify({ ...destination, config, history, ...(worktreeModel && { worktreeModel }) })
 }
+ipcRenderer.on('neo:reopen-workspace', (_event, ticket, visit) => {
+  void switchTo(ticket).catch(() => broadcast(null, {
+    type: 'navigation/launch-error', message: '無法開啟指定的工作區或對話，已保留目前的工作位置。',
+  }, visit))
+})
 // Pin calls to the view that issued them, even if it has since unmounted.
 function port(visit) {
   const call = (kind, params) => ipcRenderer.invoke('neo:request', kind, params, visit)

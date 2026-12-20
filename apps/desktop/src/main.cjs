@@ -86,15 +86,49 @@ let readyToQuit = false
 // Lock by Electron userData. Separate development and test profiles remain
 // independent. A second launch of this profile must not create another worker.
 const prepareUpdate = process.platform === 'win32' && values['prepare-update'] === true
+// Forward navigation intent only. Provider settings, permissions and launch
+// policies are deliberately private to the instance that started the runtime.
+const launchOptions = Object.keys(values).some((key) => !['workspace', 'session'].includes(key))
 const primaryInstance = process.platform !== 'win32' || app.requestSingleInstanceLock(
-  prepareUpdate ? { prepareUpdate: true, executable: process.execPath } : {},
+  prepareUpdate ? { prepareUpdate: true, executable: process.execPath } : {
+    ...(values.workspace && { workspace: path.resolve(values.workspace) }),
+    ...(values.session && { sessionId: values.session }),
+    ...(launchOptions && { startupOptions: true }),
+  },
 )
+let readyForNavigation = false
+let pendingLaunch
 function reopenWindow() {
   if (!quitting) restoreWindow(win)
 }
+async function reopenWorkspace(data) {
+  if (quitting) return
+  if (!readyForNavigation) {
+    pendingLaunch = data
+    return
+  }
+  reopenWindow()
+  if (!data?.workspace && !data?.startupOptions && !data?.sessionId) return
+  const origin = router.active
+  const issue = (message) => origin.output({ type: 'navigation/launch-error', message })
+  if (data.startupOptions || !data.workspace) {
+    issue('已返回現有視窗。要套用其他啟動選項，請先從系統匣結束程式。')
+    return
+  }
+  if (typeof data.workspace !== 'string' || !path.isAbsolute(data.workspace) ||
+      (data.sessionId !== undefined && (typeof data.sessionId !== 'string' || !data.sessionId.trim()))) return
+  try {
+    const result = await origin.reopen(data.workspace, data.sessionId)
+    if (!result.opened) throw failure('WORKSPACE_BUSY', '請等目前的工作區切換完成。')
+    if (result.workspaceTicket)
+      win.webContents.send('neo:reopen-workspace', result.workspaceTicket, origin.visit)
+  } catch {
+    if (!quitting && router.isActive(origin)) issue('無法開啟指定的工作區或對話，已保留目前的工作位置。')
+  }
+}
 if (primaryInstance && process.platform === 'win32') {
   app.on('second-instance', (_event, _argv, _cwd, data) => {
-    if (!data?.prepareUpdate) return reopenWindow()
+    if (!data?.prepareUpdate) return void reopenWorkspace(data)
     // Setup can only request an orderly exit of its own idle installation.
     // Other copies sharing this desktop profile are left alone.
     if (!portable || !installed || !background || quitting || typeof data.executable !== 'string' ||
@@ -719,7 +753,9 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         }
         const settings = kind === 'settings/choose-folder'
         const register = kind === 'navigation/register'
-        if (kind === 'navigation/choose' || register || (settings && params?.folderId === undefined)) {
+        const relaunch = kind === 'navigation/relaunch'
+        if (relaunch) requested = params.workspace
+        else if (kind === 'navigation/choose' || register || (settings && params?.folderId === undefined)) {
           if (Object.keys(params ?? {}).length)
             throw failure('INVALID_WORKSPACE_ACTION', '請使用資料夾選擇器。')
           const label = text(register ? '新增工作區' : settings ? '選擇設定資料夾' : '開啟工作區')
@@ -748,10 +784,14 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         }
         if (home) await rpc('home/prepare', {})
         if (quitting || closing || win.isDestroyed() || !router.isActive(instance)) return { opened: false }
-        const target = await openWorkspace(requested, home, bookmark)
+        const target = await openWorkspace(requested, home && !relaunch, bookmark)
+        if (relaunch && target === instance && params.sessionId) {
+          const { sessions } = await rpc('list', { withIssues: true })
+          if (!sessions.some((s) => s.id === params.sessionId)) return { opened: false }
+        }
         return router.propose(instance, target, {
           ...(bookmark && { verify: confirmBookmark(bookmark, params?.create === true) }),
-          ...(bookmark && params?.sessionId ? { sessionId: params.sessionId } : {}),
+          ...((bookmark || relaunch) && params?.sessionId ? { sessionId: params.sessionId } : {}),
           ...(bookmark && params?.draft === true && { draft: true }),
           create: params?.create === true,
         })
@@ -1162,6 +1202,9 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         if (!home) await verifiedFolder(folder, { directoryId, path: folder })
       },
       online: () => online && !stopped && !closing && !quitting,
+      // This path is not exposed to renderer IPC. The installed app may be
+      // invoked with an explicit workspace while the first window is hidden.
+      reopen: (workspace, sessionId) => chooseWorkspace('navigation/relaunch', { workspace, sessionId }),
       hasDraftOrigin: (id) => unwritten.has(id),
       enter(create) {
         if (create) pendingReveal = undefined
@@ -1244,6 +1287,12 @@ app
     })
     router.initial(values.workspace ? await openWorkspace(values.workspace, true) : await startHost(homeKey))
     await win.loadFile(entry)
+    readyForNavigation = true
+    if (pendingLaunch) {
+      const launch = pendingLaunch
+      pendingLaunch = undefined
+      void reopenWorkspace(launch)
+    }
   })
   .catch((cause) => {
     console.error(cause.code || cause.message)

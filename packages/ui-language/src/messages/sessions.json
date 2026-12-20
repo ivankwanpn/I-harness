@@ -1,4 +1,6 @@
 {
+  "無法開啟指定的工作區或對話，已保留目前的工作位置。": ["无法打开指定的工作区或对话，已保留当前工作位置。","Could not open that workspace or chat. Your current workspace is still open."],
+  "已返回現有視窗。要套用其他啟動選項，請先從系統匣結束程式。": ["已返回现有窗口。要应用其他启动选项，请先从系统托盘退出应用。","Returned to your existing window. To change startup options, quit from the system tray first."],
   "目前對話已封存": ["当前对话已归档","Current chat is archived"],
   "取消封存": ["取消归档","Unarchive"],
   "，另有 {count} 項按需讀取的引用": ["，另有 {count} 项按需读取的引用",", plus {count} references available on demand"],
