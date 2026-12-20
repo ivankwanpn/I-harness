@@ -240,6 +240,18 @@ describeWindows('read-only Windows port (fake worker)', () => {
     await rejection(port.selectApp('winapp.1.000000000000000000000000'), 'STALE_APP')
   })
 
+  it('forwards only explicit, consistent state flags from the native observer', async () => {
+    const { port } = makePort({ FAKE_WORKER_MODE: 'reported-state' })
+    const { handle, windows } = await openAlpha(port)
+    const tree = await port.readAccessibility(handle, windows[0].windowId, {})
+    expect(tree.nodes[0]).not.toHaveProperty('states')
+    expect(tree.nodes[0].children[0].states).toEqual(['expanded', 'selected'])
+    expect(tree.nodes[0].children[1].states).toEqual(['unchecked'])
+    const other = makePort({ FAKE_WORKER_MODE: 'bad-state' }).port
+    const b = await openAlpha(other)
+    await rejection(other.readAccessibility(b.handle, b.windows[0].windowId, {}), 'NATIVE_OPERATION')
+  })
+
   it('reads bounded accessibility trees with snapshot-scoped opaque IDs and truthful flags', async () => {
     const { port } = makePort()
     const { handle, windows } = await openAlpha(port)

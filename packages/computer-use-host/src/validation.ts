@@ -15,6 +15,7 @@ import type {
   TypeTextInput,
 } from './types.ts'
 import { CONTROL_ACTIONS } from './types.ts'
+import { isAxState } from '@ih-neo/computer-use'
 import type { ConsentScope, JsonValue, Modifier, MouseButton, WindowTarget } from '@ih-neo/computer-use'
 import { ComputerUseHostError } from './errors.ts'
 
@@ -395,9 +396,11 @@ export function validateObserveArgs(value: unknown): ObserveCommand {
         'maxDepth',
         'showDiff',
         'query',
+        'state',
         'waitForMs',
       ])
-      const { action: _action, query, waitForMs, ...rest } = args
+      const { action: _action, query, state, waitForMs, ...rest } = args
+      if (state != null && (!isAxState(state) || query == null)) invalid()
       const input = validateAccessibilityTreeInput(rest)
       if (query != null && (typeof query !== 'string' || !query.trim() || query.length > 160 || input.showDiff))
         invalid()
@@ -406,6 +409,7 @@ export function validateObserveArgs(value: unknown): ObserveCommand {
       return {
         action: 'getAccessibilityTree', input,
         ...(typeof query === 'string' && { query: query.trim() }),
+        ...(isAxState(state) && { state }),
         ...(typeof waitForMs === 'number' && { waitForMs }),
       }
     }
@@ -656,12 +660,13 @@ export function validateControlledToolArgs(name: string, value: unknown): Contro
     // The check cannot specify another app, window, screenshot or input.
     if (!('input' in command) || !command.input.windowId) invalid()
     const check = requireObject(observeAfter)
-    requireOnlyKeys(check, ['query', 'waitForMs'])
+    requireOnlyKeys(check, ['query', 'state', 'waitForMs'])
     const tree = validateObserveArgs({
       action: 'getAccessibilityTree',
       appHandle: command.input.appHandle,
       windowId: command.input.windowId,
       query: nonEmptyString(check.query),
+      ...(check.state !== undefined && { state: check.state }),
       ...(check.waitForMs !== undefined && { waitForMs: check.waitForMs }),
     })
     if (tree.action !== 'getAccessibilityTree') invalid()

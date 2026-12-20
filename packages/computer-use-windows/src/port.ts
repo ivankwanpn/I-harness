@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { resolve, win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { normalizeAxStates } from '@ih-neo/computer-use'
 import type {
   ActionResult,
   ApplicationSelector,
@@ -391,7 +392,9 @@ function parseSnapshot(
     // The worker index is the provider's pre-order position in its retained element list.
     // It can differ from the Node-visible index when depth truncation skipped provider subtrees.
     elements.set(id, providerIndex)
-    return children === undefined ? { id, role, name } : { id, role, name, children }
+    const states = normalizeAxStates(value.states)
+    if (value.states != null && !states) throw malformed()
+    return { id, role, name, ...(states && { states }), ...(children && { children }) }
   }
 
   const nodes: AxNode[] = []

@@ -780,7 +780,7 @@ it('can check an authorized window after one action without repeating input on a
   await see({ action: 'getAccessibilityTree', appHandle, windowId })
   const click = { action: 'click', appHandle, windowId, target: { x: 500, y: 500, relative: true } }
   const send = (extra) => service.execute('cua_control', { ...click, ...extra }, context)
-  for (const observeAfter of [{}, { query: 'x', waitForMs: 3001 }, { query: 'x', action: 'click' },
+  for (const observeAfter of [{}, { query: 'x', state: 'unknown' }, { query: 'x', waitForMs: 3001 }, { query: 'x', action: 'click' },
     { query: 'x', windowId: 'other' }, { query: 'x', appHandle: 'other' }, { query: ' ' }]) {
     expect((await send({ observeAfter })).errorCode).toBe('INVALID_ARGUMENT')
   }
@@ -805,6 +805,19 @@ it('can check an authorized window after one action without repeating input on a
   expect(failed.content).not.toContain('sensitive provider')
   expect(fake.calls('dispatch')).toHaveLength(2)
   expect(gate.requests).toHaveLength(2)
+  let samples = 0
+  fake.state.hooks.readAccessibility = { impl() {
+    samples++
+    return { nodes: [{ name: 'Background', role: 'checkbox', id: 'visible-' + samples,
+      states: [samples === 1 ? 'unchecked' : 'checked'] }] }
+  } }
+  const confirmed = await send({ observeAfter: { query: 'Background', state: 'checked', waitForMs: 1500 } })
+  expect(JSON.parse(confirmed.content)).toMatchObject({
+    status: 'dispatched', observation: { samples: 2, count: 1, matches: [{ states: ['checked'] }] },
+  })
+  expect(samples).toBe(2)
+  expect(fake.calls('dispatch')).toHaveLength(3)
+  expect(gate.requests).toHaveLength(3)
   expect(presenter.systemRequests).toHaveLength(1)
   await Promise.all(disposers.map((close) => close()))
   await host.dispose()

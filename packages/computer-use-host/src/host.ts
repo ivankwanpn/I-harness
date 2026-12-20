@@ -4,6 +4,7 @@ import {
   KEYBOARD_METHODS,
   createCua,
   isSystemInputMethod,
+  normalizeAxStates,
   type ActionResult,
   type ApplicationSelector,
   type Authorization,
@@ -316,12 +317,15 @@ function normalizeAxNode(value: unknown, depth: number): AxNode {
     providerFailure()
   }
   if (raw.children !== undefined && !Array.isArray(raw.children)) providerFailure()
+  const states = normalizeAxStates(raw.states)
+  if (raw.states != null && !states) providerFailure()
   const children =
     raw.children === undefined ? undefined : raw.children.map((child) => normalizeAxNode(child, depth + 1))
   return {
     id: raw.id,
     role: raw.role,
     name: raw.name,
+    ...(states && { states }),
     ...(children === undefined ? {} : { children }),
   }
 }

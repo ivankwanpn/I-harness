@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
-import type { AxNode, AxSnapshot } from '@ih-neo/computer-use'
+import type { AxNode, AxSnapshot, AxState } from '@ih-neo/computer-use'
 import type { ComputerUseSession, ObserveCommand } from './types.ts'
 import { ComputerUseHostError } from './errors.ts'
 
 type TreeRequest = Extract<ObserveCommand, { action: 'getAccessibilityTree' }>
-type Item = { path: string; id: string; role: string; name: string }
+type Item = { path: string; id: string; role: string; name: string; states?: readonly AxState[] }
 type Prior = { scope: string; marks: Map<string, string>; revision: number }
 const MAX_MARKS = 2048
 const MAX_MATCHES = 40
@@ -13,7 +13,7 @@ const normalize = (s: string) => s.normalize('NFKC').trim().toLowerCase()
 function flatten(nodes: readonly AxNode[], rows: Item[], parent = ''): void {
   for (const [index, node] of nodes.entries()) {
     const path = parent + index
-    rows.push({ path, id: node.id, role: node.role, name: node.name })
+    rows.push({ path, id: node.id, role: node.role, name: node.name, ...(node.states && { states: node.states }) })
     if (node.children) flatten(node.children, rows, path + '.')
   }
 }
@@ -21,12 +21,13 @@ function flatten(nodes: readonly AxNode[], rows: Item[], parent = ''): void {
 function fingerprint(row: Item) {
   // Windows issues new element ids on every read. Identity is local to the
   // current observation. A path is only for comparison, never for dispatch.
-  return createHash('sha256').update(JSON.stringify([row.role, row.name])).digest('base64')
+  return createHash('sha256').update(JSON.stringify([row.role, row.name, row.states])).digest('base64')
 }
 
-function match(rows: Item[], query: string) {
+function match(rows: Item[], query: string, state?: AxState) {
   const needle = normalize(query)
-  return rows.filter((row) => normalize(row.name).includes(needle) || normalize(row.role).includes(needle))
+  return rows.filter((row) => (!state || row.states?.includes(state)) &&
+    (normalize(row.name).includes(needle) || normalize(row.role).includes(needle)))
 }
 
 function check(signal: AbortSignal) {
@@ -87,7 +88,7 @@ export function treeObservations() {
         const complete = !snapshot.truncated && !snapshot.hasUnreadableElements
         const marks = complete && rows.length <= MAX_MARKS
           ? new Map(rows.map((row) => [row.path, fingerprint(row)])) : undefined
-        const found = query ? match(rows, query) : undefined
+        const found = query ? match(rows, query, command.state) : undefined
         const changes = input.showDiff && base && marks
           ? rows.filter((row) => base.marks.get(row.path) !== marks.get(row.path)) : undefined
         const removed = changes && base && marks

@@ -58,6 +58,7 @@ export const READ_ONLY_OBSERVE_ACTIONS = Object.freeze([
 
 const TREE_HINT =
   'For getAccessibilityTree, set query to find visible controls by name or role, or showDiff=true for changes since the previous tree. ' +
+  'With query, set state to require an observed state such as checked, selected or expanded. Missing state is unknown. ' +
   'With either, waitForMs (0..3000) briefly waits for a match or change. Only ids from the latest result are valid. ' +
   'After an empty diff, query the desired control to obtain its fresh id. ' +
   'getScreenshot with showDiff=true omits a duplicate PNG for up to 30 seconds in the same window. ' +

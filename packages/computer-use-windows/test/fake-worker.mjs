@@ -400,6 +400,12 @@ async function handle(request) {
         return finish({ ok: true, result: { nodes: [blank], truncated: true, hasUnreadableElements: true, snapshotId } })
       }
       const tree = indexTree(alphaTree(), counter)
+      if (mode === 'reported-state') {
+        tree.states = null
+        tree.children[0].states = ['selected', 'expanded']
+        tree.children[1].states = ['unchecked']
+      }
+      if (mode === 'bad-state') tree.children[1].states = ['checked', 'unchecked']
       if (inputEnabled) currentSnapshot = { id: snapshotId, hwnd: params.hwnd, count: counter.next }
       log({ event: 'ax', id, snapshotId, hwnd: params.hwnd })
       if (axShape === 'missing-snapshot') {

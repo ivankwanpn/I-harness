@@ -1,4 +1,4 @@
-import type { ConsentScope } from '@ih-neo/computer-use'
+import { AX_STATES, type ConsentScope } from '@ih-neo/computer-use'
 import { ComputerUseHostError, HOST_ERROR_MESSAGES } from './errors.ts'
 import { brandedHost } from './host.ts'
 import { treeObservations } from './tree-observation.ts'
@@ -77,6 +77,7 @@ export const OBSERVE_METADATA: ComputerUseToolMetadata = {
       'Requires live admission and an explicitly injected host provider; request access with action getApp, which ' +
       'may prompt the operator. Supports getCapabilities, listApps, findApps, getApp, listWindows, ' +
       'getAccessibilityTree and getScreenshot. For getAccessibilityTree, use query to find control names or roles, ' +
+      'add state to require a reported control state (missing means unknown), ' +
       'or showDiff=true for changes since the preceding read. With either option waitForMs can wait up to 3000 ms. ' +
       'Only use ids in the latest result. Screenshots return host attachment references ' +
       '{attachment,width,height}. Pixel data is never sent inline. Use the returned opaque appHandle/windowId ' +
@@ -88,6 +89,7 @@ export const OBSERVE_METADATA: ComputerUseToolMetadata = {
       properties: {
         action: { type: 'string', enum: [...OBSERVE_ACTION_VALUES] },
         query: { anyOf: [{ type: 'string' }, { type: 'null' }] },
+        state: { type: 'string', enum: [...AX_STATES] },
         selector: { type: 'string', minLength: 1 },
         appHandle: { type: 'string', minLength: 1 },
         windowId: { type: 'string', minLength: 1 },
@@ -233,7 +235,7 @@ export const CONTROL_METADATA: ComputerUseToolMetadata = {
       'actions. UI Automation actions invoke/setValue/selectText take elementId; performAction takes elementId, actionName ' +
       '(a UI Automation action token such as "toggle", "expand", "collapse", "select" or a pattern name) and ' +
       'optional actionArguments. A dispatch alone cannot establish success. Window click/drag/mouseMove/scroll/' +
-      'typeText/pressKey can add observeAfter:{query,waitForMs?} to read matching controls in the same window ' +
+      'typeText/pressKey can add observeAfter:{query,state?,waitForMs?} to read matching controls in the same window ' +
       'after dispatch, without retrying the action. A missing match or failed read is not a reason to repeat an input.',
     inputSchema: {
       type: 'object',
@@ -272,6 +274,7 @@ export const CONTROL_METADATA: ComputerUseToolMetadata = {
           type: 'object',
           properties: {
             query: { type: 'string', minLength: 1, maxLength: 160 },
+            state: { type: 'string', enum: [...AX_STATES] },
             waitForMs: { type: 'integer', minimum: 0, maximum: 3000 },
           },
           additionalProperties: false,

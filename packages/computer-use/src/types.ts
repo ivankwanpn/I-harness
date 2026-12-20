@@ -70,6 +70,8 @@ export interface AxNode {
   readonly id: string
   readonly role: string
   readonly name: string
+  /** Reported UI states only. Missing states are unknown or unsupported. */
+  readonly states?: readonly import('./ax-state.ts').AxState[]
   readonly children?: readonly AxNode[]
 }
 

@@ -57,6 +57,7 @@ namespace NeoCuaReadOnly
         public string role;
         public string name;
         public int index;
+        public List<string> states;
         public List<AxNode> children;
     }
 
@@ -424,9 +425,8 @@ namespace NeoCuaReadOnly
             return info;
         }
 
-        private static string RoleOf(AutomationElement element)
+        private static string RoleOf(ControlType type)
         {
-            ControlType type = element.Current.ControlType;
             if (type != null)
             {
                 string name = type.ProgrammaticName;
@@ -447,6 +447,77 @@ namespace NeoCuaReadOnly
             public bool Unreadable;
             public bool Retain;
             public List<AutomationElement> Elements;
+            private readonly CacheRequest observed = new CacheRequest();
+
+            public Walker()
+            {
+                // Fetch the fields in the same UIA request that visits each
+                // control. Retain full elements only for normal handle use.
+                observed.TreeScope = TreeScope.Element;
+                observed.AutomationElementMode = AutomationElementMode.Full;
+                observed.Add(AutomationElement.ControlTypeProperty);
+                observed.Add(AutomationElement.NameProperty);
+                observed.Add(TogglePattern.ToggleStateProperty);
+                observed.Add(SelectionItemPattern.IsSelectedProperty);
+                observed.Add(ExpandCollapsePattern.ExpandCollapseStateProperty);
+            }
+
+            // Use only explicit UIA state properties for roles that can expose them.
+            // Unsupported properties must not turn into a default false or zero.
+            private static object Reported(AutomationElement element, AutomationProperty property, bool root)
+            {
+                return root ? element.GetCurrentPropertyValue(property, true)
+                            : element.GetCachedPropertyValue(property, true);
+            }
+
+            private void ReadStates(AutomationElement element, AxNode node, bool root)
+            {
+                string role = node.role;
+                bool toggle = role == "checkbox" || role == "button" || role == "menuitem" ||
+                              role == "treeitem" || role == "listitem";
+                bool selection = role == "radiobutton" || role == "tabitem" || role == "treeitem" ||
+                                 role == "listitem" || role == "dataitem";
+                bool expansion = role == "treeitem" || role == "combobox" || role == "menuitem" ||
+                                 role == "splitbutton" || role == "button";
+                if (!toggle && !selection && !expansion) return;
+                try
+                {
+                    List<string> states = new List<string>();
+                    if (toggle)
+                    {
+                        object state = Reported(element, TogglePattern.ToggleStateProperty, root);
+                        if (state is ToggleState)
+                        {
+                            switch ((ToggleState)state)
+                            {
+                                case ToggleState.On: states.Add("checked"); break;
+                                case ToggleState.Off: states.Add("unchecked"); break;
+                                case ToggleState.Indeterminate: states.Add("mixed"); break;
+                            }
+                        }
+                    }
+                    if (selection)
+                    {
+                        object state = Reported(element, SelectionItemPattern.IsSelectedProperty, root);
+                        if (state is bool) states.Add((bool)state ? "selected" : "unselected");
+                    }
+                    if (expansion)
+                    {
+                        object state = Reported(element, ExpandCollapsePattern.ExpandCollapseStateProperty, root);
+                        if (state is ExpandCollapseState)
+                        {
+                            switch ((ExpandCollapseState)state)
+                            {
+                                case ExpandCollapseState.Expanded: states.Add("expanded"); break;
+                                case ExpandCollapseState.Collapsed: states.Add("collapsed"); break;
+                                case ExpandCollapseState.PartiallyExpanded: states.Add("partially-expanded"); break;
+                            }
+                        }
+                    }
+                    if (states.Count > 0) node.states = states;
+                }
+                catch (Exception) { Unreadable = true; }
+            }
 
             public AxNode Visit(AutomationElement element, int depth, bool isRoot)
             {
@@ -454,8 +525,9 @@ namespace NeoCuaReadOnly
                 string name;
                 try
                 {
-                    role = RoleOf(element);
-                    name = element.Current.Name;
+                    var info = isRoot ? element.Current : element.Cached;
+                    role = RoleOf(info.ControlType);
+                    name = info.Name;
                     if (name == null) name = "";
                     name = name.Trim();
                     if (name.Length > MaxName)
@@ -480,9 +552,10 @@ namespace NeoCuaReadOnly
                 node.role = role;
                 node.name = name;
                 node.index = Count - 1;
+                ReadStates(element, node, isRoot);
                 if (Retain && Elements != null) Elements.Add(element);
                 AutomationElement child = null;
-                try { child = TreeWalker.ControlViewWalker.GetFirstChild(element); }
+                try { child = TreeWalker.ControlViewWalker.GetFirstChild(element, observed); }
                 catch (Exception) { Unreadable = true; }
                 if (child == null) return node;
                 if (depth >= MaxDepth)
@@ -505,7 +578,7 @@ namespace NeoCuaReadOnly
                         children.Add(visited);
                     }
                     AutomationElement next = null;
-                    try { next = TreeWalker.ControlViewWalker.GetNextSibling(child); }
+                    try { next = TreeWalker.ControlViewWalker.GetNextSibling(child, observed); }
                     catch (Exception) { Unreadable = true; break; }
                     child = next;
                 }

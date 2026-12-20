@@ -2,6 +2,7 @@ import type {
   ActionResult,
   ApplicationSelector,
   AxReadOptions,
+  AxState,
   AxSnapshot,
   ConsentAnswer,
   ConsentScope,
@@ -282,7 +283,13 @@ export type ObserveCommand =
   | { readonly action: 'findApps'; readonly query: string | null }
   | { readonly action: 'getApp'; readonly selector: string }
   | { readonly action: 'listWindows'; readonly appHandle: string }
-  | { readonly action: 'getAccessibilityTree'; readonly input: AccessibilityTreeInput; readonly query?: string; readonly waitForMs?: number }
+  | {
+      readonly action: 'getAccessibilityTree'
+      readonly input: AccessibilityTreeInput
+      readonly query?: string
+      readonly state?: AxState
+      readonly waitForMs?: number
+    }
   | { readonly action: 'getScreenshot'; readonly input: WindowReference }
 
 export type ToolCommand =

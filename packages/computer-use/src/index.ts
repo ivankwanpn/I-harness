@@ -1,4 +1,5 @@
 export { CuaError, NativeError } from './errors.ts'
+export { AX_STATES, isAxState, normalizeAxStates, type AxState } from './ax-state.ts'
 export type { CuaErrorCode } from './errors.ts'
 
 export { createComputerUseRegistry } from './registry.ts'

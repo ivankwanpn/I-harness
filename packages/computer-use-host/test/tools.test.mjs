@@ -637,6 +637,38 @@ describe('window-local accessibility changes and focused control lookup', () => 
     await f.host.dispose()
   })
 
+  it('sees a state-only change and never treats an unknown, mixed or unrelated control as unchecked', async () => {
+    const f = await treeFixture()
+    const frame = (generation, state) => {
+      const nodes = rows(generation)
+      nodes[9] = { ...nodes[9], role: 'checkbox', name: '背景執行', states: [state] }
+      nodes[10] = { ...nodes[10], role: 'checkbox', name: '背景執行' }
+      nodes[11] = { ...nodes[11], role: 'checkbox', name: '背景執行', states: ['mixed'] }
+      nodes[12] = { ...nodes[12], role: 'checkbox', name: '另存', states: ['unchecked'] }
+      nodes[13] = { ...nodes[13], role: 'treeitem', name: '專案', states: ['selected', 'expanded'] }
+      return { nodes }
+    }
+    f.fake.state.snapshot = frame(1, 'unchecked')
+    expect(await f.read({ query: '背景執行', state: 'unchecked' })).toMatchObject({ count: 1 })
+    f.fake.state.snapshot = frame(2, 'checked')
+    const change = await f.read({ showDiff: true })
+    expect(change).toMatchObject({ mode: 'diff', removed: [] })
+    expect(change.changes).toEqual([
+      { path: '9', id: 'ax.window.2.9', name: '背景執行', role: 'checkbox', states: ['checked'] },
+    ])
+    expect(await f.read({ query: '背景執行', state: 'unchecked' })).toMatchObject({ count: 0 })
+    expect(await f.read({ query: '背景執行', state: 'mixed' })).toMatchObject({ count: 1 })
+    expect(await f.read({ query: '專案', state: 'expanded' })).toMatchObject({
+      matches: [{ states: ['expanded', 'selected'] }],
+    })
+    for (const states of [['checked', 'unchecked'], ['unknown'], ['hidden text'], [false], ['selected','selected']]) {
+      f.fake.state.snapshot = { nodes: [{ ...rows(4)[0], states }] }
+      expect((await f.invoke({ query: 'Entry' })).errorCode).toBe('CUA_PROVIDER_ERROR')
+    }
+    expect(f.fake.calls('dispatch')).toHaveLength(0)
+    await f.host.dispose()
+  })
+
   it('waits locally for a label and stops on cancellation, disposal and superseding observations', async () => {
     const f = await treeFixture()
     let count = 0
@@ -669,6 +701,7 @@ describe('window-local accessibility changes and focused control lookup', () => 
   it('refuses invalid selectors and timing requests without touching the provider', async () => {
     const f = await treeFixture()
     for (const row of [{ query: '' }, { query: ' ' }, { query: 'a'.repeat(161) }, { query: 'a', showDiff: true },
+      { state: 'selected' }, { query: 'x', state: 'on' }, { query: 'x', state: true },
       { waitForMs: 500 }, { query: 'go', waitForMs: 3001 }, { showDiff: true, waitForMs: -1 },
       { query: 'save', waitForMs: 1.2 }, { query: { role: 'button' } }]) {
       expect((await f.invoke(row)).errorCode).toBe('INVALID_ARGUMENT')
