@@ -504,9 +504,9 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
   const command = item.tool === 'run_command'
   const targets = files.length ? files : !action && !todo && typeof args.path === 'string' ? [args.path] : []
   const known = {
-    subagent: '允許主代理啟動這位隊友嗎？',
-    send_message: '允許把訊息傳給隊友嗎？',
-    interrupt_agent: '允許中斷隊友的工作嗎？',
+    subagent: '允許啟動子代理嗎？',
+    send_message: '允許傳送訊息給子代理嗎？',
+    interrupt_agent: '允許中斷子代理的工作嗎？',
     team_task_create: '允許建立共享任務嗎？',
     team_task_update: '允許更新共享任務嗎？',
     run_code: '允許執行這段 PTC 程式嗎？',
@@ -656,7 +656,7 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
             <strong>{Object.hasOwn(roles, args.role) ? roles[args.role] : args.role}</strong>
             {typeof args.description === 'string' && <p>{args.description}</p>}
             <p className="neo-assignment-brief" dir="auto">{args.prompt}</p>
-            <small>隊友會收到上述任務，並依角色權限使用工作區工具。會消耗模型用量。</small>
+            <small>子代理會收到上述任務，依角色權限使用工作區工具，並消耗模型用量。</small>
           </div>
         ) : ['send_message', 'interrupt_agent'].includes(item.tool) && typeof args.target === 'string' ? (
           <div className="neo-team-approval">

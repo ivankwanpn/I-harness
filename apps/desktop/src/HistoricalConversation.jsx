@@ -1,3 +1,4 @@
+import { toolLabel } from './RecordedTool.jsx'
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowDown, ChevronLeft, ChevronRight } from 'lucide-react'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
@@ -89,7 +90,7 @@ export function HistoricalConversation({
         openSource={openSource}
         openOutput={openOutput}
         sessionId={sessionId}
-        rows={timelineRows(page.events, [], true)}
+        rows={timelineRows(page.events, [], true, undefined, toolLabel)}
         historical
         targetSeq={page === initial ? initial.revision : undefined}
       />

@@ -131,6 +131,7 @@ test('refreshes recorded tool names without rewriting commands, tool IDs or outp
   ]) {
     await act(async () => ui.setLanguage(language))
     expect(['create_goal', 'update_goal', 'get_tool_details'].map(ui.toolLabel)).toEqual(labels)
+    expect(ui.toolLabel('subagent')).toBe({ en: 'Start subagent', 'zh-Hans': '启动子智能体', 'zh-Hant': '啟動子代理' }[language])
     expect(ui.toolLabel('建立會話目標')).toBe('建立會話目標')
     const block = document.querySelector('.neo-recorded-shell-command')
     expect(block.querySelector('[aria-hidden=true]').textContent).toBe('$ ')

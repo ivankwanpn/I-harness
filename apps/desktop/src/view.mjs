@@ -294,7 +294,7 @@ export function earlierPage(view, page) {
   }
 }
 
-export function timelineRows(records, steering = [], historical = false, pendingQuestion) {
+export function timelineRows(records, steering = [], historical = false, pendingQuestion, toolLabel = (name) => name) {
   const rows = [],
     calls = new Map(),
     steps = new Map()
@@ -480,7 +480,7 @@ export function timelineRows(records, steering = [], historical = false, pending
             delegate: '代審已允許',
           }[approvalOrigin] ?? '已核准') +
           ' · ' +
-          (calls.get('tool:' + f.request + ':' + f.callId)?.name ?? f.callId),
+          toolLabel(calls.get('tool:' + f.request + ':' + f.callId)?.name ?? f.callId),
       })
     if (f.type === 'tool/approval' && f.decision === 'deny') {
       const id = 'tool:' + f.request + ':' + f.callId
@@ -493,7 +493,7 @@ export function timelineRows(records, steering = [], historical = false, pending
       Object.assign(row, {
         kind: 'other',
         label: '核準',
-        title: '已拒絕 · ' + row.name,
+        title: '已拒絕 · ' + toolLabel(row.name),
         detail: row.args === undefined ? 'TOOL_APPROVAL_DENIED' : JSON.stringify(row.args, null, 2),
       })
     }
@@ -561,7 +561,7 @@ export function timelineRows(records, steering = [], historical = false, pending
         Object.assign(row, {
           kind: 'other',
           label: '核準',
-          title: (f.errorCode === 'TOOL_APPROVAL_DENIED' ? '已拒絕' : '無法取得核準') + ' · ' + row.name,
+          title: (f.errorCode === 'TOOL_APPROVAL_DENIED' ? '已拒絕' : '無法取得核準') + ' · ' + toolLabel(row.name),
           detail: [row.args === undefined ? undefined : JSON.stringify(row.args, null, 2), f.errorCode]
             .filter(Boolean)
             .join('\n'),

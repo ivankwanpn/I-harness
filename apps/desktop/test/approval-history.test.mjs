@@ -195,4 +195,6 @@ it('uses only a generic approval for legacy history without decision metadata', 
     },
   ]
   expect(titles(timelineRows(records, [], true))).toEqual(['已核准 · read_file'])
+  expect(titles(timelineRows(records, [], true, undefined, name => name === 'read_file' ? '讀取檔案' : name)))
+    .toEqual(['已核准 · 讀取檔案'])
 })

@@ -63,6 +63,17 @@ const approval = {
   source: { workspace: 'fixture' },
   repeatable: true,
 }
+it('labels launching a subagent consistently with the Team activity list', async () => {
+  const { body, decide } = await preview('subagent', {
+    role: 'test_engineer', description: '核對運費', prompt: '核對兩組邊界',
+  })
+  expect(document.body.textContent).toContain('允許啟動子代理嗎？')
+  expect(document.body.textContent).not.toContain('啟動這位隊友')
+  expect(body.textContent).toContain('子代理會收到上述任務')
+  expect(body.textContent).toContain('核對兩組邊界')
+  expect(decide).not.toHaveBeenCalled()
+})
+
 async function preview(tool, args, source = {}) {
   const decide = vi.fn()
   const item = {
