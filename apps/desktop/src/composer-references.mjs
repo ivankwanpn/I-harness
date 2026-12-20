@@ -39,9 +39,8 @@ export function mergeReferences(current = [], additions) {
 }
 
 const decoder = () => new TextDecoder('utf-8', { fatal: true })
-const utf8 = new TextEncoder()
 function excerpt(content, more = false) {
-  const bytes = utf8.encode(content)
+  const bytes = new TextEncoder().encode(content)
   if (bytes.length > referenceLimits.bytes) {
     return {
       content: decoder().decode(bytes.subarray(0, referenceLimits.bytes), { stream: true }),
@@ -78,6 +77,7 @@ export async function workspaceReference(bridge, sessionId, descriptor) {
   if (page.path !== path || typeof page.content !== 'string' || (revision && page.revision !== revision))
     throw Error(uiText('檔案版本已改變，請重新整理。'))
   let text = page.content
+  const utf8 = new TextEncoder()
   for (
     let n = 0;
     n < 8 && page.nextOffset !== undefined && utf8.encode(text).length < referenceLimits.bytes;

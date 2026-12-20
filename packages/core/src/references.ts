@@ -22,7 +22,6 @@ export const referenceLimits = Object.freeze({
   total: 96 * 1024,
 })
 
-const encoder = new TextEncoder()
 function invalid(): never {
   throw Object.assign(new Error('Invalid reference.'), {
     code: 'INVALID_INPUT_REFERENCE',
@@ -37,6 +36,7 @@ function fields(value: object, names: string[]) {
 }
 export function inputReferences(value: unknown): readonly InputReference[] {
   if (!Array.isArray(value) || !value.length || value.length > referenceLimits.count) return invalid()
+  const encoder = new TextEncoder()
   let total = 0
   const ids = new Set<string>()
   const refs = Array.from(value, (item): InputReference => {
