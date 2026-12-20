@@ -400,6 +400,13 @@ const wait = async (fn, ms, n) => {
           await tap('.neo-lsp-popover button', '停止')
           win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
           win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
+          // Native key delivery is asynchronous. Wait for the active surface
+          // to dismiss before opening another page that also handles Escape.
+          await wait(
+            () => ui("!document.querySelector('.neo-lsp-popover')"),
+            5000,
+            'language service popover dismissed before entering settings',
+          )
           await wait(
             () => ui('!document.querySelector(\'[aria-label="計畫模式"]\')'),
             5000,
