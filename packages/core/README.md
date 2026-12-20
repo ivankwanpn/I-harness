@@ -61,3 +61,9 @@ if (current) {
 ## 工具結果圖片
 
 可信工具可在 `ToolOutput.images` 回傳驗證過的 `InputImage` 參照；`content` 字串保持不變。核心在工具回傳邊界驗證參照的數量、大小、格式與尺寸並複製所有資料。只有確認成功的工具結果能附帶圖片：拒絕、提供者錯誤、核准撤銷與 `outcomeUnknown` 結果即使帶有 `images` 也不會進入日誌。`tool/result` 日誌事實新增選填的 `images`；舊日誌沒有此欄位仍可重讀，工具事實仍使用既有 schema 2/3，不需要版本遷移。重播、completed turn、分頁視圖、active-turn `originalResult` 與模型請求訊息都保留同一組已驗證參照；偽造的 `images`、空清單或與 `errorCode` 同時出現的歷史事實會被拒絕。
+
+## 主機組裝的工具入口
+
+主機可同時提供 `nestedToolCalls: true` 和 `toolEntry(bindings)`。每次模型請求按目前角色、回合及核准模式產生可見工具，工廠會收到已複製的定義、操作種類與固定並行限制。組裝必須沒有副作用，因為預估請求大小時也可能呼叫工廠。只有實際選定的入口可以直接執行。入口內的 `ctx.invokeNestedTool` 仍須逐次通過原工具的授權檢查。
+
+可選的 `completedContext.toolResultText(call, fact)` 只決定此回合與歷史回放中提供給模型的文字。完整工具結果保留在原日誌。

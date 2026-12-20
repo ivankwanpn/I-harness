@@ -75,6 +75,101 @@ const def = {
 }
 const tool = (run) => ({ definition: def, execute: vi.fn(run) })
 const completion = { type: 'end' }
+
+it('binds only the filtered catalog at each step and keeps private results out of later turns', async () => {
+  const j = journal()
+  const seen = []
+  const bodies = []
+  const issued = new WeakSet()
+  const read = { ...tool(async (_, ctx) => {
+    bodies.push([ctx.callId, ctx.outerCallId, ctx.nestedCall])
+    return { content: 'local intermediate result' }
+  }), effect: 'read', concurrencySafe: true }
+  const edit = {
+    definition: { ...def, name: 'edit_file' }, effect: 'write', confirmEachCall: true,
+    execute: vi.fn((_, ctx) => ({ content: issued.has(ctx) ? 'edited' : 'not bound' })),
+  }
+  const model = {
+    async generate(r, emit) {
+      expect(r.tools.map(t => t.name)).toEqual(['program'])
+      expect(JSON.stringify(r.messages)).not.toContain('local intermediate result')
+      if (r.messages.at(-1).role === 'user') {
+        return { type: 'tools', calls: [call('outer', 'path', 'program')] }
+      }
+      emit('ok')
+      return completion
+    },
+  }
+  const approvals = []
+  const s = await openTextSession(j.store, model, {
+    tools: [read, edit],
+    nestedToolCalls: true,
+    requestApproval: async (call, ctx) => {
+      issued.add(ctx)
+      approvals.push([call.name, ctx.outerCallId])
+      return 'allow'
+    },
+    completedContext: {
+      inputText: () => undefined,
+      toolResultText: (call, result) => call.name === 'program' && result.content.includes('local intermediate')
+        ? 'result length only' : undefined,
+    },
+    toolEntry(bindings) {
+      return {
+        definition: { ...def, name: 'program' }, effect: 'read',
+        async execute(_, context) {
+          const result = await context.invokeNestedTool(call('nested-read'))
+          const attempt = await context.invokeNestedTool(call('nested-write', 'src/x', 'edit_file'))
+          const recurse = await context.invokeNestedTool(call('nested-program', 'src/x', 'program'))
+          seen.push([bindings.map(b => [b.definition.name, b.concurrencySafe]), attempt.errorCode, recurse.errorCode])
+          return result
+        },
+      }
+    },
+  })
+  try {
+    await s.submit('limited', 'one')
+    expect((await s.settled('limited')).answer).toBe('ok')
+    expect(edit.execute).not.toHaveBeenCalled()
+    await s.submit('writer', 'two', { approval: 'ask-changes' })
+    expect((await s.settled('writer')).answer).toBe('ok')
+    expect(seen).toEqual([
+      [[['read_file', true]], 'TOOL_UNAVAILABLE', 'TOOL_UNAVAILABLE'],
+      [[['read_file', true], ['edit_file', false]], undefined, 'TOOL_UNAVAILABLE'],
+    ])
+    expect(approvals).toEqual([['edit_file', 'outer']])
+    expect(issued.has(edit.execute.mock.calls[0][1])).toBe(true)
+    expect(edit.execute).toHaveBeenCalledOnce()
+    expect(bodies).toEqual(Array(2).fill(['nested-read', 'outer', true]))
+    expect(j.data.filter(r => r.fact.type === 'tool/result').map(r => r.fact.content))
+      .toEqual(['local intermediate result', 'local intermediate result'])
+  } finally { await s.close() }
+})
+
+it('a projected program never leaves a second directly dispatchable route to the bound tools', async () => {
+  const j = journal()
+  const original = tool(async () => ({ content: 'must not run' }))
+  const host = vi.fn(async () => ({ content: 'entry' }))
+  const s = await openTextSession(j.store, {
+    async generate(r, emit) {
+      expect(r.tools.map(t => t.name)).toEqual(['program'])
+      if (r.messages.at(-1).role === 'user') return { type: 'tools', calls: [call('direct')] }
+      emit('done')
+      return completion
+    },
+  }, {
+    tools: [original], nestedToolCalls: true,
+    toolEntry: () => ({ definition: { ...def, name: 'program' }, execute: host }),
+  })
+  try {
+    await s.submit('attempt', 'one')
+    await s.settled('attempt')
+    expect(original.execute).not.toHaveBeenCalled()
+    expect(host).not.toHaveBeenCalled()
+    expect(j.data.find(r => r.fact.type === 'tool/result').fact.errorCode).toBe('TOOL_UNAVAILABLE')
+  } finally { await s.close() }
+})
+
 it('exposes a discovered tool only on the next model step and resets selection for another input', async () => {
   const j = journal(),
     observed = [],

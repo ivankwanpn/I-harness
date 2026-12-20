@@ -50,6 +50,11 @@ export interface SessionOptions {
     readonly inputText: (
       source: Extract<import('./ports.ts').TurnFact, { type: 'input/admitted' | 'steer/admitted' }>,
     ) => string | undefined
+    /** Pure projection for the current and subsequent model requests. Journal facts stay verbatim. */
+    readonly toolResultText?: (
+      call: ToolCall,
+      result: Extract<import('./ports.ts').TurnFact, { type: 'tool/result' }>,
+    ) => string | undefined
     /** Exclude pairs together to preserve the original tool request/result order. */
     readonly omitToolBatch?: (calls: readonly ToolCall[], afterNotice: boolean) => boolean
   }
@@ -124,6 +129,14 @@ export interface SessionOptions {
   /** Explicit host opt-in for `ToolContext.invokeNestedTool`. Default false: tool bodies cannot
    * invoke other registered session tools. Nested calls still traverse per-call approval policy. */
   readonly nestedToolCalls?: boolean
+  /** Host-selected entry point for the tools actually offered at this step. The factory is
+   * passive, including during request pricing. Only the entry point can be called directly.
+   * Nested calls still resolve the original handlers and re-check current policy. */
+  readonly toolEntry?: (bindings: readonly {
+    readonly definition: ToolDefinition
+    readonly effect: ToolEffect
+    readonly concurrencySafe: boolean
+  }[]) => SessionTool
   readonly maxRequestBytes?: number
   /** Planned once per claimed turn, before its first provider request. Omission preserves the full prefix. */
   readonly selectHistory?: HistorySelector
@@ -302,6 +315,23 @@ export class SessionTools {
         return requiredApprovalPolicy === undefined || requiredApprovalPolicy === policy
       }),
     )
+  }
+
+  entryPoint(definitions: readonly ToolDefinition[], create: NonNullable<SessionOptions['toolEntry']>) {
+    const bindings = definitions.map((definition) => {
+      const handler = this.handlers.get(definition.name)!
+      return Object.freeze({
+        definition,
+        effect: handler.effect ?? 'unclassified',
+        // Dynamic classifiers depend on a concrete call. Keep those calls exclusive.
+        concurrencySafe: handler.effect === 'read' && !handler.confirm && !handler.deferred &&
+          handler.requiredApprovalPolicy === undefined && handler.concurrency.alwaysSafe === true,
+      })
+    })
+    const entry = create(Object.freeze(bindings))
+    if (this.handlers.has(entry.definition.name) || this.inputAliases.has(entry.definition.name))
+      throw Error('The tool entry conflicts with a bound tool')
+    return new SessionTools({ tools: [entry] })
   }
 
   /** Resolve only capabilities of this request. Execution starts synchronously when called by the owner. */

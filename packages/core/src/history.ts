@@ -951,7 +951,8 @@ export class TextHistory {
           delete batch.decision
           delete batch.reevaluated
           this.activeRevisions?.push(revision)
-          this.activeMessages.push(toolMessage(fact))
+          const projected = this.completedContext?.toolResultText?.(batch.calls[batch.next]!, fact)
+          this.activeMessages.push(toolMessage(fact, projected))
           if (++batch.next === batch.calls.length) this.tools = undefined
           this.effectRevision = revision
           updated = input

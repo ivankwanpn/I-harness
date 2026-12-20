@@ -63,6 +63,12 @@ export interface ToolContext {
    * Never taken from model/tool arguments. Such calls have no top-level durable approval fact.
    */
   readonly nestedCall?: true
+  /** True only for the host-projected entry point of this particular model step. */
+  readonly toolEntry?: true
+  /** The owning model step's lifetime. Always use signal for the individual operation. */
+  readonly turnSignal?: AbortSignal
+  /** Set by the host only, even when the enclosing program needed no approval. */
+  readonly outerCallId?: string
   /**
    * Host-only opt-in: invoke another registered session tool from inside a running tool body.
    * Present only when the host enabled `SessionOptions.nestedToolCalls`. Every call re-enters

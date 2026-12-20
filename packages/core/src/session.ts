@@ -120,6 +120,8 @@ type Flight = {
   implicitDispatch?: boolean
   restrictConfirmedTools?: boolean
   tools: SessionTools
+  /** Bound to the exact request chosen for dispatch; never rebuilt from model arguments. */
+  entry?: { direct: SessionTools; names: ReadonlySet<string> }
   discovery?: ReturnType<NonNullable<SessionOptions['openToolDiscovery']>>
   historyPlanned: boolean
   prior?: readonly Message[]
@@ -245,6 +247,7 @@ class Session implements TextSession {
   private readonly restoreModel: SessionOptions['restoreModel']
   private readonly maxParallelToolCalls: number
   private readonly nestedToolCalls: boolean
+  private readonly toolEntry: SessionOptions['toolEntry']
   private readonly maxRequestBytes?: number
   private readonly history: TextHistory
   private readonly listeners = new Set<Listener>()
@@ -291,6 +294,9 @@ class Session implements TextSession {
       throw new TurnError('session', 'INVALID_TOOL_PARALLELISM', journal.sessionId)
     this.maxParallelToolCalls = parallel
     this.nestedToolCalls = options.nestedToolCalls === true
+    this.toolEntry = options.toolEntry
+    if (this.toolEntry !== undefined && (!this.nestedToolCalls || typeof this.toolEntry !== 'function'))
+      throw Error('A tool entry requires host-authorized nested tool calls')
     this.maxRequestBytes = options.maxRequestBytes
     if (
       this.maxRequestBytes !== undefined &&
@@ -1198,7 +1204,7 @@ class Session implements TextSession {
         } else flight.model = this.model!
       }
       const selectedCapability = this.modelExtension?.capability
-      if (first && selectedCapability !== undefined && flight.discovery && typeof flight.discovery.nativeCandidates === 'function') {
+      if (!this.toolEntry && first && selectedCapability !== undefined && flight.discovery && typeof flight.discovery.nativeCandidates === 'function') {
         const port = flight.model?.extensions?.find((candidate) => candidate.capability === selectedCapability)
         if (!port) {
           // Host opt-in without a matching adapter-published port is inert; the
@@ -1275,14 +1281,23 @@ class Session implements TextSession {
       onActivity('requesting')
       controller.signal.throwIfAborted()
       const model = flight.model
+      // Speculative requests may use different history readers. Capture the entry for
+      // each candidate instead of mutating the running registry while pricing it.
+      const entries = new WeakMap<SessionTools, NonNullable<Flight['entry']>>()
       const requestFor = (h: StepHistory, override?: ActiveView, contextRetry?: 1): ModelRequest => {
         const view = override ?? flight.activeView
         const epoch = view?.wireEpoch ?? flight.firstRetryEpoch
         const continuation = override?.reading.mode === 'detached' ? undefined : flight.continuation
         const approval = this.history.approval
-        const tools = toolBudgetExhausted
+        let tools = toolBudgetExhausted
           ? []
           : h.tools.offered(flight.liveAdmission, approval?.policy, flight.restrictConfirmedTools)
+        if (this.toolEntry && tools.length) {
+          const direct = h.tools.entryPoint(tools, this.toolEntry)
+          const names = new Set(tools.map((t) => t.name))
+          entries.set(h.tools, { direct, names })
+          tools = direct.offered(flight.liveAdmission, approval?.policy, flight.restrictConfirmedTools)
+        }
         const nativeCandidates = !toolBudgetExhausted && flight.capabilityCandidates
           ? flight.capabilityCandidates.filter((name) => tools.some((tool) => tool.name === name))
           : []
@@ -1493,6 +1508,12 @@ class Session implements TextSession {
         controller.signal.throwIfAborted()
         // Preparation is passive. After this point a close can no longer attest
         // that the provider never received the request, even if no reply arrived.
+        if (this.toolEntry) {
+          const entry = entries.get(c.history.tools)
+          if (c.toolsOffered && !entry) throw this.problem('INVALID_TOOL_ENTRY', id)
+          if (entry) flight.entry = entry
+          else delete flight.entry
+        }
         flight.providerStarted = true
         flight.issuedApprovalRevision = this.history.approval!.revision
         return c.generate((text) => {
@@ -1710,9 +1731,10 @@ class Session implements TextSession {
       sessionId: this.journal.sessionId,
       ...identity,
       liveAdmission: flight.liveAdmission,
+      ...(flight.entry && { toolEntry: true as const, turnSignal: controller.signal }),
       ...(this.nestedToolCalls && { invokeNestedTool: this.nestedToolInvoker(flight, request, call.id) }),
     }
-    const tool = flight.tools.prepare(call, flight.liveAdmission)
+    const tool = (flight.entry?.direct ?? flight.tools).prepare(call, flight.liveAdmission)
     let reply: ApprovalReply | undefined
     const checkPending = (ahead: boolean) => {
       this.checkDispatch(flight)
@@ -1913,7 +1935,7 @@ class Session implements TextSession {
       outcomeUnknown = result.outcomeUnknown === true
       try {
         if (!outcomeUnknown)
-          staged = flight.batchObserver?.stage(request, call, flight.tools.effectOf(call.name), result)
+          staged = flight.batchObserver?.stage(request, call, (flight.entry?.direct ?? flight.tools).effectOf(call.name), result)
       } catch {
         staged = { stopCode: 'TOOL_BATCH_POLICY_FAILED', confirm: () => true }
       }
@@ -2246,7 +2268,7 @@ class Session implements TextSession {
           const call = calls[index]!
           let prepared: ReturnType<SessionTools['prepare']>
           try {
-            prepared = flight.tools.prepare(call, flight.liveAdmission)
+            prepared = (flight.entry?.direct ?? flight.tools).prepare(call, flight.liveAdmission)
           } catch (cause) {
             halt = true
             failAdmission(index, cause)
@@ -2325,6 +2347,7 @@ class Session implements TextSession {
       })
       if (
         !this.nestedToolCalls ||
+        (flight.entry && !flight.entry.names.has(call?.name)) ||
         typeof call?.name !== 'string' ||
         !/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(call.name) ||
         typeof call.id !== 'string' ||
@@ -2362,7 +2385,7 @@ class Session implements TextSession {
         return { errorCode: 'TOOL_INVALID_ARGUMENTS', content: 'The nested tool arguments are invalid.' }
       }
       if (!prepared) return unavailable()
-      let reply: { revision: number; decision?: 'allow' | 'deny'; cause?: unknown } | undefined
+      let reply: { revision: number; context: ToolContext; decision?: 'allow' | 'deny'; cause?: unknown } | undefined
       for (;;) {
         const action = await this.serial<NestedAction>(async () => {
           if (!usable())
@@ -2422,7 +2445,9 @@ class Session implements TextSession {
             return {
               result: { errorCode: 'TOOL_APPROVAL_DENIED', content: 'The user declined this tool call.' },
             }
-          const context: ToolContext = Object.freeze({
+          // The host may bind a one-use decision to the exact context
+          // object. Only reuse it while the approval revision still matches.
+          const context: ToolContext = current?.context ?? Object.freeze({
             sessionId,
             inputId,
             start,
@@ -2431,6 +2456,8 @@ class Session implements TextSession {
             liveAdmission: flight.liveAdmission,
             signal: combined,
             nestedCall: true,
+            ...(flight.entry && { turnSignal: controller.signal }),
+            outerCallId,
           })
           return { result: prepared.execute(context) }
         })
@@ -2452,14 +2479,16 @@ class Session implements TextSession {
           liveAdmission: flight.liveAdmission,
           signal,
           nestedCall: true,
+          ...(flight.entry && { turnSignal: controller.signal }),
+          outerCallId,
         })
         try {
           const decision = await waitForApproval(signal, () =>
             ask(normalized, context, prepared.effect, info, signal),
           )
-          reply = { revision: info.revision, decision }
+          reply = { revision: info.revision, decision, context }
         } catch (cause) {
-          reply = { revision: info.revision, cause }
+          reply = { revision: info.revision, cause, context }
         } finally {
           flight.pendingNestedApprovals?.delete(token)
         }
@@ -2474,9 +2503,10 @@ class Session implements TextSession {
       sessionId: this.journal.sessionId,
       ...identity,
       liveAdmission: flight.liveAdmission,
+      ...(flight.entry && { toolEntry: true as const, turnSignal: controller.signal }),
       ...(this.nestedToolCalls && { invokeNestedTool: this.nestedToolInvoker(flight, request, call.id) }),
     }
-    const tool = flight.tools.prepare(call, flight.liveAdmission)
+    const tool = (flight.entry?.direct ?? flight.tools).prepare(call, flight.liveAdmission)
     let reply: ApprovalReply | undefined
     const checkPending = () => {
       this.checkDispatch(flight)
@@ -2608,7 +2638,7 @@ class Session implements TextSession {
       outcomeUnknown = result.outcomeUnknown === true
       try {
         if (!outcomeUnknown)
-          staged = flight.batchObserver?.stage(request, call, flight.tools.effectOf(call.name), result)
+          staged = flight.batchObserver?.stage(request, call, (flight.entry?.direct ?? flight.tools).effectOf(call.name), result)
       } catch {
         staged = { stopCode: 'TOOL_BATCH_POLICY_FAILED', confirm: () => true }
       }

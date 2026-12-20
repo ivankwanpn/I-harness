@@ -3,6 +3,7 @@ import type { ToolConcurrencyClassifier } from '@ih-neo/contracts'
 
 /** Captured trusted registration metadata. Never read call arguments or model output as authority. */
 export interface ConcurrencyRegistration {
+  readonly alwaysSafe?: true
   /** Exact affirmative classification; absent, malformed, non-true or throwing results are exclusive. */
   mayOverlap(args: Readonly<Record<string, unknown>>, context: ToolContext): boolean
 }
@@ -18,7 +19,7 @@ export function captureConcurrencySafety(
   } catch {
     return NEVER
   }
-  if (raw === true) return Object.freeze({ mayOverlap: () => true })
+  if (raw === true) return Object.freeze({ alwaysSafe: true, mayOverlap: () => true })
   if (typeof raw !== 'function') return NEVER
   const classify = raw as ToolConcurrencyClassifier
   return Object.freeze({
