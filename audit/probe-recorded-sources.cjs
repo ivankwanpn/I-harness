@@ -136,7 +136,9 @@ async function run(win) {
       ),
     'renderer reload reopened the exact historical receipt',
   )
-  assert.equal(await ui('document.querySelector(".neo-conversation textarea").value'), '')
+  // Returning from a recorded file and reloading the same chat must recover
+  // its unsent text. Only a different conversation starts with a clean draft.
+  assert.equal(await ui('document.querySelector(".neo-conversation textarea").value'), draft)
   assert.equal(await selectedTab(), 'rates.ts:42')
   return {
     historicalAnswer: true,
@@ -144,7 +146,7 @@ async function run(win) {
     recordedLine: 42,
     reloadedSameLocation: true,
     archivePreserved: true,
-    composerCleared: true,
+    sameChatDraftPreserved: true,
     turnTab,
   }
 }

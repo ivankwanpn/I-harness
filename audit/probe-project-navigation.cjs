@@ -685,7 +685,17 @@ async function run(a, peer) {
         "!document.querySelector('.neo-search-history') && document.querySelector('.timeline')?.textContent.includes('later-37')",
       ),
     'returned to latest actual answer',
-  )
+  ).catch(async (error) => {
+    const state = await ui(target, `(() => {
+      const timeline = document.querySelector('.timeline')
+      return JSON.stringify({ historical: !!document.querySelector('.neo-search-history'),
+        top: timeline?.scrollTop, height: timeline?.clientHeight, scroll: timeline?.scrollHeight,
+        lastVisible: timeline?.innerText.slice(-130), latestButton: !!document.querySelector('.timeline-latest'),
+        selected: document.querySelector('.neo-nav-sessions [aria-current=page]')?.dataset.sessionId,
+        issue: document.querySelector('[role=alert]')?.textContent.slice(0, 150) })
+    })()`)
+    throw Error(error.message + ' ' + state)
+  })
   await selectConversation(a, 'folder-a')
   assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
   assert.equal(loads, 0)

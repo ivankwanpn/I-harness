@@ -467,7 +467,11 @@ async function hostForWorkspace(
   const modelConfigured = Boolean(launchChoice)
   const incompleteLaunch = !modelConfigured && Boolean(model || profile || process.env.IH_NEO_BASE_URL)
   const permissions = new Map()
-  const proposalEditsEnabled = (id) => permissions.get(id) ?? (config.propose === true && id === initialSession)
+  // Desktop always pins an explicit --propose launch. Standalone hosts can
+  // use propose without a fixed session and supply the id with their RPC.
+  // An explicit regular creation stores its own directory binding in either case.
+  const snapshotLaunch = (id) => config.propose === true && (config.session === undefined || id === initialSession)
+  const proposalEditsEnabled = (id) => permissions.get(id) ?? snapshotLaunch(id)
   const { directory, selectedClient, invalidate } = desktopModels(ws, config, launchChoice, incompleteLaunch)
   const { subscriptions, routes: connections } = connectionRequests(ws, emit, () => {
     invalidate()
@@ -2988,7 +2992,7 @@ async function hostForWorkspace(
     // Launch options describe a fresh chat. A persisted workspace session
     // cannot become a Git proposal when reopened with --propose.
     if (opened && (!opened.proposal || opened.priorReadOnly)) permissions.set(id, false)
-    else if (opened?.proposal && config.propose && !permissions.has(id)) permissions.set(id, true)
+    else if (opened?.proposal && snapshotLaunch(id) && !permissions.has(id)) permissions.set(id, true)
     const located = anchor === undefined ? undefined : passage(opened?.snapshot, anchor, 'around')
     view = {
       id,

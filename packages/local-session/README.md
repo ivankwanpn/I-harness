@@ -84,6 +84,8 @@ await withResource(await openLocalSettings({ home }), async ({ prices }) => {
 
 ## 工作區對話
 
+`ws.passiveTeammateActivity(sessionId, birth, memberId, signal)` 可讀取已綁定子代理最近 100 次工具操作的名稱、狀態及檔案標籤。呼叫前由主機從目前對話的團隊清單核對成員身分。開啟這份紀錄不會建立寫入者、啟動子代理或再次提交任務。
+
 對話分支會保留經核對的來源工作目錄能力。新的對話只沿用指定範圍內的歷史，原來的核准紀錄、執行中的工作和 Team 成員不會轉交。若需要獨立檔案，使用 `await ws.prepareWorktree(signal)` 預覽，由使用者確認後呼叫 `await plan.create(plan.digest, signal)`。將回傳的實體路徑及目錄身分交給普通工作區的開啟流程。這項選用操作只適用於有提交紀錄的 Git 根目錄。
 
 主機以 `ws.location(id, { workspaceEdits: true })` 將對話綁定至使用者選取的實體工作目錄。普通資料夾、Git 專案和已檢出的工作樹使用同一入口。`isWorkspaceSession(header)` 核對工作目錄能力，主機仍須在使用者發起的回合核對輸入和授權，透過 `operatorTools` 提供 `ws.workspaceChatTools()`。寫入工具依核准模式直接建立或編輯文字檔。Git 檢閱與明確指定的隔離快照均為選用操作。
