@@ -1129,6 +1129,42 @@ it('records explicit cancellation as turn/stopped when the provider rejects with
   }
 })
 
+it.each([{ name: 'AbortError' }, { code: 'ABORTED' }])(
+  'closes a streaming provider with a wrapped abort but leaves the original claim for recovery',
+  async (shape) => {
+    const j = journal(), started = Promise.withResolvers()
+    const model = { generate: vi.fn(async (request) => {
+      started.resolve()
+      return new Promise((_, reject) => request.signal.addEventListener('abort',
+        () => reject(Object.assign(Error('transport stopped'), shape)), { once: true }))
+    }) }
+    const s = await openTextSession(j.store, model)
+    await s.submit('i', 'ask')
+    await started.promise
+    await s.close()
+    expect(j.data.map((r) => r.fact.type)).toEqual(['input/admitted', 'turn/start'])
+    const again = await openTextSession(j.store, model)
+    try {
+      expect(again.unconfirmedTurn).toBe('i')
+      expect(model.generate).toHaveBeenCalledOnce()
+    } finally {
+      await again.close()
+    }
+  },
+)
+
+it('still reports an unrelated transport error during close', async () => {
+  const j = journal(), started = Promise.withResolvers()
+  const s = await openTextSession(j.store, { async generate(request) {
+    started.resolve()
+    return new Promise((_, reject) => request.signal.addEventListener('abort',
+      () => reject(Object.assign(Error('bad response'), { code: 'SERVER' })), { once: true }))
+  } })
+  await s.submit('i', 'ask')
+  await started.promise
+  await expect(s.close()).rejects.toMatchObject({ component: 'model', code: 'SERVER' })
+})
+
 it('keeps missing, out-of-order and duplicate tool results out of replay', () => {
   const j = [
     { revision: 1, fact: { type: 'input/admitted', inputId: 'i', text: 'a' } },

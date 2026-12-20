@@ -1644,7 +1644,10 @@ class Session implements TextSession {
         failure = cause
       else if (
         !(
-          flight.stopping &&
+          // A transport can wrap the signal's DOMException in its own abort
+          // error. A close fences issued work for recovery; explicit stop
+          // still settles it. Never classify an unrelated error as shutdown.
+          (flight.stopping || (this.closed && !this.fault && controller.signal.aborted)) &&
           ((cause instanceof Error && cause.name === 'AbortError') ||
             (typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'ABORTED'))
         ) &&
