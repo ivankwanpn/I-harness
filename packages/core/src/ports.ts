@@ -1,3 +1,4 @@
+import type { InputReference } from './references.ts'
 import type {
   ApprovalPolicy,
   AsidePhase,
@@ -45,6 +46,7 @@ export type TurnFact =
       readonly text: string
       readonly binding?: InputModelBinding
       readonly images?: readonly InputImage[]
+      readonly references?: readonly InputReference[]
       /** Host-attested origin. Absent on legacy facts and therefore unknown/untrusted. */
       readonly origin?: TurnOrigin
     }
@@ -193,6 +195,7 @@ export interface InputState {
   readonly approval?: ApprovalPolicy
   readonly inputId: string
   readonly images?: readonly InputImage[]
+  readonly references?: readonly InputReference[]
   readonly binding?: InputModelBinding
   /** Host-attested origin at admission. Missing means unknown/untrusted. */
   readonly origin?: TurnOrigin

@@ -19,6 +19,12 @@ try {
 
 `journal` 的 writer 由建立它的呼叫端釋放。模型和工具的共用型別在 `@ih-neo/contracts`。
 
+## 訊息引用
+
+主機可用 `session.submit(id, text, { references })` 附上使用者選取的引用。工作區檔案和資料夾以 `kind`（`file` 或 `folder`）和相對路徑 `name` 表示。外部文字附件另外提供 `id`、`content` 和可選的 `truncated: true`。對話引用使用 `kind: 'conversation'`、`name`、`id` 和精確的 `target`，可加上來源標籤 `location`。上限見 `referenceLimits`。
+
+核心只向模型顯示路徑或名稱與引用 ID。外部附件內文和對話定位資訊保存在本機日誌，主機可透過 `toolsForInput` 提供本次訊息專用的讀取工具。重試同一輸入 ID 時，引用的內容與順序必須相同。
+
 ## 僅供當前回合使用的通知
 
 主機可以透過 `completedContext.inputText(source)` 同步辨認暫時通知。回合完成時，核心依每筆訊息的原始修訂號，將輸入或已套用的引導交給這個函式。回傳非空文字會替換後續回合看見的內容，回傳 `undefined` 則保留原文。請用主機分配的輸入或引導 ID 辨認通知，避免比對使用者撰寫的文字。函式應保持純粹，同一份日誌重開時要得到相同的結果。

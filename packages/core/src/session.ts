@@ -15,6 +15,7 @@ import {
 import { fitActiveStep } from './active-step.ts'
 import { narrowerHistory } from './expanded-history.ts'
 import { inputImages, sameImages, type InputImage } from './images.ts'
+import { inputReferences, sameReferences, type InputReference } from './references.ts'
 import {
   prepareStep,
   RequestBudgetError,
@@ -186,6 +187,7 @@ export interface TextSession {
 export interface AdmissionOptions {
   readonly approval?: ApprovalPolicy
   readonly images?: readonly InputImage[]
+  readonly references?: readonly InputReference[]
   readonly selected?: { readonly binding: InputModelBinding; readonly model: TextModel }
   readonly allowLiveTools?: boolean
   /** Host-only attribution. Never taken from the message, model or tool arguments. */
@@ -562,11 +564,12 @@ class Session implements TextSession {
   submit(
     inputId: string,
     text: string,
-    { selected, allowLiveTools = true, images, approval, origin: suppliedOrigin }: AdmissionOptions = {},
+    { selected, allowLiveTools = true, images, references, approval, origin: suppliedOrigin }: AdmissionOptions = {},
   ): Promise<InputState> {
     let origin: TurnOrigin | undefined
     try {
       if (images !== undefined) images = inputImages(images)
+      if (references !== undefined) references = inputReferences(references)
     } catch (cause) {
       return Promise.reject(cause)
     }
@@ -583,7 +586,7 @@ class Session implements TextSession {
         typeof inputId !== 'string' ||
         !inputId.trim() ||
         typeof text !== 'string' ||
-        (!text.trim() && !images?.length)
+        (!text.trim() && !images?.length && !references?.length)
       )
         throw this.problem('INVALID_INPUT')
       const existing = this.history.input(inputId)
@@ -593,6 +596,7 @@ class Session implements TextSession {
         if (
           existing.text !== text ||
           !sameImages(existing.images, images) ||
+          !sameReferences(existing.references, references) ||
           !sameTurnOrigin(existing.origin, origin) ||
           (approval !== undefined && approval !== (existing.approval ?? 'scoped')) ||
           (existing.binding &&
@@ -611,6 +615,8 @@ class Session implements TextSession {
         throw this.problem('JOURNAL_MODEL_SUPPORT_REQUIRED', inputId)
       if (images && this.journal.supportsToolFacts === false)
         throw this.problem('JOURNAL_IMAGE_SUPPORT_REQUIRED', inputId)
+      if (references && this.journal.supportsToolFacts === false)
+        throw this.problem('JOURNAL_REFERENCE_SUPPORT_REQUIRED', inputId)
       if (approval && approval !== 'scoped' && !this.journal.supportsToolFacts)
         throw this.problem('JOURNAL_TOOL_SUPPORT_REQUIRED', inputId)
       if (origin && this.journal.supportsTurnOrigin !== true)
@@ -622,6 +628,7 @@ class Session implements TextSession {
         text,
         ...(origin && { origin }),
         ...(images && { images }),
+        ...(references && { references }),
         ...(approval && approval !== 'scoped' && { approval }),
         ...(selected && { binding: selected.binding }),
       })

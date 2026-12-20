@@ -104,7 +104,7 @@ function checkSchema(fact: TurnFact, schema: unknown): TurnFact {
     throw new Error('Turn origin requires a schema 4 Neo journal')
   if (!tools && (fact.type.startsWith('steer/') || fact.type.startsWith('aside/')))
     throw new Error('Live controls require a tool-capable Neo journal')
-  if (!tools && fact.type === 'input/admitted' && (fact.binding || fact.images || fact.approval))
+  if (!tools && fact.type === 'input/admitted' && (fact.binding || fact.images || fact.references || fact.approval))
     throw new Error('Bound inputs require a tool-capable Neo journal')
   if (
     !tools &&
@@ -816,7 +816,7 @@ export function conversationTitle(log: LogReader): string | undefined {
     if (fact.origin?.kind === 'host') return undefined
   }
   const line = fact.text.trimStart().slice(0, 100).split(/\r?\n/u, 1)[0]?.trimEnd()
-  return line?.replace(/[\uD800-\uDBFF]$/u, '') || fact.images?.[0]?.name
+  return line?.replace(/[\uD800-\uDBFF]$/u, '') || fact.references?.[0]?.name || fact.images?.[0]?.name
 }
 
 function publicText(fact: TurnFact) {
@@ -827,6 +827,7 @@ function publicText(fact: TurnFact) {
         role: 'user',
         text:
           fact.text ||
+          fact.references?.map((ref) => ref.name).join(' ') ||
           fact.images
             ?.map((image) => image.name)
             .filter(Boolean)

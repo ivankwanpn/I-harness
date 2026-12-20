@@ -12,6 +12,7 @@ import type {
 } from './ports.ts'
 import { copyCalls, isApprovalPolicy, validCode, type SessionOptions, type ToolCall } from './tools.ts'
 import { inputImages, sameImages, toolOutputImages } from './images.ts'
+import { inputReferences, referencedMessage, sameReferences } from './references.ts'
 import {
   copyTurnOrigin,
   renderToolContent,
@@ -156,8 +157,9 @@ export function copyFact(value: unknown): TurnFact {
     case 'input/admitted': {
       if ('approval' in value && !isApprovalPolicy(value.approval)) return bad()
       const images = 'images' in value ? inputImages(value.images) : undefined
+      const references = 'references' in value ? inputReferences(value.references) : undefined
       const origin = savedOrigin('origin' in value ? value.origin : undefined, 'origin' in value)
-      if (!('text' in value) || typeof value.text !== 'string' || (!value.text.trim() && !images))
+      if (!('text' in value) || typeof value.text !== 'string' || (!value.text.trim() && !images && !references))
         return bad()
       return owned(value, {
         type,
@@ -165,6 +167,7 @@ export function copyFact(value: unknown): TurnFact {
         text: value.text,
         ...('approval' in value && isApprovalPolicy(value.approval) && { approval: value.approval }),
         ...(images && { images }),
+        ...(references && { references }),
         ...('binding' in value && { binding: savedBinding(value.binding) }),
         ...(origin && { origin }),
       })
@@ -420,6 +423,7 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
       a.inputId === b.inputId &&
       a.text === b.text &&
       sameImages(a.images, b.images) &&
+      sameReferences(a.references, b.references) &&
       sameTurnOrigin(a.origin, b.origin) &&
       a.approval === b.approval &&
       a.binding?.profile === b.binding?.profile &&
@@ -773,6 +777,7 @@ export class TextHistory {
           text: fact.text,
           admitted: revision,
           ...(fact.images && { images: fact.images }),
+          ...(fact.references && { references: fact.references }),
           ...(fact.approval && { approval: fact.approval }),
           status: 'queued',
           ...(fact.binding && { binding: fact.binding }),
@@ -801,7 +806,7 @@ export class TextHistory {
         this.activeMessages = [
           Object.freeze({
             role: 'user',
-            content: input.text,
+            content: referencedMessage(input.text, input.references),
             ...(input.images && { images: input.images, imageInputId: input.inputId }),
           }),
         ]

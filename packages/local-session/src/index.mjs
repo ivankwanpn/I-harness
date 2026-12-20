@@ -155,7 +155,7 @@ import { createUsageSummary, goalUsageAttribution, meteredModel } from '@ih-neo/
 import { jobMeasurements } from './model-job-usage.mjs'
 import { usageReporter } from './usage-reporter.mjs'
 import { createUsageRequestReader } from './usage-requests.mjs'
-import { copyTurnOrigin, inputImages, openTextSession, sameImages, sameTurnOrigin } from '@ih-neo/core'
+import { copyTurnOrigin, inputImages, openTextSession, sameImages, sameReferences, sameTurnOrigin } from '@ih-neo/core'
 import {
   assertTextJournalHeader,
   readTextJournal,
@@ -1805,6 +1805,7 @@ export async function localWorkspace(directory, options = {}) {
         video,
         interactive = false,
         origin,
+        references,
       ) {
         const originalSelected = selected
         const externalSelected =
@@ -1948,6 +1949,7 @@ export async function localWorkspace(directory, options = {}) {
             allowLiveTools,
             approval,
             ...(refs?.length && { images: refs }),
+            ...(references !== undefined && { references }),
             // Existing schema-1..3 sessions keep their format and leave the
             // origin undefined instead of rewriting or forging attribution.
             ...(turnOrigin && log.header().schema === 4 && { origin: turnOrigin }),
@@ -3075,11 +3077,12 @@ export async function localWorkspace(directory, options = {}) {
   })
 }
 
-export function checkInputSelection(input, text, selection, images, approval) {
+export function checkInputSelection(input, text, selection, images, approval, references) {
   if (
     input &&
     (input.text !== text ||
       !sameImages(input.images, images) ||
+      !sameReferences(input.references, references) ||
       (approval !== undefined && (input.approval ?? 'scoped') !== approval) ||
       (input.binding &&
         selection &&
@@ -3094,8 +3097,8 @@ export function checkInputSelection(input, text, selection, images, approval) {
   return input
 }
 
-export function submittedInput(log, inputId, text, selection, images, approval) {
-  return checkInputSelection(findTextJournalInput(log, inputId), text, selection, images, approval)
+export function submittedInput(log, inputId, text, selection, images, approval, references) {
+  return checkInputSelection(findTextJournalInput(log, inputId), text, selection, images, approval, references)
 }
 
 /** Publish generated tool images through a workspace created by localWorkspace. */
