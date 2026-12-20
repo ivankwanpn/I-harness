@@ -36,7 +36,18 @@ function watch(...files) {
   return seen
 }
 
-async function fixture({ instructionBytes, homeInProject, alias = false } = {}) {
+// Account privileges may prevent the fixture itself from creating links.
+// Do not intercept permission errors from any application operation.
+async function makeSymlink(skip, target, file, kind = 'file') {
+  try {
+    await symlink(target, file, kind)
+  } catch (error) {
+    if (error.code === 'EPERM' || error.code === 'ENOSYS') return skip('Symbolic links unavailable on this host')
+    throw error
+  }
+}
+
+async function fixture({ instructionBytes, homeInProject, alias = false, skip } = {}) {
   const runtime = process.env.IH_AUDIT_GATEWAY
   if (!runtime) throw Error('Set IH_AUDIT_GATEWAY to the test gateway.')
   const scratch = await mkdtempDisposable(join(tmpdir(), 'neo-guides-'))
@@ -45,7 +56,7 @@ async function fixture({ instructionBytes, homeInProject, alias = false } = {}) 
   const root = join(base, 'project')
   await mkdir(root)
   const project = alias ? join(base, 'project-link') : root
-  if (alias) await symlink(root, project, 'dir')
+  if (alias) await makeSymlink(skip, root, project, 'dir')
   const home = homeInProject ? join(project, homeInProject) : join(base, homeName)
   if (home !== project) await mkdir(home)
   vi.stubEnv('HOME', base)
@@ -211,11 +222,14 @@ it('keeps global text out of the persisted journal and the actual summary reques
   expect(journal).not.toContain(homeName)
 
   const packet = await summaryPacket(ws)
-  const transcript = JSON.parse(packet.messages.find((m) => m.role === 'user').content)
-  expect(transcript.turns[0].messages).toEqual([
-    { role: 'user', content: question },
-    { role: 'assistant', content: 'Fixture answer.' },
-  ])
+  const transcript = packet.messages.find((m) => m.role === 'user').content
+  expect(transcript).toBe([
+    '<conversation>',
+    '[User]: ' + question,
+    '',
+    '[Assistant]: Fixture answer.',
+    '</conversation>',
+  ].join('\n'))
   const sent = JSON.stringify(packet)
   expect(sent).not.toContain(preference)
   expect(sent).not.toContain(globalPath)
@@ -285,11 +299,11 @@ it('reserves just the home file before assigning project bytes and selecting a f
   expect(JSON.stringify(requests[1].messages)).not.toContain(replacement)
 })
 
-it('excludes another workspace guide name resolving to the same nested home file', async () => {
+it('excludes another workspace guide name resolving to the same nested home file', async ({ skip }) => {
   const { ws, project, globalFile } = await fixture({ homeInProject: 'state' })
   await writeFile(globalFile, preference)
   await mkdir(join(project, 'src'))
-  await symlink(globalFile, join(project, 'src', 'AGENTS.override.md'))
+  await makeSymlink(skip, globalFile, join(project, 'src', 'AGENTS.override.md'))
   await writeFile(join(project, 'src', 'AGENTS.md'), projectRule)
   await writeFile(join(project, 'src', 'note.txt'), 'Linked directory note.')
   const preview = await ws.instructions(sessionId, ['src/'])
@@ -302,8 +316,8 @@ it('excludes another workspace guide name resolving to the same nested home file
   expect(JSON.stringify(facts)).not.toContain(preference)
 })
 
-it('recognizes the nested home when the host opened the workspace through a directory link', async () => {
-  const { ws, home, globalFile } = await fixture({ homeInProject: 'state', alias: true })
+it('recognizes the nested home when the host opened the workspace through a directory link', async ({ skip }) => {
+  const { ws, home, globalFile } = await fixture({ homeInProject: 'state', alias: true, skip })
   await writeFile(globalFile, preference)
   await writeFile(join(home, 'note.txt'), 'Note via alias.')
   const preview = await ws.instructions(sessionId, ['state/'])
@@ -472,15 +486,16 @@ it('disables both lookups and injection when instructionBytes is zero', async ()
   expect(lookedUp.size).toBe(0)
 })
 
-it.each([
+it.for([
   ['hard link', link, false],
   ['symbolic link outside home', symlink, false],
   ['symbolic link within home', symlink, true],
-])('does not load a global AGENTS.md through a %s', async (_kind, makeLink, inside) => {
+])('does not load a global AGENTS.md through a %s', async ([_kind, makeLink, inside], { skip }) => {
   const { ws, base, home, globalFile, rootFile } = await fixture()
   const target = join(inside ? home : base, 'linked.txt')
   await writeFile(target, 'LINKED_RULE')
-  await makeLink(target, globalFile)
+  if (makeLink === symlink) await makeSymlink(skip, target, globalFile)
+  else await makeLink(target, globalFile)
   await writeFile(rootFile, projectRule)
   const targetAccess = watch(target)
   const linkAccess = watch(globalFile)

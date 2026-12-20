@@ -1938,8 +1938,15 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
     async (run, log) => {
       const birth = log.records()[0].digest
       await run.submit('f3-timeout-input', 'Timeout the program.', timeoutModel, true, undefined, undefined, 'ask-changes')
-      await heldRead.started.promise
-      expect((await run.session.settled('f3-timeout-input')).status).toBe('completed')
+      // Completion is expected even on a cold start that consumes the whole
+      // deadline. Assert the actual read and queue receipts below in all cases.
+      const settled = run.session.settled('f3-timeout-input')
+      const started = await Promise.race([
+        heldRead.started.promise.then(() => true),
+        settled.then(() => false),
+      ])
+      expect((await settled).status).toBe('completed')
+      expect(started, 'The 350 ms deadline elapsed before the fixture read began').toBe(true)
       const facts = toolFacts(run)
       const resultFact = facts.find((fact) => fact.type === 'tool/result')
       expect(resultFact.errorCode).toBe('PTC_RUN_TIMEOUT')
