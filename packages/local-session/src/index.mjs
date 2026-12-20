@@ -137,6 +137,7 @@ import {
 } from './ptc-host.mjs'
 import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { programMemory } from './ptc-registry.mjs'
+import { handledTeamNotice, readTeamActivity } from './teammates-delivery.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
@@ -906,6 +907,9 @@ export async function localWorkspace(directory, options = {}) {
     if (conflict) throw localFailure('SESSION_LOCATION_CONFLICT', '無法核對會話位置。')
     return read(alternateRoot, matches)
   }
+  function activityGeneration(id, signal, birth) {
+    return readTeamActivity(() => diagnosticGeneration(id, signal, birth), assertWorkspace, signal)
+  }
   const writers = new WeakMap()
   const activeToolImages = new Map()
   const search = (source, args, signal, progress) =>
@@ -1090,7 +1094,7 @@ export async function localWorkspace(directory, options = {}) {
     /**
      * @param {Parameters<typeof commitLogJournal>[0]} log
      * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
-     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
      */
     async function execute(
       log,
@@ -1104,6 +1108,7 @@ export async function localWorkspace(directory, options = {}) {
         backgroundJobs,
         requestApproval,
         claimApproval,
+        teamNoticeId,
         operatorTools,
         toolFilter,
         extraInstructions,
@@ -1666,6 +1671,8 @@ export async function localWorkspace(directory, options = {}) {
           completedContext,
           separateApprovalSignal: true,
           claimApproval,
+          ...(teamNoticeId && { handledHostInput: (input) =>
+            handledTeamNotice(log, sessionId, teamNoticeId, input) }),
           queueSignal,
           openToolBatchPolicy: ({ inputId }) =>
             localToolBatchPolicy(sameGoalRound(goalRuns.local(sessionId, goalBirth), inputId)),
@@ -2892,7 +2899,7 @@ export async function localWorkspace(directory, options = {}) {
     async passiveTeammateModel(sessionId, birth, memberId) {
       await assertWorkspace()
       const child = teammateChildSessionId({ sessionId, birth }, memberId)
-      const snapshot = await diagnosticGeneration(child, undefined, undefined)
+      const snapshot = await activityGeneration(child, undefined, undefined)
       if (!snapshot || !isTeammateTranscript(child, snapshot)) return undefined
       const binding = snapshot?.history().inputs.at(-1)?.binding
       if (!binding?.model) return undefined
@@ -2908,10 +2915,10 @@ export async function localWorkspace(directory, options = {}) {
     async passiveTeammateActivity(sessionId, birth, memberId, signal) {
       const unavailable = () => localFailure('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
       await assertWorkspace()
-      const parent = await diagnosticGeneration(sessionId, signal, birth)
+      const parent = await activityGeneration(sessionId, signal, birth)
       if (!parent || !isWorkspaceSession(parent.header())) throw unavailable()
       const child = teammateChildSessionId({ sessionId, birth }, memberId)
-      const snapshot = await diagnosticGeneration(child, signal, undefined)
+      const snapshot = await activityGeneration(child, signal, undefined)
       if (!snapshot) return { calls: [], total: 0, turns: 0 }
       if (!isTeammateTranscript(child, snapshot)) throw unavailable()
       const history = snapshot.history()

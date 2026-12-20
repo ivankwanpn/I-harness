@@ -1156,7 +1156,9 @@ async function hostForWorkspace(
           undefined,
           { kind: 'host', purpose: 'teammate' },
         )
-        rootQueue.push(admitted.inputId)
+        const known = actors.get(id)?.session.input(admitted.inputId)
+        if (!rootObservedTurns.has(admitted.inputId) && !TEAMMATE_ROOT_INPUT_TERMINAL_STATUS[known?.status])
+          rootQueue.push(admitted.inputId)
         return { inputId: admitted.inputId }
       },
       async startTurn(effect) {
@@ -1933,6 +1935,10 @@ async function hostForWorkspace(
     if (notice.type === 'committed') {
       const { fact } = notice.record
       const rootTeam = teamServices.get(id)
+      if (fact.type === 'input/cancelled' && rootTeam && rootTeam.birth === actor.log.records()[0]?.digest) {
+        const index = rootTeam.rootQueue.indexOf(fact.inputId)
+        if (index >= 0) rootTeam.rootQueue.splice(index, 1)
+      }
       if (
         rootTeam &&
         !rootTeam.closed &&
@@ -2206,7 +2212,7 @@ async function hostForWorkspace(
             ...(team ? team.tools : []),
           ]
         },
-        ...(team && { extraInstructions: TEAMMATES_POLICY_PROMPT }),
+        ...(team && { extraInstructions: TEAMMATES_POLICY_PROMPT, teamNoticeId: teammateConfig(id).teamId }),
         ...(goalV3Coordinator && { goalV3Coordinator }),
         operatorQuestions: questions,
         notificationHooks: {

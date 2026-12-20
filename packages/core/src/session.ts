@@ -237,6 +237,7 @@ class Session implements TextSession {
   private readonly openToolDiscovery: SessionOptions['openToolDiscovery']
   private readonly modelExtension: SessionOptions['modelExtension']
   private readonly claimApproval: SessionOptions['claimApproval']
+  private readonly handledHostInput: SessionOptions['handledHostInput']
   private readonly requestApproval: SessionOptions['requestApproval']
   private readonly separateApprovalSignal: boolean
   private readonly openToolBatchPolicy: SessionOptions['openToolBatchPolicy']
@@ -279,6 +280,9 @@ class Session implements TextSession {
     this.openToolDiscovery = options.openToolDiscovery
     this.modelExtension = options.modelExtension
     this.claimApproval = options.claimApproval
+    this.handledHostInput = options.handledHostInput
+    if (this.handledHostInput !== undefined && typeof this.handledHostInput !== 'function')
+      throw Error('handledHostInput must be a synchronous host predicate')
     if (this.claimApproval !== undefined && typeof this.claimApproval !== 'function')
       throw new TurnError('session', 'INVALID_CLAIM_APPROVAL', journal.sessionId)
     this.requestApproval = options.requestApproval
@@ -949,6 +953,13 @@ class Session implements TextSession {
       this.wakePending = false
       const id = this.history.next()
       if (!id || this.queuePaused || this.closed || this.fault || this.history.active) return
+      const queued = this.history.input(id)
+      if (queued?.origin?.kind === 'host' && this.handledHostInput?.(queued) === true) {
+        // Use the normal cancellation fact so replay never dispatches this
+        // pending wake. Human and legacy inputs cannot enter this path.
+        await this.commit({ type: 'input/cancelled', inputId: id })
+        return
+      }
       this.claiming = id
       try {
         const claim = await this.commit({ type: 'turn/start', inputId: id })

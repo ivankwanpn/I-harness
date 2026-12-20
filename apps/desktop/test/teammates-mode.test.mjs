@@ -58,7 +58,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
               "const agent = await tools.subagent({role:'reviewer',name:'boardchecker',",
               "  description:'Check shared board read tools',prompt:'List and inspect the shared task board.'})",
               "const report = await tools.wait_agent({targets:['boardchecker'],timeoutMs:8000})",
-              "inspect(report)",
+              user.includes("Status only") ? "inspect(report.timedOut)" : "inspect(report)",
             ].join('\n'),
           },
         }
@@ -124,13 +124,13 @@ async function fixture(scenario = 'full', hostConfig = {}) {
         if (result?.id === 'call-spawn-alpha') {
           return { tool: 'wait_agent', args: { targets: ['alpha'], timeoutMs: 8000 }, id: 'call-wait-alpha' }
         }
-        if (result?.id === 'call-wait-alpha') return { text: 'Waiting for teammate completion.' }
+        const firstSeen = result?.id === 'call-wait-alpha' && result.content.includes('edited task.txt')
         if (result?.id === 'call-spawn-beta') {
           return { tool: 'wait_agent', args: { targets: ['beta'], timeoutMs: 8000 }, id: 'call-wait-beta' }
         }
-        if (result?.id === 'call-wait-beta') return { text: 'Waiting for reviewer findings.' }
-        if (result) return { text: 'Root observed tool result.' }
-        if (user.includes('Coordinate the fixture edit and review.')) {
+        const reviewSeen = result?.id === 'call-wait-beta' && result.content.includes('findings: task.txt approved')
+        if (result && !firstSeen && !reviewSeen) return { text: 'Root observed tool result.' }
+        if (!result && user.includes('Coordinate the fixture edit and review.')) {
           return {
             tool: 'subagent',
             args: {
@@ -142,7 +142,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
             id: 'call-spawn-alpha',
           }
         }
-        if (user.includes('edited task.txt')) {
+        if (firstSeen || user.includes('edited task.txt')) {
           rootSawAlphaCompletion = true
           rootSpawnsBeta = true
           return {
@@ -156,7 +156,7 @@ async function fixture(scenario = 'full', hostConfig = {}) {
             id: 'call-spawn-beta',
           }
         }
-        if (user.includes('findings: task.txt approved')) {
+        if (reviewSeen || user.includes('findings: task.txt approved')) {
           rootSawReview = true
           return { text: 'Review findings received. Team workflow complete.' }
         }
@@ -329,30 +329,24 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
   }, { timeout: 20000 })
   expect(await readFile(path.join(f.workspace, 'task.txt'), 'utf8')).toBe('world\n')
 
-  // The actual Desktop root actor is lifecycle-tracked: human turn plus both
-  // host-origin teammate wake turns each receive truthful durable receipts and
-  // return the pure root member to idle.
+  // Both results were seen through wait_agent during the original turn.
+  // Keep both durable deliveries but do not send either back to the model.
   await vi.waitFor(async () => {
     const ledger = await rootTeamLedger(f, sessionId, opened.birth)
     expect(ledger.state.members.find((member) => member.id === sessionId)).toMatchObject({
       status: 'idle',
       activeTurnId: null,
     })
-    expect(ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)).toHaveLength(3)
+    expect(ledger.state.receipts.filter((receipt) => receipt.memberId === sessionId)).toHaveLength(1)
+    const inputs = (await rootSession(f, sessionId)).inputs
+    expect(inputs.filter(row => row.origin?.kind === 'host').map(row => row.status))
+      .toEqual(['cancelled', 'cancelled'])
   }, { timeout: 20000 })
   const rootLedger = await rootTeamLedger(f, sessionId, opened.birth)
   const rootReceipts = rootLedger.state.receipts.filter((receipt) => receipt.memberId === sessionId)
-  expect(rootReceipts).toHaveLength(3)
-  expect(rootReceipts.map((receipt) => receipt.status)).toEqual([
-    'completed',
-    'completed',
-    'completed',
-  ])
-  expect(rootReceipts.map((receipt) => JSON.parse(receipt.summary).answer)).toEqual([
-    'Waiting for teammate completion.',
-    'Waiting for reviewer findings.',
-    'Review findings received. Team workflow complete.',
-  ])
+  expect(rootReceipts).toHaveLength(1)
+  expect(rootReceipts[0].status).toBe('completed')
+  expect(JSON.parse(rootReceipts[0].summary).answer).toBe('Review findings received. Team workflow complete.')
   for (const receipt of rootReceipts) {
     const summary = JSON.parse(receipt.summary)
     expect(summary.usage).toMatchObject({
@@ -362,19 +356,13 @@ it('enables durable Team mode by human RPC and runs the real root -> implementer
     })
   }
   expect(rootReceipts[0].turnId).toBe('human-team-1')
-  expect(rootReceipts.slice(1).map((receipt) => receipt.turnId)).toEqual(
-    expect.arrayContaining([
-      expect.stringMatching(/^teammate:/),
-      expect.stringMatching(/^teammate:/),
-    ]),
-  )
   const rootEvents = rootLedger.events.map((event) => event.command)
-  expect(rootEvents.filter((command) => command.memberId === sessionId && command.type === 'turn-started')).toHaveLength(3)
-  expect(rootEvents.filter((command) => command.memberId === sessionId && command.type === 'turn-completed')).toHaveLength(3)
+  for (const type of ['turn-started', 'turn-completed'])
+    expect(rootEvents.filter((command) => command.memberId === sessionId && command.type === type)).toHaveLength(1)
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 
   const rootPackets = f.packets.filter((packet) => packet.offered.includes('subagent'))
-  expect(rootPackets.length).toBeGreaterThanOrEqual(4)
+  expect(rootPackets).toHaveLength(5)
   for (const packet of rootPackets) {
     expect(packet.offered).toEqual(
       expect.arrayContaining(['subagent', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent']),
@@ -746,7 +734,7 @@ it('defaults Desktop child turns to the bounded 40-call budget when no root maxT
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 }, 40000)
 
-it.each([false, true])('a reviewer child can list, create and check shared tasks (program entry %s)', async (program) => {
+it.each([false, true, 'status-only'])('a reviewer child can list, create and check shared tasks (program entry %s)', async (program) => {
   const f = await fixture('board-review')
   const { sessionId } = await f.host.request('create', { mode: 'workspace' })
   const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
@@ -760,7 +748,7 @@ it.each([false, true])('a reviewer child can list, create and check shared tasks
   if (program) await rpc('ptc/mode', { enabled: true })
   await rpc('submit', {
     inputId: 'human-board-approval',
-    text: 'Have reviewer inspect the shared board.',
+    text: 'Have reviewer inspect the shared board.' + (program === 'status-only' ? ' Status only' : ''),
     mode: 'workspace',
     approval: 'full-access',
   })
@@ -774,6 +762,13 @@ it.each([false, true])('a reviewer child can list, create and check shared tasks
     const rootMember = ledger.state.members.find((member) => member.id === sessionId)
     expect(rootMember).toMatchObject({ status: 'idle', activeTurnId: null })
   }, { timeout: 12000 })
+  await vi.waitFor(async () => {
+    const transcript = await rootSession(f, sessionId)
+    const wakes = transcript.inputs.filter(i => i.origin?.kind === 'host')
+    expect(wakes.map(i => i.status)).toEqual([program === 'status-only' ? 'completed' : 'cancelled'])
+  }, { timeout: 10000 })
+  const humanPackets = f.packets.filter(p => p.offered.includes('subagent') || p.offered.includes('run_code'))
+  expect(humanPackets).toHaveLength(program === true ? 2 : 3)
   if (program) {
     const programs = f.packets.filter(p => p.result?.id === 'board-program')
     expect(programs).toHaveLength(1)

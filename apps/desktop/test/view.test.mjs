@@ -10,6 +10,18 @@ it('displays teammate reports as team activity and preserves identical user-auth
   expect(report).toMatchObject({ kind: 'other', label: 'team', detail: 'Looks good' })
 })
 
+it('keeps the received report without a spurious human cancellation on retired completion wakes', () => {
+  const inputId = 'teammate:~tm-c-' + 'a'.repeat(24)
+  const row = (origin) => timelineRows([
+    { revision: 1, fact: {type: 'input/admitted', inputId, origin, text: 'A recorded result'} },
+    { revision: 2, fact: {type: 'input/cancelled', inputId} },
+  ])
+  const delivered = row({kind:'host', purpose:'teammate'})
+  expect(delivered).toHaveLength(1)
+  expect(delivered[0]).toMatchObject({ kind:'other',label:'team' })
+  expect(row({kind:'human'})).toHaveLength(2)
+})
+
 it('renders the composer before its session and model directory arrive, then scopes preferences to the chosen conversation', () => {
   const north = { profile: 'north', model: 'cedar' }
   const south = { profile: 'south', model: 'cedar' }

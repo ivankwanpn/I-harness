@@ -639,6 +639,10 @@ export function timelineRows(records, steering = [], historical = false, pending
         ...edits,
         ...(source && { source }),
       })
+    // A completion already presented to the lead retains its original
+    // received card. Retiring a redundant system wake is not a user action.
+    if (f.type === 'input/cancelled' && isTeammateNotice(inputs.get(f.inputId)?.fact) &&
+        f.inputId.startsWith('teammate:~tm-c-')) continue
     const outcome = {
       'turn/stopped': '已停止本回合',
       'turn/interrupted': '已確認回合中斷',

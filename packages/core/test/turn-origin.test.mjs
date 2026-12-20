@@ -220,3 +220,31 @@ it('rejects an idempotent resubmission that tries to change origin and detects f
     await session.close()
   }
 })
+
+it('retires a handled host notice before a claim and leaves human and legacy inputs runnable', async () => {
+  const j = journal([
+    { revision:1, fact:{ type:'input/admitted', inputId:'delivered', text:'same', origin:{kind:'host',purpose:'teammate'} } },
+    { revision:2, fact:{ type:'input/admitted', inputId:'human', text:'same', origin:{kind:'human'} } },
+    { revision:3, fact:{ type:'input/admitted', inputId:'legacy', text:'same' } },
+  ])
+  const handledHostInput = vi.fn(input => input.inputId === 'delivered')
+  const started = []
+  const model = { async generate(r, send) {
+    started.push(r.inputId)
+    send('done')
+    return { type:'end' }
+  } }
+  const s = await openTextSession(j.store, model, { handledHostInput })
+  try {
+    expect((await s.settled('delivered')).status).toBe('cancelled')
+    expect((await s.settled('legacy')).status).toBe('completed')
+    await s.submit('unread','same',{origin:{kind:'host',purpose:'teammate'}})
+    expect((await s.settled('unread')).status).toBe('completed')
+    expect(handledHostInput.mock.calls.map(([v])=>v.inputId)).toEqual(['delivered','unread'])
+    expect(started).toEqual(['human','legacy','unread'])
+    expect(j.data.filter(r => r.fact.type === 'input/cancelled').map(r=>r.fact.inputId)).toEqual(['delivered'])
+  } finally { await s.close() }
+  const restored = await openTextSession(j.store, model, { handledHostInput })
+  await restored.close()
+  expect(started).toHaveLength(3)
+})

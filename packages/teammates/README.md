@@ -219,6 +219,8 @@ A message sent to a running target yields `deliver-message` without `start-turn`
 
 ## Interrupts and completion notifications
 
+`makeCompletionMessageId(teamId, memberId, turnId)` returns the deterministic ID associated with that exact terminal turn. Verify the corresponding delivered body as well when matching an existing report. A member can finish multiple turns with identical answers.
+
 - **Authority.** Only a live member that is a strict ancestor of a running target may request an interrupt. With root-only spawn, only the root is an ancestor of children: a child cannot interrupt itself, its siblings, its parent/root, or an unrelated target. The host principal cannot issue `interrupt`; it only reports `interrupt-result` and turn facts.
 - **No target mutation on request.** The request is durable and pending; member status, active turn, queued messages and wake remain untouched until a host fact arrives.
 - **Result handling.** `interrupt-result not-interrupted` keeps the target running and clears the pending request as `not-interrupted`; queued mail still needs its own ack. A later request needs a new unique `requestId`. `interrupt-result interrupted` ends the requested turn and records the terminal receipt. A direct `turn-interrupted` fact from the host also ends a running turn and marks any pending interrupt for that turn `interrupted`. Any other terminal receipt (`turn-completed`/`failed`/`stopped`) closes a pending request as `ended`. Late results for closed requests are rejected (`interrupt-not-pending`).

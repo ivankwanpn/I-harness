@@ -829,7 +829,7 @@ function makeInitialMessageId(teamId: TeamId, memberId: MemberId): MessageId {
   return `${TEAMMATES_GENERATED_ID_PREFIX}i-${digest(['ih-neo/teammates/v1/initial', teamId, memberId])}`
 }
 
-function makeCompletionMessageId(teamId: TeamId, memberId: MemberId, turnId: TurnId): MessageId {
+export function makeCompletionMessageId(teamId: TeamId, memberId: MemberId, turnId: TurnId): MessageId {
   return `${TEAMMATES_GENERATED_ID_PREFIX}c-${digest(['ih-neo/teammates/v1/completion', teamId, memberId, turnId])}`
 }
 
