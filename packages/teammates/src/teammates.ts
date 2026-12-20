@@ -154,6 +154,8 @@ export interface TeammateDelivery {
   /** Target session input id committed in the target's own durable history. */
   readonly inputId: InputId
   readonly turnId: TurnId | null
+  /** The root stored a completion without requesting another turn. */
+  readonly reportOnly?: true
 }
 
 export interface TeammateCompletion {
@@ -256,6 +258,7 @@ export interface AckMessageCommand extends CommandBase {
   readonly memberId: MemberId
   readonly inputId: InputId
   readonly turnId?: TurnId
+  readonly reportOnly?: true
 }
 
 export interface StartTurnCommand extends CommandBase {
@@ -647,7 +650,8 @@ function readCommand(input: unknown): TeammateCommand | undefined {
 
   if (type === 'message-acked') {
     if (
-      !record(input, ['type', 'expectedRevision', 'messageId', 'memberId', 'inputId', 'turnId']) ||
+      !record(input, ['type', 'expectedRevision', 'messageId', 'memberId', 'inputId', 'turnId', 'reportOnly']) ||
+      (input.reportOnly !== undefined && (input.reportOnly !== true || input.turnId !== undefined)) ||
       typeof input.messageId !== 'string' ||
       typeof input.memberId !== 'string' ||
       typeof input.inputId !== 'string' ||
@@ -662,6 +666,7 @@ function readCommand(input: unknown): TeammateCommand | undefined {
       memberId: input.memberId,
       inputId: input.inputId,
       ...(turnId !== undefined ? { turnId } : {}),
+      ...(input.reportOnly === true && { reportOnly: true as const }),
     })
   }
 
@@ -1465,6 +1470,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if (!message) return rejected('message-not-found', 'Message does not exist')
     if (message.to !== command.memberId)
       return rejected('not-recipient', 'Acknowledging member is not the message recipient')
+    if (command.reportOnly && (message.kind !== 'completion' || message.to !== state.rootId))
+      return rejected('invalid-message', 'Only a root completion can be delivered without a turn')
     if (message.status !== 'pending')
       return rejected('message-not-pending', `Message is ${message.status}, not pending`)
     const member = state.members.find((item) => item.id === command.memberId)
@@ -1483,10 +1490,18 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       delivery: Object.freeze({
         inputId: command.inputId,
         turnId: command.turnId ?? null,
+        ...(command.reportOnly && { reportOnly: true as const }),
       }),
     })
     const messages = Object.freeze(state.messages.map((item) => (item.id === message.id ? acked : item)))
-    return finish(state, actor, command, { members: state.members, messages })
+    // The root host has explicitly retired this wake. Do not start a phantom
+    // turn or consume a wake still needed for another pending delivery.
+    const retire = command.reportOnly && member.wakeId !== null &&
+      !messages.some((item) => item.to === member.id && item.status === 'pending')
+    const members = retire
+      ? Object.freeze(state.members.map((item) => item.id === member.id ? freezeMember({ ...item, wakeId: null }) : item))
+      : state.members
+    return finish(state, actor, command, { members, messages })
   }
 
   if (command.type === 'turn-started') {

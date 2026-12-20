@@ -590,7 +590,7 @@ class Session implements TextSession {
         return Promise.reject(this.problem('INVALID_TURN_ORIGIN', inputId))
       }
     }
-    return this.serial(async () => {
+    const admission = this.serial(async () => {
       this.assertAvailable()
       if (
         typeof inputId !== 'string' ||
@@ -645,6 +645,12 @@ class Session implements TextSession {
       this.freshAdmissions.set(inputId, { model, allowLiveTools })
       return this.history.input(inputId)!
     })
+    // Let an idle host delivery see the admission's immediate scheduling
+    // decision. Never join an active turn or wait for a model response.
+    if (origin?.kind !== 'host' || !this.handledHostInput) return admission
+    return admission.then((input) =>
+      input.status === 'queued' ? this.serial(() => this.history.input(inputId)!) : input,
+    )
   }
 
   steerState(steerId: string) {

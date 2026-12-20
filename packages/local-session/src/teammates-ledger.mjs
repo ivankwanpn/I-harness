@@ -231,11 +231,13 @@ export function normalizeTeammatesReceipt(effectType, value, limits = {}) {
     return deepFreeze({ sessionId: value.sessionId })
   }
   if (effectType === 'deliver-message') {
-    if (!plain(value, ['inputId'], ['turnId']) || !isOpaque(value.inputId)) return undefined
+    if (!plain(value, ['inputId'], ['turnId', 'reportOnly']) || !isOpaque(value.inputId)) return undefined
+    if (value.reportOnly !== undefined && (value.reportOnly !== true || value.turnId !== undefined)) return undefined
     if (value.turnId !== undefined && !isOpaque(value.turnId)) return undefined
     return deepFreeze({
       inputId: value.inputId,
       ...(value.turnId !== undefined ? { turnId: value.turnId } : {}),
+      ...(value.reportOnly === true && { reportOnly: true }),
     })
   }
   if (effectType === 'start-turn') {

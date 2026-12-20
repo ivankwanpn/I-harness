@@ -418,7 +418,7 @@ it('reports stopped root terminal facts when cancel is immediately followed by c
 
 // Stopping the lead's read-only wait must not stop the reviewer or consume
 // a completion that arrives later. Both paths use the desktop request handler.
-it.each([false, true])('cancels a live wait and delivers the later report exactly once (PTC %s)', async (program) => {
+it.each([false, true])('cancels a live wait and retains the later report once without restarting the lead (PTC %s)', async (program) => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-team-wait-'))
   const workspace = path.join(root, 'workspace')
   const home = path.join(root, 'state')
@@ -508,13 +508,34 @@ it.each([false, true])('cancels a live wait and delivers the later report exactl
   expect(result.errorCode).toBe(program ? 'PTC_RUN_CANCELLED' : 'TEAMMATE_ABORTED')
   if (program) expect(JSON.parse(result.content).calls).toMatchObject([{ tool: 'wait_agent', started: true }])
   expect(facts.at(-1).type).toBe('turn/stopped')
+  const ledger = createTeammatesLedger(probe.storage, path.join(probe.root, '.teammates-service', opened.birth.slice(0, 16), 'ledger'), {
+    sessionId, birth: opened.birth, stateRoot: probe.stateRoot,
+    config: {
+      teamId: 'desktop-team:' + sessionId, rootId: sessionId, rootSessionId: sessionId,
+      rootAuthorizedCapabilities: [...TEAMMATE_ACTOR_CAPABILITIES], availableCapabilities: [...TEAMMATE_ACTOR_CAPABILITIES],
+    },
+  })
   child.resolve()
   await vi.waitFor(async () => {
     const entries = (await history()).inputs
-    expect(entries.map((input) => input.status)).toEqual(['stopped', 'completed'])
+    expect(entries).toHaveLength(2)
     expect(entries[1].origin).toMatchObject({ kind: 'host', purpose: 'teammate' })
+    expect(JSON.parse(entries[1].text).answer).toBe('Independent review finished.')
+    const { state } = await ledger.read()
+    const deliveries = state.messages.filter((message) => message.kind === 'completion' && message.to === sessionId)
+    expect(deliveries).toHaveLength(1)
+    expect(deliveries[0].status).toBe('acknowledged')
   }, { timeout: 15000 })
-  expect(reports).toEqual([expect.stringContaining('Independent review finished.')])
-  expect(rootCalls).toBe(3)
+  expect((await history()).inputs.map((input) => input.status)).toEqual(['stopped', 'cancelled'])
+  const { state } = await ledger.read()
+  expect(state.members.find(m => m.id === sessionId)).toMatchObject({ status: 'idle', activeTurnId: null, wakeId: null })
+  expect(state.receipts.filter(r => r.memberId === sessionId).map(r => r.status)).toEqual(['stopped'])
+  expect((await ledger.readDispatches()).filter(entry => entry.status === 'ambiguous')).toEqual([])
+  expect(reports).toEqual([])
+  expect(rootCalls).toBe(2)
   expect(childCalls).toBe(1)
+  const reloaded = await rpc('open')
+  expect(reloaded.events.filter(({ fact }) => fact.type === 'turn/start')).toHaveLength(1)
+  expect(reloaded.events.filter(({ fact }) => fact.type === 'input/admitted' && fact.origin?.kind === 'host')).toHaveLength(1)
+  expect(rootCalls).toBe(2)
 }, 45000)

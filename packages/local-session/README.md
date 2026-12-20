@@ -230,7 +230,7 @@ const tools = goalV3Tools({
 
 [桌面 Team](teammates-desktop.md) 預設關閉，開關隨會話保存。開啟後主代理可以直接使用子代理，角色工具由主機按權限提供。主機以 `origin: { kind: "host", purpose: "teammate" }` 傳遞訊息。當同一份完整報告已送達模型且主回合順利結束，主機只取消重複的待處理通知。
 
-[等待服務](src/teammates-wait.mjs) 在第一次讀取前訂閱本機紀錄，收到變更時重讀狀態。其他程序的變更以低頻補查處理。直接呼叫和 PTC 都能取消等待，子代理可以繼續工作，稍後的報告仍可正常送達。[使用方式與模型設定](../../docs/agent-teams.md)。
+[等待服務](src/teammates-wait.mjs) 在第一次讀取前訂閱本機紀錄，收到變更時重讀狀態。其他程序的變更以低頻補查處理。直接呼叫和 PTC 都能取消等待。子代理可以繼續工作，稍後的報告會直接顯示。主回合停止等待後，主機只確認收件，不會為轉述再呼叫模型。[使用方式與模型設定](../../docs/agent-teams.md)。
 
 C6c 校正角色與工具能力真實性：`test_engineer` 與 `diagnostician` ceiling 改為 `read/search/testExecute`（無 edit、無 command；test_engineer 不得改產品檔）；Desktop `teammateConfig` 與 actor host 只宣告實際可執行的 `read/search/edit`（`TEAMMATE_ACTOR_CAPABILITIES`），不會把未實作的 `testExecute/command/delegate/interrupt` 當成有效能力。Actor host 以能力嚴格過濾真實模型工具：`read`→`read_file/read_git_changes`、`search`→`find_files/search_text`、`edit`→`create_workspace_file/edit_workspace_file`；注入的 task board 四個 `team_task_*` 工具獨立於能力 ceiling。真實子會話模型框已確認 test_engineer/diagnostician/architect/reviewer 只有讀取搜尋（及 board）工具、test_engineer 嘗試編輯為 unavailable，implementer 只有獲授 edit 才有寫工具。**尚未實作經核准的真實測試 runner 或 shell command／delegation/interrupt 子工具**；舊 C6b actor binding/ledger 若帶舊 capability 集合可能與新 least-privilege 設定不符，未加入遷移。詳見 [teammates-actor-host.md](teammates-actor-host.md) 與 [teammates-desktop.md](teammates-desktop.md)。
 

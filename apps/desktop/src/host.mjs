@@ -1156,6 +1156,8 @@ async function hostForWorkspace(
           undefined,
           { kind: 'host', purpose: 'teammate' },
         )
+        if (effect.kind === 'completion' && admitted.status === 'cancelled' && !rootQueue.length)
+          return { inputId: admitted.inputId, reportOnly: true }
         const known = actors.get(id)?.session.input(admitted.inputId)
         if (!rootObservedTurns.has(admitted.inputId) && !TEAMMATE_ROOT_INPUT_TERMINAL_STATUS[known?.status])
           rootQueue.push(admitted.inputId)

@@ -61,8 +61,8 @@ export interface SessionOptions {
   /** Abort to stop taking new turns while the owner drains work it already started.
    * No queued input is discarded, and this signal does not cancel an active turn. */
   readonly queueSignal?: AbortSignal
-  /** A verified host delivery may have been handled during a completed turn.
-   * Retire only the pending wake, leaving its original admission on record. */
+  /** Retire the pending wake of a verified, already handled or report-only
+   * host input, leaving its original admission on record. */
   readonly handledHostInput?: (input: import('./ports.ts').InputState) => boolean
   /** Previously completed dialogue only. These messages carry no queued inputs, bindings or tool permissions. */
   readonly inheritedTurns?: readonly import('@ih-neo/contracts').CompletedTurn[]

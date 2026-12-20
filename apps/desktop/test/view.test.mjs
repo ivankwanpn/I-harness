@@ -203,3 +203,23 @@ it('keeps repeated provider call IDs in separate batches and shows their actual 
     ['tool:5:same', 'two'],
   ])
 })
+
+it('shows the original late report inline after a stopped wait, without turning a normal delivery or human text into a reply', () => {
+  const id = 'teammate:~tm-c-' + 'b'.repeat(24)
+  const raw = 'Clause **RQ-718** covers the 32nd day.'
+  const message = { type: 'input/admitted', inputId: id, text: JSON.stringify({ status: 'completed', answer: raw }) }
+  const late = { ...message, origin: { kind: 'host', purpose: 'teammate' } }
+  const cancelled = { type: 'input/cancelled', inputId: id }
+  const stopped = { type: 'turn/stopped', inputId: 'previous', start: 2 }
+  const rows = (...list) => timelineRows(list.map((fact, i) => ({ revision: i + 3, fact })))
+  for (const view of [rows(stopped, late, cancelled), rows(late, stopped, cancelled)]) {
+    const report = view.filter(r => r.id.startsWith('teammate-report:'))
+    expect(report).toHaveLength(1)
+    expect(report[0]).toMatchObject({ kind: 'message', role: 'assistant', text: '**子代理回報**\n\n' + raw })
+    expect(view.some(r => r.title === '已取消排隊訊息')).toBe(false)
+  }
+  expect(rows(stopped, late).at(-1)).toMatchObject({ kind: 'other', label: 'team' })
+  expect(rows(stopped, { type: 'turn/start', inputId: 'new' }, late, cancelled).at(-1)).toMatchObject({ kind: 'other', label: 'team' })
+  expect(rows(stopped, { ...message, origin: { kind: 'human' } }, cancelled).filter(r => r.role === 'user'))
+    .toMatchObject([{ text: message.text }])
+})

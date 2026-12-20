@@ -299,15 +299,18 @@ export function timelineRows(records, steering = [], historical = false, pending
   const rows = [],
     calls = new Map(),
     steps = new Map()
-  const terminal = new Set(
-    records
-      .filter((r) =>
-        ['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted', 'input/cancelled'].includes(
-          r.fact.type,
-        ),
-      )
-      .map((r) => r.fact.inputId),
-  )
+  const terminal = new Set()
+  const lateReports = new Set()
+  let stopped = false
+  for (const { fact } of records) {
+    if (fact.type === 'input/cancelled') {
+      terminal.add(fact.inputId)
+      if (stopped && fact.inputId.startsWith('teammate:~tm-c-')) lateReports.add(fact.inputId)
+    } else if (['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type)) {
+      terminal.add(fact.inputId)
+      stopped = fact.type === 'turn/stopped'
+    } else if (fact.type === 'turn/start') stopped = false
+  }
   const statuses = new Map(steering.map((s) => [s.steerId, s.status]))
   const inputs = new Map(
     records.filter((r) => r.fact.type === 'input/admitted').map((r) => [r.fact.inputId, r]),
@@ -362,6 +365,15 @@ export function timelineRows(records, steering = [], historical = false, pending
       continue
     }
     if (f.type === 'input/admitted' && isTeammateNotice(f)) {
+      // A stopped lead produces no follow-up answer. Show the original
+      // report in full using the transcript's Markdown renderer.
+      if (lateReports.has(f.inputId)) {
+        rows.push({
+          ...message('assistant', '**' + uiText('子代理回報') + '**\n\n' + teammateReport(f.text)),
+          id: 'teammate-report:' + revision,
+        })
+        continue
+      }
       rows.push({
         id: 'teammate-report:' + revision,
         kind: 'other',

@@ -71,6 +71,7 @@ function factForEffect(effect, receipt) {
         memberId: effect.toMemberId,
         inputId: receipt.inputId,
         ...(receipt.turnId !== undefined ? { turnId: receipt.turnId } : {}),
+        ...(receipt.reportOnly && { reportOnly: true }),
       }
     case 'start-turn':
       return { type: 'turn-started', memberId: effect.memberId, turnId: receipt.turnId }
@@ -96,6 +97,7 @@ function receiptFactApplied(state, effect, receipt) {
       const message = state.messages.find((item) => item.id === effect.messageId)
       return (
         message?.delivery?.inputId === receipt.inputId &&
+        message.delivery.reportOnly === receipt.reportOnly &&
         (receipt.turnId === undefined || message.delivery.turnId === receipt.turnId)
       )
     }

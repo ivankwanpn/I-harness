@@ -248,3 +248,35 @@ it('retires a handled host notice before a claim and leaves human and legacy inp
   await restored.close()
   expect(started).toHaveLength(3)
 })
+
+it('returns the confirmed retirement to an idle host sender without joining an outstanding foreground turn', async () => {
+  const j = journal()
+  const entered = Promise.withResolvers()
+  const finish = Promise.withResolvers()
+  const model = {
+    async generate(req, emit) {
+      entered.resolve(req.inputId)
+      await finish.promise
+      emit('done')
+      return { type: 'end' }
+    },
+  }
+  const origin = { kind: 'host', purpose: 'teammate' }
+  const s = await openTextSession(j.store, model, { handledHostInput: () => true })
+  try {
+    const first = await s.submit('report1', 'late report', { origin })
+    expect(first.status).toBe('cancelled')
+    expect(j.data.map(r => r.fact.type)).toEqual(['input/admitted', 'input/cancelled'])
+    await s.submit('next', 'new work', { origin: { kind: 'human' } })
+    expect(await entered.promise).toBe('next')
+    const second = await s.submit('report2', 'other report', { origin })
+    expect(second.status).toBe('queued')
+    finish.resolve()
+    expect((await s.settled('next')).status).toBe('completed')
+    expect((await s.settled('report2')).status).toBe('cancelled')
+    expect(j.data.filter(r => r.fact.type === 'turn/start').map(r => r.fact.inputId)).toEqual(['next'])
+  } finally {
+    finish.resolve()
+    await s.close()
+  }
+})

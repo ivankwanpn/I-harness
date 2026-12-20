@@ -336,3 +336,38 @@ describe('derived parent completion notification', () => {
     expect(new Set(ids).size).toBe(3)
   })
 })
+
+it('acknowledges a report without manufacturing a lead turn and keeps other mail actionable', () => {
+  const h = driver()
+  h.spawnLaunched('review', 'reviewer', { brief: 'Inspect limits' })
+  const child = h.member('review')
+  const first = h.state.messages.find(m => m.to === child.id)
+  const passive = { type: 'message-acked', reportOnly: true, inputId: 'observed', memberId: child.id, messageId: first.id }
+  h.reject(HOST, passive, 'invalid-message')
+  h.ack(first.id, child.id, 'input-a1')
+  h.startTurn(child.id, 'check')
+  h.finishTurn(child.id, 'check', 'turn-completed', 'Clause 742')
+  const completion = h.state.messages.find(m => m.kind === 'completion')
+  const ack = { ...passive, memberId: 'root', messageId: completion.id }
+  h.reject(rootActor, ack, 'unauthorized')
+  h.reject(HOST, { ...ack, turnId: 'invented' }, 'invalid-command')
+  h.reject(HOST, { ...ack, reportOnly: 'true' }, 'invalid-command')
+  expect(h.member('root').wakeId).not.toBeNull()
+  h.apply(HOST, ack)
+  h.reopen()
+  expect(messageById(h.state, completion.id)).toMatchObject({
+    body: 'Clause 742', status: 'acknowledged', delivery: { inputId: 'observed', turnId: null, reportOnly: true },
+  })
+  expect(h.member('root')).toMatchObject({ status: 'idle', wakeId: null })
+  expect(effectsOf(h.state, 'start-turn')).toHaveLength(0)
+  expect(h.state.receipts.filter(r => r.memberId === 'root')).toHaveLength(0)
+
+  h.startTurn(child.id, 'again')
+  h.finishTurn(child.id, 'again', 'turn-completed', 'Another result')
+  const next = h.state.messages.find(m => m.body === 'Another result')
+  h.send(child.id, { kind: 'id', id: 'root' }, 'Another live message', 'user-message')
+  h.apply(HOST, { ...ack, inputId: 'observed-2', messageId: next.id })
+  h.reopen()
+  expect(effectsOf(h.state, 'start-turn')).toMatchObject([{ memberId: 'root', pendingMessageIds: ['user-message'] }])
+  h.reject(HOST, { ...ack, inputId: 'ordinary', messageId: 'user-message' }, 'invalid-message')
+})

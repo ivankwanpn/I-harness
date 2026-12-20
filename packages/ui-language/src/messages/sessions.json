@@ -164,6 +164,7 @@
   "找不到符合的檔案。": ["找不到匹配的文件。","No matching files."],
   "上次回報": ["上次报告","Previous report"],
   "隊友未提供文字結果。": ["队友没有提供文字结果。","The teammate returned no text."],
+  "子代理回報": ["子智能体报告","Subagent report"],
   "收到隊友回報": ["收到队友报告","Teammate report received"],
   "隊友已回報，等待主代理整理。": ["队友已报告，等待主代理整理。","Teammate report queued for the main agent."],
   "沒有變更": ["没有更改","No changes"],

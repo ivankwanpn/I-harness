@@ -45,6 +45,28 @@ function readByModel(call, result, match) {
     observer(call.name) && !result.errorCode && observed(JSON.parse(result.content), match)) === true
 }
 
+// The user explicitly stopped while waiting. Keep later completion reports
+// in the timeline but do not spend another model turn on this stopped work.
+// An ordinary finish, a different foreground turn or an unrelated tool stop
+// must not suppress the normal Team wake.
+function stoppedDuringWait(history, end, revision) {
+  for (let r = revision - 1; r > end.start; r--) {
+    const result = history.entryAt(r)?.record.fact
+    if (result?.type !== 'tool/result' || result.inputId !== end.inputId || result.start !== end.start) continue
+    if (!['TEAMMATE_ABORTED', 'PTC_RUN_CANCELLED'].includes(result.errorCode)) continue
+    const request = history.entryAt(result.request)?.record.fact
+    if (request?.type !== 'tool/request' || request.inputId !== end.inputId || request.start !== end.start) continue
+    const call = request.calls.find(c => c.id === result.callId)
+    if (call?.name === 'wait_agent' && result.errorCode === 'TEAMMATE_ABORTED') return true
+    if (call?.name !== 'run_code' || result.errorCode !== 'PTC_RUN_CANCELLED') continue
+    const run = JSON.parse(result.content)
+    if (run.type === 'ptc/run' && run.registry === true && run.status === 'cancelled' &&
+        run.calls?.some(c => c.tool === 'wait_agent' && c.started === true &&
+          ['abandoned', 'cancelled'].includes(c.outcome?.kind))) return true
+  }
+  return false
+}
+
 export function handledTeamNotice(log, root, teamId, input) {
   if (input.status !== 'queued' || input.origin?.kind !== 'host' || input.origin.purpose !== 'teammate' ||
       !input.inputId.startsWith('teammate:~tm-c-') || !input.text) return false
@@ -54,8 +76,11 @@ export function handledTeamNotice(log, root, teamId, input) {
     const history = openTextEventHistory(log)
     // Look at completed turns while this notice was queued, plus the last
     // turn before admission if ledger delivery raced an already-finished wait.
+    let latest = true
     for (let i = history.headRevision; i > 0; i--) {
       const end = history.entryAt(i)?.record.fact
+      if (latest && end?.type === 'turn/stopped' && stoppedDuringWait(history, end, i)) return true
+      if (end?.type?.startsWith('turn/')) latest = false
       if (end?.type !== 'turn/end') continue
       for (let r = i - 1; r > end.start; r--) {
         const f = history.entryAt(r)?.record.fact
