@@ -105,6 +105,7 @@ import './settings.css'
 import './desktop-appearance.css'
 import './interaction-surfaces.css'
 import './turn-changes.css'
+import './sidebar-navigation.css'
 
 const productName = 'I-Harness'
 const imageActivityKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
@@ -1725,6 +1726,10 @@ function Workbench({ location, tree, videoFor, images }) {
           sessions={sessions}
           current={id}
           label={(value) => titleFor(names, value)}
+          running={Boolean(view?.live)}
+          onRenamed={(target, title) => {
+            if (target.folderId === info?.sessionScope) rememberTitle(target.sessionId, title, true)
+          }}
           choose={chooseSession}
           close={navDrawer.close}
           create={newConversation}

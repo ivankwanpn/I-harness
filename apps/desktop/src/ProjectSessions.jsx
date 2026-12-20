@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { MessageSquare, ShieldAlert, X, SquarePen } from 'lucide-react'
+import { ChevronDown, ChevronUp, Ellipsis, MessageSquare, Pin, ShieldAlert, X, SquarePen } from 'lucide-react'
 import { createPortal } from 'react-dom'
 import { folderLabel } from './project-rows.mjs'
 import { preferenceKey } from './workspace-preferences.mjs'
@@ -132,11 +132,14 @@ export function sessionRows(project, data, { scope, local, unavailableSessions, 
       if (hidden(folder, s)) continue
       const name = active ? label(s.id) : s.title || titleFor(catalog.names, s.id)
       if (!include && !matches(name)) continue
-      rows.push({ folder, s, active, name })
+      const pinned =
+        s.birth && folder.pinnedSessions?.some((item) => item.id === s.id && item.birth === s.birth)
+      rows.push({ folder, s, active, name, ...(pinned && { pinned: true }) })
     }
   }
   if (order === 'name') rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
   else rows.sort((a, b) => (b.s.updatedAt ?? 0) - (a.s.updatedAt ?? 0))
+  if (rows.some((r) => r.pinned)) rows.sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned))
   return { rows, issues, loading, matched: matched || rows.length > 0 }
 }
 
@@ -159,57 +162,108 @@ export function SessionList({
   close,
   list,
   retry,
+  menu,
+  running,
 }) {
   const { rows, issues, loading } = list
+  const [showAll, setShowAll] = useState(() => nav.tree.more?.has(project.id) ?? false)
+  const items = rows.map((row) => {
+    const { folder, s, active } = row
+    const selected = active && s.id === current
+    const waiting = nav.tree.waiting?.get(folder.id)?.get(s.id)
+    const marker = waiting ?? (active ? attention?.get(s.id) : nav.tree.activity.get(folder.id)?.get(s.id))
+    const approval = (active && approvals?.includes(s.id)) || marker === 'approval/pending'
+    return { ...row, selected, marker, approval, running: selected && running }
+  })
+  // Always keep the current row and conversations needing attention within reach.
+  const brief =
+    menu && !query
+      ? items.filter((row, index) => index < 6 || row.selected || row.pinned || row.marker || row.approval)
+      : items
+  const remaining = items.length - brief.length
+  const fold = () => {
+    const more = (nav.tree.more ??= new Set())
+    if (showAll) more.delete(project.id)
+    else more.add(project.id)
+    setShowAll(!showAll)
+  }
   return (
     <nav className="neo-nav-sessions" aria-label="會話">
-      {rows.map(({ folder, s, active, name }) => {
-        const selected = active && s.id === current
-        const waiting = nav.tree.waiting?.get(folder.id)?.get(s.id)
-        const marker =
-          waiting ?? (active ? attention?.get(s.id) : nav.tree.activity.get(folder.id)?.get(s.id))
-        const approval = (active && approvals?.includes(s.id)) || marker === 'approval/pending'
+      {(showAll ? items : brief).map((row) => {
+        const { folder, s, active, name, pinned, selected, approval, marker } = row
+        const key = identity(folder, s)
+        const available = menu && !!s.birth && !nav.opening
+        const openMenu = available ? (e) => menu.sessionMenu(e, project, row, key) : undefined
         return (
-          <button
-            type="button"
-            key={identity(folder, s)}
-            disabled={nav.opening}
-            data-folder-id={folder.id}
-            data-session-id={s.id}
-            aria-current={selected ? 'page' : undefined}
-            title={project.folders.length > 1 ? name + ' · ' + folder.path : name}
-            onClick={() => {
-              close()
-              if (active) choose(s.id)
-              else void nav.pickConversation(folder, s.id)
-            }}
+          <div
+            key={key}
+            className="neo-session-row"
+            onContextMenu={openMenu}
+            data-menu-open={menu?.current === key || undefined}
           >
-            <MessageSquare size={13} />
-            <span>{name}</span>
-            {approval ? (
-              <ShieldAlert size={14} aria-label="待核準" />
-            ) : (
-              !selected &&
-              marker && (
-                <i
-                  className="neo-session-attention"
-                  data-state={marker}
-                  role="img"
-                  aria-label={
-                    {
-                      'turn/end': '新回覆',
-                      'turn/failed': '回合失敗',
-                      'turn/stopped': '已停止',
-                      'turn/interrupted': '已中斷',
-                      'question/pending': '等待回答',
-                    }[marker] ?? '會話有更新'
-                  }
-                />
-              )
+            <button
+              type="button"
+              disabled={nav.opening}
+              data-folder-id={folder.id}
+              data-session-id={s.id}
+              aria-current={selected ? 'page' : undefined}
+              title={project.folders.length > 1 ? name + ' · ' + folder.path : name}
+              onClick={() => {
+                close()
+                if (active) choose(s.id)
+                else void nav.pickConversation(folder, s.id)
+              }}
+            >
+              {pinned ? (
+                <Pin size={13} aria-label="已釘選" />
+              ) : (
+                <MessageSquare size={13} aria-hidden="true" />
+              )}
+              <span>{name}</span>
+              {approval ? (
+                <ShieldAlert size={14} aria-label="待核準" />
+              ) : (
+                !selected &&
+                marker && (
+                  <i
+                    className="neo-session-attention"
+                    data-state={marker}
+                    role="img"
+                    aria-label={
+                      {
+                        'turn/end': '新回覆',
+                        'turn/failed': '回合失敗',
+                        'turn/stopped': '已停止',
+                        'turn/interrupted': '已中斷',
+                        'question/pending': '等待回答',
+                      }[marker] ?? '會話有更新'
+                    }
+                  />
+                )
+              )}
+            </button>
+            {available && (
+              <button
+                type="button"
+                className="neo-icon neo-nav-more"
+                aria-label={uiText('對話選項 {name}', { name })}
+                title="對話操作"
+                aria-haspopup="menu"
+                aria-expanded={menu.current === key}
+                onClick={openMenu}
+              >
+                <Ellipsis size={15} />
+              </button>
             )}
-          </button>
+          </div>
         )
       })}
+      {remaining > 0 && (
+        <button type="button" className="neo-nav-more-rows" onClick={fold} aria-expanded={showAll}>
+          {showAll ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          {showAll ? '顯示較少' : uiText('再顯示 {count} 個對話', { count: remaining })}
+        </button>
+      )}
       {!query && loading && <small role="status">正在讀取會話…</small>}
       {!rows.length && !loading && !issues.length && !query && project.primary && (
         <button
@@ -236,9 +290,9 @@ export function SessionList({
   )
 }
 
-export function ArchiveConversations({ nav, project, close }) {
+export function ArchiveConversations({ nav, project, close, initiallyArchived = false }) {
   const modal = useRef(null)
-  const [archived, switchTab] = useState(false)
+  const [archived, switchTab] = useState(initiallyArchived)
   const [selected, pick] = useState(new Set())
   const [busy, lock] = useState(false)
   const [error, issue] = useState('')

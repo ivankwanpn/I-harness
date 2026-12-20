@@ -8,6 +8,35 @@ export function folderLabel(row) {
   return tree ? uiText('{project} · 工作樹 {number}', { project: tree[1], number: tree[2] }) : leaf
 }
 
+// Show only as much of the parent path as needed for duplicate display names.
+export function projectHints(rows) {
+  const names = new Map(),
+    hints = new Map()
+  for (const row of rows) {
+    if (!row.primary) continue
+    const key = row.name.toLocaleLowerCase()
+    const group = names.get(key) ?? []
+    group.push({ row, parts: row.primary.path.split(/[\\/]/).filter(Boolean) })
+    names.set(key, group)
+  }
+  for (const group of names.values()) {
+    if (group.length < 2) continue
+    const skip = group.every(({ parts }) => parts.at(-1) === group[0].parts.at(-1))
+    const paths = group.map(({ parts }) => (skip ? parts.slice(0, -1) : parts))
+    group.forEach(({ row }, i) => {
+      const path = paths[i]
+      let size = 1
+      while (
+        size < path.length &&
+        paths.some((other, j) => j !== i && other.slice(-size).join('/') === path.slice(-size).join('/'))
+      )
+        size++
+      hints.set(row.id, path.slice(-size).join('/') || row.primary.path)
+    })
+  }
+  return hints
+}
+
 // The manager and conversation tree project the same catalog. A folder from
 // an earlier version remains visible as a one-folder project until edited.
 export function projectRows(state, tree) {

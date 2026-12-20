@@ -42,7 +42,12 @@ export function useProjectDrawer(covered) {
   useEffect(() => {
     if (!temporary || covered) return
     const pointer = (e) => {
-      if (!panel.current?.contains(e.target) && !home.current?.contains(e.target)) close()
+      if (
+        !panel.current?.contains(e.target) &&
+        !home.current?.contains(e.target) &&
+        !e.target.closest?.('.neo-row-menu, dialog, [role="dialog"]')
+      )
+        close()
     }
     const escape = (e) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return
@@ -93,7 +98,11 @@ export function useProjectDrawer(covered) {
       cancelTimers()
       if (covered || docked || narrow) return
       closeTimer.current = setTimeout(() => {
-        if (!panel.current?.contains(document.activeElement)) setTemporary(false)
+        if (
+          !panel.current?.contains(document.activeElement) &&
+          !document.activeElement?.closest?.('.neo-row-menu, dialog, [role="dialog"]')
+        )
+          setTemporary(false)
       }, 160)
     },
   }

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { Folder, FolderOpen, FolderPlus, SquarePen, Pin, Plus } from 'lucide-react'
+import { Ellipsis, Folder, FolderOpen, FolderPlus, SquarePen, Pin, Plus } from 'lucide-react'
 import { SearchInput } from '../build/retained.mjs'
 import { uiText } from './ui-language.mjs'
-import { projectRows } from './project-rows.mjs'
-import { SessionList, sessionRows, useSessionLists } from './ProjectSessions.jsx'
+import { projectHints, projectRows } from './project-rows.mjs'
+import { ArchiveConversations, SessionList, sessionRows, useSessionLists } from './ProjectSessions.jsx'
+import { useSidebarMenu } from './SidebarMenu.jsx'
 import { lastActivity, recordActivity } from './project-activity.mjs'
 
 export function useProjects(bridge, scope, tree, sessions) {
@@ -49,10 +50,10 @@ export function useProjects(bridge, scope, tree, sessions) {
       window.removeEventListener('focus', refresh)
     }
   }, [refresh, bridge])
-  const edit = async (command) => {
+  const edit = async (command, revision = state?.revision) => {
     if (!state) throw Error('請先重新讀取專案清單。')
     try {
-      await bridge.request('settings/projects-edit', { ...command, revision: state.revision })
+      await bridge.request('settings/projects-edit', { ...command, revision })
     } finally {
       await refresh()
     }
@@ -118,16 +119,35 @@ export function ProjectSidebar({
   attention,
   unavailableSessions,
   manage,
+  onRenamed,
+  onReference,
+  running,
 }) {
   const { open, opening, openError: error, tree } = nav
   const [collapsed, setCollapsed] = useState(() => new Set(tree.collapsed))
   const [search, setSearch] = useState('')
   const [searchReady, setSearchReady] = useState(false)
   const [searchCollapsed, setSearchCollapsed] = useState(new Set())
+  const [archive, openArchive] = useState(null)
   const query = search.trim().toLocaleLowerCase()
   const unbound = info?.mode === 'home'
   const scope = info?.sessionScope
   const rows = projectRows(nav.state, tree)
+  const hints = projectHints(rows)
+  const archivedProject = rows.find((project) => project.id === archive)
+  const menu = useSidebarMenu({
+    nav,
+    manage,
+    onRenamed,
+    onReference,
+    openArchive,
+    collapseAll() {
+      const next = new Set(rows.map((p) => p.id))
+      if (query) return setSearchCollapsed(next)
+      tree.collapsed = next
+      setCollapsed(next)
+    },
+  })
   const containing = scope && rows.find((p) => p.folders.some((f) => f.id === scope))
   useEffect(() => {
     if (!scope || !containing) return
@@ -173,7 +193,14 @@ export function ProjectSidebar({
     let expanded = project.folders.length > 0 && isExpanded(project)
     const list =
       query || expanded
-        ? sessionRows(project, data, { scope, local: sessions, unavailableSessions, label, order: sort, query })
+        ? sessionRows(project, data, {
+            scope,
+            local: sessions,
+            unavailableSessions,
+            label,
+            order: sort,
+            query,
+          })
         : null
     if (query) {
       if (list.loading) loading = true
@@ -211,11 +238,22 @@ export function ProjectSidebar({
           新對話
         </button>
       )}
-      <header className="neo-nav-heading">
+      <header className="neo-nav-heading" onContextMenu={menu.sectionMenu}>
         <button className="neo-nav-projects" onClick={() => manage()}>
           專案
         </button>
         <span>
+          <button
+            type="button"
+            className="neo-icon"
+            aria-label="專案清單選項"
+            title="專案清單選項"
+            aria-haspopup="menu"
+            aria-expanded={menu.current === 'projects'}
+            onClick={menu.sectionMenu}
+          >
+            <Ellipsis size={15} />
+          </button>
           {!unbound && (
             <button
               type="button"
@@ -243,7 +281,11 @@ export function ProjectSidebar({
         {visible.map(({ project, expanded, list }) => {
           return (
             <div key={project.id} className="neo-nav-folder" data-project-id={project.id}>
-              <div className="neo-nav-folder-row">
+              <div
+                className={'neo-nav-folder-row' + (containing === project ? ' current' : '')}
+                data-menu-open={menu.current === project.id || undefined}
+                onContextMenu={(e) => menu.projectMenu(e, project)}
+              >
                 <button
                   type="button"
                   className="neo-nav-target"
@@ -254,11 +296,23 @@ export function ProjectSidebar({
                 >
                   {expanded ? <FolderOpen size={15} /> : <Folder size={15} />}
                   <span>{project.name}</span>
+                  {hints.has(project.id) && <small>{hints.get(project.id)}</small>}
                   {project.pinned && <Pin size={11} aria-label="已釘選" />}
                   {!expanded &&
                     project.folders.some(
                       (f) => tree.activity.get(f.id)?.size || tree.waiting?.get(f.id)?.size,
                     ) && <i className="neo-session-attention" aria-label="會話有更新" />}
+                </button>
+                <button
+                  type="button"
+                  className="neo-icon neo-nav-more"
+                  aria-label={uiText('專案選項 {name}', { name: project.name })}
+                  title="專案操作"
+                  aria-haspopup="menu"
+                  aria-expanded={menu.current === project.id}
+                  onClick={(e) => menu.projectMenu(e, project)}
+                >
+                  <Ellipsis size={15} />
                 </button>
                 <button
                   type="button"
@@ -276,6 +330,8 @@ export function ProjectSidebar({
                   nav={nav}
                   project={project}
                   current={current}
+                  menu={menu}
+                  running={running}
                   list={list}
                   choose={choose}
                   attention={attention}
@@ -307,6 +363,16 @@ export function ProjectSidebar({
           </p>
         )}
       </div>
+      {menu.notice}
+      {menu.popup}
+      {archivedProject && (
+        <ArchiveConversations
+          nav={nav}
+          project={archivedProject}
+          initiallyArchived
+          close={() => openArchive(null)}
+        />
+      )}
       {unavailableSessions > 0 && (
         <p className="neo-nav-error" role="status">
           {uiText('有 {count} 份會話紀錄暫時無法讀取。', { count: unavailableSessions })}

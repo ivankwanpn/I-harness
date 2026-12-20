@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { localFailure, localWorkspace, withResource } from '@ih-neo/local-session'
+import { isTeammateTranscript, localFailure, localWorkspace, withResource } from '@ih-neo/local-session'
 import { desktopModels } from './desktop-models.mjs'
 import { projectCatalog, projectNavigation, projectSettings } from './project-navigation.mjs'
 import { workspacePreferences } from './workspace-settings.mjs'
@@ -18,6 +18,8 @@ const operations = new Set([
   'settings/for-folder',
   'settings/prices',
   'navigation/sessions',
+  'navigation/title',
+  'navigation/rename',
 ])
 
 // Shared by the empty workbench and a conversation window. Only the main process
@@ -46,6 +48,29 @@ export function settingsTargets(config, local, emit, toolPackages = []) {
       })
     }
     return ws
+  }
+  // A sidebar row can belong to a different directory than the active chat.
+  // Resolve the bookmark on the host. Never switch the active view for a row action.
+  async function withConversation({ folderId, sessionId, birth }, run) {
+    const catalog = projectCatalog(await storage(), config.desktopHome, local.storageId)
+    const entry = await catalog.resolve(folderId)
+    const ws = await directory({ workspace: entry.path, directoryId: entry.directoryId, folderId })
+    return withResource(ws, async () => {
+      const verify = async () => {
+        const saved = await catalog.resolve(folderId)
+        if (closing || saved.directoryId !== ws.directoryId || path.relative(saved.path, ws.workspace))
+          throw changed()
+        await ws.assertWorkspace()
+      }
+      await verify()
+      const reader = await ws.location(sessionId).read(true)
+      if (!reader) throw changed()
+      return withResource(reader, async (log) => {
+        if (log.records()[0].digest !== birth || isTeammateTranscript(sessionId, log))
+          throw localFailure('VIEW_REPLACED', '會話已變更。')
+        return run(ws, log, verify)
+      })
+    })
   }
   async function retire(entry) {
     if (!entry) return
@@ -97,6 +122,17 @@ export function settingsTargets(config, local, emit, toolPackages = []) {
   async function request(kind, p = {}) {
     if (closing) throw localFailure('HOST_CLOSED', 'The desktop host closed.')
     if (kind === 'navigation/sessions') return lists.list(p.folderId, true)
+    if (kind === 'navigation/title' || kind === 'navigation/rename') {
+      return withConversation(p, async (ws, _log, verify) => {
+        const { current } = await ws.titles.read(p.sessionId)
+        if (current.birth !== p.birth) throw changed()
+        await verify()
+        if (kind === 'navigation/title') return current
+        const result = await ws.titles.rename(p.sessionId, p.expected, p.title)
+        emit({ type: 'navigation/activity', event: 'title/changed', folderId: p.folderId, sessionId: p.sessionId })
+        return result
+      })
+    }
     if (kind === 'settings/stage-folders') {
       if (!Array.isArray(p.folders) || !p.folders.length || !p.draft) throw changed()
       const group = draft?.id === p.draft ? draft : { id: p.draft, sources: new Map() }
@@ -143,7 +179,7 @@ export function settingsTargets(config, local, emit, toolPackages = []) {
       return { priceList, priceStamp: local.prices.stamp(priceList.catalog) }
     }
     if (kind === 'settings/projects-edit') {
-      if (p.action === 'archive') {
+      if (p.action === 'archive' || p.action === 'pin-session') {
         if (!Array.isArray(p.sessions) || !Array.isArray(p.folderIds) || !p.sessions.length) throw changed()
         const ids = new Set(p.sessions.map((item) => item.folderId))
         await Promise.all(

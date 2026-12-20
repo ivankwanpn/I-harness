@@ -341,3 +341,99 @@ it('uses the same fallback names in search, other folders and both archive tabs'
   await click(all('dialog [aria-pressed]')[1])
   expect(titles()).toEqual(['新對話'])
 })
+
+it('right click and row options share a target, leave the current page alone and archive reversibly', async () => {
+  nav.edit = vi.fn(async () => {})
+  nav.tree.expanded.add('beta')
+  const choose = vi.fn()
+  const onReference = vi.fn()
+  await render({
+    info: { sessionScope: a.id },
+    current: 'main',
+    sessions: [first],
+    label: () => first.title,
+    choose,
+    onReference,
+  })
+  const foreign = () => find('[data-folder-id=b]')
+  const menuItem = (name) => all('[role=menuitem]').find((el) => el.textContent === name)
+  function secondary(element) {
+    return act(async () => {
+      const event = new window.MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        clientX: 200,
+        clientY: 650,
+      })
+      element.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    })
+  }
+  await secondary(foreign())
+  expect(document.activeElement).toBe(menuItem('引用到目前對話'))
+  await click(menuItem('引用到目前對話'))
+  expect(onReference).toHaveBeenCalledWith(expect.objectContaining({ folder: b, s: second }))
+  await click(find('[aria-label="對話選項 Second plan"]'))
+  await click(menuItem('釘選對話'))
+  const marker = {
+    project: 'beta',
+    folderIds: ['b'],
+    sessions: [{ folderId: 'b', id: 'main', birth: second.birth }],
+  }
+  expect(nav.edit).toHaveBeenLastCalledWith({ ...marker, action: 'pin-session', pinned: true })
+  await secondary(foreign())
+  await click(menuItem('封存對話'))
+  expect(nav.edit).toHaveBeenLastCalledWith({ ...marker, action: 'archive', archived: true })
+  await click(find('.neo-sidebar-notice button'))
+  expect(nav.edit).toHaveBeenLastCalledWith({ ...marker, action: 'archive', archived: false })
+  await secondary(find('[aria-current=page]'))
+  expect(menuItem('引用到目前對話')).toBeUndefined()
+  await act(async () =>
+    document.activeElement.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    ),
+  )
+  expect(find('[role=menu]')).toBeNull()
+  expect(document.activeElement).toBe(find('[aria-current=page]'))
+  await secondary(find('[aria-label="專案 Beta"]'))
+  await click(menuItem('釘選專案'))
+  expect(nav.edit).toHaveBeenLastCalledWith({ action: 'pin', project: 'beta', pinned: true })
+  expect(choose).not.toHaveBeenCalled()
+  expect(nav.pickConversation).not.toHaveBeenCalled()
+})
+
+it('keeps pins, current and pending visible in a long group and never truncates search', async () => {
+  const sessions = Array.from({ length: 18 }, (_, index) => ({
+    id: String(index + 1),
+    title: 'Topic ' + (index + 1),
+    updatedAt: 18 - index,
+    birth: 'a'.repeat(64),
+  }))
+  nav.state = {
+    ...catalog,
+    folders: [{ ...a, pinnedSessions: [{ id: '15', birth: sessions[14].birth }] }, b],
+  }
+  await render({
+    info: { sessionScope: 'a' },
+    current: '18',
+    sessions,
+    label: (id) => 'Topic ' + id,
+    needsApproval: ['12'],
+    attention: new Map([['14', 'question/pending']]),
+  })
+  expect(chats()[0]).toBe('Topic 15')
+  expect(chats()).toEqual(expect.arrayContaining(['Topic 12', 'Topic 14', 'Topic 18']))
+  expect(chats()).not.toContain('Topic 10')
+  await click(find('.neo-nav-more-rows'))
+  expect(chats()).toHaveLength(18)
+  await click(find('.neo-nav-more-rows'))
+  await type('topic')
+  await tick()
+  expect(chats()).toHaveLength(18)
+  expect(find('.neo-nav-more-rows')).toBeNull()
+  await clear()
+  expect(chats()).not.toContain('Topic 10')
+  await click(find('[aria-label="專案清單選項"]'))
+  await click(all('[role=menuitem]').find((el) => el.textContent === '全部收合'))
+  expect(chats()).toHaveLength(0)
+})

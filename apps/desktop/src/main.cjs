@@ -937,6 +937,17 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           }
           return { ok: true, value: await forkClient(params ?? {}) }
         }
+        if (kind === 'navigation/reveal' || kind === 'navigation/copy') {
+          const bookmark = await bookmarkFor(params?.folderId, false)
+          const { folder: target } = await verifiedFolder(bookmark.path, bookmark)
+          await confirmBookmark(bookmark, false)()
+          if (kind === 'navigation/copy') clipboard.writeText(target)
+          else {
+            const message = await shell.openPath(target)
+            if (message) throw failure('WORKSPACE_OPEN_FAILED', message)
+          }
+          return { ok: true }
+        }
         if (kind === 'workspace/reveal' || kind === 'workspace/copy') {
           if (Object.keys(params ?? {}).length)
             throw failure('INVALID_WORKSPACE_ACTION', '工作區位置由此視窗決定。')

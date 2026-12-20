@@ -112,9 +112,9 @@ function projectSources({ folderIds, primaryFolderId }, stagedFolders) {
 }
 
 // The host verifies the first record of each selected log. Keep only its identity here.
-function archiveSelection({ folderIds, sessions, archived }) {
+function sessionSelection({ folderIds, sessions }) {
   const selected = selectedFolders(folderIds)
-  if (typeof archived !== 'boolean' || !Array.isArray(sessions) || !sessions.length) throw invalidProject()
+  if (!Array.isArray(sessions) || !sessions.length) throw invalidProject()
   const targets = new Map()
   for (const row of sessions) {
     if (!row || typeof row !== 'object' || Array.isArray(row) || Reflect.ownKeys(row).length !== 3)
@@ -150,9 +150,11 @@ function checkProjectMembers(projects, folders, project, selected) {
   if (current.folderIds !== undefined && !matches(selectedFolders(current.folderIds))) throw invalidProject()
 }
 
-const archiveKey = (id, birth) => JSON.stringify([id, birth])
+const markerKey = (id, birth) => JSON.stringify([id, birth])
 
-function archiveSessions(projects, folders, { project, archived }, { selected, targets }) {
+function markSessions(projects, folders, { action, project, archived, pinned }, { selected, targets }) {
+  const field = action === 'archive' ? 'archived' : 'pinnedSessions'
+  const enabled = action === 'archive' ? archived : pinned
   if (project === null) {
     const [id] = selected
     if (selected.size !== 1 || savedFolder(folders, id).project !== null) throw invalidProject()
@@ -165,16 +167,16 @@ function archiveSessions(projects, folders, { project, archived }, { selected, t
     if (!choices) return folder
     // A replacement log with the same id must not inherit or clear the old log's marker.
     const entries = new Map()
-    for (const entry of folder.archived ?? []) entries.set(archiveKey(entry.id, entry.birth), entry)
+    for (const entry of folder[field] ?? []) entries.set(markerKey(entry.id, entry.birth), entry)
     const before = entries.size
     for (const [id, birth] of choices) {
-      const key = archiveKey(id, birth)
-      if (archived) entries.set(key, { id, birth })
+      const key = markerKey(id, birth)
+      if (enabled) entries.set(key, { id, birth })
       else entries.delete(key)
     }
     if (entries.size === before) return folder
     changed = true
-    return { ...folder, archived: [...entries.values()] }
+    return { ...folder, [field]: [...entries.values()] }
   })
   if (changed) return { folders: updated }
 }
@@ -251,7 +253,8 @@ function projectPatch({ projects, folders, revision }, command, { self, sources 
 
   const { action, project } = command
   if (!self && action === 'save') return saveProject(projects, folders, command, sources)
-  if (!self && action === 'archive') return archiveSessions(projects, folders, command, sources)
+  if (!self && (action === 'archive' || action === 'pin-session'))
+    return markSessions(projects, folders, command, sources)
   if (!self && action === 'remove-project') {
     checkProjectMembers(projects, folders, project)
     return {
@@ -323,6 +326,7 @@ export function conversationSources({ projects, folders }, owner) {
 const settingsFields = new Map([
   ['save', ['action', 'project', 'name', 'folderIds', 'primaryFolderId', 'revision']],
   ['archive', ['action', 'project', 'folderIds', 'sessions', 'archived', 'revision']],
+  ['pin-session', ['action', 'project', 'folderIds', 'sessions', 'pinned', 'revision']],
   ['remove-project', ['action', 'project', 'revision']],
   ['pin', ['action', 'project', 'pinned', 'revision']],
   ['pin-folder', ['action', 'folderId', 'pinned', 'revision']],
@@ -347,13 +351,14 @@ export function projectSettings(storage, desktopHome, storageId) {
         Reflect.ownKeys(command).length !== fields.length ||
         fields.some((key) => !Object.hasOwn(input, key)) ||
         (fields.includes('pinned') && typeof input.pinned !== 'boolean') ||
+        (fields.includes('archived') && typeof input.archived !== 'boolean') ||
         !Array.isArray(stagedFolders) ||
         (input.action !== 'save' && stagedFolders.length)
       )
         throw invalidProject()
       let sources
       if (input.action === 'save') sources = projectSources(input, stagedFolders)
-      if (input.action === 'archive') sources = archiveSelection(input)
+      if (input.action === 'archive' || input.action === 'pin-session') sources = sessionSelection(input)
       return mutate((state) => projectPatch(state, input, { sources }))
     },
   }
