@@ -3444,6 +3444,25 @@ async function hostForWorkspace(
       return saved
     }
     if (kind === 'teammates/mode/read') return teammatesModeStatus(p?.sessionId)
+    if (kind === 'teammates/activity') {
+      const owner = view
+      const check = () => {
+        if (!owner || view !== owner || owner.version !== selectionVersion || owner.id !== p?.sessionId ||
+            !owner.birth || owner.birth !== p.birth || !owner.workspaceEdits || owner.fileReads.signal.aborted)
+          reject('VIEW_REPLACED', '請先開啟子代理所屬的對話。')
+      }
+      check()
+      if (Object.keys(p).some((k) => !['sessionId', 'birth', 'memberId'].includes(k)) ||
+          !p.memberId || typeof p.memberId !== 'string')
+        reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
+      const roster = await teammateQuarantineStatus(owner.id)
+      check()
+      if (!roster.supported || !roster.agents.some((member) => !member.isRoot && member.id === p.memberId))
+        reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
+      const record = await ws.passiveTeammateActivity(owner.id, owner.birth, p.memberId, owner.fileReads.signal)
+      check()
+      return { birth: owner.birth, memberId: p.memberId, ...record }
+    }
     if (kind === 'teammates/quarantine/read') {
       if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).some((key) => key !== 'sessionId'))
         reject('TEAMMATE_QUARANTINE_PAYLOAD_INVALID', '隊友隔離查詢只接受 sessionId。')
@@ -4913,7 +4932,9 @@ async function hostForWorkspace(
           (Object.hasOwn(query, 'gitView') &&
             (binding ||
               sourceId !== undefined ||
-              Object.keys(query).length !== 1 ||
+              (Object.keys(query).length !== 1 &&
+                !(current.workspaceEdits && query.gitView === 'unstaged' && Object.keys(query).length === 2 &&
+                  typeof query.path === 'string' && query.path.length > 0)) ||
               !['status', 'unstaged'].includes(query.gitView))) ||
           (query.statistics !== undefined &&
             (query.statistics !== true || query.path !== undefined || query.version !== undefined)) ||

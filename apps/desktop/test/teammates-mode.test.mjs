@@ -769,6 +769,22 @@ it('allows a reviewer child to invoke board read tools (list/get) and mutate too
   const created = JSON.parse(f.boardResults[1].content)
   expect(created).toMatchObject({ kind: 'applied', task: { title: 'Reviewer board task' } })
   expect(JSON.parse(f.boardResults[2].content)).toMatchObject({ task: { id: created.task.id, title: 'Reviewer board task' } })
+  const roster = await rpc('teammates/quarantine/read')
+  const member = roster.agents.find((item) => item.name === 'boardchecker')
+  const locator = { birth: opened.birth, memberId: member.id }
+  const calls = f.packets.length
+  const activity = await rpc('teammates/activity', locator)
+  expect(activity).toMatchObject({ ...locator, total: 3, turns: 1 })
+  expect(activity.calls).toEqual(['team_task_list', 'team_task_create', 'team_task_get']
+    .map((name) => ({ name, state: 'completed' })))
+  expect(f.packets).toHaveLength(calls)
+  expect(JSON.stringify(activity)).not.toMatch(/Reviewer board task|instructions|prompt|argumentsJson|BOARD_REVIEW_OK/)
+  for (const invalid of [{ memberId: sessionId }, { memberId: 'absent' }, { path: 'other' }]) {
+    await expect(rpc('teammates/activity', { ...locator, ...invalid }))
+      .rejects.toMatchObject({ code: 'AGENT_RECORD_UNAVAILABLE' })
+  }
+  await expect(rpc('teammates/activity', { ...locator, birth: '1'.repeat(64) }))
+    .rejects.toMatchObject({ code: 'VIEW_REPLACED' })
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 }, 30000)
 

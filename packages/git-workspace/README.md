@@ -1,5 +1,9 @@
 # @ih-neo/git-workspace
 
+## 可導覽的變更清單
+
+`await readDirectoryStatus(workspace, assertWorkspace, signal)` 給桌面檢閱使用。一次讀取以 NUL 分隔的 Git 狀態，包含未追蹤檔案。回傳的 `text` 用來顯示，`entries` 依相同順序包含 `display` 及可安全使用的 `path`。改名記錄只以新路徑作為跳轉目標。不支援的名稱只能顯示。不要把格式化過的狀態文字轉回檔案路徑。模型的 `read_git_changes` 維持原來的文字上限。
+
 ## 在獨立目錄工作
 
 `prepareGitWorktree(workspace, root, signal)` 由主機傳入目前 Git 根目錄及放置新工作樹的絕對目錄。預覽只讀取目前提交、分支與變更統計，不會建立檔案或更新索引。回傳 `source`、`target`、`head`、`branch`、`changes`、`digest` 和一次性 `create(digest, signal)`。變更按已暫存、未暫存、未追蹤及衝突計數，同一檔案可能同時有兩類修改。

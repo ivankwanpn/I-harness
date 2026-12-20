@@ -172,6 +172,7 @@ import {
   stagedWorkspaceDiff,
   gitChangesTool,
   readGitChanges,
+  readDirectoryStatus,
   prepareGitWorktree,
   openGitProposal,
   proposalBinding,
@@ -2875,6 +2876,7 @@ export async function localWorkspace(directory, options = {}) {
       await assertWorkspace()
       const child = teammateChildSessionId({ sessionId, birth }, memberId)
       const snapshot = await diagnosticGeneration(child, undefined, undefined)
+      if (!snapshot || !isTeammateTranscript(child, snapshot)) return undefined
       const binding = snapshot?.history().inputs.at(-1)?.binding
       if (!binding?.model) return undefined
       return {
@@ -2882,6 +2884,48 @@ export async function localWorkspace(directory, options = {}) {
         ...(binding.profile && { profile: binding.profile }),
         ...(binding.reasoningEffort && { reasoningEffort: binding.reasoningEffort }),
       }
+    },
+    // The host resolves the member against the selected lead's verified roster.
+    // Project only tool names and file labels, never prompts, provider traffic,
+    // private reasoning, raw command arguments or an arbitrary child journal.
+    async passiveTeammateActivity(sessionId, birth, memberId, signal) {
+      const unavailable = () => localFailure('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
+      await assertWorkspace()
+      const parent = await diagnosticGeneration(sessionId, signal, birth)
+      if (!parent || !isWorkspaceSession(parent.header())) throw unavailable()
+      const child = teammateChildSessionId({ sessionId, birth }, memberId)
+      const snapshot = await diagnosticGeneration(child, signal, undefined)
+      if (!snapshot) return { calls: [], total: 0, turns: 0 }
+      if (!isTeammateTranscript(child, snapshot)) throw unavailable()
+      const history = snapshot.history()
+      const steps = new Map()
+      let total = 0
+      for (let revision = 1; revision <= history.headRevision; revision++) {
+        signal?.throwIfAborted()
+        const fact = history.entryAt(revision).record.fact
+        if (fact.type === 'tool/request') {
+          for (const call of fact.calls) {
+            let path
+            if (['read_file', 'edit_workspace_file', 'create_workspace_file', 'list_directory'].includes(call.name)) {
+              try {
+                const value = JSON.parse(call.argumentsJson).path
+                if (typeof value === 'string' && value.length <= 512 && !/[\x00-\x1f]/.test(value)) path = value
+              } catch {}
+            }
+            total++
+            steps.set(revision + ':' + call.id, {
+              name: call.name, ...(path && { path }), state: 'pending',
+            })
+            if (steps.size > 100) steps.delete(steps.keys().next().value)
+          }
+        } else if (fact.type === 'tool/result') {
+          const entry = steps.get(fact.request + ':' + fact.callId)
+          if (entry) entry.state = fact.errorCode ? 'failed' : 'completed'
+        }
+      }
+      await assertWorkspace()
+      signal?.throwIfAborted()
+      return { calls: [...steps.values()], total, turns: history.inputs.length }
     },
     /** Passive header/birth snapshot for host projections that must not acquire a session lease. */
     async passiveSessionHeader(id) {
@@ -2930,8 +2974,9 @@ export async function localWorkspace(directory, options = {}) {
       await assertWorkspace()
       if (binding) return (await openGitProposal(workspace, binding)).review(request, signal)
       try {
+        if (request?.gitView === 'status') return await readDirectoryStatus(workspace, assertWorkspace, signal)
         if (request?.gitView)
-          return await readGitChanges(workspace, assertWorkspace, { view: request.gitView }, signal)
+          return await readGitChanges(workspace, assertWorkspace, { view: request.gitView, path: request.path }, signal)
         return await stagedWorkspaceDiff(workspace, request, signal)
       } catch (e) {
         if (['GIT_REPOSITORY_REQUIRED', 'GIT_UNAVAILABLE', 'GIT_ROOT_REQUIRED'].includes(e.code))

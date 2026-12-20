@@ -113,7 +113,17 @@ it.skipIf(!runtime)(
       source: 'workspace',
       content: 'working only\n',
     })
-    expect((await host.request('review', { sessionId, gitView: 'status' })).text).toContain('MM local.txt')
+    const status = await host.request('review', { sessionId, gitView: 'status' })
+    expect(status.text).toContain('MM local.txt')
+    expect(status.entries).toContainEqual({ path: 'local.txt', display: 'MM local.txt' })
+    const one = await host.request('review', { sessionId, gitView: 'unstaged', path: 'local.txt' })
+    expect(one.text).toContain('+working only')
+    expect(one.text).toContain('-staged only')
+    expect(one.text).not.toContain('-base')
+    await expect(host.request('review', { sessionId, gitView: 'status', path: 'local.txt' }))
+      .rejects.toMatchObject({ code: 'INVALID_REVIEW' })
+    await expect(host.request('review', { sessionId, gitView: 'unstaged', path: '../a' }))
+      .rejects.toMatchObject({ code: 'INVALID_GIT_ARGUMENTS' })
     expect((await host.request('review', { sessionId, gitView: 'unstaged' })).text).toContain('+working only')
     await expect(host.request('review', { sessionId, gitView: 'commit' })).rejects.toMatchObject({
       code: 'INVALID_REVIEW',

@@ -537,6 +537,52 @@ export async function readGitChanges(
   return { view, text: output.toString('utf8') }
 }
 
+// The desktop can navigate a status result. Git's printable format quotes
+// paths and joins rename pairs, so it is never used to recover a filename.
+// Read raw NUL-delimited records once for both the labels and the locators.
+export async function readDirectoryStatus(
+  workspace: string,
+  assertWorkspace: () => Promise<void>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted()
+  await assertWorkspace()
+  const repo = await repository(workspace)
+  const conversion = await checkoutConversion(repo, signal)
+  const raw = await repo.command([
+    ...conversion, 'status', '--porcelain=v1', '--branch', '-z', '--untracked-files=all',
+    '--ignore-submodules=all', '--',
+  ], { signal, maximum: 2 * 1024 * 1024 })
+  await assertWorkspace()
+  signal.throwIfAborted()
+  const records = raw.toString('utf8').split('\0')
+  if (records.pop() !== '' || !records[0]?.startsWith('## ')) throw invalid()
+  const lines = [records[0]]
+  const entries: { display: string; path?: string }[] = []
+  const print = (name: string) => /[\x00-\x1f\x7f"\\]/.test(name) ? JSON.stringify(name) : name
+  for (let i = 1; i < records.length; i++) {
+    const record = records[i]!
+    if (record[2] !== ' ' || record.length < 4) throw invalid()
+    const xy = record.slice(0, 2)
+    const name = record.slice(3)
+    const previous = /[RC]/.test(xy) ? records[++i] : undefined
+    if (/[RC]/.test(xy) && !previous) throw invalid()
+    const display = xy + ' ' + (previous ? print(previous) + ' -> ' : '') + print(name)
+    let target: string | undefined
+    try {
+      // Unsupported byte sequences and ambiguous path spellings stay visible
+      // but cannot become a file navigation or a literal Git diff operand.
+      if (!name.includes('\ufffd')) target = gitPath(name)
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error
+    }
+    lines.push(display)
+    entries.push({ display, ...(target && { path: target }) })
+    if (entries.length > 20000) throw new Refusal('GIT_OUTPUT_TOO_LARGE', 'Too many paths to display.')
+  }
+  return { view: 'status' as const, text: lines.join('\n') + '\n', entries }
+}
+
 /** Read the selected directory on demand. No repository is opened when the tool is registered. */
 export function gitChangesTool(workspace: string, assertWorkspace: () => Promise<void>): SessionTool {
   return {

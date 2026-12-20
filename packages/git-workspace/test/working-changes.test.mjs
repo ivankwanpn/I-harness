@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { readGitChanges } from '@ih-neo/git-workspace'
+import { readDirectoryStatus, readGitChanges } from '@ih-neo/git-workspace'
 
 let base, root
 const git = (...args) =>
@@ -53,4 +53,30 @@ it('shows readable paths and matches the user checkout without counting normaliz
   const raw = (await changes('unstaged', 'README.md')).text
   expect(raw).toContain('+beta\r\n')
   expect(raw).toEqual(git('diff', '--no-color', '--', 'README.md'))
+}, 20000)
+
+it('returns precise targets for renames, split status and individual untracked files in a directory', async () => {
+  const read = () => readDirectoryStatus(root, async () => {}, new AbortController().signal)
+  git('config', 'core.autocrlf', 'false')
+  git('config', 'user.name', 'Fixture')
+  git('config', 'user.email', 'fixture@localhost')
+  await writeFile(path.join(root, '原 檔.txt'), 'one\ntwo\nthree\nfour\nfive\n')
+  await writeFile(path.join(root, 'note.txt'), 'base\n')
+  git('add', '--', '原 檔.txt', 'note.txt')
+  git('commit', '-qm', 'base')
+  git('mv', '--', '原 檔.txt', '新 檔.txt')
+  await writeFile(path.join(root, 'note.txt'), 'stage\n')
+  git('add', '--', 'note.txt')
+  await writeFile(path.join(root, 'note.txt'), 'work\n')
+  await mkdir(path.join(root, 'drafts'))
+  await writeFile(path.join(root, 'drafts', '一 二.txt'), 'draft\n')
+  const index = await readFile(path.join(root, '.git/index'))
+  const result = await read()
+  expect(result.entries).toEqual(expect.arrayContaining([
+    { display: 'MM note.txt', path: 'note.txt' },
+    { display: 'R  原 檔.txt -> 新 檔.txt', path: '新 檔.txt' },
+    { display: '?? drafts/一 二.txt', path: 'drafts/一 二.txt' },
+  ]))
+  expect(result.text.split('\n').slice(1, -1)).toEqual(result.entries.map((item) => item.display))
+  expect(await readFile(path.join(root, '.git/index'))).toEqual(index)
 }, 20000)
