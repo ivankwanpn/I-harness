@@ -54,6 +54,7 @@ it('shows a cua_control action with opaque handles, typed text, warning and once
         appHandle: 'opaque-app-token',
         windowId: 'opaque-window-token',
         text: 'hello <script>alert("x")</script>',
+        observeAfter: { query: 'Saved <img src="test">' },
       })}
       decide={decide}
     />,
@@ -63,6 +64,9 @@ it('shows a cua_control action with opaque handles, typed text, warning and once
   expect(text).toContain('typeText')
   expect(text).toContain('opaque-app-token')
   expect(text).toContain('opaque-window-token')
+  expect(text).toContain('操作後會在同一個視窗查找控制項')
+  expect(card().querySelector('.neo-control-approval p code').textContent)
+    .toBe(JSON.stringify('Saved <img src="test">'))
   expect(text).toContain('輸入文字')
   expect(text).toContain('hello')
   expect(text).toContain('改動桌面上的前景應用程式')

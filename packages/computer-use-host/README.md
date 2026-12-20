@@ -1,5 +1,16 @@
 # @ih-neo/computer-use-host
 
+## 看控制項和核對操作結果
+
+在取得應用與視窗授權後，`cua_observe` 的 `getAccessibilityTree` 可選擇下列參數。省略它們時保留完整樹格式。這些參數由工具層處理，不會調高權限、開啟新應用或自動截圖。
+
+- `query` 依控制項名稱或角色做不分大小寫的子字串搜尋。最多 160 字元。最多回傳 40 個相符項目及總數。包括繁體中文、全形英數字及重複名稱。同名項目各有獨立的最新定位碼。
+- `showDiff: true` 與上一次讀取的結構比較。一次只保留同一個會話最近一筆快照的結構位置及雜湊，不保存原控制項文字。應用、視窗或讀取深度和數量限制變更、上一筆不完整、超出 2,048 個節點或讀取失敗都會重建基準。第一筆和大範圍變動回傳 `mode: "full"`，其餘回傳 `mode: "diff"`。結構路徑只用於比對。每次讀取後只可使用新結果裡的 ID。若需要未變動的控制項，重新用 `query` 查找。
+- 搭配其中一個參數可加 `waitForMs`，範圍為 0 到 3,000 毫秒。等待指定名稱出現或控制項改變時最多讀取七次，每次仍經過同一套授權、鎖屏、範圍及取消檢查。這個預算控制開始下一次採樣的時間，原生讀取本身另有逾時。取消、更新的視窗觀察或新的輸入操作可停止等候。
+
+在已啟用控制且獲得逐次核准時，具體指定視窗的 `click`、`drag`、`mouseMove`、`scroll`、`typeText`、`pressKey` 可附加 `observeAfter: { query: "已儲存", waitForMs: 1200 }`。此查詢只讀回同一個已授權視窗的控制項。派送結果與觀察結果分開記錄。文字出現不代表操作一定成功。查無相符控制項、視窗關閉或稍後讀取失敗都不會重送輸入，應先重新核對目前狀態。
+
+
 **狀態：實驗性可注入主機邊界與受閘控 SessionTool 套件（fake-port tested only）。這個套件本身不含原生驅動、沒有 production 自動接線、UI、REPL 或 PTC，且預設 workspace／desktop 不會提供它的工具。倉庫另有獨立的實驗性唯讀 `@ih-neo/computer-use-windows` provider，但本套件和 `local-session` 都不會自動建立或注入它。**
 
 本套件包在 [`@ih-neo/computer-use`](../computer-use/README.md) 的純政策核心外層，提供真正可被 Neo 主機注入的 host／session 邊界，以及五個需要 live admission 的 `SessionTool` 定義。它只透過注入的 `NativeCuaPort`、operator presenter、`ConsentStore` 與 input gate 動作；套件本身**不呼叫任何 OS／桌面 API**。所有驗收均使用 in-process fake port，不能當作已具備桌面自動化。

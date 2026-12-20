@@ -564,3 +564,116 @@ describe('observe and execute tools through a mounted service', () => {
     await root.close()
   })
 })
+
+describe('window-local accessibility changes and focused control lookup', () => {
+  async function treeFixture() {
+    const env = await setup()
+    const context = contextFor('record-one')
+    const observe = (args) => parseObserve(env.service, args, context)
+    const { appHandle } = await observe({ action: 'getApp', selector: 'Demo' })
+    const [one] = await observe({ action: 'listWindows', appHandle })
+    const args = { action: 'getAccessibilityTree', appHandle, windowId: one.windowId }
+    return {
+      ...env, context, args,
+      read: (options) => observe({ ...args, ...options }),
+      invoke: (options, optionsContext = context) => env.service.execute('cua_observe', { ...args, ...options }, optionsContext),
+    }
+  }
+  const rows = (generation, changed = -1, length = 120) =>
+    Array.from({ length }, (_, i) => ({
+      id: 'ax.window.' + generation + '.' + i, role: 'button',
+      name: 'Entry ' + i + (i === changed ? ' ready' : ''), ignored: 'not for a model',
+    }))
+
+  it('identifies a one-control change across new ids and withholds stale ids from removals', async () => {
+    const f = await treeFixture()
+    f.fake.state.snapshot = { nodes: rows(1) }
+    const first = await f.read({ showDiff: true })
+    expect(first).toMatchObject({ mode: 'full', total: 120, samples: 1 })
+    f.fake.state.snapshot = { nodes: rows(2, 60, 119) }
+    const update = await f.read({ showDiff: true })
+    expect(update).toMatchObject({
+      mode: 'diff', baseRevision: first.revision, removed: ['119'], previousIdsValid: false,
+      changes: [{ path: '60', id: 'ax.window.2.60', role: 'button', name: 'Entry 60 ready' }],
+    })
+    expect(JSON.stringify(update).length).toBeLessThan(JSON.stringify(first).length / 10)
+    expect(JSON.stringify(update)).not.toContain('not for a model')
+    f.fake.state.snapshot = { nodes: rows(3, 60, 119) }
+    const steady = await f.read({ showDiff: true })
+    expect(steady).toMatchObject({ mode: 'diff', changes: [], removed: [], total: 119 })
+    expect(JSON.stringify(steady)).not.toContain('ax.window.')
+    expect((await f.read({ query: 'ＲＥＡＤＹ' })).matches).toEqual([
+      { id: 'ax.window.3.60', role: 'button', name: 'Entry 60 ready', path: '60' },
+    ])
+    const limited = await f.read({ query: 'Button' })
+    expect(limited).toMatchObject({ mode: 'matches', count: 119, more: 79 })
+    expect(limited.matches).toHaveLength(40)
+    expect(f.fake.calls('dispatch')).toHaveLength(0)
+    expect(f.fake.calls('screenshot')).toHaveLength(0)
+    expect(f.presenterKit.appRequests).toHaveLength(1)
+    await f.host.dispose()
+  })
+
+  it('restarts from a full snapshot on gaps, failures, unreadable items, a new window or different depth', async () => {
+    const f = await treeFixture()
+    await f.read()
+    expect((await f.read({ showDiff: true })).mode).toBe('diff')
+    expect((await f.read({ showDiff: true, maxDepth: 1 })).mode).toBe('full')
+    const next = { nodes: rows(1) }
+    for (const flag of ['truncated', 'hasUnreadableElements']) {
+      f.fake.state.snapshot = { ...next, [flag]: true }
+      expect(await f.read({ showDiff: true })).toMatchObject({ mode: 'full', [flag]: true })
+      f.fake.state.snapshot = next
+      expect((await f.read({ showDiff: true })).mode).toBe('full')
+    }
+    f.fake.state.snapshot = { nodes: [null] }
+    expect((await f.invoke({ showDiff: true })).errorCode).toBe('CUA_PROVIDER_ERROR')
+    f.fake.state.snapshot = next
+    expect((await f.read({ showDiff: true })).mode).toBe('full')
+    f.fake.state.windows.push({ windowId: 'second', title: 'Other' })
+    const other = await parseObserve(f.service, { action: 'listWindows', appHandle: f.args.appHandle }, f.context)
+    expect((await f.read({ showDiff: true, windowId: other[1].windowId })).mode).toBe('full')
+    expect((await f.read({ showDiff: true })).mode).toBe('full')
+    await f.host.dispose()
+  })
+
+  it('waits locally for a label and stops on cancellation, disposal and superseding observations', async () => {
+    const f = await treeFixture()
+    let count = 0
+    f.fake.state.hooks.readAccessibility = { impl() {
+      count++
+      return { nodes: [{ id: 'fresh-' + count, role: 'text', name: count > 1 ? '已儲存' : '編輯中' }] }
+    } }
+    expect(await f.read({ query: '儲存', waitForMs: 1000 })).toMatchObject({
+      samples: 2, matches: [{ id: 'fresh-2', name: '已儲存' }],
+    })
+    expect(await f.read({ query: 'absent', waitForMs: 10 })).toMatchObject({ count: 0, timedOut: true })
+    const wait = () => ({ query: 'never', waitForMs: 3000 })
+    const abort = new AbortController()
+    const pending = f.invoke(wait(), contextFor('record-one', abort.signal))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    abort.abort()
+    expect(await pending).toMatchObject({ errorCode: 'CUA_CANCELLED' })
+    const old = f.invoke(wait())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect((await f.read()).nodes).toHaveLength(1)
+    expect(await old).toMatchObject({ errorCode: 'CUA_CANCELLED' })
+    const final = f.invoke(wait())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await f.mount.disposers[0]()
+    expect(await final).toMatchObject({ errorCode: 'CUA_CANCELLED' })
+    expect(f.fake.calls('dispatch')).toHaveLength(0)
+    await f.host.dispose()
+  })
+
+  it('refuses invalid selectors and timing requests without touching the provider', async () => {
+    const f = await treeFixture()
+    for (const row of [{ query: '' }, { query: ' ' }, { query: 'a'.repeat(161) }, { query: 'a', showDiff: true },
+      { waitForMs: 500 }, { query: 'go', waitForMs: 3001 }, { showDiff: true, waitForMs: -1 },
+      { query: 'save', waitForMs: 1.2 }, { query: { role: 'button' } }]) {
+      expect((await f.invoke(row)).errorCode).toBe('INVALID_ARGUMENT')
+    }
+    expect(f.fake.calls('readAccessibility')).toHaveLength(0)
+    await f.host.dispose()
+  })
+})

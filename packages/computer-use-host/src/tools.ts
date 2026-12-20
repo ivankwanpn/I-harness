@@ -1,6 +1,7 @@
 import type { ConsentScope } from '@ih-neo/computer-use'
 import { ComputerUseHostError, HOST_ERROR_MESSAGES } from './errors.ts'
 import { brandedHost } from './host.ts'
+import { treeObservations } from './tree-observation.ts'
 import { CONTROL_ACTIONS } from './types.ts'
 import type {
   ControlCommand,
@@ -75,8 +76,10 @@ export const OBSERVE_METADATA: ComputerUseToolMetadata = {
       'Experimental host-gated computer-use observation (not registered by the default workspace or desktop). ' +
       'Requires live admission and an explicitly injected host provider; request access with action getApp, which ' +
       'may prompt the operator. Supports getCapabilities, listApps, findApps, getApp, listWindows, ' +
-      'getAccessibilityTree and getScreenshot. Screenshots are returned only as host attachment references ' +
-      '{attachment,width,height}; pixel data is never sent inline. Use the returned opaque appHandle/windowId ' +
+      'getAccessibilityTree and getScreenshot. For getAccessibilityTree, use query to find control names or roles, ' +
+      'or showDiff=true for changes since the preceding read. With either option waitForMs can wait up to 3000 ms. ' +
+      'Only use ids in the latest result. Screenshots return host attachment references ' +
+      '{attachment,width,height}. Pixel data is never sent inline. Use the returned opaque appHandle/windowId ' +
       'tokens in later calls.',
     inputSchema: {
       type: 'object',
@@ -91,6 +94,7 @@ export const OBSERVE_METADATA: ComputerUseToolMetadata = {
         maxElements: { type: 'integer', minimum: 1 },
         maxDepth: { type: 'integer', minimum: 1 },
         showDiff: { type: 'boolean' },
+        waitForMs: { type: 'integer', minimum: 0, maximum: 3000 },
       },
     },
   },
@@ -228,7 +232,9 @@ export const CONTROL_METADATA: ComputerUseToolMetadata = {
       '{x,y} (optionally relative:true integers 0..999) for target/from/to; elementId is not accepted for pointer ' +
       'actions. UI Automation actions invoke/setValue/selectText take elementId; performAction takes elementId, actionName ' +
       '(a UI Automation action token such as "toggle", "expand", "collapse", "select" or a pattern name) and ' +
-      'optional actionArguments. The result is dispatch evidence only; observe the desktop again before continuing.',
+      'optional actionArguments. A dispatch alone cannot establish success. Window click/drag/mouseMove/scroll/' +
+      'typeText/pressKey can add observeAfter:{query,waitForMs?} to read matching controls in the same window ' +
+      'after dispatch, without retrying the action. A missing match or failed read is not a reason to repeat an input.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -262,6 +268,15 @@ export const CONTROL_METADATA: ComputerUseToolMetadata = {
         elementId: { type: 'string', minLength: 1, maxLength: 256 },
         actionName: { type: 'string', minLength: 1, maxLength: 128 },
         actionArguments: { type: 'object' },
+        observeAfter: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', minLength: 1, maxLength: 160 },
+            waitForMs: { type: 'integer', minimum: 0, maximum: 3000 },
+          },
+          additionalProperties: false,
+          required: ['query'],
+        },
         value: { type: 'string', maxLength: 4096 },
         mode: { type: 'string', enum: ['select', 'before', 'after'] },
       },
@@ -407,12 +422,15 @@ function createToolService(
   controlled = false,
 ): ComputerUseToolService {
   const sessions = new Map<string, Promise<ComputerUseSession>>()
+  const trees = treeObservations()
+  const latest = new WeakMap<ComputerUseSession, object>()
   let disposed = false
   let closePromise: Promise<void> | undefined
 
   function closeOwnedSessions(): Promise<void> {
     if (closePromise !== undefined) return closePromise
     disposed = true
+    trees.dispose()
     const pending = [...sessions.values()]
     sessions.clear()
     closePromise = (async () => {
@@ -484,11 +502,29 @@ function createToolService(
         const signal = contextSignal(context)
         if (aborted(signal)) return errorOutput('CUA_CANCELLED')
         const session = await openFor(context, sessionId)
+        const request = {}
+        latest.set(session, request)
         let payload: unknown
-        if (command.tool === 'cua_control') {
+        if (command.tool === 'cua_observe' && command.command.action === 'getAccessibilityTree') {
+          payload = await trees.read(session, command.command, signal)
+        } else if (command.tool === 'cua_control') {
+          trees.interrupt(session)
           const result = await runControlCommand(session, command.command, signal)
           payload = { status: 'dispatched', action: command.command.action, result }
+          if (command.observeAfter && (result as { dispatched?: boolean } | undefined)?.dispatched === true) {
+            // The input is irrevocable at this point. Preserve its receipt even
+            // if the window closes, changes owner or the follow-up read fails.
+            let observation: unknown
+            try {
+              if (latest.get(session) !== request || !active()) throw new ComputerUseHostError('CUA_CANCELLED')
+              observation = await trees.read(session, command.observeAfter, signal)
+            } catch (error) {
+              observation = { mode: 'unavailable', errorCode: outputFor(error).errorCode }
+            }
+            payload = { status: 'dispatched', action: command.command.action, result, observation }
+          }
         } else {
+          if (command.tool !== 'cua_observe' || command.command.action === 'getScreenshot') trees.interrupt(session)
           payload = await runCommand(session, command as ToolCommand, signal)
         }
         let content: string | undefined

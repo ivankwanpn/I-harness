@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { ConsentStore } from '@ih-neo/computer-use'
 import type {
   ConsentAnswer,
@@ -56,8 +56,16 @@ export const READ_ONLY_OBSERVE_ACTIONS = Object.freeze([
   'getScreenshot',
 ] as const)
 
+const TREE_HINT =
+  'For getAccessibilityTree, set query to find visible controls by name or role, or showDiff=true for changes since the previous tree. ' +
+  'With either, waitForMs (0..3000) briefly waits for a match or change. Only ids from the latest result are valid. ' +
+  'After an empty diff, query the desired control to obtain its fresh id. ' +
+  'getScreenshot with showDiff=true omits a duplicate PNG for up to 30 seconds in the same window. ' +
+  'Omit showDiff to request a full image. '
+
 export const READ_ONLY_OBSERVE_DESCRIPTION =
   'Experimental read-only computer-use observation, offered only when the host explicitly enables the read-only runtime. ' +
+  TREE_HINT +
   'Requires live admission. Supports getCapabilities, listApps, findApps, getApp, listWindows, getAccessibilityTree and getScreenshot. ' +
   'getApp requests access to a new application and may prompt the operator for this session only. ' +
   'Use the returned opaque appHandle and windowId tokens in later calls. ' +
@@ -98,6 +106,7 @@ export const COMPUTER_USE_CONTROL_EXTENSION_METADATA = Object.freeze({
 /** Description of the controlled runtime's read-only observation tool. */
 export const CONTROLLED_OBSERVE_DESCRIPTION =
   'Experimental host-gated computer-use observation for the controlled runtime. Requires live admission. ' +
+  TREE_HINT +
   'Supports getCapabilities, listApps, findApps, getApp, listWindows, getAccessibilityTree and getScreenshot. ' +
   'getApp requests access to a new application and may prompt the operator for this session only. ' +
   'Use the returned opaque appHandle and windowId tokens in later calls. ' +
@@ -392,6 +401,10 @@ function toolContextInfo(
   }
 }
 
+// Only one successful image fingerprint is retained per mounted service.
+// Never use it to skip a native read, consent, lock state or geometry check.
+const lastImage = new WeakMap<ComputerUseToolService, { scope: string; digest: string; time: number }>()
+
 async function executeScreenshot(
   inner: ComputerUseToolService,
   name: string,
@@ -405,10 +418,17 @@ async function executeScreenshot(
   const info = toolContextInfo(context)
   if (info === undefined) return errorOutput('CUA_INVALID_CONTEXT', HOST_ERROR_MESSAGES.CUA_INVALID_CONTEXT)
   const callContext = screenshots.createCallContext(info.sessionId, true)
+  const previous = lastImage.get(inner)
+  lastImage.delete(inner)
   try {
+    const { showDiff, ...request } = args
+    if (showDiff !== undefined && typeof showDiff !== 'boolean')
+      return errorOutput('INVALID_ARGUMENT', HOST_ERROR_MESSAGES.INVALID_ARGUMENT)
+    if (request.action !== 'getScreenshot')
+      return errorOutput('INVALID_ARGUMENT', HOST_ERROR_MESSAGES.INVALID_ARGUMENT)
     let result: ComputerUseToolOutput
     try {
-      result = await screenshots.run(callContext, () => inner.execute(name, args, context))
+      result = await screenshots.run(callContext, () => inner.execute(name, request, context))
     } catch {
       return providerErrorOutput()
     }
@@ -428,12 +448,22 @@ async function executeScreenshot(
     ) {
       return screenshotPublishFailedOutput()
     }
+    if (info.signal?.aborted) return screenshotPublishFailedOutput()
+    const key = JSON.stringify([info.sessionId, request.appHandle, request.windowId, capture.width, capture.height])
+    const now = performance.now()
+    if (showDiff && previous?.scope === key && now - previous.time < 30000 &&
+        createHash('sha256').update(capture.png).digest('hex') === previous.digest) {
+      // Keep the original timestamp so a steady screen still gets refreshed.
+      lastImage.set(inner, previous)
+      return { content: JSON.stringify({ unchanged: true, width: capture.width, height: capture.height }) }
+    }
     let images: readonly ComputerUseImageReference[]
     try {
       images = await screenshots.publishCapture(publisher, info.sessionId, capture, info.signal)
     } catch {
       return screenshotPublishFailedOutput()
     }
+    lastImage.set(inner, { scope: key, digest: images[0]!.sha256, time: now })
     return { ...result, images }
   } catch {
     return screenshotPublishFailedOutput()

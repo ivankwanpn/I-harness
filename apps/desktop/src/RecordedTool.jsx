@@ -16,6 +16,8 @@ import {
   Globe,
   Files,
   FolderSearch,
+  Monitor,
+  MousePointer2,
   ListChecks,
   PencilLine,
   Plug,
@@ -29,6 +31,8 @@ import {
 // This component receives only captured projections. It has no tool or model
 // service. The parent virtual list retains expanded state across unmounts.
 const names = new Map([
+  ['cua_observe', ['查看應用程式', Monitor, 'query']],
+  ['cua_control', ['操作應用程式', MousePointer2, 'action']],
   ['video_read', ['讀取影片', Film]],
   ['code_mode', ['批次讀取檔案', Files]],
   ['read_git_changes', ['檢閱 Git 變更', CodeXml, 'path']],

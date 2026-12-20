@@ -761,3 +761,51 @@ describe('hard stop while an action awaits system approval or the quiet gate', (
     }
   })
 })
+
+it('can check an authorized window after one action without repeating input on a failed read', async () => {
+  const fake = createFakeNative()
+  const presenter = createPresenter({ systemAnswers: ['granted'] })
+  const gate = createGate()
+  const host = createComputerUseHost({
+    native: fake.native, presenter: presenter.presenter, inputGate: gate.gate, allowSystemInput: true,
+  })
+  const disposers = []
+  const service = await createControlledComputerUseToolPackage({ host }).mount({
+    signal: new AbortController().signal, onDispose: (release) => disposers.push(release),
+  })
+  const context = { sessionId: 'check-one', signal: new AbortController().signal }
+  const see = async (args) => JSON.parse((await service.execute('cua_observe', args, context)).content)
+  const { appHandle } = await see({ action: 'getApp', selector: 'Demo' })
+  const [{ windowId }] = await see({ action: 'listWindows', appHandle })
+  await see({ action: 'getAccessibilityTree', appHandle, windowId })
+  const click = { action: 'click', appHandle, windowId, target: { x: 500, y: 500, relative: true } }
+  const send = (extra) => service.execute('cua_control', { ...click, ...extra }, context)
+  for (const observeAfter of [{}, { query: 'x', waitForMs: 3001 }, { query: 'x', action: 'click' },
+    { query: 'x', windowId: 'other' }, { query: 'x', appHandle: 'other' }, { query: ' ' }]) {
+    expect((await send({ observeAfter })).errorCode).toBe('INVALID_ARGUMENT')
+  }
+  const invalid = await service.execute('cua_control',
+    { action: 'invoke', elementId: 'el-1', observeAfter: { query: 'save' } }, context)
+  expect(invalid.errorCode).toBe('INVALID_ARGUMENT')
+  expect(fake.calls('dispatch')).toHaveLength(0)
+  const first = await send({ observeAfter: { query: 'save', waitForMs: 250 } })
+  expect(JSON.parse(first.content)).toMatchObject({
+    status: 'dispatched', action: 'click', result: { dispatched: true },
+    observation: { mode: 'matches', count: 1, matches: [{ name: 'Save' }] },
+  })
+  expect(fake.calls('dispatch')).toHaveLength(1)
+  expect(fake.calls('screenshot')).toHaveLength(0)
+  fake.state.hooks.readAccessibility = { impl() { throw Error('sensitive provider diagnostics') } }
+  const failed = await send({ observeAfter: { query: 'Done' } })
+  expect(failed.errorCode).toBeUndefined()
+  expect(JSON.parse(failed.content)).toMatchObject({
+    status: 'dispatched', action: 'click', result: { dispatched: true },
+    observation: { mode: 'unavailable', errorCode: 'CUA_PROVIDER_ERROR' },
+  })
+  expect(failed.content).not.toContain('sensitive provider')
+  expect(fake.calls('dispatch')).toHaveLength(2)
+  expect(gate.requests).toHaveLength(2)
+  expect(presenter.systemRequests).toHaveLength(1)
+  await Promise.all(disposers.map((close) => close()))
+  await host.dispose()
+})

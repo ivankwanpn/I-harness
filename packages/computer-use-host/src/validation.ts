@@ -394,9 +394,20 @@ export function validateObserveArgs(value: unknown): ObserveCommand {
         'maxElements',
         'maxDepth',
         'showDiff',
+        'query',
+        'waitForMs',
       ])
-      const { action: _action, ...rest } = args
-      return { action: 'getAccessibilityTree', input: validateAccessibilityTreeInput(rest) }
+      const { action: _action, query, waitForMs, ...rest } = args
+      const input = validateAccessibilityTreeInput(rest)
+      if (query != null && (typeof query !== 'string' || !query.trim() || query.length > 160 || input.showDiff))
+        invalid()
+      if (waitForMs != null && (typeof waitForMs !== 'number' || !Number.isSafeInteger(waitForMs) ||
+          waitForMs < 0 || waitForMs > 3000 || (query == null && !input.showDiff))) invalid()
+      return {
+        action: 'getAccessibilityTree', input,
+        ...(typeof query === 'string' && { query: query.trim() }),
+        ...(typeof waitForMs === 'number' && { waitForMs }),
+      }
     }
     case 'getScreenshot': {
       requireOnlyKeys(args, ['action', 'appHandle', 'windowId'])
@@ -636,7 +647,26 @@ export function validateControlArgs(value: unknown): ControlCommand {
 /** Validate one of the two controlled tool names and its arguments before any session work. */
 export function validateControlledToolArgs(name: string, value: unknown): ControlledToolCommand {
   if (name === 'cua_observe') return { tool: 'cua_observe', command: validateObserveArgs(value) }
-  if (name === 'cua_control') return { tool: 'cua_control', command: validateControlArgs(value) }
+  if (name === 'cua_control') {
+    const args = requireObject(value)
+    if (!Object.hasOwn(args, 'observeAfter')) return { tool: 'cua_control', command: validateControlArgs(args) }
+    const { observeAfter, ...action } = args
+    const command = validateControlArgs(action)
+    // Only a window already named by this action can be read afterwards.
+    // The check cannot specify another app, window, screenshot or input.
+    if (!('input' in command) || !command.input.windowId) invalid()
+    const check = requireObject(observeAfter)
+    requireOnlyKeys(check, ['query', 'waitForMs'])
+    const tree = validateObserveArgs({
+      action: 'getAccessibilityTree',
+      appHandle: command.input.appHandle,
+      windowId: command.input.windowId,
+      query: nonEmptyString(check.query),
+      ...(check.waitForMs !== undefined && { waitForMs: check.waitForMs }),
+    })
+    if (tree.action !== 'getAccessibilityTree') invalid()
+    return { tool: 'cua_control', command, observeAfter: tree }
+  }
   throw new ComputerUseHostError('CUA_UNKNOWN_TOOL')
 }
 

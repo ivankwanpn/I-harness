@@ -1,5 +1,11 @@
 # @ih-neo/computer-use-runtime
 
+## 減少重複傳送與確認操作
+
+在已授權的視窗執行 `cua_observe` 的 `getScreenshot` 時，可使用 `showDiff: true`。主機仍會重新執行授權、鎖屏、幾何與原生擷取檢查。只有同一工具實例、會話、應用、視窗和尺寸下，與最近一次成功提交的 PNG 位元組完全相同，且相隔不足 30 秒時，才回傳 `{ unchanged: true, width, height }`，不附第二份圖片。省略此選項即可要求完整圖片。首次觀察、畫面有變、切換視窗或前一次擷取失敗都會重新傳送。比較只留一份記憶體摘要，不建立第二個圖片庫。
+
+[控制項查詢、增量觀察與操作後核對](../computer-use-host/README.md)沿用同一個工具入口。只讀擴充不提供輸入功能。受控模式仍要求每次操作獨立核准。
+
 **狀態：實驗性、明確 opt-in 的唯讀 computer-use runtime（含模型可見的視窗截圖）。** 它組裝 `@ih-neo/computer-use-host`、`@ih-neo/computer-use-windows` 與核心政策，只提供一個 `cua_observe`（`effect: 'read'`）工具：列出／尋找應用、列出視窗、讀取 accessibility tree，以及在**成功授權後**以 `getScreenshot` 擷取指定視窗的 PNG 並經由 host 注入的信任 publisher 發佈為模型工具結果圖片。**不提供任何輸入工具或 execute 工具**（不能點擊、輸入、啟動、切換或拖曳）。目前有兩個明確 opt-in 入口：CLI `ask --computer-use read`（每次 ask 會話同意、不保存）與 Desktop 工作區擴充（預設關閉，使用真實核准卡，可保存 always allow／always deny）。兩者都只廣告 `cua_observe` 的七個唯讀 action，並在 workspace 開啟後綁定其 `publishToolImages`。
 
 > Round 4 另提供明確受控工廠 `createControlledComputerUseRuntime(options)` 與 `createDesktopControlledComputerUseRuntime(options)`：同一個 runtime 公開唯讀 `cua_observe`（含截圖發佈）與單動作、逐次確認的 `cua_control`（系統滑鼠／鍵盤／UI Automation／視窗啟用），host 固定 `allowSystemInput: true` 並接上 quiet-input gate 與 session 系統輸入 presenter。既有 `createReadOnlyComputerUseRuntime`／`createDesktopComputerUseRuntime` 的唯讀行為與 `mode: 'read'` 不變。詳見下方「受控 runtime」。

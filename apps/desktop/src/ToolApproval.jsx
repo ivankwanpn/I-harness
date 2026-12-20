@@ -681,6 +681,11 @@ export function ApprovalRequest({ item, project, decide, openPreview }) {
               控制項，<strong>可以改動桌面上的前景應用程式，或把資料送出</strong>，不再只是唯讀觀察。
             </p>
             <p>每次控制都只限本次操作，必須逐次核准；即使使用完整存取權也仍會詢問。</p>
+            {typeof args.observeAfter?.query === 'string' && (
+              <p>操作後會在同一個視窗查找控制項，並將相符的名稱與角色傳給模型。
+                <code dir="auto">{truncateControlValue(args.observeAfter.query)}</code>
+              </p>
+            )}
             <dl className="neo-approval-source">
               <dt>動作</dt>
               <dd>

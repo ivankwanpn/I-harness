@@ -89,6 +89,38 @@ async function prepareWindow(service, context, selector = 'Demo') {
 const forbidden = ['dispatch', 'launchApp', 'activate', 'show']
 
 describe('read-only runtime screenshots', () => {
+  it('suppresses only verified byte-identical frames on request and never skips an authorized capture', async () => {
+    const kit = createScreenshotKit()
+    const runtime = createReadOnlyComputerUseRuntime({
+      nativeFactory: kit.nativeFactory, presentApplicationAccess: async () => true,
+    })
+    const pub = createPublisher()
+    runtime.bindImagePublisher(pub.publisher)
+    const mounted = await mount(runtime)
+    const context = toolContext('screen-diff')
+    const first = await prepareWindow(mounted.service, context)
+    const read = (options) => mounted.service.execute('cua_observe', {
+      action: 'getScreenshot', ...first, ...options,
+    }, context)
+    try {
+      expect((await read({ showDiff: true })).images).toHaveLength(1)
+      const duplicate = await read({ showDiff: true })
+      expect(duplicate.images).toBeUndefined()
+      expect(JSON.parse(duplicate.content)).toEqual({ unchanged: true, width: PNG_WIDTH, height: PNG_HEIGHT })
+      expect(kit.fake.calls('screenshot')).toHaveLength(2)
+      expect(pub.calls).toHaveLength(1)
+      expect((await read({})).images).toHaveLength(1)
+      expect((await read({ showDiff: false })).images).toHaveLength(1)
+      expect((await read({ showDiff: true, windowId: 'unregistered' })).errorCode).toBe('CUA_INVALID_HANDLE')
+      expect((await read({ showDiff: true })).images).toHaveLength(1)
+      expect((await read({ showDiff: 'true' })).errorCode).toBe('INVALID_ARGUMENT')
+      expect(pub.calls).toHaveLength(4)
+      expect(kit.fake.calls('dispatch')).toHaveLength(0)
+    } finally {
+      await unmount(mounted.kit)
+      await runtime.close()
+    }
+  })
   it('advertises getScreenshot as an explicit read action and lists no input tools', () => {
     expect([...READ_ONLY_OBSERVE_ACTIONS]).toEqual([
       'getCapabilities',

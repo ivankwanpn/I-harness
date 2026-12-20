@@ -1,4 +1,7 @@
 {
+  "查看應用程式": ["查看应用程序","Observe application"],
+  "操作應用程式": ["操作应用程序","Control application"],
+  "操作後會在同一個視窗查找控制項，並將相符的名稱與角色傳給模型。": ["操作后会在同一窗口查找控件，并把匹配的名称和角色传给模型。","After this action, the model will receive the names and roles of matching controls in this window."],
   "結果尚未交回主代理。": ["结果尚未交回主代理。","The result has not reached the main agent."],
   "在對話中請主代理分工。點選子代理可在右側查看回報。": ["在对话中请主代理分工。点击子智能体可在右侧查看报告。","Ask the main agent to delegate in chat. Select a subagent to see its report on the right."],
   "無法讀取這項任務，請返回團隊總覽。": ["无法读取这项任务，请返回团队概览。","Cannot read this task. Return to the team overview."],
