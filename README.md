@@ -2,6 +2,8 @@
 
 [English](README.en.md) · [下載 Windows x64 安裝程式](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-Setup-0.2.0.exe) · [v0.2.0 更新紀錄](docs/releases/v0.2.0.md) · [使用手冊](docs/desktop.md)
 
+> **Windows 候選版**　[0.2.1-neo-rc.5 說明與下載](docs/releases/v0.2.1-neo-rc.5.md)。支援 Team 等待取消、PTC 編輯和工作列系統匣。此候選版未簽章。
+
 I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理查找程式碼、解釋行為或修改檔案，並在右側查看原文和工具結果。
 
 > **v0.2.0 更新**　在輸入框上方控制會話目標，到擴充管理分別設定搜尋網頁與讀取網址。[操作與研究紀錄](docs/goal-web-and-tool-settings.md)。已有 0.2.0 的使用者請重新下載。[查看本次更新](docs/releases/v0.2.0.md)

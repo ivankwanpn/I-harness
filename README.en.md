@@ -2,6 +2,8 @@
 
 [繁體中文](README.md) · [Download for Windows x64](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-Setup-0.2.0.exe) · [Release notes](https://github.com/ivankwanpn/I-harness/releases/tag/v0.2.0) · [Build from source](docs/build.md)
 
+> **Windows prerelease** · [0.2.1-neo-rc.5 release notes and downloads](docs/releases/v0.2.1-neo-rc.5.md#english). This unsigned build supports cancellable Team waits, PTC edits and the Windows system tray.
+
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 
 > **v0.2.0 update** · Control goals above the composer and configure web search and URL reading separately. [Usage and design notes](docs/goal-web-and-tool-settings.md#english-summary). If you already have 0.2.0, download a fresh copy. [What changed](docs/releases/v0.2.0.md#english)

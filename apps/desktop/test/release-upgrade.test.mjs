@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const candidateVersion = '0.2.1-neo-rc.4'
+const candidateVersion = '0.2.1-neo-rc.5'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -48,7 +48,7 @@ function syntheticCandidate() {
   }
 }
 
-it('keeps the rc.4 desktop version and generic prerelease parsing', async () => {
+it('keeps the rc.5 desktop version and generic prerelease parsing', async () => {
   const desktop = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   expect(desktop.version).toBe(candidateVersion)
   expect(parseReleaseVersion(desktop.version)).toEqual({
@@ -436,7 +436,7 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
   }
 })
 
-it('keeps current rc.4 docs on the unrestricted overlay policy and removes baseline references', async () => {
+it('keeps current rc.5 docs on the unrestricted overlay policy and removes baseline references', async () => {
   const files = [
     ['../installer/README.md', 'installer README'],
     ['../../../docs/build.md', 'build docs'],
@@ -451,18 +451,39 @@ it('keeps current rc.4 docs on the unrestricted overlay policy and removes basel
   const readme = await readFile(new URL('../installer/README.md', import.meta.url), 'utf8')
   expect(readme).toContain('overlay')
   expect(readme).toContain('obsolete')
-  // Current docs point at rc.4 only; rc.3 remains a historical release page.
+  // The archive hashes depend on the build's commit. The tagged source
+  // links to its checksum file so the tag and the packaged tree can match.
+  const notesPath = 'releases/v' + candidateVersion + '.md'
   const build = await readFile(new URL('../../../docs/build.md', import.meta.url), 'utf8')
   const portable = await readFile(new URL('../../../docs/portable.md', import.meta.url), 'utf8')
-  expect(build).toContain('docs/releases/v0.2.1-neo-rc.4.md')
-  expect(build).not.toContain('docs/releases/v0.2.1-neo-rc.3.md')
-  expect(portable).toContain('releases/v0.2.1-neo-rc.4.md')
-  expect(portable).not.toContain('releases/v0.2.1-neo-rc.3.md')
-  expect(readme).toContain('../../../docs/releases/v0.2.1-neo-rc.4.md')
-  expect(readme).not.toContain('../../../docs/releases/v0.2.1-neo-rc.3.md')
+  expect(build).toContain('docs/' + notesPath)
+  expect(portable).toContain(notesPath)
+  expect(readme).toContain('../../../docs/' + notesPath)
+  for (const text of [build, portable, readme]) {
+    expect(text).not.toContain('releases/v0.2.1-neo-rc.3.md')
+    expect(text).not.toContain('releases/v0.2.1-neo-rc.4.md')
+  }
 
+  const current = await readFile(new URL('../../../docs/' + notesPath, import.meta.url), 'utf8')
+  expect(current).toContain('# I-Harness v' + candidateVersion + '（Windows x64 預先發佈版）')
+  for (const name of [
+    'I-Harness-Setup-' + candidateVersion + '.exe',
+    'I-Harness-' + candidateVersion + '-windows-x64-portable.zip',
+    'release-manifest.json',
+    'SHA256SUMS.txt',
+  ]) {
+    const link = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + candidateVersion + '/' + name
+    expect(current.split('](' + link + ')')).toHaveLength(3)
+  }
+  for (const item of ['未簽章', '## English', 'unsigned', 'unrestricted', 'obsolete', 'upgradeBaselines', 'PTC', 'Team'])
+    expect(current).toContain(item)
+  expect(current).not.toMatch(/baselines\/|\{\{[^}]*SHA256\}\}/)
+})
+
+it('preserves the published RC4 and RC3 release notes and asset checksums', async () => {
   const notes = await readFile(new URL('../../../docs/releases/v0.2.1-neo-rc.4.md', import.meta.url), 'utf8')
-  expect(notes).toContain(candidateVersion)
+  expect(sha(notes)).toBe('bb8972e76a4af053604ee6d20c5b16700d1cf144da2be910d56e35e8dd74a00a')
+  expect(notes).toContain('0.2.1-neo-rc.4')
   expect(notes).toContain('unrestricted')
   expect(notes).toContain('obsolete')
   expect(notes).toContain('upgradeBaselines') // records that the pinned mechanism was removed
