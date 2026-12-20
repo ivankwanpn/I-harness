@@ -369,6 +369,97 @@ async function verifyPendingNavigation(win, peer) {
   return { question: true, approval: true, newChatAtPrimary: true, unsentDraft: false }
 }
 
+async function verifyReferenceDraft(win, peer) {
+  const count = peer.calls.length
+  const area = '.session-composer'
+  const chips = () => ui(win, "[...document.querySelectorAll('.neo-reference-open span')].map(b=>b.textContent)")
+  const text = '核對兩份引用，先不要送出'
+  const draft = () => ui(win, 'document.querySelector(".session-composer textarea").value')
+  await input(win, area + ' textarea', text)
+  const source = await folderIdFor(win, 'folder-b')
+  const selector = '[data-folder-id="' + source + '"][data-session-id="reference"]'
+  const drag = () => ui(win, `(() => {
+    const row = document.querySelector(${JSON.stringify(selector)})
+    const editor = document.querySelector('.composer-input')
+    const point = (node, type, buttons) => {
+      const rect = node.getBoundingClientRect()
+      node.dispatchEvent(new PointerEvent(type, { bubbles:true, cancelable:true, pointerId:11,
+        pointerType:'mouse', isPrimary:true, button:0, buttons,
+        clientX:rect.left+12, clientY:rect.top+10 }))
+    }
+    point(row,'pointerdown',1)
+    point(editor,'pointermove',1)
+    point(editor,'pointerup',0)
+  })()`)
+  await drag()
+  await until(async () => (await chips()).length === 1, 'dragged an exact foreign conversation onto the draft')
+  const first = await chips()
+  await drag()
+  await delay(60)
+  assert.deepEqual(await chips(), first)
+  await ui(win, `(() => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File(['const shipping = 49'], 'quote.ts', {type: 'text/plain'}))
+    const input = document.querySelector('.composer-input')
+    for (const name of ['dragenter','dragover','drop'])
+      input.dispatchEvent(new DragEvent(name, {bubbles:true,cancelable:true,dataTransfer}))
+  })()`)
+  await until(async () => (await chips()).includes('quote.ts'), 'OS file transfer accepted without sending')
+  // Use Chromium's file input on a real project file as well. A JS-created
+  // File has no native path, so it cannot exercise Electron's preload bridge.
+  const directory = path.join(path.dirname(folderB), 'folder-a', 'src')
+  await fs.mkdir(directory, { recursive: true })
+  const selected = path.join(directory, 'refund-policy.ts')
+  await fs.writeFile(selected, '// ' + 'not in the prompt'.repeat(4000))
+  const driver = win.webContents.debugger
+  await ui(win, `document.querySelector('.session-composer input[type=file]').addEventListener('change', event => {
+    const file = event.target.files[0]
+    window.__selection = { name:file.name, type:file.type }
+  }, {once:true})`)
+  driver.attach('1.3')
+  try {
+    const { root } = await driver.sendCommand('DOM.getDocument')
+    const { nodeId } = await driver.sendCommand('DOM.querySelector', {
+      nodeId: root.nodeId, selector: '.session-composer input[type=file]',
+    })
+    await driver.sendCommand('DOM.setFileInputFiles', { nodeId, files: [selected] })
+  } finally {
+    driver.detach()
+  }
+  await until(async () => (await chips()).includes('src/refund-policy.ts'), 'native path kept workspace-relative')
+    .catch(async (error) => {
+      const state = await ui(win, `({ file:window.__selection, message:document.querySelector('.session-composer [role=alert]')?.textContent, text:document.querySelector('.session-composer').innerText.slice(0,240) })`)
+      throw Error(error.message + ' ' + JSON.stringify(state))
+    })
+  await fs.appendFile(resultFile + '.steps', JSON.stringify(await ui(win, 'window.__selection')) + '\n')
+  assert.equal(await ui(win, "!!document.querySelector('.neo-reference small')"), false)
+  await click(win, '.composer-add')
+  await until(() => ui(win, '!!document.querySelector(".neo-composer-add-menu")'), 'add menu opened')
+  const geometry = await ui(win, `(() => {
+    const a=document.querySelector('.composer-surface').getBoundingClientRect()
+    const b=document.querySelector('.neo-composer-add-menu').getBoundingClientRect()
+    return { difference:Math.abs(a.width-b.width),above:b.bottom<=a.top, height:a.height }
+  })()`)
+  assert(geometry.above && geometry.difference < 2, JSON.stringify(geometry))
+  await captureNavigation(win, 'reference-menu')
+  await click(win,'.composer-add')
+  assert.equal(await draft(), text)
+  await selectConversation(win, 'folder-b')
+  assert.equal(await draft(), '')
+  assert.deepEqual(await chips(), [])
+  await selectConversation(win, 'folder-a')
+  assert.equal(await draft(), text)
+  assert.deepEqual(await chips(), [...first, 'quote.ts', 'src/refund-policy.ts'])
+  await click(win, '.neo-reference-open')
+  await until(() => ui(win, "!!document.querySelector('.neo-reference-messages pre')"), 'preview of referenced chat')
+  await click(win, by('關閉預覽'))
+  await captureNavigation(win, 'reference-restored')
+  for (let i = 0; i < 3; i++) await click(win, '.neo-reference-remove')
+  await input(win, area + ' textarea', '')
+  assert.equal(peer.calls.length, count)
+  return { chat: true, localFile: true, relativePath: true, isolated: true, noDispatch: true }
+}
+
 async function verifyStreamingNavigation(win, peer) {
   const question = '跨頁串流驗收'
   const draft = '模型回覆時寫下的下一筆草稿'
@@ -397,13 +488,14 @@ async function verifyStreamingNavigation(win, peer) {
     assert.equal(await occurrences(), 0)
     await selectConversation(win, 'folder-a')
     await until(streaming, 'original workspace reattached without submitting twice')
-    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), '')
+    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), draft)
     assert.equal(await ui(win, 'window.__ihFirstDocument'), 'unchanged')
     const loaded = new Promise((resolve) => win.webContents.once('did-finish-load', resolve))
     win.reload()
     await loaded
     await until(streaming, 'renderer reload reattached to the same live turn')
-    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), '')
+    assert.equal(await ui(win, 'document.querySelector(".neo-conversation textarea").value'), draft)
+    await input(win, '.neo-conversation textarea', '')
     assert.equal(gate.expired(), false)
   } finally {
     gate.release()
@@ -524,7 +616,8 @@ async function run(a, peer) {
   await click(a, btn('首頁'))
   await until(() => opened(a), 'pinned workspace')
   await selectConversation(a, 'folder-a')
-  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
+  assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), draft)
+  await input(a, '.neo-conversation textarea', '')
   assert.equal(peer.calls.length, 0)
   await pressRail(a, '設定')
   await until(async () => !(await opened(a)), 'settings temporarily covers pinned project tree')
@@ -604,6 +697,7 @@ async function run(a, peer) {
   assert.equal(loads, 0)
   assert.equal(await ui(a, 'document.querySelector(".neo-conversation textarea").value'), '')
   await captureNavigation(a, 'multiple-workspaces')
+  const references = await verifyReferenceDraft(a, peer)
   choice = null
   await click(a, by('開啟工作區'))
   await until(() => picks === 3, 'cancelled native folder choice')
@@ -719,7 +813,8 @@ async function run(a, peer) {
       groupedFolders: 2,
       switchedPrimary: true,
       archivedAndRestored: true,
-      draftDiscarded: true,
+      draftRestored: true,
+      references,
       sameWindow: true,
       historicalHit: 3,
       singleRenderer: true,
@@ -732,6 +827,7 @@ async function run(a, peer) {
 let first = true,
   peer
 app.on('browser-window-created', (_event, win) => {
+  win.show = () => win.showInactive()
   if (!first) return
   first = false
   win.webContents.once('did-finish-load', () =>

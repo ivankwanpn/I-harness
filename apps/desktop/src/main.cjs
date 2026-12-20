@@ -12,7 +12,7 @@ const {
   safeStorage,
   powerMonitor,
 } = require('electron')
-const { link, open, realpath, stat, unlink } = require('node:fs/promises')
+const { link, open, opendir, realpath, stat, unlink } = require('node:fs/promises')
 const { fork } = require('node:child_process')
 const path = require('node:path')
 const os = require('node:os')
@@ -153,6 +153,16 @@ function budget(key) {
   const value = Number(values[key])
   if (!Number.isSafeInteger(value) || value < 1) throw Error('Invalid --' + key)
   return value
+}
+
+// Convert an explicit file selection to a name only. All later reads still
+// go through normal workspace tools and their directory/revision checks.
+function relativeReference(folder, file) {
+  if (!folder || typeof file !== 'string' || !path.isAbsolute(file)) return null
+  const relative = path.relative(folder, file)
+  if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep))
+    return null
+  return relative.split(path.sep).join('/')
 }
 
 async function verifiedFolder(requested, bookmark) {
@@ -936,6 +946,23 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
             })
           }
           return { ok: true, value: await forkClient(params ?? {}) }
+        }
+        if (kind === 'composer/workspace-path') {
+          return { ok: true, value: relativeReference(folder, params?.file) }
+        }
+        if (kind === 'composer/choose-folder') {
+          const choice = await dialog.showOpenDialog(win, { properties: ['openDirectory'] })
+          if (choice.canceled || !choice.filePaths.length || !router.isActive(instance))
+            return { ok: true, value: null }
+          const directory = choice.filePaths[0]
+          const local = relativeReference(folder, directory)
+          if (local) return { ok: true, value: { path: local + '/' } }
+          const names = []
+          for await (const entry of await opendir(directory)) {
+            names.push(entry.name + (entry.isDirectory() ? '/' : ''))
+            if (names.length === 129) break
+          }
+          return { ok: true, value: { name: path.basename(directory) || path.parse(directory).root, names } }
         }
         if (kind === 'navigation/reveal' || kind === 'navigation/copy') {
           const bookmark = await bookmarkFor(params?.folderId, false)

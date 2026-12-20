@@ -437,3 +437,26 @@ it('keeps pins, current and pending visible in a long group and never truncates 
   await click(all('[role=menuitem]').find((el) => el.textContent === '全部收合'))
   expect(chats()).toHaveLength(0)
 })
+
+it('shows an unarchive action for the exact open chat and reveals a collapsed group on a new selection', async () => {
+  const other = { ...first, id: 'newer', title: 'New chat' }
+  const props = { info: { sessionScope: 'a' }, current: 'main', sessions: [first, other], label: (id) => id }
+  nav.edit = vi.fn(async () => {})
+  nav.state = { ...catalog, folders: [{ ...a, archived: [{ id: first.id, birth: first.birth }] }, b] }
+  await render(props)
+  expect(chats()).toEqual(['newer'])
+  expect(find('[role=status]').textContent).toContain('目前對話已封存')
+  await click(find('.neo-sidebar-notice button'))
+  expect(nav.edit).toHaveBeenCalledWith({
+    action: 'archive',
+    archived: false,
+    project: 'alpha',
+    folderIds: ['a'],
+    sessions: [{ folderId: 'a', id: first.id, birth: first.birth }],
+  })
+  await click(find('[aria-label="專案 Alpha"]'))
+  expect(chats()).toHaveLength(0)
+  await render({ ...props, current: 'newer' })
+  expect(chats()).toEqual(['newer'])
+  expect(find('.neo-sidebar-notice')).toBeNull()
+})

@@ -149,10 +149,21 @@ export function ProjectSidebar({
     },
   })
   const containing = scope && rows.find((p) => p.folders.some((f) => f.id === scope))
+  const activeFolder = containing?.folders.find((folder) => folder.id === scope)
+  const selected = sessions?.find((s) => s.id === current)
+  const archived =
+    selected?.birth &&
+    activeFolder?.archived?.some((entry) => entry.id === current && entry.birth === selected.birth)
   useEffect(() => {
     if (!scope || !containing) return
     tree.expanded.add(containing.id)
     tree.activity.get(scope)?.delete(current)
+    if (current && tree.collapsed?.has(containing.id)) {
+      const next = new Set(tree.collapsed)
+      next.delete(containing.id)
+      tree.collapsed = next
+      setCollapsed(next)
+    }
   }, [tree, scope, containing?.id, current])
   // Only the first nonempty query needs a scan. Edits filter the same lists,
   // including any folders that arrive after the text has changed.
@@ -364,6 +375,14 @@ export function ProjectSidebar({
         )}
       </div>
       {menu.notice}
+      {archived && !menu.notice && (
+        <div className="neo-sidebar-notice" role="status">
+          <span>目前對話已封存</span>
+          <button type="button" onClick={() => menu.restore(containing, activeFolder, selected)}>
+            取消封存
+          </button>
+        </div>
+      )}
       {menu.popup}
       {archivedProject && (
         <ArchiveConversations

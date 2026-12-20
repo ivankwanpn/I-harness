@@ -1,4 +1,4 @@
-import { sameImages } from '@ih-neo/core'
+import { sameImages, sameReferences } from '@ih-neo/core'
 import { sameSelection } from './model-choice.mjs'
 
 // Only explicit intent to queue, steer or ask aside stays with the in-memory
@@ -11,6 +11,7 @@ const deliveries = ['queue', 'aside', 'steer']
 // longer matches; the renderer releases that attempt and keeps the text for edit.
 const refused = {
   submit: new Set([
+    'INVALID_INPUT_REFERENCE',
     'DRAFT_SESSION_CHANGED',
     'MODEL_NOT_CONFIGURED',
     'MODEL_CHOICE_UNAVAILABLE',
@@ -49,7 +50,7 @@ export function draftDelivery(draft) {
 export function editDraft(draft, text) {
   if (text === draft.text) return draft
   const delivery = draftDelivery(draft)
-  return delivery ? { text, delivery } : { text }
+  return { text, ...(delivery && { delivery }), ...(draft.references?.length && { references: draft.references }) }
 }
 
 export const slashDelivery = (name) => (name === 'btw' ? 'aside' : name)
@@ -58,7 +59,7 @@ export function resolveDelivery(draft, active, preference) {
   const known = draftDelivery(draft)
   const command = !known && /^\/(btw|steer|queue)(?:\s+([\s\S]*))?$/u.exec(draft.text)
   const explicit = command ? slashDelivery(command[1]) : known
-  const kind = explicit ?? (active ? preference : 'queue')
+  const kind = explicit ?? (active && !draft.references?.length ? preference : 'queue')
   const control = kind !== 'queue'
   const needsTurn = !active && (control || Boolean(command))
   const label =
@@ -101,6 +102,7 @@ export function admissionMatches(attempt, receipt) {
   if (attempt.kind === 'submit') {
     if ((receipt.approval ?? 'scoped') !== (payload.approval ?? 'scoped')) return false
     if (!sameImages(receipt.images, payload.images)) return false
+    if (!sameReferences(receipt.references, payload.references)) return false
     return !payload.selection || sameSelection(payload.selection, receipt.selection ?? receipt.binding)
   }
   if (!receipt.inputId || !Number.isSafeInteger(receipt.start)) return false

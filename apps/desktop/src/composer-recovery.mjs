@@ -10,6 +10,26 @@ const modes = new Set(['workspace', 'proposal', 'read'])
 const approvals = new Set(['scoped', 'ask-changes', 'ask-all', 'delegate', 'full-access'])
 const identityFields = { submit: 'inputId', steer: 'steerId', aside: 'asideId' }
 
+// A renderer visit may end while its workspace stays open. Keep rich drafts
+// in this window only. Disk recovery below still excludes attachment data.
+export function conversationDrafts() {
+  const drafts = new Map()
+  const key = (folder, id) => JSON.stringify([folder, id])
+  function get(folder, id, birth) {
+    if (!folder || !id || !birth) return
+    const entry = drafts.get(key(folder, id))
+    return entry?.birth === birth ? entry.state : undefined
+  }
+  function put(folder, id, birth, state) {
+    if (!folder || !id || !birth) return
+    const owner = key(folder, id)
+    drafts.delete(owner)
+    if (state.draft.text || state.draft.references?.length || state.attachments?.length || state.attempt)
+      drafts.set(owner, { birth, state })
+  }
+  return { get, put }
+}
+
 export function composerRecoveryKey(scope, id) {
   if (typeof scope !== 'string' || !scope || typeof id !== 'string' || !id) return null
   return preferenceKey(scope, KIND, id)
@@ -41,7 +61,7 @@ export function storedAttempt(attempt) {
   if (!payload || typeof payload !== 'object' || typeof id !== 'string' || !id) return null
   if (typeof payload.text !== 'string' || !payload.text.trim()) return null
   // These attempts cannot be replayed faithfully without their in-memory files.
-  if (payload.videoId || payload.imageData || payload.images?.length) return null
+  if (payload.videoId || payload.imageData || payload.images?.length || payload.references !== undefined) return null
   const idField = identityFields[kind]
   if (payload[idField] !== id) return null
   const saved = { text: payload.text, [idField]: id }

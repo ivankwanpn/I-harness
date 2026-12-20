@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 const prefix = '--ih-setup-language='
 const setupLanguage = process.argv.findLast((arg) => arg.startsWith(prefix))?.slice(prefix.length)
 const observers = new Set()
@@ -49,6 +49,12 @@ function port(visit) {
       return call(kind, params)
     },
     async request(kind, params = {}) {
+      if (kind === 'composer/workspace-path') {
+        // Only a File supplied by the OS has a native location. Keep the
+        // absolute name inside the isolated bridge and the main process.
+        const file = params.file && webUtils.getPathForFile(params.file)
+        return file ? read(await call(kind, { file })) : null
+      }
       // Carry only the user's model choice to the first chat at the new
       // location. It is not a grant and does not enter the native Git request.
       let worktreeModel

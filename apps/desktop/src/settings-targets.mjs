@@ -5,6 +5,7 @@ import { desktopModels } from './desktop-models.mjs'
 import { projectCatalog, projectNavigation, projectSettings } from './project-navigation.mjs'
 import { workspacePreferences } from './workspace-settings.mjs'
 import { workspaceSessionLists } from './conversation-search.mjs'
+import { readConversationPage } from './conversation-reference.mjs'
 
 const changed = () => localFailure('WORKSPACE_CHANGED', '工作區資料夾已變更，請重新選取。')
 const operations = new Set([
@@ -20,6 +21,7 @@ const operations = new Set([
   'navigation/sessions',
   'navigation/title',
   'navigation/rename',
+  'navigation/reference',
 ])
 
 // Shared by the empty workbench and a conversation window. Only the main process
@@ -72,6 +74,13 @@ export function settingsTargets(config, local, emit, toolPackages = []) {
       })
     })
   }
+  async function readConversation(target, options) {
+    return withConversation(target, async (_ws, log, verify) => {
+      const result = readConversationPage(log, options)
+      await verify()
+      return result
+    })
+  }
   async function retire(entry) {
     if (!entry) return
     entry.controller.abort()
@@ -122,6 +131,7 @@ export function settingsTargets(config, local, emit, toolPackages = []) {
   async function request(kind, p = {}) {
     if (closing) throw localFailure('HOST_CLOSED', 'The desktop host closed.')
     if (kind === 'navigation/sessions') return lists.list(p.folderId, true)
+    if (kind === 'navigation/reference') return readConversation(p)
     if (kind === 'navigation/title' || kind === 'navigation/rename') {
       return withConversation(p, async (ws, _log, verify) => {
         const { current } = await ws.titles.read(p.sessionId)
@@ -227,6 +237,7 @@ export function settingsTargets(config, local, emit, toolPackages = []) {
   }
   return {
     handles: (kind) => operations.has(kind),
+    readConversation,
     request,
     close,
     invalidateModels: () => selected?.models.invalidate(),

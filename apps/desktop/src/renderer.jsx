@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   ArrowLeft,
@@ -9,7 +9,6 @@ import {
   GitBranch,
   MessagesSquare,
   ListChecks,
-  Paperclip,
   PanelLeft,
   PanelsTopLeft,
   PanelRightOpen,
@@ -44,8 +43,12 @@ import {
   writeComposerRecovery,
   clearComposerRecovery,
   clearComposerRecoveries,
+  conversationDrafts,
 } from './composer-recovery.mjs'
 import { FileComposer } from './FileComposer.jsx'
+import { ComposerAdd, ReferenceStrip } from './ComposerAdd.jsx'
+import { useComposerReferences } from './use-composer-references.mjs'
+import { ComposerDrag } from './reference-gesture.mjs'
 import { AttachmentTimeline } from './AttachmentTimeline.jsx'
 import { CompactionNotice } from './CompactionNotice.jsx'
 import { compactionStatus } from './compaction-status.mjs'
@@ -106,6 +109,7 @@ import './desktop-appearance.css'
 import './interaction-surfaces.css'
 import './turn-changes.css'
 import './sidebar-navigation.css'
+import './composer-references.css'
 
 const productName = 'I-Harness'
 const imageActivityKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
@@ -397,6 +401,7 @@ function Workbench({ location, tree, videoFor, images }) {
   const progress = useProgressDisplay(bridge, view, diagnosticScope, Boolean(teamOpen || page || jump))
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
+  navigation.label = (value) => titleFor(names, value)
   const fileAccess = conversationFiles(view)
   const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, fileAccess.editDirectory, view?.lastApproval)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
@@ -607,7 +612,9 @@ function Workbench({ location, tree, videoFor, images }) {
     setPage(next)
   }
   const closePage = () => {
-    if (document.hasFocus()) document.querySelector('.navigation-rail [aria-current=page]')?.focus()
+    // Restore the document's active element even if the window lost OS focus
+    // while the page was open. Never activate or raise the native window.
+    document.querySelector('.navigation-rail [aria-current=page]')?.focus({ preventScroll: true })
     setPage(null)
   }
   const pageTitle = page === 'search' ? '搜尋會話' : page === 'library' ? '專案' : '設定'
@@ -692,6 +699,10 @@ function Workbench({ location, tree, videoFor, images }) {
   const selectKey = info && preferenceKey(info.sessionScope, 'selected'),
     titleKey = info && preferenceKey(info.sessionScope, 'titles')
   const recoveryKey = info && id ? JSON.stringify([info.sessionScope, id]) : null
+  useLayoutEffect(() => {
+    if (view?.birth && view.sessionId === id)
+      tree.drafts.put(info?.sessionScope, id, view.birth, { draft, attachments, attempt })
+  }, [info?.sessionScope, id, view?.birth, draft, attachments, attempt, tree])
   const rememberRecovery = (currentDraft = draftRef.current, currentAttempt = attemptRef.current) => {
     if (!recoveryKey || activeComposerRecovery !== recoveryKey) return
     writeComposerRecovery(recoveryStorage(), info.sessionScope, id, {
@@ -817,9 +828,9 @@ function Workbench({ location, tree, videoFor, images }) {
     changingPolicy.current = null
     applyPolicy(false)
     const owner = info.sessionScope + '\u0000' + id
+    const returning = composerOwner.current !== owner && !prefill.current.has(id)
     if (composerOwner.current !== owner) {
-      // A different workspace or conversation starts clean. Only a genuine
-      // start of this owner (reload or first open in this renderer) restores.
+      // Start empty on switches until open verifies the destination generation.
       const switching = activeComposerRecovery !== null && activeComposerRecovery !== recoveryKey
       if (switching) clearComposerRecoveries(recoveryStorage())
       const recovered = switching
@@ -859,6 +870,7 @@ function Workbench({ location, tree, videoFor, images }) {
           notice.record.origin?.objective ||
             notice.record.title ||
             (notice.record.fact.text ? '新對話' : null) ||
+            notice.record.fact.references?.[0]?.name ||
             notice.record.fact.images?.[0]?.name ||
             '圖片',
         )
@@ -879,6 +891,15 @@ function Workbench({ location, tree, videoFor, images }) {
       .then((data) => {
         if (scope.current !== current) return
         const first = buffer.reduce(applyNotice, initialView(data))
+        const retained = returning && tree.drafts.get(info.sessionScope, id, first.birth)
+        if (retained) {
+          draftRef.current = retained.draft
+          attemptRef.current = retained.attempt
+          setDraft(retained.draft)
+          setAttachments(retained.attachments)
+          setAttempt(retained.attempt)
+          rememberRecovery(retained.draft, retained.attempt)
+        }
         tree.questions.sync(info.sessionScope, id, first.question ?? null)
         ready = true
         buffer = []
@@ -1001,6 +1022,26 @@ function Workbench({ location, tree, videoFor, images }) {
       if (scope.current === owner) setAttachments((current) => [...current, ...items])
     })
   }
+  const addDisabled = !view || offline || !!attempt || sending || imageBusy || compacting
+  const references = useComposerReferences({
+    bridge,
+    sessionId: id,
+    disabled: addDisabled,
+    scope,
+    editor,
+    draft: draftRef,
+    update: changeDraft,
+    issue: setIssue,
+    addImages,
+    hasImages: !!attachments.length,
+    hasVideo: !!recording,
+    closeDrawer: navDrawer.close,
+    addVideo(file) {
+      imageActivity.dismiss()
+      videos.select(file)
+    },
+    locked: () => !!(attemptRef.current || sendingLock.current || imageActivity.busy()),
+  })
   const removeImage = (uid) =>
     updateImages(() =>
       setAttachments((current) => current.filter((item) => item.id !== uid)),
@@ -1068,7 +1109,7 @@ function Workbench({ location, tree, videoFor, images }) {
       if (kind === 'submit') setAttachments([])
       setIssue('')
       if (kind === 'submit') {
-        rememberTitle(id, payload.text || payload.images?.[0]?.name || '圖片')
+        rememberTitle(id, payload.text || payload.references?.[0]?.name || payload.images?.[0]?.name || '圖片')
         editor.current?.focus()
       }
     } catch (e) {
@@ -1139,7 +1180,8 @@ function Workbench({ location, tree, videoFor, images }) {
       imageBusy ||
       imageProblem ||
       attemptRef.current ||
-      (!original.text.trim() && !attachments.length)
+      references.busy() ||
+      (!original.text.trim() && !attachments.length && !original.references?.length)
     )
       return
     const refs = attachments.map((i) => i.ref)
@@ -1156,6 +1198,7 @@ function Workbench({ location, tree, videoFor, images }) {
         ...(recording && { videoId: recording.id }),
         selection: choiceOf(selectedModel),
         ...(refs.length && { images: refs }),
+        ...(original.references?.length && { references: original.references }),
         mode: fileAccess.writeTarget,
         approval,
         ...(view.birth && { attemptBirth: view.birth }),
@@ -1180,6 +1223,7 @@ function Workbench({ location, tree, videoFor, images }) {
     if (
       !view?.live ||
       attachments.length ||
+      original.references?.length ||
       imageBusy ||
       view.unconfirmed ||
       offline ||
@@ -1385,7 +1429,7 @@ function Workbench({ location, tree, videoFor, images }) {
         setIssue('這個指令需要進行中的回合。')
         return
       }
-      changeDraft({ text: '', delivery: slashDelivery(key) })
+      changeDraft({ ...draftRef.current, text: '', delivery: slashDelivery(key) })
       setIssue('')
       editor.current?.focus()
       return
@@ -1526,10 +1570,11 @@ function Workbench({ location, tree, videoFor, images }) {
       !view.unconfirmed &&
       !imageProblem &&
       !imageBusy &&
+      !references.pending &&
       available,
   )
   const routeDraft = async () => {
-    if (sendingLock.current || attemptRef.current) return
+    if (sendingLock.current || attemptRef.current || references.busy()) return
     const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/u.exec(draftRef.current.text.trim())
     if (compactCommand) {
       changeDraft({ ...draftRef.current, text: '' })
@@ -1547,11 +1592,11 @@ function Workbench({ location, tree, videoFor, images }) {
       return
     }
     if (route.typed) {
-      changeDraft({ text: route.text, delivery: route.kind })
-      if (!route.text.trim() && !attachments.length) return
+      changeDraft({ ...draftRef.current, text: route.text, delivery: route.kind })
+      if (!route.text.trim() && !attachments.length && !draftRef.current.references?.length) return
     }
     if (route.control) {
-      if (attachments.length || recording || imageBusy || stopping) {
+      if (attachments.length || recording || imageBusy || stopping || draftRef.current.references?.length) {
         setIssue('這次無法引導或旁問。含附件的訊息可先排入下一回合。')
         return
       }
@@ -1560,7 +1605,7 @@ function Workbench({ location, tree, videoFor, images }) {
   }
   const mainLabel = routing.label
   const serviceStatus = useServiceStatus(bridge, view?.sessionId)
-  const hasReadyDraft = Boolean(draft.text.trim() || attachments.length)
+  const hasReadyDraft = Boolean(draft.text.trim() || attachments.length || draft.references?.length)
   const primaryStops = Boolean(active && !hasReadyDraft)
   const emptyChat = withoutWorkspace || (view && !view.headRevision && !view.live && !view.branch)
   const preview = active?.text ? { stepStartSeq: active.step, text: active.text, offset: 0 } : undefined
@@ -1669,7 +1714,7 @@ function Workbench({ location, tree, videoFor, images }) {
       </button>
     </TitleBar>
   )
-  return (
+  const workbench = (
     <div
       className={'neo-workbench' + (navDrawer.docked && !page ? '' : ' sidebar-hidden')}
       onKeyDown={(event) => {
@@ -1725,7 +1770,8 @@ function Workbench({ location, tree, videoFor, images }) {
           navigation={navigation}
           sessions={sessions}
           current={id}
-          label={(value) => titleFor(names, value)}
+          label={navigation.label}
+          onReference={addDisabled || references.pending ? undefined : references.conversation}
           running={Boolean(view?.live)}
           onRenamed={(target, title) => {
             if (target.folderId === info?.sessionScope) rememberTitle(target.sessionId, title, true)
@@ -2061,7 +2107,8 @@ function Workbench({ location, tree, videoFor, images }) {
                       {isTeammateNotice(item) ? '隊友已回報，等待主代理整理。' : (
                         <>
                           排隊中{item.selection ? ' · ' + modelText(item.selection) : ''}
-                          {item.images?.length ? ' · ' + item.images.length + ' 張圖片' : ''} · {item.text}
+                        {item.images?.length ? ' · ' + item.images.length + ' 張圖片' : ''} · {item.text}
+                        {item.referenceNames?.length ? ' · ' + item.referenceNames.join('、') : ''}
                         </>
                       )}
                     </span>
@@ -2212,7 +2259,8 @@ function Workbench({ location, tree, videoFor, images }) {
                     </button>
                   </div>
                 )}
-                <section className="session-composer">
+                <section className="session-composer" {...references.area}
+                  data-reference-drop={references.hover || undefined}>
                   {view?.question && (
                     <QuestionCard
                       key={view.question.token}
@@ -2247,19 +2295,24 @@ function Workbench({ location, tree, videoFor, images }) {
                       )
                     }
                     editor={
-                      <FileComposer
-                        key={id}
-                        editor={editor}
-                        bridge={bridge}
-                        sessionId={id}
-                        text={view ? draft.text : ''}
-                        placeholder={withoutWorkspace ? '從左側欄開啟工作區後即可輸入訊息' : undefined}
-                        disabled={!view || offline || pendingAttempt || sending || compacting}
-                        onChange={(text) => changeDraft(editDraft(draftRef.current, text))}
-                        onPaste={pasteImages}
-                        command={runSlash}
-                        send={routeDraft}
-                      />
+                      <>
+                        <ReferenceStrip items={view ? draft.references : undefined} pending={references.pending}
+                          bridge={bridge} sessionId={id}
+                          disabled={addDisabled || references.pending} remove={references.remove} />
+                        <FileComposer
+                          key={id}
+                          editor={editor}
+                          bridge={bridge}
+                          sessionId={id}
+                          text={view ? draft.text : ''}
+                          placeholder={withoutWorkspace ? '從左側欄開啟工作區後即可輸入訊息' : undefined}
+                          disabled={!view || offline || pendingAttempt || sending || compacting}
+                          onChange={(text) => changeDraft(editDraft(draftRef.current, text))}
+                          onPaste={pasteImages}
+                          command={runSlash}
+                          send={routeDraft}
+                        />
+                      </>
                     }
                     leadingActions={
                       <>
@@ -2267,33 +2320,16 @@ function Workbench({ location, tree, videoFor, images }) {
                           hidden
                           type="file"
                           ref={fileInput}
-                          accept="image/png,image/jpeg,image/gif,image/webp,video/webm,video/mp4,.webm,.mp4"
                           multiple
                           onChange={(e) => {
                             const files = Array.from(e.target.files ?? [])
                             e.target.value = ''
-                            if (
-                              files.some((f) => f.type.startsWith('video/') || /\.(webm|mp4)$/i.test(f.name))
-                            ) {
-                              if (files.length !== 1 || attachments.length) {
-                                setIssue('請單獨選取一段影片。')
-                                return
-                              }
-                              imageActivity.dismiss()
-                              videos.select(files[0])
-                            } else void addImages(files)
+                            void references.addFiles(files)
                           }}
                         />
-                        <button
-                          type="button"
-                          className="neo-icon composer-add"
-                          title="附加圖片或影片"
-                          aria-label="附加圖片"
-                          disabled={!view || offline || pendingAttempt || sending || imageBusy}
-                          onClick={() => fileInput.current?.click()}
-                        >
-                          <Paperclip size={16} />
-                        </button>
+                        <ComposerAdd key={id} nav={navigation} scope={info?.sessionScope} current={id}
+                          disabled={addDisabled || references.pending} files={() => fileInput.current?.click()}
+                          references={references} showTool={showTool} />
                         <ApprovalSelect
                           fullAccess={fullAccessAvailable}
                           key={id}
@@ -2452,7 +2488,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     <ContextSize window={view.historyWindow} request={view.modelSize} />
                     <InputMeterPanel
                       view={view}
-                      draft={{ text: draft.text, images: attachments.map((i) => i.ref) }}
+                      draft={{ text: draft.text, images: attachments.map((i) => i.ref), referenceCount: draft.references?.length }}
                     />
                     <AutomaticSummary
                       bridge={bridge}
@@ -2562,6 +2598,7 @@ function Workbench({ location, tree, videoFor, images }) {
       {!withoutWorkspace && <ComputerUseConsent bridge={bridge} />}
     </div>
   )
+  return <ComposerDrag.Provider value={references.drag}>{workbench}</ComposerDrag.Provider>
 }
 
 initializeAppearance()
@@ -2580,6 +2617,7 @@ function Desktop() {
       waiting: new Map(),
       dates: new Map(),
       questions: createQuestionDrafts(),
+      drafts: conversationDrafts(),
     }),
     [],
   )

@@ -107,8 +107,8 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
         '--session',
         'reference',
       ],
-      // Includes two additional live turns, a question draft and a second-root approval.
-      { env, cwd: base, windowsHide: true, timeout: 100000 },
+      // Includes live turns, a second-root approval, drag and draft round trips.
+      { env, cwd: base, windowsHide: true, timeout: 130000 },
     )
     const error = await readFile(result + '.error', 'utf8').catch(() => null)
     if (error) throw Error(error + '\n' + (await readFile(result + '.steps', 'utf8')))
@@ -119,12 +119,13 @@ it.skipIf(process.platform !== 'win32' || !process.env.IH_AUDIT_GATEWAY)(
       switchedPrimary: true,
       archivedAndRestored: true,
       pending: { question: true, approval: true, newChatAtPrimary: true, unsentDraft: false },
-      draftDiscarded: true,
+      draftRestored: true,
+      references: { chat: true, localFile: true, relativePath: true, isolated: true, noDispatch: true },
       sameWindow: true,
       historicalHit: 3,
       singleRenderer: true,
       simultaneousWorkspaces: true,
     })
   },
-  120000,
+  150000,
 )

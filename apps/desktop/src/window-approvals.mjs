@@ -7,6 +7,8 @@ import { createLocalBackground, LOCAL_COMMAND_ID } from './local-background.mjs'
 // model destinations, MCP calls and plug-in grants are separate decisions.
 const reads = new Set([
   'read_file',
+  'read_session',
+  'read_attachment',
   'read_git_changes',
   'list_directory',
   'find_files',

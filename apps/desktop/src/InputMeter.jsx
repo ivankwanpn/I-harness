@@ -1,4 +1,5 @@
 import { HistoryWindowStats } from './HistoryWindowStats.jsx'
+import { uiText } from './ui-language.mjs'
 import React from 'react'
 
 const labels = {
@@ -53,12 +54,13 @@ export function InputMeterPanel({ view, draft }) {
   return (
     <section className="neo-input-meter" aria-label="模型輸入分項">
       <h3>模型輸入</h3>
-      {d.bytes || d.attachments ? (
+      {d.bytes || d.attachments || draft?.referenceCount ? (
         <p data-draft-size>
           尚未送出的文字 <strong>{fmt(d.bytes)} bytes</strong>
           {d.attachments
             ? '，另有 ' + d.attachments + ' 張附件（原檔 ' + fmt(d.attachmentBytes) + ' bytes）'
             : ''}
+          {draft?.referenceCount ? uiText('，另有 {count} 項按需讀取的引用', { count: draft.referenceCount }) : ''}
           。完整請求會在送交模型前組裝。
         </p>
       ) : null}

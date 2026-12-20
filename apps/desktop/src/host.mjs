@@ -4,6 +4,7 @@ import path from 'node:path'
 import { workspacePreferences, isWorkspacePreference, sessionName } from './workspace-settings.mjs'
 import { desktopModels } from './desktop-models.mjs'
 import { settingsTargets } from './settings-targets.mjs'
+import { referenceTools } from './reference-tools.mjs'
 import { changeRevision } from './turn-locator.mjs'
 import { localSessionTitle } from '@ih-neo/session-title'
 import { videoReads } from './video-reads.mjs'
@@ -16,6 +17,7 @@ import {
   cancelQueuedInput,
   replayTextHistory,
   inputImages,
+  inputReferences,
   isApprovalPolicy,
   sameImages,
 } from '@ih-neo/core'
@@ -169,7 +171,7 @@ const desktopPtcCapabilities = (option) => {
 const TURN_ORIGIN_HUMAN = Object.freeze({ kind: 'human' })
 // Old schema-1..3 sessions stay in their format and record no origin.
 const steerOrigin = (log, origin) => (log.header().schema === 4 ? { origin } : undefined)
-const summary = ({ inputId, status, start, text, admitted, code, binding, images, approval, origin }) => ({
+const summary = ({ inputId, status, start, text, admitted, code, binding, images, references, approval, origin }) => ({
   inputId,
   status,
   start,
@@ -178,6 +180,7 @@ const summary = ({ inputId, status, start, text, admitted, code, binding, images
   ...(origin?.kind === 'host' && origin.purpose === 'teammate' && { origin }),
   ...(approval && { approval }),
   ...(images && { images }),
+  ...(references && { references }),
   code,
   ...(binding && { selection: choiceOf(binding) }),
 })
@@ -1995,7 +1998,7 @@ async function hostForWorkspace(
           : undefined,
         actor.log.records()[0].digest,
       )
-      if (fact.type === 'input/admitted') displayed.title = localSessionTitle(fact.text)
+      if (fact.type === 'input/admitted') displayed.title = localSessionTitle(fact.text || fact.references?.[0]?.name)
       const approvalOrigin = approvalOrigins
         .get(actor.log)
         ?.take(fact, true, actor.session.approvalState()?.revision ?? fact.start)
@@ -2175,12 +2178,18 @@ async function hostForWorkspace(
         },
         operatorTools: (inputId) => {
           const input = operatorInputs.get(inputId)
-          if (!input) return team ? [...workspaceTools, ...team.tools] : []
+          // Only an explicit, human-attributed queue entry may recover its
+          // own references. Tool text and earlier chats cannot grant access.
+          const restored = input ? undefined : findTextJournalInput(log, inputId)
+          const references = input?.references ?? (restored?.origin?.kind === 'human' ? restored.references : undefined)
+          const readers = referenceTools(references, inputId, targets.readConversation)
+          if (!input) return team ? [...workspaceTools, ...readers, ...team.tools] : readers
           // Teammate actors are built separately from workspaceChatTools only;
           // they never inherit this human-input command grant.
           return [
             ...(input.workspaceEdits ? workspaceTools : []),
             ...(input.workspaceEdits ? workspaceCommands : []),
+            ...readers,
             ...policies.localTools(id, actorBirth),
             ...(team ? team.tools : []),
           ]
@@ -2507,6 +2516,7 @@ async function hostForWorkspace(
     attemptBirth,
     videoId,
     origin,
+    references,
   ) {
     const internal = !!scheduled?.goalTicket || !!scheduled?.goalV3Ticket
     if ((isGoalInput(inputId) || isGoalV3RoundInput(inputId)) && !internal)
@@ -2526,6 +2536,7 @@ async function hostForWorkspace(
         attemptBirth,
         videoId,
         origin,
+        references,
       )
     } finally {
       done?.()
@@ -2544,17 +2555,19 @@ async function hostForWorkspace(
     attemptBirth,
     videoId,
     origin,
+    requestedReferences,
   ) {
     if (approval !== undefined && !isApprovalPolicy(approval))
       reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準方式。')
     const refs = requestedImages === undefined ? undefined : inputImages(requestedImages)
+    const references = requestedReferences === undefined ? undefined : inputReferences(requestedReferences)
     checkImagePayloads(refs, imageData)
     if (
       typeof inputId !== 'string' ||
       !inputId.trim() ||
       inputId.length > 200 ||
       typeof text !== 'string' ||
-      (!text.trim() && !refs)
+      (!text.trim() && !refs && !references)
     )
       reject('INVALID_INPUT', 'A nonempty message and input ID are required.')
     return serial(id, async () => {
@@ -2599,7 +2612,7 @@ async function hostForWorkspace(
         reject('GOAL_USER_INPUT_FIRST', '先處理已受理的使用者訊息。')
       let previous
       if (actor) {
-        const known = checkInputSelection(actor.session.input(inputId), text, selection, refs, approval)
+        const known = checkInputSelection(actor.session.input(inputId), text, selection, refs, approval, references)
         if (known) return summary(known)
       } else {
         const reader = await ws.location(id).read(true)
@@ -2611,7 +2624,7 @@ async function hostForWorkspace(
               (goalTicket || goalV3Ticket) &&
               openTextEventHistory(log).inputs.some((i) => unfinished(i) && i.inputId !== inputId),
             tip: log.records().at(-1).digest,
-            input: submittedInput(log, inputId, text, selection, refs, approval),
+            input: submittedInput(log, inputId, text, selection, refs, approval, references),
             proposal: Boolean(log.header().proposal),
           })))
         // submit acknowledges admission. A matching receipt can be read in every state,
@@ -2687,7 +2700,7 @@ async function hostForWorkspace(
           )
             reject('GOAL_USER_INPUT_FIRST', '會話已收到另一筆訊息。')
           if (previous?.tip === log.records().at(-1).digest) return
-          return submittedInput(log, inputId, text, selection, refs, approval)
+          return submittedInput(log, inputId, text, selection, refs, approval, references)
         })
         if (attached.receipt) return summary(attached.receipt)
         actor = attached.actor
@@ -2703,6 +2716,7 @@ async function hostForWorkspace(
           if (approval === 'full-access' && actor.log.records()[0].digest !== inputBirth)
             reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
           actor.operatorInputs.set(inputId, {
+            ...(references && origin?.kind === 'human' && { references }),
             goal: !!goalTicket,
             selection: currentPolicy,
             workspaceEdits,
@@ -2724,6 +2738,7 @@ async function hostForWorkspace(
           videoId === undefined ? undefined : videos.bind(id, inputId),
           interactive,
           origin,
+          references,
         )
         if (!unfinished(input)) releaseIfIdle(id, actor)
         return summary(input)
@@ -3054,6 +3069,7 @@ async function hostForWorkspace(
           ...(f.approval && { approval: f.approval }),
           status: 'queued',
           ...(f.images && { images: f.images }),
+          ...(f.references && { referenceNames: f.references.map((ref) => ref.name) }),
         })
       else if (f.type === 'turn/start' && states.has(f.inputId))
         Object.assign(states.get(f.inputId), { status: 'started', start: record.revision })
@@ -3286,7 +3302,7 @@ async function hostForWorkspace(
           kind === 'fork/choices'
             ? page.reverse().map((i) => ({
                 inputId: i.inputId,
-                text: i.text.slice(0, 140) || i.images?.[0]?.name || '圖片',
+                text: i.text.slice(0, 140) || i.references?.[0]?.name || i.images?.[0]?.name || '圖片',
                 completed: i.status === 'completed',
               }))
             : page.map((t) => ({
@@ -3300,6 +3316,17 @@ async function hostForWorkspace(
       })
     }
     if (connections.has(kind)) return connections.get(kind)(p)
+    if (kind === 'navigation/reference') {
+      const current = view
+      if (!current || current.id !== p.destination || current.version !== selectionVersion)
+        reject('VIEW_REPLACED', '請先開啟要加入引用的對話。')
+      if (p.folderId === ws.sessionScope && current.id === p.sessionId)
+        reject('SAME_CONVERSATION', '無法引用目前的對話。')
+      const result = await targets.request(kind, p)
+      if (closed || view !== current || current.version !== selectionVersion)
+        reject('VIEW_REPLACED', '選取的會話已變更。')
+      return result
+    }
     if (targets.handles(kind)) return targets.request(kind, p)
     // Main-process only: these kinds are deliberately absent from desktopRequestKinds, so the
     // renderer cannot fetch pending check details or answer them through neo:request.
@@ -4467,6 +4494,7 @@ async function hostForWorkspace(
             p.attemptBirth,
             p.videoId,
             reserved ? undefined : TURN_ORIGIN_HUMAN,
+            p.references,
           )
         }
       // Only the native main process may send this operation, and only

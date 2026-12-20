@@ -1,4 +1,5 @@
 import { uiText } from './ui-language.mjs'
+import { ComposerDrag } from './reference-gesture.mjs'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight, File, FolderOpen, ListTree, RefreshCw, Search } from 'lucide-react'
 import { RelatedCodeSearch } from './RelatedCode.jsx'
@@ -10,6 +11,7 @@ import { ProjectCommand } from './ProjectCommand.jsx'
 export { MatchedText } from './MatchedText.jsx'
 
 function FileRows({ tree, query, depth, flat = false }) {
+  const drag = React.useContext(ComposerDrag)
   const [page, setPage] = useState({ items: [], next: null, loading: true })
   const [cursor, setCursor] = useState(null)
   useEffect(() => {
@@ -55,6 +57,9 @@ function FileRows({ tree, query, depth, flat = false }) {
             <button
               type="button"
               className="neo-file-row"
+              onPointerDown={(e) => drag?.(e, {
+                kind: dir ? 'folder' : 'file', path: item.path, revision: page.revision,
+              }, label)}
               role="treeitem"
               tabIndex={tree.focusPath === item.path || (!tree.focusPath && depth === 1 && i === 0) ? 0 : -1}
               data-path={item.path}

@@ -4,6 +4,8 @@ import { createPortal } from 'react-dom'
 import { folderLabel } from './project-rows.mjs'
 import { preferenceKey } from './workspace-preferences.mjs'
 import { uiText } from './ui-language.mjs'
+import { conversationTarget } from './composer-references.mjs'
+import { ComposerDrag } from './reference-gesture.mjs'
 
 const identity = (f, s) => JSON.stringify([f.id, s.id, s.birth])
 const hidden = (f, s) => s.birth && f.archived?.some((item) => item.id === s.id && item.birth === s.birth)
@@ -166,6 +168,7 @@ export function SessionList({
   running,
 }) {
   const { rows, issues, loading } = list
+  const drag = React.useContext(ComposerDrag)
   const [showAll, setShowAll] = useState(() => nav.tree.more?.has(project.id) ?? false)
   const items = rows.map((row) => {
     const { folder, s, active } = row
@@ -173,12 +176,16 @@ export function SessionList({
     const waiting = nav.tree.waiting?.get(folder.id)?.get(s.id)
     const marker = waiting ?? (active ? attention?.get(s.id) : nav.tree.activity.get(folder.id)?.get(s.id))
     const approval = (active && approvals?.includes(s.id)) || marker === 'approval/pending'
-    return { ...row, selected, marker, approval, running: selected && running }
+    const hasDraft = !selected && !!nav.tree.drafts?.get(folder.id, s.id, s.birth)
+    return { ...row, selected, marker, approval, hasDraft, running: selected && running }
   })
   // Always keep the current row and conversations needing attention within reach.
   const brief =
     menu && !query
-      ? items.filter((row, index) => index < 6 || row.selected || row.pinned || row.marker || row.approval)
+      ? items.filter(
+          (row, index) =>
+            index < 6 || row.selected || row.pinned || row.marker || row.approval || row.hasDraft,
+        )
       : items
   const remaining = items.length - brief.length
   const fold = () => {
@@ -206,6 +213,11 @@ export function SessionList({
               disabled={nav.opening}
               data-folder-id={folder.id}
               data-session-id={s.id}
+              onPointerDown={
+                available && !selected && menu.references
+                  ? (e) => drag?.(e, conversationTarget(row), row.name)
+                  : undefined
+              }
               aria-current={selected ? 'page' : undefined}
               title={project.folders.length > 1 ? name + ' · ' + folder.path : name}
               onClick={() => {
@@ -220,6 +232,7 @@ export function SessionList({
                 <MessageSquare size={13} aria-hidden="true" />
               )}
               <span>{name}</span>
+              {row.hasDraft && <SquarePen size={13} aria-label="有未送出的草稿" />}
               {approval ? (
                 <ShieldAlert size={14} aria-label="待核準" />
               ) : (

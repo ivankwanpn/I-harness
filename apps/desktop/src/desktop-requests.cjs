@@ -5,6 +5,7 @@
 const desktopRequestKinds = Object.freeze([
   'navigation/list',
   'worktree/preview',
+  'navigation/reference',
   'navigation/sessions',
   'navigation/title',
   'navigation/rename',

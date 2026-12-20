@@ -196,6 +196,7 @@ export function applyNotice(view, notice) {
           status: 'queued',
           ...(isTeammateNotice(f) && { origin: f.origin }),
           ...(f.images && { images: f.images }),
+          ...(f.references && { referenceNames: f.references.map((ref) => ref.name) }),
           admitted: r.revision,
           ...(f.approval && { approval: f.approval }),
           ...(selection && { selection }),
@@ -381,7 +382,10 @@ export function timelineRows(records, steering = [], historical = false, pending
       })
     } else if (f.type === 'input/admitted')
       rows.push({
-        ...message('user', f.inputId?.startsWith('video:') ? '[影片附件] ' + f.text : f.text),
+        ...message('user', [
+          ...(f.references ?? []).map((ref) => uiText('引用「{name}」', { name: ref.name })),
+          f.inputId?.startsWith('video:') ? '[影片附件] ' + f.text : f.text,
+        ].filter(Boolean).join('\n')),
         ...(f.images && { imageRefs: f.images, imageInputId: f.inputId }),
       })
     if (historical && (f.type === 'aside/admitted' || f.type === 'aside/end')) {

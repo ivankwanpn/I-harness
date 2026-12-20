@@ -299,7 +299,10 @@ export function useSidebarMenu({ nav, manage, onRenamed, onReference, openArchiv
   return {
     projectMenu,
     sessionMenu,
+    references: Boolean(onReference),
     sectionMenu,
+    restore: (project, folder, session) =>
+      run(() => nav.edit(sessionMarker(project, folder, session, { action: 'archive', archived: false }))),
     current: menu?.key,
     popup: (
       <>

@@ -1,11 +1,13 @@
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
+import { startLocalModels } from '@ih-neo/test-support'
 import { mkdir, mkdtempDisposable } from 'node:fs/promises'
 import path from 'node:path'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
 import { projectNavigation } from '../src/project-navigation.mjs'
+import { conversationPage } from '../src/conversation-reference.mjs'
 
-async function workspaces() {
+async function workspaces(emit = () => {}) {
   const scratch = await mkdtempDisposable(
     path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'sidebar-rows-'),
   )
@@ -29,13 +31,17 @@ async function workspaces() {
       }
       await withResource(await loc.writer(false), async (writer) =>
         withResource(await loc.execute(writer, model), async (run) => {
-          await run.submit('start', 'Review ' + who)
+          await run.session.submit('start', 'Review ' + who, {
+            references: [
+              { kind: 'file', id: 'doc1', name: 'spec.txt', content: 'nested text must not be reattached' },
+            ],
+          })
           expect((await run.session.settled('start')).status).toBe('completed')
         }),
       )
     })
   }
-  const host = await createDesktopHost({ workspace: workspaces[0], home, desktopHome }, () => {})
+  const host = await createDesktopHost({ workspace: workspaces[0], home, desktopHome }, emit)
   onTestFinished(() => host.close())
   const request = (kind, params) => host.request(kind, params)
   const {
@@ -61,6 +67,18 @@ it('pins and renames a sibling without switching, lending its path or renaming a
   }
   const open = await request('open', { sessionId })
   expect(open.birth).not.toBe(birth)
+  const quote = (p) => request('navigation/reference', { destination: sessionId, ...p })
+  await expect(quote(target)).resolves.toMatchObject({
+    messages: [
+      { role: 'user', text: 'Review mobile' },
+      { role: 'assistant', text: 'Answer for mobile' },
+    ],
+  })
+  await expect(quote({ ...target, destination: 'another' })).rejects.toMatchObject({ code: 'VIEW_REPLACED' })
+  await expect(quote({ ...target, folderId: local.id, birth: open.birth })).rejects.toMatchObject({
+    code: 'SAME_CONVERSATION',
+  })
+  await expect(quote({ ...target, birth: open.birth })).rejects.toMatchObject({ code: 'VIEW_REPLACED' })
   const expected = await request('navigation/title', target)
   expect(expected.title).toContain('mobile')
   expect(expected).not.toHaveProperty('excerpt')
@@ -88,3 +106,103 @@ it('pins and renames a sibling without switching, lending its path or renaming a
   })
   expect(unpinned.folders[1].pinnedSessions).toEqual([])
 })
+
+it('references only visible text, in source order, inside the page limit', () => {
+  const records = [
+    { type: 'input/admitted', text: 'old' },
+    { type: 'turn/end', answer: '新'.repeat(4000) },
+    { type: 'input/admitted', text: 'last' },
+    { type: 'aside/admitted', text: 'private' },
+    { type: 'tool/request', text: 'planning' },
+    { type: 'tool/result', content: 'secret output' },
+    { type: 'turn/end', answer: 'reply' },
+    { type: 'input/admitted', inputId: 'notice', text: 'delivery' },
+    { type: 'turn/end', inputId: 'notice', answer: 'automated' },
+  ]
+  const history = {
+    inputs: [{ inputId: 'notice', origin: { kind: 'host' } }],
+    headRevision: records.length,
+    entryAt(revision) {
+      return { record: { fact: records[revision - 1] } }
+    },
+  }
+  const result = conversationPage(history, {}, 256)
+  expect(result.nextCursor).toMatch(/^2\./)
+  expect(result.messages.map((m) => m.text)).toEqual(['新'.repeat(247), 'last', 'reply'])
+  const before = conversationPage(history, { cursor: result.nextCursor })
+  expect(before.messages.map((m) => m.text)).toEqual(['old', '新'.repeat(3753)])
+  expect(() => conversationPage(history, { cursor: '24' })).toThrow()
+})
+
+it('sends handles, serves only explicitly requested pages and retires both readers on the next turn', async () => {
+  const steps = []
+  const model = await startLocalModels({
+    handleTool({ offered, result, body }) {
+      steps.push({ offered, result, prompt: JSON.stringify(body) })
+      if (steps.length === 1) return { tool: 'read_session', id: 'wrong', args: { sessionId: 'same' } }
+      if (steps.length === 2)
+        return { tool: 'read_session', id: 'chat', args: { sessionId: 'selected-chat', limit: 1 } }
+      if (steps.length === 3)
+        return { tool: 'read_attachment', id: 'file', args: { attachmentId: 'attached', limit: 50 } }
+      return { text: 'Done' }
+    },
+  })
+  onTestFinished(() => model.close())
+  vi.stubEnv('IH_NEO_BASE_URL', model.baseUrl)
+  vi.stubEnv('IH_NEO_MODEL', 'fixture')
+  vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
+  vi.stubEnv('IH_NEO_API_KEY', 'synthetic')
+  vi.stubEnv('NO_PROXY', '*')
+  onTestFinished(() => vi.unstubAllEnvs())
+  const pending = new Map()
+  const { request, target } = await workspaces((event) => {
+    const f = event.record?.fact
+    if (f?.type === 'turn/end' || f?.type === 'turn/failed') pending.get(f.inputId)?.resolve(f)
+    if (event.type === 'approval/pending' && event.item)
+      for (const p of pending.values()) p.reject(Error('Unexpected approval for ' + event.item.tool))
+  })
+  const sessionId = target.sessionId
+  await request('open', { sessionId })
+  const ref = { kind: 'conversation', name: 'Mobile', id: 'selected-chat', target }
+  const file = { kind: 'file', name: 'selected.md', id: 'attached', content: 'only when asked: PRICE-8934' }
+  const submit = async (inputId, references) => {
+    const work = Promise.withResolvers()
+    pending.set(inputId, work)
+    const args = {
+      sessionId,
+      inputId,
+      text: 'Review these references',
+      mode: 'workspace',
+      approval: 'ask-changes',
+      ...(references && { references }),
+    }
+    const receipt = await request('submit', args)
+    expect(receipt.references).toEqual(references)
+    expect((await work.promise).type).toBe('turn/end')
+    return args
+  }
+  const first = await submit('read-one', [ref, file, { kind: 'file', name: 'src/checkout.ts' }])
+  expect(steps).toHaveLength(4)
+  expect(steps[0].offered).toEqual(expect.arrayContaining(['read_session', 'read_attachment', 'read_file']))
+  expect(steps[0].prompt).toContain('selected-chat')
+  expect(steps[0].prompt).toContain('src/checkout.ts')
+  expect(steps[0].prompt).not.toContain('PRICE-8934')
+  expect(steps[0].prompt).not.toContain('Answer for mobile')
+  expect(steps[0].prompt).not.toContain(target.folderId)
+  expect(steps[0].prompt).not.toContain(target.birth)
+  expect(steps[1].result.content).toContain('unavailable')
+  expect(steps[1].prompt).not.toContain('Answer for mobile')
+  expect(steps[2].result.content).toContain('Answer for mobile')
+  expect(steps[2].result.content).not.toContain('Review mobile')
+  expect(steps[2].prompt).not.toContain('PRICE-8934')
+  expect(steps[3].result.content).toContain('PRICE-8934')
+  expect(steps[3].prompt).not.toContain('nested text must not be reattached')
+  await request('submit', first)
+  await expect(request('submit', { ...first, references: [ref] })).rejects.toMatchObject({
+    code: 'INPUT_ID_CONFLICT',
+  })
+  await submit('no-reference')
+  expect(steps).toHaveLength(5)
+  expect(steps[4].offered).not.toContain('read_session')
+  expect(steps[4].offered).not.toContain('read_attachment')
+}, 75000)
