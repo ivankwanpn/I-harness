@@ -14,12 +14,12 @@ import {
 import { WORKSPACE_CHECK_TOOL_NAME } from '@ih-neo/workspace-checks'
 import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '@ih-neo/test-support'
+import { checkUsage, expectCheckerReport, waitedReport } from './fixtures/team-check-report.mjs'
 
 const require = createRequire(import.meta.url)
 const { desktopRequestKinds } = require('../src/desktop-requests.cjs')
 
 afterEach(() => vi.unstubAllEnvs())
-const usage = { prompt_tokens: 24, completion_tokens: 6 }
 const offeredBy = (offered) => new Set(offered)
 const runtimeDigest = 'a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01'
 const trustedNode = process.env.IH_NEO_TRUSTED_LINUX_NODE
@@ -85,13 +85,14 @@ async function fixture({ envFile, extraConfig = {}, team = true }) {
   const childPackets = []
   let rootSpawned = false
   const peer = await startLocalModels({
-    usage: () => usage,
+    usage: () => checkUsage,
     async handleTool(packet) {
       const { offered, result, body } = packet
       const names = offeredBy(offered)
       const user = lastUserText(body)
       packets.push({ offered, result, user, model: body?.model })
       if (names.has('subagent')) {
+        if (!result && rootSpawned) return { text: 'Unexpected extra lead turn.' }
         if (!result)
           return {
             tool: 'subagent',
@@ -107,9 +108,10 @@ async function fixture({ envFile, extraConfig = {}, team = true }) {
           rootSpawned = true
           return { tool: 'wait_agent', args: { targets: ['checker'], timeoutMs: 15000 }, id: 'root-wait' }
         }
-        if (result.id === 'root-wait') return { text: 'Waiting for confined snapshot check teammate.' }
-        if (user.includes('confined check completed') || user.includes('unavailable'))
-          return { text: 'Confined snapshot check workflow complete.' }
+        if (result.id === 'root-wait') {
+          const report = waitedReport(result)
+          return { text: report?.answer ?? 'No check report received.' }
+        }
         return { text: 'Root acknowledged.' }
       }
       childPackets.push({ offered, result, user })
@@ -204,7 +206,7 @@ it('unset operator env exposes no confined tool, and forged renderer/model confi
   expect(f.childPackets[0].offered).not.toContain(WORKSPACE_CHECK_TOOL_NAME)
   expect(f.childPackets[0].offered).toEqual(expect.arrayContaining(['read_file', 'find_files', 'search_text']))
   await vi.waitFor(() => {
-    expect(f.packets.some((p) => p.offered.includes('subagent') && p.user.includes('unavailable'))).toBe(true)
+    expectCheckerReport(f.packets, 'confined check tool unavailable; confined check completed', 1)
   }, { timeout: 15000 })
 }, 40000)
 
@@ -269,8 +271,7 @@ it.runIf(realEnvironment)(
     expect(existsSync(path.join(f.archiveDirectory, receipt.sourceSha256 + '.tar'))).toBe(true)
     expect(await readFile(path.join(f.workspace, 'fixture.txt'), 'utf8')).toBe('MUTABLE_DRIFT\n')
     await vi.waitFor(() => {
-      const roots = f.packets.filter((p) => p.offered.includes('subagent'))
-      expect(roots.some((p) => p.user.includes('confined check completed') && p.user.includes('knownInputTokens'))).toBe(true)
+      expectCheckerReport(f.packets, 'confined check completed', 2)
     }, { timeout: 15000 })
   },
   120000,

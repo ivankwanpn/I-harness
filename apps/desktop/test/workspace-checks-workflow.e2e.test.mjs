@@ -6,6 +6,7 @@ import path from 'node:path'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '@ih-neo/test-support'
+import { checkUsage, waitedReport } from './fixtures/team-check-report.mjs'
 import { WORKSPACE_CHECK_UNCONFINED_WARNING } from '@ih-neo/workspace-checks'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
@@ -14,7 +15,6 @@ const require = createRequire(import.meta.url)
 const { createWorkspaceCheckConfirmations } = require('../src/workspace-check-confirm.cjs')
 
 afterEach(() => vi.unstubAllEnvs())
-const usage = { prompt_tokens: 24, completion_tokens: 6 }
 const offeredBy = (offered) => new Set(offered)
 function lastUserText(body) {
   const messages = body?.messages ?? body?.input ?? []
@@ -77,7 +77,7 @@ async function fixture() {
   let greetingAtReview
   let finalRootAnswer
   const peer = await startLocalModels({
-    usage: () => usage,
+    usage: () => checkUsage,
     async handleTool(packet) {
       const { offered, result, body } = packet
       const names = offeredBy(offered)
@@ -86,8 +86,9 @@ async function fixture() {
       // Root lead: deterministic state machine driven by child completion markers.
       if (names.has('subagent')) {
         rootPackets.push({ offered, result, user, model: body?.model })
-        if (!result) {
-          if (user.includes('Coordinate the greeting verification workflow')) {
+        if (!result || result.id.startsWith('root-wait-')) {
+          const answer = result ? waitedReport(result)?.answer : undefined
+          if (!result && user.includes('Coordinate the greeting verification workflow')) {
             return {
               tool: 'subagent',
               args: {
@@ -99,7 +100,7 @@ async function fixture() {
               id: 'root-spawn-tester',
             }
           }
-          if (user.includes('TEST_REPORT status=failed')) {
+          if (answer?.includes('TEST_REPORT status=failed')) {
             return {
               tool: 'subagent',
               args: {
@@ -111,7 +112,7 @@ async function fixture() {
               id: 'root-spawn-fixer',
             }
           }
-          if (user.includes('TEST_REPORT status=passed')) {
+          if (answer?.includes('TEST_REPORT status=passed')) {
             return {
               tool: 'subagent',
               args: {
@@ -124,27 +125,23 @@ async function fixture() {
             }
           }
           // After fixer completion, message the existing tester rather than spawning a new teammate.
-          if (user.includes('FIX_REPORT edited greeting.mjs')) {
+          if (answer?.includes('FIX_REPORT edited greeting.mjs')) {
             return {
               tool: 'send_message',
               args: { target: 'tester', message: 'Please rerun greeting tests after the fix and report the new receipt.' },
               id: 'root-send-rerun',
             }
           }
-          if (user.includes('REVIEW_REPORT approved')) {
+          if (answer?.includes('REVIEW_REPORT approved')) {
             finalRootAnswer = 'Final summary: tester observed a real failing greeting test; fixer updated greeting.mjs; tester reran with a fresh confirmation and passed; reviewer approved the read-only change.'
             return { text: finalRootAnswer }
           }
           return { text: 'Root has no action for this message.' }
         }
         if (result.id === 'root-spawn-tester') return { tool: 'wait_agent', args: { targets: ['tester'], timeoutMs: 10000 }, id: 'root-wait-tester' }
-        if (result.id === 'root-wait-tester') return { text: 'Waiting for tester report.' }
         if (result.id === 'root-spawn-fixer') return { tool: 'wait_agent', args: { targets: ['fixer'], timeoutMs: 10000 }, id: 'root-wait-fixer' }
-        if (result.id === 'root-wait-fixer') return { text: 'Waiting for implementer fix.' }
         if (result.id === 'root-send-rerun') return { tool: 'wait_agent', args: { targets: ['tester'], timeoutMs: 10000 }, id: 'root-wait-rerun' }
-        if (result.id === 'root-wait-rerun') return { text: 'Waiting for tester rerun.' }
         if (result.id === 'root-spawn-reviewer') return { tool: 'wait_agent', args: { targets: ['reviewer'], timeoutMs: 10000 }, id: 'root-wait-reviewer' }
-        if (result.id === 'root-wait-reviewer') return { text: 'Waiting for reviewer verdict.' }
         return { text: 'Root acknowledged.' }
       }
 
@@ -362,25 +359,35 @@ it('proves the full real Desktop workflow: failing test -> implementer edit -> f
   expect(await readFile(path.join(f.workspace, 'greeting.mjs'), 'utf8')).toBe("export const greeting = 'good morning'\n")
   expect(await readFile(path.join(f.workspace, 'greeting.test.mjs'), 'utf8')).toBe(testSource)
 
-  // Final root turn happened and durable session inputs record the human request and all four teammate completion facts.
-  const snapshot = await rootSnapshot(f, sessionId)
-  const human = snapshot.inputs.find((input) => input.inputId === 'human-greeting-workflow')
-  expect(human?.origin).toEqual({ kind: 'human' })
-  await vi.waitFor(async () => {
-    const current = await rootSnapshot(f, sessionId)
-    expect(current.inputs.find((input) => input.inputId === 'human-greeting-workflow')?.status).toBe('completed')
+  // The lead used four distinct reports in one human turn. Each report
+  // stays in the journal even after the duplicate wake is cancelled.
+  const delivered = await vi.waitFor(async () => {
+    const snapshot = await rootSnapshot(f, sessionId)
+    const human = snapshot.inputs.find((input) => input.inputId === 'human-greeting-workflow')
+    expect(human?.origin).toEqual({ kind: 'human' })
+    expect(human?.status).toBe('completed')
+    const entries = snapshot.inputs.filter((input) => input.origin?.kind === 'host' && input.origin.purpose === 'teammate')
+    expect(entries.map((input) => input.status)).toEqual(Array(4).fill('cancelled'))
+    return entries.map(({ text }) => JSON.parse(text))
   }, { timeout: 12000 })
-  const rootCompletionTexts = f.rootPackets.map((packet) => packet.user).join('\n')
-  expect(rootCompletionTexts).toContain('TEST_REPORT status=failed')
-  expect(rootCompletionTexts).toContain('FIX_REPORT edited greeting.mjs')
-  expect(rootCompletionTexts).toContain('TEST_REPORT status=passed')
-  expect(rootCompletionTexts).toContain('REVIEW_REPORT approved')
-  expect(rootCompletionTexts).toMatch(/knownInputTokens|totalTokens/)
-  const teammateInputs = snapshot.inputs.filter((input) => input.origin?.kind === 'host' && input.origin.purpose === 'teammate')
-  expect(teammateInputs.length).toBeGreaterThanOrEqual(4)
-  expect(teammateInputs.map((input) => input.text).join('\n')).toEqual(expect.stringContaining('TEST_REPORT status=failed'))
-  expect(teammateInputs.map((input) => input.text).join('\n')).toEqual(expect.stringContaining('FIX_REPORT edited greeting.mjs'))
-  expect(teammateInputs.map((input) => input.text).join('\n')).toEqual(expect.stringContaining('TEST_REPORT status=passed'))
-  expect(teammateInputs.map((input) => input.text).join('\n')).toEqual(expect.stringContaining('REVIEW_REPORT approved'))
+  expect(f.rootPackets.map((p) => p.result?.id)).toEqual([
+    undefined, 'root-spawn-tester', 'root-wait-tester', 'root-spawn-fixer', 'root-wait-fixer',
+    'root-send-rerun', 'root-wait-rerun', 'root-spawn-reviewer', 'root-wait-reviewer',
+  ])
+  const reports = f.rootPackets.filter((p) => p.result?.id.startsWith('root-wait-')).map((p) => waitedReport(p.result))
+  expect(reports.map(({ name }) => name)).toEqual(['tester', 'fixer', 'tester', 'reviewer'])
+  expect(reports[0].turnId).not.toBe(reports[2].turnId)
+  expect(reports.map(({ answer }) => answer)).toEqual([
+    expect.stringContaining('TEST_REPORT status=failed'),
+    expect.stringContaining('FIX_REPORT edited greeting.mjs'),
+    expect.stringContaining('TEST_REPORT status=passed'),
+    expect.stringContaining('REVIEW_REPORT approved'),
+  ])
+  for (const [i, { answer, usage }] of reports.entries()) {
+    expect(delivered[i]).toMatchObject({ status: 'completed', answer, usage })
+    expect(usage.knownInputTokens).toBeGreaterThan(0)
+    expect(usage.outputTokens).toBeGreaterThan(0)
+    expect(usage.totalTokens).toBe(usage.knownInputTokens + usage.outputTokens)
+  }
   expect(f.hostErrors).toEqual([])
 }, 45000)

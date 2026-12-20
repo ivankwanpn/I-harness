@@ -6,6 +6,7 @@ import path from 'node:path'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '@ih-neo/test-support'
+import { checkUsage, expectCheckerReport, waitedReport } from './fixtures/team-check-report.mjs'
 import { WORKSPACE_CHECK_UNCONFINED_WARNING } from '@ih-neo/workspace-checks'
 
 const require = createRequire(import.meta.url)
@@ -13,7 +14,6 @@ const { createWorkspaceCheckConfirmations, workspaceCheckDigest } = require('../
 const { desktopRequestKinds } = require('../src/desktop-requests.cjs')
 
 afterEach(() => vi.unstubAllEnvs())
-const usage = { prompt_tokens: 24, completion_tokens: 6 }
 const offeredBy = (offered) => new Set(offered)
 function lastUserText(body) {
   const messages = body?.messages ?? body?.input ?? []
@@ -46,13 +46,14 @@ async function fixture({ workspaceChecks, decision = () => true, secondCall = fa
   const childPackets = []
   let rootSpawned = false
   const peer = await startLocalModels({
-    usage: () => usage,
+    usage: () => checkUsage,
     async handleTool(packet) {
       const { offered, result, body } = packet
       const names = offeredBy(offered)
       const user = lastUserText(body)
       packets.push({ offered, result, user, model: body?.model })
       if (names.has('subagent')) {
+        if (!result && rootSpawned) return { text: 'Unexpected extra lead turn.' }
         if (!result) return {
           tool: 'subagent',
           args: { role: 'test_engineer', name: 'checker', description: 'Run the fixed workspace check', prompt: 'Run the fixed fixture check and report.' },
@@ -62,8 +63,10 @@ async function fixture({ workspaceChecks, decision = () => true, secondCall = fa
           rootSpawned = true
           return { tool: 'wait_agent', args: { targets: ['checker'], timeoutMs: 10000 }, id: 'root-wait' }
         }
-        if (result.id === 'root-wait') return { text: 'Waiting for workspace check teammate.' }
-        if (user.includes('check completed') || user.includes('unavailable') || user.includes('declined')) return { text: 'Workspace check workflow complete.' }
+        if (result.id === 'root-wait') {
+          const report = waitedReport(result)
+          return { text: report?.answer ?? 'No check report received.' }
+        }
         return { text: 'Root acknowledged.' }
       }
       childPackets.push({ offered, result, user })
@@ -201,7 +204,7 @@ it('keeps Desktop Team mode default unchanged without explicit operator config: 
   expect(f.notices.some((notice) => notice.type === 'workspace-check/pending')).toBe(false)
   expect(existsSync(path.join(f.workspace, 'check-runs.txt'))).toBe(false)
   await vi.waitFor(() => {
-    expect(f.packets.some((packet) => packet.offered.includes('subagent') && packet.user.includes('check tool unavailable'))).toBe(true)
+    expectCheckerReport(f.packets, 'check tool unavailable; check completed', 1)
   }, { timeout: 12000 })
   expect(f.hostErrors).toEqual([])
 }, 30000)
@@ -238,12 +241,7 @@ it('shows a fresh native confirmation bound to the exact host command under full
   expect(await readFile(path.join(f.workspace, 'check-runs.txt'), 'utf8')).toBe('checked\n')
   // The child completion fact with nested usage reached the root model turn; the fake model peer saw multiple calls.
   await vi.waitFor(() => {
-    const roots = f.packets.filter((p) => p.offered.includes('subagent'))
-    expect(roots.some((p) =>
-      p.user.includes('check completed') &&
-      p.user.includes('knownInputTokens') &&
-      p.user.includes('totalTokens'),
-    )).toBe(true)
+    expectCheckerReport(f.packets, 'check completed', 2)
   }, { timeout: 12000 })
   expect(f.peer.calls.length).toBeGreaterThanOrEqual(3)
   expect(f.notices.some((notice) => notice.type === 'workspace-check/pending')).toBe(true)
