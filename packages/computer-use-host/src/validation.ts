@@ -365,7 +365,12 @@ const OBSERVE_ACTIONS: readonly ObserveAction[] = [
 ]
 
 export function validateObserveArgs(value: unknown): ObserveCommand {
-  const args = requireObject(value)
+  const raw = requireObject(value)
+  // The shared observation schema explicitly permits a null query. A model
+  // may supply this placeholder even for getApp or listWindows. Drop just
+  // that placeholder without mutating the original model call or its audit.
+  const args = raw.query === null ? { ...raw } : raw
+  if (args !== raw) delete args.query
   const action = args.action
   if (typeof action !== 'string' || !OBSERVE_ACTIONS.includes(action as ObserveAction)) invalid()
   switch (action as ObserveAction) {

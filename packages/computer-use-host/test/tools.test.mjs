@@ -698,6 +698,31 @@ describe('window-local accessibility changes and focused control lookup', () => 
     await f.host.dispose()
   })
 
+  it('accepts the nullable query placeholder on other observation actions without dropping real options', async () => {
+    const f = await treeFixture()
+    const observe = (args) => f.service.execute('cua_observe', Object.freeze(args), f.context)
+    const decoded = async (args) => {
+      const result = await observe(args)
+      expect(result.errorCode).toBeUndefined()
+      return JSON.parse(result.content)
+    }
+    const apps = await decoded({ action: 'findApps', query: 'Demo' })
+    const select = { action: 'getApp', query: null, selector: apps[0].id }
+    const { appHandle } = await decoded(select)
+    expect(select.query).toBeNull()
+    const [win] = await decoded({ action: 'listWindows', query: null, appHandle })
+    expect((await decoded({ action: 'getAccessibilityTree', query: null, appHandle, windowId: win.windowId })).nodes).toBeTruthy()
+    await decoded({ action: 'getCapabilities', query: null })
+    await decoded({ action: 'listApps', query: null })
+    expect(await decoded({ action: 'findApps', query: null })).toEqual(apps)
+    for (const invalid of [{ ...select, query: 'Demo' }, { ...select, other: null },
+      { action: 'getApp', query: null }, { action: 'listWindows', query: null, appHandle: null }]) {
+      expect((await observe(invalid)).errorCode).toBe('INVALID_ARGUMENT')
+    }
+    expect(f.fake.calls('dispatch')).toHaveLength(0)
+    await f.host.dispose()
+  })
+
   it('refuses invalid selectors and timing requests without touching the provider', async () => {
     const f = await treeFixture()
     for (const row of [{ query: '' }, { query: ' ' }, { query: 'a'.repeat(161) }, { query: 'a', showDiff: true },
