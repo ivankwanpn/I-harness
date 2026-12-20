@@ -7,6 +7,9 @@ import { replaySessionGoal, transitionSessionGoal } from '@ih-neo/session-goal'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import {
   SESSION_GOAL_V3_JOURNAL_KIND,
+  migrateBoundStateJournals,
+  readStateRoot,
+  sessionGoalV3,
   localWorkspace,
   relocateNativeSession,
   verifyNativeRelocation,
@@ -70,7 +73,7 @@ async function rawJournal(storage, root, id) {
   }))
 }
 
-async function populate(args) {
+async function populate(args, format = 'unbound') {
   let birth
   let state
   let legacy
@@ -87,8 +90,14 @@ async function populate(args) {
       ])
         await log.append({ ops: [{ kind: 'meta', patch: { neoTextFact: fact } }] })
       birth = log.records()[0].digest
-      const port = loc.goalV3Port(log)
-      created = await port.apply({
+      // Only the older, unbound snapshot format can move to a new workspace
+      // with a new birth. Current writes bind to a state owner. Exercise both
+      // public entry points without ever stripping an existing binding.
+      const work = await identity(args.sourceWorkspace)
+      const journalRoot = path.join(args.sourceHome, 'goals-v3', work.key, work.directoryId)
+      const writer = format === 'bound' ? loc.goalV3Port(log)
+        : sessionGoalV3(ws.storage, journalRoot, sessionId, birth, ws.assertWorkspace)
+      created = await writer.apply({
         type: 'create',
         actor: 'user',
         commandId: 'goal-1',
@@ -97,6 +106,7 @@ async function populate(args) {
         maxGoalRounds: 4,
         budgetTokens: 1000,
       })
+      const port = loc.goalV3Port(log)
       edited = await port.apply({
         type: 'edit',
         actor: 'user',
@@ -158,7 +168,35 @@ async function refused(args, code = 'TRANSFER_STATE_MISMATCH') {
 }
 
 describe('relocation of durable goal v3 journals', () => {
-  it('preserves the v3 journal rows exactly, rebinds its header birth, and keeps legacy goals separate', async () => {
+  it('keeps bound goals out of single-session copies and migrates them with the state owner', async () => {
+    const args = await fixture()
+    const { birth, state } = await populate(args, 'bound')
+    const work = await identity(args.sourceWorkspace)
+    const journal = ['goals-v3', work.key, work.directoryId, birth]
+    const source = path.join(args.sourceHome, ...journal, generationFile)
+    const original = await readFile(source)
+    const owner = await readStateRoot(args.sourceHome)
+    expect(owner.stateId).toMatch(/^[0-9a-f]{64}$/)
+    await refused(args, 'TRANSFER_UNSUPPORTED_SCOPE')
+    expect(await readFile(source)).toEqual(original)
+    expect(await readStateRoot(args.sourceHome)).toEqual(owner)
+
+    const migrated = await migrateBoundStateJournals({
+      sourceRoot: args.sourceHome,
+      targetRoot: args.destinationHome,
+      journals: [{ area: 'goals-v3', relativePath: journal.join('/') }],
+    })
+    expect(migrated.stateId).toBe(owner.stateId)
+    expect(await readStateRoot(args.destinationHome)).toEqual(owner)
+    expect(await readFile(path.join(args.destinationHome, ...journal, generationFile))).toEqual(original)
+    const reopen = (home) => sessionGoalV3(
+      neoCommitLog, path.join(home, ...journal.slice(0, -1)), sessionId, birth, async () => {}, { stateRoot: home },
+    )
+    expect(await reopen(args.destinationHome).state()).toEqual(state)
+    await expect(reopen(args.sourceHome).state()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+  }, 30000)
+
+  it('preserves unbound v3 journal rows exactly, rebinds the header birth, and keeps legacy goals separate', async () => {
     const args = await fixture()
     const { birth, state, legacy, events } = await populate(args)
     const oldWork = await identity(args.sourceWorkspace)

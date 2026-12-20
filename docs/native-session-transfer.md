@@ -2,9 +2,11 @@
 
 適用於在臨時資料夾開始工作、之後要繼續使用的 Neo 原生 Git 提案會話。需要已結束回合的單一會話快照，以及當初的實體 Git 工作區。舊 IH 會話匯入與 fork 持有人的移轉不在此入口的範圍內。
 
+**先核對資料格式。** 單會話搬移只接受未綁定狀態根的目標紀錄。若原目錄包含 `.ih-neo-state.json` 和已綁定的目標日誌，請保留整個原目錄。需要搬移該組日誌時，使用[離線日誌搬移](../packages/local-session/README.md#offline-bound-state-journal-migration-cli)的完整清單流程。這個操作不會搬移對話或 Git 工作區。請勿刪除身分檔或從日誌移除綁定欄位。
+
 ```powershell
-ih-neo relocate --source-home C:/private/neo-snapshot --source-workspace C:/private/original-work --session review --workspace C:/Projects/Review --archive C:/private/review-original --runtime D:/I-Harness/resources/gateway
-ih-neo relocate verify --session review --workspace C:/Projects/Review --archive C:/private/review-original --runtime D:/I-Harness/resources/gateway
+ih-neo relocate --source-home C:/private/neo-snapshot --source-workspace C:/private/original-work --session review --workspace C:/Projects/Review --archive C:/private/review-original
+ih-neo relocate verify --session review --workspace C:/Projects/Review --archive C:/private/review-original
 ```
 
 新工作區和封存必須使用尚未存在的目錄。可用 `--home` 指定目標 Neo 資料目錄，預設為目前使用者的 `.ih-neo`。快照漏了附件時，可重複傳入 `--image FILE` 提供候選原圖。主機核對 SHA-256、長度、格式和尺寸才會採用。用量、訊息或圖片不會送到外部服務。

@@ -178,13 +178,13 @@ const state = await goals.state() // { sessionId, goal, seq, budget, rounds }
 
 重播時先由 `replaySessionGoalV3` 驗證版本 3 信封、會話、命令、序號鏈與轉移，再逐步以 `transitionSessionGoalV3` 重建並要求每個事件與持久化列完全相等；重複列、混合舊版事件、額外／非規範欄位、亂序、篡改或錯誤會話都以 `GOAL_V3_JOURNAL_INVALID` fail closed。標頭不符、payload 形狀錯誤或寫入前工作區已變更分別沿用 `FEATURE_JOURNAL_INVALID`／`assertWorkspace` 的 `WORKSPACE_CHANGED`，且不追加列。已提交但回應遺失時，以相同命令與 `commandId` 重試會回傳原結果且不重複追加；若外部副作用需要去重，仍由主機負責。
 
-`goals-v3` 已加入原生會話搬移（relocation）的明確允許清單：只複製 `goals-v3/<workspaceKey>/<directoryId>/<birth>/session.vN.jsonl`，header 必須精確符合 v3 格式且每列都通過 canonical v3 重播；搬移只把 header 的 `birth`（及位置）重綁到新會話出生摘要，事件列內容完全不改。舊 `goals`（`session-goal`）仍走自己的 allowlist，兩者不混合；錯置、混合、竄改、錯誤 header 或目錄外檔案會在封存與發佈前以 `TRANSFER_STATE_MISMATCH`／`TRANSFER_UNSUPPORTED_STATE` 拒絕。相關領域語意見 [`@ih-neo/session-goal`](../session-goal/README.md#goal-lifecycle-v3-additive)。原始碼：[session-goal-v3.mjs](src/session-goal-v3.mjs)。
+新的 `goals-v3` 日誌第一次寫入時會綁定狀態根，搬移時使用上方的離線日誌搬移流程。單會話快照只接受未綁定狀態根的 `goals-v3` 紀錄，僅複製 `goals-v3/<workspaceKey>/<directoryId>/<birth>/session.vN.jsonl`，header 必須精確符合 v3 格式且每列都通過 canonical v3 重播；搬移只把 header 的 `birth`（及位置）重綁到新會話出生摘要，事件列內容完全不改。舊 `goals`（`session-goal`）仍走自己的 allowlist，兩者不混合；錯置、混合、竄改、錯誤 header 或目錄外檔案會在封存與發佈前以 `TRANSFER_STATE_MISMATCH`／`TRANSFER_UNSUPPORTED_STATE` 拒絕。相關領域語意見 [`@ih-neo/session-goal`](../session-goal/README.md#goal-lifecycle-v3-additive)。原始碼：[session-goal-v3.mjs](src/session-goal-v3.mjs)。
 
 ### 工作區服務（host-only，尚未掛入模型工具）
 
 - `await ws.goalV3(sessionId, birth)`：唯讀開啟原會話以核對其存在、屬於此工作區、`schema === 4` 及出生摘要 `birth`，再回傳綁定該會話的 v3 port。格式錯誤的摘要為 `INVALID_GOAL_V3_BIRTH`，摘要不符為 `GOAL_V3_BIRTH_MISMATCH`，不存在或屬於其他工作區則沿用 `COMMIT_LOG_NOT_FOUND`；工作區目錄被替換時為 `WORKSPACE_CHANGED`。這一步不建立會話或日誌。
 - `ws.location(sessionId).goalV3Port(log)`：同步由已驗證的 location log 取得 port；先以 location 的 `check(log.header())` 核對會話、工作區與目錄，其他會話或工作區的 log 會被拒絕。回傳的 port 與 `ws.goalV3` 相同，含 `read`、`state`、`lookup`、`apply`、`command`、`finalizeRoundLimit`。
-- 專用根目錄為 `stateRoot/goals-v3/<workspaceKey>/<directoryId>/`，日誌位於其下 `<birth>/session.vN.jsonl`，標頭固定 `{kind:'ih-neo/session-goal-v3', schema:1, sessionId, birth}`，與 legacy `goals/` 分開。任何讀取都不建立目錄、檔案或鎖；第一次明確 `apply`／`command`（或 host 的 `finalizeRoundLimit`）才建立日誌。`assertWorkspace` 在每次讀寫前檢查原工作區目錄身分。
+- 專用根目錄為 `stateRoot/goals-v3/<workspaceKey>/<directoryId>/`，日誌位於其下 `<birth>/session.vN.jsonl`，基本標頭為 `{kind:'ih-neo/session-goal-v3', schema:1, sessionId, birth}`，新工作區日誌另記 `stateBinding`，與 legacy `goals/` 分開。任何讀取都不建立目錄、檔案或鎖；第一次明確 `apply`／`command`（或 host 的 `finalizeRoundLimit`）才建立日誌。`assertWorkspace` 在每次讀寫前檢查原工作區目錄身分。
 - 只有 schema 4 會話可取得可讀寫的 v3 store；所有新會話預設為 schema 4，具有 host-attested `TurnOrigin` 可供日後工具／runner 授權。schema 2/3 舊會話的 v3 port 是空且唯讀的：`read()` 回傳 `null`、`state()` 回傳 `{sessionId, goal:null, seq:0, budget:null, rounds:null}`、`lookup()` 回傳 `null`；`apply`／`command`／`finalizeRoundLimit` 在 `assertWorkspace` 後一律以 `GOAL_V3_SESSION_UNSUPPORTED` 拒絕，不呼叫 builder、不建立任何檔案，也不會把舊會話追認為 schema 4。舊會話的 `loc.goalPort`／`ws.goal`／`goalFor` 完全不變，新舊目標互不遷移或混用。
 - 這兩個入口只存在於 `localWorkspace` 主機 façade；沒有 Desktop／renderer／IPC／模型工具曝光，也不改變 runner 或任何既有會話行為。
 

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { toolContextJournalHeader } from '@ih-neo/commit-log-journal'
-import { localWorkspace, withResource } from '@ih-neo/local-session'
+import { localWorkspace, readStateRoot, STATE_ROOT_BINDING_KIND, STATE_ROOT_MANIFEST, withResource } from '@ih-neo/local-session'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
@@ -82,14 +82,23 @@ describe('workspace-bound durable goal v3 store', () => {
       expect(await attested.state()).toMatchObject({ sessionId: 'goal-v3', goal: null, seq: 0 })
       await missing(path.join(f.home, 'goals-v3'))
       await missing(root)
+      expect(await readStateRoot(f.home)).toBeNull()
 
       const created = await attested.apply(createCmd())
       expect(created.status).toBe('applied')
       expect(created.goal.ref).toEqual({ sessionId: 'goal-v3', id: 'goal-1', revision: 1 })
       expect(await attested.read()).toEqual(created.goal)
       expect(await attested.lookup('goal-1')).toEqual(created.event.command)
+      const owner = await readStateRoot(f.home)
+      expect(owner.stateId).toMatch(/^[0-9a-f]{64}$/)
+      await withResource(await ws.storage.openCommitLog({ root: path.dirname(root), sessionId: birth }, 'read'), (log) => {
+        expect(log.header().stateBinding).toEqual({
+          kind: STATE_ROOT_BINDING_KIND, schema: 1, stateId: owner.stateId, journalId: birth,
+        })
+      })
       expect((await filesUnder(f.home)).toSorted()).toEqual(
         [
+          STATE_ROOT_MANIFEST,
           path.join('goals-v3', workspaceKey, ws.directoryId, birth, generationFile(ws.storage)),
           path.join('sessions', workspaceKey, 'goal-v3', generationFile(ws.storage)),
         ].toSorted(),
