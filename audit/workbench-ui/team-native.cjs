@@ -408,7 +408,7 @@ async function verify(win, test, bytes) {
   test.count(5)
   if (await ui(() => !!document.querySelector('button[aria-label="首頁"][aria-expanded="false"]')))
     await tap('button[aria-label="首頁"]')
-  const previous = '.neo-nav-sessions button:not([aria-current])'
+  const previous = '.neo-nav-sessions button[data-session-id]:not([aria-current])'
   await wait(() => ui((selector) => document.querySelectorAll(selector).length === 1, previous), 'original session')
   await tap(previous)
   await page.answered(followup)

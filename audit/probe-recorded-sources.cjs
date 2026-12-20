@@ -152,6 +152,7 @@ async function run(win) {
 }
 app.once('browser-window-created', (_event, win) => {
   win.setSkipTaskbar(true)
+  win.show = () => win.showInactive()
   win.webContents.setBackgroundThrottling(false)
   win.webContents.once('did-finish-load', () =>
     setImmediate(async () => {

@@ -76,6 +76,16 @@ const available = [
 const names =
   requested === undefined ? available : available.filter((name) => name === requested + '-native.cjs')
 if (!names.length) throw Error('Unknown workbench test')
+// The acceptance harness drives the renderer, never the user's keyboard.
+// Keep the same window behaviour for the development and packaged fixtures.
+const quietWindows = `
+require('electron').app.on('browser-window-created', (_, win) => {
+  win.setSkipTaskbar(true)
+  win.webContents.setBackgroundThrottling(false)
+  win.show = () => win.showInactive()
+  if (process.env.IH_NEO_UI_PROBE === 'background-native.cjs') win.setFocusable(false)
+})
+`
 let clone
 if (portable) {
   const probe = await preparePortableProbe(portable, stage, 'neo-ui-probe.cjs')
@@ -84,7 +94,7 @@ if (portable) {
   console.error('Portable test payloads: ' + probe.linked + ' linked, ' + probe.copied + ' copied')
   await fs.writeFile(
     path.join(app, 'neo-ui-probe.cjs'),
-    'const kind=process.env.IH_NEO_UI_PROBE; if(!' +
+    quietWindows + 'const kind=process.env.IH_NEO_UI_PROBE; if(!' +
       JSON.stringify(names) +
       ".includes(kind))throw Error('Unknown probe');require('./'+kind)",
     { flag: 'wx' },
@@ -156,11 +166,14 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         : []),
     ]
     const phases = continuity ? ['seed', 'restore', 'inspect'] : ['verified']
+    const devEntry = path.join(folder, 'dev-probe.cjs')
+    if (mode === 'dev')
+      await fs.writeFile(devEntry, quietWindows + 'require(' + JSON.stringify(path.join(scripts, file)) + ')\n', { flag: 'wx' })
     for (const phase of phases) {
       if (continuity) env.IH_NEO_QA_PHASE = phase
       await exec(
         mode === 'dev' ? electron : path.join(clone, 'I-Harness.exe'),
-        mode === 'dev' ? [path.join(scripts, file), ...args] : args,
+        mode === 'dev' ? [devEntry, ...args] : args,
         { env, cwd: folder, windowsHide: true, timeout: 150000, maxBuffer: 8000000 },
       )
       const errorFile = path.join(folder, continuity ? phase + '-error.txt' : 'error.txt')

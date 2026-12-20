@@ -493,6 +493,7 @@ async function run(win) {
   }
 }
 app.on('browser-window-created', (_event, win) => {
+  win.show = () => win.showInactive()
   trace('BrowserWindow created')
   win.on('close', () => trace('Window closing'))
   win.on('closed', () => trace('Window closed'))

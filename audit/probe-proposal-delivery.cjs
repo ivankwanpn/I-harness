@@ -109,6 +109,8 @@ async function run(win) {
   return { id, staleRejected: true, backupMatched: true, existingExportPreserved: true, indexPreserved: true }
 }
 app.once('browser-window-created', (_event, win) => {
+  win.setSkipTaskbar(true)
+  win.show = () => win.showInactive()
   win.webContents.setBackgroundThrottling(false)
   win.webContents.once('did-finish-load', () =>
     run(win)

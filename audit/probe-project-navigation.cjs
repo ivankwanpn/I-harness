@@ -827,6 +827,7 @@ async function run(a, peer) {
 let first = true,
   peer
 app.on('browser-window-created', (_event, win) => {
+  win.setSkipTaskbar(true)
   win.show = () => win.showInactive()
   if (!first) return
   first = false

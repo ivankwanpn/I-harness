@@ -304,7 +304,8 @@ const server = http.createServer(async (req, res) => {
           await ui(
             '(()=>{const e=document.querySelector(' +
               JSON.stringify(sel) +
-              ');e.focus();Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,"value").set.call(e,' +
+              ');e.focus();if(!document.hasFocus()&&e===document.activeElement)e.dispatchEvent(new FocusEvent("focusin",{bubbles:true}));' +
+              'Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,"value").set.call(e,' +
               JSON.stringify(text) +
               ');e.setSelectionRange(e.value.length,e.value.length);e.dispatchEvent(new Event("input",{bubbles:true}));return true})()',
           )

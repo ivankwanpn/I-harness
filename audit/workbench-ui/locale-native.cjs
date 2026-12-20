@@ -84,10 +84,13 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
   const choice = '#neo-model-menu .model-picker-option[aria-pressed="true"]'
   const title = '.neo-thread-heading h1'
   const current = '.neo-nav-sessions button[aria-current="page"]'
+  const optionsForChat = ['對話選項 ', '对话选项 ', 'Chat options for '][index] + fixture.question
   const pickerLabel = [fixture.modelName, 'book', fixture.provider, 'control'].join(' · ')
 
   // A dictionary collision is allowed only at its exact data slot. Never remove 設定 globally.
   function original(el, kind, text) {
+    if (kind === 'aria-label' && el.matches(current + ' + .neo-nav-more') && text === optionsForChat)
+      return true
     if (kind === 'text') {
       if (el.matches('.neo-interface-language button[lang]') && names[languages.indexOf(el.lang)] === text)
         return true
@@ -173,6 +176,8 @@ function inspect({ page, tag, narrow, fixture, languages, names, pages, controls
     if (!narrow)
       requireMatch(visible(one(current)) && one(current).title === fixture.question &&
         one(current).textContent.trim() === fixture.question, 'selected session changed')
+    if (!narrow)
+      requireMatch(one(current + ' + .neo-nav-more')?.ariaLabel === optionsForChat, 'chat menu must preserve user text')
     for (const [role, text] of [['user', fixture.question], ['assistant', fixture.reply]]) {
       const rows = all('.neo-conversation .timeline-' + role).filter(visible)
       requireMatch(rows.length === 1 && [rows[0], ...rows[0].querySelectorAll('*')].some(
