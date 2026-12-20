@@ -79,11 +79,15 @@ Recorded rubric: offered goal tools, tool calls and raw results, voluntary `crea
 
 Safety bounds are host turn `maxToolCalls=24`, output cap `8192`, a 120-second wall clock, and a maximum of two automatic rounds by default. If a created goal asks for more than the harness cap, the harness may lower the cap through the human-only `goal-v3/control` edit RPC and records that intervention separately; this is a safety bound, not a prompt patch or forced continuation. Timeouts are reported as failures with pause/cancel cleanup.
 
-### PTC run_code self-use (opt-in)
+### PTC program execution (opt-in)
 
 A fresh ordinary Desktop workspace starts with PTC mode checked through `ptc/mode/read` (default off). The harness then enables it through the human-only `ptc/mode` RPC with `{ enabled: true }` and rereads the status. The natural read-only request asks for a structured comparison of five team notes with missing fields/inconsistencies called out; it never mentions `run_code` or asks for JavaScript.
 
-The evidence records whether `run_code` was directly offered, its schema `timeoutMs.maximum` (existing Desktop PTC config = 1500 ms), prompt text, all ordinary tool calls/results, any voluntary `run_code` call and error code, the parsed outer `ptc/run` result (status, partial, runId, scriptDigest, nested tool calls/effects/outcomes/value), and durable PTC journal entries read via the workspace `ptcRuns(sessionId, birth).list()` API. Existing Desktop PTC limits are `maxTimeoutMs: 1500`, `maxConcurrentCalls: 2` and per-run `limits.maxCalls: 8`; the flow inherits them unchanged and adds the harness turn timeout. If the model ignores `run_code`, the result is reported as voluntary non-use with no guest execution and no durable PTC run. The run is read-only: the Desktop PTC tool allowlist contains only `get_tool_details`, `read_file`, `find_files`, `search_text`.
+The request asks for a read-only review. The [Desktop PTC switch](ptc-host-brokered.md) uses the current tool catalog and permissions. Check the actual `runCodeToolSchemaTimeoutMaximum` in each sample. An explicitly configured host can select different tools and time limits.
+
+The assessment records the tools offered, the actions in each program, their outcomes and the corresponding journal entries. The legacy field `voluntaryRunCode` counts observed use. When `onlyRunCodeOffered` is true, the model had a single direct entry point. Use `executionVerified` to check whether the program actually ran. The check requires an enabled mode, completed programs with matching durable receipts and at least one successful nested tool dispatch. A text-only answer cannot satisfy the execution check. Review the comparison table separately for accuracy.
+
+Bounded previews can cut a JSON result in the middle of a field. In that case the assessment can read the matching receipt from the same session and generation. It checks the input, turn start, request revision, call ID and run ID. The result records `source: "run-journal"` when this happens. A missing result or an ambiguous match cannot establish successful execution.
 
 ### Team mode (opt-in, one sample)
 

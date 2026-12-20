@@ -12,6 +12,7 @@ import { spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { isDeepStrictEqual } from 'node:util'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -1209,32 +1210,76 @@ export function evaluateGoal({
   }
 }
 
+function programSteps(parsed) {
+  return Array.isArray(parsed?.calls)
+    ? parsed.calls.map((nested) => ({
+        tool: nested.tool ?? null,
+        status: nested.status ?? null,
+        effect: nested.effect ?? null,
+        dispatched: nested.dispatched === true,
+        outcomeKind: nested.outcome?.kind ?? null,
+      }))
+    : []
+}
+
+// A provider may reuse a call id on a later step. Match the committed request
+// first, then inspect only that program's receipt. A clipped renderer preview
+// can be recovered from the matching run journal, never by call id alone.
+function inspectPtcCall(request, call, toolResults, ptcRuns) {
+  const sameCall = (row) =>
+    row != null && row.callId === call.id && row.request === request.revision &&
+    row.inputId === request.inputId && row.start === request.start
+  const results = toolResults.filter(sameCall)
+  const result = results.length === 1 ? results[0] : undefined
+  const hasIdentity = typeof request.inputId === 'string' && Number.isSafeInteger(request.start) &&
+    Number.isSafeInteger(request.revision) && typeof call.id === 'string'
+  const runs = hasIdentity && Array.isArray(ptcRuns) ? ptcRuns.filter((run) => sameCall(run.binding)) : []
+  const run = runs.length === 1 ? runs[0] : undefined
+  const recorded = run?.result?.type === 'ptc/run' && typeof run.binding.runId === 'string' &&
+    run.binding.runId === run.result.runId && typeof run.binding.scriptDigest === 'string' &&
+    run.binding.scriptDigest === run.result.scriptDigest ? run.result : null
+  let parsed
+  try {
+    parsed = JSON.parse(result?.content ?? '')
+  } catch {
+    if (result?.previewTruncated && !result.errorCode) parsed = recorded
+  }
+  const source = !parsed ? null : parsed === recorded ? 'run-journal' : 'tool-result'
+  const nestedCalls = programSteps(parsed)
+  return {
+    callId: call.id,
+    request: request.revision ?? null,
+    source,
+    recorded: Boolean(recorded && parsed?.runId === recorded.runId && parsed.status === recorded.status &&
+      parsed.partial === recorded.partial && parsed.scriptDigest === recorded.scriptDigest &&
+      isDeepStrictEqual(nestedCalls, programSteps(recorded))),
+    errorCode: result?.errorCode ?? null,
+    type: parsed?.type ?? null,
+    status: parsed?.status ?? null,
+    partial: parsed?.partial ?? null,
+    runId: parsed?.runId ?? null,
+    scriptDigest: parsed?.scriptDigest ?? null,
+    nestedCalls,
+    value: parsed?.value ?? null,
+    error: parsed?.error ?? null,
+  }
+}
+
 export function evaluatePtc({ httpCalls, toolRequests, toolResults, terminalTurn, ptcMode, ptcRuns }) {
   const firstRequest = httpCalls.find((call) => call.requestBody)?.requestBody
   const offeredRunCode = (firstRequest?.tools ?? []).find((tool) => tool.name === 'run_code') ?? null
-  const calls = toolRequests.flatMap((request) => request.calls)
-  const runCodeCalls = calls.filter((call) => call.name === 'run_code')
-  const runCodeResults = runCodeCalls.map((call) => {
-    const result = toolResults.find((entry) => entry.callId === call.id)
-    let parsed
-    try {
-      parsed = result?.content ? JSON.parse(result.content) : undefined
-    } catch {
-      parsed = undefined
-    }
-    return { callId: call.id, result, parsed }
-  })
-  const nestedCalls = runCodeResults.flatMap((entry) =>
-    Array.isArray(entry.parsed?.calls)
-      ? entry.parsed.calls.map((call) => ({
-          tool: call.tool ?? null,
-          status: call.status ?? null,
-          effect: call.effect ?? null,
-          dispatched: call.dispatched === true,
-          outcomeKind: call.outcome?.kind ?? null,
-        }))
-      : [],
+  const programs = toolRequests.flatMap((request) =>
+    request.calls.filter((call) => call.name === 'run_code').map((call) => ({ request, call })),
   )
+  const runCodeCalls = programs.map(({ call }) => call)
+  const runCodeResults = programs.map(({ request, call }) => inspectPtcCall(request, call, toolResults, ptcRuns))
+  const directTools = firstRequest?.directTools ?? []
+  const executionVerified = runCodeResults.length > 0 && ptcMode?.after?.enabled === true &&
+    ptcRuns?.length === runCodeResults.length &&
+    new Set(runCodeResults.map((r) => r.runId)).size === runCodeResults.length &&
+    runCodeResults.every((entry) => entry.recorded && !entry.errorCode && entry.type === 'ptc/run' &&
+      entry.status === 'completed' && entry.partial === false) &&
+    runCodeResults.some((entry) => entry.nestedCalls.some((c) => c.dispatched && c.outcomeKind === 'success'))
   const answer = terminalTurn?.answer ?? ''
   const factualTokens = ['Priya', 'Marco', 'Aiko', 'Sam', 'Jordan', 'blocked', '2026-01-06', 'Vendor contract unsigned']
   return {
@@ -1251,18 +1296,9 @@ export function evaluatePtc({ httpCalls, toolRequests, toolResults, terminalTurn
     voluntaryRunCode: runCodeCalls.length > 0,
     runCodeCallCount: runCodeCalls.length,
     runCodeCalls,
-    runCodeResults: runCodeResults.map((entry) => ({
-      callId: entry.callId,
-      errorCode: entry.result?.errorCode ?? null,
-      type: entry.parsed?.type ?? null,
-      status: entry.parsed?.status ?? null,
-      partial: entry.parsed?.partial ?? null,
-      runId: entry.parsed?.runId ?? null,
-      scriptDigest: entry.parsed?.scriptDigest ?? null,
-      nestedCalls,
-      value: entry.parsed?.value ?? null,
-      error: entry.parsed?.error ?? null,
-    })),
+    runCodeResults,
+    onlyRunCodeOffered: directTools.length === 1 && directTools[0] === 'run_code',
+    executionVerified,
     durablePtcRunCount: Array.isArray(ptcRuns) ? ptcRuns.length : null,
     durablePtcRunSummaries: Array.isArray(ptcRuns)
       ? ptcRuns.map((run) => ({
@@ -1912,7 +1948,7 @@ function createObserver() {
   return { state, push, waitFor, waitUntil, cancelWaiters }
 }
 
-function recordToolFact(state, revision, fact) {
+export function recordToolFact(state, revision, fact) {
   if (fact.type === 'tool/request') {
     state.toolRequests.push({
       revision,
@@ -1940,6 +1976,8 @@ function recordToolFact(state, revision, fact) {
         : [],
     })
   } else if (fact.type === 'tool/result') {
+    const limit = 5000
+    const content = bounded(fact.content ?? fact.outputPreview ?? '', limit)
     state.toolResults.push({
       revision,
       inputId: fact.inputId,
@@ -1948,8 +1986,8 @@ function recordToolFact(state, revision, fact) {
       callId: fact.callId,
       errorCode: fact.errorCode ?? null,
       // Desktop committed notices carry outputPreview; raw journal facts carry content.
-      content: bounded(fact.content ?? fact.outputPreview ?? '', 5000),
-      previewTruncated: fact.truncated === true,
+      content,
+      previewTruncated: fact.truncated === true || content.length > limit,
     })
   }
 }
@@ -3255,12 +3293,15 @@ export async function run(options) {
       requested: options.flow === 'ptc' ? 1 : 0,
       completedRuns: ptcRuns.filter((item) => !item.error && item.turn?.status === 'completed').length,
       offeredRunCodeRuns: ptcRuns.filter((item) => item.assessment?.offeredRunCode).length,
+      verifiedExecutions: ptcRuns.filter((item) => item.assessment?.executionVerified).length,
       voluntaryRunCodeRuns: ptcRuns.filter((item) => item.assessment?.voluntaryRunCode).length,
       perSample: ptcRuns.map((item) => ({
         sample: item.sample,
         modeDefaultOff: item.assessment?.modeDefaultOff ?? null,
         offeredRunCode: item.assessment?.offeredRunCode ?? null,
         runCodeTimeoutMaximum: item.assessment?.runCodeToolSchemaTimeoutMaximum ?? null,
+        onlyRunCodeOffered: item.assessment?.onlyRunCodeOffered ?? null,
+        executionVerified: item.assessment?.executionVerified ?? false,
         voluntaryRunCode: item.assessment?.voluntaryRunCode ?? null,
         runCodeCallCount: item.assessment?.runCodeCallCount ?? 0,
         runCodeStatuses: item.assessment?.runCodeResults?.map((entry) => entry.status) ?? [],
@@ -3362,7 +3403,7 @@ export async function run(options) {
         item.turn?.status === 'completed' &&
         item.assessment?.modeDefaultOff === true &&
         item.assessment?.offeredRunCode === true &&
-        item.assessment?.runCodeResults?.every((entry) => entry.status === 'completed') !== false,
+        item.assessment?.executionVerified === true,
     ) &&
     teamRuns.every((item) => !item.error && item.assessment?.allTurnsTerminal === true && item.assessment?.taskVerified === true) &&
     checkRuns.every((item) => !item.error && item.assessment?.allTurnsTerminal === true && item.assessment?.taskVerified === true)

@@ -14,6 +14,7 @@ import {
   assessProviderControlMarkup,
   parseArgs,
   parseSseText,
+  recordToolFact,
   scanProviderControlMarkup,
   summarizeRequestBody,
 } from './live-deepseek-workflows.mjs'
@@ -372,7 +373,71 @@ describe('opt-in live DeepSeek harness (pure helpers, no network)', () => {
       ptcMode: { before: { enabled: false }, after: { enabled: true } },
       ptcRuns: [],
     })
-    expect(ignored).toMatchObject({ offeredRunCode: true, voluntaryRunCode: false, durablePtcRunCount: 0 })
+    expect(ignored).toMatchObject({ offeredRunCode: true, voluntaryRunCode: false, durablePtcRunCount: 0, executionVerified: false })
+  })
+
+  it('associates each program with its own request even when the provider reuses a call id', () => {
+    const receipts = ['find_files', 'read_file'].map((tool, i) => ({
+      type: 'ptc/run', status: 'completed', partial: false, runId: 'program-' + i,
+      scriptDigest: 'sha256:' + String(i).repeat(64),
+      calls: [{ tool, status: 'settled', dispatched: true, effect: 'read', outcome: { kind: 'success' } }],
+    }))
+    const payload = {
+      httpCalls: [{ requestBody: {
+        tools: [{ type: 'function', name: 'run_code', deferred: false }], directTools: ['run_code'],
+      } }],
+      toolRequests: [3, 6].map((revision) => ({
+        revision, inputId: 'input', start: 2, calls: [{ id: 'reused', name: 'run_code' }],
+      })),
+      toolResults: [3, 6].map((request, i) => ({
+        request, inputId: 'input', start: 2, callId: 'reused', content: JSON.stringify(receipts[i]),
+      })).reverse(),
+      terminalTurn: { status: 'completed', answer: 'Done' },
+      ptcMode: { before: { enabled: false }, after: { enabled: true } },
+      ptcRuns: receipts.map((result, i) => ({
+        binding: { request: i ? 6 : 3, inputId: 'input', start: 2, callId: 'reused', runId: result.runId, scriptDigest: result.scriptDigest },
+        result,
+      })),
+    }
+    const assessment = evaluatePtc(payload)
+    expect(assessment.runCodeResults.map((r) => r.nestedCalls.map((c) => c.tool))).toEqual([['find_files'], ['read_file']])
+    expect(assessment.runCodeResults.map((r) => r.runId)).toEqual(['program-0', 'program-1'])
+    expect(assessment).toMatchObject({ onlyRunCodeOffered: true, executionVerified: true })
+
+    const noDispatch = receipts.map((row) => ({ ...row, calls: [] }))
+    const noTools = payload.toolResults.map((result, i) => ({ ...result, content: JSON.stringify(noDispatch[1 - i]) }))
+    expect(evaluatePtc({ ...payload, toolResults: [payload.toolResults[1], noTools[0]] }).executionVerified).toBe(false)
+    expect(evaluatePtc({
+      ...payload, toolResults: noTools,
+      ptcRuns: payload.ptcRuns.map((run, i) => ({ ...run, result: noDispatch[i] })),
+    }).executionVerified).toBe(false)
+
+    // An exact durable receipt can recover a clipped preview.
+    const clipped = payload.toolResults[0]
+    const observed = { toolResults: [] }
+    recordToolFact(observed, 7, {
+      ...clipped, type: 'tool/result',
+      content: JSON.stringify({ ...receipts[1], description: 'x'.repeat(7000) }),
+    })
+    expect(observed.toolResults[0].previewTruncated).toBe(true)
+    expect(observed.toolResults[0].content.length).toBeLessThan(5100)
+    Object.assign(clipped, observed.toolResults[0])
+    const restored = evaluatePtc(payload)
+    expect(restored.executionVerified).toBe(true)
+    expect(restored.runCodeResults[1]).toMatchObject({
+      source: 'run-journal', runId: 'program-1', nestedCalls: [{ tool: 'read_file' }],
+    })
+    const binding = payload.ptcRuns[1].binding
+    for (const change of [{ inputId: 'wrong' }, { start: 9 }, { request: 7 }, { callId: 'wrong' }, { runId: 'wrong' }, { scriptDigest: 'wrong' }]) {
+      const foreign = { ...payload.ptcRuns[1], binding: { ...binding, ...change } }
+      const mismatch = evaluatePtc({ ...payload, ptcRuns: [payload.ptcRuns[0], foreign] })
+      expect(mismatch.executionVerified).toBe(false)
+      expect(mismatch.runCodeResults[1]).toMatchObject({ source: null, status: null, nestedCalls: [] })
+    }
+    expect(evaluatePtc({ ...payload, toolResults: payload.toolResults.slice(1) }).executionVerified).toBe(false)
+    expect(evaluatePtc({ ...payload, ptcRuns: [...payload.ptcRuns, payload.ptcRuns[1]] }).executionVerified).toBe(false)
+    clipped.errorCode = 'PTC_RECORD_UNCONFIRMED'
+    expect(evaluatePtc(payload).executionVerified).toBe(false)
   })
 
   it('exits before any network call when the live key is absent', () => {

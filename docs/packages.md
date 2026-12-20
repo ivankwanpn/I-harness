@@ -44,8 +44,8 @@ Neo 在同一個倉庫開發各套件。每個 `packages/*` 目錄都有自己�
 | [workspace-memory](../packages/workspace-memory/README.md) | 明確新增、搜尋和條件更新工作區筆記 |
 | [session-goal](../packages/session-goal/README.md) | 使用者設定的會話目標、狀態轉移及完成依據 |
 | [tool-discovery](../packages/tool-discovery/README.md) | 在該回合可用的工具中查詢，於下一個模型步驟提供所選工具描述 |
-| [ptc-protocol](../packages/ptc-protocol/README.md) | 主機仲介程式化工具呼叫的共用契約：版本化嚴格 JSON frames、具名工具 descriptor 與封閉預設 schema、guest SDK 原始碼產生器、逐呼叫授權與 drain／cancel／revoke 的純 broker，以及無執行的 replay 投影。本身不含 runtime、sandbox 或模型工具 |
-| [ptc-quickjs](../packages/ptc-quickjs/README.md) | 以每次執行獨立的 Node worker thread 與 QuickJS-ng WebAssembly context 執行 guest 程式；工具呼叫只經 `@ih-neo/ptc-protocol` broker，含 wall／記憶體／協議限制及取消清理。屬 opt-in 能力限制 runtime，不是獨立 OS 安全邊界；無預設模型工具或 UI 接線 |
+| [ptc-protocol](../packages/ptc-protocol/README.md) | 定義工具參數、產生 TypeScript SDK，並協調逐次授權、並行上限、取消和紀錄重播。桌面會從這一步可用的工具建立 SDK。 |
+| [ptc-quickjs](../packages/ptc-quickjs/README.md) | 在 QuickJS WebAssembly 中執行程式。預設使用新環境，也支援同一回合保留變數及函式。工具由主機授權，程式不能直接呼叫作業系統。[桌面設定與接入方式](ptc-host-brokered.md) |
 
 ### Computer Use 政策核心（實驗性，僅邊界）
 
