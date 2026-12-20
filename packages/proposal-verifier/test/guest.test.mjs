@@ -100,7 +100,10 @@ async function fixture(testSource) {
   return { root, git, proposal, revision: bind.base }
 }
 const execute = (f, control = new AbortController(), onStage) =>
-  nodeTestTool(f.proposal, { workspace: f.root, node, onStage }).execute(
+  nodeTestTool(f.proposal, {
+    workspace: f.root, node, onStage,
+    distribution: process.env.IH_NEO_WSL_DISTRO || 'Ubuntu',
+  }).execute(
     { revision: f.revision },
     { sessionId: 's', inputId: 'i', start: 2, request: 3, callId: 'verify', signal: control.signal },
   )
