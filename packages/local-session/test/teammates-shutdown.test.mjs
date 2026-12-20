@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
+import * as native from '@ih-neo/session-commit-log'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import {
   createTeammatesLedger,
@@ -49,14 +50,14 @@ function createRootSink() {
   }
 }
 
-async function createEnvironment() {
+async function createEnvironment(storage) {
   const directory = await mkdtemp(path.join(tmpdir(), 'neo-teammates-shutdown-'))
   onTestFinished(() => rm(directory, { recursive: true, force: true }))
   const workspaceDir = path.join(directory, 'workspace')
   await mkdir(workspaceDir)
   await writeFile(path.join(workspaceDir, 'task.txt'), 'hello\n')
   const home = path.join(directory, 'home')
-  const ws = await localWorkspace(workspaceDir, { home })
+  const ws = await localWorkspace(workspaceDir, { home, storage })
   onTestFinished(() => ws.close().catch(() => {}))
   const ledgerRoot = path.join(directory, 'teammates-ledger')
   const rootSink = createRootSink()
@@ -278,6 +279,60 @@ describe('G3 Phase3b bounded graceful teammate shutdown', () => {
       if (!closed) await service.close().catch(() => {})
     }
   }, 30_000)
+
+  it('does not count a late cancel as issued when the final journal write is already durable', async () => {
+    const stored = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    // Delay only the acknowledgement. A reader can already see the terminal
+    // event while the session writer still has the previous in-memory state.
+    function hold(log) {
+      if (log.header().kind !== 'ih-neo/text-session') return log
+      return new Proxy(log, {
+        get(target, property) {
+          if (property !== 'append') return Reflect.get(target, property)
+          return async (input) => {
+            const record = await log.append(input)
+            if (record.ops?.[0]?.patch?.neoTextFact?.type === 'turn/end') {
+              stored.resolve(true)
+              await release.promise
+            }
+            return record
+          }
+        },
+      })
+    }
+    const env = await createEnvironment({
+      ...native,
+      async createCommitLog(...args) { return hold(await native.createCommitLog(...args)) },
+      async openCommitLog(...args) {
+        const log = await native.openCommitLog(...args)
+        return args[1] === 'write' ? hold(log) : log
+      },
+    })
+    const model = createHeldModel('release')
+    const service = await createService(env, model.factory)
+    try {
+      const alpha = await spawnAlpha(service)
+      await waitFor(() => model.waiters.length === 1)
+      const active = (await service.inspect()).state.members.find(m => m.id === alpha.id)
+      model.waiters[0].release('Already saved')
+      await stored.promise
+      expect(await childInputStatus(env, active, active.activeTurnId)).toBe('completed')
+      const pending = service.shutdown({ deadlineMs: 4000 })
+      await new Promise(resolve => setImmediate(resolve))
+      release.resolve()
+      const summary = await pending
+      expect(summary.timedOut).toBe(false)
+      expect(model.waiters[0].request.signal.aborted).toBe(false)
+      expect(summary.requestedTurns).toEqual([])
+      expect(summary.finishedTurns).toEqual([active.activeTurnId])
+      expect((await service.inspect()).state.receipts).toMatchObject([{ status: 'completed' }])
+    } finally {
+      release.resolve()
+      for (const waiter of model.waiters) waiter.release()
+      await service.close()
+    }
+  }, 15000)
 
   it('returns bounded for a stubborn model ignoring abort, fabricates no terminal, and a reopened service quarantines it with zero model calls', async () => {
     const env = await createEnvironment()

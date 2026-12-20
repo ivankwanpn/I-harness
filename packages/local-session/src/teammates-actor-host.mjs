@@ -985,7 +985,13 @@ export function createTeammateActorHost(options) {
           for (const { turn } of entries) if (!turn.finished) turn.abandoned = true
         }
       }
-      const requestedTurns = entries.filter((entry) => entry.requestedCancel).map(({ turn }) => turn.turnId)
+      // A terminal append can be durable before the writer has received
+      // its acknowledgement. In that window cancel() queues behind the
+      // append and never aborts the completed turn. Keep unconfirmed
+      // requests pending at the deadline, but respect a confirmed finish.
+      const requestedTurns = entries
+        .filter(({ turn, requestedCancel }) => requestedCancel && turn.settled?.status !== 'completed')
+        .map(({ turn }) => turn.turnId)
       const finishedTurns = entries.filter(({ turn }) => turn.finished && !turn.abandoned).map(({ turn }) => turn.turnId)
       const pendingTurns = entries.filter(({ turn }) => !turn.finished).map(({ turn }) => turn.turnId)
       const pendingByActor = new Map()
