@@ -16,6 +16,8 @@
 
 ## 查詢工作區
 
+`trackedAndUnignoredFiles(workspace, signal)` 使用 Git 的索引和忽略規則列出可搜尋的路徑。從子目錄查詢只會傳回該範圍內的相對路徑。Windows 上，若工作樹根目錄超過 Git 可切換的路徑長度，只對這次列檔建立暫時的短目錄。子目錄使用目錄連接，根目錄的一般檔案僅保留名稱，只有根目錄的 `.gitignore` 需要複製內容。結束時逐項移除暫存項目。工作區檔案工具仍會在原目錄檢查檔案是否存在及可供讀取。
+
 `gitChangesTool(workspace, assertWorkspace)` 建立唯讀工具 `read_git_changes`。主機提供實體目錄及重新核對其身分的非同步函式。只有模型呼叫工具時才查詢 Git。`view` 可選 `status`、`staged` 或 `unstaged`，可另傳相對路徑 `path`。未追蹤檔案可在狀態清單中看到。這個工具不建立儲存庫、不執行暫存或提交。Git 不可用或所選目錄不是儲存庫根目錄時，回傳 `available: false`。
 
 ## 獨立提案

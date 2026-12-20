@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtemp, mkdir, readFile, writeFile, symlink, unlink, cp } from 'node:fs/promises'
 import { newProposalBinding, openGitProposal, trackedAndUnignoredFiles } from '@ih-neo/git-workspace'
 import { fixture } from '@ih-neo/test-support'
+import { workingFileNames } from '@ih-neo/workspace-tools'
 
 it.skipIf(process.platform !== 'win32')(
   'publishes and reopens a proposal with its checkout, file and ref lock beyond MAX_PATH',
@@ -115,6 +116,33 @@ it.skipIf(process.platform !== 'win32')(
       expect([...(await trackedAndUnignoredFiles(sub, ctx.signal)).files]).toEqual([
         '已提交的程式與測試/計算價格.mjs',
       ])
+      // Git must still decide what to include, both in the primary checkout
+      // and in a worktree whose relative .git file uses a shared exclude file.
+      await writeFile(path.join(workspace, '.git/info/exclude'), '*.private\n')
+      for (const root of [workspace, side]) {
+        const src = path.join(root, '來源')
+        await writeFile(path.join(root, '.gitignore'), '*.tmp\n*.mjs\n!來源/新檔.mjs\n')
+        await writeFile(path.join(root, '草稿.txt'), 'untracked')
+        await writeFile(path.join(root, 'skip.tmp'), 'ignored')
+        await writeFile(path.join(root, 'skip.private'), 'ignored by shared rules')
+        await writeFile(path.join(src, '.gitignore'), '*.bak\n')
+        await writeFile(path.join(src, '新檔.mjs'), 'visible')
+        await writeFile(path.join(src, 'skip.bak'), 'ignored')
+        await writeFile(path.join(src, 'skip.tmp'), 'ignored')
+        await writeFile(path.join(src, 'skip.private'), 'ignored')
+        await mkdir(path.join(root, '新目錄'))
+        await writeFile(path.join(root, '新目錄/新檔.txt'), 'visible')
+        const nested = ['.gitignore', '新檔.mjs', '已提交的程式與測試/計算價格.mjs']
+        expect((await trackedAndUnignoredFiles(src, ctx.signal)).files).toEqual(new Set(nested))
+        const found = (await workingFileNames(root, trackedAndUnignoredFiles, ctx.signal)).files
+        for (const file of ['.gitignore', '草稿.txt', '新目錄/新檔.txt', ...nested.map((p) => '來源/' + p)])
+          expect(found.has(file), file).toBe(true)
+        for (const file of ['skip.tmp', 'skip.private', '來源/skip.bak', '來源/skip.tmp', '來源/skip.private'])
+          expect(found.has(file), file).toBe(false)
+        expect(await readFile(path.join(root, '草稿.txt'), 'utf8')).toBe('untracked')
+      }
+      expect(await current()).toEqual(original)
+      expect(await readFile(path.join(workspace, '.git', 'config'))).toEqual(before)
       if (process.env.IH_NEO_LONG_PATH_RESULT)
         await writeFile(
           process.env.IH_NEO_LONG_PATH_RESULT,

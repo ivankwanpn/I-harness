@@ -176,6 +176,7 @@ async function git(
     args,
     (launch, argv, common, ceiling) => runGit(cwd, launch, argv, options, common, ceiling),
     knownCommon,
+    options.signal,
   )
 }
 async function runGit(
