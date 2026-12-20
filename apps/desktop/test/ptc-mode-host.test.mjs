@@ -9,7 +9,7 @@ import { startLocalModels } from '@ih-neo/test-support'
 afterEach(() => vi.unstubAllEnvs())
 
 const finishedFact = (fact) => ['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact?.type)
-const READ_ONLY = { readOnly: true, guardedWriteTools: false }
+const INHERITED = { inheritsTools: true }
 
 it.each(['ptc', 'teammates'])('allows enabling %s before the first message without creating sessions on read', async (key) => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-first-mode-'))
@@ -75,11 +75,11 @@ it('keeps PTC mode default-off and passive, toggles only by human RPC, persists 
   const snapshot = async () => (await readdir(root, { recursive: true })).sort()
 
   const beforeRead = await snapshot()
-  expect(await read()).toEqual({ ...READ_ONLY, enabled: false, eligible: true, busy: false })
+  expect(await read()).toEqual({ ...INHERITED, enabled: false, eligible: true, busy: false })
   // Renderer-supplied capability fields are ignored; only the host startup
   // option determines the reported capability.
   expect(await host.request('ptc/mode/read', { sessionId, readOnly: false, guardedWriteTools: true })).toEqual({
-    ...READ_ONLY,
+    ...INHERITED,
     enabled: false,
     eligible: true,
     busy: false,
@@ -90,7 +90,7 @@ it('keeps PTC mode default-off and passive, toggles only by human RPC, persists 
   await expect(host.request('ptc/mode', { sessionId, enabled: 'yes' })).rejects.toMatchObject({ code: 'PTC_MODE_INVALID' })
   const enabled = await host.request('ptc/mode', { sessionId, enabled: true, readOnly: false, guardedWriteTools: true })
   expect(enabled).toEqual({ enabled: true, birth: expect.stringMatching(/^[a-f0-9]{64}$/) })
-  expect(await read()).toEqual({ ...READ_ONLY, enabled: true, eligible: true, busy: false })
+  expect(await read()).toEqual({ ...INHERITED, enabled: true, eligible: true, busy: false })
   expect(notices).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ sessionId, type: 'ptc/mode/changed', enabled: true, birth: enabled.birth }),
@@ -100,9 +100,9 @@ it('keeps PTC mode default-off and passive, toggles only by human RPC, persists 
   // Durable opt-in survives a normal host restart, and disabling also persists.
   await host.close()
   host = await createDesktopHost({ workspace, home }, (notice) => notices.push(notice))
-  expect(await read()).toEqual({ ...READ_ONLY, enabled: true, eligible: true, busy: false })
+  expect(await read()).toEqual({ ...INHERITED, enabled: true, eligible: true, busy: false })
   expect(await host.request('ptc/mode', { sessionId, enabled: false })).toEqual({ enabled: false, birth: enabled.birth })
-  expect(await read()).toEqual({ ...READ_ONLY, enabled: false, eligible: true, busy: false })
+  expect(await read()).toEqual({ ...INHERITED, enabled: false, eligible: true, busy: false })
   expect(notices).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ sessionId, type: 'ptc/mode/changed', enabled: false, birth: enabled.birth }),
@@ -114,7 +114,7 @@ it('keeps PTC mode default-off and passive, toggles only by human RPC, persists 
   for (const mode of ['read']) {
     const created = await host.request('create', { mode })
     await expect(host.request('ptc/mode/read', { sessionId: created.sessionId })).resolves.toEqual({
-      ...READ_ONLY,
+      ...INHERITED,
       enabled: false,
       eligible: false,
       busy: false,
@@ -126,7 +126,7 @@ it('keeps PTC mode default-off and passive, toggles only by human RPC, persists 
   }
   for (const seeded of ['legacy-schema3', 'preset-session', 'proposal-session']) {
     await expect(host.request('ptc/mode/read', { sessionId: seeded })).resolves.toEqual({
-      ...READ_ONLY,
+      ...INHERITED,
       enabled: false,
       eligible: false,
       busy: false,
@@ -138,7 +138,7 @@ it('keeps PTC mode default-off and passive, toggles only by human RPC, persists 
   }
   const beforeInvalid = await snapshot()
   await expect(host.request('ptc/mode/read', { sessionId: 'missing-session' })).resolves.toEqual({
-    ...READ_ONLY,
+    ...INHERITED,
     enabled: false,
     eligible: false,
     busy: false,
@@ -146,7 +146,7 @@ it('keeps PTC mode default-off and passive, toggles only by human RPC, persists 
   })
   for (const bad of ['../outside', '', null, undefined, 42]) {
     await expect(host.request('ptc/mode/read', { sessionId: bad })).resolves.toEqual({
-      ...READ_ONLY,
+      ...INHERITED,
       enabled: false,
       eligible: false,
       busy: false,
@@ -219,7 +219,7 @@ it('reports guarded-write capability only from the trusted startup env, independ
   vi.stubEnv(ENV, undefined)
   host = await createDesktopHost({ workspace, home }, () => {})
   expect(await read()).toEqual({
-    ...READ_ONLY,
+    ...INHERITED,
     enabled: true,
     eligible: true,
     busy: false,
@@ -228,7 +228,7 @@ it('reports guarded-write capability only from the trusted startup env, independ
     enabled: false,
     birth: expect.stringMatching(/^[a-f0-9]{64}$/),
   })
-  expect(await read()).toEqual({ ...READ_ONLY, enabled: false, eligible: true, busy: false })
+  expect(await read()).toEqual({ ...INHERITED, enabled: false, eligible: true, busy: false })
 }, 30000)
 
 it('reports busy while a turn is active and rejects toggling until it finishes', async () => {
@@ -260,7 +260,7 @@ it('reports busy while a turn is active and rejects toggling until it finishes',
   await host.request('submit', { sessionId, inputId: 'ptc-busy-1', text: 'Hold this turn open.', mode: 'workspace' })
   await started.promise
   await expect(host.request('ptc/mode/read', { sessionId })).resolves.toEqual({
-    ...READ_ONLY,
+    ...INHERITED,
     enabled: false,
     eligible: true,
     busy: true,
@@ -270,7 +270,9 @@ it('reports busy while a turn is active and rejects toggling until it finishes',
   expect(await host.request('ptc/mode/read', { sessionId })).toMatchObject({ enabled: false, busy: true, reasonCode: 'busy' })
 }, 20000)
 
-it('real RPC E2E: default off omits run_code, human enable offers it, root runs real QuickJS get_tool_details, disable omits it, and durable mode survives reopen', async () => {
+it('real RPC with a host-restricted read catalog: default off omits run_code, human enable offers it, root runs real QuickJS get_tool_details, disable omits it, and durable mode survives reopen', async () => {
+  vi.stubEnv('IH_NEO_DESKTOP_PTC_WRITE_TOOLS', '')
+  const READ_ONLY = { readOnly: true, guardedWriteTools: false }
   const root = await mkdtemp(path.join(tmpdir(), 'neo-ptc-mode-e2e-'))
   const workspace = path.join(root, 'workspace')
   const home = path.join(root, 'state')

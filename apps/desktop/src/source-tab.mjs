@@ -1,4 +1,4 @@
-const anchorPattern = /^[1-9]\d{0,15}\.[a-f0-9]{64}$/
+const anchorPattern = /^[1-9]\d{0,15}\.[a-f0-9]{64}(?:\.p[1-9]\d{0,5})?$/
 export function sourceTab(reference) {
   const focus = reference.focus
   return (
@@ -55,7 +55,7 @@ export function sourcePosition(key, value) {
     cursor != null &&
     (typeof cursor !== 'string' ||
       !cursor.startsWith(prefix) ||
-      !/^[1-9]\d{0,15}:\d{1,3}$/.test(cursor.slice(prefix.length)))
+      !/^[1-9]\d{0,15}(?:\.p[1-9]\d{0,5})?:\d{1,3}$/.test(cursor.slice(prefix.length)))
   )
     return
   const display =

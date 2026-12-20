@@ -8,7 +8,7 @@
 
 [對話與工作目錄](workspace-and-proposals.md)說明普通資料夾、Git 工作樹、分岔對話和單檔復原。
 
-[網頁搜尋、讀取網址和 Code Mode 的設定與使用](goal-web-and-tool-settings.md)
+[網頁搜尋、讀取網址、PTC 與 Code Mode 的設定與使用](goal-web-and-tool-settings.md)
 
 ## 從桌面開始
 

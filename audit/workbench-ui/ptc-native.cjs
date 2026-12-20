@@ -1,0 +1,198 @@
+// Run the normal settings, approval, timeline and restore surfaces in a private desktop profile.
+const { app } = require('electron')
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const path = require('node:path')
+const { pathToFileURL } = require('node:url')
+const { setTimeout: pause } = require('node:timers/promises')
+const { IH_NEO_QA_FOLDER: folder, IH_NEO_QA_SOURCE: source, IH_NEO_QA_MODE: mode, IH_CONFIG_DIR: config } = process.env
+const sessionId = 'ptc-ui'
+const file = 'april-note.md'
+const expected = '四月結帳日為 30 日。\n'
+const question = '核對帳本的四月結帳日，新增一份中文交接備註，再回讀檔案確認。'
+const first = [
+  "const ledger = await tools.read_file({path:'README.md'})",
+  "const line = ledger.content.split('\\n')[1]",
+  "const translate = (text: string) => '四月結帳日為 ' + text.match(/\\d+/)[0] + ' 日。\\n'",
+  'inspect(line)',
+].join('\n')
+const second = [
+  "await tools.todo_write({todos:[{content:'建立交接備註',status:'in_progress'}]})",
+  "const body = translate(line)",
+  "await tools.write({path:'april-note.md',content:body})",
+  "const note = await tools.read({path:'april-note.md'})",
+  "await tools.todo_write({todos:[{content:'建立交接備註',status:'completed'}]})",
+  "inspect(note.content)",
+].join('\n')
+
+async function scenario(win, proof, healthy) {
+  const ui = (fn, ...args) => win.webContents.executeJavaScript('(' + fn + ')(...' + JSON.stringify(args) + ')')
+  const wait = async (read, label) => {
+    const until = Date.now() + 20000
+    while (Date.now() < until) {
+      healthy()
+      const value = await read()
+      if (value) return value
+      await pause(65)
+    }
+    throw Error('Timed out at ' + label)
+  }
+  const tap = (selector, text = '') => wait(() => ui((selector, text) => {
+    const el = [...document.querySelectorAll(selector)].find(x =>
+      x.getClientRects().length && !x.disabled && (!text || x.textContent.includes(text)))
+    if (!el) return false
+    el.scrollIntoView({ block: 'nearest' })
+    el.click()
+    return true
+  }, selector, text), text || selector)
+  const capture = async (name) => {
+    await ui(async () => {
+      await document.fonts.ready
+      return new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))
+    })
+    await pause(140)
+    await fs.writeFile(path.join(folder, name), (await win.webContents.capturePage()).toPNG())
+    proof.screenshots.push(name)
+  }
+  win.setContentSize(1220, 884)
+  await wait(() => ui(() => !!document.querySelector('.session-composer textarea:enabled')), 'composer')
+  await ui((id) => {
+    window.ptcAudit = { cards: [], writes: 0, ended: 0 }
+    window.neo.onEvent((event) => {
+      if (event.sessionId !== id) return
+      const state = window.ptcAudit
+      if (event.type === 'approval/pending' && event.item) {
+        const { tool, argumentsJson, repeatable } = event.item
+        state.cards.push({ tool, args: JSON.parse(argumentsJson), repeatable })
+      }
+      if (event.record?.fact.type === 'turn/end') state.ended++
+      if (event.record?.changeRevision) state.writes++
+    })
+    return true
+  }, sessionId)
+  const navigate = async () => {
+    await tap('button[aria-label="設定"]')
+    await tap('.neo-settings-group button', '擴充管理')
+    return wait(() => ui(() => {
+      const box = document.querySelector('.neo-session-tools .neo-ptc-mode')
+      const control = box?.querySelector('button[role=switch]:enabled')
+      if (!control || !box.innerText.includes('沿用對話的權限') || box.innerText.includes('唯讀')) return false
+      control.scrollIntoView({block:'center'})
+      return { checked: control.getAttribute('aria-checked'), count: box.querySelectorAll('button').length }
+    }), 'scoped PTC settings')
+  }
+  const state = (enabled) => wait(() => ui((enabled) =>
+    document.querySelector('.neo-ptc-mode-toggle:enabled')?.getAttribute('aria-checked') === enabled,
+  String(enabled)), 'saved mode')
+  assert.deepEqual(await navigate(), { checked: 'false', count: 1 })
+  await tap('.neo-ptc-mode-toggle')
+  await state(true)
+  await capture('ptc-settings.png')
+  await tap('[aria-label="返回會話"]')
+  await tap('.session-composer .composer-approval-trigger')
+  await tap('.composer-approval-menu [role="menuitemradio"][aria-label="寫入或執行前詢問"]')
+  await wait(() => ui((text) => {
+    const field = document.querySelector('.session-composer .composer-input:enabled')
+    if (!field || !document.querySelector('.composer-approval-trigger[aria-label*="寫入或執行前詢問"]')) return false
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    return true
+  }, question), 'policy')
+  await tap('.session-composer button[aria-label="送出訊息"]')
+  const card = await wait(() => ui(() => {
+    const button = document.querySelector('.neo-approval-request .neo-permission-allow:enabled')
+    if (!button || !document.querySelector('.neo-approval-request').innerText.includes('april-note.md')) return false
+    return window.ptcAudit.cards[0]
+  }), 'exact file approval')
+  assert.deepEqual(card, { tool:'create_workspace_file', args:{path:file,content:expected}, repeatable:false })
+  await wait(() => ui(() => [...document.querySelectorAll('.neo-recorded-tool[data-tool-state=pending]')]
+    .some(x => x.textContent.includes('建立並核對交接備註') && x.textContent.includes('等待核准'))), 'program waiting for approval')
+  await capture('ptc-approval.png')
+  await tap('.neo-approval-request .neo-permission-allow')
+  await wait(() => ui(() => window.ptcAudit.ended === 1 &&
+    document.querySelector('.neo-turn-changes')?.innerText.includes('april-note.md')), 'turn edits')
+  await wait(() => ui(() => {
+    const group = document.querySelector('.work-stage-heading[aria-expanded=false]')
+    if (group) group.click()
+    return document.querySelectorAll('.neo-recorded-summary[aria-label$=run_code]').length === 2
+  }), 'program rows')
+  await tap('.neo-recorded-summary[aria-label$=run_code]', '建立並核對交接備註')
+  proof.calls = await wait(() => ui(() => {
+    const activity = document.querySelector('.neo-program-activity')
+    if (!activity?.innerText.includes('四月結帳日為 30 日。')) return false
+    activity.scrollIntoView({block:'center'})
+    return [...activity.querySelectorAll('li')].map(x => x.dataset.status)
+  }), 'selected output')
+  assert.deepEqual(proof.calls, Array(4).fill('success'))
+  assert.equal(await ui(() => !!document.querySelector('.neo-recorded-raw[open]')), false)
+  await capture('ptc-steps.png')
+  await tap('.neo-turn-changes .neo-change-file', file)
+  await tap('.neo-restore-file')
+  await wait(() => ui(() => !!document.querySelector('.neo-confirm-restore[data-removing=true]:enabled')), 'removal preview')
+  await capture('ptc-restore.png')
+  await tap('.neo-confirm-restore')
+  await wait(() => ui(() => !!document.querySelector('.neo-restore-result') &&
+    !!document.querySelector('.neo-restored')), 'restored file')
+  await tap('.neo-restore-dialog footer button', '關閉')
+  const result = await ui(() => window.ptcAudit)
+  assert.equal(result.cards.length, 1)
+  assert.ok(result.writes > 0)
+  assert.equal((await navigate()).checked, 'true')
+  await tap('.neo-ptc-mode-toggle')
+  await state(false)
+  healthy()
+  assert.equal(proof.requests, 3)
+  Object.assign(proof, { approvals:result.cards.length, retained:true, restored:true, disabled:true })
+}
+
+;(async () => {
+  const { startLocalModels } = await import(pathToFileURL(path.join(source, 'audit/local-model-server.mjs')))
+  const proof = { requests: 0, screenshots: [] }
+  let failure
+  const peer = await startLocalModels({
+    handleTool({ body, offered, result }) {
+      try {
+        proof.requests++
+        assert.deepEqual(offered, ['run_code'])
+        assert.ok(!JSON.stringify(body).includes('End of the recorded note.'))
+        if (proof.requests === 1)
+          return { tool:'run_code', id:'ledger', args:{code:first,description:'讀取四月結帳規則'} }
+        const run = JSON.parse(result.content)
+        assert.equal(run.status,'completed')
+        if (proof.requests === 2) {
+          assert.equal(run.value,'April closes on day 30.')
+          return { tool:'run_code', id:'note', args:{code:second,description:'建立並核對交接備註'} }
+        }
+        assert.equal(proof.requests,3)
+        assert.equal(run.value, expected)
+        return { text:'四月結帳日為 30 日。已新增 april-note.md 並確認檔案內容。' }
+      } catch (error) { failure = error; return { text:'Verification failed.' } }
+    },
+  })
+  await fs.mkdir(config, {recursive:true})
+  const llm = {
+    providers:{ control:{displayName:'月結帳本', protocol:'openai-completions',
+      baseURL:peer.baseUrl, apiKeyEnv:'QA_PTC', models:[{id:'book',contextWindow:32000}] }},
+    defaultProvider:'control', defaultModel:'book',
+  }
+  await fs.writeFile(path.join(config,'settings.json'),JSON.stringify({llm}),{flag:'wx'})
+  await fs.writeFile(path.join(config,'credentials.json'),JSON.stringify({refs:{QA_PTC:'fixture'}}),{flag:'wx'})
+  app.once('browser-window-created', (_,win) => {
+    win.webContents.once('did-finish-load', () => setImmediate(async () => {
+      try {
+        await scenario(win, proof, () => { if(failure) throw failure })
+        await fs.writeFile(path.join(folder,'verified.json'),JSON.stringify(proof,null,2))
+      } catch (error) {
+        await fs.writeFile(path.join(folder,'failure.png'),(await win.webContents.capturePage()).toPNG()).catch(()=>{})
+        await fs.writeFile(path.join(folder,'error.txt'),String(error.stack))
+      } finally {
+        await peer.close()
+        app.quit()
+      }
+    }))
+  })
+  require(mode === 'portable' ? './src/main.cjs' : path.join(source,'apps/desktop/src/main.cjs'))
+})().catch(async (error) => {
+  await fs.writeFile(path.join(folder,'error.txt'),String(error.stack))
+  app.quit()
+})

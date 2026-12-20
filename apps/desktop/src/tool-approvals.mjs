@@ -40,6 +40,7 @@ export function toolApprovals(changed, grantChanged = () => {}) {
       start: context.start,
       request: context.request,
       outerCallId:
+        context.outerCallId ??
         outerCalls.get(context.sessionId)?.get(outerKey(context.inputId, context.start, context.request)) ??
         null,
       callId: call.id,
@@ -173,6 +174,7 @@ export function toolApprovals(changed, grantChanged = () => {}) {
         start,
         request,
         callId: call.id,
+        ...(nestedRequest?.outerCallId && { outerCallId: nestedRequest.outerCallId }),
         tool: call.name,
         argumentsJson: call.argumentsJson,
         effect,

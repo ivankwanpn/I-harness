@@ -206,3 +206,62 @@ it('sends handles, serves only explicitly requested pages and retires both reade
   expect(steps[4].offered).not.toContain('read_session')
   expect(steps[4].offered).not.toContain('read_attachment')
 }, 75000)
+
+it('exposes selected external references only inside this input program and shows only inspected fields', async () => {
+  const wire = []
+  const model = await startLocalModels({
+    handleTool({ offered, result, body }) {
+      wire.push({ offered, result, body })
+      if (wire.length === 1) return {
+        tool: 'run_code', id: 'program-reader',
+        args: { code: [
+          "const {messages}=await tools.read_session({ sessionId:'ref-chat', limit: 1 })",
+          "const file=await tools.read_attachment({ attachmentId:'ref-file' })",
+          "inspect(messages[0].text.length, file.text.length)",
+        ].join('\n') },
+      }
+      return { text: 'Done' }
+    },
+  })
+  onTestFinished(() => model.close())
+  vi.stubEnv('IH_NEO_BASE_URL', model.baseUrl)
+  vi.stubEnv('IH_NEO_MODEL', 'fixture')
+  vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
+  vi.stubEnv('IH_NEO_API_KEY', 'synthetic')
+  vi.stubEnv('NO_PROXY', '*')
+  onTestFinished(() => vi.unstubAllEnvs())
+  let pending
+  const { request, target } = await workspaces((event) => {
+    const fact = event.record?.fact
+    if (fact?.type === 'turn/end' || fact?.type === 'turn/failed') pending?.resolve(fact)
+    if (event.type === 'approval/pending' && event.item) pending?.reject(Error('Unexpected approval'))
+  })
+  const sessionId = target.sessionId
+  await request('open', { sessionId })
+  await request('ptc/mode', { sessionId, enabled: true })
+  const content = 'Only the length of this text should reach the model.'
+  for (const inputId of ['with-refs', 'without-refs']) {
+    pending = Promise.withResolvers()
+    await request('submit', {
+      sessionId, inputId, text: 'Check only the lengths.', mode: 'workspace', approval: 'ask-changes',
+      ...(inputId === 'with-refs' && { references: [
+        { kind: 'conversation', name: 'Mobile', id: 'ref-chat', target },
+        { kind: 'file', name: 'selected.md', id: 'ref-file', content },
+      ] }),
+    })
+    expect((await pending.promise).type).toBe('turn/end')
+  }
+  expect(wire).toHaveLength(3)
+  for (const step of wire) {
+    expect(step.offered).toEqual(['run_code'])
+    const body = JSON.stringify(step.body)
+    for (const privateText of [content, 'Answer for mobile', target.folderId, target.birth])
+      expect(body).not.toContain(privateText)
+  }
+  expect(wire[1].result.content).toContain('\"status\":\"completed\"')
+  expect(JSON.parse(wire[1].result.content).value).toEqual(['Answer for mobile'.length, content.length])
+  for (const name of ['read_session', 'read_attachment']) {
+    expect(wire[0].body.tools[0].function.description).toContain('"' + name + '"(')
+    expect(wire[2].body.tools[0].function.description).not.toContain('"' + name + '"(')
+  }
+}, 45000)

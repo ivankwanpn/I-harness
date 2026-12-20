@@ -132,6 +132,8 @@ const states = {
   running: ['已轉入背景', Clock3],
   failed: ['執行失敗', CircleAlert],
   unknown: ['結果未知', CircleHelp],
+  denied: ['已拒絕', Shield],
+  partial: ['部分未完成', CircleAlert],
   'timed-out': ['等待逾時', Clock3],
   cancelled: ['已取消', Clock3],
   waiting: ['等待結果', Clock3],
@@ -435,6 +437,49 @@ function RawDetails({ name, args, output, resultReceived, isError, waitState, me
   )
 }
 
+function ProgramActivity({ program }) {
+  const t = useText()
+  return (
+    <section className="neo-program-activity">
+      {program.total > 0 && (
+        <>
+          <div className="neo-program-heading">
+            <span>{t('執行明細')}</span>
+            <span>{t('{count} 次呼叫', { count: program.total })}</span>
+          </div>
+          <ol aria-label={t('執行明細')} tabIndex={0}>
+            {program.rows.map(({ tool, detail, index, state, exit }) => {
+              const [label, Icon] = names.get(tool) ?? [tool, Wrench]
+              const [status, Mark] = states[state] ?? states.unknown
+              return (
+                <React.Fragment key={index}>
+                  {index > 21 && index === program.total - 19 && (
+                    <li className="neo-program-gap">{t('另有 {count} 項操作', { count: program.total - 40 })}</li>
+                  )}
+                  <li data-status={state} value={index}>
+                    <Icon size={14} aria-hidden="true" />
+                    <span className="neo-program-step" title={tool}>
+                      <b>{label}</b>
+                      {detail && <span title={detail}>{detail}</span>}
+                    </span>
+                    <span className="neo-program-state">
+                      <Mark size={12} aria-hidden="true" />{status}
+                      {exit !== undefined && <span> · {exit}</span>}
+                    </span>
+                  </li>
+                </React.Fragment>
+              )
+            })}
+          </ol>
+        </>
+      )}
+      {(program.text || !program.total) && (
+        <ToolResultContent preview={{ title: t('程式輸出'), text: program.text, excerpt: program.excerpt }} />
+      )}
+    </section>
+  )
+}
+
 export function ToolActivity({
   name,
   args,
@@ -471,7 +516,8 @@ export function ToolActivity({
   const failed = Boolean(isError) || shellFailed(shellOutput)
   const exitCode = typeof shellOutput?.exitCode === 'number' ? shellOutput.exitCode : undefined
   const truncated = meta.truncated === true || shellOutput?.truncated === true
-  const preview = expanded && resultReceived && !failed && !truncated && !waitState
+  const program = name === 'run_code' && resultReceived ? meta.program : undefined
+  const preview = !program && expanded && resultReceived && !failed && !truncated && !waitState
     ? resultPreview(name, output) : null
   const state = toolRowState({
     resultReceived,
@@ -480,7 +526,7 @@ export function ToolActivity({
     meta,
     running: shellOutput?.status === 'running',
   })
-  const [status, Mark] = states[state] ?? states.waiting
+  const [status, Mark] = program?.issues && state === 'success' ? states.partial : states[state] ?? states.waiting
   const expectUnknown = state === 'unknown'
   return (
     <div className="tool-activity neo-recorded-tool" data-tool-state={state}>
@@ -519,7 +565,13 @@ export function ToolActivity({
       </button>
       {expanded && (
         <div id={id} className="neo-recorded-details">
-          {preview && !change ? (
+          {program ? (
+            <>
+              <ProgramActivity program={program} />
+              <RawDetails name={name} args={args} output={output} resultReceived={resultReceived}
+                isError={failed} waitState={waitState} meta={meta} />
+            </>
+          ) : preview && !change ? (
             <>
               <ToolResultContent preview={preview} />
               <RawDetails name={name} args={args} output={output} resultReceived={resultReceived}

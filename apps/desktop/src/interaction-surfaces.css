@@ -217,6 +217,21 @@ summary.neo-preview-path:hover {background:var(--ih-hover);}
 .neo-recorded-raw > summary {cursor:pointer;color:var(--ih-muted);font-size:12px;}
 .neo-recorded-raw > div {display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--ih-muted);margin-top:8px;}
 .neo-recorded-raw pre {color:var(--ih-text);white-space:pre-wrap;overflow-wrap:anywhere;max-height:22vh;padding:0;overflow:auto;scrollbar-width:thin;margin:6px 0 0;font:12px/1.6 var(--ih-font-mono,monospace);user-select:text;}
+.neo-program-activity {min-width:0;overflow:hidden;font-size:12px}
+.neo-program-heading,.neo-program-activity li,.neo-program-step,.neo-program-state {display:flex;align-items:center;gap:8px;min-width:0}
+.neo-program-heading {justify-content:space-between;margin-bottom:6px;color:var(--ih-muted);font-variant-numeric:tabular-nums}
+.neo-program-activity ol {list-style:none;margin:0;padding:0;overflow:auto;max-height:min(30vh,250px);scrollbar-width:thin}
+.neo-program-activity li {min-height:28px;padding:3px 5px 3px 0;color:var(--ih-muted);line-height:1.5}
+.neo-program-activity li + li {border-top:1px solid color-mix(in srgb,var(--ih-divider) 65%,transparent)}
+.neo-program-activity li > svg,.neo-program-state {flex:none}
+.neo-program-step {flex:1;flex-wrap:wrap;row-gap:0}
+.neo-program-step b {font-weight:500;color:var(--ih-text);overflow-wrap:anywhere}
+.neo-program-step span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;user-select:text}
+.neo-program-state {gap:4px;font-variant-numeric:tabular-nums}
+.neo-program-activity [data-status=success] .neo-program-state svg {color:var(--ih-success)}
+.neo-program-activity :is([data-status=denied],[data-status=unknown],[data-status=failed]) .neo-program-state {color:var(--ih-danger)}
+.neo-program-activity .neo-program-gap {justify-content:center;font-size:11px}
+.neo-program-activity ol + .neo-tool-preview {margin-top:10px;padding-top:10px;border-top:1px solid var(--ih-divider)}
 .neo-tool-preview {min-width:0;overflow:hidden;overflow-wrap:anywhere}
 .neo-tool-preview header {font-size:12px;font-weight:550;line-height:1.5;margin-bottom:7px}
 .neo-tool-preview pre {font:12px/1.65 var(--ih-font-mono,monospace);white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto;max-height:34vh;user-select:text;margin:0}

@@ -1,10 +1,8 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { uiText, useLanguage } from './ui-language.mjs'
 
-// Programmatic tools is a human-only durable opt-in for this ordinary
-// workspace session, mounted beside Live teammates in ModelWorkPanel. The
-// host alone reports whether the operator enabled guarded write tools; the
-// switch never sends capability fields.
+// This switch changes how the model invokes the current chat's tools.
+// Tool availability is calculated by the host for each model step.
 export function PtcModeControl({ bridge, sessionId, view }) {
   useLanguage()
   const headingId = useId()
@@ -43,6 +41,7 @@ export function PtcModeControl({ bridge, sessionId, view }) {
             enabled: result?.enabled === true,
             eligible: result?.eligible === true,
             busy: result?.busy === true,
+            inheritsTools: result?.inheritsTools === true,
             readOnly: result?.readOnly !== false,
             guardedWriteTools: result?.guardedWriteTools === true,
             ...(result?.reasonCode ? { reasonCode: result.reasonCode } : {}),
@@ -77,6 +76,7 @@ export function PtcModeControl({ bridge, sessionId, view }) {
 
   const eligible = status?.eligible === true
   const enabled = status?.enabled === true
+  const inherits = status?.inheritsTools === true
   const guardedWrites = status?.readOnly === false && status?.guardedWriteTools === true
   const busy =
     eligible &&
@@ -131,15 +131,19 @@ export function PtcModeControl({ bridge, sessionId, view }) {
         <div>
           <h3 id={headingId}>PTC · {uiText('程式化工具')}</h3>
           <p className="neo-ptc-mode-desc" id={descriptionId}>
-            {guardedWrites
+            {inherits
+              ? uiText('讓模型用一段程式串連目前對話可用的工具。編輯檔案和執行指令沿用對話的權限。')
+              : guardedWrites
               ? uiText('用一段程式串連搜尋、讀檔和編輯。每次寫入都會單獨核准。')
               : uiText('用一段程式串連搜尋、讀檔和整理結果。目前只開放讀取，不影響一般對話的編輯權限。')}
           </p>
           <details className="neo-mode-details">
-            <summary>工具限制</summary>
+            <summary>{inherits ? uiText('運作方式') : uiText('工具限制')}</summary>
             <p>
               {uiText(
-                guardedWrites
+                inherits
+                ? '模型可以一併查找、修改和驗證檔案，只帶回需要的結果。每次工具呼叫都會檢查權限。關閉後，模型會直接呼叫工具。'
+                : guardedWrites
                 ? '預設關閉。允許主代理在受限沙箱中執行程式化呼叫；除唯讀工具外，操作者已啟用受控寫入工具，每個巢狀寫入呼叫都須個別核准；不能執行任意 shell 指令或存取網路。'
                 : '預設關閉。允許主代理在受限沙箱中執行程式化呼叫；預設只提供唯讀工具，不能寫入、執行指令或存取網路。',
               )}

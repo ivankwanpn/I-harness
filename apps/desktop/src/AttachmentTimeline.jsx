@@ -122,10 +122,11 @@ export function AttachmentTimeline({ bridge, sessionId, rows, openSource, openOu
                 notDispatched: row.notDispatched,
                 closed: row.turn?.complete,
                 truncated: row.truncated,
+                program: row.program,
                 awaiting:
                   !!approval &&
                   !row.resultReceived &&
-                  row.id === 'tool:' + approval.request + ':' + approval.callId,
+                  row.id === 'tool:' + approval.request + ':' + (approval.outerCallId ?? approval.callId),
               },
             },
       ),

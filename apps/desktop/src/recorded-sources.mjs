@@ -1,10 +1,10 @@
 import { decodeRecordedSource, recordedExcerpt } from '@ih-neo/history-context'
 import { setImmediate as yieldToHost } from 'node:timers/promises'
-import { localFailure } from '@ih-neo/local-session'
+import { localFailure, programReceipts } from '@ih-neo/local-session'
 
 const positive = (n) => Number.isSafeInteger(n) && n > 0
 const natural = (n) => Number.isSafeInteger(n) && n >= 0
-const keyFormat = /^([1-9]\d{0,15})\.([a-f0-9]{64})$/
+const keyFormat = /^([1-9]\d{0,15})\.([a-f0-9]{64})(?:\.p([1-9]\d{0,5}))?$/
 const terminal = new Set(['turn/end', 'turn/stopped', 'turn/failed', 'turn/interrupted'])
 const lastBatch = new WeakMap()
 const otherRoot = new Set(['read_source_file', 'search_source_text'])
@@ -12,8 +12,17 @@ const invalid = () => localFailure('INVALID_SOURCE_QUERY', '來源操作需要�
 const malformed = () => localFailure('SOURCE_RECEIPT_FORMAT', '這筆工具紀錄缺少可核對的檔案版本或位置。')
 const stale = () => localFailure('STALE_SOURCE_RECEIPT', '此來源與目前會話的已提交紀錄不符。')
 
+const compound = new WeakMap()
+const inside = new WeakMap()
+const isSource = (name) => otherRoot.has(name) ||
+  ['read_file', 'search_text', 'find_references', 'read_references'].includes(name)
+function programEntry(outer, part) {
+  inside.set(part.result, part.call)
+  return { anchor: outer.anchor + '.p' + part.index, record: { revision: outer.record.revision, fact: part.result } }
+}
 function sourceTool(f, lookup) {
-  if (f.type !== 'tool/result' || f.errorCode) return
+  if (f.type !== 'tool/result') return
+  if (inside.has(f)) return inside.get(f)
   let batch = lastBatch.get(lookup)
   if (batch?.revision !== f.request) {
     const req = lookup(f.request)?.record.fact
@@ -24,11 +33,7 @@ function sourceTool(f, lookup) {
       inputId: req.inputId,
       calls: new Map(
         req.calls
-          .filter(
-            (c) =>
-              otherRoot.has(c.name) ||
-              ['read_file', 'search_text', 'find_references', 'read_references'].includes(c.name),
-          )
+          .filter((c) => isSource(c.name) || c.name === 'run_code')
           .map((c) => [c.id, c]),
       ),
     }
@@ -36,6 +41,14 @@ function sourceTool(f, lookup) {
   }
   if (batch.start === f.start && batch.inputId === f.inputId) {
     const call = batch.calls.get(f.callId)
+    if (call?.name === 'run_code') {
+      if (!compound.has(f)) {
+        const parts = programReceipts(call, f)?.filter(p => isSource(p.call.name) && !p.result.errorCode)
+        compound.set(f, parts?.length ? { name: 'run_code', parts } : undefined)
+      }
+      return compound.get(f)
+    }
+    if (f.errorCode) return
     if (call?.name.endsWith('_references')) {
       try {
         const v = JSON.parse(f.content)
@@ -99,8 +112,13 @@ export function sourceRevision(anchor) {
 }
 function entryFor(lookup, anchor) {
   const entry = lookup(sourceRevision(anchor))
-  if (!entry || entry.anchor !== anchor) throw stale()
-  return entry
+  const parent = anchor.split('.p')[0]
+  if (!entry || entry.anchor !== parent) throw stale()
+  if (parent === anchor) return entry
+  const index = Number(keyFormat.exec(anchor)[3])
+  const part = sourceTool(entry.record.fact, lookup)?.parts?.find(p => p.index === index)
+  if (!part) throw stale()
+  return programEntry(entry, part)
 }
 function original(entry, call, binding, project) {
   // Reconstruct from the original committed call, never from UI file paths.
@@ -186,21 +204,23 @@ export async function listRecordedSources(lookup, binding, q, signal, project) {
     if (q.from !== undefined || q.cursor !== undefined) throw invalid()
     const entry = entryFor(lookup, q.anchor),
       call = sourceTool(entry.record.fact, lookup)
-    if (!call) throw invalid()
+    if (!call || call.parts) throw invalid()
     signal.throwIfAborted()
     const src = original(entry, call, binding, project)
     return { items: [focusItem(src, q.focus).item], notes: [], next: null }
   }
-  const { f, first, last } = range(lookup, q),
+  const { root, f, first, last } = range(lookup, q),
     prefix = q.anchor + (q.from ? '~' + q.from : '') + ':'
   let rev = first,
+    part = 0,
     index = 0
   if (q.cursor !== undefined) {
     if (typeof q.cursor !== 'string' || !q.cursor.startsWith(prefix)) throw invalid()
-    const m = /^([1-9]\d{0,15}):(\d{1,3})$/.exec(q.cursor.slice(prefix.length))
+    const m = /^([1-9]\d{0,15})(?:\.p([1-9]\d{0,5}))?:(\d{1,3})$/.exec(q.cursor.slice(prefix.length))
     if (!m) throw invalid()
     rev = Number(m[1])
-    index = Number(m[2])
+    part = Number(m[2] ?? 0)
+    index = Number(m[3])
     if (!positive(rev) || rev < first || rev > last || index >= 100) throw invalid()
   }
   const items = [],
@@ -210,28 +230,38 @@ export async function listRecordedSources(lookup, binding, q, signal, project) {
       await yieldToHost()
       signal.throwIfAborted()
     }
-    const e = lookup(rev)
+    const e = rev === root.record.revision ? root : lookup(rev)
     if (!e) throw stale()
     const candidate = e.record.fact
     const call =
       candidate.start === f.start && candidate.inputId === f.inputId && sourceTool(candidate, lookup)
     if (!call) {
-      if (index) throw invalid()
+      if (index || part) throw invalid()
       continue
     }
-    let receipt
-    try {
-      receipt = original(e, call, binding, project)
-    } catch (error) {
-      if (error.code !== 'SOURCE_RECEIPT_FORMAT') throw error
-      notes.push({ receipt: e.anchor, unavailable: true })
-      continue
-    }
-    if (index && index >= receipt.items.length) throw invalid()
-    if (receipt.note) notes.push(receipt.note)
-    for (; index < receipt.items.length; index++) {
-      if (items.length === 24) return { items, notes, next: prefix + rev + ':' + index }
-      items.push(receipt.items[index])
+    const pages = call.parts ?? [null]
+    const position = part ? pages.findIndex(p => p?.index === part) : 0
+    if (position < 0) throw invalid()
+    part = 0
+    for (let at = position; at < pages.length; at++, index = 0) {
+      const piece = pages[at]
+      const entry = piece ? programEntry(e, piece) : e
+      const next = () => prefix + rev + (piece ? '.p' + piece.index : '') + ':' + index
+      if (items.length + notes.length >= 24) return { items, notes, next: next() }
+      let receipt
+      try {
+        receipt = original(entry, piece?.call ?? call, binding, project)
+      } catch (error) {
+        if (error.code !== 'SOURCE_RECEIPT_FORMAT') throw error
+        notes.push({ receipt: entry.anchor, unavailable: true })
+        continue
+      }
+      if (index && index >= receipt.items.length) throw invalid()
+      if (receipt.note) notes.push(receipt.note)
+      for (; index < receipt.items.length; index++) {
+        if (items.length === 24) return { items, notes, next: next() }
+        items.push(receipt.items[index])
+      }
     }
     if (items.length + notes.length >= 24) {
       rev++
@@ -254,7 +284,8 @@ export async function openRecordedSource(lookup, binding, q, signal, read, proje
     result.inputId !== f.inputId
   )
     throw invalid()
-  if (!call || !natural(q.index) || (q.offset !== undefined && !natural(q.offset))) throw invalid()
+  if (inside.has(f) && entry.anchor !== root.anchor) throw invalid()
+  if (!call || call.parts || !natural(q.index) || (q.offset !== undefined && !natural(q.offset))) throw invalid()
   const originalPage = original(entry, call, binding, project),
     item = originalPage.items[q.index]
   if (!item) throw invalid()

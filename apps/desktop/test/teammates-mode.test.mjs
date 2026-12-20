@@ -50,6 +50,19 @@ async function fixture(scenario = 'full', hostConfig = {}) {
         effort: body?.reasoning_effort ?? body?.reasoning?.effort,
         maxOutputTokens: body?.max_tokens ?? body?.max_completion_tokens ?? null,
       })
+      if (scenario === 'board-review' && names.has('run_code')) {
+        if (result || !user.includes('Have reviewer inspect')) return { text: 'Board root acknowledged.' }
+        return {
+          tool: 'run_code', id: 'board-program', args: {
+            code: [
+              "const agent = await tools.subagent({role:'reviewer',name:'boardchecker',",
+              "  description:'Check shared board read tools',prompt:'List and inspect the shared task board.'})",
+              "const report = await tools.wait_agent({targets:['boardchecker'],timeoutMs:8000})",
+              "inspect(report)",
+            ].join('\n'),
+          },
+        }
+      }
       const isRoot = names.has('subagent') || names.has('get_goal')
       if (isRoot) {
         if (!names.has('subagent')) return { text: 'Plain root response.' }
@@ -733,7 +746,7 @@ it('defaults Desktop child turns to the bounded 40-call budget when no root maxT
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 }, 40000)
 
-it('allows a reviewer child to invoke board read tools (list/get) and mutate tools through the Desktop approval mapping', async () => {
+it.each([false, true])('a reviewer child can list, create and check shared tasks (program entry %s)', async (program) => {
   const f = await fixture('board-review')
   const { sessionId } = await f.host.request('create', { mode: 'workspace' })
   const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
@@ -744,6 +757,7 @@ it('allows a reviewer child to invoke board read tools (list/get) and mutate too
     policy: 'full-access',
   })
   await rpc('teammates/mode', { enabled: true })
+  if (program) await rpc('ptc/mode', { enabled: true })
   await rpc('submit', {
     inputId: 'human-board-approval',
     text: 'Have reviewer inspect the shared board.',
@@ -760,6 +774,17 @@ it('allows a reviewer child to invoke board read tools (list/get) and mutate too
     const rootMember = ledger.state.members.find((member) => member.id === sessionId)
     expect(rootMember).toMatchObject({ status: 'idle', activeTurnId: null })
   }, { timeout: 12000 })
+  if (program) {
+    const programs = f.packets.filter(p => p.result?.id === 'board-program')
+    expect(programs).toHaveLength(1)
+    expect(programs[0].offered).toEqual(['run_code'])
+    expect(JSON.parse(programs[0].result.content).calls).toEqual([
+      { tool:'subagent', status:'success' }, { tool:'wait_agent', status:'success' },
+    ])
+    const reviewers = f.packets.filter(p => p.result?.id === 'board-list')
+    expect(reviewers).toHaveLength(1)
+    expect(reviewers[0].offered).not.toContain('edit_workspace_file')
+  }
   expect(f.boardResults.map((entry) => entry.id)).toEqual(['board-list', 'board-create', 'board-get'])
   for (const entry of f.boardResults) {
     expect(entry.errorCode).not.toBe('TOOL_APPROVAL_DENIED')

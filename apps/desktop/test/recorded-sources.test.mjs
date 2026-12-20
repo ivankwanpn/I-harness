@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
@@ -328,4 +329,50 @@ it('binds result actions to the exact successful call and preserves incomplete s
   ).rejects.toHaveProperty('code', 'INVALID_SOURCE_QUERY')
   await expect(run({ anchor: lookup(7).anchor })).rejects.toHaveProperty('code', 'INVALID_SOURCE_QUERY')
   expect(read).not.toHaveBeenCalled()
+})
+
+it('pages nested reads inside one program, even after the program fails, without selecting returned text as a source', async () => {
+  const code = 'throw Error("later")'
+  const sha = (text) => createHash('sha256').update(text).digest('hex')
+  const calls = Array.from({ length: 51 }, (_, i) => {
+    const path = 'folder/note-' + i + '.md', content = 'captured ' + i
+    return {
+      callId:'c' + (i+1), tool:'read_file', args:{path}, effect:'read', status:'settled',
+      dispatched:true, handlerInvoked:true, started:true, ignoredSettlement:false,
+      outcome:i===27 ? { kind:'denied' } : { kind:'success', value:{
+        path, offset:0, version:sha(content), totalBytes:Buffer.byteLength(content), content,
+      } },
+    }
+  })
+  const record = {
+    type:'ptc/run', version:1, runId:'test-run', registry:true, scriptDigest:'sha256:' + sha(code),
+    scriptBytes:Buffer.byteLength(code), calls, status:'failed', partial:false,
+    value: {calls:[{...calls[0], args:{path:'not-a-receipt.md'}}]},
+  }
+  const normal = [
+    {type:'turn/start'},
+    {type:'tool/request',calls:[{ id:'program', name:'run_code', argumentsJson:JSON.stringify({code}) }]},
+    {type:'tool/result',callId:'program',request:2,content:JSON.stringify(record),errorCode:'PTC_RUN_FAILED'},
+    {type:'turn/failed'},
+  ].map((fact,i)=>({
+    anchor:(i+1) + '.' + sha(String(i)),
+    record:{revision:i+1,fact:{start:1,inputId:'example',...fact}},
+  }))
+  const lookup = n => normal[n-1]
+  const anchor = lookup(4).anchor
+  const signal = new AbortController().signal
+  const first = await listRecordedSources(lookup,undefined,{anchor},signal)
+  const second = await listRecordedSources(lookup,undefined,{anchor,cursor:first.next},signal)
+  const third = await listRecordedSources(lookup,undefined,{anchor,cursor:second.next},signal)
+  expect([first.items.length,second.items.length,third.items.length,third.next]).toEqual([24,24,2,null])
+  const combined = [...first.items,...second.items,...third.items]
+  expect(combined.map(r=>r.path)).toEqual(calls.filter(c=>c.outcome.kind==='success').map(c=>c.args.path))
+  expect(new Set(combined.map(item=>item.receipt)).size).toBe(50)
+  const row = combined.at(-1)
+  expect((await openRecordedSource(lookup, undefined,
+    {anchor,receipt:row.receipt,index:0},signal,async()=>{ throw Error('moved') })).content).toBe('captured 50')
+  await expect(listRecordedSources(lookup,undefined,{anchor:lookup(3).anchor + '.p28'},signal))
+    .rejects.toHaveProperty('code')
+  await expect(listRecordedSources(lookup,undefined,{anchor,cursor:anchor+':3.p28:0'},signal))
+    .rejects.toHaveProperty('code')
 })

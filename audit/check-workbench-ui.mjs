@@ -65,6 +65,7 @@ const available = [
     'locale-native.cjs',
     'settings-native.cjs',
     'goal-native.cjs',
+    'ptc-native.cjs',
     'usage-native.cjs',
     'usage-profiles-native.cjs',
     'retry-usage-native.cjs',
@@ -120,6 +121,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'cache-continuity-native.cjs': 'cache-book',
         'settings-native.cjs': 'settings-ui',
         'goal-native.cjs': 'goal-ui',
+        'ptc-native.cjs': 'ptc-ui',
         'usage-native.cjs': 'usage-ui',
         'usage-profiles-native.cjs': 'routes-ui',
         'retry-usage-native.cjs': 'retry-ui',
@@ -151,6 +153,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
       IH_NEO_BASE_URL: '',
     }
     delete env.ELECTRON_RUN_AS_NODE
+    if (file === 'ptc-native.cjs') delete env.IH_NEO_DESKTOP_PTC_WRITE_TOOLS
     const args = [
       '--workspace',
       project,
@@ -198,6 +201,7 @@ if (portable) {
     const packaged = rows('portable')
     assert(dev.length > 0)
     assert.deepEqual(dev.map((x) => x.phase), packaged.map((x) => x.phase))
+    if (file === 'ptc-native.cjs') assert.deepEqual(dev[0].proof, packaged[0].proof)
     if (file === 'delegate-native.cjs') {
       const { mode: a, packaged: b, ...before } = dev[0].proof.build
       const { mode: c, packaged: d, ...after } = packaged[0].proof.build

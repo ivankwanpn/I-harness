@@ -101,6 +101,44 @@ function callSummary(json) {
   }
   return undefined
 }
+// The bounded activity list uses the broker's call ledger, never JSON chosen
+// by the guest program. Full arguments and intermediate data stay in the log.
+export function programActivity(content) {
+  let run
+  try { run = JSON.parse(content) } catch { return }
+  if (run?.type !== 'ptc/run' || run.version !== 1 || run.registry !== true ||
+      !['completed', 'failed', 'cancelled'].includes(run.status) || !Array.isArray(run.calls)) return
+  const total = run.calls.length
+  const rows = []
+  let issues = 0
+  for (let i = 0; i < total; i++) {
+    const call = run.calls[i]
+    if (!call || typeof call.tool !== 'string' || !call.outcome || typeof call.outcome.kind !== 'string') return
+    const { args, tool, outcome } = call
+    const process = tool === 'run_command' || tool === 'run_local_command' ? outcome.value : undefined
+    const exit = Number.isSafeInteger(process?.exitCode) ? process.exitCode : undefined
+    const state = outcome.kind === 'denied' ? 'denied'
+      : outcome.kind === 'abandoned' ? call.started ? 'unknown' : 'disabled'
+      : outcome.kind === 'cancelled' || process?.cancelled ? 'cancelled'
+      : outcome.kind !== 'success' || (exit !== undefined && exit !== 0) || process?.timedOut ? 'failed'
+      : process?.status === 'running' ? 'running' : 'success'
+    if (state !== 'success' && state !== 'running') issues++
+    if (total > 40 && i >= 20 && i < total - 20) continue
+    const detail = [args?.path, args?.command, args?.title, args?.taskId, args?.role, args?.name, args?.query]
+      .find((v) => typeof v === 'string' && v.trim())
+    const brief = detail?.split(/\r?\n/, 1)[0]?.trim()
+    rows.push({
+      tool, state, index: i + 1,
+      ...(exit !== undefined && { exit }),
+      ...(brief && { detail: brief.length > summaryLimit ? brief.slice(0, summaryLimit - 1) + '…' : brief }),
+    })
+  }
+  const text = run.status === 'completed'
+    ? typeof run.value === 'string' ? run.value : run.value == null ? '' : JSON.stringify(run.value, null, 2)
+    : String(run.error?.message ?? run.reason ?? '')
+  return { rows, total, issues, text: preview(text), excerpt: text.length > maxPreview }
+}
+
 function questionParts(call) {
   if (call.name !== 'ask_user_questions') return {}
   try {

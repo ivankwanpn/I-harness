@@ -30,9 +30,17 @@ I-Harness v0.2.0 · 2026-12-15 · [English summary](#english-summary)
 
 [DSH 的設定頁](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-settings-web-search/src/client/WebSearchCard.tsx#L73-L130)將兩項工作和相關欄位分開。IH 沿用此操作方式，改編 [Search](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/web/web-deepseek-api/src/search.ts)、[Fetch](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/web/web-deepseek-api/src/fetch.ts)、[舊版搜尋](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/web/web-search-deepseek/src/provider.ts)及[本機讀頁規則](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/web/web-fetch-http/src/policy.ts)，保留 MIT 授權及出處。API 行為可對照 [DeepSeek 搜尋文件](https://api-docs.deepseek.com/guides/search/)。桌面模型工具不再讀取 `IH_NEO_SEARCH_ENDPOINT`。獨立命令列的舊搜尋介面僅供相容使用。
 
+### PTC 程式化工具
+
+在「設定 → 擴充管理 → 已安裝 → 目前會話」開啟 PTC。新對話預設關閉，開關會隨對話保留。若回合正在執行，請等它結束再切換。
+
+開啟後，模型可在一段程式裡找檔、讀取、編輯、執行測試及整理結果。Team 開啟時也能使用角色分工和共享任務工具。可用項目取決於對話原有的權限。每項操作仍按原來的核准方式處理。「寫入或執行前詢問」會顯示個別寫入和命令的請求，更新待辦與共享任務無須逐筆確認。
+
+同一回合中，模型可以沿用先前算出的值，只送回需要的結果。開啟「工作過程」再展開程式，可以核對呼叫、檔案及執行狀態。程式中途出錯時，已完成的編輯仍然有效。具備完整紀錄的檔案可從回合檢閱逐檔復原。請勿把程式變數當成長期筆記，下一則訊息不會繼承這些變數。
+
 ### Code Mode
 
-「設定 → 擴充管理 → 已安裝 → 工作區工具」可切換 Code Mode。預設開啟。模型可在授權範圍內將找檔、搜尋和讀取排成多步批次。停用後，單次讀檔及搜尋仍可使用。切換不會改動過往工具紀錄。
+「設定 → 擴充管理 → 已安裝 → 工作區工具」可切換 Code Mode。這個開關只控制預先定義的批次讀取功能，和 PTC 可分別設定。預設開啟。模型可在授權範圍內將找檔、搜尋和讀取排成多步批次。停用後，單次讀檔及搜尋仍可使用。切換不會改動過往工具紀錄。
 
 ## 其他功能研究
 
@@ -62,6 +70,6 @@ I-Harness v0.2.0 · 2026-12-15 · [English summary](#english-summary)
 
 Open **Tools → Session goal** to save an objective or start work. The strip above the composer shows elapsed time and lets you pause, resume, edit or remove the goal. Removing a goal keeps the chat. Earlier 0.2.0 builds cannot replay that chat’s new goal removal event.
 
-In **Settings → Extensions → Web search**, configure search and URL reading separately for each workspace. Both start disabled. Direct local reading needs no API key. DeepSeek services require an eligible API connection and may incur charges. Check the query, URL and billing source before approval. Code Mode controls batched reads under installed workspace tools.
+In **Settings → Extensions → Web search**, configure search and URL reading separately for each workspace. Both start disabled. Direct local reading needs no API key. DeepSeek services require an eligible API connection and may incur charges. Check the query, URL and billing source before approval. Code Mode controls batched reads under installed workspace tools. PTC is a separate per-conversation switch on the Installed page. It lets the model combine the tools available to this conversation in a program. Edits, commands and Team actions keep their individual permission checks.
 
 The comparison above covers role selection, presets, repeated tool calls, context compression, MCP, memory and diagnostics. These are research findings only. The three packages remain independently installable.

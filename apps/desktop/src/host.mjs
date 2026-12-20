@@ -60,6 +60,7 @@ import {
   readRepeatNotice,
   committedRepeatNotice,
   workspaceFileChange,
+  hasWorkspaceProgramEdits,
   localFailure,
   createOperatorQuestions,
   createGoalRunner,
@@ -94,6 +95,7 @@ import {
 import {
   asidesAfter,
   displayRecord,
+  programActivity,
   publicFailure,
   steeringAfter,
   unfinished,
@@ -103,12 +105,28 @@ import {
 const reject = (code, message) => {
   throw localFailure(code, message)
 }
-// Production PTC slice: only audited, explicitly concurrencySafe read-only
-// workspace tools plus the side-effect-free get_tool_details meta-tool are
-// exposed to the QuickJS guest by default. Enabling the durable per-session
-// mode never mounts run_code without this explicit host configuration; writes/
-// execute/MCP/CUA and unproven tools are omitted unless the operator explicitly
-// opts in to the real built-in workspace write tools at Desktop startup.
+// Normally PTC uses the same live catalog as the current model step. A
+// deployment that explicitly pins the old host subset stays restricted.
+const DESKTOP_PTC_REGISTRY = Object.freeze({
+  mode: 'registry',
+  maxTimeoutMs: 300_000,
+  maxConcurrentCalls: 10,
+  execution: Object.freeze({
+    timeoutMs: 120_000,
+    maxScriptBytes: 64 * 1024,
+    memoryLimitBytes: 32 * 1024 * 1024,
+    workerMaxOldGenerationSizeMb: 64,
+    workerMaxYoungGenerationSizeMb: 16,
+  }),
+  limits: Object.freeze({
+    maxCalls: 2048,
+    maxFrameBytes: 256 * 1024,
+    maxOutputBytes: 192 * 1024,
+    maxStructuredDepth: 32,
+    maxStructuredKeys: 8192,
+    maxStructuredStringLength: 160 * 1024,
+  }),
+})
 const DESKTOP_PTC_WRITE_TOOLS_ENV = 'IH_NEO_DESKTOP_PTC_WRITE_TOOLS'
 const DESKTOP_PTC_ALLOWED_WRITE_TOOLS = Object.freeze(['create_workspace_file', 'edit_workspace_file'])
 const DESKTOP_PTC_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/
@@ -127,19 +145,12 @@ const DESKTOP_PTC_OPTION = Object.freeze({
     maxStructuredStringLength: 20000,
   }),
 })
-/**
- * Operator-only Desktop PTC configuration.
- *
- * Read the trusted host process environment once at startup. Absent or empty
- * `IH_NEO_DESKTOP_PTC_WRITE_TOOLS` keeps the exact frozen read-only option.
- * A present value is a strict comma-separated allowlist of exact built-in
- * workspace write tool names: no trimming, empty entries, duplicates,
- * non-canonical names or any other tool. Invalid values reject the whole
- * startup before the host creates any resources.
- */
+// An explicitly empty host allowlist keeps the old read-only restriction.
+// Reject malformed overrides before creating any workspace resources.
 export function desktopPtcOption(env = process.env) {
   const raw = env?.[DESKTOP_PTC_WRITE_TOOLS_ENV]
-  if (raw === undefined || raw === '') return DESKTOP_PTC_OPTION
+  if (raw === undefined) return DESKTOP_PTC_REGISTRY
+  if (raw === '') return DESKTOP_PTC_OPTION
   const fail = (detail) =>
     localFailure(
       'INVALID_DESKTOP_PTC_WRITE_TOOLS',
@@ -164,6 +175,7 @@ export function desktopPtcOption(env = process.env) {
 // Status-only projection of the trusted startup option. Unavailable or
 // malformed reads stay on the read-only wording side of the UI.
 const desktopPtcCapabilities = (option) => {
+  if (option?.mode === 'registry') return { inheritsTools: true }
   const writeTools = Array.isArray(option?.writeTools) ? option.writeTools : []
   const guardedWriteTools = DESKTOP_PTC_ALLOWED_WRITE_TOOLS.some((name) => writeTools.includes(name))
   return { readOnly: !guardedWriteTools, guardedWriteTools }
@@ -2780,7 +2792,7 @@ async function hostForWorkspace(
   function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision) {
     const row = displayRecord(record),
       reference = sourceLink(record, lookup, knownTurn)
-    const write = changeRevision(record, lookup)
+    const write = changeRevision(record, lookup, hasWorkspaceProgramEdits)
     const approvalOrigin = approvalIndex?.take(record.fact, false, approvalRevision)
     if (approvalOrigin) row.approvalOrigin = approvalOrigin
     if (write) row.changeRevision = write
@@ -2817,6 +2829,10 @@ async function hostForWorkspace(
           // a history page boundary. Only a host-verified matching request and
           // call can supply it; model-facing facts stay unchanged.
           row.toolName = call.name
+          if (call.name === 'run_code') {
+            const program = programActivity(record.fact.content)
+            if (program) row.program = program
+          }
           if (!record.fact.errorCode) {
             const change = workspaceFileChange(call.name, call.argumentsJson, record.fact.content)
             if (change) row.change = change
@@ -4885,6 +4901,12 @@ async function hostForWorkspace(
             reject('RESTORE_UNAVAILABLE', '只能在原工作目錄復原這次編輯。')
           if (actors.has(id)) reject('SESSION_BUSY', '請等對話中的工作結束後再復原。')
         }
+        // The turn-end notice precedes releasing the actor's journal. Let an
+        // already queued close finish before reading a preview. Never wait on
+        // active work, perform an implicit write or retry a confirmed restore.
+        const actor = actors.get(id)
+        if (kind === 'turn/restore-preview' && actor && !actor.session.hasActiveAsides &&
+            !actor.session.snapshot().inputs.some(unfinished)) await tails.get(id)
         check()
         const { sessionId: _, ...query } = p
         const signal = current.fileReads.signal

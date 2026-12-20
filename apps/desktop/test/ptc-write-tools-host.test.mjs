@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { startLocalModels } from '@ih-neo/test-support'
+import { localWorkspace } from '@ih-neo/local-session'
 import { createDesktopHost, desktopPtcOption } from '../src/host.mjs'
 import { toolApprovals } from '../src/tool-approvals.mjs'
 
@@ -23,8 +24,16 @@ async function workspaceFixture(prefix) {
   return { root, workspace, home }
 }
 
-it('desktopPtcOption keeps the exact frozen read-only default and accepts only strict operator-selected built-ins', () => {
-  const base = desktopPtcOption({})
+it('inherits the current tool scope by default and preserves explicitly restricted catalogs', () => {
+  const registry = desktopPtcOption({})
+  expect(registry).toMatchObject({
+    mode: 'registry', maxConcurrentCalls: 10, limits: { maxCalls: 2048 }, execution: { timeoutMs: 120000 },
+  })
+  expect(Object.isFrozen(registry)).toBe(true)
+  expect(Object.isFrozen(registry.execution)).toBe(true)
+  expect(Object.isFrozen(registry.limits)).toBe(true)
+  expect(desktopPtcOption({ [ENV]: undefined })).toBe(registry)
+  const base = desktopPtcOption({ [ENV]: '' })
   expect(base).toEqual({
     tools: READ_TOOLS,
     maxTimeoutMs: 1500,
@@ -42,10 +51,8 @@ it('desktopPtcOption keeps the exact frozen read-only default and accepts only s
   expect(Object.isFrozen(base)).toBe(true)
   expect(Object.isFrozen(base.tools)).toBe(true)
   expect(Object.isFrozen(base.limits)).toBe(true)
-  // Absent and empty reuse the very same frozen production option.
-  expect(desktopPtcOption({})).toBe(base)
-  expect(desktopPtcOption({ [ENV]: undefined })).toBe(base)
   expect(desktopPtcOption({ [ENV]: '' })).toBe(base)
+  expect(base).not.toBe(registry)
 
   for (const [raw, expected] of [
     ['create_workspace_file', ['create_workspace_file']],
@@ -264,6 +271,7 @@ async function hostFixture(prefix, { writes, config = {} } = {}) {
   }
   return {
     workspace,
+    home,
     host,
     peer,
     sessionId,
@@ -277,10 +285,11 @@ async function hostFixture(prefix, { writes, config = {} } = {}) {
   }
 }
 
-it('desktop default/no env: real RPC PTC run cannot see or call write tools and changes no file', async () => {
+it('desktop explicitly restricted to read tools: a program cannot call write tools or change a file', async () => {
   const f = await hostFixture('neo-ptc-desktop-readonly-', {
     // Even an in-process config object naming writeTools cannot override the
-    // operator-only startup option when the env is absent.
+    // host restriction.
+    writes: '',
     config: {
       ptc: {
         tools: READ_TOOLS,
@@ -661,7 +670,18 @@ it('desktop ask-all: concurrent nested read approvals are presented one at a tim
       { ok: true, content: 'bravo\n' },
     ],
   })
-  const nested = record.calls.filter((call) => call.tool === 'read_file')
+  expect(record.calls).toEqual([
+    { tool: 'read_file', status: 'denied' },
+    { tool: 'read_file', status: 'success' },
+  ])
+  // Arguments and intermediate results are private receipts. Check them at
+  // the durable source without putting them back into the model context.
+  const ws = await localWorkspace(f.workspace, { home: f.home })
+  onTestFinished(() => ws.close())
+  const { birth } = await f.request('open')
+  const entries = await ws.ptcRuns(f.sessionId, birth).list()
+  expect(entries).toHaveLength(1)
+  const nested = entries[0].result.calls.filter((call) => call.tool === 'read_file')
   expect(nested.map((call) => [call.callId, call.args.path, call.effect, call.status, call.dispatched, call.started])).toEqual([
     ['c1', 'a.txt', 'read', 'settled', true, true],
     ['c2', 'b.txt', 'read', 'settled', true, true],
@@ -777,4 +797,220 @@ it('desktop guarded writes: a human approval wait longer than the guest timeout 
   expect((await f.request('open')).approval).toBeNull()
   expect(await f.request('approval/sessions')).toEqual([])
   expect(await f.request('approval/grants')).toEqual([])
+}, 40000)
+
+it('uses the live program entry for edits, commands and todos and recovers edits before a later failure', async () => {
+  const f = await hostFixture('neo-ptc-program-')
+  const { birth } = await f.request('ptc/mode', { enabled: true })
+  await writeFile(f.file('target.txt'), 'original\nPRIVATE INTERMEDIATE LINE\n')
+  await writeFile(f.file('check.cjs'),
+    "require('node:assert/strict').match(require('node:fs').readFileSync('target.txt', 'utf8'), /^updated/)\n")
+  await f.submit('scoped-program', 'Update target and check it.')
+  const first = await f.next('model')
+  expect(first.offered).toEqual(['run_code'])
+  const description = first.body.tools[0].function.description
+  expect(description).toContain('edit_workspace_file')
+  expect(description).toContain('run_command')
+  expect(description).not.toContain('team_task_update')
+  const code = [
+    "const work = (status: string) => tools.todo_write({todos:[{content:'Check target',status}]})",
+    "await work('in_progress')",
+    "const file = await tools.read({path:'target.txt'})",
+    "await tools.edit({path:'target.txt', version:file.version, oldText:'original', newText:'updated'})",
+    "const run = await tools.run_command({command:'node check.cjs'})",
+    "await work('completed')",
+    "inspect({exit: run.exitCode, lines: file.content.trim().split('\\n').length})",
+  ].join('\n')
+  first.reply({ tool: 'run_code', id: 'check-script', args: { code } })
+  const allow = async (tool) => {
+    const { item } = await f.next('approval/pending')
+    expect(item).toMatchObject({
+      tool, repeatable: false, outerCallId: tool === 'create_workspace_file' ? 'partial' : 'check-script',
+    })
+    await f.request('approval/decide', { token: item.token, decision: 'allow' })
+  }
+  await allow('edit_workspace_file')
+  await allow('run_command')
+  const edited = await f.next('model')
+  expect(edited.offered).toEqual(['run_code'])
+  expect(JSON.stringify(edited.body)).not.toContain('PRIVATE INTERMEDIATE LINE')
+  const output = JSON.parse(edited.result.content)
+  expect(output.value).toEqual({ exit: 0, lines: 2 })
+  expect(output.calls.map(c => c.status)).toEqual(Array(5).fill('success'))
+  expect(output.calls[1]).toEqual({ tool: 'read_file', status: 'success' })
+  edited.reply({ tool: 'run_code', id: 'partial', args: { code: [
+    "await tools.write({path:'note.md', content:'do not lose this change'})",
+    "throw Error('later failure')",
+  ].join('\n') } })
+  await allow('create_workspace_file')
+  const failed = await f.next('model')
+  expect(failed.result.content).toContain('later failure')
+  expect(failed.result.content).toContain('create_workspace_file')
+  expect(await readFile(f.file('note.md'), 'utf8')).toBe('do not lose this change')
+  failed.reply({ text: 'Reported partial progress.' })
+  const end = await f.next('turn/end')
+  const anchor = { birth, inputId: 'scoped-program', start: end.start }
+  const changes = await f.request('turn/changes', anchor)
+  expect(changes.files.map(x => [x.path, x.restore])).toEqual([
+    ['target.txt', 'preview'], ['note.md', 'preview'],
+  ])
+  const undo = async (path) => {
+    const q = { ...anchor, path, version: changes.version }
+    const preview = await f.request('turn/restore-preview', q)
+    expect(await f.request('turn/restore-file', { ...q, digest: preview.digest }))
+      .toMatchObject({ path, restored: true })
+  }
+  await undo('target.txt')
+  expect(await readFile(f.file('target.txt'), 'utf8')).toBe('original\nPRIVATE INTERMEDIATE LINE\n')
+  expect(await readFile(f.file('note.md'), 'utf8')).toBe('do not lose this change')
+  await undo('note.md')
+  await expect(readFile(f.file('note.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+  const saved = await f.request('open')
+  expect(saved.events.some(r => r.fact.type === 'turn/end' && r.changeRevision)).toBe(true)
+  expect(f.notices.filter(e => e.type === 'approval/pending' && e.item).map(e => e.item.tool))
+    .toEqual(['edit_workspace_file', 'run_command', 'create_workspace_file'])
+  await f.request('ptc/mode', { enabled: false })
+  await f.submit('ordinary-again', 'Now review the result.')
+  const next = await f.next('model')
+  expect(next.offered).not.toContain('run_code')
+  expect(next.offered).toContain('edit_workspace_file')
+  expect(JSON.stringify(next.body)).not.toContain('PRIVATE INTERMEDIATE LINE')
+  next.reply({ text: 'Done.' })
+  await f.next('turn/end')
+}, 45000)
+
+it('regenerates program bindings for scoped permissions, Team and newly discovered tools', async () => {
+  const f = await hostFixture('neo-ptc-available-')
+  await f.request('ptc/mode', { enabled: true })
+  await f.request('teammates/mode', { enabled: true })
+  await f.request('submit', { inputId: 'no-edit', text: 'Compare tools.', mode: 'workspace', approval: 'scoped' })
+  const limited = await f.next('model')
+  expect(limited.offered).toEqual(['run_code'])
+  expect(limited.body.tools[0].function.description).not.toContain('"edit_workspace_file"')
+  limited.reply({ tool: 'run_code', id: 'list', args: { code: [
+    "inspect(typeof tools.edit,typeof tools.write,typeof tools.run_command,typeof tools.read_file)",
+  ].join('\n') } })
+  const observed = await f.next('model')
+  expect(JSON.parse(observed.result.content).value).toEqual(['undefined','undefined','undefined','function'])
+  observed.reply({ text: 'Checked.' })
+  await f.next('turn/end')
+  await f.submit('team-program', 'Use a shared task and choose a batch reader.')
+  const initial = await f.next('model')
+  expect(initial.offered).toEqual(['run_code'])
+  expect(initial.body.tools[0].function.description).toContain('"team_task_create"')
+  expect(initial.body.tools[0].function.description).toContain('"subagent"')
+  const names = ['code_mode','ask_user_questions','start_history_summary','start_readonly_review']
+  initial.reply({ tool: 'run_code', id: 'select', args: { code: [
+    "const first = await tools.team_task_create({title:'Read the target'})",
+    "const current = await tools.team_task_list({})",
+    "const details = await tools.get_tool_details({ name:'read_file' })",
+    'await tools.tool_search({names:' + JSON.stringify(names) + '})',
+    "inspect(typeof tools.code_mode,current.tasks.length,details.name)",
+  ].join('\n') } })
+  const selected = await f.next('model')
+  expect(JSON.parse(selected.result.content).value).toEqual(['undefined',1,'read_file'])
+  const signature = selected.body.tools[0].function.description
+  for (const name of names) expect(signature).toContain('"' + name + '"(')
+  expect(signature).not.toContain('Unavailable program bindings')
+  selected.reply({ tool: 'run_code', id: 'batch', args: { code: [
+    "const batch = await tools.code_mode({steps:[{id:'check',tool:'read_file',args:{path:'target.txt'}}]})",
+    "inspect(JSON.stringify(batch).includes('original'))",
+  ].join('\n') } })
+  const done = await f.next('model')
+  expect(JSON.parse(done.result.content).value).toBe(true)
+  done.reply({ text: 'Done.' })
+  await f.next('turn/end')
+  await f.submit('fresh', 'Start a new question.')
+  const next = await f.next('model')
+  expect(next.offered).toEqual(['run_code'])
+  expect(next.body.tools[0].function.description).not.toContain('"code_mode"(')
+  expect(f.notices.filter(n => n.type === 'approval/pending' && n.item)).toEqual([])
+  next.reply({ text: 'Ready.' })
+  await f.next('turn/end')
+}, 45000)
+
+it('uses a live full-access grant once for a bound local runner and still confirms managed commands', async () => {
+  const calls = []
+  const f = await hostFixture('neo-ptc-authority-', {
+    config: {
+      openLocalRunner: async () => ({
+        shell: 'powershell',
+        run(args, _signal, authorized) {
+          calls.push([args.command, authorized()])
+          return { content: JSON.stringify({ exitCode: 0, stdout: 'checked' }) }
+        },
+      }),
+    },
+  })
+  const opened = await f.request('open')
+  await f.request('approval/native-full', {
+    birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
+  })
+  await f.request('ptc/mode', { enabled: true })
+  await f.request('submit', { inputId:'authority', mode:'workspace', text:'Check command policy.', approval:'full-access' })
+  const first = await f.next('model')
+  expect(first.offered).toEqual(['run_code'])
+  first.reply({ tool:'run_code', id:'nested-check', args:{ code:[
+    "const result = await tools.run_local_command({command:'Write-Output 42'})",
+    "try { await tools.run_command({command:'node --version'}) }",
+    "catch (err) { inspect(result.stdout, err.code) }",
+  ].join('\n') } })
+  const card = (await f.next('approval/pending')).item
+  expect(card).toMatchObject({ tool:'run_command', outerCallId:'nested-check', repeatable:false })
+  expect(calls).toEqual([['Write-Output 42', true]])
+  await f.request('approval/decide', { token:card.token,decision:'deny' })
+  const reply = await f.next('model')
+  expect(JSON.parse(reply.result.content)).toMatchObject({
+    status:'completed', value:['checked','denied'],
+    calls:[{tool:'run_local_command',status:'success'},{tool:'run_command',status:'denied'}],
+  })
+  reply.reply({ text:'Done.' })
+  await f.next('turn/end')
+  expect(calls).toHaveLength(1)
+  expect(f.notices.filter(e=>e.type==='approval/pending' && e.item)).toHaveLength(1)
+}, 45000)
+
+it('keeps instructions and distinct source pages for parallel program reads without sending the files', async () => {
+  const f = await hostFixture('neo-ptc-guides-')
+  for (const dir of ['src','tests']) {
+    await mkdir(f.file(dir))
+    await writeFile(f.file(dir + '/AGENTS.md'), dir + ' directory style applies here')
+    await writeFile(f.file(dir + '/private.txt'), 'only-local-' + dir)
+  }
+  await f.request('ptc/mode', { enabled:true })
+  await f.submit('project-guides', 'Read both files locally and give the count.')
+  const first = await f.next('model')
+  first.reply({ tool:'run_code', id:'parallel', args:{ code:[
+    "const pages = await Promise.all(['src','tests'].map(dir => tools.read({path:dir+'/private.txt'})))",
+    'inspect(pages.length)',
+  ].join('\n') } })
+  const second = await f.next('model')
+  expect(JSON.stringify(second.body)).not.toContain('only-local-')
+  const value = JSON.parse(second.result.content)
+  expect(value.value).toBe(2)
+  expect(value.modelContext.files.map(x=>x.path).sort()).toEqual(['src/AGENTS.md','tests/AGENTS.md'])
+  second.reply({ tool:'run_code', id:'memo', args:{code:'inspect(pages.map(p=>p.content.length))'} })
+  const finished = await f.next('model')
+  expect(JSON.parse(finished.result.content)).toMatchObject({ value:[14,16],calls:[] })
+  expect(JSON.stringify(finished.body)).not.toContain('only-local-')
+  finished.reply({text:'Checked.'})
+  await f.next('turn/end')
+  const saved = await f.request('open')
+  const link = saved.events.find(r=>r.fact.type==='tool/result' && r.fact.callId==='parallel').source
+  const q = { anchor: link.anchor }
+  const page = await f.request('source/list',q)
+  expect(page.items.map(x=>x.path)).toEqual(['src/private.txt','tests/private.txt'])
+  expect(page.items[0].receipt).not.toBe(page.items[1].receipt)
+  for (const [i, item] of page.items.entries()) {
+    const entry = await f.request('source/open',{...q,receipt:item.receipt,index:item.index})
+    expect(entry.content).toBe('only-local-' + ['src','tests'][i])
+  }
+  await f.submit('other-turn','Verify a new memory boundary.')
+  const later = await f.next('model')
+  later.reply({tool:'run_code',id:'new-memory',args:{code:'inspect(typeof pages)'}})
+  const clean = await f.next('model')
+  expect(JSON.parse(clean.result.content).value).toBe('undefined')
+  expect(JSON.stringify(clean.body)).not.toContain('only-local-')
+  clean.reply({text:'Done.'})
+  await f.next('turn/end')
 }, 40000)

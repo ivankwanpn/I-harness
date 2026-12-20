@@ -130,6 +130,21 @@ async function flush() {
 const switchButton = () => main.querySelector('[role="switch"]')
 const section = () => main.querySelector('.neo-ptc-mode')
 
+test('explains inherited permissions with one switch and does not ask users to manage individual tools', async () => {
+  current = { enabled: false, eligible: true, busy: false, inheritsTools: true }
+  await mount()
+  await flush()
+  expect(section().textContent).toContain('程式串連目前對話可用的工具')
+  expect(section().textContent).toContain('編輯檔案和執行指令沿用對話的權限')
+  expect(section().textContent).not.toMatch(/唯讀|只開放讀取|操作者/)
+  expect(section().querySelectorAll('[role="switch"]')).toHaveLength(1)
+  await act(async () => switchButton().click())
+  await flush()
+  expect(calls.filter(([kind]) => kind === 'ptc/mode')).toEqual([
+    ['ptc/mode', { sessionId: 's1', enabled: true }],
+  ])
+})
+
 test('renders an accessible default-off human opt-in, calls only the set RPC on click, and follows response/events', async () => {
   await mount()
   await flush()

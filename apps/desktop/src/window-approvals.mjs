@@ -46,8 +46,13 @@ const reads = new Set([
 ])
 const proposalWrites = new Set(['edit_file', 'create_file', 'apply_patch'])
 const verification = new Set(['start_tests', 'verify_tests', 'start_typecheck', 'start_project_tests'])
-function permitted(tool, effect, args, source) {
+function permitted(tool, effect, args, source, original) {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return false
+  // This decision covers only the host's confined computation. Each
+  // bound operation re-enters approval with its own effect and identity.
+  if (tool === 'run_code')
+    return original?.toolEntry === true && !original.nestedCall && effect === 'read' &&
+      typeof args.code === 'string' && !source.confirmEachCall && !source.proposalRef && !source.projectSource
   if (tool === 'run_local_command' || tool === 'stop_local_command') return effect === 'execute'
   if (tool === 'edit_workspace_file' || tool === 'create_workspace_file')
     return (
@@ -245,7 +250,7 @@ export function windowApprovals({ scope, runner, lifetime }) {
     const policyRevision = grant.revisionId
     const binding = bindApprovalRequest(request, policyRevision)
     if (!binding) return 'deny'
-    const covers = permitted(call.name, effect, args, source)
+    const covers = permitted(call.name, effect, args, source, original)
     const result = evaluateApproval(request, {
       now,
       policyRevision,

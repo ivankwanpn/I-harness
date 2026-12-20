@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { displayRecord } from '../src/records.mjs'
+import { displayRecord, programActivity } from '../src/records.mjs'
 import { timelineRows } from '../src/view.mjs'
 import { ToolActivity, changeRows, changeText, toolLabel, toolRowState } from '../src/RecordedTool.jsx'
 
@@ -632,4 +632,40 @@ it('shows a promoted background command without receipt-time output as a histori
   expect(footer).not.toContain('仍在')
   expect(footer).not.toContain('已完成')
   expect(shell.querySelector('.neo-recorded-shell-state').textContent).toBe('已轉入背景')
+})
+
+it('shows the individual program actions even with a long local receipt and leaves raw data closed', async () => {
+  const program = programActivity(JSON.stringify({
+    registry: true, type: 'ptc/run', version: 1, status: 'completed', value: '4 tests',
+    calls: [
+      { tool: 'read_file', args: { path: 'src/price.ts' }, outcome: { kind: 'success', value: 'omit private file' } },
+      { tool: 'edit_workspace_file', args: { path: 'src/price.ts', oldText: 'sensitive' }, outcome: { kind: 'denied' } },
+      { tool: 'run_command', args: { command: 'node --test' }, outcome: { kind: 'success', value: { exitCode: 1 } } },
+    ],
+  }))
+  expect(program.issues).toBe(2)
+  expect(JSON.stringify(program)).not.toMatch(/omit private|sensitive/)
+  const main = await render({ name: 'run_code', envelope: { truncated: true, program }, output: 'raw ledger' })
+  expect(main.querySelectorAll('.neo-program-activity li')).toHaveLength(3)
+  expect(main.querySelector('[data-status="success"]').textContent).toContain('src/price.ts')
+  expect(main.querySelector('[data-status="denied"]').textContent).toContain('已拒絕')
+  expect(main.querySelector('[data-status="failed"]').textContent).toContain('node --test')
+  expect(main.querySelector('.neo-recorded-status').textContent).toContain('部分未完成')
+  expect(main.querySelector('.neo-tool-preview pre').textContent).toBe('4 tests')
+  expect(main.querySelector('.neo-recorded-raw').open).toBe(false)
+  expect(main.textContent).not.toContain('raw ledger')
+})
+
+it('bounds long activity lists, preserving both ends and all failure counts', () => {
+  const program = programActivity(JSON.stringify({
+    registry: true, type: 'ptc/run', version: 1, status: 'failed', error: { message: 'stopped' },
+    calls: Array.from({ length: 64 }, (_, i) => ({
+      tool: 'read_file', args: { path: String(i) }, outcome: { kind: i === 23 ? 'error' : 'success' },
+    })),
+  }))
+  expect(program).toMatchObject({ issues: 1, total: 64, text: 'stopped' })
+  expect(program.rows).toHaveLength(40)
+  expect(program.rows[0].detail).toBe('0')
+  expect(program.rows.at(-1).detail).toBe('63')
+  expect(programActivity('{"type":"ptc/run","version":1,"status":"completed","calls":[]}')).toBeUndefined()
 })

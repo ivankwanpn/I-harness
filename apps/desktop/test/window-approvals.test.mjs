@@ -73,6 +73,20 @@ it('keeps full access bound to the admitted workspace action and exact project s
   expect(await f.decide({ ...request, source })).toBe('deny')
 })
 
+it('full access recognizes only the actual program entry and grants no nested command or control', async () => {
+  const f = setup()
+  const invoke = (name, effect, original, source = f.source) => f.decide({
+    original, source, effect, call: { id: 'command', name, argumentsJson: JSON.stringify({ code: 'inspect(1)', toolEntry: true }) },
+  })
+  expect(await invoke('run_code', 'read', {})).toBe('deny')
+  expect(await invoke('run_code', 'read', { toolEntry: true })).toBe('allow')
+  expect(await invoke('run_code', 'read', { toolEntry: true, nestedCall: true })).toBe('deny')
+  expect(await invoke('run_code', 'write', { toolEntry: true })).toBe('deny')
+  expect(await invoke('run_code', 'read', { toolEntry: true }, { ...f.source, proposalRef: 'x' })).toBe('deny')
+  for (const name of ['run_command', 'cua_control'])
+    expect(await invoke(name, 'execute', { nestedCall: true }, { ...f.source, confirmEachCall: true })).toBe('deny')
+})
+
 it('treats whole-list todo_write like update_todos for full-access write approval', async () => {
   const f = setup()
   for (const name of ['update_todos', 'todo_write']) {

@@ -14,14 +14,15 @@ const writes = new Set([
 ])
 const terminal = new Set(['turn/end', 'turn/stopped', 'turn/interrupted', 'turn/failed'])
 
-function wrote(record, lookup) {
+function wrote(record, lookup, programEdits) {
   const f = record?.fact
-  if (f?.type !== 'tool/result' || f.errorCode) return false
+  if (f?.type !== 'tool/result') return false
   const request = lookup(f.request)?.record.fact
   if (request?.type !== 'tool/request' || request.inputId !== f.inputId || request.start !== f.start)
     return false
   const call = request.calls.find((c) => c.id === f.callId)
-  if (!writes.has(call?.name)) return false
+  if (call?.name === 'run_code') return programEdits?.(call, f) === true
+  if (f.errorCode || !writes.has(call?.name)) return false
   if (call.name !== 'apply_symbol_rename') return true
   try {
     return JSON.parse(f.content).created !== false
@@ -30,17 +31,17 @@ function wrote(record, lookup) {
   }
 }
 
-export function changeRevision(record, lookup) {
+export function changeRevision(record, lookup, programEdits) {
   if (!lookup) return
   const { fact, revision } = record
-  if (wrote(record, lookup)) return revision
+  if (wrote(record, lookup, programEdits)) return revision
   if (!terminal.has(fact.type) || !Number.isSafeInteger(fact.start) || fact.start < 1) return
   for (let i = revision - 1; i > fact.start; i--) {
     const candidate = lookup(i)?.record
     if (
       candidate?.fact.start === fact.start &&
       candidate.fact.inputId === fact.inputId &&
-      wrote(candidate, lookup)
+      wrote(candidate, lookup, programEdits)
     )
       return i
   }

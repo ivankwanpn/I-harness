@@ -423,3 +423,62 @@ it.skipIf(!runtime)(
   },
   25000,
 )
+
+it.skipIf(!runtime)('checks a program goal against actual nested reads and opens both original sources after a restart', async () => {
+  let read, search, observed
+  const f = await setup(async (p, workspace) => {
+    if (p.check) {
+      const body = JSON.parse(p.user)
+      await fs.writeFile(path.join(workspace, name), 'Changed outside the conversation.')
+      return { text: JSON.stringify({
+        status:'complete', reason:'Both citations were verified.', evidence: body.reported?.evidence ?? [],
+      }) }
+    }
+    if (!p.id) return {
+      tool:'run_code', id:'gather', args:{ code: [
+        "const a = await tools.read_file({path:'src/check.mjs'})",
+        "const b = await tools.search_text({pattern:'monthly line', glob:'src/check.mjs', limit:60})",
+        "inspect(a.modelContext.goalEvidence.id, b.modelContext.goalEvidence.id, b.matches[32].preview)",
+      ].join('\n') },
+    }
+    if (p.id === 'gather' && Array.isArray(p.result.value)) {
+      ;[read, search, observed] = p.result.value
+      const report = {
+        status:'complete', reason:'Read both sources.', evidence:['answer'],
+        citations:[{ id:read,quote }, { id:search,index:32 }],
+      }
+      return { tool:'run_code',id:'report-program',args:{
+        code:'inspect(await tools.report_goal_round(' + JSON.stringify(report) + '))',
+      } }
+    }
+    return { text:'The quoted assertion validates the four-byte character. The monthly entry is line 33.' }
+  })
+  try {
+    await f.rpc('ptc/mode', { enabled:true })
+    await f.run()
+    const done = await f.end('complete').catch((error) => {
+      throw Error(error.message + ' ' + JSON.stringify(f.recorded.slice(0,4)
+        .map(row => [row.id,row.offered.slice(0,3),JSON.stringify(row.result)?.slice(0,390)])))
+    })
+    expect(f.recorded[0].offered).toEqual(['run_code'])
+    expect(f.recorded[1].result.modelContext.files.map(x=>x.path)).toContain('src/AGENTS.md')
+    expect(read).toMatch(/^round:1\/tool:.*\/ptc:/)
+    expect(search).not.toBe(read)
+    const exact = done.completion.facts.find(e=>e.coverage?.kind==='exact-bytes')
+    const hit = done.completion.facts.find(e=>e.coverage?.kind==='search-hit')
+    expect(exact.source.anchor).not.toBe(hit.source.anchor)
+    expect(f.recorded).toHaveLength(4)
+    await f.reopen()
+    expect((await f.rpc('goal-run/sources', {runId:done.runId})).items).toHaveLength(2)
+    for (const [fact,content] of [[exact,quote],[hit,observed]]) {
+      const scope=sourceScope(sourceTab(fact.source))
+      const list=await f.rpc('source/list',scope)
+      expect(list.items).toHaveLength(1)
+      const item=await f.rpc('source/open',{...scope,receipt:scope.anchor,index:scope.focus.index})
+      expect(item).toMatchObject({state:'excerpt',content})
+    }
+    await expect(f.rpc('source/open',{...exact.source,receipt:hit.source.anchor,index:0}))
+      .rejects.toHaveProperty('code')
+    expect(f.recorded).toHaveLength(4)
+  } finally { await f.close() }
+}, 45000)

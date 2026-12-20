@@ -333,6 +333,7 @@ export function timelineRows(records, steering = [], historical = false, pending
     changeRevision,
     approvalOrigin,
     change: fileChange,
+    program,
     durationMs,
     toolName,
   } of records) {
@@ -616,6 +617,7 @@ export function timelineRows(records, steering = [], historical = false, pending
         ...(f.truncated && { truncated: true }),
         ...(source && { source }),
         ...(fileChange && { change: fileChange }),
+        ...(program && row.name === 'run_code' && { program }),
         ...(durationMs !== undefined && { durationMs }),
         output: f.errorCode ? f.errorCode + ' · ' + f.outputPreview : f.outputPreview,
         ...(waitState
