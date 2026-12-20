@@ -147,12 +147,10 @@ it.skipIf(!gateway).each(['chat', 'responses', 'messages'])(
         component: 'session',
         code: 'TOOL_CALL_LIMIT',
       })
-      expect(offers).toEqual([
-        ['read_file', 'find_files', 'search_text', 'tool_search'],
-        [],
-        ['read_file', 'find_files', 'search_text', 'tool_search'],
-        [],
-      ])
+      // Todo bookkeeping and the catalog inspector share the first offer.
+      // Once the allowance is spent the final response gets no tools at all.
+      const initial = ['todo_write', 'read_file', 'find_files', 'search_text', 'tool_search', 'get_tool_details']
+      expect(offers).toEqual([initial, [], initial, []])
       const history = await cli(
         ['history', '--workspace', workspace, '--session', 'insists', '--events', '--json'],
         env,

@@ -169,11 +169,22 @@ it.skipIf(!runtime)(
     })
     try {
       await writeFile(path.join(f.workspace, 'large.txt'), 'Z'.repeat(12000))
-      const ask = ['--input-id', 'limited', '--stream-json', '--request-bytes', '3500', 'Read the file.']
+      // Measure the first frame locally. Its exact size depends on the
+      // current tool catalog. A one-byte limit must never contact the peer.
+      const prompt = 'Read the file.'
+      const priced = await f.command('ask', ['--input-id', 'measure', '--stream-json', '--request-bytes', '1', prompt])
+      const first = priced.events.find((e) => e.type === 'model/size')
+      expect(first.decision).toBe('blocked')
+      expect(priced.events.at(-1).input.code).toBe('REQUEST_BYTES_EXCEEDED')
+      expect(calls).toBe(0)
+      const limit = first.measurement.bodyBytes
+      expect(limit).toBeLessThan(12000)
+      const ask = ['--input-id', 'limited', '--stream-json', '--request-bytes', String(limit), prompt]
       const out = await f.command('ask', ask)
       expect(out.rc).toBe(1)
       const sizes = out.events.filter((e) => e.type === 'model/size')
       expect(sizes.map((s) => s.decision)).toEqual(['selected', 'blocked'])
+      expect(sizes[0].measurement.bodyBytes).toBe(limit)
       expect(sizes[1].measurement.bodyBytes).toBeGreaterThan(12000)
       expect(sizes[1].preparations).toBe(1)
       expect(out.events.at(-1).input).toMatchObject({ status: 'failed', code: 'REQUEST_BYTES_EXCEEDED' })

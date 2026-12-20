@@ -39,6 +39,8 @@ it.skipIf(!process.env.IH_AUDIT_GATEWAY)(
     const bounded = run.results.find((r) => r.bounded)
     expect(bounded.localPreparations).toEqual([3, 1, 1])
     expect(bounded.toolResults).toEqual(['find', 'read'])
+    expect(bounded.window.retention).toMatchObject({ leadingTurns: 1, recentTurns: 1 })
+    expect(bounded.window.previousTurn.retained).toBe('full')
     expect(Math.max(...bounded.packetBytes)).toBeLessThanOrEqual(10000)
   },
   40000,

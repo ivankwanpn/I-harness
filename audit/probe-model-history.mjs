@@ -203,11 +203,15 @@ export async function qualifyHistory({
           type: 'tools',
           calls: [{ id: 'original-observation', name: 'fixture_receipt', argumentsJson: '{}' }],
         }
-      emit(
-        request.inputId === 'turn-' + middle
-          ? 'The original tool recorded the evidence.'
-          : 'Receipt ' + request.inputId + ' ' + 'Agent model output. 測試 code. '.repeat(32),
-      )
+      // A hard body cap includes tool schemas and both lookup receipts. Keep the first
+      // acknowledgement concise so that the original instruction and last full turn fit.
+      if (maxRequestBytes !== undefined && request.inputId === 'turn-1') emit('I will keep the evidence.')
+      else
+        emit(
+          request.inputId === 'turn-' + middle
+            ? 'The original tool recorded the evidence.'
+            : 'Receipt ' + request.inputId + ' ' + 'Agent model output. 測試 code. '.repeat(32),
+        )
       return { type: 'end' }
     },
   }
