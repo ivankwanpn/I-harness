@@ -160,11 +160,19 @@ async function run() {
   await launch(secondFolder, 'unavailable-chat')
   await wait(() => ui(() => document.body.innerText.includes('已保留目前的工作位置')), 'a missing chat keeps the first folder')
   assert.equal((await ui(() => window.neo.request('bootstrap'))).workspace, originalFolder)
+  const loaded = once(contents, 'did-finish-load')
+  contents.once('did-start-navigation', () =>
+    app.emit('second-instance', {}, [], dir, { workspace: secondFolder }))
+  win.reload()
+  await loaded
+  await wait(() => ui(() => !!document.querySelector('.neo-empty-title')?.textContent.includes('第二個 專案') &&
+    !!document.querySelector('.composer-input:enabled')), 'launch received while renderer was mounting')
+  assert.equal((await ui(() => window.neo.request('bootstrap'))).workspace, secondFolder)
   assert.equal(contents.id, owner)
   assert.equal(peer.calls.length, 1)
   const proof = { mode, sessionId, tray: true, menu: menuLabels(), toggled: true, hiddenDuringRequest: true,
     completedWhileHidden: true, click: true, doubleClick: true, secondLaunch: true, originalWindow: true,
-    explicitLaunch: true, missingChatKeptWorkspace: true,
+    explicitLaunch: true, missingChatKeptWorkspace: true, launchDuringReload: true,
     counts, calls: peer.calls.length, openWindows: BrowserWindow.getAllWindows().length }
   await fs.writeFile(path.join(dir, 'verified.json'), JSON.stringify(proof, null, 2), { flag: 'wx' })
   await peer.close()

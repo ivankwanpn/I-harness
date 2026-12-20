@@ -63,10 +63,27 @@ async function desktop(start = 'A') {
   })
   const { neo } = world
   const changes = []
-  onTestFinished(neo.onWorkspace((next) => changes.push(next)))
+  const stopWorkspace = neo.onWorkspace((next) => changes.push(next))
+  onTestFinished(stopWorkspace)
   const initial = await neo.request('window/location')
-  return { router, a, b, neo, ipc, initial, port: neo.forWorkspace(initial.visit), changes }
+  return { router, a, b, neo, ipc, initial, port: neo.forWorkspace(initial.visit), changes, stopWorkspace }
 }
+
+it('listens only while mounted and delivers exactly one secondary launch to each workspace observer', async () => {
+  const { router, a, b, neo, ipc, initial, changes, stopWorkspace } = await desktop()
+  const extra = vi.fn()
+  const remove = neo.onWorkspace(extra)
+  expect(ipc.listenerCount('neo:reopen-workspace')).toBe(1)
+  const handoff = router.propose(a, b, { sessionId: session.sessionId })
+  ipc.emit('neo:reopen-workspace', {}, handoff.workspaceTicket, initial.visit)
+  await vi.waitFor(() => expect(changes).toHaveLength(1))
+  expect(extra).toHaveBeenCalledOnce()
+  expect(router.active).toBe(b)
+  stopWorkspace()
+  expect(ipc.listenerCount('neo:reopen-workspace')).toBe(1)
+  remove()
+  expect(ipc.listenerCount('neo:reopen-workspace')).toBe(0)
+})
 
 it.each([0, 1])('checks a known custom draft against a catalog with %i unavailable entries', async (count) => {
   const { port, b, changes } = await desktop()

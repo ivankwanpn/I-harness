@@ -104,7 +104,7 @@ function reopenWindow() {
 async function reopenWorkspace(data) {
   if (quitting) return
   if (!readyForNavigation) {
-    pendingLaunch = data
+    if (!pendingLaunch || data?.workspace || data?.startupOptions) pendingLaunch = data
     return
   }
   reopenWindow()
@@ -300,7 +300,10 @@ function createWindow() {
     workspaceConfirmations.cancelAll('window-closed')
   })
   win.webContents.on('did-start-navigation', (event) => {
-    if (event.isMainFrame) void router.cancel()
+    if (event.isMainFrame && !event.isSameDocument) {
+      readyForNavigation = false
+      void router.cancel()
+    }
   })
   win.once('ready-to-show', () => win.show())
   return win
@@ -1283,16 +1286,20 @@ app
         if (!target) return { ok: false, error: { code: 'VIDEO_READ_CLOSED', message: '影片資料已失效。' } }
         return target.handle(event, kind, reply)
       }
+      // The renderer subscribes to workspace changes before requesting its
+      // first location. A loaded HTML file alone is not a ready listener.
+      if (kind === 'window/location' && !readyForNavigation) {
+        readyForNavigation = true
+        if (pendingLaunch) {
+          const launch = pendingLaunch
+          pendingLaunch = undefined
+          setImmediate(() => void reopenWorkspace(launch))
+        }
+      }
       return router.handle(event, kind, params, visit)
     })
     router.initial(values.workspace ? await openWorkspace(values.workspace, true) : await startHost(homeKey))
     await win.loadFile(entry)
-    readyForNavigation = true
-    if (pendingLaunch) {
-      const launch = pendingLaunch
-      pendingLaunch = undefined
-      void reopenWorkspace(launch)
-    }
   })
   .catch((cause) => {
     console.error(cause.code || cause.message)
