@@ -91,12 +91,27 @@ try {
       $exitCode = 0
     } else {
       $mainPath = [System.IO.Path]::GetFullPath((Join-Path $directory 'I-Harness.exe'))
+      # A tray-enabled window treats WM_CLOSE as hide. Ask the same live
+      # installation to drain only when idle. Never force a background job.
+      $trayAware = [System.IO.File]::Exists((Join-Path $directory 'resources\app\src\desktop-background.cjs'))
+      $requested = $false
       foreach ($entry in $initial) {
         if (-not [string]::Equals([string]$entry.ExecutablePath, $mainPath, [System.StringComparison]::OrdinalIgnoreCase)) {
           continue
         }
         try {
           $process = Get-Process -Id $entry.ProcessId -ErrorAction Stop
+          if ($trayAware) {
+            try {
+              if (-not $requested -and [string]::Equals($process.Path, $mainPath, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $requested = $true
+                Start-Process -FilePath $mainPath -WorkingDirectory $directory -ArgumentList '--prepare-update' -WindowStyle Hidden -ErrorAction Stop
+              }
+            } finally {
+              $process.Dispose()
+            }
+            continue
+          }
           try {
             [void]$process.CloseMainWindow()
           } catch {
@@ -129,6 +144,9 @@ try {
       if ($graceful) {
         $message = 'closed'
         $exitCode = 1
+      } elseif ($trayAware) {
+        $message = 'busy'
+        $exitCode = 4
       } else {
         # Only still-verified owned PIDs may be force-terminated. Re-check the
         # executable path right before each termination to avoid PID races.

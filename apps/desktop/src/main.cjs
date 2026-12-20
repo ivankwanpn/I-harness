@@ -1,6 +1,9 @@
 const {
   app,
   BrowserWindow,
+  Menu,
+  Tray,
+  nativeImage,
   clipboard,
   dialog,
   ipcMain,
@@ -18,6 +21,7 @@ const { readFileSync } = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { parseArgs } = require('node:util')
 const { manualBrowser } = require('./manual-browser.cjs')
+const { desktopBackground, restoreWindow } = require('./desktop-background.cjs')
 const { showAccessDialog } = require('./access-dialog.cjs')
 const { desktopRequestKinds, homeRequestKinds } = require('./desktop-requests.cjs')
 const {
@@ -44,6 +48,7 @@ const { values } = parseArgs({
     'history-bytes': { type: 'string' },
     'request-bytes': { type: 'string' },
     'workspace-checks': { type: 'string' },
+    'prepare-update': { type: 'boolean' },
   },
 })
 const portable = app.isPackaged && !process.defaultApp
@@ -68,7 +73,7 @@ const failure = (code, message) => Object.assign(new Error(message), { code })
 const { workspaceRouter } = require('./workspace-router.cjs')
 const router = workspaceRouter()
 const channels = new Map()
-let win, worker, workerExit
+let win, worker, workerExit, background
 let language = setupLanguage
 const opening = new Map()
 const draining = new Set()
@@ -78,6 +83,27 @@ const homeKey = Symbol('home')
 const homeRequests = new Set(homeRequestKinds)
 let quitting = false
 let readyToQuit = false
+// Lock by Electron userData. Separate development and test profiles remain
+// independent. A second launch of this profile must not create another worker.
+const prepareUpdate = process.platform === 'win32' && values['prepare-update'] === true
+const primaryInstance = process.platform !== 'win32' || app.requestSingleInstanceLock(
+  prepareUpdate ? { prepareUpdate: true, executable: process.execPath } : {},
+)
+function reopenWindow() {
+  if (!quitting) restoreWindow(win)
+}
+if (primaryInstance && process.platform === 'win32') {
+  app.on('second-instance', (_event, _argv, _cwd, data) => {
+    if (!data?.prepareUpdate) return reopenWindow()
+    // Setup can only request an orderly exit of its own idle installation.
+    // Other copies sharing this desktop profile are left alone.
+    if (!portable || !installed || !background || quitting || typeof data.executable !== 'string' ||
+        path.relative(data.executable, process.execPath) !== '') return
+    if (background.busy() || !win?.isEnabled()) return reopenWindow()
+    app.quit()
+  })
+  app.on('activate', reopenWindow)
+}
 const mainLifetime = new AbortController()
 async function confirmWorkspaceCheckInMain(details, { signal }) {
   if (quitting || !win || win.isDestroyed()) return false
@@ -285,6 +311,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
     })
   }
   function output(notice) {
+    background?.observe(channel, notice)
     if (!win || win.isDestroyed() || win.webContents.getURL() !== trustedUrl) return
     // A media lease belongs to its original input, even while a different
     // conversation is visible. Never forward a transcript on the media bus.
@@ -576,7 +603,7 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
       workspace: folder,
       desktopHome: app.getPath('userData'),
       expectedDirectoryId: directoryId,
-      session: initial ? values.session : undefined,
+      session: initial ? (values.session ?? (values.propose ? 'main' : undefined)) : undefined,
       profile: initial ? values['ih-profile'] : undefined,
       verifyNode: values['verify-node'] ?? (process.env.IH_NEO_VERIFY_NODE || undefined),
       model: initial ? values.model : undefined,
@@ -787,10 +814,19 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           }
         }
         if (kind === 'window/state') return { ok: true, value: { maximized: win.isMaximized() } }
+        if (kind === 'window/background') {
+          if (!Object.keys(params ?? {}).length) return { ok: true, value: background.read() }
+          try {
+            return { ok: true, value: background.change(params) }
+          } catch {
+            throw failure('WINDOW_SETTING_FAILED', text('無法儲存視窗設定，已保留原本的選擇。'))
+          }
+        }
         if (kind === 'window/language') {
           if (!Object.hasOwn(nativeLabels, params?.language))
             throw failure('INVALID_LANGUAGE', 'Unknown interface language')
           language = params.language
+          background?.relabel()
           return { ok: true, value: language }
         }
         if (kind === 'diagnostics/read' || kind === 'diagnostics/copy' || kind === 'diagnostics/save') {
@@ -1137,11 +1173,18 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
 app
   .whenReady()
   .then(async () => {
+    if (!primaryInstance || prepareUpdate) return app.quit()
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, reply) => reply(false))
     session.defaultSession.setPermissionCheckHandler(() => false)
     await startRuntime()
     if (quitting) return
     win = createWindow()
+    background = desktopBackground({
+      app, win, Tray, Menu, nativeImage, platform: process.platform,
+      title: productTitle, text: (key) => nativeLabels[language]?.[key] ?? key,
+      quitting: () => quitting || readyToQuit,
+      log: (code) => console.warn(code),
+    })
     powerMonitor.on('resume', () => {
       for (const item of router.list()) item.wake()
     })

@@ -37,6 +37,7 @@ export const workerExternalModules = Object.freeze([
 /** Plain desktop runtime sources copied beside the bundled worker and renderer. */
 export const desktopRuntimeSourceFiles = Object.freeze([
   'main.cjs',
+  'desktop-background.cjs',
   'preload.cjs',
   'manual-browser.cjs',
   'setup-language.cjs',

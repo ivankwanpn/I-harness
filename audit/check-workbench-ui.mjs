@@ -52,6 +52,7 @@ await git(
   'Synthetic monthly ledger',
 )
 const available = [
+    ...(process.platform === 'win32' ? ['background-native.cjs'] : []),
     'interaction-native.cjs',
     'access-native.cjs',
     'sources-native.cjs',
@@ -104,6 +105,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
       delivery = file === 'delivery-native.cjs',
       conversation = file === 'interaction-native.cjs',
       sid = {
+        'background-native.cjs': 'tray-work',
         'request-prices-native.cjs': 'price-book',
         'cache-continuity-native.cjs': 'cache-book',
         'settings-native.cjs': 'settings-ui',
@@ -167,6 +169,11 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
       })
       assert(!error, errorFile + '\n' + error)
       const proof = JSON.parse(await fs.readFile(path.join(folder, phase + '.json'), 'utf8'))
+      if (file === 'background-native.cjs') {
+        const exited = JSON.parse(await fs.readFile(path.join(folder, 'exited.json'), 'utf8'))
+        assert.deepEqual(exited, { trayDisposed: true, windowClosed: true })
+        Object.assign(proof, exited)
+      }
       report.push({ mode, file, folder, phase, proof })
     }
   }

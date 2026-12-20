@@ -135,6 +135,19 @@
 .neo-model-editor details[open] summary {
   margin-bottom: 12px;
 }
+.neo-preferences .neo-setting-row input.neo-background-switch {
+  appearance:none;position:relative;display:block;flex:none;cursor:pointer;
+  inline-size:34px;min-width:34px;block-size:20px;min-height:0;
+  padding:0;margin:0;border:0;border-radius:999px;background:var(--ih-divider);
+}
+.neo-preferences .neo-setting-row input.neo-background-switch::after {
+  content:"";position:absolute;inset-block-start:3px;inset-inline-start:3px;
+  width:14px;height:14px;border-radius:50%;background:var(--ih-text);
+}
+.neo-preferences .neo-setting-row input.neo-background-switch:checked {background:var(--ih-accent)}
+.neo-preferences .neo-setting-row input.neo-background-switch:checked::after {transform:translateX(14px);background:var(--ih-bg)}
+.neo-preferences .neo-setting-row input.neo-background-switch:disabled {cursor:default;opacity:.52}
+.neo-preferences .neo-setting-row input.neo-background-switch:focus-visible {outline:2px solid var(--ih-accent);outline-offset:3px}
 .neo-thread-heading .neo-session-folder {
   max-width: 30%;
   min-width: 0;

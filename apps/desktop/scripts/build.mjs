@@ -36,6 +36,13 @@ export async function buildDesktop() {
     '選擇已安裝 Linux 測試依賴的專案根目錄',
     '另存套用前的原檔',
     '開啟工作區',
+    '開啟主視窗',
+    '結束程式',
+    '等待你回覆',
+    '工作進行中',
+    '已在背景執行。點一下系統匣圖示可返回，右鍵選擇「結束程式」可退出。',
+    '有工作在等你回覆。點一下系統匣圖示可返回。',
+    '無法儲存視窗設定，已保留原本的選擇。',
   ]
   const nativeLabels = Object.fromEntries(
     languages.map(({ id }) => [id, Object.fromEntries(dialogLabels.map((key) => [key, label(id, key)]))]),

@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld(
   'neo',
   Object.freeze({
     setupLanguage: ['zh-Hant', 'zh-Hans', 'en'].includes(setupLanguage) ? setupLanguage : 'zh-Hant',
+    windowsTray: process.platform === 'win32',
     ...port(),
     media: {
       onEvent(listener) {

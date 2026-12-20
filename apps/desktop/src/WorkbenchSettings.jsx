@@ -25,7 +25,7 @@ const intros = {
   about: '查看目前版本和這台裝置的會話診斷。',
 }
 const sections = [
-  ['general', '一般', SlidersHorizontal, '追問 佇列 引導 順序'],
+  ['general', '一般', SlidersHorizontal, '追問 佇列 引導 順序 視窗 背景 工作列 系統匣 關閉 通知區 tray'],
   ['appearance', '外觀與主題', Palette, '深色 淺色 配色 跟隨系統 語言'],
   ['projects', '專案與工作區', Folder, '資料夾 分組 目錄'],
   ['providers', '供應商與模型', Cable, 'API 金鑰 連線 協議 端點'],
@@ -301,7 +301,7 @@ export function WorkbenchSettings({
             </div>
           </>
         )}
-        {section === 'general' && <GeneralSettings sort={sort} setSort={setSort} />}
+        {section === 'general' && <GeneralSettings bridge={bridge} sort={sort} setSort={setSort} />}
         {section === 'agents' && (
           <AgentSettings bridge={target.bridge} scope={scope} targetPicker={picker} />
         )}

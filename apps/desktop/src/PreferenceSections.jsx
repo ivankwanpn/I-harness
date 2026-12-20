@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect, useState } from 'react'
 import { Activity, GitBranch, Layers, Monitor } from 'lucide-react'
 import { QuestionWaitSetting } from './QuestionWaitSetting.jsx'
 import { FollowUpSetting } from './FollowUpSetting.jsx'
@@ -32,7 +32,51 @@ function WorkPreferences({ bridge, scope }) {
     </>
   )
 }
-export function GeneralSettings({ sort, setSort }) {
+function BackgroundPreference({ bridge }) {
+  const [value, setValue] = useState(null)
+  const [error, setError] = useState('')
+  const [saving, save] = useState(false)
+  useEffect(() => {
+    let current = true
+    bridge.request('window/background').then(
+      (status) => { if (current) setValue(status) },
+      (e) => { if (current) setError(e.message) },
+    )
+    return () => { current = false }
+  }, [bridge])
+  async function change(enabled) {
+    if (saving) return
+    save(true)
+    setError('')
+    try {
+      setValue(await bridge.request('window/background', { enabled }))
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      save(false)
+    }
+  }
+  return (
+    <Group title="視窗">
+      <label className="neo-setting-row">
+        <span>
+          關閉視窗後繼續在背景執行
+          <small>{value?.available === false
+            ? '無法建立系統匣圖示。關閉視窗時會結束程式。'
+            : value?.enabled === false
+              ? '關閉視窗時會結束程式。若要讓工作繼續，請按最小化。'
+              : '點一下工作列系統匣的圖示可返回主視窗。要完全退出，請按右鍵選擇「結束程式」。'}</small>
+        </span>
+        <input type="checkbox" role="switch" aria-label="關閉視窗後繼續在背景執行"
+          className="neo-background-switch" checked={!!value?.enabled}
+          disabled={saving || !value?.available} onChange={(event) => change(event.target.checked)} />
+      </label>
+      {error && <p role="alert">{error}</p>}
+    </Group>
+  )
+}
+
+export function GeneralSettings({ bridge, sort, setSort }) {
   return (
     <>
       <Group title="對話">
@@ -45,6 +89,7 @@ export function GeneralSettings({ sort, setSort }) {
           </select>
         </label>
       </Group>
+      {globalThis.window?.neo?.windowsTray && <BackgroundPreference bridge={bridge} />}
     </>
   )
 }
