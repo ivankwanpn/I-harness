@@ -120,7 +120,7 @@
 /* Scroll both axes in the focusable region, not horizontally at the end of a long diff. */
 .neo-turn-review .neo-reviewed-diff {min-height:5rem;overscroll-behavior:contain;}
 .neo-review-lines {min-width:0;max-width:100%}
-.neo-review-lines-actions {display:flex;justify-content:flex-end;align-items:center;margin:2px 0 7px}
+.neo-review-lines-actions {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:5px;align-items:center;margin:2px 0 7px}
 .neo-review-lines-actions button {
   display:inline-flex;align-items:center;gap:6px;padding:4px 8px;
   font:inherit;font-size:12px;line-height:1.4;cursor:pointer;
@@ -137,12 +137,26 @@
 .neo-review-lines .zc-diff-gutter > span {font-size:11px;min-width:3.5ch;padding:0 3px}
 .neo-review-lines .zc-diff .whitespace-pre {padding-inline:8px}
 .neo-restore-dialog .neo-restore-target {display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ih-text)}
+.settings-dialog.neo-restore-dialog.neo-restore-result {width:min(480px,94vw)}
+.neo-restore-dialog .settings-dialog-content {padding:18px 20px}
+.neo-restore-dialog .settings-dialog-content p {font-size:13px;line-height:1.55;margin:10px 0 15px}
+.neo-restore-dialog .neo-confirm-restore {color:var(--ih-bg);background:var(--ih-text);font-weight:550;padding-inline:12px}
+.neo-restore-dialog .neo-confirm-restore[data-removing=true] {color:var(--ih-danger);background:color-mix(in srgb,var(--ih-danger) 10%,var(--ih-bg));border-color:color-mix(in srgb,var(--ih-danger) 45%,transparent)}
+.neo-restore-dialog .neo-confirm-restore:not(:disabled):hover {opacity:.85}
+.neo-restore-preview {padding:10px;background:var(--ih-bg);border:1px solid var(--ih-divider);border-radius:8px;font-size:13px}
 .neo-restore-target bdi {min-width:0;overflow-wrap:anywhere}
 .neo-restore-preview {min-width:0;min-height:0;overflow:auto}
 .neo-restore-preview .zc-diff {margin-block-start:0}
 .neo-restore-file {display:inline-flex;align-items:center;gap:5px;cursor:pointer;color:var(--ih-text);font:inherit;font-size:12px;background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:7px;padding:5px 8px}
 .neo-restore-file:hover {background:var(--ih-hover)}
 .neo-restored {flex:none;color:var(--ih-muted);font-size:11px;white-space:nowrap}
+.neo-project-review > .neo-recent-edits {padding:6px 8px 0;flex:none;min-width:0}
+.neo-project-review > .neo-recent-edits button {display:flex;align-items:center;gap:8px;width:100%;border:0;border-radius:7px;background:var(--ih-field);font:inherit;font-size:12px;color:var(--ih-text);text-align:start;padding:9px 10px;cursor:pointer}
+.neo-project-review > .neo-recent-edits button:hover {background:var(--ih-hover)}
+.neo-recent-edits .neo-diff-stat {margin-inline-start:auto;flex:none}
+.neo-recent-edits button > svg {flex:none}
+.neo-recent-edits button > span:first-of-type {min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.neo-directory-note {margin:12px 14px;line-height:1.65;color:var(--ih-muted);text-wrap:pretty}
 .neo-turn-review .neo-reviewed-diff .zc-diff {max-height:none;overflow:visible;margin-top:0;}
 .neo-turn-review .diff-pagination {display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;}
 :is(.neo-turn-issue,.neo-turn-changes,.neo-turn-review) :focus-visible,

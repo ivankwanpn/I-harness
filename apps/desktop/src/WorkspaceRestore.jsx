@@ -3,6 +3,10 @@ import { CircleCheck, Undo2 } from 'lucide-react'
 import { SettingsDialog } from '../build/retained.mjs'
 import { ReviewDiff } from './ReviewDiff.jsx'
 
+function message(error) {
+  return error.message.replace(/^(?:RESTORE_\w+|ALREADY_RESTORED|INVALID_RESTORE|NO_CHANGE|FILE_BUSY|SESSION_BUSY|VIEW_REPLACED) · /, '')
+}
+
 // The dialog submits only the verified locator and its digest. The host reads
 // the original spans from the journal again before writing a single file.
 export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }) {
@@ -21,7 +25,7 @@ export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }
         return
       }
       show(data)
-    }, (e) => { if (active) issue(e.message) })
+    }, (e) => { if (active) issue(message(e)) })
     return () => { active = false }
   }, [bridge, request])
 
@@ -39,7 +43,7 @@ export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }
       finish(true)
       onRestored()
     } catch (e) {
-      issue(e.message)
+      issue(message(e))
     } finally {
       pending(false)
     }
@@ -48,7 +52,7 @@ export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }
     <SettingsDialog
       title={done ? '已復原此檔案的編輯' : removing ? '移除此回合新增的檔案' : '復原這個檔案'}
       closeLabel="關閉復原預覽"
-      className="neo-delivery-dialog neo-restore-dialog"
+      className={'neo-delivery-dialog neo-restore-dialog' + (done || error ? ' neo-restore-result' : '')}
       initialFocusSelector=".settings-dialog-close"
       busy={busy}
       onClose={close}
@@ -58,7 +62,7 @@ export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }
         <bdi dir="ltr">{request.path}</bdi>
       </div>
       {error ? <p role="alert">{error}</p> : done ? (
-        <p role="status">{removing ? '已移除此回合建立的檔案，其他檔案與資料夾保持原狀。' : '已還原至此回合開始修改前的內容。其他檔案與暫存區保持原狀。'}</p>
+        <p role="status">{removing ? '已移除此回合建立的檔案，其他檔案與資料夾保持原狀。' : '已還原至此回合首次編輯前的內容，其他檔案保持原狀。'}</p>
       ) : !preview ? <p role="status">正在核對磁碟上的版本…</p> : (
         <>
           <p>{removing ? '確認後會從工作目錄移除這個新檔。對話紀錄和其他檔案會保留。'
@@ -73,7 +77,7 @@ export function WorkspaceRestore({ bridge, request, enabled, close, onRestored }
       <footer className="neo-delivery-actions">
         <button type="button" className="neo-action" disabled={busy} onClick={close}>{done || error ? '關閉' : '取消'}</button>
         {!done && !error && preview && !preview.truncated && (
-          <button type="button" className="neo-action" disabled={!allowed} onClick={confirm}>
+          <button type="button" className="neo-action neo-confirm-restore" data-removing={removing} disabled={!allowed} onClick={confirm}>
             {busy ? '正在復原…' : removing ? '確認移除新檔' : '確認復原此檔案'}
           </button>
         )}

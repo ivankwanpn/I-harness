@@ -93,7 +93,7 @@ afterEach(async () => {
   }
 })
 
-async function mount(overrides = {}, initial = view) {
+async function mount(overrides = {}, initial = view, props = {}) {
   const listeners = new Set()
   const calls = []
   const unexpected = []
@@ -122,7 +122,7 @@ async function mount(overrides = {}, initial = view) {
   })
   const render = (current) =>
     act(async () => {
-      root.render(<ReviewPanel bridge={bridge} view={current} workspace={workspace} />)
+      root.render(<ReviewPanel bridge={bridge} view={current} workspace={workspace} {...props} />)
     })
   await render(initial)
   return {
@@ -169,6 +169,37 @@ it('inspects live Git status and unstaged content without opening a proposal or 
     { sessionId, gitView: 'unstaged' },
     { sessionId },
   ])
+  expect(f.sent('delivery/receipt')).toEqual([])
+})
+
+it('opens trusted paths for individual unstaged and untracked rows, without parsing display names', async () => {
+  const entries = [
+    { display: ' M 兩 個字.txt', path: '兩 個字.txt' },
+    { display: '?? 草稿.txt', path: '草稿.txt' },
+    { display: ' M different', path: 'other' },
+  ]
+  const openFile = vi.fn()
+  const f = await mount(
+    { review: ({ gitView, path }) => gitView === 'status'
+      ? { text: '## main\n M 兩 個字.txt\n?? 草稿.txt\n M unverifiable', entries }
+      : { text: path ? '-old\n+one' : '-old\n+everything' } },
+    { sessionId, workspaceEdits: true, records: [] }, { openFile },
+  )
+  expect(document.querySelectorAll('li button.neo-git-path')).toHaveLength(2)
+  await click(find('[data-change-group="untracked"] .neo-git-path'))
+  expect(openFile).toHaveBeenCalledWith('草稿.txt')
+  await click(find('[data-change-group="unstaged"] .neo-git-path'))
+  expect(f.sent('review').at(-1)).toEqual({ sessionId, gitView: 'unstaged', path: '兩 個字.txt' })
+  expect(diff()).toContain('+one')
+  await click('全部未暫存變更')
+  expect(diff()).toContain('+everything')
+})
+
+it('does not send an ordinary folder user to Git or blocked delivery actions', async () => {
+  const f = await mount({ review: () => ({ noRepository: true, reason: 'GIT_REPOSITORY_REQUIRED' }) },
+    { sessionId, workspaceEdits: true, records: [] })
+  expect(document.body.textContent).toContain('不需要初始化 Git')
+  expect(find('.neo-git-views')).toBeNull()
   expect(f.sent('delivery/receipt')).toEqual([])
 })
 

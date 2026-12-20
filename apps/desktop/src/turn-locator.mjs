@@ -49,6 +49,18 @@ export function changeRevision(record, lookup) {
 export function turnTab({ birth, start, inputId }) {
   return 'turn:' + JSON.stringify([birth, start, inputId])
 }
+
+// Never count a user's staged work as the assistant's activity. An anchor
+// selects a recorded turn. The host still verifies all individual receipts.
+export function lastDirectoryEdit(view) {
+  if (!view?.workspaceEdits || view.proposal || !view.birth) return
+  if (view.live?.changeRevision) {
+    const { start, inputId, changeRevision } = view.live
+    if (Number.isSafeInteger(start) && inputId) return { start, inputId, changeRevision }
+  }
+  const last = view.records?.findLast((row) => row.changeRevision && terminal.has(row.fact.type))
+  if (last) return { start: last.fact.start, inputId: last.fact.inputId, changeRevision: last.changeRevision }
+}
 export function turnAnchor(key) {
   if (typeof key !== 'string' || !key.startsWith('turn:')) return
   try {

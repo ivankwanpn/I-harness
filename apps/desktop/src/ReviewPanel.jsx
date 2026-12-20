@@ -13,7 +13,8 @@ import {
 } from 'lucide-react'
 import { ProposalDelivery } from './ProposalDelivery.jsx'
 import { ProposalDecision } from './ProposalDecision.jsx'
-import { useReviewRefresh } from './TurnChanges.jsx'
+import { RecentDirectoryEdits, useReviewRefresh } from './TurnChanges.jsx'
+import { lastDirectoryEdit } from './turn-locator.mjs'
 import { GitStatus } from './GitStatus.jsx'
 import { jobName, jobStatus } from './BackgroundJobs.jsx'
 import { ReviewDiff } from './ReviewDiff.jsx'
@@ -83,52 +84,66 @@ export function ReviewPanel(props) {
 
 function WorkspaceReview(props) {
   const [tab, select] = useState('status')
+  const [noGit, plain] = useState(null)
+  const [path, pick] = useState(null)
+  function open(which, file) {
+    pick(file ?? null)
+    select(which)
+  }
   return (
     <div className="neo-project-review">
-      <div className="neo-git-views" role="group" aria-label="Git 檢閱">
-        <button type="button" aria-pressed={tab === 'status'} onClick={() => select('status')}>
+      {noGit === false && <RecentDirectoryEdits view={props.view} />}
+      {noGit === false && <div className="neo-git-views" role="group" aria-label="Git 檢閱">
+        <button type="button" aria-pressed={tab === 'status'} onClick={() => open('status')}>
           狀態
         </button>
-        <button type="button" aria-pressed={tab === 'unstaged'} onClick={() => select('unstaged')}>
+        <button type="button" aria-pressed={tab === 'unstaged'} onClick={() => open('unstaged')}>
           未暫存
         </button>
-        <button type="button" aria-pressed={tab === 'staged'} onClick={() => select('staged')}>
+        <button type="button" aria-pressed={tab === 'staged'} onClick={() => open('staged')}>
           已暫存
         </button>
-      </div>
-      {tab === 'staged' ? <SourceReview {...props} /> : <WorkingChanges key={tab} {...props} tab={tab} onView={select} />}
+      </div>}
+      {tab === 'staged' ? <SourceReview {...props} initialPath={path} /> : (
+        <WorkingChanges key={JSON.stringify([tab, path])} {...props} tab={tab} path={path} onView={open} plain={plain} />
+      )}
     </div>
   )
 }
 
-function WorkingChanges({ bridge, view, tab, openTerminal, onView }) {
+function WorkingChanges({ bridge, view, tab, openTerminal, onView, plain, path, openFile }) {
   const [data, setData] = useState(null)
   const [refresh, reload] = useState(0)
   const { epoch } = useReviewRefresh()
   useEffect(() => {
     let active = true
     setData(null)
-    void bridge.request('review', { sessionId: view.sessionId, gitView: tab }).then(
+    void bridge.request('review', { sessionId: view.sessionId, gitView: tab, ...(path && { path }) }).then(
       (reply) => {
-        if (active) setData(reply)
+        if (active) {
+          plain(Boolean(reply.noRepository))
+          setData(reply)
+        }
       },
       (error) => {
-        if (active)
+        if (active) {
+          plain(false)
           setData({
             error: error.code === 'GIT_OUTPUT_TOO_LARGE' ? '差異過大，請在終端機中檢閱。' : error.message,
           })
+        }
       },
     )
     return () => {
       active = false
     }
-  }, [bridge, view.sessionId, view.completedCount, epoch, tab, refresh])
+  }, [bridge, view.sessionId, view.completedCount, view.live?.changeRevision, epoch, tab, path, refresh, plain])
   return (
     <section className="neo-reviewed-file neo-review">
       <header>
-        <span>{tab === 'status' ? 'Git 狀態' : '未暫存變更'}</span>
+        <span>{data?.noRepository ? '工作目錄' : tab === 'status' ? 'Git 狀態' : '未暫存變更'}</span>
         <WorkspaceFolder bridge={bridge} />
-        {openTerminal && (
+        {openTerminal && !data?.noRepository && (
           <button
             type="button"
             className="neo-icon"
@@ -148,16 +163,33 @@ function WorkingChanges({ bridge, view, tab, openTerminal, onView }) {
           <RefreshCw size={14} />
         </button>
       </header>
+      {path && (
+        <div className="neo-unstaged-target">
+          <bdi dir="ltr" title={path}>{path}</bdi>
+          <button type="button" className="neo-timeline-source" onClick={() => onView('unstaged')}>
+            全部未暫存變更
+          </button>
+        </div>
+      )}
       {!data ? (
         <p role="status">正在讀取變更…</p>
       ) : data.error ? (
         <p role="alert">{data.error}</p>
+      ) : data.noRepository && lastDirectoryEdit(view) ? (
+        <RecentDirectoryEdits view={view} inline />
       ) : data.noRepository ? (
-        <p>這個資料夾目前無法使用 Git 檢閱。</p>
+        <p className="neo-directory-note" role="status">
+          這段對話還沒有檔案編輯紀錄。
+          {data.reason === 'GIT_ROOT_REQUIRED'
+            ? ' 開啟儲存庫根目錄即可查看 Git 狀態。'
+            : data.reason === 'GIT_UNAVAILABLE'
+              ? ' 找不到 Git，仍可直接編輯檔案。'
+              : ' 這個資料夾可以直接編輯，不需要初始化 Git。'}
+        </p>
       ) : !data.text ? (
         <p>目前沒有未暫存的變更。</p>
       ) : tab === 'status' ? (
-        <GitStatus text={data.text} onView={onView} />
+        <GitStatus text={data.text} entries={data.entries} onView={onView} openFile={openFile} />
       ) : (
         <div className="neo-reviewed-diff">
           <ReviewDiff text={data.text} />
@@ -232,7 +264,7 @@ function ProjectReview({ bridge, view, workspace, ...props }) {
   )
 }
 
-function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, openTerminal }) {
+function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, openTerminal, initialPath }) {
   const { epoch, refresh: refreshOverview } = useReviewRefresh()
   const [rewind, setRewind] = useState(null)
   useEffect(() => {
@@ -261,7 +293,7 @@ function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, 
     }
   }, [bridge, view.sessionId, view.proposal, view.lastRenameRevision, view.lastProposalRevision, refresh])
   const [reply, setReply] = useState(null),
-    [picked, choose] = useState(null)
+    [picked, choose] = useState(initialPath ?? null)
   const [query, filter] = useState(''),
     [tree, showTree] = useState(true),
     [file, setFile] = useState(null)
@@ -342,7 +374,7 @@ function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, 
             <strong>{source}</strong>
             {!secondary && <WorkspaceFolder bridge={bridge} />}
           </header>
-          <label className="neo-tree-search">
+          {(isProposal || query || rows.length > 6) && <label className="neo-tree-search">
             <Search size={14} />
             <input
               type="search"
@@ -351,7 +383,7 @@ function SourceReview({ bridge, view, setMode, modeBusy, inspectJob, secondary, 
               value={query}
               onChange={(e) => filter(e.target.value)}
             />
-          </label>
+          </label>}
           <div className="neo-file-tree">
             {rows.map((row) => (
               <button

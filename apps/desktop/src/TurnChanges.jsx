@@ -5,7 +5,7 @@ import { ReviewDiff } from './ReviewDiff.jsx'
 import { ProposalDecision } from './ProposalDecision.jsx'
 import { WorkspaceRestore } from './WorkspaceRestore.jsx'
 import { conversationFiles } from './conversation-files.mjs'
-import { turnAnchor, turnTab } from './turn-locator.mjs'
+import { lastDirectoryEdit, turnAnchor, turnTab } from './turn-locator.mjs'
 
 const Reviews = createContext(null)
 const noRefresh = { epoch: 0, refresh() {} }
@@ -273,6 +273,32 @@ function ChangeFile({ file, choose, selected, hint }) {
   )
 }
 
+export function RecentDirectoryEdits({ view, inline = false }) {
+  const ctx = useContext(Reviews)
+  const turn = lastDirectoryEdit(view)
+  if (!ctx || !turn) return null
+  if (inline) return <TurnReview key={turn.start} turn={{ ...turn, birth: ctx.birth }} />
+  return <DirectoryEditSummary turn={turn} />
+}
+
+function DirectoryEditSummary({ turn }) {
+  const { ctx, anchor, data, live } = useSummary(turn)
+  if (!isRecordedEdits(data) || !data.statistics?.files) return null
+  const restored = data.files.filter((f) => f.restore === 'restored').length
+  const label = live ? uiText('本回合編輯') : restored === data.files.length
+    ? uiText('已復原 · 歷史差異')
+    : restored ? uiText('最近編輯 · 部分已復原') : uiText('最近編輯')
+  return (
+    <section className="neo-recent-edits" aria-label={label}>
+      <button type="button" onClick={() => ctx.open(anchor)} title={recordedEditsHint()}>
+        <FileDiff size={14} aria-hidden="true" />
+        <span>{label} · {uiText('{count} 個檔案', { count: format(data.statistics.files) })}</span>
+        {!restored && <Counts value={data.statistics} hint={recordedEditsHint()} />}
+      </button>
+    </section>
+  )
+}
+
 export function LiveChanges({ turn }) {
   const { ctx, live, data, anchor, error, retry, retrying } = useSummary(turn)
   if (error || retrying) return <ReviewRetry live error={error} retry={retry} />
@@ -331,7 +357,7 @@ export function TurnChangeCard({ turn }) {
               : uiText('已編輯 {count} 個檔案', { count: format(data.statistics.files) })}
           </strong>
           <Counts value={data.statistics} hint={hint} />
-          {recorded && <small className="neo-turn-stat-note">{hint}</small>}
+          {recorded && <small className="neo-turn-stat-note" title={hint}>累計編輯行數</small>}
         </div>
         {canRewind && (
           <button type="button" title="預覽復原本回合編輯" onClick={() => ctx.rewind(data)}>

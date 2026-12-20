@@ -2,7 +2,7 @@ import { JSDOM } from 'jsdom'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { LiveChanges, TurnChangeCard, TurnReviewPanel, TurnReviews } from '../src/TurnChanges.jsx'
+import { LiveChanges, RecentDirectoryEdits, TurnChangeCard, TurnReviewPanel, TurnReviews } from '../src/TurnChanges.jsx'
 import { displayRecord } from '../src/records.mjs'
 import { sidebarKey, sidebarTabs } from '../src/sidebar-tabs.mjs'
 import { changeRevision, turnTab } from '../src/turn-locator.mjs'
@@ -267,7 +267,8 @@ it('shows the live chip for an active workspace turn and the card after it ends'
   await render(finished, <TurnChangeCard turn={changes} />)
   const card = document.querySelector('[aria-label="本回合記錄的編輯"]')
   expect(card.textContent).toMatch(/本回合記錄了 1 個檔案的編輯操作\s*\+1\s*−1/)
-  expect(card.textContent).toContain(cumulative)
+  expect(card.textContent).toContain('累計編輯行數')
+  expect(card.querySelector('.neo-turn-stat-note').title).toBe(cumulative)
   expect(card.querySelector('.neo-diff-stat').getAttribute('title')).toBe(cumulative)
   expect(card.querySelector('.neo-change-file .neo-diff-stat').getAttribute('title')).toBe(cumulative)
   expect([...card.querySelectorAll('button')].some((button) => button.textContent === '查看編輯紀錄')).toBe(
@@ -360,3 +361,13 @@ it.each([{ ...preview, truncated: true }, { ...preview, path: 'b' }, { ...previe
     expect(bridge.request.mock.calls.some(([kind]) => kind === 'turn/restore-file')).toBe(false)
   },
 )
+
+it('links the latest directory edit in review without reading the Git index, even after a later question', async () => {
+  const view = { ...replay(...nextQuestion), workspaceEdits: true }
+  await render(view, <RecentDirectoryEdits view={view} />)
+  const link = document.querySelector('.neo-recent-edits button')
+  expect(link.textContent).toContain('最近編輯')
+  await act(async () => link.click())
+  expect(tabs.snapshot().current).toBe(tab)
+  expect(bridge.request.mock.calls).toEqual([['turn/changes', query]])
+})

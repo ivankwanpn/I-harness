@@ -13,12 +13,13 @@ const sections = {
 
 // Git porcelain v1 with --branch. Keep quoted paths and renames intact as
 // display text. A presentation string must never become a filesystem target.
-export function parseGitStatus(text) {
+export function parseGitStatus(text, entries) {
   if (typeof text !== 'string' || !text.startsWith('## ') || text.includes('\0')) return null
   const [heading, ...lines] = text.replace(/\r?\n$/, '').split(/\r?\n/)
   if (heading.length === 3) return null
   const rows = []
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    const start = rows.length
     const code = line.slice(0, 2)
     const path = line.slice(3)
     if (!path || line[2] !== ' ' || code === '  ') return null
@@ -30,12 +31,15 @@ export function parseGitStatus(text) {
       if (code[0] !== ' ') rows.push({ group: 'staged', label: change[code[0]], status: code[0], path })
       if (code[1] !== ' ') rows.push({ group: 'unstaged', label: change[code[1]], status: code[1], path })
     }
+    const entry = entries?.[index]
+    if (entry?.display === line && typeof entry.path === 'string' && entry.path)
+      for (let i = start; i < rows.length; i++) rows[i].target = entry.path
   }
   return { branch: heading.slice(3), rows, count: lines.length }
 }
 
-export function GitStatus({ text, onView }) {
-  const data = useMemo(() => parseGitStatus(text), [text])
+export function GitStatus({ text, entries, onView, openFile }) {
+  const data = useMemo(() => parseGitStatus(text, entries), [text, entries])
   const [filter, setFilter] = useState('')
   const [limit, setLimit] = useState(120)
   const raw = <pre className="neo-git-status" dir="ltr" tabIndex={0}>{text}</pre>
@@ -74,12 +78,21 @@ export function GitStatus({ text, onView }) {
               </button>
             ) : <h4>{heading}</h4>}
             <ul>
-              {group.map(({ path, label, status }, index) => (
-                <li key={index} data-state={key === 'conflicts' ? 'conflict' : status}>
-                  <bdi dir="ltr">{path}</bdi>
-                  {key !== 'untracked' && key !== 'ignored' && <small>{label}</small>}
-                </li>
-              ))}
+              {group.map(({ path, label, status, target }, index) => {
+                const contents = <><bdi dir="ltr">{path}</bdi>
+                  {key !== 'untracked' && key !== 'ignored' && <small>{label}</small>}</>
+                const usable = target && (link || (openFile && ['untracked', 'conflicts'].includes(key)))
+                return (
+                  <li key={index} data-state={key === 'conflicts' ? 'conflict' : status}>
+                    {usable ? (
+                      <button type="button" className="neo-git-path" title={target}
+                        onClick={() => link ? onView(key, target) : openFile(target)}>
+                        {contents}
+                      </button>
+                    ) : contents}
+                  </li>
+                )
+              })}
             </ul>
           </section>
         )
@@ -87,7 +100,7 @@ export function GitStatus({ text, onView }) {
       {rows.length > limit && (
         <button type="button" onClick={() => setLimit(limit + 120)}>顯示更多變更</button>
       )}
-      <details><summary>原始 Git 輸出</summary>{raw}</details>
+      <details><summary>{entries ? '文字清單' : '原始 Git 輸出'}</summary>{raw}</details>
     </div>
   )
 }
