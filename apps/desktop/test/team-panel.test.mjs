@@ -13,6 +13,8 @@ const entry = `
   export { initializeLanguage, setLanguage, useLanguage, uiText } from './ui-language.mjs'
   export { SessionToolSettings } from './SessionToolSettings.jsx'
   export { TeamPanel, useTeamActivity } from './TeamPanel.jsx'
+  export { SubagentPage } from './SubagentPage.jsx'
+  export { listedAgents } from './agent-list.mjs'
 `
 const birth = 'b'.repeat(64)
 let script, dom, ui, root, stop, main, listeners, calls, bridge, statuses
@@ -167,13 +169,16 @@ test('no conversation means no mode request or mutation', async () => {
 const close = vi.fn()
 function Panel({ value = view, job, choices }) {
   const data = ui.useTeamActivity(bridge, value, true)
+  const [page, open] = React.useState()
+  const agents = ui.listedAgents(value, data)
+  if (page) return React.createElement(ui.SubagentPage, { bridge, page, view: value, data, agents, choices })
   return React.createElement(ui.TeamPanel, {
     key: value.birth,
     bridge,
     data,
     view: value,
-    focusJob: job,
-    choices,
+    openAgent: open,
+    agents,
     close,
   })
 }
@@ -194,13 +199,14 @@ test('the separate team overlay follows assigned work and never exposes manual d
   ]
   await mount(Panel, { job: 'job1', value: { ...view, heldReports: ['t1'] } })
   expect(main.querySelector('.neo-team-float')).toBeTruthy()
-  expect(main.textContent).toContain('結果保留在這裡')
-  expect(main.textContent).toContain('Review search')
-  expect(main.textContent).toContain('Astra · Max')
-  expect(main.querySelector('.neo-member-result strong').textContent).toBe('Search')
+  expect(main.textContent).toContain('結果尚未交回主代理')
+  expect(main.textContent).not.toContain('Review search')
+  expect(main.textContent).toContain('獨立複核 · Astra')
+  expect(main.querySelector('.neo-member-result')).toBeNull()
+  expect(calls.some(([kind]) => kind === 'job')).toBe(false)
   expect(main.querySelector('img, a, form, [role=switch], input, textarea, select')).toBeNull()
   expect(main.textContent).not.toContain('other session')
-  expect(main.querySelectorAll('button')).toHaveLength(1)
+  expect(main.querySelectorAll('button.neo-member')).toHaveLength(2)
   expect(main.querySelector('.neo-team-board')).toBeTruthy()
   expect(
     calls.every(([kind]) =>
@@ -209,10 +215,16 @@ test('the separate team overlay follows assigned work and never exposes manual d
   ).toBe(true)
   await act(async () =>
     main
-      .querySelector('summary')
+      .querySelector('.neo-team-run button.neo-member')
       .dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
   )
   expect(close).toHaveBeenCalledWith(true)
+  await act(async () => main.querySelector('.neo-team-run button.neo-member').click())
+  expect(main.querySelector('.neo-team-float')).toBeNull()
+  expect(main.querySelector('.neo-agent-page').textContent).toContain('Review search')
+  expect(main.textContent).toContain('Astra · Max')
+  expect(main.querySelector('.neo-member-result strong').textContent).toBe('Search')
+  expect(main.querySelector('img, a, form, [role=switch], input, textarea, select')).toBeNull()
 })
 
 test('expands a verified review into its provider, inputs and summary without exposing internal IDs', async () => {
@@ -232,7 +244,9 @@ test('expands a verified review into its provider, inputs and summary without ex
       },
     ],
   }]
-  await mount(Panel, { job: 'j', choices })
+  await mount(Panel, { choices })
+  expect(main.querySelector('.neo-member-route')).toBeNull()
+  await act(async () => main.querySelectorAll('.neo-team-run button.neo-member')[1].click())
   expect(main.querySelector('.neo-member-route').textContent).toBe('Company (south) · Astra · Max')
   expect(main.textContent).toContain('src/price.ts')
   expect(main.textContent).toContain('依賴：架構分析')

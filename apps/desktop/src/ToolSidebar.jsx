@@ -1,9 +1,10 @@
 import { uiText } from './ui-language.mjs'
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, PanelRightClose, Plus, X } from 'lucide-react'
+import { Check, ChevronDown, PanelRightClose, Plus, X } from 'lucide-react'
 import { ReviewPanel } from './ReviewPanel.jsx'
 import { WorkspaceFileBrowser } from './SidebarFiles.jsx'
+import { SubagentPage } from './SubagentPage.jsx'
 import { RecordedSources } from './RecordedSources.jsx'
 import { sourceTab } from './source-tab.mjs'
 import { BackgroundJobs, jobStatus } from './BackgroundJobs.jsx'
@@ -612,6 +613,9 @@ function JobReceipt({ bridge, view, jobId, showReceipt, choose }) {
 }
 
 export function ToolSidebar({
+  teamData,
+  agents,
+  choices,
   approvalPolicy,
   workShortcut,
   sandboxFocus,
@@ -640,6 +644,28 @@ export function ToolSidebar({
   const [fileSelections, setFileSelections] = useState(() => new Map())
   const [browseQuery, setBrowseQuery] = useState('')
   const [tabError, setTabError] = useState('')
+  const [overflow, setOverflow] = useState(false)
+  const [listOpen, showList] = useState(false)
+  const listButton = useRef(null)
+  const listRoot = useRef(null)
+  useEffect(() => {
+    if (!listOpen) return
+    if (!overflow) {
+      showList(false)
+      return
+    }
+    const menu = listRoot.current
+    menu?.querySelector('[aria-checked="true"]')?.focus()
+    function outside(event) {
+      if (!menu?.contains(event.target) && !listButton.current?.contains(event.target)) showList(false)
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('focusin', outside)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('focusin', outside)
+    }
+  }, [overflow, listOpen])
   const dragged = useRef(null)
   const guestAction = useRef(null)
   useEffect(
@@ -659,6 +685,13 @@ export function ToolSidebar({
     [bridge, store, view.sessionId],
   )
   const { tabs, current } = layout
+  const infoFor = (key) => tabInfo(
+    key,
+    tabs,
+    (key.startsWith('agent:') && agents?.find((row) => row.key === key)?.name) ||
+      (key.startsWith('turn:') && store.turnPath?.(key)) ||
+      (referenceTabLabel(key, tabs, view.jobs) ?? store.label(key)),
+  )
   const filePanel = current === 'files' || current.startsWith('picker:') || current.startsWith('file:')
   const selected = tabs.indexOf(current)
   function chooseFile(path, revision, permanent, hit) {
@@ -699,6 +732,7 @@ export function ToolSidebar({
     if (!item) return
     // Reveal the whole item (including its close button) without scrolling or focusing the panel.
     function reveal() {
+      setOverflow(rail.scrollWidth > rail.clientWidth + 1)
       const bounds = rail.getBoundingClientRect()
       const tab = item.getBoundingClientRect()
       if (tab.right > bounds.right) rail.scrollLeft += Math.ceil(tab.right - bounds.right)
@@ -707,11 +741,8 @@ export function ToolSidebar({
     reveal()
     const observer = new ResizeObserver(reveal)
     observer.observe(rail)
-    // A translated or renamed preceding tab can shift the selection without resizing the rail.
-    for (const child of rail.children) {
-      observer.observe(child)
-      if (child === item) break
-    }
+    // A renamed tab can move the current tab or change the hidden tail.
+    for (const child of rail.children) observer.observe(child)
     return () => observer.disconnect()
   }, [tabs, current])
   useLayoutEffect(focusCurrent, [current])
@@ -793,11 +824,7 @@ export function ToolSidebar({
         <div className="neo-side-header">
           <div ref={strip} className="neo-side-tabs" role="tablist" aria-label="工作台工具標籤">
             {tabs.map((key, i) => {
-              const { label, Icon } = tabInfo(
-                key,
-                tabs,
-                referenceTabLabel(key, tabs, view.jobs) ?? store.label(key),
-              )
+              const { label, Icon } = infoFor(key)
               return (
                 <div
                   key={key}
@@ -870,6 +897,45 @@ export function ToolSidebar({
               )
             })}
           </div>
+          {overflow && (
+            <button ref={listButton} type="button" className="neo-tab-switcher"
+              aria-label="切換已開啟的分頁" aria-expanded={listOpen} aria-haspopup="menu"
+              title="切換已開啟的分頁" onClick={() => showList(!listOpen)}>
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+          )}
+          {overflow && listOpen && (
+            <div ref={listRoot} role="menu" aria-label="切換已開啟的分頁" className="neo-open-tabs ih-menu-surface"
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  showList(false)
+                  listButton.current?.focus()
+                  return
+                }
+                const items = [...e.currentTarget.querySelectorAll('button')]
+                const index = items.indexOf(document.activeElement)
+                const target = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 }[e.key]
+                if (Number.isInteger(target)) {
+                  e.preventDefault()
+                  items[(target + items.length) % items.length]?.focus()
+                }
+              }}>
+              {tabs.map((key) => {
+                const { Icon, label } = infoFor(key)
+                const name = key.startsWith('file:') ? key.slice(5) : label
+                return (
+                  <button type="button" role="menuitemradio" className="ih-menu-item" key={key}
+                    title={name} aria-checked={key === current} tabIndex={-1}
+                    onClick={() => { showList(false); store.show(key); focusCurrent() }}>
+                    <Icon size={15} /><bdi>{name}</bdi>{key === current && <Check size={14} />}
+                  </button>
+                )
+              })}
+            </div>
+          )}
           <button
             type="button"
             className="neo-icon neo-add-tab"
@@ -949,9 +1015,14 @@ export function ToolSidebar({
             />
           )}
           {current.startsWith('turn:') && <TurnReviewPanel tab={current} />}
+          {current.startsWith('agent:') && (
+            <SubagentPage key={current} bridge={bridge} view={view} data={teamData}
+              agents={agents} page={current} store={store} choices={choices} />
+          )}
           {current === 'changes' && (
             <ReviewPanel
               bridge={bridge}
+              openFile={(path) => chooseFile(path, undefined, true)}
               openTerminal={() => launch('terminal', current)}
               workspace={workspace}
               view={view}

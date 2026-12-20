@@ -19,7 +19,7 @@
 .neo-empty-chat .neo-thread-body {flex:none;}
 .neo-progress-stack {
   position:absolute;z-index:3;inset:3px 18px auto auto;width:var(--neo-activity-width);
-  max-height:min(56vh,calc(100% - 18px));min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  max-height:min(72vh,calc(100% - 18px));min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
   background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:var(--ih-radius-overlay);
   box-shadow:0 5px 19px rgb(0 0 0 / 10%),var(--neo-shadow);
 }
@@ -28,10 +28,15 @@
 .neo-snapshot-note,.neo-snapshot-label {display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:12px}
 .neo-snapshot-note {align-self:center;margin:0 16px 18px;color:var(--ih-muted);text-wrap:balance}
 .neo-snapshot-label {padding:4px 8px;border:1px solid var(--ih-divider);background:var(--ih-field);border-radius:7px;color:var(--ih-text);white-space:nowrap;cursor:pointer}
+.neo-snapshot-label .neo-diff-stat {font-size:11px;font-variant-numeric:tabular-nums}
+@container neo-chat (max-width:660px) { .neo-snapshot-label .neo-diff-stat {display:none} }
 .neo-snapshot-label:hover {background:var(--ih-hover)}
 .neo-snapshot-label svg,.neo-snapshot-note svg {flex:none;color:var(--ih-accent)}
 .neo-thread-heading .neo-progress-toggle[aria-expanded=true] {color:var(--ih-text);background:var(--ih-hover);}
-.neo-thread-heading .neo-progress-toggle {margin-inline-start:auto}
+.neo-thread-heading .neo-progress-toggle {margin-inline-start:auto;flex:none;gap:5px;display:inline-flex;align-items:center;justify-content:center}
+.neo-thread-heading .neo-progress-toggle:has(.neo-progress-meter) {width:auto;max-width:none;padding-inline:7px}
+.neo-thread-heading .neo-progress-toggle[data-active=true] {color:var(--ih-accent)}
+.neo-progress-meter {font-size:11px;line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
 .neo-conversation:not(:has(.neo-progress-stack:not(:empty))) .neo-progress-toggle {display:none}
 .neo-progress-stack .neo-todo-progress header {position:sticky;z-index:1;top:0;background:var(--ih-field);}
 .neo-progress-stack:empty {display:none}
@@ -622,7 +627,10 @@ textarea:focus-visible {
 }
 .neo-branch-dialog select { max-width:100%; font-size:13px; }
 .neo-branch-dialog p { margin:0; color:var(--ih-muted); font-size:13px; }
-.neo-branch-dialog .neo-branch-submit { justify-self:end; }
+.neo-branch-dialog .neo-branch-submit {justify-self:end;background:var(--ih-text);color:var(--ih-bg);font-weight:550;padding:8px 14px}
+.neo-branch-dialog .settings-dialog-content > .neo-action {justify-self:start;background:none;border:0;color:var(--ih-muted);padding:0}
+.neo-branch-dialog .settings-dialog-content > .neo-action:hover {color:var(--ih-text);text-decoration:underline}
+.neo-branch-dialog .settings-dialog-content p {line-height:1.6;text-wrap:pretty}
 .neo-branch-history { max-height:40vh; overflow:auto; flex:none; margin:8px 18px; padding:8px 12px; font-size:13px; color:var(--ih-muted); border:1px solid var(--ih-divider); border-radius:var(--ih-radius-control); }
 .neo-branch-history summary { cursor:pointer; }
 .neo-branch-history div { padding-block:5px; border-block-end:1px solid var(--ih-divider); }
@@ -775,6 +783,22 @@ textarea:focus-visible {
 .neo-thread-heading h1 {margin:0; font:inherit;font-size:14px;font-weight:550;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .neo-thread-heading .neo-icon {color:var(--ih-muted);}
 .neo-conversation {container:neo-chat / inline-size;}
+/* Prefer empty space next to the message column. At smaller widths the
+   title-bar button opens a dismissible overlay above the composer. */
+@container neo-chat (min-width:1260px) {
+  .neo-thread-body:has(> :is(.neo-team-float,.neo-progress-stack):not([hidden],:empty)) > .neo-timeline-area {
+    width:900px;
+    margin-inline-start:auto;
+    margin-inline-end:max(calc((100% - 900px) / 2),calc(var(--neo-activity-width) + 18px));
+  }
+  .neo-thread-body:has(> :is(.neo-team-float,.neo-progress-stack):not([hidden],:empty)) + .neo-dock {
+    margin-inline-end:max(calc((100% - 840px) / 2),calc(clamp(320px,26cqw,360px) + 48px));
+  }
+}
+@container neo-chat (max-width:470px) {
+  .neo-thread-heading .neo-progress-toggle:has(.neo-progress-meter) {padding-inline:3px}
+  .neo-thread-heading .neo-progress-toggle:has(.neo-progress-meter) svg {display:none}
+}
 .neo-dock .composer-surface {background:var(--ih-field);border-radius:16px;border:1px solid var(--ih-divider);box-shadow:var(--neo-shadow);}
 .neo-conversation .neo-round.send {border-radius:50%; flex:none;}
 .neo-conversation .neo-round.neo-primary-stop {border-radius:10px;}
@@ -1020,26 +1044,26 @@ textarea:focus-visible {
   color: var(--ih-muted);
   overflow-wrap: anywhere;
 }
-:is(.neo-review,.neo-delivery-diff,.neo-turn-review) .zc-diff {
+:is(.neo-review,.neo-delivery-diff,.neo-turn-review,.neo-restore-preview) .zc-diff {
   margin-top: 12px;
   max-height: 65vh;
   overflow: auto;
   --color-diff-added: var(--ih-success);
   --color-diff-removed: var(--ih-danger);
 }
-:is(.neo-review,.neo-delivery-diff,.neo-turn-review) .zc-diff > div {
+:is(.neo-review,.neo-delivery-diff,.neo-turn-review,.neo-restore-preview) .zc-diff > div {
   min-width: 100%;
   width: max-content;
 }
-:is(.neo-review,.neo-delivery-diff,.neo-turn-review) .zc-diff .flex {
+:is(.neo-review,.neo-delivery-diff,.neo-turn-review,.neo-restore-preview) .zc-diff .flex {
   display: flex;
   line-height: 1.65;
 }
-:is(.neo-review,.neo-delivery-diff,.neo-turn-review) .zc-diff code {
+:is(.neo-review,.neo-delivery-diff,.neo-turn-review,.neo-restore-preview) .zc-diff code {
   white-space: pre;
   padding: 0 12px;
 }
-:is(.neo-review,.neo-delivery-diff,.neo-turn-review) .zc-diff-gutter {
+:is(.neo-review,.neo-delivery-diff,.neo-turn-review,.neo-restore-preview) .zc-diff-gutter {
   position: sticky;
   left: 0;
   display: inline-flex;
@@ -1048,7 +1072,7 @@ textarea:focus-visible {
   border-right: 1px solid var(--ih-divider);
   user-select: none;
 }
-:is(.neo-review,.neo-delivery-diff,.neo-turn-review) .zc-diff-gutter span {
+:is(.neo-review,.neo-delivery-diff,.neo-turn-review,.neo-restore-preview) .zc-diff-gutter span {
   min-width: 4ch;
   text-align: right;
   padding: 0 4px;

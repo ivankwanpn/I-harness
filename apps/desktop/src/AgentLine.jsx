@@ -1,5 +1,6 @@
 import React from 'react'
-import { Bot, LoaderCircle } from 'lucide-react'
+import { Bot, ChevronRight, LoaderCircle } from 'lucide-react'
+import { uiText } from './ui-language.mjs'
 
 const labels = {
   pending: '待開始',
@@ -21,6 +22,21 @@ const labels = {
 
 export function taskState(team, task) {
   return team.phase === 'active' && !team.running && task.status === 'claimed' ? 'unknown' : task.status
+}
+
+export function AgentRows({ agents, openAgent, label }) {
+  return (
+    <div className="neo-activity-scroll neo-agent-rows" role="region" tabIndex={0} aria-label={label}>
+      {agents.map((agent) => (
+        <button type="button" className="neo-member" key={agent.key}
+          title={uiText('在右側開啟 {name}', { name: agent.name })}
+          onClick={() => openAgent?.(agent.key, agent.name)}>
+          <AgentLine name={agent.name} model={agent.selection?.model} state={agent.status} />
+          <ChevronRight size={13} aria-hidden="true" />
+        </button>
+      ))}
+    </div>
+  )
 }
 
 export function AgentLine({ name, model, state, status }) {

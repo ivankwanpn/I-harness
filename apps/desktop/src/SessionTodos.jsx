@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Circle,
   CircleDot,
+  ChevronLeft,
+  ChevronRight,
   ChevronDown,
   ListTodo,
   PanelRightOpen,
@@ -17,7 +19,7 @@ const states = {
   completed: [CheckCircle2, '已完成'],
 }
 
-function useTodoSnapshot(bridge, sessionId) {
+export function useTodoSnapshot(bridge, sessionId) {
   const [list, setList] = useState(null)
   const [error, setError] = useState('')
   const [refresh, update] = useState(0)
@@ -51,7 +53,7 @@ function useTodoSnapshot(bridge, sessionId) {
 
 // A queued input does not retire the current list. Only a new turn does.
 // If the writer is unknown, keep the snapshot available as history only.
-function belongsToLatestTurn(list, view) {
+export function belongsToLatestTurn(list, view) {
   const turn = list.turn
   if (!turn?.inputId || !Number.isSafeInteger(turn.start)) return false
   if (view.live) return turn.start === view.live.start && turn.inputId === view.live.inputId
@@ -59,9 +61,18 @@ function belongsToLatestTurn(list, view) {
   return last?.revision === turn.start && last.fact.inputId === turn.inputId
 }
 
-export function SessionTodos({ bridge, view, compact = false, showAll }) {
-  const { list, error, retry } = useTodoSnapshot(bridge, view.sessionId)
+export function SessionTodos(props) {
+  return props.snapshot ? <TodoList {...props} /> : <TodoReader {...props} />
+}
+
+function TodoReader(props) {
+  const snapshot = useTodoSnapshot(props.bridge, props.view.sessionId)
+  return <TodoList {...props} snapshot={snapshot} />
+}
+
+function TodoList({ view, compact = false, showAll, snapshot: { list, error, retry } }) {
   const [collapsedTurn, collapse] = useState(null)
+  const [manual, choose] = useState(null)
   const listId = React.useId()
   if (error)
     return (
@@ -95,7 +106,18 @@ export function SessionTodos({ bridge, view, compact = false, showAll }) {
     active = running && current,
     allDone = done === total,
     open = !compact || collapsedTurn !== list.turn.start
-  const visible = compact && !allDone ? list.items.filter((i) => i.status !== 'completed') : list.items
+  // Page the authoritative plan in its original order. Keep a manually
+  // selected page through live updates until a different turn starts.
+  const pageSize = 5
+  const pages = Math.ceil(total / pageSize)
+  const owner = JSON.stringify([view.sessionId, view.birth, list.turn?.start, list.turn?.inputId])
+  const activeIndex = list.items.findIndex((item) => item.status === 'in_progress')
+  const nextIndex = list.items.findIndex((item) => item.status === 'pending')
+  const automatic = Math.floor(Math.max(0, activeIndex === -1 ? nextIndex : activeIndex) / pageSize)
+  const page = Math.min(pages - 1, manual?.owner === owner ? manual.page : automatic)
+  const visible = pages > 1
+    ? list.items.slice(page * pageSize, (page + 1) * pageSize)
+    : compact && !allDone ? list.items.filter((i) => i.status !== 'completed') : list.items
   let title = '待辦'
   if (!latest) title = '先前的待辦'
   else if (allDone) title = '待辦已完成'
@@ -124,6 +146,7 @@ export function SessionTodos({ bridge, view, compact = false, showAll }) {
       aria-label="待辦進度"
       className={'neo-todo-progress' + (compact ? ' compact' : '')}
       data-running={Boolean(active)}
+      data-paged={pages > 1 || undefined}
     >
       <header>
         {compact ? (
@@ -151,9 +174,9 @@ export function SessionTodos({ bridge, view, compact = false, showAll }) {
           </button>
         )}
       </header>
-      <div id={listId} hidden={!open}>
+      <div id={listId} className="neo-todo-body" hidden={!open}>
         <progress value={done} max={total} aria-label="待辦完成比例" />
-        <ul className="neo-tasks" aria-label="會話待辦清單">
+        <ul key={owner + page} className="neo-tasks neo-activity-scroll" tabIndex={0} aria-label="會話待辦清單">
           {visible.map((item) => {
             const [Icon, normal] = states[item.status]
             const label = item.status === 'in_progress' && !running ? '尚未完成' : normal
@@ -176,6 +199,17 @@ export function SessionTodos({ bridge, view, compact = false, showAll }) {
             )
           })}
         </ul>
+        {pages > 1 && (
+          <nav className="neo-todo-pages" aria-label="待辦分頁">
+            <button type="button" disabled={page === 0} onClick={() => choose({ owner, page: page - 1 })}>
+              <ChevronLeft size={13} aria-hidden="true" />上一頁
+            </button>
+            <span role="status" aria-live="polite">{page + 1} / {pages}</span>
+            <button type="button" disabled={page + 1 >= pages} onClick={() => choose({ owner, page: page + 1 })}>
+              下一頁<ChevronRight size={13} aria-hidden="true" />
+            </button>
+          </nav>
+        )}
         {!compact && (
           <p className="neo-todo-caption">
             {!latest && view.live

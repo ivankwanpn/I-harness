@@ -222,11 +222,11 @@ test('progress floats over the thread, opens each new turn and rejects stale sna
   expect(todo().textContent).toContain('待辦已完成')
   await render({ inputId: 'third', start: 20 }, [start(second)])
   expect(todo()).toBeNull()
-  expect(stack.querySelector('details').open).toBe(false)
-  await act(async () => stack.querySelector('summary').click())
-  await act(async () => stack.querySelector('.neo-progress-more').click())
-  await act(async () => stack.querySelector('[title="source-0.txt"]').click())
-  expect(openSource).toHaveBeenCalledWith(rows[0].source)
+  // Sources are reviewed beside the corresponding turn. Opening or closing
+  // the activity panel must never enumerate them or the Git staging area.
+  expect(stack.querySelector('details')).toBeNull()
+  expect(stack.textContent).not.toContain('source-0.txt')
+  expect(openSource).not.toHaveBeenCalled()
   await render(null, [], false)
   expect(stack.hidden).toBe(true)
   expect(bridge.request).toHaveBeenCalledTimes(1)
@@ -300,6 +300,7 @@ async function renderToolTabs(keys) {
     onEvent: () => () => {},
     async request(kind) {
       if (kind === 'previewFile') throw new Error('Preview unavailable')
+      if (kind === 'notes/list') return []
       return { items: [] }
     },
   }
@@ -312,6 +313,28 @@ async function renderToolTabs(keys) {
   await act(async () => root.render(React.createElement(SidebarRoot)))
   return { store, rail: main.querySelector('.neo-side-tabs'), add: main.querySelector('.neo-add-tab') }
 }
+
+test('offers all open tabs through an accessible menu only when the strip overflows', async () => {
+  const { rail, store } = await renderToolTabs(['todos', 'notes', 'changes'])
+  expect(main.querySelector('.neo-tab-switcher')).toBeNull()
+  Object.defineProperties(rail, {
+    clientWidth: { value: 270 }, scrollWidth: { value: 610 },
+  })
+  await act(async () => window.ResizeObserver.callbacks.get(rail)())
+  const trigger = main.querySelector('button[aria-label="切換已開啟的分頁"]')
+  await act(async () => trigger.click())
+  const items = [...main.querySelectorAll('.neo-open-tabs button')]
+  expect(items).toHaveLength(store.snapshot().tabs.length)
+  expect(document.activeElement.textContent).toBe('shipping.mjs')
+  await act(async () => document.activeElement.dispatchEvent(
+    new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+  ))
+  expect(document.activeElement).toBe(items[0])
+  await act(async () => items[1].click())
+  expect(store.snapshot().current).toBe('notes')
+  expect(main.querySelector('.neo-open-tabs')).toBeNull()
+  expect(rail.querySelector('[aria-selected="true"]').textContent).toContain('工作區筆記')
+})
 
 test('overflow reserves separate header actions and reveals the full file tab after shrink without taking focus', async () => {
   const { rail, add } = await renderToolTabs([
@@ -351,10 +374,10 @@ test('overflow reserves separate header actions and reveals the full file tab af
   }
   const { callbacks } = window.ResizeObserver
   add.focus()
-  callbacks.get(rail)()
+  await act(async () => callbacks.get(rail)())
   expect(rail.scrollLeft).toBe(873)
   width = 358 - reserved
-  callbacks.get(rail)()
+  await act(async () => callbacks.get(rail)())
   expect(rail.scrollLeft).toBe(914)
   expect(item.getBoundingClientRect().right).toBeLessThanOrEqual(rail.getBoundingClientRect().right)
   expect(document.activeElement).toBe(add)

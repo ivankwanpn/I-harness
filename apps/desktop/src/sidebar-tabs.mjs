@@ -1,5 +1,6 @@
 import { sourceScope, sourcePosition, sourceLabel } from './source-tab.mjs'
 import { turnAnchor } from './turn-locator.mjs'
+import { agentAnchor } from './agent-tab.mjs'
 const tools = new Set([
   'files',
   'context',
@@ -39,6 +40,7 @@ function validTab(key) {
   if (tools.has(key) || instance.test(key)) return true
   if (sourceScope(key)) return true
   if (turnAnchor(key)) return true
+  if (agentAnchor(key)) return true
   if (key.startsWith('output:')) return /^(?:ro1|rov1)\.[a-f0-9]{64}$/.test(key.slice(7))
   if (key.startsWith('job:')) return /^[0-9a-f]{64}$/.test(key.slice(4))
   if (!key.startsWith('file:')) return false
@@ -86,6 +88,8 @@ export function sidebarTabs(storage, scope) {
   const labels = new Map()
   const sources = new Map()
   const turnPaths = new Map()
+  const offsets = new Map()
+  const expandedLogs = new Set()
   for (const key of [...tabs, ...recent.map((r) => r.key)]) {
     if (turnAnchor(key) && typeof saved?.turnPaths?.[key] === 'string')
       turnPaths.set(key, saved.turnPaths[key])
@@ -97,6 +101,8 @@ export function sidebarTabs(storage, scope) {
     const kept = new Set([...state.tabs, ...recent.map((r) => r.key)])
     for (const key of sources.keys()) if (!kept.has(key)) sources.delete(key)
     for (const key of turnPaths.keys()) if (!kept.has(key)) turnPaths.delete(key)
+    for (const key of offsets.keys()) if (!kept.has(key)) offsets.delete(key)
+    for (const key of expandedLogs) if (!kept.has(key)) expandedLogs.delete(key)
     try {
       storage.setItem(
         scope,
@@ -117,6 +123,17 @@ export function sidebarTabs(storage, scope) {
   }
   return {
     snapshot: () => state,
+    agentOffset: (key) => offsets.get(key) ?? 0,
+    agentLogExpanded: (key) => expandedLogs.has(key),
+    rememberAgentLog(key, expanded) {
+      if (!agentAnchor(key) || !state.tabs.includes(key)) return
+      if (expanded) expandedLogs.add(key)
+      else expandedLogs.delete(key)
+    },
+    rememberAgentOffset(key, value) {
+      if (agentAnchor(key) && state.tabs.includes(key) && Number.isFinite(value) && value >= 0)
+        offsets.set(key, value)
+    },
     turnPath: (key) => turnPaths.get(key),
     rememberTurn(key, path) {
       if (!turnAnchor(key) || !state.tabs.includes(key) || typeof path !== 'string' || !path) return
@@ -150,7 +167,7 @@ export function sidebarTabs(storage, scope) {
     namePage(key, title) {
       if (
         !state.tabs.includes(key) ||
-        !(key.startsWith('browser:') || key.startsWith('output:')) ||
+        !(key.startsWith('browser:') || key.startsWith('output:') || agentAnchor(key)) ||
         typeof title !== 'string' ||
         labels.get(key) === title
       )

@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import {
   Brain,
+  Bot,
   File,
   FileSearch,
   ListChecks,
@@ -15,6 +16,8 @@ import {
 } from 'lucide-react'
 import { panelGlyph } from './PanelGlyphs.jsx'
 import { turnAnchor } from './turn-locator.mjs'
+import { agentAnchor } from './agent-tab.mjs'
+import { uiText } from './ui-language.mjs'
 const Globe = panelGlyph('globe'),
   SquareTerminal = panelGlyph('terminal')
 
@@ -44,7 +47,15 @@ export function tabInfo(key, tabs, title) {
   if (key.startsWith('output:'))
     return { label: /^#\d+$/.test(title) ? '輸出 · ' + title : title || '工具輸出', Icon: FileSearch }
   if (key.startsWith('job:')) return { label: title || '收據 · ' + key.slice(-8), Icon: ListChecks }
-  if (turnAnchor(key)) return { label: '回合變更 · #' + turnAnchor(key).start, Icon: panelTools.changes.Icon }
+  const agent = agentAnchor(key)
+  if (agent) return agent.type === 'task'
+    ? { label: title || '共享任務', Icon: ListChecks }
+    : { label: title || '子代理', Icon: Bot }
+  if (turnAnchor(key)) {
+    const peers = tabs.filter((item) => turnAnchor(item))
+    const suffix = title?.split('/').at(-1) || (peers.length > 1 ? peers.indexOf(key) + 1 : '')
+    return { label: suffix ? uiText('回合變更 · {file}', { file: suffix }) : uiText('回合變更'), Icon: panelTools.changes.Icon }
+  }
   if (key.startsWith('source:'))
     return { label: title || '來源 · ' + key.slice(7).split('.')[0], Icon: FileSearch }
   if (key.startsWith('browser:')) return { label: title || '新增分頁', Icon: Globe }

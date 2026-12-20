@@ -12,7 +12,7 @@ const statusLabel = (status) =>
 
 // Read-only human projection of the durable live teammate task board.
 // The team overlay may explain an inactive board. Merely inspecting it never enables Team.
-export function TeamBoardControl({ bridge, sessionId, view, showInactive = false }) {
+export function TeamBoardControl({ bridge, sessionId, view, showInactive = false, openTask, selectedId }) {
   useLanguage()
   const headingId = useId()
   const listId = useId()
@@ -85,10 +85,36 @@ export function TeamBoardControl({ bridge, sessionId, view, showInactive = false
       </section>
     )
   }
-  if (!enabled && !readFailed && !invalid) return null
+  if (!selectedId && !enabled && !readFailed && !invalid) return null
   const showError = readFailed || invalid
   const tasks = showError ? [] : (board?.tasks ?? []).filter((task) => task.status !== 'deleted')
   const byId = new Map(tasks.map((task) => [task.id, task]))
+  if (selectedId) {
+    const task = byId.get(selectedId)
+    if (loading && !task) return <p role="status">正在讀取共享任務…</p>
+    if (!task || showError) return <p role="alert">無法讀取這項任務，請返回團隊總覽。</p>
+    return (
+      <article className="neo-task-page">
+        <h2>{task.title}</h2>
+        <p className="neo-task-meta">
+          <i className="neo-task-dot" data-state={task.status} aria-hidden="true" />
+          {task.status === 'pending' && task.ready === false && task.blockedBy?.length
+            ? uiText('等待前置任務') : statusLabel(task.status)}
+        </p>
+        <p>{uiText('負責人：{owner}', { owner: task.ownerName ?? task.ownerId ?? uiText('未指派') })}</p>
+        {task.blockedBy?.length > 0 && <p>{uiText('依賴：{deps}', {
+          deps: task.blockedBy.map((id) => byId.get(id)?.title ?? id).join(', '),
+        })}</p>}
+        {task.writeScopes?.length > 0 && <p>{uiText('寫入範圍：{scopes}', { scopes: task.writeScopes.join(', ') })}</p>}
+        {task.writeScopeWarnings?.length > 0 && (
+          <ul className="neo-team-board-warnings" aria-label={uiText('寫入範圍重疊警告')}>
+            {task.writeScopeWarnings.map((item) => <li key={item}>{item}</li>)}
+          </ul>
+        )}
+        {task.details && <p className="neo-task-details" dir="auto">{task.details}</p>}
+      </article>
+    )
+  }
 
   let summary
   if (loading) summary = uiText('正在讀取共享任務…')
@@ -120,38 +146,18 @@ export function TeamBoardControl({ bridge, sessionId, view, showInactive = false
         </p>
       )}
       {tasks.length > 0 && (
-        <ul className="neo-team-board-list" id={listId} aria-label={uiText('共享任務')}>
+        <ul className="neo-team-board-list neo-activity-scroll" id={listId} tabIndex={0} aria-label={uiText('共享任務')}>
           {tasks.map((task) => (
             <li key={task.id} className="neo-team-board-task" data-status={task.status}>
-              <details className="neo-member" name={listId}>
-                <summary>
-                  <i className="neo-task-dot" data-state={task.status} aria-hidden="true" />
-                  <span title={task.title}>{task.title}</span>
-                  <small data-state={task.status}>{task.status === 'pending' && task.ready === false && task.blockedBy?.length ? uiText('等待前置任務') : statusLabel(task.status)}</small>
-                  <span aria-hidden="true" className="neo-task-arrow">›</span>
-                </summary>
-                <div className="neo-member-body">
-                  {task.details && <p>{task.details}</p>}
-                  <small>{uiText('負責人：{owner}', {
-                    owner: task.ownerName ?? task.ownerId ?? uiText('未指派'),
-                  })}</small>
-                  {task.blockedBy?.length > 0 && (
-                    <small>{uiText('依賴：{deps}', {
-                      deps: task.blockedBy.map((id) => byId.get(id)?.title ?? id).join(', '),
-                    })}</small>
-                  )}
-                  {task.writeScopes?.length > 0 && (
-                    <small>{uiText('寫入範圍：{scopes}', { scopes: task.writeScopes.join(', ') })}</small>
-                  )}
-                </div>
-              </details>
-              {Array.isArray(task.writeScopeWarnings) && task.writeScopeWarnings.length > 0 && (
-                <ul className="neo-team-board-warnings" aria-label={uiText('寫入範圍重疊警告')}>
-                  {task.writeScopeWarnings.map((warning) => (
-                    <li key={warning}>{warning}</li>
-                  ))}
-                </ul>
-              )}
+              <button className="neo-member" type="button" onClick={() => openTask?.(task)}
+                title={uiText('在右側開啟 {name}', { name: task.title })}>
+                <i className="neo-task-dot" data-state={task.status} aria-hidden="true" />
+                <span>{task.title}</span>
+                <small data-state={task.status}>{task.status === 'pending' && task.ready === false && task.blockedBy?.length
+                  ? uiText('等待前置任務') : statusLabel(task.status)}</small>
+                {task.writeScopeWarnings?.length > 0 ? <span className="neo-task-alert" role="img"
+                  aria-label={uiText('寫入範圍重疊警告')}>!</span> : <span aria-hidden="true" className="neo-task-arrow">›</span>}
+              </button>
             </li>
           ))}
         </ul>

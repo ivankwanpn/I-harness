@@ -20,6 +20,8 @@ import {
 } from 'lucide-react'
 import { ComposerSurface, TitleBar } from '../build/retained.mjs'
 import { WorkbenchNavigation } from './WorkbenchNavigation.jsx'
+import { toolLabel } from './RecordedTool.jsx'
+import { SnapshotLocation } from './SnapshotLocation.jsx'
 import { WorkspaceLocation } from './WorkspaceLocation.jsx'
 import { applyNotice, composerModel, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
 import { unconfirmedToolGuidance } from './unconfirmed-tool.mjs'
@@ -64,6 +66,8 @@ import {
   staleRememberedModel,
 } from './model-choice.mjs'
 import { SideQuestions } from './SideQuestions.jsx'
+import { useProgressDisplay } from './activity-panel.mjs'
+import { listedAgents } from './agent-list.mjs'
 import { SessionProgress } from './SessionProgress.jsx'
 import { TeamModeControl } from './TeamModeControl.jsx'
 import { TeamPanel, useTeamActivity } from './TeamPanel.jsx'
@@ -343,7 +347,6 @@ function Workbench({ location, tree, videoFor, images }) {
     [offline, setOffline] = useState(false),
     [draft, setDraft] = useState({ text: '' }),
     [attachments, setAttachments] = useState([])
-  const [progressOpen, setProgressOpen] = useState(true)
   const [teamFor, showTeam] = useState(null)
   const teamTrigger = useRef(null)
   const [sending, setSending] = useState(false),
@@ -355,10 +358,6 @@ function Workbench({ location, tree, videoFor, images }) {
   const view = openedView?.sessionId === id ? openedView : null
   const diagnosticScope = JSON.stringify([info?.sessionScope ?? null, id ?? null, view?.birth ?? null])
   const teamOpen = teamFor?.scope === diagnosticScope
-  const teamData = useTeamActivity(bridge, view, teamOpen)
-  const teamActive = teamData?.teams.some((team) => team.running) ||
-    view?.jobs?.some((job) => job.operationId?.startsWith('team-v1-') && job.owned &&
-      ['accepted', 'preparing', 'running', 'output', 'draining'].includes(job.status))
   const closeTeam = useCallback((focus = false) => {
     showTeam(null)
     if (focus) teamTrigger.current?.focus({ preventScroll: true })
@@ -383,12 +382,18 @@ function Workbench({ location, tree, videoFor, images }) {
     [toolTabs, id],
   )
   const toolLayout = useSyncExternalStore(toolTabs.subscribe, toolTabs.snapshot)
+  const teamData = useTeamActivity(bridge, view, teamOpen || (toolLayout.visible && toolLayout.tabs.some((key) => key.startsWith('agent:'))))
+  const teamActive = teamData?.members.some((agent) => agent.status === 'running') || teamData?.teams.some((team) => team.running) ||
+    view?.jobs?.some((job) => job.operationId?.startsWith('team-v1-') && job.owned &&
+      ['accepted', 'preparing', 'running', 'output', 'draining'].includes(job.status))
+  const agents = useMemo(() => listedAgents(view, teamData), [view?.birth, view?.sessionId, view?.jobs, teamData, language])
   const toolsTrigger = useRef(null),
     menuAnchor = useRef(null)
   const [page, setPage] = useState(null)
   const [jump, setJump] = useState(null),
     lastReveal = useRef(0)
   useEffect(() => { showTeam(null) }, [diagnosticScope, page, jump])
+  const progress = useProgressDisplay(bridge, view, diagnosticScope, Boolean(teamOpen || page || jump))
   const [unavailableSessions, setUnavailableSessions] = useState(0)
   const navigation = useProjects(bridge, info?.sessionScope ?? desktop?.windowId, tree, catalog)
   const fileAccess = conversationFiles(view)
@@ -917,6 +922,7 @@ function Workbench({ location, tree, videoFor, images }) {
         view?.steering,
         false,
         id && view?.question?.scope?.sessionId === id ? view.question.scope : undefined,
+        toolLabel,
       ),
     [view?.records, view?.steering, view?.question?.scope, id, language],
   )
@@ -1361,6 +1367,13 @@ function Workbench({ location, tree, videoFor, images }) {
     setPanel(null)
     navDrawer.close()
     toolTabs.show(key)
+  }
+  function openAgent(key, title) {
+    if (!key) return
+    closeTeam()
+    progress.close()
+    showTool(key)
+    if (title) toolTabs.namePage(key, title)
   }
   const [workShortcut, setWorkShortcut] = useState(null)
   const [sandboxFocus, setSandboxFocus] = useState(null)
@@ -1836,24 +1849,26 @@ function Workbench({ location, tree, videoFor, images }) {
                     </button>
                   </h1>
                   {fileAccess.snapshot && (
-                    <button type="button" className="neo-snapshot-label" onClick={() => showTool('changes')}
-                      title="變更只保留在提案中，工作區原檔不會自動更新。">
-                      <GitBranch size={13} aria-hidden="true" /> Git 提案
-                    </button>
+                    <SnapshotLocation bridge={bridge} view={view} open={() => showTool('changes')} />
                   )}
                   <button
                     type="button"
+                    ref={progress.trigger}
                     className="neo-icon neo-progress-toggle"
+                    data-active={progress.running || undefined}
                     aria-label="切換會話進度"
                     title="切換會話進度"
-                    aria-expanded={progressOpen && !teamOpen}
+                    aria-expanded={progress.visible}
                     aria-controls="neo-session-progress"
                     onClick={() => {
                       closeTeam()
-                      setProgressOpen((v) => teamOpen || !v)
+                      progress.toggle()
                     }}
                   >
                     <ListChecks size={16} aria-hidden="true" />
+                    {progress.total > progress.done && (
+                      <span className="neo-progress-meter">{progress.done}/{progress.total}</span>
+                    )}
                   </button>
                   <button
                     type="button"
@@ -1874,19 +1889,18 @@ function Workbench({ location, tree, videoFor, images }) {
               {view?.branch?.inheritedTurns > 0 && (
                 <InheritedConversation key={id} bridge={bridge} id={id} count={view.branch.inheritedTurns} />
               )}
-              <div className="neo-thread-body">
+              <div className="neo-thread-body" ref={progress.thread}>
                 {view && !emptyChat && !jump && (
                   <SessionProgress
-                    teams={teamData?.teams}
-                    showTeam={(job) => showTeam({ scope: diagnosticScope, job })}
-                    visible={progressOpen && !teamOpen}
+                    agents={agents}
+                    openAgent={openAgent}
+                    visible={progress.visible}
+                    progress={progress}
                     bridge={bridge}
                     view={view}
                     key={id}
-                    rows={rows}
                     selected={toolLayout.visible ? toolLayout.current : null}
                     showTool={showTool}
-                    openSource={openSource}
                   />
                 )}
                 {teamOpen && view && !emptyChat && !jump && (
@@ -1895,8 +1909,8 @@ function Workbench({ location, tree, videoFor, images }) {
                     bridge={bridge}
                     view={view}
                     data={teamData}
-                    choices={models?.choices}
-                    focusJob={teamFor.job}
+                    agents={agents}
+                    openAgent={openAgent}
                     close={closeTeam}
                     trigger={teamTrigger}
                   />
@@ -2384,6 +2398,9 @@ function Workbench({ location, tree, videoFor, images }) {
             )}
             {view && toolLayout.visible && (
               <ToolSidebar
+                teamData={teamData}
+                agents={agents}
+                choices={models?.choices}
                 outputFocus={outputFocus}
                 navigateRelated={(dest) => {
                   setPanel(null)
