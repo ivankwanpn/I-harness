@@ -473,8 +473,13 @@ const server = http.createServer(async (req, res) => {
                 "document.querySelectorAll('.neo-progress-stack .neo-tasks li').length===3&&document.querySelector('.neo-progress-running')",
               ),
             9000,
-            'automatic remaining work without opening sidebar',
+            'remaining work available without opening sidebar',
           )
+          const toggleProgress = async () => click("document.querySelector('.neo-progress-toggle')")
+          await wait(() => ui("document.querySelector('.neo-progress-meter')?.textContent==='2/5'"), 4000, 'header todo count')
+          if (!await ui('document.querySelector(".neo-progress-stack").hidden'))
+            throw Error('Narrow progress must not cover the conversation by default')
+          await toggleProgress()
           const progressLayout = () => ui(`(() => {
             const panel = document.querySelector('.neo-progress-stack')
             const rect = panel.getBoundingClientRect()
@@ -498,7 +503,7 @@ const server = http.createServer(async (req, res) => {
             proof.todo.done !== 2 ||
             proof.todo.count !== 5
           )
-            throw Error('Missing automatic to-do summary')
+            throw Error('Missing to-do summary')
           await click("document.querySelector('.neo-progress-stack .neo-todo-progress [aria-expanded=true]')")
           await wait(() => ui("!document.querySelector('.neo-progress-stack li')?.offsetHeight"), 4000, 'collapsed todo list')
           await click("document.querySelector('.neo-progress-stack .neo-todo-progress [aria-expanded=false]')")
@@ -515,12 +520,11 @@ const server = http.createServer(async (req, res) => {
           await wait(
             () =>
               ui(
-                `document.querySelector('.neo-progress-stack [aria-label=子代理]')?.textContent.includes('已完成')&&document.querySelector('.neo-progress-stack [aria-label=來源]')?.textContent.includes('README.md')`,
+                `document.querySelector('.neo-progress-stack [aria-label=子代理]')?.textContent.includes('已完成')&&!document.querySelector('.neo-progress-stack [aria-label=來源]')`,
               ),
             15000,
-            'review receipt and source in overview',
+            'review receipt without repeating source links',
           )
-          const toggleProgress = async () => click("document.querySelector('.neo-progress-toggle')")
           const on = await geometry()
           await toggleProgress()
           await wait(
@@ -545,7 +549,13 @@ const server = http.createServer(async (req, res) => {
             }
             win.setContentSize(1920, 1040)
             await wait(() => ui('innerWidth>1300'), 5000, 'wide desktop')
-            await capture('overview-wide')
+            await wait(() => ui(`(() => {
+            const panel = document.querySelector('.neo-progress-stack').getBoundingClientRect()
+            const thread = document.querySelector('.neo-timeline-area').getBoundingClientRect()
+            const dock = document.querySelector('.neo-dock').getBoundingClientRect()
+            return panel.width >= 300 && panel.left >= thread.right && panel.left >= dock.right
+          })()`), 5000, 'wide progress clear of transcript and composer')
+          await capture('overview-wide')
           } finally {
             win.setContentSize(...originalSize)
           }
@@ -602,7 +612,18 @@ const server = http.createServer(async (req, res) => {
             () => ui("document.querySelectorAll('.neo-slash-menu [role=option]').length===13"),
             5000,
             'all slash commands',
-          )
+          ).catch(async (error) => {
+            const observation = await ui(`(() => {
+              const box = document.querySelector('.session-composer .composer-input')
+              return {
+                windowFocus: document.hasFocus(), focused: document.activeElement === box,
+                slash: box?.value === '/', range: [box?.selectionStart, box?.selectionEnd],
+                menu: box?.getAttribute('aria-controls'),
+                items: document.querySelectorAll('.neo-slash-menu [role=option]').length,
+              }
+            })()`)
+            throw Error(error.message + ' ' + JSON.stringify(observation))
+          })
           await compared('slashOpen', slashOff)
           await capture('slash-all')
           await measure('commands', '.neo-slash-menu', '[role=option]')
@@ -672,13 +693,13 @@ const server = http.createServer(async (req, res) => {
           await wait(
             () =>
               ui(
-                "document.querySelector('.neo-live-changes')?.textContent.includes('已變更 4 個檔案') && document.querySelector('.neo-progress-stack [aria-label=變更]')?.textContent.includes('5 個檔案')",
+                "document.querySelector('.neo-live-changes')?.textContent.includes('已變更 4 個檔案') && document.querySelector('.neo-snapshot-label')?.textContent.includes('5 個檔案')",
               ),
             32000,
             'live edit and cumulative overview',
           )
           proof.liveChanges = await ui(
-            "({turn:document.querySelector('.neo-live-changes').innerText,overview:document.querySelector('.neo-progress-stack [aria-label=變更]').innerText})",
+            "({turn:document.querySelector('.neo-live-changes').innerText,overview:document.querySelector('.neo-snapshot-label').innerText})",
           )
           if (!proof.liveChanges.turn.includes('+6') || !proof.liveChanges.overview.includes('+7'))
             throw Error(JSON.stringify(proof.liveChanges))
@@ -775,7 +796,7 @@ const server = http.createServer(async (req, res) => {
           await wait(
             () =>
               ui(
-                "!document.querySelector('.neo-turn-changes [title*=復原]')&&document.querySelector('.neo-progress-stack [aria-label=變更]')?.textContent.includes('1 個檔案')",
+                "!document.querySelector('.neo-turn-changes [title*=復原]')&&document.querySelector('.neo-snapshot-label')?.textContent.includes('1 個檔案')",
               ),
             18000,
             'post-undo overview',
@@ -788,8 +809,9 @@ const server = http.createServer(async (req, res) => {
             15000,
             'reopen',
           )
-          // Completed activity is folded on reload. Open the public work
-          // log containing the fixture's progress summary, as a reader would.
+          // The first paint can show only the three persisted tool rows.
+          // Wait for the fourth, separately hydrated presentation entry before
+          // opening the group. Keep this virtualized row inside the viewport.
           await wait(() => ui(`(() => {
             if (document.querySelector('.timeline-reasoning-trigger')) return true
             const prompt = [...document.querySelectorAll('.timeline-user')].find(
@@ -799,15 +821,11 @@ const server = http.createServer(async (req, res) => {
             const stage = [...document.querySelectorAll('.work-stage-heading')].find(
               (row) => prompt.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING,
             )
-            if (!stage) return false
+            if (!stage || !stage.querySelector('.work-stage-meta')?.textContent.includes('4 項活動')) return false
+            stage.scrollIntoView({ block: 'center' })
             if (stage.getAttribute('aria-expanded') === 'false') stage.click()
-            return true
-          })()`), 12000, 'reopened work log')
-          await wait(
-            () => ui("!!document.querySelector('.timeline-reasoning-trigger')"),
-            12000,
-            'restored progress summary',
-          )
+            return !!document.querySelector('.timeline-reasoning-trigger')
+          })()`), 20000, 'restored progress summary in its completed work log')
           await wait(
             () =>
               ui(

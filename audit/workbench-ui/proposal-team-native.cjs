@@ -154,29 +154,34 @@ async function preview({ request }, revision, task) {
 }
 
 async function result({ ui, tap, wait }, parent, pending) {
-  if (!await ui(() => Boolean(document.querySelector('.neo-team-float')))) await tap('.neo-team-toggle')
-  await wait(() => ui(() => document.querySelectorAll('.neo-team-run .neo-member').length === 2), 'proposal results')
-  for (let i = 1; i <= 2; i++) {
-    const selector = '.neo-team-run .neo-member:nth-of-type(' + i + ')'
-    if (!await ui((selector) => document.querySelector(selector).open, selector)) await tap(selector + ' summary')
+  const overview = async () => {
+    if (!await ui(() => Boolean(document.querySelector('.neo-team-float')))) await tap('.neo-team-toggle')
+    await wait(() => ui((members, pending) => {
+      const cards = document.querySelectorAll('.neo-team-run')
+      const card = cards[0]
+      if (cards.length !== 1 || !card.getClientRects().length || card.querySelector('form, .neo-member-result')) return false
+      const rows = card.querySelectorAll('button.neo-member')
+      return rows.length === 2 && card.querySelector('.neo-team-kicker span')?.textContent.trim() ===
+          '已完成 ' + (pending ? 1 : 2) + ' / 2 項任務' &&
+        members.every(({ label, model }, i) => {
+          const row = rows[i]
+          return row.querySelector('.neo-agent-label')?.textContent === label + ' · ' + model &&
+            row.querySelector('.neo-agent-state')?.textContent === (i && pending ? '執行中' : '已完成')
+        })
+    }, members, pending), 'read-only proposal team summary')
   }
-  await wait(() => ui((members, brief, parent, pending) => {
-    const cards = document.querySelectorAll('.neo-team-run')
-    const card = cards[0]
-    if (cards.length !== 1 || !card.getClientRects().length || card.querySelector('form, button')) return false
-    const rows = card.querySelectorAll('.neo-member')
-    const adoption = pending ? '尚未通過複核' : '待你採納 · 父提案 ' + parent.slice(0, 10)
-    return card.querySelector('.neo-team-kicker span')?.textContent.trim() ===
-        '已完成 ' + (pending ? 1 : 2) + ' / 2 項任務' &&
-      card.querySelector('.neo-team-adoption')?.textContent === adoption &&
-      (pending || rows[1].textContent.includes('複核通過')) &&
-      members.every(({ label, provider, model }, i) => {
-        const row = rows[i]
-        return row.textContent.includes(brief) && row.querySelector('.neo-agent-label')?.textContent === label + ' · ' + model &&
-          row.querySelector('.neo-member-route')?.textContent.includes(provider) &&
-          row.querySelector('.neo-agent-state')?.textContent === (i && pending ? '執行中' : '已完成')
-      })
-  }, members, brief, parent, pending), pending ? 'review required' : 'approved, awaiting adoption')
+  for (const [index, member] of members.entries()) {
+    await overview()
+    await tap('.neo-team-run button.neo-member:nth-of-type(' + (index + 1) + ')')
+    await wait(() => ui((member, brief, parent, pending, index) => {
+      const page = document.querySelector('.neo-agent-page')
+      if (!page?.textContent.includes(brief) || !page.querySelector('.neo-member-route')?.textContent.includes(member.provider)) return false
+      const adoption = pending ? '尚未通過複核' : '待你採納 · 父提案 ' + parent.slice(0, 10)
+      return index === 0 ? page.querySelector('.neo-team-adoption')?.textContent === adoption :
+        pending || page.textContent.includes('複核通過')
+    }, member, brief, parent, pending, index), pending ? 'review required' : 'approved, awaiting adoption')
+  }
+  await overview()
 }
 
 // Check the live parent independently of the version printed on the team card.

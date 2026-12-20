@@ -293,7 +293,7 @@ async function start() {
             'turn diff for notes',
           )
           await capture('turn-diff')
-          await click('.neo-progress-stack section[aria-label="變更"] button')
+          await click('.neo-snapshot-label')
           await wait(
             () => ui(() => document.querySelector('.neo-project-review select')?.options.length === 2),
             'two review folders',

@@ -289,7 +289,7 @@ async function progress(page, statuses) {
   const routes = members.map((m, index) => [m.label + ' · ' + m.model, statuses[index]])
   await page.wait(() => page.ui((routes, done) => {
     const panel = document.querySelector('.neo-team-run')
-    const rows = panel?.querySelectorAll('.neo-member summary')
+    const rows = panel?.querySelectorAll('button.neo-member')
     return panel?.querySelector('.neo-team-kicker span')?.textContent.trim() === '已完成 ' + done + ' / 3 項任務' &&
       rows.length === routes.length && routes.every(([name, status], i) =>
         rows[i].querySelector('.neo-agent-label')?.textContent === name &&
@@ -348,13 +348,16 @@ async function verify(win, test, bytes) {
   proof.requests.parallel = test.count(3)
   for (const [i, reader] of readers.entries()) {
     const selector = '.neo-team-run .neo-member:nth-of-type(' + (i + 1) + ')'
-    await tap(selector + ' summary')
+    await page.openTeam()
+    await tap(selector)
     await wait(() => ui((selector, provider, brief) => {
-      const body = document.querySelector(selector + ' .neo-member-body')
+      const body = document.querySelector('.neo-agent-page')
       return body?.textContent.includes(brief) && body.textContent.includes('README.md') &&
         body.querySelector('.neo-member-route')?.textContent.includes(provider)
     }, selector, reader.provider, brief), 'provider disambiguation')
   }
+  check(await ui(() => document.querySelectorAll('[data-tool-kind="agent"]').length === 2), 'Read-only agents must have separate tabs')
+  await page.openTeam()
   await page.capture(screenshots[1], '.neo-team-float')
   proof.foreground.whileHeld = await page.send(followup, 'followup')
   await progress(page, active)
@@ -370,22 +373,28 @@ async function verify(win, test, bytes) {
   proof.review = { matchedReceipts: test.evidence.length, approved: true }
   async function openReceipt() {
     const selector = '.neo-team-run .neo-member:last-of-type'
-    await tap(selector + ' summary')
+    await page.openTeam()
+    await tap(selector)
     const { summary } = JSON.parse(test.verdict)
     await wait(() => ui((selector, summary) => {
-      const node = document.querySelector(selector + ' .neo-member-body')
+      const node = document.querySelector('.neo-agent-page')
       return node?.querySelector('.neo-member-result')?.textContent === summary &&
         node.textContent.includes('複核通過') && node.textContent.includes('架構分析, 測試檢視') &&
         !node.textContent.includes('"evidence"')
-    }, selector, summary), 'verified verdict and prerequisites in Team overlay')
+    }, selector, summary), 'verified verdict and prerequisites in the agent tab')
   }
   await openReceipt()
-  await page.capture(screenshots[2], '.neo-team-float')
+  await page.capture(screenshots[2], '.neo-agent-page')
   check(await completed(page, test) === identity, 'History changed after viewing receipt')
   await tap('.neo-team-float header button')
+  if (await ui(() => document.querySelector('.neo-progress-stack')?.hidden)) await tap('.neo-progress-toggle')
   await wait(() => ui(() => ['架構分析', '測試檢視', '獨立複核'].every((label) =>
     document.querySelector('.neo-progress-stack')?.innerText.includes(label))), 'team members in progress overlay')
 
+  await tap('.neo-progress-stack .neo-agent-rows button:last-of-type')
+  await wait(() => ui(() => document.querySelectorAll('[data-tool-kind="agent"]').length === 3 &&
+    !!document.querySelector('.neo-agent-page .neo-member-result') &&
+    document.querySelector('.neo-progress-stack')?.hidden), 'same reviewer page from the second panel')
   await tap('button[aria-label="新增會話"]')
   const fresh = await wait(() => ui((original) => {
     const id = document.querySelector('.neo-nav-sessions [aria-current=page]')?.dataset.sessionId

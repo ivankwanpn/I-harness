@@ -418,6 +418,7 @@ async function verify(win, test, peer, folder, mode) {
   test.finishReview(reviewing)
 
   await wait(async () => recordsOf(await page.state(), 'turn/end').length === 2, '主會話完成整合')
+  if (await ui(() => document.querySelector('.neo-progress-stack')?.hidden)) await page.tap('.neo-progress-toggle')
   await wait(() => ui((question, synthesis, members) => {
     const matches = (role, text) => [...document.querySelectorAll('.timeline .timeline-' + role)]
       .filter((el) => el.getClientRects().length && el.textContent.includes(text)).length
@@ -434,8 +435,8 @@ async function verify(win, test, peer, folder, mode) {
       panel.querySelectorAll('.neo-team-run .neo-member').length === 3 &&
       !panel.querySelector('form, [role=switch], .neo-team-primary, .neo-manual-team')
   }), '唯讀團隊浮窗')
-  await page.tap('.neo-team-run .neo-member summary')
-  await wait(() => ui(() => !!document.querySelector('.neo-team-run .neo-member-result')), '展開已交回的團隊結果')
+  await page.tap('.neo-team-run button.neo-member')
+  await wait(() => ui(() => !document.querySelector('.neo-team-float') && !!document.querySelector('.neo-agent-page .neo-member-result')), '右側分頁顯示已交回的團隊結果')
   await page.capture(screenshots[1])
   const team = await teamAt(['completed', 'completed', 'completed'])
   requests.recorded = await verifyJobs(request, team, parent, test)
