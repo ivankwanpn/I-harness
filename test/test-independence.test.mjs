@@ -1,4 +1,4 @@
-import { it, expect } from 'vitest'
+import { beforeAll, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,12 +9,18 @@ import { moduleImports } from '../scripts/module-imports.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 
-function inspectModules(paths, hashes, read = (file) => readFileSync(file, 'utf8')) {
+const readSource = (file) => readFileSync(file, 'utf8')
+
+function legacyIndex(paths, hashes) {
   const archived = new Map(hashes.map((hash) => [hash, '80618eeb:baseline/']))
   for (const name of paths.filter(legacyModule)) {
-    archived.set(digest(read(path.join(root, name))), name)
+    archived.set(digest(readSource(path.join(root, name))), name)
   }
-  const candidates = paths.filter(
+  return archived
+}
+
+function candidatesOf(paths) {
+  return paths.filter(
     (f) =>
       source(f) &&
       !f.startsWith('baseline/') &&
@@ -23,6 +29,9 @@ function inspectModules(paths, hashes, read = (file) => readFileSync(file, 'utf8
         f === 'scripts/test-env.mjs' ||
         f === 'scripts/legacy-test-digests.mjs'),
   )
+}
+
+function inspectModules(candidates, archived, read = readSource) {
   expect(candidates.length).toBeGreaterThan(0)
   const imported = [],
     duplicates = []
@@ -49,7 +58,9 @@ function inspectModules(paths, hashes, read = (file) => readFileSync(file, 'utf8
   return { duplicates, imported }
 }
 
-it('Neo tests and their helpers own their test data and have no identical legacy test modules', () => {
+let archived, groups
+const areas = ['apps', 'packages', 'support']
+beforeAll(() => {
   // Pin the complete 80618eeb:baseline/ set even in a checkout with no legacy sources.
   const fixture = new URL('./fixtures/legacy-module-digests.json', import.meta.url)
   const hashes = JSON.parse(readFileSync(fixture, 'utf8'))
@@ -63,7 +74,18 @@ it('Neo tests and their helpers own their test data and have no identical legacy
     encoding: 'utf8',
     maxBuffer: 12 * 1024 * 1024,
   }).split('\0')
-  const { duplicates, imported } = inspectModules(paths, hashes)
+  archived = legacyIndex(paths, hashes)
+  // Parse each test module exactly once. Keep audit scripts and any future
+  // top-level test directories in the support group.
+  const all = candidatesOf(paths)
+  groups = Map.groupBy(all, name =>
+    name.startsWith('apps/') ? 'apps' : name.startsWith('packages/') ? 'packages' : 'support',
+  )
+  expect(areas.flatMap(area => groups.get(area)).sort()).toEqual([...all].sort())
+})
+
+it.each(areas)('Neo tests and helpers in %s have no copied or imported legacy tests', (area) => {
+  const { duplicates, imported } = inspectModules(groups.get(area), archived)
   expect(duplicates).toEqual([])
   expect(imported).toEqual([])
 })
@@ -72,7 +94,8 @@ it('detects normalized copies and legacy imports without a local baseline', () =
   const name = 'test/example.mjs'
   const text = "import '../baseline/tests/example.mjs'\nimport '@i-harness/example/scripts/test-env.mjs'"
   const copy = '  ' + text.replaceAll('\n', '\r\n') + '\r\n'
-  const { duplicates, imported } = inspectModules([name], [digest(text)], () => copy)
+  const legacy = legacyIndex([], [digest(text)])
+  const { duplicates, imported } = inspectModules(candidatesOf([name]), legacy, () => copy)
   expect(duplicates).toEqual([[name, '80618eeb:baseline/']])
   expect(imported).toEqual([
     [name, 'baseline/tests/example.mjs'],
