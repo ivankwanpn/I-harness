@@ -30,7 +30,7 @@ it('rejects caller-supplied folders, mismatched resolutions and late lookups aft
 })
 
 it.skipIf(!runtime)(
-  'lists registered folders concurrently in one read-only worker',
+  'reuses a read-only worker across related requests, revalidates each folder and releases the worker on idle or close',
   async () => {
     const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-workspace-lists-'))
     onTestFinished(() => scratch.remove())
@@ -91,7 +91,12 @@ it.skipIf(!runtime)(
       expect(lists.list(a.id)).rejects.toMatchObject({ code: 'WORKSPACE_CHANGED' }),
       expect(lists.list(b.id)).resolves.toEqual(rows[1]),
     ])
-    await vi.waitFor(() => expect(events).toEqual(['start', 'exit', 'start', 'exit']))
+    // Resolving a new request, including a replacement at a known path,
+    // must not require another cold start or reuse stale directory contents.
+    expect(events).toEqual(['start'])
+    await vi.waitFor(() => expect(events).toEqual(['start', 'exit']), { timeout: 4000 })
+    expect(await lists.list(b.id)).toEqual(rows[1])
+    expect(events).toEqual(['start', 'exit', 'start'])
     await expect(stat(empty.root)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(await catalog.list()).toEqual(before)
 
@@ -101,7 +106,9 @@ it.skipIf(!runtime)(
       revision: before.revision,
     })
     await expect(lists.list(b.id)).rejects.toMatchObject({ code: 'WORKSPACE_UNKNOWN' })
-    expect(events).toHaveLength(4)
+    await lists.close()
+    expect(events).toEqual(['start', 'exit', 'start', 'exit'])
+    await expect(lists.list(a.id)).rejects.toMatchObject({ code: 'HOST_CLOSED' })
   },
   15000,
 )

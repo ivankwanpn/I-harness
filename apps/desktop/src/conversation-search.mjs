@@ -89,6 +89,7 @@ const identifier = (id) => typeof id === 'string' && id.length > 0 && id.length 
 export function workspaceSessionLists(config, resolve) {
   let channel,
     retiring,
+    idle,
     active = 0,
     closed = false
   const unknown = () => localFailure('WORKSPACE_UNKNOWN', '這個工作區尚未加入導覽。')
@@ -96,6 +97,7 @@ export function workspaceSessionLists(config, resolve) {
     if (closed) throw localFailure('HOST_CLOSED', 'The desktop host closed.')
   }
   function retire() {
+    clearTimeout(idle)
     if (channel) {
       retiring = channel.close()
       channel = undefined
@@ -106,6 +108,7 @@ export function workspaceSessionLists(config, resolve) {
     async list(folderId, withBirth = false) {
       ensureOpen()
       if (!identifier(folderId)) throw unknown()
+      clearTimeout(idle)
       active++
       try {
         const folder = await resolve(folderId)
@@ -129,7 +132,12 @@ export function workspaceSessionLists(config, resolve) {
         })
       } finally {
         active--
-        if (!active) retire()
+        // A pin, rename and refresh often arrive one after another. Keep the
+        // worker warm briefly, never its results or the resolved folder.
+        if (!active && channel && !closed) {
+          idle = setTimeout(retire, 2000)
+          idle.unref()
+        }
       }
     },
     async close() {
