@@ -1,29 +1,29 @@
 # I-Harness
 
-[繁體中文](README.md) · [Download for Windows x64](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-Setup-0.2.0.exe) · [Release notes](https://github.com/ivankwanpn/I-harness/releases/tag/v0.2.0) · [Build from source](docs/build.md)
+[繁體中文](README.md) · [Download for Windows x64](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/I-Harness-Setup-0.2.1.exe) · [Release notes](https://github.com/ivankwanpn/I-harness/releases/tag/v0.2.1) · [Build from source](docs/build.md)
 
-> **Windows prerelease** · [0.2.1-neo-rc.5 release notes and downloads](docs/releases/v0.2.1-neo-rc.5.md#english). This unsigned build supports cancellable Team waits, PTC edits and the Windows system tray.
+> **Windows x64 · v0.2.1** · [Release notes and downloads](docs/releases/v0.2.1.md#english). The Windows binaries are unsigned. Verify the SHA-256 checksums before installing.
 
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 
-> **v0.2.0 update** · Control goals above the composer and configure web search and URL reading separately. [Usage and design notes](docs/goal-web-and-tool-settings.md#english-summary). If you already have 0.2.0, download a fresh copy. [What changed](docs/releases/v0.2.0.md#english)
+> Open a side chat with `/btw` while your main task runs. The progress panel shows background commands and Computer Use activity. Switch on Team next to Tools for agent-led coordination. [Workbench guide](docs/workbench-interactions.md)
 
 ![I-Harness showing the project sidebar, files edited in a turn and a proposed Git diff.](docs/images/workbench.png)
 
 ## Get started
 
-### Download v0.2.0 · Windows x64
+### Download v0.2.1 · Windows x64
 
 | Edition | How to run it |
 | --- | --- |
-| **[Windows installer](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-Setup-0.2.0.exe)** | Choose **English, Traditional Chinese or Simplified Chinese** on the first screen. Open I-Harness from the Start menu after setup. |
-| [Portable ZIP](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-0.2.0-windows-x64-portable.zip) | Extract the entire archive into a new directory and run `I-Harness.exe`. Keep the `resources` folder beside it. |
+| **[Windows installer](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/I-Harness-Setup-0.2.1.exe)** | Choose **English, Traditional Chinese or Simplified Chinese** on the first screen. Open I-Harness from the Start menu after setup. |
+| [Portable ZIP](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/I-Harness-0.2.1-windows-x64-portable.zip) | Extract the entire archive into a new directory and run `I-Harness.exe`. Keep the `resources` folder beside it. |
 
-[SHA-256 checksums](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/SHA256SUMS.txt) · [Release manifest](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/release-manifest.json) · [All versions](https://github.com/ivankwanpn/I-harness/releases)
+[SHA-256 checksums](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/SHA256SUMS.txt) · [Release manifest](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/release-manifest.json) · [All versions](https://github.com/ivankwanpn/I-harness/releases)
 
 Both editions include Node.js and the desktop runtime. A fresh profile starts in the language you chose during setup. Change it under **Settings → Appearance and theme**. Your explicit choice takes precedence, including after a reinstall. A fresh portable profile defaults to Traditional Chinese.
 
-**Already using 0.2.0?** This update keeps the version number and filenames. Download a fresh copy and verify the checksum. Close I-Harness before running the new installer. For the portable edition, extract the ZIP into a new folder. [Release notes and upgrade instructions](docs/releases/v0.2.0.md#english)
+**Upgrading from 0.2.0 or a 0.2.1 release candidate?** Finish active tasks and quit I-Harness from the system tray. Run Setup in your existing installation directory. For the portable edition, extract the ZIP into a new folder. [Upgrade instructions](docs/releases/v0.2.1.md#english)
 
 > **Coming from 0.1.x?** Keep the two versions in separate directories. The new installer leaves the old app in place. This release does not import legacy conversations. Keep [v0.1.18](https://github.com/ivankwanpn/I-harness/releases/tag/v0.1.18) for those sessions. The Windows build is unsigned.
 

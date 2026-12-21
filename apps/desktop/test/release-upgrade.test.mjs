@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const candidateVersion = '0.2.1-neo-rc.5'
+const releaseVersion = '0.2.1'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -38,21 +38,26 @@ function syntheticCandidate() {
   )
   return {
     base: 'C:\\synthetic\\I-Harness',
-    version: candidateVersion,
+    version: releaseVersion,
     payload,
     files,
     directories: parentDirectories(payload),
     layout: sha(JSON.stringify(payload)),
     payloadId: 'b'.repeat(64),
-    source: { commit: 'c'.repeat(40), dirty: false, version: candidateVersion },
+    source: { commit: 'c'.repeat(40), dirty: false, version: releaseVersion },
   }
 }
 
-it('keeps the rc.5 desktop version and generic prerelease parsing', async () => {
+it('uses the stable desktop version and preserves prerelease parsing', async () => {
   const desktop = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-  expect(desktop.version).toBe(candidateVersion)
+  expect(desktop.version).toBe(releaseVersion)
   expect(parseReleaseVersion(desktop.version)).toEqual({
-    version: candidateVersion,
+    version: releaseVersion,
+    core: '0.2.1',
+    quad: '0.2.1.0',
+  })
+  expect(parseReleaseVersion('0.2.1-neo-rc.5')).toEqual({
+    version: '0.2.1-neo-rc.5',
     core: '0.2.1',
     quad: '0.2.1.0',
   })
@@ -386,7 +391,7 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
       await mkdir(root, { recursive: true })
       const files = new Map([
         ['I-Harness.exe', Buffer.from('fixture exe')],
-        ['resources/app/package.json', Buffer.from(JSON.stringify({ version: candidateVersion }))],
+        ['resources/app/package.json', Buffer.from(JSON.stringify({ version: releaseVersion }))],
         ['resources/app/cli.mjs', Buffer.from("await import('./src/cli-engine.mjs')\n")],
         ...(includeWorker ? [[workerAsset, worker]] : []),
         ['resources/node/node.exe', Buffer.from('fixture node')],
@@ -400,8 +405,8 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
       entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
       const receipt = {
         format: 1,
-        version: candidateVersion,
-        source: { commit: 'b'.repeat(40), dirty: false, version: candidateVersion },
+        version: releaseVersion,
+        source: { commit: 'b'.repeat(40), dirty: false, version: releaseVersion },
         node: { version: '24.22.3', platform: 'win32', arch: 'x64' },
         electron: '44.11.5',
         runtimeEntries: [],
@@ -417,18 +422,18 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
       await writeFile(path.join(root, 'portable-receipt.json'), JSON.stringify(receipt, null, 2) + '\n')
     }
     await fixture(true)
-    const inspected = await inspectApplication(root, candidateVersion)
+    const inspected = await inspectApplication(root, releaseVersion)
     expect(inspected.files.get(workerAsset)).toMatchObject({
       bytes: worker.length,
       sha256: sha(worker),
     })
     await fixture(false)
-    await expect(inspectApplication(root, candidateVersion)).rejects.toThrow(
+    await expect(inspectApplication(root, releaseVersion)).rejects.toThrow(
       'Missing required file ' + workerAsset,
     )
     await fixture(true)
     await writeFile(path.join(root, 'untracked-old-file.txt'), 'leftover\n')
-    await expect(inspectApplication(root, candidateVersion)).rejects.toThrow(
+    await expect(inspectApplication(root, releaseVersion)).rejects.toThrow(
       'Untracked file in the application',
     )
   } finally {
@@ -436,7 +441,7 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
   }
 })
 
-it('keeps current rc.5 docs on the unrestricted overlay policy and removes baseline references', async () => {
+it('keeps current stable docs on the unrestricted overlay policy and removes baseline references', async () => {
   const files = [
     ['../installer/README.md', 'installer README'],
     ['../../../docs/build.md', 'build docs'],
@@ -444,7 +449,7 @@ it('keeps current rc.5 docs on the unrestricted overlay policy and removes basel
   ]
   for (const [relative, label] of files) {
     const text = await readFile(new URL(relative, import.meta.url), 'utf8')
-    expect(text, label).toContain(candidateVersion)
+    expect(text, label).toContain(releaseVersion)
     expect(text, label).not.toContain('upgradeBaselines')
     expect(text, label).not.toContain('baselines/')
   }
@@ -453,7 +458,7 @@ it('keeps current rc.5 docs on the unrestricted overlay policy and removes basel
   expect(readme).toContain('obsolete')
   // The archive hashes depend on the build's commit. The tagged source
   // links to its checksum file so the tag and the packaged tree can match.
-  const notesPath = 'releases/v' + candidateVersion + '.md'
+  const notesPath = 'releases/v' + releaseVersion + '.md'
   const build = await readFile(new URL('../../../docs/build.md', import.meta.url), 'utf8')
   const portable = await readFile(new URL('../../../docs/portable.md', import.meta.url), 'utf8')
   expect(build).toContain('docs/' + notesPath)
@@ -462,21 +467,23 @@ it('keeps current rc.5 docs on the unrestricted overlay policy and removes basel
   for (const text of [build, portable, readme]) {
     expect(text).not.toContain('releases/v0.2.1-neo-rc.3.md')
     expect(text).not.toContain('releases/v0.2.1-neo-rc.4.md')
+    expect(text).not.toContain('releases/v0.2.1-neo-rc.5.md')
   }
 
   const current = await readFile(new URL('../../../docs/' + notesPath, import.meta.url), 'utf8')
-  expect(current).toContain('# I-Harness v' + candidateVersion + '（Windows x64 預先發佈版）')
+  expect(current).toContain('# I-Harness v' + releaseVersion + '（Windows x64 正式版）')
   for (const name of [
-    'I-Harness-Setup-' + candidateVersion + '.exe',
-    'I-Harness-' + candidateVersion + '-windows-x64-portable.zip',
+    'I-Harness-Setup-' + releaseVersion + '.exe',
+    'I-Harness-' + releaseVersion + '-windows-x64-portable.zip',
     'release-manifest.json',
     'SHA256SUMS.txt',
   ]) {
-    const link = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + candidateVersion + '/' + name
+    const link = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + releaseVersion + '/' + name
     expect(current.split('](' + link + ')')).toHaveLength(3)
   }
   for (const item of ['未簽章', '## English', 'unsigned', 'unrestricted', 'obsolete', 'upgradeBaselines', 'PTC', 'Team'])
     expect(current).toContain(item)
+  expect(current).toContain('/btw')
   expect(current).not.toMatch(/baselines\/|\{\{[^}]*SHA256\}\}/)
 })
 

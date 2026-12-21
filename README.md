@@ -1,29 +1,29 @@
 # I-Harness
 
-[English](README.en.md) · [下載 Windows x64 安裝程式](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-Setup-0.2.0.exe) · [v0.2.0 更新紀錄](docs/releases/v0.2.0.md) · [使用手冊](docs/desktop.md)
+[English](README.en.md) · [下載 Windows x64 安裝程式](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/I-Harness-Setup-0.2.1.exe) · [v0.2.1 更新紀錄](docs/releases/v0.2.1.md) · [使用手冊](docs/desktop.md)
 
-> **Windows 候選版**　[0.2.1-neo-rc.5 說明與下載](docs/releases/v0.2.1-neo-rc.5.md)。支援 Team 等待取消、PTC 編輯和工作列系統匣。此候選版未簽章。
+> **Windows x64 正式版 v0.2.1**　[更新內容與下載](docs/releases/v0.2.1.md)。Windows 執行檔未簽章，安裝前請核對 SHA-256。
 
 I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理查找程式碼、解釋行為或修改檔案，並在右側查看原文和工具結果。
 
-> **v0.2.0 更新**　在輸入框上方控制會話目標，到擴充管理分別設定搜尋網頁與讀取網址。[操作與研究紀錄](docs/goal-web-and-tool-settings.md)。已有 0.2.0 的使用者請重新下載。[查看本次更新](docs/releases/v0.2.0.md)
+> 用 `/btw` 在右側另開對話，主回合可繼續工作。在進度浮窗查看背景命令與 Computer Use 紀錄，或從頂欄「工具」旁開啟 Team，讓主代理安排分工。[工作台操作](docs/workbench-interactions.md)
 
 ![I-Harness 工作台。左側是專案與會話，中間是本輪修改，右側可以逐檔檢閱 Git 差異。](docs/images/workbench.png)
 
 ## 開始使用
 
-### 下載 v0.2.0 · Windows x64
+### 下載 v0.2.1 · Windows x64
 
 | 版本 | 使用方式 |
 | --- | --- |
-| **[安裝程式](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-Setup-0.2.0.exe)** | 第一個畫面可選 **繁體中文、简体中文或 English**。安裝後從開始功能表開啟 I-Harness。 |
-| [免安裝 ZIP](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/I-Harness-0.2.0-windows-x64-portable.zip) | 完整解壓到新資料夾，執行 `I-Harness.exe`。請將 `resources` 留在執行檔旁。 |
+| **[安裝程式](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/I-Harness-Setup-0.2.1.exe)** | 第一個畫面可選 **繁體中文、简体中文或 English**。安裝後從開始功能表開啟 I-Harness。 |
+| [免安裝 ZIP](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/I-Harness-0.2.1-windows-x64-portable.zip) | 完整解壓到新資料夾，執行 `I-Harness.exe`。請將 `resources` 留在執行檔旁。 |
 
-[SHA-256 校驗碼](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/SHA256SUMS.txt) · [發佈清單](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.0/release-manifest.json) · [所有版本](https://github.com/ivankwanpn/I-harness/releases)
+[SHA-256 校驗碼](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/SHA256SUMS.txt) · [發佈清單](https://github.com/ivankwanpn/I-harness/releases/download/v0.2.1/release-manifest.json) · [所有版本](https://github.com/ivankwanpn/I-harness/releases)
 
 兩種版本都已附 Node.js 和所需執行環境。工作台首次啟動會沿用安裝時的語言。你可以在「設定 → 外觀與主題」更改，手動選擇會優先保留。免安裝版初次使用預設繁體中文。
 
-**已安裝 0.2.0？** 這次更新沿用原版本號和檔名。請重新下載並核對校驗碼。安裝版請先關閉 I-Harness，再執行新安裝程式。免安裝版請解壓到新資料夾。[更新內容與安裝說明](docs/releases/v0.2.0.md)
+**從 0.2.0 或 0.2.1 候選版升級**　請先完成執行中的工作，從系統匣結束程式。安裝版請在原安裝位置執行新版安裝程式，免安裝版請解壓到新資料夾。[升級說明](docs/releases/v0.2.1.md)
 
 > **從 0.1.x 升級**　新版獨立安裝。請勿用 ZIP 覆蓋舊目錄。新版不會移除舊程式或匯入舊 IH 會話。要查看舊會話，可繼續使用 [v0.1.18](https://github.com/ivankwanpn/I-harness/releases/tag/v0.1.18)。本版未進行 Windows 程式碼簽署。
 
