@@ -137,6 +137,9 @@ export async function readTeammatesOperatorState(options) {
   return deepFreeze({
     revision: state.revision,
     agents,
+    ...(options.includeUsage === true && {
+      usage: await options.workspace.passiveTeamUsage(options.root.sessionId, options.root.birth, state.members, options.signal),
+    }),
     blockedAgents: agents.filter((agent) => agent.blocked),
     abandonedAgents: agents.filter((agent) => agent.disposition != null),
   })
@@ -409,17 +412,12 @@ export async function createTeammatesService(options) {
     const factType = ROOT_TERMINAL_FACTS[status]
     const answer = status === 'completed' && typeof input.answer === 'string' ? input.answer : null
     const rawUsage = isRecord(input.usage) ? input.usage : null
-    const usage = {
-      knownInputTokens: rawUsage?.knownInputTokens ?? null,
-      outputTokens: rawUsage?.outputTokens ?? null,
-      totalTokens: rawUsage?.totalTokens ?? null,
-    }
     let summary
     let last
     for (let attempt = 0; attempt < 16; attempt++) {
       const { state } = await supervisor.replay()
       if (summary === undefined)
-        summary = summarizeTeammateTurn({ status, answer }, usage, state.limits)
+        summary = summarizeTeammateTurn({ status, answer }, rawUsage, state.limits)
       const receipt = state.receipts.find((item) => item.memberId === rootId && item.turnId === input.turnId)
       if (receipt) {
         if (receipt.status === status && receipt.summary === summary)
@@ -776,11 +774,15 @@ export async function createTeammatesService(options) {
     })
   }
 
-  async function listAgents() {
+  async function listAgents({ includeUsage = false, signal } = {}) {
     const { state } = await reader.read()
+    const usage = includeUsage && workspace.passiveTeamUsage
+      ? await workspace.passiveTeamUsage(identity.sessionId, identity.birth, state.members, signal)
+      : null
     return deepFreeze({
       root: agentView(state.members.find((member) => member.id === rootId), state),
       agents: views(state),
+      ...(includeUsage && { usage }),
       revision: state.revision,
     })
   }

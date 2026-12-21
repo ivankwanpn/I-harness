@@ -209,7 +209,10 @@ describe('G3 Phase2 passive recovery prepass in the real service', () => {
       expect(JSON.parse(service.recovery[0].fact.summary)).toEqual({
         status: 'completed',
         answer: 'recovered answer',
-        usage: { knownInputTokens: 7, outputTokens: 3, totalTokens: 10 },
+        usage: {
+          knownInputTokens: 7, outputTokens: 3, totalTokens: 10,
+          scope: 'turn', attempts: 1, totalReports: 1, cacheReadTokens: null, cacheMissTokens: null, cacheReadReports: 0,
+        },
       })
 
       const inspected = await service.inspect()

@@ -397,3 +397,45 @@
 .neo-shell-detail h3, .neo-shell-detail h4 { font-weight: 550; font-size: 13px; }
 :is(.neo-progress-jobs,.neo-local-command-list) small[data-state=running] { color:var(--ih-accent); }
 :is(.neo-progress-jobs,.neo-local-command-list) small[data-state=failed] { color:var(--ih-danger); }
+
+.neo-team-usage-button {
+  padding: 4px 7px;
+  background: transparent;
+  border: 0;
+  border-radius: var(--ih-radius-control);
+  color: var(--ih-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.neo-team-usage-button:hover { color: var(--ih-text); background: var(--ih-hover); }
+.neo-team-usage, .neo-agent-usage {
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  border-block-end: 1px solid var(--ih-divider);
+  margin: 0 0 12px;
+}
+.neo-team-usage { padding-bottom: 10px; }
+.neo-team-usage > header, :is(.neo-team-usage,.neo-agent-usage) summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-block: 9px;
+  list-style: none;
+  user-select: none;
+}
+:is(.neo-team-usage,.neo-agent-usage) summary { cursor: pointer; }
+:is(.neo-team-usage,.neo-agent-usage) summary > bdi { overflow:hidden;white-space: nowrap;text-overflow:ellipsis; }
+:is(.neo-team-usage,.neo-agent-usage) svg { flex:none; color:var(--ih-muted); }
+:is(.neo-team-usage,.neo-agent-usage) details > summary > svg { transform: rotate(-90deg); }
+:is(.neo-team-usage,.neo-agent-usage) details[open] > summary > svg { transform: none; }
+.neo-agent-usage[open] > summary > svg:last-child { transform:rotate(180deg) }
+.neo-usage-fact { display:flex; column-gap:6px; flex-wrap:wrap;justify-content:end; margin-inline-start:auto; }
+.neo-usage-fact span, .neo-agent-metrics dt, :is(.neo-team-usage,.neo-agent-usage) p { color:var(--ih-muted); }
+.neo-usage-fact strong, .neo-agent-metrics dd { font-weight: 550; color:var(--ih-text); }
+.neo-agent-metrics { display:grid;grid-template-columns: repeat(auto-fit,minmax(105px,1fr));gap:10px;margin:4px 0 10px; }
+.neo-agent-metrics dd { margin:2px 0 0; overflow-wrap:anywhere; }
+.neo-agent-metrics small { display:block;font-size:11px;color:var(--ih-muted);font-weight:400; }
+.neo-agent-usage-list {max-height:38vh;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;}
+:is(.neo-team-usage,.neo-agent-usage) details {border-top:1px solid var(--ih-divider)}
+:is(.neo-team-usage,.neo-agent-usage) p {font-size:12px;line-height:1.55;margin:8px 0}

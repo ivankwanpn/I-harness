@@ -99,7 +99,7 @@ function AssignmentGroup({ view, data, agents, openAgent }) {
   )
 }
 
-export function TeamPanel({ bridge, view, close, trigger, data, agents, openAgent }) {
+export function TeamPanel({ bridge, view, close, trigger, data, agents, openAgent, openUsage }) {
   useLanguage()
   const panel = useRef(null)
   usePanelDismiss(panel, trigger, close, true)
@@ -110,6 +110,10 @@ export function TeamPanel({ bridge, view, close, trigger, data, agents, openAgen
       <header>
         <Users size={15} aria-hidden="true" />
         <strong>團隊協作</strong>
+        {members.length > 0 && openUsage && (
+          <button type="button" className="neo-team-usage-button" onClick={openUsage}
+            title={uiText('查看團隊用量')}>{uiText('團隊用量')}</button>
+        )}
         <button type="button" className="neo-icon" onClick={() => close(true)} aria-label="關閉團隊面板">
           <X size={15} />
         </button>

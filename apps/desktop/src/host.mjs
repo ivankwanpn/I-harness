@@ -1316,7 +1316,7 @@ async function hostForWorkspace(
     if (closed && !entry.rootObservedTurns.has(turnId)) return
     const answer = status === 'completed' && typeof fact.answer === 'string' ? fact.answer : null
     const usage = Promise.resolve()
-      .then(() => actor.loc?.usage(actor.log))
+      .then(() => actor.loc?.turnUsage(actor.log, turnId, fact.start))
       .catch(() => null)
     enqueueTeamRootLifecycle(id, entry, async () => {
       if (entry.disabled) return
@@ -1336,7 +1336,7 @@ async function hostForWorkspace(
           entry.rootObservedTurns.add(root.activeTurnId)
           const answer = status === 'completed' && typeof actual.answer === 'string' ? actual.answer : null
           const usage = await Promise.resolve()
-            .then(() => actor.loc?.usage(actor.log))
+            .then(() => actor.loc?.turnUsage(actor.log, root.activeTurnId, actual.start))
             .catch(() => null)
           requireTeamRootFact(
             await entry.service.rootTurnFinished({ turnId: root.activeTurnId, status, answer, usage }),
@@ -3528,7 +3528,7 @@ async function hostForWorkspace(
       return saved
     }
     if (kind === 'teammates/mode/read') return teammatesModeStatus(p?.sessionId)
-    if (kind === 'teammates/activity') {
+    if (kind === 'teammates/activity' || kind === 'teammates/usage') {
       const owner = pane.view
       const check = () => {
         if (!owner || pane.view !== owner || owner.version !== pane.version || owner.id !== p?.sessionId ||
@@ -3536,6 +3536,19 @@ async function hostForWorkspace(
           reject('VIEW_REPLACED', '請先開啟子代理所屬的對話。')
       }
       check()
+      if (kind === 'teammates/usage') {
+        if (Object.keys(p).some(k => !['sessionId', 'birth'].includes(k)))
+          reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
+        const { usage } = await readTeammatesOperatorState({
+          workspace: ws, stateRoot: ws.stateRoot,
+          ledgerRoot: path.join(teammateServiceRoot, owner.birth.slice(0, 16), 'ledger'),
+          root: { sessionId: owner.id, birth: owner.birth },
+          config: teammateConfig(owner.id), authorize: ws.assertWorkspace,
+          includeUsage: true, signal: owner.fileReads.signal,
+        })
+        check()
+        return { birth: owner.birth, usage }
+      }
       if (Object.keys(p).some((k) => !['sessionId', 'birth', 'memberId'].includes(k)) ||
           !p.memberId || typeof p.memberId !== 'string')
         reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')

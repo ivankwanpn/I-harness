@@ -1,4 +1,5 @@
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
+import { completionUsage } from './teammate-usage.mjs'
 import {
   TEAMMATE_ACTOR_TERMINAL_FACTS,
   summarizeTeammateTurn,
@@ -101,7 +102,7 @@ export async function classifyRunningChild({
       input = history.inputs.find((item) => item.inputId === member.activeTurnId)
       if (!input) readFailure = 'Active child input is missing from the committed text journal.'
     }
-    if (input) usage = await loc.usage(log).catch(() => null)
+    if (input) usage = await loc.turnUsage(log, input.inputId, input.start).catch(() => null)
   } catch (cause) {
     readFailure = `Child session log or actor binding could not be inspected safely (${typeof cause?.code === 'string' ? cause.code : 'read-error'}).`
   } finally {
@@ -136,13 +137,7 @@ export async function classifyRunningChild({
     role: member.role,
     turnId: member.activeTurnId,
     childStatus: input.status,
-    usage: usage
-      ? {
-          knownInputTokens: usage.knownInputTokens ?? null,
-          outputTokens: usage.outputTokens ?? null,
-          totalTokens: usage.totalTokens ?? null,
-        }
-      : null,
+    usage: usage ? completionUsage(usage) : null,
     fact: Object.freeze({ type, memberId, turnId: member.activeTurnId, summary }),
   })
 }

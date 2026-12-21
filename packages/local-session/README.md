@@ -348,3 +348,7 @@ actor host 僅在 `confinedSnapshotChecks.roles` 包含該角色且有效能力�
 ### PTC 的網頁結果
 
 桌面版在目前權限允許時，會為 `web_fetch` 一起提供 `read_saved_output`。過長的結果先回傳第一頁，依 `ref` 和 `nextOffset` 續讀。某一筆查詢失敗後，可用成功項目的引用從頭讀取，不用重新執行含有寫入的程式。引用只在產生該筆記錄的會話中可用。若 `sourceTruncated` 為真，供應商只提供部分內容。[使用範例及限制](../../docs/ptc-host-brokered.md#reading-large-web-results)
+
+### 即時子代理用量
+
+`workspace.location(id).turnUsage(log, inputId, start)` 僅核對該回合的模型請求。完成通知、被動恢復與主代理收據都使用同一個計算方式。用量未知時傳回 `null`。已驗證的工作區可在 `passiveTeammateActivity` 的 `usage` 欄位讀取成員明細。模型端在 `list_agents` 指定 `includeUsage` 才會彙整主對話與成員的收據。重複的同一份收據只計一次，有衝突或缺少部分收據時不會報成完整合計。

@@ -5,6 +5,7 @@ import { Check, ChevronDown, PanelRightClose, Plus, X } from 'lucide-react'
 import { ReviewPanel } from './ReviewPanel.jsx'
 import { WorkspaceFileBrowser } from './SidebarFiles.jsx'
 import { SubagentPage } from './SubagentPage.jsx'
+import { TeamUsage } from './TeamUsage.jsx'
 import { SideQuestionPage } from './SideQuestions.jsx'
 import { LocalCommandPage, LocalCommandRows } from './LocalCommands.jsx'
 import { RecordedSources } from './RecordedSources.jsx'
@@ -1164,6 +1165,8 @@ export function ToolSidebar({
           )}
           {current === 'context' && (
             <div className="neo-side-content neo-session-context">
+              {!!teamData?.members.length && teamData.birth === view.birth && teamData.sessionId === view.sessionId &&
+                <TeamUsage key={view.birth} bridge={bridge} view={view} members={teamData.members} />}
               <dl className="neo-session-stats">
                 {[
                   ['工作階段', view.title || view.sessionId],

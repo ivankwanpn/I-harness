@@ -320,6 +320,26 @@ describe('C4 real child actor host', () => {
     // Root was already running after alpha's completion, so beta's completion is queued without a new root turn.
     expect(sink.turns).toHaveLength(1)
     expect(actorHost.errors()).toEqual([])
+
+    // A new task for the same bound member gets just this turn's costs.
+    const follow = await supervisor.dispatch(ROOT_ACTOR, {
+      type: 'send',
+      expectedRevision: final.revision,
+      messageId: 'verify-follow-up',
+      target: { kind: 'name', name: 'alpha' },
+      body: 'Report the final result without another tool call.',
+    })
+    expect(follow.status).toBe('applied')
+    const reply = await actorHost.waitForTurns(alpha.id)
+    expect(reply.errors).toEqual([])
+    expect(alphaFrames).toHaveLength(4)
+    expect(reply.terminalRecords.at(-1).usage).toMatchObject({
+      knownInputTokens: 10, outputTokens: 2, totalTokens: 12, steps: 1,
+    })
+    const tail = (await supervisor.inspect()).state.receipts.at(-1)
+    expect(JSON.parse(tail.summary).usage).toMatchObject({
+      knownInputTokens: 10, outputTokens: 2, totalTokens: 12,
+    })
   })
 
   it('maps supervisor interrupt-turn to real child session.cancel and aborts the active model turn', async () => {

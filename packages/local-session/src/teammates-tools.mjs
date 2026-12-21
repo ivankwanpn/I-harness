@@ -141,14 +141,22 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'list_agents',
       description:
-        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag, recovery marker, and lastReceipt (turnId, terminal status, summary, typed failureCode such as MODEL_TRUNCATED). A quarantined member is reported as blocked, never live. Acknowledged terminal results remain visible in lastReceipt even when no pending mail remains. Read-only; does not wait, acknowledge or consume mail.',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag, recovery marker, and lastReceipt (turnId, terminal status, summary, typed failureCode such as MODEL_TRUNCATED). A quarantined member is reported as blocked, never live. Acknowledged terminal results remain visible in lastReceipt even when no pending mail remains. Read-only. Set includeUsage for per-agent foreground usage, including the lead. Incomplete counts are known subtotals. Missing costs are unknown.',
+      inputSchema: {
+        type: 'object', additionalProperties: false,
+        properties: { includeUsage: { type: 'boolean' } },
+      },
     },
     execute(args, ctx) {
       return guarded(ctx, async () => {
-        if (!exactly(args, [])) return fail('INVALID_TEAMMATE_ARGUMENT', 'list_agents takes no arguments.')
-        const result = await service.listAgents()
-        return { content: JSON.stringify({ root: result.root, agents: result.agents, revision: result.revision }) }
+        if (!exactly(args, [], ['includeUsage']) ||
+            (Object.hasOwn(args, 'includeUsage') && typeof args.includeUsage !== 'boolean'))
+          return fail('INVALID_TEAMMATE_ARGUMENT', 'list_agents accepts only an optional includeUsage boolean.')
+        const result = args.includeUsage
+          ? await service.listAgents({ includeUsage: true, signal: ctx.signal })
+          : await service.listAgents()
+        return { content: JSON.stringify({ root: result.root, agents: result.agents, revision: result.revision,
+          ...(args.includeUsage && { usage: result.usage ?? null }) }) }
       })
     },
   }

@@ -795,6 +795,23 @@ it.each([false, true, 'status-only'])('a reviewer child can list, create and che
   const calls = f.packets.length
   const activity = await rpc('teammates/activity', locator)
   expect(activity).toMatchObject({ ...locator, total: 3, turns: 1 })
+  expect(activity.usage).toMatchObject({
+    knownInputTokens: 96, outputTokens: 24, knownTotalTokens: 120, complete: true,
+    cacheReadTokens: null, cacheMissTokens: null, estimatedCosts: null,
+    turns: [expect.objectContaining({ number: 1, attempts: 4, knownTotalTokens: 120 })],
+  })
+  const readUsage = () => rpc('teammates/usage', {birth:opened.birth})
+  const totals = await readUsage()
+  expect(totals.usage.byAgent).toHaveLength(2)
+  expect(totals.usage.byAgent.find(item => !item.isRoot)).toMatchObject({
+    memberId: member.id, knownTotalTokens: 120, attempts: 4, turns: 1,
+  })
+  expect(totals.usage.knownTotalTokens).toBe(calls * 30)
+  expect(totals.usage.complete).toBe(true)
+  expect(await readUsage()).toEqual(totals)
+  expect(JSON.stringify(totals)).not.toMatch(/Reviewer board task|instructions|prompt|argumentsJson|BOARD_REVIEW_OK|teammates-/)
+  await expect(rpc('teammates/usage', locator)).rejects.toHaveProperty('code', 'AGENT_RECORD_UNAVAILABLE')
+  await expect(rpc('teammates/usage', {birth:'a'.repeat(64)})).rejects.toHaveProperty('code', 'VIEW_REPLACED')
   expect(activity.calls).toEqual(['team_task_list', 'team_task_create', 'team_task_get']
     .map((name) => ({ name, state: 'completed' })))
   expect(f.packets).toHaveLength(calls)

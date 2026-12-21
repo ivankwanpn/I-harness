@@ -4,6 +4,7 @@ import { ChevronDown, ListChecks, RefreshCw } from 'lucide-react'
 import messageMarkdown from './message-markdown.mjs'
 import { adoptionText, teammateReport } from './team-results.mjs'
 import { AgentLine } from './AgentLine.jsx'
+import { MemberUsage } from './TeamUsage.jsx'
 import { roleName } from './team-labels.mjs'
 import { effortText, providerText, sameProtocolModel } from './model-choice.mjs'
 import { uiText, useLanguage } from './ui-language.mjs'
@@ -114,9 +115,10 @@ function Activity({ bridge, view, member, page, store }) {
   }, [bridge, sessionId, birth, member.id, member.status, member.lastReceipt?.status, member.lastReceipt?.summary])
   if (!data) return <p role="status">正在讀取工作紀錄…</p>
   if (data.unavailable) return <p className="neo-agent-hint">無法核對子代理紀錄。</p>
-  if (!data.calls.length) return null
   return (
-    <details className="neo-agent-log" open={store?.agentLogExpanded?.(page)}
+    <>
+    <MemberUsage usage={data.usage} />
+    {data.calls.length > 0 && <details className="neo-agent-log" open={store?.agentLogExpanded?.(page)}
       onToggle={(event) => store?.rememberAgentLog?.(page, event.currentTarget.open)}>
       <summary>
         <ListChecks size={15} aria-hidden="true" />
@@ -134,7 +136,8 @@ function Activity({ bridge, view, member, page, store }) {
           </li>
         ))}
       </ol>
-    </details>
+    </details>}
+    </>
   )
 }
 

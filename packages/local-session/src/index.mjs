@@ -14,6 +14,7 @@ import { openRuntime } from './runtime-modules.mjs'
 import { mountSessionTools } from './tool-profile.mjs'
 import { modelUsageStore } from './usage-store.mjs'
 import { localPrices, usageExpense } from './prices.mjs'
+import { agentTurnRecords, agentUsageDetails, teamUsageDetails, turnUsage } from './teammate-usage.mjs'
 import { catalogStamp } from './receipt-prices.mjs'
 import { visitUsage } from './usage-rows.mjs'
 import { readUsageSource, createUsageView } from './usage-view.mjs'
@@ -909,6 +910,10 @@ export async function localWorkspace(directory, options = {}) {
   }
   function activityGeneration(id, signal, birth) {
     return readTeamActivity(() => diagnosticGeneration(id, signal, birth), assertWorkspace, signal)
+  }
+  function readTurnRecords(id, snapshot, signal, history = snapshot.history()) {
+    const ledger = modelUsageStore(storage, usageRoot, id, snapshot.records()[0].digest)
+    return agentTurnRecords(ledger, id, history, signal)
   }
   const writers = new WeakMap()
   const activeToolImages = new Map()
@@ -2069,6 +2074,7 @@ export async function localWorkspace(directory, options = {}) {
       writer,
       execute,
       usage: async (log) => (await sessionUsage(usageStore(log), sessionId, log.records()[0].digest)).usage,
+      turnUsage: (log, inputId, start) => turnUsage(usageStore(log), sessionId, inputId, start),
       pricedUsage,
       goalPort: (log) => goalFor(sessionId, log),
       goalV3Port(log) {
@@ -2908,6 +2914,38 @@ export async function localWorkspace(directory, options = {}) {
         observeLocalOwner,
       )
     },
+    // Host-selected roster only. No prompt, raw input, provider credential,
+    // or child session locator goes back through the model or desktop bridge.
+    async passiveTeamUsage(sessionId, birth, members, signal) {
+      await assertWorkspace()
+      const parent = await activityGeneration(sessionId, signal, birth)
+      if (!parent || !isWorkspaceSession(parent.header()))
+        throw localFailure('TEAMMATE_SESSION_MISMATCH', '無法核對主對話。')
+      const sources = []
+      const seen = new Set()
+      for (const member of members) {
+        signal?.throwIfAborted()
+        const memberId = member.id
+        const isRoot = member.parentId === null
+        const id = isRoot ? sessionId : teammateChildSessionId({ sessionId, birth }, memberId)
+        if (seen.has(id)) continue
+        seen.add(id)
+        let records
+        try {
+          const snapshot = isRoot ? parent : await activityGeneration(id, signal)
+          if (snapshot && (isRoot || (id === member.sessionId && isTeammateTranscript(id, snapshot))))
+            records = await readTurnRecords(id, snapshot, signal)
+        } catch {
+          // One unavailable member makes this a subtotal, not a zero-cost turn.
+          signal?.throwIfAborted()
+        }
+        sources.push({ memberId, isRoot, records })
+      }
+      const catalog = await prices.read().catch(() => null)
+      await assertWorkspace()
+      signal?.throwIfAborted()
+      return teamUsageDetails(sources, catalog?.catalog)
+    },
     /** Show the route actually admitted for this member, never the current defaults. */
     async passiveTeammateModel(sessionId, birth, memberId) {
       await assertWorkspace()
@@ -2960,9 +2998,18 @@ export async function localWorkspace(directory, options = {}) {
           if (entry) entry.state = fact.errorCode ? 'failed' : 'completed'
         }
       }
+      let usage = null
+      try {
+        const records = await readTurnRecords(child, snapshot, signal, history)
+        const catalog = await prices.read().catch(() => null)
+        usage = agentUsageDetails(records, catalog?.catalog)
+      } catch {
+        // A missing meter cannot make tool activity disappear.
+        signal?.throwIfAborted()
+      }
       await assertWorkspace()
       signal?.throwIfAborted()
-      return { calls: [...steps.values()], total, turns: history.inputs.length }
+      return { calls: [...steps.values()], total, turns: history.inputs.length, usage }
     },
     /** Passive header/birth snapshot for host projections that must not acquire a session lease. */
     async passiveSessionHeader(id) {

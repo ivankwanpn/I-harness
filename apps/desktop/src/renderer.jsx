@@ -395,7 +395,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const toolLayout = useSyncExternalStore(toolTabs.subscribe, toolTabs.snapshot)
   const allowSideSession = Boolean(!embedded && view?.birth && view.workspaceEdits && !sideParent(id))
   const commands = useMemo(() => view ? commandActivity(view) : [], [view?.records, view?.localCommands])
-  const teamData = useTeamActivity(bridge, view, teamOpen || (toolLayout.visible && toolLayout.tabs.some((key) => key.startsWith('agent:'))))
+  const teamData = useTeamActivity(bridge, view, teamOpen || (toolLayout.visible &&
+    (toolLayout.current === 'context' || toolLayout.tabs.some((key) => key.startsWith('agent:')))))
   const teamActive = teamData?.members.some((agent) => agent.status === 'running') || teamData?.teams.some((team) => team.running) ||
     view?.jobs?.some((job) => job.operationId?.startsWith('team-v1-') && job.owned &&
       ['accepted', 'preparing', 'running', 'output', 'draining'].includes(job.status))
@@ -2075,6 +2076,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     data={teamData}
                     agents={agents}
                     openAgent={openAgent}
+                    openUsage={() => { closeTeam(); showTool('context') }}
                     close={closeTeam}
                     trigger={teamTrigger}
                   />

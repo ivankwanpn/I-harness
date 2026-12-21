@@ -5,6 +5,7 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { agentTab, agentAnchor } from '../src/agent-tab.mjs'
 import { listedAgents } from '../src/agent-list.mjs'
 import { TeamPanel } from '../src/TeamPanel.jsx'
+import { MemberUsage, TeamUsage } from '../src/TeamUsage.jsx'
 import { SessionProgress } from '../src/SessionProgress.jsx'
 import { SessionTodos } from '../src/SessionTodos.jsx'
 import { SubagentPage } from '../src/SubagentPage.jsx'
@@ -248,4 +249,29 @@ it('opens a local Shell in a separate tab and never mistakes an old launch for a
   expect(document.body.textContent).not.toContain('captured result')
   expect(document.body.textContent).toContain('結果待確認')
   expect(bridge.request).toHaveBeenCalledTimes(1)
+})
+
+it('opens a passive team subtotal, labels unknown costs and never mixes generations', async () => {
+  const data = { knownInputTokens:49820,outputTokens:2134,knownTotalTokens:51954,attempts:2,complete:false,
+    cacheReadTokens:null,cacheReadReports:0,billing:'subscription',estimatedCosts:null }
+  const usage = {...data,byAgent:[{memberId:'lead', isRoot:true,attempts:0},
+    { ...data,memberId:'m1',isRoot:false }]}
+  bridge.request.mockResolvedValueOnce({birth,usage})
+  await render(<TeamUsage bridge={bridge} view={view} members={members} />)
+  expect(bridge.request).toHaveBeenCalledWith('teammates/usage',{sessionId,birth})
+  const sheet = find('.neo-team-usage')
+  expect(sheet.textContent).toContain('已知小計')
+  expect(sheet.textContent).toContain((51954).toLocaleString())
+  expect(sheet.textContent).toContain('訂閱 · 費用未知')
+  expect(sheet.textContent).toContain('尚無用量收據')
+  expect(sheet.textContent).not.toContain('USD 0')
+  bridge.request.mockResolvedValueOnce({birth:'c'.repeat(64),usage})
+  await click(sheet.querySelector('button'))
+  expect(sheet.textContent).toContain('用量收據無法核對')
+  expect(sheet.textContent).not.toContain((51954).toLocaleString())
+  await render(<MemberUsage usage={{...data,complete:true,turnCount:1,turns:[
+    {...data,number:1,lastToolCount:2,lastMessageCount:8},
+  ]}} />)
+  expect(find('.neo-agent-usage').textContent).toContain('8 則訊息、2 個工具定義')
+  expect(bridge.request).toHaveBeenCalledTimes(2)
 })

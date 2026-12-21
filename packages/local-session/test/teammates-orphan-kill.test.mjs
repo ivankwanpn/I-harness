@@ -389,7 +389,10 @@ describe('G3 Phase3a real cross-process orphan kill proof', () => {
       expect(summary).toEqual({
         status: 'completed',
         answer: 'terminal answer committed before the kill',
-        usage: { knownInputTokens: 11, outputTokens: 4, totalTokens: 15 },
+        usage: {
+          knownInputTokens: 11, outputTokens: 4, totalTokens: 15,
+          scope: 'turn', attempts: 1, totalReports: 1, cacheReadTokens: null, cacheMissTokens: null, cacheReadReports: 0,
+        },
       })
       const exit = await forceKill(handle)
       expect(exit).toBeDefined()

@@ -19,6 +19,7 @@ import {
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
+import { completionUsage } from './teammate-usage.mjs'
 import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
   TEAM_BOARD_READ_TOOL_NAMES,
@@ -342,23 +343,27 @@ export function summarizeTeammateTurn(settled, usage, limits) {
     status: settled.status,
     answer: typeof settled.answer === 'string' ? settled.answer : null,
     ...(failureCode !== null ? { code: failureCode } : {}),
-    usage: {
-      knownInputTokens: usage?.knownInputTokens ?? null,
-      outputTokens: usage?.outputTokens ?? null,
-      totalTokens: usage?.totalTokens ?? null,
-    },
+    usage: completionUsage(usage),
   }
-  let text = JSON.stringify(body)
   const max = Math.min(limits?.maxSummaryChars ?? 8192, limits?.maxMessageChars ?? 16384)
-  if (text.length > max) {
-    text = JSON.stringify({ ...body, answer: typeof settled.answer === 'string' ? settled.answer.slice(0, Math.max(0, max - 160)) : null })
-    if (text.length > max)
-      text = JSON.stringify({
-        status: settled.status,
-        ...(failureCode !== null ? { code: failureCode } : {}),
-        usage: body.usage,
-      })
+  let text = JSON.stringify(body)
+  // Prefer the answer to optional counters in a small mailbox. Count JSON
+  // escaping and never discard an entire answer because of a quote or emoji.
+  if (text.length > max && body.usage.scope === 'turn') {
+    body.usage = completionUsage({ ...body.usage, scope: undefined })
+    text = JSON.stringify(body)
   }
+  if (text.length > max && body.answer) {
+    let lo = 0, hi = Math.min(max, body.answer.length)
+    const clipped = n => JSON.stringify({ ...body, answer: body.answer.slice(0, n).replace(/[\ud800-\udbff]$/, '') + '…' })
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      if (clipped(mid).length <= max) lo = mid
+      else hi = mid - 1
+    }
+    text = clipped(lo)
+  }
+  if (text.length > max) text = JSON.stringify({ ...body, answer: undefined })
   if (text.length > max || !isText(text)) throw localFailure('TEAMMATE_ACTOR_SUMMARY_TOO_LONG', '隊友回合摘要超出設定上限。')
   return text
 }
@@ -492,7 +497,7 @@ export function createTeammateActorHost(options) {
   }
 
   async function terminalFact(actor, turn, settled) {
-    const usage = await actor.loc.usage(actor.log).catch(() => null)
+    const usage = await actor.loc.turnUsage(actor.log, turn.inputId, settled.start).catch(() => null)
     const summary = summarizeTeammateTurn(settled, usage, actor.limits)
     const type = TERMINAL_FACT[settled.status]
     if (!type) throw localFailure('TEAMMATE_ACTOR_UNKNOWN_OUTCOME', '隊友回合沒有可回報的終止狀態。')
@@ -509,9 +514,7 @@ export function createTeammateActorHost(options) {
         origin: settled.origin ?? null,
         usage: usage
           ? {
-              knownInputTokens: usage.knownInputTokens ?? null,
-              outputTokens: usage.outputTokens ?? null,
-              totalTokens: usage.totalTokens ?? null,
+              ...completionUsage(usage),
               steps: usage.steps ?? null,
             }
           : null,
