@@ -90,6 +90,10 @@ const portable = process.env.IH_NEO_QA_MODE === 'portable'
         const count = packets.length
         await click('.neo-team-toggle')
         await click('.neo-team-float .neo-agent-rows button')
+        await has('.neo-agent-heading','已提交報告')
+        await has('.neo-agent-brief','最初指派')
+        await has('.neo-agent-report','最新回報')
+        await has('.neo-agent-report','README 記錄四月的結帳日是 30 日。')
         await click('.neo-agent-usage > summary')
         await has('.neo-agent-usage','3,360')
         await has('.neo-agent-usage','2,200')

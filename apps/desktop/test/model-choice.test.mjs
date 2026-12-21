@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest'
 import {
   dropRememberedModel,
   modelAvailable,
+  recordedProviderText,
   staleRememberedModel,
 } from '../src/model-choice.mjs'
 import { preferenceKey } from '../src/workspace-preferences.mjs'
@@ -11,6 +12,16 @@ const cedar = { profile: 'north', model: 'cedar' }
 const cedarHigh = { ...cedar, reasoningEffort: 'high' }
 const choices = [cedar, { profile: 'south', model: 'cedar' }]
 const scope = 'folder-fixture'
+
+it('names past subscriptions without showing the opaque key and keeps distinct API profiles recognizable', () => {
+  const profile = 'codex-sub-0123456789abcdef'
+  expect(recordedProviderText({ profile, model: 'old' }, null)).toBe('ChatGPT 訂閱')
+  expect(recordedProviderText({ profile: 'codex-sub-development', model: 'old' })).toBe('codex-sub-development')
+  expect(recordedProviderText(cedar, choices.map(c => ({ ...c, providerLabel: 'Cloud' })))).toBe('Cloud (north)')
+  expect(recordedProviderText({ ...cedar, protocol: 'responses' }, [{ ...cedar, providerLabel: 'Other', protocol: 'chat' }]))
+    .toBe('north')
+  expect(recordedProviderText(null)).toBeUndefined()
+})
 
 it('keeps valid remembered selections unchanged and detects only choices absent from the loaded catalog', () => {
   expect(modelAvailable(cedarHigh, choices)).toBe(true)

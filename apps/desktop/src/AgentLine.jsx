@@ -31,7 +31,7 @@ export function AgentRows({ agents, openAgent, label }) {
         <button type="button" className="neo-member" key={agent.key}
           title={uiText('在右側開啟 {name}', { name: agent.name })}
           onClick={() => openAgent?.(agent.key, agent.name)}>
-          <AgentLine name={agent.name} model={agent.selection?.model} state={agent.status} />
+          <AgentLine name={agent.name} model={agent.selection?.model} state={agent.status} reported={agent.reported} />
           <ChevronRight size={13} aria-hidden="true" />
         </button>
       ))}
@@ -39,7 +39,7 @@ export function AgentRows({ agents, openAgent, label }) {
   )
 }
 
-export function AgentLine({ name, model, state, status }) {
+export function AgentLine({ name, model, state, status, reported }) {
   const running = state === 'running' || state === 'claimed'
   const description = model ? name + ' · ' + model : name
   return (
@@ -51,7 +51,7 @@ export function AgentLine({ name, model, state, status }) {
       </span>
       <small className="neo-agent-state" data-state={state}>
         {running && <LoaderCircle className="neo-progress-running" size={12} aria-hidden="true" />}
-        {status ?? (Object.hasOwn(labels, state) ? labels[state] : '結果待確認')}
+        {status ?? (reported ? uiText('已提交報告') : Object.hasOwn(labels, state) ? labels[state] : '結果待確認')}
       </small>
     </>
   )

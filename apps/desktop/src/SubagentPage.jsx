@@ -6,7 +6,7 @@ import { adoptionText, teammateReport } from './team-results.mjs'
 import { AgentLine } from './AgentLine.jsx'
 import { MemberUsage } from './TeamUsage.jsx'
 import { roleName } from './team-labels.mjs'
-import { effortText, providerText, sameProtocolModel } from './model-choice.mjs'
+import { effortText, recordedProviderText } from './model-choice.mjs'
 import { uiText, useLanguage } from './ui-language.mjs'
 import { TeamBoardControl } from './TeamBoardControl.jsx'
 import { toolLabel } from './RecordedTool.jsx'
@@ -28,13 +28,13 @@ function Report({ text }) {
 }
 
 function RouteDetails({ selection, protocol, choices = [], role }) {
-  const route = selection && choices.find((item) =>
-    sameProtocolModel({ ...selection, protocol: protocol ?? selection.protocol }, item),
-  )
-  const provider = providerText(route, choices) || selection?.profile
+  const provider = recordedProviderText(selection && {
+    ...selection, protocol: protocol ?? selection.protocol,
+  }, choices, uiText('ChatGPT 訂閱'))
   return (
     <small className="neo-member-route">
-      {[role, provider, selection?.model, selection && effortText(selection.reasoningEffort)].filter(Boolean).join(' · ')}
+      {[role && uiText(role), provider,
+        selection?.model, selection && uiText(effortText(selection.reasoningEffort))].filter(Boolean).join(' · ')}
     </small>
   )
 }
@@ -96,6 +96,48 @@ function MemberResult({ bridge, sessionId, task }) {
   )
 }
 
+const checkTools = new Map([
+  ['run_workspace_check', '工作區檢查'],
+  ['run_confined_snapshot_check', '隔離快照檢查'],
+  ['run_confined_snapshot_command', '隔離快照指令'],
+])
+const activityStates = {
+  completed: '已完成', failed: '失敗', pending: '等待結果', passed: '通過', unrun: '未執行', unknown: '未知',
+}
+
+function ActivityRow({ call, check = call?.check }) {
+  // A completed tool call can still report a failed or inconclusive check.
+  const state = call?.state === 'pending' ? 'pending' : check?.status ?? call?.state
+  const tool = check?.tool ?? call?.name
+  const name = checkTools.has(tool) ? uiText(checkTools.get(tool)) : toolLabel(tool)
+  const detail = check?.id ?? call?.path
+  return (
+    <li>
+      {call ? <span>{name} {detail && <bdi dir="ltr">{detail}</bdi>}</span>
+        : <bdi title={name}>{check.id ?? name}</bdi>}
+      <small data-state={state}>
+        {uiText(activityStates[state] ?? '未知')}
+        {state !== 'pending' && Number.isSafeInteger(check?.exitCode) &&
+          ' · ' + uiText('退出碼 {code}', { code: check.exitCode })}
+        {check?.outputTruncated && <span className="neo-check-truncation">{uiText('記錄的輸出已截斷')}</span>}
+      </small>
+    </li>
+  )
+}
+
+function TurnChecks({ verification }) {
+  if (verification?.scope !== 'turn' || !Array.isArray(verification.checks)) return null
+  const { checks, omitted } = verification
+  return (
+    <section className="neo-agent-checks">
+      <h3>{uiText('本回合檢查')}</h3>
+      {checks.length > 0 && <ol>{checks.map((check, i) => <ActivityRow key={i} check={check} />)}</ol>}
+      {!checks.length && omitted === 0 && <span className="neo-agent-hint">{uiText('本回合未執行檢查。')}</span>}
+      {omitted > 0 && <span className="neo-agent-hint">{uiText('另有 {count} 項檢查未顯示', { count: omitted })}</span>}
+    </section>
+  )
+}
+
 function Activity({ bridge, view, member, page, store }) {
   const [data, set] = useState(null)
   const { sessionId, birth } = view
@@ -115,8 +157,13 @@ function Activity({ bridge, view, member, page, store }) {
   }, [bridge, sessionId, birth, member.id, member.status, member.lastReceipt?.status, member.lastReceipt?.summary])
   if (!data) return <p role="status">正在讀取工作紀錄…</p>
   if (data.unavailable) return <p className="neo-agent-hint">無法核對子代理紀錄。</p>
+  // The roster and activity are read independently and may describe different turns.
+  const turnId = member.lastReceipt?.turnId
+  const sameTurn = member.status === 'idle' && typeof turnId === 'string' && turnId.length > 0 &&
+    data.verificationTurnId === turnId
   return (
     <>
+    {sameTurn && <TurnChecks verification={data.verification} />}
     <MemberUsage usage={data.usage} />
     {data.calls.length > 0 && <details className="neo-agent-log" open={store?.agentLogExpanded?.(page)}
       onToggle={(event) => store?.rememberAgentLog?.(page, event.currentTarget.open)}>
@@ -127,14 +174,7 @@ function Activity({ bridge, view, member, page, store }) {
       </summary>
       {data.total > data.calls.length && <small>只顯示最近 100 次工具操作。</small>}
       <ol>
-        {data.calls.map((call, index) => (
-          <li key={index}>
-            <span>{toolLabel(call.name)} {call.path && <bdi dir="ltr">{call.path}</bdi>}</span>
-            <small data-state={call.state}>
-              {call.state === 'completed' ? '已完成' : call.state === 'failed' ? '失敗' : '等待結果'}
-            </small>
-          </li>
-        ))}
+        {data.calls.map((call, index) => <ActivityRow key={index} call={call} />)}
       </ol>
     </details>}
     </>
@@ -209,7 +249,7 @@ export function SubagentPage({ bridge, view, data, agents, page, store, choices 
     <section className="neo-agent-page" aria-label={task ? uiText('共享任務') : uiText('子代理詳情')}>
       <header className="neo-agent-heading">
         {agent ? (
-          <AgentLine name={agent.name} state={agent.status} />
+          <AgentLine name={agent.name} state={agent.status} reported={agent.reported} />
         ) : <strong>{task ? '共享任務' : '子代理'}</strong>}
         {!invalid && <button type="button" className="neo-icon" disabled={loading}
           aria-label="重新整理紀錄" title="重新整理紀錄" onClick={retry}><RefreshCw size={14} /></button>}
@@ -227,13 +267,16 @@ export function SubagentPage({ bridge, view, data, agents, page, store, choices 
               role={agent.name === agent.role ? null : agent.role} />
             {agent.description && (
               <section className="neo-agent-brief">
-                <h3>任務</h3>
+                <h3>{agent.member ? uiText('最初指派') : uiText('任務')}</h3>
                 <p dir="auto">{agent.description}</p>
               </section>
             )}
-            {agent.member && <Activity key={revision} member={agent.member} bridge={bridge} view={view} page={page} store={store} />}
+            {agent.member && <Activity key={JSON.stringify([page, revision, agent.member.status, agent.member.lastReceipt?.turnId])}
+              member={agent.member} bridge={bridge} view={view} page={page} store={store} />}
             <section className="neo-agent-report">
-              <h3>{agent.member?.status === 'running' && agent.member.lastReceipt?.summary ? '上次回報' : '回報'}</h3>
+              <h3>{agent.member?.lastReceipt?.summary
+                ? uiText(agent.member.status === 'running' ? '上次回報' : '最新回報')
+                : uiText('回報')}</h3>
               {agent.member ? (
                 <>
                   {agent.member.failureCode && <code>{agent.member.failureCode}</code>}

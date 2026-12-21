@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useMemo, useState } from 'react'
 import { ChartNoAxesColumn, ChevronDown, RefreshCw } from 'lucide-react'
 import { costText } from './UsagePricing.jsx'
 import { uiText, useLanguage } from './ui-language.mjs'
@@ -90,6 +90,10 @@ export function TeamUsage({ bridge, view, members }) {
   const { sessionId, birth } = view
   // No meter or ledger scan when the floating panel alone is open.
   const change = JSON.stringify(members.map(m => [m.id, m.status, m.lastReceipt?.turnId]))
+  // Only a successful turn advances completedCount. Keep streamed text and tools out of this trigger.
+  const leadRevision = useMemo(() => view.records?.findLast(({ fact }) =>
+    ['turn/start', 'turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type),
+  )?.revision, [view.records])
   useEffect(() => {
     let active = true
     setData(undefined)
@@ -100,7 +104,7 @@ export function TeamUsage({ bridge, view, members }) {
       () => { if (active) setData(null) },
     )
     return () => { active = false }
-  }, [bridge, sessionId, birth, view.completedCount, change, revision])
+  }, [bridge, sessionId, birth, view.completedCount, leadRevision, change, revision])
   return (
     <section className="neo-team-usage" aria-label={uiText('團隊用量')}>
       <header>

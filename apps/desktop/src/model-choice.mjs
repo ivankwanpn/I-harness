@@ -40,6 +40,14 @@ export function providerText(route, routes) {
   const duplicate = routes.some((r) => r.profile !== route.profile && (r.providerLabel || r.profile) === name)
   return duplicate ? name + ' (' + route.profile + ')' : name
 }
+// A past session can be opened after its subscription has been disconnected.
+// Never show the opaque account-derived key as a provider name.
+export function recordedProviderText(selection, choices = [], subscriptionLabel = 'ChatGPT 訂閱') {
+  if (!selection) return
+  if (/^codex-sub-[0-9a-f]{16}$/.test(selection.profile)) return subscriptionLabel
+  const route = choices?.find(item => sameProtocolModel(selection, item))
+  return providerText(route, choices) || selection.profile
+}
 export const effortText = (value) =>
   ({ off: '停用思考', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' })[value] ??
   value ??

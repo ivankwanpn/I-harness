@@ -6,6 +6,7 @@ import { agentTab, agentAnchor } from '../src/agent-tab.mjs'
 import { listedAgents } from '../src/agent-list.mjs'
 import { TeamPanel } from '../src/TeamPanel.jsx'
 import { MemberUsage, TeamUsage } from '../src/TeamUsage.jsx'
+import { setLanguage } from '../src/ui-language.mjs'
 import { SessionProgress } from '../src/SessionProgress.jsx'
 import { SessionTodos } from '../src/SessionTodos.jsx'
 import { SubagentPage } from '../src/SubagentPage.jsx'
@@ -32,6 +33,7 @@ beforeEach(() => {
   const { window } = new JSDOM('<main></main>', { url: 'https://panel.test/' })
   vi.stubGlobal('window', window)
   vi.stubGlobal('document', window.document)
+  vi.stubGlobal('localStorage', window.localStorage)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   root = createRoot(find('main'))
   tabs = sidebarTabs(window.localStorage, 'test')
@@ -50,12 +52,166 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  setLanguage('zh-Hant')
   window.close()
   vi.unstubAllGlobals()
 })
 const render = (node) => act(async () => root.render(node))
 const page = (key) => <SubagentPage key={key} bridge={bridge} view={view} data={data}
   store={tabs} agents={listedAgents(view, data)} page={key} />
+
+function showTester(turnId, status = 'idle', answer = 'Report m1') {
+  const member = { ...members[0], role: 'test_engineer', name: 'tester', status,
+    lastReceipt: { turnId, status: 'completed', summary: JSON.stringify({ status: 'completed', answer }) } }
+  const roster = { ...data, members: [member] }
+  return render(<SubagentPage bridge={bridge} view={view} data={roster} store={tabs}
+    agents={listedAgents(view, roster)} page={agentTab(birth, 'member', member.id)} />)
+}
+const activity = (verificationTurnId, checks, omitted = 0) => ({
+  birth, memberId: 'm1', calls: [], total: 0, verificationTurnId, verification: { scope: 'turn', checks, omitted },
+})
+
+it('distinguishes the original assignment and latest report without exposing a disconnected subscription key', async () => {
+  const member = {
+    ...members[0], name: 'tester', role: 'test_engineer', description: 'Check the first version.',
+    selection: { ...selection, profile: 'codex-sub-9876543210abcdef' },
+    lastReceipt: { turnId: 'follow-up', status: 'completed', summary: JSON.stringify({
+      status: 'completed', answer: 'Second run failed.',
+    }) },
+  }
+  const roster = { ...data, members: [member] }
+  bridge.request.mockResolvedValue(activity('follow-up', [{ tool: 'run_workspace_check', id: 'unit',
+    status: 'failed', exitCode: 1 }]))
+  await render(<SubagentPage bridge={bridge} view={view} data={roster} store={tabs}
+    agents={listedAgents(view, roster)} page={agentTab(birth, 'member', member.id)} />)
+  expect(find('.neo-member-route').textContent).toBe('測試工程師 · ChatGPT 訂閱 · Astra · Max')
+  expect(find('.neo-agent-brief h3').textContent).toBe('最初指派')
+  expect(find('.neo-agent-report h3').textContent).toBe('最新回報')
+  expect(find('.neo-agent-report').textContent).toContain('Second run failed.')
+  expect(find('.neo-agent-state').textContent).toBe('已提交報告')
+  expect(find('.neo-agent-checks').textContent).toContain('退出碼 1')
+  await act(async () => setLanguage('en'))
+  expect(find('.neo-member-route').textContent).toBe('Test engineer · ChatGPT subscription · Astra · Max')
+  expect(find('.neo-agent-report h3').textContent).toBe('Latest report')
+  expect(find('.neo-agent-brief h3').textContent).toBe('Original assignment')
+})
+
+it('shows the check verdict and exit code separately from the completed task in all three languages', async () => {
+  const tool = 'run_workspace_check'
+  const checks = [
+    { tool, id: 'unit', status: 'passed', exitCode: 0 },
+    { tool, id: 'lint', status: 'failed', exitCode: 1 },
+    { tool, id: 'typecheck', status: 'unrun', exitCode: null },
+    { tool, id: null, status: 'unknown', exitCode: null },
+  ]
+  const calls = checks.map(check => ({ name: tool, state: check.exitCode === null ? check.status : 'completed', check }))
+  calls.push({ name: tool, state: 'pending', check: { ...checks[3], id: 'queued' } })
+  bridge.request.mockResolvedValue({ ...activity('first', checks, 1), calls, total: calls.length })
+  await showTester('first')
+  expect(find('.neo-agent-state').textContent).toBe('已提交報告')
+  for (const [language, passed, failed, unrun, unknown, fallback, omitted, pending] of [
+    ['zh-Hant', '通過 · 退出碼 0', '失敗 · 退出碼 1', '未執行', '未知', '工作區檢查', '另有 1 項檢查未顯示', '等待結果'],
+    ['zh-Hans', '通过 · 退出码 0', '失败 · 退出码 1', '未执行', '未知', '工作区检查', '另有 1 项检查未显示', '等待结果'],
+    ['en', 'Passed · Exit code 0', 'Failed · Exit code 1', 'Not run', 'Unknown', 'Workspace check', '1 check omitted', 'Waiting for results'],
+  ]) {
+    await act(async () => setLanguage(language))
+    const summary = find('.neo-agent-checks')
+    expect(summary.textContent).toContain(omitted)
+    expect([...summary.querySelectorAll('li bdi')].map(node => node.textContent)).toEqual(['unit', 'lint', 'typecheck', fallback])
+    const states = area => [...area.querySelectorAll('li small')].map(node => node.textContent)
+    expect(states(summary)).toEqual([passed, failed, unrun, unknown])
+    expect(states(find('.neo-agent-log'))).toEqual([passed, failed, unrun, unknown, pending])
+  }
+  expect(bridge.request).toHaveBeenCalledTimes(1)
+})
+
+it('keeps an inconclusive snapshot check unknown even with exit code zero', async () => {
+  const check = { tool: 'run_confined_snapshot_check', id: null, status: 'unknown', exitCode: 0 }
+  const command = { tool: 'run_confined_snapshot_command', id: null, status: 'failed', exitCode: 1 }
+  const calls = [check, command].map(check => ({ name: check.tool, state: check.status, check }))
+  bridge.request.mockResolvedValue({ ...activity('first', [check, command]), calls, total: calls.length })
+  await showTester('first')
+  for (const [language, name, commandName, unknown] of [
+    ['zh-Hant', '隔離快照檢查', '隔離快照指令', '未知 · 退出碼 0'],
+    ['zh-Hans', '隔离快照检查', '隔离快照命令', '未知 · 退出码 0'],
+    ['en', 'Isolated snapshot check', 'Isolated snapshot command', 'Unknown · Exit code 0'],
+  ]) {
+    await act(async () => setLanguage(language))
+    for (const area of ['.neo-agent-checks', '.neo-agent-log']) {
+      expect(find(area).textContent).toContain(name)
+      expect(find(area).textContent).toContain(commandName)
+      expect(find(area + ' li small').textContent).toBe(unknown)
+    }
+  }
+})
+
+it('warns when check output was truncated even if the process returned zero', async () => {
+  const check = { tool: 'run_workspace_check', id: 'unit', status: 'unknown', exitCode: 0, outputTruncated: true }
+  bridge.request.mockResolvedValue(activity('large', [check]))
+  await showTester('large')
+  expect(find('.neo-agent-checks').textContent).toContain('記錄的輸出已截斷')
+  expect(find('.neo-agent-checks').textContent).not.toContain('通過')
+  await act(async () => setLanguage('en'))
+  expect(find('.neo-agent-checks').textContent).toContain('Recorded output truncated')
+})
+
+it('distinguishes an empty check record from omitted or absent evidence', async () => {
+  bridge.request.mockResolvedValueOnce(activity('first', []))
+  await showTester('first')
+  for (const [language, label] of [
+    ['zh-Hant', '本回合未執行檢查。'], ['zh-Hans', '本轮未执行检查。'], ['en', 'No checks ran this turn.'],
+  ]) {
+    await act(async () => setLanguage(language))
+    expect(find('.neo-agent-checks').textContent).toContain(label)
+  }
+  bridge.request.mockResolvedValueOnce(activity('second', [], 2))
+  await showTester('second')
+  expect(find('.neo-agent-checks').textContent).toContain('2 checks omitted')
+  expect(find('.neo-agent-checks').textContent).not.toContain('No checks ran')
+  bridge.request.mockResolvedValueOnce({ birth, memberId: 'm1', calls: [], total: 0 })
+  await showTester('third')
+  expect(find('.neo-agent-checks')).toBeNull()
+})
+
+it('waits for the matching report before displaying newer activity as this turn’s checks', async () => {
+  const check = { tool: 'run_workspace_check', id: 'test-B', status: 'passed', exitCode: 0 }
+  bridge.request.mockResolvedValue(activity('B', [check]))
+  await showTester('A', 'idle', 'Report A failed')
+  expect(find('.neo-agent-report').textContent).toContain('Report A failed')
+  expect(find('.neo-agent-checks')).toBeNull()
+  await showTester('B', 'idle', 'Report B')
+  expect(find('.neo-agent-report').textContent).toContain('Report B')
+  expect(find('.neo-agent-checks').textContent).toContain('test-B')
+  expect(find('.neo-agent-checks').textContent).toContain('通過')
+})
+
+it.each([['A', undefined], [undefined, 'A'], [undefined, undefined], ['', ''], ['B', 'A']])(
+  'never claims no checks ran when receipt %s and verification %s cannot be matched',
+  async (turnId, verificationTurnId) => {
+    bridge.request.mockResolvedValueOnce(activity(verificationTurnId, []))
+    await showTester(turnId)
+    expect(find('.neo-agent-checks')).toBeNull()
+  },
+)
+
+it('clears a prior check when an identical receipt belongs to a new turn and ignores late replies', async () => {
+  const first = activity('first', [{ tool: 'run_workspace_check', id: 'unit', status: 'passed', exitCode: 0 }])
+  const late = Promise.withResolvers()
+  bridge.request.mockResolvedValueOnce(first).mockReturnValueOnce(late.promise).mockResolvedValueOnce(activity('third', []))
+  await showTester('first')
+  expect(find('.neo-agent-checks').textContent).toContain('通過')
+  await showTester('second')
+  expect(find('.neo-agent-checks')).toBeNull()
+  await showTester('third')
+  await act(async () => late.resolve({ ...first, verificationTurnId: 'third' }))
+  expect(find('.neo-agent-checks').textContent).toContain('本回合未執行檢查。')
+  bridge.request.mockResolvedValueOnce({ ...first, verificationTurnId: 'third' })
+  await showTester('third', 'running')
+  expect(find('.neo-agent-checks')).toBeNull()
+  bridge.request.mockResolvedValueOnce(activity('fourth', []))
+  await showTester('fourth')
+  expect(find('.neo-agent-checks').textContent).toContain('本回合未執行檢查。')
+})
 
 it('offers exactly the same identities on both panels, keeps names separate and does not embed reports', async () => {
   const agents = listedAgents(view, data)
@@ -249,6 +405,43 @@ it('opens a local Shell in a separate tab and never mistakes an old launch for a
   expect(document.body.textContent).not.toContain('captured result')
   expect(document.body.textContent).toContain('結果待確認')
   expect(bridge.request).toHaveBeenCalledTimes(1)
+})
+
+it.each(['turn/failed', 'turn/stopped', 'turn/interrupted'])(
+  'refreshes an open team summary after %s even when the completed count is unchanged',
+  async (type) => {
+    const show = (records) => render(<TeamUsage bridge={bridge} members={members}
+      view={{ ...view, records, live: null, completedCount: 1 }} />)
+    const usage = { byAgent: [], knownTotalTokens: 30, attempts: 1, complete: true }
+    bridge.request.mockResolvedValueOnce({ birth, usage })
+    const previous = { revision: 3, fact: { type: 'turn/end' } }
+    await show([previous])
+    const sheet = find('.neo-team-usage')
+    expect(sheet.textContent).toContain('已核對合計')
+    bridge.request.mockResolvedValueOnce({ birth, usage: { ...usage, knownTotalTokens: 48, complete: false } })
+    const records = [previous, { revision: 5, fact: { type: 'turn/start' } }, { revision: 6, fact: { type } }]
+    await show(records)
+    expect(sheet.textContent).toContain('已知小計')
+    expect(sheet.textContent).toContain('48 tokens')
+    await show(structuredClone(records))
+    expect(bridge.request).toHaveBeenCalledTimes(2)
+  },
+)
+
+it('refreshes team usage at lead turn boundaries without re-reading for streamed text or tools', async () => {
+  const show = (records, live) => render(<TeamUsage bridge={bridge} members={members}
+    view={{ ...view, records, live, headRevision: records.at(-1)?.revision }} />)
+  bridge.request.mockResolvedValue({ birth, usage: { byAgent: [], attempts: 1, knownTotalTokens: 30 } })
+  await show([], null)
+  const start = { revision: 2, fact: { type: 'turn/start' } }
+  await show([start], turn)
+  expect(bridge.request).toHaveBeenCalledTimes(2)
+  const tools = [start, { revision: 3, fact: { type: 'tool/request' } }, { revision: 4, fact: { type: 'tool/result' } }]
+  await show(tools, { ...turn, step: 4, phase: 'requesting' })
+  await show(tools, { ...turn, step: 4, text: 'streamed text' })
+  expect(bridge.request).toHaveBeenCalledTimes(2)
+  await show([...tools, { revision: 5, fact: { type: 'turn/end' } }], null)
+  expect(bridge.request).toHaveBeenCalledTimes(3)
 })
 
 it('opens a passive team subtotal, labels unknown costs and never mixes generations', async () => {

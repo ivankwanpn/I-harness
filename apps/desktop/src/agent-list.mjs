@@ -1,6 +1,13 @@
 import { agentTab } from './agent-tab.mjs'
 import { roleName, roles } from './team-labels.mjs'
 
+// Live agents can edit or execute approved checks. The separate proposal
+// roles retain their existing task-oriented labels.
+const liveRoles = {
+  architect: '架構師', implementer: '開發工程師', test_engineer: '測試工程師',
+  reviewer: '審查員', diagnostician: '診斷工程師',
+}
+
 // Project the same row in both floating lists. Building the list is passive.
 // An unstarted assignment and its running/completed job share the same tab.
 export function listedAgents(view, data) {
@@ -12,10 +19,11 @@ export function listedAgents(view, data) {
     for (const member of data.members ?? []) {
       const key = agentTab(birth, 'member', member.id)
       if (!key) continue
-      const role = Object.hasOwn(roles, member.role) ? roles[member.role] : member.role
+      const role = Object.hasOwn(liveRoles, member.role) ? liveRoles[member.role] : member.role
       rows.push({
         key, name: member.name || role, role, member, description: member.description,
         selection: member.selection,
+        reported: member.status === 'idle' && member.lastReceipt?.status === 'completed' && !!member.lastReceipt.summary,
         status: member.status === 'idle' ? (member.lastReceipt?.status ?? 'idle') : member.status,
       })
     }

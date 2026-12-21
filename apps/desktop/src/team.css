@@ -330,10 +330,11 @@
 .neo-agent-heading > svg {color:var(--ih-accent)}
 .neo-agent-heading .neo-agent-state {font-size:12px;color:var(--ih-muted)}
 .neo-agent-heading .neo-agent-state[data-state="completed"],
+:is(.neo-agent-log,.neo-agent-checks) small[data-state="passed"],
 .neo-agent-log small[data-state="completed"],.neo-task-meta [data-state="completed"] {color:var(--ih-success)}
 .neo-agent-heading .neo-agent-state:is([data-state="running"],[data-state="claimed"]) {color:var(--ih-accent)}
 .neo-agent-heading .neo-agent-state:is([data-state="failed"],[data-state="blocked"],[data-state="unknown"]),
-.neo-agent-log small[data-state="failed"],.neo-agent-page [role=alert] {color:var(--ih-danger)}
+:is(.neo-agent-log,.neo-agent-checks) small[data-state="failed"],.neo-agent-page [role=alert] {color:var(--ih-danger)}
 .neo-agent-page-scroll {
   flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
   padding:12px 16px 24px;user-select:text;
@@ -348,10 +349,12 @@
 .neo-agent-log > summary {list-style:none;display:flex;align-items:center;gap:7px;padding:10px 0;cursor:pointer}
 .neo-agent-log > summary > svg:last-child {margin-inline-start:auto}
 .neo-agent-log[open] > summary > svg:last-child {transform:rotate(180deg)}
-.neo-agent-log ol {padding:0;list-style:none;max-height:34vh;overflow:auto;overscroll-behavior:contain;margin:0 0 8px;scrollbar-width:thin}
-.neo-agent-log li {display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:5px 3px}
+.neo-agent-checks {font-size:12px}
+.neo-check-truncation {display:block;white-space:normal;text-align:end;color:var(--ih-muted)}
+:is(.neo-agent-log,.neo-agent-checks) ol {padding:0;list-style:none;max-height:34vh;overflow:auto;overscroll-behavior:contain;margin:0 0 8px;scrollbar-width:thin}
+:is(.neo-agent-log,.neo-agent-checks) li {display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:5px 3px}
 .neo-agent-log li bdi,.neo-agent-hint,.neo-agent-files {color:var(--ih-muted)}
-.neo-agent-log li small {white-space:nowrap;font-size:11px}
+:is(.neo-agent-log,.neo-agent-checks) li small {white-space:nowrap;font-size:11px}
 .neo-agent-report .neo-member-result {border:none;line-height:1.75}
 .neo-agent-report .neo-member-result :is(h1,h2,h3,h4,h5,h6) {font-size:14px;margin:14px 0 6px}
 .neo-agent-report .neo-member-result table {table-layout:auto;width:100%;font-size:12px}

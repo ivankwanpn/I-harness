@@ -1,4 +1,5 @@
 import { uiText } from './ui-language.mjs'
+import { recordedProviderText } from './model-choice.mjs'
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, PanelRightClose, Plus, X } from 'lucide-react'
@@ -1171,7 +1172,7 @@ export function ToolSidebar({
                 {[
                   ['工作階段', view.title || view.sessionId],
                   ['已受理輸入', view.inputCount],
-                  ['提供者設定', view.lastSelection?.profile],
+                  ['提供者設定', recordedProviderText(view.lastSelection, choices, uiText('ChatGPT 訂閱'))],
                   ['最近選用模型', view.lastSelection?.model],
                   ['已完成回合', view.completedCount],
                   ['最新紀錄', view.headRevision],
