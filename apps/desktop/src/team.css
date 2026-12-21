@@ -159,33 +159,20 @@
   font-weight: 550;
 }
 .neo-team-note,
-.neo-team-empty,
+.neo-activity-empty,
 .neo-team-board-empty,
 .neo-team-board-error {
   font-size: 12px;
+  line-height: 1.5;
   color: var(--ih-muted);
   margin: 0;
-  padding: 6px 7px;
+  padding: 3px 5px 5px;
 }
 .neo-team-note[role='alert'],
 .neo-team-board-error {
   color: var(--ih-danger);
 }
-.neo-team-empty {
-  padding: 14px;
-}
-.neo-team-empty strong {
-  font-size: 13px;
-  color: var(--ih-text);
-  font-weight: 550;
-}
-.neo-team-empty p {
-  margin: 5px 0 0;
-}
-.neo-team-board[data-inactive] ~ .neo-team-empty,
-.neo-team-board:has(.neo-team-board-task, .neo-team-board-error) ~ .neo-team-empty {
-  display: none;
-}
+.neo-progress-stack .neo-todo-progress[data-empty] { padding: 6px; }
 .neo-team-board-list,
 .neo-team-board-warnings {
   margin: 0;
@@ -259,6 +246,16 @@
   flex:0 1 auto;
   min-height:0;
 }
+/* Keep empty sections readable without taking scroll space from long lists.
+   If the window is too short for one item per section, scroll the panel. */
+:is(.neo-team-float,.neo-progress-stack) > section:not(:has(.neo-activity-scroll)) {
+  flex: none;
+}
+:is(.neo-team-float,.neo-progress-stack) > section:has(.neo-activity-scroll) {
+  min-height: 72px;
+}
+.neo-progress-stack > section[data-paged] { min-height: 112px; }
+.neo-progress-stack > section:has(.neo-todo-body[hidden]) { flex: none; min-height: 0; }
 .neo-progress-stack .neo-todo-body[hidden] {display:none}
 .neo-progress-stack .neo-todo-body progress {flex:none}
 .neo-activity-scroll {
@@ -368,3 +365,35 @@
 }
 .neo-member:focus-visible {outline:2px solid var(--ih-accent);outline-offset:-2px}
 .neo-team-board-task .neo-task-alert {color:var(--ih-danger)}
+
+.neo-progress-asides .neo-team-kicker { padding-block: 0 3px; }
+.neo-progress-asides .neo-team-kicker small { margin-inline-start: 4px; font-weight: 400; }
+.neo-progress-asides .neo-team-kicker .neo-icon { width: 22px; height: 22px; color: var(--ih-muted); }
+.neo-progress-stack .neo-job-rows button > span { min-width: 0; }
+.neo-progress-stack .neo-job-rows button > span > span { color: var(--ih-muted); }
+.neo-progress-stack .neo-job-rows button:disabled { cursor: default; }
+.neo-progress-stack .neo-job-rows button:disabled:hover { background: transparent; }
+.neo-progress-stack .neo-job-rows small[data-state=failed] { color:var(--ih-danger); }
+.neo-progress-stack .neo-job-rows small[data-state=running] { color:var(--ih-accent); }
+
+.neo-local-command-list { display: grid; gap: 4px; padding-bottom: 10px; }
+.neo-local-command-list button {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 7px;
+  text-align: start;
+  background: transparent;
+  color: var(--ih-text);
+  font: inherit;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--ih-radius-control);
+  cursor: pointer;
+}
+.neo-local-command-list button:hover { background: var(--ih-hover); }
+.neo-local-command-list button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.neo-shell-detail pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.neo-shell-detail h3, .neo-shell-detail h4 { font-weight: 550; font-size: 13px; }
+:is(.neo-progress-jobs,.neo-local-command-list) small[data-state=running] { color:var(--ih-accent); }
+:is(.neo-progress-jobs,.neo-local-command-list) small[data-state=failed] { color:var(--ih-danger); }

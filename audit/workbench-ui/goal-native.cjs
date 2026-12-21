@@ -182,6 +182,10 @@ const wait = async (fn, ms, label) => {
           await wait(() => packets.some((p) => p.round === 1), 10000, 'first goal model request')
           await wait(() => ui("document.querySelector('.neo-goal-strip time')?.textContent!=='0s' && !!document.querySelector('.neo-goal-strip [aria-label=暫停持續工作]')"), 5000, 'clock is moving')
           await cap('goal-dock')
+          const gap = await ui(`document.querySelector('.session-composer .composer-surface').getBoundingClientRect().top -
+            document.querySelector('.session-composer .neo-goal-dock').getBoundingClientRect().bottom`)
+          if (!(gap >= 6 && gap <= 12)) throw Error('Unexpected goal to composer spacing ' + gap)
+          await fs.writeFile(path.join(folder, 'goal-spacing.json'), JSON.stringify({ gap }))
           await tap("document.querySelector('.neo-goal-overview')")
           await cap('goal-running')
           await set('.composer-input', '先回答這一筆人工訊息。')

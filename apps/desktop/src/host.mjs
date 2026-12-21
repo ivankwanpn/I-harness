@@ -4,6 +4,7 @@ import path from 'node:path'
 import { workspacePreferences, isWorkspacePreference, sessionName } from './workspace-settings.mjs'
 import { desktopModels } from './desktop-models.mjs'
 import { settingsTargets } from './settings-targets.mjs'
+import { sideParent } from './side-session.mjs'
 import { referenceTools } from './reference-tools.mjs'
 import { changeRevision } from './turn-locator.mjs'
 import { localSessionTitle } from '@ih-neo/session-title'
@@ -44,6 +45,7 @@ import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
 import { createApprovalReviewer } from './approval-reviewer.mjs'
 import { windowApprovals } from './window-approvals.mjs'
+import { commandReceipt } from './command-activity.mjs'
 import { createHash as createNodeHash } from 'node:crypto'
 import workspaceCheckConfirmation from './workspace-check-confirm.cjs'
 workspaceCheckConfirmation.setWorkspaceCheckHashFactory(createNodeHash)
@@ -471,10 +473,18 @@ async function hostForWorkspace(
     requests = new Set()
   let closed = false,
     closing,
-    view,
-    selectionVersion = 0,
     sequence = 0,
     transportRegistered = false
+  // One actor registry, two independent view lifetimes. A side tab must
+  // never replace the main file reader, terminal, or approval selection.
+  const primaryPane = { version: 0 }
+  const sidePane = { version: 0 }
+  const paneFor = id => id && sidePane.view?.id === id ? sidePane : primaryPane
+  function detachSide() {
+    sidePane.version++
+    sidePane.view?.fileReads.abort()
+    sidePane.view = undefined
+  }
   const initialSession = sessionName(config.session ?? 'main')
   const windowId = randomUUID()
   const model = config.model ?? process.env.IH_NEO_MODEL,
@@ -510,18 +520,19 @@ async function hostForWorkspace(
     return pending
   }
   const post = (id, notice) => {
+    const currentPane = paneFor(id)
     const hooks = actors.get(id)?.hooks
     if (hooks && (notice.type === 'question/pending' || notice.type === 'approval/pending'))
       void hooks.pending(notice.type, Boolean(notice.item))
     if (notice.type === 'goal-run/changed')
       for (const pending of reads) if (pending.id === id) pending.goalRun = notice.run
     if (notice.type === 'committed') {
-      if (view?.id === id) view.sourceHead = Math.max(view.sourceHead, notice.record.revision)
+      if (currentPane.view?.id === id) currentPane.view.sourceHead = Math.max(currentPane.view.sourceHead, notice.record.revision)
       for (const read of reads) if (read.id === id) read.commits.push(notice.record)
     }
     if (notice.type === 'job') {
       for (const read of reads) if (read.id === id) read.jobChanges.push(notice.job)
-      if (notice.job.birth && view?.id === id && view.birth && view.birth !== notice.job.birth) return
+      if (notice.job.birth && currentPane.view?.id === id && currentPane.view.birth && currentPane.view.birth !== notice.job.birth) return
     }
     emit({ sessionId: id, sequence: ++sequence, ...notice })
   }
@@ -553,8 +564,8 @@ async function hostForWorkspace(
       closed ||
       hostLifetime.signal.aborted ||
       signal?.aborted ||
-      view?.id !== sessionId ||
-      (view?.birth !== undefined && view.birth !== birth)
+      primaryPane.view?.id !== sessionId ||
+      (primaryPane.view?.birth !== undefined && primaryPane.view.birth !== birth)
     )
       return Promise.resolve(false)
     let normalized
@@ -565,8 +576,8 @@ async function hostForWorkspace(
     }
     const requestId = randomUUID()
     const checkDigest = workspaceCheckConfirmation.workspaceCheckDigest(normalized)
-    const pendingView = view
-    const pendingSelection = selectionVersion
+    const pendingView = primaryPane.view
+    const pendingSelection = primaryPane.version
     return new Promise((resolve) => {
       const entry = {
         requestId,
@@ -632,8 +643,8 @@ async function hostForWorkspace(
       entry.checkDigest !== p.checkDigest ||
       entry.mainVisit === null ||
       entry.mainVisit !== p.visit ||
-      entry.view !== view ||
-      entry.selectionVersion !== selectionVersion ||
+      entry.view !== primaryPane.view ||
+      entry.selectionVersion !== primaryPane.version ||
       closed ||
       hostLifetime.signal.aborted
     ) {
@@ -665,12 +676,12 @@ async function hostForWorkspace(
   }
   const fileHints = workspaceFileHints(ws.workspace, post)
   async function sourceHeader(id, current) {
-    if (!current?.birth || current.id !== id || view !== current || current.version !== selectionVersion)
+    if (!current?.birth || current.id !== id || paneFor(id).view !== current || current.version !== paneFor(id).version)
       reject('VIEW_REPLACED', '請先開啟要檢閱的會話。')
     return withResource(await ws.location(id).read(), (log) => {
       if (
-        view !== current ||
-        current.version !== selectionVersion ||
+        paneFor(id).view !== current ||
+        current.version !== paneFor(id).version ||
         current.birth !== log.records()[0].digest
       )
         reject('VIEW_REPLACED', '已切換會話。')
@@ -678,10 +689,10 @@ async function hostForWorkspace(
     })
   }
   async function sourceDelivery(id, sourceId) {
-    const current = view
+    const current = paneFor(id).view
     await sourceHeader(id, current)
     const service = await ws.projectDeliveries.forSource(id, sourceId, current.birth)
-    if (current !== view || current.version !== selectionVersion) reject('VIEW_REPLACED', '已切換會話。')
+    if (current !== paneFor(id).view || current.version !== paneFor(id).version) reject('VIEW_REPLACED', '已切換會話。')
     return service
   }
   const deliveries = deliveryReview(
@@ -736,6 +747,10 @@ async function hostForWorkspace(
   const detachServices = ws.services.onChange((id) => post(id, { type: 'services/changed' }))
   const policies = windowApprovals({
     scope: ws.sessionScope,
+    onLocalCommands(id, birth, commands) {
+      if (!closed && paneFor(id).view?.id === id && paneFor(id).view.birth === birth)
+        post(id, { type: 'local-commands/changed', birth, commands })
+    },
     lifetime: hostLifetime.signal,
     runner: await config.openLocalRunner?.({ workspace: ws.workspace, directoryId: ws.directoryId }),
   })
@@ -777,7 +792,7 @@ async function hostForWorkspace(
     for (const surface of filePickers.keys()) closeFilePicker(surface)
   }
   async function suggestFiles(id, p) {
-    if (view?.id !== id || view.version !== selectionVersion)
+    if (paneFor(id).view?.id !== id || paneFor(id).view.version !== paneFor(id).version)
       reject('VIEW_REPLACED', '請先開啟檔案所在的會話。')
     if (typeof p.pickerId !== 'string' || !p.pickerId.length || p.pickerId.length > 128)
       reject('INVALID_FILE_QUERY', '無法核對目前的檔案選單。')
@@ -796,7 +811,7 @@ async function hostForWorkspace(
           id,
           proposalEditsEnabled(id),
           owner.signal,
-          actors.get(id)?.log.header() ?? view.fileSource,
+          actors.get(id)?.log.header() ?? paneFor(id).view.fileSource,
         ),
       }
       filePickers.set(surface, current)
@@ -863,8 +878,8 @@ async function hostForWorkspace(
   // The very first workspace chat is virtual until the first user action.
   // Reading a mode stays passive. Explicitly enabling one can materialize
   // only the selected, unchanged ordinary chat, never an arbitrary ID.
-  function canPrepareChat(id, current = view) {
-    return current && current === view && current.id === id && current.version === selectionVersion &&
+  function canPrepareChat(id, current = paneFor(id).view) {
+    return current && current === paneFor(id).view && current.id === id && current.version === paneFor(id).version &&
       !current.birth && !current.restrictedTools && !proposalEditsEnabled(id) && !actors.has(id)
   }
   async function prepareChatMode(id, current) {
@@ -1133,7 +1148,7 @@ async function hostForWorkspace(
     // actually needs a model (for example the optional one-shot operator notice turn).
     const selection = choiceOf(
       client?.binding ??
-        (actors.get(id)?.session.snapshot().inputs.at(-1) ?? view?.snapshot?.inputs?.at(-1))?.binding,
+        (actors.get(id)?.session.snapshot().inputs.at(-1) ?? paneFor(id).view?.snapshot?.inputs?.at(-1))?.binding,
     )
     const rootQueue = []
     const rootObservedTurns = new Set()
@@ -1709,7 +1724,7 @@ async function hostForWorkspace(
     const approval = request.approval ?? 'scoped'
     if (!isApprovalPolicy(approval)) reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準設定。')
     if (approval === 'full-access') {
-      if (view?.id !== id || view.birth !== birth || policies.current(id, birth)?.policy !== 'full-access')
+      if (paneFor(id).view?.id !== id || paneFor(id).view.birth !== birth || policies.current(id, birth)?.policy !== 'full-access')
         reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
     }
     const selection = parseChoice(request.selection)
@@ -1737,7 +1752,7 @@ async function hostForWorkspace(
     }))
   }
   async function goalV3Read(id) {
-    if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+    if (paneFor(id).view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
     const meta = await goalV3SessionMeta(id)
     if (!meta?.birth)
       return {
@@ -1810,7 +1825,7 @@ async function hostForWorkspace(
     }
   }
   async function goalV3Control(id, payload) {
-    if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+    if (paneFor(id).view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
     const raw = payload?.command
     const expected = validateGoalV3Control(raw)
     if (payload?.start !== undefined && payload?.start !== null) {
@@ -1948,11 +1963,12 @@ async function hostForWorkspace(
         (fact.type === 'turn/start' || TEAMMATE_ROOT_TERMINAL_STATUS[fact.type])
       )
         observeTeamRootTurn(id, rootTeam, actor, fact)
-      if (view?.id === id && view.sourceLookup !== actor.entryAt) {
-        view.sourceLookup = actor.entryAt
-        view.fileSource = { proposal: actor.log.header().proposal }
-        view.workspaceEdits = isWorkspaceSession(actor.log.header())
-        view.sourceHistory = actor.log.header().projectSources && ws.sourceHistory(actor.log.header())
+      const currentPane = paneFor(id)
+      if (currentPane.view?.id === id && currentPane.view.sourceLookup !== actor.entryAt) {
+        currentPane.view.sourceLookup = actor.entryAt
+        currentPane.view.fileSource = { proposal: actor.log.header().proposal }
+        currentPane.view.workspaceEdits = isWorkspaceSession(actor.log.header())
+        currentPane.view.sourceHistory = actor.log.header().projectSources && ws.sourceHistory(actor.log.header())
       }
       if (fact.type === 'turn/approval-policy') {
         const change = actor.policyChange
@@ -2028,8 +2044,8 @@ async function hostForWorkspace(
       if (fact.type === 'tool/result' && displayed.changeRevision && actor.live?.start === fact.start)
         actor.live.changeRevision = displayed.changeRevision
       // A selected empty conversation acquires its native birth on its first real commit.
-      const born = view?.id === id && !view.birth ? actor.log.records()[0].digest : undefined
-      if (born) view.birth = born
+      const born = currentPane.view?.id === id && !currentPane.view.birth ? actor.log.records()[0].digest : undefined
+      if (born) currentPane.view.birth = born
       const receiptBirth =
         born ??
         (['input/admitted', 'steer/admitted', 'aside/admitted'].includes(fact.type)
@@ -2227,7 +2243,7 @@ async function hostForWorkspace(
           ],
           handlers: {
             attention(event, signal) {
-              if (!signal.aborted && !closed && view?.id !== id && actors.get(id)?.log === log)
+              if (!signal.aborted && !closed && paneFor(id).view?.id !== id && actors.get(id)?.log === log)
                 post(id, { type: 'session/attention', event: event.type, birth: actorBirth })
             },
           },
@@ -2416,9 +2432,9 @@ async function hostForWorkspace(
       admitted < 1
     )
       reject('INVALID_QUEUE_RECEIPT', '請選擇原來的排隊訊息。')
-    const selection = view
+    const selection = paneFor(id).view
     const checkView = () => {
-      if (selection?.id !== id || view !== selection || selection.version !== selectionVersion)
+      if (selection?.id !== id || paneFor(id).view !== selection || selection.version !== paneFor(id).version)
         reject('VIEW_REPLACED', '請先開啟要繼續的會話。')
     }
     const selected = (inputs) => {
@@ -2663,7 +2679,7 @@ async function hostForWorkspace(
           inputId !== 'video:' + videoId ||
           refs?.length ||
           scheduled ||
-          view?.id !== id
+          paneFor(id).view?.id !== id
         )
           reject('VIDEO_SOURCE_MISSING', '請重新選擇這個會話的影片。')
       }
@@ -2837,6 +2853,12 @@ async function hostForWorkspace(
           // a history page boundary. Only a host-verified matching request and
           // call can supply it; model-facing facts stay unchanged.
           row.toolName = call.name
+          if (!record.fact.errorCode && ['run_local_command','check_local_command','stop_local_command'].includes(call.name)) {
+            try {
+              const command = commandReceipt(call.name, JSON.parse(call.argumentsJson), JSON.parse(record.fact.content))
+              if (command) row.commandReceipt = command
+            } catch { /* Malformed history cannot prove the state of a process. */ }
+          }
           if (call.name === 'run_code') {
             const program = programActivity(record.fact.content)
             if (program) row.program = program
@@ -2920,8 +2942,8 @@ async function hostForWorkspace(
   }
   async function open(id, draft, anchor, expectedBirth) {
     if (expectedBirth === undefined) return selectView(id, draft, anchor)
-    const current = view,
-      version = selectionVersion
+    const current = primaryPane.view,
+      version = primaryPane.version
     const unavailable = () => reject('RELATION_UNAVAILABLE', '這項會話關係已無法核對，請重新整理清單。')
     if (typeof expectedBirth !== 'string' || !/^[a-f0-9]{64}$/.test(expectedBirth)) return unavailable()
     const reader = await ws
@@ -2930,7 +2952,7 @@ async function hostForWorkspace(
       .catch(() => undefined)
     if (!reader) return unavailable()
     return withResource(reader, async (log) => {
-      if (current !== view || selectionVersion !== version || log.records()[0]?.digest !== expectedBirth)
+      if (current !== primaryPane.view || primaryPane.version !== version || log.records()[0]?.digest !== expectedBirth)
         return unavailable()
       if (anchor !== undefined) {
         const at = typeof anchor === 'string' && /^(0|[1-9]\d{0,15})\.([a-f0-9]{64})$/.exec(anchor)
@@ -2958,21 +2980,26 @@ async function hostForWorkspace(
     retiringForks.set(lease, task)
     return task
   }
-  async function selectView(id, draft, anchor, pinned) {
+  async function selectView(id, draft, anchor, pinned, pane = primaryPane) {
     // Invalidate acquisitions before the first await. A fork reply can still be in transport,
     // so a writer awaiting its first selection need not belong to the old visible session.
-    const version = ++selectionVersion
-    const releasing = [...retiringForks.keys()].map(retireFork)
-    for (const [target, lease] of heldForks) {
-      if (target === id) continue
-      heldForks.delete(target)
-      releasing.push(retireFork(lease))
+    const version = ++pane.version
+    if (pane === primaryPane) detachSide()
+    const releasing = pane === primaryPane ? [...retiringForks.keys()].map(retireFork) : []
+    if (pane === primaryPane) {
+      for (const [target, lease] of heldForks) {
+        if (target === id) continue
+        heldForks.delete(target)
+        releasing.push(retireFork(lease))
+      }
     }
     if (releasing.length) await Promise.all(releasing)
-    if (closed || version !== selectionVersion) reject('VIEW_REPLACED', '選取的會話已變更。')
-    closeFilePickers()
-    terminals.leaveView()
-    view?.fileReads.abort()
+    if (closed || version !== pane.version) reject('VIEW_REPLACED', '選取的會話已變更。')
+    if (pane === primaryPane) {
+      closeFilePickers()
+      terminals.leaveView()
+    }
+    pane.view?.fileReads.abort()
     const location = ws.location(id)
     const capture = { id, commits: [], jobChanges: [] }
     reads.add(capture)
@@ -3027,13 +3054,13 @@ async function hostForWorkspace(
     } finally {
       reads.delete(capture)
     }
-    if (closed || version !== selectionVersion) reject('VIEW_REPLACED', 'The selected conversation changed.')
+    if (closed || version !== pane.version) reject('VIEW_REPLACED', 'The selected conversation changed.')
     // Launch options describe a fresh chat. A persisted workspace session
     // cannot become a Git proposal when reopened with --propose.
     if (opened && (!opened.proposal || opened.priorReadOnly)) permissions.set(id, false)
     else if (opened?.proposal && snapshotLaunch(id) && !permissions.has(id)) permissions.set(id, true)
     const located = anchor === undefined ? undefined : passage(opened?.snapshot, anchor, 'around')
-    view = {
+    pane.view = {
       id,
       version,
       presetTools: !!opened?.restrictedTools,
@@ -3048,7 +3075,7 @@ async function hostForWorkspace(
       passageAnchor: located?.anchor,
     }
     const actor = actors.get(id)
-    const page = pageResult(view.snapshot)
+    const page = pageResult(pane.view.snapshot)
     const visibleJobs = new Map(jobRows.map((job) => [job.id, job]))
     for (const job of capture.jobChanges) {
       if (job.birth && job.birth !== opened?.birth) continue
@@ -3182,7 +3209,7 @@ async function hostForWorkspace(
     return {
       sessionId: id,
       selectionVersion: version,
-      fullAccessEligible: policies.available && !view.restrictedTools,
+      fullAccessEligible: policies.available && !pane.view.restrictedTools,
       fullAccessActive: policies.current(id, opened?.birth)?.policy === 'full-access',
       ...(opened?.lastApproval && { lastApproval: opened.lastApproval }),
       ...(opened?.birth && { birth: opened.birth }),
@@ -3194,6 +3221,7 @@ async function hostForWorkspace(
       completedCount,
       fileSourceKind: opened?.proposal || (!opened && proposalEditsEnabled(id)) ? 'proposal' : 'workspace',
       jobs: [...visibleJobs.values()],
+      localCommands: policies.localActivity(id, opened?.birth),
       heldReports: [...(heldReports.get(JSON.stringify([id, opened?.birth])) ?? [])],
       sequence,
       draftReceipt,
@@ -3204,8 +3232,8 @@ async function hostForWorkspace(
       lastSelection:
         choiceOf(liveInputs?.findLast(userBinding)?.binding) ?? lastSelection ?? opened?.preset,
       writable: proposalEditsEnabled(id) && (!opened || Boolean(opened.proposal)),
-      ...(!view.restrictedTools &&
-        view.workspaceEdits && { workspaceEdits: true }),
+      ...(!pane.view.restrictedTools &&
+        pane.view.workspaceEdits && { workspaceEdits: true }),
       ...(opened?.priorReadOnly && { priorReadOnly: true }),
       pending: inputs.filter(unfinished).map(summary),
       dormantQueue:
@@ -3222,8 +3250,9 @@ async function hostForWorkspace(
       proposal: opened?.proposal?.ref ?? null,
     }
   }
-  const worktrees = worktreeRequests(ws, () => view?.version === selectionVersion ? view : null, (id) => actors.has(id))
+  const worktrees = worktreeRequests(ws, () => primaryPane.view?.version === primaryPane.version ? primaryPane.view : null, (id) => actors.has(id))
   async function request(kind, p = {}, diagnosticSignal) {
+    const pane = paneFor(kind === 'navigation/reference' ? p?.destination : p?.sessionId)
     if (closed) reject('HOST_CLOSED', 'The desktop host closed.')
     if (kind === 'bootstrap')
       return {
@@ -3245,35 +3274,35 @@ async function hostForWorkspace(
     if (kind === 'list') return finder.list(p.withIssues === true, p.withIssues === true)
     if (kind === 'instructions/preview') {
       const id = sessionName(p.sessionId),
-        selected = view
+        selected = pane.view
       if (selected?.id !== id) reject('VIEW_REPLACED', '請先開啟要查閱指引的會話。')
       const preview = await ws.instructions(id, p.path ? [p.path] : [], selected.fileReads.signal)
-      if (view !== selected || closed) reject('VIEW_REPLACED', '已切換會話。')
+      if (pane.view !== selected || closed) reject('VIEW_REPLACED', '已切換會話。')
       return preview
     }
     if (kind === 'fork/point') {
       const { sourceSelection, ...request } = p
-      const selected = view
+      const selected = pane.view
       if (
         selected?.id !== p.sessionId ||
-        selected.version !== selectionVersion ||
+        selected.version !== pane.version ||
         (sourceSelection !== undefined && sourceSelection !== selected.version)
       )
         reject('VIEW_REPLACED', '請先開啟來源會話。')
       const point = await ws.forks.point(p.sessionId, request)
-      if (view !== selected || selected.version !== selectionVersion)
+      if (pane.view !== selected || selected.version !== pane.version)
         reject('VIEW_REPLACED', '來源會話已變更。')
       return { ...point, sourceSelection: selected.version }
     }
     if (kind === 'fork/open') {
       const op = readForkOperation(p.ticket?.operation),
         id = op.targetSessionId
-      const source = view
+      const source = pane.view
       const current = () =>
         !closed &&
         source?.id === op.sourceSessionId &&
-        source === view &&
-        source.version === selectionVersion &&
+        source === pane.view &&
+        source.version === pane.version &&
         (p.sourceSelection === undefined || p.sourceSelection === source.version)
       if (!current()) reject('VIEW_REPLACED', '來源會話已變更。')
       return serial(id, async () => {
@@ -3309,7 +3338,7 @@ async function hostForWorkspace(
     }
     if (kind === 'fork/choices' || kind === 'fork/history') {
       const id = sessionName(p.sessionId)
-      if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟來源會話。')
+      if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟來源會話。')
       const reader = await ws.location(id).read(true)
       if (!reader) return { rows: [], next: null }
       return withResource(reader, (log) => {
@@ -3341,13 +3370,13 @@ async function hostForWorkspace(
     }
     if (connections.has(kind)) return connections.get(kind)(p)
     if (kind === 'navigation/reference') {
-      const current = view
-      if (!current || current.id !== p.destination || current.version !== selectionVersion)
+      const current = pane.view
+      if (!current || current.id !== p.destination || current.version !== pane.version)
         reject('VIEW_REPLACED', '請先開啟要加入引用的對話。')
       if (p.folderId === ws.sessionScope && current.id === p.sessionId)
         reject('SAME_CONVERSATION', '無法引用目前的對話。')
       const result = await targets.request(kind, p)
-      if (closed || view !== current || current.version !== selectionVersion)
+      if (closed || pane.view !== current || current.version !== pane.version)
         reject('VIEW_REPLACED', '選取的會話已變更。')
       return result
     }
@@ -3382,7 +3411,7 @@ async function hostForWorkspace(
       return result
     }
     if (kind === 'diagnostics/read') {
-      const selected = view,
+      const selected = pane.view,
         id = p.sessionId,
         composer = p.composer
       const missing = () => projectSessionDiagnostics({ observer: 'unavailable', composer })
@@ -3432,7 +3461,7 @@ async function hostForWorkspace(
           },
         }
       })
-      if (view !== selected || selected.version !== selectionVersion) return missing()
+      if (pane.view !== selected || selected.version !== pane.version) return missing()
       // The workbench exposes resumeQueue in this window under exactly these conditions.
       // A separate CLI reader cannot tell whether another window will pick up the queue.
       if (
@@ -3470,7 +3499,7 @@ async function hostForWorkspace(
     }
     if (kind === 'automations/create') {
       const id = p.sessionId
-      if (typeof id !== 'string' || view?.id !== id) reject('VIEW_REPLACED', '請先選定排程所屬會話。')
+      if (typeof id !== 'string' || pane.view?.id !== id) reject('VIEW_REPLACED', '請先選定排程所屬會話。')
       const loc = ws.location(id),
         reader = await loc.read(true)
       if (!reader) reject('AUTOMATION_SESSION_REQUIRED', '請先建立要使用的會話。')
@@ -3500,9 +3529,9 @@ async function hostForWorkspace(
     }
     if (kind === 'teammates/mode/read') return teammatesModeStatus(p?.sessionId)
     if (kind === 'teammates/activity') {
-      const owner = view
+      const owner = pane.view
       const check = () => {
-        if (!owner || view !== owner || owner.version !== selectionVersion || owner.id !== p?.sessionId ||
+        if (!owner || pane.view !== owner || owner.version !== pane.version || owner.id !== p?.sessionId ||
             !owner.birth || owner.birth !== p.birth || !owner.workspaceEdits || owner.fileReads.signal.aborted)
           reject('VIEW_REPLACED', '請先開啟子代理所屬的對話。')
       }
@@ -3521,7 +3550,7 @@ async function hostForWorkspace(
     if (kind === 'teammates/quarantine/read') {
       if (!p || typeof p !== 'object' || Array.isArray(p) || Object.keys(p).some((key) => key !== 'sessionId'))
         reject('TEAMMATE_QUARANTINE_PAYLOAD_INVALID', '隊友隔離查詢只接受 sessionId。')
-      if (view?.id && view.id !== p?.sessionId) reject('VIEW_REPLACED', '請先開啟要查詢的會話。')
+      if (pane.view?.id && pane.view.id !== p?.sessionId) reject('VIEW_REPLACED', '請先開啟要查詢的會話。')
       return teammateQuarantineStatus(p?.sessionId)
     }
     if (kind === 'team-board/read') return teamBoardStatus(p?.sessionId)
@@ -3552,17 +3581,17 @@ async function hostForWorkspace(
       case 'terminal/input':
       case 'terminal/resize':
         return serial(id, async () => {
-          if (view?.id !== id || view.version !== selectionVersion)
+          if (pane.view?.id !== id || pane.view.version !== pane.version)
             reject('VIEW_REPLACED', '請先開啟終端機所在的會話。')
           if (kind === 'terminal/start') {
-            const current = view
+            const current = pane.view
             let created = false
             const result = await terminals.start(
               id,
               p.id,
               p.cols,
               p.rows,
-              () => current === view && current.version === selectionVersion,
+              () => current === pane.view && current.version === pane.version,
               () => {
                 created = true
               },
@@ -3580,11 +3609,11 @@ async function hostForWorkspace(
       case 'terminal/close':
         return serial(id, () => terminals.stop(id, p.id))
       case 'inspectImages': {
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟圖片所在的會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟圖片所在的會話。')
         return (await ws.inspectImages(p.imageData)).map((item) => item.ref)
       }
       case 'inputImages': {
-        const selectedView = view
+        const selectedView = pane.view
         if (selectedView?.id !== id || typeof p.inputId !== 'string')
           reject('VIEW_REPLACED', '請先開啟圖片所在的會話。')
         let input =
@@ -3600,7 +3629,7 @@ async function hostForWorkspace(
         const store = ws.images(id),
           images = []
         for (const ref of input.images) images.push(await store.load(ref))
-        if (view !== selectedView || closed) reject('VIEW_REPLACED', '選取的會話已變更。')
+        if (pane.view !== selectedView || closed) reject('VIEW_REPLACED', '選取的會話已變更。')
         return images
       }
       case 'suggestFiles':
@@ -3609,8 +3638,8 @@ async function hostForWorkspace(
         if (contentSearch?.id === id && contentSearch.key === p.searchId) contentSearch.owner.abort()
         return
       case 'searchFileText': {
-        const selected = view
-        if (selected?.id !== id || selected.version !== selectionVersion)
+        const selected = pane.view
+        if (selected?.id !== id || selected.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟要搜尋的會話。')
         if (typeof p.searchId !== 'string' || !p.searchId || p.searchId.length > 128)
           reject('INVALID_SEARCH_QUERY', '搜尋請求缺少識別碼。')
@@ -3632,7 +3661,7 @@ async function hostForWorkspace(
           return data
         } finally {
           if (contentSearch === current) contentSearch = undefined
-          if (owner.signal.aborted || view !== selected || closed)
+          if (owner.signal.aborted || pane.view !== selected || closed)
             reject('SEARCH_CANCELLED', '已停止此檔案搜尋。')
         }
       }
@@ -3649,8 +3678,8 @@ async function hostForWorkspace(
         return
       case 'source/list':
       case 'source/open': {
-        const selected = view
-        if (selected?.id !== id || selected.version !== selectionVersion)
+        const selected = pane.view
+        if (selected?.id !== id || selected.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟來源所屬的會話。')
         const { sessionId: _sessionId, requestId, ...query } = p
         if (
@@ -3699,7 +3728,7 @@ async function hostForWorkspace(
               )
         } finally {
           if (sourceReads.get(kind) === operation) sourceReads.delete(kind)
-          if (view !== selected || closed || selected.version !== selectionVersion)
+          if (pane.view !== selected || closed || selected.version !== pane.version)
             reject('VIEW_REPLACED', '選取的會話已變更。')
           if (operation.owner.signal.aborted) reject('SOURCE_READ_CANCELLED', '已停止這次來源讀取。')
         }
@@ -3708,14 +3737,14 @@ async function hostForWorkspace(
         fileHints.release(id, p.watchId)
         return { closed: true }
       case 'files/watch': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '檔案所在的會話已變更。')
         return fileHints.start(
           id,
           p,
           async () =>
-            current === view &&
+            current === pane.view &&
             (await ws.fileViewSourceKind(
               id,
               proposalEditsEnabled(id),
@@ -3725,8 +3754,8 @@ async function hostForWorkspace(
         )
       }
       case 'previewFile': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟檔案所在的會話。')
         const { sessionId: _id, ...args } = p
         if (Object.keys(args).some((k) => !['path', 'version', 'revision', 'offset'].includes(k)))
@@ -3740,7 +3769,7 @@ async function hostForWorkspace(
             current.fileReads.signal,
           )
         } finally {
-          if (view !== current || current.version !== selectionVersion || closed)
+          if (pane.view !== current || current.version !== pane.version || closed)
             reject('VIEW_REPLACED', '選取的會話已變更。')
         }
       }
@@ -3765,6 +3794,10 @@ async function hostForWorkspace(
             })
           : null
       }
+      case 'local-command/details':
+        if (pane.view?.id !== id || !pane.view.birth || pane.view.birth !== p.birth || pane.view.version !== p.selectionVersion)
+          reject('VIEW_REPLACED', '選取的會話已變更。')
+        return policies.localDetails(id, pane.view.birth, p.id)
       case 'job': {
         return ws.commands.present(
           id,
@@ -3772,13 +3805,24 @@ async function hostForWorkspace(
         )
       }
       case 'cancelJob':
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟這項背景工作所在的會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟這項背景工作所在的會話。')
         return jobs.cancel(id, p.id)
+      case 'side/open': {
+        const parent = primaryPane.view
+        if (!parent?.birth || parent.version !== primaryPane.version || !parent.workspaceEdits ||
+            parent.restrictedTools || parent.id !== p.parentId || sideParent(parent.id) ||
+            sideParent(id) !== parent.birth || p.parentBirth !== parent.birth)
+          reject('VIEW_REPLACED', '請先開啟來源會話。')
+        return selectView(id, p.draft, undefined, undefined, sidePane)
+      }
+      case 'side/leave':
+        if (sidePane.view?.id === id && sidePane.view.version === p.selectionVersion) detachSide()
+        return true
       case 'open':
         return open(id, p.draft, p.anchor, p.expectedBirth)
       case 'model-display/read': {
         if (
-          view?.id !== id ||
+          pane.view?.id !== id ||
           !Array.isArray(p.inputs) ||
           p.inputs.length > 128 ||
           p.inputs.some((s) => typeof s !== 'string' || !s)
@@ -3801,13 +3845,13 @@ async function hostForWorkspace(
       case 'history/window': {
         if (p.origin !== undefined) {
           if (
-            view?.id !== id ||
-            view.version !== selectionVersion ||
-            !view.snapshot ||
-            view.passageAnchor !== p.origin
+            pane.view?.id !== id ||
+            pane.view.version !== pane.version ||
+            !pane.view.snapshot ||
+            pane.view.passageAnchor !== p.origin
           )
             reject('VIEW_REPLACED', '目前顯示的歷史片段已變更。')
-          return passage(view.snapshot, p.anchor, p.direction)
+          return passage(pane.view.snapshot, p.anchor, p.direction)
         }
         const source = await ws.location(id).read(true)
         if (!source) reject('STALE_HISTORY_CURSOR', '找不到這筆搜尋結果的原始會話。')
@@ -3816,33 +3860,33 @@ async function hostForWorkspace(
         )
       }
       case 'older':
-        if (view?.id !== id || !view.snapshot)
+        if (pane.view?.id !== id || !pane.view.snapshot)
           reject('VIEW_REPLACED', 'Reopen this conversation before paging.')
         if (typeof p.before !== 'string')
           reject('INVALID_HISTORY_CURSOR', 'An earlier-page cursor is required.')
-        return pageResult(view.snapshot, p.before)
+        return pageResult(pane.view.snapshot, p.before)
       case 'resumeQueue':
         return resumeQueue(id, p.inputId, p.admitted)
       case 'outputs/close': {
-        if (view?.id === id) outputPanel.close(view, p.readerId)
+        if (pane.view?.id === id) outputPanel.close(pane.view, p.readerId)
         return
       }
       case 'outputs/page': {
-        const selected = view
-        if (selected?.id !== id || selected.version !== selectionVersion)
+        const selected = pane.view
+        if (selected?.id !== id || selected.version !== pane.version)
           return { kind: 'unavailable', reason: 'unavailable' }
         const result = await outputPanel.page(selected, id, p)
-        if (view !== selected || selected.version !== selectionVersion)
+        if (pane.view !== selected || selected.version !== pane.version)
           reject('VIEW_REPLACED', '選取的會話已變更。')
         return result
       }
       case 'relations/page':
       case 'relations/target':
       case 'relations/review': {
-        const selected = view
+        const selected = pane.view
         if (
           selected?.id !== id ||
-          selected.version !== selectionVersion ||
+          selected.version !== pane.version ||
           !selected.birth ||
           (p.birth !== undefined && p.birth !== selected.birth)
         )
@@ -3860,13 +3904,13 @@ async function hostForWorkspace(
               ? await ws.relations.target(id, selected.birth, p.target, signal, jobs)
               : await ws.relations.review(id, selected.birth, p.jobId, signal, jobs)
         signal.throwIfAborted()
-        if (selected !== view || selected.version !== selectionVersion)
+        if (selected !== pane.view || selected.version !== pane.version)
           reject('VIEW_REPLACED', '選取的會話已變更。')
         return result
       }
       case 'context/turn-evidence': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟這筆紀錄所屬的會話。')
         const receipt = p.receipt ?? {}
         if (
@@ -3894,7 +3938,7 @@ async function hostForWorkspace(
         }
         const result = page ? page(p.query, signal) : { kind: 'unavailable', reason: 'receipt-unavailable' }
         current.fileReads.signal.throwIfAborted()
-        if (view !== current || current.version !== selectionVersion)
+        if (pane.view !== current || current.version !== pane.version)
           reject('VIEW_REPLACED', '選取的會話已變更。')
         return result
       }
@@ -3902,8 +3946,8 @@ async function hostForWorkspace(
       case 'context/configure-automatic':
       case 'context/restore-automatic':
       case 'context/reconcile': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟這個會話。')
         if (kind === 'context/automatic') return ws.autoSummary.status(id, jobs)
         if (kind === 'context/configure-automatic')
@@ -3915,10 +3959,10 @@ async function hostForWorkspace(
       case 'title/read':
       case 'title/save':
       case 'title/suggest': {
-        const current = view
+        const current = pane.view
         if (
           current?.id !== id ||
-          current.version !== selectionVersion ||
+          current.version !== pane.version ||
           !current.birth ||
           current.birth !== p.birth
         )
@@ -3926,7 +3970,7 @@ async function hostForWorkspace(
         const signal = current.fileReads.signal
         if (kind === 'title/read') {
           const data = await ws.titles.read(id)
-          if (current !== view || data.current.birth !== current.birth)
+          if (current !== pane.view || data.current.birth !== current.birth)
             reject('VIEW_REPLACED', '會話已變更。')
           return data
         }
@@ -3957,8 +4001,8 @@ async function hostForWorkspace(
       case 'team/start':
       case 'team/resume':
       case 'team/cancel': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟工作所屬會話。')
         if (!current.birth) {
           if (kind === 'team/list') return []
@@ -4068,8 +4112,8 @@ async function hostForWorkspace(
       case 'model-work/start':
       case 'model-work/select':
       case 'model-work/compact': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟工作所屬會話。')
         if (kind === 'model-work/context') return ws.modelWork.context(id, p.before, current.fileReads.signal)
         if (kind === 'model-work/lookup') return (await ws.modelWork.lookup(id, p.operationId, jobs)) ?? null
@@ -4121,8 +4165,8 @@ async function hostForWorkspace(
       case 'references/projects':
       case 'references/rescope':
       case 'references/page': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟原會話。')
         if (kind === 'related/page') return ws.relatedCode.page(id, p.query, jobs, current.fileReads.signal)
         if (kind === 'related/start')
@@ -4142,7 +4186,7 @@ async function hostForWorkspace(
           if (!proposalEditsEnabled(id))
             reject('PROPOSAL_WRITES_DISABLED', '請先允許編輯此 Git 提案，再套用已核對的預覽。')
           const result = await serial(id, async () => {
-            if (view !== current || !proposalEditsEnabled(id))
+            if (pane.view !== current || !proposalEditsEnabled(id))
               reject('PROPOSAL_WRITES_DISABLED', '會話或提案的編輯設定已變更。')
             return ws.renames.apply(id, p.query, jobs, current.fileReads.signal)
           })
@@ -4219,8 +4263,8 @@ async function hostForWorkspace(
       case 'services/location':
       case 'services/calls':
       case 'services/definition': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟服務所屬會話。')
         if (kind === 'services/list') return ws.services.list(id)
         if (kind === 'services/status') return ws.services.status(id)
@@ -4251,8 +4295,8 @@ async function hostForWorkspace(
       }
       case 'skills/list':
       case 'skills/open': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟技能所屬會話。')
         current.skills ??= ws.skills(id)
         const browser = await current.skills
@@ -4263,7 +4307,7 @@ async function hostForWorkspace(
           : browser.open(p.id, 'manual', signal)
       }
       case 'todos': {
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟待辦清單所屬會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟待辦清單所屬會話。')
         const loc = ws.location(id)
         const reader = await loc.read(true)
         return reader ? withResource(reader, loc.todos) : { sessionId: id, revision: 0, items: [] }
@@ -4272,9 +4316,9 @@ async function hostForWorkspace(
       case 'goal-run/sources':
       case 'goal-run/start':
       case 'goal-run/pause': {
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
         if (kind === 'goal-run/sources') {
-          const selected = view,
+          const selected = pane.view,
             loc = ws.location(id)
           if (
             typeof p.runId !== 'string' ||
@@ -4287,7 +4331,7 @@ async function hostForWorkspace(
               reject('GOAL_SOURCE_CHANGED', '原會話已變更。')
             return loc.goalSources(log, p.runId, p.before)
           })
-          if (view !== selected || selected.version !== selectionVersion)
+          if (pane.view !== selected || selected.version !== pane.version)
             reject('VIEW_REPLACED', '選取的會話已變更。')
           return page
         }
@@ -4301,7 +4345,7 @@ async function hostForWorkspace(
       }
       case 'goal/read':
       case 'goal/edit': {
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
         if (kind === 'goal/edit' && (!p.command || typeof p.command !== 'object'))
           reject('INVALID_GOAL_COMMAND', '請指定本次的目標操作。')
         const goal =
@@ -4327,7 +4371,7 @@ async function hostForWorkspace(
       case 'notes/read':
       case 'notes/save':
       case 'notes/remove': {
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先選擇筆記所屬工作區。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先選擇筆記所屬工作區。')
         if (kind === 'notes/list') return p.query ? ws.notes.search(p.query) : ws.notes.list()
         if (kind === 'notes/read') return (await ws.notes.read(p.id)) ?? null
         let result
@@ -4353,7 +4397,7 @@ async function hostForWorkspace(
         return videos.accept(p)
       case 'teammates/mode': {
         if (typeof p.enabled !== 'boolean') reject('TEAMMATES_MODE_INVALID', '請選擇是否啟用 Team。')
-        const current = view
+        const current = pane.view
         let meta
         try {
           meta = await ws.passiveSessionHeader(id)
@@ -4383,7 +4427,7 @@ async function hostForWorkspace(
         return { enabled: mode.enabled, birth: meta.birth }
       }
       case 'teammates/quarantine/abandon': {
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟要處置的會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟要處置的會話。')
         if (
           !p ||
           typeof p !== 'object' ||
@@ -4472,7 +4516,7 @@ async function hostForWorkspace(
       }
       case 'ptc/mode': {
         if (typeof p.enabled !== 'boolean') reject('PTC_MODE_INVALID', '程式化工具模式只能是開啟或關閉。')
-        const current = view
+        const current = pane.view
         let meta
         try {
           meta = await ws.passiveSessionHeader(id)
@@ -4522,11 +4566,11 @@ async function hostForWorkspace(
           )
         }
       // Only the native main process may send this operation, and only
-      // following its own confirmation dialog. It is absent from the IPC list.
+      // following a native confirmation or verified receipt. It is absent from renderer IPC.
       case 'approval/native-full':
       case 'approval/reset':
       case 'approval/change': {
-        const selected = view
+        const selected = pane.view
         const { birth, inputId, start, expectedRevision, policy } = p
         const native = kind === 'approval/native-full'
         if (native !== (policy === 'full-access') || (native && !policies.available))
@@ -4541,9 +4585,9 @@ async function hostForWorkspace(
               if (
                 closed ||
                 !selected ||
-                selected !== view ||
+                selected !== pane.view ||
                 selected.id !== id ||
-                selected.version !== selectionVersion ||
+                selected.version !== pane.version ||
                 selected.birth !== birth ||
                 (!birth && !native)
               )
@@ -4615,9 +4659,9 @@ async function hostForWorkspace(
           const requireOwner = () => {
             if (
               !selected ||
-              view !== selected ||
+              pane.view !== selected ||
               selected.id !== id ||
-              selected.version !== selectionVersion ||
+              selected.version !== pane.version ||
               closed ||
               !actor ||
               actors.get(id) !== actor ||
@@ -4653,7 +4697,7 @@ async function hostForWorkspace(
       }
       case 'approval/grants':
       case 'approval/revoke': {
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟核準所屬的會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟核準所屬的會話。')
         const log = await ws.location(id).read(true)
         if (!log) return kind === 'approval/grants' ? [] : false
         return withResource(log, (l) =>
@@ -4663,13 +4707,13 @@ async function hostForWorkspace(
         )
       }
       case 'question/touch':
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟提問所屬的會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟提問所屬的會話。')
         return questions.touch(id, p.token)
       case 'question/answer':
-        if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟提問所屬的會話。')
+        if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟提問所屬的會話。')
         return questions.answer(id, p.token, p.response)
       case 'approval/decide':
-        if (view?.id !== id || view.version !== selectionVersion)
+        if (pane.view?.id !== id || pane.view.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟提出核準的會話。')
         return approvals.decide(id, p.token, p.decision, p.repeat)
       case 'steer':
@@ -4732,7 +4776,7 @@ async function hostForWorkspace(
               ![
                 'sessionId',
                 'asideId',
-                ...(kind === 'aside' ? ['text', 'attemptBirth', 'ifStartedAt'] : []),
+                ...(kind === 'aside' ? ['text', 'attemptBirth', 'ifStartedAt', 'selection'] : []),
               ].includes(k),
           ) ||
           (kind === 'aside' && (typeof p.text !== 'string' || !p.text.trim()))
@@ -4746,6 +4790,26 @@ async function hostForWorkspace(
           if (earlier.text !== p.text || earlier.start !== p.ifStartedAt)
             reject('ASIDE_ID_CONFLICT', '原旁問收據不同。')
           return earlier
+        }
+        if (actor && kind === 'aside' && p.selection !== undefined && !actor.session.asideState(p.asideId)) {
+          const origin = pane.view
+          const choice = p.selection
+          const start = actor.live?.start
+          if (!start) reject('ASIDE_NO_ACTIVE_TURN', '目前沒有可以旁問的執行中回合。')
+          if (origin?.id !== id || !origin.birth || origin.birth !== p.attemptBirth || start !== p.ifStartedAt)
+            reject('DRAFT_SESSION_CHANGED', '原會話已變更。')
+          if (!choice || typeof choice !== 'object' || Array.isArray(choice) ||
+              Object.keys(choice).some(k => !['profile','model','reasoningEffort'].includes(k)) ||
+              typeof choice.model !== 'string' || !choice.model.trim() ||
+              !(choice.profile == null || typeof choice.profile === 'string') ||
+              !(choice.reasoningEffort === undefined || typeof choice.reasoningEffort === 'string'))
+            reject('INVALID_ASIDE', '請選擇旁問使用的模型。')
+          const client = await selectedClient(choice, false)
+          if (pane.view !== origin || actors.get(id) !== actor || actor.live?.start !== start) {
+            await client.dispose?.().catch(() => {})
+            reject('ASIDE_NO_ACTIVE_TURN', '送出時的回合已結束，未改送下一輪。')
+          }
+          return actor.execution.aside(p.asideId, p.text, client)
         }
         if (actor)
           return kind === 'aside'
@@ -4768,15 +4832,15 @@ async function hostForWorkspace(
         return serial(id, async () => {
           if (p.mode !== 'proposal' && p.mode !== 'read') reject('INVALID_SESSION_MODE', '請選擇對話模式。')
           const writable = p.mode === 'proposal'
-          const version = selectionVersion
-          if (view?.id !== id) reject('VIEW_REPLACED', '請先開啟要變更模式的會話。')
+          const version = pane.version
+          if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟要變更模式的會話。')
           if (writable) {
             const loc = ws.location(id),
               reader = await loc.read(true)
             if (!reader) reject('SESSION_NOT_PROPOSAL', '請建立獨立 Git 提案對話。')
             const heldBirth = await withResource(reader, async (log) => {
               if (!log.header().proposal) reject('SESSION_NOT_PROPOSAL', '請建立獨立 Git 提案對話。')
-              if (view?.birth !== log.records()[0].digest || view.version !== version)
+              if (pane.view?.birth !== log.records()[0].digest || pane.view.version !== version)
                 reject('VIEW_REPLACED', '選取的會話已變更。')
               return (await loc.priorReadOnly(log).restricted()) ? log.records()[0].digest : undefined
             })
@@ -4791,19 +4855,19 @@ async function hostForWorkspace(
                 await loc
                   .priorReadOnly(
                     log,
-                    () => !closed && !actors.has(id) && version === selectionVersion && view?.id === id,
+                    () => !closed && !actors.has(id) && version === pane.version && pane.view?.id === id,
                   )
                   .release()
               })
             }
           }
-          if (version !== selectionVersion || view?.id !== id) reject('VIEW_REPLACED', '選取的會話已變更。')
+          if (version !== pane.version || pane.view?.id !== id) reject('VIEW_REPLACED', '選取的會話已變更。')
           permissions.set(id, writable)
-          if (writable) view.restrictedTools = view.presetTools
+          if (writable) pane.view.restrictedTools = pane.view.presetTools
           if (!writable && goalDriver.usesProposal(id))
             void goalDriver.stop(id).catch((e) => post(id, { type: 'fault', ...publicFailure(e) }))
           closeFilePickers()
-          return { sessionId: id, writable, fullAccessEligible: policies.available && !view.restrictedTools }
+          return { sessionId: id, writable, fullAccessEligible: policies.available && !pane.view.restrictedTools }
         })
       case 'cancel':
         if (goalDriver.ownsInput(id, p.inputId)) await goalDriver.stop(id)
@@ -4850,12 +4914,12 @@ async function hostForWorkspace(
         return ws.diff(binding)
       }
       case 'project/sources': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '已切換會話。')
         if (!current.birth) return []
         const roots = await ws.sources.list(await sourceHeader(id, current))
-        if (current !== view || current.version !== selectionVersion) reject('VIEW_REPLACED', '已切換會話。')
+        if (current !== pane.view || current.version !== pane.version) reject('VIEW_REPLACED', '已切換會話。')
         return roots
       }
       case 'delivery/receipt':
@@ -4864,8 +4928,8 @@ async function hostForWorkspace(
       case 'delivery/preview':
       case 'delivery/confirm':
       case 'delivery/close': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟提案所在的會話。')
         if (kind === 'delivery/receipt' || kind === 'delivery/read-original') {
           const service = p.sourceId === undefined ? ws.deliveries : await sourceDelivery(id, p.sourceId)
@@ -4873,7 +4937,7 @@ async function hostForWorkspace(
             kind === 'delivery/receipt'
               ? await service.get(id, p.id, p.observe === true)
               : (await service.original(id, p.id, p.path)).toString('base64')
-          if (current !== view || current.version !== selectionVersion)
+          if (current !== pane.view || current.version !== pane.version)
             reject('VIEW_REPLACED', '已切換會話。')
           return result
         }
@@ -4882,14 +4946,14 @@ async function hostForWorkspace(
       case 'coding/preview':
       case 'coding/detail':
       case 'coding/apply': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟原來的提案會話。')
         const signal = current.fileReads.signal
         if (kind === 'coding/preview') return ws.coding.preview(id, p, jobs, signal)
         if (kind === 'coding/detail') return ws.coding.detail(id, p, jobs, signal)
         const receipt = await serial(id, () => {
-          if (view !== current || current.version !== selectionVersion)
+          if (pane.view !== current || current.version !== pane.version)
             reject('VIEW_REPLACED', '請先開啟原來的提案會話。')
           if (!proposalEditsEnabled(id)) reject('PROPOSAL_WRITES_DISABLED', '請先啟用提案編輯。')
           if (actors.has(id)) reject('SESSION_BUSY', '請等目前提案工作結束再採納建議。')
@@ -4900,9 +4964,9 @@ async function hostForWorkspace(
       }
       case 'turn/restore-preview':
       case 'turn/restore-file': {
-        const current = view
+        const current = pane.view
         const check = () => {
-          if (!current || current !== view || current.id !== id || current.version !== selectionVersion ||
+          if (!current || current !== pane.view || current.id !== id || current.version !== pane.version ||
               !current.birth || p.birth !== current.birth || current.fileReads.signal.aborted)
             reject('VIEW_REPLACED', '請先開啟這個回合所屬的會話。')
           if (!current.workspaceEdits || current.restrictedTools || current.fileSource?.proposal)
@@ -4940,13 +5004,13 @@ async function hostForWorkspace(
       }
       case 'turn/changes':
       case 'turn/changes-live': {
-        const current = view
+        const current = pane.view
         const live = kind === 'turn/changes-live'
         function check() {
           if (
             current?.id !== id ||
-            view !== current ||
-            current.version !== selectionVersion ||
+            pane.view !== current ||
+            current.version !== pane.version ||
             !current.birth ||
             p.birth !== current.birth
           )
@@ -4964,8 +5028,8 @@ async function hostForWorkspace(
       case 'rewind/preview':
       case 'rewind/detail':
       case 'rewind/apply': {
-        const current = view
-        const active = () => current?.id === id && current === view && current.version === selectionVersion
+        const current = pane.view
+        const active = () => current?.id === id && current === pane.view && current.version === pane.version
         if (!active()) reject('VIEW_REPLACED', '請先開啟原來的提案會話。')
         const signal = current.fileReads.signal
         if (kind === 'rewind/preview') return ws.rewind.preview(id, p.query, signal)
@@ -4980,8 +5044,8 @@ async function hostForWorkspace(
         return receipt
       }
       case 'review': {
-        const current = view
-        if (current?.id !== id || current.version !== selectionVersion)
+        const current = pane.view
+        if (current?.id !== id || current.version !== pane.version)
           reject('VIEW_REPLACED', '請先開啟要檢閱的會話。')
         const binding = actors.get(id)?.log.header().proposal ?? current.fileSource?.proposal
         if (p.sourceId === undefined && !binding && !current.fileSource && proposalEditsEnabled(id))
@@ -5016,7 +5080,7 @@ async function hostForWorkspace(
                 signal: current.fileReads.signal,
               })
             : undefined
-        if (view !== current || current.version !== selectionVersion)
+        if (pane.view !== current || current.version !== pane.version)
           reject('VIEW_REPLACED', '檢閱所在的會話已變更。')
         return query.statistics
           ? {
@@ -5087,9 +5151,10 @@ async function hostForWorkspace(
     const deliveryClosed = deliveries.close()
     const policiesClosed = policies.close()
     closeFilePickers()
-    view?.fileReads.abort()
-    selectionVersion++
-    view = undefined
+    detachSide()
+    primaryPane.view?.fileReads.abort()
+    primaryPane.version++
+    primaryPane.view = undefined
     closing = (async () => {
       // Drain admission/setup before closing the original actors; unrelated sessions can drain independently.
       await Promise.allSettled([...requests])
@@ -5220,7 +5285,7 @@ async function hostForWorkspace(
       if (!isApprovalPolicy(approval ?? 'scoped')) reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準設定。')
       if (
         approval === 'full-access' &&
-        (view?.id !== id || policies.current(id, view.birth)?.policy !== 'full-access')
+        (primaryPane.view?.id !== id || policies.current(id, primaryPane.view.birth)?.policy !== 'full-access')
       )
         reject('FULL_ACCESS_UNAVAILABLE', '此主機沒有全機授權。')
       if (mode === 'proposal' && !proposalEditsEnabled(id))

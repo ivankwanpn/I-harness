@@ -166,3 +166,50 @@ it('keeps failed, unconfirmed, not-dispatched and running tool rows outside the 
     'message:3',
   ])
 })
+
+it('folds finished PTC and command failures once and keeps errors inspectable in their original order', () => {
+  const failures = ['PTC_RUN_FAILED', 'PTC_RECORD_UNCONFIRMED', 'TOOL_UNAVAILABLE', 'COMMAND_FAILED'].map((code, i) => ({
+    id: 'tool:5:step' + i, name: i === 3 ? 'run_local_command' : 'run_code',
+    kind: 'tool', turn, groupScope: turn.id, isError: true, errorCode: code, resultReceived: true,
+  }))
+  const pending = { ...failures[0], id: 'tool:6:maybe', waitState: 'unknown' }
+  const items = [user, reasoning, ...failures, pending, answer]
+  const grouped = groupActivities(reasoningRows(items, new Map()))
+  const collapsed = workStages(grouped, new Map())
+  expect(collapsed.map(r => r.id)).toEqual([user.id, stage, pending.id, answer.id])
+  expect(collapsed[1].count).toBe(failures.length + 1)
+  const expanded = workStages(grouped, new Map([[stage, true]]))
+  expect(expanded.filter(r => failures.some(f => f.id === r.id))).toEqual(failures)
+  for (const row of failures) expect(workStageIdOf(grouped, row.id)).toBe(stage)
+  const live = failures.map(r => ({ ...r, turn: { ...turn, complete: false } }))
+  expect(workStages(reasoningRows(live, new Map()), new Map())).toEqual(live)
+})
+
+it('folds a background promotion only when a later matching terminal receipt was confirmed', async () => {
+  const { timelineRows } = await import('../src/view.mjs')
+  const facts = [
+    { type: 'tool/request', calls: [{ id:'bg', name:'run_local_command', argumentsPreview:'{}' }] },
+    { type: 'tool/result', request:2, callId:'bg', outputPreview:'{"status":"running","jobId":"j1"}' },
+    { type: 'tool/request', calls: [{ id:'check', name:'check_local_command', argumentsPreview:'{"id":"j1"}' }] },
+    { type: 'tool/result', request:4, callId:'check' },
+    { type: 'turn/end', answer:'Done.' },
+  ]
+  const project = (receipt, extra = {}) => {
+    const events = facts.map((f,i) => ({
+      revision:i+2, fact:{...f, inputId:'job', start:1,
+        ...(i === 3 && { outputPreview:JSON.stringify(receipt), ...extra })},
+    }))
+    return reasoningRows(timelineRows(events),new Map())
+  }
+  const done = { id:'j1', running:false, status:'completed', exitCode:0 }
+  for (const r of [done,{ ...done, status:'stopped', cleanup:'terminated', exitCode:1 }]) {
+    const rows = project(r)
+    expect(workStages(rows,new Map()).map(row=>row.kind)).toEqual(['work-stage','message'])
+    expect(workStageIdOf(rows,'tool:2:bg')).toBe('work:job')
+    expect(rows[0]).toMatchObject({ waitState:'running', backgroundSettled:true })
+  }
+  for (const rows of [
+    project({...done,id:'other'}), project({...done,running:true}), project({...done,cleanup:'unconfirmed'}),
+    project(done,{truncated:true}), project(done,{errorCode:'COMMAND_CLEANUP_UNCONFIRMED'}),
+  ]) expect(workStageIdOf(rows,'tool:2:bg')).toBeUndefined()
+})

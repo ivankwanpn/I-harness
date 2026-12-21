@@ -5,6 +5,8 @@ import { Check, ChevronDown, PanelRightClose, Plus, X } from 'lucide-react'
 import { ReviewPanel } from './ReviewPanel.jsx'
 import { WorkspaceFileBrowser } from './SidebarFiles.jsx'
 import { SubagentPage } from './SubagentPage.jsx'
+import { SideQuestionPage } from './SideQuestions.jsx'
+import { LocalCommandPage, LocalCommandRows } from './LocalCommands.jsx'
 import { RecordedSources } from './RecordedSources.jsx'
 import { sourceTab } from './source-tab.mjs'
 import { BackgroundJobs, jobStatus } from './BackgroundJobs.jsx'
@@ -613,6 +615,10 @@ function JobReceipt({ bridge, view, jobId, showReceipt, choose }) {
 }
 
 export function ToolSidebar({
+  commands = [],
+  chats,
+  renderSide,
+  refreshModels,
   teamData,
   agents,
   choices,
@@ -688,6 +694,7 @@ export function ToolSidebar({
   const infoFor = (key) => tabInfo(
     key,
     tabs,
+    (key.startsWith('aside:') && chats?.find((row) => row.key === key)?.title) ||
     (key.startsWith('agent:') && agents?.find((row) => row.key === key)?.name) ||
       (key.startsWith('turn:') && store.turnPath?.(key)) ||
       (referenceTabLabel(key, tabs, view.jobs) ?? store.label(key)),
@@ -1015,6 +1022,11 @@ export function ToolSidebar({
             />
           )}
           {current.startsWith('turn:') && <TurnReviewPanel tab={current} />}
+          {current.startsWith('aside:') && (renderSide?.(current) ?? (
+            <SideQuestionPage key={current} page={current} store={store} bridge={bridge}
+              choices={choices} parentModel={view.live?.selection ?? modelChoice} refreshModels={refreshModels}
+              view={view} chat={chats?.find(row => row.key === current)} disabled={modeBusy || covered} />
+          ))}
           {current.startsWith('agent:') && (
             <SubagentPage key={current} bridge={bridge} view={view} data={teamData}
               agents={agents} page={current} store={store} choices={choices} />
@@ -1030,6 +1042,9 @@ export function ToolSidebar({
               setMode={setMode}
               inspectJob={(id) => store.show('job:' + id)}
             />
+          )}
+          {current.startsWith('shell:') && (
+            <LocalCommandPage key={current} tab={current} commands={commands} bridge={bridge} view={view} covered={covered} />
           )}
           {current === 'jobs' && (
             <div className="neo-side-content">
@@ -1050,7 +1065,12 @@ export function ToolSidebar({
                   openJob={(id) => store.show('job:' + id)}
                 />
               )}
-              <BackgroundJobs jobs={view.jobs} inspect={(id) => store.show('job:' + id)} cancel={cancelJob} />
+              {!!commands.length && <div className="neo-local-command-list" aria-label={uiText('背景命令')}>
+                <LocalCommandRows commands={commands} birth={view.birth} show={key => store.show(key)} />
+              </div>}
+              {(!!view.jobs?.length || !commands.length) && (
+                <BackgroundJobs jobs={view.jobs ?? []} inspect={(id) => store.show('job:' + id)} cancel={cancelJob} />
+              )}
             </div>
           )}
           {current.startsWith('job:') && (

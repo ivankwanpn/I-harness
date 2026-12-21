@@ -78,6 +78,7 @@ export function registryDescription(descriptors, config, rejected) {
     has('read_file') && 'Example: const file = await tools.read_file({path:"README.md"}); inspect(file.content)',
     has('edit_workspace_file') && 'Use the read_file version and a unique oldText including surrounding context for exact edits. Preserve existing uncommitted changes.',
     has('report_goal_round') && 'Inspect each source modelContext.goalEvidence.id. Report citations in a later program, after this result is recorded.',
+    has('run_local_command') && 'A finished tools.run_local_command returns exitCode, stdout, stderr and truncated even on nonzero exit. Check exitCode before continuing. A background job returns status and jobId instead.',
     has('run_command') && 'For a project command, call await tools.run_command({command:"..."}) and inspect its result.',
     (has('tool_search') || has('search_tools')) && 'To discover more tools call tools.' +
       (has('tool_search') ? 'tool_search' : 'search_tools') + ' and inspect the result. Selected bindings arrive with the NEXT program.',
@@ -93,18 +94,27 @@ export function registryDescription(descriptors, config, rejected) {
 // arguments merely because a program used them internally.
 export function programResultText(call, fact) {
   if (call.name !== 'run_code') return
+  if (fact.errorCode === 'TOOL_UNAVAILABLE')
+    return 'run_code is unavailable for this step. Use the currently offered tools directly.'
   let record
   try { record = JSON.parse(fact.content) } catch { return }
   if (record?.type !== 'ptc/run' || record?.version !== 1 || record?.registry !== true ||
       !Array.isArray(record.calls)) return
-  const calls = record.calls.map((c) => ({
-    tool: c?.tool,
-    status: c?.outcome?.kind ?? c?.status,
-    ...(c?.outcome?.value?.modelContext?.goalEvidence?.id &&
-      { goalEvidence: c.outcome.value.modelContext.goalEvidence }),
-    ...(c?.outcome?.error && { error: c.outcome.error }),
-    ...(c?.outcome?.kind === 'abandoned' && { started: c.started, reason: c.outcome.reason }),
-  }))
+  const calls = record.calls.map((c) => {
+    const outcome = c?.outcome
+    const exitCode = outcome?.kind === 'success' && (c.tool === 'run_local_command' || c.tool === 'run_command')
+      ? outcome.value?.exitCode : undefined
+    const failedExit = Number.isSafeInteger(exitCode) && exitCode !== 0
+    return {
+      tool: c?.tool,
+      status: failedExit ? 'error' : outcome?.kind ?? c?.status,
+      ...(failedExit && { exitCode }),
+      ...(outcome?.value?.modelContext?.goalEvidence?.id &&
+        { goalEvidence: outcome.value.modelContext.goalEvidence }),
+      ...(outcome?.error && { error: outcome.error }),
+      ...(outcome?.kind === 'abandoned' && { started: c.started, reason: outcome.reason }),
+    }
+  })
   return JSON.stringify({
     type: 'ptc/run', version: 1, status: record.status, partial: record.partial,
     ...(Object.hasOwn(record, 'value') && { value: record.value }),

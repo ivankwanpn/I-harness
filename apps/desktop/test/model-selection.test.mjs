@@ -525,3 +525,37 @@ it.skipIf(!runtime).each(['same', 'changed', 'partial'])(
   },
   30000,
 )
+
+it.skipIf(!runtime)('routes a side question to its selected model and effort without switching the running turn', async () => {
+  const f = await fixture()
+  f.settings.llm.providers.south.models.push({ id: 'elm', name: 'Elm' })
+  await writeFile(f.settingsPath, JSON.stringify(f.settings))
+  const w = await f.start()
+  try {
+    const parent = { ...A, reasoningEffort: 'high' }
+    await submit(w.host, 'main', 'primary', 'hold', parent, 'read')
+    await f.entered.promise
+    const snap = await w.host.request('open', { sessionId: 'main' })
+    const payload = {
+      sessionId: 'main', attemptBirth: snap.birth, ifStartedAt: snap.live.start,
+      asideId: 'q', text: 'side question', selection: { ...B, model: 'elm', reasoningEffort: 'max' },
+    }
+    await expect(w.host.request('aside', { ...payload, selection: { ...payload.selection, reasoningEffort: 'invalid' } }))
+      .rejects.toMatchObject({ code: 'REASONING_EFFORT_UNAVAILABLE' })
+    expect(f.packets).toHaveLength(1)
+    await w.host.request('aside', payload)
+    await w.wait('primary', 'aside/end')
+    expect(f.packets[1]).toMatchObject({ label: 'B', model: 'elm', reasoning: { effort: 'max' }, offered: [] })
+    const confirmed = await w.host.request('aside', payload)
+    expect(confirmed.status).toBe('completed')
+    expect((await w.host.request('open', {sessionId:'main'})).live.selection).toEqual(parent)
+    f.gate.resolve()
+    await w.wait('primary')
+    expect(f.packets.map(p => p.label)).toEqual(['A', 'B', 'A'])
+    expect(f.packets.at(-1)).toMatchObject({ model: 'cedar', chatEffort: 'high' })
+  } finally {
+    f.gate.resolve()
+    await w.host.close()
+    await f.close()
+  }
+}, 30000)

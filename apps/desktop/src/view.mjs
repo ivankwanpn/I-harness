@@ -4,6 +4,7 @@ import { asidesAfter, steerLabels, steeringAfter, verificationPhase } from './re
 import { choiceOf } from './model-choice.mjs'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
 import { shellFailed, shellResult } from './shell-result.mjs'
+import { confirmedCommand, runningCommand } from './command-activity.mjs'
 import { isTeammateNotice, teammateReport } from './team-results.mjs'
 export const phaseText = {
   requesting: '等待模型回應',
@@ -98,6 +99,8 @@ export function applyNotice(view, notice) {
   if (notice.type === 'question/pending') return { ...next, question: notice.item }
   if (notice.type === 'relations/changed')
     return { ...next, relationsRevision: (next.relationsRevision ?? 0) + 1 }
+  if (notice.type === 'local-commands/changed' && next.birth && notice.birth === next.birth)
+    return { ...next, localCommands: notice.commands }
   if (notice.type === 'job') {
     const jobs = new Map((view.jobs ?? []).map((job) => [job.id, job])),
       prior = jobs.get(notice.job.id)
@@ -295,12 +298,14 @@ export function earlierPage(view, page) {
   }
 }
 
-export function timelineRows(records, steering = [], historical = false, pendingQuestion, toolLabel = (name) => name) {
+export function timelineRows(records, steering = [], historical = false, pendingQuestion, toolLabel = (name) => name, localCommands = []) {
   const rows = [],
     calls = new Map(),
     steps = new Map()
   const terminal = new Set()
   const lateReports = new Set()
+  const backgroundStarts = new Map()
+  const finished = new Set(localCommands.filter(job => !runningCommand(job) && job.status !== 'unconfirmed').map(job => job.id))
   let stopped = false
   for (const { fact } of records) {
     if (fact.type === 'input/cancelled') {
@@ -339,6 +344,7 @@ export function timelineRows(records, steering = [], historical = false, pending
     program,
     durationMs,
     toolName,
+    commandReceipt,
   } of records) {
     const turn = { id: f.inputId, complete: terminal.has(f.inputId) }
     const message = (role, text) => ({
@@ -611,11 +617,29 @@ export function timelineRows(records, steering = [], historical = false, pending
       // A foreground command promoted to a background job (or started with
       // run_in_background) returns a running result without an error code. It is
       // an active background job, not a completed call.
-      const backgroundRunning =
-        !f.errorCode &&
-        row.name === 'run_local_command' &&
-        typeof f.outputPreview === 'string' &&
-        shellResult(f.outputPreview)?.status === 'running'
+      const local = !f.errorCode && row.name === 'run_local_command' &&
+        typeof f.outputPreview === 'string' ? shellResult(f.outputPreview) : undefined
+      const backgroundRunning = local?.status === 'running'
+      if (backgroundRunning && local.jobId) {
+        if (finished.has(local.jobId)) row.backgroundSettled = true
+        else backgroundStarts.set(local.jobId, row)
+      }
+      if (commandReceipt && commandReceipt.status !== 'unconfirmed') {
+        const launch = backgroundStarts.get(commandReceipt.id)
+        if (launch) launch.backgroundSettled = true
+        backgroundStarts.delete(commandReceipt.id)
+      }
+      if (!f.errorCode && !f.truncated && ['check_local_command', 'stop_local_command'].includes(row.name)) {
+        // A promotion is historical once the same job has a confirmed final
+        // receipt. Keep the original "moved to background" label on expansion.
+        let result
+        try { result = JSON.parse(f.outputPreview) } catch { /* no settled receipt */ }
+        const launch = backgroundStarts.get(result?.id)
+        if (launch && row.args?.id === result.id && confirmedCommand(result)) {
+          launch.backgroundSettled = true
+          backgroundStarts.delete(result.id)
+        }
+      }
       // A managed run_command records a nonzero exit as a completed process
       // without a ToolOutput errorCode. Project it as a failed row here so a
       // process merely ending is never shown as generic success, live or restored.

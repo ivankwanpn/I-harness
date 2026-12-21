@@ -23,6 +23,7 @@ const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/
 const ERROR_CODE = /^[a-z][a-z0-9_-]{0,47}$/
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+export const PTC_ERROR_MESSAGE_LIMIT = 4096
 const MAX_JSON_DEPTH = 64
 const MAX_JSON_NODES = 100000
 
@@ -117,7 +118,7 @@ function canonicalToolError(value, path) {
   expectKeys(value, ['code', 'message'], ['code', 'message'], path)
   if (typeof value.code !== 'string' || !ERROR_CODE.test(value.code))
     throw invalid(`${path}.code must be a canonical error code`)
-  return { code: value.code, message: expectText(value.message, `${path}.message`) }
+  return { code: value.code, message: expectText(value.message, `${path}.message`, PTC_ERROR_MESSAGE_LIMIT) }
 }
 
 function canonicalOutcome(value, path, callStatus) {

@@ -208,9 +208,11 @@ test('progress floats over the thread, opens each new turn and rejects stale sna
   expect(toggle.textContent).toContain('尚未完成：修正免運')
   await render(second, [start(first), start(second)])
   await publish(shipping)
-  expect(todo()).toBeNull()
+  expect(todo().textContent).toContain('目前沒有待辦')
+  expect(todo().textContent).not.toContain('修正免運')
   await render(null, [start(first), start(second)])
-  expect(todo()).toBeNull()
+  expect(todo().textContent).toContain('目前沒有待辦')
+  expect(todo().querySelector('li')).toBeNull()
   await render(second, [start(first), start(second)])
   await publish(returns)
   await publish(shipping)
@@ -221,7 +223,8 @@ test('progress floats over the thread, opens each new turn and rejects stale sna
   await render(null, [start(second)])
   expect(todo().textContent).toContain('待辦已完成')
   await render({ inputId: 'third', start: 20 }, [start(second)])
-  expect(todo()).toBeNull()
+  expect(todo().textContent).toContain('目前沒有待辦')
+  expect(todo().textContent).not.toContain('查退貨政策')
   // Sources are reviewed beside the corresponding turn. Opening or closing
   // the activity panel must never enumerate them or the Git staging area.
   expect(stack.querySelector('details')).toBeNull()
@@ -506,7 +509,7 @@ test('the Todo panel still renders only session todos, without model-work contro
   expect(calls).toEqual([['todos', { sessionId: 's1' }]])
 }, 15000)
 
-test('only the current chat settings mount PTC and live teammate opt-ins; Tools, permissions, Todo and recovery stay separate', async () => {
+test('the title bar owns Team beside Tools and session settings own PTC', async () => {
   const sources = Object.fromEntries(
     await Promise.all(
       ['renderer.jsx', 'ToolSidebar.jsx', 'ConversationPermissions.jsx', 'SessionToolSettings.jsx', 'TeamPanel.jsx', 'ModelWork.jsx', 'WorkbenchSettings.jsx'].map(
@@ -527,7 +530,9 @@ test('only the current chat settings mount PTC and live teammate opt-ins; Tools,
   expect(sources['ModelWork.jsx']).not.toContain('TeamPanel')
   expect(sources['renderer.jsx']).not.toContain('ModelWorkPanel')
   expect(sources['WorkbenchSettings.jsx']).toContain('<SessionToolSettings')
-  expect(sources['renderer.jsx']).toContain('<TeamModeControl')
+  expect(sources['renderer.jsx'].match(/<TeamModeControl\b/g)).toHaveLength(1)
+  const toolbar = sources['renderer.jsx'].split('ref={toolsTrigger}')[1].split('</TitleBar>')[0]
+  expect(toolbar).toMatch(/工具\s*<\/button>\s*\{view && fileAccess.editDirectory && \(\s*<TeamModeControl/)
   expect(sources['renderer.jsx']).not.toContain('PtcModeControl')
   expect(sources['renderer.jsx']).not.toContain('TeamBoardControl')
 })

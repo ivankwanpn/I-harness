@@ -108,8 +108,8 @@ export function useApprovalPolicy(info, id, workspaceEdits = false, remembered) 
     policy,
     (value) => {
       if (!key || !isApprovalPolicy(value)) throw Error('請選擇有效的核準方式。')
-      // Remember the selected mode, including full access. Native full-access
-      // consent itself is still confirmed for each window before it is used.
+      // This preference cannot authorize a tool. Native consent is checked
+      // independently by the main process, including on restart.
       // If storage is full or disabled, the choice remains a window-local
       // preference until the key, session log or stored value changes.
       const at = Date.now()

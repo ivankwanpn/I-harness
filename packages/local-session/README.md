@@ -28,6 +28,8 @@ Roots are absolute normalized state-root paths; target must be absent or empty; 
 
 同一回合中，成功執行的 TypeScript 程式可保留頂層宣告與函式。新輸入、權限修訂、執行失敗或中斷可能清除記憶。用 `inspect(...values)` 指定送回模型的結果。未呼叫 `inspect` 時也可直接回傳 JSON 值。檢閱頁從實際工具紀錄還原原始來源和工作區檔案編輯，程式自行印出的文字不能當作寫入證據。
 
+在 registry 模式下，`run_local_command` 已啟動並傳回非零退出碼時，程式可依 `exitCode`、`stdout`、`stderr` 和 `truncated` 決定下一步。這項命令仍在工作過程中標記為失敗。拒絕執行、啟動失敗和未確認的結果仍依原本的錯誤流程處理。長錯誤摘要會標明截短。
+
 主機也可使用既有的固定清單介面。傳入 `ptc: { tools: ['read_file'] }` 可提供指定的唯讀工具，另可用 `writeTools` 選擇內建的 `create_workspace_file`、`edit_workspace_file`。這個選項與 `mode: 'registry'` 互斥。桌面部署若明確提供 `IH_NEO_DESKTOP_PTC_WRITE_TOOLS`，會保留舊版固定清單的限制。一般啟用 PTC 不需要環境變數。
 
 `ws.ptcRuns(sessionId, birth)` 提供 `list()`、`read(runId)`、`replay(runId)`。這份獨立的本機紀錄包含程式摘要、工具參數和結果。讀取不會重跑工具。記錄失敗會回報 `PTC_RECORD_UNCONFIRMED`，之前的操作可能已生效。詳見[主機代理 PTC](../../docs/ptc-host-brokered.md)。

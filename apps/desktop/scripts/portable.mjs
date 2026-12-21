@@ -44,6 +44,7 @@ export const desktopRuntimeSourceFiles = Object.freeze([
   'setup-language.cjs',
   'workspace-router.cjs',
   'access-dialog.cjs',
+  'access-consent.cjs',
   'access-preload.cjs',
   'access-dialog.html',
   'desktop-requests.cjs',

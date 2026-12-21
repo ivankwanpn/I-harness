@@ -50,7 +50,7 @@ Expand the activity in a reply to see which files the agent read and which tools
 
 - **Long conversations.** Steer the current turn, queue another request or branch from a message. Goals track progress and budgets across turns.
 - **Side-by-side review.** Keep files, diffs, tasks and sources in tabs alongside your conversation. Hover over the ring next to the model for context usage or click for a detailed view.
-- **Team collaboration.** Enable Team in the model picker. Describe the goal and let the main agent delegate work. Use the team icon above the conversation to see members, shared tasks and reports. Choose role models and reasoning effort under **Settings → Agent preferences**.
+- **Team collaboration.** Enable Team next to Tools in the title bar. Describe the goal and let the main agent delegate work. Use the team icon above the conversation to see members, shared tasks and reports. Choose role models and reasoning effort under **Settings → Agent preferences**.
 - **Tools and extensions.** Type `/` for commands or `@` to reference a file. Manage skills, MCP servers and language services in Settings, and review the pinned versions and grants of plugin catalog entries. Catalog plugins are not installed, loaded or executed automatically; approved plugin scripts run only when you manually run isolated verification in a proposal workspace. The desktop supports English, Traditional Chinese, Simplified Chinese, and light and dark themes.
 
 ## Models and usage
@@ -72,7 +72,7 @@ Developers can opt in to a real, chargeable DeepSeek validation of the productio
 
 Change the approval mode from the shield beside the message box while a turn is running. The host rechecks pending operations and checks queued requests and the next Goal round before they start. Revoking access may leave processes that have already started running. Open **Chat permissions** from this menu to see which files the agent can read and write, inspect the sandbox or revoke remembered approvals. Select the model for delegated approval separately under **Settings → Agent preferences**.
 
-**Full Access allows local commands to use your operating system account, change files inside or outside the workspace and access the network.** Confirm it in the desktop prompt for the current conversation and window. Reverting a proposal cannot undo direct command effects.
+**Full Access allows local commands to use your operating system account, change files inside or outside the workspace and access the network.** Confirm it in the desktop prompt. The same conversation in the original workspace keeps this confirmation across restarts until you switch approval modes. Reverting a proposal cannot undo direct command effects.
 
 Sessions and desktop preferences default to `~/.ih-neo`. Provider settings default to `~/.i-harness`, so existing connections on this machine may be reused. Set `IH_CONFIG_DIR` before launch for a separate provider configuration. Remote models may receive your messages, applicable `AGENTS.md` instructions, attachments and code returned by tools.
 

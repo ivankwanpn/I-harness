@@ -68,7 +68,10 @@ import {
   sameSelection,
   staleRememberedModel,
 } from './model-choice.mjs'
-import { SideQuestions } from './SideQuestions.jsx'
+import { linkedChats, sideAnchor, sideChats, sideTab } from './side-chat.mjs'
+import { sideSessionId, sideParent } from './side-session.mjs'
+import { conversationTarget, mergeReferences } from './composer-references.mjs'
+import { commandActivity } from './command-activity.mjs'
 import { useProgressDisplay } from './activity-panel.mjs'
 import { listedAgents } from './agent-list.mjs'
 import { SessionProgress } from './SessionProgress.jsx'
@@ -111,7 +114,6 @@ import './turn-changes.css'
 import './sidebar-navigation.css'
 import './composer-references.css'
 
-const productName = 'I-Harness'
 const imageActivityKey = (info, id) => JSON.stringify(['neo-images', info.workspace, info.directoryId, id])
 // Which owner this renderer has active. A page reload starts with null and may
 // restore its saved composer; navigating to another owner clears it instead.
@@ -325,7 +327,11 @@ export function UnconfirmedRecovery({ unconfirmed, sessionId, birth, onJump, onO
   )
 }
 
-function Workbench({ location, tree, videoFor, images }) {
+function Workbench({ location, tree, videoFor, images, side }) {
+  // Embed the same timeline, approvals and composer for a side session. Only
+  // the outer workbench owns window navigation, shortcuts and draft recovery.
+  const embedded = !!side
+  const sideOwner = useRef(side).current
   const withoutWorkspace = location.home
   const bridge = useMemo(() => displayBridge(window.neo.forWorkspace(location.visit)), [location.visit])
   const chromeBridge = useMemo(
@@ -387,6 +393,8 @@ function Workbench({ location, tree, videoFor, images }) {
     [toolTabs, id],
   )
   const toolLayout = useSyncExternalStore(toolTabs.subscribe, toolTabs.snapshot)
+  const allowSideSession = Boolean(!embedded && view?.birth && view.workspaceEdits && !sideParent(id))
+  const commands = useMemo(() => view ? commandActivity(view) : [], [view?.records, view?.localCommands])
   const teamData = useTeamActivity(bridge, view, teamOpen || (toolLayout.visible && toolLayout.tabs.some((key) => key.startsWith('agent:'))))
   const teamActive = teamData?.members.some((agent) => agent.status === 'running') || teamData?.teams.some((team) => team.running) ||
     view?.jobs?.some((job) => job.operationId?.startsWith('team-v1-') && job.owned &&
@@ -409,8 +417,8 @@ function Workbench({ location, tree, videoFor, images }) {
   const [approvalPreference, saveApprovalPolicy] = useApprovalPolicy(info, id, fileAccess.editDirectory, view?.lastApproval)
   const fullAccessAvailable = info?.fullAccessAvailable === true && view?.fullAccessEligible !== false
   const fullAccessActive = view?.fullAccessActive === true || view?.live?.approval === 'full-access'
-  // A conversation remembers its approval mode across restarts. Full access
-  // is still confirmed again for this window before the first message uses it.
+  // Only desktop main can restore an earlier native confirmation. A stored
+  // mode alone never enables local execution.
   const rememberedApproval =
     approvalPreference === 'full-access' && !fullAccessAvailable
       ? activeApprovalPolicy('full-access', false, fileAccess.editDirectory)
@@ -422,6 +430,9 @@ function Workbench({ location, tree, videoFor, images }) {
   const [applyingPolicy, applyPolicy] = useState(false)
   const changingPolicy = useRef(null)
   const [needsApproval, setNeedsApproval] = useState([])
+  const chats = useMemo(() => [
+    ...linkedChats(view, catalog, names, needsApproval), ...sideChats(view),
+  ], [view?.birth, view?.asides, catalog, names, needsApproval])
   const [attention, setAttention] = useState(() => new Map())
   useEffect(() => {
     const scopeId = info?.sessionScope
@@ -480,13 +491,14 @@ function Workbench({ location, tree, videoFor, images }) {
       off()
     }
   }, [])
-  // Native consent is owned by the desktop main process. The host grants full
-  // access to this window only after that confirmation succeeds.
-  const confirmFullAccess = async () => {
+  // Selecting the mode explicitly always asks. For a remembered preference
+  // main may instead validate this same conversation's previous confirmation.
+  const confirmFullAccess = async (restore = false) => {
     const owner = scope.current
     const result = await bridge.request('approval/enable-full', {
       sessionId: id,
       theme: document.documentElement.dataset.theme,
+      restore,
       policy: 'full-access',
       birth: view.birth,
       selectionVersion: view.selectionVersion,
@@ -505,6 +517,7 @@ function Workbench({ location, tree, videoFor, images }) {
           }
         : prior,
     )
+    if (result.consentSaved === false) setIssue('本次已授權，無法儲存確認紀錄。重開後會再次詢問。')
     if (!view.birth)
       setCatalog((items) => [
         { id, birth: result.birth, updatedAt: Date.now() },
@@ -512,8 +525,7 @@ function Workbench({ location, tree, videoFor, images }) {
       ])
     return true
   }
-  // Ordinary messages and Goal rounds share this guarded confirmation. It
-  // never reuses another window's grant or remembers native consent as active.
+  // Ordinary messages and Goal rounds share the same guarded reactivation.
   const ensureFullAccess = async () => {
     if (changingPolicy.current) return false
     const owner = scope.current
@@ -521,7 +533,7 @@ function Workbench({ location, tree, videoFor, images }) {
     applyPolicy(true)
     setIssue('')
     try {
-      return await confirmFullAccess()
+      return await confirmFullAccess(true)
     } catch (e) {
       if (scope.current === owner) setIssue(e.message)
       return false
@@ -553,6 +565,7 @@ function Workbench({ location, tree, videoFor, images }) {
           policy: value,
         })
         if (updated?.cancelled) return
+        if (updated?.consentSaved === false) setIssue('本次已授權，無法儲存確認紀錄。重開後會再次詢問。')
         if (
           updated?.inputId !== live.inputId ||
           updated.start !== live.start ||
@@ -570,7 +583,7 @@ function Workbench({ location, tree, videoFor, images }) {
             : { ...prior, live: { ...prior.live, approval: value, approvalRevision: updated.revision } },
         )
       } else if (full) {
-        if (!(await confirmFullAccess())) return
+        if (!(await confirmFullAccess(approvalPolicy === 'full-access'))) return
       } else if (view.birth) {
         await bridge.request('approval/reset', { sessionId: id, birth: view.birth, policy: value })
         if (scope.current !== owner) return
@@ -612,6 +625,7 @@ function Workbench({ location, tree, videoFor, images }) {
   const openPage = (next) => {
     navDrawer.close()
     setPanel(null)
+    if (embedded) return sideOwner.openPage(next)
     setPage(next)
   }
   const closePage = () => {
@@ -701,10 +715,12 @@ function Workbench({ location, tree, videoFor, images }) {
     editor = useRef()
   const selectKey = info && preferenceKey(info.sessionScope, 'selected'),
     titleKey = info && preferenceKey(info.sessionScope, 'titles')
-  const recoveryKey = info && id ? JSON.stringify([info.sessionScope, id]) : null
+  const recoveryKey = !embedded && info && id ? JSON.stringify([info.sessionScope, id]) : null
   useLayoutEffect(() => {
     if (view?.birth && view.sessionId === id)
       tree.drafts.put(info?.sessionScope, id, view.birth, { draft, attachments, attempt })
+    if (sideOwner && view && view.sessionId === id)
+      sideOwner.store.saveSideDraft(sideOwner.key, { draft, attachments, attempt, birth: view.birth })
   }, [info?.sessionScope, id, view?.birth, draft, attachments, attempt, tree])
   const rememberRecovery = (currentDraft = draftRef.current, currentAttempt = attemptRef.current) => {
     if (!recoveryKey || activeComposerRecovery !== recoveryKey) return
@@ -757,6 +773,10 @@ function Workbench({ location, tree, videoFor, images }) {
         setNames(labels)
         setInfo(config)
         setCatalog(sessions)
+        if (embedded) {
+          select(location.sessionId)
+          return
+        }
         tree.initialSessions.set(config.sessionScope, config.initialSession)
         // A project’s New chat action must never open its previous selection,
         // which may be archived or unavailable. Create once the host is ready.
@@ -774,17 +794,24 @@ function Workbench({ location, tree, videoFor, images }) {
         if (active) setIssue(e.message)
       })
     const off = bridge.onEvent((event) => {
+      if (embedded && event.type?.startsWith('navigation/')) return
       if (event.type === 'navigation/reveal') showReveal(event.target)
       if (event.type === 'navigation/launch-error') setIssue(ui(event.message))
       if (
         event.type === 'committed' &&
-        ['input/admitted', 'turn/end', 'turn/stopped', 'turn/failed'].includes(event.record.fact.type)
+        (['input/admitted', 'turn/end', 'turn/stopped', 'turn/failed'].includes(event.record.fact.type) ||
+          (sideParent(event.sessionId) && event.record.fact.type === 'turn/start'))
       ) {
         const updatedAt = Date.now()
         setCatalog((previous) => [
           {
             ...previous.find((s) => s.id === event.sessionId),
             id: event.sessionId,
+            ...(sideParent(event.sessionId) && {
+              ...((!previous.find(s => s.id === event.sessionId)?.title && event.record.title) &&
+                { title: event.record.title }),
+              sideState: ({ 'turn/end': '已完成', 'turn/stopped': '已停止', 'turn/failed': '失敗' })[event.record.fact.type] ?? '執行中',
+            }),
             updatedAt,
             ...(event.birth && { birth: event.birth }),
           },
@@ -805,7 +832,7 @@ function Workbench({ location, tree, videoFor, images }) {
     if (!info || !id) return
     const current = { id }
     scope.current = current
-    save(selectKey, id)
+    if (!embedded) save(selectKey, id)
     setIssue('')
     setView(null)
     setPanel(null)
@@ -835,12 +862,12 @@ function Workbench({ location, tree, videoFor, images }) {
     const returning = composerOwner.current !== owner && !prefill.current.has(id)
     if (composerOwner.current !== owner) {
       // Start empty on switches until open verifies the destination generation.
-      const switching = activeComposerRecovery !== null && activeComposerRecovery !== recoveryKey
+      const switching = !embedded && activeComposerRecovery !== null && activeComposerRecovery !== recoveryKey
       if (switching) clearComposerRecoveries(recoveryStorage())
-      const recovered = switching
+      const recovered = embedded || switching
         ? { draft: { text: '' }, attempt: null }
         : takeComposerRecovery(recoveryStorage(), info.sessionScope, id)
-      activeComposerRecovery = recoveryKey
+      if (!embedded) activeComposerRecovery = recoveryKey
       composerOwner.current = owner
       const initial = prefill.current.get(id)
       prefill.current.delete(id)
@@ -883,9 +910,14 @@ function Workbench({ location, tree, videoFor, images }) {
       if (!ready) buffer.push(notice)
       else setView((previous) => previous && applyNotice(previous, notice))
     })
+    let sideVersion
+    const leaveSide = () => {
+      if (sideVersion) void bridge.request('side/leave', { sessionId: id, selectionVersion: sideVersion }).catch(() => {})
+    }
     void bridge
-      .request('open', {
+      .request(embedded ? 'side/open' : 'open', {
         sessionId: id,
+        ...(embedded && { parentId: sideOwner.parentId, parentBirth: sideOwner.parentBirth }),
         ...(jump?.sessionId === id && {
           anchor: jump.anchor,
           revealSequence: jump.sequence,
@@ -893,9 +925,12 @@ function Workbench({ location, tree, videoFor, images }) {
         }),
       })
       .then((data) => {
-        if (scope.current !== current) return
+        if (embedded) sideVersion = data.selectionVersion
+        if (scope.current !== current) return leaveSide()
         const first = buffer.reduce(applyNotice, initialView(data))
-        const retained = returning && tree.drafts.get(info.sessionScope, id, first.birth)
+        const temp = sideOwner?.store.sideDraft(sideOwner.key)
+        const retained = temp && temp.birth === first.birth ? temp :
+          returning && tree.drafts.get(info.sessionScope, id, first.birth)
         if (retained) {
           draftRef.current = retained.draft
           attemptRef.current = retained.attempt
@@ -904,6 +939,14 @@ function Workbench({ location, tree, videoFor, images }) {
           setAttempt(retained.attempt)
           rememberRecovery(retained.draft, retained.attempt)
         }
+        if (embedded && !retained && !first.birth) {
+          const initial = { text: '', references: [sideOwner.reference] }
+          draftRef.current = initial
+          setDraft(initial)
+        }
+        if (embedded) requestAnimationFrame(() => {
+          if (scope.current === current) editor.current?.focus({ preventScroll: true })
+        })
         tree.questions.sync(info.sessionScope, id, first.question ?? null)
         ready = true
         buffer = []
@@ -935,6 +978,7 @@ function Workbench({ location, tree, videoFor, images }) {
       })
     return () => {
       if (scope.current === current) scope.current = null
+      leaveSide()
       off()
     }
   }, [info, id, nonce, jump, selectKey, rememberTitle])
@@ -949,19 +993,21 @@ function Workbench({ location, tree, videoFor, images }) {
         false,
         id && view?.question?.scope?.sessionId === id ? view.question.scope : undefined,
         toolLabel,
+        view?.localCommands,
       ),
-    [view?.records, view?.steering, view?.question?.scope, id, language],
+    [view?.records, view?.steering, view?.question?.scope, view?.localCommands, id, language],
   )
   const launchSelection = info?.modelConfigured ? { profile: info.profile, model: info.model } : null
   const candidateModel =
     view &&
     composerModel({
-      draftChoice: draft.selection,
+      draftChoice: draft.selection ?? (embedded && !view.birth && !preference?.choice && !preference?.cleared
+        ? sideOwner.model : undefined),
       sessionId: id,
       preference,
       launchChoice: launchSelection,
       incompleteLaunch: info?.incompleteLaunch,
-      lastChoice: view?.lastSelection,
+      lastChoice: view?.lastSelection ?? sideOwner?.model,
       preferred: models?.preferred,
     })
   const available = modelAvailable(candidateModel, models?.choices, launchSelection)
@@ -1111,6 +1157,7 @@ function Workbench({ location, tree, videoFor, images }) {
       setDraft({ text: '' })
       forgetRecovery()
       if (kind === 'submit') setAttachments([])
+      if (kind === 'aside') openSideChat(sideTab(view.birth, payload.asideId))
       setIssue('')
       if (kind === 'submit') {
         rememberTitle(id, payload.text || payload.references?.[0]?.name || payload.images?.[0]?.name || '圖片')
@@ -1178,6 +1225,7 @@ function Workbench({ location, tree, videoFor, images }) {
     if (
       !view ||
       !available ||
+      (embedded && !hasReadyDraft) ||
       offline ||
       modeBusy ||
       sendingLock.current ||
@@ -1190,8 +1238,7 @@ function Workbench({ location, tree, videoFor, images }) {
       return
     const refs = attachments.map((i) => i.ref)
     const approval = approvalPolicy
-    // The mode may be remembered from an earlier window. Native consent for
-    // full access is confirmed again before this message may use it.
+    // Acquire an active host grant before using the remembered mode.
     if (approval === 'full-access' && !fullAccessActive && !(await ensureFullAccess())) return
     return submitDraft(
       'submit',
@@ -1417,6 +1464,15 @@ function Workbench({ location, tree, videoFor, images }) {
     navDrawer.close()
     toolTabs.show(key)
   }
+  function openSideChat(key, seed) {
+    if (!view?.birth || embedded) return
+    const target = key ?? sideTab(view.birth, allowSideSession ? sideSessionId(view.birth) : crypto.randomUUID())
+    if (!target) return
+    closeTeam()
+    progress.close()
+    showTool(target)
+    if (seed) toolTabs.saveSideDraft(target, seed)
+  }
   function openAgent(key, title) {
     if (!key) return
     closeTeam()
@@ -1428,6 +1484,17 @@ function Workbench({ location, tree, videoFor, images }) {
   const [sandboxFocus, setSandboxFocus] = useState(null)
   function runSlash(key) {
     if (sendingLock.current || attemptRef.current) return
+    if (key === 'btw' && embedded) {
+      setIssue('請從主對話新增側邊對話。')
+      return
+    }
+    if (key === 'btw' && view?.birth) {
+      const content = draftRef.current.text.replace(/^\/btw(?:\s+|$)/u, '')
+      changeDraft({ ...draftRef.current, text: content === draftRef.current.text ? '' : content })
+      setIssue('')
+      openSideChat()
+      return
+    }
     if (['btw', 'steer', 'queue'].includes(key)) {
       if (!view?.live) {
         setIssue('這個指令需要進行中的回合。')
@@ -1507,7 +1574,7 @@ function Workbench({ location, tree, videoFor, images }) {
     toolTabs.reopen(key, from)
   }
   const shortcutTarget = useRef(null)
-  shortcutTarget.current = !panel && !page && view ? launchTool : null
+  shortcutTarget.current = !embedded && !panel && !page && view ? launchTool : null
   useEffect(() => {
     const keydown = (e) => {
       if (
@@ -1546,6 +1613,7 @@ function Workbench({ location, tree, videoFor, images }) {
   }, [view?.sessionId, page, panel])
   const sessions = catalog.some((item) => item.id === id) || !id ? catalog : [{ id }, ...catalog]
   const routing = resolveDelivery(draft, Boolean(active), followUp)
+  if (allowSideSession && routing.kind === 'aside') routing.needsTurn = false
   const delivery = routing.hint
   const pendingAttempt = Boolean(attempt)
   const discardAttempt = () => {
@@ -1587,6 +1655,22 @@ function Workbench({ location, tree, videoFor, images }) {
     }
     if (!canSend) return
     const route = resolveDelivery(draftRef.current, Boolean(active), followUp)
+    if (route.kind === 'aside' && embedded) return setIssue('請從主對話新增側邊對話。')
+    if (route.kind === 'aside' && allowSideSession) {
+      if (recording) return setIssue('請先移除影片再開啟側邊對話。')
+      const refs = draftRef.current.references ?? []
+      const reference = conversationTarget({ name: titleFor(names, id),
+        folder: { id: info.sessionScope, path: info.workspace }, s: { id, birth: view.birth } })
+      let linked
+      try { linked = mergeReferences(refs, [reference]) }
+      catch (error) { setIssue(error.message); return }
+      const seed = { draft: { text: route.text, references: linked }, attachments, attempt: null,
+        deliver: Boolean(route.text.trim() || refs.length || attachments.length) }
+      openSideChat(undefined, seed)
+      changeDraft({ text: '' })
+      setAttachments([])
+      return
+    }
     if (route.needsTurn) {
       setIssue('目前沒有進行中的回合。請先移除指令或取消這次投遞方式。')
       return
@@ -1607,9 +1691,19 @@ function Workbench({ location, tree, videoFor, images }) {
       await sendControl(route.kind)
     } else await send()
   }
+  // Only a directly submitted "/btw question" carries this one-shot intent.
+  // Opening, restoring, or focusing a tab never sends a question.
+  useEffect(() => {
+    if (!sideOwner || !canSend || !view || view.birth || !sideOwner.seed?.deliver ||
+        draft !== sideOwner.seed.draft) return
+    sideOwner.seed.deliver = false
+    void send()
+  }, [canSend, draft, view, sideOwner])
   const mainLabel = routing.label
   const serviceStatus = useServiceStatus(bridge, view?.sessionId)
-  const hasReadyDraft = Boolean(draft.text.trim() || attachments.length || draft.references?.length)
+  const hasReadyDraft = Boolean(draft.text.trim() || attachments.length ||
+    (draft.references?.length && !(embedded && draft.references.length === 1 &&
+      draft.references[0].target?.birth === sideOwner.parentBirth)))
   const primaryStops = Boolean(active && !hasReadyDraft)
   const emptyChat = withoutWorkspace || (view && !view.headRevision && !view.live && !view.branch)
   const preview = active?.text ? { stepStartSeq: active.step, text: active.text, offset: 0 } : undefined
@@ -1645,7 +1739,7 @@ function Workbench({ location, tree, videoFor, images }) {
   ) : (
     <TitleBar
       bridge={chromeBridge}
-      title={productName}
+      title=""
       leading={
         <button
           className="neo-icon"
@@ -1680,6 +1774,10 @@ function Workbench({ location, tree, videoFor, images }) {
       >
         <PanelsTopLeft size={15} /> 工具
       </button>
+      {view && fileAccess.editDirectory && (
+        <TeamModeControl key={diagnosticScope} bridge={bridge} sessionId={id} view={view}
+          disabled={offline || historical || navigation.opening} />
+      )}
       {view?.completedCount > 0 && (
         <button
           className="neo-icon"
@@ -1720,7 +1818,8 @@ function Workbench({ location, tree, videoFor, images }) {
   )
   const workbench = (
     <div
-      className={'neo-workbench' + (navDrawer.docked && !page ? '' : ' sidebar-hidden')}
+      className={embedded ? 'neo-workbench neo-linked-chat' :
+        'neo-workbench' + (navDrawer.docked && !page ? '' : ' sidebar-hidden')}
       onKeyDown={(event) => {
         if (
           !page ||
@@ -1738,6 +1837,7 @@ function Workbench({ location, tree, videoFor, images }) {
         closePage()
       }}
     >
+      {!embedded && <>
       <WorkbenchNavigation
         page={page}
         ready={Boolean(info)}
@@ -1791,6 +1891,7 @@ function Workbench({ location, tree, videoFor, images }) {
           unavailableSessions={unavailableSessions}
         />
       </div>
+      </>}
       <ChatProviders
         bridge={bridge}
         view={view}
@@ -1881,7 +1982,7 @@ function Workbench({ location, tree, videoFor, images }) {
             className={'neo-work-area' + (view && toolLayout.visible ? ' has-tools' : '')}
           >
             <main className={'neo-conversation' + (emptyChat ? ' neo-empty-chat' : '')}>
-              {view && !emptyChat && (
+              {view && !emptyChat && !embedded && (
                 <header className="neo-thread-heading">
                   {fileAccess.editDirectory ? (
                     <button type="button" className="neo-session-folder neo-location-link"
@@ -1922,6 +2023,9 @@ function Workbench({ location, tree, videoFor, images }) {
                     }}
                   >
                     <ListChecks size={16} aria-hidden="true" />
+                    {progress.shellCount > 0 && (
+                      <span className="neo-progress-meter" title={ui('背景命令')}>Shell {progress.shellCount}</span>
+                    )}
                     {progress.total > progress.done && (
                       <span className="neo-progress-meter">{progress.done}/{progress.total}</span>
                     )}
@@ -1946,8 +2050,12 @@ function Workbench({ location, tree, videoFor, images }) {
                 <InheritedConversation key={id} bridge={bridge} id={id} count={view.branch.inheritedTurns} />
               )}
               <div className="neo-thread-body" ref={progress.thread}>
-                {view && !emptyChat && !historical && (
+                {view && !emptyChat && !historical && !embedded && (
                   <SessionProgress
+                    commands={commands}
+                    chats={chats}
+                    openSideChat={openSideChat}
+                    openOutput={openOutput}
                     agents={agents}
                     openAgent={openAgent}
                     visible={progress.visible}
@@ -1955,7 +2063,6 @@ function Workbench({ location, tree, videoFor, images }) {
                     bridge={bridge}
                     view={view}
                     key={'progress:' + id}
-                    selected={toolLayout.visible ? toolLayout.current : null}
                     showTool={showTool}
                   />
                 )}
@@ -1990,6 +2097,12 @@ function Workbench({ location, tree, videoFor, images }) {
                     connect={() => openPage('providers')}
                     issue={issue}
                   />
+                ) : emptyChat && embedded ? (
+                  <div className="neo-side-chat-empty">
+                    <MessagesSquare size={20} />
+                    <strong>{ui('側邊對話')}</strong>
+                    <p>{ui('共用工作區，訊息與核准模式各自獨立。')}</p>
+                  </div>
                 ) : emptyChat ? (
                   <>
                     <h1 className="neo-empty-title">
@@ -2047,11 +2160,6 @@ function Workbench({ location, tree, videoFor, images }) {
                       </button>
                     </div>
                   )}
-                <SideQuestions
-                  key={id}
-                  items={view?.asides ?? []}
-                  stop={(asideId) => action('cancelAside', { asideId })}
-                />
                 <div className="neo-status" role="status" aria-live="polite" data-phase={active?.phase ?? ''}>
                   {(status || ((view?.approval || view?.question) && active && hasReadyDraft)) && (
                     <>
@@ -2443,9 +2551,29 @@ function Workbench({ location, tree, videoFor, images }) {
             )}
             {view && toolLayout.visible && (
               <ToolSidebar
+                commands={commands}
+                chats={chats}
+                renderSide={embedded ? undefined : (key) => {
+                  const child = sideAnchor(key)
+                  if (!child || !sideParent(child.id)) return
+                  if (!allowSideSession || child.birth !== view.birth || sideParent(child.id) !== view.birth)
+                    return <p role="alert">{ui('請先開啟來源會話。')}</p>
+                  const reference = conversationTarget({
+                    name: titleFor(names, id) || ui('主對話'),
+                    folder: { id: info.sessionScope, path: info.workspace },
+                    s: { id, birth: view.birth },
+                  })
+                  return <Workbench key={key} location={{ visit: location.visit, config: info,
+                    history: { sessions: catalog, unavailable: 0 }, sessionId: child.id }}
+                    tree={tree} videoFor={videoFor} images={images}
+                    side={{ key, parentId: id, parentBirth: view.birth, reference, openPage,
+                      model: view.live?.selection ?? selectedModel, store: toolTabs,
+                      seed: toolTabs.sideDraft(key) }} />
+                }}
                 teamData={teamData}
                 agents={agents}
                 choices={models?.choices}
+                refreshModels={() => loadModels(true)}
                 outputFocus={outputFocus}
                 navigateRelated={(dest) => {
                   setPanel(null)
@@ -2542,9 +2670,6 @@ function Workbench({ location, tree, videoFor, images }) {
           trigger={panel === 'effort' ? effortTrigger : modelTrigger}
           directory={models}
           manage={openPage}
-          team={panel === 'models' && fileAccess.editDirectory && (
-            <TeamModeControl key={diagnosticScope} bridge={bridge} sessionId={id} view={view} />
-          )}
           current={selectedModel}
           loading={modelLoading}
           error={modelError}
@@ -2599,7 +2724,7 @@ function Workbench({ location, tree, videoFor, images }) {
           })}
         />
       )}
-      {!withoutWorkspace && <ComputerUseConsent bridge={bridge} />}
+      {!embedded && !withoutWorkspace && <ComputerUseConsent bridge={bridge} />}
     </div>
   )
   return <ComposerDrag.Provider value={references.drag}>{workbench}</ComposerDrag.Provider>

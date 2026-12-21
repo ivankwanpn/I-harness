@@ -75,13 +75,14 @@ export function TeamBoardControl({ bridge, sessionId, view, showInactive = false
 
   const enabled = board?.supported === true && board?.enabled === true
   const invalid = ['board-invalid', 'mode-invalid'].includes(board?.reasonCode)
-  if (showInactive && !enabled && !invalid && !readFailed && !loading) {
+  if (showInactive && !enabled && !invalid && !readFailed) {
     return (
       <section className="neo-team-board" data-inactive="true" aria-labelledby={headingId}>
         <div className="neo-team-kicker"><h3 id={headingId}>{uiText('共享任務板')}</h3></div>
-        <p className="neo-team-board-empty">{uiText(board?.reasonCode === 'team-mode-disabled'
-          ? '在模型選單開啟 Team，主代理就能建立共享任務。'
-          : '此會話不支援共享任務。')}</p>
+        <p className="neo-team-board-empty" role="status">{loading ? uiText('正在讀取共享任務…') :
+          uiText(board?.reasonCode === 'team-mode-disabled'
+            ? '在頂端「工具」旁開啟 Team，主代理就能建立共享任務。'
+            : '此會話不支援共享任務。')}</p>
       </section>
     )
   }

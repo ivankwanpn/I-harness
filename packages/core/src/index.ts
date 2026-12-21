@@ -1,3 +1,4 @@
+export { asideThreadId, asideReplyId } from './aside-thread.ts'
 export { openTextSession, acknowledgeInterruptedTurn, cancelQueuedInput } from './session.ts'
 export type { AdmissionOptions, SteerOptions, TextSession } from './session.ts'
 export { copyFact as decodeTurnFact, completedTextTurns, replayTextHistory } from './history.ts'

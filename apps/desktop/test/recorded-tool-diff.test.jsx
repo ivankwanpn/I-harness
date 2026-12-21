@@ -707,3 +707,28 @@ it.each([
     ])
   }
 })
+
+it('projects only app identity, action and status for nested Computer Use steps', () => {
+  const program = programActivity(JSON.stringify({
+    registry: true, type: 'ptc/run', version: 1, status: 'completed', value: 'ok',
+    calls: [
+      { tool:'cua_observe', args:{action:'getApp',selector:'private selector'},
+        outcome:{kind:'success',value:{appHandle:'a',name:'Editor',appId:'private path'}} },
+      { tool:'cua_control', args:{action:'typeText',appHandle:'a',text:'private input'}, outcome:{kind:'denied'} },
+      { tool:'cua_observe', args:{action:'findApps',query:'private query'}, outcome:{kind:'success',value:[]} },
+    ],
+  }))
+  expect(JSON.stringify(program.rows)).not.toContain('private')
+  expect(program.rows[0].computer).toEqual({tool:'cua_observe',action:'getApp',handle:'a',name:'Editor'})
+  expect(program.rows[1]).toMatchObject({state:'denied',computer:{action:'typeText',handle:'a'}})
+})
+
+it('retains the exit code when opening a failed PTC call from an earlier build', () => {
+  const record = message => JSON.stringify({
+    type:'ptc/run',version:1,registry:true,status:'failed',
+    calls:[{tool:'run_local_command',outcome:{kind:'error',error:{code:'tool-error',message}}}],
+  })
+  const old = programActivity(record('COMMAND_FAILED: {"exitCode":3221225477,"stderr":"older failure"}'))
+  expect(old.rows[0]).toMatchObject({ state:'failed', exit:3221225477 })
+  expect(programActivity(record('COMMAND_FAILED: {"exitCode":1')).rows[0]).not.toHaveProperty('exit')
+})

@@ -1,4 +1,7 @@
 /** Only durable public facts enter the retained timeline. Larger tool bodies stay in the journal. */
+import { computerStep } from './computer-activity.mjs'
+import { commandReceipt } from './command-activity.mjs'
+
 const maxPreview = 4096
 export const steerLabels = Object.freeze({
   pending: '引導等待下一步',
@@ -101,6 +104,21 @@ function callSummary(json) {
   }
   return undefined
 }
+// Older desktop builds put the command receipt in a structured tool error.
+// Use its exit code only for the detail line, never reclassify the saved run.
+function recordedExit(tool, outcome) {
+  if (tool !== 'run_command' && tool !== 'run_local_command') return
+  if (Number.isSafeInteger(outcome.value?.exitCode)) return outcome.value.exitCode
+  const message = outcome.error?.message
+  const prefix = 'COMMAND_FAILED: '
+  if (outcome.kind === 'error' && typeof message === 'string' && message.startsWith(prefix)) {
+    try {
+      const receipt = JSON.parse(message.slice(prefix.length))
+      if (Number.isSafeInteger(receipt?.exitCode)) return receipt.exitCode
+    } catch { /* A truncated diagnostic has no confirmed exit. */ }
+  }
+}
+
 // The bounded activity list uses the broker's call ledger, never JSON chosen
 // by the guest program. Full arguments and intermediate data stay in the log.
 export function programActivity(content) {
@@ -116,7 +134,7 @@ export function programActivity(content) {
     if (!call || typeof call.tool !== 'string' || !call.outcome || typeof call.outcome.kind !== 'string') return
     const { args, tool, outcome } = call
     const process = tool === 'run_command' || tool === 'run_local_command' ? outcome.value : undefined
-    const exit = Number.isSafeInteger(process?.exitCode) ? process.exitCode : undefined
+    const exit = recordedExit(tool, outcome)
     // Stopping the observer cancels the wait, not the child. A dispatched
     // write with no receipt must still be presented as unknown.
     const stoppedWait = tool === 'wait_agent' && run.status === 'cancelled' && call.started && outcome.kind === 'abandoned'
@@ -128,11 +146,15 @@ export function programActivity(content) {
       : process?.status === 'running' ? 'running' : 'success'
     if (state !== 'success' && state !== 'running') issues++
     if (total > 40 && i >= 20 && i < total - 20) continue
-    const detail = [args?.path, args?.command, args?.title, args?.taskId, args?.role, args?.name, args?.query]
+    const computer = computerStep(tool, args, outcome.value)
+    const shell = commandReceipt(tool, args, outcome.value)
+    const detail = computer ? undefined : [args?.path, args?.command, args?.title, args?.taskId, args?.role, args?.name, args?.query]
       .find((v) => typeof v === 'string' && v.trim())
     const brief = detail?.split(/\r?\n/, 1)[0]?.trim()
     rows.push({
       tool, state, index: i + 1,
+      ...(computer && { computer }),
+      ...(shell && { shell }),
       ...(exit !== undefined && { exit }),
       ...(brief && { detail: brief.length > summaryLimit ? brief.slice(0, summaryLimit - 1) + '…' : brief }),
     })

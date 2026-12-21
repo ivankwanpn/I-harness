@@ -32,7 +32,6 @@ export function ModelPicker({
   close,
   menuId,
   manage,
-  team,
 }) {
   const effort = kind === 'effort'
   const panel = useRef(null)
@@ -216,7 +215,6 @@ export function ModelPicker({
           </div>
           {manage && (
             <div className="neo-model-manage">
-              {team}
               {!directory?.choices?.length && (
                 <button type="button" className="ih-menu-item" onClick={() => manage('coding-plans')}>
                   <Cable size={14} /> ChatGPT 訂閱

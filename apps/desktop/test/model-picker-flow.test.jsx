@@ -3,7 +3,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { JSDOM } from 'jsdom'
 import { ModelPicker } from '../src/ModelPicker.jsx'
 import { WorkspaceStart } from '../src/WorkspaceStart.jsx'
-import { TeamModeControl } from '../src/TeamModeControl.jsx'
 
 vi.mock('../build/retained.mjs', () => ({ listenForegroundEscape: () => () => {} }))
 let dom, root, trigger
@@ -104,18 +103,11 @@ it('routes an unconfigured user to subscription or API setup and never dispatche
   })
   expect(manage.mock.calls).toEqual([['coding-plans'], ['providers']])
 })
-it('exposes a single human Team switch and never a separate teammate or board mutation control', async () => {
-  const request = vi.fn(async (kind, p) => ({ eligible: true, busy: false, enabled: p.enabled === true }))
-  await picker([model], {
-    manage: vi.fn(),
-    team: <TeamModeControl bridge={{ request }} sessionId="one" view={{ birth: 'a' }} />,
-  })
-  expect(document.querySelectorAll('[role=switch]')).toHaveLength(1)
-  expect(document.querySelector('[role=dialog]').textContent).toContain('Team 團隊協作')
-  expect(request.mock.calls).toEqual([['teammates/mode/read', { sessionId: 'one' }]])
-  await act(async () => document.querySelector('[role=switch]').click())
-  expect(request).toHaveBeenCalledWith('teammates/mode', { sessionId: 'one', enabled: true })
-  expect(request.mock.calls.some(([kind]) => kind.startsWith('team-board/'))).toBe(false)
+it('keeps Team controls out of the model picker', async () => {
+  await picker([model], { manage: vi.fn() })
+  const menu = document.querySelector('#neo-model-menu')
+  expect(menu).toBeTruthy()
+  expect(menu.querySelector('[role=switch], .neo-team-mode')).toBeNull()
 })
 it('opens the selected recent workspace by identity rather than the display name', async () => {
   const folders = [

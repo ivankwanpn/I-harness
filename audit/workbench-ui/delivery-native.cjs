@@ -28,7 +28,11 @@ const hold=()=>{const v=Promise.withResolvers(),start=Promise.withResolvers();bl
  await send('前景繼續核對','送出訊息');await asideGate.seen
  await set(input,'/btw');await wait(()=>ui("!!document.querySelector('.neo-slash-menu [role=option]')"),5000,'side question discovery');await click("document.querySelector('.neo-slash-menu [role=option]')")
  if(packets.length!==priorWire+1)throw Error('Opening /btw unexpectedly sent a request')
- await send('旁問這個月份是幾月？','送出旁問');await wait(async()=>await facts('aside/end')===1,9000,'side answer')
+ const side='.neo-side-chat textarea'
+ await wait(()=>ui("!!document.querySelector('.neo-side-chat textarea:enabled')"),5000,'side chat page')
+ await set(side,'旁問這個月份是幾月？')
+ await click("document.querySelector('.neo-side-chat button[type=submit]:enabled')")
+ await wait(async()=>await facts('aside/end')===1,9000,'side answer')
  if(await facts('turn/end')!==previousEnd)throw Error('Side question interrupted the held foreground')
  asideGate.release();await wait(async()=>await facts('turn/end')===previousEnd+1,9000,'foreground resumed')
  const result={sideAnswerBeforeMain:true,openingCommandMadeNoRequest:true,steer:await facts('steer/admitted'),applied:await facts('steer/applied'),ordinary:await facts('input/admitted'),ended:await facts('turn/end'),sideQuestions:await facts('aside/admitted'),wire:packets.length,build:await ui("window.neo.request('bootstrap').then(b=>b.build)")};await fs.writeFile(path.join(dir,'verified.json'),JSON.stringify(result,null,2))

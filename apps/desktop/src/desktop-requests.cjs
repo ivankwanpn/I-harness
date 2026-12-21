@@ -3,6 +3,8 @@
 // Requests the active workspace view may send to its workspace worker host.
 // Only the single active renderer visit (pinned by workspace-router.cjs) can call these.
 const desktopRequestKinds = Object.freeze([
+  'side/open',
+  'side/leave',
   'navigation/list',
   'worktree/preview',
   'navigation/reference',
@@ -183,6 +185,7 @@ const desktopRequestKinds = Object.freeze([
   'cancelAside',
   'controlReceipt',
   'job',
+  'local-command/details',
   'cancelJob',
   'cancel',
   'acknowledge',

@@ -270,5 +270,7 @@ test('members without shared tasks are visible and switching sessions drops old 
   )
   await flush()
   expect(main.textContent).not.toContain('First reviewer')
-  expect(main.textContent).toContain('等候主代理分工')
+  expect(main.textContent).toContain('目前沒有子代理')
+  expect(main.textContent).toContain('目前沒有分工')
+  expect(main.querySelector('.neo-team-board')).toBeTruthy()
 })

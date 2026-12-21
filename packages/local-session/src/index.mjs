@@ -2017,6 +2017,18 @@ export async function localWorkspace(directory, options = {}) {
       return {
         session,
         submit,
+        // The caller selects a route for this question only. Apply the same
+        // metering, presentation and disposal lifecycle as a selected turn.
+        async aside(id, text, selected) {
+          if (!selected) return session.aside(id, text)
+          try {
+            return await session.aside(id, text, adapter(selected))
+          } catch (error) {
+            if (selected !== client && selectedModels.delete(selected))
+              await selected.dispose?.().catch(() => {})
+            throw error
+          }
+        },
         proposal,
         packages,
         webSearchEndpoint: web.search?.endpoint,

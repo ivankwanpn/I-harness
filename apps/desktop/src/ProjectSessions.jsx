@@ -1,3 +1,4 @@
+import { sideParent } from './side-session.mjs'
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Ellipsis, MessageSquare, Pin, ShieldAlert, X, SquarePen } from 'lucide-react'
 import { createPortal } from 'react-dom'
@@ -131,7 +132,7 @@ export function sessionRows(project, data, { scope, local, unavailableSessions, 
         message: uiText('有 {count} 份會話紀錄暫時無法讀取。', { count: catalog.unavailable }),
       })
     for (const s of catalog.sessions) {
-      if (hidden(folder, s)) continue
+      if (hidden(folder, s) || sideParent(s.id)) continue
       const name = active ? label(s.id) : s.title || titleFor(catalog.names, s.id)
       if (!include && !matches(name)) continue
       const pinned =

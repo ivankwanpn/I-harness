@@ -87,7 +87,14 @@ function TodoList({ view, compact = false, showAll, snapshot: { list, error, ret
         </details>
       </div>
     )
-  if (!list?.items.length && compact) return null
+  const latest = Boolean(list?.items.length && belongsToLatestTurn(list, view))
+  if (compact && !latest)
+    return (
+      <section className="neo-todo-progress compact" data-empty aria-label="待辦進度">
+        <div className="neo-team-kicker"><strong>待辦</strong><span>{list ? 0 : '…'}</span></div>
+        <p className="neo-activity-empty">{uiText(list ? '目前沒有待辦' : '正在讀取待辦清單…')}</p>
+      </section>
+    )
   if (!list) return <p role="status">正在讀取待辦清單…</p>
   if (!list.items.length)
     return (
@@ -97,8 +104,6 @@ function TodoList({ view, compact = false, showAll, snapshot: { list, error, ret
         <p>代理整理工作步驟後，清單會顯示在這裡。</p>
       </div>
     )
-  const latest = belongsToLatestTurn(list, view)
-  if (compact && !latest) return null
   const running = latest && Boolean(view.live)
   const total = list.items.length,
     done = list.items.filter((i) => i.status === 'completed').length,

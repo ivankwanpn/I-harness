@@ -1014,3 +1014,114 @@ it('keeps instructions and distinct source pages for parallel program reads with
   clean.reply({text:'Done.'})
   await f.next('turn/end')
 }, 40000)
+
+it('keeps a nonzero local exit inspectable and records a long failure without losing the rest of the program', async () => {
+  const runs = []
+  const stderr = 'private diagnostic '.repeat(3350)
+  const f = await hostFixture('neo-ptc-exit-', {
+    config: {
+      openLocalRunner: async () => ({
+        shell: 'powershell',
+        run({ command }, _signal, authorized) {
+          expect(authorized()).toBe(true)
+          runs.push(command)
+          if (command === 'probe') return {
+            errorCode: 'COMMAND_FAILED',
+            content: JSON.stringify({ exitCode: 3221225477, stdout: 'partial', stderr, truncated: true }),
+          }
+          if (command === 'broken') return { errorCode: 'COMMAND_START_FAILED', content: '錯誤🙂'.repeat(3000) }
+          if (command === 'malformed') return { errorCode: 'COMMAND_FAILED', content: '{"exitCode":1}' }
+          return { content: JSON.stringify({ exitCode: 0, stdout: 'continued', stderr: '', truncated: false }) }
+        },
+      }),
+    },
+  })
+  const opened = await f.request('open')
+  await f.request('approval/native-full', {
+    birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
+  })
+  await f.request('ptc/mode', { enabled: true })
+  await f.request('submit', { inputId: 'exits', mode: 'workspace', text: 'Check the exit.', approval: 'full-access' })
+  const first = await f.next('model')
+  first.reply({ tool: 'run_code', id: 'exit-probe', args: { code: [
+    "const receipt = await tools.run_local_command({command:'probe'})",
+    "const next = await tools.run_local_command({command:'next'})",
+    "inspect({exit:receipt.exitCode, kept:receipt.stdout, length:receipt.stderr.length, cut:receipt.truncated, after:next.stdout})",
+  ].join('\n') } })
+  const reply = await f.next('model')
+  expect(JSON.parse(reply.result.content)).toMatchObject({
+    status: 'completed',
+    value: { exit: 3221225477, kept: 'partial', length: stderr.length, cut: true, after: 'continued' },
+    calls: [{ tool: 'run_local_command', status: 'error', exitCode: 3221225477 }, { status: 'success' }],
+  })
+  expect(JSON.stringify(reply.body)).not.toContain('private diagnostic')
+  reply.reply({ tool: 'run_code', id: 'broken-probe', args: { code: [
+    "try { await tools.run_local_command({command:'malformed'}) } catch (error) { inspect(error.code) }",
+    "await tools.run_local_command({command:'broken'})",
+  ].join('\n') } })
+  const failed = await f.next('model')
+  expect(failed.result.content).toContain('PTC_RUN_FAILED')
+  const detail = JSON.parse(failed.result.content.slice(failed.result.content.indexOf('{')))
+  expect(detail.status).toBe('failed')
+  expect(detail.calls.map(c => c.status)).toEqual(['error', 'error'])
+  expect(detail.calls[1].error.message).toContain('COMMAND_START_FAILED')
+  expect(detail.calls[1].error.message).toContain('truncated')
+  expect(detail.calls[1].error.message.length).toBeLessThanOrEqual(4096)
+  expect(detail.calls[1].error.message.isWellFormed()).toBe(true)
+  expect(detail.recording).toBeUndefined()
+  failed.reply({ text: 'Done.' })
+  await f.next('turn/end')
+  const restored = await f.request('open')
+  const receipts = restored.events.filter(e => e.fact.type === 'tool/result')
+  expect(receipts.map(e => e.fact.errorCode)).toEqual([undefined, 'PTC_RUN_FAILED'])
+  expect(receipts[0].program).toMatchObject({
+    issues: 1, rows: [{ state: 'failed', exit: 3221225477 }, { state: 'success', exit: 0 }],
+  })
+  const ws = await localWorkspace(f.workspace, {home:f.home})
+  onTestFinished(() => ws.close())
+  const journal = await ws.ptcRuns(f.sessionId, restored.birth).list()
+  expect(journal.map(row => row.result.status)).toEqual(['completed', 'failed'])
+  expect(journal[0].result.calls[0].outcome.value.stderr).toBe(stderr)
+  expect(journal[1].result.calls[1].outcome.error.message).toBe(detail.calls[1].error.message)
+  expect(runs).toEqual(['probe', 'next', 'malformed', 'broken'])
+}, 45000)
+
+it('exposes background Shell state from a PTC launch until actual settlement, isolated by view and birth', async () => {
+  const done = Promise.withResolvers()
+  const output = { stdout:'synthetic tail', stderr:'', exitCode:null, truncated:false }
+  const start = vi.fn(async () => ({
+    done: done.promise, partial: () => output, finished: () => false, stop: () => done.resolve({content:'{}'}),
+  }))
+  const f = await hostFixture('neo-ptc-shell-status-', {
+    config:{openLocalRunner:async () => ({shell:'powershell',run:vi.fn(),start})},
+  })
+  const opened = await f.request('open')
+  await f.request('approval/native-full', {
+    birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access',
+  })
+  await f.request('ptc/mode', { enabled:true })
+  await f.request('submit', { inputId:'launch',mode:'workspace',text:'Start one job.',approval:'full-access' })
+  const first = await f.next('model')
+  first.reply({tool:'run_code',id:'job',args:{code:
+    "const job = await tools.run_local_command({command:'demo',run_in_background:true}); inspect(job.jobId)"}})
+  const second = await f.next('model')
+  const id = JSON.parse(second.result.content).value
+  expect(id).toMatch(/^[a-f0-9]{32}$/)
+  second.reply({text:'Started.'})
+  await f.next('turn/end')
+  const current = await f.request('open')
+  const p = { birth:current.birth,selectionVersion:current.selectionVersion,id }
+  expect(current.localCommands).toMatchObject([{id,status:'running',command:'demo'}])
+  expect(JSON.stringify(current.localCommands)).not.toContain('synthetic tail')
+  const steps = current.events.find(e => e.program)?.program.rows
+  expect(steps[0].shell).toMatchObject({id,status:'unconfirmed'})
+  expect(await f.request('local-command/details',p)).toMatchObject({id,running:true,stdout:{tail:'synthetic tail'}})
+  await expect(f.request('local-command/details',{...p,birth:'wrong'})).rejects.toHaveProperty('code','VIEW_REPLACED')
+  done.resolve({content:JSON.stringify({...output,exitCode:0})})
+  const notices=()=>f.notices.filter(e=>e.type==='local-commands/changed')
+  await vi.waitFor(()=>expect(notices().at(-1)?.commands).toMatchObject([{id,status:'completed',exitCode:0}]))
+  expect(JSON.stringify(notices())).not.toContain('synthetic tail')
+  expect((await f.request('open')).localCommands[0]).toMatchObject({id,status:'completed'})
+  await expect(f.request('local-command/details',p)).rejects.toHaveProperty('code','VIEW_REPLACED')
+  expect(start).toHaveBeenCalledOnce()
+}, 45000)

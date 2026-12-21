@@ -4,6 +4,7 @@ import path from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { fixture as gitFixture } from '@ih-neo/test-support'
 import { createDesktopHost } from '../src/host.mjs'
+import { sideSessionId } from '../src/side-session.mjs'
 
 const runtime = process.env.IH_AUDIT_GATEWAY
 
@@ -218,3 +219,31 @@ it.skipIf(!runtime)('opens a plain folder without requiring Git or creating a wo
   expect(await host.request('worktree/preview', { sessionId })).toEqual({ available: false, reason: 'folder' })
   expect(await readdir(folder)).toEqual([])
 }, 15000)
+
+it.skipIf(!runtime)('shares the real workspace without sharing the parent view, grant or selection lifetime', async () => {
+  const { host, createConversation, expectOnlySessions } = await gitDesktop()
+  const parent = await createConversation()
+  const { sessionId, birth, selectionVersion } = parent
+  await host.request('approval/native-full', {sessionId, birth, selectionVersion, policy:'full-access'})
+  const side = { sessionId: sideSessionId(birth), parentId: sessionId, parentBirth: birth }
+  await expect(host.request('side/open', { ...side, parentBirth: 'f'.repeat(64) }))
+    .rejects.toHaveProperty('code', 'VIEW_REPLACED')
+  const first = await host.request('side/open', side)
+  expect(first).toMatchObject({ workspaceEdits: true, fullAccessActive: false, events: [] })
+  expect(first.birth).toBeUndefined()
+  await expectOnlySessions(parent)
+  const refreshed = await host.request('side/open', side)
+  await host.request('side/leave', {sessionId: side.sessionId, selectionVersion:first.selectionVersion})
+  const child = await host.request('approval/native-full', {sessionId: side.sessionId,
+    selectionVersion:refreshed.selectionVersion, policy:'full-access'})
+  expect(child.birth).not.toBe(birth)
+  await host.request('approval/reset', {sessionId:side.sessionId, birth:child.birth, policy:'ask-changes'})
+  const current = await host.request('side/open', side)
+  expect(current.fullAccessActive).toBe(false)
+  await host.request('side/leave', {sessionId:side.sessionId, selectionVersion:current.selectionVersion})
+  await expect(host.request('approval/native-full', {sessionId:side.sessionId, birth:child.birth,
+    selectionVersion:current.selectionVersion,policy:'full-access'})).rejects.toMatchObject({code:'FULL_ACCESS_UNAVAILABLE'})
+  expect((await host.request('open',{sessionId})).fullAccessActive).toBe(true)
+  await createConversation()
+  await expect(host.request('side/open', side)).rejects.toHaveProperty('code', 'VIEW_REPLACED')
+}, 25000)

@@ -55,7 +55,7 @@ function resolvedHandle(result) {
   }
 }
 
-function setup({ start } = {}) {
+function setup({ start, onLocalCommands } = {}) {
   const lifetime = new AbortController()
   const handles = []
   const runner = {
@@ -66,7 +66,7 @@ function setup({ start } = {}) {
       return liveHandle(handles, signal)
     }),
   }
-  const owner = windowApprovals({ scope: 'workspace-fixture', runner, lifetime: lifetime.signal })
+  const owner = windowApprovals({ scope: 'workspace-fixture', runner, lifetime: lifetime.signal, onLocalCommands })
   const id = 'local'
   const birth = 'a'.repeat(64)
   owner.select(id, { policy: 'full-access', birth })
@@ -621,4 +621,29 @@ it('stamps an immediate background job at launch rather than at attach', async (
     },
   ])
   await f.owner.close()
+})
+
+it('emits owner-bound background transitions and reads the output only on demand', async () => {
+  const updates = []
+  const f = setup({ onLocalCommands: (sessionId, birth, rows) => updates.push({sessionId,birth,rows}) })
+  try {
+    const [one,two] = await Promise.all(['first','second'].map(async id =>
+      JSON.parse((await startBackground(f, 'same command', id)).content).jobId))
+    expect(one).not.toBe(two)
+    expect(updates).toHaveLength(2)
+    expect(updates[1]).toMatchObject({sessionId:f.id,birth:f.birth,rows:[{status:'running'},{status:'running'}]})
+    expect(JSON.stringify(updates)).not.toContain('partial')
+    expect(f.owner.localActivity('other',f.birth)).toEqual([])
+    expect(f.owner.localDetails(f.id,'other',one)).toBeNull()
+    f.handles[0].emit('tail only')
+    expect(f.owner.localDetails(f.id,f.birth,one).stdout.tail).toContain('tail only')
+    f.handles[0].finish(7)
+    await vi.waitFor(() => expect(updates.at(-1).rows.find(r=>r.id===one)).toMatchObject({
+      status:'failed', exitCode:7,
+    }))
+    await f.owner.stopOwner(f.id,f.birth)
+    expect(updates.some(n=>n.rows.some(r=>r.id===two && r.status==='stopping'))).toBe(true)
+    expect(updates.at(-1).rows.find(r=>r.id===two).status).toBe('stopped')
+    expect(JSON.stringify(updates)).not.toContain('tail only')
+  } finally { await f.owner.close() }
 })

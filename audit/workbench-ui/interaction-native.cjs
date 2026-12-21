@@ -660,10 +660,10 @@ const server = http.createServer(async (req, res) => {
           await wait(
             () =>
               ui(
-                "document.querySelectorAll('.neo-tool-sidebar .neo-tasks li').length===5&&!document.querySelector('.neo-progress-stack .neo-todo-progress')",
+                "document.querySelectorAll('.neo-tool-sidebar .neo-tasks li').length===5&&!!document.querySelector('.neo-progress-stack .neo-todo-progress')",
               ),
             8000,
-            'single full todo panel',
+            'sidebar and progress panel keep their own todo sections',
           )
           await capture('todo-sidebar')
           await click('document.querySelector(\'[aria-label="收合右側欄"]\')')

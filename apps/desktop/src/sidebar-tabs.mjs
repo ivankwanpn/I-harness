@@ -1,6 +1,8 @@
 import { sourceScope, sourcePosition, sourceLabel } from './source-tab.mjs'
 import { turnAnchor } from './turn-locator.mjs'
 import { agentAnchor } from './agent-tab.mjs'
+import { sideAnchor } from './side-chat.mjs'
+import { shellAnchor } from './command-activity.mjs'
 const tools = new Set([
   'files',
   'context',
@@ -40,7 +42,7 @@ function validTab(key) {
   if (tools.has(key) || instance.test(key)) return true
   if (sourceScope(key)) return true
   if (turnAnchor(key)) return true
-  if (agentAnchor(key)) return true
+  if (agentAnchor(key) || sideAnchor(key) || shellAnchor(key)) return true
   if (key.startsWith('output:')) return /^(?:ro1|rov1)\.[a-f0-9]{64}$/.test(key.slice(7))
   if (key.startsWith('job:')) return /^[0-9a-f]{64}$/.test(key.slice(4))
   if (!key.startsWith('file:')) return false
@@ -88,6 +90,8 @@ export function sidebarTabs(storage, scope) {
   const labels = new Map()
   const sources = new Map()
   const turnPaths = new Map()
+  const sideDrafts = new Map()
+  const sideChoices = new Map()
   const offsets = new Map()
   const expandedLogs = new Set()
   for (const key of [...tabs, ...recent.map((r) => r.key)]) {
@@ -101,6 +105,8 @@ export function sidebarTabs(storage, scope) {
     const kept = new Set([...state.tabs, ...recent.map((r) => r.key)])
     for (const key of sources.keys()) if (!kept.has(key)) sources.delete(key)
     for (const key of turnPaths.keys()) if (!kept.has(key)) turnPaths.delete(key)
+    for (const key of sideChoices.keys()) if (!kept.has(key)) sideChoices.delete(key)
+    for (const key of sideDrafts.keys()) if (!kept.has(key)) sideDrafts.delete(key)
     for (const key of offsets.keys()) if (!kept.has(key)) offsets.delete(key)
     for (const key of expandedLogs) if (!kept.has(key)) expandedLogs.delete(key)
     try {
@@ -123,6 +129,18 @@ export function sidebarTabs(storage, scope) {
   }
   return {
     snapshot: () => state,
+    sideChoice: (key) => sideChoices.get(key),
+    saveSideChoice(key, choice) {
+      if (!sideAnchor(key) || !state.tabs.includes(key)) return
+      if (choice) sideChoices.set(key, choice)
+      else sideChoices.delete(key)
+    },
+    sideDraft: (key) => sideDrafts.get(key),
+    saveSideDraft(key, draft) {
+      if (!sideAnchor(key) || !state.tabs.includes(key)) return
+      if (draft) sideDrafts.set(key, draft)
+      else sideDrafts.delete(key)
+    },
     agentOffset: (key) => offsets.get(key) ?? 0,
     agentLogExpanded: (key) => expandedLogs.has(key),
     rememberAgentLog(key, expanded) {

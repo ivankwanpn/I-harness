@@ -37,7 +37,7 @@ function CommandIcon({ name }) {
   return <Icon aria-hidden="true" size={16} />
 }
 export const slashCommands = [
-  ['btw', '旁問', '另問一個唯讀問題，讓前景工作繼續'],
+  ['btw', '旁問', '在右側另開對話，讓主回合繼續'],
   ['steer', '引導', '只把這筆訊息帶入目前回合'],
   ['queue', '排隊', '只把這筆訊息排入下一回合'],
   ['context', '上下文', '查看這個會話的上下文用量'],

@@ -23,6 +23,7 @@ const { parseArgs } = require('node:util')
 const { manualBrowser } = require('./manual-browser.cjs')
 const { desktopBackground, restoreWindow } = require('./desktop-background.cjs')
 const { showAccessDialog } = require('./access-dialog.cjs')
+const { accessConsent } = require('./access-consent.cjs')
 const { desktopRequestKinds, homeRequestKinds } = require('./desktop-requests.cjs')
 const {
   setWorkspaceCheckHashFactory,
@@ -310,6 +311,7 @@ function createWindow() {
 }
 async function startHost(key, folder, folderIdentity, directoryId, initial = false, bookmarked = false) {
   const home = key === homeKey
+  const consent = accessConsent(app.getPath('userData'), key, safeStorage)
   const channel = randomUUID()
   let instance, browsers
   const unwritten = new Set()
@@ -819,7 +821,16 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
         if (home && !homeRequests.has(kind)) throw failure('WORKSPACE_REQUIRED', '請先開啟工作區。')
         if (home && selecting && (kind === 'settings/change-provider' || kind === 'coding-plans/change'))
           throw failure('WORKSPACE_OPENING', '正在開啟工作區，請稍後再試。')
-        if (['open', 'approval/change', 'approval/reset'].includes(kind)) accessDialog?.abort()
+        if (['open', 'side/open', 'side/leave', 'approval/change', 'approval/reset'].includes(kind)) accessDialog?.abort()
+        if (['approval/reset', 'approval/change'].includes(kind) && params?.policy !== 'full-access') {
+          // Remove authority before applying the downgrade. Racing dialog
+          // completions must not re-create a receipt after a mode switch.
+          try {
+            consent.forget(instance.scope, params?.sessionId, params?.birth)
+          } catch {
+            throw failure('ACCESS_REVOKE_FAILED', text('無法移除已記住的完整存取權，請檢查儲存權限後再試。'))
+          }
+        }
         if (kind === 'approval/enable-full') {
           if (
             !online ||
@@ -836,8 +847,11 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           const controller = new AbortController()
           accessDialog = controller
           try {
-            const { theme, ...policy } = params
-            const accepted = await showAccessDialog(
+            const { theme, restore, ...policy } = params
+            const generation = consent.generation(policy.sessionId)
+            const previous = restore === true && policy.inputId === undefined &&
+              consent.confirmed(instance.scope, policy.sessionId, policy.birth)
+            const accepted = previous || await showAccessDialog(
               win,
               {
                 folder,
@@ -861,7 +875,12 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
               event.senderFrame.url !== trustedUrl
             )
               return { ok: true, value: { cancelled: true } }
-            return { ok: true, value: await rpc('approval/native-full', policy) }
+            const result = await rpc('approval/native-full', policy)
+            if (!previous && result.policy === 'full-access' && !controller.signal.aborted) {
+              const saved = consent.remember(instance.scope, policy.sessionId, result.birth ?? policy.birth, generation)
+              if (!saved) return { ok: true, value: { ...result, consentSaved: false } }
+            }
+            return { ok: true, value: result }
           } finally {
             accessDialog = null
           }

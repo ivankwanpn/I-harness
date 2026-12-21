@@ -5,6 +5,7 @@ import {
   File,
   FileSearch,
   ListChecks,
+  MessageCircle,
   NotebookText,
   Plus,
   ListTodo,
@@ -17,6 +18,8 @@ import {
 import { panelGlyph } from './PanelGlyphs.jsx'
 import { turnAnchor } from './turn-locator.mjs'
 import { agentAnchor } from './agent-tab.mjs'
+import { sideAnchor } from './side-chat.mjs'
+import { shellAnchor } from './command-activity.mjs'
 import { uiText } from './ui-language.mjs'
 const Globe = panelGlyph('globe'),
   SquareTerminal = panelGlyph('terminal')
@@ -47,6 +50,9 @@ export function tabInfo(key, tabs, title) {
   if (key.startsWith('output:'))
     return { label: /^#\d+$/.test(title) ? '輸出 · ' + title : title || '工具輸出', Icon: FileSearch }
   if (key.startsWith('job:')) return { label: title || '收據 · ' + key.slice(-8), Icon: ListChecks }
+  const shell = shellAnchor(key)
+  if (shell) return { label: uiText('背景命令') + ' · ' + shell.id.slice(-6), Icon: SquareTerminal }
+  if (sideAnchor(key)) return { label: title || uiText('側邊對話'), Icon: MessageCircle }
   const agent = agentAnchor(key)
   if (agent) return agent.type === 'task'
     ? { label: title || '共享任務', Icon: ListChecks }

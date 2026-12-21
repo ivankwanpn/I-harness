@@ -1,3 +1,4 @@
+import { asideThreadId, asideContext } from './aside-thread.ts'
 import { TextHistory, copyFact, sameFact, toolMessage } from './history.ts'
 import {
   copyTurnOrigin,
@@ -164,7 +165,7 @@ export interface TextSession {
   steer(steerId: string, text: string, options?: SteerOptions): Promise<SteeringState>
   cancelSteer(steerId: string): Promise<SteeringState>
   steerState(steerId: string): SteeringState | undefined
-  aside(asideId: string, text: string): Promise<AsideState>
+  aside(asideId: string, text: string, modelOverride?: TextModel): Promise<AsideState>
   cancelAside(asideId: string): Promise<AsideState>
   asideState(asideId: string): AsideState | undefined
   asideProgress(): readonly { asideId: string; phase: AsidePhase; preview: string }[]
@@ -728,7 +729,7 @@ class Session implements TextSession {
     return [...this.asideRuns].map(([asideId, r]) => ({ asideId, phase: r.phase, preview: r.preview }))
   }
 
-  aside(asideId: string, text: string): Promise<AsideState> {
+  aside(asideId: string, text: string, modelOverride?: TextModel): Promise<AsideState> {
     const target = this.flight
     return this.serial(async () => {
       this.assertAvailable()
@@ -747,8 +748,17 @@ class Session implements TextSession {
         target.controller.signal.aborted
       )
         throw this.problem('ASIDE_NO_ACTIVE_TURN')
-      const model = target.model
+      const model = modelOverride ?? target.model
       if (!model) throw this.problem('ASIDE_MODEL_NOT_READY', target.id)
+      const threadId = asideThreadId(asideId)
+      let previous: ReturnType<typeof asideContext> | undefined
+      if (threadId !== asideId) {
+        const root = this.history.asideState(threadId)
+        if (!root) throw this.problem('ASIDE_THREAD_UNKNOWN', target.id)
+        for (const id of this.asideRuns.keys())
+          if (asideThreadId(id) === threadId) throw this.problem('ASIDE_THREAD_BUSY', target.id)
+        previous = asideContext(this.history.snapshot().asides ?? [], threadId)
+      }
       const evidence = this.history.progressSnapshot()
       const admission = await this.commit({
         type: 'aside/admitted',
@@ -768,7 +778,7 @@ class Session implements TextSession {
         }
         this.asideRuns.set(asideId, run)
         run.done = Promise.resolve().then(() =>
-          this.answerAside(run, record, model, evidence, admission.revision),
+          this.answerAside(run, record, model, evidence, admission.revision, previous),
         )
         void run.done.catch(() => {}) // Journal errors are fenced and joined by close.
       }
@@ -782,6 +792,7 @@ class Session implements TextSession {
     model: TextModel,
     evidence: ReturnType<TextHistory['progressSnapshot']>,
     revision: number,
+    previous?: ReturnType<typeof asideContext>,
   ) {
     const { asideId, inputId, start } = state,
       { signal } = run.controller
@@ -798,7 +809,7 @@ class Session implements TextSession {
       const messages: readonly Message[] = [
         Object.freeze({
           role: 'user',
-          content: JSON.stringify({ question: state.text, foreground: evidence }),
+          content: JSON.stringify({ question: state.text, foreground: evidence, ...(previous && { previous }) }),
         }),
       ]
       const ready = await prepareStep(

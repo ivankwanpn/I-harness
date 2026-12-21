@@ -15,6 +15,7 @@ assert.equal(process.env.IH_NEO_HOME, path.join(folder, 'state'))
 assert.equal(process.env.IH_NEO_DESKTOP_HOME, path.join(folder, 'profile'))
 assert.equal(path.resolve(process.cwd()), path.resolve(folder))
 const sessionId = 'access-ui'
+const phase = process.env.IH_NEO_QA_PHASE || 'verified'
 const release = Promise.withResolvers()
 const labels = []
 const calls = []
@@ -29,12 +30,27 @@ async function wait(fn, label) {
   } while (Date.now() < end)
   throw Error('Timed out waiting for ' + label)
 }
+async function capture(contents) {
+  // A hidden native layer can be mounted one frame before its first surface.
+  for (let i = 0; ; i++) {
+    try {
+      const picture = await contents.capturePage()
+      if (!picture.isEmpty()) return picture.toPNG()
+      throw Error('UnknownVizError')
+    } catch (error) {
+      if (i >= 6 || !String(error).includes('UnknownVizError')) throw error
+      contents.invalidate()
+      await delay(110)
+    }
+  }
+}
 async function start() {
   const { startLocalModels } = await import(pathToFileURL(path.join(source, 'audit/local-model-server.mjs')))
   const model = await startLocalModels({
     async handleTool({ offered, result }) {
       const local = offered.includes('run_local_command')
       calls.push({ local, after: result?.id })
+      if (phase !== 'verified') return { text: '已用原會話核對。' }
       if (!result) return { id: 'read-initial', tool: 'read_file', args: { path: 'README.md' } }
       if (result.id === 'read-initial') {
         if (!local || !result.content.includes('Monthly ledger')) throw Error('Missing read or local command')
@@ -73,12 +89,12 @@ async function start() {
         defaultModel: 'book',
       },
     }),
-    { flag: 'wx' },
+    { flag: phase === 'verified' ? 'wx' : 'w' },
   )
   await fs.writeFile(
     path.join(config, 'credentials.json'),
     JSON.stringify({ refs: { SAMPLE_ACCESS: 'fixture' } }),
-    { flag: 'wx' },
+    { flag: phase === 'verified' ? 'wx' : 'w' },
   )
   app.once('browser-window-created', (_, win) => {
     // Leave the user's foreground and taskbar alone while keeping the
@@ -114,6 +130,7 @@ async function start() {
       assert.equal(path.basename(description.folder), 'books')
       assert.equal(await read('document.documentElement.lang'), language)
       assert.match(description.warning, /遺失或洩露資料|数据丢失或泄露|data loss or exposure/)
+      assert.match(description.warning, /重開後|重启后|after restart/)
       assert.deepEqual(
         description.items,
         {
@@ -174,6 +191,39 @@ async function start() {
           await click('.composer-approval-menu button[aria-label="' + name + '"]')
         }
         try {
+          if (phase !== 'verified') {
+            const receiptFolder = path.join(folder, 'profile', 'conversation-consent')
+            const saved = await fs.readdir(receiptFolder)
+            if (phase === 'reopened') {
+              assert.equal(saved.length, 1)
+              await visible('完整存取權')
+              await ui(() => {
+                const field = document.querySelector('.composer-input')
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, '重開後核對。')
+                field.dispatchEvent(new Event('input', { bubbles: true }))
+              })
+              await click('.session-composer [aria-label="送出訊息"]')
+              await wait(() => ui(() => document.body.innerText.includes('已用原會話核對。')), 'reused native consent')
+              await wait(() => ui(() => !!document.querySelector('[data-action="composer-primary"][type="submit"]')), 'restored turn ended')
+              assert.deepEqual(calls.map(c => c.local), [true])
+              assert.equal(webContents.getAllWebContents().some(c => c.getURL().endsWith('/access-dialog.html')), false)
+              await pick('要求核准')
+              await visible('要求核准')
+              assert.deepEqual(await fs.readdir(receiptFolder), [])
+            } else {
+              await visible('要求核准')
+              assert.equal(saved.length, 0)
+              await pick('完整存取權')
+              const dialog = await accessPrompt('zh-Hant')
+              await dialog.press('cancel')
+              await dialog.closed()
+              await visible('要求核准')
+              assert.equal(calls.length, 0)
+              assert.deepEqual(await fs.readdir(receiptFolder), [])
+            }
+            await fs.writeFile(path.join(folder, phase + '.json'), JSON.stringify({ phase, calls, passed: true }))
+            return
+          }
           // New workspace conversations ask before writes or execution.
           await visible('寫入或執行前詢問')
           const identity = await ui(() => window.neo.request('bootstrap'))
@@ -227,21 +277,21 @@ async function start() {
               )
               await fs.writeFile(
                 path.join(folder, 'confirmation-narrow.png'),
-                (await prompt.capturePage()).toPNG(),
+                await capture(prompt),
               )
             }
             if (language === 'en') {
               assert.equal(await read('document.documentElement.dataset.theme'), 'light')
               await fs.writeFile(
                 path.join(folder, 'confirmation-light-en.png'),
-                (await prompt.capturePage()).toPNG(),
+                await capture(prompt),
               )
             }
             if (action === 'cancel' && language === 'zh-Hant') {
-              await fs.writeFile(path.join(folder, 'confirmation.png'), (await prompt.capturePage()).toPNG())
+              await fs.writeFile(path.join(folder, 'confirmation.png'), await capture(prompt))
               await fs.writeFile(
                 path.join(folder, 'confirmation-window.png'),
-                (await win.capturePage()).toPNG(),
+                await capture(win.webContents),
               )
               await press('learn')
               await wait(() => read("!document.getElementById('more').hidden"), 'expanded risk details')
@@ -286,6 +336,10 @@ async function start() {
           })
           assert(clickOnce)
           await wait(() => ui(() => document.body.innerText.includes('已核對四月帳本。')), 'completed reply')
+          const idle = () => wait(() => ui(() =>
+            !!document.querySelector('.composer-input:enabled') &&
+            !!document.querySelector('[data-action="composer-primary"][type="submit"]')), 'settled turn')
+          await idle()
           const view = await ui((sessionId) => window.neo.request('open', { sessionId }), sessionId)
           const facts = view.events.map((row) => row.fact)
           assert.deepEqual(
@@ -305,6 +359,16 @@ async function start() {
             '要开启完全访问权限吗？',
             '要開啟完整存取權限嗎？',
           ])
+          // Retain an explicit idle confirmation for a real second process.
+          await click('[aria-label="重新讀取對話"]')
+          await idle()
+          await visible('要求核准')
+          await pick('完整存取權')
+          const confirm = await accessPrompt('zh-Hant')
+          await confirm.press('confirm')
+          await confirm.closed()
+          await visible('完整存取權')
+          await delay(180)
           await fs.writeFile(
             path.join(folder, 'verified.json'),
             JSON.stringify({

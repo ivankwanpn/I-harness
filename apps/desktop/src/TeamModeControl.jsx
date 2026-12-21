@@ -1,9 +1,10 @@
 import React, { useEffect, useId, useRef, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { uiText, useLanguage } from './ui-language.mjs'
 
 // Live teammates is a human-only opt-in for this ordinary workspace session.
 // Progress is observed separately in the read-only conversation panel.
-export function TeamModeControl({ bridge, sessionId, view }) {
+export function TeamModeControl({ bridge, sessionId, view, disabled = false }) {
   useLanguage()
   const headingId = useId()
   const descriptionId = useId()
@@ -19,13 +20,13 @@ export function TeamModeControl({ bridge, sessionId, view }) {
   const currentSession = useRef(sessionId)
   currentSession.current = sessionId
   const turnBusy = Boolean(view?.live || view?.unconfirmed || view?.pending?.length)
+  useEffect(() => setToggleFailed(false), [sessionId, view?.birth])
 
   useEffect(() => {
     let active = true
     let latest = 0
     setLoading(true)
     setReadFailed(false)
-    setToggleFailed(false)
     const load = () => {
       const request = ++latest
       if (!sessionId || !bridge?.request)
@@ -97,7 +98,7 @@ export function TeamModeControl({ bridge, sessionId, view }) {
   } else hint = uiText('只有你能切換；主代理無法自行開啟。')
 
   async function toggle() {
-    if (!status || loading || saving || lock.current || !eligible || busy) return
+    if (disabled || !status || loading || saving || lock.current || !eligible || busy) return
     const here = sessionId
     lock.current = true
     setSaving(true)
@@ -119,43 +120,41 @@ export function TeamModeControl({ bridge, sessionId, view }) {
     }
   }
 
-  const unavailable = !status || loading || saving || !eligible || busy
+  const unavailable = disabled || !status || loading || saving || !eligible || busy
+  const description = uiText('讓主代理在本次對話中協調隊友和共享任務。多位隊友會增加模型用量。')
+  const error = readFailed ? uiText('無法讀取 Team 設定，請稍後再試。')
+    : toggleFailed ? uiText('無法切換 Team，請再試一次。') : ''
+  const title = error || (unavailable ? hint || buttonLabel : description)
   return (
-    <section className="neo-team-mode" aria-labelledby={headingId}>
-      <div className="neo-team-mode-head">
-        <div>
-          <h3 id={headingId}>{uiText('Team 團隊協作')}</h3>
-          <p className="neo-team-mode-desc" id={descriptionId}>
-            {uiText('讓主代理在本次對話中協調隊友和共享任務。多位隊友會增加模型用量。')}
-          </p>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          className="neo-team-mode-toggle"
-          aria-checked={enabled}
-          aria-labelledby={`${headingId} ${stateId}`}
-          aria-describedby={`${descriptionId} ${hintId}`}
-          aria-busy={loading || saving || undefined}
-          disabled={unavailable}
-          onClick={() => void toggle()}
-        >
-          <span className="neo-team-mode-track" aria-hidden="true">
-            <span />
-          </span>
-          <span id={stateId}>{buttonLabel}</span>
-        </button>
-      </div>
-      {(toggleFailed || readFailed) && (
-        <p className="neo-team-mode-error" role="alert">
-          {readFailed
-            ? uiText('無法讀取 Team 設定，請稍後再試。')
-            : uiText('無法切換 Team，請再試一次。')}
-        </p>
+    <section className="neo-team-mode" aria-labelledby={headingId} title={title}>
+      <h3 id={headingId} hidden>{uiText('Team 團隊協作')}</h3>
+      <span id={descriptionId} hidden>{description}</span>
+      <button
+        type="button"
+        role="switch"
+        className="neo-team-mode-toggle"
+        aria-checked={enabled}
+        aria-labelledby={`${headingId} ${stateId}`}
+        aria-describedby={`${descriptionId} ${hintId}`}
+        aria-busy={loading || saving || undefined}
+        disabled={unavailable}
+        onClick={() => void toggle()}
+      >
+        Team
+        <span className="neo-team-mode-track" aria-hidden="true"><span /></span>
+        <span id={stateId} hidden>{buttonLabel}</span>
+      </button>
+      <span id={hintId} hidden>{hint}</span>
+      {error && (
+        <span className="neo-team-mode-error" role="alert">
+          <span className="neo-team-error-text">{error}</span>
+          <button type="button" className="neo-icon" disabled={disabled || loading}
+            aria-label={uiText('重新讀取 Team 設定')} title={uiText('重新讀取 Team 設定')}
+            onClick={() => { setToggleFailed(false); setReload((value) => value + 1) }}>
+            <RefreshCw size={13} />
+          </button>
+        </span>
       )}
-      <p className="neo-team-mode-hint" hidden={eligible && !busy && !saving} id={hintId} role="status" data-busy={busy ? 'true' : undefined}>
-        {hint}
-      </p>
     </section>
   )
 }

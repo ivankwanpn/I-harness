@@ -145,3 +145,107 @@ it('pages long plans without reordering tasks and keeps manual choices until the
   await show(items.slice(0, 4))
   expect(find('.neo-todo-pages')).toBeNull()
 })
+
+it('keeps every section on the progress and Team panels when there are no entries', async () => {
+  bridge.request.mockImplementation(async (kind) => {
+    expect(kind).toBe('team-board/read')
+    return { supported: true, enabled: false, reasonCode: 'team-mode-disabled', tasks: [] }
+  })
+  const info = { ...data, members: [], teams: [] }
+  const titleRows = id => [...find(id).querySelectorAll(':scope > section')].map(section =>
+    section.querySelector('.neo-team-kicker')?.textContent)
+  const snapshot = { list: { sessionId, turn, items: [] } }
+  await render(<>
+    <SessionProgress visible bridge={bridge} view={view} progress={{ snapshot }} />
+    <TeamPanel data={info} bridge={bridge} view={view} close={() => {}} />
+  </>)
+  const empty = ['待辦0', '子代理0', '背景工作0', 'Computer Use0', '側邊對話 /btw']
+  expect(titleRows('.neo-progress-stack')).toEqual(empty)
+  expect(titleRows('.neo-team-float')).toEqual(['子代理0', '主代理分工0', '共享任務板'])
+  expect(find('.neo-team-board').textContent).toContain('頂端「工具」旁')
+  expect(find('.neo-progress-stack .neo-member, .neo-team-float .neo-member')).toBeNull()
+  expect(bridge.request).toHaveBeenCalledTimes(1)
+  const stale = { list: { sessionId, turn: { inputId: 'other', start: 1 },
+    items: [{ id: 'old', status: 'pending', content: 'old plan' }] } }
+  await render(<SessionProgress visible bridge={bridge} view={view} progress={{ snapshot: stale }} />)
+  expect(titleRows('.neo-progress-stack')).toEqual(empty)
+  expect(find('.neo-progress-stack').textContent).not.toContain('old plan')
+})
+
+it('keeps the empty subagent section between a paged plan and a job', async () => {
+  const items = Array.from({length: 7}, (_, i) => ({ id: 'todo-' + i, status: 'completed', content: 'step ' + i }))
+  const progress = { snapshot: { list: { sessionId, items, turn } } }
+  const current = { ...view, jobs: [{ id: 'job-1', title: 'task', status: 'running' }] }
+  await render(<SessionProgress visible bridge={bridge} view={current} progress={progress} />)
+  expect(find('.neo-progress-stack').children).toHaveLength(5)
+  expect(find('.neo-progress-agents').textContent).toContain('目前沒有子代理')
+  expect(find('.neo-progress-jobs .neo-job-rows').textContent).toContain('task')
+  expect(document.querySelectorAll('.neo-todo-progress li')).toHaveLength(5)
+  await click(find('.neo-todo-pages button:last-child'))
+  expect(document.querySelectorAll('.neo-todo-progress li')).toHaveLength(2)
+  expect(find('.neo-progress-agents').textContent).toContain('目前沒有子代理')
+})
+
+it('shows observed app activity from receipts without exposing text or calling any native endpoint', async () => {
+  const control = { action: 'typeText', appHandle: 'opaque', text: 'do not expose input', windowId: 'private-window' }
+  const request = (rev, name, args) => ({ revision: rev, fact: { type: 'tool/request',
+    inputId: 'one', start: 2, calls: [{id: 'op', name, argumentsPreview: JSON.stringify(args)}] } })
+  const result = (revision, value, outputRef, errorCode) => ({ revision, outputRef, fact: {
+    type: 'tool/result', request: revision - 1, callId: 'op', start: 2, inputId: 'one',
+    outputPreview: JSON.stringify(value), errorCode,
+  } })
+  const records = [
+    request(3, 'cua_observe', { action: 'getApp', selector: 'do not show selector' }),
+    result(4, {appHandle: 'opaque', name: 'Editor', appId: 'private-id'}, 'app-result'),
+    request(5, 'cua_control', control),
+    result(6, { message: 'private output' }, 'safe-ref', 'TOOL_APPROVAL_DENIED'),
+    request(7, 'cua_observe', { action: 'getScreenshot', appHandle: 'opaque', windowId: 'private-window' }),
+  ]
+  const open = vi.fn()
+  const renderPanel = list => render(<SessionProgress visible view={{ ...view, records: list }}
+    progress={{snapshot:{list:{items:[]}}}} bridge={bridge} openOutput={open} />)
+  await renderPanel(records)
+  const panel = () => find('.neo-progress-computer')
+  expect(panel().textContent).toContain('Editor')
+  expect(panel().textContent).toContain('執行中')
+  expect(panel().querySelectorAll('button')).toHaveLength(1)
+  expect(panel().querySelector('button').disabled).toBe(true)
+  await renderPanel(records.slice(0, -1))
+  expect(panel().textContent).toContain('已拒絕')
+  expect(panel().innerHTML).not.toMatch(/private|opaque|expose input|selector/)
+  await click(panel().querySelector('button'))
+  expect(open).toHaveBeenCalledWith({ref:'safe-ref',inputId:'one',revision:6})
+  expect(bridge.request).not.toHaveBeenCalled()
+})
+
+it('opens a local Shell in a separate tab and never mistakes an old launch for a live process', async () => {
+  const { commandActivity, commandReceipt, shellTab } = await import('../src/command-activity.mjs')
+  const { LocalCommandPage } = await import('../src/LocalCommands.jsx')
+  const id = 'c'.repeat(32)
+  const promotion = commandReceipt('run_local_command',{command:'demo'},{status:'running',jobId:id})
+  const records = [{commandReceipt:promotion}]
+  const history = commandActivity({records})
+  expect(history).toMatchObject([{id,status:'unconfirmed'}])
+  expect(commandReceipt('stop_local_command',{id:'other'},{id,status:'stopped',running:false})).toBeUndefined()
+  records.push({commandReceipt:commandReceipt('check_local_command',{id},{id,status:'completed',running:false,exitCode:0})})
+  expect(commandActivity({records})).toMatchObject([{id,status:'completed',exitCode:0}])
+  const commands=commandActivity({records,localCommands:[{id,status:'running',startedAt:Date.now(),command:'demo'}]})
+  expect(commands).toHaveLength(1)
+  const key = shellTab(birth,id)
+  const show = vi.fn(k=>tabs.show(k))
+  await render(<SessionProgress visible commands={commands} bridge={bridge} view={view}
+    progress={{snapshot:{list:{items:[]}}}} showTool={show} />)
+  expect(find('.neo-progress-jobs').textContent).toContain('執行中')
+  expect(bridge.request).not.toHaveBeenCalled()
+  await click(find('.neo-progress-jobs button'))
+  expect(show).toHaveBeenCalledWith(key)
+  expect(tabs.snapshot().current).toBe(key)
+  bridge.request.mockResolvedValue({id,running:false,stdout:{tail:'captured result'},stderr:{tail:''}})
+  await render(<LocalCommandPage tab={key} view={{...view,selectionVersion:5}} bridge={bridge} commands={commands} />)
+  expect(bridge.request).toHaveBeenCalledWith('local-command/details',{id,sessionId,birth,selectionVersion:5})
+  expect(document.body.textContent).toContain('captured result')
+  await render(<LocalCommandPage tab={key} view={view} bridge={bridge} commands={history} />)
+  expect(document.body.textContent).not.toContain('captured result')
+  expect(document.body.textContent).toContain('結果待確認')
+  expect(bridge.request).toHaveBeenCalledTimes(1)
+})

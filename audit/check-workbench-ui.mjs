@@ -57,6 +57,7 @@ const available = [
     'access-native.cjs',
     'sources-native.cjs',
     'delivery-native.cjs',
+    'side-native.cjs',
     'video-native.cjs',
     'images-native.cjs',
     'team-native.cjs',
@@ -128,6 +129,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'retry-usage-native.cjs': 'retry-ui',
         'repeat-native.cjs': 'repeat-ui',
         'delivery-native.cjs': 'delivery',
+        'side-native.cjs': 'main-chat',
         'video-native.cjs': 'movie-ui',
         'images-native.cjs': 'images-ui',
         'team-native.cjs': 'team-ui',
@@ -170,12 +172,14 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         ? ['--verify-node', process.env.IH_NEO_QUALIFY_NODE]
         : []),
     ]
-    const phases = continuity ? ['seed', 'restore', 'inspect'] : ['verified']
+    const access = file === 'access-native.cjs'
+    const phases = continuity ? ['seed', 'restore', 'inspect'] :
+      access ? ['verified', 'reopened', 'revoked'] : ['verified']
     const devEntry = path.join(folder, 'dev-probe.cjs')
     if (mode === 'dev')
       await fs.writeFile(devEntry, quietWindows + 'require(' + JSON.stringify(path.join(scripts, file)) + ')\n', { flag: 'wx' })
     for (const phase of phases) {
-      if (continuity) env.IH_NEO_QA_PHASE = phase
+      if (continuity || access) env.IH_NEO_QA_PHASE = phase
       await exec(
         mode === 'dev' ? electron : path.join(clone, 'I-Harness.exe'),
         mode === 'dev' ? [devEntry, ...args] : args,

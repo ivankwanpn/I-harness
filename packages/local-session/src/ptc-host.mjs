@@ -7,6 +7,7 @@ import { imageLimits } from '@ih-neo/core'
 import { localFailure } from './resource.mjs'
 import { registerPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { registryDescription, registryDescriptors } from './ptc-registry.mjs'
+import { PTC_ERROR_MESSAGE_LIMIT } from './ptc-runs.mjs'
 
 export const PTC_RUN_RESULT_TYPE = 'ptc/run'
 export const PTC_RUN_RESULT_VERSION = 1
@@ -450,6 +451,26 @@ function boundedMessage(error, fallback) {
   return message.length > 0 && message.length <= 512 ? message : fallback
 }
 
+// A known process exit is data for the program. Launch failures, denials,
+// cancellation and unconfirmed effects still go through the error path.
+function localExitReceipt(output) {
+  if (output?.errorCode !== 'COMMAND_FAILED' || output.outcomeUnknown) return
+  let r
+  try { r = JSON.parse(output.content) } catch { return }
+  if (Number.isSafeInteger(r?.exitCode) && r.exitCode !== 0 &&
+      typeof r.stdout === 'string' && typeof r.stderr === 'string' &&
+      typeof r.truncated === 'boolean' && Object.keys(r).length === 4) return r
+}
+
+// Keep the same diagnostic in the outer fact and the independent journal.
+// A long error must not turn a known failure into a recording failure.
+function evidenceError(error) {
+  if (typeof error?.message !== 'string' || error.message.length <= PTC_ERROR_MESSAGE_LIMIT) return error
+  const suffix = '… [truncated]'
+  const prefix = error.message.slice(0, PTC_ERROR_MESSAGE_LIMIT - suffix.length).toWellFormed()
+  return { ...error, message: prefix + suffix }
+}
+
 function scriptDigest(code) {
   return 'sha256:' + createHash('sha256').update(code, 'utf8').digest('hex')
 }
@@ -706,6 +727,10 @@ export function createPtcRunCodeTool({
               images.push(image)
             }
           }
+          if (registry && request.tool === 'run_local_command') {
+            const receipt = localExitReceipt(output)
+            if (receipt) return receipt
+          }
           if (output?.errorCode) {
             const detail = typeof output.content === 'string' && output.content ? output.content : ''
             const error = new Error(
@@ -782,13 +807,16 @@ export function createPtcRunCodeTool({
         })
         const calls = result.calls.map((call) => {
           const handlerInvoked = invokedCalls.has(call.callId)
-          return { ...call, handlerInvoked, started: handlerInvoked }
+          const outcome = call.outcome?.kind === 'error'
+            ? { ...call.outcome, error: evidenceError(call.outcome.error) }
+            : call.outcome
+          return { ...call, outcome, handlerInvoked, started: handlerInvoked }
         })
         const rest =
           result.status === 'completed'
             ? { status: 'completed', value: result.value, partial: result.partial, calls }
             : result.status === 'failed'
-              ? { status: 'failed', error: result.error, partial: result.partial, calls }
+              ? { status: 'failed', error: evidenceError(result.error), partial: result.partial, calls }
               : { status: 'cancelled', reason: result.reason, partial: result.partial, calls }
         const record = baseRecord(code, { runId: result.runId, description, rest })
         const runtimeErrorCode =

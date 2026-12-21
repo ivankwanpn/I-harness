@@ -74,7 +74,12 @@ export function useTeamActivity(bridge, view, open) {
 // report bodies or start/cancel an agent. Both surfaces address the same key.
 function AssignmentGroup({ view, data, agents, openAgent }) {
   const tasks = agents.filter((row) => row.team)
-  if (!tasks.length) return null
+  if (!tasks.length) return (
+    <section className="neo-team-run">
+      <div className="neo-team-kicker"><strong>主代理分工</strong><span>{data ? 0 : '…'}</span></div>
+      {data && !data.error && <p className="neo-activity-empty">{uiText('目前沒有分工')}</p>}
+    </section>
+  )
   const delivered = data.teams.some((team) => view.records?.some(
     ({ fact }) => (fact.type === 'input/admitted' && fact.inputId === 'team-report:' + team.id) ||
       (fact.type === 'steer/admitted' && fact.steerId === 'team-report:' + team.id)))
@@ -111,24 +116,17 @@ export function TeamPanel({ bridge, view, close, trigger, data, agents, openAgen
       </header>
       {!data && <p className="neo-team-note" role="status">正在讀取團隊進度…</p>}
       {data?.error && <p className="neo-team-note" role="alert">部分團隊紀錄無法讀取。</p>}
-      {members.length > 0 && (
-        <section>
-          <div className="neo-team-kicker">
-            <strong>子代理</strong>
-            <span>{members.length}</span>
-          </div>
-          <AgentRows agents={members} openAgent={openAgent} label={uiText('子代理')} />
-        </section>
-      )}
-      {data && <AssignmentGroup view={view} data={data} agents={all} openAgent={openAgent} />}
+      <section>
+        <div className="neo-team-kicker">
+          <strong>子代理</strong>
+          <span>{data ? members.length : '…'}</span>
+        </div>
+        {members.length ? <AgentRows agents={members} openAgent={openAgent} label={uiText('子代理')} />
+          : data && !data.error && <p className="neo-activity-empty neo-team-empty">{uiText('目前沒有子代理')}</p>}
+      </section>
+      <AssignmentGroup view={view} data={data} agents={all} openAgent={openAgent} />
       <TeamBoardControl showInactive bridge={bridge} sessionId={view.sessionId} view={view}
         openTask={(task) => openAgent?.(agentTab(view.birth, 'task', task.id), task.title)} />
-      {data && !data.error && !all.length && (
-        <div className="neo-team-empty">
-          <strong>等候主代理分工</strong>
-          <p>在對話中請主代理分工。點選子代理可在右側查看回報。</p>
-        </div>
-      )}
     </aside>
   )
 }

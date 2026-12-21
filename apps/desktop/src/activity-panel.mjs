@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { runningCommand } from './command-activity.mjs'
 import { belongsToLatestTurn, useTodoSnapshot } from './SessionTodos.jsx'
 
 // Both buttons share the same transient surface. Modal dialogs, menus and
@@ -59,11 +60,12 @@ export function useProgressDisplay(bridge, view, scope, blocked) {
   const tasks = view && list?.items.length && belongsToLatestTurn(list, view) ? list.items : []
   const done = tasks.filter((t) => t.status === 'completed').length
   const total = tasks.length
-  const running = Boolean(view?.live && total > done) || view?.jobs?.some((job) =>
+  const shellCount = view?.localCommands?.filter(runningCommand).length ?? 0
+  const running = shellCount > 0 || Boolean(view?.live && total > done) || view?.jobs?.some((job) =>
     job.owned && ['accepted', 'preparing', 'running', 'output', 'draining'].includes(job.status))
   const opened = intent?.scope === scope ? intent.open : docked && Boolean(running)
   return {
-    thread, trigger, snapshot, done, total, docked, close, running,
+    thread, trigger, snapshot, done, total, docked, close, running, shellCount,
     visible: !blocked && opened,
     toggle: () => choose({ scope, open: blocked || !opened }),
   }

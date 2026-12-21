@@ -250,11 +250,9 @@ function renderer(win, test, folder) {
         info.profile === 'control' && info.model === 'book' && document.documentElement.lang === 'zh-Hant' &&
         !document.querySelector('.neo-manual-team[open], .neo-approval-request')
     }, sessionId), '預期繁中唯讀主會話')
-    await tap('.session-composer .neo-model')
-    await wait(() => ui(() => document.querySelector('.neo-team-mode-toggle:enabled')?.getAttribute('aria-checked') === 'false'), 'Team starts off')
+    await wait(() => ui(() => document.querySelector('.desktop-header-actions .neo-tools-trigger + .neo-team-mode .neo-team-mode-toggle:enabled')?.getAttribute('aria-checked') === 'false'), 'Team starts off beside Tools')
     await tap('.neo-team-mode-toggle')
     await wait(() => ui(() => document.querySelector('.neo-team-mode-toggle:enabled')?.getAttribute('aria-checked') === 'true'), 'Team is enabled')
-    await tap('.session-composer .neo-model')
     await ui(observe, sessionId)
     await tap('.session-composer .composer-approval-trigger')
     await tap('.composer-approval-menu [role="menuitemradio"][aria-label="寫入或執行前詢問"]')

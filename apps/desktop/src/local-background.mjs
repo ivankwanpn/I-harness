@@ -34,9 +34,9 @@ function statusOf(job) {
 /**
  * In-memory owner of local commands kept running after their foreground call
  * returned. Like DSH's promoted bash jobs, they belong to the current desktop
- * host: closing the window stops them and a later process cannot address them.
+ * host. Exiting the host stops them. Hiding the window leaves them running.
  */
-export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 24, now = Date.now } = {}) {
+export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 24, now = Date.now, onChange } = {}) {
   const jobs = new Map()
   const reservations = new Set()
   let closing
@@ -74,11 +74,34 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
   function release(reservation) {
     return reservations.delete(reservation)
   }
+  // Publish owner-scoped status only. Output stays behind the explicit detail
+  // request; the progress list must never read a running process's streams.
+  function activity(owner) {
+    if (!owner?.birth || !owner.sessionId) return []
+    return [...jobs.values()].filter(job => owned(job, owner))
+      .sort((a, b) => Number(!!a.outcome) - Number(!!b.outcome) || b.startedAt - a.startedAt)
+      .map(job => {
+        const result = job.outcome && payloadOf(job.outcome)
+        const status = result?.cleanup === 'unconfirmed' || job.outcome?.errorCode === 'COMMAND_CLEANUP_UNCONFIRMED'
+          ? 'unconfirmed' : !job.outcome && job.stopping ? 'stopping' : statusOf(job)
+        return {
+          id: job.id, status, startedAt: job.startedAt,
+          ...(job.outcome && { durationMs: job.finishedAt - job.startedAt }),
+          exitCode: Number.isSafeInteger(result?.exitCode) ? result.exitCode : null,
+          command: commandPreview(job.command),
+        }
+      })
+  }
+  function changed(job) {
+    try { onChange?.(job.sessionId, job.birth, activity(job)) }
+    catch { /* A disconnected viewer must never affect command settlement. */ }
+  }
   function settle(job, result) {
     if (job.outcome) return
     job.outcome = result
     job.finishedAt = now()
     prune()
+    changed(job)
   }
   function attach(reservation, handle, startedAt) {
     if (!reservations.delete(reservation)) return undefined
@@ -101,6 +124,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       settled: undefined,
     }
     jobs.set(id, job)
+    changed(job)
     job.settled = handle.done.then(
       (result) => {
         settle(job, result)
@@ -199,11 +223,15 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       await job.settled
     })()
     job.stopping = stopping
+    changed(job)
     // Keep sharing this attempt while it is in flight. If it ends without
     // stopping or settling the job (for example handle.stop rejected while the
     // process is still running), forget it so a later stop/stopOwner/close retries.
     const clear = () => {
-      if (job.stopping === stopping && !job.outcome) job.stopping = undefined
+      if (job.stopping === stopping && !job.outcome) {
+        job.stopping = undefined
+        changed(job)
+      }
     }
     stopping.then(clear, clear)
     return stopping
@@ -248,6 +276,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
     release,
     get,
     list,
+    activity,
     read,
     stop,
     stopOwner,

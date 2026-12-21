@@ -139,3 +139,79 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
   },
   30000,
 )
+
+it.skipIf(!runtime)('isolates side chat follow-ups, keeps the foreground running and reopens without replay', async () => {
+  const { asideReplyId } = await import('@ih-neo/core')
+  const root = await mkdtemp(path.join(process.env.IH_NATIVE_DEPENDENCY_EVIDENCE_ROOT, 'neo-side-chats-'))
+  const workspace = path.join(root, 'workspace')
+  await mkdir(workspace)
+  const gate = Promise.withResolvers()
+  const began = Promise.withResolvers()
+  const sideGate = Promise.withResolvers()
+  const packets = []
+  const peer = await startLocalModels({
+    async handleTool({ body, offered }) {
+      const text = JSON.stringify(body.messages)
+      packets.push({ offered, text })
+      if (text.includes('question A2')) return { text: 'side answer A2' }
+      if (text.includes('question A1')) {
+        await sideGate.promise
+        return { text: 'side answer A1' }
+      }
+      if (text.includes('question B1')) return { text: 'private side answer B' }
+      began.resolve()
+      await gate.promise
+      return { text: 'main complete' }
+    },
+  })
+  vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
+  vi.stubEnv('IH_NEO_MODEL', 'fixture')
+  vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
+  vi.stubEnv('IH_NEO_API_KEY', 'synthetic')
+  const config = { workspace, home: path.join(root, 'state'), runtime }
+  let host = await createDesktopHost(config, () => {})
+  const req = (kind, data = {}) => host.request(kind, { sessionId:'main', ...data })
+  const until = async check => {
+    for (let i = 0; i < 200; i++) {
+      if (await check()) return
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    throw Error('Expected a saved result')
+  }
+  const answered = id => until(async () =>
+    (await req('controlReceipt', {kind:'aside', id}))?.status === 'completed')
+  try {
+    await req('submit', { inputId:'main', text:'foreground' })
+    await began.promise
+    await req('aside', { asideId:'one', text:'question A1' })
+    const follow = { asideId:asideReplyId('one','second'), text:'question A2' }
+    await expect(req('aside',follow)).rejects.toHaveProperty('code','ASIDE_THREAD_BUSY')
+    await expect(req('aside',{...follow,asideId:asideReplyId('other','second')}))
+      .rejects.toHaveProperty('code','ASIDE_THREAD_UNKNOWN')
+    await req('aside', { asideId:'two', text:'question B1' })
+    await answered('two')
+    sideGate.resolve()
+    await answered('one')
+    await req('aside',follow)
+    await answered(follow.asideId)
+    const state = await req('open')
+    expect(state.live.inputId).toBe('main')
+    expect(state.asides.map(q => q.text)).toEqual(['question A1','question B1','question A2'])
+    expect(packets).toHaveLength(4)
+    expect(packets.at(-1).text).toContain('side answer A1')
+    expect(packets.at(-1).text).not.toContain('private side answer B')
+    for (const packet of packets.slice(1)) expect(packet.offered).toEqual([])
+    gate.resolve()
+    await until(async () => !(await req('open')).live)
+    await host.close()
+    host = await createDesktopHost(config, () => {})
+    expect((await req('aside',follow)).answer).toBe('side answer A2')
+    expect((await req('open')).asides).toHaveLength(3)
+    expect(packets).toHaveLength(4)
+  } finally {
+    gate.resolve()
+    sideGate.resolve()
+    await host.close()
+    await peer.close()
+  }
+}, 30000)

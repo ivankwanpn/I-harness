@@ -146,11 +146,11 @@ function permitted(tool, effect, args, source, original) {
 
 // One instance per desktop worker. This map is never serialised or populated
 // from renderer preferences, journals, draft receipts or model output.
-export function windowApprovals({ scope, runner, lifetime }) {
+export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
   const selected = new Map()
   const issued = new WeakMap()
   const available = typeof runner?.run === 'function' && ['powershell', 'sh'].includes(runner.shell)
-  const background = createLocalBackground({ lifetime })
+  const background = createLocalBackground({ lifetime, onChange: onLocalCommands })
   const stopping = new Set()
   // Per session-birth revocation generations. Only an actual withdrawal of a
   // full-access grant advances the generation; same-birth full-access rotation
@@ -676,6 +676,11 @@ export function windowApprovals({ scope, runner, lifetime }) {
     decide,
     localTool,
     localTools,
+    localActivity: (sessionId, birth) => background.activity({ sessionId, birth }),
+    localDetails(sessionId, birth, jobId) {
+      const job = background.get({ sessionId, birth }, jobId)
+      return job ? background.summary(job) : null
+    },
     stopOwner,
     whenStopped,
     close: () => Promise.all([background.close(), whenStopped()]).then(() => undefined),
