@@ -132,7 +132,7 @@ function AttachedImage({ item, remove, disabled }) {
           title={label}
           closeLabel="關閉圖片預覽"
           initialFocusSelector=".settings-dialog-close"
-          className="timeline-image-dialog neo-original-image"
+          className="neo-original-image"
           onClose={() => setPreview(false)}
         >
           <img src={url} alt={label} />

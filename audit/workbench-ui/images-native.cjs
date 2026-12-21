@@ -1,6 +1,6 @@
 // Run with audit/check-workbench-ui.mjs --only=images. Use renderer events
 // instead of replacing the user's clipboard or opening a system file chooser.
-const { app } = require('electron')
+const { app, nativeImage } = require('electron')
 const { createRequire } = require('node:module')
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
@@ -25,6 +25,8 @@ async function run() {
   const { PNG, JPEG, WEBP, startLocalModels } = await import(
     pathToFileURL(createRequire(path.join(root, 'package.json')).resolve('@ih-neo/test-support'))
   )
+  const screenshot = nativeImage.createFromBuffer(Buffer.from(PNG, 'base64'))
+    .resize({ width: 1162, height: 791 }).toPNG().toString('base64')
   const packets = []
   const peer = await startLocalModels({
     handleTool({ body }) {
@@ -49,10 +51,10 @@ async function run() {
     win.webContents.once('did-finish-load', async () => {
       const ui = (fn, ...args) =>
         win.webContents.executeJavaScript('(' + fn + ')(...' + JSON.stringify(args) + ')')
-      const wait = async (fn, label) => {
+      const wait = async (fn, label, ...args) => {
         const end = Date.now() + 20000
         do {
-          if (await ui(fn)) return
+          if (await ui(fn, ...args)) return
           await delay(50)
         } while (Date.now() < end)
         throw Error('Missing ' + label)
@@ -77,12 +79,35 @@ async function run() {
       }, route, name, type, data)
       try {
         await wait(() => !!document.querySelector('.session-composer .composer-input:enabled'), 'composer')
-        await attach('paste', '貼上.png', 'image/png', PNG)
-        await wait(() => document.querySelector('.neo-draft-image img')?.naturalWidth === 5 &&
+        await attach('paste', '貼上.png', 'image/png', screenshot)
+        await wait(() => document.querySelector('.neo-draft-image img')?.naturalWidth === 1162 &&
           document.querySelector('.composer-input').value === '比較原圖', 'pasted PNG and text')
         await ui(() => document.querySelector('.neo-open-draft-image').click())
         await wait(() => !!document.querySelector('.neo-original-image code'), 'verified preview digest')
-        assert.equal(await ui(() => document.querySelector('.neo-original-image code').textContent), sha(PNG))
+        assert.equal(await ui(() => document.querySelector('.neo-original-image code').textContent), sha(screenshot))
+        // A large screenshot and its metadata must fit together even in a
+        // narrow window, with the full checksum expanded.
+        const [windowWidth, windowHeight] = win.getContentSize()
+        const fits = () => {
+          const dialog = document.querySelector('.neo-original-image')
+          const content = dialog?.querySelector('.settings-dialog-content')
+          const image = content?.querySelector('img')
+          if (!image?.naturalWidth || !content.querySelector('details[open] code')) return false
+          const bounds = image.getBoundingClientRect()
+          const below = content.querySelector('p').getBoundingClientRect()
+          return bounds.width > 0 && below.top >= bounds.bottom &&
+            content.scrollWidth <= content.clientWidth + 1 &&
+            dialog.getBoundingClientRect().width <= innerWidth &&
+            content.querySelector('code').getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom + 1
+        }
+        await ui(() => document.querySelector('.neo-original-image summary').click())
+        await wait(fits, 'image and metadata stacked without overflow')
+        win.setContentSize(680, 510)
+        await wait(() => innerWidth <= 700 && innerHeight <= 530, 'compact window')
+        await wait(fits, 'image and checksum in compact preview')
+        await fs.writeFile(path.join(folder, 'compact.png'), (await win.webContents.capturePage()).toPNG(), { flag: 'wx' })
+        win.setContentSize(windowWidth, windowHeight)
+        await wait((w) => innerWidth === w, 'original window size', windowWidth)
         await ui(() => document.querySelector('[aria-label="關閉圖片預覽"]').click())
         await wait(() => !document.querySelector('.neo-original-image'), 'preview dismissal')
         await attach('drop', '移除.webp', 'image/webp', WEBP)
@@ -103,10 +128,10 @@ async function run() {
         const admissions = saved.events.filter(e => e.fact.type === 'input/admitted')
         assert.equal(admissions.length, 1)
         const images = admissions[0].fact.images
-        assert.deepEqual(images.map(r => r.sha256), [sha(PNG), sha(JPEG)])
+        assert.deepEqual(images.map(r => r.sha256), [sha(screenshot), sha(JPEG)])
         assert.equal(packets.length, 1)
         assert.deepEqual(packets[0].filter(p => p.type === 'image_url').map(p => p.image_url.url),
-          ['data:image/png;base64,' + PNG, 'data:image/jpeg;base64,' + JPEG])
+          ['data:image/png;base64,' + screenshot, 'data:image/jpeg;base64,' + JPEG])
         assert(packets[0].some(p => p.type === 'text' && p.text.includes('比較原圖')))
         // Each new conversation must replace the old attachment controls.
         // A duplicate React key used to leave an extra + button on every switch.

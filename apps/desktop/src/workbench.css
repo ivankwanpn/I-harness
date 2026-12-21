@@ -876,8 +876,44 @@ textarea:focus-visible {
 .neo-draft-image span { max-width:11rem; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; }
 .neo-draft-image button { display:grid; place-items:center; background:transparent;color:var(--ih-muted);border:0;border-radius:var(--ih-radius-control); }
 .neo-draft-image .neo-open-draft-image { display:inline-flex; gap:5px; min-width:0; padding:0; color:var(--ih-text); }
-.neo-original-image p, .neo-original-image details { font-size:12px; color:var(--ih-muted); }
-.neo-original-image code { overflow-wrap:anywhere; }
+.settings-dialog.neo-original-image {
+  width: fit-content;
+  min-width: min(540px, 100%);
+  max-width: min(1200px, 100%);
+}
+.neo-original-image .settings-dialog-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  gap: 8px;
+  padding: 16px;
+  scrollbar-gutter: auto;
+  text-align: center;
+}
+.neo-original-image img {
+  display: block;
+  max-width: 100%;
+  max-height: min(72vh, max(120px, calc(100vh - 224px)));
+  object-fit: contain;
+  border-radius: var(--ih-radius-control);
+}
+.neo-original-image p, .neo-original-image details {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ih-muted);
+}
+.neo-original-image details { min-width: 0; max-width: 100%; }
+.neo-original-image summary { cursor: pointer; }
+.neo-original-image summary:hover { color: var(--ih-text); }
+.neo-original-image code {
+  display: block;
+  margin-top: 4px;
+  color: var(--ih-text);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  user-select: all;
+}
 .neo-dock {
   width: min(calc(100% - 26px), 840px);
   margin: 0 auto 12px;
