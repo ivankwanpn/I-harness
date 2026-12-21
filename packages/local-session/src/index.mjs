@@ -1172,7 +1172,7 @@ export async function localWorkspace(directory, options = {}) {
       const web = enabled.has('connected-services') ? await webSearch.providers(client.binding?.profile) : {}
       let nativeVerificationName
       let session, hooks
-      const savedOutputs = savedOutputTool(log, (id) => session?.input(id), load.signal)
+      const savedOutputs = savedOutputTool(log, (id) => session?.input(id), load.signal, ptcConfig?.limits)
       // An interactive delegation grant is independent of write permission.
       // It is kept only for this input on this original actor.
       const delegation =
@@ -1606,6 +1606,7 @@ export async function localWorkspace(directory, options = {}) {
               trustedWriteTools,
               bindings,
               memory: ptcMemory,
+              webResults: web.fetch && savedOutputs.web,
               recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),
             })
             if (ptcConfig.mode === 'registry') {

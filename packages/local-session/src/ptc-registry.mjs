@@ -1,4 +1,5 @@
 import { generateGuestSdk, isCanonicalToolName, parseToolDescriptor } from '@ih-neo/ptc-protocol'
+import { webResultRef } from './ptc-web-results.mjs'
 import { localFailure } from './resource.mjs'
 
 // One live actor owns this object. Values and functions never leave its
@@ -75,6 +76,8 @@ export function registryDescription(descriptors, config, rejected) {
     'The host returns selected output and call statuses. Uninspected intermediate data stays local. Earlier completed effects are not rolled back if the program later fails.',
     rejected.length && 'Unavailable program bindings due to unsupported schemas: ' + rejected.join(', '),
     'Active time ' + config.execution.timeoutMs + ' ms by default. Up to ' + config.limits.maxCalls + ' calls. Use small pages for large inputs.',
+    has('web_fetch') && has('read_saved_output') &&
+      'For independent fetches prefer Promise.allSettled. A long web_fetch can return content, ref and nextOffset. Continue with tools.read_saved_output({kind:"read", ref, offset:nextOffset}) and append .text until nextOffset is null. sourceTruncated describes upstream truncation. After a failed batch read saved refs from offset 0 instead of repeating effects.',
     has('read_file') && 'Example: const file = await tools.read_file({path:"README.md"}); inspect(file.content)',
     has('edit_workspace_file') && 'Use the read_file version and a unique oldText including surrounding context for exact edits. Preserve existing uncommitted changes.',
     has('report_goal_round') && 'Inspect each source modelContext.goalEvidence.id. Report citations in a later program, after this result is recorded.',
@@ -100,15 +103,26 @@ export function programResultText(call, fact) {
   try { record = JSON.parse(fact.content) } catch { return }
   if (record?.type !== 'ptc/run' || record?.version !== 1 || record?.registry !== true ||
       !Array.isArray(record.calls)) return
+  const failedBatch = record.status !== 'completed' || record.calls.some(c => c?.outcome?.kind !== 'success')
+  const paged = new Map()
+  if (Array.isArray(record.pagedWeb)) for (const p of record.pagedWeb) {
+    if (typeof p?.callId === 'string' && Number.isSafeInteger(p.nextOffset) && p.nextOffset > 0)
+      paged.set(p.callId, p.nextOffset)
+  }
   const calls = record.calls.map((c) => {
     const outcome = c?.outcome
     const exitCode = outcome?.kind === 'success' && (c.tool === 'run_local_command' || c.tool === 'run_command')
       ? outcome.value?.exitCode : undefined
     const failedExit = Number.isSafeInteger(exitCode) && exitCode !== 0
+    const ref = (failedBatch || paged.has(c?.callId)) && webResultRef(fact.request, record.runId, c)
     return {
       tool: c?.tool,
       status: failedExit ? 'error' : outcome?.kind ?? c?.status,
       ...(failedExit && { exitCode }),
+      ...(ref && {
+        reader: 'read_saved_output', ref, totalUnits: outcome.value.content.length,
+        sourceTruncated: outcome.value.truncated, ...(paged.has(c.callId) && { nextOffset: paged.get(c.callId) }),
+      }),
       ...(outcome?.value?.modelContext?.goalEvidence?.id &&
         { goalEvidence: outcome.value.modelContext.goalEvidence }),
       ...(outcome?.error && { error: outcome.error }),

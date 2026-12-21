@@ -180,6 +180,10 @@ export function sessionToolCatalog(tools, version = 2, canDelegate = () => false
           .filter(Boolean)
       },
       takeSelected() {
+        // The local reader must be callable in the very program that fetches
+        // a paged response. Only bind an independently eligible catalog tool.
+        if (programRegistry && queued.has('web_fetch') && handlers.has('read_saved_output') &&
+            !selected.has('read_saved_output')) queued.set('read_saved_output', handlers.get('read_saved_output'))
         const additions = [...queued.values()]
         for (const name of queued.keys()) selected.add(name)
         queued.clear()

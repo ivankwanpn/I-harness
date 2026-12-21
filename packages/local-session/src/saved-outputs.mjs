@@ -11,6 +11,7 @@ import {
   readCommittedOutputAt,
   trackTextRecords,
 } from '@ih-neo/commit-log-journal'
+import { programWebResults } from './ptc-web-results.mjs'
 import { readForkOutputRecords } from './fork-history.mjs'
 import { withResource } from './resource.mjs'
 
@@ -169,7 +170,8 @@ export function withRecordedOutputViews(log, bytes, selector) {
 }
 const string = { type: 'string' },
   integer = { type: 'integer' }
-export function savedOutputTool(log, activeInput, owner) {
+export function savedOutputTool(log, activeInput, owner, programLimits) {
+  const web = programWebResults(log, programLimits)
   // Only one snapshot of the previous history can be live for this input. The turn signal owns it.
   let retained,
     grant,
@@ -193,7 +195,8 @@ export function savedOutputTool(log, activeInput, owner) {
       log.open &&
       !ctx.signal.aborted &&
       grant?.isActive() &&
-      grant.signal === ctx.signal &&
+      !grant.signal.aborted &&
+      grant.signal === (ctx.nestedCall && ctx.turnSignal ? ctx.turnSignal : ctx.signal) &&
       grant.inputId === ctx.inputId &&
       grant.start === ctx.start &&
       ctx.sessionId === log.sessionId &&
@@ -233,6 +236,9 @@ export function savedOutputTool(log, activeInput, owner) {
           content: 'The recorded output is unavailable in this input.',
           errorCode: 'RECORDED_OUTPUT_UNAVAILABLE',
         }
+      const page = web.read(args, ctx)
+      if (page) return page
+      const turnSignal = grant.signal
       // Later commits in the foreground turn cannot change this view or turn a copied ref into authority.
       const high = ctx.start - 1
       const hint = args?.cursor === undefined ? undefined : recordedOutputCursorScope(args.cursor)
@@ -250,12 +256,12 @@ export function savedOutputTool(log, activeInput, owner) {
           owner ? AbortSignal.any([owner, ctx.signal]) : ctx.signal,
         )
       else {
-        if (!retained || retained.signal !== ctx.signal) {
+        if (!retained || retained.signal !== turnSignal) {
           clear()
           const controller = new AbortController(),
-            signals = [ctx.signal, controller.signal, ...(owner ? [owner] : [])]
+            signals = [turnSignal, controller.signal, ...(owner ? [owner] : [])]
           const state = {
-            signal: ctx.signal,
+            signal: turnSignal,
             controller,
             inputId: ctx.inputId,
             start: ctx.start,
@@ -265,7 +271,7 @@ export function savedOutputTool(log, activeInput, owner) {
             },
           }
           retained = state
-          ctx.signal.addEventListener('abort', state.clear, { once: true })
+          turnSignal.addEventListener('abort', state.clear, { once: true })
         }
         promise = retained.snapshot
       }
@@ -303,18 +309,22 @@ export function savedOutputTool(log, activeInput, owner) {
   }
   return {
     tool,
+    web,
     begin(owner) {
+      web.clear()
       clear()
       grant = owner
     },
     retire(inputId, start) {
       if (grant?.inputId === inputId && grant.start === start) {
+        web.clear()
         clear()
         grant = undefined
       }
     },
     close() {
       closed = true
+      web.clear()
       clear()
       grant = undefined
     },

@@ -516,6 +516,7 @@ function baseRecord(code, fields) {
  *   trustedWriteTools?: readonly any[],
  *   bindings?: readonly any[],
  *   memory?: { acquire(ctx: any): Promise<import('@ih-neo/ptc-quickjs').QuickJsPtcScope> },
+ *   webResults?: ReturnType<typeof import('./ptc-web-results.mjs').programWebResults>,
  *   recordRun?: (record: object, metadata: object) => Promise<unknown> | unknown,
  * }} options
  */
@@ -527,6 +528,7 @@ export function createPtcRunCodeTool({
   trustedWriteTools = [],
   bindings,
   memory,
+  webResults,
   recordRun,
 }) {
   if (recordRun !== undefined && typeof recordRun !== 'function')
@@ -677,6 +679,8 @@ export function createPtcRunCodeTool({
         return requestError('Nested tool authorization is unavailable for this session.')
       const effectiveTimeout = timeoutMs ?? config.execution.timeoutMs
       const handlers = {}
+      const web = registry && descriptorByName.has('web_fetch') && descriptorByName.has('read_saved_output')
+        ? webResults?.run(ctx, config.limits) : undefined
       // Exact handler-launch evidence. The protocol broker's `dispatched` means
       // the call was admitted to host execution (including waiting behind the
       // scheduler barrier); a queued call aborted before its slot is granted
@@ -747,11 +751,16 @@ export function createPtcRunCodeTool({
           const raw = typeof output?.content === 'string' ? output.content : ''
           const extra = registry && readToolContext(output?.modelContext)
           const content = extra ? renderToolContent(raw, output.modelContext) : raw
+          let value
           try {
-            return JSON.parse(content)
+            value = JSON.parse(content)
           } catch {
             return content
           }
+          if (web && request.tool === 'web_fetch' && descriptor.effect === 'read' &&
+              !output?.outcomeUnknown && !signal.aborted)
+            return web.present(request, value)
+          return value
         }
       }
       let runtime
@@ -805,8 +814,14 @@ export function createPtcRunCodeTool({
           ...(description !== undefined && { description }),
           signal: ctx.signal,
         })
+        const pagedWeb = []
         const calls = result.calls.map((call) => {
           const handlerInvoked = invokedCalls.has(call.callId)
+          const original = web?.original(call)
+          if (original && handlerInvoked) {
+            pagedWeb.push({ callId: call.callId, nextOffset: original.nextOffset })
+            return { ...call, handlerInvoked, started: true, outcome: { kind: 'success', value: original.value } }
+          }
           const outcome = call.outcome?.kind === 'error'
             ? { ...call.outcome, error: evidenceError(call.outcome.error) }
             : call.outcome
@@ -829,6 +844,7 @@ export function createPtcRunCodeTool({
               : undefined
         const recorded = registry ? {
           ...record, registry: true, ...(omittedImages && { omittedImages }),
+          ...(pagedWeb.length && { pagedWeb }),
         } : record
         const runtimeOutput = {
           content: JSON.stringify(recorded),
@@ -893,6 +909,7 @@ export function createPtcRunCodeTool({
           ),
         }
       } finally {
+        web?.close()
         try {
           await runtime.dispose()
         } catch {

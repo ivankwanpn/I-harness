@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { EventEmitter, on } from 'node:events'
-import { mkdir, mkdtempDisposable, realpath, rename, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import https from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -175,6 +175,7 @@ async function fixture({
   approval = 'ask-changes',
   tool = 'web_search',
   askAgain = false,
+  program = false,
   env = true,
   mode = 'workspace',
 } = {}) {
@@ -215,7 +216,7 @@ async function fixture({
 
   // Observe the wire and the committed decision in the same order as the approval card.
   const bus = new EventEmitter()
-  const steps = on(bus, 'step', { signal: AbortSignal.timeout(20000) })
+  const steps = on(bus, 'step', { signal: AbortSignal.timeout(program ? 60000 : 20000) })
   onTestFinished(() => steps.return())
   const emit = (event) => bus.emit('step', event)
   async function next(type) {
@@ -251,8 +252,15 @@ async function fixture({
     return new EventEmitter()
   })
 
+  let release
   const peer = await startLocalModels({
-    handleTool({ offered, result }) {
+    handleTool({ offered, result, body }) {
+      if (program) {
+        const gate = Promise.withResolvers()
+        release = gate.resolve
+        emit({ type: 'model', offered, result, body, reply: gate.resolve })
+        return gate.promise
+      }
       emit({ type: 'model', offered, result })
       if (!result) return { tool: 'tool_search', id: 'discover', args: { names: [tool] } }
       if (result.id === 'discover' && offered.includes(tool)) return { tool, id: 'lookup', args }
@@ -286,7 +294,10 @@ async function fixture({
     })
     return request('open')
   }
-  onTestFinished(() => host?.close())
+  onTestFinished(async () => {
+    release?.({ text: 'Finished.' })
+    await host?.close()
+  })
   await open()
   const submission = { inputId: 'survey', mode, approval, text: 'Look up the spring census.' }
   async function discover() {
@@ -323,6 +334,8 @@ async function fixture({
   }
   return {
     discover,
+    workspace,
+    home,
     next,
     requests,
     request,
@@ -545,3 +558,136 @@ test.each(['disable', 'replace', 'restore', 'local fetch', 'lost key', 'changed 
   },
   30000,
 )
+
+// Exercise the real resolver, per-call approvals, QuickJS, durable journals
+// and a second host. Only the external HTTPS replies and model are synthetic.
+const program = (id, code) => ({ id, tool: 'run_code', args: { code } })
+async function webProgram(contents) {
+  const f = await fixture({ program: true })
+  await f.save({ fetchProvider: 'deepseek', fetchBilling: 'env' })
+  wire.send.mockImplementation(async (endpoint, init) => {
+    expect(endpoint).toBe(fetchURL)
+    const key = JSON.parse(init.body).url.split('/').at(-1)
+    const content = contents[key]
+    if (content === undefined) return Response.json({}, { status: 400 })
+    return Response.json({ content })
+  })
+  await f.request('ptc/mode', { enabled: true })
+  const start = async (id, tools, sessionId = 'main') => {
+    await f.request('submit', { ...f.submission, sessionId, inputId: id })
+    const first = await f.next('model')
+    expect(first.offered).toEqual(['run_code'])
+    first.reply(program(id + '-discover', 'inspect(await tools.tool_search({names:' + JSON.stringify(tools) + '}))'))
+    const bound = await f.next('model')
+    expect(bound.body.tools[0].function.description).toContain('read_saved_output')
+    return bound
+  }
+  const allow = async (tool, decision = 'allow') => {
+    const { item } = await f.next('approval/pending')
+    expect(item).toMatchObject({ tool, repeatable: false })
+    await f.request('approval/decide', { token: item.token, decision })
+  }
+  return { ...f, start, allow }
+}
+
+test('pages a long web response in the original program and after a restart without another network access', async () => {
+  const large = 'q'.repeat(16383) + '🚀' + '編輯\n'.repeat(30000) + 'z'.repeat(84304) + 'last-page'
+  expect(large.length).toBeGreaterThan(163840)
+  const f = await webProgram({ a: 'first-page', b: 'second-page', c: large })
+  const bound = await f.start('long', ['web_fetch'])
+  bound.reply(program('batch', [
+    'const batch = await Promise.all(["a","b","c"].map(k => tools.web_fetch({url:"https://atlas.example.test/"+k})))',
+    'const p = batch[2]',
+    'let complete = p.content',
+    'for (let offset=p.nextOffset; offset != null;) {',
+    ' const page = await tools.read_saved_output({kind:"read",ref:p.ref,offset})',
+    ' if (offset !== page.offset || page.text.length === 0) throw Error("Bad cursor")',
+    ' complete += page.text; offset=page.nextOffset',
+    '}',
+    'inspect([batch[0].content,batch[1].content,p.nextOffset,complete.length,complete.slice(-9),p.sourceTruncated])',
+  ].join('\n')))
+  for (let i = 0; i < 3; i++) await f.allow('web_fetch')
+  const next = await f.next('model')
+  const result = JSON.parse(next.result.content)
+  expect(result).toMatchObject({ status: 'completed',
+    value: ['first-page','second-page',16383,large.length,'last-page',false] })
+  const info = result.calls[2]
+  expect(info).toMatchObject({ tool:'web_fetch', status:'success', reader:'read_saved_output',
+    nextOffset:16383,totalUnits:large.length })
+  expect(JSON.stringify(next.body)).not.toContain('q'.repeat(100))
+  expect(wire.send).toHaveBeenCalledTimes(3)
+  next.reply({ text: 'Processed three results.' })
+  await f.next('turn/end')
+  const saved = await f.open()
+  expect(saved.completedCount).toBe(1)
+  const retry = await f.start('read-again',['read_saved_output'])
+  retry.reply(program('review', `const p = await tools.read_saved_output({kind:'read',ref:${JSON.stringify(info.ref)},offset:16383,limit:2}); inspect([p.text,p.trust,p.nextOffset])`))
+  const restored = await f.next('model')
+  expect(JSON.parse(restored.result.content).value).toEqual(['🚀',trust,16385])
+  restored.reply({ text: 'Restored.' })
+  await f.next('turn/end')
+  expect(wire.send).toHaveBeenCalledTimes(3)
+  expect(wire.page).not.toHaveBeenCalled()
+}, 65000)
+
+test('can recover only committed successful web calls from a failed batch, without repeating the write', async () => {
+  const f = await webProgram({ a:'retained-1',b:'retained-2' })
+  const bound = await f.start('mixed', ['web_fetch'])
+  bound.reply(program('mixed-batch', [
+    "await tools.write({path:'new.txt',content:'exactly-once'})",
+    'await Promise.all(["a","b","c"].map(k => tools.web_fetch({url:"https://atlas.example.test/"+k})))',
+  ].join('\n')))
+  await f.allow('create_workspace_file')
+  for (let i = 0; i < 3; i++) await f.allow('web_fetch')
+  const retry = await f.next('model')
+  expect(retry.result.content).toContain('PTC_RUN_FAILED')
+  const result = JSON.parse(retry.result.content.slice(retry.result.content.indexOf('{"type":"ptc/run"')))
+  expect(result).toMatchObject({status:'failed',memoryCleared:true})
+  expect(result.calls.map(c=>c.status)).toEqual(['success','success','success','error'])
+  expect(result.calls[0]).not.toHaveProperty('ref')
+  expect(result.calls[3]).not.toHaveProperty('ref')
+  expect(JSON.stringify(retry.body)).not.toContain('retained-')
+  const refs = result.calls.slice(1,3).map(c => c.ref)
+  expect(new Set(refs).size).toBe(2)
+  retry.reply(program('resume', `const pages=await Promise.all(${JSON.stringify(refs)}.map(ref=>tools.read_saved_output({kind:'read',ref}))); inspect(pages.map(x=>x.text))`))
+  const again = await f.next('model')
+  expect(JSON.parse(again.result.content).value).toEqual(['retained-1','retained-2'])
+  again.reply({ text:'Recovered.' })
+  await f.next('turn/end')
+  expect(await f.request('submit', { ...f.submission,inputId:'mixed' })).toMatchObject({status:'completed'})
+  expect(await readFile(path.join(f.workspace,'new.txt'),'utf8')).toBe('exactly-once')
+  const dir = await f.request('create', {mode:'workspace'})
+  await f.request('open', dir)
+  await f.request('ptc/mode', { ...dir,enabled:true })
+  const other = await f.start('foreign', ['read_saved_output'],dir.sessionId)
+  other.reply(program('other', `try { inspect(await tools.read_saved_output({kind:'read',ref:${JSON.stringify(refs[0])}})) } catch(e) { inspect(e.message) }`))
+  const denied = await f.next('model')
+  expect(denied.result.content).toContain('RECORDED_OUTPUT_UNAVAILABLE')
+  expect(denied.result.content).not.toContain('retained-')
+  denied.reply({text:'Unavailable.'})
+  await f.next('turn/end')
+  expect(wire.send).toHaveBeenCalledTimes(3)
+}, 65000)
+
+test('keeps a provider cap distinct from a local cursor and never assigns a reference to a denial', async () => {
+  const f = await webProgram({ a: 'W'.repeat(200000) + 'beyond-provider-limit' })
+  const bound = await f.start('capped', ['web_fetch'])
+  bound.reply(program('settled', [
+    'const answers = await Promise.allSettled(["a","b"].map(k => tools.web_fetch({url:"https://atlas.example.test/"+k})))',
+    'const first = answers[0].value',
+    'const tail = await tools.read_saved_output({kind:"read",ref:first.ref,offset:199999})',
+    'inspect([answers.map(v=>v.status), first.sourceTruncated, tail.sourceTruncated, tail.text, tail.nextOffset])',
+  ].join('\n')))
+  await f.allow('web_fetch')
+  await f.allow('web_fetch', 'deny')
+  const next = await f.next('model')
+  const result = JSON.parse(next.result.content)
+  expect(result.status).toBe('completed')
+  expect(result.value).toEqual([['fulfilled','rejected'],true,true,'W',null])
+  expect(result.calls[0]).toMatchObject({totalUnits:200000,sourceTruncated:true})
+  expect(result.calls[1].status).toBe('denied')
+  expect(result.calls[1]).not.toHaveProperty('ref')
+  expect(wire.send).toHaveBeenCalledOnce()
+  next.reply({text:'Only the allowed page was fetched.'})
+  await f.next('turn/end')
+}, 40000)

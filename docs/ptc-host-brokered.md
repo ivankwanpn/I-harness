@@ -515,3 +515,22 @@ ordinary/unexecuted opt-in workspaces creating no `ptc-runs` files.
 - `apps/desktop/test/teammates-mode.test.mjs` runs a reviewer and a shared board through both direct and program calls.
 - `apps/desktop/test/goal-citations.test.mjs` and `apps/desktop/test/sidebar-conversations.test.mjs` check source provenance and the lifetime of an explicit reference.
 - `audit/workbench-ui/ptc-native.cjs` runs the settings, handoff note, single approval, work log and restore path in the development and portable desktop applications.
+
+## Reading large web results
+
+In Desktop registry mode, selecting `web_fetch` also binds `read_saved_output` when the current tool catalog permits both. Short responses still have their original shape. A response exceeding the guest string or JSON byte limit returns an initial `content` page and a local `ref`. Each page uses UTF-16 offsets and keeps surrogate pairs intact.
+
+```ts
+const first = await tools.web_fetch({url: 'https://example.org/guide'})
+let text = first.content
+for (let offset = first.nextOffset; offset != null;) {
+  const page = await tools.read_saved_output({kind: 'read', ref: first.ref, offset})
+  text += page.text
+  offset = page.nextOffset
+}
+inspect(text.length, first.sourceTruncated ?? first.truncated)
+```
+
+Use `Promise.allSettled` for independent fetches if a failed request should leave the program running. When a batch fails, successful fetches in its call list have a reference. Read them from offset zero in a later program. After a restart, select the reader again in the same conversation. The reference is checked against the actual fetch receipt. Reading it never repeats the original requests or edits. A new explicit write is a separate action.
+
+The first page has `truncated: true` while more local pages remain. `sourceTruncated` reports whether the provider itself returned only a prefix. Paging cannot recover data the provider omitted. The guest receives at most 16,384 units per page. The host retains up to 4 MiB of additional oversized JSON per program in the existing journal. Responses exceeding this budget still go through normal validation. The fixed embedded catalog and the shared protocol limits are unchanged.
