@@ -1954,7 +1954,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     progress={progress}
                     bridge={bridge}
                     view={view}
-                    key={id}
+                    key={'progress:' + id}
                     selected={toolLayout.visible ? toolLayout.current : null}
                     showTool={showTool}
                   />
@@ -2014,7 +2014,7 @@ function Workbench({ location, tree, videoFor, images }) {
                     approval={view.approval}
                     openSource={openSource}
                     openOutput={openOutput}
-                    key={id}
+                    key={'timeline:' + id}
                     bridge={bridge}
                     sessionId={id}
                     rows={rows}
@@ -2320,7 +2320,7 @@ function Workbench({ location, tree, videoFor, images }) {
                       </>
                     }
                     leadingActions={
-                      <>
+                      <React.Fragment key={id}>
                         <input
                           hidden
                           type="file"
@@ -2332,19 +2332,18 @@ function Workbench({ location, tree, videoFor, images }) {
                             void references.addFiles(files)
                           }}
                         />
-                        <ComposerAdd key={id} nav={navigation} scope={info?.sessionScope} current={id}
+                        <ComposerAdd nav={navigation} scope={info?.sessionScope} current={id}
                           disabled={addDisabled || references.pending} files={() => fileInput.current?.click()}
                           references={references} showTool={showTool} />
                         <ApprovalSelect
                           fullAccess={fullAccessAvailable}
-                          key={id}
                           compact
                           value={approvalPolicy}
                           choose={chooseApproval}
                           manage={() => setPanel('permissions')}
                           disabled={!view || offline || applyingPolicy || sending}
                         />
-                      </>
+                      </React.Fragment>
                     }
                     trailingActions={
                       <>

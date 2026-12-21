@@ -108,7 +108,25 @@ async function run() {
         assert.deepEqual(packets[0].filter(p => p.type === 'image_url').map(p => p.image_url.url),
           ['data:image/png;base64,' + PNG, 'data:image/jpeg;base64,' + JPEG])
         assert(packets[0].some(p => p.type === 'text' && p.text.includes('比較原圖')))
-        const proof = { requests: packets.length, images: images.map(r => [r.mediaType, r.width, r.height]) }
+        // Each new conversation must replace the old attachment controls.
+        // A duplicate React key used to leave an extra + button on every switch.
+        for (const create of [true, true, false]) {
+          await ui((create, sessionId) => {
+            const editor = document.querySelector('.session-composer .composer-input')
+            editor.dataset.previousEditor = 'true'
+            const selector = create ? '.neo-nav-new' : '[data-session-id="' + sessionId + '"]'
+            document.querySelector(selector).click()
+          }, create, sessionId)
+          await wait(() => !!document.querySelector('.session-composer .composer-input:enabled:not([data-previous-editor])') &&
+            !!document.querySelector('.session-composer .composer-add:enabled'), 'new conversation editor')
+          const counts = await ui(() => ['.composer-add', 'input[type=file]', '.composer-approval-trigger']
+            .map(selector => document.querySelectorAll('.session-composer ' + selector).length))
+          assert.deepEqual(counts, [1, 1, 1])
+        }
+        await wait(() => document.querySelector('.timeline-assistant')?.innerText.includes('兩張原圖都已收到。'),
+          'original conversation after switching')
+        assert.equal(packets.length, 1)
+        const proof = { requests: packets.length, switches: 3, images: images.map(r => [r.mediaType, r.width, r.height]) }
         await fs.writeFile(path.join(folder, 'verified.json'), JSON.stringify(proof), { flag: 'wx' })
       } catch (error) {
         const unavailable = await ui(() => document.body.innerText.includes('IMAGE_VALIDATION_UNAVAILABLE')).catch(() => false)
