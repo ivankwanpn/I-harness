@@ -16,9 +16,11 @@ import {
   portableCliEntry,
   portableManifest,
   ptcWorkerWasmAsset,
+  stageImageValidation,
   stageWindowsNativeWorker,
   stageNodeModule,
   verifyStagedPtcRuntime,
+  verifyStagedImages,
   verifyStagedLock,
   verifyStagedProxy,
   workerExternalModules,
@@ -50,6 +52,7 @@ it('keeps the Neo worker externals staged and generates a plain CLI launcher wit
     'node-pty',
     '@primno/dpapi',
     '@ih-neo/typescript-check',
+    '@ih-neo/image-validation',
     'yaml',
     'vscode-languageserver-protocol',
     'koffi',
@@ -164,6 +167,15 @@ it(
     const workerReaches = (name) => referencing.some((chunk) => reachable(name).has(chunk))
     expect(workerReaches('worker.mjs')).toBe(true)
     expect(workerReaches('cli-engine.mjs')).toBe(true)
+    // The CLI and desktop must resolve the validator as a package. Inlining
+    // it would resolve its ./worker.mjs to the desktop host after splitting.
+    const imageImports = [...outputs].filter(([, info]) =>
+      info.imports.some((entry) => entry.external && entry.path === '@ih-neo/image-validation'),
+    )
+    for (const entry of ['worker.mjs', 'cli-engine.mjs'])
+      expect(imageImports.some(([chunk]) => reachable(entry).has(chunk))).toBe(true)
+    expect(Object.keys(result.metafile.inputs).some((file) => file.includes('image-validation/src/'))).toBe(false)
+
     const proxyImports = [...outputs].filter(([, info]) =>
       info.imports.some((entry) => entry.path === 'undici' && entry.external && entry.kind === 'dynamic-import'),
     )
@@ -313,6 +325,37 @@ it(
     await rename(path.join(root, 'wasm.removed'), wasmFile)
   },
   120000,
+)
+
+it.skipIf(process.platform !== 'win32' || process.arch !== 'x64')(
+  'decodes four image formats in an isolated portable and rejects missing decoder assets',
+  async () => {
+    const root = await mkdtemp(path.join(evidenceRoot, 'neo-portable-images-'))
+    const application = path.join(root, 'resources', 'app')
+    const src = path.join(application, 'src')
+    await mkdir(src, { recursive: true })
+    await writeFile(path.join(src, 'worker.mjs'), 'throw Error("desktop worker is not the decoder")')
+    await stageImageValidation(application)
+    const verify = () => verifyStagedImages(process.execPath, application)
+    await expect(verify()).resolves.toEqual(['png', 'jpeg', 'gif', 'webp'])
+
+    const modules = path.join(application, 'node_modules')
+    for (const entry of ['@ih-neo/image-validation/dist/worker.mjs', 'sharp', '@img/sharp-win32-x64']) {
+      const file = path.join(modules, entry)
+      const removed = path.join(root, 'withheld')
+      await rename(file, removed)
+      await expect(verify()).rejects.toThrow('Missing portable image decoder component')
+      await rename(removed, file)
+    }
+
+    // Manifests alone cannot prove that the native decoder can load.
+    const lib = path.join(modules, '@img/sharp-win32-x64/lib')
+    const binding = (await readdir(lib)).find((name) => name.endsWith('.node'))
+    expect(binding).toBeTruthy()
+    await rename(path.join(lib, binding), path.join(root, 'withheld.node'))
+    await expect(verify()).rejects.toThrow('could not validate the bundled image samples')
+  },
+  60000,
 )
 
 it('records a Neo portable receipt with no runtime entries, dependencies or gateway bytes', () => {

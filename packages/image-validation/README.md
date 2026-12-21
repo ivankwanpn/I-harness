@@ -4,6 +4,8 @@ Neo 自有的圖片位元組驗證套件。輸入只有 media type 與 base64 �
 
 工作區入口是 `src/index.ts`（Node 24 直接執行 TypeScript），發行入口是 `dist/index.js` 與 `dist/index.d.ts`。`worker.mjs` 是純 ESM，`build` 會將它複製到 `dist/worker.mjs`，因此 `new URL('./worker.mjs', import.meta.url)` 在原始碼與打包發行版都能找到解碼子程序。執行期唯一直接依賴是 `sharp` 0.35.5（含其平台原生套件）。
 
+Windows 桌面版和內附 CLI 會從 `resources/app/node_modules/@ih-neo/image-validation` 載入這個套件。將入口直接併入應用程式的共用程式碼會讓子程序誤用桌面端的同名 `worker.mjs`。打包時會從原始碼編譯到獨立目錄，保留解碼程序、`sharp` 和 `@img/sharp-win32-x64`，並用成品內的 Node 實際解碼四種格式。桌面驗收指令 `node audit/check-workbench-ui.mjs <驗收目錄> <測試執行環境路徑> <免安裝目錄> --only=images` 可核對貼上、拖放、檔案選取、錯誤復原及送出的圖片原文。
+
 ## 獨立使用
 
 ```ts

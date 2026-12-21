@@ -86,6 +86,12 @@ Where a package uses a shared license, `sharedFrom` identifies its source.
 
 ## Separately packaged application modules
 
+- Image processing uses sharp 0.35.5 (Apache-2.0). The Windows package
+  includes libvips and declares Apache-2.0 AND LGPL-3.0-or-later. See
+  `resources/app/node_modules/sharp/LICENSE`,
+  `resources/app/node_modules/@img/sharp-win32-x64/LICENSE`,
+  `resources/app/node_modules/@img/sharp-win32-x64/versions.json` and
+  `resources/app/node_modules/sharp/node_modules/@img/colour/LICENSE.md`.
 - node-pty 1.1.0 (MIT) includes Windows ConPTY and WinPTY components. Neo's
   patch closes the console output listener after its first connection.
   See `resources/app/node_modules/node-pty/LICENSE`. The source tree records
@@ -113,12 +119,6 @@ in `runtimeEntries` and the resolved packages in `dependencies`.
   (Apache-2.0) and cc-switch 3.20.1 (MIT, Copyright (c) 2025 Jason Young).
   See `resources/gateway/node_modules/@i-harness/coding-plans/licenses/codex-LICENSE`
   and `resources/gateway/node_modules/@i-harness/coding-plans/licenses/cc-switch-LICENSE`.
-- Image processing uses sharp 0.35.5 (Apache-2.0). The Windows package
-  includes libvips and declares Apache-2.0 AND LGPL-3.0-or-later. See
-  `resources/gateway/node_modules/sharp/LICENSE`,
-  `resources/gateway/node_modules/@img/sharp-win32-x64/LICENSE`,
-  `resources/gateway/node_modules/@img/sharp-win32-x64/versions.json` and
-  `resources/gateway/node_modules/@img/colour/LICENSE.md`.
 - Koffi and its Windows binary package `@koromix/koffi-win32-x64` declare
   MIT. See `resources/gateway/node_modules/koffi/LICENSE.txt`.
 - The AWS SDK packages `@aws-sdk/credential-provider-http`,

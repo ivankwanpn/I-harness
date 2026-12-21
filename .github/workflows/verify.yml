@@ -47,6 +47,12 @@ jobs:
         run: |
           $env:IH_NEO_HOME = Join-Path $env:RUNNER_TEMP "ih-test-home"
           node scripts/test-env.mjs node audit/check-portable-editor.mjs .tmp/desktop
+      - name: Compare pasted, dropped and selected images in the source and portable desktop
+        shell: pwsh
+        run: |
+          $qa = Join-Path $env:RUNNER_TEMP "ih-image-qa"
+          New-Item -ItemType Directory -Force -Path $qa | Out-Null
+          node audit/check-workbench-ui.mjs $qa (Join-Path $qa "no-gateway") .tmp/desktop --only=images
       - name: Check first launch and workspace selection without a preconfigured folder
         shell: pwsh
         run: |

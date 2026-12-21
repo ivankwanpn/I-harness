@@ -58,6 +58,7 @@ const available = [
     'sources-native.cjs',
     'delivery-native.cjs',
     'video-native.cjs',
+    'images-native.cjs',
     'team-native.cjs',
     'proposal-team-native.cjs',
     'role-native.cjs',
@@ -128,6 +129,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'repeat-native.cjs': 'repeat-ui',
         'delivery-native.cjs': 'delivery',
         'video-native.cjs': 'movie-ui',
+        'images-native.cjs': 'images-ui',
         'team-native.cjs': 'team-ui',
         'proposal-team-native.cjs': 'proposal-team-ui',
         'role-native.cjs': 'role-ui',
@@ -201,7 +203,8 @@ if (portable) {
     const packaged = rows('portable')
     assert(dev.length > 0)
     assert.deepEqual(dev.map((x) => x.phase), packaged.map((x) => x.phase))
-    if (file === 'ptc-native.cjs') assert.deepEqual(dev[0].proof, packaged[0].proof)
+    if (file === 'ptc-native.cjs' || file === 'images-native.cjs')
+      assert.deepEqual(dev[0].proof, packaged[0].proof)
     if (file === 'delegate-native.cjs') {
       const { mode: a, packaged: b, ...before } = dev[0].proof.build
       const { mode: c, packaged: d, ...after } = packaged[0].proof.build

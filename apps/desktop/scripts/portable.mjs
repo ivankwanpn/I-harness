@@ -29,6 +29,7 @@ export const workerExternalModules = Object.freeze([
   'node-pty',
   '@primno/dpapi',
   '@ih-neo/typescript-check',
+  '@ih-neo/image-validation',
   'yaml',
   'vscode-languageserver-protocol',
   'koffi',
@@ -520,16 +521,16 @@ export async function verifyStagedPtcRuntime(node, outdir, workerBuild) {
   }
 }
 
-// The compiler worker loads sibling modules and TypeScript's declaration files by relative path.
-async function stageTypeChecker(application) {
-  const source = path.join(repo, 'packages', 'typescript-check')
+// Compile packages that need their own sibling files directly into the clean staging tree.
+async function stageCompiledPackage(application, folder) {
+  const source = path.join(repo, 'packages', folder)
   const manifest = JSON.parse(await readFile(path.join(source, 'package.json'), 'utf8'))
   const modules = path.join(application, 'node_modules')
-  const checker = path.join(modules, manifest.name)
+  const target = path.join(modules, manifest.name)
   const compiler = path.dirname(
     createRequire(path.join(source, 'package.json')).resolve('typescript/package.json'),
   )
-  await mkdir(checker, { recursive: true })
+  await mkdir(target, { recursive: true })
   await exec(
     process.execPath,
     [
@@ -537,12 +538,12 @@ async function stageTypeChecker(application) {
       '-p',
       path.join(source, 'tsconfig.build.json'),
       '--outDir',
-      path.join(checker, 'dist'),
+      path.join(target, 'dist'),
     ],
     { cwd: repo, windowsHide: true },
   )
   await writeFile(
-    path.join(checker, 'package.json'),
+    path.join(target, 'package.json'),
     JSON.stringify({
       name: manifest.name,
       version: manifest.version,
@@ -551,6 +552,53 @@ async function stageTypeChecker(application) {
       ...manifest.publishConfig,
     }),
   )
+  return { source, target, modules, compiler }
+}
+
+/** Keep the decoder's import.meta.url relative to its own package. In a split
+ * application chunk, ./worker.mjs would start the desktop IPC host instead. */
+export async function stageImageValidation(application) {
+  const { source, target, modules } = await stageCompiledPackage(application, 'image-validation')
+  await copyFile(path.join(source, 'src/worker.mjs'), path.join(target, 'dist/worker.mjs'), constants.COPYFILE_EXCL)
+  await stageNodeModule(source, 'sharp', modules)
+}
+
+/** Decode real attachments in the shipped Node runtime, without a model or user settings. */
+export async function verifyStagedImages(node, application) {
+  const formats = ['png', 'jpeg', 'gif', 'webp']
+  const modules = path.join(application, 'node_modules')
+  const decoder = path.join(modules, '@ih-neo/image-validation/dist/worker.mjs')
+  const native = path.join(modules, '@img/sharp-win32-x64')
+  for (const file of [decoder, path.join(modules, 'sharp/package.json'), path.join(native, 'package.json')])
+    if (!(await exists(file))) throw Error('Missing portable image decoder component: ' + file)
+
+  const source = `
+import assert from 'node:assert/strict'
+import { validateImage } from '@ih-neo/image-validation'
+import sharp from 'sharp'
+const width = 5, height = 3
+for (const format of ${JSON.stringify(formats)}) {
+  const bytes = await sharp({ create: { width, height, channels: 3, background: '#4789ac' } })
+    .toFormat(format).toBuffer()
+  const info = await validateImage({ mediaType: 'image/' + format, dataBase64: bytes.toString('base64') })
+  assert.deepEqual(info, { width, height, frames: 1 })
+}`
+  try {
+    await exec(node, ['--input-type=module', '-e', source], {
+      cwd: path.join(application, 'src'),
+      env: { SystemRoot: process.env.SystemRoot, PATH: path.dirname(node), TEMP: process.env.TEMP },
+      windowsHide: true,
+      timeout: 30000,
+    })
+  } catch (cause) {
+    throw new Error('The portable image decoder could not validate the bundled image samples.', { cause })
+  }
+  return formats
+}
+
+// The compiler worker loads sibling modules and TypeScript's declaration files by relative path.
+async function stageTypeChecker(application) {
+  const { compiler, modules } = await stageCompiledPackage(application, 'typescript-check')
   await cp(compiler, path.join(modules, 'typescript'), {
     recursive: true,
     force: false,
@@ -622,6 +670,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       })
     }
     await stageTypeChecker(application)
+    await stageImageValidation(application)
     // Keep the signed-in user's DPAPI bridge and its native prebuilds next to the worker.
     await stageNodeModule(
       path.join(repo, 'packages/cache-checkpoints'),
@@ -715,6 +764,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       throw Error('A Neo portable must not contain a legacy gateway directory.')
     const nodeInfo = await verifyBundledNode(path.join(bin, 'node.exe'), resources)
     await verifyStagedLock(path.join(bin, 'node.exe'), application)
+    const imageFormats = await verifyStagedImages(path.join(bin, 'node.exe'), application)
     const proxyRuntime = await verifyStagedProxy(path.join(bin, 'node.exe'), application, workerBuild)
     const ptcRuntime = await verifyStagedPtcRuntime(path.join(bin, 'node.exe'), src, workerBuild)
     const vaultHelper = path.join(src, 'dpapi-worker.mjs')
@@ -767,6 +817,7 @@ export async function makePortable({ out, node = process.execPath, runtime: _leg
       node: nodeInfo.version,
       electron: manifest.electron,
       proxyRuntime,
+      imageFormats,
       ptcRuntime: { value: ptcRuntime.value, calls: ptcRuntime.calls, timeout: ptcRuntime.timeout },
     }
   } finally {
