@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const releaseVersion = '0.2.1'
+const releaseVersion = '0.2.2-neo-rc.1'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -48,11 +48,16 @@ function syntheticCandidate() {
   }
 }
 
-it('uses the stable desktop version and preserves prerelease parsing', async () => {
+it('uses the candidate desktop version and preserves stable and prerelease parsing', async () => {
   const desktop = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   expect(desktop.version).toBe(releaseVersion)
   expect(parseReleaseVersion(desktop.version)).toEqual({
     version: releaseVersion,
+    core: '0.2.2',
+    quad: '0.2.2.0',
+  })
+  expect(parseReleaseVersion('0.2.1')).toEqual({
+    version: '0.2.1',
     core: '0.2.1',
     quad: '0.2.1.0',
   })
@@ -441,7 +446,7 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
   }
 })
 
-it('keeps current stable docs on the unrestricted overlay policy and removes baseline references', async () => {
+it('keeps current release candidate docs on the unrestricted overlay policy and removes baseline references', async () => {
   const files = [
     ['../installer/README.md', 'installer README'],
     ['../../../docs/build.md', 'build docs'],
@@ -471,7 +476,10 @@ it('keeps current stable docs on the unrestricted overlay policy and removes bas
   }
 
   const current = await readFile(new URL('../../../docs/' + notesPath, import.meta.url), 'utf8')
-  expect(current).toContain('# I-Harness v' + releaseVersion + '（Windows x64 正式版）')
+  expect(current).toContain('# I-Harness v' + releaseVersion + '（Windows x64 預先發佈版）')
+  const stable = await readFile(new URL('../../../docs/releases/v0.2.1.md', import.meta.url), 'utf8')
+  expect(sha(stable.replace(/\r\n/g, '\n'))).toBe('f8db802901e3a46af2edc85f854148b6050d7b1824c7e192f5aec08f8a7f3eee')
+  expect(current).toContain('/releases/tag/v0.2.1')
   for (const name of [
     'I-Harness-Setup-' + releaseVersion + '.exe',
     'I-Harness-' + releaseVersion + '-windows-x64-portable.zip',

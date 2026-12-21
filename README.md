@@ -4,6 +4,8 @@
 
 > **Windows x64 正式版 v0.2.1**　[更新內容與下載](docs/releases/v0.2.1.md)。Windows 執行檔未簽章，安裝前請核對 SHA-256。
 
+> [試用 v0.2.2-neo-rc.1 候選版](docs/releases/v0.2.2-neo-rc.1.md)　核對 Team 檢查結果、每輪用量和 PTC 長篇網頁續讀。
+
 I-Harness 是開源的 AI 程式開發工作台。你可以在對話中請代理查找程式碼、解釋行為或修改檔案，並在右側查看原文和工具結果。
 
 > 用 `/btw` 在右側另開對話，主回合可繼續工作。在進度浮窗查看背景命令與 Computer Use 紀錄，或從頂欄「工具」旁開啟 Team，讓主代理安排分工。[工作台操作](docs/workbench-interactions.md)

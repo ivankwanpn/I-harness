@@ -4,6 +4,8 @@
 
 > **Windows x64 · v0.2.1** · [Release notes and downloads](docs/releases/v0.2.1.md#english). The Windows binaries are unsigned. Verify the SHA-256 checksums before installing.
 
+> [Try v0.2.2-neo-rc.1](docs/releases/v0.2.2-neo-rc.1.md#english) to review Team check results, inspect per-turn usage and page through long web results in PTC.
+
 I-Harness is an open-source desktop coding agent. Ask the agent to find code, explain how it works or edit a file. View the source and tool results alongside the conversation.
 
 > Open a side chat with `/btw` while your main task runs. The progress panel shows background commands and Computer Use activity. Switch on Team next to Tools for agent-led coordination. [Workbench guide](docs/workbench-interactions.md)
