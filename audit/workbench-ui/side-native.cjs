@@ -82,6 +82,26 @@ async function wait(fn, name) {
           window.sideErrors = []
           window.addEventListener('error', e => window.sideErrors.push(e.error?.stack || e.message))
         })
+        if (process.env.IH_NEO_QA_PHASE === 'reopened') {
+          await answered('這是另一段對話的回答。')
+          await click('.neo-progress-toggle')
+          await wait(() => ui(() => document.querySelectorAll('.neo-progress-asides .neo-job-rows button').length === 2),
+            'Both side conversations are listed')
+          await ui(() => [...document.querySelectorAll('.neo-progress-asides .neo-job-rows button')]
+            .find(button => button.textContent.includes('查核月份'))?.click())
+          await answered('已在原側邊對話追加結論。')
+          await answered('側邊已查核四月帳本。')
+          await wait(() => ui(s => {
+            const child = document.querySelector(s)
+            return child?.querySelector('.neo-model')?.title.includes('editor') &&
+              child.querySelector('.neo-effort-label')?.textContent.includes('Max')
+          }, right), 'Saved side conversation lost its selected model or effort')
+          assert.equal(packets.length, 0)
+          await save('reopened')
+          await fs.writeFile(path.join(folder, 'reopened.json'),
+            JSON.stringify({ packets: packets.length, threads: 2, restored: true, effort: 'max' }))
+          return
+        }
         await set(input, '先處理主對話')
         await click(send)
         await wait(() => packets.length === 1, 'main started')
@@ -133,11 +153,15 @@ async function wait(fn, name) {
         await set(right + input, '補充一個結論')
         await click(right + send)
         await answered('已在原側邊對話追加結論。')
+        await find(right + '[data-action=composer-primary][type=submit]')
         assert.equal(packets.length, 4)
         assert.equal(packets[3].side, true)
         await set(input, '/btw 獨立問題')
         await click(send)
         await answered('這是另一段對話的回答。')
+        // Streaming preview is not a durable turn/end. Close only after
+        // the control has switched back to the idle send button.
+        await find(right + '[data-action=composer-primary][type=submit]')
         assert.equal(packets.length, 5)
         assert.equal(packets[4].side, false)
         await fs.writeFile(path.join(folder, 'verified.json'), JSON.stringify({ packets, draft: true, reopens: true, idleFollowUp: true }))

@@ -841,7 +841,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setPreference((current) => {
       if (
         remembered &&
-        ((!info.modelConfigured && !info.incompleteLaunch) || remembered.windowId === info.windowId)
+        (((embedded || !info.modelConfigured) && !info.incompleteLaunch) || remembered.windowId === info.windowId)
       )
         return { sessionId: id, choice: remembered.choice }
       // Reloading the same conversation must not discard an in-memory clear
@@ -928,6 +928,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
         if (embedded) sideVersion = data.selectionVersion
         if (scope.current !== current) return leaveSide()
         const first = buffer.reduce(applyNotice, initialView(data))
+        if (embedded && first.birth) sideOwner.opened(first)
         const temp = sideOwner?.store.sideDraft(sideOwner.key)
         const retained = temp && temp.birth === first.birth ? temp :
           returning && tree.drafts.get(info.sessionScope, id, first.birth)
@@ -1005,7 +1006,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
         ? sideOwner.model : undefined),
       sessionId: id,
       preference,
-      launchChoice: launchSelection,
+      launchChoice: embedded && view.lastSelection ? null : launchSelection,
       incompleteLaunch: info?.incompleteLaunch,
       lastChoice: view?.lastSelection ?? sideOwner?.model,
       preferred: models?.preferred,
@@ -2567,6 +2568,13 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     history: { sessions: catalog, unavailable: 0 }, sessionId: child.id }}
                     tree={tree} videoFor={videoFor} images={images}
                     side={{ key, parentId: id, parentBirth: view.birth, reference, openPage,
+                      opened: (childView) => {
+                        const sideState = childView.unconfirmed ? '結果待確認' :
+                          childView.live ? '執行中' : '已儲存'
+                        setCatalog(rows => rows.map(row => row.id === childView.sessionId
+                          ? { ...row, sideState: sideState === '已儲存' ? row.sideState ?? sideState : sideState }
+                          : row))
+                      },
                       model: view.live?.selection ?? selectedModel, store: toolTabs,
                       seed: toolTabs.sideDraft(key) }} />
                 }}

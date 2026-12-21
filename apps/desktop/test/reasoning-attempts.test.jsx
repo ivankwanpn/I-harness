@@ -115,6 +115,14 @@ describe('useReasoningRows across a context retry', () => {
     })
   }
 
+  it('restores committed summaries when background rendering has paused', async () => {
+    const pending = Promise.withResolvers()
+    const view = await open(() => pending.promise, true)
+    vi.stubGlobal('requestAnimationFrame', () => 1)
+    await act(async () => pending.resolve([completed]))
+    expect(view.disclosures()).toMatchObject([completedRow])
+  })
+
   async function open(read = async () => [], complete = false) {
     let listener,
       rows,

@@ -143,7 +143,9 @@ export function useReasoningRows(bridge, sessionId, rows) {
           )
             snapshot.set(k, r)
         }
-        publish()
+        // A history read is already a single bounded batch. It must render
+        // even when a background window is not receiving animation frames.
+        setBlocks(new Map(snapshot))
       } catch {
         if (!live) return
         const inputId = batch.at(-1)
@@ -154,7 +156,7 @@ export function useReasoningRows(bridge, sessionId, rows) {
             start: inputId,
             status: 'read-error',
           })
-          publish()
+          setBlocks(new Map(snapshot))
         }
       }
     }

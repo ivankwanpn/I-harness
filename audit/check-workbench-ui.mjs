@@ -173,13 +173,14 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         : []),
     ]
     const access = file === 'access-native.cjs'
+    const side = file === 'side-native.cjs'
     const phases = continuity ? ['seed', 'restore', 'inspect'] :
-      access ? ['verified', 'reopened', 'revoked'] : ['verified']
+      access ? ['verified', 'reopened', 'revoked'] : side ? ['verified', 'reopened'] : ['verified']
     const devEntry = path.join(folder, 'dev-probe.cjs')
     if (mode === 'dev')
       await fs.writeFile(devEntry, quietWindows + 'require(' + JSON.stringify(path.join(scripts, file)) + ')\n', { flag: 'wx' })
     for (const phase of phases) {
-      if (continuity || access) env.IH_NEO_QA_PHASE = phase
+      if (continuity || access || side) env.IH_NEO_QA_PHASE = phase
       await exec(
         mode === 'dev' ? electron : path.join(clone, 'I-Harness.exe'),
         mode === 'dev' ? [devEntry, ...args] : args,
