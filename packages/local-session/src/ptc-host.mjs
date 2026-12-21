@@ -844,6 +844,7 @@ export function createPtcRunCodeTool({
               : undefined
         const recorded = registry ? {
           ...record, registry: true, ...(omittedImages && { omittedImages }),
+          ...(web && calls.some(call => call.tool === 'web_fetch') && { webReader: true }),
           ...(pagedWeb.length && { pagedWeb }),
         } : record
         const runtimeOutput = {

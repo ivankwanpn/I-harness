@@ -1152,7 +1152,9 @@ async function hostForWorkspace(
     )
     const rootQueue = []
     const rootObservedTurns = new Set()
+    let resumeRecovery
     const rootSink = {
+      deferRecovery(resume) { resumeRecovery = resume },
       async deliverMessage(effect) {
         const rootInputId = 'teammate:' + effect.messageId
         const grant = policies.current(id, birth)
@@ -1258,6 +1260,7 @@ async function hostForWorkspace(
       tools: [...createTeammatesTools(service), ...service.boardTools],
       rootQueue,
       rootObservedTurns,
+      resumeRecovery,
       rootLifecycle: Promise.resolve(),
       rootError: null,
       disabled: false,
@@ -1295,6 +1298,16 @@ async function hostForWorkspace(
       )
     return result
   }
+  async function recordTeamRootStart(entry, turnId, action) {
+    requireTeamRootFact(await entry.service.rootTurnStarted(turnId), action)
+    // The root's submit queue is occupied during open. Replay from its
+    // lifecycle observer after the owning turn is recorded, so a recovered
+    // notification cannot preempt that turn or wait on its own admission.
+    if (!entry.resumeRecovery || closed || entry.disabled) return
+    const resume = entry.resumeRecovery
+    entry.resumeRecovery = undefined
+    await resume()
+  }
   function observeTeamRootTurn(id, entry, actor, fact) {
     const turnId = fact.inputId
     if (typeof turnId !== 'string' || !turnId) return
@@ -1307,7 +1320,7 @@ async function hostForWorkspace(
       entry.rootObservedTurns.add(turnId)
       enqueueTeamRootLifecycle(id, entry, async () => {
         if (entry.disabled) return
-        requireTeamRootFact(await entry.service.rootTurnStarted(turnId), 'start')
+        await recordTeamRootStart(entry, turnId, 'start')
       })
       return
     }
@@ -1347,7 +1360,7 @@ async function hostForWorkspace(
       const active = inputs.filter((input) => input.status === 'started').at(-1)
       if (active && !entry.disabled) {
         entry.rootObservedTurns.add(active.inputId)
-        requireTeamRootFact(await entry.service.rootTurnStarted(active.inputId), 'reconcile-start')
+        await recordTeamRootStart(entry, active.inputId, 'reconcile-start')
       }
     })
   }
@@ -3554,9 +3567,11 @@ async function hostForWorkspace(
         reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
       const roster = await teammateQuarantineStatus(owner.id)
       check()
-      if (!roster.supported || !roster.agents.some((member) => !member.isRoot && member.id === p.memberId))
-        reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
-      const record = await ws.passiveTeammateActivity(owner.id, owner.birth, p.memberId, owner.fileReads.signal)
+      const member = roster.supported && roster.agents.find(item => !item.isRoot && item.id === p.memberId)
+      if (!member) reject('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
+      const testTurn = member.role === 'test_engineer' && member.status === 'idle'
+        ? member.lastReceipt?.turnId : undefined
+      const record = await ws.passiveTeammateActivity(owner.id, owner.birth, p.memberId, owner.fileReads.signal, testTurn)
       check()
       return { birth: owner.birth, memberId: p.memberId, ...record }
     }

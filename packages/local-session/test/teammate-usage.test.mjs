@@ -15,6 +15,39 @@ const history = {
 const records = (id, ...rows) => agentTurnRecords(logs(rows),id,history)
 const priced = [{...route,billing:'api',rates:{currency:'USD',input:1,cacheRead:0.1,cacheWrite:'input',output:3}}]
 
+it('keeps a recovered request as an unpriced subtotal until its rejected original is accounted for', async () => {
+  const attempts = [{ inputTokens: 1000, outputTokens: 20, cacheReadTokens: 400,
+    cacheCreationTokens: 0, inputTokenSemantics: 'includes-cache' }]
+  const retry = receipt('A', 0, 0, { contextRetry: 1, attempts, inputComparison: { version: 1, tools: 4, messages: 9 } })
+  const rejected = receipt('A', 0, 0, { outcome: 'failed', attempts })
+  const partial = await records('A', retry)
+  const usage = agentUsageDetails(partial, priced)
+  const team = teamUsageDetails([{ memberId: 'lead', isRoot: true, records: partial }], priced)
+  for (const summary of [usage, usage.turns[0], team, team.byAgent[0]])
+    expect(summary).toMatchObject({ attempts: 1, complete: false, knownTotalTokens: 1020, estimatedCosts: null })
+  const wrongStep = await records('A', rejected, { ...retry, step: 4 })
+  expect(agentUsageDetails(wrongStep, priced)).toMatchObject({ complete: false, estimatedCosts: null })
+
+  const restored = agentUsageDetails(await records('A', retry, rejected), priced)
+  expect(restored).toMatchObject({ complete: true, attempts: 2, knownTotalTokens: 2040,
+    estimatedCosts: [{ amount: 0.0014, currency: 'USD' }] })
+  expect(restored.turns[0]).toMatchObject({ lastToolCount: 4, lastMessageCount: 9 })
+})
+
+it('uses the latest step when the ledger visits ordinary receipts before context retries', async () => {
+  const rejected = receipt('A', 10, 1, { outcome: 'failed' })
+  const retry = receipt('A', 8, 2, { contextRetry: 1, outcome: 'tools',
+    inputComparison: { version: 1, tools: 4, messages: 7 } })
+  const end = receipt('A', 12, 3, { step: 4, inputComparison: { version: 1, tools: 5, messages: 9 } })
+  const facts = ['input/admitted', 'turn/start', 'tool/request', 'tool/result', 'turn/end']
+  const multiStep = { ...history, headRevision: facts.length,
+    entryAt: i => ({ record: { fact: { type: facts[i - 1], inputId: 'same', start: 2 } } }) }
+  const rows = await agentTurnRecords(logs([rejected, end, retry]), 'A', multiStep)
+  expect(agentUsageDetails(rows, priced).turns[0]).toMatchObject({
+    complete: true, attempts: 3, knownTotalTokens: 36, lastToolCount: 5, lastMessageCount: 9,
+  })
+})
+
 it('keeps member coordinates distinct, deduplicates replay, and flags a missing lead', async () => {
   const a = receipt('A',24387,1001), b = receipt('B',25433,1133)
   const members = [

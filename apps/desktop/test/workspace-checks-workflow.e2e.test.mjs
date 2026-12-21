@@ -34,7 +34,7 @@ const testSource = [
   "import { greeting } from './greeting.mjs'",
   '',
   "test('greeting is the required welcome', () => {",
-  "  assert.equal(greeting, 'good morning')",
+  "  assert.equal(greeting, 'good morning', `Expected good morning, received ${greeting}`)",
   '})',
   '',
 ].join('\n')
@@ -45,7 +45,27 @@ const checks = [{
   argv: ['node', '--test', 'greeting.test.mjs'],
   timeoutMs: 10000,
 }]
- const workspaceChecks = { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: true }
+const workspaceChecks = { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: true }
+
+// The loopback tester uses only the same tool results a real child receives. A command
+// digest identifies argv and cwd, so it cannot tell the lead which source version ran.
+function* verifyGreeting(run, checkId) {
+  const read = (path, phase) => ({ tool: 'read_file', args: { path }, id: run + '-' + phase })
+  const source = yield read('greeting.mjs', 'source-before')
+  const test = yield read('greeting.test.mjs', 'test-before')
+  const receipt = yield { tool: 'run_workspace_check', args: { checkId }, id: 'check-' + run }
+  const testAfter = yield read('greeting.test.mjs', 'test-after')
+  const sourceAfter = yield read('greeting.mjs', 'source-after')
+  const stable = source.version && test.version &&
+    source.version === sourceAfter.version && test.version === testAfter.version
+  const status = stable && receipt.closeObserved && !receipt.truncated ? receipt.status : 'unverified'
+  const failure = (receipt.stdout + '\n' + receipt.stderr).match(/Expected good morning, received [a-z ]+/i)?.[0]
+  const details = {
+    checkId: receipt.checkId, title: receipt.title, exitCode: receipt.exitCode,
+    sourceVersion: source.version, testVersion: test.version, failure,
+  }
+  return { text: 'TEST_REPORT status=' + status + ' ' + JSON.stringify(details) }
+}
 
 async function rootSnapshot(f, sessionId) {
   const ws = await localWorkspace(f.workspace, { home: f.home })
@@ -76,6 +96,7 @@ async function fixture() {
   let greetingAtFirstTest
   let greetingAtReview
   let finalRootAnswer
+  let verification
   const peer = await startLocalModels({
     usage: () => checkUsage,
     async handleTool(packet) {
@@ -85,21 +106,26 @@ async function fixture() {
 
       // Root lead: deterministic state machine driven by child completion markers.
       if (names.has('subagent')) {
-        rootPackets.push({ offered, result, user, model: body?.model })
+        const delegation = body.tools.find((t) => t.function.name === 'subagent').function
+        rootPackets.push({ offered, result, user, model: body?.model, delegation })
+        if (!result && user.includes('Coordinate the greeting verification workflow'))
+          return { tool: 'list_agents', args: { includeCapabilities: true }, id: 'root-capabilities' }
+        if (result?.id === 'root-capabilities') {
+          const { roles } = JSON.parse(result.content)
+          const [checkId] = roles.test_engineer.checks.workspace
+          return {
+            tool: 'subagent',
+            args: {
+              role: 'test_engineer',
+              name: 'tester',
+              description: 'Verify greeting workspace tests',
+              prompt: 'Run ' + checkId + ' and report the check, file versions, exit code and any failure.',
+            },
+            id: 'root-spawn-tester',
+          }
+        }
         if (!result || result.id.startsWith('root-wait-')) {
           const answer = result ? waitedReport(result)?.answer : undefined
-          if (!result && user.includes('Coordinate the greeting verification workflow')) {
-            return {
-              tool: 'subagent',
-              args: {
-                role: 'test_engineer',
-                name: 'tester',
-                description: 'Verify greeting workspace tests',
-                prompt: 'Run the greeting tests and report the actual failure receipt.',
-              },
-              id: 'root-spawn-tester',
-            }
-          }
           if (answer?.includes('TEST_REPORT status=failed')) {
             return {
               tool: 'subagent',
@@ -149,23 +175,17 @@ async function fixture() {
       if (names.has('run_workspace_check')) {
         testerPackets.push({ offered, result, user })
         if (!result) {
-          const rerun = user.includes('rerun greeting tests')
-          return {
-            tool: 'run_workspace_check',
-            args: { checkId: 'greeting-tests' },
-            id: rerun ? 'check-rerun' : 'check-first',
-          }
+          const tool = body.tools.find((t) => t.function.name === 'run_workspace_check').function
+          const [checkId] = tool.parameters.properties.checkId.enum
+          verification = verifyGreeting(user.includes('rerun greeting tests') ? 'rerun' : 'first', checkId)
         }
-        if (result.id === 'check-first') {
-          firstReceipt = JSON.parse(result.content)
+        const value = result && JSON.parse(result.content)
+        if (result?.id === 'check-first') {
+          firstReceipt = value
           greetingAtFirstTest = await readFile(path.join(workspace, 'greeting.mjs'), 'utf8')
-          return { text: `TEST_REPORT status=${firstReceipt.status} exit=${firstReceipt.exitCode}; greeting tests failed because greeting is hello world` }
         }
-        if (result.id === 'check-rerun') {
-          secondReceipt = JSON.parse(result.content)
-          return { text: `TEST_REPORT status=${secondReceipt.status} exit=${secondReceipt.exitCode}; greeting tests passed` }
-        }
-        return { text: 'TEST_REPORT unexpected check state' }
+        if (result?.id === 'check-rerun') secondReceipt = value
+        return verification.next(value).value
       }
 
       // implementer: real read + real edit tools, and no run_workspace_check because roles excludes it.
@@ -203,6 +223,7 @@ async function fixture() {
   vi.stubEnv('IH_NEO_MODEL', 'fixture')
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
   vi.stubEnv('IH_NEO_API_KEY', 'test-only')
+  vi.stubEnv('IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE', undefined)
 
   let host
   const coordinator = createWorkspaceCheckConfirmations({
@@ -315,6 +336,12 @@ it('proves the full real Desktop workflow: failing test -> implementer edit -> f
   }
 
   // Role-scoped real child model frames.
+  expect(f.rootPackets[0].delegation.description).toMatch(/test_engineer.{0,100}greeting-tests/)
+  const { roles } = JSON.parse(f.rootPackets[1].result.content)
+  expect(roles.test_engineer).toEqual({ read: true, search: true, edit: false, checks: { workspace: ['greeting-tests'] } })
+  expect(roles.implementer).toMatchObject({ edit: true, checks: {} })
+  for (const role of ['reviewer', 'architect', 'diagnostician'])
+    expect(roles[role].checks).toEqual({})
   expect(f.testerPackets.length).toBeGreaterThanOrEqual(4)
   const firstTesterFrame = f.testerPackets[0]
   expect(firstTesterFrame.offered).toEqual(expect.arrayContaining([
@@ -371,7 +398,7 @@ it('proves the full real Desktop workflow: failing test -> implementer edit -> f
     return entries.map(({ text }) => JSON.parse(text))
   }, { timeout: 12000 })
   expect(f.rootPackets.map((p) => p.result?.id)).toEqual([
-    undefined, 'root-spawn-tester', 'root-wait-tester', 'root-spawn-fixer', 'root-wait-fixer',
+    undefined, 'root-capabilities', 'root-spawn-tester', 'root-wait-tester', 'root-spawn-fixer', 'root-wait-fixer',
     'root-send-rerun', 'root-wait-rerun', 'root-spawn-reviewer', 'root-wait-reviewer',
   ])
   const reports = f.rootPackets.filter((p) => p.result?.id.startsWith('root-wait-')).map((p) => waitedReport(p.result))
@@ -383,6 +410,38 @@ it('proves the full real Desktop workflow: failing test -> implementer edit -> f
     expect.stringContaining('TEST_REPORT status=passed'),
     expect.stringContaining('REVIEW_REPORT approved'),
   ])
+  const tester = (await rpc('teammates/quarantine/read')).agents.find(a => a.name === 'tester')
+  const activity = await rpc('teammates/activity', { birth: opened.birth, memberId: tester.id })
+  const earlier = { tool: 'run_workspace_check', id: 'greeting-tests', status: 'failed', exitCode: 1 }
+  const latest = { ...earlier, status: 'passed', exitCode: 0 }
+  expect(activity.calls.filter(call => call.check)).toEqual([
+    { name: earlier.tool, state: 'failed', check: earlier },
+    { name: latest.tool, state: 'completed', check: latest },
+  ])
+  expect(activity.verificationTurnId).toBe(reports[2].turnId)
+  expect(activity.verification).toEqual({ scope: 'turn', checks: [latest], omitted: 0 })
+  expect(delivered[0].verification).toEqual({ scope: 'turn', checks: [earlier], omitted: 0 })
+  expect(delivered[2].verification).toEqual(activity.verification)
+  expect(delivered[1]).not.toHaveProperty('verification')
+  expect(delivered[3]).not.toHaveProperty('verification')
+  const resultFor = (id) => JSON.parse(f.testerPackets.find((p) => p.result?.id === id).result.content)
+  for (const [run, report, receipt] of [['first', reports[0], f.firstReceipt], ['rerun', reports[2], f.secondReceipt]]) {
+    const source = resultFor(run + '-source-before')
+    const test = resultFor(run + '-test-before')
+    expect(source.version).toMatch(/^[a-f0-9]{64}$/)
+    expect(test.version).toMatch(/^[a-f0-9]{64}$/)
+    expect(resultFor(run + '-source-after')).toMatchObject({ path: 'greeting.mjs', version: source.version })
+    expect(resultFor(run + '-test-after')).toMatchObject({ path: 'greeting.test.mjs', version: test.version })
+    const evidence = JSON.parse(report.answer.slice(report.answer.indexOf('{')))
+    expect(evidence).toEqual({
+      checkId: 'greeting-tests', title: 'Greeting workspace tests', exitCode: receipt.exitCode,
+      sourceVersion: source.version, testVersion: test.version,
+      ...(run === 'first' && { failure: 'Expected good morning, received hello world' }),
+    })
+    if (evidence.failure) expect(receipt.stdout + receipt.stderr).toContain(evidence.failure)
+  }
+  expect(resultFor('first-source-before').version).not.toBe(resultFor('rerun-source-before').version)
+  expect(resultFor('first-test-before').version).toBe(resultFor('rerun-test-before').version)
   for (const [i, { answer, usage }] of reports.entries()) {
     expect(delivered[i]).toMatchObject({ status: 'completed', answer, usage })
     expect(usage.knownInputTokens).toBeGreaterThan(0)

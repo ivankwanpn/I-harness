@@ -271,7 +271,9 @@ it.runIf(realEnvironment)(
     expect(existsSync(path.join(f.archiveDirectory, receipt.sourceSha256 + '.tar'))).toBe(true)
     expect(await readFile(path.join(f.workspace, 'fixture.txt'), 'utf8')).toBe('MUTABLE_DRIFT\n')
     await vi.waitFor(() => {
-      expectCheckerReport(f.packets, 'confined check completed', 2)
+      expectCheckerReport(f.packets, 'confined check completed', 2, [
+        { tool: CONFINED_SNAPSHOT_CHECK_TOOL_NAME, id: 'confined-fixture', status: 'passed', exitCode: 0 },
+      ])
     }, { timeout: 15000 })
   },
   120000,

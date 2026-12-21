@@ -73,6 +73,22 @@ export function createTeammatesTools(service, options = {}) {
     }
   }
 
+  const roles = service.roleCapabilities && Object.fromEntries(
+    CHILD_TEAMMATE_ROLES.map(role => [role, service.roleCapabilities(role)]),
+  )
+  const offered = roles && Object.entries(roles).filter(([, caps]) => Object.keys(caps.checks).length)
+  // Keep ordinary tool frames small even for a host with a large check catalog.
+  // Only the caller asking for capabilities gets every ID. Never include argv.
+  function preflight() {
+    if (!roles) return ''
+    const edit = roles.implementer.edit ? 'Only implementer can edit files.' : 'No child can edit files.'
+    const limits = edit + ' No child has general shell access. '
+    if (!offered.length) return limits + 'No checks configured. Report unrun and configure or reassign verification. '
+    const byRole = offered.map(([role, caps]) => role + ' ' + JSON.stringify(caps.checks)).join(', ')
+    return limits + 'Configured checks require approval. Snapshots exclude uncommitted changes. ' +
+      (byRole.length <= 800 ? byRole : 'Use list_agents({includeCapabilities:true}) for IDs and eligible roles.') + ' '
+  }
+
   const subagent = {
     effect: 'execute',
     requiresLiveAdmission: true,
@@ -80,7 +96,7 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'subagent',
       description:
-        'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests)—reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables, and must flag truncated or inconclusive evidence as inconclusive/failed. implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits; implementers keep edits focused and test them. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification, and testers use those checks. wait_agent/messages are real completion or failure deliveries (e.g. MODEL_TRUNCATED is a truthful terminal failure, not a missing result or hang); do not assume an idle teammate lost its result—check status/messages, avoid duplicate reviewers or indefinite deterministic retries, and finalize with verified evidence once required edits and available verification/review evidence are reasonably gathered. Supply a short description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
+        preflight() + 'Start a fresh teammate with one of the roles architect, implementer, test_engineer, reviewer or diagnostician. architect and reviewer are read-only analysis/static review (reviewer cannot run commands or tests)—reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables, and must flag truncated or inconclusive evidence as inconclusive/failed. implementer has read/search and can edit workspace files when edit is granted—prefer an implementer for actual workspace edits; implementers keep edits focused and test them. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks when the host offers that check tool; otherwise they are read/search only. When executable checks are available, use test_engineer for executable verification, and testers use those checks. wait_agent/messages are real completion or failure deliveries (e.g. MODEL_TRUNCATED is a truthful terminal failure, not a missing result or hang); do not assume an idle teammate lost its result—check status/messages, avoid duplicate reviewers or indefinite deterministic retries, and finalize with verified evidence once required edits and available verification/review evidence are reasonably gathered. Supply a short description and the initial prompt. This returns durable acceptance only, not completion; use wait_agent or list_agents to observe the teammate.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -141,22 +157,27 @@ export function createTeammatesTools(service, options = {}) {
     definition: {
       name: 'list_agents',
       description:
-        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag, recovery marker, and lastReceipt (turnId, terminal status, summary, typed failureCode such as MODEL_TRUNCATED). A quarantined member is reported as blocked, never live. Acknowledged terminal results remain visible in lastReceipt even when no pending mail remains. Read-only. Set includeUsage for per-agent foreground usage, including the lead. Incomplete counts are known subtotals. Missing costs are unknown.',
+        'List the root lead and current non-dead teammates with role, status, active turn, blocked flag, recovery marker, and lastReceipt (turnId, terminal status, summary, typed failureCode such as MODEL_TRUNCATED). A quarantined member is reported as blocked, never live. Acknowledged terminal results remain visible in lastReceipt even when no pending mail remains. Read-only. Set includeUsage for per-agent foreground usage, including the lead. Incomplete counts are known subtotals. Missing costs are unknown.' +
+        (roles ? ' Set includeCapabilities to inspect current role permissions and check IDs before assigning work.' : ''),
       inputSchema: {
         type: 'object', additionalProperties: false,
-        properties: { includeUsage: { type: 'boolean' } },
+        properties: {
+          includeUsage: { type: 'boolean' },
+          ...(roles && { includeCapabilities: { type: 'boolean' } }),
+        },
       },
     },
     execute(args, ctx) {
       return guarded(ctx, async () => {
-        if (!exactly(args, [], ['includeUsage']) ||
-            (Object.hasOwn(args, 'includeUsage') && typeof args.includeUsage !== 'boolean'))
-          return fail('INVALID_TEAMMATE_ARGUMENT', 'list_agents accepts only an optional includeUsage boolean.')
+        if (!exactly(args, [], roles ? ['includeUsage', 'includeCapabilities'] : ['includeUsage']) ||
+            Object.values(args).some(value => typeof value !== 'boolean'))
+          return fail('INVALID_TEAMMATE_ARGUMENT', 'Use only the offered boolean options for list_agents.')
         const result = args.includeUsage
           ? await service.listAgents({ includeUsage: true, signal: ctx.signal })
           : await service.listAgents()
         return { content: JSON.stringify({ root: result.root, agents: result.agents, revision: result.revision,
-          ...(args.includeUsage && { usage: result.usage ?? null }) }) }
+          ...(args.includeUsage && { usage: result.usage ?? null }),
+          ...(roles && args.includeCapabilities && { roles }) }) }
       })
     },
   }

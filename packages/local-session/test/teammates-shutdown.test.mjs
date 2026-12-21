@@ -254,7 +254,10 @@ describe('G3 Phase3b bounded graceful teammate shutdown', () => {
       expect(JSON.parse(receipt.summary)).toEqual({
         status: 'completed',
         answer: 'completed answer wins the race',
-        usage: { knownInputTokens: 13, outputTokens: 5, totalTokens: 18 },
+        usage: {
+          knownInputTokens: 13, outputTokens: 5, totalTokens: 18,
+          scope: 'turn', attempts: 1, totalReports: 1, cacheReadTokens: null, cacheMissTokens: null, cacheReadReports: 0,
+        },
       })
       expect(after.state.receipts.some((item) => item.status === 'interrupted' || item.status === 'stopped')).toBe(false)
       const completions = after.state.messages.filter((message) => message.kind === 'completion')

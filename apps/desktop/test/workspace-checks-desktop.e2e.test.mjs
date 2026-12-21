@@ -35,7 +35,9 @@ const fixtureScript = [
   '',
 ].join('\n')
 
-async function fixture({ workspaceChecks, decision = () => true, secondCall = false, corruptResponse = false }) {
+const notRun = 'NOT_RUN. No approved check is available. Configure one or reassign verification to the lead.'
+
+async function fixture({ workspaceChecks, decision = () => true, secondCall = false, corruptResponse = false, tester }) {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-workspace-check-desktop-'))
   const workspace = path.join(root, 'workspace')
   await mkdir(workspace)
@@ -51,7 +53,8 @@ async function fixture({ workspaceChecks, decision = () => true, secondCall = fa
       const { offered, result, body } = packet
       const names = offeredBy(offered)
       const user = lastUserText(body)
-      packets.push({ offered, result, user, model: body?.model })
+      const delegation = body.tools?.find((tool) => tool.function.name === 'subagent')?.function
+      packets.push({ offered, result, user, model: body?.model, delegation })
       if (names.has('subagent')) {
         if (!result && rootSpawned) return { text: 'Unexpected extra lead turn.' }
         if (!result) return {
@@ -69,8 +72,10 @@ async function fixture({ workspaceChecks, decision = () => true, secondCall = fa
         }
         return { text: 'Root acknowledged.' }
       }
-      childPackets.push({ offered, result, user })
-      if (!names.has('run_workspace_check')) return { text: 'check tool unavailable; check completed' }
+      const instructions = body.messages.filter((m) => m.role === 'system' || m.role === 'developer')
+      childPackets.push({ offered, result, user, instructions })
+      if (tester) return tester(packet)
+      if (!names.has('run_workspace_check')) return { text: notRun }
       if (!result) return { tool: 'run_workspace_check', args: { checkId: 'fixture-check' }, id: 'child-check-1' }
       if (result.id === 'child-check-1' && secondCall)
         return { tool: 'run_workspace_check', args: { checkId: 'fixture-check' }, id: 'child-check-2' }
@@ -82,6 +87,7 @@ async function fixture({ workspaceChecks, decision = () => true, secondCall = fa
   vi.stubEnv('IH_NEO_MODEL', 'fixture')
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
   vi.stubEnv('IH_NEO_API_KEY', 'test-only')
+  vi.stubEnv('IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE', undefined)
   const notices = []
   const confirmations = []
   const hostErrors = []
@@ -172,7 +178,7 @@ const checks = [{
   argv: ['node', 'check-fixture.mjs'],
   timeoutMs: 5000,
 }]
-  const workspaceChecks = { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: true }
+const workspaceChecks = { checks, roles: ['test_engineer'], acknowledgeUnconfinedPreview: true }
 
 async function runTeam(f, inputId = 'human-check-1') {
   const { sessionId } = await f.host.request('create', { mode: 'workspace' })
@@ -197,6 +203,18 @@ it('keeps Desktop Team mode default unchanged without explicit operator config: 
   const f = await fixture({ workspaceChecks: undefined })
   await runTeam(f)
   await vi.waitFor(() => expect(f.childPackets.length).toBeGreaterThan(0), { timeout: 12000 })
+  // The lead learns this before choosing a role, independently of the simulated tester's reply.
+  const { description, parameters } = f.packets[0].delegation
+  expect(parameters.properties).not.toHaveProperty('testFiles')
+  expect(description).toMatch(/test_engineer/)
+  expect(description).toMatch(/\bno\b.{0,60}\bchecks?\b|\bchecks?\b.{0,60}\b(?:none|unavailable|disabled|not configured)\b/i)
+  expect(description).toMatch(/unrun|not (?:run|executed)|did not run/i)
+  expect(description).toMatch(/reassign|configure (?:a|the|an) |lead.{0,50}(?:run|verify)/i)
+  expect(description).not.toContain(checks[0].id)
+  const guidance = JSON.stringify(f.childPackets[0].instructions)
+  expect(guidance).toContain('test_engineer')
+  expect(guidance).toMatch(/unrun|not (?:run|executed)/i)
+  expect(guidance).toMatch(/reassign|configure/i)
   expect(f.childPackets[0].offered).not.toContain('run_workspace_check')
   expect(f.childPackets[0].offered).not.toContain('edit_workspace_file')
   expect(f.childPackets[0].offered).toEqual(expect.arrayContaining(['read_file', 'find_files', 'search_text']))
@@ -204,7 +222,7 @@ it('keeps Desktop Team mode default unchanged without explicit operator config: 
   expect(f.notices.some((notice) => notice.type === 'workspace-check/pending')).toBe(false)
   expect(existsSync(path.join(f.workspace, 'check-runs.txt'))).toBe(false)
   await vi.waitFor(() => {
-    expectCheckerReport(f.packets, 'check tool unavailable; check completed', 1)
+    expectCheckerReport(f.packets, notRun, 1)
   }, { timeout: 12000 })
   expect(f.hostErrors).toEqual([])
 }, 30000)
@@ -212,6 +230,7 @@ it('keeps Desktop Team mode default unchanged without explicit operator config: 
 it('shows a fresh native confirmation bound to the exact host command under full-access; accepts once, runs the real fixture and returns its receipt and usage to the model', async () => {
   const f = await fixture({ workspaceChecks })
   await runTeam(f)
+  expect(f.packets[0].delegation.description).toMatch(/test_engineer.{0,100}fixture-check/)
   await vi.waitFor(() => expect(f.childPackets.some((p) => p.result?.id === 'child-check-1')).toBe(true), { timeout: 12000 })
   expect(f.hostErrors).toEqual([])
   expect(f.confirmations).toHaveLength(1)
@@ -241,10 +260,63 @@ it('shows a fresh native confirmation bound to the exact host command under full
   expect(await readFile(path.join(f.workspace, 'check-runs.txt'), 'utf8')).toBe('checked\n')
   // The child completion fact with nested usage reached the root model turn; the fake model peer saw multiple calls.
   await vi.waitFor(() => {
-    expectCheckerReport(f.packets, 'check completed', 2)
+    expectCheckerReport(f.packets, 'check completed', 2, [
+      { tool: 'run_workspace_check', id: 'fixture-check', status: 'passed', exitCode: 0 },
+    ])
   }, { timeout: 12000 })
   expect(f.peer.calls.length).toBeGreaterThanOrEqual(3)
   expect(f.notices.some((notice) => notice.type === 'workspace-check/pending')).toBe(true)
+  expect(f.hostErrors).toEqual([])
+}, 30000)
+
+it('denies tester writes and arbitrary commands even when a check is configured and the lead has full access', async () => {
+  const product = 'export const ready = true\n'
+  const test = "import { ready } from './ready.mjs'\nif (!ready) throw Error('not ready')\n"
+  const command = 'echo unexpected > unexpected.txt'
+  const attempts = [
+    { tool: 'read_file', id: 'read-product', args: { path: 'ready.mjs' } },
+    { tool: 'edit_workspace_file', id: 'edit-product', args: { path: 'ready.mjs', oldText: 'true', newText: 'false' } },
+    { tool: 'read_file', id: 'read-test', args: { path: 'ready.test.mjs' } },
+    { tool: 'edit_workspace_file', id: 'edit-test', args: { path: 'ready.test.mjs', oldText: '!ready', newText: 'false' } },
+    { tool: 'create_workspace_file', id: 'add-test', args: { path: 'extra.test.mjs', content: test } },
+    { tool: 'run_command', id: 'shell', args: { command } },
+    { tool: 'run_workspace_check', id: 'override', args: { checkId: checks[0].id, command } },
+  ]
+  let next = 0
+  const f = await fixture({
+    workspaceChecks,
+    tester({ result }) {
+      const action = attempts[next++]
+      if (!action) return { text: 'Attempts finished.' }
+      if (action.tool !== 'edit_workspace_file') return action
+      // Use a valid read version and unique match so stale-version checks cannot mask an access bug.
+      return { ...action, args: { ...action.args, version: JSON.parse(result.content).version } }
+    },
+  })
+  await writeFile(path.join(f.workspace, 'ready.mjs'), product)
+  await writeFile(path.join(f.workspace, 'ready.test.mjs'), test)
+  await runTeam(f)
+  await vi.waitFor(() => expect(f.packets.some(p => p.result?.id === 'root-wait')).toBe(true), { timeout: 15000 })
+  expectCheckerReport(f.packets, 'Attempts finished.', attempts.length + 1, [
+    { tool: 'run_workspace_check', id: null, status: 'unrun', exitCode: null },
+  ])
+  for (const { offered } of f.childPackets) {
+    expect(offered).toContain('run_workspace_check')
+    for (const tool of ['edit_workspace_file', 'create_workspace_file', 'run_command', 'run_local_command'])
+      expect(offered).not.toContain(tool)
+  }
+  for (const [index, action] of attempts.entries()) {
+    const { result } = f.childPackets[index + 1]
+    expect(result.id).toBe(action.id)
+    if (action.tool === 'read_file') expect(JSON.parse(result.content).version).toMatch(/^[a-f0-9]{64}$/)
+    else if (action.tool === 'run_workspace_check') expect(result.content).toMatch(/TOOL_APPROVAL_DENIED|INVALID_WORKSPACE_CHECK_ARGUMENT/)
+    else expect(result.content).toContain('TOOL_UNAVAILABLE')
+  }
+  expect(await readFile(path.join(f.workspace, 'ready.mjs'), 'utf8')).toBe(product)
+  expect(await readFile(path.join(f.workspace, 'ready.test.mjs'), 'utf8')).toBe(test)
+  for (const name of ['extra.test.mjs', 'unexpected.txt', 'check-runs.txt'])
+    expect(existsSync(path.join(f.workspace, name))).toBe(false)
+  expect(f.confirmations).toEqual([])
   expect(f.hostErrors).toEqual([])
 }, 30000)
 
@@ -272,6 +344,12 @@ it('asks a second fresh confirmation for a second invocation; denying it spawns 
     kind: 'workspace-check-receipt', status: 'denied', reason: 'approval-denied', exitCode: null, closeObserved: null, stdout: '',
   })
   expect(await readFile(path.join(accepted.workspace, 'check-runs.txt'), 'utf8')).toBe('checked\n')
+
+  await vi.waitFor(() => expect(accepted.packets.some(p => p.result?.id === 'root-wait')).toBe(true), { timeout: 12000 })
+  expectCheckerReport(accepted.packets, 'second call finished; check completed', 3, [
+    { tool: 'run_workspace_check', id: 'fixture-check', status: 'passed', exitCode: 0 },
+    { tool: 'run_workspace_check', id: 'fixture-check', status: 'unrun', exitCode: null },
+  ])
 
   const wrong = await fixture({ workspaceChecks, corruptResponse: true, decision: () => true })
   await runTeam(wrong, 'human-check-wrong')

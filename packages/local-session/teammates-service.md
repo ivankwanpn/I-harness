@@ -34,12 +34,17 @@ The service composes:
 - `createTeammateActorHost` with the service's host-only `reportFact` port: real child terminal facts and cumulative usage come back through the watcher. `reportFact` retries stale revisions (bounded), treats an identical already-durable receipt/marker as idempotent `{status:'duplicate'}` success, and lets conflicting facts be rejected, so concurrent child completions are not lost and are never appended twice.
 - A separate read-only ledger wrapper for `listAgents` and `waitAgent`, so those reads do not block behind an in-flight supervisor pump or consume mail.
 
-On construction the service performs a **passive recovery prepass before opening any actor or model**, then rehydrates only clean children:
-1. reads/inspects the durable supervisor state and dispatch records;
-2. for each child that is pure `running`, classifies it read-only from the pure member `activeTurnId`, the actor binding journal (`actorHost.readBinding`) and the child's committed text journal opened read-only (`workspace.location(childSessionId).read(true)` + `openTextEventHistory`). No writer, actor, `loc.execute`, `modelFactory` or model call is made during classification;
-3. opens/rehydrates only non-running, non-flagged children via `actorHost.ports.launchMember` (validates binding, reopens child session/writer, reconstructs role-scoped tools);
-4. reports host-attested recovery outcomes: a committed terminal child input matching the active turn with no pending inbound-mail residue and no unresolved/ambiguous dispatch is reported as the truthful `turn-completed`/`turn-failed`/`turn-stopped`/`turn-interrupted` fact with the same bounded `{status,answer,usage}` summary (or `null` usage when unreadable); every other running case is marked with host `recover-quarantine` (`orphan-running` or `dispatch-ambiguous`) before any fresh effects. Quarantined children are never opened or auto-woken;
-5. runs `supervisor.execute()` to pump outstanding durable effects against rehydrated actors and root routing. Existing dispatch records and pure planner suppression prevent already-confirmed, ambiguous or quarantined work from repeating.
+The service checks recovery evidence before opening any child actor or model.
+
+1. Inspect the supervisor ledger, child session binding and committed text journal. Match the input ID, recipient, host origin and message body even if a start receipt already exists.
+2. Recover a verified terminal input with its original result, usage and available verification evidence. Check each newly exposed queue entry in order. A child may have started or finished a turn before the supervisor recorded its start intent.
+3. Quarantine unconfirmed starts, mismatched assignments and legacy inputs without an independent wake. The lead can inspect the blocked state immediately. Recovery never resends the input.
+4. Before opening a child with queued work, verify the entire queue against its ordered `separateTurn` acknowledgements. Opening the child core may start that work immediately.
+5. Dispatch remaining effects once. Hosts that serialize root submission and service creation on the same queue can provide `rootSink.deferRecovery(resume)`. Desktop awaits `resume()` in its lifecycle observer after recording the active root turn. Other hosts await recovery during construction. Shutdown leaves unclaimed deliveries available for the next open.
+
+If the child's saved model route has changed, the lead can still open. Queued inputs retain their original bindings and return individual `MODEL_BINDING_CHANGED` failures when restoration fails. The affected child rejects new model requests on that route until reopened with a matching configuration.
+
+If shutdown wins while a dispatch intent is being committed, its local owner can append a `withdrawn` record before entering the host port. The record identifies that exact intent revision. A later supervisor can claim the same pending effect. Once a port has been entered, its outcome must be confirmed or retained as ambiguous. Restart alone never authorizes a second attempt.
 
 `service.restored` lists `{memberId,sessionId}` only for clean children whose actors were reopened during construction. `service.recovery` is a frozen per-child recovery summary (`action:'terminal-recovered'|'quarantined'|'already-quarantined'|'terminal-rejected'|'quarantine-rejected'`, the fact/code/reason and final revision). A recovered terminal child is deliberately not opened during that construction (zero `modelFactory`/`generate` calls); new intentional host work later lazily calls `launchMember` for it. Tests reconstruct a new service from the same ledger/bindings after closing the first one and verify ordinary quiescent restart behavior is unchanged; a subsequent host-origin message to the resumed child still runs a new real turn.
 
@@ -77,7 +82,7 @@ Root-target delivery is routed only through `rootSink.deliverMessage`/`startTurn
 | Tool | Effect / live admission | Input schema (additionalProperties:false) | Result |
 | --- | --- | --- | --- |
 | `subagent` | `execute`, live admission, `confirmEachCall:true` | required `role` (architect\|implementer\|test_engineer\|reviewer\|diagnostician), `description`, `prompt`; optional `name` | `{accepted:true,status,member,revision,eventRevision,note}` — durable acceptance only; note explicitly says not a completion claim. |
-| `list_agents` | `read`, no live admission | `{}` | `{root,agents:[...],revision}`. |
+| `list_agents` | `read`, no live admission | optional boolean `includeCapabilities`, `includeUsage` | `{root,agents:[...],revision}` plus requested `roles` and/or `usage`. Role entries include `read`, `search`, `edit` and granted check IDs grouped by `workspace`, `snapshot`, or `snapshotCommands`. |
 | `send_message` | `execute`, live admission, `confirmEachCall:true` | required `target`, `message` | `{accepted:true,status,messageId,target,revision,eventRevision,note}`; never claims receipt/processing/completion. |
 | `wait_agent` | `read`, no live admission | optional `targets:[string]`, `timeoutMs:integer 0..300000` | JSON `{timedOut,messages,agents,revision}`. Never consumes mail. |
 | `interrupt_agent` | `execute`, live admission, `confirmEachCall:true` | required `target` | `{accepted:true,status,requestId,target,interrupt,revision,eventRevision,note}` durable request; actual interrupted receipt is visible via state/list/wait. |

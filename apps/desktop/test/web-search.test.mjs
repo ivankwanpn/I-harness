@@ -568,7 +568,7 @@ async function webProgram(contents) {
   wire.send.mockImplementation(async (endpoint, init) => {
     expect(endpoint).toBe(fetchURL)
     const key = JSON.parse(init.body).url.split('/').at(-1)
-    const content = contents[key]
+    const content = await contents[key]
     if (content === undefined) return Response.json({}, { status: 400 })
     return Response.json({ content })
   })
@@ -629,6 +629,37 @@ test('pages a long web response in the original program and after a restart with
   expect(wire.send).toHaveBeenCalledTimes(3)
   expect(wire.page).not.toHaveBeenCalled()
 }, 65000)
+
+test('Promise.all rejects on the first error but a delayed successful fetch still has a recoverable receipt', async () => {
+  const slow = Promise.withResolvers()
+  const f = await webProgram({ a: 'first success', b: slow.promise })
+  const bound = await f.start('late', ['web_fetch'])
+  bound.reply(program('early-reject', [
+    'let finished = false',
+    'const get = k => tools.web_fetch({url:"https://atlas.example.test/"+k})',
+    'try {',
+    '  await Promise.all([get("a"), get("missing"), get("b").then(v=>{finished=true;return v})])',
+    '} catch(error) { throw Error((finished ? "late: " : "first: ") + error.message) }',
+  ].join('\n')))
+  for (let i = 0; i < 3; i++) await f.allow('web_fetch')
+  await vi.waitFor(() => expect(wire.send).toHaveBeenCalledTimes(3))
+  slow.resolve('late success')
+  const retry = await f.next('model')
+  const result = JSON.parse(retry.result.content.slice(retry.result.content.indexOf('{"type":"ptc/run"')))
+  expect(result).toMatchObject({status:'failed',memoryCleared:true})
+  expect(result.error.message).toContain('first: ')
+  expect(result.error.message).toContain(result.calls[1].error.message)
+  expect(result.calls.map(c => c.status)).toEqual(['success', 'error', 'success'])
+  expect(result.calls[1]).not.toHaveProperty('ref')
+  const refs = [result.calls[0].ref, result.calls[2].ref]
+  retry.reply(program('recover-late', 'const pages=await Promise.all(' + JSON.stringify(refs) +
+    '.map(ref=>tools.read_saved_output({kind:"read",ref}))); inspect(pages.map(x=>x.text))'))
+  const read = await f.next('model')
+  expect(JSON.parse(read.result.content).value).toEqual(['first success', 'late success'])
+  read.reply({ text:'Both successful results recovered.' })
+  await f.next('turn/end')
+  expect(wire.send).toHaveBeenCalledTimes(3)
+}, 40000)
 
 test('can recover only committed successful web calls from a failed batch, without repeating the write', async () => {
   const f = await webProgram({ a:'retained-1',b:'retained-2' })

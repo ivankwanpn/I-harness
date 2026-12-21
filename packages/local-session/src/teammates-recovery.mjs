@@ -1,5 +1,8 @@
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { completionUsage } from './teammate-usage.mjs'
+import { turnVerification } from './teammate-verification.mjs'
+import { localFailure } from './resource.mjs'
+import { finishObservedIntent } from './teammates-ledger.mjs'
 import {
   TEAMMATE_ACTOR_TERMINAL_FACTS,
   summarizeTeammateTurn,
@@ -26,13 +29,70 @@ function freezeDecision(value) {
   return Object.freeze(value)
 }
 
+function matchesDelivery(input, message, memberId) {
+  return message?.to === memberId && message.status === 'acknowledged' &&
+    message.id === input.inputId && message.delivery?.inputId === input.inputId &&
+    input.origin?.kind === 'host' && input.origin.purpose === 'teammate' && input.text === message.body
+}
+
+// A child's own queue may finish an input before the supervisor persists the
+// matching turn-started fact. Resolve that boundary before opening any actor.
+export async function recoverChildStarts({ supervisor, ledger, workspace, actorHost }) {
+  let inspected = await supervisor.inspect()
+  const quarantined = new Set()
+  for (const member of inspected.state.members) {
+    if (!member.parentId || member.recovery || !['idle', 'offline'].includes(member.status)) continue
+    const entry = inspected.dispatches.find(({ effect, dispatchId }) =>
+      effect.type === 'start-turn' && effect.memberId === member.id && effect.wakeId === member.wakeId &&
+      effect.sessionId === member.sessionId && inspected.unresolved.includes(dispatchId))
+    let turnId = entry?.receipt?.turnId
+    if (!turnId) {
+      const finished = new Set(inspected.state.receipts.filter(r => r.memberId === member.id).map(r => r.turnId))
+      const queue = inspected.state.messages.filter(m => m.to === member.id && m.status === 'acknowledged' &&
+        m.delivery && (m.delivery.separateTurn || (m.delivery.turnId === null && m.delivery.inputId === m.id)) &&
+        !finished.has(m.delivery.inputId))
+      const [message] = queue
+      if (!message) continue
+      // An intent is not a start receipt. Only the exact committed terminal
+      // input can confirm an interrupted dispatch without reissuing it.
+      const canInspect = member.wakeId && message.delivery.separateTurn &&
+        (!entry || (entry.status === 'intent' && entry.effect.pendingMessageIds[0] === message.id))
+      const proof = canInspect && await classifyRunningChild({
+        member: { ...member, activeTurnId: message.id },
+        state: inspected.state,
+        dispatches: inspected.dispatches.filter(d => d.dispatchId !== entry?.dispatchId),
+        unresolved: inspected.unresolved,
+        workspace, actorHost, limits: inspected.config.limits, coldQueue: entry ? undefined : queue,
+      })
+      if (proof?.kind === 'queued') continue
+      if (proof?.kind === 'terminal') {
+        turnId = message.id
+        if (entry) {
+          const saved = await finishObservedIntent(ledger, entry, { kind: 'result', receipt: { turnId } })
+          if (!saved) throw localFailure('TEAMMATE_RECOVERY_CONFLICT', '恢復時隊友的派送紀錄已變更。')
+        }
+      }
+    }
+    const fact = turnId
+      ? { type: 'turn-started', memberId: member.id, turnId }
+      : { type: 'recover-quarantine', memberId: member.id, code: 'dispatch-ambiguous' }
+    const result = await supervisor.report({ ...fact, expectedRevision: inspected.revision }, { pump: false })
+    if (result.status === 'rejected')
+      throw localFailure('TEAMMATE_RECOVERY_CONFLICT', '無法核對隊友待恢復的回合。')
+    if (!turnId) quarantined.add(member.id)
+    inspected = await supervisor.inspect()
+  }
+  return { inspected, quarantined }
+}
+
 /**
- * Passive recovery classification for one pure `running` child. It reads only
+ * Passive recovery classification for one running or queued child. It reads only
  * durable state, the actor binding journal and the child's committed text log
  * through a read-only handle. It never creates an actor, opens a writer,
  * executes model/tool work or appends any fact.
  *
  * Returns either:
+ * - {kind:'queued', memberId} for a fully verified unstarted queue;
  * - {kind:'terminal', fact:{type,memberId,turnId,summary}, ...} when the active
  *   child input has a committed terminal status and there is no pending inbound
  *   mail residue or unresolved dispatch for the member; or
@@ -46,6 +106,7 @@ export async function classifyRunningChild({
   workspace,
   actorHost,
   limits,
+  coldQueue,
 }) {
   const memberId = member.id
   const ambiguousDispatches = dispatches.filter(
@@ -90,6 +151,7 @@ export async function classifyRunningChild({
   let log
   let input
   let usage = null
+  let verification
   let readFailure
   try {
     loc = workspace.location(binding.childSessionId, { workspaceEdits: binding.canEdit === true })
@@ -100,7 +162,19 @@ export async function classifyRunningChild({
       // Verifies the entire committed prefix through the core state machine.
       const history = openTextEventHistory(log)
       input = history.inputs.find((item) => item.inputId === member.activeTurnId)
+      const message = state.messages.find(m => m.id === member.activeTurnId)
       if (!input) readFailure = 'Active child input is missing from the committed text journal.'
+      else if (!matchesDelivery(input, message, memberId))
+        readFailure = 'Committed child input does not match the queued assignment.'
+      else if (coldQueue && input.status === 'queued') {
+        // Opening core can drain every queued input before the next ledger
+        // wake. Validate the entire ordered queue before allowing that open.
+        const live = history.inputs.filter(i => i.status === 'started' || i.status === 'queued')
+        if (live.length !== coldQueue.length || live.some((item, i) => item.status !== 'queued' ||
+            !coldQueue[i].delivery?.separateTurn || !matchesDelivery(item, coldQueue[i], memberId)))
+          readFailure = 'The committed queue does not match the independent assignments.'
+      }
+      else if (member.role === 'test_engineer') verification = turnVerification(history, input.inputId, input.start)
     }
     if (input) usage = await loc.turnUsage(log, input.inputId, input.start).catch(() => null)
   } catch (cause) {
@@ -114,6 +188,7 @@ export async function classifyRunningChild({
   }
   if (readFailure) return quarantine('dispatch-ambiguous', readFailure)
   if (input.status === 'queued') {
+    if (coldQueue) return freezeDecision({ kind: 'queued', memberId })
     return quarantine('dispatch-ambiguous', 'Active child input is still queued; turn start is unconfirmed.')
   }
   if (input.status === 'started') {
@@ -126,7 +201,7 @@ export async function classifyRunningChild({
 
   let summary
   try {
-    summary = summarizeTeammateTurn(input, usage, limits)
+    summary = summarizeTeammateTurn(input, usage, limits, verification)
   } catch {
     return quarantine('orphan-running', 'Committed terminal child input could not be summarized safely.')
   }

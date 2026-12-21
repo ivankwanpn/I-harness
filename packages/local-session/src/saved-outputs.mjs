@@ -192,6 +192,7 @@ export function savedOutputTool(log, activeInput, owner, programLimits) {
     const input = activeInput(ctx.inputId)
     return (
       !closed &&
+      !owner?.aborted &&
       log.open &&
       !ctx.signal.aborted &&
       grant?.isActive() &&

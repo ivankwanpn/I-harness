@@ -127,6 +127,56 @@ function fixtureRunner(ws, marker, approvals, decision = true) {
 }
 
 describe('E1 gated ordinary-workspace check pilot in the real child actor host', () => {
+
+  it('preserves a failed check in the only completion notice if the lead interrupts the tester before its answer', async () => {
+    let measured
+    const approvals = []
+    const h = await makeHarness({
+      workspaceChecks: ({ ws, marker }) => ({
+        runner: fixtureRunner(ws, marker, approvals), roles: ['test_engineer'], approve: () => true,
+      }),
+      modelFactory: () => ({
+        binding,
+        async generate(request) {
+          const last = request.messages.at(-1)
+          if (last.role !== 'tool') return {
+            type: 'tools',
+            calls: [{ name: WORKSPACE_CHECK_TOOL_NAME, id: 'before-stop',
+              argumentsJson: JSON.stringify({ checkId: 'fixture-check' }) }],
+          }
+          measured = JSON.parse(last.content)
+          return new Promise((resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+          })
+        },
+      }),
+    })
+    await writeFile(path.join(h.workspaceDir, 'check-fixture.mjs'), 'console.error("private diagnostic");process.exit(1)')
+    const spawned = await h.supervisor.dispatch(ROOT_ACTOR, spawnCommand({ name: 'checker', role: 'test_engineer' }))
+    expect(spawned.status).toBe('applied')
+    await waitFor(() => measured)
+    expect(measured).toMatchObject({ status: 'failed', exitCode: 1 })
+    const result = await h.supervisor.dispatch(ROOT_ACTOR, {
+      type: 'interrupt', expectedRevision: spawned.state.revision, requestId: 'stop-checker',
+      target: { kind: 'name', name: 'checker' },
+    })
+    expect(result.status).toBe('applied')
+    expect(result.state.receipts).toHaveLength(1)
+    expect(result.state.receipts[0].status).toBe('interrupted')
+    const summary = result.state.receipts[0].summary
+    expect(summary).not.toContain('private diagnostic')
+    expect(JSON.parse(summary)).toMatchObject({
+      status: 'interrupted', answer: null,
+      verification: { scope: 'turn', checks: [
+        { tool: WORKSPACE_CHECK_TOOL_NAME, id: 'fixture-check', status: 'failed', exitCode: 1 },
+      ], omitted: 0 },
+    })
+    expect(h.sink.deliveries).toHaveLength(1)
+    expect(h.sink.deliveries[0].body).toBe(summary)
+    expect(approvals).toHaveLength(1)
+    expect(h.actorHost.errors()).toEqual([])
+  }, 20000)
+
   it('advertises run_workspace_check only to the host-authorized test_engineer, executes the fixed command, and rejects invented arguments without execution', async () => {
     const frames = []
     const toolMessages = []

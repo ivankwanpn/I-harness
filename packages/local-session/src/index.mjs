@@ -15,6 +15,7 @@ import { mountSessionTools } from './tool-profile.mjs'
 import { modelUsageStore } from './usage-store.mjs'
 import { localPrices, usageExpense } from './prices.mjs'
 import { agentTurnRecords, agentUsageDetails, teamUsageDetails, turnUsage } from './teammate-usage.mjs'
+import { checkEvidence, programChecks, turnVerification } from './teammate-verification.mjs'
 import { catalogStamp } from './receipt-prices.mjs'
 import { visitUsage } from './usage-rows.mjs'
 import { readUsageSource, createUsageView } from './usage-view.mjs'
@@ -2963,7 +2964,7 @@ export async function localWorkspace(directory, options = {}) {
     // The host resolves the member against the selected lead's verified roster.
     // Project only tool names and file labels, never prompts, provider traffic,
     // private reasoning, raw command arguments or an arbitrary child journal.
-    async passiveTeammateActivity(sessionId, birth, memberId, signal) {
+    async passiveTeammateActivity(sessionId, birth, memberId, signal, testTurnId) {
       const unavailable = () => localFailure('AGENT_RECORD_UNAVAILABLE', '無法核對子代理紀錄。')
       await assertWorkspace()
       const parent = await activityGeneration(sessionId, signal, birth)
@@ -2995,7 +2996,25 @@ export async function localWorkspace(directory, options = {}) {
           }
         } else if (fact.type === 'tool/result') {
           const entry = steps.get(fact.request + ':' + fact.callId)
-          if (entry) entry.state = fact.errorCode ? 'failed' : 'completed'
+          if (entry) {
+            const check = checkEvidence(entry.name, fact)
+            if (check) {
+              entry.check = check
+              entry.state = check.status === 'passed' ? 'completed' : check.status
+            } else entry.state = fact.errorCode ? 'failed' : 'completed'
+            if (entry.name === 'run_code') {
+              const request = history.entryAt(fact.request).record.fact
+              const call = request.calls.find(c => c.id === fact.callId)
+              const nested = call && programChecks(call, fact)
+              for (const [index, result] of nested ?? []) {
+                total++
+                steps.set('nested:' + revision + ':' + index, {
+                  name: result.tool, check: result, state: result.status === 'passed' ? 'completed' : result.status,
+                })
+                if (steps.size > 100) steps.delete(steps.keys().next().value)
+              }
+            }
+          }
         }
       }
       let usage = null
@@ -3009,7 +3028,12 @@ export async function localWorkspace(directory, options = {}) {
       }
       await assertWorkspace()
       signal?.throwIfAborted()
-      return { calls: [...steps.values()], total, turns: history.inputs.length, usage }
+      const latest = history.inputs.at(-1)
+      const verification = testTurnId && latest?.inputId === testTurnId
+        ? turnVerification(history, testTurnId, latest.start)
+        : undefined
+      return { calls: [...steps.values()], total, turns: history.inputs.length, usage,
+        ...(verification && { verification, verificationTurnId: testTurnId }) }
     },
     /** Passive header/birth snapshot for host projections that must not acquire a session lease. */
     async passiveSessionHeader(id) {

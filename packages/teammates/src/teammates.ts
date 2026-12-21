@@ -92,15 +92,14 @@ export interface TeammatesOptions {
 
 export type TeammateMemberStatus = 'accepted' | 'idle' | 'running' | 'offline' | 'dead'
 
-/** Host-attested reasons a running member is quarantined instead of treated as live. */
+/** Host-attested reasons a member is quarantined instead of treated as live. */
 export const TEAMMATE_RECOVERY_CODES = Object.freeze(['orphan-running', 'dispatch-ambiguous'] as const)
 
 export type TeammateRecoveryCode = (typeof TEAMMATE_RECOVERY_CODES)[number]
 
 /**
- * Additive host-only quarantine marker. It never replaces `status: 'running'`
- * or `activeTurnId`: the exact turn stays recorded so only a matching verified
- * terminal fact can settle it. `turnId` always equals the member's active turn.
+ * Host-only marker preserving the last verified status. The identifier comes
+ * from the active turn or an independent input awaiting a start receipt.
  */
 export interface TeammateRecovery {
   readonly code: TeammateRecoveryCode
@@ -138,7 +137,7 @@ export interface TeammateMember {
   readonly activeTurnId: TurnId | null
   /** Durable wake request; cleared only by turn-started or dispose. */
   readonly wakeId: TeammateWakeId | null
-  /** Null unless a host quarantined this running member; never changed by member commands. */
+  /** Null unless a host quarantined this member. Member commands cannot change it. */
   readonly recovery: TeammateRecovery | null
   /** Additive host-operator disposition; never clears status/activeTurnId/recovery. */
   readonly disposition: TeammateDisposition | null
@@ -154,6 +153,8 @@ export interface TeammateDelivery {
   /** Target session input id committed in the target's own durable history. */
   readonly inputId: InputId
   readonly turnId: TurnId | null
+  /** The host committed this child input to an independent turn. Absent on legacy deliveries. */
+  readonly separateTurn?: true
   /** The root stored a completion without requesting another turn. */
   readonly reportOnly?: true
 }
@@ -258,6 +259,7 @@ export interface AckMessageCommand extends CommandBase {
   readonly memberId: MemberId
   readonly inputId: InputId
   readonly turnId?: TurnId
+  readonly separateTurn?: true
   readonly reportOnly?: true
 }
 
@@ -388,7 +390,7 @@ export type TeammateEffect =
       readonly memberId: MemberId
       readonly sessionId: SessionId
       readonly resume: boolean
-      /** Pending protocol messages in creation order; may be empty after inputs were acked before turn start. */
+      /** Pending mail and acknowledged child inputs still awaiting their own turns, in creation order. */
       readonly pendingMessageIds: readonly MessageId[]
     }
   | {
@@ -650,7 +652,8 @@ function readCommand(input: unknown): TeammateCommand | undefined {
 
   if (type === 'message-acked') {
     if (
-      !record(input, ['type', 'expectedRevision', 'messageId', 'memberId', 'inputId', 'turnId', 'reportOnly']) ||
+      !record(input, ['type', 'expectedRevision', 'messageId', 'memberId', 'inputId', 'turnId', 'separateTurn', 'reportOnly']) ||
+      (input.separateTurn !== undefined && (input.separateTurn !== true || input.turnId !== input.inputId)) ||
       (input.reportOnly !== undefined && (input.reportOnly !== true || input.turnId !== undefined)) ||
       typeof input.messageId !== 'string' ||
       typeof input.memberId !== 'string' ||
@@ -666,6 +669,7 @@ function readCommand(input: unknown): TeammateCommand | undefined {
       memberId: input.memberId,
       inputId: input.inputId,
       ...(turnId !== undefined ? { turnId } : {}),
+      ...(input.separateTurn === true && { separateTurn: true as const }),
       ...(input.reportOnly === true && { reportOnly: true as const }),
     })
   }
@@ -931,6 +935,29 @@ function pendingFor(state: { readonly messages: readonly TeammateMessage[] }, me
   return state.messages.filter((message) => message.status === 'pending' && message.to === memberId)
 }
 
+// Acknowledging delivery stops redelivery. A child host can also bind each
+// committed input to its own turn, which still needs a wake until it settles.
+// Keep ordinary acknowledgements and root notifications on their existing path.
+function turnMail(state: TeammateState, memberId: MemberId, finishing?: TurnId): TeammateMessage[] {
+  if (memberId === state.rootId) return pendingFor(state, memberId)
+  const finished = new Set(state.receipts.filter(r => r.memberId === memberId).map(r => r.turnId))
+  if (finishing !== undefined) finished.add(finishing)
+  return state.messages.filter(({ to, status, delivery }) => to === memberId && (
+    status === 'pending' ||
+    (status === 'acknowledged' && delivery?.separateTurn === true && !finished.has(delivery.inputId))
+  ))
+}
+
+function reservedTurnId(state: TeammateState, member: TeammateMember): TurnId | null {
+  if (member.parentId === null || (member.status !== 'idle' && member.status !== 'offline')) return null
+  // The old local actor only stored inputId. Allow a host to quarantine an
+  // unmatched commitment without changing the effects of any old V1 event.
+  const finished = new Set(state.receipts.filter(r => r.memberId === member.id).map(r => r.turnId))
+  return state.messages.find(m => m.to === member.id && m.status === 'acknowledged' &&
+    m.delivery && (m.delivery.separateTurn || (m.delivery.turnId === null && m.delivery.inputId === m.id)) &&
+    !finished.has(m.delivery.inputId))?.delivery?.inputId ?? null
+}
+
 // ---------------------------------------------------------------------------
 // Initial state and public read helpers.
 // ---------------------------------------------------------------------------
@@ -1142,7 +1169,7 @@ export function planTeammates(state: TeammateState): readonly TeammateEffect[] {
       (member.status !== 'idle' && member.status !== 'offline')
     )
       continue
-    const pendingIds = pendingFor(state, member.id).map((message) => message.id)
+    const pendingIds = turnMail(state, member.id).map((message) => message.id)
     effects.push(
       Object.freeze({
         type: 'start-turn' as const,
@@ -1208,7 +1235,7 @@ function appendTerminal(
   summary: string | undefined,
   nextRevision: number,
 ): TerminalOutcome {
-  const pending = pendingFor(state, member.id)
+  const pending = turnMail(state, member.id, turnId)
   let members = state.members.slice()
   let messages = state.messages.slice()
   const childWake =
@@ -1472,6 +1499,8 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       return rejected('not-recipient', 'Acknowledging member is not the message recipient')
     if (command.reportOnly && (message.kind !== 'completion' || message.to !== state.rootId))
       return rejected('invalid-message', 'Only a root completion can be delivered without a turn')
+    if (command.separateTurn && message.to === state.rootId)
+      return rejected('invalid-message', 'Only child inputs can request a separate turn')
     if (message.status !== 'pending')
       return rejected('message-not-pending', `Message is ${message.status}, not pending`)
     const member = state.members.find((item) => item.id === command.memberId)
@@ -1490,6 +1519,7 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
       delivery: Object.freeze({
         inputId: command.inputId,
         turnId: command.turnId ?? null,
+        ...(command.separateTurn && { separateTurn: true as const }),
         ...(command.reportOnly && { reportOnly: true as const }),
       }),
     })
@@ -1718,11 +1748,17 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if (member.status === 'dead') return rejected('member-not-live', 'Member is dead')
     if (member.recovery !== null)
       return rejected('already-quarantined', 'Member already has a quarantine marker')
-    if (member.status !== 'running' || member.activeTurnId === null)
-      return rejected('invalid-transition', 'Only a running member with an active turn can be quarantined')
+    // A crash between the start intent and its receipt can leave an already
+    // committed child turn without a start fact. Retain only that reserved
+    // identity under quarantine, without asserting it ran or issuing a wake.
+    const turnId = member.status === 'running'
+      ? member.activeTurnId
+      : command.code === 'dispatch-ambiguous' ? reservedTurnId(state, member) : null
+    if (turnId === null)
+      return rejected('invalid-transition', 'Only a running or independently queued turn can be quarantined')
     const updated = freezeMember({
       ...member,
-      recovery: Object.freeze({ code: command.code, turnId: member.activeTurnId }),
+      recovery: Object.freeze({ code: command.code, turnId }),
     })
     const members = Object.freeze(state.members.map((item) => (item.id === member.id ? updated : item)))
     return finish(state, actor, command, { members, messages: state.messages })
@@ -1748,8 +1784,7 @@ function decide(state: TeammateState, actor: TeammateActor, command: TeammateCom
     if (
       member.recovery.code !== command.code ||
       member.recovery.turnId !== command.turnId ||
-      member.status !== 'running' ||
-      member.activeTurnId !== command.turnId
+      (member.activeTurnId ?? reservedTurnId(state, member)) !== command.turnId
     )
       return rejected('recovery-mismatch', 'Code and turn must exactly match the retained quarantine marker')
     const disposition: TeammateDisposition = Object.freeze({

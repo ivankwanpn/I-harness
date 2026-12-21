@@ -20,6 +20,7 @@ import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 import { completionUsage } from './teammate-usage.mjs'
+import { turnVerification } from './teammate-verification.mjs'
 import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
   TEAM_BOARD_READ_TOOL_NAMES,
@@ -43,6 +44,18 @@ export function normalizeTeammateMaxOutputTokens(value) {
     throw new TypeError('teammates maxOutputTokens must be a positive safe integer.')
   return value
 }
+const roleBriefs = Object.freeze({
+  architect: 'Design across modules. Identify interfaces, dependencies, tradeoffs and acceptance checks. Do not edit.',
+  implementer: 'Implement only the assigned changes. Preserve concurrent edits. Reread on version conflicts and report what was actually verified.',
+  test_engineer: 'Independently verify acceptance and regression criteria. Do not write files or run arbitrary commands. Only run offered checks. Report check ID, tested revision or observed file versions, exit code, result and failure summary. Identify unknown or changing versions. If blocked or no checks are configured, mark them unrun and ask the lead to configure or reassign. Task completion alone never proves a pass.',
+  reviewer: 'Independently review the changes and evidence. Report concrete findings with file locations and impact first. Static review only. Flag missing verification.',
+  diagnostician: 'Reproduce and isolate the cause using available evidence and offered checks. Explain what was observed, what is inferred and how to verify a fix. Do not edit.',
+})
+function roleInstructions(role) {
+  return 'Your role is ' + role + '. ' + roleBriefs[role] +
+    ' Work within this assignment. Do not delegate. Report the result, evidence and remaining risks to the lead. After two equivalent unexpected failures, diagnose before retrying. Never claim unrun checks passed.'
+}
+
 const WRITE_TOOLS = new Set(['create_workspace_file', 'edit_workspace_file'])
 const READ_TOOLS = new Set(['read_file', 'read_git_changes'])
 const SEARCH_TOOLS = new Set(['find_files', 'search_text'])
@@ -334,7 +347,7 @@ export function teammateChildSessionId(root, memberId) {
 }
 
 /** Build the bounded, pure-JSON terminal summary used by live actors and passive recovery. */
-export function summarizeTeammateTurn(settled, usage, limits) {
+export function summarizeTeammateTurn(settled, usage, limits, verification) {
   const failureCode =
     settled.status === 'failed' && typeof settled.code === 'string' && settled.code.length > 0
       ? settled.code
@@ -344,6 +357,7 @@ export function summarizeTeammateTurn(settled, usage, limits) {
     answer: typeof settled.answer === 'string' ? settled.answer : null,
     ...(failureCode !== null ? { code: failureCode } : {}),
     usage: completionUsage(usage),
+    ...(verification && { verification }),
   }
   const max = Math.min(limits?.maxSummaryChars ?? 8192, limits?.maxMessageChars ?? 16384)
   let text = JSON.stringify(body)
@@ -351,6 +365,13 @@ export function summarizeTeammateTurn(settled, usage, limits) {
   // escaping and never discard an entire answer because of a quote or emoji.
   if (text.length > max && body.usage.scope === 'turn') {
     body.usage = completionUsage({ ...body.usage, scope: undefined })
+    text = JSON.stringify(body)
+  }
+  // A host can configure a tiny mailbox. Never lose the terminal receipt
+  // or reduce a partial list to a misleading "no checks" claim.
+  if (text.length > max && verification &&
+      JSON.stringify({ ...body, answer: null }).length + 64 > max) {
+    delete body.verification
     text = JSON.stringify(body)
   }
   if (text.length > max && body.answer) {
@@ -498,7 +519,10 @@ export function createTeammateActorHost(options) {
 
   async function terminalFact(actor, turn, settled) {
     const usage = await actor.loc.turnUsage(actor.log, turn.inputId, settled.start).catch(() => null)
-    const summary = summarizeTeammateTurn(settled, usage, actor.limits)
+    const verification = actor.role === 'test_engineer'
+      ? turnVerification(openTextEventHistory(actor.log), turn.inputId, settled.start)
+      : undefined
+    const summary = summarizeTeammateTurn(settled, usage, actor.limits, verification)
     const type = TERMINAL_FACT[settled.status]
     if (!type) throw localFailure('TEAMMATE_ACTOR_UNKNOWN_OUTCOME', '隊友回合沒有可回報的終止狀態。')
     return {
@@ -580,6 +604,30 @@ export function createTeammateActorHost(options) {
     })
   }
 
+  // Use the same role filters for the lead's preflight and the child registry.
+  function offeredChecks(role, capabilities) {
+    const canRun = capabilities.includes('testExecute')
+    const ordinary = canRun && checkPilot?.enabled && checkPilot.roles.includes(role)
+    const confined = canRun && confinedPilot?.enabled && confinedPilot.roles.includes(role)
+    return {
+      workspace: ordinary ? checkPilot.catalog : [],
+      snapshot: confined ? confinedPilot.catalog : [],
+      snapshotCommands: confined ? confinedPilot.commands : [],
+    }
+  }
+
+  function describeRole(role) {
+    const capabilities = roleCapabilities(role)
+    const checks = offeredChecks(role, capabilities)
+    return {
+      read: capabilities.includes('read'),
+      search: capabilities.includes('search'),
+      edit: capabilities.includes('edit'),
+      checks: Object.fromEntries(Object.entries(checks).filter(([, entries]) => entries.length)
+        .map(([kind, entries]) => [kind, entries.map(entry => entry.id)])),
+    }
+  }
+
   function bindingRecord(memberId, role, capabilities, childSessionId, canEdit) {
     return {
       kind: ACTOR_BINDING_KIND,
@@ -641,6 +689,21 @@ export function createTeammateActorHost(options) {
     }
   }
 
+  async function childModel(selection) {
+    try {
+      return await modelFactory(selection)
+    } catch (cause) {
+      if (!selection.previousBinding || cause?.code !== 'MODEL_BINDING_CHANGED') throw cause
+      // A changed child route must not prevent the lead from opening. Core
+      // restores each queued input from its own binding and records its outcome.
+      // Keep new work on this child closed to any replacement route as well.
+      return {
+        binding: selection.previousBinding,
+        async generate() { throw cause },
+      }
+    }
+  }
+
   async function launchMember(effect) {
     if (closed || shuttingDown) throw localFailure('TEAMMATE_ACTOR_CLOSED', '隊友 actor host 已關閉。')
     if (!effect || effect.type !== 'launch-member')
@@ -687,7 +750,7 @@ export function createTeammateActorHost(options) {
       // Never redirect an existing teammate's history to a subsequently
       // selected role default. Reopen only its previously admitted model.
       const prior = !freshBinding && openTextEventHistory(log).inputs.at(-1)
-      const rawModel = await modelFactory({
+      const rawModel = await childModel({
         ...(prior && { previousBinding: prior.binding ?? null }),
         memberId: effect.memberId,
         name: effect.name,
@@ -716,20 +779,10 @@ export function createTeammateActorHost(options) {
                 return typeof value === 'function' ? value.bind(target) : value
               },
             })
-      const workspaceCheckAllowed =
-        checkPilot?.enabled === true &&
-        capabilities.includes('testExecute') &&
-        checkPilot.roles.includes(effect.role)
-      const confinedSnapshotCheckAllowed =
-        confinedPilot?.enabled === true &&
-        confinedPilot.catalog.length > 0 &&
-        capabilities.includes('testExecute') &&
-        confinedPilot.roles.includes(effect.role)
-      const confinedSnapshotCommandAllowed =
-        confinedPilot?.enabled === true &&
-        confinedPilot.commands.length > 0 &&
-        capabilities.includes('testExecute') &&
-        confinedPilot.roles.includes(effect.role)
+      const checks = offeredChecks(effect.role, capabilities)
+      const workspaceCheckAllowed = checks.workspace.length > 0
+      const confinedSnapshotCheckAllowed = checks.snapshot.length > 0
+      const confinedSnapshotCommandAllowed = checks.snapshotCommands.length > 0
       const allowedToolNames = new Set([
         ...(capabilities.includes('read') ? READ_TOOLS : []),
         ...(capabilities.includes('search') ? SEARCH_TOOLS : []),
@@ -765,6 +818,7 @@ export function createTeammateActorHost(options) {
         queueSignal: queueController.signal,
         maxToolCalls: toolCallLimit,
         ...(outputTokenLimit !== undefined ? { maxOutputTokens: outputTokenLimit } : {}),
+        extraInstructions: roleInstructions(effect.role),
         toolFilter: (tool) => allowedToolNames.has(tool.definition.name),
         operatorTools: () => [...roleTools, ...boardTools, ...workspaceCheckTools, ...confinedSnapshotCheckTools, ...confinedSnapshotCommandTools],
         requestApproval: (call, context, toolEffect, ...rest) => {
@@ -857,7 +911,9 @@ export function createTeammateActorHost(options) {
       )
     }
     if (!actor.unstarted.includes(inputId)) actor.unstarted.push(inputId)
-    return { inputId }
+    // The child core queues one independent turn per input, even when it
+    // accepts that input during a running turn. Persist its eventual turn id.
+    return { inputId, turnId: inputId, separateTurn: true }
   }
 
   async function startTurn(effect) {
@@ -867,9 +923,13 @@ export function createTeammateActorHost(options) {
     const actor = actors.get(effect.memberId)
     if (!actor || actor.sessionId !== effect.sessionId)
       throw localFailure('TEAMMATE_ACTOR_UNKNOWN', '沒有符合此會話綁定的活躍隊友 actor。')
-    const inputId = actor.unstarted.shift()
+    // A restart can lose the in-memory queue between committing an input
+    // and registering its watcher. Reattach only to a committed child input.
+    const inputId = effect.pendingMessageIds?.find(id => actor.run.session.input(id)) ?? actor.unstarted[0]
     if (!inputId)
       throw localFailure('TEAMMATE_ACTOR_NO_INPUT', '沒有已提交的隊友輸入可供啟動回合。')
+    const index = actor.unstarted.indexOf(inputId)
+    if (index !== -1) actor.unstarted.splice(index, 1)
     const turnId = inputId
     const turn = { turnId, inputId, interruptRequested: false, done: undefined, settled: undefined }
     actor.turns.set(turnId, turn)
@@ -902,8 +962,17 @@ export function createTeammateActorHost(options) {
       return { outcome: 'not-interrupted' }
     }
     if (turn) await turn.done.catch(() => {})
-    if (settled.status === 'stopped' || settled.status === 'cancelled' || settled.status === 'interrupted')
+    if (settled.status === 'stopped' || settled.status === 'cancelled' || settled.status === 'interrupted') {
+      // The interrupt acknowledgement is the only terminal delivery. Retain
+      // evidence committed before cancellation without waking the watcher.
+      if (actor.role === 'test_engineer' && Number.isSafeInteger(settled.start)) {
+        const { fact } = await terminalFact(actor, { inputId, turnId: effect.turnId }, {
+          ...settled, status: 'interrupted', answer: null,
+        })
+        return { outcome: 'interrupted', summary: fact.summary }
+      }
       return { outcome: 'interrupted', summary: 'Cancelled child actor turn.' }
+    }
     // The turn ended normally before cancellation took effect. The watcher saw
     // the interrupt flag and skipped reporting, so publish that terminal fact
     // asynchronously (never re-entering the supervisor from inside this port).
@@ -1059,6 +1128,7 @@ export function createTeammateActorHost(options) {
     terminalFacts: () => Object.freeze([...terminalRecords]),
     sessionIdFor: (memberId) => actors.get(memberId)?.sessionId,
     readBinding,
+    roleCapabilities: describeRole,
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),
     maxToolCalls: toolCallLimit,
     maxOutputTokens: outputTokenLimit,

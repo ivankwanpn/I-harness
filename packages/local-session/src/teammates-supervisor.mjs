@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
+import path from 'node:path'
 import { planTeammates, replayTeammates, waitMessages } from '@ih-neo/teammates'
 import {
   createTeammatesLedger,
+  finishObservedIntent,
   normalizeTeammatesReceipt,
   teammatesDispatchId,
 } from './teammates-ledger.mjs'
@@ -9,6 +11,9 @@ import { localFailure } from './resource.mjs'
 
 const STALE_INTENT_REASON =
   'Unconfirmed dispatch intent recovered after restart; it will not be retried automatically.'
+// A second supervisor in this process must not fence an active writer as
+// crashed. The durable journal still arbitrates claims across processes.
+const activeClaims = new Set()
 const PORTS = Object.freeze({
   'launch-member': 'launchMember',
   'deliver-message': 'deliverMessage',
@@ -71,6 +76,7 @@ function factForEffect(effect, receipt) {
         memberId: effect.toMemberId,
         inputId: receipt.inputId,
         ...(receipt.turnId !== undefined ? { turnId: receipt.turnId } : {}),
+        ...(receipt.separateTurn && { separateTurn: true }),
         ...(receipt.reportOnly && { reportOnly: true }),
       }
     case 'start-turn':
@@ -98,6 +104,7 @@ function receiptFactApplied(state, effect, receipt) {
       return (
         message?.delivery?.inputId === receipt.inputId &&
         message.delivery.reportOnly === receipt.reportOnly &&
+        message.delivery.separateTurn === receipt.separateTurn &&
         (receipt.turnId === undefined || message.delivery.turnId === receipt.turnId)
       )
     }
@@ -155,7 +162,7 @@ export function createTeammatesSupervisor(options) {
     ...(stateRoot !== undefined ? { stateRoot } : {}),
   })
   let lockTail = Promise.resolve()
-  const owned = new Set()
+  const claimKey = dispatchId => path.resolve(root, dispatchId)
 
   function locked(task) {
     const run = lockTail.catch(() => {}).then(task)
@@ -202,6 +209,39 @@ export function createTeammatesSupervisor(options) {
     }
   }
 
+  async function dispatchEffect(effect, revision, report) {
+    const intent = await ledger.claimDispatch(effect, revision)
+    if (!intent) return true // Reload the winning supervisor's claim.
+    // This is the only point that can prove the claimed port was never entered.
+    if (options.signal?.aborted) {
+      await finishObservedIntent(ledger, intent, { kind: 'withdrawn' })
+      return false
+    }
+    const { dispatchId, effectType, effectKey } = intent
+    let receipt
+    let reason = 'Host port returned an invalid or unconfirmed receipt.'
+    try {
+      const raw = await invokePort(effect)
+      try {
+        receipt = normalizeTeammatesReceipt(effect.type, raw, ledger.initial.limits)
+      } catch {
+        receipt = undefined
+      }
+    } catch (error) {
+      reason = errorText(error)
+    }
+    if (!receipt) {
+      const ended = await finishObservedIntent(ledger, intent, { kind: 'ambiguous', reason })
+      if (ended) report.ambiguous.push(deepFreeze({ dispatchId, effectType, effectKey, reason }))
+      return true
+    }
+    const ended = await finishObservedIntent(ledger, intent, { kind: 'result', receipt })
+    if (!ended)
+      throw localFailure('TEAMMATES_DISPATCH_JOURNAL_INVALID', '隊友派送結果無法寫入仍開啟的意圖。')
+    report.executed.push(deepFreeze({ dispatchId, effectType, effectKey, receipt }))
+    return true
+  }
+
   async function executeInternal() {
     const report = { executed: [], recovered: [], ambiguous: [], pendingFacts: [] }
     const triedFacts = new Set()
@@ -216,8 +256,8 @@ export function createTeammatesSupervisor(options) {
       // Any intent not owned by this call survived a previous process crash (or
       // an interrupted result write). Fence it before touching fresh effects.
       for (const entry of dispatches) {
-        if (entry.status !== 'intent' || owned.has(entry.dispatchId)) continue
-        const ended = await ledger.finishDispatch(entry.dispatchId, {
+        if (entry.status !== 'intent' || activeClaims.has(claimKey(entry.dispatchId))) continue
+        const ended = await finishObservedIntent(ledger, entry, {
           kind: 'ambiguous',
           reason: STALE_INTENT_REASON,
         })
@@ -287,75 +327,18 @@ export function createTeammatesSupervisor(options) {
       let acted = false
       for (const effect of planTeammates(state)) {
         const dispatchId = teammatesDispatchId(ledger.headerDigest, effect)
+        const key = claimKey(dispatchId)
+        // Another local pump owns this effect. It must finish delivery before
+        // a later start can read the target's committed input.
+        if (activeClaims.has(key)) break
         if (dispatches.some((entry) => entry.dispatchId === dispatchId)) continue
-        const intent = await ledger.claimDispatch(effect, state.revision)
-        if (!intent) {
-          // Another supervisor won the intent race. Reload and never call the port here.
-          acted = true
-          break
-        }
-        owned.add(dispatchId)
-        let rawReceipt
-        let failure
-        let failed = false
+        if (options.signal?.aborted) break
+        activeClaims.add(key)
         try {
-          rawReceipt = await invokePort(effect)
-        } catch (error) {
-          failed = true
-          failure = error
+          acted = await dispatchEffect(effect, state.revision, report)
+        } finally {
+          activeClaims.delete(key)
         }
-        owned.delete(dispatchId)
-        if (failed) {
-          const reason = errorText(failure)
-          const ended = await ledger.finishDispatch(dispatchId, { kind: 'ambiguous', reason })
-          if (ended)
-            report.ambiguous.push(
-              deepFreeze({
-                dispatchId,
-                effectType: effect.type,
-                effectKey: intent.effectKey,
-                reason,
-              }),
-            )
-          acted = true
-          break
-        }
-        let receipt
-        try {
-          receipt = normalizeTeammatesReceipt(effect.type, rawReceipt, ledger.initial.limits)
-        } catch {
-          receipt = undefined
-        }
-        if (!receipt) {
-          const reason = 'Host port returned an invalid or unconfirmed receipt.'
-          const ended = await ledger.finishDispatch(dispatchId, { kind: 'ambiguous', reason })
-          if (ended)
-            report.ambiguous.push(
-              deepFreeze({
-                dispatchId,
-                effectType: effect.type,
-                effectKey: intent.effectKey,
-                reason,
-              }),
-            )
-          acted = true
-          break
-        }
-        const ended = await ledger.finishDispatch(dispatchId, { kind: 'result', receipt })
-        if (!ended)
-          throw localFailure(
-            'TEAMMATES_DISPATCH_JOURNAL_INVALID',
-            '隊友派送結果無法寫入仍開啟的意圖。',
-          )
-        report.executed.push(
-          deepFreeze({
-            dispatchId,
-            effectType: effect.type,
-            effectKey: intent.effectKey,
-            receipt,
-          }),
-        )
-        acted = true
         break
       }
       if (acted) continue

@@ -72,7 +72,7 @@ The child location is opened with `{ workspaceEdits: canEdit }`. On resume the a
 
 ## Role-scoped real tools and approval
 
-The actor host uses the real `localWorkspace.location(...).writer()/execute()` and `openTextSession` path. **C6c least-privilege mapping:** the actor host exports `TEAMMATE_ACTOR_CAPABILITIES = ['read', 'search', 'edit']`, the concrete capability domains it can enforce today. At launch it filters `config.availableCapabilities` to that set before deriving effective capabilities, so abstract `testExecute`/`command`/`delegate`/`interrupt` are never recorded or advertised as executable child capabilities even if a host passes them. Desktop's `teammateConfig` also passes only `read`, `search`, `edit` as root-authorized and available capabilities.
+The host uses `localWorkspace.location(...).writer()/execute()` and `openTextSession`. The base `TEAMMATE_ACTOR_CAPABILITIES` are `read`, `search` and `edit`. The host can additionally offer `testExecute` when a configured check catalog and role allowlist are present. The root authorization and role ceiling still apply.
 
 Both mounted built-ins and per-input operator tools pass through `loc.execute(... toolFilter)`, allowing only the concrete tools mapped from effective capabilities:
 
@@ -83,7 +83,7 @@ Both mounted built-ins and per-input operator tools pass through `loc.execute(..
 | `edit` (`canEdit`) | `create_workspace_file`, `edit_workspace_file`; child `workspaceEdits:true` |
 | task board (separate, when `taskBoard` service injected) | `team_task_create`, `team_task_list`, `team_task_get`, `team_task_update` regardless of capability ceiling—board operations mutate shared coordination state, not product files or a workspace capability |
 
-Everything else from `mountSessionTools` (web/services/reference/model-work/todo/test/command/typecheck/goal/plan/PTC/extension tools) is not offered to child actors. `test_engineer`, `diagnostician`, `architect`, and `reviewer` effective capabilities are `read`,`search` only; their real model request frames contain exactly the four read/search tools plus injected board tools when configured, with no write tools. `test_engineer` remains non-editable even when rootAuthorized/available include `edit`; its role ceiling is `read`,`search`,`testExecute`, and `testExecute` is not concrete yet. `implementer` gets read/search/edit when root-authorized and available; withholding `edit` produces no write tools and no `workspaceEdits`.
+A tester or diagnostician can run only the applicable workspace or snapshot checks. The check tool accepts one operator-defined ID. The underlying workspace program can have side effects, so the host verifies approval for every invocation. Check execution does not grant `edit`, an arbitrary shell, or the ability to delegate.
 
 ### Child tool-call budget (host-owned, not model/pure policy)
 
@@ -106,7 +106,7 @@ When a child model keeps requesting tools past the cap, core hides tools on the 
 
 Admission is explicitly host-owned: inputs are submitted with `approval: 'ask-all'`, `allowLiveTools: true`, and origin `{kind:'host', purpose:'teammate'}`. `loc.execute` receives `claimApproval: () => 'ask-all'` and the actor host's `requestApproval` callback. The default callback allows read effects and allows write effects only for `create_workspace_file`/`edit_workspace_file` when `info.canEdit` is true; everything else is denied. Callers may inject `approveTool(call, ctx, effect, info)` to layer their own policy/UI. No human-origin grant is reused. The host still owns approvals; this slice implements the concrete role-scoped workspace approval path, not a general approval UI.
 
-In this slice only `read`, `search`, and `edit` have actual concrete child tool mappings. **No approved test runner, shell command, delegation, or teammate-interrupt tool family is implemented for child actors**; `testExecute` remains an abstract future ceiling for `implementer`/`test_engineer`/`diagnostician`, and `command` remains an abstract future implementer ceiling only. The real `read_file`/`edit_workspace_file` tools enforce workspace-relative paths and file versions as usual. `read_git_changes` requires `read`; omitting `read` or `search` from effective capabilities omits their tools even if other tools remain.
+For `test_engineer`, the terminal summary can include `verification` derived from trusted check receipts in the same turn, including checks nested in an authorized program. The host keeps the last eight and reports the number omitted. A test may fail even if the model finished normally. An interrupt preserves earlier results. The model report and task board are separate from this evidence.
 
 ## Ports, host-origin input, completion and usage
 

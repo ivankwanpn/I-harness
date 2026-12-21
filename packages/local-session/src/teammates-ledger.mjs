@@ -231,12 +231,14 @@ export function normalizeTeammatesReceipt(effectType, value, limits = {}) {
     return deepFreeze({ sessionId: value.sessionId })
   }
   if (effectType === 'deliver-message') {
-    if (!plain(value, ['inputId'], ['turnId', 'reportOnly']) || !isOpaque(value.inputId)) return undefined
+    if (!plain(value, ['inputId'], ['turnId', 'separateTurn', 'reportOnly']) || !isOpaque(value.inputId)) return undefined
+    if (value.separateTurn !== undefined && (value.separateTurn !== true || value.turnId !== value.inputId)) return undefined
     if (value.reportOnly !== undefined && (value.reportOnly !== true || value.turnId !== undefined)) return undefined
     if (value.turnId !== undefined && !isOpaque(value.turnId)) return undefined
     return deepFreeze({
       inputId: value.inputId,
       ...(value.turnId !== undefined ? { turnId: value.turnId } : {}),
+      ...(value.separateTurn === true && { separateTurn: true }),
       ...(value.reportOnly === true && { reportOnly: true }),
     })
   }
@@ -293,9 +295,27 @@ function restoreEvents(initial, rows, decode) {
   return deepFreeze({ state, events })
 }
 
+// A stable dispatch id may be claimed again after a confirmed withdrawal.
+// Keep the precise row identity private so a stale observer cannot finish
+// the next claim for the same effect.
+const intentRevisions = new WeakMap()
+const observedIntent = Symbol('observed teammate dispatch')
+
+function intentView(row, revision) {
+  const { kind, ...fields } = row
+  const entry = { ...fields, status: 'intent', receipt: null, reason: null }
+  intentRevisions.set(entry, revision)
+  return entry
+}
+
+export function finishObservedIntent(ledger, intent, outcome) {
+  if (!intentRevisions.has(intent)) throw invalidDispatch()
+  return ledger.finishDispatch(intent.dispatchId, { ...outcome, [observedIntent]: intent })
+}
+
 function restoreDispatches(rows, decode, headerDigest, limits) {
   const entries = new Map()
-  for (const raw of rows) {
+  for (const [index, raw] of rows.entries()) {
     const row = decode(raw)
     if (!isRecord(row) || row.version !== 1 || typeof row.kind !== 'string') throw invalidDispatch()
     if (row.kind === 'intent') {
@@ -311,17 +331,14 @@ function restoreDispatches(rows, decode, headerDigest, limits) {
         entries.has(row.dispatchId)
       )
         throw invalidDispatch()
-      entries.set(row.dispatchId, {
-        version: 1,
-        dispatchId: row.dispatchId,
-        effectType: effect.type,
-        effectKey: row.effectKey,
-        effect,
-        eventRevision: row.eventRevision,
-        status: 'intent',
-        receipt: null,
-        reason: null,
-      })
+      entries.set(row.dispatchId, intentView({ ...row, effect }, index + 1))
+      continue
+    }
+    if (row.kind === 'withdrawn') {
+      const entry = entries.get(row.dispatchId)
+      if (!plain(row, ['version', 'kind', 'dispatchId', 'intentRevision']) ||
+          entry?.status !== 'intent' || intentRevisions.get(entry) !== row.intentRevision) throw invalidDispatch()
+      entries.delete(row.dispatchId)
       continue
     }
     if (row.kind === 'result') {
@@ -477,7 +494,8 @@ export function createTeammatesLedger(storage, root, options) {
     )
   }
 
-  /** Atomically create an intent if this outbox effect has never been claimed. */
+  const localClaims = new WeakSet()
+  /** Atomically claim an effect without a retained dispatch. */
   async function claimDispatch(effect, eventRevision) {
     const normalized = normalizeEffect(effect)
     if (!normalized) throw localFailure('TEAMMATES_DISPATCH_JOURNAL_INVALID', '無法記錄無效的隊友派送效果。')
@@ -498,21 +516,12 @@ export function createTeammatesLedger(storage, root, options) {
         effect: normalized,
         eventRevision,
       }
-      created = intent
+      created = intentView(intent, rows.length + 1)
       return intent
     }, authorize)
     if (!created) return null
-    return deepFreeze({
-      version: 1,
-      dispatchId,
-      effectType: normalized.type,
-      effectKey,
-      effect: normalized,
-      eventRevision,
-      status: 'intent',
-      receipt: null,
-      reason: null,
-    })
+    localClaims.add(created)
+    return deepFreeze(created)
   }
 
   /** Append a host-attested result or an ambiguous outcome to an open intent. */
@@ -523,8 +532,13 @@ export function createTeammatesLedger(storage, root, options) {
       const entries = restoreDispatches(rows, decode, headerDigest, initial.limits)
       const current = entries.find((entry) => entry.dispatchId === dispatchId)
       if (!current || current.status !== 'intent') return undefined
+      const claim = outcome[observedIntent]
+      const intentRevision = intentRevisions.get(current)
+      if (claim && intentRevisions.get(claim) !== intentRevision) return undefined
       let row
-      if (outcome.kind === 'result') {
+      if (outcome.kind === 'withdrawn' && localClaims.has(claim)) {
+        row = { version: 1, kind: 'withdrawn', dispatchId, intentRevision }
+      } else if (outcome.kind === 'result') {
         const receipt = normalizeTeammatesReceipt(current.effectType, outcome.receipt, initial.limits)
         if (!receipt) throw invalidDispatch()
         row = { version: 1, kind: 'result', dispatchId, receipt }

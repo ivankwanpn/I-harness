@@ -10,13 +10,13 @@ const limits = { ...DEFAULT_PTC_HOST_CONFIG.limits, maxStructuredStringLength: 1
   maxFrameBytes: 262144, maxOutputBytes: 196608 }
 const source = content => ({ trust: 'untrusted-web-content', url: 'https://example.test/', truncated: false, content })
 const request = {runId:'run-a', callId:'c1'}
-function batch(size = limits) {
+function batch(size = limits, owner) {
   const turnSignal = new AbortController().signal
   const outer = { sessionId:'session', inputId:'input', start:2, turnSignal, signal:turnSignal, request:3, callId:'outer' }
   const ctx = { ...outer, nestedCall:true, outerCallId:'outer', callId:'page', signal:new AbortController().signal }
   const read = vi.fn(() => { throw Error('active reads must not access the journal') })
   const saved = savedOutputTool({ open:true, sessionId:'session', records:read },
-    () => ({status:'started',start:2}), undefined, size)
+    () => ({status:'started',start:2}), owner, size)
   saved.begin({ signal:turnSignal, start:2, inputId:'input', isActive:()=>true })
   const run = saved.web.run(outer, size)
   const get = (ref, args = {}, c = ctx) => saved.tool.execute({kind:'read',ref,...args}, c)
@@ -81,6 +81,17 @@ it.each([limits, DEFAULT_PTC_HOST_CONFIG.limits])('round trips exact untrusted t
   expect(read).not.toHaveBeenCalled()
 })
 
+it('does not return a cached web page after workspace shutdown', async () => {
+  const owner = new AbortController()
+  const { run, get, saved } = batch(limits, owner.signal)
+  const page = run.present(request, source('x'.repeat(165000)))
+  expect((await get(page.ref)).errorCode).toBeUndefined()
+  owner.abort()
+  expect((await get(page.ref)).errorCode).toBe('RECORDED_OUTPUT_UNAVAILABLE')
+  run.close()
+  saved.close()
+})
+
 it('restricts automatic companion discovery to eligible registry controls', () => {
   const web = fetchProvider({fetchProvider:'http'}, () => {}).tool
   const read = batch().saved.tool
@@ -103,7 +114,10 @@ it('never fabricates a continuation for a rejected or unrelated nested call', ()
   const record = {type:'ptc/run',version:1,runId:'run-a',registry:true,status:'failed',partial:false,
     calls:[good, {...good,tool:'other'}, {...good,started:false}, {...good,outcome:{kind:'denied'}},
       {...good,ignoredSettlement:true}, {...good,effect:'write'}]}
-  const text = programResultText({name:'run_code'}, {request:3,content:JSON.stringify(record)})
+  const project = row => programResultText({name:'run_code'}, {request:3,content:JSON.stringify(row)})
+  const unavailable = JSON.parse(project(record))
+  expect(unavailable.calls[0]).toEqual({tool:'web_fetch',status:'success'})
+  const text = project({...record, webReader:true})
   expect(text).not.toContain(value.content)
   expect(JSON.parse(text).calls.map(c=>!!c.ref)).toEqual([true,false,false,false,false,false])
 })

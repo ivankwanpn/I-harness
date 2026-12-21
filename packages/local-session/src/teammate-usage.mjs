@@ -115,9 +115,14 @@ export async function agentTurnRecords(ledger, id, history, signal) {
   for (const row of rows) turns.get(row.inputId).rows.push(row)
   const all = [...turns.values()]
   for (const turn of all) {
+    // The ledger visits ordinary calls, recoveries and pending attempts in separate groups.
+    // Restore dispatch order so a recovery follows its rejected call at the same step.
+    turn.rows.sort((a, b) => a.step - b.step || (a.contextRetry ?? 0) - (b.contextRetry ?? 0))
+    const missingOriginal = turn.rows.some((row, i, rows) => row.contextRetry === 1 &&
+      (rows[i - 1]?.outcome !== 'failed' || rows[i - 1].step !== row.step))
     const terminal = turn.rows.filter(row => ['tools', 'end'].includes(row.outcome))
-    turn.incomplete = turn.status !== 'completed' || !turn.expected || terminal.length !== turn.expected ||
-      !terminal.some(row => row.outcome === 'end')
+    turn.incomplete = turn.status !== 'completed' || missingOriginal || !turn.expected ||
+      terminal.length !== turn.expected || !terminal.some(row => row.outcome === 'end')
   }
   return { rows, turns: all, incomplete: unmatched || !all.length || all.some(turn => turn.incomplete) }
 }

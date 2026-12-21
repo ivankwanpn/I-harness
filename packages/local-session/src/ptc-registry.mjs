@@ -1,4 +1,5 @@
 import { generateGuestSdk, isCanonicalToolName, parseToolDescriptor } from '@ih-neo/ptc-protocol'
+import { programChecks } from './teammate-verification.mjs'
 import { webResultRef } from './ptc-web-results.mjs'
 import { localFailure } from './resource.mjs'
 
@@ -109,15 +110,21 @@ export function programResultText(call, fact) {
     if (typeof p?.callId === 'string' && Number.isSafeInteger(p.nextOffset) && p.nextOffset > 0)
       paged.set(p.callId, p.nextOffset)
   }
-  const calls = record.calls.map((c) => {
+  const checks = programChecks(call, fact)
+  const calls = record.calls.map((c, index) => {
+    const check = checks?.get(index)
     const outcome = c?.outcome
     const exitCode = outcome?.kind === 'success' && (c.tool === 'run_local_command' || c.tool === 'run_command')
       ? outcome.value?.exitCode : undefined
     const failedExit = Number.isSafeInteger(exitCode) && exitCode !== 0
-    const ref = (failedBatch || paged.has(c?.callId)) && webResultRef(fact.request, record.runId, c)
+    // Only offer a recovery route that was mounted for this program.
+    const ref = ((record.webReader === true && failedBatch) || paged.has(c?.callId)) &&
+      webResultRef(fact.request, record.runId, c)
     return {
       tool: c?.tool,
-      status: failedExit ? 'error' : outcome?.kind ?? c?.status,
+      status: failedExit || (check && check.status !== 'passed' && outcome?.kind === 'success')
+        ? 'error' : outcome?.kind ?? c?.status,
+      ...(check && { check }),
       ...(failedExit && { exitCode }),
       ...(ref && {
         reader: 'read_saved_output', ref, totalUnits: outcome.value.content.length,

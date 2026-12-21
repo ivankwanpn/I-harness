@@ -6,7 +6,7 @@ import {
   summarizeTeammateTurn,
 } from './teammates-actor-host.mjs'
 import { createTeammatesLedger } from './teammates-ledger.mjs'
-import { classifyRunningChild } from './teammates-recovery.mjs'
+import { classifyRunningChild, recoverChildStarts } from './teammates-recovery.mjs'
 import { createTeammatesSupervisor } from './teammates-supervisor.mjs'
 import { createTeamBoardTools } from './team-board-tools.mjs'
 import { localFailure } from './resource.mjs'
@@ -25,8 +25,9 @@ export const TEAMMATES_POLICY_PROMPT = [
   'Teammates share this workspace and mailbox; each role has a capability ceiling, not extra grants. subagent and send_message return durable acceptance, not completion—wait_agent/list_agents show progress and terminal receipts.',
   'Teammate messages arrive as host-origin inputs. When the host mounts the shared task board, every live member can create, read and manage assigned tasks through team_task_create, team_task_list, team_task_get and team_task_update; only the Lead can reassign. Task changes never wake an idle teammate.',
   'For multi-step teamwork, check team_task_list first and reuse existing work. Track each assignment on the shared board with a short title, dependencies and affected paths. Give the teammate its task ID and ask it to claim the task, then complete it after verification. Use the current task revision for updates. If blocked or rejected, inspect the current task before retrying. Do not create duplicate tasks or repeat an unchanged rejected call.',
+  'Choose independent assignments only when useful. Check list_agents first. State the goal, allowed files and acceptance criteria. Reuse a worker via send_message for a follow-up or retest. Continue independent work while waiting. Have a separate reviewer check major changes.',
   'Role guidance: architect and reviewer are read-only (read/search); reviewer does static review and cannot run commands or tests. implementer has read/search and can edit workspace files when edit is granted; prefer an implementer for actual workspace edits. test_engineer and diagnostician have read/search and can run only operator-configured workspace checks, and only when the host offers that check tool; if no check tool is offered they have read/search only. When executable checks are available, use test_engineer for executable verification. Never ask a teammate to bypass approvals or grants.',
-  'Keep work concise and finish when required edits and available verification/review evidence are reasonably gathered; do not expand the team just to exhaust maxMembers. Reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables; if a report was truncated or evidence is incomplete, say the report is inconclusive or failed. Implementers keep changes focused and test them; testers use available checks when offered.',
+  'Keep work concise and finish when required edits and available verification/review evidence are reasonably gathered; do not expand the team just to exhaust maxMembers. Reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables; if a report was truncated or evidence is incomplete, say the report is inconclusive or failed. Implementers write product code and tests. Check the subagent tool for live permissions. Only check receipts count as execution evidence. If none are offered or execution is denied, mark verification unrun and configure or reassign it. Task completion alone is not a pass.',
   'wait_agent results and completion messages are real completion or failure deliveries. A failed turn such as MODEL_TRUNCATED is a truthful terminal result, not a missing result or a hang. Do not assume an idle teammate means its result was lost: inspect list_agents (status, lastReceipt, failureCode) and delivered messages. Avoid duplicate reviewers and do not retry a deterministic failed reviewer indefinitely; at most one targeted retry only for a concrete fixable cause or capacity issue, otherwise preserve the failure as a limitation and finalize with the verified evidence.',
 ].join(' ')
 
@@ -224,7 +225,8 @@ export async function createTeammatesService(options) {
   if (
     !isRecord(rootSink) ||
     typeof rootSink.deliverMessage !== 'function' ||
-    typeof rootSink.startTurn !== 'function'
+    typeof rootSink.startTurn !== 'function' ||
+    (rootSink.deferRecovery !== undefined && typeof rootSink.deferRecovery !== 'function')
   )
     throw new TypeError('teammates service requires a rootSink with deliverMessage() and startTurn().')
   if (authorize !== undefined && typeof authorize !== 'function')
@@ -249,6 +251,7 @@ export async function createTeammatesService(options) {
   const rootActor = Object.freeze({ kind: 'member', id: rootId })
   let supervisor
   let actorHost
+  let recovering = true
   let tail = Promise.resolve()
   const stopWaiting = new AbortController()
   let shuttingDown = false
@@ -332,6 +335,7 @@ export async function createTeammatesService(options) {
 
   supervisor = createTeammatesSupervisor({
     storage: workspace.storage,
+    signal: stopWaiting.signal,
     root: ledgerRoot,
     sessionId: root.sessionId,
     birth: root.birth,
@@ -360,7 +364,7 @@ export async function createTeammatesService(options) {
         })
       const result = await supervisor.report(
         { ...fact, expectedRevision: state.revision },
-        { pump: !shuttingDown },
+        { pump: !recovering && !shuttingDown },
       )
       last = result
       if (result.status === 'rejected' && result.code === 'stale-revision') continue
@@ -515,8 +519,8 @@ export async function createTeammatesService(options) {
   })
 
   const recovery = []
-  async function rehydrate() {
-    const inspected = await supervisor.inspect()
+  async function recoverTurns(recoveringIds) {
+    const { inspected, quarantined } = await recoverChildStarts({ supervisor, ledger: reader, workspace, actorHost })
     const decisions = []
     // Passive prepass over pure state, actor bindings and child commit logs. No
     // actor is opened, no writer is acquired and no model/tool work is started.
@@ -524,12 +528,14 @@ export async function createTeammatesService(options) {
       if (member.id === rootId || member.parentId === null || member.status === 'dead' || member.status === 'accepted')
         continue
       if (member.recovery !== null && member.disposition == null) {
+        if (recoveringIds.has(member.id) && !quarantined.has(member.id)) continue
+        recoveringIds.add(member.id)
         recovery.push(
           deepFreeze({
             memberId: member.id,
             name: member.name,
             role: member.role,
-            action: 'already-quarantined',
+            action: quarantined.has(member.id) ? 'quarantined' : 'already-quarantined',
             code: member.recovery.code,
             turnId: member.recovery.turnId,
             revision: inspected.revision,
@@ -537,7 +543,7 @@ export async function createTeammatesService(options) {
         )
         continue
       }
-      if (member.status !== 'running') continue
+      if (member.status !== 'running' || (member.disposition && recoveringIds.has(member.id))) continue
       const decision = await classifyRunningChild({
         member,
         state: inspected.state,
@@ -548,29 +554,10 @@ export async function createTeammatesService(options) {
         limits: inspected.config.limits,
       })
       decisions.push({ member, decision })
+      recoveringIds.add(member.id)
     }
 
-    // Only clean, non-running, unflagged children are opened for ordinary service use.
-    const recoveringIds = new Set(decisions.map(({ member }) => member.id))
-    const restored = []
-    for (const member of inspected.state.members) {
-      if (member.id === rootId || member.parentId === null || member.status === 'dead' || member.status === 'accepted')
-        continue
-      if (member.recovery !== null || recoveringIds.has(member.id)) continue
-      if (!member.sessionId || !member.spawnOperationId) continue
-      const receipt = await actorHost.ports.launchMember({
-        type: 'launch-member',
-        operationId: member.spawnOperationId,
-        memberId: member.id,
-        name: member.name,
-        role: member.role,
-        description: member.description,
-        brief: member.brief,
-        kind: 'fresh',
-      })
-      restored.push({ memberId: member.id, sessionId: receipt.sessionId })
-    }
-
+    let settled = false
     // Apply truthful terminal facts or quarantine markers before any fresh effects
     // can be planned. Pure `planTeammates` suppresses all work for flagged children.
     for (const { member, decision } of decisions) {
@@ -614,6 +601,7 @@ export async function createTeammatesService(options) {
           )
           continue
         }
+        if (!member.disposition && result.status === 'applied') settled = true
         recovery.push(
           deepFreeze({
             memberId: decision.memberId,
@@ -650,9 +638,31 @@ export async function createTeammatesService(options) {
       )
     }
 
+    return { inspected, settled }
+  }
+
+  async function rehydrate() {
+    // Settling a turn can expose another already-started child input.
+    // Check each newly exposed head before opening any child execution.
+    const recoveringIds = new Set()
+    let pass
+    do {
+      pass = await recoverTurns(recoveringIds)
+    } while (pass.settled)
+    const restored = []
+    for (const member of pass.inspected.state.members) {
+      if (member.id === rootId || member.parentId === null || !['idle', 'offline'].includes(member.status)) continue
+      if (member.recovery !== null || recoveringIds.has(member.id)) continue
+      if (!member.sessionId || !member.spawnOperationId) continue
+      await ensureActor(member.id)
+      restored.push({ memberId: member.id, sessionId: member.sessionId })
+    }
     // Pump outstanding durable effects against rehydrated actors. Existing dispatch records
     // prevent any already-confirmed or ambiguous effect from being repeated.
-    await supervisor.execute()
+    recovering = false
+    const resume = () => stopWaiting.signal.aborted ? undefined : supervisor.execute()
+    if (rootSink.deferRecovery) rootSink.deferRecovery(resume)
+    else await resume()
     return restored
   }
   const restored = await rehydrate()
@@ -816,7 +826,8 @@ export async function createTeammatesService(options) {
       const quiescent = targeted
         ? selected.every(
             (member) =>
-              member.recovery !== null || (member.status !== 'running' && member.status !== 'accepted'),
+              member.recovery !== null ||
+              (member.wakeId === null && member.status !== 'running' && member.status !== 'accepted'),
           )
         : allSelectedBlocked
       const ready = pending.length > 0 || quiescent
@@ -967,6 +978,7 @@ export async function createTeammatesService(options) {
     root: identity,
     rootActor,
     restored,
+    roleCapabilities: actorHost.roleCapabilities,
     spawn,
     send,
     interrupt,

@@ -166,6 +166,57 @@ describe('durable mail delivery and crash recovery', () => {
     expect(h.reopen()).toEqual(h.state)
   })
 
+  it('schedules committed child turns in order without redelivering mail or waking a busy lead', () => {
+    const h = driver()
+    h.startTurn('root', 'lead-turn')
+    const { member } = h.spawnLaunched('alpha', 'test_engineer', { brief: 'Check this.' })
+    const initial = h.state.messages[0].id
+    const commit = id => h.apply(HOST, {
+      type: 'message-acked', memberId: member.id, messageId: id, inputId: id, turnId: id, separateTurn: true,
+    })
+    commit(initial)
+    h.startTurn(member.id, initial)
+    for (const id of ['second', 'third']) {
+      h.send('root', { kind: 'id', id: member.id }, 'Check ' + id, id)
+      commit(id)
+    }
+    expect(planTeammates(h.reopen())).toEqual([])
+    expect(waitMessages(h.state, memberActor(member.id))).toEqual([])
+    h.finishTurn(member.id, initial, 'turn-interrupted')
+    for (const ids of [['second', 'third'], ['third']]) {
+      const before = h.reopen()
+      const effects = planTeammates(before)
+      expect(effectsOf(effects, 'start-turn')).toMatchObject([
+        { memberId: member.id, pendingMessageIds: ids },
+      ])
+      const [notification] = effectsOf(effects, 'deliver-message')
+      expect(notification).toMatchObject({ kind: 'completion', toMemberId: 'root' })
+      h.ack(notification.messageId, 'root', notification.messageId, notification.messageId)
+      h.startTurn(member.id, ids[0])
+      h.finishTurn(member.id, ids[0], ids.length > 1 ? 'turn-failed' : 'turn-completed')
+    }
+    expect(effectsOf(h.reopen(), 'start-turn')).toEqual([])
+    expect(h.state.receipts.map(r => r.turnId)).toEqual([initial, 'second', 'third'])
+    h.finishTurn('root', 'lead-turn')
+    expect(h.member('root').wakeId).not.toBeNull() // last notification is still pending
+  })
+
+  it('preserves earlier child acknowledgements without a separate turn binding on replay', () => {
+    const h = driver()
+    const { member } = h.spawnLaunched('alpha', 'reviewer', { brief: 'Review this.' })
+    const initial = h.state.messages[0].id
+    // Legacy custom hosts could already use the same input and turn ids.
+    h.ack(initial, member.id, initial, initial)
+    expect(effectsOf(h.reopen(), 'start-turn')).toMatchObject([{ pendingMessageIds: [] }])
+    h.startTurn(member.id, initial)
+    h.send('root', { kind: 'id', id: member.id }, 'More information', 'old-message')
+    h.ack('old-message', member.id, 'old-message', 'old-message')
+    h.finishTurn(member.id, initial, 'turn-completed')
+    h.reopen()
+    expect(h.member(member.id)).toMatchObject({ status: 'idle', wakeId: null })
+    expect(effectsOf(h.state, 'start-turn').map(e => e.memberId)).toEqual(['root'])
+  })
+
   it('wakes an idle member after a running turn ends with unacknowledged mail still pending', () => {
     const h = driver()
     h.spawnLaunched('alpha', 'implementer', { brief: 'initial brief' })
