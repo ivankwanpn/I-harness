@@ -432,7 +432,7 @@ async function progress(page, baseline, completed, reviewing) {
   await wait(() => ui((rows, completed, reviewing) => {
     const panel = document.getElementById('neo-session-team')
     const tasks = panel?.querySelectorAll('.neo-team-run button.neo-member')
-    if (tasks?.length !== 2 || panel.querySelector('.neo-team-kicker span')?.textContent.trim() !==
+    if (tasks?.length !== 2 || panel.querySelector('.neo-team-run .neo-team-kicker span')?.textContent.trim() !==
       '已完成 ' + completed + ' / 2 項任務' ||
       panel.querySelector('form, .neo-team-change, .neo-manual-team, .neo-member-body, .neo-member-result')) return false
     const review = [...document.querySelectorAll('.neo-agent-page [role=status]')]
