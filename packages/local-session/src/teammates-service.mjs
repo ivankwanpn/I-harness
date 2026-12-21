@@ -784,6 +784,7 @@ export async function createTeammatesService(options) {
     })
   }
 
+  /** @param {{ includeUsage?: boolean, signal?: AbortSignal }} [options] */
   async function listAgents({ includeUsage = false, signal } = {}) {
     const { state } = await reader.read()
     const usage = includeUsage && workspace.passiveTeamUsage

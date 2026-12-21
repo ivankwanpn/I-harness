@@ -834,6 +834,14 @@ export const publicTypeExamples = new Map([
     declare const workspace: Awaited<ReturnType<typeof api.localWorkspace>>
     const optIn: NonNullable<Parameters<typeof api.localWorkspace>[1]> = { ptc: { mode: 'registry' } }
     void optIn
+    async function listTeam(service: Awaited<ReturnType<typeof api.createTeammatesService>>) {
+      await service.listAgents()
+      await service.listAgents({ includeUsage: true, signal: new AbortController().signal })
+      // @ts-expect-error Pass an abort signal, not the controller or a boolean.
+      await service.listAgents({ includeUsage: true, signal: false })
+      // @ts-expect-error Selection is boolean even when the caller supplies a signal.
+      await service.listAgents({ includeUsage: 'yes' })
+    }
     async function readDiagnostics(birth: string) {
       const report = await workspace.diagnostics('main', {
         birth,
