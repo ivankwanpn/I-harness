@@ -238,6 +238,12 @@ async function exercise(win, fixture, calls) {
       '本會話保存的等候紀錄',
     ),
   )
+  const heading = await ui(() => document.querySelector('.neo-recorded-outputs h4')?.textContent)
+  assert.match(heading, /結果未知/)
+  assert.ok(!heading.includes(timeoutCode))
+  assert.ok(await ui(code => document.querySelector('.neo-output-proof')?.textContent.includes(code), timeoutCode))
+  assert.match(await ui(() => document.querySelector('.neo-recorded-outputs [role=note]')?.textContent),
+    /只表示等候已結束/)
   assert.equal(output, expected.diagnostic, 'The renderer must show the original diagnostic verbatim')
   const opened = calls.find(({ kind, reply }) => kind === 'outputs/page' && reply?.value?.kind === 'read')
   assert.ok(opened?.reply.ok)
@@ -275,6 +281,19 @@ async function exercise(win, fixture, calls) {
     await fs.writeFile(screenshot, bitmap.toPNG())
   }
 
+  await ui(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      async writeText() { throw new DOMException('Write permission denied.', 'NotAllowedError') },
+    } })
+    document.querySelector('.neo-output-proof').open = true
+    document.querySelector('button[aria-label="複製輸出參照"]').click()
+  })
+  const copied = await until('output reference copy result', () =>
+    ui(() => document.querySelector('.neo-output-proof [role=status]')?.textContent))
+  assert.equal(copied, '參照已複製。')
+  const copy = calls.filter(({kind}) => kind === 'window/copy-text')
+  assert.equal(copy.length, 1)
+  assert.equal(copy[0].params.text, saved.record.ref)
   assert.equal(await has(acknowledgeLabel), false)
   assert.equal(await has('確認此回合已中斷'), false)
   assert.ok(!calls.some(({kind}) => ['submit', 'resumeQueue', 'acknowledge'].includes(kind)))
@@ -322,7 +341,12 @@ async function exercise(win, fixture, calls) {
 }
 
 async function runElectron() {
-  const { app, ipcMain, session } = require('electron')
+  const { app, ipcMain, session, clipboard } = require('electron')
+  // Exercise the native bridge without changing the operator's clipboard.
+  const copied = []
+  const fakeWrite = text => { copied.push(text) }
+  clipboard.writeText = fakeWrite
+  assert.equal(require('electron').clipboard.writeText, fakeWrite)
   const { NEO_UNCERTAIN_AUDIT_DIR: folder, NEO_UNCERTAIN_AUDIT_MAIN: main } = process.env
   process.argv = process.argv.filter((arg) => arg !== '--user-data-dir=' + process.env.IH_NEO_DESKTOP_HOME)
   const fixture = await readJson(path.join(folder, 'fixture.json'))
@@ -353,10 +377,12 @@ async function runElectron() {
     win.webContents.once('did-finish-load', async () => {
       try {
         const report = await exercise(win, fixture, calls)
+        assert.deepEqual(copied, [report.authorizedRead.query.ref])
         assert.equal(blockedNetwork, 0)
         assert.equal(calls.filter(({ kind }) => kind === 'acknowledge').length, 0)
         await writeJson(path.join(folder, 'renderer.json'), {
           ...report,
+          referenceCopies: copied.length,
           packaged,
           electron: process.versions.electron,
           blockedNetwork,

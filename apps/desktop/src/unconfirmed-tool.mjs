@@ -1,7 +1,7 @@
 import { isUnconfirmedToolCode } from '@ih-neo/core'
 export { isUnconfirmedToolCode }
 
-/** Only a verified, still-open turn can supply the detail for the operator's recovery card. */
+/** Only a verified, still-open turn can identify the original tool receipt. */
 export function unconfirmedTool(input, head, at) {
   if (!at || !input || !Number.isSafeInteger(input.start)) return
   for (let revision = head; revision > input.start; revision--) {

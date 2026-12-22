@@ -14,7 +14,7 @@ const source = (r) =>
         ? '分支保存的等候紀錄'
         : '分支保存的原始回傳'
       : '分支保存的模型可見文字'
-const status = (r) => r.errorCode ?? '已記錄'
+const status = (r) => isUnconfirmedToolCode(r.errorCode) ? uiText('結果未知') : (r.errorCode ?? '已記錄')
 const nf = (n) => (Number.isSafeInteger(n) ? n.toLocaleString('zh-Hant') : '—')
 const err = {
   unavailable: '這個會話沒有可核對的輸出參照。',
@@ -194,7 +194,7 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
             {source(chosen)} · 紀錄 {chosen.revision}
           </p>
           {isUnconfirmedToolCode(chosen.errorCode) && (
-            <p role="note">這份本機紀錄證明已停止等候。外部操作是否完成或已撤銷，仍需另行核對。</p>
+            <p role="note">這筆紀錄只表示等候已結束，未記錄操作是否已完成或撤銷。</p>
           )}
           {!chosen.exact && <p role="note">這份歷史保留了模型當時看到的文字，無法核對原始工具回傳。</p>}
           {preview && <ToolResultContent preview={preview} />}
@@ -202,6 +202,7 @@ export function RecordedOutputs({ bridge, view, initialRef, inputId }) {
             <summary>核對參照與完整文字</summary>
             <small>
               呼叫 <code>{chosen.callId}</code> · 來源會話 <code>{chosen.sourceSessionId}</code>
+              {isUnconfirmedToolCode(chosen.errorCode) && <> · <code>{chosen.errorCode}</code></>}
             </small>
             <p>
               <code aria-label="輸出參照">{chosen.ref}</code>{' '}

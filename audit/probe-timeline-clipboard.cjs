@@ -7,13 +7,15 @@ const { setTimeout: pause } = require('node:timers/promises')
 // Replace both writers before touching either control. No system clipboard I/O.
 const writes = []
 let rejectNext = true
-clipboard.writeText = async (text) => {
+const fakeWrite = async (text) => {
   if (rejectNext) {
     rejectNext = false
     throw Error('private native failure')
   }
   writes.push(text)
 }
+clipboard.writeText = fakeWrite
+assert.equal(require('electron').clipboard.writeText, fakeWrite)
 
 async function testCopy(contents) {
   const ui = (source) => contents.executeJavaScript(source)

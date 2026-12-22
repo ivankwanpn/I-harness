@@ -8,6 +8,9 @@ import { languages, label } from '@ih-neo/ui-language'
 
 const app = fileURLToPath(new URL('../', import.meta.url)),
   out = path.join(app, 'build')
+// Workbench code can copy text through preload. Browser views keep the
+// default permission denial and the bridge never exposes clipboard reads.
+const copyBridge = { 'navigator.clipboard': 'window.neo.clipboard' }
 const retained = fileURLToPath(new URL('../../../baseline/packages/desktop/src/renderer/', import.meta.url))
 export const rendererAssets = Object.freeze([
   'native-labels.json',
@@ -80,9 +83,7 @@ export async function buildDesktop() {
       ].join('\n'),
     },
     outfile: path.join(out, 'retained.mjs'),
-    // Bind the retained copy buttons to the workbench's write-only bridge.
-    // Chromium clipboard permissions remain denied, including in web views.
-    define: { 'navigator.clipboard': 'window.neo.clipboard' },
+    define: copyBridge,
     // Supply only the row renderer. Keep the retained timeline's virtual
     // measurements, paging, scroll anchors and disclosure state unchanged.
     plugins: [
@@ -161,7 +162,7 @@ export async function buildDesktop() {
     format: 'esm',
     target: 'chrome130',
     metafile: true,
-    define: { 'process.env.NODE_ENV': '"production"' },
+    define: { ...copyBridge, 'process.env.NODE_ENV': '"production"' },
     logLevel: 'warning',
   })
   await copyFile(path.join(app, 'src', 'index.html'), path.join(out, 'index.html'))
