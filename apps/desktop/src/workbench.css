@@ -1126,14 +1126,6 @@ textarea:focus-visible {
   background: var(--ih-field);
   padding: 5px 9px;
 }
-.neo-alert {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  color: var(--ih-warning);
-  font-size: 13px;
-  margin: 5px 0;
-}
 .neo-loading {
   flex: 1;
   align-content: center;
@@ -1247,7 +1239,8 @@ textarea:focus-visible {
 .neo-goal-v3 .neo-goal-strip { flex-wrap: wrap; gap: 6px; }
 .neo-goal-v3-status { color: var(--ih-text); font-weight: 600; flex: none; }
 .neo-goal-v3-objective { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ih-text); }
-.neo-goal-v3-progress { flex: none; font-size: 11px; white-space: nowrap; }
+.neo-goal-v3-progress { max-width: 100%; font-size: 11px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.neo-goal-v3-form label small { display: block; color: var(--ih-muted); font-weight: 400; line-height: 1.45; }
 .neo-goal-v3-hint, .neo-goal-v3-reason { margin: 0 12px 3px; color: var(--ih-muted); overflow-wrap: anywhere; }
 .neo-goal-v3-actions { display: flex; flex-wrap: wrap; gap: 3px; padding: 0 8px 1px 10px; }
 .neo-goal-v3-actions button { gap: 5px; padding: 4px 8px; color: var(--ih-text); }
@@ -1318,12 +1311,6 @@ textarea:focus-visible {
 .neo-definition-wait label { display: grid; gap: 4px; }
 .neo-definition-wait input { width: 14em; }
 
-.neo-alert.neo-effect-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 10px 12px; border: 1px solid var(--ih-divider); border-radius: var(--ih-radius-control); color: var(--ih-text); }
-.neo-effect-review > button { justify-self: start; }
-.neo-uncertain-tool { display: grid; gap: 5px; overflow-wrap: anywhere; }
-.neo-uncertain-tool > strong { color: var(--ih-warning, #e0b56e); }
-.neo-effect-links { display: flex; flex-wrap: wrap; gap: 6px; }
-.neo-uncertain-tool .neo-action { justify-self: start; }
 
 .neo-session-diagnostics { width: min(560px, calc(100vw - 40px)); max-height: min(84vh, 740px); box-sizing: border-box; overflow: auto; padding: 20px 22px; color: var(--ih-text); background: var(--ih-panel); border: 1px solid var(--ih-divider); border-radius: var(--ih-radius-panel, 14px); box-shadow: 0 14px 54px #0005; }
 .neo-session-diagnostics[open] { display: flex; flex-direction: column; overflow: hidden; }

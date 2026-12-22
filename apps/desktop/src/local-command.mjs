@@ -338,7 +338,7 @@ export async function openLocalRunner({ workspace, directoryId }) {
   const cwd = physicalWorkspace(workspace, directoryId)
   if (!cwd) return
 
-  async function launch(request, signal, validate, timeoutMs) {
+  async function launch(request, signal, validate, timeoutMs, admission) {
     if (signal?.aborted) return { refusal: cancelled() }
     if (invalidRequest(request, signal))
       return { refusal: { errorCode: 'COMMAND_REQUEST_INVALID', content: 'Invalid local command or timeout.' } }
@@ -350,6 +350,7 @@ export async function openLocalRunner({ workspace, directoryId }) {
           '-NonInteractive',
           '-Command',
           '$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);',
+          ...(admission ? [admission.windowsPrelude] : []),
           command,
         ]
       : ['-c', '--', command]
@@ -381,7 +382,9 @@ export async function openLocalRunner({ workspace, directoryId }) {
     }
     // Attach pipe and error listeners in the same tick as spawn so an
     // asynchronous spawn failure is never emitted without a listener.
-    return { handle: collect(child, signal, request.run_in_background === true ? undefined : timeoutMs) }
+    const handle = collect(child, signal, request.run_in_background === true ? undefined : timeoutMs)
+    admission?.observe(child.pid, handle)
+    return { handle }
   }
 
   async function run(request, signal, validate) {
@@ -392,11 +395,14 @@ export async function openLocalRunner({ workspace, directoryId }) {
     return launched.handle.done
   }
 
-  async function start(request, signal, validate) {
-    const launched = await launch(request, signal, validate, undefined)
-    if (launched.refusal) return resolvedHandle(launched.refusal)
+  async function start(request, signal, validate, admission) {
+    const launched = await launch(request, signal, validate, undefined, admission)
+    if (launched.refusal) {
+      admission?.refused()
+      return resolvedHandle(launched.refusal)
+    }
     return launched.handle
   }
 
-  return Object.freeze({ shell: windows ? 'powershell' : 'sh', run, start })
+  return Object.freeze({ shell: windows ? 'powershell' : 'sh', run, start, supportsJournal: true })
 }

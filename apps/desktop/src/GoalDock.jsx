@@ -11,6 +11,7 @@ export function GoalProvider({
   sessionId,
   sessionScope,
   sourceRun,
+  interruption,
   choice,
   writable,
   approval,
@@ -163,7 +164,9 @@ export function GoalProvider({
     const operationId = (prior?.signature === signature && prior.request?.operationId) || crypto.randomUUID()
     const intent = { signature, request: { ...request, operationId } }
     localStorage.setItem(key, JSON.stringify(intent))
-    return bridge.request('goal-run/start', { sessionId, request: intent.request })
+    return bridge.request('goal-run/start', { sessionId, request: intent.request,
+      ...(request.resume && interruption),
+    })
   }
 
   const update = (type, extra, selection) =>

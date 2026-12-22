@@ -16,11 +16,11 @@ const active = {
   idle: '未觀測到進行中的前景回合',
   started: '已記錄回合開始',
   'tool-result-pending': '已記錄工具請求，仍缺結果',
-  'outcome-unconfirmed': '原回合的結果待核對',
+  'outcome-unconfirmed': '回合已中斷',
   unknown: '未能確認',
 }
 const hold = {
-  held: '等候核對原操作結果',
+  held: '回合已中斷',
   approval: '等候核准工具操作',
   question: '等候回答問題',
   none: '此視窗未觀測到等候核准或回答',
@@ -58,7 +58,7 @@ const faults = {
   model: '模型呼叫',
   tool: '工具呼叫',
   'tool-timeout': '工具等候逾時',
-  'tool-outcome-unconfirmed': '外部操作結果待確認',
+  'tool-outcome-unconfirmed': '工具操作結果尚未確定',
   unclassified: '未分類故障',
   unknown: '未觀測到可核對的故障類別',
 }
@@ -183,6 +183,8 @@ export function SessionDiagnostics({ bridge, capture, close }) {
     }
   }
   const count = report?.queuedCount
+  const passiveOutcome = report?.observer === 'journal-only' && report.active === 'outcome-unconfirmed'
+  const liveModel = report?.observer === 'live' && report.active === 'started' && report.modelStage !== 'unknown'
   return (
     <dialog
       ref={dialog}
@@ -226,9 +228,9 @@ export function SessionDiagnostics({ bridge, capture, close }) {
                 {report.queueDormant === true ? ' · 此視窗可手動繼續處理' : ''}
               </dd>
               <dt>前景回合</dt>
-              <dd>{active[report.active]}</dd>
+              <dd>{liveModel ? '回合進行中' : passiveOutcome ? '未能確認' : active[report.active]}</dd>
               <dt>需要介入</dt>
-              <dd>{hold[report.hold]}</dd>
+              <dd>{passiveOutcome ? '未能確認' : hold[report.hold]}</dd>
               <dt>最後觀測的模型階段</dt>
               <dd>{stages[report.modelStage]}</dd>
               <dt>本回合或最近回合的故障</dt>

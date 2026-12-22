@@ -71,6 +71,19 @@ export function storedAttempt(attempt) {
     if (payload.selection !== undefined && !selection) return null
     saved.mode = payload.mode
     saved.approval = payload.approval
+    if (payload.interrupted !== undefined) {
+      const { inputId, start } = payload.interrupted ?? {}
+      if (!payload.attemptBirth || typeof inputId !== 'string' || !inputId || inputId.length > 200 ||
+          !Number.isSafeInteger(start) || start < 1) return null
+      saved.interrupted = { inputId, start }
+    }
+    if (payload.goalAtSend !== undefined) {
+      const { sessionId, id, revision } = payload.goalAtSend ?? {}
+      if (!payload.attemptBirth || typeof sessionId !== 'string' || !sessionId || sessionId.length > 200 ||
+          typeof id !== 'string' || !id || id.length > 200 || !Number.isSafeInteger(revision) || revision < 1)
+        return null
+      saved.goalAtSend = { sessionId, id, revision }
+    }
     if (selection) saved.selection = selection
   } else if (!Number.isSafeInteger(payload.ifStartedAt) || payload.ifStartedAt < 0) return null
   else saved.ifStartedAt = payload.ifStartedAt

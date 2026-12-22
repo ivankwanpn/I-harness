@@ -322,6 +322,7 @@ it.skipIf(!runtime)(
     await writeFile(f.file('local.txt'), other)
     const done = await f.decide(item, 'allow')
     expect(done.result.content).toContain('FILE_CHANGED')
+    expect(done.result.content).toContain('+another change')
     expect(await readFile(f.file('local.txt'), 'utf8')).toBe(other)
     const saved = await f.finish(done)
     expect(facts(saved, 'tool/approval')).toMatchObject([

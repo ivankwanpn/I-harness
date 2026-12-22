@@ -193,7 +193,8 @@ describe('GoalV3Dock compact human controls', () => {
     const inputs = form.querySelectorAll('input')
     expect(form.textContent).toContain('目標內容')
     expect(form.textContent).toContain('輪數上限')
-    expect(form.textContent).toContain('模型 token 預算（選填）')
+    expect(form.textContent).toContain('Token 停止門檻（選填）')
+    expect(form.textContent).toContain('當前輪次可能超額')
     setValue(textareas[0], '修改後的目標內容')
     setValue(inputs[0], '6')
     setValue(inputs[1], '250')
@@ -220,7 +221,7 @@ describe('GoalV3Dock compact human controls', () => {
       expected: ref(4),
       evidence: ['已核對', '第二行'],
     })
-    expect(document.body.textContent).toContain('目標已完成')
+    expect(document.body.textContent).toContain('依使用者決定結案')
     expect(button('建立新目標')).toBeTruthy()
   })
 
@@ -254,6 +255,62 @@ describe('GoalV3Dock compact human controls', () => {
     expect(readCount).toBeGreaterThan(readsAfterConflict)
     expect(document.body.textContent).toContain('模型工具完成後的目標')
     expect(document.body.textContent).toContain('目標已完成')
+  })
+
+  it('distinguishes delayed usage, missing totals, a selected threshold and a manual close', async () => {
+    const controlRef = { current: null }
+    let current = { ...viewOf({activation:'armed', hint:'usage-pending',
+      goal:{budgetTokens:100000, roundsStarted:1}}), birth:'a'.repeat(64),
+      usagePending:true, usage:{goalId:'goal-1', complete:false, knownTokens:null} }
+    const bridge = bridgeFor({ 'goal-v3/read': async () => current })
+    const notify = () => act(async () => {
+      for (const listener of bridge.listeners) listener({ sessionId, type: 'goal-v3/changed' })
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} controlRef={controlRef} />)
+    await flush()
+    expect(controlRef.current).toEqual({birth:current.birth, ref:current.ref})
+    expect(document.body.textContent).toContain('用量待核對，暫不開新輪')
+    expect(document.body.textContent).not.toContain('已計 0')
+    current = {...current, goal:{...current.goal, budgetTokens:null},
+      usage:{...current.usage,knownTokens:75000}}
+    await notify()
+    expect(document.body.textContent).toContain('目標進行中')
+    expect(document.body.textContent).toContain('部分用量待核對')
+    current = {...current,goal:{...current.goal,status:'complete',completion:{actor:'user'},budgetTokens:100000}}
+    await notify()
+    expect(document.body.textContent).toContain('依使用者決定結案')
+    expect(document.body.textContent).not.toContain('暫不開新輪')
+    current = {...current,usagePending:false,goal:{...current.goal,usedTokens:105000}}
+    await notify()
+    expect(document.body.textContent).toContain('已超出 ' + (5000).toLocaleString() + ' tokens')
+    expect(document.body.textContent).not.toContain('用量待核對')
+    expect(bridge.request.mock.calls.every(([kind]) => kind === 'goal-v3/read')).toBe(true)
+  })
+
+  it('retains the resume identity on a lost response and offers pause while waiting for the earlier receipt', async () => {
+    let current = { ...viewOf(), birth:'b'.repeat(64) }
+    const sent = []
+    const bridge = bridgeFor({
+      'goal-v3/read': async () => current,
+      'goal-v3/control': async params => {
+        sent.push(params)
+        if (sent.length === 1) throw Error('Reply lost')
+        current = { ...current, coordinator: {hint:'waiting-for-prior-round'} }
+        return current
+      },
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} choice={{model:'m',reasoningEffort:'max'}} />)
+    await flush()
+    await click('繼續目標')
+    await flush()
+    await click('繼續目標')
+    await flush()
+    expect(sent).toHaveLength(2)
+    expect(sent[1]).toEqual(sent[0])
+    expect(sent[1]).toMatchObject({birth:current.birth,start:{selection:{reasoningEffort:'max'}}})
+    expect(document.body.textContent).toContain('等待上一輪結果')
+    expect(button('暫停持續工作')).toBeTruthy()
+    expect(button('繼續目標')).toBeUndefined()
   })
 
   it('localizes the compact v3 controls in English', async () => {

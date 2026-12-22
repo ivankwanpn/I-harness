@@ -2,6 +2,8 @@ import { JSDOM } from 'jsdom'
 import React, { act, useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reasoningRows, useReasoningRows } from '../src/ModelPresentation.jsx'
+import { timelineRows } from '../src/view.mjs'
+import { workStages } from '../../../baseline/packages/desktop/src/renderer/session/work-stages.ts'
 
 const sessionId = 'reasoning-fixture'
 const first = { inputId: 'turn', start: 2, step: 4 }
@@ -81,6 +83,32 @@ it('keeps distinct, stable disclosure IDs in request order between the tool and 
 const presentation = (reading) => ({ type: 'model/presentation', reading })
 const chunk = (attempt, text, offset = 0) => ({ type: 'model/reasoning-text', ...attempt, text, offset })
 const streamingRetry = { ...completed, status: 'streaming' }
+const partialAnswer = '  回覆 🧪\r\n尚未寫完'
+
+it.each(['failed', 'stopped', 'incomplete'])('hands off the %s preview to exactly one interrupted answer', status => {
+  const inputId = 'turn'
+  const blocks = new Map([['first', { inputId, start: 2, step: 2, status, partialAnswer, text: '思考摘要' }]])
+  const events = [
+    { revision: 1, fact: { type: 'input/admitted', inputId, text: '問題' } },
+    { revision: 2, fact: { type: 'turn/start', inputId } },
+  ]
+  const before = timelineRows(events)
+  const answers = rows => rows.filter(r => r.role === 'assistant')
+  // The display receipt can arrive before the streaming preview is removed.
+  expect(answers(reasoningRows(before, blocks, 2))).toEqual([])
+  const outcome = status === 'stopped' ? 'turn/stopped' : 'turn/failed'
+  const rows = timelineRows([...events, { revision: 3, fact: { type: outcome, inputId, start: 2 } }])
+  const projected = reasoningRows(rows, blocks)
+  const expected = [{ kind: 'message', text: partialAnswer, interrupted: true, stepStartSeq: 2 }]
+  expect(answers(projected)).toMatchObject(expected)
+  expect(projected.find(row => row.label === 'reasoning').detail).toBe('思考摘要')
+  expect(projected.at(-1).label).toBe(outcome)
+  expect(answers(workStages(projected, new Map()))).toMatchObject(expected)
+  // A crash after the display receipt but before a terminal turn fact leaves no live preview.
+  expect(answers(reasoningRows(before, blocks))).toMatchObject(expected)
+  const settled = timelineRows([...events, { revision: 3, fact: { type: 'turn/end', inputId, answer: 'Done' } }])
+  expect(answers(reasoningRows(settled, blocks)).map(row => row.text)).toEqual(['Done'])
+})
 
 function expectDisplayIssue(rows, operation) {
   const messages = rows.map((r) => [r.title, r.detail].join(' ')).filter((text) => operation.test(text))
@@ -206,6 +234,20 @@ describe('useReasoningRows across a context retry', () => {
     await view.emit({ type: 'model/presentation-unconfirmed', ...retry })
     expect(view.disclosures()).toMatchObject([{ id, detail: completed.text, transient: false }])
     expectDisplayIssue(view.rows(), /保存|儲存|收據|寫入/)
+  })
+
+  it('keeps only an interrupted answer confirmed by the display journal after reopening', async () => {
+    const view = await open()
+    const answers = probe => probe.rows().filter(row => row.interrupted).map(row => row.text)
+    await view.emit({ type: 'model/presentation-unconfirmed', ...first, partialAnswer })
+    expect(answers(view)).toEqual([partialAnswer])
+    expectDisplayIssue(view.rows(), /保存|儲存|收據|寫入/)
+    expect(answers(await open())).toEqual([])
+    const reading = { ...first, status: 'failed', partialAnswer }
+    const saved = await open(async () => [reading])
+    await saved.emit(presentation(reading))
+    expect(answers(saved)).toEqual([partialAnswer])
+    expect(saved.disclosures()).toEqual([])
   })
 
   it('keeps both attempts after a save failure and restores only confirmed text on reopen', async () => {

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { bindApprovalRequest, evaluateApproval } from '@ih-neo/approval-policy'
 import { createLocalBackground, LOCAL_COMMAND_ID } from './local-background.mjs'
+import { localCommandJournal } from './local-command-journal.mjs'
 
 // These are built-in operations. Additional packages do not receive blanket
 // approval by declaring their tools to be reads. Account management, arbitrary
@@ -146,10 +147,12 @@ function permitted(tool, effect, args, source, original) {
 
 // One instance per desktop worker. This map is never serialised or populated
 // from renderer preferences, journals, draft receipts or model output.
-export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
+export function windowApprovals({ scope, runner, lifetime, onLocalCommands, stateRoot, directoryId }) {
   const selected = new Map()
   const issued = new WeakMap()
   const available = typeof runner?.run === 'function' && ['powershell', 'sh'].includes(runner.shell)
+  const journal = localCommandJournal({ stateRoot, scope, directoryId })
+  const history = (!available || runner?.supportsJournal) && journal
   const background = createLocalBackground({ lifetime, onChange: onLocalCommands })
   const stopping = new Set()
   // Per session-birth revocation generations. Only an actual withdrawal of a
@@ -282,7 +285,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
     ctx.signal.throwIfAborted()
     if (!authorized(ctx.sessionId, source.birth, grant) || Date.now() >= request.expiresAt) return 'deny'
     if (decision === 'allow' && (call.name === 'run_local_command' || call.name === 'stop_local_command'))
-      issued.set(original, { grant, args, expiresAt: request.expiresAt })
+      issued.set(original, { grant, name: call.name, args, expiresAt: request.expiresAt })
     return decision
   }
 
@@ -290,6 +293,11 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
   const cancelledBeforeDispatch = () => ({
     errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
     content: 'The local command was cancelled before dispatch.',
+  })
+  const unknownCommand = () => ({
+    errorCode: 'LOCAL_COMMAND_OUTCOME_UNKNOWN',
+    outcomeUnknown: true,
+    content: 'Could not verify the command outcome. Check the original operation before retrying.',
   })
   const backgroundLimit = Object.freeze({
     errorCode: 'LOCAL_COMMAND_BACKGROUND_LIMIT',
@@ -323,6 +331,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
         detachTurn()
       }
       let handle
+      let admission
       let reservation
       let launchedAt
       if (args.run_in_background === true) {
@@ -345,14 +354,38 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
           return backgroundLimit
         }
       }
+      if (history) {
+        try {
+          admission = history.claim(owner, ctx, args)
+          if (admission.refusal) {
+            if (reservation) background.release(reservation)
+            detachAll()
+            if (admission.refusal.errorCode === 'LOCAL_COMMAND_ALREADY_ACCEPTED') {
+              const original = background.get(owner, admission.id)
+              const prior = original ? background.summary(original)
+                : history.summary((await history.list(owner, undefined, admission.id))[0])
+              if (prior && prior.status !== 'unconfirmed') return {
+                errorCode: admission.refusal.errorCode,
+                content: JSON.stringify({ ...prior, jobId: admission.id, replayed: true }),
+              }
+            }
+            return admission.refusal
+          }
+        } catch {
+          if (reservation) background.release(reservation)
+          detachAll()
+          return { errorCode: 'LOCAL_COMMAND_RECEIPT_UNAVAILABLE', content: 'Could not reserve a command identity. Nothing was started.' }
+        }
+      }
       try {
         // Stamp the launch immediately before runner.start can spawn the shell.
         // A promoted job keeps this time as its start across the foreground wait.
         launchedAt = Date.now()
-        handle = await runner.start(request, controller.signal, validate)
+        handle = await runner.start(request, controller.signal, validate, admission)
       } catch {
         if (reservation) background.release(reservation)
         detachAll()
+        if (admission) return unknownCommand()
         return { errorCode: 'COMMAND_START_FAILED', content: 'Could not start the local shell.' }
       }
       handle.done.then(
@@ -368,15 +401,17 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
           note: 'Command is still running as a background job. Use check_local_command with this jobId to read status or output, and stop_local_command to stop it.',
         }),
       })
-      const promote = (timeoutMs) =>
-        background.start({
-          sessionId: owner.sessionId,
-          birth: owner.birth,
-          command: request.command,
-          timeoutMs,
-          handle,
-          startedAt: launchedAt,
-        })
+      const promote = (timeoutMs) => {
+        const slot = background.reserve({ ...owner, command: request.command, timeoutMs, startedAt: launchedAt })
+        if (!slot) return
+        try {
+          admission?.promote()
+        } catch {
+          background.release(slot)
+          return
+        }
+        return background.attach(slot, handle, launchedAt, admission?.id)
+      }
       const stopDetached = async () => {
         try {
           if (!handle.finished()) await handle.stop('stopped')
@@ -385,17 +420,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
         }
         const result = await handle.done.catch(() => undefined)
         detachAll()
-        return (
-          result ?? {
-            errorCode: 'COMMAND_STOPPED',
-            content: JSON.stringify({
-              status: 'stopped',
-              stdout: '',
-              stderr: '',
-              truncated: false,
-            }),
-          }
-        )
+        return result ?? unknownCommand()
       }
       if (args.run_in_background === true) {
         detachTurn()
@@ -407,7 +432,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
             detachAll()
           }
         }
-        const job = background.attach(reservation, handle, launchedAt)
+        const job = background.attach(reservation, handle, launchedAt, admission?.id)
         if (!job) return stopDetached()
         return running(job)
       }
@@ -449,18 +474,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
         await handle.stop('timeout', timeoutMs)
         const result = await handle.done.catch(() => undefined)
         detachAll()
-        return (
-          result ?? {
-            errorCode: 'TOOL_TIMEOUT',
-            content: JSON.stringify({
-              status: 'timed-out',
-              timeoutMs,
-              stdout: '',
-              stderr: '',
-              truncated: false,
-            }),
-          }
-        )
+        return result ?? unknownCommand()
       }
       return running(job, timeoutMs)
     }
@@ -507,7 +521,8 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
       execute(args, ctx) {
         const receipt = issued.get(ctx)
         issued.delete(ctx)
-        if (!receipt || ctx.sessionId !== id || JSON.stringify(receipt.args) !== JSON.stringify(args)) {
+        if (receipt?.name !== 'run_local_command' || ctx.sessionId !== id ||
+            JSON.stringify(receipt.args) !== JSON.stringify(args)) {
           return {
             errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED',
             content: 'A fresh desktop decision is required.',
@@ -522,6 +537,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
         const request = {
           command: args.command,
           ...(args.timeoutMs !== undefined && { timeoutMs: args.timeoutMs }),
+          ...(history && args.run_in_background === true && { run_in_background: true }),
         }
         if (!canBackground) {
           const signal = AbortSignal.any([lifetime, ctx.signal])
@@ -577,7 +593,11 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
               errorCode: 'INVALID_LOCAL_COMMAND_REQUEST',
               content: 'Omit id only to list commands; stream, offset and limit require an id.',
             }
-          return { content: JSON.stringify({ commands: background.list(owner) }) }
+          const commands = background.list(owner)
+          if (!history) return { content: JSON.stringify({ commands }) }
+          return history.list(owner, new Set(commands.map(job => job.id))).then(rows => ({
+            content: JSON.stringify({ commands: [...commands, ...rows.slice(0, 24).map(history.summary)] }),
+          }))
         }
         if (typeof commandId !== 'string' || !LOCAL_COMMAND_ID.test(commandId))
           return { errorCode: 'INVALID_LOCAL_COMMAND_ID', content: 'Provide a command jobId.' }
@@ -592,6 +612,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
             content: 'Invalid stream, offset or limit.',
           }
         const job = background.get(owner, commandId)
+        if (!job && history) return history.lookup(owner, commandId)
         if (!job)
           return {
             errorCode: 'LOCAL_COMMAND_NOT_FOUND',
@@ -631,7 +652,8 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
           return { errorCode: 'INVALID_LOCAL_COMMAND_ID', content: 'Provide a command jobId.' }
         const receipt = issued.get(ctx)
         issued.delete(ctx)
-        if (!receipt || ctx.sessionId !== id || JSON.stringify(receipt.args) !== JSON.stringify(args)) {
+        if (receipt?.name !== 'stop_local_command' || ctx.sessionId !== id ||
+            JSON.stringify(receipt.args) !== JSON.stringify(args)) {
           return {
             errorCode: 'LOCAL_COMMAND_NOT_AUTHORIZED',
             content: 'A fresh desktop decision is required.',
@@ -653,6 +675,7 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
             content: 'The tool call was cancelled before dispatch.',
           }
         const job = background.get(owner, args.id)
+        if (!job && history) return history.lookup(owner, args.id, true)
         if (!job)
           return {
             errorCode: 'LOCAL_COMMAND_NOT_FOUND',
@@ -674,11 +697,32 @@ export function windowApprovals({ scope, runner, lifetime, onLocalCommands }) {
     current,
     select,
     decide,
+    async localReceipt(sessionId, birth, context) {
+      return journal?.receipt({ sessionId, birth }, context)
+    },
     localTool,
     localTools,
-    localActivity: (sessionId, birth) => background.activity({ sessionId, birth }),
+    localActivity(sessionId, birth) {
+      const owner = { sessionId, birth }
+      const current = background.activity(owner)
+      if (!history) return current
+      return history.list(owner, new Set(current.map(job => job.id))).then(rows => {
+        const latest = background.activity(owner)
+        const live = new Set(latest.map(job => job.id))
+        return [...latest, ...rows.filter(job => !live.has(job.id))]
+      })
+    },
     localDetails(sessionId, birth, jobId) {
+      if (typeof jobId !== 'string' || !LOCAL_COMMAND_ID.test(jobId)) return null
       const job = background.get({ sessionId, birth }, jobId)
+      if (!job && history) return history.list({ sessionId, birth }, undefined, jobId).then(([row]) => {
+        if (row && row.status !== 'running') {
+          // A recovered process has no local handle to notify the roster.
+          // Share a visible detail page's observation without waking an agent.
+          onLocalCommands?.(sessionId, birth, [...background.activity({ sessionId, birth }), row])
+        }
+        return history.summary(row)
+      })
       return job ? background.summary(job) : null
     },
     stopOwner,

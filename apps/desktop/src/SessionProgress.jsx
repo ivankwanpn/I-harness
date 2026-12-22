@@ -41,7 +41,8 @@ export function SessionProgress({
         <div className="neo-team-kicker"><strong>背景工作</strong><span>{jobs.length + commands.length}</span></div>
         {jobs.length + commands.length > 0 ? (
           <div className="neo-activity-scroll neo-job-rows" role="region" tabIndex={0} aria-label="背景工作">
-            <LocalCommandRows commands={commands} birth={view.birth} show={show} />
+            <LocalCommandRows commands={commands} birth={view.birth} show={show}
+              bridge={bridge} view={view} visible={visible} />
             {jobs.map((job) => (
               <button key={job.id} type="button" onClick={() => show('job:' + job.id)}>
                 <ListChecks size={14} aria-hidden="true" />

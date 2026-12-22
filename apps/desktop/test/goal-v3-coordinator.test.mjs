@@ -362,13 +362,18 @@ it('runs one automatic round, finalizes the host round-limit block at max_goal_r
   }
 }, 30000)
 
-it('lets a human read, pause an active v3 goal (cancelling and settling its round), edit with revision guards, and explicitly resume to arm a new goal-origin round', async () => {
+it.each([[400, false], [null, false], [400, true]])('pauses, guards edits and resumes a v3 goal (budget %s, first round fully metered %s)', async (budgetTokens, metered) => {
   const created = {}
   let secondStepStarted = false
   const started = Promise.withResolvers()
   const gate = Promise.withResolvers()
+  const foreground = Promise.withResolvers()
   const f = await fixture(async (packet) => {
     const { result, user } = packet
+    if (!result && user.includes('Hold the foreground for pause')) {
+      await foreground.promise
+      return { text: 'Paused.' }
+    }
     if (!result && /Goal round 1 of 2/.test(user)) return { tool: 'get_goal', args: {}, id: 'call-get' }
     if (result?.id === 'call-get') {
       secondStepStarted = true
@@ -425,10 +430,26 @@ it('lets a human read, pause an active v3 goal (cancelling and settling its roun
     })
     // Legacy goal surface stays separate and empty.
     expect(await rpc('goal/read')).toBeNull()
+    if (metered) {
+      // Give the same second request time to report usage. A queued human input
+      // occupies the foreground before the coordinator can admit another round.
+      await rpc('submit', { inputId: 'hold', text: 'Hold the foreground for pause.', mode: 'workspace' })
+      gate.resolve()
+      await f.wait(n => n.record?.fact.type === 'turn/start' && n.record.fact.inputId === 'hold')
+      await vi.waitFor(async () => {
+        expect((await rpc('goal-v3/read')).goal).toMatchObject({
+          roundsStarted: 1, roundsClosed: 1, openRound: null, usedTokens: 2 * usage.total_tokens,
+        })
+      }, { timeout: 10000 })
+    }
     const paused = await rpc('goal-v3/control', {
       command: { type: 'pause', commandId: 'ui-pause-1', expected: read.ref },
     })
     gate.resolve()
+    if (metered) {
+      foreground.resolve()
+      await f.wait(n => n.record?.fact.type === 'turn/end' && n.record.fact.inputId === 'hold')
+    }
     expect(paused).toMatchObject({
       activation: 'disarmed',
       goal: {
@@ -479,7 +500,7 @@ it('lets a human read, pause an active v3 goal (cancelling and settling its roun
         expected: paused.ref,
         objective: 'Edited objective',
         maxGoalRounds: 2,
-        budgetTokens: 400,
+        budgetTokens,
       },
     })
     expect(edited.goal).toMatchObject({
@@ -488,7 +509,7 @@ it('lets a human read, pause an active v3 goal (cancelling and settling its roun
       status: 'paused',
       objective: 'Edited objective',
       maxGoalRounds: 2,
-      budgetTokens: 400,
+      budgetTokens,
     })
     const duplicate = await rpc('goal-v3/control', {
       command: {
@@ -497,7 +518,7 @@ it('lets a human read, pause an active v3 goal (cancelling and settling its roun
         expected: paused.ref,
         objective: 'Edited objective',
         maxGoalRounds: 2,
-        budgetTokens: 400,
+        budgetTokens,
       },
     })
     expect(duplicate.goal).toMatchObject({ revision: 3, objective: 'Edited objective' })
@@ -522,6 +543,7 @@ it('lets a human read, pause an active v3 goal (cancelling and settling its roun
       }),
     ).rejects.toMatchObject({ code: 'INVALID_GOAL_V3_CONTROL' })
     // Explicit human Resume/Continue arms the real coordinator with the verified foreground route.
+    const priorRequests = f.packets.length
     const resumed = await rpc('goal-v3/control', {
       command: { type: 'resume', commandId: 'ui-resume-1', expected: edited.ref },
       start: {
@@ -538,10 +560,29 @@ it('lets a human read, pause an active v3 goal (cancelling and settling its roun
         status: 'active',
         objective: 'Edited objective',
         maxGoalRounds: 2,
-        budgetTokens: 400,
+        budgetTokens,
       },
       coordinator: { present: true, armed: true },
     })
+    if (budgetTokens !== null && !metered) {
+      // Cancellation happened after dispatch but before the second usage receipt.
+      // Keep the instruction armed while the budget cannot be verified.
+      const pending = await rpc('goal-v3/read')
+      expect(pending).toMatchObject({
+        activation: 'armed', coordinator: { armed: true, hint: 'usage-pending' },
+        goal: { status: 'active', roundsStarted: 1, roundsClosed: 1, openRound: null },
+      })
+      const session = await readSession(f)
+      expect(session.state.usagePending).toBe(true)
+      expect(pending).toMatchObject({ usagePending: true, usage: { complete: false, pending: 1 } })
+      const historical = await rpc('goal-v3/read', { goalId: pending.ref.id, birth: pending.birth })
+      expect(historical.usage).toEqual(pending.usage)
+      await expect(rpc('goal-v3/read', { goalId: pending.ref.id, birth: 'unrelated' }))
+        .rejects.toMatchObject({ code: 'VIEW_REPLACED' })
+      expect(session.inputs.filter(input => input.origin?.kind === 'goal')).toHaveLength(1)
+      expect(f.packets).toHaveLength(priorRequests)
+      return
+    }
     await vi.waitFor(
       async () => {
         const session = await readSession(f)
@@ -563,16 +604,19 @@ it('lets a human read, pause an active v3 goal (cancelling and settling its roun
           blockedReason: { code: 'round-limit' },
         })
         expect(session.state.goal.usedTokens).toBeGreaterThan(0)
+        if (metered) expect(session.state.goal.usedTokens).toBe(3 * usage.total_tokens)
       },
       { timeout: 15000 },
     )
     read = await rpc('goal-v3/read')
+    expect(f.packets).toHaveLength(priorRequests + 1)
     expect(read).toMatchObject({
       activation: 'disarmed',
       goal: { status: 'blocked', revision: 5, blockedReason: { code: 'round-limit' } },
     })
   } finally {
     gate.resolve()
+    foreground.resolve()
     await host.close()
     await f.close()
   }
@@ -746,3 +790,151 @@ it('saves a human-created v3 goal active-disarmed, never arms on read or restart
     await f.close()
   }
 }, 40000)
+
+it.each(['progress','late','no-view','paused','confirmed'])('R10/R11: a model reading the latest version cannot upgrade a %s message into a resume', async mode => {
+  let current, answer
+  const f = await fixture(async ({user, result}) => {
+    if (!current || user.startsWith('Goal round') || user.includes('Goal round 1 of')) return {text: 'Done.'}
+    if (!result) return {tool: 'get_goal', args: {}, id: 'inspect'}
+    if (result.id === 'inspect') {
+      const {goal} = JSON.parse(result.content)
+      return {tool: 'update_goal', id: 'attempt-resume', args: { action: 'resume', goal_id: goal.id, revision: goal.revision }}
+    }
+    answer = result
+    return {text: 'Status delivered.'}
+  })
+  const host = await f.open()
+  const rpc = (op, payload) => host.request(op, { sessionId: 'main', ...payload })
+  const end = id => f.wait(n => n.record?.fact.type === 'turn/end' && n.record.fact.inputId === id)
+  try {
+    await rpc('submit', {inputId:'init', mode:'workspace', text:'Prepare.'})
+    await end('init')
+    const {birth} = await rpc('open')
+    current = await rpc('goal-v3/control', { birth, command: { type:'create', expected:null,
+      commandId:'pending', objective:'Complete the authorized work', maxGoalRounds:1 } })
+    const atSend = current.ref
+    if (mode === 'late' || mode === 'paused') {
+      const type = mode === 'late' ? 'edit' : 'pause'
+      current = await rpc('goal-v3/control', {birth, command: { type, expected:current.ref, commandId:'changed',
+        ...(type === 'edit' && {objective:'A different task'}) } })
+    }
+    const input = {inputId:'follow', mode:'workspace', attemptBirth: birth,
+      ...(mode !== 'no-view' && {goalAtSend: mode === 'paused' ? current.ref : atSend}),
+      text:mode === 'progress' ? '先不要繼續，告訴我進度' : '繼續'}
+    await rpc('submit', input)
+    await end('follow')
+    await rpc('submit', input)
+    if (mode === 'confirmed') await f.wait(n => n.record?.fact.type === 'turn/end' && n.record.fact.inputId.startsWith('goal-v3-round:'))
+    const next = await rpc('goal-v3/read')
+    const rounds = f.notices.filter(n => n.record?.fact.type === 'input/admitted' && n.record.fact.origin?.kind === 'goal')
+    console.log('R11 goal chat', {mode, changed: next.ref.revision !== current.ref.revision, rounds: rounds.length,
+      requests: f.packets.length - 1, toolResults: f.notices.filter(n => n.record?.fact.type === 'tool/result').length,
+      armed: f.notices.filter(n => n.event === 'goal-v3/armed').length, answered: !!answer})
+    expect(answer).toBeTruthy()
+    expect(f.notices.filter(n => n.event === 'goal-v3/armed')).toHaveLength(mode === 'confirmed' ? 1 : 0)
+    expect(rounds).toHaveLength(mode === 'confirmed' ? 1 : 0)
+    expect(f.packets).toHaveLength(mode === 'confirmed' ? 5 : 4)
+    if (mode !== 'confirmed') {
+      expect(next.ref).toEqual(current.ref)
+      expect(next.activation).toBe('disarmed')
+    }
+  } finally {
+    await host.close()
+    await f.close()
+  }
+}, 30000)
+
+it('R11: human redirection during an automatic round is answered without a new old-plan admission', async () => {
+  const waiting = Promise.withResolvers(), release = Promise.withResolvers()
+  const instruction = '先不要繼續，告訴我進度'
+  let reported = 0
+  const f = await fixture(async ({ user, result }) => {
+    if (user === 'Start this goal.' && !result)
+      return {tool:'create_goal', args:{ objective:'Review the supplied invoice', max_goal_rounds:2 },id:'new-goal'}
+    if (result?.id === 'new-goal') return {text:'Started.'}
+    if (user.includes('Goal round 1 of')) {
+      waiting.resolve()
+      await release.promise
+      return {tool:'create_workspace_file',args:{path:'unwanted.txt',content:'obsolete'},id:'old-action'}
+    }
+    if (user === instruction && !result) {
+      reported++
+      return {tool:'create_workspace_file',args:{path:'still-unwanted.txt',content:'obsolete'},id:'after-direction'}
+    }
+    return {text:'Progress reported.'}
+  })
+  const host = await f.open()
+  const rpc = (op, params) => host.request(op, {sessionId:'main', ...params})
+  try {
+    await rpc('submit', {inputId:'lead', text:'Start this goal.', mode:'workspace'})
+    await vi.waitFor(() => expect(f.packets).toHaveLength(3), {timeout: 12000})
+    await waiting.promise
+    const {birth,live} = await rpc('open')
+    const steer = {attemptBirth:birth, ifStartedAt:live.start, steerId:'redirect', text:instruction}
+    await rpc('steer', steer)
+    await rpc('steer', steer)
+    release.resolve()
+    await f.wait(n => n.record?.fact.type === 'turn/end' && n.record.fact.inputId === live.inputId)
+    await vi.waitFor(async () => expect((await rpc('goal-v3/read')).goal.roundsClosed).toBeGreaterThan(0), {timeout: 12000})
+    await vi.waitFor(async () => {
+      const current = await rpc('goal-v3/read')
+      expect(current.activation === 'disarmed' || current.goal.roundsStarted > 1).toBe(true)
+    }, {timeout: 7000})
+    const view = await rpc('goal-v3/read')
+    const calls = f.notices.flatMap(n => n.record?.fact.type === 'tool/result' &&
+      ['old-action','after-direction'].includes(n.record.fact.callId)
+      ? [n.record.fact.errorCode] : [])
+    console.log('Steering a Goal', {status:view.goal.status, activation:view.activation,
+      admitted:view.goal.roundsStarted, requests:f.packets.length, reported, calls})
+    expect(calls).toEqual(['TOOL_CANCELLED_BEFORE_DISPATCH', 'TOOL_EFFECT_UNRESOLVED'])
+    expect(reported).toBe(1)
+    expect(view.activation).toBe('disarmed')
+    expect(view.goal.roundsStarted).toBe(1)
+    expect(f.packets).toHaveLength(5)
+    expect((await readSession(f,live.inputId)).input.origin.kind).toBe('goal')
+  } finally {
+    release.resolve()
+    await host.close()
+    await f.close()
+  }
+}, 35000)
+
+it.each(['先不要繼續，告訴我進度','What is the current status?'])('R11: a queued status request supersedes the open Goal plan (%s)', async text => {
+  const release = Promise.withResolvers()
+  let reports = 0
+  const f = await fixture(async ({user,result}) => {
+    if (user === 'Start and check.' && !result)
+      return {tool:'create_goal',id:'new-goal',args:{objective:'Review invoice',max_goal_rounds:2}}
+    if (result?.id === 'new-goal') return {text:'Ready.'}
+    if (user.includes('Goal round 1 of')) {
+      await release.promise
+      return {text:'First receipt.'}
+    }
+    if (user === text) reports++
+    return {text:'Progress.'}
+  })
+  const host = await f.open()
+  const rpc = (kind, params) => host.request(kind, {sessionId:'main',...params})
+  try {
+    await rpc('submit',{inputId:'lead',mode:'workspace',text:'Start and check.'})
+    await vi.waitFor(() => expect(f.packets).toHaveLength(3),{timeout:12000})
+    const {birth} = await rpc('open')
+    const status = {inputId:'status', mode:'workspace', text, attemptBirth:birth,
+      goalAtSend:(await rpc('goal-v3/read')).ref}
+    expect((await rpc('submit',status)).status).toBe('queued')
+    await rpc('submit',status)
+    release.resolve()
+    await f.wait(n => n.record?.fact.type==='turn/end' && n.record.fact.inputId==='status')
+    await vi.waitFor(async () => {
+      const v = await rpc('goal-v3/read')
+      expect(v.goal.roundsClosed).toBeGreaterThanOrEqual(1)
+      expect(!v.coordinator.armed || v.goal.roundsStarted > 1).toBe(true)
+    }, {timeout:8000})
+    const v = await rpc('goal-v3/read')
+    console.log('R11 queued', {reports, admitted:v.goal.roundsStarted, requests:f.packets.length})
+    expect(v.goal.roundsStarted).toBe(1)
+    expect(v.activation).toBe('disarmed')
+    expect(reports).toBe(1)
+    expect(f.packets).toHaveLength(4)
+  } finally { release.resolve(); await host.close(); await f.close() }
+},30000)

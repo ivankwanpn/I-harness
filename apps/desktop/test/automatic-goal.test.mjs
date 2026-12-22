@@ -125,6 +125,53 @@ async function setup(handler, { propose = false, usage = () => u } = {}) {
   }
 }
 const report = (args) => ({ tool: 'report_goal_round', id: 'progress', args })
+it.skipIf(!runtime).each(['steer', 'queue'])(
+  'answers a %s hold after report_goal_round without dispatching a stale plan',
+  async mode => {
+    const instruction = '先不要繼續，告訴我進度'
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const f = await setup(async packet => {
+      if (packet.user === instruction) return { text: 'Progress reported.' }
+      if (packet.round === 1 && !packet.result)
+        return report({ status: 'continue', reason: 'Source located.', nextAction: 'Read the remaining files.' })
+      if (packet.round === 1 && packet.result?.id === 'progress') {
+        entered.resolve()
+        await release.promise
+        return { text: 'Source located.' }
+      }
+      return { text: 'Unexpected follow-up.' }
+    })
+    try {
+      await f.start(await f.create())
+      await entered.promise
+      const { birth, live } = await f.rpc('open')
+      const ask = () => mode === 'steer'
+        ? f.rpc('steer', { attemptBirth: birth, ifStartedAt: live.start, steerId: 'hold', text: instruction })
+        : f.rpc('submit', { attemptBirth: birth, inputId: 'hold', mode: 'read', selection, text: instruction })
+      await ask()
+      await ask()
+      release.resolve()
+      const expected = mode === 'steer' ? live.inputId : 'hold'
+      await vi.waitFor(() => {
+        const replies = f.events.filter(e => e.record?.fact.type === 'turn/end' && e.record.fact.inputId === expected)
+        expect(replies.map(e => e.record.fact.answer)).toEqual(['Progress reported.'])
+      }, { timeout: 10000 })
+      const state = await f.poll('paused')
+      expect(state).toMatchObject({ code: 'GOAL_USER_REDIRECTED', round: 1, current: null })
+      expect(state.usage.attempts).toBe(mode === 'steer' ? 3 : 2)
+      expect(f.packets.filter(p => p.user === instruction)).toHaveLength(1)
+      expect(f.packets.filter(p => p.judge || p.round > 1)).toEqual([])
+      expect(f.packets).toHaveLength(3)
+      await f.reopen()
+      expect(await f.rpc('goal-run/read')).toMatchObject({ phase: 'paused', round: 1, owned: false })
+      expect(f.packets).toHaveLength(3)
+    } finally {
+      release.resolve()
+      await f.close()
+    }
+  }, 30000,
+)
+
 it.skipIf(!runtime)('clears an active goal, preserves its conversation and starts a fresh goal after reopening', async () => {
   const gate = Promise.withResolvers()
   const f = await setup(async () => { await gate.promise; return { text: 'Late answer' } })

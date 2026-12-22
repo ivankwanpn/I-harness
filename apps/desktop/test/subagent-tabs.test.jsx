@@ -125,6 +125,30 @@ it('shows the check verdict and exit code separately from the completed task in 
   expect(bridge.request).toHaveBeenCalledTimes(1)
 })
 
+it('requires integration evidence for the exact delivered turn independently of successful checks', async () => {
+  const check = { tool: 'run_workspace_check', id: 'unit', status: 'passed', exitCode: 0 }
+  const integration = { turnId: 'first', goalId: 'A', revision: 2 }
+  let refresh
+  bridge.onEvent = listener => { refresh = listener; return () => {} }
+  bridge.request.mockResolvedValueOnce({ ...activity('second', [check]), integration })
+  await showTester('second')
+  expect(find('.neo-agent-checks').textContent).toContain('通過')
+  expect(find('.neo-agent-hint')).toBeNull()
+  expect(find('.neo-agent-state').textContent).toBe('已提交報告')
+  bridge.request.mockResolvedValueOnce({ ...activity('first', [check]), integration })
+  await showTester('first')
+  expect(find('.neo-agent-hint').textContent).toContain('納入目前目標的驗收')
+  await act(async () => setLanguage('en'))
+  expect(find('.neo-agent-hint').textContent).toContain('verify the current goal')
+  bridge.request.mockResolvedValueOnce(activity('first', [check]))
+  await act(async () => refresh({ type: 'goal-v3/changed', sessionId, birth: 'other' }))
+  expect(bridge.request).toHaveBeenCalledTimes(2)
+  await act(async () => refresh({ type: 'goal-v3/changed', sessionId, birth }))
+  expect(find('.neo-agent-hint')).toBeNull()
+  expect(find('.neo-agent-checks').textContent).toContain('Passed')
+  expect(bridge.request.mock.calls.map(([kind]) => kind)).toEqual(Array(3).fill('teammates/activity'))
+})
+
 it('keeps an inconclusive snapshot check unknown even with exit code zero', async () => {
   const check = { tool: 'run_confined_snapshot_check', id: null, status: 'unknown', exitCode: 0 }
   const command = { tool: 'run_confined_snapshot_command', id: null, status: 'failed', exitCode: 1 }
@@ -512,8 +536,69 @@ it('opens a local Shell in a separate tab and never mistakes an old launch for a
   expect(document.body.textContent).toContain('captured result')
   await render(<LocalCommandPage tab={key} view={view} bridge={bridge} commands={history} />)
   expect(document.body.textContent).not.toContain('captured result')
-  expect(document.body.textContent).toContain('結果待確認')
+  expect(document.body.textContent).toContain('結果未知')
   expect(bridge.request).toHaveBeenCalledTimes(1)
+})
+
+it('keeps recovered commands read-only and downgrades a missing live identity to unknown', async () => {
+  const { commandActivity, shellTab } = await import('../src/command-activity.mjs')
+  const { LocalCommandPage } = await import('../src/LocalCommands.jsx')
+  const { applyNotice } = await import('../src/view.mjs')
+  const id = '9'.repeat(32)
+  const saved = { id, command: 'build', status: 'unconfirmed' }
+  const commands = commandActivity({
+    records: [{ commandReceipt: saved }],
+    localCommands: [{ id, recovered: true, status: 'running', startedAt: Date.now() }],
+  })
+  expect(commands).toMatchObject([{ id, command: 'build', owned: false, status: 'running' }])
+  const next = applyNotice({ ...view, sequence: 1, localCommands: commands }, {
+    type: 'local-commands/changed', sessionId, birth, sequence: 2,
+    commands: [{ id: '8'.repeat(32), status: 'running' }],
+  })
+  expect(next.localCommands.map(row => row.id)).toEqual(['8'.repeat(32), id])
+  bridge.request.mockResolvedValue({ id, recovered: true, status: 'unconfirmed', running: null })
+  await render(<LocalCommandPage tab={shellTab(birth, id)} view={view} bridge={bridge} commands={commands} />)
+  expect(document.body.textContent).toContain('結果未知')
+  expect(document.body.textContent).not.toContain('執行中')
+  expect(bridge.request).toHaveBeenCalledTimes(1)
+  expect(bridge.request.mock.calls[0][0]).toBe('local-command/details')
+  const terminal = commandActivity({
+    records: [{ commandReceipt: { ...saved, status: 'failed', exitCode: 7 } }],
+    localCommands: [{ id, recovered: true, status: 'unconfirmed' }],
+  })
+  expect(terminal).toMatchObject([{ id, status: 'failed', exitCode: 7 }])
+  expect(commandActivity({
+    records: [{ commandReceipt: { ...saved, status: 'failed', exitCode: 7 } }],
+    localCommands: [{ id, recovered: true, status: 'running' }],
+  })).toMatchObject([{ id, status: 'failed', exitCode: 7 }])
+})
+
+it('polls one visible recovered roster per session and stops when results are final or unknown', async () => {
+  const { LocalCommandRows } = await import('../src/LocalCommands.jsx')
+  const commands = ['2', '3'].map(c => ({ id: c.repeat(32), recovered: true, status: 'running', startedAt: Date.now() }))
+  const props = { commands, birth, show: vi.fn(), bridge, view: { ...view, selectionVersion: 4 } }
+  bridge.request.mockResolvedValueOnce([
+    { id: commands[0].id, recovered: true, status: 'failed', exitCode: 7 },
+    { id: commands[1].id, recovered: true, status: 'unconfirmed' },
+  ])
+  vi.useFakeTimers()
+  try {
+    const advance = ms => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await render(<LocalCommandRows {...props} visible={false} />)
+    await advance(6000)
+    expect(bridge.request).not.toHaveBeenCalled()
+    await render(<><LocalCommandRows {...props} visible /><LocalCommandRows {...props} visible /></>)
+    await advance(3000)
+    expect(bridge.request).toHaveBeenCalledTimes(1)
+    expect(bridge.request).toHaveBeenCalledWith('local-command/list', { sessionId, birth, selectionVersion: 4 })
+    expect(document.querySelectorAll('[data-state=failed]')).toHaveLength(2)
+    expect(document.querySelectorAll('[data-state=unconfirmed]')).toHaveLength(2)
+    await advance(9000)
+    expect(bridge.request).toHaveBeenCalledTimes(1)
+    await render(<LocalCommandRows {...props} visible={false} />)
+    await advance(6000)
+    expect(bridge.request).toHaveBeenCalledTimes(1)
+  } finally { vi.useRealTimers() }
 })
 
 it.each(['turn/failed', 'turn/stopped', 'turn/interrupted'])(

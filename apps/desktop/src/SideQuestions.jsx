@@ -8,10 +8,16 @@ import { sideAnchor } from './side-chat.mjs'
 import { uiText, useLanguage } from './ui-language.mjs'
 import { phaseText } from './view.mjs'
 import { ModelPicker } from './ModelPicker.jsx'
+import { RetryProgress } from './RetryProgress.jsx'
 import { choiceOf, effortText, sameModel } from './model-choice.mjs'
 
 function status(item) {
-  if (item.status === 'asking') return item.listening ? (phaseText[item.phase] ?? '等待模型') : '結果待確認'
+  if (item.status === 'asking') {
+    if (!item.listening) return '未取得結果'
+    if (item.retry?.phase === 'waiting') return '等候重試'
+    if (item.retry?.phase === 'attempting') return '模型服務重試中'
+    return phaseText[item.phase] ?? '等待模型'
+  }
   return item.status === 'completed' ? '已回答' : item.status === 'stopped' ? '已停止' : '回答失敗'
 }
 
@@ -89,7 +95,7 @@ export function SideQuestionPage({ page, store, chat, bridge, view, disabled, ch
   }, [known, page, store])
   useEffect(() => {
     if (list.current && pinned.current) list.current.scrollTop = list.current.scrollHeight
-  }, [last?.asideId, last?.preview, last?.status])
+  }, [last?.asideId, last?.preview, last?.status, last?.retry?.phase])
   async function send() {
     if (!canAsk || locked.current) return
     const id = draft.attempt?.id ?? (last ? asideReplyId(anchor.id, crypto.randomUUID()) : anchor.id)
@@ -146,7 +152,13 @@ export function SideQuestionPage({ page, store, chat, bridge, view, disabled, ch
                 {item.answer ?? item.preview ?? ''}
               </Markdown>
             </div>
-            {item.status !== 'completed' && <small role="status">{uiText(status(item))} {item.code}</small>}
+            {item.status !== 'completed' && (
+              item.retry && (item.status === 'asking' || item.status === item.retry.phase)
+                ? <RetryProgress retry={item.retry} offline={disabled}
+                    live={item.listening && { inputId: item.asideId, start: item.admitted }}
+                    stopping={busy} />
+                : <small role="status">{uiText(status(item))} {item.code}</small>
+            )}
           </article>
         ))}
       </div>

@@ -9,6 +9,16 @@ export const steerLabels = Object.freeze({
   cancelled: '引導已取消',
   unapplied: '引導未納入原回合',
 })
+// The foreground and an aside may share an ID. Bind the retry to the
+// aside's own admission revision, not to its parent turn's start.
+export function withAsideRetry(item, retry) {
+  if (!retry || retry.inputId !== item.asideId || retry.start !== item.admitted ||
+    retry.step !== item.admitted || item.status === 'completed') return item
+  if (item.status !== 'asking' && retry.phase !== item.status) return item
+  if (retry.phase === 'recovered') return { ...item, retry: null }
+  return { ...item, retry }
+}
+
 export function asidesAfter(previous, { revision, fact: f }) {
   if (f.type === 'aside/admitted')
     return [
@@ -224,6 +234,7 @@ export function displayRecord({ revision, fact }) {
         ...questionReply(fact.content),
         truncated: fact.content.length > maxPreview,
         ...(fact.errorCode && { errorCode: fact.errorCode }),
+        ...(fact.outcomeUnknown && { outcomeUnknown: true }),
       },
     }
   return { revision, fact }

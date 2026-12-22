@@ -11,7 +11,6 @@ import { localSessionTitle } from '@ih-neo/session-title'
 import { videoReads } from './video-reads.mjs'
 import { waitForMcpLogin } from './mcp-login.mjs'
 import { randomUUID } from 'node:crypto'
-import { isDeepStrictEqual } from 'node:util'
 import { projectSessionDiagnostics } from '@ih-neo/session-diagnostics'
 import {
   acknowledgeInterruptedTurn,
@@ -31,6 +30,7 @@ import {
 } from '@ih-neo/commit-log-journal'
 import { outputBrowser } from './output-browser.mjs'
 import { unconfirmedTool } from './unconfirmed-tool.mjs'
+import { continuationRequested, holdRequested, recoveryEvidence, recoveryPolicy } from './turn-recovery.mjs'
 import { sourceLink, sourceRevision, listRecordedSources, openRecordedSource } from './recorded-sources.mjs'
 import { choiceOf, sameSelection } from './model-choice.mjs'
 import { manualTerminals } from './manual-terminals.mjs'
@@ -45,7 +45,7 @@ import { toolApprovals } from './tool-approvals.mjs'
 import { approvalHistory } from './approval-history.mjs'
 import { createApprovalReviewer } from './approval-reviewer.mjs'
 import { windowApprovals } from './window-approvals.mjs'
-import { commandReceipt } from './command-activity.mjs'
+import { commandReceipt, mergeCommandActivity } from './command-activity.mjs'
 import { createHash as createNodeHash } from 'node:crypto'
 import workspaceCheckConfirmation from './workspace-check-confirm.cjs'
 workspaceCheckConfirmation.setWorkspaceCheckHashFactory(createNodeHash)
@@ -96,6 +96,7 @@ import {
 } from '@ih-neo/local-session'
 import {
   asidesAfter,
+  withAsideRetry,
   displayRecord,
   programActivity,
   publicFailure,
@@ -747,7 +748,13 @@ async function hostForWorkspace(
   const detachServices = ws.services.onChange((id) => post(id, { type: 'services/changed' }))
   const policies = windowApprovals({
     scope: ws.sessionScope,
+    stateRoot: ws.stateRoot,
+    directoryId: ws.directoryId,
     onLocalCommands(id, birth, commands) {
+      for (const capture of reads) if (capture.id === id) {
+        const changes = capture.commands ??= new Map()
+        changes.set(birth, mergeCommandActivity(changes.get(birth), commands))
+      }
       if (!closed && paneFor(id).view?.id === id && paneFor(id).view.birth === birth)
         post(id, { type: 'local-commands/changed', birth, commands })
     },
@@ -1384,7 +1391,26 @@ async function hostForWorkspace(
       if (Date.now() >= deadline) return false
     }
   }
+  // The prior queue remains parked. Any later input still wins the
+  // admission race against this particular continuation.
+  const aheadOfGoal = (input, through = 0) => unfinished(input) &&
+    !(input.status === 'queued' && input.admitted <= through && input.origin?.kind !== 'goal')
   function goalV3Host(id) {
+    async function parkedThrough(request) {
+      if (request.action !== 'resume') return 0
+      const actor = actors.get(id)
+      const bound = (snapshot, limit) => {
+        if (!limit || !snapshot.inputs.some(i => i.start && i.origin?.kind === 'goal' &&
+            i.origin.goalId === request.goalId && i.origin.revision < request.revision)) return 0
+        return snapshot.inputs.reduce((last, i) => i.status === 'queued' && i.admitted <= limit
+          ? Math.max(last, i.admitted) : last, 0)
+      }
+      if (actor) return bound(actor.session.snapshot(), actor.session.dormantThrough)
+      return withResource(await ws.location(id).read(), log => {
+        const snapshot = openTextEventHistory(log)
+        return bound(snapshot, snapshot.headRevision)
+      })
+    }
     async function readInput(inputId) {
       const actor = actors.get(id)
       if (actor) {
@@ -1436,6 +1462,7 @@ async function hostForWorkspace(
         if (!isApprovalPolicy(approval)) return null
         if (approval === 'full-access' && policies.current(id, birth)?.policy !== 'full-access') return null
         return {
+          parkedThrough: await parkedThrough(request),
           anchor: {
             birth,
             selection,
@@ -1464,7 +1491,7 @@ async function hostForWorkspace(
         }
         try {
           const anchor = await goalV3ControlAnchorFor(id, header, birth, request)
-          return anchor ? { anchor } : null
+          return anchor ? { anchor, parkedThrough: await parkedThrough(request) } : null
         } catch {
           return null
         }
@@ -1524,7 +1551,7 @@ async function hostForWorkspace(
           undefined,
           undefined,
           anchor.approval,
-          { birth, fingerprint: anchor.fingerprint, goalV3Ticket: true },
+          { birth, fingerprint: anchor.fingerprint, goalV3Ticket: dispatch },
           undefined,
           undefined,
           origin,
@@ -1540,33 +1567,62 @@ async function hostForWorkspace(
       async turn(inputId) {
         const actor = actors.get(id)
         let input = actor?.session.input(inputId)
+        let snapshot = actor?.session.snapshot()
         let birth = actor?.log.records()[0]?.digest
         if (!input) {
           const reader = await ws.location(id).read(true)
           if (!reader) return { status: 'absent' }
-          const owner = await withResource(reader, (log) => ({
-            input: findTextJournalInput(log, inputId),
-            birth: log.records()[0].digest,
-          }))
+          const owner = await withResource(reader, (log) => {
+            const history = openTextEventHistory(log)
+            return { input: history.inputs.find(i => i.inputId === inputId),
+              snapshot: history, birth: log.records()[0].digest }
+          })
           input = owner.input
+          snapshot = owner.snapshot
           birth = owner.birth
         }
         if (!input) return { status: 'absent' }
         if (!['completed', 'failed', 'cancelled', 'stopped', 'interrupted'].includes(input.status))
           return { status: input.status }
-        try {
-          const usage = await ws.goalV3TurnUsage(id, birth, inputId)
-          return { status: input.status, ...(usage && { usage: { knownTokens: usage.knownTokens } }) }
-        } catch {
-          return { status: input.status }
-        }
+        // A later human direction replaces the original automatic plan.
+        // Never treat Team messages or unanswered side questions as steering.
+        const latest = snapshot?.steering?.findLast(s => s.inputId === inputId && s.start === input.start &&
+          s.origin?.kind === 'human' && s.status === 'applied')
+        const queued = snapshot?.inputs.findLast(i => i.admitted > input.start && i.status !== 'cancelled' &&
+          i.origin?.kind === 'human' && (holdRequested(i.text) || continuationRequested(i.text)))
+        const directive = queued && queued.admitted > (latest?.admitted ?? 0) ? queued : latest
+        const redirected = directive && !continuationRequested(directive.text)
+        const usage = await ws.goalV3TurnUsage(id, birth, inputId).catch(() => null)
+        return { status: input.status, ...(usage && { usage }), ...(redirected && { redirected: true }) }
       },
-      async pendingHuman() {
+      async confirmUnsent(ticket, expectedBirth) {
+        // All native model and tool effects require an admitted input. A
+        // reader snapshot alone cannot rule out a writer still admitting it.
+        const loc = ws.location(id)
+        function absent(log) {
+          if (closed || !log.open || log.records()[0]?.digest !== expectedBirth ||
+              !isWorkspaceSession(log.header())) return false
+          loc.check(log.header())
+          return !openTextEventHistory(log).inputs.some(i => i.inputId === ticket.inputId ||
+            (i.origin?.kind === 'goal' && i.origin.goalId === ticket.goalId && i.origin.round === ticket.round))
+        }
+        return serial(id, async () => {
+          const actor = actors.get(id)
+          return actor ? absent(actor.log) : withResource(await loc.writer(true), absent)
+        }).catch(() => false)
+      },
+      async pendingRetry(goalId) {
+        const actor = actors.get(id)
+        if (actor) return actor.loc.pendingGoalRetry(actor.log, goalId)
+        const loc = ws.location(id)
+        return withResource(await loc.read(), log => loc.pendingGoalRetry(log, goalId))
+      },
+      async pendingHuman(through) {
         const actor = actors.get(id)
         if (actor) {
           const snapshot = actor.session.snapshot()
           return (
-            snapshot.inputs.some(unfinished) ||
+            snapshot.inputs.some(i => aheadOfGoal(i, through)) ||
             snapshot.steering?.some((entry) => entry.status === 'pending') === true
           )
         }
@@ -1575,18 +1631,18 @@ async function hostForWorkspace(
         return withResource(reader, (log) => {
           const snapshot = openTextEventHistory(log)
           return (
-            snapshot.inputs.some(unfinished) ||
+            snapshot.inputs.some(i => aheadOfGoal(i, through)) ||
             snapshot.steering?.some((entry) => entry.status === 'pending') === true
           )
         })
       },
-      async idle() {
+      async idle(through) {
         if (closed) return false
         const actor = actors.get(id)
         if (actor) {
           const snapshot = actor.session.snapshot()
           if (
-            snapshot.inputs.some(unfinished) ||
+            snapshot.inputs.some(i => aheadOfGoal(i, through)) ||
             snapshot.steering?.some((entry) => entry.status === 'pending') === true ||
             actor.session.hasActiveAsides ||
             actor.session.unconfirmedTurn
@@ -1599,7 +1655,7 @@ async function hostForWorkspace(
         return withResource(reader, (log) => {
           const snapshot = openTextEventHistory(log)
           return !(
-            snapshot.inputs.some(unfinished) ||
+            snapshot.inputs.some(i => aheadOfGoal(i, through)) ||
             snapshot.steering?.some((entry) => entry.status === 'pending') === true
           )
         })
@@ -1764,7 +1820,7 @@ async function hostForWorkspace(
       header: log.header(),
     }))
   }
-  async function goalV3Read(id) {
+  async function goalV3Read(id, query = {}) {
     if (paneFor(id).view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
     const meta = await goalV3SessionMeta(id)
     if (!meta?.birth)
@@ -1784,6 +1840,13 @@ async function hostForWorkspace(
         coordinator: { present: false, state: 'no-goal', armed: false },
       }
     const store = await ws.goalV3(id, meta.birth)
+    if (query.goalId !== undefined) {
+      if (query.birth !== meta.birth || paneFor(id).view?.birth !== meta.birth)
+        reject('VIEW_REPLACED', '原會話已變更。請先開啟目標所屬會話。')
+      if (typeof query.goalId !== 'string' || !query.goalId.trim() || query.goalId.length > 200)
+        reject('INVALID_GOAL_V3_CONTROL', '目標版本參照無效。')
+      return { sessionId: id, birth: meta.birth, usage: await store.usage(query.goalId) }
+    }
     const state = await store.state()
     const entry = goalV3Coordinators.get(id)
     const inspection =
@@ -1822,6 +1885,7 @@ async function hostForWorkspace(
         ? { sessionId: goal.ref.sessionId, id: goal.ref.id, revision: goal.ref.revision }
         : null,
       budget: state.budget,
+      ...(state.usagePending && { usagePending: true, usage: state.usage }),
       rounds: state.rounds,
       activation: live ? 'armed' : 'disarmed',
       coordinator: {
@@ -1831,6 +1895,7 @@ async function hostForWorkspace(
           (goal ? (goal.status === 'active' ? 'active-disarmed' : goal.status) : 'no-goal'),
         armed: !!live,
         hint: inspection?.hint ?? null,
+        ...(inspection?.retryAt && { retryAt: inspection.retryAt }),
         phase: inspection?.phase ?? null,
         round: inspection?.round ?? null,
         halted: inspection?.halted ?? null,
@@ -1853,19 +1918,33 @@ async function hostForWorkspace(
     }
     const meta = await goalV3SessionMeta(id)
     if (!meta?.birth) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
+    if (paneFor(id).view?.birth !== meta.birth ||
+        (payload.birth !== undefined && payload.birth !== meta.birth))
+      reject('VIEW_REPLACED', '原會話已變更。請先開啟目標所屬會話。')
     if (!isWorkspaceSession(meta.header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
     let controlAnchor = null
     if (payload?.start) controlAnchor = await goalV3ControlAnchorFor(id, meta.header, meta.birth, payload.start)
     const store = await ws.goalV3(id, meta.birth)
+    // Bind control and effect in the same durable command. A duplicate can
+    // finish an interrupted activation, never exchange its route or grant.
+    const wanted = goalV3CommandFromRaw(id, raw, expected)
+    if (payload.interrupted !== undefined && raw.type === 'resume' && controlAnchor &&
+        payload.birth === meta.birth && !await store.lookup(raw.commandId)) {
+      const { goal } = await store.state()
+      if (goal && sameGoalV3Ref(expected, goal.ref) && goal.status !== 'complete')
+        await reconcileForControl(id, payload)
+    }
+    if (controlAnchor) {
+      const { selection, fingerprint, mode, approval } = controlAnchor
+      wanted.activationDigest = createNodeHash('sha256').update(JSON.stringify([
+        meta.birth, raw.commandId, selection.profile, selection.model, selection.reasoningEffort,
+        fingerprint, mode, approval,
+      ])).digest('hex')
+    }
     let result
     try {
       result = await store.command(raw.commandId, (current, find) => {
-        const existing = find(raw.commandId)
-        if (existing) {
-          const wanted = goalV3CommandFromRaw(id, raw, expected)
-          if (existing.actor === 'user' && isDeepStrictEqual(existing, wanted)) return existing
-          reject('GOAL_V3_COMMAND_CONFLICT', '此命令 ID 已用於不同的目標操作。')
-        }
+        if (find(raw.commandId)) return wanted
         const goal = current.goal
         if (raw.type === 'create') {
           if (goal && goal.status !== 'complete')
@@ -1875,15 +1954,24 @@ async function hostForWorkspace(
           } else if (!sameGoalV3Ref(expected, goal.ref)) {
             reject('GOAL_V3_STALE_GOAL', `目標已被更新（目前修訂 ${goal.ref.revision}），已重新載入。`)
           }
-          return goalV3CommandFromRaw(id, raw, goal ? { ...goal.ref } : null)
+          return wanted
         }
         if (!goal) reject('GOAL_V3_NOT_FOUND', '此會話沒有目標。')
+        if (raw.type === 'resume' && goal.status === 'paused' && !sameGoalV3Ref(expected, goal.ref))
+          reject('GOAL_V3_STALE_GOAL', '目標已停止，先前的繼續要求已失效。')
         if (!sameGoalV3Ref(expected, goal.ref))
           reject('GOAL_V3_STALE_GOAL', `目標已被更新（目前修訂 ${goal.ref.revision}），已重新載入。`)
-        return goalV3CommandFromRaw(id, raw, { ...goal.ref })
+        return wanted
       })
     } catch (cause) {
+      if (raw.type === 'pause' && !['GOAL_V3_STALE_GOAL', 'GOAL_V3_COMMAND_REJECTED', 'GOAL_V3_NOT_FOUND'].includes(cause?.code)) {
+        const entry = goalV3Coordinators.get(id)
+        if (entry?.birth === meta.birth) entry.coordinator.hold(expected)
+        reject('GOAL_STOP_UNCONFIRMED', '無法確認暫停已儲存。此視窗已暫停後續派工。')
+      }
       if (cause?.code === 'GOAL_V3_COMMAND_REJECTED') {
+        if (cause.reason === 'command-conflict')
+          reject('GOAL_V3_COMMAND_CONFLICT', '此命令的目標、模型或授權設定與原紀錄不同。')
         const messages = {
           'stale-ref': '目標已被更新，已重新載入。',
           'round-limit': '目標已達輪數上限；請先提高上限再恢復。',
@@ -1912,16 +2000,18 @@ async function hostForWorkspace(
             revision: result.goal.ref.revision,
             action: raw.type,
             commandId: raw.commandId,
+            activationDigest: wanted.activationDigest,
+            expectedAnchor: controlAnchor,
             selection: payload.start.selection,
             mode: payload.start.mode,
             approval: payload.start.approval,
           })
-          if (armed) await coordinator.wake().catch(() => {})
-          else activationFailed = true
+          if (!armed) activationFailed = true
+          else if (result.status !== 'duplicate') await coordinator.wake().catch(() => {})
         } else activationFailed = true
-      } else await wake()
-    } else await wake()
-    post(id, { type: 'goal-v3/changed' })
+      } else if (result.status !== 'duplicate') await wake()
+    } else if (result.status !== 'duplicate') await wake()
+    if (result.status !== 'duplicate') post(id, { type: 'goal-v3/changed' })
     const viewAfter = await goalV3Read(id)
     return { ...viewAfter, ...(activationFailed && { activationFailed: true }) }
   }
@@ -2028,8 +2118,13 @@ async function hostForWorkspace(
         }
       }
       if (fact.type === 'tool/request' && actor.live) actor.live = { ...actor.live, phase: 'tool', text: '' }
-      if (fact.type === 'steer/applied' && actor.live)
+      if (fact.type === 'steer/applied' && actor.live) {
+        const owner = actor.operatorInputs.get(fact.inputId)
+        const latest = fact.steerIds.map(key => actor.session.steerState(key))
+          .findLast(s => s?.origin?.kind === 'human')
+        if (owner && latest) owner.progressOnly = holdRequested(latest.text)
         actor.live = { ...actor.live, step: notice.record.revision, phase: 'requesting', text: '' }
+      }
       if (
         fact.type === 'turn/end' ||
         fact.type === 'turn/failed' ||
@@ -2160,7 +2255,57 @@ async function hostForWorkspace(
       post(id, { ...notice, offset })
     }
   }
-  async function openActor(id, location, existing, client, recheck) {
+  async function settleNotices(id, loc, log, session) {
+    const teamId = teammateConfig(id).teamId
+    const keys = await loc.settledTeamNoticeIds(log, teamId)
+    for (const key of keys) {
+      if (session) {
+        if (session.input(key)?.status === 'queued') await session.cancel(key)
+      } else await cancelQueuedInput(commitLogJournal(log), key)
+    }
+    return keys.length
+  }
+
+  // Called only under the authenticated writer. Displaying a conversation
+  // never takes this path. A new message cannot approve the old tool call.
+  async function settleInterrupted(id, loc, log, interrupted, session) {
+    const { inputId, start } = interrupted
+    const prior = session ? session.input(inputId) :
+      openTextEventHistory(log).inputs.find(i => i.inputId === inputId)
+    if (!prior || prior.start !== start) reject('CLAIM_MISMATCH', '原回合已變更。')
+    if (session && prior.status !== 'interrupted' && session.unconfirmedTurn !== inputId)
+      reject('LIVE_OWNER', 'This window owns a live session.')
+    const turn = prior.status === 'interrupted' ? prior : session
+      ? await session.acknowledgeInterruption(inputId, start, { deferQueue: true })
+      : await acknowledgeInterruptedTurn(commitLogJournal(log), inputId, start)
+    await settleNotices(id, loc, log, session)
+    return summary(turn)
+  }
+
+  // The panel's explicit Continue and a fresh user prompt are the only
+  // foreground shortcuts to reconciliation. Inspecting the conversation
+  // neither takes a writer nor gives the coordinator an execution right.
+  async function reconcileForControl(id, { interrupted, birth }) {
+    const selected = paneFor(id).view
+    if (!selected || selected.id !== id || !birth || selected.birth !== birth ||
+        !interrupted?.inputId || !Number.isSafeInteger(interrupted.start) || interrupted.start < 1)
+      reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+    return serial(id, async () => {
+      const actor = actors.get(id)
+      const loc = actor?.loc ?? ws.location(id)
+      async function reconcile(log) {
+        if (closed || selected !== paneFor(id).view || selected.version !== paneFor(id).version)
+          reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
+        checkDraftBirth(log, birth)
+        const result = await settleInterrupted(id, loc, log, interrupted, actor?.session)
+        if (!actor) post(id, { type: 'invalidated' })
+        return result
+      }
+      return actor ? reconcile(actor.log) : withResource(await loc.writer(true), reconcile)
+    })
+  }
+
+  async function openActor(id, location, existing, client, recheck, foreground = false) {
     if (onProcessTransport && !transportRegistered) {
       // The host owns closing the process-wide Neo transport at worker shutdown.
       onProcessTransport({
@@ -2177,27 +2322,58 @@ async function hostForWorkspace(
     let execution
     try {
       location.check(log.header())
-      const receipt = recheck(log)
+      const priorHead = log.records().length - 1
+      const receipt = await recheck(log)
+      if (log.records().length - 1 > priorHead) {
+        // The live session subscribes only after reconciliation. Publish that
+        // exact intervening prefix so the composer sees a continuous timeline.
+        const snapshot = openTextEventHistory(log)
+        for (let r = priorHead + 1; r <= snapshot.headRevision; r++) {
+          const { record } = snapshot.entryAt(r)
+          if (record.fact.type === 'turn/interrupted' || record.fact.type === 'input/cancelled')
+            post(id, { type: 'committed', record: displayRecord(record) })
+        }
+      }
       if (receipt) {
         await log.close()
         await client?.dispose?.().catch(() => {})
         return { receipt }
       }
       const actorBirth = log.records()[0].digest
+      const openedThrough = log.records().length - 1
       const operatorInputs = new Map()
+      const effects = recoveryPolicy(operatorInputs)
       const teamActive =
         isWorkspaceSession(log.header()) &&
         (await teammatesMode(ws.storage, teammateModeRoot, id, actorBirth, ws.assertWorkspace, { stateRoot: ws.stateRoot }).read()).enabled
       const team = teamActive ? await teammateServiceFor(id, actorBirth, client) : undefined
+      function authorizeEffect(inputId, kind) {
+        if (closed || !log.open || actors.get(id)?.log !== log) return false
+        if (!isGoalV3RoundInput(inputId)) return true
+        const input = operatorInputs.get(inputId)
+        if (!input?.goalV3 || input.birth !== actorBirth ||
+            (input.approval === 'full-access' && policies.current(id, actorBirth)?.policy !== 'full-access'))
+          return false
+        return input.authorize(kind)
+      }
       const workspaceTools =
         isWorkspaceSession(log.header())
-          ? ws.workspaceChatTools()
+          ? ws.workspaceChatTools(log, ctx => authorizeEffect(ctx.inputId, 'tool'))
           : []
       // Commands are a separate authority from workspace edits. They exist only
       // for the same ordinary workspace gate and are granted per input below.
       const workspaceCommands = workspaceTools.length ? ws.workspaceCommandTools() : []
       const goalV3Coordinator = await goalV3CoordinatorFor(id, log.header(), actorBirth)
       execution = await location.execute(log, client, {
+        deferRestoredQueue: foreground,
+        canResumeGoal(inputId, ref) {
+          const input = operatorInputs.get(inputId)
+          return !!input?.continueGoal && sameGoalV3Ref(input.continueGoal, ref)
+        },
+        recoveryContext: effects.context,
+        effectRecovery: effects,
+        localReceipt: key => policies.localReceipt(id, actorBirth, key),
+        authorizeEffect,
         claimApproval: ({ inputId, fresh, policy }) => {
           const input = fresh && operatorInputs.get(inputId)
           // An admission records what was selected at send time. A fresh
@@ -2290,7 +2466,14 @@ async function hostForWorkspace(
           post(id, notice)
         },
         onModelUsage: (notice) => {
-          for (const pending of reads) if (pending.id === id) pending.usageNotice = notice
+          for (const pending of reads) {
+            if (pending.id !== id) continue
+            if (notice.type === 'model/retry-progress') pending.retry = notice.retry
+            else if (notice.type === 'model/aside-retry-progress') {
+              pending.asideRetries ??= new Map()
+              pending.asideRetries.set(notice.retry.inputId, notice.retry)
+            } else pending.usageNotice = notice
+          }
           post(id, notice)
         },
         onProjectGuidance: (notice) => {
@@ -2409,6 +2592,7 @@ async function hostForWorkspace(
       const session = execution.session
       const actor = {
         operatorInputs,
+        openedThrough,
         hooks: execution.hooks,
         loc: location,
         log,
@@ -2462,7 +2646,9 @@ async function hostForWorkspace(
       if (input.status !== 'queued') return input
       if (inputs.some((i) => i.status === 'started'))
         reject('TURN_OUTCOME_UNKNOWN', '前一回合仍在執行或結果待確認。')
-      if (inputs.find((i) => i.status === 'queued') !== input)
+      const first = inputs.find(i => i.status === 'queued')
+      if (first !== input && inputs.find(i => i.status === 'queued' &&
+          !selection.settledNotices?.has(i.inputId)) !== input)
         reject('QUEUE_CHANGED', '請從目前佇列的第一筆訊息繼續。')
       return input
     }
@@ -2485,8 +2671,13 @@ async function hostForWorkspace(
       try {
         checkView()
         const location = ws.location(id, { verifyNode: seen.proposal ? config.verifyNode : undefined })
-        const attached = await openActor(id, location, true, client, (log) => {
+        const attached = await openActor(id, location, true, client, async (log) => {
+          ready(log)
+          await settleNotices(id, location, log)
           const input = ready(log)
+          if (input.status === 'queued' &&
+              openTextEventHistory(log).inputs.find(i => i.status === 'queued')?.inputId !== expectedId)
+            reject('QUEUE_CHANGED', '請從目前佇列的第一筆訊息繼續。')
           return input.status === 'queued' ? undefined : input
         })
         handed = true
@@ -2566,6 +2757,8 @@ async function hostForWorkspace(
     videoId,
     origin,
     references,
+    recovery,
+    goalAtSend,
   ) {
     const internal = !!scheduled?.goalTicket || !!scheduled?.goalV3Ticket
     if ((isGoalInput(inputId) || isGoalV3RoundInput(inputId)) && !internal)
@@ -2586,6 +2779,8 @@ async function hostForWorkspace(
         videoId,
         origin,
         references,
+        recovery,
+        goalAtSend,
       )
     } finally {
       done?.()
@@ -2605,6 +2800,8 @@ async function hostForWorkspace(
     videoId,
     origin,
     requestedReferences,
+    recovery,
+    goalAtSend,
   ) {
     if (approval !== undefined && !isApprovalPolicy(approval))
       reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準方式。')
@@ -2622,7 +2819,9 @@ async function hostForWorkspace(
     return serial(id, async () => {
       if (closed) reject('HOST_CLOSED', 'The desktop host closed.')
       const goalTicket = scheduled?.goalTicket
-      const goalV3Ticket = !!scheduled?.goalV3Ticket
+      const goalV3Ticket = scheduled?.goalV3Ticket
+      if (goalV3Ticket && !await goalV3Ticket.authorize('admit'))
+        reject('GOAL_AUTHORITY_REQUIRED', '目標已停止或執行權已變更。')
       goalTicket?.check()
       let actor = actors.get(id)
       const assertBirth = (log) => {
@@ -2657,7 +2856,8 @@ async function hostForWorkspace(
         }
       }
       if (actor) assertBirth(actor.log)
-      if ((goalTicket || goalV3Ticket) && actor?.session.snapshot().inputs.some((i) => unfinished(i) && i.inputId !== inputId))
+      const blocksAdmission = i => i.inputId !== inputId && aheadOfGoal(i, goalV3Ticket?.parkedThrough)
+      if ((goalTicket || goalV3Ticket) && actor?.session.snapshot().inputs.some(blocksAdmission))
         reject('GOAL_USER_INPUT_FIRST', '先處理已受理的使用者訊息。')
       let previous
       if (actor) {
@@ -2671,7 +2871,7 @@ async function hostForWorkspace(
             birth: (assertBirth(log), log.records()[0].digest),
             goalBusy:
               (goalTicket || goalV3Ticket) &&
-              openTextEventHistory(log).inputs.some((i) => unfinished(i) && i.inputId !== inputId),
+              openTextEventHistory(log).inputs.some(blocksAdmission),
             tip: log.records().at(-1).digest,
             input: submittedInput(log, inputId, text, selection, refs, approval, references),
             proposal: Boolean(log.header().proposal),
@@ -2699,7 +2899,12 @@ async function hostForWorkspace(
       const interactive =
         !scheduled && !inputId.startsWith('team-review:') && !inputId.startsWith('team-report:')
       // Video inputs keep their own attachment-only tools in local-session.
-      const controlled = !!goalTicket || goalV3Ticket || interactive
+      const controlled = !!goalTicket || !!goalV3Ticket || interactive
+      const human = interactive && origin?.kind === 'human'
+      if (recovery !== undefined && (!human || !attemptBirth || typeof recovery?.inputId !== 'string' ||
+          !Number.isSafeInteger(recovery.start) || recovery.start < 1 || !recovery.inputId ||
+          paneFor(id).view?.id !== id || paneFor(id).view.birth !== attemptBirth))
+        reject('DRAFT_SESSION_CHANGED', '原會話已變更。請先核對原文後再送出。')
       const inputBirth = actor?.log.records()[0].digest ?? previous?.birth
       const currentPolicy = policies.current(id, inputBirth)
       if (
@@ -2740,36 +2945,58 @@ async function hostForWorkspace(
           workspaceEdits: interactive && mode === 'workspace',
           verifyNode: previous?.proposal || proposalWrites ? config.verifyNode : undefined,
         })
-        const attached = await openActor(id, location, Boolean(previous), client, (log) => {
+        const attached = await openActor(id, location, Boolean(previous), client, async (log) => {
           assertBirth(log)
           goalTicket?.check()
           if (
             (goalTicket || goalV3Ticket) &&
-            openTextEventHistory(log).inputs.some((i) => unfinished(i) && i.inputId !== inputId)
+            openTextEventHistory(log).inputs.some(blocksAdmission)
           )
             reject('GOAL_USER_INPUT_FIRST', '會話已收到另一筆訊息。')
-          if (previous?.tip === log.records().at(-1).digest) return
-          return submittedInput(log, inputId, text, selection, refs, approval, references)
-        })
+          if (previous?.tip !== log.records().at(-1).digest) {
+            const existing = submittedInput(log, inputId, text, selection, refs, approval, references)
+            if (existing) return existing
+          }
+          if (recovery) await settleInterrupted(id, location, log, recovery)
+          else if (human && previous) await settleNotices(id, location, log)
+        }, true) // A fresh admission can never release an older, dormant queue.
         if (attached.receipt) return summary(attached.receipt)
         actor = attached.actor
         handed = true
       }
       try {
+        if (recovery && actor.session.unconfirmedTurn) {
+          await settleInterrupted(id, actor.loc, actor.log, recovery, actor.session)
+        }
         if (videoId !== undefined && actor.session.snapshot().inputs.some(unfinished))
           reject('VIDEO_TURN_BUSY', '請等目前回合結束後再送出影片。')
         const header = actor.log.header()
         const workspaceSession = mode === 'workspace' && isWorkspaceSession(header)
-        const workspaceEdits = (interactive || goalV3Ticket) && workspaceSession
+        const workspaceEdits = (interactive || !!goalV3Ticket) && workspaceSession
+        if (goalV3Ticket && !await goalV3Ticket.authorize('admit'))
+          reject('GOAL_AUTHORITY_REQUIRED', '目標已停止或執行權已變更。')
         if (controlled) {
           if (approval === 'full-access' && actor.log.records()[0].digest !== inputBirth)
             reject('FULL_ACCESS_UNAVAILABLE', '請在這個視窗重新確認完整存取權。')
+          const handoff = human || goalV3Ticket || goalTicket
+            ? await recoveryEvidence(ws, actor.loc, actor.log, {
+                approval, workspaceEdits,
+                goalId: goalV3Ticket?.goalId,
+                localReceipt: key => policies.localReceipt(id, actor.log.records()[0].digest, key),
+                continuing: human && continuationRequested(text),
+                ...(workspaceSession && { readTeam: () => teammateQuarantineStatus(id) }),
+              }) : null
           actor.operatorInputs.set(inputId, {
+            ...(handoff && { handoff }),
+            ...(human && (handoff || goalAtSend) && holdRequested(text) && { progressOnly: true }),
+            ...(human && attemptBirth === actor.log.records()[0].digest && continuationRequested(text) && {
+              continueGoal: goalV3Ref(goalAtSend),
+            }),
             ...(references && origin?.kind === 'human' && { references }),
             goal: !!goalTicket,
             selection: currentPolicy,
             workspaceEdits,
-            ...(goalV3Ticket && { goalV3: true, approval, birth: scheduled.birth }),
+            ...(goalV3Ticket && { goalV3: true, approval, birth: scheduled.birth, authorize: goalV3Ticket.authorize }),
           })
         }
         if (approval === 'delegate') reviewer.admit(id, inputId, actor.log.records()[0].digest)
@@ -2789,6 +3016,13 @@ async function hostForWorkspace(
           origin,
           references,
         )
+        if (human && goalAtSend && holdRequested(text) && attemptBirth === actor.log.records()[0].digest) {
+          const expected = goalV3Ref(goalAtSend)
+          const entry = goalV3Coordinators.get(id)
+          if (expected?.sessionId === id && entry?.birth === attemptBirth)
+            await entry.coordinator.stop(inputId, expected).catch(() =>
+              post(id, { type: 'fault', code: 'GOAL_STOP_UNCONFIRMED', message: '無法確認暫停已儲存。此視窗已暫停後續派工。' }))
+        }
         if (!unfinished(input)) releaseIfIdle(id, actor)
         return summary(input)
       } catch (cause) {
@@ -3017,13 +3251,18 @@ async function hostForWorkspace(
     const capture = { id, commits: [], jobChanges: [] }
     reads.add(capture)
     let opened
-    let jobRows
+    let jobRows, localCommands
     try {
       const reader = pinned ?? (await location.read(true))
       const inspect = async (log) => {
         const snapshot = await goalSnapshot(id, log),
-          last = snapshot.inputs.findLast((s) => s.start)
+          last = snapshot.inputs.reduce((latest, s) =>
+            s.start && s.start > (latest?.start ?? 0) ? s : latest, undefined)
         const readings = last ? await location.display(log, [last.inputId]).catch(() => []) : []
+        // A passive read can distinguish previously delivered reports without
+        // claiming a writer or consuming the first unrelated queued input.
+        const settledNotices = snapshot.inputs.some(i => i.status === 'queued' && i.origin?.purpose === 'teammate')
+          ? new Set(await location.settledTeamNoticeIds(log, teammateConfig(id).teamId)) : null
         const labels = await ws.titles.snapshot().catch(() => new Map())
         return {
           title: ws.titles.label(
@@ -3036,6 +3275,8 @@ async function hostForWorkspace(
           workspaceEdits: isWorkspaceSession(log.header()),
           priorReadOnly: await location.priorReadOnly(log).restricted(),
           lastReading: readings.filter((r) => r.start === last?.start).at(-1),
+          retry: last ? await location.retryProgress(log, last.inputId).catch(() => null) : null,
+          asideRetries: snapshot.asides?.length ? await location.asideRetries(log).catch(() => []) : [],
           goalRun: await goalDriver.inspect(id, log.records()[0].digest).catch((e) => ({
             phase: 'blocked',
             owned: false,
@@ -3044,6 +3285,7 @@ async function hostForWorkspace(
           })),
           birth: log.records()[0].digest,
           snapshot,
+          settledNotices,
           lastApproval: lastApprovalOf(snapshot),
           hasProjectSources: !!log.header().projectSources,
           sourceHistory: log.header().projectSources && ws.sourceHistory(log.header()),
@@ -3062,7 +3304,10 @@ async function hostForWorkspace(
         }
       }
       opened = reader && (pinned ? await inspect(reader) : await withResource(reader, inspect))
+      // Process identity checks can take seconds. Keep collecting commits
+      // and recheck the view version after every asynchronous snapshot read.
       jobRows = await jobs.list(id, opened?.birth)
+      localCommands = await policies.localActivity(id, opened?.birth)
       if (opened?.birth && !pinned) void ws.autoSummary.reconcile(id, jobs).catch(() => {})
     } finally {
       reads.delete(capture)
@@ -3080,6 +3325,7 @@ async function hostForWorkspace(
       restrictedTools: !!(opened?.priorReadOnly || opened?.restrictedTools),
       fileReads: new AbortController(),
       snapshot: opened?.snapshot,
+      settledNotices: opened?.settledNotices,
       birth: opened?.birth,
       sourceHead: Math.max(opened?.snapshot.headRevision ?? 0, capture.commits.at(-1)?.revision ?? 0),
       workspaceEdits: opened ? opened.workspaceEdits : !proposalEditsEnabled(id),
@@ -3089,6 +3335,8 @@ async function hostForWorkspace(
     }
     const actor = actors.get(id)
     const page = pageResult(pane.view.snapshot)
+    const latestCommands = capture.commands?.get(opened?.birth)
+    if (latestCommands) localCommands = mergeCommandActivity(localCommands, latestCommands)
     const visibleJobs = new Map(jobRows.map((job) => [job.id, job]))
     for (const job of capture.jobChanges) {
       if (job.birth && job.birth !== opened?.birth) continue
@@ -3143,11 +3391,13 @@ async function hostForWorkspace(
         states.delete(f.inputId)
     }
     const liveInputs = actor?.session.snapshot().inputs
-    const inputs = liveInputs ?? [...states.values()]
+    const inputs = liveInputs ?? [...states.values()].filter(i =>
+      i.status !== 'queued' || !opened?.settledNotices?.has(i.inputId))
     const active = inputs.find((i) => i.status === 'started')
     let unconfirmed = null
     if (active && (!actor || actor.session.unconfirmedTurn === active.inputId)) {
-      const detail = unconfirmedTool(active, page.headRevision, actor?.entryAt ?? opened?.snapshot.entryAt)
+      const at = actor?.entryAt ?? opened?.snapshot.entryAt
+      const detail = unconfirmedTool(active, page.headRevision, at)
       unconfirmed = {
         ...summary(active),
         ...(detail && {
@@ -3168,6 +3418,10 @@ async function hostForWorkspace(
       for (const live of liveAsides) {
         const q = actor.session.asideState(live.asideId)
         if (q) observed.set(q.asideId, { ...q, ...live, listening: true })
+      }
+      for (const retry of [...(opened?.asideRetries ?? []), ...(capture.asideRetries?.values() ?? [])]) {
+        const item = observed.get(retry.inputId)
+        if (item) observed.set(retry.inputId, withAsideRetry(item, retry))
       }
       page.asides = [...observed.values()]
     }
@@ -3219,6 +3473,7 @@ async function hostForWorkspace(
     }
     const measured = measurements.get(id)
     const sameTurn = measured?.start === lastStart ? measured : undefined
+    const retry = capture.retry ?? opened?.retry
     return {
       sessionId: id,
       selectionVersion: version,
@@ -3234,7 +3489,7 @@ async function hostForWorkspace(
       completedCount,
       fileSourceKind: opened?.proposal || (!opened && proposalEditsEnabled(id)) ? 'proposal' : 'workspace',
       jobs: [...visibleJobs.values()],
-      localCommands: policies.localActivity(id, opened?.birth),
+      localCommands,
       heldReports: [...(heldReports.get(JSON.stringify([id, opened?.birth])) ?? [])],
       sequence,
       draftReceipt,
@@ -3249,12 +3504,14 @@ async function hostForWorkspace(
         pane.view.workspaceEdits && { workspaceEdits: true }),
       ...(opened?.priorReadOnly && { priorReadOnly: true }),
       pending: inputs.filter(unfinished).map(summary),
+      deferredQueue: actor?.session.dormantThrough !== undefined,
       dormantQueue:
         (!actor || actor.session.queueDormant) && !active && inputs.some((i) => i.status === 'queued'),
       historyWindow: sameTurn?.historyWindow ?? null,
       modelSize: sameTurn?.modelSize ?? null,
       inputMeter: sameTurn?.inputMeter ?? null,
       lastReading: opened?.lastReading ?? null,
+      retry: retry?.start === lastStart && retry.phase !== 'recovered' ? retry : null,
       usage: capture.usageNotice?.summary ?? opened?.usage?.summary ?? null,
       projectGuidance: guideReports.get(id) ?? null,
       usageIssue: capture.usageNotice ? (capture.usageNotice.code ?? null) : (opened?.usage?.code ?? null),
@@ -3822,10 +4079,21 @@ async function hostForWorkspace(
             })
           : null
       }
-      case 'local-command/details':
-        if (pane.view?.id !== id || !pane.view.birth || pane.view.birth !== p.birth || pane.view.version !== p.selectionVersion)
+      case 'local-command/list':
+      case 'local-command/details': {
+        const current = pane.view
+        if (current?.id !== id || !current.birth || current.birth !== p.birth ||
+            current.version !== p.selectionVersion || current.version !== pane.version)
           reject('VIEW_REPLACED', '選取的會話已變更。')
-        return policies.localDetails(id, pane.view.birth, p.id)
+        const result = kind === 'local-command/list'
+          ? await policies.localActivity(id, current.birth)
+          : await policies.localDetails(id, current.birth, p.id)
+        if (closed || pane.view !== current || current.version !== pane.version)
+          reject('VIEW_REPLACED', '選取的會話已變更。')
+        if (kind === 'local-command/list')
+          post(id, { type: 'local-commands/changed', birth: current.birth, commands: result })
+        return result
+      }
       case 'job': {
         return ws.commands.present(
           id,
@@ -4374,6 +4642,12 @@ async function hostForWorkspace(
           await goalDriver.stop(id, p.runId)
           return goalDriver.inspect(id)
         }
+        if (p.interrupted && p.request?.resume) {
+          const prior = await goalDriver.inspect(id)
+          if (prior && prior.runId === p.request.resume.runId && prior.version === p.request.resume.version &&
+              prior.goalId === p.request.expected?.id)
+            await reconcileForControl(id, p)
+        }
         return goalDriver.start(id, p.request)
       }
       case 'goal/read':
@@ -4397,7 +4671,7 @@ async function hostForWorkspace(
         return goal
       }
       case 'goal-v3/read':
-        return goalV3Read(id)
+        return goalV3Read(id, p)
       case 'goal-v3/control':
         return goalV3Control(id, p)
       case 'notes/list':
@@ -4596,6 +4870,8 @@ async function hostForWorkspace(
             p.videoId,
             reserved ? undefined : TURN_ORIGIN_HUMAN,
             p.references,
+            p.interrupted,
+            p.goalAtSend,
           )
         }
       // Only the native main process may send this operation, and only
@@ -4771,7 +5047,8 @@ async function hostForWorkspace(
           reject('INVALID_STEER', '引導只接受目前會話與引導訊息。')
         const actor = actors.get(id)
         if (actor) checkDraftBirth(actor.log, p.attemptBirth)
-        if (actor && kind === 'steer' && p.ifStartedAt !== undefined && actor.live?.start !== p.ifStartedAt) {
+        if (actor && kind === 'steer' && p.ifStartedAt !== undefined &&
+            (actor.live?.start !== p.ifStartedAt || actor.session.steerState(p.steerId))) {
           const earlier = actor.session.steerState(p.steerId)
           if (!earlier) reject('STEER_TARGET_CLOSED', '送出時的回合已結束，未改送下一輪。')
           if (earlier.text !== p.text || earlier.start !== p.ifStartedAt)
@@ -4791,7 +5068,9 @@ async function hostForWorkspace(
             return openTextEventHistory(log).steering?.find((s) => s.steerId === p.steerId)
           }))
         if (!known) reject('STEER_TARGET_CLOSED', '原回合已結束或無法接收引導。')
-        if (kind === 'steer' && known.text !== p.text) reject('STEER_ID_CONFLICT', '這筆引導已屬於其他原文。')
+        if (kind === 'steer' && (known.text !== p.text ||
+            (p.ifStartedAt !== undefined && p.ifStartedAt !== known.start)))
+          reject('STEER_ID_CONFLICT', '原引導收據不同。')
         if (kind === 'cancelSteer' && known.status === 'applied')
           reject('STEER_ALREADY_APPLIED', '這筆引導已納入上下文。')
         if (kind === 'cancelSteer' && known.status === 'pending')
@@ -4817,7 +5096,8 @@ async function hostForWorkspace(
           reject('INVALID_ASIDE', '請提供旁問原文。')
         const actor = actors.get(id)
         if (actor) checkDraftBirth(actor.log, p.attemptBirth)
-        if (actor && kind === 'aside' && p.ifStartedAt !== undefined && actor.live?.start !== p.ifStartedAt) {
+        if (actor && kind === 'aside' && p.ifStartedAt !== undefined &&
+            (actor.live?.start !== p.ifStartedAt || actor.session.asideState(p.asideId))) {
           const earlier = actor.session.asideState(p.asideId)
           if (!earlier) reject('ASIDE_NO_ACTIVE_TURN', '送出時的回合已結束，未改送下一輪。')
           if (earlier.text !== p.text || earlier.start !== p.ifStartedAt)
@@ -4856,7 +5136,9 @@ async function hostForWorkspace(
             return openTextEventHistory(log).asides?.find((q) => q.asideId === p.asideId)
           }))
         if (!known) reject('ASIDE_NO_ACTIVE_TURN', '目前沒有可以旁問的執行中回合。')
-        if (kind === 'aside' && known.text !== p.text) reject('ASIDE_ID_CONFLICT', '這筆旁問已有其他原文。')
+        if (kind === 'aside' && (known.text !== p.text ||
+            (p.ifStartedAt !== undefined && p.ifStartedAt !== known.start)))
+          reject('ASIDE_ID_CONFLICT', '原旁問收據不同。')
         if (kind === 'cancelAside' && known.status === 'asking')
           reject('ASIDE_NO_LIVE_OWNER', '這筆旁問的結果待確認。')
         return known
@@ -4903,6 +5185,14 @@ async function hostForWorkspace(
           return { sessionId: id, writable, fullAccessEligible: policies.available && !pane.view.restrictedTools }
         })
       case 'cancel':
+        try {
+          await goalV3Coordinators.get(id)?.coordinator.stop(p.inputId)
+        } catch {
+          // A storage failure cannot turn the user's stop into permission
+          // for another effect. Cancel local work and report uncertainty.
+          await actors.get(id)?.session.cancel(p.inputId).catch(() => {})
+          reject('GOAL_STOP_UNCONFIRMED', '無法確認停止已儲存。已要求本機停止，目前沒有重送工作。')
+        }
         if (goalDriver.ownsInput(id, p.inputId)) await goalDriver.stop(id)
         return serial(id, async () => {
           const actor = actors.get(id)
@@ -4923,29 +5213,13 @@ async function hostForWorkspace(
         })
       case 'acknowledge':
         return serial(id, async () => {
-          // Acknowledgement never resumes a queue. Preserve unread reports
-          // and every user input, even if another notice was already seen.
-          const settle = async (loc, log, turn, cancel) => {
-            for (const key of await loc.observedTeamNotices(log, teammateConfig(id).teamId, turn))
-              await cancel(key)
-            return summary(turn)
-          }
           const actor = actors.get(id)
-          if (actor) {
-            const prior = actor.session.input(p.inputId)
-            if (prior?.status === 'interrupted' && prior.start === p.start) return summary(prior)
-            if (actor.session.unconfirmedTurn !== p.inputId)
-              reject('LIVE_OWNER', 'This window owns a live session.')
-            const turn = await actor.session.acknowledgeInterruption(p.inputId, p.start, { deferQueue: true })
-            return settle(actor.loc, actor.log, turn, key => actor.session.cancel(key))
-          }
+          if (actor) return settleInterrupted(id, actor.loc, actor.log, p, actor.session)
           const loc = ws.location(id)
           await withResource(await loc.read(), () => {})
-          return withResource(await loc.writer(true), async (log) => {
+          return withResource(await loc.writer(true), async log => {
             loc.check(log.header())
-            const journal = commitLogJournal(log)
-            const turn = await acknowledgeInterruptedTurn(journal, p.inputId, p.start)
-            return settle(loc, log, turn, key => cancelQueuedInput(journal, key))
+            return settleInterrupted(id, loc, log, p)
           })
         })
       case 'diff': {
@@ -5216,7 +5490,9 @@ async function hostForWorkspace(
                 // is enqueued into the durable root lifecycle chain.
                 for (let round = 0; round < 8; round++) {
                   const snapshot = actor.session.snapshot().inputs
-                  const queued = snapshot.filter((input) => input.status === 'queued')
+                  const queued = snapshot.filter(input => input.status === 'queued' &&
+                    input.admitted > actor.openedThrough && input.origin?.kind === 'host' &&
+                    input.origin.purpose === 'teammate')
                   for (const input of queued) {
                     try {
                       await actor.session.cancel(input.inputId)
@@ -5319,6 +5595,8 @@ async function hostForWorkspace(
     return closing
   }
   goalDriver = createGoalRunner(ws, {
+    continuationRequested,
+    holdRequested,
     jobs,
     maxRequestBytes: config.maxRequestBytes,
     maxOutputTokens: config.maxOutputTokens,

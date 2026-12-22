@@ -406,23 +406,34 @@ it.skipIf(!runtime)(
   30000,
 )
 
-it.skipIf(!runtime)(
-  'lets the operator inspect the uncertain write and acknowledge twice without replaying it or starting the queue',
-  async () => {
+it.skipIf(!runtime).each([
+  { action: 'report the unknown outcome' },
+  { action: 'refuse a repeat before approval', retry: true },
+  { action: 'honor a live stop', stop: true },
+])(
+  'keeps an uncertain write on its original turn to $action',
+  async ({ action, retry, stop }) => {
     const blocker = Promise.withResolvers(),
       started = Promise.withResolvers()
-    let serviceCalls = 0,
-      requests = 0
+    const args = { path: 'entry.ts', baseRevision: 'recorded-v1' }
+    const diagnostic = {
+      content: JSON.stringify({ status: 'outcome-unknown', cleanup: 'unconfirmed' }),
+      errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN',
+      outcomeUnknown: true,
+    }
+    const answer = 'I could not verify the original change.'
+    const original = { sessionId: 'main', inputId: 'write', text: 'Request the change.', approval: 'ask-all' }
+    const question = { sessionId: 'main', inputId: 'later', text: 'A separate question.' }
+    const executions = [], requests = []
+    let reader
     const f = await fixture(
       {
-        handleTool() {
-          if (++requests === 1)
-            return {
-              tool: 'held_change',
-              id: 'change-7',
-              args: { path: 'entry.ts', baseRevision: 'recorded-v1' },
-            }
-          return { text: 'Separate queued input completed.' }
+        handleTool({ body, result }) {
+          requests.push({ result, messages: body.messages })
+          if (body.messages.at(-1).content === question.text) return { text: 'Separate queued input completed.' }
+          if (requests.length === 1) return { tool: 'held_change', id: 'change-7', args }
+          if (retry && result?.id === 'change-7') return { tool: 'held_change', id: 'same-write', args }
+          return { text: answer }
         },
       },
       {
@@ -446,9 +457,9 @@ it.skipIf(!runtime)(
             ],
             mount() {
               return {
-                execute() {
-                  serviceCalls++
-                  started.resolve()
+                execute(name, args, ctx) {
+                  executions.push({ name, args, callId: ctx.callId })
+                  started.resolve(ctx.signal)
                   return blocker.promise
                 },
               }
@@ -464,68 +475,115 @@ it.skipIf(!runtime)(
       await writeFile(path.join(root, 'entry.ts'), 'export const kept = 1\n')
       git('add', '.')
       git('-c', 'user.name=Fixture', '-c', 'user.email=test@local.invalid', 'commit', '-qm', 'Original')
-      await f.host.request('open', { sessionId: 'main' })
-      await f.host.request('submit', {
-        sessionId: 'main',
-        inputId: 'write',
-        text: 'Request the change.',
-        approval: 'ask-all',
-      })
-      const permission = await f.wait((n) => n.type === 'approval/pending' && n.item?.tool === 'held_change')
-      const queued = await f.host.request('submit', {
-        sessionId: 'main',
-        inputId: 'later',
-        text: 'A separate question.',
-      })
+      const open = host => host.request('open', { sessionId: 'main' })
+      const approvals = () => f.notices.filter(n => n.type === 'approval/pending' && n.item)
+      await open(f.host)
+      await f.host.request('submit', original)
+      const permission = await f.wait(n => n.type === 'approval/pending' && n.item?.tool === 'held_change')
+      const queued = await f.host.request('submit', question)
+      const ticket = { sessionId: 'main', inputId: 'later', admitted: queued.admitted }
       await f.host.request('approval/decide', {
-        sessionId: 'main',
-        token: permission.item.token,
-        decision: 'allow',
+        sessionId: 'main', token: permission.item.token, decision: 'allow',
       })
-      await started.promise
-      blocker.resolve({
-        content: JSON.stringify({ status: 'outcome-unknown', cleanup: 'unconfirmed' }),
-        errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN',
-        outcomeUnknown: true,
-      })
+      const signal = await started.promise
+      // A second window can read the claim but cannot run its queue while the owner is live.
+      reader = await createDesktopHost(f.config, () => {})
+      const live = await open(reader)
+      expect(live.unconfirmed).toMatchObject({ inputId: 'write' })
+      await expect(reader.request('resumeQueue', ticket)).rejects.toMatchObject({ code: 'TURN_OUTCOME_UNKNOWN' })
+      const cancelling = stop && f.host.request('cancel', { sessionId: 'main', inputId: 'write' })
+        .catch(error => ({ code: error.code }))
+      if (stop) await vi.waitFor(() => expect(signal.aborted).toBe(true))
+      blocker.resolve(diagnostic)
       const result = await f.wait(is('tool/result', 'write'))
-      expect(result.record.fact.errorCode).toBe('TOOL_TIMEOUT_OUTCOME_UNKNOWN')
-      await f.wait((n) => n.type === 'invalidated' && n.sequence > result.sequence)
-      const v = await f.host.request('open', { sessionId: 'main' })
-      expect(v.live).toBeNull()
-      expect(v.unconfirmed.tool).toMatchObject({
-        name: 'held_change',
-        callId: 'change-7',
-        target: 'entry.ts',
-        version: 'recorded-v1',
-        ref: expect.stringMatching(/^ro1\./),
+      expect(result.record.fact).toMatchObject({
+        callId: 'change-7', inputId: 'write', start: live.unconfirmed.start,
+        errorCode: diagnostic.errorCode, outputPreview: diagnostic.content, truncated: false,
       })
-      const receipt = await f.host.request('outputs/page', {
-        sessionId: 'main',
-        birth: v.birth,
-        readerId: 'recovery',
-        query: { kind: 'read', ref: v.unconfirmed.tool.ref },
-      })
-      expect(receipt.record.callId).toBe('change-7')
-      expect(JSON.parse(receipt.text).status).toBe('outcome-unknown')
-      expect(requests).toBe(1)
-      expect(serviceCalls).toBe(1)
-      blocker.resolve({ content: 'late callback' })
-      const ack = { sessionId: 'main', inputId: 'write', start: v.unconfirmed.start }
-      expect((await f.host.request('acknowledge', ack)).status).toBe('interrupted')
-      expect((await f.host.request('acknowledge', ack)).status).toBe('interrupted')
-      const after = await f.host.request('open', { sessionId: 'main' })
+      expect(result.record.outputRef).toMatch(/^ro1\./)
+      if (stop) expect(await cancelling).toMatchObject({ status: 'stopped' })
+      const terminal = stop ? 'turn/stopped' : 'turn/end'
+      await vi.waitFor(() => {
+        expect(approvals()).toHaveLength(1)
+        expect(f.notices.filter(n => n.type === 'fault')).toEqual([])
+        expect(f.notices.some(is(terminal, 'write'))).toBe(true)
+      }, { timeout: 10000 })
+      const after = await open(f.host)
+      expect(after.live).toBeNull()
       expect(after.unconfirmed).toBeNull()
       expect(after.dormantQueue).toBe(true)
-      expect(after.pending).toEqual([expect.objectContaining({ inputId: 'later', status: 'queued' })])
-      expect(requests).toBe(1)
-      expect(serviceCalls).toBe(1)
-      await f.host.request('resumeQueue', { sessionId: 'main', inputId: 'later', admitted: queued.admitted })
-      await f.wait(is('turn/end', 'later'))
-      expect(requests).toBe(2)
-      expect(serviceCalls).toBe(1)
+      expect(after.pending).toMatchObject([{ inputId: 'later', admitted: queued.admitted, status: 'queued', text: question.text }])
+      const facts = after.events.map(e => e.fact)
+      expect(facts.filter(f => f.type === 'turn/start').map(f => f.inputId)).toEqual(['write'])
+      expect(facts.filter(f => f.type === 'tool/approval')).toMatchObject([{ callId: 'change-7', decision: 'allow' }])
+      const request = after.events.find(r => r.revision === result.record.fact.request)
+      expect(request.fact.calls).toMatchObject([{ id: 'change-7', name: 'held_change', argumentsPreview: JSON.stringify(args) }])
+      expect(facts.filter(f => f.type === 'tool/result').map(f => [f.callId, f.errorCode]))
+        .toEqual([['change-7', diagnostic.errorCode], ...(retry ? [['same-write', 'TOOL_EFFECT_UNRESOLVED']] : [])])
+      expect(facts.at(-1)).toMatchObject({ type: terminal, inputId: 'write', ...(stop ? {} : { answer }) })
+      const count = stop ? 1 : retry ? 3 : 2
+      expect(requests).toHaveLength(count)
+      if (!stop) {
+        const verification = requests[1]
+        expect(verification.messages.some(m => m.content?.includes('An earlier tool call did not return a confirmed result.'))).toBe(true)
+        expect(verification.result.id).toBe('change-7')
+        expect(verification.result.content).toContain(diagnostic.errorCode)
+        expect(verification.result.content).toContain(diagnostic.content)
+        expect(verification.messages.find(m => m.tool_calls)?.tool_calls[0]).toMatchObject({
+          id: 'change-7', function: { name: 'held_change', arguments: JSON.stringify(args) },
+        })
+        if (retry) expect(requests[2].result).toMatchObject({
+          id: 'same-write', content: expect.stringContaining('TOOL_EFFECT_UNRESOLVED'),
+        })
+      }
+      expect(requests.some(p => p.messages.some(m => m.content === question.text))).toBe(false)
+      blocker.resolve({ content: 'late callback' })
+      const saved = await reader.request('outputs/page', {
+        sessionId: 'main', birth: after.birth, readerId: 'recovery',
+        query: { kind: 'read', ref: result.record.outputRef },
+      })
+      expect(saved.record).toMatchObject({
+        callId: 'change-7', tool: 'held_change', inputId: 'write', start: live.unconfirmed.start,
+        request: request.revision, revision: result.record.revision, ref: result.record.outputRef,
+        status: 'error', errorCode: diagnostic.errorCode, exact: true, provenance: 'native',
+      })
+      expect(saved.text).toBe(diagnostic.content)
+      await reader.request('outputs/close', { sessionId: 'main', readerId: 'recovery' })
+      await withResource(await localWorkspace(f.config.workspace, f.config), async ws =>
+        withResource(await ws.location('main').read(), log => {
+          const fact = revision => log.records()[revision].ops.find(op => op.patch?.neoTextFact).patch.neoTextFact
+          expect(fact(request.revision).calls).toMatchObject([
+            { id: 'change-7', name: 'held_change', argumentsJson: JSON.stringify(args) },
+          ])
+          expect(fact(result.record.revision)).toMatchObject({
+            callId: 'change-7', request: request.revision, errorCode: diagnostic.errorCode, content: diagnostic.content,
+          })
+        }))
+      // Re-reading or re-sending the same admission never reissues the write.
+      for (let i = 0; i < 2; i++)
+        expect(await reader.request('submit', original)).toMatchObject({ inputId: 'write', status: stop ? 'stopped' : 'completed' })
+      if (stop) await f.host.close()
+      const reopened = await open(reader)
+      expect(reopened.headRevision).toBe(after.headRevision)
+      expect(reopened.dormantQueue).toBe(true)
+      expect(reopened.pending).toMatchObject([{ inputId: question.inputId, admitted: queued.admitted, text: question.text }])
+      expect(reopened.events.find(e => e.revision === result.record.revision).outputRef).toBe(result.record.outputRef)
+      expect(f.peer.calls).toHaveLength(count)
+      expect(approvals()).toHaveLength(1)
+      expect(executions).toEqual([{ name: 'held_change', args, callId: 'change-7' }])
+      console.info('unknown-write ' + JSON.stringify({ action, terminal, requests: requests.length,
+        approvals: approvals().length, executions: executions.length, held: after.pending.length,
+        results: facts.filter(f => f.type === 'tool/result').map(f => f.errorCode) }))
+      if (!stop) {
+        await f.host.request('resumeQueue', ticket)
+        await f.wait(is('turn/end', 'later'))
+        expect(requests).toHaveLength(count + 1)
+        expect(requests.at(-1).messages.at(-1).content).toBe(question.text)
+        expect(executions).toHaveLength(1)
+      }
     } finally {
       blocker.resolve({ content: 'released fixture' })
+      await reader?.close()
       await f.host.close()
       await f.peer.close()
     }

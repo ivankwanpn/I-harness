@@ -1,0 +1,29 @@
+.neo-retry-progress,
+.neo-retry-details,
+.neo-retry-details [role=status] {
+  display: flex;
+  align-items: center;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.neo-retry-progress {
+  margin: 4px 0 7px;
+  color: var(--ih-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.neo-retry-details,
+.neo-retry-details [role=status] {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.neo-retry-details [role=status] { gap: 2px 5px; }
+.neo-retry-details strong { font-weight: 550; color: var(--ih-text); }
+.neo-retry-details svg { color: var(--ih-accent); }
+.neo-retry-progress[data-phase=failed] svg { color: var(--ih-danger); }
+.neo-retry-progress .neo-stop-link {
+  flex: none;
+  margin-inline-start: auto;
+  min-height: 26px;
+}

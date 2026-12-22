@@ -21,6 +21,8 @@
   "最初指派": ["最初指派","Original assignment"],
   "最新回報": ["最新报告","Latest report"],
   "已提交報告": ["已提交报告","Report received"],
+  "主代理已將本回合成果納入目前目標的驗收。": ["主智能体已将本轮成果纳入当前目标的验收。","The main agent used this turn’s results to verify the current goal."],
+  "本回合檢查結果待核對。": ["本轮检查结果待核对。","Check results for this turn are unconfirmed."],
   "架構師": ["架构师","Architect"],
   "開發工程師": ["开发工程师","Developer"],
   "測試工程師": ["测试工程师","Test engineer"],

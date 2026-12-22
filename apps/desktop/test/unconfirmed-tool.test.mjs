@@ -2,7 +2,6 @@ import { expect, it } from 'vitest'
 import {
   isUnconfirmedToolCode,
   unconfirmedTool,
-  unconfirmedToolGuidance,
 } from '../src/unconfirmed-tool.mjs'
 
 const input = { inputId: 'turn-1', start: 1 }
@@ -154,18 +153,4 @@ it('keeps pending requests and confirmed command failures out of the recovery de
   expect(unconfirmedTool(input, pending.head, pending.at)).toBeUndefined()
   const confirmed = journal({ code: 'COMMAND_TIMEOUT' })
   expect(unconfirmedTool(input, confirmed.head, confirmed.at)).toBeUndefined()
-})
-
-it('gives run_command recovery guidance for process inspection, files/output and the limits of acknowledgement', () => {
-  const guidance = unconfirmedToolGuidance({ name: 'run_command', code: 'COMMAND_CLEANUP_UNCONFIRMED' })
-  expect(guidance).toEqual([
-    '指令可能已執行，或仍有衍生的子程序在背景執行。',
-    '請先檢查系統程序、工作區檔案及已保存的輸出，核對實際結果。',
-    '確認只會結束本回合，不會重送指令、終止仍在執行的程序或啟動佇列中的工作。',
-  ])
-  expect(guidance.join('\n')).toMatch(/子程序在背景執行/)
-  expect(guidance.join('\n')).toMatch(/系統程序、工作區檔案及已保存的輸出/)
-  expect(guidance.join('\n')).toMatch(/不會重送指令、終止仍在執行的程序或啟動佇列/)
-  expect(unconfirmedToolGuidance({ name: 'held_change', code: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN' })).toBeNull()
-  expect(unconfirmedToolGuidance()).toBeNull()
 })

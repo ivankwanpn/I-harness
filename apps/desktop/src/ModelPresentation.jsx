@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 const key = (r) => JSON.stringify([r.inputId, r.start, r.step, r.contextRetry ?? 0])
-export function reasoningRows(rows, blocks) {
+export function reasoningRows(rows, blocks, previewStep) {
   if (!blocks?.size) return keepDisclosuresVisible(rows)
+  // A display receipt can arrive while the streaming preview is still on
+  // screen. The transcript owns any step with a committed assistant message.
+  const visibleSteps = new Set([previewStep])
   const at = new Map(),
     byTurn = new Map()
   for (const [i, row] of rows.entries())
     if (row.turn?.id) {
+      if (row.role === 'assistant') visibleSteps.add(row.stepStartSeq)
       let entries = byTurn.get(row.turn.id)
       if (!entries) byTurn.set(row.turn.id, (entries = []))
       entries.push({
@@ -18,7 +22,10 @@ export function reasoningRows(rows, blocks) {
     (a, b) => a.step - b.step || (a.contextRetry ?? 0) - (b.contextRetry ?? 0),
   )) {
     const entries = byTurn.get(b.inputId)
-    if (!entries?.length || (!b.text && b.status !== 'unconfirmed' && b.status !== 'read-error')) continue
+    const partial =
+      typeof b.partialAnswer === 'string' && b.partialAnswer.length > 0 &&
+      ['failed', 'stopped', 'incomplete', 'unconfirmed'].includes(b.status)
+    if (!entries?.length || (!b.text && !partial && b.status !== 'unconfirmed' && b.status !== 'read-error')) continue
     const first = entries.find((x) => Number.isFinite(x.rev) && x.rev > b.step && x.row.role !== 'user')
     const tail = entries.at(-1),
       i = first?.i ?? tail.i + 1
@@ -33,7 +40,7 @@ export function reasoningRows(rows, blocks) {
         title:
           b.status === 'stopped'
             ? '思考過程（已停止）'
-            : b.status === 'failed'
+            : b.status === 'failed' || b.status === 'incomplete'
               ? '思考過程（未完成）'
               : b.contextRetry === 1
                 ? '思考過程（縮短上下文後）'
@@ -42,6 +49,18 @@ export function reasoningRows(rows, blocks) {
         turn: tail.row.turn,
         groupScope: b.inputId,
       })
+    if (partial && !visibleSteps.has(b.step)) {
+      visibleSteps.add(b.step)
+      list.push({
+        id: 'interrupted:' + b.start + ':' + b.step,
+        kind: 'message',
+        role: 'assistant',
+        interrupted: true,
+        stepStartSeq: b.step,
+        text: b.partialAnswer,
+        turn: tail.row.turn,
+      })
+    }
     if (b.status === 'unconfirmed' || b.status === 'read-error')
       list.push({
         id: 'display-issue:' + readingId,
@@ -50,7 +69,9 @@ export function reasoningRows(rows, blocks) {
         title:
           b.status === 'read-error'
             ? '無法讀取部分思考紀錄，對話仍可查看。'
-            : '思考紀錄尚未確認保存，重新開啟後可能無法顯示。',
+            : partial
+              ? '本步顯示資料沒有可核對的保存收據。'
+              : '思考紀錄尚未確認保存，重新開啟後可能無法顯示。',
       })
     at.set(i, list)
   }
@@ -76,7 +97,7 @@ function keepDisclosuresVisible(rows) {
     return r
   })
 }
-export function useReasoningRows(bridge, sessionId, rows) {
+export function useReasoningRows(bridge, sessionId, rows, previewStep) {
   const ids = JSON.stringify([...new Set(rows.map((r) => r.turn?.id).filter(Boolean))]),
     retained = useRef(null),
     [blocks, setBlocks] = useState(new Map())
@@ -92,7 +113,8 @@ export function useReasoningRows(bridge, sessionId, rows) {
         if (allowed.has(b.inputId) && b.status !== 'read-error') snapshot.set(k, b)
     }
     retained.current = { sessionId, snapshot }
-    const publish = () => {
+    const publish = (immediate = false) => {
+      if (immediate && live) return setBlocks(new Map(snapshot))
       if (!frame && live)
         frame = requestAnimationFrame(() => {
           frame = 0
@@ -105,13 +127,13 @@ export function useReasoningRows(bridge, sessionId, rows) {
         const k = key(e.reading)
         changed.add(k)
         snapshot.set(k, e.reading)
-        publish()
+        publish(Boolean(e.reading.partialAnswer))
       }
       if (e.type === 'model/presentation-unconfirmed' && allowed.has(e.inputId)) {
         const k = key(e)
         changed.add(k)
         snapshot.set(k, { ...e, ...snapshot.get(k), status: 'unconfirmed' })
-        publish()
+        publish(Boolean(e.partialAnswer))
       }
       if (e.type === 'model/reasoning-text' && allowed.has(e.inputId)) {
         const k = key(e),
@@ -170,5 +192,5 @@ export function useReasoningRows(bridge, sessionId, rows) {
       cancelAnimationFrame(frame)
     }
   }, [bridge, sessionId, ids])
-  return useMemo(() => reasoningRows(rows, blocks), [rows, blocks])
+  return useMemo(() => reasoningRows(rows, blocks, previewStep), [rows, blocks, previewStep])
 }

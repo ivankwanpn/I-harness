@@ -83,6 +83,13 @@ function DeliveryReceipt({ bridge, sessionId, initial }) {
         </button>
       </div>
       {record.phase === 'issued' && <p role="status">寫入意圖已記錄，完成收據未記錄。</p>}
+      {record.conflict && (
+        <section className="neo-delivery-diff" aria-label="工作檔衝突差異">
+          <strong>{record.conflict.path} · 套用時的首處差異</strong>
+          <pre>{record.conflict.diff}</pre>
+        </section>
+      )}
+      {record.recoveryPath && <p role="alert">請核對保留的復原檔案 {record.recoveryPath}</p>}
       <dl>
         <dt>工作區</dt>
         <dd>{record.workspace}</dd>
@@ -354,7 +361,7 @@ export function ProposalDelivery({
           )}
           {failure && (
             <p role="alert">
-              {failure}{' '}
+              <span style={{ whiteSpace: 'pre-wrap' }}>{failure}</span>{' '}
               <button className="neo-action" onClick={refreshSource}>
                 重新檢閱提案
               </button>

@@ -23,7 +23,6 @@ import { toolLabel } from './RecordedTool.jsx'
 import { SnapshotLocation } from './SnapshotLocation.jsx'
 import { WorkspaceLocation } from './WorkspaceLocation.jsx'
 import { applyNotice, composerModel, earlierPage, initialView, phaseText, timelineRows } from './view.mjs'
-import { unconfirmedToolGuidance } from './unconfirmed-tool.mjs'
 import { ModelPicker } from './ModelPicker.jsx'
 import { AutomaticSummary } from './AutomaticSummary.jsx'
 import { InputMeterPanel } from './InputMeter.jsx'
@@ -97,8 +96,9 @@ import { folderLabel, projectRows } from './project-rows.mjs'
 import { WorkspaceStart } from './WorkspaceStart.jsx'
 import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostics.jsx'
 import { initializeAppearance } from './Appearance.jsx'
-import { initializeLanguage, ui, useLanguage } from './ui-language.mjs'
+import { initializeLanguage, ui, uiText, useLanguage } from './ui-language.mjs'
 import { GoalBar, GoalProvider } from './GoalDock.jsx'
+import { RetryProgress } from './RetryProgress.jsx'
 import { GoalV3Dock } from './GoalV3Dock.jsx'
 import { displayBridge } from './display-bridge.mjs'
 import { BranchDialog, InheritedConversation } from './SessionBranch.jsx'
@@ -244,86 +244,19 @@ function ContextSize({ window: history, request }) {
   )
 }
 
+function recoveryTarget(view) {
+  if (!view?.birth || !view.unconfirmed) return
+  const { inputId, start } = view.unconfirmed
+  return { birth: view.birth, interrupted: { inputId, start } }
+}
+
 function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
   return (
-    <GoalProvider bridge={bridge} sessionId={view?.sessionId} sourceRun={view?.goalRun} {...goalControls}>
+    <GoalProvider bridge={bridge} sessionId={view?.sessionId} sourceRun={view?.goalRun} interruption={recoveryTarget(view)} {...goalControls}>
       <TurnReviews bridge={bridge} view={view} tabs={tabs}>
         {children}
       </TurnReviews>
     </GoalProvider>
-  )
-}
-
-export function UnconfirmedRecovery({ unconfirmed, sessionId, birth, onJump, onOpenOutput, onAcknowledge }) {
-  const tool = unconfirmed?.tool,
-    guidance = tool ? unconfirmedToolGuidance(tool) : null
-  return (
-    <div className={tool ? 'neo-alert neo-effect-review' : 'neo-alert'}>
-      {tool ? (
-        <div className="neo-uncertain-tool">
-          <strong>外部操作結果待確認</strong>
-          <span>
-            <code>{tool.name}</code> · 呼叫 <code>{tool.callId}</code> · 請求 #{tool.request}
-          </span>
-          {tool.target && (
-            <span>
-              原請求目標 <code>{tool.target}</code>
-            </span>
-          )}
-          {tool.version && (
-            <span>
-              原請求版本 <code>{tool.version}</code>
-            </span>
-          )}
-          {tool.command && (
-            <span>
-              原請求指令 <code>{tool.command}</code>
-            </span>
-          )}
-          {guidance ? (
-            guidance.map((line) => <span key={line}>{line}</span>)
-          ) : (
-            <span>
-              工具已送出，可能已生效。請先核對外部結果。確認只會結束本回合，不會重送這個呼叫或啟動佇列。
-            </span>
-          )}
-          <div className="neo-effect-links">
-            {tool.requestAnchor && (
-              <button
-                className="neo-action"
-                onClick={() =>
-                  onJump({
-                    sessionId,
-                    anchor: tool.requestAnchor,
-                    expectedBirth: birth,
-                  })
-                }
-              >
-                查看送出的請求
-              </button>
-            )}
-            {tool.ref && (
-              <button
-                className="neo-action"
-                onClick={() =>
-                  onOpenOutput({
-                    ref: tool.ref,
-                    revision: tool.revision,
-                  })
-                }
-              >
-                查看這次呼叫的紀錄
-              </button>
-            )}
-          </div>
-        </div>
-      ) : (
-        '這個視窗無法確認前一回合的結果。'
-      )}
-      <button className="neo-action" onClick={onAcknowledge}>
-        {tool ? '我已核對，結束本回合' : '確認此回合已中斷'}
-      </button>
-    </div>
   )
 }
 
@@ -366,6 +299,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     [compacting, setCompacting] = useState(false),
     [compactionDone, setCompactionDone] = useState(''),
     [paging, setPaging] = useState(false)
+  const goalView = useRef(null)
   const view = openedView?.sessionId === id ? openedView : null
   const diagnosticScope = JSON.stringify([info?.sessionScope ?? null, id ?? null, view?.birth ?? null])
   const teamOpen = teamFor?.scope === diagnosticScope
@@ -1239,6 +1173,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
     )
       return
     const refs = attachments.map((i) => i.ref)
+    const snapshot = goalView.current
+    const goalAtSend = snapshot && snapshot.birth === view.birth && snapshot.ref.sessionId === id
+      ? snapshot.ref : undefined
     const approval = approvalPolicy
     // Acquire an active host grant before using the remembered mode.
     if (approval === 'full-access' && !fullAccessActive && !(await ensureFullAccess())) return
@@ -1254,6 +1191,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
         ...(original.references?.length && { references: original.references }),
         mode: fileAccess.writeTarget,
         approval,
+        ...(goalAtSend && { goalAtSend }),
+        ...(view.unconfirmed && { interrupted: recoveryTarget(view)?.interrupted }),
         ...(view.birth && { attemptBirth: view.birth }),
       },
       async () => {
@@ -1641,7 +1580,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
       !sending &&
       !modeBusy &&
       !applyingPolicy &&
-      !view.unconfirmed &&
       !imageProblem &&
       !imageBusy &&
       !references.pending &&
@@ -1709,8 +1647,13 @@ function Workbench({ location, tree, videoFor, images, side }) {
   const primaryStops = Boolean(active && !hasReadyDraft)
   const emptyChat = withoutWorkspace || (view && !view.headRevision && !view.live && !view.branch)
   const preview = active?.text ? { stepStartSeq: active.step, text: active.text, offset: 0 } : undefined
-  const status = view?.unconfirmed
-    ? '回合結果待確認'
+  const retry = view?.retry
+  const liveRetry = active && !offline && retry?.inputId === active.inputId &&
+    retry.start === active.start && retry.step === active.step &&
+    (retry.phase === 'waiting' || retry.phase === 'attempting')
+  const status = view?.unconfirmed || liveRetry
+    ? null
+    : stopping ? uiText('正在停止派工…')
     : view?.question || view?.approval
       ? null
       : active
@@ -2158,7 +2101,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     offline ||
                     issue ||
                     view?.issue ||
-                    view?.unconfirmed ||
                     queued.length > 0 ||
                     attempt) && (
                     <div className="neo-diagnostics-shortcuts">
@@ -2186,24 +2128,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     </>
                   )}
                 </div>
-                {view?.unconfirmed && (
-                  <UnconfirmedRecovery
-                    unconfirmed={view.unconfirmed}
-                    sessionId={id}
-                    birth={view.birth}
-                    onJump={setJump}
-                    onOpenOutput={openOutput}
-                    onAcknowledge={async () => {
-                      if (
-                        await action('acknowledge', {
-                          inputId: view.unconfirmed.inputId,
-                          start: view.unconfirmed.start,
-                        })
-                      )
-                        reload((n) => n + 1)
-                    }}
-                  />
-                )}
+                <RetryProgress retry={retry} live={active} onStop={stop} stopping={stopping} offline={offline} />
                 {view?.dormantQueue && queued.length > 0 && (
                   <button
                     type="button"
@@ -2397,7 +2322,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
                   {view && <GoalBar key={id} />}
                   {view && (
                     <GoalV3Dock
-                      key={'v3:' + id}
+                      key={'v3:' + id + ':' + (view.birth ?? '')}
+                      controlRef={goalView}
+                      interruption={recoveryTarget(view)}
                       bridge={bridge}
                       sessionId={id}
                       choice={available ? selectedModel : null}
@@ -2575,7 +2502,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     tree={tree} videoFor={videoFor} images={images}
                     side={{ key, parentId: id, parentBirth: view.birth, reference, openPage,
                       opened: (childView) => {
-                        const sideState = childView.unconfirmed ? '結果待確認' :
+                        const sideState = childView.unconfirmed ? '回合已中斷' :
+                          childView.live && childView.retry?.phase === 'waiting' ? '等候重試' :
                           childView.live ? '執行中' : '已儲存'
                         setCatalog(rows => rows.map(row => row.id === childView.sessionId
                           ? { ...row, sideState: sideState === '已儲存' ? row.sideState ?? sideState : sideState }

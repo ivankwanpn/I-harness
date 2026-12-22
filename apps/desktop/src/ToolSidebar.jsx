@@ -1068,7 +1068,8 @@ export function ToolSidebar({
                 />
               )}
               {!!commands.length && <div className="neo-local-command-list" aria-label={uiText('背景命令')}>
-                <LocalCommandRows commands={commands} birth={view.birth} show={key => store.show(key)} />
+                <LocalCommandRows commands={commands} birth={view.birth} show={key => store.show(key)}
+                  bridge={bridge} view={view} visible={!covered} />
               </div>}
               {(!!view.jobs?.length || !commands.length) && (
                 <BackgroundJobs jobs={view.jobs ?? []} inspect={(id) => store.show('job:' + id)} cancel={cancelJob} />

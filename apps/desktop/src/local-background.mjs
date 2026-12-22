@@ -14,9 +14,9 @@ function payloadOf(result) {
     const value = JSON.parse(result?.content ?? '')
     if (value && typeof value === 'object' && !Array.isArray(value)) return value
   } catch {
-    // An unparseable result is reported as a failed command without raw host detail.
+    // Malformed output is not evidence that the command failed or stopped.
   }
-  return { stdout: '', stderr: '', truncated: false, status: 'failed' }
+  return { stdout: '', stderr: '', truncated: false, status: 'unconfirmed' }
 }
 
 function commandPreview(command) {
@@ -24,11 +24,19 @@ function commandPreview(command) {
   return line.length > previewChars ? line.slice(0, previewChars - 1) + '…' : line
 }
 
+export function terminalCommandStatus(payload) {
+  if (!payload || payload.cleanup === 'unconfirmed' || payload.outcomeUnknown) return
+  if (['stopped', 'cancelled', 'timed-out'].includes(payload.status))
+    return payload.cleanup === 'terminated' ? payload.status : undefined
+  if (!Number.isSafeInteger(payload.exitCode)) return
+  const status = payload.exitCode === 0 ? 'completed' : 'failed'
+  if (payload.status === undefined || payload.status === status) return status
+}
+
 function statusOf(job) {
   if (!job.outcome) return 'running'
-  const payload = payloadOf(job.outcome)
-  if (typeof payload.status === 'string') return payload.status
-  return payload.exitCode === 0 ? 'completed' : 'failed'
+  if (job.outcome.outcomeUnknown || /UNCONFIRMED|UNKNOWN/.test(job.outcome.errorCode ?? '')) return 'unconfirmed'
+  return terminalCommandStatus(payloadOf(job.outcome)) ?? 'unconfirmed'
 }
 
 /**
@@ -82,8 +90,7 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       .sort((a, b) => Number(!!a.outcome) - Number(!!b.outcome) || b.startedAt - a.startedAt)
       .map(job => {
         const result = job.outcome && payloadOf(job.outcome)
-        const status = result?.cleanup === 'unconfirmed' || job.outcome?.errorCode === 'COMMAND_CLEANUP_UNCONFIRMED'
-          ? 'unconfirmed' : !job.outcome && job.stopping ? 'stopping' : statusOf(job)
+        const status = !job.outcome && job.stopping ? 'stopping' : statusOf(job)
         return {
           id: job.id, status, startedAt: job.startedAt,
           ...(job.outcome && { durationMs: job.finishedAt - job.startedAt }),
@@ -103,11 +110,12 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
     prune()
     changed(job)
   }
-  function attach(reservation, handle, startedAt) {
+  function attach(reservation, handle, startedAt, admittedId) {
     if (!reservations.delete(reservation)) return undefined
     if (unavailable()) return undefined
     prune()
-    const id = randomBytes(16).toString('hex')
+    const id = admittedId ?? randomBytes(16).toString('hex')
+    if (!LOCAL_COMMAND_ID.test(id) || jobs.has(id)) return undefined
     const job = {
       id,
       sessionId: reservation.sessionId,
@@ -131,8 +139,8 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
       },
       () => {
         settle(job, {
-          errorCode: 'COMMAND_EXECUTION_FAILED',
-          content: JSON.stringify({ status: 'failed', stdout: '', stderr: '', truncated: false }),
+          errorCode: 'LOCAL_COMMAND_OUTCOME_UNKNOWN',
+          content: JSON.stringify({ status: 'unconfirmed', stdout: '', stderr: '', truncated: false }),
         })
       },
     )
@@ -155,10 +163,11 @@ export function createLocalBackground({ lifetime, maxActive = 24, maxTerminal = 
     const payload = job.outcome ? payloadOf(job.outcome) : job.handle.partial()
     const stdout = typeof payload.stdout === 'string' ? payload.stdout : ''
     const stderr = typeof payload.stderr === 'string' ? payload.stderr : ''
+    const status = statusOf(job)
     return {
       id: job.id,
-      status: statusOf(job),
-      running: !job.outcome,
+      status,
+      running: status === 'unconfirmed' ? null : !job.outcome,
       exitCode: Number.isSafeInteger(payload.exitCode) ? payload.exitCode : null,
       timeoutMs: job.timeoutMs,
       startedAt: new Date(job.startedAt).toISOString(),

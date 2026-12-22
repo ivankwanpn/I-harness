@@ -17,7 +17,8 @@ const callId = 'synthetic-publish-original'
 const target = 'reports/synthetic-result.txt'
 const version = 'synthetic-base-26'
 const timeoutCode = 'TOOL_TIMEOUT_OUTCOME_UNKNOWN'
-const readLabel = '查看這次呼叫的紀錄'
+const followUp = '先不要繼續，告訴我進度'
+const answer = '已保留原始收據，未重新執行。'
 const acknowledgeLabel = '我已核對，結束本回合'
 const resumeLabel = '繼續處理 1 筆排隊訊息'
 
@@ -201,32 +202,7 @@ async function exercise(win, fixture, calls) {
         ),
       resumeLabel,
     )
-  const click = async (label) => {
-    await until(label, () => has(label))
-    assert.equal(
-      await ui((label) => {
-        const button = [...document.querySelectorAll('button')].find(
-          (candidate) => candidate.innerText.trim() === label && candidate.getClientRects().length,
-        )
-        if (!button || button.disabled) return false
-        button.click()
-        return true
-      }, label),
-      true,
-      label,
-    )
-  }
-  const { expected, withVersion, foreign, screenshot } = fixture
-  const card = await until('native recovery card', () =>
-    ui(() => {
-      const summary = [...document.querySelectorAll('strong')].find(
-        (node) => node.innerText === '外部操作結果待確認',
-      )
-      if (!summary?.getClientRects().length) return null
-      return summary.parentElement.innerText
-    }),
-  )
-  const labels = card.split('\n')
+  const { expected, foreign, screenshot } = fixture
   const timelineState = await until('recorded unknown execution outcome', () =>
     ui(() => {
       const row = [...document.querySelectorAll('.tool-activity[data-tool-state="unknown"]')].find((el) =>
@@ -237,15 +213,20 @@ async function exercise(win, fixture, calls) {
   )
   assert.match(timelineState, /結果未知/)
   assert.doesNotMatch(timelineState, /執行失敗/)
-
-  assert.ok(labels.includes(tool + ' · 呼叫 ' + callId + ' · 請求 #' + expected.request), card)
-  assert.ok(labels.includes('原請求目標 ' + target), card)
-  if (withVersion) assert.ok(labels.includes('原請求版本 ' + version), card)
-  else assert.doesNotMatch(card, /原請求版本|synthetic-base-26/)
+  const normalComposer = await ui(() => {
+    const body = document.body.innerText
+    return !document.querySelector('.neo-uncertain-tool,.neo-effect-review') &&
+      !/外部操作結果待確認|確認此回合已中斷|我已核對|前一回合的結果尚未確認/.test(body)
+  })
+  assert.ok(normalComposer, 'Interruption bookkeeping must stay out of the composer')
   assert.equal(await has(resumeLabel), false, 'Queue must stay held before reconciliation')
   assert.ok((await ui(() => document.body.innerText)).includes(queuedText))
-
-  await click(readLabel)
+  await until('standard tool receipt button', () => ui(() => {
+    const button = document.querySelector('.neo-timeline-output[data-output-ref]')
+    if (!button) return false
+    button.click()
+    return true
+  }))
   const output = await until('saved diagnostic in the visible reader', () =>
     ui(() => {
       const pre = document.querySelector('pre[aria-label="已保存的輸出文字"]')
@@ -264,6 +245,7 @@ async function exercise(win, fixture, calls) {
   assert.equal(opened.params.sessionId, sessionId)
   assert.equal(opened.params.birth, expected.birth)
   assert.equal(saved.record.callId, callId)
+  assert.equal(expected.before.find(r => r.fact.type === 'tool/request').fact.calls[0].id, callId)
   assert.equal(saved.record.tool, tool)
   assert.equal(saved.record.revision, expected.resultRevision)
   assert.equal(saved.record.resultAnchor, expected.resultAnchor)
@@ -293,30 +275,47 @@ async function exercise(win, fixture, calls) {
     await fs.writeFile(screenshot, bitmap.toPNG())
   }
 
-  await click(acknowledgeLabel)
+  assert.equal(await has(acknowledgeLabel), false)
+  assert.equal(await has('確認此回合已中斷'), false)
+  assert.ok(!calls.some(({kind}) => ['submit', 'resumeQueue', 'acknowledge'].includes(kind)))
+  const field = '.session-composer textarea.composer-input'
+  const send = '[data-action="composer-primary"]'
+  await until('non-blocking composer', () => ui(sel => !!document.querySelector(sel + ':not(:disabled)'), field))
+  assert.equal(await ui(sel => document.querySelector(sel)?.disabled, send), true, 'empty draft must not send')
+  await ui((sel, text) => {
+    const editor = document.querySelector(sel)
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(editor, text)
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  }, field, followUp)
+  await until('new status question can send', () => ui(sel => document.querySelector(sel)?.disabled === false, send))
+  await ui(sel => document.querySelector(sel).click(), send)
+  await until('new answer', () => ui(answer => document.body.innerText.includes(answer), answer), 30000)
   await until(resumeLabel, resumeAvailable)
-  assert.equal(await has(acknowledgeLabel), false, 'Acknowledged card must disappear')
-  assert.ok(
-    (await ui(() => document.body.innerText)).includes(queuedText),
-    'Independent input must remain queued',
-  )
-  const first = calls.find(({ kind }) => kind === 'acknowledge')
-  assert.deepEqual(first?.params, { sessionId, inputId, start: expected.start })
-  assert.equal(first.reply.value?.status, 'interrupted')
-  // Retry the exact renderer-to-main command to simulate stale/double delivery after the button disappears.
-  const repeated = await ui((params) => window.neo.request('acknowledge', params), first.params)
-  assert.deepEqual(repeated, first.reply.value)
-  assert.equal(await resumeAvailable(), true)
-  assert.ok(!calls.some(({ kind }) => ['submit', 'send', 'resumeQueue'].includes(kind)))
+  assert.ok((await ui(() => document.body.innerText)).includes(queuedText))
+  const sent = calls.filter(({ kind }) => kind === 'submit')
+  assert.equal(sent.length, 1)
+  assert.deepEqual(sent[0].params.interrupted, {inputId, start: expected.start})
+  assert.equal(sent[0].params.attemptBirth, expected.birth)
+  assert.equal(sent[0].params.text, followUp)
+  assert.ok(!calls.some(({kind}) => ['acknowledge', 'resumeQueue'].includes(kind)))
+  assert.equal(await has(acknowledgeLabel), false)
+  const loaded = require('node:events').once(win.webContents, 'did-finish-load')
+  win.webContents.reload()
+  await loaded
+  await until('answer survives reload', () => ui(answer => document.body.innerText.includes(answer), answer))
+  await until('queue survives reload', resumeAvailable)
+  assert.ok((await ui(() => document.body.innerText)).includes(queuedText))
+  assert.equal(await has(acknowledgeLabel), false)
+  assert.equal(calls.filter(({ kind }) => kind === 'submit').length, 1)
   return {
-    card,
+    normalComposer,
     timelineState: 'unknown',
     diagnostic: saved.text,
     resultAnchor: saved.record.resultAnchor,
     authorizedRead: opened.params,
     foreignReadsDenied: foreign ? 2 : 0,
-    acknowledgementStatus: first.reply.value.status,
-    repeatedAcknowledgement: repeated.status,
+    manualAcknowledgements: 0,
+    statusQuestions: 1,
     queueResumeButton: resumeLabel,
     screenshot,
   }
@@ -355,7 +354,7 @@ async function runElectron() {
       try {
         const report = await exercise(win, fixture, calls)
         assert.equal(blockedNetwork, 0)
-        assert.equal(calls.filter(({ kind }) => kind === 'acknowledge').length, 2)
+        assert.equal(calls.filter(({ kind }) => kind === 'acknowledge').length, 0)
         await writeJson(path.join(folder, 'renderer.json'), {
           ...report,
           packaged,
@@ -504,7 +503,22 @@ async function audit() {
   const screenshot = path.join(folder, 'uncertain-tool-recovery.png')
   const evidence = {}
   let connections = 0
-  const server = createServer((_request, response) => response.writeHead(503).end())
+  const packets = []
+  const server = createServer(async (request, response) => {
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const data = JSON.parse(Buffer.concat(chunks))
+    packets.push({ method:request.method, last: data.messages.at(-1).content,
+      hasReference: JSON.stringify(data).includes('synthetic-publish-original'),
+      leaked: JSON.stringify(data).includes(queuedText) })
+    response.writeHead(200, {'content-type':'text/event-stream'})
+    for (const frame of [
+      { choices:[{index:0, delta:{content:answer}, finish_reason:null}] },
+      { choices:[{index:0, delta:{}, finish_reason:'stop'}],
+        usage:{ prompt_tokens:30, completion_tokens:8, total_tokens:38 } },
+    ]) response.write('data: ' + JSON.stringify(frame) + '\n\n')
+    response.end('data: [DONE]\n\n')
+  })
   server.on('connection', () => connections++)
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
   const endpoint = 'http://127.0.0.1:' + server.address().port
@@ -540,6 +554,7 @@ async function audit() {
           foreign,
           ...(withVersion && mode === (modes.portable ? 'portable' : 'dev') && { screenshot }),
         })
+        const beforeRequests = packets.length
         const env = await isolate(cold, home, app.runtime, endpoint)
         Object.assign(env, { NEO_UNCERTAIN_AUDIT_DIR: cold, NEO_UNCERTAIN_AUDIT_MAIN: app.main })
         await launch(
@@ -559,20 +574,23 @@ async function audit() {
         if (withVersion) foreign = observed.authorizedRead
         await launch(process.execPath, [__filename, '--read', workspace, home, runtime], reader, readerEnv)
         const { facts: after, commits } = await readJson(path.join(reader, 'native-receipt.json'))
-        assert.deepEqual(commits.slice(0, -1), expected.commits, 'Existing native commits must be unchanged')
-        assert.equal(commits.at(-1)?.operations, 1, 'Only the interruption may be appended')
-        assert.deepEqual(
-          after.slice(0, -1),
-          expected.before,
-          'Cold open, read, and acknowledge must preserve all native facts',
-        )
-        assert.deepEqual(after.at(-1)?.fact, { type: 'turn/interrupted', inputId, start: expected.start })
+        assert.deepEqual(commits.slice(0, expected.commits.length), expected.commits)
+        assert.deepEqual(after.slice(0, expected.before.length), expected.before)
+        const added = after.slice(expected.before.length).map(row => row.fact)
+        assert.deepEqual(added.map(f => f.type), ['turn/interrupted', 'input/admitted', 'turn/start', 'turn/end'])
+        assert.deepEqual(added[0], { type: 'turn/interrupted', inputId, start:expected.start })
+        assert.equal(added[1].text, followUp)
+        assert.equal(added[2].inputId, added[1].inputId)
+        assert.equal(added[3].answer, answer)
+        assert.equal(added[3].inputId, added[1].inputId)
+        assert.equal(added[2].beforeQueued, expected.before.find(r => r.fact.inputId === queuedId).revision)
+        assert.deepEqual(packets.slice(beforeRequests), [{method:'POST', last:followUp, hasReference:true, leaked:false}])
         assert.deepEqual(
           await fs.readdir(workspace),
           [],
           'The synthetic producer must cause no workspace writes',
         )
-        assert.equal(connections, 0, 'Desktop tried to dispatch a model request to the loopback')
+        assert.equal(connections, packets.length, 'One connection per status question')
         evidence[mode][name] = {
           ...observed,
           seedToolDispatches: expected.toolDispatches,
@@ -583,13 +601,13 @@ async function audit() {
       }
       console.log(mode + ' passed')
     }
-    await writeJson(path.join(folder, 'receipt.json'), { evidence, coldModelConnections: connections })
+    await writeJson(path.join(folder, 'receipt.json'), { evidence, connections, packets })
     console.log(path.join(folder, 'receipt.json'))
   } catch (error) {
     await writeJson(path.join(folder, 'failure.json'), {
       error: String(error.stack),
       evidence,
-      coldModelConnections: connections,
+      connections, packets,
     })
     throw error
   } finally {

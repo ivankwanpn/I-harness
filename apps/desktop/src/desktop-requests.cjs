@@ -187,6 +187,7 @@ const desktopRequestKinds = Object.freeze([
   'controlReceipt',
   'job',
   'local-command/details',
+  'local-command/list',
   'cancelJob',
   'cancel',
   'acknowledge',

@@ -1,10 +1,10 @@
 import { uiText } from './ui-language.mjs'
 import { failureExplanation } from './failure-message.mjs'
-import { asidesAfter, steerLabels, steeringAfter, verificationPhase } from './records.mjs'
+import { asidesAfter, withAsideRetry, steerLabels, steeringAfter, verificationPhase } from './records.mjs'
 import { choiceOf } from './model-choice.mjs'
 import { isUnconfirmedToolCode } from './unconfirmed-tool.mjs'
 import { shellFailed, shellResult } from './shell-result.mjs'
-import { confirmedCommand, runningCommand } from './command-activity.mjs'
+import { confirmedCommand, mergeCommandActivity, runningCommand } from './command-activity.mjs'
 import { isTeammateNotice, teammateReport } from './team-results.mjs'
 export const phaseText = {
   requesting: '等待模型回應',
@@ -99,8 +99,9 @@ export function applyNotice(view, notice) {
   if (notice.type === 'question/pending') return { ...next, question: notice.item }
   if (notice.type === 'relations/changed')
     return { ...next, relationsRevision: (next.relationsRevision ?? 0) + 1 }
-  if (notice.type === 'local-commands/changed' && next.birth && notice.birth === next.birth)
-    return { ...next, localCommands: notice.commands }
+  if (notice.type === 'local-commands/changed' && next.birth && notice.birth === next.birth) {
+    return { ...next, localCommands: mergeCommandActivity(next.localCommands, notice.commands) }
+  }
   if (notice.type === 'job') {
     const jobs = new Map((view.jobs ?? []).map((job) => [job.id, job])),
       prior = jobs.get(notice.job.id)
@@ -148,6 +149,17 @@ export function applyNotice(view, notice) {
   }
   if (notice.type === 'model/presentation-unconfirmed')
     return { ...next, presentationIssue: '本步顯示資料沒有可核對的保存收據。' }
+  if (notice.type === 'model/aside-retry-progress') {
+    if (next.asides) next.asides = next.asides.map(item => withAsideRetry(item, notice.retry))
+    return next
+  }
+  if (notice.type === 'model/retry-progress') {
+    const r = notice.retry
+    if (!r || next.live?.inputId !== r.inputId || next.live.start !== r.start || r.step < next.live.step)
+      return next
+    next.retry = r.phase === 'recovered' ? null : r
+    return next
+  }
   if (notice.type === 'model/usage') {
     next.usage = notice.summary
     next.usageIssue = null
@@ -208,7 +220,9 @@ export function applyNotice(view, notice) {
     }
     if (f.type === 'turn/start') {
       next.dormantQueue = false
+      next.deferredQueue = f.beforeQueued !== undefined
       next.historyWindow = null
+      next.retry = null
       next.modelSize = null
       next.inputMeter = null
       next.pending = view.pending.map((i) =>
@@ -233,8 +247,14 @@ export function applyNotice(view, notice) {
       next.pending = view.pending.filter((i) => i.inputId !== f.inputId)
       if (f.type === 'turn/end' && Number.isSafeInteger(view.completedCount))
         next.completedCount = view.completedCount + 1
-      if (view.live?.inputId === f.inputId) next.live = null
+      if (view.live?.inputId === f.inputId) {
+        next.live = null
+        if (f.type === 'turn/end') next.retry = null
+      }
       if (view.unconfirmed?.inputId === f.inputId) next.unconfirmed = null
+      if (f.type === 'turn/interrupted') next.deferredQueue = true
+      if (next.deferredQueue && !next.live)
+        next.dormantQueue = next.pending.some(i => i.status === 'queued')
     }
     return next
   }
@@ -592,15 +612,15 @@ export function timelineRows(records, steering = [], historical = false, pending
         steps.set(f.inputId, revision)
         continue
       }
-      const waitState = isUnconfirmedToolCode(f.errorCode)
+      const waitState = f.outcomeUnknown || isUnconfirmedToolCode(f.errorCode)
         ? 'unknown'
         : ['TOOL_TIMEOUT', 'COMMAND_TIMEOUT', 'PTC_RUN_TIMEOUT'].includes(f.errorCode)
           ? 'timed-out'
           : ['TOOL_CANCELLED', 'COMMAND_CANCELLED', 'PTC_RUN_CANCELLED', 'TEAMMATE_ABORTED'].includes(f.errorCode)
             ? 'cancelled'
             : undefined
-      // The core fences the turn on an unknown side effect, so only later
-      // siblings of this exact request are known not to have been issued.
+      // A partial batch cannot authorize its own tail. A later actual
+      // receipt takes precedence over provisional skipped state.
       if (waitState === 'unknown') {
         const batch = batches.get(f.request) ?? []
         const pos = batch.findIndex((c) => c.id === f.callId)
@@ -647,6 +667,9 @@ export function timelineRows(records, steering = [], historical = false, pending
         row.name === 'run_command' &&
         typeof f.outputPreview === 'string' &&
         shellFailed(shellResult(f.outputPreview))
+      if (f.errorCode === 'TOOL_EFFECT_UNRESOLVED' || f.errorCode === 'TOOL_CANCELLED_BEFORE_DISPATCH')
+        row.notDispatched = true
+      else delete row.notDispatched
       Object.assign(row, {
         resultReceived: true,
         ...(f.errorCode && { errorCode: f.errorCode }),
@@ -681,7 +704,7 @@ export function timelineRows(records, steering = [], historical = false, pending
         f.inputId.startsWith('teammate:~tm-c-')) continue
     const outcome = {
       'turn/stopped': '已停止本回合',
-      'turn/interrupted': '已確認回合中斷',
+      'turn/interrupted': '回合已中斷',
       'input/cancelled': '已取消排隊訊息',
       'turn/failed':
         failureExplanation(f.code) ??

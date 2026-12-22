@@ -109,7 +109,7 @@ export function AttachmentTimeline({ bridge, sessionId, rows, openSource, openOu
         return { ...row, text: [row.text, data?.error ?? names].filter(Boolean).join('\n') }
       })
     : rows
-  const withReasoning = useReasoningRows(bridge, sessionId, presented)
+  const withReasoning = useReasoningRows(bridge, sessionId, presented, props.assistantPreview?.stepStartSeq)
   const visible = useMemo(
     () =>
       withReasoning.map((row) =>

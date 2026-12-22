@@ -374,13 +374,21 @@ it.skipIf(!runtime).each([false, true])(
         )
         await unlink(path.join(f.cfg.home, name))
       }
-      await f.request('acknowledge', { inputId: 'hold', start: state.unconfirmed.start })
-      await f.submit('next', 'Next', plain)
+      await f.request('submit', {
+        inputId:'next', text:'Next', selection:plain, attemptBirth:state.birth,
+        interrupted:{ inputId:'hold', start:state.unconfirmed.start },
+      })
+      expect(await f.settled('next')).toMatchObject({type:'turn/end'})
+      // A new question is not permission to upload an older queued image.
+      const page = await f.request('open')
+      expect(page.dormantQueue).toBe(true)
+      expect(page.pending).toMatchObject([{ inputId:'queued', images:refs, status:'queued' }])
+      expect(f.packets.filter(p => p.images.length)).toEqual([])
+      await f.request('resumeQueue', {inputId:'queued', admitted:page.pending[0].admitted})
       const settled = await f.settled('queued')
       expect(settled).toMatchObject(
         missing ? { type: 'turn/failed', code: 'IMAGE_ATTACHMENT_MISSING' } : { type: 'turn/end' },
       )
-      await f.settled('next')
       expect(f.packets.filter((p) => p.images.length).map((p) => p.images)).toEqual(missing ? [] : [[PNG]])
     } finally {
       await f.close()

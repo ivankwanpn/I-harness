@@ -527,7 +527,6 @@ export function ToolActivity({
     running: shellOutput?.status === 'running',
   })
   const [status, Mark] = program?.issues && state === 'success' ? states.partial : states[state] ?? states.waiting
-  const expectUnknown = state === 'unknown'
   return (
     <div className="tool-activity neo-recorded-tool" data-tool-state={state}>
       <button
@@ -632,8 +631,6 @@ export function ToolActivity({
               )}
             </>
           )}
-          {expectUnknown && <p>工具可能已生效。請核對結果，再決定後續操作。</p>}
-          {meta.notDispatched && <p>前一項操作沒有可確認的結果，此呼叫未派送。</p>}
         </div>
       )}
     </div>

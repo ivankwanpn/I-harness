@@ -13,7 +13,9 @@ export function shellAnchor(key) {
 export const runningCommand = job => job.status === 'running' || job.status === 'stopping'
 export function confirmedCommand(result) {
   return result?.running === false && terminal.has(result.status) &&
-    result.cleanup !== 'unconfirmed' && !/UNCONFIRMED|UNKNOWN/.test(result.errorCode ?? '')
+    !result.outcomeUnknown && result.cleanup !== 'unconfirmed' &&
+    !/UNCONFIRMED|UNKNOWN/.test(result.errorCode ?? '') &&
+    (result.status !== 'completed' || result.exitCode === 0)
 }
 
 export function commandReceipt(tool, args, result) {
@@ -32,12 +34,26 @@ export function commandReceipt(tool, args, result) {
   }
 }
 
+// A live notification holds the complete owned roster, but may contain
+// just one of several recovered jobs. Never demote a known terminal result
+// because an older liveness check finished later.
+export function mergeCommandActivity(previous = [], current = []) {
+  const saved = new Map(previous.filter(row => row.recovered).map(row => [row.id, row]))
+  const next = current.map(row => {
+    const prior = saved.get(row.id)
+    saved.delete(row.id)
+    return row.recovered && terminal.has(prior?.status) && !terminal.has(row.status) ? prior : row
+  })
+  return [...next, ...saved.values()]
+}
+
 export function commandActivity(view) {
   const local = new Map()
   function add(job) {
     if (!job || !commandId.test(job.id)) return
     const old = local.get(job.id)
-    if (old && terminal.has(old.status) && job.status === 'unconfirmed') return
+    if (old && terminal.has(old.status) &&
+        (job.status === 'unconfirmed' || (job.recovered && runningCommand(job)))) return
     local.delete(job.id)
     local.set(job.id, { ...old, ...job })
   }
@@ -45,7 +61,10 @@ export function commandActivity(view) {
     if (row.commandReceipt) add(row.commandReceipt)
     for (const call of row.program?.rows ?? []) if (call.shell) add(call.shell)
   }
-  for (const job of view.localCommands ?? []) local.set(job.id, { ...job, owned: true })
+  for (const job of view.localCommands ?? []) {
+    if (job.recovered) add({ ...job, owned: false })
+    else if (commandId.test(job.id)) local.set(job.id, { ...job, owned: true })
+  }
   return [...local.values()].reverse().sort((a,b) =>
     Number(runningCommand(b)) - Number(runningCommand(a)) || (b.startedAt ?? 0) - (a.startedAt ?? 0))
 }

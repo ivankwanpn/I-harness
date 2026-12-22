@@ -143,17 +143,23 @@ function Activity({ bridge, view, member, page, store }) {
   const { sessionId, birth } = view
   useEffect(() => {
     let active = true
+    let sequence = 0
     const id = member.id
     async function load() {
+      const tag = ++sequence
       try {
         const record = await bridge.request('teammates/activity', { sessionId, birth, memberId: id })
-        if (active && record?.birth === birth && record.memberId === id && Array.isArray(record.calls)) set(record)
+        if (active && tag === sequence && record?.birth === birth && record.memberId === id && Array.isArray(record.calls)) set(record)
       } catch {
-        if (active) set({ unavailable: true })
+        if (active && tag === sequence) set({ unavailable: true })
       }
     }
+    const off = bridge.onEvent?.((event) => {
+      if (event.type === 'goal-v3/changed' && event.sessionId === sessionId && (!event.birth || event.birth === birth))
+        void load()
+    })
     void load()
-    return () => { active = false }
+    return () => { active = false; off?.() }
   }, [bridge, sessionId, birth, member.id, member.status, member.lastReceipt?.status, member.lastReceipt?.summary])
   if (!data) return <p role="status">正在讀取工作紀錄…</p>
   if (data.unavailable) return <p className="neo-agent-hint">無法核對子代理紀錄。</p>
@@ -161,9 +167,18 @@ function Activity({ bridge, view, member, page, store }) {
   const turnId = member.lastReceipt?.turnId
   const sameTurn = member.status === 'idle' && typeof turnId === 'string' && turnId.length > 0 &&
     data.verificationTurnId === turnId
+  const delivered = member.status === 'idle' && member.lastReceipt?.status === 'completed' &&
+    !!member.lastReceipt.summary && !!turnId
+  const integrated = data.integration?.turnId === turnId && data.integration?.goalId &&
+    Number.isSafeInteger(data.integration?.revision) && data.integration.revision > 0
   return (
     <>
+    {delivered && integrated && <p className="neo-agent-hint" role="status">
+      {uiText('主代理已將本回合成果納入目前目標的驗收。')}
+    </p>}
     {sameTurn && <TurnChecks verification={data.verification} />}
+    {delivered && member.role === 'test_engineer' && (!sameTurn || !data.verification) &&
+      <p className="neo-agent-hint">{uiText('本回合檢查結果待核對。')}</p>}
     <MemberUsage usage={data.usage} />
     {data.calls.length > 0 && <details className="neo-agent-log" open={store?.agentLogExpanded?.(page)}
       onToggle={(event) => store?.rememberAgentLog?.(page, event.currentTarget.open)}>

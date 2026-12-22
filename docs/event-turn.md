@@ -15,7 +15,9 @@
 
 開啟執行中的會話時先訂閱、再讀一次已提交前綴。開啟期間抵達的通知一併套用。重疊的同 revision、同內容收據只生效一次；衝突或缺號會回報 journal 錯誤。重播完成後僅喚醒從未開始的待送輸入。待送集合只含本版明確接納的 next-turn 文字。核心閒置時不設定排程計時器，原生鎖的爭用與釋放由儲存套件負責。[處理器](../packages/core/src/session.ts) · [歷史投影](../packages/core/src/history.ts)
 
-只有 `turn/start` 的舊回合保留原文，透過 `unconfirmedTurn` 顯示結果未確認。單純查看歷史可用 `replayTextHistory`，不取得 writer。重新取得原生 writer 後，只有明確的 `acknowledgeInterruption(inputId, start)` 能以原領取身分記錄本機中斷；這項收據保留遠端結果未知的語意。再次提交同一 input ID 回既有結果。要再送原文需提供新 ID。這裡處理的是已開始的 Neo 文字回合；舊 IH 的準備降級與 fork 所有權規則見保留基線。
+只記錄了 `turn/start` 的回合保留原文及原領取身分。純檢視使用 `replayTextHistory`，不取得寫入權或派送工作。桌面在明確的新提問或有效的接續指示到達時，核對會話的出生紀錄，取得寫入權，再以原始 `inputId` 與 `start` 記錄中斷。已能核實的結果仍有效。原本可能已生效的工具操作不會自動重播。
+
+`deferRestoredQueue` 保留尚未執行的舊輸入。使用者另送的提問可以先執行，`turn/start.beforeQueued` 記錄當時的隊首位置。重播時會核對新輸入在隊首之後才獲接納。可以優先執行的是新的人類輸入，以及同一目標由使用者重新授權的較新輪次。舊佇列繼續保留原身分與順序。再次提交相同輸入身分只取得原有收據。
 
 ## 儲存選擇
 

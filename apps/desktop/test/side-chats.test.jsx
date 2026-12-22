@@ -5,6 +5,7 @@ import { asideReplyId } from '@ih-neo/core'
 import { SideQuestionList, SideQuestionPage } from '../src/SideQuestions.jsx'
 import { sideAnchor, sideChats, sideTab } from '../src/side-chat.mjs'
 import { sidebarTabs } from '../src/sidebar-tabs.mjs'
+import { applyNotice } from '../src/view.mjs'
 
 vi.mock('../build/retained.mjs', () => ({ listenForegroundEscape: () => () => {} }))
 const choices = [
@@ -50,6 +51,33 @@ afterEach(async () => {
   await act(async () => root.unmount())
   window.close()
   vi.unstubAllGlobals()
+})
+
+it('keeps an attached retry in its page and never starts a countdown or an action on passive re-open', async () => {
+  const live = { ...view.live, inputId: b.asideId }
+  const original = { ...view, sequence: 1, pending: [], live, asides: [a, b] }
+  const retry = { inputId: b.asideId, start: b.admitted, step: b.admitted, phase: 'waiting',
+    httpStatus: 503, code: 'SERVER', retriesUsed: 1, maxRetries: 3, nextAttemptAt: Date.now() + 45000 }
+  const after = (base, data) => applyNotice(base, { type: 'model/aside-retry-progress',
+    sessionId: base.sessionId, sequence: base.sequence + 1, retry: data })
+  expect(after(original, { ...retry, start: 2 }).asides).toEqual(original.asides)
+  const waiting = after(original, retry)
+  expect(waiting.retry).toBeUndefined()
+  expect(waiting.asides[0]).toBe(a)
+  await show(B, waiting.asides, { live })
+  expect(find('.neo-retry-progress').textContent).toContain('第 2 / 3 次')
+  expect(find('.neo-retry-progress').textContent).toContain('HTTP 503')
+  expect(find('[role="timer"]')).toBeTruthy()
+  await click('button[aria-label="停止旁問"]')
+  expect(bridge.request).toHaveBeenCalledWith('cancelAside', { sessionId: view.sessionId, asideId: b.asideId })
+  await show(B, [{ ...waiting.asides[1], listening: false }], { live: null })
+  expect(find('.neo-retry-progress').textContent).toContain('僅供檢視')
+  expect(find('[role="timer"]')).toBeNull()
+  expect(find('button[aria-label="停止旁問"]')).toBeNull()
+  expect(bridge.request).toHaveBeenCalledTimes(1)
+  expect(bridge.deliver).not.toHaveBeenCalled()
+  await show(B, after(waiting, { ...retry, phase: 'recovered' }).asides)
+  expect(find('.neo-retry-progress')).toBeNull()
 })
 
 it('orders independent side chats by their latest question, keeps each locator stable and stores no content in tabs', async () => {
