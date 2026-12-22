@@ -8,6 +8,7 @@ import {
 } from '@ih-neo/session-goal'
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
+import { goalV3Meter, usageCommandId } from './goal-v3-usage.mjs'
 import { localFailure } from './resource.mjs'
 
 export const SESSION_GOAL_V3_JOURNAL_KIND = 'ih-neo/session-goal-v3'
@@ -84,6 +85,7 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
   const journal = options?.stateRoot
     ? boundFeatureJournal(storage, root, birth, header, { stateRoot: options.stateRoot })
     : featureJournal(storage, root, birth, header)
+  const meter = goalV3Meter(storage, root, sessionId, birth, assertWorkspace, options)
   const commands = (rows, decode) => rows.map(decode)
   const lookupIn = (events, commandId) =>
     events.find((event) => event.command.commandId === commandId)?.command ?? null
@@ -99,10 +101,97 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
 
   async function state() {
     await assertWorkspace()
-    return journal.read((rows, decode) => {
+    return journal.read(async (rows, decode) => {
       const { events, state: current } = restored(rows, decode)
-      return goalView(sessionId, current.goal, events.length)
+      const view = goalView(sessionId, current.goal, events.length)
+      if (!current.goal?.roundsStarted) return view
+      const usage = await projection(current.goal, events)
+      return usage.complete && !(usage.knownTokens > current.goal.usedTokens)
+        ? view : Object.freeze({ ...view, usagePending: true, usage })
     })
+  }
+
+  // A goal can be replaced immediately after completion, even while its last
+  // round is still open. Read its own prefix, never the successor's counters.
+  async function history(goalId) {
+    await assertWorkspace()
+    return journal.read((rows, decode) => {
+      const { events } = restored(rows, decode)
+      const start = events.findIndex(e => e.command.type === 'create' && e.command.commandId === goalId)
+      if (start < 0) return null
+      const end = events.findIndex((e, i) => i > start && e.command.type === 'create')
+      const prefix = end < 0 ? events : events.slice(0, end)
+      return { goal: replaySessionGoalV3(sessionId, prefix).goal, events: prefix.slice(start) }
+    })
+  }
+
+  function charged(events, id) {
+    let tokens = 0
+    for (const { command: c } of events)
+      if (c.type === 'record-usage' && (c.commandId === id || c.commandId.startsWith(id + ':')))
+        tokens += c.tokens
+    return tokens
+  }
+
+  async function projection(goal, events) {
+    let knownTokens = goal.usedTokens, pending = 0, conflicts = 0
+    for (const turn of (await meter.read()).values()) {
+      if (turn.goalId !== goal.ref.id) continue
+      const accounted = charged(events, usageCommandId(sessionId, birth, turn))
+      const observed = turn.usage?.knownTokens
+      if (observed != null) knownTokens += Math.max(0, observed - accounted)
+      if (turn.conflict) conflicts++
+      if (turn.conflict || !turn.usage?.complete) pending++
+    }
+    if (!Number.isSafeInteger(knownTokens)) throw invalidJournal()
+    return { goalId: goal.ref.id, knownTokens: !knownTokens && pending ? null : knownTokens,
+      complete: !pending, pending, conflicts, budget: goalBudgetStateV3({ ...goal, usedTokens: knownTokens }) }
+  }
+
+  async function usage(goalId) {
+    const saved = await history(goalId)
+    return saved && projection(saved.goal, saved.events)
+  }
+
+  // This is an explicit, host-only accounting operation. In particular it
+  // does not acquire a run, amend its state or schedule a coordinator wake.
+  async function reconcileUsage(goalId) {
+    if (!options?.readUsage) throw localFailure('GOAL_USAGE_UNAVAILABLE', '無法讀取原始用量。')
+    const saved = await history(goalId)
+    if (!saved) return null
+    for (const turn of (await meter.read()).values()) {
+      if (turn.goalId !== goalId || turn.conflict) continue
+      if (!turn.usage && turn.round > saved.goal.roundsClosed && saved.goal.status !== 'complete') continue
+      const current = await options.readUsage(turn.inputId)
+      if (current) await accountUsage(turn, current)
+    }
+    return usage(goalId)
+  }
+
+  // An authenticated host observation is cumulative for one immutable round.
+  // Commit only its positive difference while this goal is current. Once
+  // replaced, the same observation remains available from usage(goalId).
+  async function accountUsage(ticket, total) {
+    const saved = await history(ticket.goalId)
+    const admission = saved?.events.filter(e => e.command.type === 'admit-round')[ticket.round - 1]
+    if (!admission || admission.command.expected.revision !== ticket.revision)
+      throw localFailure('GOAL_USAGE_INVALID', '無法核對原目標回合。')
+    const observation = await meter.observe(ticket, total)
+    if (observation?.knownTokens == null) return observation
+    const id = usageCommandId(sessionId, birth, ticket)
+    await journal.change((rows, decode) => {
+      const { events, state: current } = restored(rows, decode)
+      if (current.goal?.ref.id !== ticket.goalId) return
+      const prior = charged(events, id)
+      if (prior >= observation.knownTokens) return
+      const next = transitionSessionGoalV3(current, {
+        type: 'record-usage', commandId: prior ? id + ':' + observation.knownTokens : id,
+        actor: 'host', expected: current.goal.ref, tokens: observation.knownTokens - prior,
+      })
+      if (next.kind !== 'applied') throw invalidJournal()
+      return next.event
+    }, assertWorkspace)
+    return observation
   }
 
   async function lookup(commandId) {
@@ -114,8 +203,8 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
   }
 
   /**
-   * Serialized read-decide-append. `build(view, lookup)` receives the restored
-   * goal snapshot and a lookup of canonical stored commands, and returns a
+   * Serialized read-decide-append. `build(view, lookup, events)` receives the restored
+   * goal, command lookup and verified history under the same lease, and returns a
    * complete command carrying `commandId`, or undefined for a no-op (null).
    * An exact duplicate returns its original applied result without appending.
    */
@@ -127,8 +216,10 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
     let result = null
     await journal.change(async (rows, decode) => {
       const { events, state: before } = restored(rows, decode)
-      const input = await build(goalView(sessionId, before.goal, events.length), (id) =>
-        lookupIn(events, id),
+      const input = await build(
+        goalView(sessionId, before.goal, events.length),
+        (id) => lookupIn(events, id),
+        Object.freeze([...events]),
       )
       if (input === undefined) return undefined
       if (!input || typeof input !== 'object' || input.commandId !== commandId)
@@ -198,5 +289,5 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
     })
   }
 
-  return { read, state, lookup, command, apply, finalizeRoundLimit }
+  return { read, state, lookup, command, apply, finalizeRoundLimit, usage, accountUsage, reconcileUsage }
 }

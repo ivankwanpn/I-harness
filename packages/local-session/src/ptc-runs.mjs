@@ -12,6 +12,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
+import { PTC_CALL, callIndex, recoverCalls, sameOuter } from './ptc-call-evidence.mjs'
 
 export const PTC_RUN_JOURNAL_KIND = 'ih-neo/ptc-runs'
 export const PTC_RUN_JOURNAL_SCHEMA = 1
@@ -447,11 +448,17 @@ export function createPtcRunJournal(storage, root, sessionId, birth, assertWorks
 
   function decodeRows(rows, payload) {
     const entries = []
+    const calls = callIndex(sessionId, birth)
     const seen = new Set()
     for (const row of rows) {
       let entry
       try {
-        entry = decodeStored(payload(row))
+        const value = payload(row)
+        if (value?.kind === PTC_CALL) {
+          calls.add(value)
+          continue
+        }
+        entry = decodeStored(value)
       } catch (cause) {
         if (cause?.code === 'PTC_RUN_JOURNAL_INVALID') throw cause
         throw invalid('stored row could not be decoded')
@@ -460,11 +467,48 @@ export function createPtcRunJournal(storage, root, sessionId, birth, assertWorks
       seen.add(entry.binding.runId)
       entries.push(entry)
     }
-    return entries
+    return { entries, calls }
   }
 
   async function list() {
-    return await journal.read((rows, payload) => decodeRows(rows, payload))
+    return (await journal.read(decodeRows)).entries
+  }
+
+  // Parallel guest reads can settle together. Serialize their commits without
+  // holding a journal lease during policy review or external execution.
+  let tail = Promise.resolve()
+  const persist = build => {
+    const task = tail.then(() => journal.change(build, assertWorkspace))
+    tail = task.catch(() => {})
+    return task
+  }
+
+  async function recordCall(operation, result) {
+    // Open and validate the bound store before starting the guest's deadline.
+    // A new runtime runId never authorizes replay of an old outer request.
+    if (operation.phase === 'prepare') {
+      const owner = canonicalCoordinates(operation.metadata, sessionId)
+      await persist((rows, payload) => {
+        const { entries, calls } = decodeRows(rows, payload)
+        if (calls.get(owner) || entries.some(e => sameOuter(e.binding, owner))) throw conflict(owner.callId)
+      })
+      return
+    }
+    const row = { ...operation, kind: PTC_CALL, version: 1, birth, ...(result && { result }) }
+    await persist((rows, payload) => {
+      const snapshot = decodeRows(rows, payload)
+      if (!result && snapshot.entries.some(e => e.binding.runId === row.runId || sameOuter(e.binding, row)))
+        throw conflict(row.runId)
+      snapshot.calls.add(row)
+      return row
+    })
+  }
+
+  async function recover(log, key) {
+    await assertWorkspace?.()
+    const snapshot = await journal.read(decodeRows)
+    await assertWorkspace?.()
+    return recoverCalls(log, sessionId, birth, key, snapshot, canonicalPtcRunRecord)
   }
 
   async function read(runId) {
@@ -487,10 +531,13 @@ export function createPtcRunJournal(storage, root, sessionId, birth, assertWorks
   async function append(record, metadata) {
     const entry = buildEntry(record, metadata)
     let saved = entry
-    await journal.change(
+    await persist(
       (rows, payload) => {
-        const existing = decodeRows(rows, payload)
-        const match = existing.find((item) => item.binding.runId === entry.binding.runId)
+        const { entries, calls } = decodeRows(rows, payload)
+        const pending = calls.get(entry.binding)?.first
+        if (pending && (pending.runId !== entry.binding.runId || pending.scriptDigest !== entry.binding.scriptDigest ||
+            pending.descriptorDigest !== entry.binding.descriptorDigest)) throw conflict(entry.binding.runId)
+        const match = entries.find((item) => item.binding.runId === entry.binding.runId)
         if (match) {
           if (!isDeepStrictEqual(match, entry)) throw conflict(entry.binding.runId)
           saved = match
@@ -498,10 +545,9 @@ export function createPtcRunJournal(storage, root, sessionId, birth, assertWorks
         }
         return entry
       },
-      assertWorkspace,
     )
     return saved
   }
 
-  return Object.freeze({ append, read, list, replay, header: Object.freeze({ ...header }), root })
+  return Object.freeze({ append, read, list, replay, recordCall, recover, header: Object.freeze({ ...header }), root })
 }

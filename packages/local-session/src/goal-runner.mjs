@@ -25,6 +25,7 @@ const roundText = ({ objective, nextAction }, number) =>
 /** Same-session driver. Only an explicit arm opens an owner; passive display never starts or recovers work. */
 export function createGoalRunner(ws, host) {
   const owners = new Map(),
+    pendingStarts = new Set(),
     locks = new Map(),
     priorities = new Map()
   let closed = false
@@ -141,6 +142,19 @@ export function createGoalRunner(ws, host) {
       }
     }
   }
+  // A human steer only counts once committed into this turn's model context.
+  // Standalone messages have their own turns and can narrow a live plan
+  // without being consumed or cancelled by the Goal driver.
+  function redirected(x, snapshot, input) {
+    const steer = input?.start && snapshot.steering?.findLast(row =>
+      row.inputId === input.inputId && row.start === input.start && row.admitted > x.openedThrough &&
+      row.origin?.kind === 'human' && row.status === 'applied')
+    const message = snapshot.inputs.findLast(row =>
+      row.admitted > x.openedThrough && row.origin?.kind === 'human' && row.status !== 'cancelled' &&
+      (host.holdRequested?.(row.text) || host.continuationRequested?.(row.text)))
+    const latest = (message?.admitted ?? 0) > (steer?.admitted ?? 0) ? message : steer
+    return !!latest && !host.continuationRequested?.(latest.text)
+  }
   async function stateOf(x, includeInput = false, allowExhausted = false) {
     return useLog(x.id, async (loc, log) => {
       if (log.records()[0].digest !== x.birth) fail('GOAL_SOURCE_CHANGED', '會話已被替換，沒有動到新的會話。')
@@ -159,7 +173,7 @@ export function createGoalRunner(ws, host) {
       const snapshot = openTextEventHistory(log),
         active = snapshot.inputs.filter(unfinished),
         input = s.current ? snapshot.inputs.find((i) => i.inputId === s.current) : undefined
-      return { g, input, active, proposal: !!log.header().proposal }
+      return { g, input, active, redirected: redirected(x, snapshot, input), proposal: !!log.header().proposal }
     })
   }
   async function settleCosts(x) {
@@ -238,7 +252,10 @@ export function createGoalRunner(ws, host) {
       })
     const authorize = async (stage) => {
       assertOwner(x)
-      await stateOf(x)
+      if ((await stateOf(x, true)).redirected) {
+        x.dirty = true
+        fail('GOAL_USER_INPUT_FIRST', '使用者已更新指示，停止原核對。')
+      }
       if (x.controlPending || (stage !== 'dispatch' && humanAhead(x)))
         fail('GOAL_USER_INPUT_FIRST', '先處理已到達的使用者訊息。')
     }
@@ -276,6 +293,17 @@ export function createGoalRunner(ws, host) {
     }
     assertOwner(x)
     return checked
+  }
+  async function pauseRedirected(x, input) {
+    clearPermit(x)
+    await settleCosts(x)
+    await phase(x, 'paused', {
+      code: 'GOAL_USER_REDIRECTED',
+      reason: '使用者已更新指示，原目標已暫停。',
+      clear: true,
+      ...(input && { last: { number: x.owner.data.state.round, inputId: input.inputId, status: input.status } }),
+    })
+    return false
   }
   async function processRound(x, r, source) {
     const s = x.owner.data.state
@@ -339,6 +367,7 @@ export function createGoalRunner(ws, host) {
     }
     assertOwner(x)
     const current = await stateOf(x, true, !!verified && decision.status === 'verify-completion')
+    if (current.redirected) return pauseRedirected(x, current.input)
     if (x.controlPending || humanAhead(x, current.active)) {
       hint(x, 'user-input')
       return false
@@ -442,6 +471,10 @@ export function createGoalRunner(ws, host) {
       source = await stateOf(x, true, !!s.current)
     assertOwner(x)
     if (terminal.has(s.phase)) return false
+    // Let the live round answer the new direction. Once it ends, no old
+    // report or missing-report review can authorize further work.
+    if (source.redirected && (!source.input || !unfinished(source.input)))
+      return pauseRedirected(x, source.input)
     if (source.g.status === 'budget-exhausted' && (!source.input || source.input.status === 'queued'))
       fail('GOAL_BUDGET_EXHAUSTED', '目標用量已達設定的預算。')
     if (s.current) {
@@ -540,6 +573,15 @@ export function createGoalRunner(ws, host) {
         if (x.dirty && inOwner(x) && !x.controlPending) wake(id)
       })
   }
+  async function takeOwner(id, birth) {
+    try {
+      return await ws.goalRuns.open(id, birth, { exclusive: true })
+    } catch (e) {
+      if (e.name === 'SessionLockConflictError' || e.code === 'SESSION_LOCK_CONFLICT')
+        fail('GOAL_RUN_OWNED_ELSEWHERE', '另一個主機仍持有此目標，沒有接手。')
+      throw e
+    }
+  }
   async function start(id, p) {
     const fields = (v, allowed) =>
       v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every((k) => allowed.includes(k))
@@ -575,10 +617,28 @@ export function createGoalRunner(ws, host) {
       p.approval ?? 'scoped',
       p.resume ? [p.resume.runId, p.resume.version] : null,
     ])
-    return locked(id, async () => {
+    // A stop must be able to interrupt route resolution even before a local
+    // owner exists. Only starts already received for the same run are revoked.
+    const stopped = Promise.withResolvers()
+    const pending = {
+      id,
+      runId: p.resume?.runId ?? p.operationId,
+      cancelled: false,
+      stop() {
+        pending.cancelled = true
+        stopped.resolve()
+      },
+    }
+    const checkStart = () => {
       if (closed) fail('GOAL_RUN_CLOSED', '目標執行主機已關閉。')
+      if (pending.cancelled) fail('GOAL_RESUME_REQUIRED', '原執行已停止，請重新核對最新紀錄。')
+    }
+    pendingStarts.add(pending)
+    return locked(id, async () => {
+      checkStart()
       const startInfo = await useLog(id, async (loc, log) => ({
         birth: log.records()[0].digest,
+        openedThrough: log.records().length - 1,
         domain: await loc.goalPort(log).state(),
         proposal: !!log.header().proposal,
       }))
@@ -601,7 +661,9 @@ export function createGoalRunner(ws, host) {
       if (owners.has(id)) fail('GOAL_ALREADY_RUNNING', '這個會話已有正在維護的目標。')
       if (!equal(domain.goal?.ref, p.expected) || domain.goal.status !== 'active')
         fail('GOAL_NOT_ACTIVE', '請重新讀取並啟用目標。')
-      const selected = await host.resolve(p.selection, id, p.mode, p.approval)
+      checkStart()
+      const selected = await Promise.race([host.resolve(p.selection, id, p.mode, p.approval), stopped.promise])
+      checkStart()
       if (!selected?.fingerprint) fail('GOAL_MODEL_UNVERIFIABLE', '這條模型路由無法核對；未啟動持續工作。')
       const anchor = {
         birth,
@@ -617,18 +679,12 @@ export function createGoalRunner(ws, host) {
       }
       if (p.mode === 'proposal' && !startInfo.proposal)
         fail('GOAL_PROPOSAL_REQUIRED', '這個會話沒有可使用的 Git 提案。')
-      let owner
-      try {
-        owner = await ws.goalRuns.open(id, birth)
-      } catch (e) {
-        if (e.name === 'SessionLockConflictError' || e.code === 'SESSION_LOCK_CONFLICT')
-          fail('GOAL_RUN_OWNED_ELSEWHERE', '另一個主機仍持有此目標，沒有接手。')
-        throw e
-      }
+      const owner = await takeOwner(id, birth)
       const controller = new AbortController(),
         x = {
           id,
           birth,
+          openedThrough: startInfo.openedThrough,
           owner,
           controller,
           signal: controller.signal,
@@ -681,19 +737,23 @@ export function createGoalRunner(ws, host) {
           last: same ? old.last : null,
           progress: keep ? old.progress : null,
         }
-        await owner.write(() => ({
-          type: same ? 'resume' : 'start',
-          operationId: p.operationId,
-          requestDigest: digest,
-          request: {
-            expected: p.expected,
-            selection: p.selection,
-            mode: p.mode,
-            approval: p.approval ?? 'scoped',
-            resume: p.resume ?? null,
-          },
-          state,
-        }))
+        await owner.write(() => {
+          checkStart()
+          return {
+            type: same ? 'resume' : 'start',
+            operationId: p.operationId,
+            requestDigest: digest,
+            request: {
+              expected: p.expected,
+              selection: p.selection,
+              mode: p.mode,
+              approval: p.approval ?? 'scoped',
+              resume: p.resume ?? null,
+            },
+            state,
+          }
+        })
+        checkStart()
         owners.set(id, x)
         const changed = () => {
           if (!inOwner(x) || x.controlPending || x.finishing) return
@@ -747,6 +807,7 @@ export function createGoalRunner(ws, host) {
             throw e
           }
         })
+        checkStart()
         announce(x)
         wake(id)
         return summary(x)
@@ -756,13 +817,44 @@ export function createGoalRunner(ws, host) {
         await owner.close().catch(() => {})
         throw e
       }
-    })
+    }).finally(() => pendingStarts.delete(pending))
   }
-  async function stopInstance(x, status, reason, code) {
+  // A second stop on an already detached run must advance its durable
+  // version too. A resume sent later with the previous version is stale.
+  async function stopDetached(id, runId) {
+    return useLog(id, async (loc, log) => {
+      const birth = log.records()[0].digest
+      const prior = await ws.goalRuns.read(id, birth, d => d.state)
+      if (!prior) return
+      if (prior.runId !== runId) fail('GOAL_CHANGED', '目前執行已變更。')
+      const { goal } = await loc.goalPort(log).state()
+      if (prior.phase === 'complete' || goal?.ref.id !== prior.goalId || goal.status === 'complete') return
+      const owner = await takeOwner(id, birth)
+      try {
+        await owner.write(({ state }) => {
+          if (state?.runId !== runId || state.goalId !== prior.goalId)
+            fail('GOAL_CHANGED', '目前執行已變更。')
+          if (state.phase === 'complete') return
+          return {
+            type: 'phase', runId, goalId: state.goalId, round: state.round,
+            phase: 'paused', reason: '使用者停止了這個目標回合。', code: 'GOAL_OPERATOR_STOP',
+            wait: state.wait, nextAction: state.nextAction, completion: state.completion,
+          }
+        })
+      } finally {
+        await owner.close()
+      }
+      safelyEmit(id, { ...owner.view(), owned: false, waitingFor: null })
+    }, true)
+  }
+  function revoke(x) {
     x.controlPending = true
     x.controller.abort()
-    const current = x.owner.data.state.current
     clearPermit(x)
+  }
+  async function stopInstance(x, status, reason, code) {
+    revoke(x)
+    const current = x.owner.data.state.current
     let stopIssue
     if (current)
       try {
@@ -866,15 +958,23 @@ export function createGoalRunner(ws, host) {
     },
     async stop(id, runId) {
       const x = owners.get(id)
-      if (x)
-        await locked(id, () => {
-          if (owners.get(id) !== x || (runId && x.owner.data.state.runId !== runId))
-            fail('GOAL_CHANGED', '目前執行已變更。')
-          return stopInstance(x, 'paused', '使用者停止了這個目標回合。', 'GOAL_OPERATOR_STOP')
-        })
+      const target = runId ?? x?.owner.data.state.runId
+      if (!target) return
+      if (x && x.owner.data.state.runId !== target) fail('GOAL_CHANGED', '目前執行已變更。')
+      for (const pending of pendingStarts)
+        if (pending.id === id && pending.runId === target) pending.stop()
+      if (x) revoke(x)
+      await locked(id, () => {
+        const current = owners.get(id)
+        if (!current) return stopDetached(id, target)
+        if (current !== x || current.owner.data.state.runId !== target)
+          fail('GOAL_CHANGED', '目前執行已變更。')
+        return stopInstance(current, 'paused', '使用者停止了這個目標回合。', 'GOAL_OPERATOR_STOP')
+      })
     },
     async close() {
       closed = true
+      for (const pending of pendingStarts) pending.stop()
       await Promise.allSettled([...locks.values()])
       await Promise.all(
         [...owners.values()].map((x) =>

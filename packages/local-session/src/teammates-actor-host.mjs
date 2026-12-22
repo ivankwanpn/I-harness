@@ -20,7 +20,7 @@ import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
 import { localFailure } from './resource.mjs'
 import { completionUsage } from './teammate-usage.mjs'
-import { turnVerification } from './teammate-verification.mjs'
+import { checkedWorkspaceFiles, turnVerification } from './teammate-verification.mjs'
 import {
   TEAM_BOARD_MUTATE_TOOL_NAMES,
   TEAM_BOARD_READ_TOOL_NAMES,
@@ -278,7 +278,7 @@ function createConfinedSnapshotCommandTool(runner, commands, sessionId) {
 }
 
 /** Model-facing adapter. It accepts exactly one catalog id and can never choose argv, cwd, env or timeout. */
-function createWorkspaceCheckTool(runner, checks, sessionId) {
+function createWorkspaceCheckTool(runner, checks, sessionId, log, workspace) {
   const ids = checks.map((check) => check.id)
   const listed = checks
     .map((check) => `${check.id}: ${check.title}${check.description ? ` — ${check.description}` : ''}`)
@@ -290,7 +290,7 @@ function createWorkspaceCheckTool(runner, checks, sessionId) {
     definition: {
       name: WORKSPACE_CHECK_TOOL_NAME,
       description:
-        'Run ONE pre-authorized operator-authored ordinary-workspace check by checkId. Every invocation requires fresh human approval and returns a structured process receipt. ' +
+        'Run ONE pre-authorized operator-authored ordinary-workspace check by checkId. Every invocation requires fresh human approval and returns a structured process receipt. Read the relevant changed files in this turn before checking to bind their versions to the receipt. ' +
         `${WORKSPACE_CHECK_UNCONFINED_WARNING} Available checks: ${listed}`,
       inputSchema: {
         type: 'object',
@@ -316,8 +316,14 @@ function createWorkspaceCheckTool(runner, checks, sessionId) {
           content: 'run_workspace_check accepts exactly {"checkId":"<listed catalog id>"} and no command, arguments, env, cwd, timeout, shell or model fields.',
         }
       try {
+        // A race invalidates the version evidence, not the process outcome.
+        // Never rerun an operator command to re-establish a missing pin.
+        const confirm = await checkedWorkspaceFiles(openTextEventHistory(log), ctx, runner.workspace,
+          key => workspace.ptcRuns(sessionId, log.records()[0].digest).recover(log, key),
+        ).catch(() => undefined)
         const receipt = await runner.run(checkId, { signal: ctx.signal })
-        return { content: JSON.stringify(receipt) }
+        const checkedFiles = await confirm?.().catch(() => undefined)
+        return { content: JSON.stringify({ ...receipt, ...(checkedFiles && { checkedFiles }) }) }
       } catch (error) {
         return { errorCode: 'WORKSPACE_CHECK_RUN_FAILED', content: errorText(error, 'Workspace check runner failed.') }
       }
@@ -803,7 +809,7 @@ export function createTeammateActorHost(options) {
               sessionId: childSessionId,
             })
       const workspaceCheckTools = workspaceCheckAllowed
-        ? [createWorkspaceCheckTool(checkPilot.runner, checkPilot.catalog, childSessionId)]
+        ? [createWorkspaceCheckTool(checkPilot.runner, checkPilot.catalog, childSessionId, log, workspace)]
         : []
       const confinedSnapshotCheckTools = confinedSnapshotCheckAllowed
         ? [createConfinedSnapshotCheckTool(confinedPilot.runner, confinedPilot.catalog, childSessionId)]

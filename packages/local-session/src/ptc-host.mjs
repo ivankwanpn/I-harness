@@ -1,13 +1,15 @@
 // A fixed embedded host supplies an explicit tool list. The Desktop registry
 // instead receives the catalog filtered by core for the selected step. Both
 // paths execute in QuickJS and re-enter core policy for every host call.
-import { createHash } from 'node:crypto'
 import { readToolContext, renderToolContent } from '@ih-neo/contracts'
 import { imageLimits } from '@ih-neo/core'
 import { localFailure } from './resource.mjs'
 import { registerPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { registryDescription, registryDescriptors } from './ptc-registry.mjs'
 import { PTC_ERROR_MESSAGE_LIMIT } from './ptc-runs.mjs'
+import { callReceipt, ptcDigest, scriptDigest } from './ptc-call-evidence.mjs'
+import { PTC_WAIT_INTERRUPTED } from './ptc-receipts.mjs'
+import { recoveryFileKey } from './tool-recovery.mjs'
 
 export const PTC_RUN_RESULT_TYPE = 'ptc/run'
 export const PTC_RUN_RESULT_VERSION = 1
@@ -471,26 +473,6 @@ function evidenceError(error) {
   return { ...error, message: prefix + suffix }
 }
 
-function scriptDigest(code) {
-  return 'sha256:' + createHash('sha256').update(code, 'utf8').digest('hex')
-}
-
-/** Deterministic JSON for descriptor digests independent of object key insertion order. */
-function stableJson(value) {
-  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']'
-  if (isRecord(value)) {
-    return (
-      '{' +
-      Object.keys(value)
-        .sort()
-        .map((key) => JSON.stringify(key) + ':' + stableJson(value[key]))
-        .join(',') +
-      '}'
-    )
-  }
-  return JSON.stringify(value)
-}
-
 function baseRecord(code, fields) {
   return {
     type: PTC_RUN_RESULT_TYPE,
@@ -518,6 +500,7 @@ function baseRecord(code, fields) {
  *   memory?: { acquire(ctx: any): Promise<import('@ih-neo/ptc-quickjs').QuickJsPtcScope> },
  *   webResults?: ReturnType<typeof import('./ptc-web-results.mjs').programWebResults>,
  *   recordRun?: (record: object, metadata: object) => Promise<unknown> | unknown,
+ *   recordCall?: (operation: object, result?: object) => Promise<unknown>,
  * }} options
  */
 export function createPtcRunCodeTool({
@@ -530,9 +513,12 @@ export function createPtcRunCodeTool({
   memory,
   webResults,
   recordRun,
+  recordCall,
 }) {
   if (recordRun !== undefined && typeof recordRun !== 'function')
     throw localFailure('INVALID_PTC_CONFIG', 'PTC run recorder must be a function when supplied.')
+  if (recordCall !== undefined && typeof recordCall !== 'function')
+    throw localFailure('INVALID_PTC_CONFIG', 'PTC call recorder must be a function when supplied.')
   const mounted = new Map()
   for (const tool of tools) {
     const name = tool?.definition?.name
@@ -603,8 +589,7 @@ export function createPtcRunCodeTool({
   // Immutable descriptor/tool binding for independently recorded run evidence.
   // It covers names, descriptions, effects, concurrency safety and schemas,
   // never script source or nested arguments.
-  const descriptorDigest =
-    'sha256:' + createHash('sha256').update(stableJson(descriptors), 'utf8').digest('hex')
+  const descriptorDigest = ptcDigest(descriptors)
   const descriptorTools = Object.freeze(descriptors.map((descriptor) => descriptor.name))
   const readAllowlistText = readNames.join(', ')
   const writeAllowlistText = writeNames.join(', ')
@@ -687,9 +672,28 @@ export function createPtcRunCodeTool({
       // never enters this handler. The outer durable record adds these truthful
       // per-call fields without changing the broker/protocol record shape.
       const invokedCalls = new Set()
+      const interruptedWaits = new Set()
       const images = []
       let imageBytes = 0, omittedImages = 0
       let unknownCode
+      let recordingFailed = false
+      const script = scriptDigest(code)
+      const coordinates = {
+        sessionId: ctx.sessionId, inputId: ctx.inputId, start: ctx.start, request: ctx.request,
+        callId: ctx.callId, descriptorDigest,
+      }
+      const metadata = { ...coordinates, tools: descriptorTools }
+      const persist = async (operation, result) => {
+        try {
+          const saved = await recordCall(operation, result)
+          if (saved === false || saved?.confirmed === false) throw Error()
+        } catch {
+          recordingFailed = true
+          if (result && result.status !== 'not-started' && operation.effect !== 'read')
+            unknownCode = 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
+          throw localFailure('PTC_RECORD_UNCONFIRMED', 'PTC call evidence could not be confirmed.')
+        }
+      }
       for (const descriptor of descriptors) {
         handlers[descriptor.name] = async (request, signal) => {
           if (typeof request?.callId === 'string') invokedCalls.add(request.callId)
@@ -706,6 +710,24 @@ export function createPtcRunCodeTool({
           // live tool, its per-call policy and (for writes) confirmEachCall;
           // the outer run_code approval is never reused as nested approval.
           const nestedCallId = `ptc:${request.runId}:${request.callId}`
+          const fileKey = recordCall ? recoveryFileKey(request.tool, request.args) : undefined
+          const operation = recordCall && {
+            ...coordinates, scriptDigest: script, runId: request.runId, innerCallId: request.callId,
+            tool: request.tool, effect: descriptor.effect, argsDigest: ptcDigest(request.args),
+            ...(fileKey !== undefined && { fileKey }),
+          }
+          if (operation) {
+            if (recordingFailed || unknownCode) throw Error('An earlier PTC call needs reconciliation.')
+            // Only effects need a pre-dispatch intent. Await each completed
+            // read's receipt before returning the value to the program.
+            if (operation.effect !== 'read') await persist(operation)
+            // Core checks the live policy again after its own approval wait.
+            if (signal.aborted || ctx.signal.aborted || recordingFailed || unknownCode) {
+              await persist(operation, { status: 'not-started', outcome: 'denied', change: 'none',
+                errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' })
+              throw Error('PTC call cancelled before delivery.')
+            }
+          }
           const unregisterWait = registerPtcApprovalWait(nestedCallId, () => runtime.pauseTimeout())
           let output
           try {
@@ -717,10 +739,19 @@ export function createPtcRunCodeTool({
               },
               { signal },
             )
+          } catch (error) {
+            if (operation && operation.effect !== 'read') {
+              unknownCode = 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
+              await persist(operation, callReceipt(operation))
+            }
+            throw error
           } finally {
             unregisterWait()
           }
-          if (registry && output?.outcomeUnknown) unknownCode = output.errorCode ?? 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
+          if (operation && (operation.effect !== 'read' || !(signal.aborted || ctx.signal.aborted)))
+            await persist(operation, callReceipt({ ...operation, args: request.args }, output))
+          if ((registry || operation) && output?.outcomeUnknown)
+            unknownCode = output.errorCode ?? 'TOOL_EXECUTION_OUTCOME_UNKNOWN'
           if (registry && output?.images?.length) {
             for (const image of output.images) {
               if (images.length >= imageLimits.count || imageBytes + image.bytes > imageLimits.total) {
@@ -736,6 +767,10 @@ export function createPtcRunCodeTool({
             if (receipt) return receipt
           }
           if (output?.errorCode) {
+            // The broker deliberately normalizes tool failures. Preserve the
+            // core's typed wait result independently of any error message.
+            if (request.tool === 'wait_agent' && descriptor.effect === 'read' &&
+                output.errorCode === 'TOOL_WAIT_INTERRUPTED') interruptedWaits.add(request.callId)
             const detail = typeof output.content === 'string' && output.content ? output.content : ''
             const error = new Error(
               output.errorCode === 'TOOL_APPROVAL_DENIED'
@@ -807,6 +842,8 @@ export function createPtcRunCodeTool({
         }
       }
       try {
+        if (recordCall) await persist({ phase: 'prepare', metadata })
+        ctx.signal.throwIfAborted()
         const result = await runtime.run({
           code,
           ...(registry && { language: 'typescript' }),
@@ -825,6 +862,8 @@ export function createPtcRunCodeTool({
           const outcome = call.outcome?.kind === 'error'
             ? { ...call.outcome, error: evidenceError(call.outcome.error) }
             : call.outcome
+          if (interruptedWaits.has(call.callId) && outcome?.kind === 'error' && outcome.error.code === 'tool-error')
+            outcome.error = { ...outcome.error, code: PTC_WAIT_INTERRUPTED }
           return { ...call, outcome, handlerInvoked, started: handlerInvoked }
         })
         const rest =
@@ -851,6 +890,7 @@ export function createPtcRunCodeTool({
           content: JSON.stringify(recorded),
           ...(registry && { inline: true }),
           ...(runtimeErrorCode !== undefined && { errorCode: runtimeErrorCode }),
+          ...(recordingFailed && { errorCode: 'PTC_RECORD_UNCONFIRMED' }),
           ...(unknownCode && { errorCode: unknownCode, outcomeUnknown: true }),
           ...(registry && images.length && !unknownCode && !runtimeErrorCode && { images }),
         }
@@ -863,15 +903,7 @@ export function createPtcRunCodeTool({
           let confirmed = false
           let persistError
           try {
-            const saved = await recordRun(record, {
-              sessionId: ctx.sessionId,
-              inputId: ctx.inputId,
-              start: ctx.start,
-              request: ctx.request,
-              callId: ctx.callId,
-              descriptorDigest,
-              tools: descriptorTools,
-            })
+            const saved = await recordRun(record, metadata)
             confirmed = saved !== false && saved?.confirmed !== false
           } catch (error) {
             persistError = error
@@ -896,7 +928,8 @@ export function createPtcRunCodeTool({
         return runtimeOutput
       } catch (error) {
         return {
-          errorCode: 'PTC_RUNTIME_FAILED',
+          errorCode: recordingFailed ? 'PTC_RECORD_UNCONFIRMED' : 'PTC_RUNTIME_FAILED',
+          ...(unknownCode && { outcomeUnknown: true }),
           content: JSON.stringify(
             baseRecord(code, {
               description,

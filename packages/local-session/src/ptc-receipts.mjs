@@ -1,5 +1,19 @@
 import { createHash } from 'node:crypto'
 
+// This code is attached to the durable host record, never to guest output.
+export const PTC_WAIT_INTERRUPTED = 'tool-wait-interrupted'
+
+function waitFailure(record, step, outer) {
+  if (step.tool !== 'wait_agent' || step.effect !== 'read' || record.registry !== true ||
+      record.recording || step.dispatched !== true || step.handlerInvoked !== true || step.started !== true) return
+  const { outcome, status } = step
+  if (status === 'settled' && step.ignoredSettlement === false && outcome.kind === 'error' &&
+      outcome.error?.code === PTC_WAIT_INTERRUPTED) return 'TOOL_WAIT_INTERRUPTED'
+  if (record.status === 'cancelled' && outer.errorCode === 'PTC_RUN_CANCELLED' &&
+      ((status === 'abandoned' && outcome.kind === 'abandoned' && outcome.dispatched === true) ||
+       (status === 'settled' && outcome.kind === 'cancelled'))) return 'TEAMMATE_ABORTED'
+}
+
 // Program output and inspected values are model-controlled. Only the host's
 // ordered call receipts, matched to the original program, establish effects.
 // These views are for inspection. They are never appended as native facts.
@@ -33,7 +47,7 @@ export function programReceipts(call, result) {
       result: {
         type: 'tool/result', inputId: result.inputId, start: result.start,
         request: result.request, callId, content,
-        ...(!success && { errorCode: 'PTC_CALL_UNSUCCESSFUL' }),
+        ...(!success && { errorCode: waitFailure(record, step, result) ?? 'PTC_CALL_UNSUCCESSFUL' }),
       },
     })
   }

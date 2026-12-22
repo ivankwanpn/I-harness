@@ -26,6 +26,9 @@ it('requires actual completion, a valid receipt and complete evidence before rep
   expect(checkEvidence(tool, fact({ status: 'cancelled', exitCode: null, closeObserved: false })).status).toBe('unknown')
   expect(checkEvidence(tool, {...fact(),outcomeUnknown:true}).status).toBe('unknown')
   expect(checkEvidence(tool, {content:'incomplete'}).status).toBe('unknown')
+  expect(checkEvidence(tool, fact(), { argumentsJson: '{"checkId":"different"}' }).status).toBe('unknown')
+  expect(checkEvidence(tool, fact({ signal: 'SIGTERM' })).status).toBe('unknown')
+  expect(checkEvidence(tool, fact({ stdoutTruncated: true })).status).toBe('unknown')
 })
 
 it.each(['check','command'])('distinguishes a confined %s receipt from an unverified launch', kind => {

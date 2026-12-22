@@ -355,7 +355,20 @@ export function projectGuidance({
     state.pending.clear()
     state.pendingScopes.clear()
   }
-  function wrap(model, systemPrompt) {
+  function wrap(model, systemPrompt, recoveryContext) {
+    // This is session data, not a new system instruction. Keep the active
+    // user input last, and never expose the parent's handoff to an aside.
+    function attach(req, state) {
+      if (!recoveryContext || req.purpose === 'aside') return req
+      const content = recoveryContext(req.inputId)
+      if (state.handoff?.content !== content) {
+        state.handoff = content ? Object.freeze({ role: 'user', content }) : null
+      }
+      if (!state.handoff) return req
+      const n = req.historyMessageCount ?? 0
+      return { ...req, messages: [...req.messages.slice(0, n), state.handoff, ...req.messages.slice(n)],
+        historyMessageCount: n + 1 }
+    }
     return {
       ...(model.activeContextReset && { activeContextReset: model.activeContextReset }),
       ...(model.extensions?.length && { extensions: model.extensions }),
@@ -367,6 +380,7 @@ export function projectGuidance({
         const state = stateFor(req),
           root = await state.root
         req.signal.throwIfAborted()
+        req = attach(req, state)
         const chosen = project(req, state, state.pinned ? state.prefix : root?.prefix, true, systemPrompt)
         issue(req, state, root, chosen)
         return model.generate(chosen.request, emit)
@@ -376,6 +390,7 @@ export function projectGuidance({
           const state = stateFor(req),
             root = await state.root
           req.signal.throwIfAborted()
+          req = attach(req, state)
           let chosen = project(req, state, state.pinned ? state.prefix : root?.prefix, true, systemPrompt)
           let candidate = await model.prepare(chosen.request)
           const window = req.historyWindow

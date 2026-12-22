@@ -15,7 +15,7 @@ import { mountSessionTools } from './tool-profile.mjs'
 import { modelUsageStore } from './usage-store.mjs'
 import { localPrices, usageExpense } from './prices.mjs'
 import { agentTurnRecords, agentUsageDetails, teamUsageDetails, turnUsage } from './teammate-usage.mjs'
-import { checkEvidence, programChecks, turnVerification } from './teammate-verification.mjs'
+import { checkEvidence, goalTurnIntegration, programChecks, turnVerification } from './teammate-verification.mjs'
 import { catalogStamp } from './receipt-prices.mjs'
 import { visitUsage } from './usage-rows.mjs'
 import { readUsageSource, createUsageView } from './usage-view.mjs'
@@ -119,6 +119,7 @@ export {
 export { TEAMMATES_MODE_JOURNAL_KIND, teammatesMode } from './teammates-mode.mjs'
 export { PTC_MODE_JOURNAL_KIND, ptcMode } from './ptc-mode.mjs'
 export { goalV3Tools } from './goal-v3-tools.mjs'
+export { requiresRecordedApproval, recoveryFileKey } from './tool-recovery.mjs'
 export {
   GOAL_V3_COORDINATOR_CODES,
   GOAL_V3_ROUND_INPUT_PREFIX,
@@ -140,7 +141,7 @@ import {
 import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { programMemory } from './ptc-registry.mjs'
 import { teammateInstructions } from './teammates-service.mjs'
-import { handledTeamNotice, observedTeamNotices, readTeamActivity } from './teammates-delivery.mjs'
+import { createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, settledTeamNoticeIds, readTeamActivity } from './teammates-delivery.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
@@ -157,9 +158,10 @@ import { userInstructions } from './user-instructions.mjs'
 import { discoverGuides, guideDirectories } from '@ih-neo/project-instructions'
 import { ownerChanged } from '@ih-neo/session-fork'
 import { readForkHistory } from './fork-history.mjs'
-import { createUsageSummary, goalUsageAttribution, meteredModel } from '@ih-neo/model-usage'
+import { createUsageSummary, meteredModel } from '@ih-neo/model-usage'
 import { jobMeasurements } from './model-job-usage.mjs'
 import { usageReporter } from './usage-reporter.mjs'
+import { retryJournal } from './retry-progress.mjs'
 import { createUsageRequestReader } from './usage-requests.mjs'
 import { copyTurnOrigin, inputImages, openTextSession, sameImages, sameReferences, sameTurnOrigin } from '@ih-neo/core'
 import {
@@ -238,10 +240,12 @@ import {
 import { cacheContinuity, comparisonReceiptHash } from './cache-continuity.mjs'
 import { subscriptionHistory } from './subscription-history.mjs'
 import { createModelWork } from './model-work.mjs'
+import { reviewedWorkspaceFile } from './reviewed-workspace-file.mjs'
 import { turnPresentations, presentModel } from './model-presentation.mjs'
 import { questionWaitPreferences } from './question-wait.mjs'
 import { featureJournal } from './feature-journal.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
+import { goalV3Meter, readGoalV3TurnUsage, withGoalV3Receipts } from './goal-v3-usage.mjs'
 import { goalV3Tools } from './goal-v3-tools.mjs'
 import {
   createGoalV3Coordinator,
@@ -816,8 +820,15 @@ export async function localWorkspace(directory, options = {}) {
       finalizeRoundLimit: deny,
     })
   }
+  const goalMeterFor = (id, birth) =>
+    goalV3Meter(storage, goalV3Root, id, birth, assertWorkspace, { stateRoot })
+  const readGoalUsage = (id, birth, inputId) => readGoalV3TurnUsage(
+    goalMeterFor(id, birth), modelUsageStore(storage, usageRoot, id, birth), id, inputId,
+  )
   const goalV3For = (id, birth) =>
-    sessionGoalV3(storage, goalV3Root, id, birth, assertWorkspace, { stateRoot })
+    sessionGoalV3(storage, goalV3Root, id, birth, assertWorkspace, {
+      stateRoot, readUsage: inputId => readGoalUsage(id, birth, inputId),
+    })
   const goalV3RunsFor = (id, birth) =>
     goalV3RunJournal(storage, goalV3RunsRoot, id, birth, assertWorkspace, { stateRoot })
   async function withResourceFromGoal(id, birth, fn) {
@@ -1101,7 +1112,7 @@ export async function localWorkspace(directory, options = {}) {
     /**
      * @param {Parameters<typeof commitLogJournal>[0]} log
      * @param {(import('@ih-neo/contracts').TextModel | import('@ih-neo/ih-text-model').IhStreamClient) & {binding?:import('@ih-neo/contracts').InputModelBinding,imageInput?:boolean}} client
-     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
+     * @param {{maxToolCalls?:number,historyBytes?:number,maxRequestBytes?:number,offerProposalTools?:boolean,goalV3Coordinator?:ReturnType<typeof createGoalV3Coordinator>,backgroundJobs?:ReturnType<typeof createWorkspaceJobs>,notificationHooks?:Pick<import('@ih-neo/hooks').SessionHookOptions,'handlers'|'grants'|'timeoutMs'>,onVerificationStage?:(stage:import('@ih-neo/proposal-verifier').VerificationStage)=>void,requestApproval?:LocalApproval,claimApproval?:import('@ih-neo/core').SessionOptions['claimApproval'],authorizeEffect?:import('@ih-neo/core').SessionOptions['authorizeEffect'],effectRecovery?:import('@ih-neo/core').SessionOptions['effectRecovery'],deferRestoredQueue?:boolean,canResumeGoal?:(inputId:string,ref:object)=>boolean,localReceipt?:(key:object)=>Promise<object|undefined>,recoveryContext?:(inputId:string)=>string|undefined,teamNoticeId?:string,operatorTools?:(inputId:string)=>readonly import('@ih-neo/contracts').SessionTool[],toolFilter?:(tool:import('@ih-neo/contracts').SessionTool)=>boolean,extraInstructions?:string,onPackageState?:(state:import('@ih-neo/package-host').PackageState)=>void,onModelUsage?:(notice:object)=>void,operatorQuestions?:ReturnType<typeof import('./operator-questions.mjs').createOperatorQuestions>,onTeamReport?:(report:any)=>Promise<void>,onTeamIssue?:(teamId:string)=>void,onPresentation?:(notice:object)=>void,queueSignal?:AbortSignal,onTodos?:(snapshot:import('@ih-neo/session-todos').TodoSnapshot & {turn?:{inputId:string,start:number}})=>void,onProjectGuidance?:(notice:object)=>void,signal?:AbortSignal}} [options]
      */
     async function execute(
       log,
@@ -1115,6 +1126,12 @@ export async function localWorkspace(directory, options = {}) {
         backgroundJobs,
         requestApproval,
         claimApproval,
+        authorizeEffect,
+        effectRecovery,
+        deferRestoredQueue,
+        canResumeGoal,
+        localReceipt,
+        recoveryContext,
         teamNoticeId,
         operatorTools,
         toolFilter,
@@ -1179,7 +1196,9 @@ export async function localWorkspace(directory, options = {}) {
       const web = enabled.has('connected-services') ? await webSearch.providers(client.binding?.profile) : {}
       let nativeVerificationName
       let session, hooks
-      const savedOutputs = savedOutputTool(log, (id) => session?.input(id), load.signal, ptcConfig?.limits)
+      const savedOutputs = savedOutputTool(log, (id) => session?.input(id), load.signal, ptcConfig?.limits,
+        () => createPtcRunJournal(storage, path.join(stateRoot, 'ptc-runs', workspaceKey, directoryId),
+          sessionId, log.records()[0].digest, assertWorkspace, { stateRoot }))
       // An interactive delegation grant is independent of write permission.
       // It is kept only for this input on this original actor.
       const delegation =
@@ -1369,6 +1388,7 @@ export async function localWorkspace(directory, options = {}) {
       ]
       // New deferred tools document their use at discovery; keep the shared prompt prefix stable.
       const openedThrough = teamNoticeId ? log.records().length - 1 : 0
+      const teamPresentations = teamNoticeId ? createTeamPresentationIndex() : undefined
       const systemPrompt = (available, inputId) => {
         const base = foregroundPrompt(
           { version: log.header().promptVersion, nativeVerificationName, proposal, preset },
@@ -1385,14 +1405,32 @@ export async function localWorkspace(directory, options = {}) {
       await imageStore.reconcile(log)
       toolImageSession = { log, store: imageStore }
       const ledger = usageStore(log)
+      const stillAuthorized = async inputId => !authorizeEffect || await authorizeEffect(inputId, 'model')
       const goalBirth = log.records()[0].digest,
         goalDomain = goalFor(sessionId, log)
+      const retries = retryStore(log).owner(id => session?.input(id), onModelUsage, {
+        aside: id => session?.asideState(id),
+        v3: () => goalV3Coordinator && authorizeEffect && goalV3RunsFor(sessionId, goalBirth).read(),
+        command: id => goalV3For(sessionId, goalBirth).lookup(id),
+        legacy: () => goalRuns.local(sessionId, goalBirth),
+      })
+      const reserveGoalAttempt = request => {
+        if (request.purpose !== 'turn' || !isGoalV3RoundInput(request.inputId)) return
+        const input = session?.input(request.inputId)
+        if (input?.origin?.kind !== 'goal' || input.start !== request.start ||
+            !log.open || writers.get(log) !== sessionId)
+          throw localFailure('GOAL_AUTHORITY_REQUIRED', '無法核對原目標回合。')
+        return goalMeterFor(sessionId, goalBirth).reserve({ ...input.origin, inputId: input.inputId }, request)
+      }
       const recordUsage = usageReporter({
-        ledger,
+        ledger: goalV3Coordinator
+          ? withGoalV3Receipts(ledger, goalV3For(sessionId, goalBirth), id => session?.input(id))
+          : ledger,
         readJobs: jobReader.observeUsage(sessionId, goalBirth),
         notify: onModelUsage,
         async permitRetry(pending) {
           if (!pending || pending.outcome !== 'retry-pending') return false
+          if (pending.purpose === 'turn' && !await stillAuthorized(pending.inputId)) return false
           if (pending.purpose !== 'turn' || !isGoalInput(pending.inputId)) return true
           const current = await goalDomain.state()
           return allowGoalRetry(goalRuns.local(sessionId, goalBirth), current, pending)
@@ -1423,9 +1461,46 @@ export async function localWorkspace(directory, options = {}) {
                 namespace: sessionScope,
                 disabled: cacheDisabled,
                 subscriptionHistory: argumentHistory.bind(selected),
+                onRetryProgress: retries.observe,
+                takeRetry: retries.takeRetry,
                 maxRequestBytes,
               })
         const metered = meteredModel(model, {
+              async reserveAttempt(request, signal) {
+                if (request.purpose !== 'turn') return
+                const binding = selected.binding
+                const resume = await retries.reserve(request,
+                  typeof selected.prepare === 'function' && typeof selected.generate !== 'function' ? binding : null)
+                if ((resume || request.attempt > 1) && binding?.profile) {
+                  // A captured, already prepared stream must not bypass removal
+                  // or a route change made while waiting for the retry deadline.
+                  const { choices } = await modelDirectory(load, null)
+                  if (!choices.some(row => row.profile === binding.profile && row.model === binding.model))
+                    throw localFailure('PROFILE_MODEL_UNAVAILABLE', '原模型已不可用。')
+                  const verified = await restoreInputModel(load, binding, signal)
+                  if (verified !== selected) await verified.dispose?.()
+                }
+                signal.throwIfAborted()
+                const release = goalV3Coordinator ? await reserveGoalAttempt(request) : undefined
+                let releaseRetry
+                const unsent = async () => {
+                  try { await releaseRetry?.() } finally { await release?.() }
+                }
+                try {
+                  if (resume) {
+                    if (!await stillAuthorized(request.inputId))
+                      throw localFailure('MODEL_RETRY_DECLINED', '模型請求已停止。')
+                    signal.throwIfAborted()
+                    releaseRetry = await resume()
+                  }
+                  if (!await stillAuthorized(request.inputId))
+                    throw localFailure('MODEL_RETRY_DECLINED', '模型請求已停止。')
+                  return releaseRetry ? unsent : release
+                } catch (error) {
+                  await unsent()
+                  throw error
+                }
+              },
               model: selected.binding?.model,
               profile: selected.binding?.profile,
               ...(selected.billingKind === 'subscription' && { billingKind: 'subscription' }),
@@ -1462,10 +1537,13 @@ export async function localWorkspace(directory, options = {}) {
               ...recordUsage,
             })
         const presented = presentModel(
-          guides.wrap(metered, systemPrompt),
+          guides.wrap(metered, systemPrompt, recoveryContext),
           presentationStore(sessionId, log),
           selected.binding,
-          onPresentation,
+          notice => {
+            teamPresentations?.observe(notice)
+            onPresentation?.(notice)
+          },
           inputDetails.take,
         )
         return guardGoalModel(presented, {
@@ -1514,7 +1592,8 @@ export async function localWorkspace(directory, options = {}) {
             ? await projectSourceTools({
                 roots: sources,
                 header: log.header(),
-                primary: workspaceWrites ? [...planPorts, ...workspaceEditTools(workspace, info)] : planPorts,
+                primary: workspaceWrites ? [...planPorts, ...workspaceEditTools(workspace, info, undefined,
+                  authorizeEffect && (ctx => authorizeEffect(ctx.inputId, 'tool')))] : planPorts,
                 writable: workspaceWrites || offerProposalTools,
                 search: (root, args, signal) =>
                   runSourceSearch(
@@ -1541,12 +1620,17 @@ export async function localWorkspace(directory, options = {}) {
           !retainReadOnly &&
           log.mode === 'write' &&
           writers.get(log) === sessionId
+        let activeProgramEvidence
         const goalV3Mounted = goalV3Live
           ? goalV3Tools({
               sessionId,
               store: goalV3For(sessionId, goalBirth),
               originFor: (inputId) => session?.input(inputId)?.origin,
+              canResumeGoal,
               activation: goalV3Coordinator,
+              evidenceSource: { log, workspace, proposal, assertWorkspace, jobs: backgroundJobs, localReceipt,
+                info, activityGeneration, isTeammateTranscript,
+                readProgram: (log, key) => activeProgramEvidence?.recover(log, key) },
             }).map((tool) => ({
               ...tool,
               async execute(args, ctx) {
@@ -1609,6 +1693,7 @@ export async function localWorkspace(directory, options = {}) {
               assertWorkspace,
               { stateRoot },
             )
+            activeProgramEvidence = ptcRunRecorder
             const makeProgram = (bindings) => createPtcRunCodeTool({
               config: ptcConfig,
               createRuntime: ptcRuntimeFactory,
@@ -1619,6 +1704,7 @@ export async function localWorkspace(directory, options = {}) {
               memory: ptcMemory,
               webResults: web.fetch && savedOutputs.web,
               recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),
+              recordCall: ptcRunRecorder.recordCall,
             })
             if (ptcConfig.mode === 'registry') {
               ptcMemory = await programMemory(() => session?.approvalState()?.revision)
@@ -1679,12 +1765,19 @@ export async function localWorkspace(directory, options = {}) {
           })
         }
         activeToolImages.set(sessionId, toolImageSession)
+        const delivered = teamNoticeId
+          ? new Set(await settledTeamNoticeIds(log, sessionId, teamNoticeId, presentationStore(sessionId, log)))
+          : null
         session = await openTextSession(commitLogJournal(log), fallback, {
           completedContext,
           separateApprovalSignal: true,
           claimApproval,
-          ...(teamNoticeId && { handledHostInput: (input) =>
-            handledTeamNotice(log, sessionId, teamNoticeId, input) }),
+          authorizeEffect,
+          effectRecovery,
+          deferRestoredQueue,
+          yieldToSteering: { waits: ['wait_agent'] },
+          ...(teamNoticeId && { handledHostInput: (input) => delivered.has(input.inputId) ||
+            handledTeamNotice(log, sessionId, teamNoticeId, input, openedThrough, teamPresentations) }),
           queueSignal,
           openToolBatchPolicy: ({ inputId }) =>
             localToolBatchPolicy(sameGoalRound(goalRuns.local(sessionId, goalBirth), inputId)),
@@ -1958,6 +2051,7 @@ export async function localWorkspace(directory, options = {}) {
           const plain = ihTextModel(selected, '', imageStore.load, {
             namespace: sessionScope,
             disabled: process.env.IH_NEO_PROMPT_CACHE === 'off',
+            onRetryProgress: retries.observe,
           })
           selected = {
             ...selected,
@@ -2074,11 +2168,22 @@ export async function localWorkspace(directory, options = {}) {
           : { pricing: null, pricingIssue: 'PRICE_CATALOG_UNAVAILABLE' }),
       }
     }
+    function retryStore(log) {
+      check(log.header())
+      return retryJournal(storage, usageRoot, stateRoot, sessionId, log.records()[0].digest, async () => {
+        await assertWorkspace()
+        if (!log.open || log.mode !== 'write' || writers.get(log) !== sessionId)
+          throw localFailure('MODEL_USAGE_WRITER_REQUIRED', '無法核對原會話的執行權。')
+      })
+    }
     return {
       check,
       read,
       writer,
       execute,
+      retryProgress: (log, inputId, step) => retryStore(log).read(inputId, step),
+      asideRetries: log => retryStore(log).asideRetries(),
+      pendingGoalRetry: (log, goalId) => retryStore(log).pendingGoal(goalId),
       usage: async (log) => (await sessionUsage(usageStore(log), sessionId, log.records()[0].digest)).usage,
       turnUsage: (log, inputId, start) => turnUsage(usageStore(log), sessionId, inputId, start),
       pricedUsage,
@@ -2126,6 +2231,8 @@ export async function localWorkspace(directory, options = {}) {
           }),
         ),
       display: (log, ids) => presentationStore(sessionId, log).read(ids),
+      settledTeamNoticeIds: (log, teamId) =>
+        settledTeamNoticeIds(log, sessionId, teamId, presentationStore(sessionId, log)),
       observedTeamNotices: (log, teamId, turn) =>
         observedTeamNotices(log, sessionId, teamId, turn, presentationStore(sessionId, log)),
       async todos(log) {
@@ -2484,9 +2591,11 @@ export async function localWorkspace(directory, options = {}) {
         assertWorkspace,
         { stateRoot },
       ),
-    workspaceChatTools: () => [
+    workspaceChatTools: (log, authorizeWrite) => [
       gitChangesTool(workspace, assertWorkspace),
-      ...workspaceEditTools(workspace, info),
+      ...workspaceEditTools(workspace, info, log
+        ? (file, version, ctx) => reviewedWorkspaceFile(log, file, version, ctx)
+        : undefined, authorizeWrite),
     ],
     /** Separate command authority, enabled only by the explicit managedCommands host opt-in. */
     workspaceCommandTools: () => Object.freeze(managedCommandsSnapshot ? [...managedCommandsSnapshot] : []),
@@ -2755,8 +2864,7 @@ export async function localWorkspace(directory, options = {}) {
     },
     /**
      * Host-only helper for a v3 goal-round terminal turn: aggregates the real
-     * recorded turn usage receipts for one input into knownTokens. Returns null
-     * when no receipt exists (the coordinator then fails closed as unconfirmed).
+     * recorded turn usage against independent reservations for one input.
      */
     async goalV3TurnUsage(sessionId, birth, inputId) {
       safeSessionId(sessionId)
@@ -2770,34 +2878,7 @@ export async function localWorkspace(directory, options = {}) {
       }))
       if (owner.birth !== birth)
         throw localFailure('GOAL_V3_BIRTH_MISMATCH', '目標 v3 儲存綁定的原會話已變更。')
-      const receipts = []
-      await modelUsageStore(storage, usageRoot, sessionId, birth).visit((receipt) => {
-        if (receipt.purpose === 'turn' && receipt.inputId === inputId && receipt.sessionId === sessionId)
-          receipts.push(receipt)
-      })
-      if (!receipts.length) return null
-      const coordinates = new Map()
-      for (const receipt of receipts) {
-        const key = JSON.stringify([receipt.inputId, receipt.start, receipt.step, receipt.contextRetry ?? 0])
-        if (!coordinates.has(key))
-          coordinates.set(key, {
-            sessionId,
-            inputId: receipt.inputId,
-            start: receipt.start,
-            step: receipt.step,
-            purpose: 'turn',
-            ...(receipt.contextRetry === 1 && { contextRetry: 1 }),
-          })
-      }
-      const attribution = goalUsageAttribution([...coordinates.values()], receipts)
-      return Object.freeze({
-        knownTokens: attribution.knownTokens,
-        complete: attribution.complete,
-        attempts: attribution.attempts,
-        missing: attribution.missing,
-        partialAttempts: attribution.partialAttempts,
-        receipts: receipts.length,
-      })
+      return readGoalUsage(sessionId, birth, inputId)
     },
     async typecheck(id, options = {}, signal = load.signal) {
       const reader = await location(id).read()
@@ -2852,7 +2933,7 @@ export async function localWorkspace(directory, options = {}) {
             .filter((r) => args.contextRetry === undefined || (r.contextRetry ?? 0) === args.contextRetry)
             .at(-1)
         if (!last) return null
-        const { text, ...numbers } = last
+        const { text, partialAnswer, ...numbers } = last
         return numbers
       })
     },
@@ -3004,14 +3085,14 @@ export async function localWorkspace(directory, options = {}) {
         } else if (fact.type === 'tool/result') {
           const entry = steps.get(fact.request + ':' + fact.callId)
           if (entry) {
-            const check = checkEvidence(entry.name, fact)
+            const request = history.entryAt(fact.request).record.fact
+            const call = request.calls.find(c => c.id === fact.callId)
+            const check = checkEvidence(entry.name, fact, call)
             if (check) {
               entry.check = check
               entry.state = check.status === 'passed' ? 'completed' : check.status
             } else entry.state = fact.errorCode ? 'failed' : 'completed'
             if (entry.name === 'run_code') {
-              const request = history.entryAt(fact.request).record.fact
-              const call = request.calls.find(c => c.id === fact.callId)
               const nested = call && programChecks(call, fact)
               for (const [index, result] of nested ?? []) {
                 total++
@@ -3039,7 +3120,12 @@ export async function localWorkspace(directory, options = {}) {
       const verification = testTurnId && latest?.inputId === testTurnId
         ? turnVerification(history, testTurnId, latest.start)
         : undefined
+      const integration = latest?.status === 'completed'
+        ? goalTurnIntegration(await goalV3For(sessionId, birth).read().catch(() => null), memberId, latest.inputId, history)
+        : undefined
+      signal?.throwIfAborted()
       return { calls: [...steps.values()], total, turns: history.inputs.length, usage,
+        ...(integration && { integration }),
         ...(verification && { verification, verificationTurnId: testTurnId }) }
     },
     /** Passive header/birth snapshot for host projections that must not acquire a session lease. */

@@ -15,10 +15,16 @@ const entry = pathToFileURL(createRequire(import.meta.url).resolve('@ih-neo/loca
 const worker = `
   const [, entry, port, mode] = process.argv
   const fetch = globalThis.fetch
-  globalThis.fetch = (url, init) => {
+  let retry
+  globalThis.fetch = async (url, init) => {
     if (String(url) !== 'http://127.0.0.1:' + port + '/v1/chat/completions' || init?.dispatcher)
       throw Error('Blocked unexpected transport')
-    return fetch(url, { ...init, redirect: 'error' })
+    const response = await fetch(url, { ...init, redirect: 'error' })
+    // The local server has received the second request and flushed HTTP
+    // headers only. No tokens or final receipt exist for this attempt.
+    if (mode === 'attempting' && response.ok)
+      process.send({ phase: 'in-flight', retry, inputId: retry?.inputId })
+    return response
   }
   const { localWorkspace, selectModel, withResource } = await import(entry)
   const result = await withResource(await localWorkspace(process.cwd()), async ws => {
@@ -26,10 +32,11 @@ const worker = `
     const named = await selectModel(ws.load, { profile: 'loopback', model: 'probe' })
     if (mode === 'cold') {
       const usage = await withResource(await location.read(), reader => location.usage(reader))
+      const retry = await withResource(await location.read(), reader => location.retryProgress(reader, 'one'))
       const { totalRequests, rows } = await ws.usageRequests('interruption')
       const unconfirmed = await withResource(await location.writer(true), async writer =>
         withResource(await location.execute(writer, named), ({ session }) => session.unconfirmedTurn))
-      return { usage, totalRequests, rows, unconfirmed }
+      return { usage, totalRequests, rows, unconfirmed, retry }
     }
 
     // Observe the public Gateway stream without changing frames or synthesizing receipts.
@@ -50,10 +57,12 @@ const worker = `
       },
     }
     return withResource(await location.writer(false), async writer =>
-      withResource(await location.execute(writer, client), async ({ session, submit }) => {
+      withResource(await location.execute(writer, client, {
+        onModelUsage(event) { if (event.type === 'model/retry-progress') retry = event.retry },
+      }), async ({ session, submit }) => {
         session.subscribe(({ type, phase, inputId, start, step }) => {
-          if (type === 'model/activity' && phase === 'retry-wait')
-            process.send({ phase, inputId, start, step, observed })
+          if (mode === 'waiting' && type === 'model/activity' && phase === 'retry-wait')
+            process.send({ phase, inputId, start, step, observed, retry })
         })
         await submit('one', 'Report the local test result.')
         const { status } = await session.settled('one')
@@ -81,8 +90,8 @@ async function runWorker(mode, port, cwd, env) {
         throw Error(mode + ' worker exited before reporting (' + (signal ?? code) + ')')
       }),
     ])
-    if (mode === 'live') {
-      expect(message).toMatchObject({ phase: 'retry-wait', inputId: 'one' })
+    if (mode !== 'cold') {
+      expect(message).toMatchObject({ phase: mode === 'waiting' ? 'retry-wait' : 'in-flight', inputId: 'one' })
       expect(child.kill('SIGKILL')).toBe(true)
     } else {
       expect(await closed).toEqual([0, null])
@@ -94,13 +103,23 @@ async function runWorker(mode, port, cwd, env) {
   }
 }
 
-it.skipIf(!runtime)(
-  'retains the reported attempt after the owner dies in retry-wait without sending a second request',
-  async () => {
+it.skipIf(!runtime).each(['waiting', 'attempting'])(
+  'retains the reported prefix after death while %s without sending another request on either cold open',
+  async mode => {
     const calls = []
     const server = createServer((req, res) => {
       calls.push([req.method, req.url])
       req.resume()
+      if (mode === 'attempting') {
+        if (calls.length === 1) {
+          res.writeHead(503, { 'content-type': 'application/json' })
+          res.end('{}')
+        } else {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.flushHeaders()
+        }
+        return
+      }
       const usage = {
         prompt_tokens: 137,
         prompt_tokens_details: { cached_tokens: 96 },
@@ -154,16 +173,33 @@ it.skipIf(!runtime)(
         IH_NEO_HOME: join(root, 'state'),
         IH_CONFIG_DIR: config,
       }
-      const live = await runWorker('live', port, cwd, env)
+      const live = await runWorker(mode, port, cwd, env)
+      const sent = mode === 'waiting' ? 1 : 2
+      expect(calls).toHaveLength(sent)
+      const cold = await runWorker('cold', port, cwd, env)
+      expect(calls).toHaveLength(sent)
+      const reopened = await runWorker('cold', port, cwd, env)
+      expect(calls).toHaveLength(sent)
+      expect(reopened).toEqual(cold)
+      expect(cold.retry).toEqual(live.retry)
+      expect(cold.unconfirmed).toBe('one')
+      if (mode === 'attempting') {
+        expect(cold.retry).toMatchObject({
+          inputId: 'one', phase: 'attempting', retriesUsed: 1, maxRetries: 1, stopped: false,
+          code: 'SERVER', httpStatus: 503, nextAttemptAt: expect.any(Number),
+        })
+        expect(cold.usage).toMatchObject({ attempts: 1, pendingRetrySteps: 1 })
+        return
+      }
       expect(live.observed).toMatchObject([
         { inputTokens: 137, cacheReadTokens: 96, outputTokens: 3, inputTokenSemantics: 'includes-cache' },
         'waiting',
       ])
-      const cold = await runWorker('cold', port, cwd, env)
-      const reopened = await runWorker('cold', port, cwd, env)
-      expect(reopened).toEqual(cold)
+      expect(cold.retry).toMatchObject({
+        inputId: 'one', start: live.start, step: live.step, phase: 'waiting', retriesUsed: 0,
+        maxRetries: 1, stopped: false, code: 'CAPACITY', nextAttemptAt: expect.any(Number),
+      })
       expect(calls).toEqual([['POST', '/v1/chat/completions']])
-      expect(cold.unconfirmed).toBe('one')
       expect(cold).toMatchObject({
         usage: {
           pendingRetrySteps: 1,

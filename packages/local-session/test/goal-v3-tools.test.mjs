@@ -658,7 +658,8 @@ describe('goal v3 model-facing tools', () => {
     })
     expect(replayCreate.value.activation).toBe('armed')
     expect((await f.store.state()).seq).toBe(2)
-    expect(f.activation.requests).toHaveLength(3)
+    // The replay belongs to revision 1. It cannot newly activate revision 2.
+    expect(f.activation.requests).toHaveLength(2)
     expect(await f.store.lookup(createCommandId)).toMatchObject({
       type: 'create',
       objective: 'Original',

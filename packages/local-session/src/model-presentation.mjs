@@ -200,11 +200,20 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
       : r
     return {
       request,
-      async issue(invoke, measurement) {
+      async issue(invoke, emit, measurement) {
         accepting = true
         let status = 'failed'
+        // Only capture assistant output already delivered to this foreground
+        // step. Successful answers and tool commentary belong to the turn log.
+        const answer = []
+        const capture = (text) => {
+          if (!accepting || r.signal.aborted) return
+          const result = emit(text)
+          if (typeof text === 'string' && text) answer.push(text)
+          return result
+        }
         try {
-          const result = await invoke()
+          const result = await invoke(active ? capture : emit)
           status = result?.type === 'end' || result?.type === 'tools' ? 'completed' : 'incomplete'
           return result
         } finally {
@@ -217,6 +226,8 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
             const pendingMeter = takeInputMeter?.(r)
             const inputMeter = pendingMeter?.then ? await pendingMeter : pendingMeter
             const selectedHistory = historyBudget(r.historyWindow)
+            if (r.signal.aborted) status = 'stopped'
+            const partialAnswer = status !== 'completed' && answer.length ? answer.join('') : undefined
             const reading = {
               ...(inputMeter && { inputMeter }),
               ...(selectedHistory && { historyBudget: selectedHistory }),
@@ -225,7 +236,8 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
                 activeContext: r.activeContext,
                 ...(n(measurement?.bodyBytes) && { bodyBytes: measurement.bodyBytes }),
               }),
-              status: r.signal.aborted ? 'stopped' : status,
+              status,
+              ...(partialAnswer && { partialAnswer }),
               ...(parts.length && { text: parts.join('') }),
               ...(n(ceiling) && ceiling > 0 && { capacity: ceiling, basis: measurement.ceilingBasis }),
               ...(n(measured)
@@ -239,6 +251,7 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
               reading.inputMeter ||
               reading.historyBudget ||
               reading.text ||
+              reading.partialAnswer ||
               n(reading.input) ||
               n(reading.capacity)
             ) {
@@ -246,7 +259,11 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
                 await store.record(reading)
                 notify({ type: 'model/presentation', reading })
               } catch {
-                notify({ type: 'model/presentation-unconfirmed', ...coord })
+                notify({
+                  type: 'model/presentation-unconfirmed',
+                  ...coord,
+                  ...(partialAnswer && { partialAnswer }),
+                })
               }
             }
           }
@@ -263,7 +280,7 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
     ...(model.isContextRejection && { isContextRejection: (e) => model.isContextRejection(e) }),
     async generate(r, emit) {
       const call = prepare(r)
-      return call.issue(() => model.generate(call.request, emit))
+      return call.issue((output) => model.generate(call.request, output), emit)
     },
     ...(model.prepare && {
       async prepare(r) {
@@ -271,7 +288,7 @@ export function presentModel(model, store, binding, notify = () => {}, takeInput
           ready = await model.prepare(call.request)
         return {
           measurement: ready.measurement,
-          generate: (emit) => call.issue(() => ready.generate(emit), ready.measurement),
+          generate: (emit) => call.issue((output) => ready.generate(output), emit, ready.measurement),
         }
       },
     }),

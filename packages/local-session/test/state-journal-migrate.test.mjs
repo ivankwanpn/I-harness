@@ -18,6 +18,10 @@ import {
 } from '@ih-neo/local-session'
 import { localWorkspace } from '@ih-neo/local-session'
 import { featureJournal } from '../src/feature-journal.mjs'
+import { goalV3RoundInputId } from '../src/goal-v3-coordinator.mjs'
+import { goalV3Meter } from '../src/goal-v3-usage.mjs'
+import { retryJournal } from '../src/retry-progress.mjs'
+import { createPtcRunJournal } from '../src/ptc-runs.mjs'
 import { COMMIT_LOG_GENERATION, generationFileName } from '@ih-neo/session-commit-log'
 const FILE = generationFileName(COMMIT_LOG_GENERATION)
 
@@ -67,6 +71,98 @@ async function seed(f) {
 }
 
 describe('offline bound state journal migration', () => {
+  it('requires and reopens historical Goal usage and retry progress without resuming work', async () => {
+    const { ws, sourceRoot, targetRoot } = await setup()
+    const sessionId = 'recovery'
+    const roots = { sourceRoot, targetRoot }
+    const open = stateRoot => {
+      const goals = path.join(stateRoot, 'goals-v3', w, d)
+      return {
+        store: sessionGoalV3(ws.storage, goals, sessionId, birth, async () => {}, { stateRoot }),
+        meter: goalV3Meter(ws.storage, goals, sessionId, birth, undefined, { stateRoot }),
+        retry: retryJournal(ws.storage, path.join(stateRoot, 'usage', w, d), stateRoot, sessionId, birth),
+        ptc: createPtcRunJournal(ws.storage, path.join(stateRoot, 'ptc-runs', w, d), sessionId, birth, undefined, { stateRoot }),
+      }
+    }
+    const source = open(sourceRoot)
+    const create = (commandId, expected = null) => ({
+      type: 'create', actor: 'user', commandId, objective: 'Check the fixture', expected,
+    })
+    const a = (await source.store.apply(create('a'))).goal
+    await source.store.apply({ type: 'admit-round', actor: 'host', commandId: 'admit-a', expected: a.ref })
+    const ticket = { goalId: 'a', revision: 1, round: 1 }
+    const inputId = goalV3RoundInputId({ ...ticket, sessionId, birth })
+    const step = { inputId, sessionId, purpose: 'turn', start: 2, step: 2, attempt: 1 }
+    await source.meter.reserve({ ...ticket, inputId }, step)
+    const done = (await source.store.apply({
+      type: 'complete', actor: 'user', commandId: 'finish-a', expected: a.ref, evidence: ['Verified'],
+    })).goal
+    await source.store.apply(create('b', done.ref))
+    await source.store.accountUsage({ ...ticket, inputId }, { knownTokens: 143, complete: false })
+    const owner = source.retry.owner(() => ({ inputId, start: 2, origin: { kind: 'goal', ...ticket } }))
+    await owner.observe(step, { phase: 'waiting', retriesUsed: 1,
+      retry: { maxRetries: 3, code: 'SERVER', httpStatus: 503, nextAttemptAt: Date.now() + 60000 } })
+    const hash = 'sha256:' + 'e'.repeat(64)
+    await source.ptc.recordCall({
+      sessionId, inputId, start: 2, request: 3, callId: 'outer', runId: 'program',
+      scriptDigest: hash, descriptorDigest: hash, innerCallId: 'inner', tool: 'write_file', effect: 'write', argsDigest: hash,
+    })
+    const local = path.join(sourceRoot, 'local-commands', 'd'.repeat(64))
+    await mkdir(local, { recursive: true })
+    await writeFile(path.join(local, 'process.json'), 'machine-local')
+    const base = [
+      { area: 'goals-v3', relativePath: `goals-v3/${w}/${d}/${birth}` },
+      { area: 'ptc-runs', relativePath: `ptc-runs/${w}/${d}/${birth}` },
+    ]
+    const required = [
+      { area: 'goal-v3-usage', relativePath: `goals-v3/${w}/${d}/.meter/${birth}` },
+      { area: 'model-retry-progress', relativePath: `usage/${w}/${d}/.retry-progress/${birth}` },
+    ]
+    const state = await readStateRoot(sourceRoot)
+    await expect(migrateBoundStateJournals({ ...roots, journals: base })).rejects.toMatchObject({
+      code: 'STATE_MIGRATION_INCOMPLETE_COVERAGE', missing: required,
+    })
+    expect(await readStateRoot(sourceRoot)).toEqual(state)
+    await expect(stat(targetRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    const journals = [...base, ...required]
+    const bytes = await Promise.all(journals.map(row => readFile(path.join(sourceRoot, row.relativePath, FILE))))
+    const progress = await source.retry.read(inputId)
+    const receipt = await migrateBoundStateJournals({ ...roots, journals })
+    expect(receipt.stateId).toBe(state.stateId)
+    expect(receipt.journals.map(row => row.sha256)).toEqual(bytes.map(sha))
+    await expect(stat(path.join(targetRoot, 'local-commands'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(source.retry.read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    await expect(source.meter.read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+    for (let i = 0; i < 2; i++) {
+      const cold = open(targetRoot)
+      expect(await cold.store.usage('a')).toMatchObject({ knownTokens: 143, complete: false, pending: 1 })
+      expect(await cold.store.state()).toMatchObject({ goal: { ref: { id: 'b' }, usedTokens: 0, roundsStarted: 0 } })
+      expect(await cold.retry.read(inputId)).toEqual(progress)
+      expect(await cold.ptc.list()).toEqual([])
+    }
+    for (const [i, row] of journals.entries())
+      expect(await readFile(path.join(targetRoot, row.relativePath, FILE))).toEqual(bytes[i])
+  }, 30000)
+
+  it('rejects corrupt earlier retry rows and swapped recovery journal paths before revocation', async () => {
+    const { ws, sourceRoot, targetRoot } = await setup()
+    const header = { kind: 'ih-neo/model-retry-progress', schema: 1, sessionId: 'test', birth }
+    const root = path.join(sourceRoot, 'usage', w, d)
+    const raw = boundFeatureJournal(ws.storage, path.join(root, '.retry-progress'), birth, header, { stateRoot: sourceRoot })
+    await raw.append(0, { key: birth, retry: { phase: 'waiting' } })
+    const retry = retryJournal(ws.storage, root, sourceRoot, header.sessionId, birth)
+    await retry.owner(() => ({ inputId: 'one', start: 2 })).observe(
+      { inputId: 'one', sessionId: header.sessionId, start: 2 },
+      { phase: 'stopped', retriesUsed: 0, maxRetries: 2 },
+    )
+    const locator = { area: 'model-retry-progress', relativePath: `usage/${w}/${d}/.retry-progress/${birth}` }
+    const migrate = item => migrateBoundStateJournals({ sourceRoot, targetRoot, journals: [item] })
+    await expect(migrate({ ...locator, area: 'goal-v3-usage' })).rejects.toMatchObject({ code: 'STATE_MIGRATION_INVALID_LOCATOR' })
+    await expect(migrate(locator)).rejects.toMatchObject({ code: 'MODEL_RETRY_UNCONFIRMED' })
+    expect(await readStateRoot(sourceRoot)).not.toBeNull()
+    await expect(stat(targetRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('migrates bound ptc-runs and goal-v3-runs with exact bytes/digests, same stateId, source revoked and bytes intact', async () => {
     const f = await setup()
     const s = await seed(f)

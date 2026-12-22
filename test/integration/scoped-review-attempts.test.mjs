@@ -182,6 +182,7 @@ it('keeps 12 + 5 tokens pending on disk after a late conflict with the sealed fi
   const open = await fixture()
   const inputId = 'reconcile'
   const dispatched = []
+  const routeChecks = []
   const notices = []
   let sealed
   const model = {
@@ -192,7 +193,27 @@ it('keeps 12 + 5 tokens pending on disk after a late conflict with the sealed fi
       request.onUsage({ attempt: 1, usage: { ...usage[0] } })
       if ((await request.onRetryWait(1)) === false) throw Error('First retry declined')
       sealed = await open((peer) => peer.usageRequests(sessionId))
-      if ((await request.beforeRetry(2)) === false) throw Error('Second attempt declined')
+      // The foreground model is injected directly. Revalidate its saved
+      // named route at the retry gate, leaving both cold reads provider-free.
+      const restore = setModelRuntimeFactoryForTest(async () => ({
+        directory() {
+          routeChecks.push('directory')
+          return [{ id: selection.profile, configured: true, models: [{ id: selection.model }] }]
+        },
+        resolveModel({ sessionSelection }) {
+          routeChecks.push(sessionSelection)
+          return { status: 'ready', binding: {
+            providerId: selection.profile, modelId: selection.model, protocol,
+            contextMetadata: { identityCoverage: 'complete', bindingConfigFingerprint: model.binding.fingerprint },
+            client: { stream() { throw Error('Route verification must not send a request') } },
+          } }
+        },
+      }))
+      try {
+        if ((await request.beforeRetry(2)) === false) throw Error('Second attempt declined')
+      } finally {
+        restore()
+      }
       dispatched.push(2)
       request.onUsage({ attempt: 2, usage: { ...usage[1] } })
       request.onUsage({ attempt: 1, usage: { outputTokens: 3 } })
@@ -213,6 +234,7 @@ it('keeps 12 + 5 tokens pending on disk after a late conflict with the sealed fi
   })
   const code = 'MODEL_RETRY_UNCONFIRMED'
   expect(result).toMatchObject({ status: 'failed', code })
+  expect(routeChecks).toEqual(['directory', { provider: selection.profile, model: selection.model }])
   expect(dispatched).toEqual([1, 2])
   const pending = { inputId, purpose: 'turn', ...selection, protocol, outcome: 'retry-pending' }
   expect(sealed).toMatchObject({

@@ -73,6 +73,8 @@ export type GoalCommandV3 =
       readonly actor: 'user'
       readonly expected: GoalRefV3 | null
       readonly objective: string
+      /** Identity of optional host control effects. This digest grants no capabilities. */
+      readonly activationDigest?: string
       readonly maxGoalRounds?: number
       readonly budgetTokens?: number
     })
@@ -84,7 +86,7 @@ export type GoalCommandV3 =
       readonly budgetTokens?: number | null
     })
   | (UpdateIdentityV3 & { readonly type: 'pause'; readonly actor: 'user' | 'host' })
-  | (UpdateIdentityV3 & { readonly type: 'resume'; readonly actor: 'user' })
+  | (UpdateIdentityV3 & { readonly type: 'resume'; readonly actor: 'user'; readonly activationDigest?: string })
   | (UpdateIdentityV3 & {
       readonly type: 'complete'
       readonly actor: GoalActorV3
@@ -174,6 +176,9 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
           id: expected.id,
           revision: expected.revision,
         })
+  const digest = type === 'create' || type === 'resume' ? value.activationDigest : undefined
+  if (digest !== undefined && (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest))) return undefined
+  const activation = digest === undefined ? {} : { activationDigest: digest }
   if (type === 'create') {
     if (actor !== 'user' || !text(value.objective)) return undefined
     const maxGoalRounds = value.maxGoalRounds === undefined ? DEFAULT_MAX_GOAL_ROUNDS : value.maxGoalRounds
@@ -186,6 +191,7 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
       expected: ref,
       objective: value.objective.trim(),
       maxGoalRounds,
+      ...activation,
       ...(value.budgetTokens !== undefined && { budgetTokens: value.budgetTokens }),
     })
   }
@@ -212,7 +218,7 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
       if (actor !== 'user' && actor !== 'host') return undefined
       return Object.freeze({ type, ...identity, actor })
     case 'resume':
-      return actor === 'user' ? Object.freeze({ type, ...identity, actor }) : undefined
+      return actor === 'user' ? Object.freeze({ type, ...identity, actor, ...activation }) : undefined
     case 'complete': {
       if (actor !== 'user' && actor !== 'host' && actor !== 'model') return undefined
       let evidence: readonly string[] | undefined

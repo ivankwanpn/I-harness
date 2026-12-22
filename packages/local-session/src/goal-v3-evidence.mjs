@@ -1,0 +1,572 @@
+import { createHash } from 'node:crypto'
+import { openTextEventHistory } from '@ih-neo/commit-log-journal'
+import { judgeRun, judgeVitestRun } from '@ih-neo/proposal-verifier'
+import { workspaceFileReader } from '@ih-neo/workspace-tools'
+import { programReceipts } from './ptc-receipts.mjs'
+import { teammateChildSessionId } from './teammates-actor-host.mjs'
+import { checkEvidence } from './teammate-verification.mjs'
+import { requiresRecordedApproval } from './tool-recovery.mjs'
+
+const writes = new Set(['create_workspace_file', 'edit_workspace_file', 'create_file', 'edit_file'])
+const background = new Map([
+  ['start_tests', 'verify_tests'],
+  ['start_typecheck', 'verify_types'],
+  ['start_project_tests', 'verify_project_tests'],
+])
+const verificationTools = new Set([...background.keys(), ...background.values()])
+const shellTools = new Set(['run_command', 'run_local_command'])
+const supported = new Set([
+  ...writes, ...shellTools, ...background.keys(), 'verify_tests', 'verify_types',
+  'run_workspace_check', 'run_confined_snapshot_check', 'run_confined_snapshot_command',
+  'read_file', 'subagent', 'send_message', 'wait_agent', 'list_agents', 'check_local_command',
+  'create_goal', 'update_goal',
+])
+const version = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value)
+const digest = text => createHash('sha256').update(text).digest('hex')
+const json = text => { try { return JSON.parse(text) } catch { return null } }
+const missing = reason => ({ reason })
+
+async function separateCompletion(history, source, ctx) {
+  const batch = history.entryAt(ctx.request)?.record.fact
+  if (batch?.type !== 'tool/request' || batch.inputId !== ctx.inputId || batch.start !== ctx.start) return false
+  if (!ctx.nestedCall) {
+    const last = batch.calls.at(-1)
+    return last.name === 'update_goal' && last.id === ctx.callId
+  }
+  // During a program its outer result has not committed. Do not overlook
+  // a check, an assignment or a write already attempted in that program.
+  const { inputId, start, request, outerCallId: callId } = ctx
+  if (batch.calls.at(-1)?.id !== callId) return false
+  const program = await source.readProgram?.(source.log, { inputId, start, request, callId })
+  return program?.status === 'partial' &&
+    program.calls.some(c => c.tool === 'update_goal' && ctx.callId === 'ptc:' + program.runId + ':' + c.callId) &&
+    program.calls.every(c => c.tool === 'update_goal' || c.effect === 'read')
+}
+
+// Only tool requests and their own native results have standing. Inspected
+// program values, replay tools, model prose and summaries are never receipts.
+function operations(history, turn, owner = {}) {
+  const items = []
+  if (!turn.start) return items
+  const pending = new Map()
+  let switched = false
+  for (let i = turn.start + 1; i <= history.headRevision; i++) {
+    const { record: { fact }, anchor, at } = history.entryAt(i)
+    if (fact.type === 'turn/start') break
+    if (fact.start !== turn.start || fact.inputId !== turn.inputId) continue
+    if (fact.type === 'turn/approval-policy') {
+      // After any policy change core records every decision, even a
+      // policy grant. An earlier implicit dispatch remains unresolved.
+      switched = true
+      if (fact.call?.phase === 'dispatched') {
+        const row = pending.get(fact.call.request + ':' + fact.call.callId)
+        if (row) row.authorized = true
+      }
+      continue
+    }
+    if (fact.type === 'tool/approval') {
+      const row = pending.get(fact.request + ':' + fact.callId)
+      if (row) row.authorized = fact.decision === 'allow'
+      continue
+    }
+    if (fact.type === 'tool/request') {
+      for (const [index, call] of fact.calls.entries()) {
+        if (!writes.has(call.name) && !verificationTools.has(call.name) && !checkEvidence(call.name) &&
+            !(shellTools.has(call.name) && testRunner(json(call.argumentsJson)?.command))) continue
+        pending.set(i + ':' + call.id, {
+          name: call.name, args: json(call.argumentsJson), ref: { ...owner, anchor, callIndex: index },
+          result: { inputId: turn.inputId, start: turn.start, request: i, callId: call.id },
+          pending: true, at, sequence: i,
+        })
+      }
+      continue
+    }
+    if (fact.type !== 'tool/result') continue
+    pending.delete(fact.request + ':' + fact.callId)
+    const request = history.entryAt(fact.request)?.record.fact
+    const original = request?.calls?.find(call => call.id === fact.callId)
+    if (!original || request.start !== fact.start || request.inputId !== fact.inputId) continue
+    const entries = original.name === 'run_code'
+      ? programReceipts(original, fact)
+      : [{ call: original, result: fact }]
+    for (const { call, result, index } of entries ?? []) {
+      if (!supported.has(call.name)) continue
+      items.push({
+        name: call.name, args: json(call.argumentsJson), result, value: json(result.content), at, sequence: i,
+        ...(index && { outerCallId: fact.callId }),
+        ref: { ...owner, anchor, ...(index && { index }) },
+      })
+    }
+  }
+  for (const row of pending.values()) {
+    if (row.authorized ?? !(switched || requiresRecordedApproval(row.name, turn.approval ?? 'scoped')))
+      items.push(row)
+  }
+  return items
+}
+
+// Revisions from different transcripts are incomparable. A child check
+// must pin the actual written version and its recorded time must agree.
+function precedes(write, receipt) {
+  if (write.ref.memberId !== receipt.ref.memberId)
+    return Date.parse(write.at) <= Date.parse(receipt.at)
+  return write.sequence < receipt.sequence ||
+    (write.sequence === receipt.sequence && write.ref.index < receipt.ref.index)
+}
+
+// Control revisions fence dispatch. Only an actual objective change starts
+// a new evidence scope. Use the verified journal captured by store.command,
+// so editing away and back cannot silently revive an earlier result.
+function objectiveScope(goal, events) {
+  const { id, revision } = goal.ref
+  if (!events) return { first: revision, rounds: null }
+  const start = events.findIndex(e => e.command.type === 'create' && e.command.commandId === id)
+  if (start < 0) throw Error('Missing goal identity')
+  let objective = events[start].command.objective
+  let first = 1
+  const rounds = []
+  for (const { command } of events.slice(start + 1)) {
+    if (command.expected?.id !== id) throw Error('Goal identity changed')
+    if (command.type === 'admit-round') rounds.push(command.expected.revision)
+    if (command.type === 'edit' && command.objective !== undefined && command.objective !== objective) {
+      first = command.expected.revision + 1
+      objective = command.objective
+    }
+  }
+  if (objective !== goal.objective || first > revision) throw Error('Objective changed')
+  return { first, rounds }
+}
+
+function sources(history, goal, ctx, events) {
+  const { first, rounds } = objectiveScope(goal, events)
+  const current = n => n >= first && n <= goal.ref.revision
+  const items = []
+  const inputs = new Set()
+  const objectives = [goal.objective]
+  for (const turn of history.inputs) {
+    const origin = turn.origin
+    if (origin?.kind !== 'human' && !(origin?.kind === 'goal' && origin.goalId === goal.ref.id &&
+        current(origin.revision) && origin.round <= goal.roundsStarted &&
+        (!rounds || rounds[origin.round - 1] === origin.revision))) continue
+    const rows = operations(history, turn)
+    if (turn.origin.kind === 'human') {
+      const joined = rows.find(row => ['create_goal', 'update_goal'].includes(row.name) &&
+        !row.result.errorCode && row.value?.goal?.id === goal.ref.id &&
+        current(row.value.goal.revision))
+      if (!joined && turn.inputId !== ctx.inputId) continue
+      if (joined?.value.goal.revision === first &&
+          (joined.name === 'create_goal' || joined.args?.action === 'edit')) objectives.push(turn.text)
+    }
+    inputs.add(turn.inputId)
+    items.push(...rows)
+  }
+  const steering = (history.steering ?? []).filter(steer =>
+    inputs.has(steer.inputId) && steer.status === 'applied' && steer.origin?.kind === 'human')
+  return { items, inputs, objectives, steering }
+}
+
+// An accepted assignment belongs to the parent birth, member and original
+// input, even if the lead was offline when the child finished. Read only that
+// transcript, never relaunch an actor or use an arbitrary latest answer.
+async function childOperations(source, root, items, signal) {
+  const received = new Map()
+  const assignments = []
+  for (const { name, value, args, result, ref } of items) {
+    if (result.errorCode) continue
+    if (name === 'wait_agent' || name === 'list_agents') {
+      for (const agent of value?.agents ?? []) {
+        if (agent.parentId !== root.sessionId || !agent.lastReceipt?.turnId) continue
+        if (!received.has(agent.id)) received.set(agent.id, new Set())
+        received.get(agent.id).add(agent.lastReceipt.turnId)
+      }
+    } else if ((name === 'subagent' || name === 'send_message') && value?.accepted === true) {
+      const member = name === 'subagent' ? value.member : value.target
+      if (member?.parentId !== root.sessionId || !member.id) continue
+      assignments.push({ memberId: member.id, assignment: ref.anchor,
+        message: name === 'subagent' ? args?.prompt : args?.message,
+        turnId: name === 'subagent' ? null : value.messageId })
+    }
+  }
+  const snapshots = new Map()
+  const rows = []
+  for (const { memberId, turnId, message, assignment } of assignments) {
+    const id = teammateChildSessionId(root, memberId)
+    if (!snapshots.has(id)) {
+      const child = await source.activityGeneration(id, signal)
+      if (!child || !source.isTeammateTranscript(id, child)) return
+      snapshots.set(id, child.history())
+    }
+    const history = snapshots.get(id)
+    const turn = turnId === null ? history.inputs[0] : history.inputs.find(t => t.inputId === turnId)
+    if (turn?.origin?.kind !== 'host' || turn.origin.purpose !== 'teammate' || turn.text !== message ||
+        !turn.start || ['queued', 'started'].includes(turn.status)) return
+    // A later follow-up can finish before the next roster read. Its stable
+    // message id links it independently of the earlier delivery.
+    if (turnId === null && received.has(memberId) && !received.get(memberId).has(turn.inputId) &&
+        !assignments.some(a => a.memberId === memberId && received.get(memberId).has(a.turnId))) return
+    rows.push(...operations(history, turn, { memberId, turnId: turn.inputId, assignment }))
+  }
+  return rows
+}
+
+// Text can require evidence, never supply evidence or grant file access.
+// Limit each directive to its clause so "explain X but run Y" needs only Y.
+const clauseBoundary = /[，,;；。？！!?\n]|\.(?=\s|$)|\b(?:but|then|instead)\b|但是|而是|然後|然后/iu
+const discussion = /\b(?:explain|describe|discuss|compare|document|example|how|why|whether|what|not|never|without|avoid|skip|don['’]t|no need)\b|說明|说明|解釋|解释|介紹|介绍|討論|讨论|比較|比较|如何|怎麼|怎么|是否|不(?:要|用|需|必|得|可|能|執|执|運|运|跑)|無需|无需|無須|无须|毋須|毋须|禁止|勿|別|别/iu
+const execute = /\b(?:run|rerun|invoke|execute|call|launch|start|use|pass)\b|執行|执行|運行|运行|呼叫|調用|调用|啟動|启动|使用|跑|通過|通过/iu
+const mustPass = /\b(?:must|should|needs? to|has to)\s+(?:run|pass|succeed|be executed)\b|(?:須|需|必须|必須)(?:要)?(?:通過|通过|執行|执行)/iu
+const userAcceptance = /\b(?:acceptance\s*[:=]\s*user|(?:wait for|await|get|obtain|require|need)\s+(?:the\s+)?(?:my|our|user(?:['’]s)?|operator(?:['’]s)?)\s+(?:final\s+)?(?:acceptance|sign[- ]?off|approval))\b|(?:由|等(?:待)?|待|交給|交给|需要?)\s*(?:我|本人|使用者|用戶|用户)\s*(?:親自|亲自)?(?:驗收|验收|確認|确认)/iu
+const testSuite = /\b(?:tests|test suite|(?:regression|unit|integration) tests?)\b|測試|测试/iu
+const packageTest = /\b(npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/iu
+const fileAction = /(?<write>\b(?:create|write|save|generate|produce|deliver|export|edit|modify|update)\b|建立|創建|创建|新建|新增|交付|產生|生成|撰寫|撰写|寫入|写入|儲存|保存|輸出|输出|編輯|编辑|修改|更新)|\b(?:re-?)?read(?:ing)?\b|讀取|读取|重讀|重读|讀回|读回|核對|核对/iu
+const fileName = /[`"「']([^`"」'\n]{1,512}\.[\w-]+)[`"」']|([^\s"'「」`，。；:：()（）]{1,512}\.[a-z][\w-]*)/iu
+const fileKey = path => path.replaceAll('\\', '/').replace(/^\.\//, '')
+
+function fileRequirements(clause, targets) {
+  let previous
+  for (const part of clause.split(/\s+and\s+|[並并]且?/iu)) {
+    const action = fileAction.exec(part)
+    if (discussion.test(part.slice(0, action?.index))) return
+    if (!action) continue
+    const target = fileName.exec(part.slice(action.index + action[0].length))
+    if (!target) {
+      if (previous && !action.groups.write) previous.read = true
+      continue
+    }
+    const key = fileKey(target[1] ?? target[2])
+    const need = targets.get(key) ?? {}
+    if (action.groups.write) need.write = true
+    else need.read = true
+    targets.set(key, need)
+    previous = need
+  }
+}
+
+function requirements(objectives) {
+  const ids = new Set()
+  const tools = new Set()
+  const runners = new Set()
+  const targets = new Map()
+  let user = false, tests = false
+  for (const clause of objectives.join('\n').split(clauseBoundary)) {
+    const excluded = index => discussion.test(clause.slice(0, index))
+    const requested = m => m && !excluded(m.index) &&
+      (execute.test(clause.slice(0, m.index)) || mustPass.test(clause.slice(m.index + m[0].length)))
+    const acceptance = userAcceptance.exec(clause)
+    if (acceptance && !excluded(acceptance.index)) user = true
+    if (requested(testSuite.exec(clause))) tests = true
+    for (const command of clause.matchAll(new RegExp(packageTest, 'giu')))
+      if (clause.trim() === command[0] || requested(command)) runners.add(command[1].toLowerCase())
+    for (const m of clause.matchAll(/\b(checkId|commandId)["']?\s*[:=]\s*["']?([A-Za-z0-9._-]{1,128})/g))
+      if (!excluded(m.index)) ids.add(m[1] + '=' + m[2])
+    for (const m of clause.matchAll(/\b[a-z]+_[a-z_]+\b/g)) {
+      const name = m[0]
+      if (!verificationTools.has(name) && !checkEvidence(name)) continue
+      if (excluded(m.index)) continue
+      const after = clause.slice(m.index + name.length)
+      if (clause.trim() === name || /^\s*\(/.test(after) || requested(m))
+        tools.add(background.get(name) ?? name)
+    }
+    fileRequirements(clause, targets)
+  }
+  return { ids, tools, runners, tests, targets, user }
+}
+
+// An exact command can identify the requested runner. A compound shell
+// expression does not tell us which command produced the exit code.
+function testRunner(command) {
+  if (typeof command !== 'string') return
+  const name = command.trim()
+  const match = packageTest.exec(name)
+  if (match?.[0] === name) return match[1].toLowerCase()
+}
+
+// A request for just the exit result is verifiable from the process
+// receipt. Never use that narrower scope for a fix or other deliverable.
+function executionOnly(text) {
+  const command = text.trim().replace(/[。.!！]$/u, '')
+    .replace(/^(?:(?:please\s+)?(?:run|execute|invoke|rerun)\s+|(?:請|请)?(?:執行|执行|運行|运行|跑)\s*)/iu, '')
+    .replace(/(?:\s+and report (?:the |its )?(?:exit code|result|status)|[並并]回[報报]退出[碼码])$/iu, '')
+    .replace(/^`([^`]+)`$/, '$1')
+  return !!testRunner(command)
+}
+
+// Correlate only a host-assigned id on this command or its exact journal
+// coordinate. A PID, output text and results in other turns outside this
+// goal cannot attest success. Keep the launch order for version coverage.
+async function backgroundTest(row, items, source) {
+  const { inputId, start, request, callId } = row.result
+  const key = { inputId, start, request, callId, ...(row.outerCallId && { outerCallId: row.outerCallId }) }
+  const saved = !row.ref.memberId ? await source.localReceipt?.(key) : undefined
+  const id = row.value?.jobId ?? saved?.id
+  if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || (saved && saved.id !== id)) return
+  if (row.value?.jobId && (row.result.errorCode || row.value.status !== 'running')) return
+  const matches = items.filter(item => item.name === 'check_local_command' && !item.result.errorCode &&
+    item.ref.memberId === row.ref.memberId && item.args?.id === id && item.value?.id === id && precedes(row, item))
+  if (saved?.status === 'not-started' && !row.value?.jobId && !matches.length && saved.exitCode == null)
+    return { unrun: true }
+  const records = matches.filter(item => item.value.status !== 'running')
+  if (records.some(item => item.value.running !== false)) return
+  const results = records.map(item => item.value)
+  if (saved) results.push(saved)
+  if (!results.length || results.some(value => value.cleanup === 'unconfirmed' || value.outcomeUnknown)) return
+  const proof = { jobId: id, terminal: records.at(-1)?.ref }
+  if (results.every(value => value.status === 'failed' && Number.isSafeInteger(value.exitCode) && value.exitCode !== 0))
+    return { ...proof, status: 'failed' }
+  if (results.every(value => value.status === 'completed' && value.exitCode === 0 && !value.errorCode))
+    return proof
+}
+
+async function shellTest(row, observed, items, source, commandOnly) {
+  const { name, args, result, value } = row
+  const runner = testRunner(args?.command)
+  if (!runner) return
+  const files = [...observed.values()]
+  const status = files.length || commandOnly ? 'passed' : 'unversioned'
+  if (name === 'run_local_command' && (row.pending || value?.jobId || value?.status === 'unconfirmed')) {
+    const confirmation = await backgroundTest(row, items, source)
+    if (confirmation?.unrun) return
+    if (!confirmation) return { unresolved: true }
+    return { tool: name, runner, files, status, ...confirmation }
+  }
+  const finished = name === 'run_local_command'
+    ? !value?.jobId && !value?.status && value?.truncated === false
+    : value?.status === 'completed' && value.stdoutTruncated === false && value.stderrTruncated === false &&
+      !value.timedOut && !value.cancelled && !value.outputError
+  const passed = !result.errorCode && finished && !value.signal && value.exitCode === 0
+  return { tool: name, runner, files, status: passed ? status : 'unconfirmed' }
+}
+
+function proposalCheck(row, jobs, revision, root) {
+  const { name, args, value, result } = row
+  const tool = background.get(name) ?? name
+  const project = tool === 'verify_types' ? args?.project ?? 'tsconfig.json' :
+    tool === 'verify_project_tests' ? [args?.packageDir, args?.script] : undefined
+  let receipt = value
+  if (background.has(name)) {
+    const job = jobs.find(j => j.id === value?.id)
+    const parent = job?.parentCall ?? job
+    if (!job || !job.id || job.sessionId !== root.sessionId || (job.birth && job.birth !== root.birth) ||
+        job.kind !== tool || job.status !== 'passed' || job.stopRequested || job.lastObservedStatus ||
+        (tool === 'verify_types' && job.project !== project) ||
+        (tool === 'verify_project_tests' && (job.packageDir !== args?.packageDir || job.script !== args?.script)) ||
+        job.revision !== revision || !['inputId', 'start', 'request', 'callId'].every(k => parent[k] === result[k]))
+      return { tool, project, status: job?.status === 'failed' ? 'failed' : 'unknown' }
+    receipt = job.result
+  }
+  const verified = tool === 'verify_types'
+    ? receipt?.status === 'completed' && receipt.ok === true && receipt.checkedFiles > 0
+    : receipt?.launched === true && (tool === 'verify_tests' ? judgeRun : judgeVitestRun)(
+        { ...receipt, reason: receipt.terminalReason }, receipt.stopRequested,
+      ) === 'passed'
+  const current = version(revision) && receipt?.revision === revision && args?.revision === revision
+  const status = !current ? 'stale' : receipt.verdict === 'failed' ? 'failed' :
+    receipt.verdict === 'passed' && verified && !result.errorCode ? 'passed' : 'unknown'
+  return { tool, project, status, revision, ...(background.has(name) && { jobId: value.id }) }
+}
+
+function executableCheck(row, jobs, revision, root) {
+  const { name, args, value, result } = row
+  if (background.has(name) || name === 'verify_types' || name === 'verify_tests')
+    return proposalCheck(row, jobs, revision, root)
+  const check = checkEvidence(name, result)
+  if (!check) return
+  const key = name === 'run_confined_snapshot_command' ? 'commandId' : 'checkId'
+  const id = args?.[key]
+  if (check.status !== 'passed') return { tool: name, id, status: check.status }
+  if (id !== check.id) return { tool: name, id, status: 'unknown' }
+  if (name === 'run_workspace_check') {
+    if (!Array.isArray(value.checkedFiles) || !value.checkedFiles.length)
+      return { tool: name, id, status: 'unversioned' }
+    const argv = value.argv
+    const runner = Array.isArray(argv) && typeof argv[0] === 'string' &&
+      ((argv.length === 2 && argv[1] === 'test') || (argv.length === 3 && argv[1] === 'run' && argv[2] === 'test'))
+      ? testRunner([argv[0].split(/[\\/]/).at(-1).replace(/\.(?:cmd|exe)$/i, ''), ...argv.slice(1)].join(' ')) : undefined
+    return { tool: name, id, status: 'passed', files: value.checkedFiles, runner }
+  }
+  return { tool: name, id, revision: value.revision,
+    status: version(revision) && value.revision === revision ? 'passed' : 'stale' }
+}
+
+// Require a complete, nonempty read of a requested deliverable, including
+// every page at the delivered version. Retain only a digest and references.
+function reportRead(items, write) {
+  const { path, version, totalBytes, bytes } = write.value
+  let offset = 0
+  const hash = createHash('sha256')
+  for (const row of items) {
+    const file = row.value
+    if (row.name !== 'read_file' || row.result.errorCode || row.args?.path !== path ||
+        (write.name !== 'read_file' && !precedes(write, row)) ||
+        file?.path !== path || file.version !== version || file.offset !== offset ||
+        file.totalBytes !== (totalBytes ?? bytes) || typeof file.content !== 'string') continue
+    offset += Buffer.byteLength(file.content)
+    hash.update(file.content)
+    if (offset && offset === file.totalBytes && file.nextOffset === undefined)
+      return { read: row.ref, sha256: hash.digest('hex') }
+  }
+}
+
+// Check the actual file again, pinned on every page. A matching filename,
+// a successful write response or an old read alone cannot verify delivery.
+async function deliveredDigest(pin, write) {
+  const { path, version, totalBytes, bytes } = write.value
+  const hash = createHash('sha256')
+  let offset = 0
+  for (;;) {
+    const page = await pin(path, version, offset, 65536)
+    if (page.version !== version || page.offset !== offset || page.totalBytes !== (totalBytes ?? bytes)) return
+    hash.update(page.content)
+    offset += Buffer.byteLength(page.content)
+    if (offset === page.totalBytes) break
+    if (!page.content || offset !== page.nextOffset) return
+  }
+  const sha256 = hash.digest('hex')
+  if (write.name.startsWith('create_') && digest(write.args.content) !== sha256) return
+  return sha256
+}
+
+async function inspect(source, goal, ctx, events) {
+  const root = { sessionId: goal.ref.sessionId, birth: source.log.records()[0].digest }
+  if (source.log.sessionId !== root.sessionId) return missing('Session identity is unconfirmed.')
+  const history = openTextEventHistory(source.log)
+  if (!await separateCompletion(history, source, ctx))
+    return missing('Wait for the current tool batch to commit. Complete the goal in a separate call.')
+  const { inputs, items, objectives, steering } = sources(history, goal, ctx, events)
+  if (!inputs.has(ctx.inputId)) return missing('This turn is not linked to the current objective.')
+  const children = await childOperations(source, root, items, ctx.signal)
+  if (!children) return missing('Check the original teammate assignment and turn receipt.')
+  items.push(...children)
+  const instructions = [...objectives, ...steering.map(steer => steer.text)]
+  const required = requirements(instructions)
+  const commandOnly = instructions.every(executionOnly) && !items.some(row => writes.has(row.name))
+  const jobs = items.some(row => background.has(row.name))
+    ? await source.jobs.forGoal(root.sessionId, root.birth, inputs) : []
+  // A configured snapshot in an ordinary workspace is not its mutable
+  // working tree. It can verify an explicitly requested committed revision,
+  // never a local edit, even when both happen to share the same file names.
+  const requested = goal.objective.match(/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/g)
+  const snapshot = requested?.length === 1 && !items.some(row => writes.has(row.name)) &&
+    objectives.every(objective => objective.includes(requested[0])) ? requested[0] : undefined
+  const revision = source.proposal ? (await source.proposal.status()).revision : snapshot
+  const checks = new Map()
+  const files = new Map()
+  const observed = new Map()
+  const unresolvedWrites = new Set()
+  const proof = []
+  let testingAssigned = false
+  for (const row of items) {
+    if (row.name === 'subagent' && row.value?.accepted && row.value.member?.role === 'test_engineer')
+      testingAssigned = true
+    if (row.pending && row.name !== 'run_local_command')
+      return missing('A tool request has no confirmed result. Check its original receipt.')
+    if (writes.has(row.name)) {
+      if (row.result.errorCode) {
+        if (row.args?.path) unresolvedWrites.add(row.args.path)
+        continue
+      }
+      if (!row.value?.path || row.value.path !== row.args?.path || !version(row.value.version))
+        return missing('The written version is unknown.')
+      unresolvedWrites.delete(row.value.path)
+      const previous = files.get(row.value.path)
+      if (!previous || precedes(previous, row)) files.set(row.value.path, row)
+      else if (!precedes(row, previous)) return missing('The order of changes to a delivered file is unknown.')
+    }
+    if (!row.ref.memberId && (row.name === 'read_file' || writes.has(row.name)) && !row.result.errorCode &&
+        row.args?.path === row.value?.path && version(row.value?.version))
+      observed.set(row.value.path, { path: row.value.path, version: row.value.version })
+    const check = shellTools.has(row.name)
+      ? await shellTest(row, observed, items, source, commandOnly)
+      : executableCheck(row, jobs, revision, root)
+    if (!check) continue
+    if (check.unresolved) return missing('The original local test command has no confirmed successful exit.')
+    const key = JSON.stringify([row.ref.memberId, check.tool, check.id ?? check.runner, check.project])
+    const prior = checks.get(key)
+    const failure = prior?.failure ?? (prior?.status === 'failed' ? prior.row.ref : undefined)
+    checks.set(key, { ...check, row, failure })
+  }
+  for (const path of unresolvedWrites) {
+    if (!files.size || objectives.some(text => text.includes(path)))
+      return missing('A requested write has no confirmed delivery. Check the original result and current file.')
+  }
+  if (testingAssigned && files.size && !checks.size)
+    return missing('A tester was assigned to the changed deliverable but no check was recorded.')
+  // Resolve names against authorized native operations before touching disk.
+  // A requested path must never be passed through to a workspace reader.
+  const requestedReads = new Map()
+  for (const [target, need] of required.targets) {
+    if ([...files.keys()].some(path => fileKey(path) === target)) continue
+    if (need.write) return missing('The requested file has no confirmed write receipt.')
+    const read = items.findLast(row => row.name === 'read_file' && !row.result.errorCode &&
+      typeof row.value?.path === 'string' && row.args?.path === row.value.path &&
+      version(row.value.version) && fileKey(row.value.path) === target)
+    if (!read) return missing('The requested file has no confirmed read receipt.')
+    requestedReads.set(read.value.path, read)
+  }
+  let read
+  const pin = async (path, version, offset = 0, maxBytes = 4) => {
+    if (source.proposal) return source.proposal.readFilePage({ path, version, revision, offset, maxBytes }, ctx.signal)
+    read ??= await workspaceFileReader(source.workspace, source.info)
+    return read({ path, version, offset, maxBytes }, ctx.signal)
+  }
+  const tested = new Set()
+  for (const { tool, id, status, files: pins, row, failure, revision, project, jobId, runner, terminal } of checks.values()) {
+    const { ref } = row
+    if (status !== 'passed') return missing(tool + ' is ' + status + '. Verify the required check on the delivered version.')
+    required.tools.delete(tool)
+    if (runner) required.runners.delete(runner)
+    if (runner || ['verify_tests', 'verify_project_tests', 'run_workspace_check', 'run_confined_snapshot_check'].includes(tool))
+      required.tests = false
+    required.ids.delete((tool === 'run_confined_snapshot_command' ? 'commandId=' : 'checkId=') + id)
+    const versions = []
+    if (pins) {
+      const coverage = new Map(pins.map(pin => [pin.path, pin.version]))
+      for (const [path, write] of files) {
+        if (coverage.get(path) !== write.value.version || !precedes(write, row))
+          return missing('A workspace check does not cover every final change. Verify the delivered versions.')
+      }
+    }
+    for (const { path, version } of pins ?? []) {
+      if (!/^[a-f0-9]{64}$/.test(version) || source.proposal) return missing('Invalid workspace evidence.')
+      await pin(path, version)
+      tested.add(path)
+      versions.push(version)
+    }
+    proof.push({ kind: 'check', ...ref, tool, id, revision, jobId, failure, runner, terminal,
+      ...(project && { project: digest(JSON.stringify(project)) }), ...(versions.length && { versions }) })
+  }
+  if (required.ids.size || required.tools.size)
+    return missing('Required check not verified: ' + [...required.ids, ...required.tools].join(', '))
+  if (required.tests || required.runners.size) return missing('The requested test run has no matching verified receipt.')
+  for (const [path, write] of [...files, ...requestedReads]) {
+    const { version } = write.value
+    const report = reportRead(items, write)
+    const need = required.targets.get(fileKey(path))
+    const covered = tested.has(path) || (revision && checks.size)
+    const named = need || objectives.some(text => text.includes(path))
+    if (!report && (need?.read || (!covered && (tested.size || named))))
+      return missing('Read back the complete delivered file at its current version before closing the goal.')
+    const sha256 = await deliveredDigest(pin, write)
+    if (!sha256 || (report && report.sha256 !== sha256))
+      return missing('The delivered contents do not match the recorded version.')
+    proof.push({ kind: 'file', ...write.ref, version, sha256, ...(report && { read: report.read }) })
+  }
+  await source.assertWorkspace()
+  ctx.signal.throwIfAborted()
+  if (required.user) return missing('The user must accept this goal from the goal control.')
+  return { evidence: proof.map(row => JSON.stringify(row)) }
+}
+
+export async function completionEvidence(source, goal, ctx, events) {
+  if (!source) {
+    const required = requirements([goal.objective])
+    return required.ids.size || required.tools.size || required.targets.size || required.runners.size || required.tests || required.user
+      ? missing('The host cannot verify the required evidence.') : { evidence: [] }
+  }
+  try {
+    return await inspect(source, goal, ctx, events)
+  } catch {
+    ctx.signal.throwIfAborted()
+    return missing('The original receipts or delivered versions could not be confirmed.')
+  }
+}

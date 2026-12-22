@@ -54,7 +54,7 @@ function receipt(snapshot, actualBirth, expectedBirth, draft) {
 // Only inspect facts belonging to this turn. Admissions, asides and later queue entries do not advance its model step.
 function frontier(snapshot, input) {
   const returned = new Set()
-  let lastResult, step, terminal
+  let batchResult, step, terminal
   if (input?.start !== undefined)
     for (let i = snapshot.headRevision; i >= input.start; i--) {
       const f = snapshot.entryAt(i)?.record.fact
@@ -67,15 +67,19 @@ function frontier(snapshot, input) {
         continue
       if (f.type === 'turn/failed') terminal = f
       if (f.type === 'tool/result') {
-        lastResult ??= f
-        if (lastResult.request === f.request) returned.add(f.callId)
+        if (!batchResult || batchResult.request === f.request) {
+          returned.add(f.callId)
+          // A skipped sibling can follow an uncertain write in the same batch.
+          // Keep the fault of that write and the step of the latest result.
+          if (!batchResult || f.outcomeUnknown || outcomeUnconfirmed(f.errorCode)) batchResult = f
+        }
         step ??= i
       } else if (f.type === 'tool/request') {
         const missing = new Set(f.calls.filter((c) => !returned.has(c.id)).map((c) => c.id))
-        return { lastResult, terminal, step: step ?? i, request: i, missing }
+        return { batchResult, terminal, step: step ?? i, request: i, missing }
       } else if (f.type === 'turn/start' || f.type === 'steer/applied') step ??= i
     }
-  return { lastResult, terminal, step: step ?? input?.start }
+  return { batchResult, terminal, step: step ?? input?.start }
 }
 
 /** All identity checks stay with the host. Only coarse evidence crosses the public report boundary. */
@@ -89,20 +93,23 @@ export function reportFromSnapshot(snapshot, { birth, expectedBirth, draft, comp
       undefined,
     )
   const edge = frontier(snapshot, latest)
-  const unresolved = outcomeUnconfirmed(edge.lastResult?.errorCode)
+  const unresolved = edge.batchResult?.outcomeUnknown || outcomeUnconfirmed(edge.batchResult?.errorCode)
   const queuedCount = inputs.reduce((n, s) => n + Number(s.status === 'queued'), 0)
-  const heldClaim = active && owner?.unconfirmed === active.inputId
+  const live = owner?.progress
+  const sameTurn = active && live?.inputId === active.inputId && live.start === active.start
+  // A recorded uncertain effect can be followed by another model step on
+  // the same live turn. A journal alone cannot establish that ownership.
+  const heldClaim = active && (owner?.unconfirmed === active.inputId || (unresolved && !sameTurn))
   const activeState = active
-    ? unresolved || heldClaim
+    ? heldClaim
       ? 'outcome-unconfirmed'
       : edge.missing?.size
         ? 'tool-result-pending'
         : 'started'
     : 'idle'
-  const live = owner?.progress,
-    approval = owner?.approval,
+  const approval = owner?.approval,
     question = owner?.question?.scope
-  let hold = active && (unresolved || heldClaim) ? 'held' : undefined
+  let hold = heldClaim ? 'held' : undefined
   if (owner && !hold) {
     const pending = (callId) => edge.missing?.has(callId)
     if (
@@ -124,13 +131,10 @@ export function reportFromSnapshot(snapshot, { birth, expectedBirth, draft, comp
       hold = 'question'
     else hold = 'none'
   }
-  const modelStage =
-    active && live?.inputId === active.inputId && live.start === active.start && live.step === edge.step
-      ? live.phase
-      : undefined
+  const modelStage = sameTurn && live.step === edge.step ? live.phase : undefined
   const fault = edge.terminal
     ? factFault(edge.terminal.code, edge.terminal.component)
-    : factFault(edge.lastResult?.errorCode)
+    : unresolved ? 'tool-outcome-unconfirmed' : factFault(edge.batchResult?.errorCode)
   return projectSessionDiagnostics({
     observer: owner ? 'live' : 'journal-only',
     queuedCount,

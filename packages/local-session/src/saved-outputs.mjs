@@ -12,6 +12,7 @@ import {
   trackTextRecords,
 } from '@ih-neo/commit-log-journal'
 import { programWebResults } from './ptc-web-results.mjs'
+import { PTC_CALL_REF, readCallPage } from './ptc-call-evidence.mjs'
 import { readForkOutputRecords } from './fork-history.mjs'
 import { withResource } from './resource.mjs'
 
@@ -170,7 +171,7 @@ export function withRecordedOutputViews(log, bytes, selector) {
 }
 const string = { type: 'string' },
   integer = { type: 'integer' }
-export function savedOutputTool(log, activeInput, owner, programLimits) {
+export function savedOutputTool(log, activeInput, owner, programLimits, openProgramJournal) {
   // A nested reader belongs to the outer run_code request in the journal.
   function validCaller(ctx) {
     if (!Number.isSafeInteger(ctx.request) || ctx.request <= ctx.start) return false
@@ -250,6 +251,18 @@ export function savedOutputTool(log, activeInput, owner, programLimits) {
       const page = web.read(args, ctx)
       if (page) return page
       if (!validCaller(ctx)) return unavailable()
+      if (typeof args?.ref === 'string' && args.ref.startsWith(PTC_CALL_REF)) {
+        if (!openProgramJournal) return unavailable()
+        try {
+          const journal = typeof openProgramJournal === 'function' ? openProgramJournal() : openProgramJournal
+          const proof = await readCallPage(log, journal, args, ctx, programLimits)
+          ctx.signal.throwIfAborted()
+          return proof && usable(ctx) && validCaller(ctx) ? proof : unavailable()
+        } catch {
+          ctx.signal.throwIfAborted()
+          return unavailable()
+        }
+      }
       const turnSignal = grant.signal
       // Exclude the entire caller batch, including already committed siblings.
       const high = ctx.request - 1

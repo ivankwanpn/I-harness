@@ -272,10 +272,12 @@ export function goalRunStorage(storage, root, workspace, authorize, observeDetac
     }
     return withResource(reader, (r) => fn(fold(r, header), false))
   }
-  async function open(sessionId, birth) {
+  async function open(sessionId, birth, { exclusive = false } = {}) {
     await authorize()
     if (closed) fail('GOAL_RUN_CLOSED', '工作區已關閉。')
     const { id, header, options } = specs(sessionId, birth)
+    if (exclusive && (live.has(id) || opening.has(id)))
+      fail('GOAL_RUN_OWNED_ELSEWHERE', '另一個執行主機仍持有此目標，沒有接手。')
     if (live.has(id)) return live.get(id)
     if (opening.has(id)) return opening.get(id)
     const take = (async () => {

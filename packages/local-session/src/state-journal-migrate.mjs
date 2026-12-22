@@ -11,6 +11,8 @@ import { localFailure } from './resource.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { createTeammatesLedger, teammatesLedgerIds } from './teammates-ledger.mjs'
 import { sessionGoalV3 } from './session-goal-v3.mjs'
+import { goalV3Meter } from './goal-v3-usage.mjs'
+import { retryJournal } from './retry-progress.mjs'
 import { ptcMode } from './ptc-mode.mjs'
 import { teammatesMode } from './teammates-mode.mjs'
 
@@ -18,6 +20,8 @@ export const STATE_JOURNAL_MIGRATION_AREAS = Object.freeze({
   'ptc-runs': 'ih-neo/ptc-runs',
   'goal-v3-runs': 'ih-neo/goal-v3-run',
   'goals-v3': 'ih-neo/session-goal-v3',
+  'goal-v3-usage': 'ih-neo/goal-v3-usage',
+  'model-retry-progress': 'ih-neo/model-retry-progress',
   'ptc-mode': 'ih-neo/ptc-mode',
   'teammates-mode': 'ih-neo/teammate-mode',
   'teammates-events': 'ih-neo/teammates',
@@ -28,6 +32,8 @@ const AREA_SPECS = Object.freeze({
   'ptc-runs': { kind: 'ih-neo/ptc-runs', pattern: ['ptc-runs', 'H', 'H', 'B'] },
   'goal-v3-runs': { kind: 'ih-neo/goal-v3-run', pattern: ['goal-v3-runs', 'H', 'H', 'B'] },
   'goals-v3': { kind: 'ih-neo/session-goal-v3', pattern: ['goals-v3', 'H', 'H', 'B'] },
+  'goal-v3-usage': { kind: 'ih-neo/goal-v3-usage', pattern: ['goals-v3', 'H', 'H', '.meter', 'B'] },
+  'model-retry-progress': { kind: 'ih-neo/model-retry-progress', pattern: ['usage', 'H', 'H', '.retry-progress', 'B'] },
   'ptc-mode': { kind: 'ih-neo/ptc-mode', pattern: ['sessions', 'H', '.ptc-mode', 'B'] },
   'teammates-mode': { kind: 'ih-neo/teammate-mode', pattern: ['sessions', 'H', '.teammates-mode', 'B'] },
   'teammates-events': { kind: 'ih-neo/teammates', pattern: ['sessions', 'H', '.teammates-service', 'S', 'ledger', 'H'] },
@@ -99,7 +105,7 @@ function validateLocators(journals) {
           ? spec.pattern.includes('.teammates-service')
             ? `relativePath for ${entry.area} must be sessions/<64hex workspaceKey>/.teammates-service/<16hex birthPrefix>/<ledger|actors>/<64hex journalId>.`
             : `relativePath for ${entry.area} must be sessions/<64hex workspaceKey>/.${entry.area}/<64hex birth>.`
-          : `relativePath for ${entry.area} must be <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth>.`,
+          : `relativePath for ${entry.area} must be ${spec.pattern[0]}/<64hex workspaceKey>/<64hex directoryId>/${spec.pattern.length === 5 ? spec.pattern[3] + '/' : ''}<64hex birth>.`,
       )
     for (const other of seen) {
       if (other === entry.relativePath || other.startsWith(entry.relativePath + '/') || entry.relativePath.startsWith(other + '/'))
@@ -401,6 +407,16 @@ async function validateStaged(storage, journalRootBase, entry, stateRoot = journ
   if (area === 'goals-v3') {
     // The Goal reader already decodes every bound row before canonical replay.
     await sessionGoalV3(storage, journalRoot, sessionId, birth, async () => {}, { stateRoot }).state()
+    return
+  }
+  // Validate every stored observation through passive readers. Migrating a
+  // deadline, pending usage or an unresolved attempt never grants a dispatch.
+  if (area === 'goal-v3-usage') {
+    await goalV3Meter(storage, path.dirname(journalRoot), sessionId, birth, undefined, { stateRoot }).read()
+    return
+  }
+  if (area === 'model-retry-progress') {
+    await retryJournal(storage, path.dirname(journalRoot), stateRoot, sessionId, birth).validate()
     return
   }
   const wrapped = boundFeatureJournal(storage, journalRoot, journalId, withoutBinding, { stateRoot })
@@ -1007,11 +1023,8 @@ async function recoverIntent(sourceRoot, targetRoot, journals, storage, intent, 
 
 /**
  * Explicit offline migration of already-bound state-scoped journals.
- * Only bound ptc-runs and goal-v3-runs locators are accepted. Offline = caller
- * must close writers; this function does not stop live processes.
- * Crash windows: after target rename (manifest commit marker) and before source
- * manifest revocation both roots may temporarily be active. After revocation
- * the source is no longer active; no rollback is attempted after publish.
+ * Only allowlisted bound locators are accepted. The caller must close writers.
+ * Recovery verifies the old intent and complete coverage before publication.
  */
 export async function recoverStateJournalMigration(input, options = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input))
@@ -1916,7 +1929,7 @@ async function pendingRetentionRepair(sourceRoot, targetRoot, stateId, storage, 
       // re-inspect paths, binding, file identity and full digest. Replay the
       // item being removed and cross-journal ledger readers on every pass.
       const previous = verified.get(key)
-      const selfContained = ['ptc-runs', 'goal-v3-runs', 'goals-v3', 'ptc-mode'].includes(area)
+      const selfContained = ['ptc-runs', 'goal-v3-runs', 'goal-v3-usage', 'model-retry-progress', 'ptc-mode'].includes(area)
       if (selfContained && !selected.has(key) && previous && sameGeneration(previous, target)) continue
       try {
         const { digest, size, dev, ino, mtimeNs } = await validateTargetEntryWithReaders(validatingStorage, targetRoot, target)

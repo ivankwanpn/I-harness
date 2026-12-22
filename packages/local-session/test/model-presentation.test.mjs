@@ -56,6 +56,7 @@ it('stores only provider display text and one current attempt, without adding it
     step: 3,
   })
   expect(body.every((m) => m === message)).toBe(true)
+  expect(rows.every((row) => !Object.hasOwn(row, 'partialAnswer'))).toBe(true)
   expect(JSON.stringify(message)).not.toContain('verification summary')
   expect(events.filter((e) => e.type === 'model/reasoning-text')).toHaveLength(2)
 })
@@ -87,4 +88,56 @@ it('keeps a provider without visible reasoning silent and never converts an abse
   )
   expect(rows).toEqual([])
   expect(events).toEqual([])
+})
+
+it.each(['direct', 'prepared'])('keeps incomplete %s answer chunks separate from reasoning', async (mode) => {
+  const rows = [], events = []
+  let issued = 0
+  const generate = (request, emit) => {
+    issued++
+    request.onReasoningText('Visible reasoning')
+    emit('  中斷')
+    emit(' 🧪\r\n')
+    // No successful terminal receipt.
+  }
+  const model = presentModel({
+    generate,
+    async prepare(request) {
+      return { generate: emit => generate(request, emit) }
+    },
+  }, { record: row => rows.push(row) }, null, event => events.push(event))
+  const request = { sessionId: 'S', inputId: 'q', start: 2, step: 4, signal: new AbortController().signal }
+  const output = []
+  if (mode === 'direct') await model.generate(request, text => output.push(text))
+  else {
+    await model.prepare(request)
+    expect(rows).toEqual([])
+    await (await model.prepare(request)).generate(text => output.push(text))
+  }
+  expect(issued).toBe(1)
+  expect(output).toEqual(['  中斷', ' 🧪\r\n'])
+  expect(rows).toMatchObject([{
+    inputId: 'q', start: 2, step: 4, status: 'incomplete',
+    text: 'Visible reasoning', partialAnswer: output.join(''),
+  }])
+  expect(events.at(-1)).toEqual({ type: 'model/presentation', reading: rows[0] })
+})
+
+it('keeps a stopped answer visible on a failed save without confirming it or accepting late output', async () => {
+  const controller = new AbortController()
+  const events = []
+  const model = presentModel({
+    async generate(_request, emit) {
+      emit('Seen before stop')
+      controller.abort()
+      emit('late')
+      controller.signal.throwIfAborted()
+    },
+  }, { async record() { throw Error('private path') } }, null, event => events.push(event))
+  const signal = controller.signal
+  await expect(model.generate({ inputId: 'q', start: 7, signal }, () => {})).rejects.toBe(signal.reason)
+  expect(events).toMatchObject([{
+    type: 'model/presentation-unconfirmed', inputId: 'q', start: 7, step: 7, partialAnswer: 'Seen before stop',
+  }])
+  expect(JSON.stringify(events)).not.toContain('private path')
 })

@@ -81,6 +81,8 @@ describe('ih-neo relocate journals CLI', () => {
     expect(relocateHelp).toContain('ih-neo relocate verify --session')
     expect(relocateHelp).toContain('ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath>')
     expect(relocateHelp).toContain('ptc-runs | goal-v3-runs')
+    expect(relocateHelp).toContain('goal-v3-usage:goals-v3/<64hex workspaceKey>/<64hex directoryId>/.meter/<64hex birth>')
+    expect(relocateHelp).toContain('model-retry-progress:usage/<64hex workspaceKey>/<64hex directoryId>/.retry-progress/<64hex birth>')
     expect(relocateHelp).toMatch(/Legacy unbound journals are refused/)
     expect(relocateHelp).toMatch(/Stop all writers first/)
     expect(relocateHelp).toContain('ih-neo relocate journals-repair --source-home DIR --target-home DIR')

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { createHash, randomUUID } from 'node:crypto'
 import { featureJournal } from './feature-journal.mjs'
 import { boundFeatureJournal } from './bound-journal.mjs'
@@ -189,14 +190,15 @@ function validArmRequest(request, sessionId) {
 function armCommandMatches(command, request) {
   if (!isRecord(command) || command.commandId !== request.commandId) return false
   if (request.action === 'create')
-    return command.type === 'create' && command.actor === 'user' && command.commandId === request.goalId
+    return command.type === 'create' && command.actor === 'user' &&
+      command.commandId === request.goalId && request.revision === 1
   return (
     command.type === 'resume' &&
     command.actor === 'user' &&
     command.expected?.sessionId === request.sessionId &&
     command.expected?.id === request.goalId &&
     isPositiveSafeInteger(command.expected?.revision) &&
-    command.expected.revision < request.revision
+    command.expected.revision + 1 === request.revision
   )
 }
 
@@ -215,6 +217,10 @@ export function createGoalV3Coordinator(options) {
   let hint = null
   let lastError = null
   let ledgerCache = null
+  let pendingRun = null
+  let localRun = null
+  let checkTimer, retryAt
+  let meterPoll = 1500
   let dirty = false
   let pumping = null
   let lockTail = Promise.resolve()
@@ -234,6 +240,9 @@ export function createGoalV3Coordinator(options) {
   }
 
   function fence() {
+    clearTimeout(checkTimer)
+    checkTimer = retryAt = undefined
+    meterPoll = 1500
     const was = armed || armedRef !== null
     armed = false
     armedRef = null
@@ -249,8 +258,99 @@ export function createGoalV3Coordinator(options) {
     return !closed
   }
 
-  async function mutateLedger(build) {
+  function owns(base) {
+    return !closed && armed && !!armedRef && !!base &&
+      base.runId === armedRef.runId && base.goalId === armedRef.goalId &&
+      base.revision === armedRef.revision
+  }
+
+  // The stop record is a versioned lifecycle change, not a transient flag.
+  // Do not wait for the dispatch pump here: it can be waiting on the
+  // desktop's session mailbox, which is also used by cancel.
+  function hold(expected) {
+    const local = pendingRun && ledgerCache?.pendingActivation?.runId === pendingRun
+      ? ledgerCache.pendingActivation : armedRef
+    if (!local || (expected && (expected.id !== local.goalId || expected.revision !== local.revision))) return
+    pendingRun = null
+    clearTimeout(checkTimer)
+    checkTimer = undefined
+    fence()
+    hint = null
+    lastError = { code: GOAL_V3_COORDINATOR_CODES.stopUnconfirmed, goalId: local.goalId,
+      reason: 'Dispatch is suspended locally. The durable stop could not be confirmed.' }
+    emit({ type: 'goal-v3/halted', ...lastError })
+  }
+
+  async function stop(inputId, direction) {
+    if (!isNonEmpty(inputId)) return false
+    // An admitted foreground hold may supersede a pending continuation
+    // without a running Goal input. Bind it to the version seen at send.
+    if (direction && !armed && !pendingRun) return false
+    let base
+    try { base = await ledger.read() }
+    catch (error) {
+      if (direction) hold(direction)
+      else if (ledgerCache?.current?.inputId === inputId || ledgerCache?.originInputId === inputId ||
+          ledgerCache?.pendingActivation?.originInputId === inputId) hold()
+      throw error
+    }
+    const target = base?.pendingActivation ?? base
+    if (!target?.runId) return false
+    const expected = { sessionId, id: target.goalId, revision: target.revision }
+    if (direction) {
+      if (!isDeepStrictEqual(direction, expected) ||
+          (pendingRun !== target.runId && (!owns(base) || base.runId !== target.runId))) return false
+    } else if (base.current?.inputId !== inputId && target.originInputId !== inputId) return false
+    const commandId = hostCommandId('stop', [sessionId, birth, target.runId, inputId])
+    const outcome = await store.command(commandId, (view, find) => {
+      const existing = find(commandId)
+      if (existing) return existing
+      const goal = view.goal
+      if (!goal || !isDeepStrictEqual(expected, goal.ref) || goal.status !== 'active') return
+      return { type: 'pause', commandId, actor: 'host', expected }
+    }).catch(error => {
+      hold(expected)
+      throw error
+    })
+    if (!outcome) return false
+    if (owns(base)) fence()
+    if (pendingRun === target.runId) {
+      pendingRun = null
+      clearTimeout(checkTimer)
+      checkTimer = undefined
+    }
+    emit({ type: 'goal-v3/disarmed', reason: 'stop', goalId: target.goalId })
+    return true
+  }
+
+  // A ticket is scoped to one durable owner, not just its predictable
+  // inputId. Check again after permission waits and before every effect.
+  async function authorized(inputId, runId, kind = 'admit') {
+    if (closed || !runId) return false
+    const snapshot = await ledger.read()
+    const ticket = snapshot?.current
+    if (snapshot?.runId !== runId || ticket?.inputId !== inputId || ticket.runId !== runId ||
+        !['dispatching', 'dispatched'].includes(ticket.phase)) return false
+    const { goal } = await store.state()
+    if (closed || goal?.ref.id !== ticket.goalId || goal.openRound !== ticket.round) return false
+    if (goal.status === 'active') return owns(snapshot) && goal.ref.revision === ticket.revision
+    // The model's own terminal update disarms future rounds immediately.
+    // Only the already-owned turn may finish its final response.
+    return kind === 'model' && ownedDispatches.has(inputId) && goal.ref.revision === ticket.revision + 1 &&
+      ((goal.status === 'complete' && goal.completion?.actor === 'model') ||
+       (goal.status === 'blocked' && goal.blockedReason?.code === 'model-reported'))
+  }
+
+  async function mutateLedger(build, observed = ledgerCache) {
+    // Every write, including an error returned by an old owner after it
+    // has been fenced, must still belong to the snapshot it came from.
     const saved = await ledger.update((current) => {
+      if (current?.goalId !== observed?.goalId || current?.runId !== observed?.runId ||
+          current?.current?.inputId !== observed?.current?.inputId ||
+          current?.pendingActivation?.runId !== observed?.pendingActivation?.runId) {
+        if (armedRef?.runId === observed?.runId) fence()
+        return undefined
+      }
       const next = build(current)
       if (next === undefined) return undefined
       return { ...next, version: LEDGER_VERSION, sessionId, birth, updatedAt: now() }
@@ -265,13 +365,9 @@ export function createGoalV3Coordinator(options) {
     let changed = false
     try {
       const saved = await mutateLedger((current) => {
-        const base =
-          current && current.goalId === goalId && goalId !== null
-            ? current
-            : goalId !== null
-              ? freshLedger(sessionId, birth, goalId, revision)
-              : null
-        if (!base) return undefined
+        const base = current
+        if (!base || base.goalId !== goalId || (round !== null &&
+            base.current && base.current.round !== round)) return undefined
         const prior = base.halted
         if (prior && prior.code === code && prior.reason === reason && (prior.round ?? null) === round)
           return undefined
@@ -301,7 +397,7 @@ export function createGoalV3Coordinator(options) {
   async function humanAhead() {
     let pending = true
     try {
-      pending = (await host.pendingHuman()) !== false
+      pending = (await host.pendingHuman(ledgerCache?.parkedThrough)) !== false
     } catch {
       pending = true
     }
@@ -311,7 +407,7 @@ export function createGoalV3Coordinator(options) {
 
   async function hostIdle() {
     try {
-      return (await host.idle()) === true
+      return (await host.idle(ledgerCache?.parkedThrough)) === true
     } catch {
       return false
     }
@@ -403,68 +499,33 @@ export function createGoalV3Coordinator(options) {
       )
       return false
     }
-    const knownTokens = isRecord(turn.usage) ? turn.usage.knownTokens : undefined
-    if (!isNonNegativeSafeInteger(knownTokens)) {
-      await halt(
-        GOAL_V3_COORDINATOR_CODES.usageUnconfirmed,
-        'The terminal goal round has no verified token usage; it was not closed and no further round will be dispatched.',
-        { round: ticket.round, goalId },
-      )
-      return false
-    }
-    let recorded = knownTokens
+    // A resume may already have authorized a newer revision while the old
+    // ticket was waiting for its terminal receipt. Only fence its own grant.
+    const redirected = turn.redirected === true
+    const interrupted = (status !== 'completed' || redirected) &&
+      !(armed && armedRef?.goalId === goalId && armedRef.revision > ticket.revision)
+    let recorded = isNonNegativeSafeInteger(turn.usage?.knownTokens) ? turn.usage.knownTokens : null
+    let usagePending = recorded === null || turn.usage?.complete === false
     try {
-      const usageId = hostCommandId('usage', [sessionId, birth, goalId, ticket.round, ticket.inputId])
-      const existingUsage = await store.lookup(usageId)
-      if (existingUsage) {
-        if (existingUsage.type !== 'record-usage' || existingUsage.actor !== 'host') {
-          await halt(
-            GOAL_V3_COORDINATOR_CODES.usageUnconfirmed,
-            'The stored usage receipt does not match this goal round.',
-            { round: ticket.round, goalId },
-          )
-          return false
-        }
-        recorded = existingUsage.tokens
-      } else {
-        const usageResult = await store.command(usageId, (view, find) => {
-          const existing = find(usageId)
+      if (store.accountUsage) {
+        const observed = await store.accountUsage(ticket, turn.usage)
+        recorded = observed?.knownTokens ?? null
+        usagePending = !observed?.complete
+      } else if (recorded !== null) {
+        // Older, injected host stores have only the original command port.
+        const id = hostCommandId('usage', [sessionId, birth, goalId, ticket.round, ticket.inputId])
+        const saved = await store.command(id, (view, find) => {
+          const existing = find(id)
           if (existing) return existing
-          const goal = view.goal
-          if (!goal || goal.ref.id !== goalId || goal.ref.sessionId !== sessionId) return undefined
-          return { type: 'record-usage', commandId: usageId, actor: 'host', expected: { ...goal.ref }, tokens: knownTokens }
+          if (view.goal?.ref.id !== goalId) return
+          return { type: 'record-usage', commandId: id, actor: 'host', expected: view.goal.ref, tokens: recorded }
         })
-        if (!usageResult) {
-          await halt(
-            GOAL_V3_COORDINATOR_CODES.usageUnconfirmed,
-            'Goal usage could not be recorded; the round was not settled.',
-            { round: ticket.round, goalId },
-          )
-          return false
-        }
+        if (!saved) return false
       }
-      const closeId = hostCommandId('close', [sessionId, birth, goalId, ticket.round, ticket.inputId])
-      const existingClose = await store.lookup(closeId)
-      if (!existingClose) {
-        const closeResult = await store.command(closeId, (view, find) => {
-          const existing = find(closeId)
-          if (existing) return existing
-          const goal = view.goal
-          if (!goal || goal.ref.id !== goalId || goal.ref.sessionId !== sessionId) return undefined
-          if (goal.openRound !== ticket.round) return undefined
-          return { type: 'close-round', commandId: closeId, actor: 'host', expected: { ...goal.ref } }
-        })
-        if (!closeResult) {
-          const after = await store.state()
-          if (after?.goal?.ref.id === goalId && after.goal.openRound === ticket.round) {
-            await halt(
-              GOAL_V3_COORDINATOR_CODES.roundUnconfirmed,
-              'The goal round could not be closed in the goal record.',
-              { round: ticket.round, goalId },
-            )
-            return false
-          }
-        }
+      // Never close the replacement goal's round, even if it has the same number.
+      if (!(await closeRound(ticket))) {
+        if ((await store.state()).goal?.ref.id !== goalId) return false
+        throw new Error('Goal round closure was not confirmed.')
       }
     } catch (error) {
       await halt(
@@ -486,7 +547,8 @@ export function createGoalV3Coordinator(options) {
             inputId: ticket.inputId,
             status,
             revision: ticket.revision,
-            tokens: recorded,
+            ...(recorded !== null && { tokens: recorded }),
+            ...(usagePending && { usagePending: true }),
             closedAt: now(),
           })
         }
@@ -495,11 +557,12 @@ export function createGoalV3Coordinator(options) {
           current: null,
           rounds,
           halted:
-            status === 'completed'
+            !interrupted
               ? base.halted
               : {
                   code: GOAL_V3_COORDINATOR_CODES.roundInterrupted,
-                  reason: `Goal round ${ticket.round} ended as ${status}; no further round will be dispatched until a human resumes the goal.`,
+                  reason: redirected ? 'A new user direction superseded this round. Waiting for an explicit continuation.'
+                    : `Goal round ${ticket.round} ended as ${status}; no further round will be dispatched until a human resumes the goal.`,
                   round: ticket.round,
                   at: now(),
                 },
@@ -516,13 +579,13 @@ export function createGoalV3Coordinator(options) {
       round: ticket.round,
       inputId: ticket.inputId,
       status,
-      tokens: recorded,
+      ...(recorded !== null && { tokens: recorded }),
+      ...(usagePending && { usagePending: true }),
     })
-    if (status !== 'completed') {
-      fence()
-      // Let the next step record the status-derived halt (paused/blocked/...)
-      // or stop when the goal is still active but this run is now disarmed.
-      return true
+    if (interrupted) fence()
+    if (usagePending && !store.accountUsage && (await store.state()).goal?.budgetTokens != null) {
+      await halt(GOAL_V3_COORDINATOR_CODES.usageUnconfirmed, 'Goal usage is incomplete.', { goalId, round: ticket.round })
+      return false
     }
     return true
   }
@@ -581,6 +644,7 @@ export function createGoalV3Coordinator(options) {
         emit({ type: 'goal-v3/ticket-stale', round: ticket.round, inputId: ticket.inputId, revision: ticket.revision })
         return true
       }
+      if (pendingUsage(view)) return false
       if (view.budget?.exhausted) {
         await halt(
           GOAL_V3_COORDINATOR_CODES.budgetExhausted,
@@ -613,12 +677,14 @@ export function createGoalV3Coordinator(options) {
         current.openRound !== ticket.round
       )
         return true
+      if (pendingUsage(latest)) return false
       if (latest.budget?.exhausted) return true
       // Durable dispatch intent precedes host.submit. After this point the same
       // ticket is never sent again, even if submit throws or the process dies.
       const intent = await mutateLedger((base) => {
         const c = base?.current
-        if (!c || c.inputId !== ticket.inputId || (c.phase !== 'admitting' && c.phase !== 'reserved'))
+        if (!owns(base) || !c || c.runId !== base.runId || c.inputId !== ticket.inputId ||
+            (c.phase !== 'admitting' && c.phase !== 'reserved'))
           return undefined
         return { ...base, current: { ...c, phase: 'dispatching', dispatchedAt: now() } }
       })
@@ -637,8 +703,18 @@ export function createGoalV3Coordinator(options) {
         }),
         origin: Object.freeze({ kind: 'goal', goalId: ref.id, revision: ticket.revision, round: ticket.round }),
         anchor: clone(intent.anchor),
+        runId: intent.runId,
+        parkedThrough: intent.parkedThrough,
+        authorize: kind => authorized(ticket.inputId, intent.runId, kind),
       })
       try {
+        if (!await dispatch.authorize('admit')) {
+          // No host call was made. This one boundary can be closed with
+          // certainty; failures after entering submit remain ambiguous.
+          fence()
+          if (await closeRound(ticket)) await markTicketClosed(ticket, 'not-submitted')
+          return false
+        }
         await host.submit(dispatch)
       } catch (error) {
         await mutateLedger((base) => {
@@ -693,14 +769,10 @@ export function createGoalV3Coordinator(options) {
       return false
     }
     if (!owned) {
-      // A ticket from a previous coordinator/process, or a submit that threw:
-      // never resend or reinterpret it. An explicit human resume may only
-      // settle it after the original turn is verifiably terminal.
-      await halt(
-        GOAL_V3_COORDINATOR_CODES.dispatchUnconfirmed,
-        'The goal round was dispatched without a confirmed terminal receipt; it will not be sent again automatically.',
-        { round: ticket.round, goalId: ref.id },
-      )
+      // Do not write a halt into a different process's live ledger.
+      fence()
+      lastError = { code: GOAL_V3_COORDINATOR_CODES.dispatchUnconfirmed,
+        reason: 'Waiting for the original turn receipt.', round: ticket.round, goalId: ref.id }
       return false
     }
     hint = status === 'queued' ? 'queued' : 'running'
@@ -729,6 +801,58 @@ export function createGoalV3Coordinator(options) {
     // A complete/blocked report may come from the model inside this very round;
     // let that turn end normally so its final response is delivered.
     return false
+  }
+
+  // This timer only re-reads durable state for this exact owned intention.
+  // It neither owns a network retry nor restores authority on cold open.
+  function scheduleRecheck(delayMs) {
+    const owner = pendingRun ?? armedRef?.runId
+    if (closed || !owner || checkTimer) return
+    checkTimer = setTimeout(() => {
+      checkTimer = undefined
+      if (!closed && owner === (pendingRun ?? armedRef?.runId)) void wake()
+    }, Math.min(2147483647, Math.max(1, delayMs)))
+    checkTimer.unref?.()
+  }
+
+  function pendingUsage(view) {
+    if (view?.goal?.budgetTokens == null || !view.usagePending || view.budget?.exhausted) {
+      meterPoll = 1500
+      return false
+    }
+    if (hint !== 'usage-pending') {
+      hint = 'usage-pending'
+      emit({ type:'goal-v3/waiting', hint })
+    }
+    if (!checkTimer) {
+      scheduleRecheck(meterPoll)
+      meterPoll = Math.min(30000, meterPoll * 2)
+    }
+    return true
+  }
+
+  async function pendingRetry(goal) {
+    if (!host.pendingRetry || !goal.roundsStarted) return false
+    const saved = await host.pendingRetry(goal.ref.id)
+    if (!saved || !armed || closed) return false
+    if (saved.phase === 'attempting' ||
+        (saved.phase !== 'failed' && (saved.maxRetries == null || saved.retriesUsed >= saved.maxRetries))) {
+      await halt(GOAL_V3_COORDINATOR_CODES.dispatchUnconfirmed,
+        'The previous retry was not confirmed as unsent or has no remaining attempts.', {goalId:goal.ref.id})
+      return true
+    }
+    const delay = saved.nextAttemptAt - Date.now()
+    if (!(delay > 0)) {
+      retryAt = undefined
+      return false
+    }
+    if (hint !== 'retry-wait' || retryAt !== saved.nextAttemptAt) {
+      hint = 'retry-wait'
+      retryAt = saved.nextAttemptAt
+      emit({ type:'goal-v3/waiting', hint })
+    }
+    scheduleRecheck(delay)
+    return true
   }
 
   async function step() {
@@ -761,6 +885,47 @@ export function createGoalV3Coordinator(options) {
       return false
     }
     const ref = goal.ref
+    // A previous coordinator cannot settle or halt a successor's ticket,
+    // even on a late wake after its own activation was already revoked.
+    if (!pendingRun && localRun && localRun !== ledgerNow?.runId) {
+      fence()
+      return false
+    }
+    if (pendingRun) {
+      const pending = ledgerNow?.pendingActivation
+      if (pending?.runId !== pendingRun || pending.goalId !== ref.id ||
+          pending.revision !== ref.revision || goal.status !== 'active') {
+        pendingRun = null
+        hint = null
+      } else if (!ledgerNow.current && goal.openRound === null) {
+        return installPending(pending)
+      } else if (ledgerNow.current) {
+        const prior = ledgerNow.current
+        const turn = await turnOf(prior.inputId)
+        if (TERMINAL_TURN.has(turn.status)) return settleTicket(prior, turn, ref.id)
+        hint = 'waiting-for-prior-round'
+        // Only the native writer can prove an admission was never committed.
+        // A previously accepted, ambiguous or external ticket has no fallback.
+        if (turn.status === 'absent' && prior.phase === 'dispatching' && host.confirmUnsent &&
+            pending.revision > prior.revision && await host.confirmUnsent(prior, birth)) {
+          const current = (await store.state()).goal
+          if (closed || current?.status !== 'active' || current.ref.id !== pending.goalId ||
+              current.ref.revision !== pending.revision || pendingRun !== pending.runId) return false
+          if (!await closeRound(prior)) return false
+          await markTicketClosed(prior, 'not-submitted', 0)
+          return ledgerCache?.current == null
+        }
+        if (PENDING_TURN.has(turn.status) ||
+            (turn.status === 'absent' && prior.phase === 'dispatching' && host.confirmUnsent))
+          scheduleRecheck(2500)
+        return false
+      }
+    }
+    if (armed && !owns(ledgerNow)) {
+      fence()
+      emit({ type: 'goal-v3/disarmed', reason: 'owner-changed' })
+      return false
+    }
     if (!ledgerNow || ledgerNow.goalId !== ref.id) {
       if (fence()) emit({ type: 'goal-v3/disarmed', reason: 'goal-changed' })
       if (goal.openRound !== null) {
@@ -811,6 +976,16 @@ export function createGoalV3Coordinator(options) {
       fence()
       return false
     }
+    if (ledgerNow.originInputId) {
+      const author = await turnOf(ledgerNow.originInputId)
+      if (PENDING_TURN.has(author.status)) { hint = 'user-input'; return false }
+      if (author.status !== 'completed' || author.redirected) {
+        await halt(GOAL_V3_COORDINATOR_CODES.roundInterrupted,
+          'The originating turn did not complete. No automatic round was started.', { goalId: ref.id })
+        return false
+      }
+    }
+    if (pendingUsage(view)) return false
     if (goal.roundsStarted >= goal.maxGoalRounds) {
       await finalizeRoundLimit(goal)
       return true
@@ -850,14 +1025,17 @@ export function createGoalV3Coordinator(options) {
       again.roundsStarted !== goal.roundsStarted
     )
       return true
+    if (pendingUsage(latest)) return false
     if (latest.budget?.exhausted || again.roundsStarted >= again.maxGoalRounds) return true
+    if (await pendingRetry(again)) return false
+    if (closed || !owns(ledgerNow)) return false
     const round = again.roundsStarted + 1
     const revision = again.ref.revision
     const inputId = goalV3RoundInputId({ sessionId, birth, goalId: ref.id, revision, round })
     const admitCommandId = hostCommandId('admit', [sessionId, birth, ref.id, revision, round, inputId])
     // Persist the reservation ticket before asking the store to admit the round.
     const reserved = await mutateLedger((base) => {
-      if (!base || base.goalId !== ref.id || base.current) return undefined
+      if (!owns(base) || base.goalId !== ref.id || base.current) return undefined
       return {
         ...base,
         current: {
@@ -867,6 +1045,7 @@ export function createGoalV3Coordinator(options) {
           revision,
           admitCommandId,
           phase: 'admitting',
+          runId: base.runId,
           admittedAt: now(),
         },
       }
@@ -962,199 +1141,128 @@ export function createGoalV3Coordinator(options) {
     return pumping
   }
 
-  async function arm(request) {
-    if (closed || !validArmRequest(request, sessionId)) return false
-    return await locked(async () => {
-      if (closed) return false
-      let view, command
-      try {
-        view = await store.state()
-        command = await store.lookup(request.commandId)
-      } catch {
-        return false
-      }
-      const goal = view?.goal
-      if (!goal || goal.status !== 'active') return false
-      if (goal.ref.sessionId !== sessionId || goal.ref.id !== request.goalId || goal.ref.revision !== request.revision)
-        return false
-      if (!armCommandMatches(command, request)) return false
-      let captured
-      try {
-        captured = await host.captureAnchor(Object.freeze({ ...request }))
-      } catch {
-        captured = null
-      }
-      if (!captured || !isRecord(captured.anchor)) return false
-      let latest
-      try {
-        latest = await store.state()
-      } catch {
-        return false
-      }
-      if (
-        !latest?.goal ||
-        latest.goal.status !== 'active' ||
-        latest.goal.ref.sessionId !== sessionId ||
-        latest.goal.ref.id !== request.goalId ||
-        latest.goal.ref.revision !== request.revision
-      )
-        return false
-      let anchor
-      try {
-        anchor = clone(captured.anchor)
-      } catch {
-        return false
-      }
-      let saved
-      try {
-        saved = await mutateLedger((current) => {
-          const keep =
-            current &&
-            current.goalId === request.goalId &&
-            current.sessionId === sessionId &&
-            current.birth === birth
-              ? current
-              : null
-          const base = keep ?? freshLedger(sessionId, birth, request.goalId, request.revision)
-          return {
-            ...base,
-            revision: request.revision,
-            runId: randomUUID(),
-            anchor,
-            originInputId: request.inputId,
-            current: keep?.current ?? null,
-            rounds: Array.isArray(keep?.rounds) ? keep.rounds : [],
-            halted: null,
-          }
-        })
-      } catch {
-        return false
-      }
-      if (!saved) return false
-      // Re-check closure: close() may have been queued behind this lock.
-      if (closed) return false
-      armed = true
-      armedRef = { goalId: request.goalId, revision: request.revision }
-      hint = null
-      lastError = null
-      emit({
-        type: 'goal-v3/armed',
-        goalId: request.goalId,
-        revision: request.revision,
-        action: request.action,
-        inputId: request.inputId,
-      })
-      // Explicit human arming is the only path that schedules continuation.
-      queueMicrotask(() => {
-        if (!closed) void wake()
-      })
-      return true
-    })
+  // The command is the durable intent. Its activation is a second effect,
+  // identified by the same command ID AND the exact post-command revision.
+  // A new process may finish a missing effect on an explicit, verified replay;
+  // observing a completed effect never confers ownership on that process.
+  function arm(request) {
+    if (!validArmRequest(request, sessionId)) return Promise.resolve(false)
+    return activate(request, false)
   }
 
-  /**
-   * Host-only arming path for an authenticated human UI control (for example
-   * the Desktop goal-v3 Resume button) that is not a model tool call. Durable
-   * command/revision checks are identical to arm(); the host must provide
-   * captureControlAnchor(request) and verify the human window's selected
-   * route, mode and approval before returning {anchor}. Never called on read
-   * or reopen.
-   */
-  async function armFromControl(request) {
-    if (
-      closed ||
-      !isRecord(request) ||
-      request.sessionId !== sessionId ||
-      (request.action !== 'create' && request.action !== 'resume') ||
-      !isNonEmpty(request.goalId) ||
-      !isPositiveSafeInteger(request.revision) ||
-      !isNonEmpty(request.commandId) ||
-      typeof host.captureControlAnchor !== 'function'
-    )
-      return false
-    return await locked(async () => {
+  function armFromControl(request) {
+    if (!isRecord(request) || request.sessionId !== sessionId ||
+        !['create', 'resume'].includes(request.action) || !isNonEmpty(request.goalId) ||
+        !isPositiveSafeInteger(request.revision) || !isNonEmpty(request.commandId) ||
+        typeof host.captureControlAnchor !== 'function') return Promise.resolve(false)
+    return activate(request, true)
+  }
+
+  function activate(request, control) {
+    const { commandId, goalId, revision } = request
+    const valid = goal => goal?.status === 'active' && goal.ref.sessionId === sessionId &&
+      goal.ref.id === goalId && goal.ref.revision === revision
+    return locked(async () => {
       if (closed) return false
-      let view, command
-      try {
-        view = await store.state()
-        command = await store.lookup(request.commandId)
-      } catch {
-        return false
-      }
-      const goal = view?.goal
-      if (!goal || goal.status !== 'active') return false
-      if (goal.ref.sessionId !== sessionId || goal.ref.id !== request.goalId || goal.ref.revision !== request.revision)
-        return false
+      const command = await store.lookup(commandId)
       if (!armCommandMatches(command, request)) return false
-      let captured
-      try {
-        captured = await host.captureControlAnchor(Object.freeze({ ...request }))
-      } catch {
-        captured = null
+      if (control && command.activationDigest !== request.activationDigest) return false
+      if (!control && command.activationDigest !== undefined) return false
+      if (!valid((await store.state()).goal)) return false
+      const prior = await ledger.read()
+      ledgerCache = prior
+      if (prior?.activationCommandId === commandId) return prior.goalId === goalId && prior.revision === revision
+      if (prior?.pendingActivation?.commandId === commandId && pendingRun === prior.pendingActivation.runId)
+        return true
+      const captured = control
+        ? await host.captureControlAnchor(Object.freeze({ ...request }))
+        : await host.captureAnchor(Object.freeze({ ...request }))
+      if (!isRecord(captured?.anchor)) return false
+      const anchor = clone(captured.anchor)
+      if (control && request.expectedAnchor && !isDeepStrictEqual(anchor, request.expectedAnchor)) return false
+      if (closed || !valid((await store.state()).goal)) return false
+      if (prior?.pendingActivation?.commandId === commandId) {
+        const intent = prior.pendingActivation
+        if (intent.goalId !== goalId || intent.revision !== revision ||
+            !isDeepStrictEqual(intent.anchor, anchor)) return false
+        // Reattach only to the exact pending intent. Installation below is
+        // conditional on that intent and the prior ticket clearing. A second
+        // process cannot mint a replacement identity or install it twice.
+        fence()
+        pendingRun = intent.runId
+        hint = 'waiting-for-prior-round'
+        queueMicrotask(() => { if (!closed) void wake() })
+        return true
       }
-      if (!captured || !isRecord(captured.anchor)) return false
-      let latest
-      try {
-        latest = await store.state()
-      } catch {
-        return false
+
+      // Reconcile the old turn before arming a new run. Its closing or
+      // accounting must never revoke this newer instruction.
+      if (prior?.goalId === goalId && prior.current &&
+          !['admitting', 'reserved'].includes(prior.current.phase)) {
+        const old = await turnOf(prior.current.inputId)
+        if (TERMINAL_TURN.has(old.status) && !(await settleTicket(prior.current, old, goalId))) return false
       }
-      if (
-        !latest?.goal ||
-        latest.goal.status !== 'active' ||
-        latest.goal.ref.sessionId !== sessionId ||
-        latest.goal.ref.id !== request.goalId ||
-        latest.goal.ref.revision !== request.revision
-      )
-        return false
-      let anchor
-      try {
-        anchor = clone(captured.anchor)
-      } catch {
-        return false
+      if (closed || !valid((await store.state()).goal)) return false
+      let duplicate = false
+      const runId = randomUUID()
+      const next = {
+        goalId, revision, runId, anchor, activationCommandId: commandId,
+        originInputId: control ? null : request.inputId,
+        parkedThrough: request.action === 'resume' && isPositiveSafeInteger(captured.parkedThrough)
+          ? captured.parkedThrough : 0,
       }
-      let saved
-      try {
-        saved = await mutateLedger((current) => {
-          const keep =
-            current &&
-            current.goalId === request.goalId &&
-            current.sessionId === sessionId &&
-            current.birth === birth
-              ? current
-              : null
-          const base = keep ?? freshLedger(sessionId, birth, request.goalId, request.revision)
-          return {
-            ...base,
-            revision: request.revision,
-            runId: randomUUID(),
-            anchor,
-            originInputId: null,
-            current: keep?.current ?? null,
-            rounds: Array.isArray(keep?.rounds) ? keep.rounds : [],
-            halted: null,
-          }
-        })
-      } catch {
-        return false
+      const saved = await mutateLedger((current) => {
+        if (current?.activationCommandId === commandId) {
+          duplicate = true
+          return
+        }
+        const base = current?.goalId === goalId ? current : freshLedger(sessionId, birth, goalId, revision)
+        if (base.revision > revision || (base.revision === revision && base.runId)) return
+        if (base.current && !['reserved', 'admitting'].includes(base.current.phase))
+          return { ...base, pendingActivation: { ...next, commandId } }
+        return { ...base, ...next, pendingActivation: null, halted: null }
+      })
+      if (duplicate) return true
+      if (!saved || closed || !valid((await store.state()).goal)) return false
+      if (saved.pendingActivation) {
+        fence()
+        pendingRun = runId
+        hint = 'waiting-for-prior-round'
+        queueMicrotask(() => { if (!closed) void wake() })
+        return true
       }
-      if (!saved || closed) return false
+      pendingRun = null
+      clearTimeout(checkTimer)
+      checkTimer = retryAt = undefined
       armed = true
-      armedRef = { goalId: request.goalId, revision: request.revision }
+      localRun = runId
+      armedRef = { goalId, revision, runId }
       hint = null
       lastError = null
       emit({
-        type: 'goal-v3/armed',
-        goalId: request.goalId,
-        revision: request.revision,
-        action: request.action,
-        control: true,
+        type: 'goal-v3/armed', goalId, revision, action: request.action,
+        ...(control ? { control: true } : { inputId: request.inputId }),
       })
-      queueMicrotask(() => {
-        if (!closed) void wake()
-      })
+      queueMicrotask(() => { if (!closed) void wake() })
       return true
+    }).catch(() => false)
+  }
+
+  async function installPending(pending) {
+    const { commandId, ...next } = pending
+    const saved = await mutateLedger(current => {
+      if (current.current || current.pendingActivation?.runId !== pending.runId) return
+      return { ...current, ...next, pendingActivation: null, halted: null }
     })
+    pendingRun = null
+    if (!saved || closed) return false
+    armed = true
+    localRun = next.runId
+    armedRef = { goalId: next.goalId, revision: next.revision, runId: next.runId }
+    hint = null
+    lastError = null
+    emit({ type: 'goal-v3/armed', goalId: next.goalId, revision: next.revision, action: 'resume' })
+    return true
   }
 
   async function inspect() {
@@ -1179,7 +1287,8 @@ export function createGoalV3Coordinator(options) {
         goal &&
         goal.status === 'active' &&
         armedRef.goalId === goal.ref.id &&
-        armedRef.revision === goal.ref.revision,
+        armedRef.revision === goal.ref.revision &&
+        armedRef.runId === persisted?.runId,
     )
     const ticket = persisted?.current ?? null
     const sameGoalLedger = Boolean(persisted && goal && persisted.goalId === goal.ref.id)
@@ -1214,6 +1323,7 @@ export function createGoalV3Coordinator(options) {
       budgetTokens: goal?.budgetTokens ?? null,
       budget: view?.budget ?? null,
       hint,
+      ...(hint === 'retry-wait' && retryAt && { retryAt }),
       phase: sameGoalLedger ? (ticket?.phase ?? null) : null,
       round: sameGoalLedger ? (ticket?.round ?? null) : null,
       inputId: sameGoalLedger ? (ticket?.inputId ?? null) : null,
@@ -1227,6 +1337,8 @@ export function createGoalV3Coordinator(options) {
 
   async function close() {
     dirty = false
+    clearTimeout(checkTimer)
+    pendingRun = null
     await locked(async () => {
       closed = true
       fence()
@@ -1250,6 +1362,8 @@ export function createGoalV3Coordinator(options) {
     canArm,
     arm,
     armFromControl,
+    hold,
+    stop,
     wake,
     inspect,
     close,

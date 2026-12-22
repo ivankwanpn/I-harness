@@ -19,18 +19,20 @@ export const relocateHelp =
   'ih-neo relocate verify --session ID --workspace DIR --archive DIR [--home DIR]\n' +
   'ih-neo relocate journals --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...]\n' +
   '  Offline bound-state-journal migration only. --source-home/--target-home are absolute normalized state-root paths.\n' +
-  '  Areas: ptc-runs | goal-v3-runs | goals-v3 | ptc-mode | teammates-mode | teammates-events | teammates-dispatch | teammates-actor.\n' +
-  '  relativePath: <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth> for state-scoped,\n' +
+  '  Areas: ' + Object.keys(STATE_JOURNAL_MIGRATION_AREAS).join(' | ') + '.\n' +
+  '  relativePath: <area>/<64hex workspaceKey>/<64hex directoryId>/<64hex birth> for ptc-runs, goal-v3-runs and goals-v3,\n' +
+  '  goal-v3-usage:goals-v3/<64hex workspaceKey>/<64hex directoryId>/.meter/<64hex birth>,\n' +
+  '  model-retry-progress:usage/<64hex workspaceKey>/<64hex directoryId>/.retry-progress/<64hex birth>,\n' +
   '  or sessions/<64hex workspaceKey>/.ptc-mode/<64hex birth> | sessions/<64hex workspaceKey>/.teammates-mode/<64hex birth> for workspace-scoped modes.\n' +
   '  Teammate service journals: sessions/<64hex workspaceKey>/.teammates-service/<16hex birthPrefix>/<ledger|actors>/<64hex journalId> (roles: teammates-events / teammates-dispatch use ledger, teammates-actor uses actors).\n' +
-  '  Fresh migration requires COMPLETE coverage of every state-owned bound journal in the eight allowlisted on-disk roots: whole-manifest selection revocation is fail-closed STATE_MIGRATION_INCOMPLETE_COVERAGE listing missing locators and --journal additions. Valid legacy/unbound, foreign-stateId and out-of-shape entries are ignored; expected-shape uncertain/corrupt/symlink candidates fail STATE_MIGRATION_COVERAGE_UNKNOWN. Only the exact explicitly listed bound journal generations are copied; sibling session logs/history and unlisted subtrees are never copied.\n' +
+  '  Fresh migration requires COMPLETE coverage of every state-owned bound journal in the allowlisted on-disk roots: whole-manifest selection revocation is fail-closed STATE_MIGRATION_INCOMPLETE_COVERAGE listing missing locators and --journal additions. Valid legacy/unbound, foreign-stateId and out-of-shape entries are ignored; expected-shape uncertain/corrupt/symlink candidates fail STATE_MIGRATION_COVERAGE_UNKNOWN. Only the exact explicitly listed bound journal generations are copied; sibling session logs/history and unlisted subtrees are never copied.\n' +
   '  Source must carry a valid state manifest and already-bound journals; target must be absent or an empty fresh directory.\n' +
   '  Legacy unbound journals are refused. Stop all writers first (native leases block legitimate Neo writers; raw writers are not protected). Revoke-before-publish + durable source intent prevent transient dual-active; rerun the same command after a crash to auto-recover (receipt recovered:true, recovery resumed|alreadyPublished).'
   + '\nih-neo relocate journals-retain --source-home DIR --target-home DIR --journal <area>:<relativePath> [--journal ...] [--apply]\n' +
   '  Default is a read-only dry-run retention plan. --apply explicitly deletes ONLY verified duplicated source generation files.\n' +
   '  Requires valid revoked source marker matching active target stateId, exact bound source/target byte+size match; never deletes target, revoked marker, dirs or sibling logs. Repeated apply reports already-retained idempotently.\n' +
   '  Plans/applies validate every owned target journal with full production readers; plans/applies block with ineligible reason pending-repair (STATE_RETENTION_PENDING_REPAIR, zero deletions) while any other state-owned bound source journal is still missing/invalid or body-corrupt on target; finish journals-repair first.\n' +
-  '  No automatic/age-based retention. Same eight allowlisted areas and relativePath shapes as relocate journals.'
+  '  No automatic/age-based retention. Same allowlisted areas and relativePath shapes as relocate journals.'
   + '\nih-neo relocate journals-repair --source-home DIR --target-home DIR [--journal <area>:<relativePath> ...] [--apply]\n' +
   '  Explicit repair-forward for an already-partial completed migration (active target same stateId, matching valid source revoked marker, no active source manifest, no pending intent).\n' +
   '  Default is a read-only plan (never mutates). --apply requires explicit confirmation, verifies real bound readers against target stateId under source writer leases, and creates only verified missing owned bound journals via exclusive mkdir(ownerDir) + exclusive open generation file wx/fsync/postverify, without replacing any existing file or dir.\n' +

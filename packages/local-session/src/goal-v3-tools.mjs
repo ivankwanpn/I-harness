@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { DEFAULT_MAX_GOAL_ROUNDS } from '@ih-neo/session-goal'
+import { completionEvidence } from './goal-v3-evidence.mjs'
 
 /**
  * Isolated, model-facing get_goal/create_goal/update_goal tools over the
@@ -38,6 +39,7 @@ export const GOAL_V3_TOOL_ERROR_CODES = Object.freeze({
   budgetExhausted: 'GOAL_TOOL_BUDGET_EXHAUSTED',
   commandConflict: 'GOAL_TOOL_COMMAND_CONFLICT',
   commandRejected: 'GOAL_TOOL_COMMAND_REJECTED',
+  verificationRequired: 'GOAL_TOOL_VERIFICATION_REQUIRED',
   activationUnavailable: 'GOAL_ACTIVATION_UNAVAILABLE',
   activationFailed: 'GOAL_TOOL_ACTIVATION_FAILED',
 })
@@ -310,7 +312,8 @@ function parseUpdateArgs(args) {
       ),
     }
   for (const key of Object.keys(args))
-    if (!UPDATE_KEYS.has(key))
+    if (!UPDATE_KEYS.has(key) &&
+        !(key === 'evidence' && args.action === 'complete' && Array.isArray(args.evidence) && !args.evidence.length))
       return {
         error: toolError('GOAL_TOOL_INVALID_UPDATE', `update_goal does not accept "${key}".`),
       }
@@ -404,7 +407,9 @@ function matchesUpdate(existing, expected) {
     case 'resume':
       return existing.actor === 'user'
     case 'complete':
-      return existing.actor === 'model' && existing.evidence === undefined
+      // Evidence belongs to the original receipt. Replaying that coordinate
+      // never re-evaluates a later workspace or replaces its original proof.
+      return existing.actor === 'model'
     case 'blocked':
       return (
         existing.actor === 'model' &&
@@ -522,6 +527,8 @@ function failureFrom(cause, action) {
  *   Host-owned continuation activation port. Omitted ports report disarmed and reject create/resume before writing.
  * @param {number} [options.blockedAfterConsecutiveRounds=3]
  *   Positive safe-integer lower bound on verified rounds before a goal turn may self-report blocked.
+ * @param {(inputId:string,ref:object)=>boolean} [options.canResumeGoal] Host intent at the time of submission.
+ * @param {object} [options.evidenceSource] Host-owned, read-only sources for goal completion.
  * @returns {readonly object[]} Ordinary non-deferred tools: get_goal, create_goal, update_goal.
  */
 export function goalV3Tools(options) {
@@ -630,6 +637,7 @@ export function goalV3Tools(options) {
     const activates =
       (action === 'create' || action === 'resume') &&
       result?.goal?.ref?.id === goal.ref.id &&
+      result.goal.ref.revision === goal.ref.revision &&
       goal.status === 'active'
     if (!activates)
       return valueResult(goalValue(goal, observeActivation(activation, goal)))
@@ -787,7 +795,7 @@ export function goalV3Tools(options) {
         return activationRefusal('resume', goalId, revision)
       let result
       try {
-        result = await store.command(commandId, (view, lookup) => {
+        result = await store.command(commandId, (view, lookup, events) => {
           const existing = lookup(commandId)
           if (existing) {
             if (
@@ -836,6 +844,11 @@ export function goalV3Tools(options) {
                 'GOAL_TOOL_RESUME_PAUSED',
                 'The model cannot resume a paused goal; the user must resume it from the goal control or CLI. No changes were recorded.',
               )
+            if (options.canResumeGoal && !options.canResumeGoal(ctx.inputId, goal.ref))
+              throw new GoalToolFailure(
+                'GOAL_TOOL_CONTINUATION_REQUIRED',
+                'The user has not requested resuming this goal version. Do not retry this action. Answer the current question only.',
+              )
             if (view.budget?.exhausted)
               throw new GoalToolFailure(
                 'GOAL_TOOL_BUDGET_EXHAUSTED',
@@ -866,7 +879,14 @@ export function goalV3Tools(options) {
             case 'resume':
               return { type: 'resume', commandId, actor: 'user', expected }
             case 'complete':
-              return { type: 'complete', commandId, actor: 'model', expected }
+              return completionEvidence(options.evidenceSource, goal, ctx, events).then(({ reason, evidence }) => {
+                if (reason) throw new GoalToolFailure(
+                  GOAL_V3_TOOL_ERROR_CODES.verificationRequired,
+                  reason + ' The goal remains open. Inspect the original evidence before taking further action.',
+                )
+                return { type: 'complete', commandId, actor: 'model', expected,
+                  ...(evidence.length && { evidence }) }
+              })
             case 'blocked':
               return {
                 type: 'blocked',

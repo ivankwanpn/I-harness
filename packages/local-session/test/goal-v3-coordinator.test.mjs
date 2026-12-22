@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import * as neoCommitLog from '@ih-neo/session-commit-log'
 import { toolContextJournalHeader } from '@ih-neo/commit-log-journal'
 import { goalRoundInputId } from '@ih-neo/session-goal'
@@ -67,7 +67,9 @@ function createHost(world) {
       if (!anchor) return null
       return { anchor: structuredClone(anchor) }
     },
+    async pendingRetry() { return world.retry },
     async submit(dispatch) {
+      world.lastDispatchTime = Date.now()
       world.dispatches.push({
         inputId: dispatch.inputId,
         sessionId: dispatch.sessionId,
@@ -172,6 +174,7 @@ async function setup() {
       now,
     })
     world.coordinator = coordinator
+    onTestFinished(() => coordinator.close())
     return coordinator
   }
   spawn()
@@ -855,52 +858,97 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
       halted: { code: GOAL_V3_COORDINATOR_CODES.dispatchUnconfirmed },
     })
 
-    // The original ambiguous turn eventually completes. A disarmed coordinator settles it without dispatching.
+    // The earlier explicit resume is still valid. It may start one NEW
+    // round once the old result is verified, never resubmit the old ticket.
     f.world.turns.set(first.inputId, {
       ...f.world.turns.get(first.inputId),
       status: 'completed',
       usage: { knownTokens: 25 },
     })
     await f.wake()
-    expect(f.world.dispatches).toHaveLength(1)
+    await f.wake()
+    expect(f.world.dispatches).toHaveLength(2)
+    expect(f.world.dispatches[1].inputId).not.toBe(first.inputId)
+    expect(f.world.dispatches[1].origin).toEqual({
+      kind: 'goal', goalId: goal.id, revision: 2, round: 2,
+    })
     state = await f.store.state()
     expect(state.goal).toMatchObject({
       status: 'active',
       ref: { id: goal.id, revision: 2 },
-      roundsStarted: 1,
-      roundsClosed: 1,
-      openRound: null,
-      usedTokens: 25,
-    })
-    expect(f.port.activation()).toBe('disarmed')
-
-    // Only another explicit human resume starts round 2.
-    f.beginHuman('human-3')
-    const resumedAgain = await f.run(
-      'update_goal',
-      { goal_id: goal.id, revision: 2, action: 'resume' },
-      'human-3',
-      'resume-2',
-    )
-    expect(resumedAgain.result.errorCode).toBeUndefined()
-    f.finishHuman('human-3')
-    await f.wake()
-    expect(f.world.dispatches).toHaveLength(2)
-    expect(f.world.dispatches[1].origin).toEqual({
-      kind: 'goal',
-      goalId: goal.id,
-      revision: 3,
-      round: 2,
-    })
-    state = await f.store.state()
-    expect(state.goal).toMatchObject({
-      status: 'active',
-      ref: { id: goal.id, revision: 3 },
       roundsStarted: 2,
       roundsClosed: 1,
       openRound: 2,
       usedTokens: 25,
     })
+  })
+
+  it('keeps one pending execution generation if a resume response is lost and retried in another host', async () => {
+    const f = await setup()
+    const created = await f.createViaTools('lead')
+    f.finishHuman('lead')
+    await f.wake()
+    const old = f.world.dispatches[0]
+    f.beginHuman('next')
+    const resume = () => f.run('update_goal',
+      { goal_id: created.value.goal.id, revision: 1, action: 'resume' }, 'next', 'resume-once')
+    expect((await resume()).result.errorCode).toBeUndefined()
+    const first = f.world.coordinator
+    const intent = (await f.ledger.read()).pendingActivation
+    expect(intent.runId).toBeTruthy()
+    const second = f.spawn()
+    try {
+      expect((await resume()).result.errorCode).toBeUndefined()
+      expect((await f.ledger.read()).pendingActivation).toEqual(intent)
+      f.finishHuman('next')
+      f.world.turns.set(old.inputId, { status: 'completed', usage: { knownTokens: 8 } })
+      await first.wake()
+      await second.wake()
+      expect((await f.ledger.read()).runId).toBe(intent.runId)
+      expect(f.world.dispatches).toHaveLength(2)
+      expect(f.world.notices.filter(e => e.type === 'goal-v3/armed')).toHaveLength(2)
+    } finally { await first.close() }
+  })
+
+  it('holds local dispatch and reports an unconfirmed stop on an unavailable intent journal', async () => {
+    const f = await setup()
+    await f.createViaTools('lead')
+    const save = f.store.command
+    f.store.command = async () => { throw Error('simulated write failure') }
+    try { await expect(f.world.coordinator.stop('lead')).rejects.toThrow() }
+    finally { f.store.command = save }
+    f.finishHuman('lead')
+    await f.wake()
+    expect(f.world.dispatches).toEqual([])
+    expect(await f.world.coordinator.inspect()).toMatchObject({
+      activation: 'disarmed', halted: { code: 'GOAL_STOP_UNCONFIRMED' },
+    })
+    expect((await f.store.state()).goal.status).toBe('active')
+  })
+
+  it.each(['original', 'new'])('honors a stop from the %s owner while a valid resume awaits the old receipt', async who => {
+    const f = await setup()
+    const created = await f.createViaTools('human-1', { max_goal_rounds: 5 })
+    f.finishHuman('human-1')
+    await f.wake()
+    const first = f.world.dispatches[0]
+    const original = f.world.coordinator
+    const next = f.spawn()
+    f.beginHuman('human-2')
+    const result = await f.run('update_goal',
+      { goal_id: created.value.goal.id, revision: 1, action: 'resume' }, 'human-2', 'continue-once')
+    expect(result.result.errorCode).toBeUndefined()
+    f.finishHuman('human-2')
+    await next.wake()
+    expect((await next.inspect()).hint).toBe('waiting-for-prior-round')
+    expect(await (who === 'new' ? next : original).stop(first.inputId)).toBe(true)
+    f.world.turns.set(first.inputId, { status: 'stopped', usage: { knownTokens: 10 } })
+    await f.wake()
+    await original.wake()
+    expect((await f.store.state()).goal).toMatchObject({ status: 'paused', roundsClosed: 1 })
+    expect(f.world.dispatches).toHaveLength(1)
+    expect((await next.inspect()).armed).toBe(false)
+    await original.close()
   })
 
   it('never resends an already dispatched round after a crash when the original turn is unconfirmed', async () => {
@@ -1298,7 +1346,7 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     })
   })
 
-  it('closes a failed terminal round, halts until explicit resume, and fails closed when terminal usage is unverified', async () => {
+  it('halts after an actual failure but does not stop a successful unbudgeted round for missing usage', async () => {
     const f = await setup()
     const created = await f.createViaTools('human-1', { max_goal_rounds: 5 })
     const goal = created.value.goal
@@ -1342,22 +1390,152 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     const second = f.world.dispatches[1]
     expect(second.origin).toEqual({ kind: 'goal', goalId: goal.id, revision: 2, round: 2 })
 
-    // Missing usage on a completed terminal turn: never close the round or dispatch more; disarm.
+    // The work is confirmed independently of the absent meter.
     await f.finishGoalTurn(second.inputId, { usage: null })
     state = await f.store.state()
     expect(state.goal).toMatchObject({
       status: 'active',
       ref: { id: goal.id, revision: 2 },
-      roundsStarted: 2,
-      roundsClosed: 1,
-      openRound: 2,
+      roundsStarted: 3,
+      roundsClosed: 2,
+      openRound: 3,
       usedTokens: 7,
     })
-    expect(f.port.activation()).toBe('disarmed')
+    expect(state.usagePending).toBe(true)
+    expect(f.port.activation()).toBe('armed')
     inspected = await f.world.coordinator.inspect()
-    expect(inspected.halted?.code).toBe(GOAL_V3_COORDINATOR_CODES.usageUnconfirmed)
-    expect(f.world.dispatches).toHaveLength(2)
+    expect(inspected.halted).toBeNull()
+    expect(f.world.dispatches).toHaveLength(3)
   })
+
+  const observations = [
+    ['complete', { knownTokens: 75, complete: true }],
+    ['absent', null],
+    ['partial', { knownTokens: 75, complete: false, partialAttempts: 1 }],
+    ['lost step', { knownTokens: 75, complete: false, missing: 1 }],
+    ['late duplicate', { knownTokens: 75, complete: false, missing: 1 }],
+  ]
+  it.each(observations.flatMap(([label, usage]) => [null, 100].map(budget => [label, budget, usage])))(
+    'settles confirmed work with %s usage and threshold %s independently',
+    async (label, budget, usage) => {
+      const f = await setup()
+      const created = await f.store.apply({
+        type: 'create', actor: 'user', commandId: 'meter', expected: null, objective: 'Check the fixture',
+        ...(budget && { budgetTokens: budget }),
+      })
+      f.beginHuman('enable')
+      const resumed = await f.run('update_goal', {
+        goal_id: created.goal.ref.id, revision: 1, action: 'resume',
+      }, 'enable')
+      expect(resumed.value.activation).toBe('armed')
+      f.finishHuman('enable')
+      await f.wake()
+      const [first] = f.world.dispatches
+      await f.finishGoalTurn(first.inputId, { usage })
+      const waiting = budget !== null && !usage?.complete
+      const state = await f.store.state()
+      expect(state.goal).toMatchObject({ status: 'active', roundsClosed: 1, roundsStarted: waiting ? 1 : 2 })
+      expect(Boolean(state.usagePending)).toBe(!usage?.complete)
+      expect(f.world.dispatches).toHaveLength(waiting ? 1 : 2)
+      expect(f.port.activation()).toBe('armed')
+      if (waiting) expect((await f.world.coordinator.inspect()).hint).toBe('usage-pending')
+      if (label === 'late duplicate') {
+        const before = f.world.dispatches.length
+        for (let i = 0; i < 2; i++) await f.store.accountUsage(first, { knownTokens: 95, complete: true })
+        expect((await f.store.state()).goal).toMatchObject({ usedTokens: 95, roundsClosed: 1 })
+        expect((await f.store.state()).usagePending).toBeFalsy()
+        expect(f.world.dispatches).toHaveLength(before)
+        await f.wake()
+        expect(f.world.dispatches).toHaveLength(2)
+      }
+    }, 15000,
+  )
+
+  it.each([95,105,'pause','changed'])('rechecks the outstanding user threshold without a manual wake (%s)', async value => {
+    const f = await setup()
+    await f.store.apply({ type: 'create', actor:'user', commandId:'delayed', expected:null,
+      objective:'Finish the last step', maxGoalRounds:2, budgetTokens:100 })
+    f.beginHuman('enable')
+    await f.run('update_goal', { goal_id:'delayed', revision:1, action:'resume' }, 'enable')
+    f.finishHuman('enable')
+    await f.wake()
+    const [first] = f.world.dispatches
+    await f.finishGoalTurn(first.inputId,{usage:{knownTokens:75, complete:false, missing:1}})
+    expect((await f.world.coordinator.inspect()).hint).toBe('usage-pending')
+    const before = await f.store.state()
+    if (value === 'pause' || value === 'changed') {
+      await f.store.apply({type:'pause',commandId:'stop',actor:'user',expected:before.goal.ref})
+      if (value === 'changed') {
+        await f.store.apply({type:'complete',commandId:'done',actor:'user',expected:(await f.store.read()).ref})
+        await f.store.apply({type:'create',commandId:'replacement',actor:'user',expected:(await f.store.read()).ref,
+          objective:'Another task'})
+      }
+    }
+    const knownTokens = typeof value === 'number' ? value : 95
+    await f.store.accountUsage(first, {knownTokens,complete:true})
+    await f.store.accountUsage(first, {knownTokens,complete:true})
+    await vi.waitFor(async () => {
+      const live = await f.world.coordinator.inspect()
+      if (value === 95) expect(live.phase).toBe('dispatched')
+      else expect(live.armed).toBe(false)
+    },{timeout:7000,interval:100})
+    const count = f.world.dispatches.length
+    expect(count).toBe(value === 95 ? 2 : 1)
+    const final = await f.store.state()
+    expect(final.goal.usedTokens).toBe(value === 'changed' ? 0 : knownTokens)
+    expect(final.goal.roundsClosed).toBe(value === 'changed' ? 0 : 1)
+    console.log('R8 late meter', {value, known:final.goal.usedTokens, admissions:count, closed:final.goal.roundsClosed})
+  }, 15000)
+
+  it.each(['waiting','paused','attempting','unsent','failed'])('does not spend the last round while a retry is still %s', async kind => {
+    const f = await setup()
+    const created = await f.createViaTools('lead',{max_goal_rounds:2})
+    f.finishHuman('lead')
+    await f.wake()
+    const first = f.world.dispatches[0]
+    await f.finishGoalTurn(first.inputId,{status:'interrupted',usage:{knownTokens:2,complete:true}})
+    f.world.retry = { inputId:first.inputId, phase:kind === 'paused' ? 'waiting' : kind === 'unsent' ? 'stopped' : kind,
+      unsent:kind==='unsent', nextAttemptAt:Date.now()+1800, retriesUsed:1,maxRetries:2 }
+    f.beginHuman('continue')
+    await f.run('update_goal',{goal_id:created.value.goal.id,revision:1,action:'resume'},'continue')
+    f.finishHuman('continue')
+    await f.wake()
+    expect(f.world.dispatches).toHaveLength(1)
+    expect((await f.store.state()).goal.roundsStarted).toBe(1)
+    if (kind === 'paused') {
+      await f.store.apply({type:'pause',commandId:'stop',actor:'user',expected:(await f.store.read()).ref})
+    }
+    if (kind === 'paused' || kind === 'attempting') {
+      await new Promise(resolve => setTimeout(resolve,Math.max(30,f.world.retry.nextAttemptAt-Date.now()+500)))
+      expect(f.world.dispatches).toHaveLength(1)
+      expect((await f.store.state()).goal.roundsStarted).toBe(1)
+    } else {
+      expect((await f.world.coordinator.inspect()).hint).toBe('retry-wait')
+      await vi.waitFor(() => expect(f.world.dispatches).toHaveLength(2),{timeout:7000,interval:50})
+      expect(f.world.lastDispatchTime).toBeGreaterThanOrEqual(f.world.retry.nextAttemptAt)
+      expect((await f.store.state()).goal.roundsStarted).toBe(2)
+    }
+    console.log('R2 saved first step', {kind,admissions:f.world.dispatches.length,prior:1,early:0})
+  },15000)
+
+  it.each([null, 100])('keeps verified completion closed with no usage and threshold %s', async budget => {
+    const f = await setup()
+    await f.store.apply({ type: 'create', actor: 'user', commandId: 'verified', expected: null,
+      objective: 'Check the fixture', ...(budget && { budgetTokens: budget }) })
+    f.beginHuman('enable')
+    await f.run('update_goal', { goal_id: 'verified', revision: 1, action: 'resume' }, 'enable')
+    f.finishHuman('enable')
+    await f.wake()
+    await f.store.apply({ type: 'complete', actor: 'user', commandId: 'done', expected: (await f.store.read()).ref,
+      evidence: ['The operator verified the fixture'] })
+    await f.finishGoalTurn(f.world.dispatches[0].inputId, { usage: null })
+    await f.restart()
+    await f.wake()
+    expect(await f.store.state()).toMatchObject({
+      usagePending: true, goal: { status: 'complete', roundsClosed: 1, openRound: null },
+    })
+    expect(f.world.dispatches).toHaveLength(1)
+  }, 15000)
 
   it('keeps v3 round inputs, command IDs and prompts separate from the legacy goal protocol', () => {
     const legacy = goalRoundInputId({ birth: BIRTH, runId: 'run-1', goalId: 'legacy-goal', round: 1 })
@@ -1451,6 +1629,7 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
       })
       const byName = Object.fromEntries(tools.map((tool) => [tool.definition.name, tool]))
       world.origins.set('human-ws', { kind: 'human' })
+      world.turns.set('human-ws', { status: 'started', origin: { kind: 'human' } })
       world.anchors.set('human-ws', structuredClone(DEFAULT_ANCHOR))
       world.pendingHuman = true
       world.idle = false
@@ -1473,6 +1652,11 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
       expect(world.dispatches).toHaveLength(0)
       world.pendingHuman = false
       world.idle = true
+      // An idle observation cannot substitute for the authoring turn's receipt.
+      await coordinator.wake()
+      expect(world.dispatches).toHaveLength(0)
+      expect((await store.state()).goal.roundsStarted).toBe(0)
+      world.turns.set('human-ws', { status: 'completed', origin: { kind: 'human' } })
       await coordinator.wake()
       expect(world.dispatches).toHaveLength(1)
       expect(world.dispatches[0].origin).toEqual({

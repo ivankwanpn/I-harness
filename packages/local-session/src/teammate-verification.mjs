@@ -1,4 +1,58 @@
+import { workspaceFileReader } from '@ih-neo/workspace-tools'
 import { programReceipts } from './ptc-receipts.mjs'
+
+// The tool already had permission to read these files in this turn. Pin
+// only those versions, without enumerating the project or following paths
+// from a model answer. A missing pin must never turn into a newer version.
+export async function checkedWorkspaceFiles(history, ctx, workspace, readProgram) {
+  const files = new Map()
+  function retain(content) {
+    const { path, version } = JSON.parse(content)
+    if (typeof path === 'string' && /^[a-f0-9]{64}$/.test(version)) files.set(path, version)
+  }
+  for (let i = ctx.start + 1; i <= history.headRevision; i++) {
+    const fact = history.entryAt(i)?.record.fact
+    if (fact?.type !== 'tool/result' || fact.start !== ctx.start || fact.inputId !== ctx.inputId) continue
+    const request = history.entryAt(fact.request)?.record.fact
+    const call = request?.calls?.find(c => c.id === fact.callId)
+    const entries = call?.name === 'run_code' ? programReceipts(call, fact) : [{ call, result: fact }]
+    for (const entry of entries ?? []) {
+      if (entry.call?.name !== 'read_file' || entry.result.errorCode) continue
+      retain(entry.result.content)
+    }
+  }
+  if (ctx.nestedCall && readProgram) {
+    const { inputId, start, request, outerCallId: callId } = ctx
+    const program = await readProgram({ inputId, start, request, callId })
+    for (const call of program.calls)
+      if (call.tool === 'read_file' && call.outcome === 'success' && call.content) retain(call.content)
+  }
+  if (!files.size) return
+  const read = await workspaceFileReader(workspace)
+  const pins = [...files].map(([path, version]) => ({ path, version }))
+  const confirm = async () => {
+    for (const pin of pins) await read({ ...pin, maxBytes: 4 }, ctx.signal)
+    return pins
+  }
+  await confirm()
+  return confirm
+}
+
+// Delivery (including acknowledged mail) alone cannot establish integration.
+// Only a native reference selected when completing this goal can do so.
+export function goalTurnIntegration(goal, memberId, turnId, history) {
+  if (goal?.status !== 'complete' || goal.completion?.actor !== 'model' || !turnId) return
+  for (const item of goal.completion.evidence) {
+    let proof
+    try { proof = JSON.parse(item) } catch { continue }
+    if (!['check', 'file'].includes(proof?.kind) || proof.memberId !== memberId || proof.turnId !== turnId ||
+        !/^[1-9]\d*\.[a-f0-9]{64}$/.test(proof.anchor)) continue
+    const entry = history.entryAt(Number(proof.anchor.split('.')[0]))
+    if (entry?.anchor === proof.anchor && entry.record.fact.type === 'tool/result' &&
+        entry.record.fact.inputId === turnId && !entry.record.fact.errorCode)
+      return { turnId, goalId: goal.ref.id, revision: goal.ref.revision }
+  }
+}
 
 // A returned tool result only proves that the call settled. Derive check
 // outcomes from native receipts, never from a model answer or a task status.
@@ -9,7 +63,7 @@ const kinds = new Map([
   ['run_confined_snapshot_command', 'confined-snapshot-command-receipt'],
 ])
 
-export function checkEvidence(tool, fact) {
+export function checkEvidence(tool, fact, call) {
   const kind = kinds.get(tool)
   if (!kind) return
   const unknown = { tool, id: null, status: 'unknown', exitCode: null }
@@ -23,14 +77,23 @@ export function checkEvidence(tool, fact) {
   if (receipt?.kind !== kind) return unknown
   const ordinary = tool === 'run_workspace_check'
   const name = tool === 'run_confined_snapshot_command' ? receipt.commandId : receipt.checkId
+  if (call?.argumentsJson !== undefined) {
+    try {
+      const args = JSON.parse(call.argumentsJson)
+      if ((tool === 'run_confined_snapshot_command' ? args.commandId : args.checkId) !== name) return unknown
+    } catch { return unknown }
+  }
   const id = typeof name === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(name) ? name : null
   const exitCode = Number.isSafeInteger(receipt.exitCode) ? receipt.exitCode : null
   const result = ordinary ? receipt.status : receipt.verdict
   const observed = ordinary ? receipt.closeObserved === true :
     receipt.launched === true && receipt.treeDrained === true
   const streams = ordinary ? [receipt] : [receipt.streams?.stdout, receipt.streams?.stderr]
-  const truncated = streams.some(s => s?.truncated === true)
-  const complete = streams.every(s => s?.truncated === false && (ordinary || s.eof === true))
+  const truncated = streams.some(s => s?.truncated === true) ||
+    receipt.stdoutTruncated === true || receipt.stderrTruncated === true
+  const complete = !truncated && !receipt.stopRequested && !receipt.signal && !receipt.error &&
+    (!receipt.terminalReason || receipt.terminalReason === 'natural-exit') &&
+    streams.every(s => s?.truncated === false && (ordinary || s.eof === true))
   const notStarted = ordinary
     ? ['denied', 'unavailable', 'spawn-error'].includes(result) ||
       (result === 'cancelled' && ['aborted-before-approval', 'aborted-during-approval'].includes(receipt.reason))
@@ -46,12 +109,11 @@ export function checkEvidence(tool, fact) {
 // can print an arbitrary "receipt" or fail after a completed check.
 export function programChecks(call, fact) {
   const checks = new Map()
-  if (call.name !== 'run_code' || typeof fact.content !== 'string' ||
-      ![...kinds.keys()].some(tool => fact.content.includes(tool))) return checks
+  if (call.name !== 'run_code') return checks
   const entries = programReceipts(call, fact)
   if (!entries) return
   for (const entry of entries) {
-    const check = checkEvidence(entry.call.name, entry.result)
+    const check = checkEvidence(entry.call.name, entry.result, entry.call)
     if (check) checks.set(entry.index - 1, check)
   }
   return checks
@@ -75,7 +137,7 @@ export function turnVerification(history, inputId, start) {
       if (entry.call.name === 'run_code') {
         const nested = programChecks(entry.call, fact)
         if (nested) entry.checks = [...nested.values()]
-      } else entry.checks = [checkEvidence(entry.call.name, fact)]
+      } else entry.checks = [checkEvidence(entry.call.name, fact, entry.call)]
     }
   }
   const max = 8

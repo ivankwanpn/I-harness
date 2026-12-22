@@ -316,9 +316,10 @@ test('reports one active model dispatch and seven queued inputs without opening 
   expect(f.requests).toHaveLength(8)
 }, 30000)
 
-test('distinguishes an executing read, pending approval, and a recorded uncertain write without acting on them', async (t) => {
+test('observes an uncertain write during live verification without reissuing the tool or model request', async (t) => {
   const readStarted = Promise.withResolvers()
   const writeStarted = Promise.withResolvers()
+  const checking = Promise.withResolvers()
   const describe = (name, effect, other = {}) => ({
     effect,
     ...other,
@@ -331,10 +332,17 @@ test('distinguishes an executing read, pending approval, and a recorded uncertai
       describe('fixture_read', 'read'),
       describe('fixture_write', 'write', { confirmEachCall: true, timeoutMs: 60000 }),
     ],
-    async *stream({ number }) {
-      if (number !== 1) throw Error('Diagnostics started an unexpected model call')
-      yield eventCall('reading', 'fixture_read')
-      yield eventCall('writing', 'fixture_write')
+    async *stream({ number, request, gate }) {
+      if (number === 1) {
+        yield eventCall('reading', 'fixture_read')
+        yield eventCall('writing', 'fixture_write')
+      } else if (number === 2) {
+        const hold = gate()
+        request.onStreamActivity?.('response-start')
+        checking.resolve(hold.resolve)
+        await hold.promise
+        yield { type: 'text/chunk', text: text.model }
+      } else throw Error('Diagnostics started an unexpected model call')
       yield { type: 'end' }
     },
     async mount({ name, operation, gate, scratch }) {
@@ -397,36 +405,52 @@ test('distinguishes an executing read, pending approval, and a recorded uncertai
     active: reading.active,
   })
   expect(f.invocations.map(({ name }) => name)).toEqual(['fixture_read'])
+  expect(f.requests).toHaveLength(1)
   await host.request('approval/decide', { token: pending.token, decision: 'allow' })
   const operation = await writeStarted.promise
-  const uncertain = await until(async () => {
-    const receipt = host.notices.find(
-      (notice) =>
-        notice.type === 'committed' &&
-        notice.record.fact.type === 'tool/result' &&
-        notice.record.fact.callId === 'writing',
-    )
-    expect(receipt?.record.fact.errorCode).toBe('TOOL_TIMEOUT_OUTCOME_UNKNOWN')
-    const observed = safe(await host.diagnostics({ birth }))
-    expect(observed).toMatchObject({
-      active: 'outcome-unconfirmed',
-      queuedCount: 0,
-      fault: 'tool-outcome-unconfirmed',
-    })
-    return observed
+  // The original turn starts its second step before either observer reads it.
+  const finish = await checking.promise
+  const facts = () => host.notices.filter(n => n.type === 'committed').map(n => n.record.fact)
+  expect(facts().filter(f => f.type === 'tool/result' && f.callId === 'writing'))
+    .toMatchObject([{ errorCode: 'TOOL_TIMEOUT_OUTCOME_UNKNOWN' }])
+  expect(f.requests).toHaveLength(2)
+  expect(f.requests[1].messages.find(m => m.toolCallId === 'writing')).toMatchObject({
+    role: 'tool', content: expect.stringContaining('TOOL_TIMEOUT_OUTCOME_UNKNOWN'),
   })
   expect(operation.aborted).toBe(false)
+  const generation = await generationAt(ws, sessionId)
+  const before = await readFile(generation)
+  const live = safe(await host.diagnostics({ birth }))
+  expect(live).toMatchObject({
+    observer: 'live',
+    active: 'started',
+    hold: 'none',
+    modelStage: 'receiving',
+    queuedCount: 0,
+    fault: 'tool-outcome-unconfirmed',
+  })
   const journal = safe(await ws.diagnostics(sessionId, { birth }), { sdk: true })
   expect(journal).toMatchObject({
     observer: 'journal-only',
     active: 'outcome-unconfirmed',
+    hold: 'held',
+    modelStage: 'unknown',
     queuedCount: 0,
     fault: 'tool-outcome-unconfirmed',
   })
-  expect(journal.hold).toEqual(uncertain.hold)
-  expect(uncertain.hold).not.toEqual(approval.hold)
+  expect(safe(await host.diagnostics({ birth }))).toEqual(live)
+  expect(await readFile(generation)).toEqual(before)
+  expect(f.requests).toHaveLength(2)
+  finish()
+  await until(() => expect(facts().at(-1)).toMatchObject({
+    type: 'turn/end', inputId: 'tool-input', answer: text.model,
+  }))
+  expect(facts().filter(f => f.type === 'turn/start')).toHaveLength(1)
+  expect(safe(await host.diagnostics({ birth }))).toMatchObject({
+    active: 'idle', modelStage: 'unknown', queuedCount: 0, fault: 'tool-outcome-unconfirmed',
+  })
   expect(f.invocations.map(({ name }) => name)).toEqual(['fixture_read', 'fixture_write'])
-  expect(f.requests).toHaveLength(1)
+  expect(f.requests).toHaveLength(2)
   expect(await readFile(path.join(f.scratch, 'synthetic-effect.txt'), 'utf8')).toBe('One local effect.\n')
 }, 30000)
 

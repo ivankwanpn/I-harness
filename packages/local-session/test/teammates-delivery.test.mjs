@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
-import { openTextEventHistory, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
+import { commitLogJournal, openTextEventHistory, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
+import { acknowledgeInterruptedTurn, cancelQueuedInput, openTextSession } from '@ih-neo/core'
 import { makeCompletionMessageId } from '@ih-neo/teammates'
-import { observedTeamNotices } from '../src/teammates-delivery.mjs'
+import { programReceipts } from '../src/ptc-receipts.mjs'
+import { createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, settledTeamNoticeIds } from '../src/teammates-delivery.mjs'
 
 const root = 'lead'
 const teamId = 'desktop-team:' + root
@@ -20,11 +22,30 @@ const agent = {
 const wait = { messages: [message], agents: [] }
 const page = 'x'.repeat(33 * 1024)
 
+function journal(facts) {
+  const header = turnOriginJournalHeader(root)
+  const records = []
+  function append(op) {
+    const record = {
+      seq: records.length + 1, entries: [], ops: [op],
+      digest: createHash('sha256').update(JSON.stringify([records.length, op])).digest('hex'),
+    }
+    records.push(record)
+    return record
+  }
+  append({ kind: 'header', value: header })
+  for (const neoTextFact of facts) append({ kind: 'meta', patch: { neoTextFact } })
+  return () => ({
+    sessionId: root, open: true, mode: 'write', header: () => header, records: () => records.slice(),
+    async append(build) { return append(build({ lastRecord: records.at(-1) }).ops[0]) },
+  })
+}
+
 // Replay real schema-4 transitions in memory. Validate them outside the recovery
 // helper so a broken journal cannot make the negative cases pass by accident.
 async function observed({
   name = 'wait_agent', output = wait, args = {}, errorCode, input = notice, followup = true,
-  read = row => [row],
+  read = row => [row], completed = false,
 } = {}) {
   const inputId = 'human'
   const start = 2
@@ -43,23 +64,206 @@ async function observed({
     type: 'tool/result', inputId, start, request: revision, callId: 'observe',
     content: JSON.stringify(output), ...(errorCode && { errorCode }),
   })
-  if (followup) request('next', 'read_file', { path: 'README.md' })
-  facts.push({ type: 'turn/interrupted', inputId, start })
-  const header = turnOriginJournalHeader(root)
-  const ops = [{ kind: 'header', value: header }, ...facts.map(neoTextFact => ({ kind: 'meta', patch: { neoTextFact } }))]
-  const records = ops.map((op, i) => ({
-    seq: i + 1, entries: [], ops: [op], digest: createHash('sha256').update(JSON.stringify(op)).digest('hex'),
-  }))
-  const log = { sessionId: root, open: true, header: () => header, records: () => records }
-  const [turn] = openTextEventHistory(log).inputs
-  expect(turn).toMatchObject({ inputId, start, status: 'interrupted' })
-  const row = { inputId, start, step, status: 'completed', inputMeter: { outcome: 'tools', attempts: 1 } }
-  return observedTeamNotices(log, root, teamId, turn, { read: async () => read(row) })
+  if (followup) {
+    const next = request('next', 'read_file', { path: 'README.md' })
+    if (completed) facts.push({ type: 'tool/result', request: next, inputId, start, callId: 'next', content: 'ok' })
+  }
+  facts.push(completed
+    ? { type: 'turn/end', inputId, start, answer: 'Done.' }
+    : { type: 'turn/interrupted', inputId, start })
+  const log = journal(facts)()
+  const [turn, queued] = openTextEventHistory(log).inputs
+  expect(turn).toMatchObject({ inputId, start, status: completed ? 'completed' : 'interrupted' })
+  const outcome = completed && !followup ? 'end' : 'tools'
+  const row = { inputId, start, step, status: 'completed', inputMeter: { outcome, attempts: 1 } }
+  const presentations = { read: async () => read(row) }
+  const ids = await settledTeamNoticeIds(log, root, teamId, presentations)
+  if (!completed) expect(await observedTeamNotices(log, root, teamId, turn, presentations)).toEqual(ids)
+  // A synchronous check cannot override a missing cold presentation.
+  expect(handledTeamNotice(log, root, teamId, queued, facts.length)).toBe(false)
+  if (completed) {
+    const live = createTeamPresentationIndex()
+    expect(handledTeamNotice(log, root, teamId, queued, 0, live)).toBe(false)
+    const readings = await presentations.read().catch(() => null)
+    if (readings) for (const reading of readings) live.observe({ type: 'model/presentation', reading })
+    else live.observe({ type: 'model/presentation-unconfirmed', inputId, start, step })
+    expect(handledTeamNotice(log, root, teamId, queued, 0, live)).toBe(ids.includes(queued.inputId))
+    live.observe({ type: 'model/presentation-unconfirmed', inputId, start, step })
+    expect(handledTeamNotice(log, root, teamId, queued, 0, live)).toBe(false)
+  }
+  return ids
 }
 
 it('retires only the matching queued completion after a confirmed wait or roster read', async () => {
   expect(await observed()).toEqual([notice.inputId])
   expect(await observed({ name: 'list_agents', output: { agents: [agent] } })).toEqual([notice.inputId])
+})
+
+it('requires a complete matching presentation for the final step of an ordinary turn', async () => {
+  const end = { completed: true, followup: false }
+  expect(await observed(end)).toEqual([notice.inputId])
+  expect(await observed({ ...end, read: () => [] })).toEqual([])
+  expect(await observed({ ...end, read: row => [{ ...row, activeContext: { coveredBatches: 1 } }] })).toEqual([])
+  expect(await observed({ ...end, read: row => [{ ...row, inputMeter: { outcome: 'tools', attempts: 1 } }] })).toEqual([])
+  expect(await observed({ ...end, output: { ...wait, padding: page } })).toEqual([])
+})
+
+function readTwo() {
+  const inputId = 'owner'
+  const start = 2
+  const second = { ...notice, inputId: 'teammate:' + id('second') }
+  const facts = [
+    { type: 'input/admitted', inputId, text: 'Review.', origin: { kind: 'human' } },
+    { type: 'turn/start', inputId },
+    { type: 'tool/request', inputId, start, text: '', calls: [{ name: 'wait_agent', id: 'wait', argumentsJson: '{}' }] },
+    { type: 'tool/result', inputId, start, request: 3, callId: 'wait',
+      content: JSON.stringify({ messages: [message, { ...message, id: id('second') }] }) },
+    { type: 'tool/request', inputId, start, text: '', calls: [{ name: 'read_file', id: 'next', argumentsJson: '{}' }] },
+  ]
+  const row = { inputId, start, step: 4, status: 'completed', inputMeter: { outcome: 'tools', attempts: 1 } }
+  return { inputId, start, facts, queued: [notice, second], presentations: { read: async () => [row] } }
+}
+
+it.each(['interrupted', 'completed'])('matches late admission after a newer turn, preserving unread mail and user input (%s)', async status => {
+  const { inputId, start, facts, presentations } = readTwo()
+  if (status === 'interrupted') facts.push({ type: 'turn/interrupted', inputId, start })
+  else {
+    facts.push({ type: 'tool/result', inputId, start, request: 5, callId: 'next', content: 'ok' })
+    facts.push({ type: 'turn/end', inputId, start, answer: 'Old response.' })
+  }
+  facts.push({ type: 'input/admitted', inputId: 'newer', text: 'Other question.' })
+  const later = facts.push({ type: 'turn/start', inputId: 'newer' })
+  facts.push({ type: 'turn/end', inputId: 'newer', start: later, answer: 'Other response.' })
+  const unread = { ...notice, inputId: 'teammate:' + id('different') }
+  const human = { type: 'input/admitted', inputId: 'queued-human', text, origin: { kind: 'human' } }
+  const open = journal([...facts, notice, unread, human])
+  if (status === 'completed') {
+    const log = open()
+    const live = createTeamPresentationIndex()
+    for (const reading of await presentations.read()) live.observe({ type: 'model/presentation', reading })
+    expect(openTextEventHistory(log).inputs.filter(q => handledTeamNotice(log, root, teamId, q, 0, live))
+      .map(q => q.inputId)).toEqual([notice.inputId])
+  }
+  for (let i = 0; i < 2; i++) {
+    const log = open()
+    const targets = await settledTeamNoticeIds(log, root, teamId, presentations)
+    expect(targets).toEqual(i === 0 ? [notice.inputId] : [])
+    for (const token of targets) await cancelQueuedInput(commitLogJournal(log), token)
+    const history = openTextEventHistory(log)
+    expect(history.inputs.filter(input => input.status === 'queued').map(input => [input.inputId, input.text]))
+      .toEqual([[unread.inputId, text], [human.inputId, text]])
+    expect(history.inputs.find(input => input.inputId === notice.inputId)).toMatchObject({ status: 'cancelled', text })
+  }
+})
+
+it('does not suppress a notice without a verified target for a stopped wait', async () => {
+  for (const name of ['wait_agent', 'read_file']) {
+    const { inputId, start, facts, presentations } = readTwo()
+    facts[2].calls[0].name = name
+    facts[3].errorCode = 'TEAMMATE_ABORTED'
+    const log = journal([...facts.slice(0, 4), { type: 'turn/stopped', inputId, start }, notice])()
+    const h = openTextEventHistory(log)
+    expect(await settledTeamNoticeIds(log, root, teamId, presentations)).toEqual([])
+    expect(handledTeamNotice(log, root, teamId, h.inputs.at(-1), h.headRevision)).toBe(false)
+  }
+})
+
+it.each([{ targets: ['alpha'] }, { targets: ['worker'] }, { targets: [] }])('stopping a targeted wait ($targets)', async ({ targets }) => {
+  const { inputId, start, facts, presentations } = readTwo()
+  facts.splice(2)
+  const run = (id, name, args, output, errorCode) => {
+    const request = facts.push({ type: 'tool/request', inputId, start, text: '',
+      calls: [{ id, name, argumentsJson: JSON.stringify(args) }] })
+    facts.push({ type: 'tool/result', inputId, start, request, callId: id,
+      content: JSON.stringify(output), ...(errorCode && { errorCode }) })
+  }
+  for (const [memberId, name, activeTurnId] of [['worker', 'alpha', 'first'], ['peer', 'beta', 'second']])
+    run(name, 'subagent', { name }, { accepted: true,
+      member: { id: memberId, parentId: root, name, activeTurnId, status: 'running' } })
+  run('hold', 'wait_agent', { targets }, {}, 'TEAMMATE_ABORTED')
+  const other = { ...notice, inputId: 'teammate:' + makeCompletionMessageId(teamId, 'peer', 'second') }
+  const newer = { ...notice, inputId: 'teammate:' + id('later') }
+  const log = journal([...facts, { type: 'turn/stopped', inputId, start }, notice, other, newer])()
+  const history = openTextEventHistory(log)
+  const expected = targets.length ? [notice.inputId] : [notice.inputId, other.inputId]
+  expect(history.inputs.filter(q => handledTeamNotice(log, root, teamId, q, history.headRevision))
+    .map(q => q.inputId)).toEqual(expected)
+  expect(await settledTeamNoticeIds(log, root, teamId, presentations)).toEqual(expected)
+})
+
+it('requires a genuine host wait failure rather than a script value, error message or abandoned call', () => {
+  const code = 'inspect({count:1})'
+  const outer = { id: 'outer', name: 'run_code', argumentsJson: JSON.stringify({ code }) }
+  const run = {
+    type: 'ptc/run', version: 1, runId: 'run', registry: true, status: 'completed', partial: false,
+    scriptBytes: Buffer.byteLength(code), scriptDigest: 'sha256:' + createHash('sha256').update(code).digest('hex'),
+    value: { errorCode: 'TOOL_WAIT_INTERRUPTED' },
+  }
+  const error = { code: 'tool-wait-interrupted', message: 'TOOL_WAIT_INTERRUPTED' }
+  const step = {
+    tool: 'wait_agent', callId: 'waiting', effect: 'read', args: { targets: ['alpha'] }, status: 'settled',
+    started: true, dispatched: true, handlerInvoked: true, ignoredSettlement: false, outcome: { kind: 'error', error },
+  }
+  const read = (change, patch) => programReceipts(outer, { callId: outer.id, start: 2,
+    content: JSON.stringify({ ...run, calls: [{ ...step, ...change }], ...patch }) })?.[0].result.errorCode
+  expect(read()).toBe('TOOL_WAIT_INTERRUPTED')
+  for (const change of [
+    { tool: 'list_agents' }, { effect: 'write' }, { started: false }, { handlerInvoked: false },
+    { dispatched: false }, { ignoredSettlement: true }, { status: 'abandoned' },
+    { outcome: { kind: 'error', error: { ...error, code: 'tool-error' } } },
+  ]) expect(read(change)).toBe('PTC_CALL_UNSUCCESSFUL')
+  expect(read({}, { recording: { status: 'unconfirmed' } })).toBe('PTC_CALL_UNSUCCESSFUL')
+  expect(read({}, { scriptDigest: 'sha256:' + '0'.repeat(64) })).toBeUndefined()
+})
+
+it('rechecks queued identity when another recovery cancels one notice during the side read', async () => {
+  const { inputId, start, facts, queued, presentations } = readTwo()
+  const open = journal([...facts, ...queued, { type: 'turn/interrupted', inputId, start }])
+  const result = await settledTeamNoticeIds(open(), root, teamId, {
+    async read(ids) {
+      await cancelQueuedInput(commitLogJournal(open()), queued[0].inputId)
+      return presentations.read(ids)
+    },
+  })
+  expect(result).toEqual([queued[1].inputId])
+})
+
+it.each([0, 1])('recovers after interruption and %i cancelled notices without waking the lead', async cancelled => {
+  const { inputId, start, facts, queued, presentations } = readTwo()
+  const open = journal([...facts, ...queued])
+  const writer = open()
+  const turn = await acknowledgeInterruptedTurn(commitLogJournal(writer), inputId, start)
+  const seen = await observedTeamNotices(writer, root, teamId, turn, presentations)
+  expect(seen).toEqual(queued.map(q => q.inputId))
+  for (const key of seen.slice(0, cancelled)) await cancelQueuedInput(commitLogJournal(writer), key)
+
+  // Drop the old writer after recording the interruption or partway through
+  // cleanup. Only the committed prefix survives both subsequent opens.
+  let models = 0
+  const afterEachOpen = []
+  for (let i = 0; i < 2; i++) {
+    const log = open()
+    const through = log.records().length - 1
+    const settled = new Set(await settledTeamNoticeIds(log, root, teamId, presentations))
+    expect([...settled]).toEqual(i ? [] : seen.slice(cancelled))
+    const session = await openTextSession(commitLogJournal(log), {
+      async generate(_, emit) { models++; emit('Unexpected wake'); return { type: 'end' } },
+    }, { handledHostInput: q => settled.has(q.inputId) || handledTeamNotice(log, root, teamId, q, through) })
+    try {
+      for (const key of seen) await session.settled(key)
+      afterEachOpen.push(models)
+    } finally { await session.close() }
+  }
+  const history = openTextEventHistory(open())
+  const receipts = history.inputs.filter(i => seen.includes(i.inputId))
+  const final = open().records().slice(1).map(r => r.ops[0].patch.neoTextFact)
+  const interruptions = final.filter(f => f.type === 'turn/interrupted').length
+  const cancellations = final.filter(f => f.type === 'input/cancelled').length
+  console.info('R4 ' + JSON.stringify({ cancelled, afterEachOpen, interruptions, cancellations, retained: receipts.length }))
+  expect(afterEachOpen).toEqual([0, 0])
+  expect(interruptions).toBe(1)
+  expect(cancellations).toBe(2)
+  expect(receipts.map(r => [r.inputId, r.status, r.text])).toEqual(seen.map(key => [key, 'cancelled', text]))
 })
 
 it.each([
@@ -79,6 +283,7 @@ it.each([
   ['different step', row => [{ ...row, step: row.step - 1 }]],
 ])('preserves the wake with %s', async (_, read) => {
   expect(await observed({ read })).toEqual([])
+  expect(await observed({ read, completed: true })).toEqual([])
 })
 
 it('preserves unrelated, unsuccessful or incompletely delivered reports', async () => {
@@ -99,7 +304,7 @@ it('preserves unrelated, unsuccessful or incompletely delivered reports', async 
   ]) expect(await observed(options)).toEqual([])
 })
 
-it('requires both a successful nested observation and its complete model-visible value', async () => {
+it.each([false, true])('requires a successful nested observation and its complete model-visible value (completed %s)', async completed => {
   const code = 'inspect(await tools.wait_agent({}))'
   const step = {
     callId: 'read', tool: 'wait_agent', args: {}, effect: 'read', status: 'settled',
@@ -111,7 +316,7 @@ it('requires both a successful nested observation and its complete model-visible
     scriptBytes: Buffer.byteLength(code), scriptDigest: 'sha256:' + createHash('sha256').update(code).digest('hex'),
     calls: [step], value: wait,
   }
-  const program = patch => observed({ name: 'run_code', args: { code }, output: { ...run, ...patch } })
+  const program = patch => observed({ name: 'run_code', args: { code }, output: { ...run, ...patch }, completed })
   expect(await program({})).toEqual([notice.inputId])
   expect(await program({ value: { count: 1 } })).toEqual([])
   expect(await program({ value: { ...message, body: 'only a preview' } })).toEqual([])
@@ -122,5 +327,9 @@ it('requires both a successful nested observation and its complete model-visible
   expect(await program({ calls: [receipt({ ...wait, padding: page })] })).toEqual([])
   expect(await program({ calls: [{ ...step, outcome: { kind: 'denied' } }] })).toEqual([])
   expect(await program({ calls: [{ ...step, started: false }] })).toEqual([])
+  expect(await program({ calls: [{ ...step, effect: 'write' }] })).toEqual([])
+  expect(await program({ recording: { status: 'unconfirmed' } })).toEqual([])
+  expect(await program({ scriptDigest: 'sha256:' + '0'.repeat(64) })).toEqual([])
+  expect(await program({ status: 'failed' })).toEqual([])
   expect(await program({ partial: true })).toEqual([])
 })
