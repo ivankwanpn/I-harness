@@ -30,6 +30,7 @@ import { modelActivityPhases, TurnError, type ModelActivityPhase } from './ports
 import {
   copyCalls,
   isApprovalPolicy,
+  isUnconfirmedToolCode,
   SessionTools,
   toolArguments,
   validCode,
@@ -118,6 +119,9 @@ type Flight = {
   stopping?: boolean
   pendingApproval?: AbortController
   pendingNestedApprovals?: Set<AbortController>
+  waiting?: Set<AbortController>
+  interruptedBatch?: number
+  reconciled?: WeakSet<ToolOutput>
   implicitDispatch?: boolean
   restrictConfirmedTools?: boolean
   tools: SessionTools
@@ -153,6 +157,7 @@ type Flight = {
 export interface TextSession {
   readonly unconfirmedTurn: string | undefined
   readonly queueDormant: boolean
+  readonly dormantThrough?: number
   resumeQueuedInput(inputId: string, admitted: number): Promise<InputState>
   input(inputId: string): InputState | undefined
   approvalState(): ApprovalState | undefined
@@ -238,6 +243,8 @@ class Session implements TextSession {
   private readonly openToolDiscovery: SessionOptions['openToolDiscovery']
   private readonly modelExtension: SessionOptions['modelExtension']
   private readonly claimApproval: SessionOptions['claimApproval']
+  private readonly effectRecovery: SessionOptions['effectRecovery']
+  private readonly authorizeEffect: SessionOptions['authorizeEffect']
   private readonly handledHostInput: SessionOptions['handledHostInput']
   private readonly requestApproval: SessionOptions['requestApproval']
   private readonly separateApprovalSignal: boolean
@@ -263,6 +270,9 @@ class Session implements TextSession {
   private fault?: TurnError
   private wakePending = false
   private queueDeferred = false
+  private readonly deferRestoredQueue: boolean
+  private deferredThrough?: number
+  private readonly steeringWaits?: ReadonlySet<string>
   private readonly queueSignal?: AbortSignal
   private readonly freshAdmissions = new Map<string, { model?: TextModel; allowLiveTools: boolean }>()
   private claiming?: string
@@ -270,6 +280,8 @@ class Session implements TextSession {
 
   constructor(journal: TurnJournal, model: TextModel | undefined, options: SessionOptions) {
     this.queueSignal = options.queueSignal
+    this.deferRestoredQueue = options.deferRestoredQueue === true
+    if (options.yieldToSteering) this.steeringWaits = new Set(options.yieldToSteering.waits)
     this.history = new TextHistory(
       options.selectHistory !== undefined,
       options.openToolResultPages !== undefined || options.openActiveTurnWindow !== undefined,
@@ -281,6 +293,8 @@ class Session implements TextSession {
     this.openToolDiscovery = options.openToolDiscovery
     this.modelExtension = options.modelExtension
     this.claimApproval = options.claimApproval
+    this.effectRecovery = options.effectRecovery
+    this.authorizeEffect = options.authorizeEffect
     this.handledHostInput = options.handledHostInput
     if (this.handledHostInput !== undefined && typeof this.handledHostInput !== 'function')
       throw Error('handledHostInput must be a synchronous host predicate')
@@ -355,9 +369,17 @@ class Session implements TextSession {
       }
       throw new TurnError('journal', 'OPEN_FAILED', this.journal.sessionId, undefined, cause)
     }
+    if (this.deferRestoredQueue && this.history.next()) {
+      this.queueDeferred = true
+      this.deferredThrough = this.history.revision
+    }
     // Only never-started, committed inputs are eligible for this one startup wake.
     this.wake()
     return this
+  }
+
+  get dormantThrough(): number | undefined {
+    return this.queueDeferred ? this.deferredThrough : undefined
   }
 
   get queueDormant(): boolean {
@@ -644,6 +666,7 @@ class Session implements TextSession {
         ...(selected && { binding: selected.binding }),
       })
       this.freshAdmissions.set(inputId, { model, allowLiveTools })
+      if (this.queueDeferred) this.wake()
       return this.history.input(inputId)!
     })
     // Let an idle host delivery see the admission's immediate scheduling
@@ -700,6 +723,11 @@ class Session implements TextSession {
         text,
         ...(origin && { origin }),
       })
+      if (origin?.kind === 'human' && this.steeringWaits) {
+        for (const waiter of target.waiting ?? []) waiter.abort()
+        target.pendingApproval?.abort()
+        for (const token of target.pendingNestedApprovals ?? []) token.abort()
+      }
       return this.history.steerState(steerId)!
     })
   }
@@ -913,7 +941,12 @@ class Session implements TextSession {
       if (input.status === 'interrupted') return input
       if (this.unconfirmedTurn !== inputId) throw this.problem('NOT_AN_ORPHANED_CLAIM', inputId)
       // The operator can acknowledge the receipt without starting previously queued work.
-      if (options.deferQueue === true) this.queueDeferred = true
+      if (options.deferQueue === true) {
+        this.queueDeferred = true
+        // The same writer may have admitted queued work *before* the
+        // interruption. Only a later human input can bypass that queue.
+        this.deferredThrough = this.history.revision
+      }
       await this.commit({ type: 'turn/interrupted', inputId, start })
       return this.history.input(inputId)!
     })
@@ -954,22 +987,36 @@ class Session implements TextSession {
     return decision
   }
 
+  private nextClaim(): string | undefined {
+    if (this.queueSignal?.aborted) return
+    if (!this.queueDeferred) return this.history.next()
+    if (this.deferredThrough === undefined) return
+    for (const id of this.freshAdmissions.keys()) {
+      const input = this.history.input(id)
+      if (input?.status !== 'queued' || input.admitted <= this.deferredThrough) continue
+      if (input.origin?.kind === 'human') return id
+      if (this.authorizeEffect && this.history.resumedGoal(input)) return id
+      // Retire a proven, already-read notification without claiming it or
+      // anything before it. An unread notice cannot take this route.
+      if (input.origin?.kind === 'host' && this.handledHostInput?.(input)) return id
+    }
+  }
+
   private wake(): void {
     if (
-      this.queuePaused ||
       !this.model ||
       this.closed ||
       this.fault ||
       this.wakePending ||
       this.history.active ||
-      !this.history.next()
+      !this.nextClaim()
     )
       return
     this.wakePending = true
     void this.serial(async () => {
       this.wakePending = false
-      const id = this.history.next()
-      if (!id || this.queuePaused || this.closed || this.fault || this.history.active) return
+      const id = this.nextClaim()
+      if (!id || this.closed || this.fault || this.history.active) return
       const queued = this.history.input(id)
       if (queued?.origin?.kind === 'host' && this.handledHostInput?.(queued) === true) {
         // Use the normal cancellation fact so replay never dispatches this
@@ -977,9 +1024,14 @@ class Session implements TextSession {
         await this.commit({ type: 'input/cancelled', inputId: id })
         return
       }
+      if (this.queueDeferred && queued?.origin?.kind === 'host') return
       this.claiming = id
       try {
-        const claim = await this.commit({ type: 'turn/start', inputId: id })
+        const head = this.history.next()!
+        const claim = await this.commit({
+          type: 'turn/start', inputId: id,
+          ...(id !== head && { beforeQueued: this.history.input(head)!.admitted }),
+        })
         const fresh = this.freshAdmissions.get(id)
         let failure: TurnError | undefined
         let restrictConfirmedTools = false
@@ -1542,6 +1594,7 @@ class Session implements TextSession {
           if (entry) flight.entry = entry
           else delete flight.entry
         }
+        controller.signal.throwIfAborted()
         flight.providerStarted = true
         flight.issuedApprovalRevision = this.history.approval!.revision
         return c.generate((text) => {
@@ -1603,6 +1656,10 @@ class Session implements TextSession {
           if (!(cause instanceof RequestBudgetError)) throw cause
           blocked = cause
         }
+        // Do not retain an async authorization across a committed interruption,
+        // approval change or a replacement step. Dispatch inside the same
+        // journal check as an ordinary (synchronous) provider start.
+        if (ready && this.authorizeEffect) await this.authorized(flight, 'model')
         const dispatch = await this.serial(() => {
           this.checkDispatch(flight)
           if (retry && produced) throw retry.cause
@@ -1722,8 +1779,110 @@ class Session implements TextSession {
     return this.recordEffect(flight, fact, failure)
   }
 
-  /** Called inside serial, immediately before issuing a provider step or a tool. */
-  private checkDispatch(flight: Flight): void {
+  private userRedirected(): boolean {
+    return !!this.steeringWaits && this.history.pendingSteerIds().some(
+      id => this.history.steerState(id)?.origin?.kind === 'human')
+  }
+
+  private redirectedResult(): ToolOutput {
+    return { errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
+      content: 'A newer instruction arrived before dispatch. Reassess the work using the latest user message.' }
+  }
+
+  private prepareTool(flight: Flight, call: ToolCall, tools: SessionTools) {
+    const prepared = tools.prepare(call, flight.liveAdmission)
+    if (!prepared) return
+    if (prepared.effect === 'read' && this.steeringWaits?.has(call.name)) {
+      // Interrupt only the local observation. Never signal the independent
+      // worker, background job, or the parent turn when a new direction arrives.
+      return { ...prepared, execute: async (context: ToolContext) => {
+        const waiter = new AbortController()
+        const waiting = flight.waiting ??= new Set()
+        waiting.add(waiter)
+        const interrupted = { errorCode: 'TOOL_WAIT_INTERRUPTED',
+          content: 'A new instruction ended this wait. The observed job may still be running.' }
+        try {
+          const result = await prepared.execute({
+            ...context, signal: AbortSignal.any([context.signal, waiter.signal]),
+          })
+          // Some adapters return an error receipt instead of throwing on abort.
+          return waiter.signal.aborted && !context.signal.aborted && result.errorCode ? interrupted : result
+        } catch (error) {
+          if (!waiter.signal.aborted || context.signal.aborted) throw error
+          return interrupted
+        } finally {
+          waiting.delete(waiter)
+        }
+      } }
+    }
+    if (!this.effectRecovery) return prepared
+    const policy = this.effectRecovery
+    return { ...prepared, execute: async (ctx: ToolContext) => {
+      const result = await prepared.execute(ctx)
+      try {
+        if (policy.observe(ctx, call.name, prepared.args, prepared.effect, result) && result.outcomeUnknown) {
+          // Keep the exact receipt and let the current owner verify it. An
+          // unchanged batch tail cannot be a response to the new evidence.
+          flight.interruptedBatch = ctx.request
+          if (this.history.next()) {
+            this.queueDeferred = true
+            this.deferredThrough = this.history.revision
+          }
+          if (!ctx.nestedCall) (flight.reconciled ??= new WeakSet()).add(result)
+        }
+      } catch { /* If no recovery could be recorded, retain the ordinary hold. */ }
+      return result
+    } }
+  }
+
+  private withheld(flight: Flight, request: number, name: string,
+    tool: ReturnType<SessionTools['prepare']>): ToolOutput | undefined {
+    if (!tool || !this.effectRecovery) return
+    if (request === flight.interruptedBatch) return {
+      errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH',
+      content: 'Skipped the remaining batch after an uncertain tool result. Verify the earlier operation first.',
+    }
+    const reason = this.effectRecovery.check(flight.id, name, tool.args, tool.effect)
+    if (reason) return { errorCode: 'TOOL_EFFECT_UNRESOLVED', content: reason }
+  }
+
+  /** Re-check host ownership at dispatch, after the model or a user may
+   * have spent an arbitrary amount of time deciding or awaiting approval. */
+  private async authorized(flight: Flight, kind: 'model' | 'tool', tool?: string): Promise<boolean> {
+    if (!this.authorizeEffect) return true
+    try {
+      if (await this.authorizeEffect(flight.id, kind, tool) && this.flight === flight &&
+          !this.closed && !this.fault && !flight.controller.signal.aborted) return true
+    } catch { /* No unverifiable authority may launch an effect. */ }
+    flight.stopping = true
+    flight.controller.abort()
+    return false
+  }
+
+  private guardedTool(
+    flight: Flight, name: string, context: ToolContext, launch: () => Promise<ToolOutput>,
+  ): Promise<ToolOutput> {
+    if (!this.authorizeEffect) return launch()
+    const approvedAt = this.history.approval?.revision
+    return this.authorized(flight, 'tool', name).then(async ok => {
+      // Keep the journal critical section short. The external operation and
+      // the asynchronous owner lookup run outside it, only admission is serial.
+      const admitted = await this.serial(() => {
+        if (!ok || context.signal.aborted) {
+          this.refreshFlight(flight)
+          return
+        }
+        this.checkDispatch(flight)
+        if (this.history.approval?.revision !== approvedAt || this.userRedirected()) return
+        return { run: launch() }
+      })
+      return admitted?.run ?? {
+        errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', content: 'The operation was stopped before dispatch.',
+      }
+    })
+  }
+
+  private refreshFlight(flight: Flight): void {
     // A journal can notify a later commit before returning an append receipt.
     // Apply that ordered prefix without letting a new control split approval and issue.
     for (const record of this.notifications) this.receiveNotification(record)
@@ -1734,10 +1893,14 @@ class Session implements TextSession {
       controller.abort()
     }
     if (flight.stopping) controller.abort()
-    controller.signal.throwIfAborted()
+  }
+
+  private checkDispatch(flight: Flight): void {
+    this.refreshFlight(flight)
+    flight.controller.signal.throwIfAborted()
     this.assertAvailable()
     if (this.flight !== flight || this.history.effectRevision !== flight.effectRevision)
-      throw this.fence('EFFECT_SUPERSEDED', Error('The step changed before dispatch'), id)
+      throw this.fence('EFFECT_SUPERSEDED', Error('The step changed before dispatch'), flight.id)
   }
 
   /** Launch one tool for the opt-in parallel batch scheduler. Only already-authorized
@@ -1762,7 +1925,7 @@ class Session implements TextSession {
       ...(flight.entry && { toolEntry: true as const, turnSignal: controller.signal }),
       ...(this.nestedToolCalls && { invokeNestedTool: this.nestedToolInvoker(flight, request, call.id) }),
     }
-    const tool = (flight.entry?.direct ?? flight.tools).prepare(call, flight.liveAdmission)
+    const tool = this.prepareTool(flight, call, flight.entry?.direct ?? flight.tools)
     let reply: ApprovalReply | undefined
     const checkPending = (ahead: boolean) => {
       this.checkDispatch(flight)
@@ -1782,6 +1945,15 @@ class Session implements TextSession {
       | { ask: Ask; signal: AbortSignal; revoked: AbortSignal; info: Parameters<Ask>[3] }
     for (;;) {
       const action = await this.serial<Action>(async () => {
+        if (this.userRedirected()) {
+          checkPending(opts.ahead)
+          return { result: this.redirectedResult() }
+        }
+        const blocked = this.withheld(flight, request, call.name, tool)
+        if (blocked) {
+          checkPending(opts.ahead)
+          return { result: blocked }
+        }
         if (opts.ahead) {
           checkPending(true)
           if (!tool) return { deferred: true }
@@ -1796,7 +1968,7 @@ class Session implements TextSession {
           const context: ToolContext = { ...base, signal: controller.signal }
           if (opts.expectSafe && !tool.concurrencySafe(context)) return { deferred: true }
           flight.implicitDispatch = true
-          return { launch: { run: tool.execute(context), context } }
+          return { launch: { run: this.guardedTool(flight, call.name, context, () => tool.execute(context)), context } }
         }
         checkPending(false)
         const { policy, revision } = this.history.approval!
@@ -1871,7 +2043,7 @@ class Session implements TextSession {
         const context = current ? current.context : { ...base, signal: controller.signal }
         if (opts.expectSafe && !tool.concurrencySafe(context)) return { deferred: true }
         if (implicitDispatch) flight.implicitDispatch = true
-        return { launch: { run: tool.execute(context), context } }
+        return { launch: { run: this.guardedTool(flight, call.name, context, () => tool.execute(context)), context } }
       })
       if ('launch' in action) return { type: 'launch', ...action.launch }
       if ('result' in action) return { type: 'result', result: action.result }
@@ -1952,6 +2124,7 @@ class Session implements TextSession {
       return { receipt, fatal: true }
     }
     const result = settlement.result
+    const recovered = flight.reconciled?.has(result)
     let fact: TurnFact | undefined
     let failure: TurnError | undefined
     let inline = false,
@@ -1962,7 +2135,7 @@ class Session implements TextSession {
       inline = result.inline === true
       outcomeUnknown = result.outcomeUnknown === true
       try {
-        if (!outcomeUnknown)
+        if (!outcomeUnknown || recovered)
           staged = flight.batchObserver?.stage(request, call, (flight.entry?.direct ?? flight.tools).effectOf(call.name), result)
       } catch {
         staged = { stopCode: 'TOOL_BATCH_POLICY_FAILED', confirm: () => true }
@@ -1983,13 +2156,14 @@ class Session implements TextSession {
         ...(this.journal.supportsResultContext &&
           contextForModel !== undefined && { modelContext: contextForModel }),
         ...(result.errorCode !== undefined && { errorCode: result.errorCode }),
+        ...(outcomeUnknown && !isUnconfirmedToolCode(result.errorCode) && { outcomeUnknown: true as const }),
         ...(images && { images }),
       }
     } catch (cause) {
       if (!controller.signal.aborted || cause !== controller.signal.reason)
         failure = new TurnError('tool', failureCode(cause, 'TOOL_FAILED'), this.journal.sessionId, id, cause)
     }
-    const receipt = await this.recordEffect(flight, fact, failure, outcomeUnknown)
+    const receipt = await this.recordEffect(flight, fact, failure, outcomeUnknown && !recovered)
     if (receipt) flight.effectRevision = receipt.revision
     if (
       staged &&
@@ -2041,7 +2215,7 @@ class Session implements TextSession {
     }
     return {
       receipt,
-      ...(outcomeUnknown && !failure && { unknownHold: true }),
+      ...(outcomeUnknown && !recovered && !failure && { unknownHold: true }),
       ...(failure && { fatal: true }),
     }
   }
@@ -2296,7 +2470,7 @@ class Session implements TextSession {
           const call = calls[index]!
           let prepared: ReturnType<SessionTools['prepare']>
           try {
-            prepared = (flight.entry?.direct ?? flight.tools).prepare(call, flight.liveAdmission)
+            prepared = this.prepareTool(flight, call, flight.entry?.direct ?? flight.tools)
           } catch (cause) {
             halt = true
             failAdmission(index, cause)
@@ -2408,7 +2582,7 @@ class Session implements TextSession {
         return { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' }
       let prepared: ReturnType<SessionTools['prepare']>
       try {
-        prepared = flight.tools.prepare(normalized, flight.liveAdmission)
+        prepared = this.prepareTool(flight, normalized, flight.tools)
       } catch {
         return { errorCode: 'TOOL_INVALID_ARGUMENTS', content: 'The nested tool arguments are invalid.' }
       }
@@ -2418,6 +2592,9 @@ class Session implements TextSession {
         const action = await this.serial<NestedAction>(async () => {
           if (!usable())
             return { result: { errorCode: 'TOOL_CANCELLED', content: 'Tool call was cancelled.' } }
+          if (this.userRedirected()) return { result: this.redirectedResult() }
+          const blocked = this.withheld(flight, outerRequest, normalized.name, prepared)
+          if (blocked) return { result: blocked }
           const approval = this.history.approval
           if (!approval) return { result: unavailable() }
           const { policy, revision } = approval
@@ -2487,7 +2664,7 @@ class Session implements TextSession {
             ...(flight.entry && { turnSignal: controller.signal }),
             outerCallId,
           })
-          return { result: prepared.execute(context) }
+          return { result: this.guardedTool(flight, normalized.name, context, () => prepared.execute(context)) }
         })
         if ('result' in action) {
           try {
@@ -2534,7 +2711,7 @@ class Session implements TextSession {
       ...(flight.entry && { toolEntry: true as const, turnSignal: controller.signal }),
       ...(this.nestedToolCalls && { invokeNestedTool: this.nestedToolInvoker(flight, request, call.id) }),
     }
-    const tool = (flight.entry?.direct ?? flight.tools).prepare(call, flight.liveAdmission)
+    const tool = this.prepareTool(flight, call, flight.entry?.direct ?? flight.tools)
     let reply: ApprovalReply | undefined
     const checkPending = () => {
       this.checkDispatch(flight)
@@ -2547,6 +2724,9 @@ class Session implements TextSession {
       // A switch and an issue share one queue. Only receipt writes can suspend it.
       const action = await this.serial<Dispatch>(async () => {
         const { reevaluated } = checkPending()
+        if (this.userRedirected()) return { result: this.redirectedResult() }
+        const blocked = this.withheld(flight, request, call.name, tool)
+        if (blocked) return { result: blocked }
         const { policy, revision } = this.history.approval!
         const required = tool?.requiredApprovalPolicy
         // A step cannot borrow a later grant. A revoked policy-specific question
@@ -2618,7 +2798,7 @@ class Session implements TextSession {
         current?.grant()
         const context = current ? current.context : { ...base, signal: controller.signal }
         // Box the promise so a running tool never occupies the serial queue.
-        return { result: tool.execute(context) }
+        return { result: this.guardedTool(flight, call.name, context, () => tool.execute(context)) }
       })
       if ('result' in action) return action.result
 
@@ -2649,6 +2829,7 @@ class Session implements TextSession {
   }
 
   private async executeTool(flight: Flight, request: number, call: ToolCall): Promise<Committed | undefined> {
+    let recovered = false
     const { id, start, controller } = flight
     let fact: TurnFact | undefined
     let failure: TurnError | undefined
@@ -2658,6 +2839,7 @@ class Session implements TextSession {
     let staged: StagedPolicy | undefined
     try {
       const result = await this.dispatchTool(flight, request, call)
+      recovered = flight.reconciled?.has(result) === true
       inline = result.inline === true
       // A service can acknowledge cancellation during preparation, before
       // dispatching an operation. Keep the original stop-only journal in that case.
@@ -2665,7 +2847,7 @@ class Session implements TextSession {
         controller.signal.throwIfAborted()
       outcomeUnknown = result.outcomeUnknown === true
       try {
-        if (!outcomeUnknown)
+        if (!outcomeUnknown || recovered)
           staged = flight.batchObserver?.stage(request, call, (flight.entry?.direct ?? flight.tools).effectOf(call.name), result)
       } catch {
         staged = { stopCode: 'TOOL_BATCH_POLICY_FAILED', confirm: () => true }
@@ -2688,13 +2870,14 @@ class Session implements TextSession {
         ...(this.journal.supportsResultContext &&
           contextForModel !== undefined && { modelContext: contextForModel }),
         ...(result.errorCode !== undefined && { errorCode: result.errorCode }),
+        ...(outcomeUnknown && !isUnconfirmedToolCode(result.errorCode) && { outcomeUnknown: true as const }),
         ...(images && { images }),
       }
     } catch (cause) {
       if (!controller.signal.aborted || cause !== controller.signal.reason)
         failure = new TurnError('tool', failureCode(cause, 'TOOL_FAILED'), this.journal.sessionId, id, cause)
     }
-    const receipt = await this.recordEffect(flight, fact, failure, outcomeUnknown)
+    const receipt = await this.recordEffect(flight, fact, failure, outcomeUnknown && !recovered)
     if (
       staged &&
       receipt?.fact.type === 'tool/result' &&

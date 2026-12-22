@@ -39,10 +39,21 @@ export function isUnconfirmedToolCode(code: unknown): boolean {
     code === 'TOOL_TIMEOUT_OUTCOME_UNKNOWN' ||
     code === 'TOOL_CANCELLED_OUTCOME_UNKNOWN' ||
     code === 'TOOL_EXECUTION_OUTCOME_UNKNOWN' ||
+    code === 'LOCAL_COMMAND_OUTCOME_UNKNOWN' ||
+    code === 'LOCAL_COMMAND_ALREADY_ACCEPTED' ||
+    code === 'LOCAL_COMMAND_ID_CONFLICT' ||
+    code === 'PTC_RECORD_UNCONFIRMED' ||
     code === 'PROCESS_INPUT_UNCONFIRMED' ||
     code === 'COMMAND_CLEANUP_UNCONFIRMED'
   )
 }
+/** These are non-success receipts, never evidence of permission or execution. */
+export function allowsMissingToolApproval(code: unknown): boolean {
+  return code === 'TOOL_UNAVAILABLE' || code === 'TOOL_APPROVAL_UNAVAILABLE' ||
+    code === 'TOOL_CANCELLED_BEFORE_DISPATCH' || code === 'TOOL_EFFECT_UNRESOLVED' ||
+    code === 'TOOL_CANCELLED'
+}
+
 export interface SessionOptions {
   /** Render a transient input or steering notice for subsequent turns only.
    * The active model and the original facts always retain the admitted text. */
@@ -61,6 +72,19 @@ export interface SessionOptions {
   /** Abort to stop taking new turns while the owner drains work it already started.
    * No queued input is discarded, and this signal does not cancel an active turn. */
   readonly queueSignal?: AbortSignal
+  /** Desktop owners may reconcile a failed effect in the current flight.
+   * A check can only decline an operation. It cannot skip an approval. */
+  readonly effectRecovery?: {
+    readonly check: (inputId: string, tool: string, args: Readonly<Record<string, unknown>>, effect: string) => string | undefined
+    readonly observe: (context: ToolContext, tool: string, args: Readonly<Record<string, unknown>>, effect: string, output: ToolOutput) => boolean
+  }
+  /** A host may revoke previously granted execution between approval and dispatch. */
+  readonly authorizeEffect?: (inputId: string, kind: 'model' | 'tool', name?: string) => boolean | Promise<boolean>
+  /** A fresh foreground question must not resume restored, unsent work. */
+  readonly deferRestoredQueue?: boolean
+  /** Prioritize a committed human direction over unissued calls. Only
+   * named read-only observations may be interrupted after they start. */
+  readonly yieldToSteering?: { readonly waits: readonly string[] }
   /** Retire the pending wake of a verified, already handled or report-only
    * host input, leaving its original admission on record. */
   readonly handledHostInput?: (input: import('./ports.ts').InputState) => boolean

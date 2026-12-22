@@ -50,7 +50,10 @@ export type TurnFact =
       /** Host-attested origin. Absent on legacy facts and therefore unknown/untrusted. */
       readonly origin?: TurnOrigin
     }
-  | { readonly type: 'input/cancelled' | 'turn/start'; readonly inputId: string }
+  | { readonly type: 'input/cancelled'; readonly inputId: string }
+  // A fresh user turn or resumed goal may precede a restored queue.
+  // Bind the exception to its exact dormant head so normal replay stays FIFO.
+  | { readonly type: 'turn/start'; readonly inputId: string; readonly beforeQueued?: number }
   | {
       readonly type: 'turn/approval-policy'
       readonly inputId: string
@@ -159,6 +162,7 @@ export type TurnFact =
       readonly content: string
       readonly modelContext?: string
       readonly errorCode?: string
+      readonly outcomeUnknown?: true
       readonly images?: readonly InputImage[]
     }
 

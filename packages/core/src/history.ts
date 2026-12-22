@@ -10,7 +10,7 @@ import type {
   AsideState,
   TurnFact,
 } from './ports.ts'
-import { copyCalls, isApprovalPolicy, validCode, type SessionOptions, type ToolCall } from './tools.ts'
+import { allowsMissingToolApproval, copyCalls, isApprovalPolicy, validCode, type SessionOptions, type ToolCall } from './tools.ts'
 import { inputImages, sameImages, toolOutputImages } from './images.ts'
 import { inputReferences, referencedMessage, sameReferences } from './references.ts'
 import {
@@ -173,8 +173,11 @@ export function copyFact(value: unknown): TurnFact {
       })
     }
     case 'input/cancelled':
-    case 'turn/start':
       return owned(value, { type, inputId })
+    case 'turn/start':
+      if (!('beforeQueued' in value)) return owned(value, { type, inputId })
+      if (!positive(value.beforeQueued)) return bad()
+      return owned(value, { type, inputId, beforeQueued: value.beforeQueued })
     case 'turn/approval-policy': {
       if (
         !('start' in value) ||
@@ -340,6 +343,7 @@ export function copyFact(value: unknown): TurnFact {
         typeof value.content === 'string'
       ) {
         if ('errorCode' in value && !validCode(value.errorCode)) return bad()
+        if ('outcomeUnknown' in value && (value.outcomeUnknown !== true || !('errorCode' in value))) return bad()
         if ('modelContext' in value && !readToolContext(value.modelContext)) return bad()
         let images
         if ('images' in value) {
@@ -361,6 +365,7 @@ export function copyFact(value: unknown): TurnFact {
           content: value.content,
           ...('modelContext' in value && { modelContext: value.modelContext as string }),
           ...('errorCode' in value && { errorCode: value.errorCode as string }),
+          ...('outcomeUnknown' in value && { outcomeUnknown: true as const }),
           ...(images && { images }),
         })
       }
@@ -464,6 +469,7 @@ export function sameFact(a: TurnFact, b: TurnFact): boolean {
       a.content === b.content &&
       a.modelContext === b.modelContext &&
       a.errorCode === b.errorCode &&
+      a.outcomeUnknown === b.outcomeUnknown &&
       sameImages(a.images, b.images)
     )
   }
@@ -530,6 +536,18 @@ export class TextHistory {
   }
   input(id: string): InputState | undefined {
     return this.inputs.get(id)
+  }
+  /** Only a later user-authorized revision of an existing goal may pass
+   * a restored queue. Never authorize a first automatic turn this way. */
+  resumedGoal(input: InputState): boolean {
+    const origin = input.origin
+    if (origin?.kind !== 'goal') return false
+    for (const prior of this.inputs.values()) {
+      if (prior.start && prior.start < input.admitted && prior.origin?.kind === 'goal' &&
+          prior.origin.goalId === origin.goalId && prior.origin.revision < origin.revision &&
+          prior.origin.round < origin.round) return true
+    }
+    return false
   }
   steerState(id: string) {
     return this.steering.get(id)
@@ -791,8 +809,11 @@ export class TextHistory {
         this.queued.delete(input.inputId)
         break
       case 'turn/start':
-        if (this.active !== undefined || input?.status !== 'queued' || this.next() !== input.inputId)
-          return bad()
+        if (this.active !== undefined || input?.status !== 'queued') return bad()
+        if (fact.beforeQueued === undefined) {
+          if (this.next() !== input.inputId) return bad()
+        } else if ((input.origin?.kind !== 'human' && !this.resumedGoal(input)) || input.admitted <= fact.beforeQueued ||
+          this.inputs.get(this.next()!)?.admitted !== fact.beforeQueued) return bad()
         updated = { ...input, status: 'started', start: revision }
         this.queued.delete(input.inputId)
         this.active = input.inputId
@@ -942,10 +963,7 @@ export class TextHistory {
           if (
             (this.approval!.revision !== fact.start || input.approval === 'ask-all') &&
             !batch.decision &&
-            fact.errorCode !== 'TOOL_UNAVAILABLE' &&
-            fact.errorCode !== 'TOOL_APPROVAL_UNAVAILABLE' &&
-            fact.errorCode !== 'TOOL_CANCELLED_BEFORE_DISPATCH' &&
-            fact.errorCode !== 'TOOL_CANCELLED'
+            !allowsMissingToolApproval(fact.errorCode)
           )
             return bad()
           delete batch.decision

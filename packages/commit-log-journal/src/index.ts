@@ -1,4 +1,5 @@
 import {
+  allowsMissingToolApproval,
   decodeTurnFact,
   replayTextHistory,
   type ApprovalPolicy,
@@ -99,6 +100,7 @@ function checkSchema(fact: TurnFact, schema: unknown): TurnFact {
   if (
     schema !== 4 &&
     ((fact.type === 'input/admitted' && fact.origin !== undefined) ||
+      (fact.type === 'turn/start' && fact.beforeQueued !== undefined) ||
       (fact.type === 'steer/admitted' && fact.origin !== undefined))
   )
     throw new Error('Turn origin requires a schema 4 Neo journal')
@@ -329,6 +331,7 @@ export interface LocatedCommittedToolResult {
   readonly resultAnchor: string
   readonly content: string
   readonly errorCode?: string
+  readonly outcomeUnknown?: true
 }
 
 const isTurnTerminal = (type: unknown) =>
@@ -415,6 +418,7 @@ export function locateCommittedToolResult(
         resultAnchor,
         content: decoded.content,
         ...(decoded.errorCode !== undefined && { errorCode: decoded.errorCode }),
+        ...(decoded.outcomeUnknown && { outcomeUnknown: true as const }),
       })
     }
     return result
@@ -478,6 +482,7 @@ export interface CommittedOutput {
   readonly tool: string
   readonly content: string
   readonly errorCode?: string
+  readonly outcomeUnknown?: true
   readonly modelContext?: string
 }
 
@@ -672,8 +677,7 @@ function createOutputIndex() {
             if (
               (active.policyRevision !== active.start || active.policy === 'ask-all') &&
               !pending.decision &&
-              fact.errorCode !== 'TOOL_UNAVAILABLE' &&
-              fact.errorCode !== 'TOOL_APPROVAL_UNAVAILABLE'
+              !allowsMissingToolApproval(fact.errorCode)
             )
               throw invalidOutputJournal()
             delete pending.reevaluated
@@ -694,6 +698,7 @@ function createOutputIndex() {
                 tool: call.name,
                 content: fact.content,
                 ...(fact.errorCode !== undefined && { errorCode: fact.errorCode }),
+                ...(fact.outcomeUnknown && { outcomeUnknown: true as const }),
                 ...(fact.modelContext !== undefined && { modelContext: fact.modelContext }),
               }),
             )

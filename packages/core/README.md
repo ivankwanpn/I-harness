@@ -2,7 +2,11 @@
 
 事件驅動的會話引擎。呼叫端提供 `TurnJournal` 和 `TextModel`。輸入、工具請求、工具結果及回答由同一份追加式日誌連起來。
 
-主機可透過 `openTextSession(journal, model, { queueSignal })` 指定停止領取新回合的訊號。關閉主機時先中止此訊號，再等正在處理的取消與寫入請求完成，最後呼叫 `session.close()`。訊號不會中止現有回合，也不會取消尚未開始的排隊訊息。若訊號在 `turn/start` 寫入期間抵達，而寫入者仍可確認沒有派送，會補記 `turn/stopped`。已開始且結果未知的歷史仍須由操作者核對。
+主機可透過 `openTextSession(journal, model, { queueSignal })` 指定停止領取新回合的訊號。關閉主機時先中止此訊號，再等正在處理的取消與寫入請求完成，最後呼叫 `session.close()`。訊號不會中止現有回合，也不會取消尚未開始的排隊訊息。若訊號在 `turn/start` 寫入期間抵達，而寫入者仍可確認沒有派送，會補記 `turn/stopped`。已開始且沒有可信終態的歷史不會自動重播。
+
+桌面透過 `authorizeEffect` 在派送前核對執行權。它可以撤銷尚未派送的操作，不能取代原有核准。`effectRecovery` 可登記待核對的效果，讓原回合讀取既有紀錄，先暫緩相依操作。未提供此介面的主機仍會在結果未知時保留原回合，等待主機處理。`yieldToSteering` 只允許已經登記的唯讀等候提前返回，新的使用者指示不會因此終止背景程序。
+
+以 `deferRestoredQueue` 開啟執行端可保留舊佇列。另送的新問題須有人類來源。同一目標由使用者明確接續時，也可在核實先前輪次及較新版次後優先進行。被動重播不能擁有派工權。詳見[前景工具恢復](../../docs/foreground-tool-deadlines.md)。
 
 ```js
 import { openTextSession } from '@ih-neo/core'

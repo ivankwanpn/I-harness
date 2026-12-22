@@ -302,3 +302,22 @@ it('allows recovery when a write tool explicitly reports that preparation failed
     await session.close()
   }
 })
+
+it('preserves a host-specific unknown outcome when the original turn can still verify the result', async () => {
+  const f = fixture('execute', async () => ({
+    content:'external service lost its receipt', errorCode:'FIXTURE_DISCONNECTED', outcomeUnknown:true,
+  }),[batch[0]])
+  const session = await f.open({ effectRecovery: { check: () => undefined, observe: () => true } })
+  try {
+    await session.submit('run','deliver once')
+    expect((await session.settled('run')).status).toBe('completed')
+    const row = f.records.find(r => r.fact.type === 'tool/result')
+    expect(row.fact).toMatchObject({outcomeUnknown:true,errorCode:'FIXTURE_DISCONNECTED'})
+    expect(f.execute).toHaveBeenCalledOnce()
+    expect(f.generate).toHaveBeenCalledTimes(2)
+    expect(replayTextHistory(f.records)).toEqual(session.snapshot())
+    const invalid = structuredClone(f.records)
+    delete invalid.find(r => r.fact.type === 'tool/result').fact.errorCode
+    expect(() => replayTextHistory(invalid)).toThrow('Invalid text-session history')
+  } finally { await session.close() }
+})
