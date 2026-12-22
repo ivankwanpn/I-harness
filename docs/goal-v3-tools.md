@@ -2,7 +2,7 @@
 
 [goal-v3-tools.mjs](../packages/local-session/src/goal-v3-tools.mjs) 透過 [sessionGoalV3](../packages/local-session/src/session-goal-v3.mjs) 讀寫目前目標。Desktop 已在符合條件的 schema 4 可寫工作區會話掛載 `get_goal`、`create_goal` 和 `update_goal`。匯入工廠或取得儲存介面不會自動註冊工具或啟動續輪。舊版 `goal-runner` 和 `goal-run-store` 使用各自的協定。
 
-工具介面參考 [DSH 0.3.0-rc.3 `tool-goal`](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/goal/tool-goal/src/index.ts)、[DSH 工具目錄](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/docs/tool-catalog.md#deepseek-aidsh-tool-goal)、[DSH goal 服務](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/goal/goal/src/index.ts)。Neo 由主機核對授權、命令身分、完成證據和啟用狀態。
+工具介面參考 [DSH 0.3.0-rc.3 `tool-goal`](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/packages/goal/tool-goal/src/index.ts)、[DSH 工具目錄](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/docs/tool-catalog.md#deepseek-aidsh-tool-goal)、[DSH goal 服務](https://github.com/deepseek-ai/deepseek-harness/blob/181d6850adc0aee018af2e4d66def7f42f23e3be/packages/goal/goal/src/index.ts)。Neo 由主機核對授權、命令身分、完成證據和啟用狀態。
 
 ## 公開工廠
 
@@ -14,6 +14,7 @@ const tools = goalV3Tools({
   store, // sessionGoalV3(...) 或等價的 { state(), command(commandId, build) }
   originFor, // (inputId) => 執行當下已提交的 TurnOrigin | undefined（同步）
   activation, // 選填，主機提供的啟用介面
+  canCreateGoal, // 清除後，核對輸入送出時的空目標序號或目前已完成目標的引用
   canResumeGoal, // 選填，按 inputId 和目前 ref 核對聊天接續指示
   evidenceSource, // 選填，由主機提供原始紀錄和唯讀查詢
   blockedAfterConsecutiveRounds: 3, // 預設 3，須為正安全整數
@@ -23,7 +24,7 @@ const tools = goalV3Tools({
 - 回傳凍結陣列，依序為 `get_goal`、`create_goal`、`update_goal` 三個 ordinary、非 deferred、`requiresLiveAdmission: true` 的工具。`get_goal.effect` 為 `read`，其餘為 `write`。
 - `originFor` 必須在工具執行當下查詢目前活躍輸入的已提交來源（例如 `session.input(ctx.inputId)?.origin`），不可由模型參數、提示文字或快取推導。核心的 TurnOrigin 持久化與 live 讀取由 `packages/local-session/test/turn-origin.test.mjs` 驗證。
 - `store` 須提供 `state()` 和 `command(commandId, build)`。`sessionGoalV3` 會在同一次序列化寫入中把目前狀態、命令查詢和已核對的歷史事件傳給 `build(view, lookup, events)`。歷史事件用於判斷證據是否仍屬同一要求。
-- [Desktop 主機](../apps/desktop/src/host.mjs)提供 `canResumeGoal(inputId, ref)` 和按原操作查詢的本機命令收據。[工作區執行端](../packages/local-session/src/index.mjs)組裝 `evidenceSource`，包含原會話日誌、工作區身分、子代理紀錄和可用的工作或程式收據。這些選項均由主機提供，模型不能指定。
+- [Desktop 主機](../apps/desktop/src/host.mjs)提供 `canCreateGoal(inputId, afterClearSeq, currentRef?)`、`canResumeGoal(inputId, ref)` 和按原操作查詢的本機命令收據。[工作區執行端](../packages/local-session/src/index.mjs)組裝 `evidenceSource`，包含原會話日誌、工作區身分、子代理紀錄和可用的工作或程式收據。模型不能指定這些來源。
 - 參數/選項無效（缺 store、缺 `originFor`、port 形狀不對、`blockedAfterConsecutiveRounds` 非正安全整數）在建立工廠時拋出 `TypeError`。
 
 ## 模型契約
@@ -41,7 +42,7 @@ const tools = goalV3Tools({
 
 - 只允許已提交來源為 `{kind:'human'}` 的 live 工具回合；缺失、`host`、`goal`、未知來源一律 `GOAL_TOOL_AUTHORITY_REQUIRED`，不追加。
 - `objective` 必填、字串、去除首尾空白後非空。`max_goal_rounds` 選填；提供時必須為正安全整數，省略時明確採用領域常數 `DEFAULT_MAX_GOAL_ROUNDS`（256）。不可設定 token 預算。
-- 物件已有未完成目標時回 `GOAL_TOOL_GOAL_EXISTS`；已完成目標可以其 exact ref 作為 `expected` 被替換，新目標 ID 為新命令 ID。
+- 已有未完成目標時回 `GOAL_TOOL_GOAL_EXISTS`。已完成目標可用精確引用替換，新目標 ID 為新命令 ID。曾清除目標的會話還須通過 `canCreateGoal`，確認此次輸入送出時已看到最近的清除序號或後繼目標的完成版本。無法核對時回 `GOAL_TOOL_STALE_REVISION`。`clear` 只供使用者控制入口使用，模型工具沒有此動作。
 - 寫入前需有可用協調器。無啟用介面或 `canArm()` 不為真時回 `GOAL_ACTIVATION_UNAVAILABLE`，不建立目標。寫入成功後才嘗試啟用。若此時啟用失敗，保留已保存的目標，回傳 `disarmed` 和 `GOAL_TOOL_ACTIVATION_FAILED`。
 
 ### `update_goal(goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason?)`
@@ -57,7 +58,8 @@ const tools = goalV3Tools({
 
 **完成範圍**　按同一會話、目標和最近一次實質改題追溯原人類要求、已准入的目標回合與已套用的人類插話。暫停、繼續、只調輪數或用量門檻時，原有的要求和收據仍須核對。換題後再改回相同文字也不沿用舊結果。
 
-- 檔案須從已獲授權的操作查回。核對路徑、版本與內容摘要，要求重讀時還須有同版完整頁面。目標文字本身不授予讀檔權。
+- 人類插話促成建立目標時，若主機證明舊寫入在該插話等待期間已於派送前取消，且新要求未涉及該檔案，該筆寫入不阻擋結案。結果未知的寫入仍須核對。
+- 逐檔核對已授權操作的路徑、版本與內容摘要。目標文字本身不授予讀檔權。明示跨輪版本未變時，每個指定檔案都須在同一目標範圍的較早主回合和本回合分別讀取完整內容，且版本與摘要相符。建立目標的人類回合可提供基線。同輪重複、跨輪拼頁或寫入後只讀新版均不足以證明版本未變。一般讀檔不要求跨輪基線。
 - 工作區檢查須覆蓋最終異動，時序與版本均須相符。只要求執行明確的測試命令並回報結果時，可核對該次執行的成功終態。背景工作要比對原呼叫及工作 ID，不能憑啟動回覆或 PID 驗收。未啟動、失敗、結果不明或舊版檢查均不能當成通過。
 - 子代理結果按原指派、成員和子回合讀取。交付報告、納入目前目標和檢查結果分開顯示。程式化工具呼叫依主機內層收據核對，同一程式內有寫入或執行時，須等外層提交後再另行結案。
 - 明訂由使用者驗收時，模型不能代為接受。使用者可從 [Desktop 控制列](../apps/desktop/src/GoalV3Dock.jsx)直接結案並附註未驗項，記為 `actor:'user'`，原檢查狀態不變。用量是否齊全另行核對。
@@ -82,11 +84,15 @@ const tools = goalV3Tools({
 
 Goal 來源只授權 `complete`／`blocked` 這兩個終止報告，且必須在執行當下（序列化 builder 內）符合目前 v3 狀態：`status === 'active'`、`openRound !== null`、`openRound === roundsStarted`、`origin.goalId === goal.ref.id`、`origin.revision === goal.ref.revision`、`origin.round === goal.openRound`。舊回合、已關閉回合、錯誤 revision／round／goal id、非 active 目標全部以 `GOAL_TOOL_AUTHORITY_REQUIRED` 拒絕。指令參數中的 `goal_id`／`revision` 仍需與目前 ref 完全一致，否則 `GOAL_TOOL_STALE_REVISION`。
 
-聊天工具的 `create`、`edit`、`pause`、`resume` 記為 `user`。`complete` 和 `blocked` 一律記為 `model`。在 Desktop，僅有一般進度詢問、側聊或工具讀到的新版本，都不能代替送出時與目標相符的接續授權。較晚的停止或改向優先。自訂主機若省略 `canResumeGoal`，工廠只執行原有的來源、修訂號與狀態檢查。
+聊天工具的 `create`、`edit`、`pause`、`resume` 記為 `user`。`complete` 和 `blocked` 一律記為 `model`。進度詢問、側聊或重新查到的版本不能代替送出時的接續授權。自訂主機若省略 `canResumeGoal`，恢復時仍檢查來源、修訂號與狀態。
+
+在 Desktop 的 `ask-changes` 政策下，已授權的 v3 自動輪次以 `update_goal` 回報自身 `complete` 或 `blocked` 時，主機可直接核准並記錄 `goal-control`。目標 ID、修訂號及執行權必須相符，且不能是須逐次確認、重新評估、Git 提案或其他專案來源的操作。這項核准只允許提交報告，驗收與受阻門檻照常檢查。一般人類回合、`ask-all`、建立、編輯、恢復和外部操作仍走原核准流程。
 
 ## 阻塞門檻
 
-`blockedAfterConsecutiveRounds` 為正安全整數，預設 3。自主 goal 回合呼叫 `blocked` 時，只有已核對的 `roundsStarted >= threshold` 才允許，否則 `GOAL_TOOL_BLOCK_THRESHOLD`（訊息含門檻與目前輪數），不追加。直接人類授權的 `blocked` 不受門檻限制。v3 狀態只有已准入／已關閉輪數，沒有逐輪阻礙歷史或獨立評估器，因此本模組只能機械式證明「已准入輪數達門檻」；「同一阻礙條件是否持續存在」仍由模型判斷並必須在 `blocked_reason` 描述，這是與 DSH 相同的已知限制，不是語意驗證。
+`blockedAfterConsecutiveRounds` 預設為 3，須為正安全整數。自動回合在 `roundsStarted` 未達門檻時回報 `blocked`，會收到 `GOAL_TOOL_BLOCK_THRESHOLD`。直接人類回合不受此限。主機只核對已准入輪數，模型仍須在 `blocked_reason` 說明持續受阻的原因。
+
+這個門檻與 `maxGoalRounds` 分開計算。上限一或兩輪時，即使模型不能自行回報受阻，主機仍可在最後一輪關閉後記錄 `round-limit`。若最後一輪曾拒絕結案，Desktop 可從[原生或程式化工具收據](../packages/local-session/test/goal-verification-diagnostic.test.mjs)另列最近一次驗收原因。
 
 ## 命令 ID、重試與過期 ref
 
@@ -139,7 +145,7 @@ interface GoalArmRequest {
 | `GOAL_TOOL_INVALID_UPDATE` | 引用、動作或型別錯誤，不支援的欄位，編輯沒有有效替換，或受阻原因為空 |
 | `GOAL_TOOL_DRIVER_REQUIRED` | 更動缺少有效 live 呼叫座標（inputId/start/request/callId） |
 | `GOAL_TOOL_SESSION_MISMATCH` | ctx.sessionId 有提供但與注入 sessionId 不同 |
-| `GOAL_TOOL_STALE_REVISION` | args 的 goal_id／revision 與目前狀態不符（訊息含目前 ref） |
+| `GOAL_TOOL_STALE_REVISION` | 更新時目標 ID 或修訂號過期，或建立時無法核對清除後的目標狀態 |
 | `GOAL_TOOL_NOT_FOUND` | update 時沒有目前目標 |
 | `GOAL_TOOL_GOAL_EXISTS` | 建立時已有未完成目標 |
 | `GOAL_TOOL_GOAL_COMPLETE` | 對已完成目標 resume／再次終止等領域拒絕 |
@@ -155,6 +161,6 @@ interface GoalArmRequest {
 
 ## 測試與限制
 
-- [工具測試](../packages/local-session/test/goal-v3-tools.test.mjs)涵蓋來源、座標、修訂號、參數、啟用重試和門檻。[驗收測試](../packages/local-session/test/goal-v3-evidence.test.mjs)核對未執行、失敗、版本改變、背景命令及使用者驗收。[Team 與程式化工具整合測試](../packages/local-session/test/goal-v3-teammate-recovery.test.mjs)涵蓋主代理重開後取回原結果及寫入提交順序。
+- [工具測試](../packages/local-session/test/goal-v3-tools.test.mjs)涵蓋來源、清除後建立、修訂號與門檻。[驗收測試](../packages/local-session/test/goal-v3-evidence.test.mjs)核對未執行、失敗、跨輪版本、背景命令及使用者驗收。[Team 與程式化工具整合測試](../packages/local-session/test/goal-v3-teammate-recovery.test.mjs)涵蓋建立回合留下雙檔基線、首個自動回合驗收、重開取回子代理結果及寫入提交順序。
 - 自然語言辨識限於可識別的明示要求。純討論不強制執行檢查，這類目標可能沒有證據項目。主機無法判斷所有自由文字要求或報告內容的語意完整性。未注入 `evidenceSource` 時，能辨識為需要驗收的目標無法由工具完成。未提供事件歷史的自訂儲存介面只能核對目前修訂號的紀錄。
 - 工具不直接取消回合。自動輪次在終止報告獲接受後仍可送出最後回覆。Desktop 的控制與恢復流程見[協調器](goal-v3-coordinator.md)，儲存和搬移界線見 [local-session README](../packages/local-session/README.md#會話目標-v3-持久化儲存adapter-與工作區接線)。CLI 未掛載這三個工具。

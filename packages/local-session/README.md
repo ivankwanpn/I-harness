@@ -169,16 +169,18 @@ const state = await goals.state() // 待核對用量時另含 usagePending 和 u
 
 - `read()`：回傳目前 `SessionGoalV3` 或 `null`，不建立任何檔案。
 - `state()` 回傳 `{ sessionId, goal, seq, budget, rounds }`。`goal` 是目前領域狀態，`seq` 是已接受命令的日誌序號。`budget` 和 `rounds` 分別由 `goalBudgetStateV3` 和 `goalRoundStateV3` 計算。空日誌的 `goal`、`budget` 和 `rounds` 均為 `null`。用量未齊或有已核實但尚未入帳的差額時，另回傳 `usagePending: true` 和 `usage`。
-- `usage(goalId)` 唯讀查詢目前或已被取代目標的 `knownTokens`、`complete`、`pending`、`conflicts` 和 `budget`。找不到該目標時回 `null`。有待核項目且無可信總量時，`knownTokens` 可為 `null`。
+- `usage(goalId)` 唯讀查詢目前、已被取代或已清除目標的 `knownTokens`、`complete`、`pending`、`conflicts` 和 `budget`。找不到該目標時回 `null`。有待核項目且無可信總量時，`knownTokens` 可為 `null`。
 - `accountUsage(ticket, total)` 核對原准入輪次及修訂號，按累計觀察值補記正差額。`reconcileUsage(goalId)` 供主機從原始收據補帳，未注入 `readUsage` 時會收到 `GOAL_USAGE_UNAVAILABLE`。重複收據不加帳，衝突保留待核。B 取代 A 後，晚到用量仍可透過 `usage(A)` 查到，不改 B 的用量、狀態或修訂號，也不觸發派工。
 - `lookup(commandId)`：回傳已儲存的規範化 `GoalCommandV3`，找不到為 `null`。
 - `apply(command)`：提交一個呼叫端完整提供、主機已證實的命令；store 不補寫 `actor`、`commandId` 或 `expected`，直接交由領域驗證與轉移。
 - `command(commandId, build)` 在寫入租約內呼叫 `build(view, lookup, events)`。`view` 包含基本生命週期欄位，`lookup(id)` 查原命令，`events` 為同一快照中已驗證的事件陣列。建構函式回傳 `undefined` 時不寫入，整體回傳 `null`。命令 ID 不符時拋出 `INVALID_GOAL_COMMAND`。重試可先查回原命令再回傳。
 - `finalizeRoundLimit(commandId)`：選用的明確主機輔助方法。呼叫端提供主機配置的 `commandId`；日誌不因讀取或任何隱藏時機自動阻擋。時機未到回傳 `null`；時機到時以 `goalRoundLimitBlockV3` 產生 canonical `blocked { code: 'round-limit' }` 命令並套用。重試自己已儲存的 round-limit block 會回傳相同的 `duplicate` 結果。
 
-`apply`／`command`／`finalizeRoundLimit` 成功時回傳 `{ status, commandId, seq, revision, event, goal, budget, rounds }`，其中 `status` 為 `'applied'` 或 `'duplicate'`，`revision` 是該命令生效後的生命週期修訂號（`goal.ref.revision`），`event` 是實際持久化的 `GoalEventV3`。完全相同的命令（以領域規範化後的內容比較，例如目標文字去除首尾空白、預設 `maxGoalRounds`）重送回傳與第一次相同的結果，僅 `status` 變成 `'duplicate'`，不追加列；此結果描述**原命令當時**的 `seq`、`goal`、`budget`、`rounds`，即使之後已有更新命令；要讀目前狀態請呼叫 `state()`／`read()`。相同 `commandId` 但規範化內容不同、`stale-ref` 或其他領域拒絕都不追加列，並拋出 `code: 'GOAL_V3_COMMAND_REJECTED'`、`reason` 為領域拒絕代碼（例如 `command-conflict`、`stale-ref`、`round-limit`、`invalid-command`）。命令格式／ID 不符合時拋出 `INVALID_GOAL_COMMAND`。
+`apply`、`command` 和 `finalizeRoundLimit` 提交成功時回傳 `{ status, commandId, seq, revision, event, goal, budget, rounds }`。`status` 是 `applied` 或 `duplicate`。重送相同規範化命令會取得原命令當時的結果，不重複追加。查詢最新狀態請用 `state()` 或 `read()`。相同 ID 改內容或使用過期引用時拋出 `GOAL_V3_COMMAND_REJECTED`，`reason` 分別為 `command-conflict` 或 `stale-ref`。命令格式或 ID 不合規時拋出 `INVALID_GOAL_COMMAND`。
 
-同一日誌的寫入以原生寫入租約序列化，並在鎖內重讀狀態。相同命令只追加一次。競爭同一版本的生命週期修改中，先提交者提升修訂號，後到的舊引用會收到 `stale-ref`。`record-usage`、`admit-round` 和 `close-round` 只推進 `seq`。`revision` 只因 `create`、`edit`、`pause`、`resume`、`complete`、`blocked` 改變。呼叫端負責核實使用者授權和模型回合來源。
+寫入以原生租約序列化，並在鎖內重讀狀態。`record-usage`、`admit-round` 和 `close-round` 只推進 `seq`。`create`、`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear` 會更新生命週期修訂號。主機負責核實使用者授權和模型回合來源。
+
+只有 `actor:'user'` 可用目前引用提交 `clear`。清除收據的 `revision` 為 `expected.revision + 1`，`goal`、`budget`、`rounds` 均為 `null`。日誌序號及原命令收據保留。清除時尚未結算的用量仍歸原目標，重播清除命令不影響後繼目標。
 
 重播時先由 `replaySessionGoalV3` 驗證版本 3 信封、會話、命令、序號鏈與轉移，再逐步以 `transitionSessionGoalV3` 重建並要求每個事件與持久化列完全相等；重複列、混合舊版事件、額外／非規範欄位、亂序、篡改或錯誤會話都以 `GOAL_V3_JOURNAL_INVALID` fail closed。標頭不符、payload 形狀錯誤或寫入前工作區已變更分別沿用 `FEATURE_JOURNAL_INVALID`／`assertWorkspace` 的 `WORKSPACE_CHANGED`，且不追加列。已提交但回應遺失時，以相同命令與 `commandId` 重試會回傳原結果且不重複追加；若外部副作用需要去重，仍由主機負責。
 
@@ -203,6 +205,7 @@ const tools = goalV3Tools({
   store: sessionGoalV3(storage, goalV3Root, sessionId, birth, assertWorkspace),
   originFor: (inputId) => session.input(inputId)?.origin, // 執行當下的 live 已提交 TurnOrigin
   activation, // 啟用介面
+  canCreateGoal, // 清除後核對送出時所見的狀態
   canResumeGoal, // 核對人類送出時的接續意圖和目標版本
   evidenceSource, // 主機提供的驗收資料來源
   blockedAfterConsecutiveRounds: 3, // 預設 3，須為正安全整數
@@ -213,7 +216,7 @@ const tools = goalV3Tools({
 - 授權在執行時由注入的 `originFor(ctx.inputId)` 取得：缺失、未知、`host` 一律不能更動目標；只有 `human` 可 `create`／`edit`／`pause`／`resume`。`complete`／`blocked` 接受 `human`，或與當下 v3 目標完全相符（`goalId`、`revision`、`round === openRound === roundsStarted` 且 `active`）的 `goal` 回合。`get_goal` 不查來源、不產生副作用。輸入文字或工具參數都不能建立授權。
 - 聊天工具的 `create`、`edit`、`pause` 和 `resume` 記為 `user`。`complete` 和 `blocked` 記為 `model`。Desktop 另核對聊天接續指示對應的會話和送出時的版本。重新呼叫 `get_goal` 不能讓過期指示重新生效。`paused` 目標須由使用者從控制列恢復。
 - 建立時省略 `max_goal_rounds` 預設為 256。`edit` 保留未替換的欄位。`blocked` 須附非空的 `blocked_reason`。自動輪次須達 `blockedAfterConsecutiveRounds` 才能回報受阻，輪數不能證明同一阻礙一直存在。
-- [驗收](src/goal-v3-evidence.mjs)核對原人類要求、已套用的人類引導、工具與子回合收據、成果版本及檢查結果。只改輪數或門檻、暫停再繼續都保留原要求。改題後重新劃分範圍。`complete` 可省略證據或帶空陣列，主機會自行核實並保存可追溯參照。缺少必要證據時回 `GOAL_TOOL_VERIFICATION_REQUIRED`。純討論不強制執行檢查。
+- [驗收](src/goal-v3-evidence.mjs)核對原人類要求、已套用的引導、工具與子回合收據、版本及檢查結果。改題才重新劃分範圍。明示跨輪版本未變時，各檔案在原基線回合和本回合均須完整讀取，保存 `baseline` 和 `read` 參照。模型的 `complete` 可省略證據或帶空陣列，必要證據不足時回 `GOAL_TOOL_VERIFICATION_REQUIRED`。
 - 命令 ID 由會話、輸入、回合起點、工具請求、呼叫 ID 和動作推導。相同命令重播不重複寫入，參數衝突回 `GOAL_TOOL_COMMAND_CONFLICT`，過期引用回 `GOAL_TOOL_STALE_REVISION`。建立或恢復須先通過 `canArm()`，無可用介面時回 `GOAL_ACTIVATION_UNAVAILABLE`。保存後若 `arm(request)` 未獲接受，回 `GOAL_TOOL_ACTIVATION_FAILED`，保留已提交命令。
 
 ## 目標 v3 主機啟用與自動續做協調器
@@ -221,9 +224,10 @@ const tools = goalV3Tools({
 [協調器](src/goal-v3-coordinator.mjs)公開匯出 `createGoalV3Coordinator`、`goalV3RunJournal`、`goalV3RoundInputId`、`goalV3RoundPrompt`、`isGoalV3RoundInput` 及常數 `GOAL_V3_RUN_JOURNAL_KIND`、`GOAL_V3_ROUND_INPUT_PREFIX`、`GOAL_V3_COORDINATOR_CODES`。主機可用 `await ws.goalV3Coordinator(sessionId, birth, { host, now, prompt })` 建立，`now` 和 `prompt` 選填。只接受經核實的 schema 4 會話。
 
 - 協調器提供 `activation()`、`canArm()`、`arm(request)`，以及面板用的 `armFromControl(request)`。主機提供 `captureAnchor`、`submit`、`cancel`、`turn`、`pendingHuman` 與 `idle`，並在狀態變更後呼叫 `wake()`。`inspect()` 只讀取目前狀態。`stop`、`hold` 和 `close` 的適用範圍見[協調器文件](../../docs/goal-v3-coordinator.md)。
-- [Desktop 主機](../../apps/desktop/src/host.mjs)與[控制列](../../apps/desktop/src/GoalV3Dock.jsx)使用 `goal-v3/read` 和 `goal-v3/control`。讀取和重開不啟用工作。明確重送相同指示時，主機重新核對設定及授權，可補做尚未完成的啟用或等待舊輪結算。已完成的啟用不會重新派工。較新的停止或改向指示優先。使用者直接標記完成時顯示「依使用者決定結案」，原檢查狀態保留。
-- [視窗核准](../../apps/desktop/src/window-approvals.mjs)在有效的完整存取授權下，按一般工作區的讀取或寫入權限處理三個工具。Git 提案、其他專案來源及須逐次確認的操作不適用此授權。其他政策沿用審查或人工核准流程。
-- `goal-v3-runs` 另存派送意圖、執行身分與舊輪結算。`goal-v3-round:<sha256>` 與舊版輸入分開。派送不明時先核實原結果，不重送舊輪。[重試紀錄](src/retry-progress.mjs)保留已用次數與最早重試時間。一般聊天可先處理新的問題，原草稿和休眠佇列不會隨目標接續送出。
+- [Desktop 控制列](../../apps/desktop/src/GoalV3Dock.jsx)可從空白工作區對話用 `/goal` 開啟，支援僅儲存或建立並開始。完成後控制列隱藏，仍可用 `/goal` 查看詳情。清除會中止後續派工並保留歷史。清除後建立新目標時，[主機](../../apps/desktop/src/host.mjs)核對送出時所見的空目標序號或已完成目標的引用。
+- 有效的[完整存取授權](../../apps/desktop/src/window-approvals.mjs)按一般工作區的讀寫政策處理這三個工具。`ask-changes` 下，只有已授權的自動輪次回報同一目標和版本的 `complete` 或 `blocked`，才適用[主機終態回報核准](../../docs/goal-v3-tools.md#執行時授權與-actor-映射)。此流程不授予外部操作權限。
+- `goal-v3-runs` 另存派送意圖、執行身分和舊輪結算。聊天建立或恢復時記錄 `originRequest`，已用來建立目標的插話不會再次攔截首輪。較新的停止或改向優先。派送不明時先核實原結果，不重送舊輪。[重試紀錄](src/retry-progress.mjs)保留已用次數與最早重試時間。
+- `goal-v3/read` 可在受阻時回傳 `lastVerification`，分列最後一輪的驗收拒絕與實際停派原因。即使自動回合尚未達模型回報受阻的三輪預設門檻，主機仍可按較短的輪數上限停派。
 - `budgetTokens` 預設不設門檻，成功回合不會單因缺少用量中斷。設定門檻後，已達額或無法判定是否達額時不開新輪，進行中的輪次仍可能超額。僅缺用量時保留待核狀態，補齊後按最新授權判斷能否續輪。已驗收的工作可先結案。相關案例見 [Desktop 回合測試](../../apps/desktop/test/goal-v3-coordinator.test.mjs)、[重開與結算測試](../../apps/desktop/test/goal-meter-restart.test.mjs)及[用量測試](test/goal-v3-usage.test.mjs)。
 
 ## 隊友持久化帳本與 supervisor（隔離模組，尚未接入 production）
