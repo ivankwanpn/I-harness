@@ -2042,7 +2042,11 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     aria-controls={teamOpen ? 'neo-session-team' : undefined}
                     data-active={teamActive || undefined}
                     disabled={offline || historical}
-                    onClick={() => showTeam(teamOpen ? null : { scope: diagnosticScope })}
+                    onClick={() => {
+                      if (teamOpen) return closeTeam()
+                      progress.close()
+                      showTeam({ scope: diagnosticScope })
+                    }}
                   >
                     <Users size={16} aria-hidden="true" />
                   </button>

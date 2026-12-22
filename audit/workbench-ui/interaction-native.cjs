@@ -1,4 +1,4 @@
-const { app } = require('electron'),
+const { app, screen } = require('electron'),
   fs = require('node:fs/promises'),
   path = require('node:path'),
   http = require('node:http')
@@ -237,7 +237,11 @@ const server = http.createServer(async (req, res) => {
       }
     } else {
       answered.push(last.content)
-      emit({ content: '已依此次決定繼續。' })
+      // Keep the same real transcript scrollable at full desktop height.
+      const details = prompt.includes('核准卡')
+        ? Array.from({ length: 48 }, (_, i) => '對帳項目 ' + (i + 1) + '，核對月結報表的金額與日期。')
+        : []
+      emit({ content: ['已依此次決定繼續。', ...details].join('\n\n') })
     }
     send({
       choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
@@ -314,8 +318,9 @@ const server = http.createServer(async (req, res) => {
           await fill('.session-composer .composer-input', text)
           await click('document.querySelector(\'.session-composer [aria-label="送出訊息"]:not(:disabled)\')')
         }
+        const settled = () => ui('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
         const capture = async (name) => {
-          await ui('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+          await settled()
           await new Promise((r) => setTimeout(r, 140))
           const img = await win.webContents.capturePage()
           await fs.writeFile(path.join(folder, name + '.png'), img.toPNG())
@@ -326,7 +331,7 @@ const server = http.createServer(async (req, res) => {
             `(()=>{const sc=document.querySelector('.neo-thread-body .timeline'),row=document.querySelector('.neo-thread-body .timeline-inner');return {scrollRight:sc.getBoundingClientRect().right,scrollWidth:sc.clientWidth,textWidth:row.getBoundingClientRect().width}})()`,
           )
         const compared = async (name, before) => {
-          await ui('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+          await settled()
           const after = await geometry()
           proof.geometry ??= {}
           proof.geometry[name] = { before, after }
@@ -414,6 +419,91 @@ const server = http.createServer(async (req, res) => {
               'apply ' + name,
             )
           }
+          const originalSize = win.getContentSize()
+          const originalBounds = win.getContentBounds()
+          const viewport = async (width, height) => {
+            const { workArea, scaleFactor } = screen.getDisplayMatching(originalBounds)
+            const target = {
+              x: workArea.x + Math.max(0, Math.floor((workArea.width - width) / 2)),
+              y: workArea.y + Math.max(0, Math.floor((workArea.height - height) / 2)),
+              width, height,
+            }
+            const observe = async () => ({
+              target, contentSize: win.getContentSize(), contentBounds: win.getContentBounds(),
+              ...await ui('({ innerWidth, innerHeight, devicePixelRatio })'),
+              maximized: win.isMaximized(), workArea, scaleFactor, zoom: win.webContents.getZoomFactor(),
+            })
+            try {
+              // Resize and reposition together. Keeping the smaller window's origin
+              // can put the new right or bottom edge on another display.
+              if (win.isMaximized()) win.unmaximize()
+              win.setContentBounds(target)
+              await settled()
+              const [w, h] = win.getContentSize()
+              if (w !== width || h !== height) {
+                if (win.isMaximized()) win.unmaximize()
+                win.setPosition(workArea.x, workArea.y)
+                await settled()
+                win.setContentSize(width, height)
+              }
+              return await wait(async () => {
+                const size = await observe()
+                return size.contentSize[0] === width && size.contentSize[1] === height &&
+                  size.innerWidth === width && size.innerHeight === height && size
+              }, 5000, 'progress viewport')
+            } catch (error) {
+              throw Error(error.message + ' ' + JSON.stringify(await observe()))
+            }
+          }
+          const frame = () => ui(`(() => {
+            const sc = document.querySelector('.neo-thread-body .timeline')
+            const rect = el => {
+              const { left, top, right, width, height } = el.getBoundingClientRect()
+              return { left, top, right, width, height }
+            }
+            const approval = document.querySelector('.neo-approval-request')
+            const message = [...sc.querySelectorAll('.timeline-assistant')].find(el => el.textContent.includes('對帳項目'))
+            return {
+              viewport: rect(sc), clientWidth: sc.clientWidth, clientHeight: sc.clientHeight,
+              scrollbarX: sc.getBoundingClientRect().left + sc.clientLeft + sc.clientWidth,
+              scrollTop: sc.scrollTop, maxScroll: sc.scrollHeight - sc.clientHeight,
+              column: rect(sc.querySelector('.timeline-inner')), message: message && rect(message),
+              ...(approval && { approval: rect(approval), approvalScroll: approval.querySelector('.neo-permission-body').scrollTop }),
+              dock: rect(document.querySelector('.neo-dock')),
+              input: rect(document.querySelector('.session-composer .composer-input')),
+              primary: rect(document.querySelector('[data-action="composer-primary"]')),
+            }
+          })()`)
+          const sameFrame = async (name, before) => {
+            await settled()
+            const after = await frame()
+            if (JSON.stringify(before) !== JSON.stringify(after))
+              throw Error(name + ' moved the conversation ' + JSON.stringify({ before, after }))
+            return after
+          }
+          const panels = [
+            ['progress', '.neo-progress-toggle', '.neo-progress-stack'],
+            ['team', '.neo-team-toggle', '.neo-team-float'],
+          ]
+          const restoreBounds = async () => {
+            win.setContentBounds(originalBounds)
+            await wait(() => ui(`innerWidth === ${originalBounds.width} && innerHeight === ${originalBounds.height}`),
+              5000, 'original size')
+            await settled()
+          }
+          const checkPanel = async (expected, label) => {
+            const state = await ui(`(${JSON.stringify(panels)}).map(([, button, panel]) => [
+              document.querySelector(button).ariaExpanded, !!document.querySelector(panel)?.offsetHeight,
+            ])`)
+            if (!state.every(([expanded, visible], i) => visible === (i === expected) && expanded === String(visible)))
+              throw Error('Unexpected floating panels after ' + label + ': ' + JSON.stringify(state))
+          }
+          const switchPanel = async (next, expected, before, label) => {
+            await click(`document.querySelector('${panels[next][1]}:enabled')`)
+            const after = await sameFrame(label, before)
+            await checkPanel(expected, label)
+            return after
+          }
           const permissionOff = await geometry()
           await selectApproval('要求核准')
           await send('請示範核准卡，審閱 README。')
@@ -459,6 +549,49 @@ const server = http.createServer(async (req, res) => {
               'Old grant was usable or the live call was duplicated ' + JSON.stringify(proof.liveApproval),
             )
           await capture('replacement-approval')
+          // Expand the actual request so even this brief approval needs to scroll.
+          const scrollApproval = async () => {
+            const scroll = await ui(`(() => {
+              const card = document.querySelector('.neo-approval-request')
+              const body = card.querySelector('.neo-permission-body')
+              body.scrollTop = 0
+              const start = body.scrollTop
+              body.scrollTop = body.scrollHeight
+              const buttons = [...card.querySelectorAll('footer button:enabled')]
+              const reachable = buttons.length >= 2 && buttons.every(button => {
+                const r = button.getBoundingClientRect()
+                return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+              })
+              return { start, end: body.scrollTop, height: body.clientHeight,
+                max: body.scrollHeight - body.clientHeight, overflow: getComputedStyle(body).overflowY, reachable }
+            })()`)
+            if (!scroll.reachable || !scroll.height || !['auto', 'scroll'].includes(scroll.overflow) ||
+                scroll.start !== 0 || scroll.end <= 0 || Math.abs(scroll.end - scroll.max) > 1)
+              throw Error('Short approval is not usable ' + JSON.stringify(scroll))
+            return scroll
+          }
+          try {
+            const size = await viewport(660, 470)
+            await click("document.querySelector('.neo-approval-request .neo-permission-detail summary')")
+            await settled()
+            const scroll = await scrollApproval()
+            const before = await frame()
+            if (before.clientHeight <= 0 || before.input.height <= 0) throw Error('Missing timeline or composer')
+            if (before.primary.top + before.primary.height > before.dock.top + before.dock.height + 1)
+              throw Error('Short approval clips the primary composer action ' + JSON.stringify(before))
+            proof.shortApproval = { size, before, scroll, panels: [] }
+            for (const [i, [name]] of panels.entries()) {
+              const open = await switchPanel(i, i, before, name + ' with approval')
+              await capture('approval-' + name + '-short')
+              const innerScroll = await scrollApproval()
+              await sameFrame(name + ' approval scroll', before)
+              const closed = await switchPanel(i, -1, before, name + ' closed with approval')
+              proof.shortApproval.panels.push({ name, open, innerScroll, closed })
+            }
+            if (requests.length !== sentBeforeChoice) throw Error('Panel changed the pending approval')
+          } finally {
+            await restoreBounds()
+          }
           await click(expr('.neo-approval-request button', '拒絕'))
           await ends(3)
           await selectApproval('依已授權範圍執行')
@@ -514,10 +647,21 @@ const server = http.createServer(async (req, res) => {
           )
           if (proof.todo.rowPitch > 28) throw Error('Too much vertical space in the single-line to-do list')
           await capture('todo-progress')
-          const runChild =
-            await ui(`(async()=>{const query=await window.neo.request("model-work/context",{sessionId:"cards"})
-   return window.neo.request("model-work/start",{sessionId:"cards",request:{kind:"review",selection:{profile:"ledger",model:"fixture"},operationId:"side-check",brief:"審閱四月結帳規則",files:["README.md"],revision:query.revision}})})()`)
-          if (!runChild?.id) throw Error('No child')
+          // Both overlays expose this group. Populate it with real completed reviews
+          // so scrolling is observable even at the tallest viewport.
+          for (let i = 1; i <= 7; i++) {
+            const review = await ui(`(async () => {
+              const sessionId = 'cards'
+              const { revision } = await window.neo.request('model-work/context', { sessionId })
+              return window.neo.request('model-work/start', { sessionId, request: {
+                kind: 'review', selection: { profile: 'ledger', model: 'fixture' },
+                operationId: 'side-check-${i}', brief: '審閱四月結帳規則，第 ${i} 項', files: ['README.md'], revision,
+              } })
+            })()`)
+            if (!review?.id) throw Error('No child ' + i)
+            await wait(() => ui(`document.querySelectorAll('.neo-progress-stack .neo-agent-rows [data-state=completed]').length >= ${i}`),
+              15000, 'review ' + i)
+          }
           await wait(
             () =>
               ui(
@@ -539,28 +683,116 @@ const server = http.createServer(async (req, res) => {
           await toggleProgress()
           proof.todo.geometry = { on, off }
           await capture('overview')
-          const originalSize = win.getContentSize()
+          proof.overlays = []
+          proof.viewports = []
           try {
-            for (const [width, height] of [[1160, 790], [660, 470]]) {
-              win.setContentSize(width, height)
-              await wait(() => ui(`innerWidth===${width} && innerHeight===${height}`), 5000, 'progress viewport')
-              const layout = await progressLayout()
-              if (!layout.floating) throw Error(`Progress is outside its thread at ${width}×${height}`)
-              await capture(`overview-${width}`)
+            for (const [width, height] of [[1920, 1032], [1160, 790], [660, 470]]) {
+              proof.viewports.push(await viewport(width, height))
+              await settled()
+              if (await ui("document.querySelector('.neo-progress-toggle').ariaExpanded === 'true'")) await toggleProgress()
+              await settled()
+              await ui(`(() => {
+                const sc = document.querySelector('.neo-thread-body .timeline')
+                // A scroll offset alone is compensated by the live timeline's follow-latest logic.
+                sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -120 }))
+                sc.scrollTop = (sc.scrollHeight - sc.clientHeight) / 2
+              })()`)
+              await settled()
+              const before = await frame()
+              if (!before.message || before.scrollTop < 100 || before.maxScroll - before.scrollTop < 100)
+                throw Error('Expected a long conversation at mid-scroll ' + JSON.stringify(before))
+              if (width === 1920) await capture('overview-closed-wide')
+              for (const [name, button, selector] of panels) {
+                const label = name + ' ' + width + '×' + height
+                const toggle = () => click(`document.querySelector('${button}:enabled')`)
+                await toggle()
+                await wait(() => ui(`(() => {
+                  const panel = document.querySelector('${selector}')
+                  return !!panel?.offsetHeight && !panel.getAnimations().length &&
+                    panel.querySelectorAll('.neo-agent-rows button').length >= 7
+                })()`), 5000, label + ' open')
+                const open = await sameFrame(label + ' open', before)
+                const panel = await ui(`(() => {
+                  const el = document.querySelector('${selector}')
+                  const r = el.getBoundingClientRect()
+                  const area = document.querySelector('.neo-thread-body').getBoundingClientRect()
+                  const list = el.querySelector('.neo-agent-rows')
+                  list.scrollTop = 0
+                  return {
+                    floating: getComputedStyle(el).position === 'absolute' && r.top >= area.top - 1 &&
+                      r.left >= area.left && r.right <= area.right && r.bottom <= area.bottom + 1 &&
+                      r.width > 0 && r.width < area.width,
+                    width: r.width, maxScroll: list.scrollHeight - list.clientHeight,
+                    overflow: getComputedStyle(list).overflowY,
+                  }
+                })()`)
+                if (!panel.floating || !['auto', 'scroll'].includes(panel.overflow) || panel.maxScroll <= 0 ||
+                    (width === 1920 && panel.width < 300))
+                  throw Error(label + ' is not a scrollable overlay ' + JSON.stringify(panel))
+                if (name === 'progress' && !(await progressLayout()).floating)
+                  throw Error(label + ' outside the thread')
+                const suffix = width === 1920 ? 'wide' : width
+                await capture((name === 'progress' ? 'overview-' : 'team-') + suffix)
+                const scroll = await ui(`(() => {
+                  const list = document.querySelector('${selector} .neo-agent-rows')
+                  list.scrollTop = list.scrollHeight
+                  return list.scrollTop
+                })()`)
+                if (scroll <= 0) throw Error(label + ' did not scroll')
+                await sameFrame(label + ' inner scroll', before)
+                await toggle()
+                await wait(() => ui(`!document.querySelector('${selector}')?.offsetHeight`), 4000, label + ' closed')
+                const closed = await sameFrame(label + ' close', before)
+                proof.overlays.push({ name, width, height, before, open, panel, scroll, closed })
+              }
+              // Closing the second overlay must not bring the first one back.
+              for (const [next, expected] of [[0, 0], [1, 1], [1, -1], [1, 1], [0, 0], [0, -1]]) {
+                await switchPanel(next, expected, before, panels[next][0] + ' switch at ' + width)
+              }
             }
-            win.setContentSize(1920, 1040)
-            await wait(() => ui('innerWidth>1300'), 5000, 'wide desktop')
-            await wait(() => ui(`(() => {
-            const panel = document.querySelector('.neo-progress-stack').getBoundingClientRect()
-            const thread = document.querySelector('.neo-timeline-area').getBoundingClientRect()
-            const dock = document.querySelector('.neo-dock').getBoundingClientRect()
-            return panel.width >= 300 && panel.left >= thread.right && panel.left >= dock.right
-          })()`), 5000, 'wide progress clear of transcript and composer')
-          await capture('overview-wide')
+            // The 1260px threshold applies to the thread, not to the window.
+            const crossing = async (label, wide, expected) => {
+              await settled()
+              const state = await ui(`({
+                threadWidth: document.querySelector('.neo-thread-body').getBoundingClientRect().width,
+                active: document.querySelector('.neo-progress-toggle').dataset.active === 'true',
+                progress: document.querySelector('.neo-progress-toggle').ariaExpanded,
+                team: document.querySelector('.neo-team-toggle').ariaExpanded,
+              })`)
+              if (!state.active || (state.threadWidth >= 1260) !== wide)
+                throw Error(label + ' did not exercise active work at the expected width ' + JSON.stringify(state))
+              await checkPanel(expected, label)
+              return state
+            }
+            await switchPanel(1, 1, await frame(), 'open Team while narrow')
+            proof.threshold = { narrow: await crossing('narrow Team', false, 1) }
+            await viewport(1920, 1032)
+            proof.threshold.wide = await crossing('widen with Team open', true, 1)
+            await switchPanel(1, -1, await frame(), 'close Team after widening')
+            proof.threshold.closed = await crossing('Team closed while wide', true, -1)
+            await viewport(1160, 790)
+            await crossing('back to narrow', false, -1)
+            const narrow = await frame()
+            await switchPanel(0, 0, narrow, 'open progress while narrow')
+            await switchPanel(0, -1, narrow, 'dismiss progress while narrow')
+            await viewport(1920, 1032)
+            proof.threshold.dismissed = await crossing('widen with progress dismissed', true, -1)
+            const wide = await frame()
+            await switchPanel(0, 0, wide, 'explicitly open wide progress')
+            await switchPanel(0, -1, wide, 'dismiss wide progress')
+            await viewport(660, 470)
+            await crossing('narrow with progress dismissed', false, -1)
+            await viewport(1920, 1032)
+            proof.threshold.restored = await crossing('return to wide after dismissal', true, -1)
           } finally {
-            win.setContentSize(...originalSize)
+            await restoreBounds()
           }
-          await wait(() => ui('innerWidth<1300'), 5000, 'original size')
+          await ui(`(() => {
+            const sc = document.querySelector('.neo-thread-body .timeline')
+            sc.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 120 }))
+            sc.scrollTop = sc.scrollHeight
+          })()`)
+          if (await ui("document.querySelector('.neo-progress-stack').hidden")) await toggleProgress()
           await click("document.querySelector('.timeline-reasoning-trigger')")
           await wait(
             () => ui("document.querySelector('.timeline-reasoning')?.textContent.includes('正在核對本月')"),

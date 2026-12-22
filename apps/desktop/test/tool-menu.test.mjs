@@ -246,7 +246,9 @@ test('short approvals keep floating progress inside the thread and the dock scro
       <div class="neo-timeline-area"><div class="timeline"></div></div>
     </div>
     <div class="neo-dock"><section class="neo-approval-request"></section>
-      <div class="composer-surface"><textarea class="composer-input"></textarea></div>
+      <div class="session-composer"><div class="zc-composer"><div class="composer-surface">
+        <textarea class="composer-input"></textarea>
+      </div></div></div>
     </div>`
   const style = document.createElement('style')
   style.textContent = await readFile(path.join(app, 'src/workbench.css'), 'utf8')
@@ -285,10 +287,17 @@ test('short approvals keep floating progress inside the thread and the dock scro
   expect(css('.neo-todo-progress header').position).toBe('sticky')
   expect(css('.composer-input').maxHeight).toBe(normalInput)
   resize(470)
+  const bodyHeight = floor('.neo-thread-body')
   main.querySelector('.neo-progress-stack').hidden = true
-  expect(floor('.neo-thread-body')).toBe(0)
+  expect(floor('.neo-thread-body')).toBe(bodyHeight)
+  const team = document.createElement('aside')
+  team.className = 'neo-team-float'
+  main.querySelector('.neo-thread-body').prepend(team)
+  expect(floor('.neo-thread-body')).toBe(bodyHeight)
+  team.remove()
   main.querySelector('.neo-progress-stack').hidden = false
   main.querySelector('.neo-approval-request').remove()
+  expect(floor('.neo-thread-body')).toBe(0)
   expect(floor('.neo-progress-stack')).toBe(0)
   expect(css('.composer-input').maxHeight).toBe(normalInput)
 })

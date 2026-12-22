@@ -77,7 +77,7 @@ it('keeps the overlay out of a narrow transcript until requested, protects IME a
   expect(bridge.request.mock.calls).toEqual([['todos', { sessionId: view.sessionId }]])
 })
 
-it('auto-shows active work in wide space, keeps a manual dismissal and retires the summary on completion or resize', async () => {
+it('keeps a manual dismissal through narrow and wide layouts until the user reopens progress', async () => {
   await render()
   await adjust(1260)
   expect(open()).toBe(true)
@@ -85,6 +85,25 @@ it('auto-shows active work in wide space, keeps a manual dismissal and retires t
   expect(open()).toBe(false)
   await render({ ...view, unrelated: 1 })
   expect(open()).toBe(false)
+  await adjust(880)
+  expect(open()).toBe(false)
+  await adjust(1300)
+  expect(open()).toBe(false)
+  await click()
+  expect(open()).toBe(true)
+  await adjust(810)
+  expect(open()).toBe(true)
+  await render(view, true)
+  await render()
+  expect(open()).toBe(false)
+})
+
+it('auto-shows active work only on wide layouts and retires it on completion', async () => {
+  await render()
+  await adjust(1259)
+  expect(open()).toBe(false)
+  await adjust(1260)
+  expect(open()).toBe(true)
   await adjust(880)
   expect(open()).toBe(false)
   await adjust(1300)

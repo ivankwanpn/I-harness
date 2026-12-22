@@ -30,8 +30,8 @@ export function usePanelDismiss(panel, trigger, close, enabled) {
   }, [panel, trigger, close, enabled])
 }
 
-// Keep the original upper-right position. Only a chat with room for both
-// the 840px composer and a separate panel can show progress automatically.
+// Width governs automatic visibility and dismissal only. Both panels
+// float over the thread at every width.
 export function useProgressDisplay(bridge, view, scope, blocked) {
   const thread = useRef(null)
   const trigger = useRef(null)
@@ -48,9 +48,11 @@ export function useProgressDisplay(bridge, view, scope, blocked) {
     observer.observe(element)
     return () => observer.disconnect()
   }, [scope, current])
-  useEffect(() => { choose(null) }, [scope, docked])
+  useEffect(() => { choose(null) }, [scope])
   useEffect(() => {
-    if (blocked && !docked) choose(null)
+    // A temporary view can dismiss a narrow overlay. Keep an explicit
+    // dismissal across resizes so automatic progress cannot reopen it.
+    if (blocked && !docked) choose(last => last?.open ? null : last)
   }, [blocked, docked])
   const close = useCallback((focus) => {
     choose({ scope, open: false })

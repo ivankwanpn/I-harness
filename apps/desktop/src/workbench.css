@@ -100,8 +100,8 @@
   .neo-progress-stack {max-height:min(64vh,calc(100% - 18px));}
 }
 @media (max-height:720px) {
-  /* Leave space to reach both the floating progress controls and the timeline. */
-  .neo-conversation:has(.neo-approval-request) .neo-thread-body:has(> .neo-progress-stack:not([hidden],:empty)) {min-height:70px;}
+  /* Keep a readable timeline above a scrolling approval, regardless of which overlay is open. */
+  .neo-conversation:has(.neo-approval-request) .neo-thread-body {min-height:70px;}
   .neo-conversation:has(.neo-approval-request) .neo-progress-stack {min-height:34px;}
   .neo-conversation:has(.neo-approval-request) .timeline {padding-block:3px;}
   .neo-dock:has(> .neo-approval-request) {margin-bottom:4px;overflow-y:auto;}
@@ -110,8 +110,8 @@
   .neo-conversation:has(.neo-approval-request) .neo-progress-stack :focus-visible {outline-offset:-2px;}
 }
 @media (max-height:640px) {
-  .neo-dock:has(> .neo-approval-request) .composer-surface {padding-block:4px;gap:4px;}
-  .neo-dock:has(> .neo-approval-request) .composer-surface .composer-input {min-height:calc(1lh + 4px);max-height:calc(1lh + 4px);}
+  .neo-dock:has(> .neo-approval-request) .session-composer .composer-surface {padding-block:4px;gap:4px;}
+  .neo-dock:has(> .neo-approval-request) .session-composer .composer-surface .composer-input {min-height:calc(1lh + 4px);max-height:calc(1lh + 4px);}
 }
 .neo-settings-search {display:flex;align-items:center;gap:6px;padding:6px 8px;margin:4px;color:var(--ih-muted);background:var(--ih-field);border:1px solid var(--ih-divider);border-radius:var(--ih-radius-control);}
 .neo-settings-search input {width:100%;min-width:0;background:transparent;border:0;color:var(--ih-text);font:inherit;outline:0;}
@@ -782,18 +782,6 @@ textarea:focus-visible {
 .neo-thread-heading h1 {margin:0; font:inherit;font-size:14px;font-weight:550;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .neo-thread-heading .neo-icon {color:var(--ih-muted);}
 .neo-conversation {container:neo-chat / inline-size;}
-/* Prefer empty space next to the message column. At smaller widths the
-   title-bar button opens a dismissible overlay above the composer. */
-@container neo-chat (min-width:1260px) {
-  .neo-thread-body:has(> :is(.neo-team-float,.neo-progress-stack):not([hidden],:empty)) > .neo-timeline-area {
-    width:900px;
-    margin-inline-start:auto;
-    margin-inline-end:max(calc((100% - 900px) / 2),calc(var(--neo-activity-width) + 18px));
-  }
-  .neo-thread-body:has(> :is(.neo-team-float,.neo-progress-stack):not([hidden],:empty)) + .neo-dock {
-    margin-inline-end:max(calc((100% - 840px) / 2),calc(clamp(320px,26cqw,360px) + 48px));
-  }
-}
 @container neo-chat (max-width:470px) {
   .neo-thread-heading .neo-progress-toggle:has(.neo-progress-meter) {padding-inline:3px}
   .neo-thread-heading .neo-progress-toggle:has(.neo-progress-meter) svg {display:none}
