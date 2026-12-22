@@ -92,6 +92,9 @@ contextBridge.exposeInMainWorld(
     setupLanguage: ['zh-Hant', 'zh-Hans', 'en'].includes(setupLanguage) ? setupLanguage : 'zh-Hant',
     windowsTray: process.platform === 'win32',
     ...port(),
+    clipboard: {
+      writeText: (text) => ipcRenderer.invoke('neo:request', 'window/copy-text', { text }).then(read),
+    },
     media: {
       onEvent(listener) {
         const notify = (_event, data) => listener(data)

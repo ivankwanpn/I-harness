@@ -886,6 +886,15 @@ async function startHost(key, folder, folderIdentity, directoryId, initial = fal
           }
         }
         if (kind === 'window/state') return { ok: true, value: { maximized: win.isMaximized() } }
+        if (kind === 'window/copy-text') {
+          if (typeof params?.text !== 'string') throw failure('INVALID_CLIPBOARD_TEXT', 'Expected plain text')
+          try {
+            await clipboard.writeText(params.text)
+            return { ok: true }
+          } catch {
+            throw failure('CLIPBOARD_WRITE_FAILED', text('剪貼簿不可用'))
+          }
+        }
         if (kind === 'window/background') {
           if (!Object.keys(params ?? {}).length) return { ok: true, value: background.read() }
           try {

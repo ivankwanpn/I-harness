@@ -32,6 +32,7 @@ export async function buildDesktop() {
     '啟用完整存取權？',
     '儲存會話診斷',
     '儲存',
+    '剪貼簿不可用',
     '選擇工作區外的 Linux Node 執行檔',
     '選擇已安裝 Linux 測試依賴的專案根目錄',
     '另存套用前的原檔',
@@ -79,6 +80,9 @@ export async function buildDesktop() {
       ].join('\n'),
     },
     outfile: path.join(out, 'retained.mjs'),
+    // Bind the retained copy buttons to the workbench's write-only bridge.
+    // Chromium clipboard permissions remain denied, including in web views.
+    define: { 'navigator.clipboard': 'window.neo.clipboard' },
     // Supply only the row renderer. Keep the retained timeline's virtual
     // measurements, paging, scroll anchors and disclosure state unchanged.
     plugins: [

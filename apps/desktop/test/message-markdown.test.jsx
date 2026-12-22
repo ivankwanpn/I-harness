@@ -20,3 +20,9 @@ it('leaves inline and fenced code alone and retains tables, task lists and strik
   expect(display('- [x] 完成')).toContain('type="checkbox"')
   expect(display('~~before~~')).toContain('<del>before</del>')
 })
+
+it('keeps the line ending before a closing fence in the code copied from the timeline', () => {
+  const code = '  中文 🧪\r\n\t// e\u0301  \r\n\r\n'
+  expect(display('~~~js\r\n' + code + '~~~')).toContain('class="language-js">' + code + '</code>')
+  expect(display('~~~\n  x\n~~~')).toContain('<code>  x\n</code>')
+})
