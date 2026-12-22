@@ -21,7 +21,13 @@ GitHub 原始碼已按 2026-12-03 香港時間 10:11 查詢的預設分支 HEAD 
 - `steer/admitted` 保存引導文字與實際接手的 input 及 start revision。`steer/applied` 表示原文已進入下一步的已提交上下文。主機先結算原批次。唯讀等候可提前返回，已執行的工作保留原收據，尚未派送的舊操作則停止。若上一段模型恰好已完成，該段回答與待納入的引導在同一筆提交銜接。新的模型步驟由這筆收據觸發。
 - 待處理的引導可以取消。原任務停止、失敗或中斷時，尚未納入的引導保留原文。工作台可將它放回輸入框，送出時取得新的輸入身分。重送已受理的引導只取得原來的收據。
 - **側邊對話**在一般工作區使用獨立會話，和主對話共用同一套輸入框，兩邊可各自使用工具與核准模式。見[進度和側邊對話](workbench-interactions.md#進度和側邊對話)。
-- **唯讀旁問**在 Git 提案與受限會話使用。這筆請求以原模型或另選的模型讀取有限的公開進度快照，使用自己的 AbortSignal，沒有工具或寫入能力。問題與回答在獨立的旁問事件中保存。前景模型的上下文不會收到旁問內容。關閉整個主機前仍未結算的旁問，重開時顯示結果待確認。旁問仍會使用所選供應商的額度與容量。
+- **唯讀旁問**在 Git 提案與受限會話使用。這筆請求以原模型或另選的模型讀取有限的公開進度快照，使用自己的 AbortSignal，沒有工具或寫入能力。問題與回答在獨立的旁問事件中保存。前景模型的上下文不會收到旁問內容。若主機關閉時旁問尚未收到答案，重開後顯示「未取得結果」。即使之後再開主回合，原問題也不會自動轉送。旁問仍會使用所選供應商的額度與容量。
+
+## 等候重試
+
+供應商暫時無法回應時，工作台會列出原因、重試次數、上限和最早可重試時間。按「停止重試」可停止這個回合的等候。附屬旁問使用自己的停止按鈕，主回合可以繼續。翻頁或重開只讀紀錄，沒有執行者時不會顯示倒數或啟動新請求。
+
+同一個模型請求共用一套重試次數。重試前會核對原來選用的模型和權限。若模型已被移除或連線已變，不會改用另一個模型。串流中斷前收到的部分回答在有保存紀錄時可回看，不會和下一次生成的文字拼接。參見[重試紀錄](../packages/local-session/src/retry-progress.mjs)和[桌面重開測試](../apps/desktop/test/side-recovery.test.mjs)。
 
 ## 長程序的分流
 
@@ -31,4 +37,4 @@ Desktop 依工作種類選擇執行方式。目前明確接入的是具備可信
 
 `read_job`、工作台的「工作收據」及 CLI 的 `jobs` 皆可讀取已保存結果。其他主機看到沒有終止收據的工作時，只能回報最後觀察與待確認狀態。整個工作主機正常關閉時會要求停止自己的未完成工作並等待結算。當機留下的未結算工作不會自動重跑。既有一次性 CLI `ask --verify-node` 保留同步等待終止收據的腳本契約。
 
-目前以工具種類明確選用背景執行。一般檔案讀取與編輯仍直接交付結果。程序名稱與預估秒數都沒有參與分類；通用 shell 工具與跨主機常駐工作控制仍待另外驗收。[背景工作](../packages/local-session/src/jobs.mjs) · [原生 shell 對照](../audit/probe-background-shell.mjs) · [Desktop 隔離測試對照](../audit/probe-background-verification.mjs) · [OpenCode 背景工作](https://github.com/anomalyco/opencode/blob/3bc182ce5491f0b7210999c1a59b2c0ffea2e4a4/packages/core/src/session/background.ts) · [Codex 程序會話](https://github.com/openai/codex/blob/c32c14c4a745f1cfe5ff4b654ceb051f71eab5ec/codex-rs/core/src/unified_exec/command_sessions.rs)
+本機命令轉入背景後可以從進度面板查看。重新啟動時，主機會核對原始請求、程序識別碼和建立時間。有終態收據時顯示原結果，無法核對時標示結果未知。只知道程序識別碼時不會再啟動或嘗試終止該程序。[本機命令紀錄](../apps/desktop/src/local-command-journal.mjs) · [背景工作](../packages/local-session/src/jobs.mjs) · [原生 shell 對照](../audit/probe-background-shell.mjs) · [Desktop 隔離測試對照](../audit/probe-background-verification.mjs) · [OpenCode 背景工作](https://github.com/anomalyco/opencode/blob/3bc182ce5491f0b7210999c1a59b2c0ffea2e4a4/packages/core/src/session/background.ts) · [Codex 程序會話](https://github.com/openai/codex/blob/c32c14c4a745f1cfe5ff4b654ceb051f71eab5ec/codex-rs/core/src/unified_exec/command_sessions.rs)

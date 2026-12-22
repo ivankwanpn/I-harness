@@ -151,9 +151,9 @@ if (day) {
 
 ## 會話目標 v3 持久化儲存（adapter 與工作區接線）
 
-公開入口匯出 `sessionGoalV3(storage, root, sessionId, birth, assertWorkspace)` 與 `SESSION_GOAL_V3_JOURNAL_KIND`（`'ih-neo/session-goal-v3'`）。這是純領域 `@ih-neo/session-goal` lifecycle v3 的持久化 adapter，現已由 `localWorkspace` 提供受工作區約束的 host-only port（見下節），但**尚未**接入 `ws.goal`、`goalFor`、`goal-runner`／`goal-run-store`、模型工具目錄、Desktop／renderer 或自動續做；舊有 v1/v2 日誌與行為不變，也沒有舊目標的自動遷移。
+公開入口匯出 `sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, options?)` 和 `SESSION_GOAL_V3_JOURNAL_KIND`（`'ih-neo/session-goal-v3'`）。[儲存介面](src/session-goal-v3.mjs)實作 [`@ih-neo/session-goal` 的 v3 生命週期](../session-goal/README.md#goal-lifecycle-v3-additive)。Desktop 透過 `localWorkspace` 接入模型工具、目標控制列與自動續輪。舊版 `ws.goal`、`goal-runner` 和 `goal-run-store` 獨立運作，目標不會自動遷移。
 
-主機以獨立儲存根目錄建立 store，例如 `path.join(stateRoot, 'goals-v3', workspaceKey, directoryId)`，與舊版 `goals` 目錄分開，並沿用原本的 `storage`、工作區 `assertWorkspace` 與會話出生摘要。日誌標頭固定為 `{ kind: 'ih-neo/session-goal-v3', schema: 1, sessionId, birth }`；每個 payload 只能是純領域接受且規範化後的 `GoalEventV3`。即使兩個格式被錯放到同一路徑，標頭或列驗證也會 fail closed，不會誤讀。
+主機使用 `path.join(stateRoot, 'goals-v3', workspaceKey, directoryId)` 作為儲存根，與舊版 `goals` 分開。基本標頭為 `{ kind: 'ih-neo/session-goal-v3', schema: 1, sessionId, birth }`。每列必須是領域接受並規範化的 `GoalEventV3`。工作區介面另注入 `stateRoot` 和 `readUsage`，供狀態綁定與核對原始收據使用。
 
 ```js
 const goals = sessionGoalV3(storage, goalV3Root, sessionId, birth, assertWorkspace)
@@ -164,35 +164,36 @@ const created = await goals.apply({
 })
 if (created.status === 'applied') console.log(created.seq, created.goal.ref, created.event)
 
-const state = await goals.state() // { sessionId, goal, seq, budget, rounds }
+const state = await goals.state() // 待核對用量時另含 usagePending 和 usage
 ```
 
 - `read()`：回傳目前 `SessionGoalV3` 或 `null`，不建立任何檔案。
-- `state()`：回傳 `{ sessionId, goal, seq, budget, rounds }`。`goal` 是純領域狀態（空日誌為 `null`）；`seq` 是已接受命令的日誌序號；`budget`／`rounds` 分別由 `goalBudgetStateV3`／`goalRoundStateV3` 計算，空日誌為 `null`。
+- `state()` 回傳 `{ sessionId, goal, seq, budget, rounds }`。`goal` 是目前領域狀態，`seq` 是已接受命令的日誌序號。`budget` 和 `rounds` 分別由 `goalBudgetStateV3` 和 `goalRoundStateV3` 計算。空日誌的 `goal`、`budget` 和 `rounds` 均為 `null`。用量未齊或有已核實但尚未入帳的差額時，另回傳 `usagePending: true` 和 `usage`。
+- `usage(goalId)` 唯讀查詢目前或已被取代目標的 `knownTokens`、`complete`、`pending`、`conflicts` 和 `budget`。找不到該目標時回 `null`。有待核項目且無可信總量時，`knownTokens` 可為 `null`。
+- `accountUsage(ticket, total)` 核對原准入輪次及修訂號，按累計觀察值補記正差額。`reconcileUsage(goalId)` 供主機從原始收據補帳，未注入 `readUsage` 時會收到 `GOAL_USAGE_UNAVAILABLE`。重複收據不加帳，衝突保留待核。B 取代 A 後，晚到用量仍可透過 `usage(A)` 查到，不改 B 的用量、狀態或修訂號，也不觸發派工。
 - `lookup(commandId)`：回傳已儲存的規範化 `GoalCommandV3`，找不到為 `null`。
 - `apply(command)`：提交一個呼叫端完整提供、主機已證實的命令；store 不補寫 `actor`、`commandId` 或 `expected`，直接交由領域驗證與轉移。
-- `command(commandId, build)`：在序列化寫入區段內以 `build(view, lookup)` 建構命令，`view` 與 `state()` 同形，`lookup(id)` 查詢原始命令。回傳 `undefined` 代表 no-op（整體回傳 `null`）；回傳命令的 `commandId` 必須等於第一個參數，否則以 `INVALID_GOAL_COMMAND` 拒絕。需要冪等重試的 builder 應先 `lookup(commandId)` 取得原命令再回傳。
+- `command(commandId, build)` 在寫入租約內呼叫 `build(view, lookup, events)`。`view` 包含基本生命週期欄位，`lookup(id)` 查原命令，`events` 為同一快照中已驗證的事件陣列。建構函式回傳 `undefined` 時不寫入，整體回傳 `null`。命令 ID 不符時拋出 `INVALID_GOAL_COMMAND`。重試可先查回原命令再回傳。
 - `finalizeRoundLimit(commandId)`：選用的明確主機輔助方法。呼叫端提供主機配置的 `commandId`；日誌不因讀取或任何隱藏時機自動阻擋。時機未到回傳 `null`；時機到時以 `goalRoundLimitBlockV3` 產生 canonical `blocked { code: 'round-limit' }` 命令並套用。重試自己已儲存的 round-limit block 會回傳相同的 `duplicate` 結果。
 
 `apply`／`command`／`finalizeRoundLimit` 成功時回傳 `{ status, commandId, seq, revision, event, goal, budget, rounds }`，其中 `status` 為 `'applied'` 或 `'duplicate'`，`revision` 是該命令生效後的生命週期修訂號（`goal.ref.revision`），`event` 是實際持久化的 `GoalEventV3`。完全相同的命令（以領域規範化後的內容比較，例如目標文字去除首尾空白、預設 `maxGoalRounds`）重送回傳與第一次相同的結果，僅 `status` 變成 `'duplicate'`，不追加列；此結果描述**原命令當時**的 `seq`、`goal`、`budget`、`rounds`，即使之後已有更新命令；要讀目前狀態請呼叫 `state()`／`read()`。相同 `commandId` 但規範化內容不同、`stale-ref` 或其他領域拒絕都不追加列，並拋出 `code: 'GOAL_V3_COMMAND_REJECTED'`、`reason` 為領域拒絕代碼（例如 `command-conflict`、`stale-ref`、`round-limit`、`invalid-command`）。命令格式／ID 不符合時拋出 `INVALID_GOAL_COMMAND`。
 
-每次寫入都經 `featureJournal.change` 的原生 writer 租約序列化，並在鎖內重新載入列；並行提交同一命令只會有一列，並行提交相同 `expected` 的不同命令只有一個成功，其餘得到 `stale-ref`。`record-usage`、`admit-round`、`close-round` 是主機命令，追加事件並推進 `seq`，但不改變生命週期 `revision`；生命週期修訂號只會因 `create`、`edit`、`pause`、`resume`、`complete`、`blocked` 改變。呼叫端應在主機層確認 `actor: 'user'` 的人類授權與 `actor: 'model'` 的目前目標回合；adapter 只執行領域的結構性檢查。
+同一日誌的寫入以原生寫入租約序列化，並在鎖內重讀狀態。相同命令只追加一次。競爭同一版本的生命週期修改中，先提交者提升修訂號，後到的舊引用會收到 `stale-ref`。`record-usage`、`admit-round` 和 `close-round` 只推進 `seq`。`revision` 只因 `create`、`edit`、`pause`、`resume`、`complete`、`blocked` 改變。呼叫端負責核實使用者授權和模型回合來源。
 
 重播時先由 `replaySessionGoalV3` 驗證版本 3 信封、會話、命令、序號鏈與轉移，再逐步以 `transitionSessionGoalV3` 重建並要求每個事件與持久化列完全相等；重複列、混合舊版事件、額外／非規範欄位、亂序、篡改或錯誤會話都以 `GOAL_V3_JOURNAL_INVALID` fail closed。標頭不符、payload 形狀錯誤或寫入前工作區已變更分別沿用 `FEATURE_JOURNAL_INVALID`／`assertWorkspace` 的 `WORKSPACE_CHANGED`，且不追加列。已提交但回應遺失時，以相同命令與 `commandId` 重試會回傳原結果且不重複追加；若外部副作用需要去重，仍由主機負責。
 
-新的 `goals-v3` 日誌第一次寫入時會綁定狀態根，搬移時使用上方的離線日誌搬移流程。單會話快照只接受未綁定狀態根的 `goals-v3` 紀錄，僅複製 `goals-v3/<workspaceKey>/<directoryId>/<birth>/session.vN.jsonl`，header 必須精確符合 v3 格式且每列都通過 canonical v3 重播；搬移只把 header 的 `birth`（及位置）重綁到新會話出生摘要，事件列內容完全不改。舊 `goals`（`session-goal`）仍走自己的 allowlist，兩者不混合；錯置、混合、竄改、錯誤 header 或目錄外檔案會在封存與發佈前以 `TRANSFER_STATE_MISMATCH`／`TRANSFER_UNSUPPORTED_STATE` 拒絕。相關領域語意見 [`@ih-neo/session-goal`](../session-goal/README.md#goal-lifecycle-v3-additive)。原始碼：[session-goal-v3.mjs](src/session-goal-v3.mjs)。
+第一次寫入會把工作區日誌綁定到狀態根。[離線搬移](src/state-journal-migrate.mjs)須明確列出相應日誌，包括 `goals-v3`、`goal-v3-runs`、`goal-v3-usage` 和 `model-retry-progress`。單會話快照僅能搬移未綁定的 `goals-v3/<workspaceKey>/<directoryId>/<birth>/session.vN.jsonl`，重綁標頭的 `birth` 和位置，事件列保持原樣。它不會一併帶走派送帳本和計量日誌。與舊版混用、標頭不符或事件無法重播時，搬移會以 `TRANSFER_STATE_MISMATCH` 或 `TRANSFER_UNSUPPORTED_STATE` 拒絕。
 
-### 工作區服務（host-only，尚未掛入模型工具）
+### 工作區服務（host-only）
 
 - `await ws.goalV3(sessionId, birth)`：唯讀開啟原會話以核對其存在、屬於此工作區、`schema === 4` 及出生摘要 `birth`，再回傳綁定該會話的 v3 port。格式錯誤的摘要為 `INVALID_GOAL_V3_BIRTH`，摘要不符為 `GOAL_V3_BIRTH_MISMATCH`，不存在或屬於其他工作區則沿用 `COMMIT_LOG_NOT_FOUND`；工作區目錄被替換時為 `WORKSPACE_CHANGED`。這一步不建立會話或日誌。
-- `ws.location(sessionId).goalV3Port(log)`：同步由已驗證的 location log 取得 port；先以 location 的 `check(log.header())` 核對會話、工作區與目錄，其他會話或工作區的 log 會被拒絕。回傳的 port 與 `ws.goalV3` 相同，含 `read`、`state`、`lookup`、`apply`、`command`、`finalizeRoundLimit`。
-- 專用根目錄為 `stateRoot/goals-v3/<workspaceKey>/<directoryId>/`，日誌位於其下 `<birth>/session.vN.jsonl`，基本標頭為 `{kind:'ih-neo/session-goal-v3', schema:1, sessionId, birth}`，新工作區日誌另記 `stateBinding`，與 legacy `goals/` 分開。任何讀取都不建立目錄、檔案或鎖；第一次明確 `apply`／`command`（或 host 的 `finalizeRoundLimit`）才建立日誌。`assertWorkspace` 在每次讀寫前檢查原工作區目錄身分。
-- 只有 schema 4 會話可取得可讀寫的 v3 store；所有新會話預設為 schema 4，具有 host-attested `TurnOrigin` 可供日後工具／runner 授權。schema 2/3 舊會話的 v3 port 是空且唯讀的：`read()` 回傳 `null`、`state()` 回傳 `{sessionId, goal:null, seq:0, budget:null, rounds:null}`、`lookup()` 回傳 `null`；`apply`／`command`／`finalizeRoundLimit` 在 `assertWorkspace` 後一律以 `GOAL_V3_SESSION_UNSUPPORTED` 拒絕，不呼叫 builder、不建立任何檔案，也不會把舊會話追認為 schema 4。舊會話的 `loc.goalPort`／`ws.goal`／`goalFor` 完全不變，新舊目標互不遷移或混用。
-- 這兩個入口只存在於 `localWorkspace` 主機 façade；沒有 Desktop／renderer／IPC／模型工具曝光，也不改變 runner 或任何既有會話行為。
+- `ws.location(sessionId).goalV3Port(log)` 同步核對會話、工作區和目錄後，回傳與 `ws.goalV3` 相同的介面。工作區生命週期日誌另含 `stateBinding`。每次讀寫前以 `assertWorkspace` 核實原目錄身分。單純查詢不建立目標或啟動執行端。
+- 只有 schema 4 會話可讀寫 v3。schema 2/3 只提供空的唯讀介面。`read()`、`lookup()` 回傳 `null`，`state()` 回傳 `{sessionId, goal:null, seq:0, budget:null, rounds:null}`。`apply`、`command`、`finalizeRoundLimit` 會以 `GOAL_V3_SESSION_UNSUPPORTED` 拒絕，不呼叫建構函式。
+- `ws.goalV3TurnUsage(sessionId, birth, inputId)` 將[自動輪次的模型嘗試和收據](src/goal-v3-usage.mjs)按步驟與嘗試身分核對，回傳已知用量及完整度，兩者均無紀錄時回 `null`。計量日誌位於 `goals-v3/<workspaceKey>/<directoryId>/.meter` 下，只有確定未交給模型的預留才可解除。
 
-## 模型面向目標 v3 工具（隔離模組，尚未接入 production）
+## 模型面向目標 v3 工具
 
-公開入口另匯出 `goalV3Tools`（原始碼：[goal-v3-tools.mjs](src/goal-v3-tools.mjs)）。這是 DSH 0.3.0-rc.3 的 `get_goal`／`create_goal`／`update_goal` 模型工具在 Neo 的隔離實作，直接操作上面的 `sessionGoalV3` 持久化 store。**尚未**掛入 `sessionToolCatalog`、`goal-runner`／`goal-run-store`、Desktop 主機或任何 production 會話；匯入本身不註冊工具、不建立協調器，也不改變現有工具目錄或 session 行為。完整契約、錯誤碼與限制見 [docs/goal-v3-tools.md](../../docs/goal-v3-tools.md)。
+[goalV3Tools](src/goal-v3-tools.mjs) 直接操作 v3 儲存介面。Desktop 在 `location.execute` 收到會話及出生摘要相符的 `goalV3Coordinator`，且持有可寫的一般工作區會話時，才把三個工具加入目錄。須是 schema 4、`workspaceEdits === true`、非唯讀、非 preset、非 Git 提案。CLI 未掛載。完整參數和錯誤碼見[工具文件](../../docs/goal-v3-tools.md)。
 
 ```js
 import { goalV3Tools, sessionGoalV3 } from '@ih-neo/local-session'
@@ -201,26 +202,29 @@ const tools = goalV3Tools({
   sessionId,
   store: sessionGoalV3(storage, goalV3Root, sessionId, birth, assertWorkspace),
   originFor: (inputId) => session.input(inputId)?.origin, // 執行當下的 live 已提交 TurnOrigin
-  activation, // 可省略：{ activation(): 'armed'|'disarmed', canArm(): boolean, arm(request): Promise<boolean> }
-  blockedAfterConsecutiveRounds: 3, // 預設 3；正安全整數
+  activation, // 啟用介面
+  canResumeGoal, // 核對人類送出時的接續意圖和目標版本
+  evidenceSource, // 主機提供的驗收資料來源
+  blockedAfterConsecutiveRounds: 3, // 預設 3，須為正安全整數
 })
 ```
 
 - 回傳三個 ordinary、非 deferred 工具：`get_goal`（唯讀、無參數）、`create_goal(objective, max_goal_rounds?)`、`update_goal(goal_id, revision, action, objective?, max_goal_rounds?, blocked_reason?)`；描述、JSON Schema 與成功結果依 DSH 0.3.0-rc.3 目錄形狀。成功結果 content 是緊湊 JSON `{goal:null}` 或 `{goal:{id,revision,objective,phase,roundsStarted,maxGoalRounds,blockedReason?},activation}`；`phase` 對應 v3 `status`，不向模型暴露 `budgetTokens`／`usedTokens` 等 token 預算欄位。
 - 授權在執行時由注入的 `originFor(ctx.inputId)` 取得：缺失、未知、`host` 一律不能更動目標；只有 `human` 可 `create`／`edit`／`pause`／`resume`。`complete`／`blocked` 接受 `human`，或與當下 v3 目標完全相符（`goalId`、`revision`、`round === openRound === roundsStarted` 且 `active`）的 `goal` 回合。`get_goal` 不查來源、不產生副作用。輸入文字或工具參數都不能建立授權。
-- 直接人類授權的 `create`／`edit`／`pause`／`resume` 記錄領域 actor `'user'`；`complete`／`blocked` 一律記錄 `'model'`（即使授權來自直接人類，因為實際終止報告由模型工具發出）；不把 goal／host 標成 user。工具不接受 `actor`、`commandId`、`evidence`、`budgetTokens` 等未宣告欄位。
-- `update_goal` 相容 DSH 的忽略欄位：`objective`／`max_goal_rounds` 只在 `edit` 生效，`blocked_reason` 只在 `blocked` 必填且非空白；其餘 action 會忽略它們，但所有已宣告欄位仍先核對型別。`edit` 的 `objective: ''` 與 `max_goal_rounds: 0` 視為未提供，至少要有一個有效替換；`max_goal_rounds` 省略時沿用領域預設 256。`blocked` 以 `model-reported` 與去除首尾空白的原因寫入；`complete` 不帶模型證據欄位，領域會保存空的 evidence 陣列。
-- 模型 `resume` 拒絕耐久 `paused` 狀態（`GOAL_TOOL_RESUME_PAUSED`；由使用者 UI／CLI 恢復）；直接人類可恢復 `active`（重新 arm）或被 `blocked` 的目標，但領域仍拒絕已達輪數上限或 token 預算耗盡者（`GOAL_TOOL_ROUND_LIMIT`／`GOAL_TOOL_BUDGET_EXHAUSTED`）。自主 `goal` 回合不可 `edit`／`pause`／`resume`／`create`；`blocked` 需已核對的 `roundsStarted >= blockedAfterConsecutiveRounds`（預設 3），否則 `GOAL_TOOL_BLOCK_THRESHOLD`。v3 沒有逐輪阻礙歷史，只能機械式核對已准入輪數；「同一條件持續」仍由模型判斷（DSH 相同限制）。
-- 命令 ID 只由不可變工具呼叫座標與 action 經 SHA-256 決定：`goal-tool-<action>-<hex>`（包含 `sessionId`、`inputId`、`start`、`request`、`callId`、action；`create` 的目標 ID 即命令 ID）。重試相同座標與相同參數會由 store 重放（duplicate、不追加、不覆寫後來狀態），同座標改參數則 `GOAL_TOOL_COMMAND_CONFLICT`；`expected` 在序列化 command builder 內由當下 store 狀態取得，過期 ref 回傳含目前 id／revision 的 `GOAL_TOOL_STALE_REVISION`，不追加。
-- 最小 activation port：`{ activation(): 'armed'|'disarmed', canArm(): boolean, arm(request): Promise<boolean> }`，`request` 為 `{sessionId, goalId, revision, action, commandId, origin, inputId, start, request, callId}`。`activation` 結果是即時觀察：沒有 port、port 失敗或目標非 `active` 時一律 `disarmed`。`create`／`resume` 在 port 不存在或 `canArm()` 非真時，於任何寫入前回 `GOAL_ACTIVATION_UNAVAILABLE`；耐久寫入成功後才呼叫 `arm(request)`，回傳 `true` 才回報 `armed`。`arm` 回傳非真或拋錯時保留已提交狀態，但如實回報 `activation: 'disarmed'` 並附 `GOAL_TOOL_ACTIVATION_FAILED`；以相同座標重試可再次 arm 而不重複追加。`edit`／`pause`／`complete`／`blocked` 不呼叫 port 的 arm／disarm，coordinator 自行觀察耐久生命週期。所有拒絕皆為 `{errorCode, content}`，不改狀態。
+- 聊天工具的 `create`、`edit`、`pause` 和 `resume` 記為 `user`。`complete` 和 `blocked` 記為 `model`。Desktop 另核對聊天接續指示對應的會話和送出時的版本。重新呼叫 `get_goal` 不能讓過期指示重新生效。`paused` 目標須由使用者從控制列恢復。
+- 建立時省略 `max_goal_rounds` 預設為 256。`edit` 保留未替換的欄位。`blocked` 須附非空的 `blocked_reason`。自動輪次須達 `blockedAfterConsecutiveRounds` 才能回報受阻，輪數不能證明同一阻礙一直存在。
+- [驗收](src/goal-v3-evidence.mjs)核對原人類要求、已套用的人類引導、工具與子回合收據、成果版本及檢查結果。只改輪數或門檻、暫停再繼續都保留原要求。改題後重新劃分範圍。`complete` 可省略證據或帶空陣列，主機會自行核實並保存可追溯參照。缺少必要證據時回 `GOAL_TOOL_VERIFICATION_REQUIRED`。純討論不強制執行檢查。
+- 命令 ID 由會話、輸入、回合起點、工具請求、呼叫 ID 和動作推導。相同命令重播不重複寫入，參數衝突回 `GOAL_TOOL_COMMAND_CONFLICT`，過期引用回 `GOAL_TOOL_STALE_REVISION`。建立或恢復須先通過 `canArm()`，無可用介面時回 `GOAL_ACTIVATION_UNAVAILABLE`。保存後若 `arm(request)` 未獲接受，回 `GOAL_TOOL_ACTIVATION_FAILED`，保留已提交命令。
 
-## 目標 v3 主機啟用與自動續做協調器（隔離模組，尚未 production 掛載）
+## 目標 v3 主機啟用與自動續做協調器
 
-新增 [goal-v3-coordinator.mjs](src/goal-v3-coordinator.mjs)，公開匯出 `createGoalV3Coordinator`、`goalV3RunJournal`、`goalV3RoundInputId`、`goalV3RoundPrompt`、`isGoalV3RoundInput` 及常數 `GOAL_V3_RUN_JOURNAL_KIND`／`GOAL_V3_ROUND_INPUT_PREFIX`／`GOAL_V3_COORDINATOR_CODES`。`localWorkspace` 另提供 host-only `await ws.goalV3Coordinator(sessionId, birth, { host, now?, prompt? })`：只接受真實 schema-4 會話，以同一工作區的 `goals-v3` store 與獨立 `goal-v3-runs` 帳本建立協調器，建構時不 arm、不建立檔案；舊 schema-3 會話回 `GOAL_V3_SESSION_UNSUPPORTED`。
+[協調器](src/goal-v3-coordinator.mjs)公開匯出 `createGoalV3Coordinator`、`goalV3RunJournal`、`goalV3RoundInputId`、`goalV3RoundPrompt`、`isGoalV3RoundInput` 及常數 `GOAL_V3_RUN_JOURNAL_KIND`、`GOAL_V3_ROUND_INPUT_PREFIX`、`GOAL_V3_COORDINATOR_CODES`。主機可用 `await ws.goalV3Coordinator(sessionId, birth, { host, now, prompt })` 建立，`now` 和 `prompt` 選填。只接受經核實的 schema 4 會話。
 
-協調器直接提供 `goalV3Tools` 的 activation port（`activation()`／`canArm()`／`arm(request)`），另有 `wake()`、`inspect()`、`close()`。主機必須注入回合驅動 port：`captureAnchor(armRequest)`（核驗已提交直接人類前景回合並回傳已驗證的路由／模式／核準 anchor）、`submit(dispatch)`、`cancel(inputId)`、`turn(inputId)`（含終止 `usage.knownTokens`）、`pendingHuman()`、`idle()`，選填 `notice(event)`；並在回合終止、佇列變更、writer 釋放或目標日誌變更後呼叫 `wake()`。模型 `create_goal`／`update_goal resume` 的 `arm` 只會由已提交 direct-human 輸入驅動；啟用狀態純記憶體、重啟一律 disarmed（`inspect()` 回報 `active-disarmed`），不送自動回合。回合經 v3 store 以 host-only deterministic `admit-round` 准入（ticket 先持久化 `admitting`，派送意圖 `dispatching` 在 `host.submit` 前持久化），輸入 ID 為新的 `goal-v3-round:<sha256>` 前綴（與 v1/v2 `goal-round:` 完全分開）；`origin` 由 ticket 推導為 `{kind:'goal',goalId,revision,round}`；prompt 使用 `goalV3RoundPrompt`（目標、round／max、先 `get_goal`、`update_goal complete` 只在已驗證時、否則保持 active），沒有 `report_goal_round` 或獨立核對。回合終止後以 host-only `record-usage`／`close-round` 結算，不提升生命週期修訂號；最後一輪關閉後由 `store.finalizeRoundLimit` 產生 host-only round-limit block；預算耗盡只解除啟用並如實記錄，不改 v3 狀態；崩潰／`submit` 拋錯後同一 ticket 絕不重送，stale reserved ticket 不派送，paused／complete／blocked／clear／edit 一律解除啟用（外部 pause 會注入 `cancel` 停止自有進行中回合）。完整契約、host port、重啟／模糊派送規則、已知限制與測試覆蓋見 [docs/goal-v3-coordinator.md](../../docs/goal-v3-coordinator.md)。
-
-**Desktop 已 production 接線；CLI 仍未掛載**：`location.execute` 接受 optional `goalV3Coordinator`，只在 schema 4、`workspaceEdits === true`、非 preset、非 proposal、非 retainReadOnly、writer 可用且 coordinator sessionId／birth 相符時，把未修改的 `goalV3Tools` 加入一般工具目錄；write 工具成功後喚醒 coordinator。`ws.goalV3TurnUsage(sessionId, birth, inputId)` 以真實 turn usage receipts 匯總終止回合的 `knownTokens`。Desktop host 為每個合資格會話建立／重用 live coordinator（`ws.goalV3Coordinator`），以 actors／session／journal 實作六個 host port，在回合終止、input／steer 事件、writer release、invalidated fault 與 goal v3 工具寫入後 `wake()`，關閉時關閉全部 coordinator；RPC 保留 `goal-v3-round:` 前綴。Desktop 視窗核準允許既有 full-access grant 下 ordinary workspace 的 `get_goal` read 與 `create_goal`／`update_goal` write，proposal／projectSource／confirmEachCall／失效 grant 拒絕，非 full-access 走既有 reviewer／人類核準；`RecordedTool` 已加三個工具標籤。真實 Desktop request-frame fake-model E2E 見 [apps/desktop/test/goal-v3-coordinator.test.mjs](../../apps/desktop/test/goal-v3-coordinator.test.mjs)。**尚未完成**：renderer／CLI v3 控制命令、paused 人工 resume 入口、activation UI、跨程序目標日誌 watcher、CLI 掛載與 `goal-v3-runs` relocation allowlist；詳見 [docs/goal-v3-coordinator.md](../../docs/goal-v3-coordinator.md)。舊 v1/v2 `goal-run-store`／`goal-runner`／`goal-run-model`、tools 模組與舊 `report_goal_round` 流程均未修改。
+- 協調器提供 `activation()`、`canArm()`、`arm(request)`，以及面板用的 `armFromControl(request)`。主機提供 `captureAnchor`、`submit`、`cancel`、`turn`、`pendingHuman` 與 `idle`，並在狀態變更後呼叫 `wake()`。`inspect()` 只讀取目前狀態。`stop`、`hold` 和 `close` 的適用範圍見[協調器文件](../../docs/goal-v3-coordinator.md)。
+- [Desktop 主機](../../apps/desktop/src/host.mjs)與[控制列](../../apps/desktop/src/GoalV3Dock.jsx)使用 `goal-v3/read` 和 `goal-v3/control`。讀取和重開不啟用工作。明確重送相同指示時，主機重新核對設定及授權，可補做尚未完成的啟用或等待舊輪結算。已完成的啟用不會重新派工。較新的停止或改向指示優先。使用者直接標記完成時顯示「依使用者決定結案」，原檢查狀態保留。
+- [視窗核准](../../apps/desktop/src/window-approvals.mjs)在有效的完整存取授權下，按一般工作區的讀取或寫入權限處理三個工具。Git 提案、其他專案來源及須逐次確認的操作不適用此授權。其他政策沿用審查或人工核准流程。
+- `goal-v3-runs` 另存派送意圖、執行身分與舊輪結算。`goal-v3-round:<sha256>` 與舊版輸入分開。派送不明時先核實原結果，不重送舊輪。[重試紀錄](src/retry-progress.mjs)保留已用次數與最早重試時間。一般聊天可先處理新的問題，原草稿和休眠佇列不會隨目標接續送出。
+- `budgetTokens` 預設不設門檻，成功回合不會單因缺少用量中斷。設定門檻後，已達額或無法判定是否達額時不開新輪，進行中的輪次仍可能超額。僅缺用量時保留待核狀態，補齊後按最新授權判斷能否續輪。已驗收的工作可先結案。相關案例見 [Desktop 回合測試](../../apps/desktop/test/goal-v3-coordinator.test.mjs)、[重開與結算測試](../../apps/desktop/test/goal-meter-restart.test.mjs)及[用量測試](test/goal-v3-usage.test.mjs)。
 
 ## 隊友持久化帳本與 supervisor（隔離模組，尚未接入 production）
 
