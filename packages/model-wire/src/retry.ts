@@ -6,6 +6,8 @@ import type {
   ModelClient,
   ModelRequestInput,
   ModelRetryInfo,
+  PreparedStreamControl,
+  StreamActivity,
 } from "./types.ts"
 import {
   isModelCapacityError,
@@ -167,11 +169,20 @@ function createRetryingExecution(
   client: ModelClient,
   policy: ResolvedRetryPolicy,
   metadata?: { providerId?: string; modelId?: string },
+  carried?: PreparedStreamControl["retryBudget"],
 ): ModelClient {
   async function* wrapped(input: ModelRequestInput): AsyncIterable<LLMStreamEvent> {
     const request: LLMRequest = normalizeModelRequest(input)
     const requestId = randomUUID()
-    let attemptNo = 0
+    throwIfAborted(request.signal)
+    let attemptNo = carried?.retriesUsed ?? 0
+    let maxRetries = policy.mode === "normal" ? policy.maxRetries : undefined
+    if (carried !== undefined) {
+      if (!Number.isSafeInteger(carried?.maxRetries) || !Number.isSafeInteger(attemptNo) ||
+          attemptNo < 1 || attemptNo > carried.maxRetries || (maxRetries !== undefined && attemptNo > maxRetries))
+        throw Object.assign(new Error("MODEL_RETRY_UNCONFIRMED"), { code: "MODEL_RETRY_UNCONFIRMED" })
+      maxRetries = Math.min(maxRetries ?? carried.maxRetries, carried.maxRetries)
+    }
     let recovery: ModelRetryInfo | undefined
     while (true) {
       throwIfAborted(request.signal)
@@ -183,7 +194,13 @@ function createRetryingExecution(
       let failureEvent: Extract<LLMStreamEvent, { type: "error" }> | undefined
       const pendingUsage: LLMStreamEvent[] = []
       try {
-        for await (const event of client.stream(request)) {
+        for await (const event of client.stream({
+          ...request,
+          onStreamActivity(kind: StreamActivity) {
+            if (kind === "tool-arguments") produced = true
+            request.onStreamActivity?.(kind)
+          },
+        })) {
           // Usage is an observation of the physical attempt, even when Stop
           // arrives between its production and delivery to this boundary.
           if (event.type === "usage") pendingUsage.push(event)
@@ -231,7 +248,7 @@ function createRetryingExecution(
       const retryable =
         !terminalErrorCodes.has(code ?? "") &&
         (policy.mode === "always" || policy.retryableCodes.includes(code ?? ""))
-      const budgetExhausted = policy.mode === "normal" && attemptNo >= policy.maxRetries
+      const budgetExhausted = maxRetries !== undefined && attemptNo >= maxRetries
       const detail = failure as { retryAfterAt?: number; httpStatus?: number } | undefined
       const serverWait =
         typeof detail?.retryAfterAt === "number" && Number.isFinite(detail.retryAfterAt)
@@ -258,7 +275,7 @@ function createRetryingExecution(
           requestId,
           phase: "waiting",
           attempt: attemptNo,
-          ...(policy.mode === "normal" ? { maxRetries: policy.maxRetries } : {}),
+          ...(maxRetries !== undefined ? { maxRetries } : {}),
           delayMs,
           nextAttemptAt: Date.now() + delayMs,
           code: capacityLimited
@@ -276,9 +293,10 @@ function createRetryingExecution(
         yield retainRetryFailure({ type: "retry", retry: recovery }, failure)
         throwIfAborted(request.signal)
         try {
-          await delay(Math.max(0, recovery.nextAttemptAt! - Date.now()), undefined, {
-            signal: request.signal,
-          })
+          while (Date.now() < recovery.nextAttemptAt!)
+            await delay(Math.max(1, recovery.nextAttemptAt! - Date.now()), undefined, {
+              signal: request.signal,
+            })
         } catch (error) {
           if (request.signal?.aborted) throw modelAbortError()
           throw error
@@ -306,7 +324,7 @@ export function createRetryingClient(
   }
   return withPreparedRequests(
     client,
-    (inner) => createRetryingExecution(inner, policy, metadata),
+    (inner, _measurement, budget) => createRetryingExecution(inner, policy, metadata, budget),
     retryPolicy,
   )
 }

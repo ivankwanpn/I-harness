@@ -329,6 +329,8 @@ export interface ExecutionReceipt extends ExecutionConfirmation {
 }
 
 export interface PreparedStreamControl {
+  /** Host-only continuation. The reserved retry about to run is included in retriesUsed. */
+  readonly retryBudget?: Readonly<{ retriesUsed: number; maxRetries: number }>
   generation?: unknown
   onTransportIssue?(): void
   confirmExecution?(confirmation: ExecutionConfirmation): void

@@ -386,6 +386,10 @@ export interface MeterOptions {
   readonly beginPreparedInput?: (request: MeteredModelRequest, measurement?: ModelSize) => SelectedInputTicket
   /** Milliseconds to wait for comparison after the model settles. Defaults to 300. */
   readonly observationWaitMs?: number
+  /** Persist an attempt before handing it to the model. A returned release is
+   * only used if cancellation is observed before that handoff. */
+  reserveAttempt?(coordinate: Omit<RetryUsage, 'usage'>, signal: AbortSignal):
+    void | (() => Promise<void>) | Promise<void | (() => Promise<void>)>
   /** Persist one pending attempt. During a retry wait, return false to decline further dispatch. */
   recordRetry?(observation: RetryUsage): void | false | Promise<void | false>
   /** Check the recorded prefix against live policy after backoff, without appending it again. */
@@ -496,6 +500,13 @@ export function meteredModel(model: TextModel, options: MeterOptions): MeteredTe
     let declined = false
     let retryError: Error | undefined
     let retryConflict: Error | undefined
+    async function reserve(attempt: number) {
+      const release = await options.reserveAttempt!({ ...identity, attempt }, request.signal)
+      if (request.signal.aborted) {
+        await release?.()
+        request.signal.throwIfAborted()
+      }
+    }
     function unconfirmed() {
       return (retryError ??= retryFailure())
     }
@@ -562,10 +573,11 @@ export function meteredModel(model: TextModel, options: MeterOptions): MeteredTe
         throw unconfirmed()
       if (declined || (await request.beforeRetry?.(next)) === false) return false
       const pending = readUsageReceipt({ ...identity, outcome: 'retry-pending', attempts })
-      const allowed = await options.beforeRetry!(pending)
+      const allowed = await options.beforeRetry?.(pending)
       if (retryError || state !== 'running' || sealed + 1 !== next || attempts.length !== sealed)
         throw unconfirmed()
       if (allowed === false) return false
+      if (options.reserveAttempt) await reserve(next)
     }
     const onUsage = (update: ModelUsageUpdate) => {
       if (state !== 'running') return
@@ -591,7 +603,7 @@ export function meteredModel(model: TextModel, options: MeterOptions): MeteredTe
         ...(contextRetry === 1 && { contextRetry }),
         onUsage,
         ...(recordRetry && { onRetryWait }),
-        ...(options.beforeRetry && { beforeRetry }),
+        ...((options.beforeRetry || (recordRetry && options.reserveAttempt)) && { beforeRetry }),
       },
       async issue(generate: () => Promise<ModelReply>, measurement?: ModelSize) {
         if (state !== 'prepared')
@@ -610,6 +622,7 @@ export function meteredModel(model: TextModel, options: MeterOptions): MeteredTe
           protocol: options.protocol,
           ...(ownBillingKind(options) === 'subscription' && { billingKind: 'subscription' }),
         }
+        if (options.reserveAttempt) await reserve(1)
         const observation = observeDispatch(options, request, measurement)
         const reportError = (error: unknown, receipt: UsageReceipt) => {
           observation.abandon?.()

@@ -12,6 +12,18 @@ const request = () => ({
 const retry = (phase) => ({ type: 'retry', retry: { phase, detail: 'provider-only' } })
 const modes = ['direct', 'prepared']
 
+it.each(modes)('refuses a %s producer offering another attempt after partial tool arguments', async mode => {
+  const resumed = vi.fn()
+  const generate = await generation(mode, { ...request(), onRetryWait: vi.fn() }, async function* (wire) {
+    wire.onStreamActivity('tool-arguments')
+    yield retry('waiting')
+    yield retry('attempting')
+    resumed()
+  })
+  await expect(generate()).rejects.toMatchObject({ code: 'MODEL_RETRY_AFTER_OUTPUT' })
+  expect(resumed).not.toHaveBeenCalled()
+})
+
 it.each(modes)(
   'rechecks authority after backoff, before the next %s request is counted or issued',
   async (mode) => {

@@ -751,8 +751,11 @@ export function createWaitingGuard(client, policy) {
     const retryPolicy = prepared.retryPolicy ?? Object.freeze({ mode: 'off', maxRetries: 0 })
     return derivePrepared(
       prepared,
-      (innerStream, control) =>
-        waitingExecution(innerStream, combineControl(captured, control), capturedPolicy),
+      (innerStream, control) => {
+        const merged = combineControl(captured, control)
+        if (retryPolicy.mode !== 'off' && control?.retryBudget !== undefined) merged.retryBudget = control.retryBudget
+        return waitingExecution(innerStream, merged, capturedPolicy)
+      },
       retryPolicy,
     )
   }
@@ -804,10 +807,18 @@ export function createWaitingGuard(client, policy) {
   return wrapped
 }
 
-function retryingExecution(innerStream, request, control, policy, metadata) {
+function retryingExecution(innerStream, request, control, policy, metadata, carried) {
   return (async function* () {
     const requestId = randomUUID()
-    let attemptNo = 0
+    throwIfAborted(request.signal)
+    let attemptNo = carried?.retriesUsed ?? 0
+    let maxRetries = policy.mode === 'normal' ? policy.maxRetries : undefined
+    if (carried !== undefined) {
+      if (!Number.isSafeInteger(carried?.maxRetries) || !Number.isSafeInteger(attemptNo) ||
+          attemptNo < 1 || attemptNo > carried.maxRetries || (maxRetries !== undefined && attemptNo > maxRetries))
+        throw Object.assign(Error('MODEL_RETRY_UNCONFIRMED'), { code: 'MODEL_RETRY_UNCONFIRMED' })
+      maxRetries = Math.min(maxRetries ?? carried.maxRetries, carried.maxRetries)
+    }
     let recovery
     while (true) {
       throwIfAborted(request.signal)
@@ -819,7 +830,15 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
       let failureEvent
       const pendingUsage = []
       try {
-        for await (const ev of innerStream({ ...control, signal: request.signal })) {
+        // A parser can have partial arguments before it can emit a tool_call.
+        // Treat this as output even if the stream never finishes its batch.
+        for await (const ev of innerStream({
+          ...control, signal: request.signal,
+          onStreamActivity(kind) {
+            if (kind === 'tool-arguments') produced = true
+            control.onStreamActivity?.(kind)
+          },
+        })) {
           if (ev.type === 'usage') pendingUsage.push(ev)
           throwIfAborted(request.signal)
           const output =
@@ -862,7 +881,7 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
       const retryable =
         !TERMINAL_CODES.has(code ?? '') &&
         (policy.mode === 'always' || policy.retryableCodes.includes(code ?? ''))
-      const budgetExhausted = policy.mode === 'normal' && attemptNo >= policy.maxRetries
+      const budgetExhausted = maxRetries !== undefined && attemptNo >= maxRetries
       const serverWait =
         typeof failure?.retryAfterAt === 'number' && Number.isFinite(failure.retryAfterAt)
           ? Math.max(0, failure.retryAfterAt - Date.now())
@@ -879,7 +898,7 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
           requestId,
           phase: 'waiting',
           attempt: attemptNo,
-          ...(policy.mode === 'normal' ? { maxRetries: policy.maxRetries } : {}),
+          ...(maxRetries !== undefined ? { maxRetries } : {}),
           delayMs,
           nextAttemptAt: Date.now() + delayMs,
           code: capacityLimited
@@ -894,7 +913,8 @@ function retryingExecution(innerStream, request, control, policy, metadata) {
         }
         yield { type: 'retry', retry: recovery }
         throwIfAborted(request.signal)
-        await delay(Math.max(0, recovery.nextAttemptAt - Date.now()), undefined, { signal: request.signal })
+        while (Date.now() < recovery.nextAttemptAt)
+          await delay(Math.max(1, recovery.nextAttemptAt - Date.now()), undefined, { signal: request.signal })
         continue
       }
       if (failureEvent && !budgetExhausted) {
@@ -921,7 +941,7 @@ export function createRetryingClient(client, policy, metadata) {
       prepared,
       (innerStream, control) => {
         const merged = combineControl(captured, control)
-        return retryingExecution(innerStream, merged, merged, policy, metadata)
+        return retryingExecution(innerStream, merged, merged, policy, metadata, control?.retryBudget)
       },
       retryPolicy,
     )

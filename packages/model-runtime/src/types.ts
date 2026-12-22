@@ -113,6 +113,8 @@ export interface ModelRequest {
 }
 
 export interface PreparedStreamControl {
+  /** Forward a claimed retry to its prepared owner without changing the model request. */
+  readonly retryBudget?: Readonly<{ retriesUsed: number; maxRetries: number }>
   generation?: unknown
   signal?: AbortSignal
   onTransportIssue?: () => void

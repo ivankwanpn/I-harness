@@ -266,6 +266,7 @@ export function withPreparedRequests(
   wrap: (
     inner: ModelClient,
     measurement: PreparedRequestMeasurement,
+    retryBudget?: PreparedStreamControl["retryBudget"],
   ) => ModelClient,
   retryPolicy?: import("./generation.ts").GenerationRetry,
 ): ModelClient {
@@ -280,10 +281,18 @@ export function withPreparedRequests(
       (stream, control, measurement) =>
         wrap(
           {
-            stream: (executionRequest) =>
-              stream(preparedControls(captured, executionRequest)),
+            stream: (executionRequest) => {
+              const next = preparedControls(captured, executionRequest)
+              // A waiting guard outside the retry owner passes its budget
+              // through. The retry owner consumes it before the raw adapter.
+              return !retryPolicy && prepared.retryPolicy && prepared.retryPolicy.mode !== "off" &&
+                control?.retryBudget !== undefined
+                ? stream({ ...next, retryBudget: control.retryBudget })
+                : stream(next)
+            },
           },
           measurement,
+          control?.retryBudget,
         ).stream({ ...captured, ...preparedControls(captured, control) }),
       retryPolicy ?? prepared.retryPolicy,
     )

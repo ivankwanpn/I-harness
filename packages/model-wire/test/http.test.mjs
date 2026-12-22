@@ -977,6 +977,70 @@ describe("prepared payloads and injected HTTP terminal", () => {
     )
   })
 
+  it.each([
+    ["last reserved retry", 5, 2, 2, 1],
+    ["one retry remaining", 5, 1, 2, 2],
+    ["lower live cap", 1, 1, 4, 1],
+    ["over the live cap", 1, 2, 4, 0],
+    ["over the original cap", 5, 3, 2, 0],
+    ["invalid count", 5, 0, 2, 0],
+    ["invalid maximum", 5, 1, "2", 0],
+    ["unlimited live policy", null, 1, 2, 2],
+    ["outer waiting guard", 5, 1, 2, 2],
+  ])("applies a carried retry budget once (%s)", async (name, live, retriesUsed, maxRetries, expected) => {
+    const requests = [], retries = []
+    const raw = {
+      async *stream(request) {
+        requests.push(request)
+        if (requests.length > 5) yield { type: "end" }
+        else yield { type: "error", error: Object.assign(Error("fixture"), { code: "SERVER", httpStatus: 503 }) }
+      },
+    }
+    const policy = api.resolveRetryPolicy({
+      ...(live === null ? { mode: "always" } : { mode: "normal", maxRetries: live }),
+      backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+    })
+    const wait = client => api.createWaitingGuard(client, { firstResponseMs: 2000, progressMs: 2000 })
+    const client = name === "outer waiting guard"
+      ? wait(api.createRetryingClient(raw, policy))
+      : api.createRetryingClient(wait(raw), policy)
+    const prepared = await client.prepare({ messages: [], tools: [], systemPrompt: "" })
+    const control = { retryBudget: { retriesUsed, maxRetries } }
+    let failure
+    try {
+      for await (const event of prepared.withOutputCap(100).stream(control))
+        if (event.type === "retry") retries.push(event.retry)
+    } catch (error) {
+      failure = error
+    }
+    expect(requests).toHaveLength(expected)
+    expect(failure?.code).toBe(expected ? "SERVER" : "MODEL_RETRY_UNCONFIRMED")
+    for (const request of requests) expect(request).not.toHaveProperty("retryBudget")
+    expect(retries.map(r => [r.phase, r.attempt, r.maxRetries])).toEqual(
+      expected === 2 ? [["waiting", 2, 2], ["attempting", 2, 2]] : [],
+    )
+  })
+
+  it("does not retry a stream that reported arguments before yielding a complete tool call", async () => {
+    const activity = []
+    let attempts = 0
+    const client = api.createRetryingClient({
+      async *stream(request) {
+        attempts++
+        request.onStreamActivity("tool-arguments")
+        yield { type: "error", error: Object.assign(new Error("disconnected"), { code: "TRANSPORT" }) }
+      },
+    }, api.resolveRetryPolicy({
+      mode: "normal", maxRetries: 1, backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+    }))
+    const events = []
+    const request = { messages: [], tools: [], systemPrompt: "", onStreamActivity: kind => activity.push(kind) }
+    for await (const event of client.stream(request)) events.push(event.type)
+    expect(activity).toEqual(["tool-arguments"])
+    expect(events).toEqual(["error"])
+    expect(attempts).toBe(1)
+  })
+
   it("retries safe failures with retry events and keeps prepared fields intact", async () => {
     let attempts = 0
     const raw = {

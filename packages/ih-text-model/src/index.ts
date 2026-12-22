@@ -105,12 +105,15 @@ interface WireFrame {
   thinkingBlocks?: unknown[]
   providerContinuation?: unknown
   activity?: { phase?: string }
-  retry?: { phase?: string }
+  retry?: { phase?: string; code?: string; maxRetries?: number; nextAttemptAt?: number; httpStatus?: number }
 }
+type RetryBudget = Readonly<{ retriesUsed: number; maxRetries: number }>
+type RetryControl = { readonly retryBudget?: RetryBudget }
 interface PreparedWireStep {
+  readonly retryPolicy?: { mode?: string; maxRetries?: number }
   readonly measurement?: NativeMeasurement
   readonly validation?: unknown
-  stream(): AsyncIterable<WireFrame>
+  stream(control?: RetryControl): AsyncIterable<WireFrame>
 }
 export interface IhStreamClient {
   readonly billingKind?: 'subscription'
@@ -336,6 +339,16 @@ export interface CacheRouting {
   readonly disabled?: boolean
   readonly isSubagent?: boolean
   readonly subscriptionHistory?: SubscriptionHistory
+  /** A claimed continuation affects only the host retry loop, never the request body or usage identity. */
+  readonly takeRetry?: (request: ModelRequest) => (RetryBudget & WireFrame['retry']) | undefined
+  /** Host-only. A durable wait / dispatch boundary, never part of a provider request. */
+  readonly onRetryProgress?: (request: ModelRequest, update: {
+    phase: 'waiting' | 'attempting' | 'stopped' | 'failed' | 'recovered'
+    retriesUsed: number
+    retry?: WireFrame['retry']
+    maxRetries?: number
+    failure?: unknown
+  }) => Promise<void>
   /** The host byte ceiling. Skip optional history decoration before trimming or rejecting the request. */
   readonly maxRequestBytes?: number
 }
@@ -488,6 +501,7 @@ export function ihTextModel(
     let issued = false,
       ended = false,
       drained = false,
+      toolArguments = false,
       possibleOutput = false,
       responseStarted = false
     let activityFailure: { cause: unknown } | undefined
@@ -507,7 +521,7 @@ export function ihTextModel(
             request.onActivity?.('receiving')
           }
           if (kind === 'tool-arguments') {
-            possibleOutput = true
+            toolArguments = possibleOutput = true
             request.onActivity?.('tool-arguments')
           }
         } catch (cause) {
@@ -542,8 +556,9 @@ export function ihTextModel(
       }
     }
     async function consume(
-      frames: () => AsyncIterable<WireFrame>,
+      frames: (control?: RetryControl) => AsyncIterable<WireFrame>,
       onText: (s: string) => void,
+      policy?: PreparedWireStep['retryPolicy'],
     ): Promise<ModelReply> {
       if (issued || confirmingRequests.has(request)) throw protocolError('MODEL_STEP_ALREADY_USED')
       signal.throwIfAborted()
@@ -568,6 +583,13 @@ export function ihTextModel(
         originalArguments: Map<number, string> | undefined
       let retryStop: string | undefined
       let waiting = false
+      const resumed = !request.purpose ? cache?.takeRetry?.(request) : undefined
+      const carried = resumed?.retriesUsed ?? 0
+      let retry: WireFrame['retry'] = resumed
+      let attempt = 1
+      const progress = !request.purpose || request.purpose === 'aside' ? cache?.onRetryProgress : undefined
+      const maxRetries = policy?.mode === 'always' ? undefined : policy?.maxRetries
+      let failed = false
       async function confirmRetry(check: NonNullable<ModelRequest['onRetryWait']>, n: number) {
         try {
           if ((await check(n)) === false) retryStop = MODEL_RETRY_DECLINED
@@ -582,8 +604,10 @@ export function ihTextModel(
         checkOwner()
       }
       try {
-        let attempt = 1
-        for await (const frame of providerFrames(frames)) {
+        const stream = resumed
+          ? () => frames({ retryBudget: { retriesUsed: carried, maxRetries: resumed.maxRetries } })
+          : frames
+        for await (const frame of providerFrames(stream)) {
           checkOwner()
           if (frame.type === 'error') throw rejection(frame.error ?? protocolError('MODEL_FAILED'))
           if (frame.type === 'usage' && !ended) {
@@ -687,9 +711,13 @@ export function ihTextModel(
               // This adapter never requests discard-and-retry of partial output.
               // An incompatible producer must not merge calls or text from two attempts.
               const phase = frame.retry?.phase
-              if (provisionalOutput && phase !== 'recovered') throw protocolError('MODEL_RETRY_AFTER_OUTPUT')
+              if ((provisionalOutput || toolArguments) && phase !== 'recovered')
+                throw protocolError('MODEL_RETRY_AFTER_OUTPUT')
               if (phase === 'waiting') {
+                retry = frame.retry
                 if (onRetryWait) await confirmRetry(onRetryWait, attempt)
+                if (progress) await progress(request, { phase, retriesUsed: carried + attempt - 1, retry, maxRetries })
+                signal.throwIfAborted()
                 waiting = true
                 request.onActivity?.('retry-wait')
               }
@@ -701,6 +729,10 @@ export function ihTextModel(
                   retryStop = MODEL_RETRY_UNCONFIRMED
                   throw protocolError(retryStop)
                 }
+                // Persist the reservation before the last live authority check. If
+                // interrupted here, it is unknown whether this retry reached the wire.
+                if (progress) await progress(request, { phase, retriesUsed: carried + attempt, retry, maxRetries })
+                signal.throwIfAborted()
                 if (beforeRetry) await confirmRetry(beforeRetry, attempt + 1)
                 waiting = false
                 attempt++
@@ -824,12 +856,22 @@ export function ihTextModel(
           ...(durableNative !== undefined && { providerContinuation: durableNative }),
         }
       } catch (cause) {
+        failed = true
+        if (progress && (request.purpose !== 'aside' || retry)) {
+          // Neither a failed final observation nor a late cancellation can reissue a model request.
+          const phase = signal.aborted || retryStop ? 'stopped' : 'failed'
+          await progress(request, { phase, retriesUsed: carried + attempt - 1, retry, maxRetries, failure: cause })
+            .catch(() => {})
+        }
         // The loop awaits iterator.return() before reaching here. Cancellation during close takes priority.
         if (retryStop) signal.throwIfAborted()
         throw cause
       } finally {
         drained = true
         if (retryGated) confirmingRequests.delete(request)
+        if (progress && retry && !failed)
+          await progress(request, { phase: 'recovered', retriesUsed: carried + attempt - 1, retry, maxRetries })
+            .catch(() => {})
       }
     }
     async function prepare(withHistory = decorated !== wireMessages): Promise<PreparedWireStep> {
@@ -881,9 +923,9 @@ export function ihTextModel(
     isContextRejection,
     async generate(request, onText) {
       const s = await step(request)
-      if (s.needsResetEvidence) {
+      if (s.needsResetEvidence || (cache?.takeRetry && client.prepare)) {
         const prepared = await s.prepare()
-        return s.consume(() => prepared.stream(), onText)
+        return s.consume(control => control ? prepared.stream(control) : prepared.stream(), onText, prepared.retryPolicy)
       }
       return s.consume(() => client.stream(s.payload), onText)
     },
@@ -897,7 +939,7 @@ export function ihTextModel(
             ...(s.usage && { imageInputs: s.usage }),
           },
           generate: (emit) =>
-            s.consume(() => prepared.stream(), emit),
+            s.consume(control => control ? prepared.stream(control) : prepared.stream(), emit, prepared.retryPolicy),
         }
       },
     }),

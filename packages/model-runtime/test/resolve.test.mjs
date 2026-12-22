@@ -1526,6 +1526,7 @@ it("stream-only fallback composes and isolates request/control callbacks, forwar
     signatureBytes: 0,
   })
   const control = {
+    retryBudget: { retriesUsed: 1, maxRetries: 2 },
     validateBeforeTransport: () => calls.push("control-validate"),
     onTransportIssue: () => {
       calls.push("control-issue")
@@ -1539,6 +1540,7 @@ it("stream-only fallback composes and isolates request/control callbacks, forwar
   expect(calls).toEqual(["request-validate", "control-validate", "request-issue", "control-issue"])
   const raw = factory.streamCalls[0].request
   expect(raw.validateBeforeTransport).toBeUndefined()
+  expect(raw).not.toHaveProperty("retryBudget")
   expect(raw.onTransportIssue).toBeUndefined()
   expect(typeof raw.confirmExecution).toBe("function")
   raw.confirmExecution({ approved: true })

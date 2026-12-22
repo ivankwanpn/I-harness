@@ -562,6 +562,27 @@ test('stream-only clients retry through fallback prepared requests and the focus
   expect(events.find((event) => event.type === 'text/chunk')?.text).toBe('stream-only-retried')
 })
 
+test('a waiting guard carries the original limit to the retry owner without leaking it to the raw client', async () => {
+  const calls = []
+  const raw = {
+    async *stream(request) {
+      calls.push(request)
+      yield { type: 'error', error: Object.assign(Error('fixture'), { code: 'SERVER', httpStatus: 503 }) }
+    },
+  }
+  const retrying = createRetryingClient(raw, resolveRetryPolicy({
+    mode: 'normal', maxRetries: 5, backoff: { initialDelayMs: 1, maxDelayMs: 1, jitterRatio: 0 },
+  }))
+  const prepared = await createWaitingGuard(retrying, { firstResponseMs: 2000, progressMs: 2000 })
+    .prepare({ messages: [], signal: new AbortController().signal })
+  const run = retryBudget => Array.fromAsync(prepared.stream({ retryBudget }))
+  await expect(run({ retriesUsed: 1, maxRetries: '2' })).rejects.toMatchObject({ code: 'MODEL_RETRY_UNCONFIRMED' })
+  expect(calls).toHaveLength(0)
+  await expect(run({ retriesUsed: 2, maxRetries: 2 })).rejects.toMatchObject({ code: 'SERVER' })
+  expect(calls).toHaveLength(1)
+  expect(calls[0]).not.toHaveProperty('retryBudget')
+})
+
 test('cancellation during retry backoff stops without another attempt through the focused retrying wrapper', async () => {
   let attempts = 0
   const raw = {

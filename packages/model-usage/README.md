@@ -22,6 +22,8 @@ console.log(meter.snapshot().cacheHitRate) // 0.75
 
 主機可在 `meteredModel` 選項提供 `recordRetry(observation)`。供應商決定重試後，需在等待或再派送前檢查 `await request.onRetryWait?.(attempt)` 的結果。序號從 1 起，指剛失敗的實體嘗試。
 
+主機可選用 `reserveAttempt(coordinate, signal)`，在第一次呼叫模型及通過重試檢查後，先保存請求座標和從 1 起算的嘗試序號。只準備候選請求時不預留。核對原模型時沿用本次請求的取消訊號。若這個函式回傳解除預留的函式，量測器只會在確認交付前已取消時呼叫它。預留本身無法證明服務已收件或回報用量。
+
 - `recordRetry` 或原請求的 `onRetryWait` 同步或非同步回傳 `false`，表示進度已確認，但主機否決再次派送。供應商收到 `false` 必須停止重試。重複等待同一次嘗試會沿用決定，進度只寫一次。
 - 寫入失敗，或已送交確認的嘗試收到矛盾計數，等待回呼會拒絕。供應商須停止重試並回報 `MODEL_RETRY_UNCONFIRMED`。晚到的用量按原嘗試序號核對，重播相同計數不影響下一次嘗試。
 
