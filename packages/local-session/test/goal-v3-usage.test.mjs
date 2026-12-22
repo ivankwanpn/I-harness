@@ -44,6 +44,41 @@ async function fixture() {
   return { store, open, raw, meter, received, coordinate, ticket: issue, reserve, receipt, measure }
 }
 
+it.each(['same', 'other'])('validates the first reservation created during a passive meter read (%s root)', async target => {
+  const temp = await mkdtempDisposable(join(tmpdir(), 'neo-meter-read-'))
+  onTestFinished(() => temp.remove())
+  const root = join(temp.path, 'goals'), stateRoot = join(temp.path, 'state')
+  const writer = goalV3Meter(storage, root, sessionId, birth, authorize, { stateRoot })
+  const ticket = { goalId: 'A', round: 1, revision: 1 }
+  const inputId = goalV3RoundInputId({ sessionId, birth, ...ticket })
+  const request = { sessionId, inputId, start: 2, step: 2, purpose: 'turn', attempt: 1 }
+  let reservations = 0
+  const reader = goalV3Meter({
+    ...storage,
+    async openCommitLog(options, mode) {
+      expect(mode).toBe('read')
+      // First use creates the state binding and the first receipt before
+      // this read takes its snapshot. A stale unbound header must not win.
+      if (!reservations) {
+        await writer.reserve({ ...ticket, inputId }, request)
+        reservations++
+      }
+      return storage.openCommitLog(options, mode)
+    },
+  }, root, sessionId, birth, authorize, {
+    stateRoot: target === 'same' ? stateRoot : join(temp.path, 'other'),
+  })
+  expect((await writer.read()).size).toBe(0)
+  if (target === 'same') {
+    const current = await reader.read()
+    expect([...current.get(inputId).attempts.values()]).toEqual([request])
+  } else {
+    await expect(reader.read()).rejects.toMatchObject({ code: 'RELOCATION_REQUIRED' })
+  }
+  expect(reservations).toBe(1)
+  expect((await writer.read()).get(inputId).attempts.size).toBe(1)
+})
+
 it.each(['current', 'replaced', 'replaced-before-close'])(
   'attributes late receipts once without changing a successor goal (%s)', async mode => {
     const { store, open, raw, ticket, reserve, receipt, measure, received } = await fixture()

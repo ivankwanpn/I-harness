@@ -3,12 +3,12 @@ import { isDeepStrictEqual } from 'node:util'
 import { localFailure, withResource } from './resource.mjs'
 
 /** A small feature ledger, separate from the turn journal. Revision zero has no data. */
-export function featureJournal(storage, root, id, header) {
+export function featureJournal(storage, root, id, header, { readHeader } = {}) {
   const invalid = () => localFailure('FEATURE_JOURNAL_INVALID', '無法核對功能紀錄與原始會話。')
-  const check = (actual) => {
-    if (!isDeepStrictEqual(actual, header)) throw invalid()
+  const check = (actual, expected) => {
+    if (!isDeepStrictEqual(actual, expected)) throw invalid()
   }
-  const options = { root, sessionId: id, lease: { deadlineMs: 1500 }, preflightWrite: (v) => check(v.header) }
+  const options = { root, sessionId: id, lease: { deadlineMs: 1500 }, preflightWrite: (v) => check(v.header, header) }
   function payload(row) {
     if (
       row.entries.length ||
@@ -26,10 +26,13 @@ export function featureJournal(storage, root, id, header) {
       reader = await storage.openCommitLog(options, 'read')
     } catch (cause) {
       if (cause instanceof storage.CommitLogNotFoundError) return project([], payload)
+      // A damaged first record or a foreign state root takes precedence
+      // over a lower-level scan error. A valid header preserves that error.
+      await readHeader?.()
       throw cause
     }
-    return withResource(reader, (log) => {
-      check(log.header())
+    return withResource(reader, async (log) => {
+      check(log.header(), readHeader ? await readHeader() : header)
       return project(log.records().slice(1), payload)
     })
   }
@@ -50,7 +53,7 @@ export function featureJournal(storage, root, id, header) {
   async function change(build, authorize) {
     await authorize?.()
     return withResource(await writer(), async (log) => {
-      check(log.header())
+      check(log.header(), header)
       const rows = log.records().slice(1)
       const expectedRevision = rows.length
       const value = await build(rows, payload)

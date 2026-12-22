@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it, onTestFinished } from 'vitest'
 import { localWorkspace, ptcMode, teammatesMode, goalV3RunJournal, createTeammatesLedger } from '@ih-neo/local-session'
+import { COMMIT_LOG_GENERATION, generationPath } from '@ih-neo/session-commit-log'
 import { featureJournal } from '../src/feature-journal.mjs'
 import {
   STATE_ROOT_BINDING_KIND,
@@ -30,6 +31,30 @@ const header = { kind: 'ih-neo/test-bound', schema: 1, scope: 'r4a' }
 const id = 'journal-1'
 
 describe('state-root identity and bound journals subset', () => {
+  it.each(['empty', 'partial', 'malformed', 'digest', 'other-root'])(
+    'retains bound journal diagnostics if the reader cannot open (%s)', async issue => {
+      const f = await setup()
+      const journal = root => boundFeatureJournal(f.ws.storage, f.journalRoot, id, header, { stateRoot: root })
+      const writer = journal(f.stateRoot)
+      await writer.append(0, { enabled: true })
+      const file = generationPath(f.journalRoot, id, COMMIT_LOG_GENERATION)
+      const [first] = (await readFile(file, 'utf8')).split('\n')
+      const broken = {
+        empty: '',
+        partial: first.slice(0, -5),
+        malformed: 'not a header\n',
+        digest: first.replace('ih-neo/test-bound', 'ih-neo/test-alter') + '\n',
+        'other-root': first + '\ninvalid row\n',
+      }[issue]
+      await writeFile(file, broken)
+      const reader = issue === 'other-root' ? journal(path.join(f.root, 'elsewhere')) : writer
+      await expect(reader.read(rows => rows)).rejects.toMatchObject({
+        code: issue === 'other-root' ? 'RELOCATION_REQUIRED' : 'FEATURE_JOURNAL_INVALID',
+      })
+      expect(await readFile(file, 'utf8')).toBe(broken)
+    },
+  )
+
   it('passive readers never create; concurrent manifest create converges on one id', async () => {
     const f = await setup()
     await expect(readStateRoot(f.stateRoot)).resolves.toBeNull()

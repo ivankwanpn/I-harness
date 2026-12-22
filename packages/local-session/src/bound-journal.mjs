@@ -66,11 +66,12 @@ export function boundFeatureJournal(storage, root, id, header, options) {
     if (existing === null) return { kind: 'missing' }
     return inspectBoundHeader(existing, base, id, stateRoot)
   }
-  async function read(project) {
-    const state = await inspect()
-    if (state.kind === 'missing') return featureJournal(storage, root, id, base).read(project)
-    return featureJournal(storage, root, id, state.header).read(project)
-  }
+  // Acquire the reader before deciding which binding is present. The first
+  // reservation can create a bound journal while a passive read is opening.
+  // Keep the strict tail check and compare against the reader's own header.
+  const { read } = featureJournal(storage, root, id, base, {
+    readHeader: async () => (await inspect()).header,
+  })
   async function writerJournal() {
     const state = await inspect()
     if (state.kind !== 'missing') return { journal: featureJournal(storage, root, id, state.header), state }
