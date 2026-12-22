@@ -2,7 +2,7 @@
  * Additive goal lifecycle v3.
  *
  * Lifecycle revisions are per goal and advance only on create, edit, pause,
- * resume, complete, and blocked. A separate journal sequence orders every
+ * resume, complete, blocked, and clear. A separate journal sequence orders every
  * accepted command, including token metering and round bookkeeping. Token
  * budgets and round counters therefore never invalidate a lifecycle `GoalRef`.
  *
@@ -86,6 +86,7 @@ export type GoalCommandV3 =
       readonly budgetTokens?: number | null
     })
   | (UpdateIdentityV3 & { readonly type: 'pause'; readonly actor: 'user' | 'host' })
+  | (UpdateIdentityV3 & { readonly type: 'clear'; readonly actor: 'user' })
   | (UpdateIdentityV3 & { readonly type: 'resume'; readonly actor: 'user'; readonly activationDigest?: string })
   | (UpdateIdentityV3 & {
       readonly type: 'complete'
@@ -217,6 +218,10 @@ function canonicalCommand(value: GoalCommandV3): GoalCommandV3 | undefined {
     case 'pause':
       if (actor !== 'user' && actor !== 'host') return undefined
       return Object.freeze({ type, ...identity, actor })
+    case 'clear':
+      if (actor !== 'user' || Object.keys(value).some(key => !['type', 'commandId', 'actor', 'expected'].includes(key)))
+        return undefined
+      return Object.freeze({ type, ...identity, actor })
     case 'resume':
       return actor === 'user' ? Object.freeze({ type, ...identity, actor, ...activation }) : undefined
     case 'complete': {
@@ -266,7 +271,7 @@ function advance(
   goal: SessionGoalV3 | null,
   command: GoalCommandV3,
   seq: number,
-): SessionGoalV3 | GoalRejectionV3 {
+): SessionGoalV3 | { readonly cleared: true; readonly ref: GoalRefV3 } | GoalRejectionV3 {
   const current = goal?.ref ?? null
   if (
     command.expected?.sessionId !== current?.sessionId ||
@@ -306,6 +311,13 @@ function advance(
   }
 
   switch (command.type) {
+    case 'clear': {
+      // Keep the last revision in the command receipt. An in-flight round
+      // retains its original admission and accounting history.
+      const revision = revisionAfter(goal)
+      if (revision === undefined) return 'overflow'
+      return { cleared: true, ref: { ...goal.ref, revision } }
+    }
     case 'edit': {
       const revision = revisionAfter(goal)
       if (revision === undefined) return 'overflow'
@@ -445,7 +457,7 @@ export function transitionSessionGoalV3(state: SessionGoalStateV3, input: GoalCo
   const event: GoalEventV3 = Object.freeze({ version: 3, sessionId: state.sessionId, seq, command })
   const nextReceipts = new Map(receipts)
   nextReceipts.set(command.commandId, { seq, revision: goal.ref.revision, signature })
-  return { kind: 'applied', state: snapshot(state.sessionId, goal, nextReceipts), event }
+  return { kind: 'applied', state: snapshot(state.sessionId, 'cleared' in goal ? null : goal, nextReceipts), event }
 }
 
 /** Restore a session in journal order. An empty journal creates an empty state. */
@@ -471,7 +483,7 @@ export function replaySessionGoalV3(sessionId: string, events: Iterable<GoalEven
     if (event.seq !== seq) throw new Error('Out-of-order session goal v3 event sequence.')
     const next = advance(sessionId, goal, command, seq)
     if (typeof next === 'string') throw new Error('Invalid session goal v3 history: ' + next + '.')
-    goal = next
+    goal = 'cleared' in next ? null : next
     receipts.set(command.commandId, { seq, revision: next.ref.revision, signature })
   }
   return snapshot(sessionId, goal, receipts)

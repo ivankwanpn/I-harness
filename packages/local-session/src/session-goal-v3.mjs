@@ -56,6 +56,12 @@ function goalView(sessionId, goal, seq) {
   })
 }
 
+function resultRevision(event, goal) {
+  if (event.command.type === 'clear' && goal === null) return event.command.expected.revision + 1
+  if (!goal) throw invalidJournal()
+  return goal.ref.revision
+}
+
 function commandResult(status, commandId, seq, revision, event, goal) {
   return Object.freeze({
     status,
@@ -111,17 +117,21 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
     })
   }
 
-  // A goal can be replaced immediately after completion, even while its last
-  // round is still open. Read its own prefix, never the successor's counters.
+  // Clear and replacement both end the current projection. Keep the prior
+  // prefix available for its own receipts even while a last round is open.
   async function history(goalId) {
     await assertWorkspace()
     return journal.read((rows, decode) => {
       const { events } = restored(rows, decode)
       const start = events.findIndex(e => e.command.type === 'create' && e.command.commandId === goalId)
       if (start < 0) return null
-      const end = events.findIndex((e, i) => i > start && e.command.type === 'create')
+      const end = events.findIndex((e, i) => i > start && ['create', 'clear'].includes(e.command.type))
       const prefix = end < 0 ? events : events.slice(0, end)
-      return { goal: replaySessionGoalV3(sessionId, prefix).goal, events: prefix.slice(start) }
+      return {
+        goal: replaySessionGoalV3(sessionId, prefix).goal,
+        events: prefix.slice(start),
+        cleared: events[end]?.command.type === 'clear',
+      }
     })
   }
 
@@ -133,15 +143,33 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
     return tokens
   }
 
-  async function projection(goal, events) {
+  // A tool call's paid receipt may precede both approval and the final turn
+  // event. Clearing during this interval leaves no current round to settle.
+  async function clearedReceipt(turn) {
+    if (!options?.readUsage || turn.conflict || turn.usage?.complete) return null
+    const total = await options.readUsage(turn.inputId)
+    return total?.receipts > 0 && Number.isSafeInteger(total.knownTokens) && total.knownTokens >= 0 ? total : null
+  }
+
+  async function projection(goal, events, cleared = false) {
     let knownTokens = goal.usedTokens, pending = 0, conflicts = 0
     for (const turn of (await meter.read()).values()) {
       if (turn.goalId !== goal.ref.id) continue
       const accounted = charged(events, usageCommandId(sessionId, birth, turn))
-      const observed = turn.usage?.knownTokens
+      let measurement = turn.usage, conflict = !!turn.conflict
+      if (cleared && turn.round === goal.openRound) {
+        // A lost clear acknowledgement or a failed secondary write must
+        // still allow a passive projection. Reads never append or arm work.
+        const original = await clearedReceipt(turn).catch(() => null)
+        if (original) {
+          if (original.conflict || original.knownTokens < (measurement?.knownTokens ?? 0)) conflict = true
+          else measurement = original
+        }
+      }
+      const observed = measurement?.knownTokens
       if (observed != null) knownTokens += Math.max(0, observed - accounted)
-      if (turn.conflict) conflicts++
-      if (turn.conflict || !turn.usage?.complete) pending++
+      if (conflict) conflicts++
+      if (conflict || !measurement?.complete) pending++
     }
     if (!Number.isSafeInteger(knownTokens)) throw invalidJournal()
     return { goalId: goal.ref.id, knownTokens: !knownTokens && pending ? null : knownTokens,
@@ -150,7 +178,7 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
 
   async function usage(goalId) {
     const saved = await history(goalId)
-    return saved && projection(saved.goal, saved.events)
+    return saved && projection(saved.goal, saved.events, saved.cleared)
   }
 
   // This is an explicit, host-only accounting operation. In particular it
@@ -161,9 +189,10 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
     if (!saved) return null
     for (const turn of (await meter.read()).values()) {
       if (turn.goalId !== goalId || turn.conflict) continue
-      if (!turn.usage && turn.round > saved.goal.roundsClosed && saved.goal.status !== 'complete') continue
-      const current = await options.readUsage(turn.inputId)
-      if (current) await accountUsage(turn, current)
+      if (!turn.usage && turn.round > saved.goal.roundsClosed && saved.goal.status !== 'complete' && !saved.cleared)
+        continue
+      const current = saved.cleared ? await clearedReceipt(turn) : await options.readUsage(turn.inputId)
+      if (current) await accountUsage(turn, current, saved.cleared ? turn : undefined)
     }
     return usage(goalId)
   }
@@ -171,13 +200,13 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
   // An authenticated host observation is cumulative for one immutable round.
   // Commit only its positive difference while this goal is current. Once
   // replaced, the same observation remains available from usage(goalId).
-  async function accountUsage(ticket, total) {
+  async function accountUsage(ticket, total, snapshot) {
     const saved = await history(ticket.goalId)
     const admission = saved?.events.filter(e => e.command.type === 'admit-round')[ticket.round - 1]
     if (!admission || admission.command.expected.revision !== ticket.revision)
       throw localFailure('GOAL_USAGE_INVALID', '無法核對原目標回合。')
-    const observation = await meter.observe(ticket, total)
-    if (observation?.knownTokens == null) return observation
+    const observation = await meter.observe(ticket, total, snapshot)
+    if (saved.cleared || observation?.knownTokens == null) return observation
     const id = usageCommandId(sessionId, birth, ticket)
     await journal.change((rows, decode) => {
       const { events, state: current } = restored(rows, decode)
@@ -213,7 +242,7 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
       throw localFailure('INVALID_GOAL_COMMAND', '請指定有效的目標命令 ID。')
     if (typeof build !== 'function')
       throw localFailure('INVALID_GOAL_COMMAND', '請提供目標命令建構函式。')
-    let result = null
+    let result = null, clearedRound
     await journal.change(async (rows, decode) => {
       const { events, state: before } = restored(rows, decode)
       const input = await build(
@@ -236,24 +265,35 @@ export function sessionGoalV3(storage, root, sessionId, birth, assertWorkspace, 
         if (
           !event ||
           event.seq !== next.seq ||
-          after.goal === null ||
-          after.goal.ref.revision !== next.revision
+          resultRevision(event, after.goal) !== next.revision
         )
           throw invalidJournal()
         result = commandResult('duplicate', commandId, next.seq, next.revision, event, after.goal)
         return undefined
       }
       const goal = next.state.goal
+      if (next.event.command.type === 'clear' && before.goal.openRound !== null) clearedRound = before.goal
       result = commandResult(
         'applied',
         commandId,
         next.event.seq,
-        goal.ref.revision,
+        resultRevision(next.event, goal),
         next.event,
         goal,
       )
       return next.event
     }, assertWorkspace)
+    if (clearedRound && options?.readUsage) {
+      // The clear is already committed. Only settle its own former open
+      // round outside the lifecycle writer, never a successor or a replay.
+      try {
+        for (const turn of (await meter.read()).values()) {
+          if (turn.goalId !== clearedRound.ref.id || turn.round !== clearedRound.openRound) continue
+          const total = await clearedReceipt(turn)
+          if (total) await accountUsage(turn, total, turn)
+        }
+      } catch { /* Preserve the successful clear. Historical reads can still verify the original receipt. */ }
+    }
     return result
   }
 

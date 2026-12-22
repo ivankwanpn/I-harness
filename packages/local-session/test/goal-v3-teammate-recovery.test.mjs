@@ -5,6 +5,8 @@ import { expect, it, onTestFinished } from 'vitest'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { createTeammatesService, createTeammatesTools, localWorkspace, withResource } from '@ih-neo/local-session'
 import { createWorkspaceCheckRunner } from '@ih-neo/workspace-checks'
+import { workspaceFileReader } from '@ih-neo/workspace-tools'
+import { programReceipts } from '../src/ptc-receipts.mjs'
 import { CONFIG, SESSION } from './teammates-fixture.mjs'
 
 const binding = { version: 1, model: 'fixture', profile: null, fingerprint: 'f'.repeat(64) }
@@ -12,6 +14,120 @@ const call = (name, args) => ({
   type: 'tools', calls: [{ id: name, name, argumentsJson: JSON.stringify(args) }],
 })
 const end = emit => { emit('Done'); return { type: 'end' } }
+
+it('accepts a Chinese two-file goal from committed parallel PTC reads in the first admitted round', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'neo-goal-read-'))
+  onTestFinished(() => rm(base, { recursive: true, force: true }))
+  const dir = path.join(base, 'work')
+  await mkdir(dir)
+  const names = ['timeline.mjs', 'timeline.test.mjs']
+  const read = await workspaceFileReader(dir)
+  const versions = []
+  for (const [index, name] of names.entries()) {
+    await writeFile(path.join(dir, name), String(index).repeat(index ? 1403 : 1320))
+    versions.push((await read({ path: name }, new AbortController().signal)).version)
+  }
+  const ws = await localWorkspace(dir, { home: path.join(base, 'home'),
+    ptc: { mode: 'registry', execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000 } })
+  onTestFinished(() => ws.close())
+  const loc = ws.location(SESSION, { workspaceEdits: true })
+  await withResource(await loc.writer(false), async log => {
+    const birth = log.records()[0].digest
+    const store = await ws.goalV3(SESSION, birth)
+    const objective = '用 get_goal、list_agents 及唯讀檔案核對同一 Goal、不同回合、timeline.mjs 和 timeline.test.mjs 版本未變，' +
+      '記錄可見的輪次與用量。對照完成後結案並回讀狀態。僅限此會話及工作區；不改檔、不啟動命令或子代理，不進行故障注入。'
+    const dispatches = []
+    let actor, held = true
+    const host = {
+      captureAnchor: ({ inputId }) => actor.session.input(inputId)?.origin?.kind === 'human' ? { anchor: {} } : null,
+      captureControlAnchor: () => ({ anchor: {} }),
+      async submit(dispatch) {
+        dispatches.push(dispatch.inputId)
+        await actor.submit(dispatch.inputId, dispatch.text)
+      },
+      turn: id => actor.session.input(id) ?? { status: 'absent' },
+      pendingHuman: () => held, idle: () => true, cancel: () => {},
+    }
+    const batch = mode => {
+      const calls = names.map((path, i) => ({
+        path, ...(mode === 'inline' && { inline: true }), ...(mode === 'pinned' && { version: versions[i], offset: 0 }),
+      }))
+      return 'return (await Promise.all(' + JSON.stringify(calls) + '.map(p => tools.read_file(p)))).map(p => p.version)'
+    }
+    const establish = [
+      'return await tools.create_goal(' + JSON.stringify({ objective, max_goal_rounds: 2 }) + ')',
+      batch('plain'),
+    ]
+    const plans = []
+    const model = { binding, async generate(request, emit) {
+      if (request.inputId === 'baseline') return establish.length ? call('run_code', { code: establish.shift() }) : end(emit)
+      const code = plans[dispatches.indexOf(request.inputId)]?.shift()
+      return code && (await store.read()).status === 'active' ? call('run_code', { code }) : end(emit)
+    } }
+    const coordinator = await ws.goalV3Coordinator(SESSION, birth, { host })
+    actor = await loc.execute(log, model, { goalV3Coordinator: coordinator, requestApproval: async () => 'allow' })
+    try {
+      // Capture the baseline in a real human turn, then admit round one
+      // under a new revision, as on a user-initiated continuation.
+      await actor.session.submit('baseline', objective, {
+        origin: { kind: 'human' }, approval: 'ask-all', allowLiveTools: true,
+      })
+      expect((await actor.session.settled('baseline')).status).toBe('completed')
+      const created = await store.read()
+      expect(created).toMatchObject({ status: 'active', roundsStarted: 0, ref: { revision: 1 } })
+      const goalId = created.ref.id
+      const complete = 'return await tools.update_goal(' +
+        JSON.stringify({ goal_id: goalId, revision: 2, action: 'complete' }) + ')'
+      plans.push([batch('plain'), complete, batch('inline'), complete], [batch('pinned'), complete])
+      await store.apply({ type: 'resume', commandId: 'resume', actor: 'user', expected: created.ref })
+      held = false
+      expect(await coordinator.armFromControl({
+        sessionId: SESSION, action: 'resume', commandId: 'resume', goalId, revision: 2,
+      })).toBe(true)
+      await coordinator.wake()
+      for (let round = 0; round < dispatches.length && round < 2; round++) {
+        expect((await actor.session.settled(dispatches[round])).status).toBe('completed')
+        await coordinator.wake()
+      }
+      const history = openTextEventHistory(log)
+      const baseline = [], reads = [], attempts = []
+      for (const { fact } of history.page().events) {
+        if (fact.type !== 'tool/result') continue
+        const original = history.entryAt(fact.request).record.fact.calls.find(c => c.id === fact.callId)
+        for (const { call, result } of programReceipts(original, fact) ?? []) {
+          if (call.name === 'update_goal') attempts.push(fact.content.includes('no confirmed read receipt') ? 'missing-read' :
+            result.errorCode ?? 'completed')
+          if (call.name !== 'read_file') continue
+          const page = JSON.parse(result.content)
+          expect(names).toContain(page.path)
+          expect(page.version).toBe(versions[names.indexOf(page.path)])
+          expect(Buffer.byteLength(page.content)).toBe(page.totalBytes)
+          if (fact.inputId === 'baseline') baseline.push(page.path)
+          else reads.push(page.path)
+        }
+      }
+      const goal = await store.read()
+      if (process.env.IH_AUDIT_GATEWAY) console.info('Goal local PTC', JSON.stringify({
+        dispatches: dispatches.length, baseline, reads, attempts, status: goal.status, roundsClosed: goal.roundsClosed,
+      }))
+      expect(attempts).toEqual(['completed'])
+      expect(baseline.toSorted()).toEqual(names.toSorted())
+      expect(reads.toSorted()).toEqual(names.toSorted())
+      expect(dispatches).toHaveLength(1)
+      expect(goal).toMatchObject({ status: 'complete', maxGoalRounds: 2, roundsStarted: 1, roundsClosed: 1 })
+      const proof = goal.completion.evidence.map(item => JSON.parse(item))
+      expect(proof.map(item => item.version).toSorted()).toEqual(versions.toSorted())
+      const input = ref => history.entryAt(Number(ref.anchor.split('.')[0])).record.fact.inputId
+      for (const item of proof) {
+        expect(input(item.baseline)).toBe('baseline')
+        expect(input(item.read)).toBe(dispatches[0])
+      }
+    } finally {
+      await coordinator.close()
+      await actor.close()
+    }
+  })
+}, 30000)
 
 it('uses two original child turns after the lead closes, including one delivered offline, with no redispatch', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'neo-goal-teammate-'))

@@ -569,6 +569,33 @@ describe('durable session goal v3 store', () => {
     expect((await store.state()).seq).toBe(3)
   })
 
+  it('reopens a clear receipt at its own sequence without reactivating the cleared goal', async () => {
+    const { open } = await fixture()
+    const store = open()
+    const empty = { sessionId: SESSION, goal: null, seq: 0, budget: null, rounds: null }
+    expect(await store.state()).toEqual(empty)
+    const created = await store.apply(createCmd())
+    const ref = created.goal.ref
+    await store.apply(usageCmd(ref, 'tokens', 83))
+    await store.apply(admitCmd(ref, 'running'))
+    const clear = { type: 'clear', actor: 'user', commandId: 'remove', expected: ref }
+    const result = await store.apply(clear)
+    expect(result).toMatchObject({ status: 'applied', seq: 4, revision: 2, goal: null, budget: null, rounds: null })
+    expect(await open().state()).toEqual({ ...empty, seq: 4 })
+    expect(await open().lookup(clear.commandId)).toEqual(clear)
+    expect(await open().read()).toBeNull()
+    expect(await open().usage(ref.id)).toMatchObject({ knownTokens: 83 })
+    expect(await open().apply(createCmd())).toMatchObject({ status: 'duplicate', seq: 1 })
+    expect(await open().state()).toEqual({ ...empty, seq: 4 })
+    const next = await open().apply(createCmd({ commandId: 'new' }))
+    expect(next).toMatchObject({ seq: 5, revision: 1, goal: { ref: { id: 'new' }, usedTokens: 0, openRound: null } })
+    expect(await open().apply(clear)).toEqual({ ...result, status: 'duplicate' })
+    for (const stale of [resumeCmd(ref), closeCmd(ref, 'late-close'), usageCmd(ref, 'late-usage', 5)])
+      await expect(open().apply(stale)).rejects.toMatchObject({ reason: 'stale-ref' })
+    await expect(open().apply({ ...clear, expected: next.goal.ref })).rejects.toMatchObject({ reason: 'command-conflict' })
+    expect(await open().state()).toMatchObject({ seq: 5, goal: next.goal })
+  })
+
   it('serializes identical concurrent writers and deduplicates their create', async () => {
     const f = await fixture()
     const a = f.open()

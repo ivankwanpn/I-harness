@@ -81,7 +81,7 @@ export function goalV3Meter(storage, root, sessionId, birth, authorize, options)
       }, authorize)
     }
   }
-  async function observe(ticket, usage) {
+  async function observe(ticket, usage, snapshot) {
     const identity = coordinate(ticket)
     const knownTokens = count(usage?.knownTokens) ? usage.knownTokens : null
     const next = {
@@ -94,6 +94,15 @@ export function goalV3Meter(storage, root, sessionId, birth, authorize, options)
     await journal.change((rows, decode) => {
       const turn = fold(rows, decode).get(identity.inputId)
       const prior = turn?.usage
+      // Clear and a late receipt can read the same prefix concurrently.
+      // Only a forward update for the same reserved attempts may still apply.
+      if (snapshot && (!isDeepStrictEqual(snapshot.attempts, turn?.attempts) ||
+          !isDeepStrictEqual(snapshot.released, turn?.released) ||
+          (!isDeepStrictEqual(snapshot.usage, prior) &&
+            (prior?.complete || (prior?.knownTokens ?? 0) > (knownTokens ?? 0))))) {
+        accepted = null
+        return
+      }
       if (turn?.conflict) { accepted = null; return }
       if (usage?.conflict) { accepted = null; return { ...next, kind: 'conflict' } }
       if (!prior) return next

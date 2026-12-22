@@ -143,6 +143,8 @@ function sources(history, goal, ctx, events) {
   const items = []
   const inputs = new Set()
   const objectives = [goal.objective]
+  const applied = (history.steering ?? []).filter(s => s.status === 'applied' && s.origin?.kind === 'human')
+  const preempted = new Set()
   for (const turn of history.inputs) {
     const origin = turn.origin
     if (origin?.kind !== 'human' && !(origin?.kind === 'goal' && origin.goalId === goal.ref.id &&
@@ -156,13 +158,27 @@ function sources(history, goal, ctx, events) {
       if (!joined && turn.inputId !== ctx.inputId) continue
       if (joined?.value.goal.revision === first &&
           (joined.name === 'create_goal' || joined.args?.action === 'edit')) objectives.push(turn.text)
+      // A new human request can preempt an old write in the same input.
+      // Require an explicit host non-dispatch while that request was
+      // waiting, followed by its application before goal creation.
+      if (joined?.name === 'create_goal') {
+        for (const row of rows) {
+          if (writes.has(row.name) && row.result.errorCode === 'TOOL_CANCELLED_BEFORE_DISPATCH' &&
+              !row.result.outcomeUnknown && typeof row.args?.path === 'string' &&
+              applied.some(s => s.inputId === turn.inputId && s.start === turn.start &&
+                s.admitted < row.sequence && row.sequence < s.resolved && s.resolved < joined.result.request))
+            preempted.add(row)
+        }
+      }
     }
     inputs.add(turn.inputId)
     items.push(...rows)
   }
-  const steering = (history.steering ?? []).filter(steer =>
-    inputs.has(steer.inputId) && steer.status === 'applied' && steer.origin?.kind === 'human')
-  return { items, inputs, objectives, steering }
+  const steering = applied.filter(steer => inputs.has(steer.inputId))
+  const instructions = [...objectives, ...steering.map(steer => steer.text)]
+  const relevant = items.filter(row => !preempted.has(row) ||
+    instructions.some(text => fileKey(text).toLowerCase().includes(fileKey(row.args.path).toLowerCase())))
+  return { items: relevant, inputs, objectives, instructions }
 }
 
 // An accepted assignment belongs to the parent birth, member and original
@@ -211,7 +227,7 @@ async function childOperations(source, root, items, signal) {
 
 // Text can require evidence, never supply evidence or grant file access.
 // Limit each directive to its clause so "explain X but run Y" needs only Y.
-const clauseBoundary = /[，,;；。？！!?\n]|\.(?=\s|$)|\b(?:but|then|instead)\b|但是|而是|然後|然后/iu
+const clauseBoundary = /([，,])|[;；。？！!?\n]|\.(?=\s|$)|\b(?:but|then|instead)\b|但是|而是|然後|然后/iu
 const discussion = /\b(?:explain|describe|discuss|compare|document|example|how|why|whether|what|not|never|without|avoid|skip|don['’]t|no need)\b|說明|说明|解釋|解释|介紹|介绍|討論|讨论|比較|比较|如何|怎麼|怎么|是否|不(?:要|用|需|必|得|可|能|執|执|運|运|跑)|無需|无需|無須|无须|毋須|毋须|禁止|勿|別|别/iu
 const execute = /\b(?:run|rerun|invoke|execute|call|launch|start|use|pass)\b|執行|执行|運行|运行|呼叫|調用|调用|啟動|启动|使用|跑|通過|通过/iu
 const mustPass = /\b(?:must|should|needs? to|has to)\s+(?:run|pass|succeed|be executed)\b|(?:須|需|必须|必須)(?:要)?(?:通過|通过|執行|执行)/iu
@@ -219,26 +235,61 @@ const userAcceptance = /\b(?:acceptance\s*[:=]\s*user|(?:wait for|await|get|obta
 const testSuite = /\b(?:tests|test suite|(?:regression|unit|integration) tests?)\b|測試|测试/iu
 const packageTest = /\b(npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/iu
 const fileAction = /(?<write>\b(?:create|write|save|generate|produce|deliver|export|edit|modify|update)\b|建立|創建|创建|新建|新增|交付|產生|生成|撰寫|撰写|寫入|写入|儲存|保存|輸出|输出|編輯|编辑|修改|更新)|\b(?:re-?)?read(?:ing)?\b|讀取|读取|重讀|重读|讀回|读回|核對|核对/iu
-const fileName = /[`"「']([^`"」'\n]{1,512}\.[\w-]+)[`"」']|([^\s"'「」`，。；:：()（）]{1,512}\.[a-z][\w-]*)/iu
+// Keep quoted paths intact. Bare names end at a list boundary, not at
+// the first dot of a compound extension or a directory component.
+const fileName = /[`"「']([^`"」'\n]{1,512}\.[\w-]+)[`"」']|([^\s"'「」`、，。；:：()（）]{1,512}?(?:\.[a-z][\w-]*)+)(?=$|[^\w.\\/-])/giu
 const fileKey = path => path.replaceAll('\\', '/').replace(/^\.\//, '')
+const stableVersion = /版本\s*(?:未(?:改)?[變变]|不[變变]|一致)|\bversions?\s+(?:(?:is|are|remains?)\s+)?unchanged\b/iu
+const crossTurn = /(?:跨|不同的?)\s*(?:回合|[輪轮]次?)|\b(?:across|between|different|separate)\s+(?:(?:two|different|separate)\s+)?(?:turns|rounds)\b/iu
 
-function fileRequirements(clause, targets) {
-  let previous
+function fileFailure(path, reason) {
+  const name = fileKey(path)
+  const safe = name.length <= 180 && name.split('/').every(part =>
+    /^[\p{L}\p{N}\p{M}_. -]+$/u.test(part) && part !== '.' && part !== '..')
+  return missing((safe ? 'File "' + name + '"' : 'The requested file') + ' ' + reason)
+}
+
+function fileRequirements(clause, targets, suffix) {
+  // “Read A and B across turns, confirm the versions are unchanged.”
+  // A comma can separate that check from its subjects. Don't carry the
+  // requirement across sentences, denials, or a new list of named files.
+  const across = crossTurn.test(clause)
+  const paired = suffix && stableVersion.test(suffix) && (across || crossTurn.test(suffix)) &&
+    !discussion.test(suffix) && !suffix.match(fileName)
+  const stable = stableVersion.test(clause) || paired
+  let previous = [], write = false, pendingRead = false
   for (const part of clause.split(/\s+and\s+|[並并]且?/iu)) {
-    const action = fileAction.exec(part)
-    if (discussion.test(part.slice(0, action?.index))) return
-    if (!action) continue
-    const target = fileName.exec(part.slice(action.index + action[0].length))
-    if (!target) {
-      if (previous && !action.groups.write) previous.read = true
-      continue
+    // “Read and compare A and B” shares the read verb across the first
+    // conjunction. A standalone discussion of a comparison is not a read.
+    const comparison = pendingRead && /^\s*(?:比[對对較较]|確認|确认|驗證|验证|檢查|检查|(?:compare|verify|check|confirm)\b)/iu.exec(part)
+    const action = comparison || fileAction.exec(part)
+    const prefix = part.slice(0, action?.index)
+    if ((action || !previous.length) && (discussion.test(prefix) || /不\s*$/u.test(prefix))) return
+    if (!action && !previous.length) continue
+    if (action) write = !!action.groups?.write
+    const rest = action ? part.slice(action.index + action[0].length) : part.trimStart()
+    pendingRead = !!action && !write && !rest.trim()
+    const group = []
+    let end = 0
+    for (const match of rest.matchAll(fileName)) {
+      const gap = rest.slice(end, match.index).trim()
+      if ((!end && !action && gap) || (end && gap && !/^(?:、|和|及|與|与|以及)$/u.test(gap))) break
+      let name = match[1] ?? match[2]
+      if (end && !gap && match[2]) name = name.replace(/^(?:以及|和|及|與|与)/u, '')
+      end = match.index + match[0].length
+      const key = fileKey(name)
+      const need = targets.get(key) ?? {}
+      if (write) need.write = true
+      else need.read = true
+      if (stable) {
+        need.stable = true
+        if (across || paired) need.crossTurn = true
+      }
+      targets.set(key, need)
+      group.push(need)
     }
-    const key = fileKey(target[1] ?? target[2])
-    const need = targets.get(key) ?? {}
-    if (action.groups.write) need.write = true
-    else need.read = true
-    targets.set(key, need)
-    previous = need
+    if (group.length) previous = group
+    else if (action && !write) for (const need of previous) need.read = true
   }
 }
 
@@ -248,7 +299,9 @@ function requirements(objectives) {
   const runners = new Set()
   const targets = new Map()
   let user = false, tests = false
-  for (const clause of objectives.join('\n').split(clauseBoundary)) {
+  const clauses = objectives.join('\n').split(clauseBoundary)
+  for (let i = 0; i < clauses.length; i += 2) {
+    const clause = clauses[i]
     const excluded = index => discussion.test(clause.slice(0, index))
     const requested = m => m && !excluded(m.index) &&
       (execute.test(clause.slice(0, m.index)) || mustPass.test(clause.slice(m.index + m[0].length)))
@@ -267,7 +320,7 @@ function requirements(objectives) {
       if (clause.trim() === name || /^\s*\(/.test(after) || requested(m))
         tools.add(background.get(name) ?? name)
     }
-    fileRequirements(clause, targets)
+    fileRequirements(clause, targets, clauses[i + 1] && clauses[i + 2])
   }
   return { ids, tools, runners, tests, targets, user }
 }
@@ -392,19 +445,44 @@ function executableCheck(row, jobs, revision, root) {
 // every page at the delivered version. Retain only a digest and references.
 function reportRead(items, write) {
   const { path, version, totalBytes, bytes } = write.value
-  let offset = 0
-  const hash = createHash('sha256')
+  let offset = 0, hash
   for (const row of items) {
     const file = row.value
     if (row.name !== 'read_file' || row.result.errorCode || row.args?.path !== path ||
         (write.name !== 'read_file' && !precedes(write, row)) ||
-        file?.path !== path || file.version !== version || file.offset !== offset ||
+        file?.path !== path || file.version !== version || file.offset !== (row.args.offset ?? 0) ||
+        (row.args.version != null && row.args.version !== version) ||
         file.totalBytes !== (totalBytes ?? bytes) || typeof file.content !== 'string') continue
+    if (file.offset === 0) {
+      offset = 0
+      hash = createHash('sha256')
+    }
+    if (!hash || file.offset !== offset) continue
     offset += Buffer.byteLength(file.content)
     hash.update(file.content)
     if (offset && offset === file.totalBytes && file.nextOffset === undefined)
       return { read: row.ref, sha256: hash.digest('hex') }
   }
+}
+
+// Only a committed read from a different lead turn of this objective can
+// establish a baseline. Never join pages across turns or count a reread by
+// the verifier itself as the current turn's observation.
+function compareTurns(reads, write, ctx) {
+  const turns = Map.groupBy(reads.filter(row => !row.ref.memberId), row => row.result.inputId)
+  const current = turns.get(ctx.inputId)
+  let baseline
+  for (const rows of turns.values()) {
+    if (rows[0].result.start >= ctx.start) continue
+    baseline = reportRead(rows, rows.at(-1))
+    if (baseline) break
+  }
+  if (!baseline) return { reason: 'needs a complete baseline read from an earlier turn of this objective.' }
+  const read = current?.at(-1)
+  const report = read && reportRead(current, write ?? read)
+  if (!report) return { reason: 'needs a complete read in the current turn to compare with the earlier version.' }
+  if (baseline.sha256 !== report.sha256) return { reason: 'does not match the recorded contents at that version.' }
+  return { read, report: { ...report, baseline: baseline.read } }
 }
 
 // Check the actual file again, pinned on every page. A matching filename,
@@ -432,12 +510,11 @@ async function inspect(source, goal, ctx, events) {
   const history = openTextEventHistory(source.log)
   if (!await separateCompletion(history, source, ctx))
     return missing('Wait for the current tool batch to commit. Complete the goal in a separate call.')
-  const { inputs, items, objectives, steering } = sources(history, goal, ctx, events)
+  const { inputs, items, objectives, instructions } = sources(history, goal, ctx, events)
   if (!inputs.has(ctx.inputId)) return missing('This turn is not linked to the current objective.')
   const children = await childOperations(source, root, items, ctx.signal)
   if (!children) return missing('Check the original teammate assignment and turn receipt.')
   items.push(...children)
-  const instructions = [...objectives, ...steering.map(steer => steer.text)]
   const required = requirements(instructions)
   const commandOnly = instructions.every(executionOnly) && !items.some(row => writes.has(row.name))
   const jobs = items.some(row => background.has(row.name))
@@ -494,13 +571,27 @@ async function inspect(source, goal, ctx, events) {
   // Resolve names against authorized native operations before touching disk.
   // A requested path must never be passed through to a workspace reader.
   const requestedReads = new Map()
+  const comparisons = new Map()
   for (const [target, need] of required.targets) {
-    if ([...files.keys()].some(path => fileKey(path) === target)) continue
-    if (need.write) return missing('The requested file has no confirmed write receipt.')
-    const read = items.findLast(row => row.name === 'read_file' && !row.result.errorCode &&
+    const write = [...files.values()].find(row => fileKey(row.value.path) === target)
+    if (write && !need.stable) continue
+    if (need.write && !write) return fileFailure(target, 'has no confirmed write receipt in this objective.')
+    const reads = items.filter(row => row.name === 'read_file' && !row.result.errorCode &&
       typeof row.value?.path === 'string' && row.args?.path === row.value.path &&
       version(row.value.version) && fileKey(row.value.path) === target)
-    if (!read) return missing('The requested file has no confirmed read receipt.')
+    let read = reads.at(-1)
+    if (read?.args.version != null && read.args.version !== read.value.version)
+      return fileFailure(target, 'was not read at the requested version.')
+    if (need.stable && reads.some(row => row.value.version !== (write ?? read).value.version))
+      return fileFailure(target, 'changed between the recorded reads. The versions do not match.')
+    if (need.crossTurn) {
+      const pair = compareTurns(reads, write, ctx)
+      if (pair.reason) return fileFailure(target, pair.reason)
+      read = pair.read
+      comparisons.set(target, pair.report)
+    }
+    if (write) continue
+    if (!read) return fileFailure(target, 'has no confirmed read receipt in this objective. Check the read_file result and version.')
     requestedReads.set(read.value.path, read)
   }
   let read
@@ -540,16 +631,25 @@ async function inspect(source, goal, ctx, events) {
   if (required.tests || required.runners.size) return missing('The requested test run has no matching verified receipt.')
   for (const [path, write] of [...files, ...requestedReads]) {
     const { version } = write.value
-    const report = reportRead(items, write)
+    const report = comparisons.get(fileKey(path)) ?? reportRead(items, write)
     const need = required.targets.get(fileKey(path))
     const covered = tested.has(path) || (revision && checks.size)
     const named = need || objectives.some(text => text.includes(path))
+    const label = named ? path : ''
     if (!report && (need?.read || (!covered && (tested.size || named))))
-      return missing('Read back the complete delivered file at its current version before closing the goal.')
-    const sha256 = await deliveredDigest(pin, write)
+      return fileFailure(label, 'needs a complete read at one version. Read all pages starting at offset 0.')
+    let sha256
+    try {
+      sha256 = await deliveredDigest(pin, write)
+    } catch (error) {
+      ctx.signal.throwIfAborted()
+      return fileFailure(label, error?.code === 'FILE_CHANGED' ? 'changed since the recorded version. Read it again.' :
+        'could not be read back at the recorded version.')
+    }
     if (!sha256 || (report && report.sha256 !== sha256))
-      return missing('The delivered contents do not match the recorded version.')
-    proof.push({ kind: 'file', ...write.ref, version, sha256, ...(report && { read: report.read }) })
+      return fileFailure(label, 'does not match the recorded contents at that version.')
+    proof.push({ kind: 'file', ...write.ref, version, sha256, ...(report && { read: report.read }),
+      ...(report?.baseline && { baseline: report.baseline }) })
   }
   await source.assertWorkspace()
   ctx.signal.throwIfAborted()

@@ -26,7 +26,7 @@ async function fixture() {
   onTestFinished(() => raw.close())
   const meter = goalV3Meter(storage, root, sessionId, birth, authorize)
   const readUsage = inputId => readGoalV3TurnUsage(meter, raw, sessionId, inputId)
-  const open = () => sessionGoalV3(storage, root, sessionId, birth, authorize, { readUsage })
+  const open = (read = readUsage) => sessionGoalV3(storage, root, sessionId, birth, authorize, { readUsage: read })
   const store = open()
   const goal = (await store.apply(create('A'))).goal
   await store.apply({ type: 'admit-round', commandId: 'admit-A', actor: 'host', expected: goal.ref })
@@ -121,6 +121,115 @@ it.each(['current', 'replaced', 'replaced-before-close'])(
   }, 20000,
 )
 
+it.each(['paid', 'paid and pending', 'partly charged', 'already charged', 'no receipt'])(
+  'accounts for a tool response received before clear while awaiting approval (%s)', async mode => {
+    const { store, open, raw, meter, ticket, reserve, receipt, measure } = await fixture()
+    const incoming = withGoalV3Receipts(raw, store, id => id === ticket.inputId &&
+      { inputId: id, start: 2, origin: { ...ticket, kind: 'goal' }, status: 'started' })
+    const missing = mode === 'no receipt'
+    const partial = mode === 'paid and pending' || mode === 'partly charged'
+    await reserve(2)
+    if (!missing) await incoming.record(receipt(2, 12))
+    if (partial) await reserve(6)
+    if (mode.endsWith('charged')) await store.accountUsage(ticket, await measure())
+    const before = await store.read()
+    expect(before.usedTokens).toBe(mode.endsWith('charged') ? 12 : 0)
+    const clear = { type: 'clear', actor: 'user', commandId: 'remove-A', expected: before.ref }
+    await store.apply(clear)
+    const observed = (await meter.read()).get(ticket.inputId).usage
+    if (missing) expect(observed).toBeUndefined()
+    else expect(observed).toMatchObject({ knownTokens: 12, complete: !partial })
+    expect(await open().usage('A')).toMatchObject({
+      knownTokens: missing ? null : 12, pending: missing || partial ? 1 : 0, complete: !missing && !partial,
+    })
+    await open().apply(create('B'))
+    const successor = await open().state()
+    if (partial) await incoming.record(receipt(6, 5))
+    await incoming.record(receipt(2, 12))
+    expect(await open().apply(clear)).toMatchObject({ status: 'duplicate', goal: null })
+    const expected = { knownTokens: partial ? 17 : 12, pending: 0, complete: true, conflicts: 0 }
+    expect(await open().usage('A')).toMatchObject(expected)
+    expect(await open().reconcileUsage('A')).toMatchObject(expected)
+    expect(await open().state()).toEqual(successor)
+    expect(await open().usage('B')).toMatchObject({ knownTokens: 0 })
+  },
+)
+
+it('passive reads repair the view without writing when post-clear receipt access failed', async () => {
+  const { open, store, raw, meter, reserve, receipt, ticket } = await fixture()
+  await reserve(2)
+  await raw.record(receipt(2, 27))
+  const unavailable = open(async () => { throw Error('Temporary receipt failure') })
+  const clear = { type: 'clear', actor: 'user', commandId: 'clear-A', expected: (await store.read()).ref }
+  expect(await unavailable.apply(clear)).toMatchObject({ status: 'applied', goal: null })
+  expect(await unavailable.usage('A')).toMatchObject({ complete: false, knownTokens: null })
+  await store.apply(create('B'))
+  const before = await store.state()
+  for (let i = 0; i < 2; i++)
+    expect(await open().usage('A')).toMatchObject({ knownTokens: 27, complete: true, pending: 0 })
+  expect((await meter.read()).get(ticket.inputId).usage).toBeUndefined()
+  expect(await open().state()).toEqual(before)
+})
+
+it.each(['late receipt', 'clear'])('keeps the full measurement when %s settles first', async first => {
+  const { open, store, raw, meter, reserve, receipt, ticket, measure } = await fixture()
+  await reserve(2)
+  await reserve(6)
+  await raw.record(receipt(2, 12))
+  const held = Promise.withResolvers(), release = Promise.withResolvers()
+  const clearing = open(async () => {
+    const partial = await measure()
+    held.resolve()
+    await release.promise
+    return partial
+  }).apply({ type: 'clear', actor: 'user', commandId: 'clear-A', expected: (await store.read()).ref })
+  await held.promise
+  // The clear must already have released the lifecycle lease.
+  await store.apply(create('B'))
+  await raw.record(receipt(6, 5))
+  const ready = Promise.withResolvers(), finish = Promise.withResolvers()
+  const late = open(async () => {
+    const full = await measure()
+    ready.resolve()
+    await finish.promise
+    return full
+  }).reconcileUsage('A')
+  await ready.promise
+  if (first === 'clear') { release.resolve(); await clearing }
+  else { finish.resolve(); await late }
+  finish.resolve()
+  release.resolve()
+  await Promise.all([late, clearing])
+  const saved = (await meter.read()).get(ticket.inputId)
+  expect(saved.usage).toMatchObject({ complete: true, knownTokens: 17 })
+  expect(saved.conflict).toBeUndefined()
+  expect(await open().usage('A')).toMatchObject({ complete: true, knownTokens: 17, pending: 0 })
+  expect(await open().state()).toMatchObject({ seq: 4, goal: { ref: { id: 'B' }, usedTokens: 0 } })
+}, 15000)
+
+it.each([false, true])('keeps late receipts on a cleared open goal after replacement=%s', async replace => {
+  const { open, store, reserve, receipt, received, ticket } = await fixture()
+  await reserve(2)
+  await reserve(6)
+  const current = await store.read()
+  expect(current.openRound).toBe(1)
+  const clear = { type: 'clear', actor: 'user', commandId: 'remove-A', expected: current.ref }
+  expect((await store.apply(clear)).goal).toBeNull()
+  if (replace) await store.apply(create('B'))
+  const before = await open().state()
+  expect(await open().usage('A')).toMatchObject({ knownTokens: null, complete: false, pending: 1 })
+  await received.record(receipt(2, 12))
+  expect(await open().usage('A')).toMatchObject({ knownTokens: 12, complete: false, pending: 1 })
+  await received.record(receipt(6, 5))
+  await received.record(receipt(6, 5))
+  expect(await open().reconcileUsage('A')).toMatchObject({ knownTokens: 17, complete: true, pending: 0 })
+  expect(await open().apply(clear)).toMatchObject({ status: 'duplicate', goal: null })
+  expect(await open().state()).toEqual(before)
+  if (replace) expect(await open().usage('B')).toMatchObject({ knownTokens: 0, complete: true })
+  await expect(open().accountUsage({ ...ticket, revision: 2 }, { knownTokens: 99, complete: true }))
+    .rejects.toMatchObject({ code: 'GOAL_USAGE_INVALID' })
+})
+
 it('keeps a conflicting observation pending without overwriting a confirmed charge', async () => {
   const { store, open, ticket, reserve, receipt, raw, measure, received } = await fixture()
   await reserve(2)
@@ -193,7 +302,13 @@ it('records individual retry attempts and keeps pending evidence until the final
   expect(await measure()).toMatchObject({ complete: true, knownTokens: 15, attempts: 2, missing: 0 })
 }, 15000)
 
-it('posts a real late turn receipt to A after B has replaced it, without a second dispatch', async () => {
+it('posts a real late turn receipt to A after B has replaced it, without a second dispatch',
+  () => lateTurn('complete'), 30000)
+
+it.each(['clear', 'clear then create'])('preserves a real in-flight receipt across %s and two cold reads',
+  lateTurn, 30000)
+
+async function lateTurn(change) {
   const temp = await mkdtempDisposable(join(tmpdir(), 'neo-goal-turn-usage-'))
   onTestFinished(() => temp.remove())
   const workspace = join(temp.path, 'project')
@@ -233,12 +348,25 @@ it('posts a real late turn receipt to A after B has replaced it, without a secon
         await coordinator.wake()
         expect(dispatches).toBe(1)
         const input = await entered.promise
-        const completed = await store.apply({
-          type: 'complete', actor: 'user', commandId: 'done-A', expected: (await store.read()).ref,
-          evidence: ['Verified by operator'],
-        })
-        expect(completed.goal.openRound).toBe(1)
-        await store.apply(create('B', completed.goal.ref))
+        const current = await store.read()
+        expect(current.openRound).toBe(1)
+        if (change === 'complete') {
+          const completed = await store.apply({
+            type: 'complete', actor: 'user', commandId: 'done-A', expected: current.ref,
+            evidence: ['Verified by operator'],
+          })
+          expect(completed.goal.openRound).toBe(1)
+          await store.apply(create('B', completed.goal.ref))
+        } else {
+          await store.apply({ type: 'clear', actor: 'user', commandId: 'remove-A', expected: current.ref })
+          expect(await store.state()).toEqual({ sessionId, goal: null, seq: 3, rounds: null, budget: null })
+          if (change === 'clear then create') await store.apply(create('B'))
+          await coordinator.wake()
+          expect(await coordinator.armFromControl({
+            sessionId, action: 'create', commandId: 'A', goalId: 'A', revision: 1,
+          })).toBe(false)
+          expect(await store.lookup('done-A')).toBeNull()
+        }
         successor = await store.state()
         expect(await store.usage('A')).toMatchObject({ complete: false, knownTokens: null })
         release.resolve()
@@ -259,4 +387,4 @@ it('posts a real late turn receipt to A after B has replaced it, without a secon
     expect(await store.state()).toEqual(successor)
   })
   expect({ calls, dispatches }).toEqual({ calls: 1, dispatches: 1 })
-}, 30000)
+}

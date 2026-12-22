@@ -70,11 +70,12 @@ function transcript(id, inputId, source, text) {
     facts.push({ type: 'turn/interrupted', inputId, start })
     return key
   }
-  const steer = (text, origin, status) => {
+  const steer = (text, origin, status, beforeApply) => {
     const after = facts.length, steerId = 'steer-' + after
     facts.push({ type: 'steer/admitted', inputId, start, steerId, text, origin })
+    beforeApply?.()
     if (status === 'applied')
-      facts.push({ type: 'steer/applied', inputId, start, after, steerIds: [steerId] })
+      facts.push({ type: 'steer/applied', inputId, start, after: beforeApply ? facts.length : after, steerIds: [steerId] })
     if (status === 'cancelled') facts.push({ type: 'steer/cancelled', inputId, start, steerId })
   }
   return { log, request, record, finish, next, steer, interrupted }
@@ -410,6 +411,29 @@ it.each([true, false])('retains applied steering only within its original object
   expect((await f.complete()).errorCode).toBe(changed ? undefined : pending)
 })
 
+it.each(['preempted', 'requested', 'steer-required', 'host', 'after-steer', 'after-create', 'cancelled', 'unknown', 'unknown-flag', 'success'])(
+  'distinguishes an obsolete pre-dispatch write from effects of the creating request (%s)', async scenario => {
+    const objective = scenario === 'requested' ? 'Create obsolete.txt' : 'Review the supplied invoice.'
+    const text = scenario === 'steer-required' ? 'Create a goal to write obsolete.txt' : 'Create a goal now to review the supplied invoice.'
+    const f = fixture(objective, { currentOrigin: { kind: 'human' }, inputText: 'Check the current conversation.' })
+    const name = 'obsolete.txt'
+    const write = () => f.record('create_workspace_file', { path: name, content: 'old' },
+      { path: name, version: 'e'.repeat(64), totalBytes: 3 },
+      scenario === 'success' ? {} : { errorCode: scenario === 'cancelled' ? 'TOOL_CANCELLED' :
+        scenario === 'unknown' ? 'TOOL_EXECUTION_OUTCOME_UNKNOWN' : 'TOOL_CANCELLED_BEFORE_DISPATCH',
+        ...(scenario === 'unknown-flag' && { outcomeUnknown: true }) })
+    f.steer(text, scenario === 'host' ? childOrigin : { kind: 'human' }, 'applied',
+      ['after-steer', 'after-create'].includes(scenario) ? undefined : write)
+    if (scenario === 'after-steer') write()
+    f.record('create_goal', { objective }, { goal: { id: 'A', revision: 1, objective } })
+    if (scenario === 'after-create') write()
+    f.continueAfter()
+    const result = await f.complete()
+    expect(result.errorCode).toBe(scenario === 'preempted' ? undefined : pending)
+    if (scenario === 'preempted') expect(f.goal().completion.evidence).toEqual([])
+  },
+)
+
 it.each(['both', 'one', 'late', 'future-pin', 'rerun'])(
   'requires coverage of all final changes at check time even after a reread (%s)', async scenario => {
     const workspace = await mkdtemp(path.join(tmpdir(), 'neo-proof-scope-'))
@@ -591,6 +615,8 @@ it.each([
   '僅討論如何建立「docs/結果.md」及重讀。',
   '无需创建报告.md，也不要执行 verify_types()。',
   'Compare verify_tests and verify_types.',
+  '只說明如何讀取並比對 timeline.mjs 和 timeline.test.mjs。',
+  'Do not read and compare timeline.mjs and timeline.test.mjs.',
   'Describe the tool with checkId=invoice.',
 ])('keeps discussion and negative directives conversational (%s)', async objective => {
   const f = fixture(objective)
@@ -804,6 +830,221 @@ it('pins only observed files, detects a change during the check and refuses obso
   })
   expect((await f.complete()).errorCode).toBe(pending)
 })
+
+const timelineNames = ['timeline.mjs', 'timeline.test.mjs']
+const pairedRead = '核對同一 Goal、不同回合、timeline.mjs 和 timeline.test.mjs 版本未變'
+
+async function filePair(objective) {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'neo-goal-files-'))
+  onTestFinished(() => rm(workspace, { recursive: true, force: true }))
+  const read = await workspaceFileReader(workspace)
+  const f = fixture(objective, { source: { workspace } })
+  for (const name of timelineNames) await writeFile(path.join(workspace, name), 'Private fixture contents ' + name)
+  return {
+    ...f, workspace,
+    async recordRead(index, options = {}) {
+      const args = { path: timelineNames[index], ...options }
+      const page = await read(args, signal)
+      f.record('read_file', args, page)
+      return page
+    },
+  }
+}
+
+it.each([
+  ['enumerated prefix', pairedRead],
+  ['space', '核對 timeline.mjs 和 timeline.test.mjs 版本未變'],
+  ['adjacent', '核對timeline.mjs和timeline.test.mjs版本未變'],
+  ['list', '讀取 timeline.mjs、timeline.test.mjs'],
+  ['backticks', '核對同一 Goal、不同回合、`timeline.mjs` 和 `timeline.test.mjs` 版本未變'],
+  ['quoted list', '讀取「timeline.mjs」與「timeline.test.mjs」'],
+  ['English', 'Read timeline.mjs and timeline.test.mjs.'],
+  ['negative limit', '讀取 timeline.mjs 及 timeline.test.mjs。不得修改 notes.md，不啟動命令或子代理。'],
+  ['negative comparison', '跨輪讀取 timeline.mjs 和 timeline.test.mjs，不用確認版本未變。'],
+  ['different file', '跨輪讀取 timeline.mjs 和 timeline.test.mjs，說明 report.md 版本未變。'],
+  ['separate sentence', '跨輪讀取 timeline.mjs 和 timeline.test.mjs。套件版本未變。'],
+])('keeps both file requirements when parsing a two-file instruction (%s)', async (_, objective) => {
+  const f = await filePair(objective)
+  if (objective.includes('不同回合')) {
+    await f.recordRead(0)
+    await f.recordRead(1)
+    f.continueAfter(...resume)
+  }
+  const first = await f.recordRead(0)
+  const second = await f.recordRead(1, { inline: true })
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(f.goal().completion.evidence.map(s => JSON.parse(s).version)).toEqual([first.version, second.version])
+})
+
+it.each([
+  ['only earlier', /current turn/],
+  ['only current', /baseline/],
+  ['same turn twice', /baseline/],
+  ['partial earlier', /baseline/],
+  ['partial current', /current turn/],
+  ['split pages', /baseline/],
+  ['wrong contents', /contents/],
+  ['other file', /baseline/],
+  ['previous objective', /baseline/],
+])('requires two complete independent turn receipts for a stable version (%s)', async (mode, reason) => {
+  const objective = '跨輪核對 timeline.mjs 版本未變'
+  const f = await filePair(mode === 'previous objective' ? 'Read timeline.mjs' : objective)
+  if (mode === 'other file') await f.recordRead(1)
+  else if (mode === 'wrong contents') {
+    const file = timelineNames[0]
+    const page = await (await workspaceFileReader(f.workspace))({ path: file }, signal)
+    f.record('read_file', { path: file }, { ...page, content: 'X'.repeat(page.totalBytes) })
+  } else if (!['only current', 'same turn twice'].includes(mode)) {
+    await f.recordRead(0, ['partial earlier', 'split pages'].includes(mode) ? { maxBytes: 4 } : {})
+  }
+  if (mode !== 'same turn twice') {
+    f.continueAfter(...resume, ...(mode === 'previous objective' ? [{ type: 'edit', objective }] : []))
+  } else await f.recordRead(0)
+  if (mode !== 'only earlier') await f.recordRead(0, mode === 'partial current' ? { maxBytes: 4 } :
+    mode === 'split pages' ? { offset: 4 } : {})
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain(timelineNames[0])
+  expect(result.content).toMatch(reason)
+})
+
+it.each([
+  ['跨輪核對 timeline.mjs 版本未變', 0, false],
+  ['跨轮核对 timeline.mjs 版本未变', 0, false],
+  ['Read timeline.mjs across turns and confirm the version remains unchanged.', 0, false],
+  ['核對 timeline.mjs 版本未變', 0, false],
+  ['跨輪核對 timeline.mjs 版本未變', 1, true],
+  ['更新 timeline.mjs 並讀回最新版本', 0, true],
+  ['Read the latest timeline.mjs.', 0, true],
+])('distinguishes a requested stable version from an edit or unrelated change (%s, file %i)', async (objective, index, ok) => {
+  const f = await filePair(objective)
+  const before = await f.recordRead(0)
+  const selected = index ? await f.recordRead(index) : before
+  f.continueAfter(...resume)
+  const changed = 'Different content'
+  await writeFile(path.join(f.workspace, selected.path), changed)
+  const page = await (await workspaceFileReader(f.workspace))({ path: selected.path }, signal)
+  f.record('edit_workspace_file', { path: selected.path, version: selected.version,
+    oldText: selected.content, newText: changed }, { path: selected.path, version: page.version, totalBytes: page.totalBytes })
+  await f.recordRead(0)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(ok ? undefined : pending)
+  if (!ok) expect(result.content).toContain('changed between the recorded reads')
+})
+
+const compoundComparisons = [
+  '請在首次自動續輪中讀取並比對同一 Goal、不同回合、timeline.mjs 和 timeline.test.mjs 版本未變，核對三筆預期數字。',
+  '跨轮读取并确认 timeline.mjs 和 timeline.test.mjs 版本未变。',
+  'Read and compare timeline.mjs and timeline.test.mjs across two turns and confirm the versions are unchanged.',
+  '跨輪讀取並比對 timeline.mjs 和 timeline.test.mjs，確認版本未變。',
+  '读取 timeline.mjs 和 timeline.test.mjs，确认跨轮版本未变。',
+  'Read and compare timeline.mjs and timeline.test.mjs across turns, verify their versions remain unchanged.',
+]
+
+it.each(compoundComparisons)('cannot complete a joined read and comparison without both pairs of receipts (%s)', async objective => {
+  const f = await filePair(objective)
+  await f.recordRead(0)
+  await f.recordRead(1)
+  f.continueAfter(...resume)
+  await f.recordRead(0)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain('timeline.test.mjs')
+  expect(result.content).toContain('current turn')
+  expect(f.goal().status).toBe('active')
+})
+
+it.each([pairedRead, ...compoundComparisons])('retains both turn references for each file after a cross-round comparison (%s)', async objective => {
+  const f = await filePair(objective)
+  for (const i of [0, 1]) await f.recordRead(i)
+  f.continueAfter(...resume)
+  for (const i of [0, 1]) await f.recordRead(i)
+  const result = await f.complete()
+  expect(result.errorCode).toBeUndefined()
+  const history = f.log.history()
+  const proof = f.goal().completion.evidence.map(item => JSON.parse(item))
+  expect(proof).toHaveLength(2)
+  for (const item of proof) {
+    const input = ref => history.entryAt(Number(ref.anchor.split('.')[0])).record.fact.inputId
+    expect(input(item.baseline)).toBe(history.inputs[0].inputId)
+    expect(input(item.read)).toBe(history.inputs[1].inputId)
+  }
+})
+
+it.each(['first', 'second', 'partial', 'stale', 'superseded objective', 'saved output', 'forged program'])(
+  'reports which evidence is missing or unusable without leaking content (%s)', async problem => {
+    const f = await filePair('讀取 `timeline.mjs` 和 `timeline.test.mjs` 全文')
+    const absent = problem === 'first' ? 0 : 1
+    if (problem === 'superseded objective') {
+      await f.recordRead(1)
+      f.continueAfter({ type: 'edit', objective: '核對 timeline.mjs 及 timeline.test.mjs 的全文' })
+    }
+    await f.recordRead(1 - absent)
+    if (problem === 'partial') await f.recordRead(absent, { maxBytes: 4 })
+    if (problem === 'stale') {
+      await f.recordRead(absent)
+      await writeFile(path.join(f.workspace, timelineNames[absent]), 'New content on disk')
+    }
+    if (problem === 'saved output' || problem === 'forged program') {
+      const name = timelineNames[absent]
+      const page = await (await workspaceFileReader(f.workspace))({ path: name }, signal)
+      if (problem === 'saved output') f.record('read_saved_output', {}, page)
+      else f.record('run_code', { code: 'inspect(page)' }, { type: 'ptc/run', version: 1, value: page, calls: [] })
+    }
+    const result = await f.complete()
+    expect(result.errorCode).toBe(pending)
+    expect(result.content).toContain(timelineNames[absent])
+    if (problem === 'partial') expect(result.content).toMatch(/complete|partial|page/i)
+    if (problem === 'stale') expect(result.content).toMatch(/version|changed/i)
+    expect(result.content).not.toContain(f.workspace)
+    expect(result.content).not.toMatch(/Private fixture|New content on disk/)
+    expect(f.goal().status).toBe('active')
+  },
+)
+
+it.each(['stable', 'changed', 'latest', 'wrong pin'])(
+  'binds a cross-round comparison to the two observed versions (%s)', async mode => {
+    const f = await filePair(mode === 'latest' ? '讀取 timeline.mjs 和 timeline.test.mjs 的最新版本' : pairedRead)
+    const first = await f.recordRead(0)
+    const original = await f.recordRead(1)
+    f.continueAfter(...resume)
+    if (mode !== 'stable') await writeFile(path.join(f.workspace, timelineNames[1]), 'Later version')
+    await f.recordRead(0, { version: first.version })
+    if (mode === 'wrong pin') {
+      const page = await (await workspaceFileReader(f.workspace))({ path: original.path }, signal)
+      f.record('read_file', { path: original.path, version: original.version }, page)
+    } else await f.recordRead(1)
+    const result = await f.complete()
+    if (['stable', 'latest'].includes(mode)) {
+      expect(result.errorCode).toBeUndefined()
+      expect(f.goal().completion.evidence).toHaveLength(2)
+    } else {
+      expect(result.errorCode).toBe(pending)
+      expect(result.content).toContain(original.path)
+      expect(result.content).toMatch(/version|changed/i)
+    }
+  },
+)
+
+it('rejects a matching file receipt from another session before reading any workspace bytes', async () => {
+  const other = transcript('other', 'round', origin, pairedRead)
+  for (const name of timelineNames)
+    other.record('read_file', { path: name }, { path: name, version: 'a'.repeat(64), offset: 0, totalBytes: 1, content: 'a' })
+  const f = fixture(pairedRead, { source: { log: other.log } })
+  const out = await f.complete()
+  expect(out.errorCode).toBe(pending)
+  expect(out.content).toMatch(/session identity/i)
+})
+
+it.each(['../sensitive.md', '/private/sensitive.md', 'token=sensitive.md'])(
+  'keeps unsafe requested names out of the model diagnostic (%s)', async name => {
+    const f = fixture('Read `' + name + '`')
+    const result = await f.complete()
+    expect(result.errorCode).toBe(pending)
+    expect(result.content).not.toContain('sensitive')
+  },
+)
 
 it.each(['current', 'stale', 'missing', 'partial', 'mismatched', 'paged'])('checks a %s reread of the delivered report', async mode => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-goal-proof-'))

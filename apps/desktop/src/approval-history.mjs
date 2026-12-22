@@ -11,7 +11,7 @@ export function approvalHistory() {
   const values = new Map()
   return {
     add(row) {
-      const type = types.get(row.kind)
+      const type = row.kind === 'goal-control' && row.tool === 'update_goal' ? 'host' : types.get(row.kind)
       if (!type || !row.inputId || !row.start || !row.request || !row.callId) return
       if (type === 'session' && row.repeat !== 'session') return
       values.set(key(row), { type, policyRevision: row.policyRevision })

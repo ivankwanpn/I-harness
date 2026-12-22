@@ -59,6 +59,36 @@ function expectRejected(state, command, reason) {
 }
 
 describe('session goal lifecycle v3 creation and revisions', () => {
+  it.each(['active', 'paused', 'blocked', 'complete'])('clears only the current %s goal on an exact user request', status => {
+    const initial = apply(empty(), create())
+    const prior = status === 'active' ? initial : apply(initial.state, user(initial.state,
+      status === 'paused' ? 'pause' : status, 'change',
+      status === 'blocked' ? { reason: { code: 'waiting', message: 'Waiting for input.' } } : {}))
+    const state = prior.state
+    const command = user(state, 'clear', 'remove')
+    for (const actor of ['model', 'host']) expectRejected(state, { ...command, actor }, 'invalid-command')
+    expectRejected(state, { ...command, expected: null }, 'invalid-command')
+    expectRejected(state, { ...command, evidence: ['Not a completion'] }, 'invalid-command')
+    expectRejected(state, { ...command, expected: { ...command.expected, id: 'other' } }, 'stale-ref')
+    expectRejected(state, { ...command, expected: { ...command.expected, revision: 99 } }, 'stale-ref')
+    const cleared = apply(state, command)
+    expect(cleared.state.goal).toBeNull()
+    expect(cleared.event).toEqual({ version: 3, sessionId, seq: prior.event.seq + 1, command })
+    expect(state.goal.status).toBe(status)
+    expectRejected(cleared.state, user(state, 'resume', 'late'), 'stale-ref')
+    expectRejected(cleared.state, { ...command, commandId: 'another' }, 'stale-ref')
+    const next = apply(cleared.state, create({ commandId: 'replacement' }))
+    const history = [...(prior === initial ? [] : [initial.event]), prior.event, cleared.event, next.event]
+    const restored = replaySessionGoalV3(sessionId, [...history, cleared.event])
+    expect(restored.goal).toEqual(next.state.goal)
+    expect(transitionSessionGoalV3(restored, command)).toEqual({
+      kind: 'duplicate', revision: command.expected.revision + 1, seq: cleared.event.seq,
+    })
+    expectRejected(restored, user(restored, 'clear', command.commandId), 'command-conflict')
+    expectRejected(restored, user(restored, 'clear', 'goal-1'), 'command-conflict')
+    expectRejected(restored, { ...command, commandId: 'stale-clear' }, 'stale-ref')
+  })
+
   it('creates a goal with the DSH-aligned default cap and a lifecycle revision of one', () => {
     const initial = empty()
     expect(initial.goal).toBeNull()

@@ -527,6 +527,7 @@ function failureFrom(cause, action) {
  *   Host-owned continuation activation port. Omitted ports report disarmed and reject create/resume before writing.
  * @param {number} [options.blockedAfterConsecutiveRounds=3]
  *   Positive safe-integer lower bound on verified rounds before a goal turn may self-report blocked.
+ * @param {(inputId:string,afterClearSeq:number,currentRef?:object)=>boolean} [options.canCreateGoal] Whether this input saw the cleared state or the completed successor.
  * @param {(inputId:string,ref:object)=>boolean} [options.canResumeGoal] Host intent at the time of submission.
  * @param {object} [options.evidenceSource] Host-owned, read-only sources for goal completion.
  * @returns {readonly object[]} Ordinary non-deferred tools: get_goal, create_goal, update_goal.
@@ -696,7 +697,7 @@ export function goalV3Tools(options) {
       if (!canArmNow(activation)) return activationRefusal('create')
       let result
       try {
-        result = await store.command(commandId, (view, lookup) => {
+        result = await store.command(commandId, (view, lookup, events) => {
           const existing = lookup(commandId)
           if (existing) {
             if (!matchesCreate(existing, desired, commandId)) throw conflictFailure()
@@ -707,6 +708,15 @@ export function goalV3Tools(options) {
             throw new GoalToolFailure(
               'GOAL_TOOL_GOAL_EXISTS',
               `Goal "${current.ref.id}" is still ${current.status}. Complete it before creating a new goal.`,
+            )
+          // A late first call must not undo a clear or adopt a completed
+          // successor's ref. Verify the input against this exact snapshot.
+          const cleared = events?.findLast(event => event.command.type === 'clear')
+          if ((!current && view.seq > 0 && cleared?.seq !== view.seq) ||
+              (cleared && options.canCreateGoal?.(ctx.inputId, cleared.seq, current?.ref) !== true))
+            throw new GoalToolFailure(
+              'GOAL_TOOL_STALE_REVISION',
+              'The goal was cleared. Wait for a new user request before creating another goal.',
             )
           if (!canArmNow(activation))
             throw new GoalToolFailure(

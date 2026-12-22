@@ -209,7 +209,7 @@ function armCommandMatches(command, request) {
  */
 export function createGoalV3Coordinator(options) {
   const { sessionId, birth, store, ledger, host, now, prompt } = validateOptions(options)
-  const ownedDispatches = new Set()
+  const ownedDispatches = new Map()
   const cancelRequested = new Set()
   let closed = false
   let armed = false
@@ -361,6 +361,7 @@ export function createGoalV3Coordinator(options) {
 
   async function halt(code, reason, { round = null, goalId = ledgerCache?.goalId ?? null, revision = null } = {}) {
     const wasArmed = fence()
+    hint = null
     lastError = { code, reason, ...(round !== null && { round }), ...(goalId !== null && { goalId }) }
     let changed = false
     try {
@@ -385,9 +386,9 @@ export function createGoalV3Coordinator(options) {
     return wasArmed || changed
   }
 
-  async function turnOf(inputId) {
+  async function turnOf(inputId, originRequest) {
     try {
-      const value = await host.turn(inputId)
+      const value = await host.turn(inputId, originRequest)
       return isRecord(value) ? value : { status: 'unknown' }
     } catch {
       return { status: 'unknown' }
@@ -397,7 +398,13 @@ export function createGoalV3Coordinator(options) {
   async function humanAhead() {
     let pending = true
     try {
-      pending = (await host.pendingHuman(ledgerCache?.parkedThrough)) !== false
+      const ahead = await host.pendingHuman(ledgerCache?.parkedThrough, ledgerCache?.goalId)
+      if (ahead === 'prior-goal' && owns(ledgerCache)) {
+        hint = 'waiting-for-prior-round'
+        scheduleRecheck(2500)
+        return true
+      }
+      pending = ahead !== false
     } catch {
       pending = true
     }
@@ -736,7 +743,7 @@ export function createGoalV3Coordinator(options) {
         )
         return false
       }
-      ownedDispatches.add(ticket.inputId)
+      ownedDispatches.set(ticket.inputId, ref.id)
       await mutateLedger((base) => {
         const c = base?.current
         if (!c || c.inputId !== ticket.inputId || c.phase !== 'dispatching') return undefined
@@ -798,6 +805,9 @@ export function createGoalV3Coordinator(options) {
       if (TERMINAL_TURN.has(after?.status)) return await settleTicket(ticket, after, ref.id)
       return false
     }
+    // Another window can revoke the goal while this one waits for a human.
+    // Recheck the same owned ticket, without polling idle conversations.
+    if (turn.waitingForOperator && owns(ledgerCache)) scheduleRecheck(1500)
     // A complete/blocked report may come from the model inside this very round;
     // let that turn end normally so its final response is delivered.
     return false
@@ -880,7 +890,24 @@ export function createGoalV3Coordinator(options) {
       return false
     }
     const goal = view?.goal ?? null
+    // Another window can clear A and create B before this owner wakes.
+    // The current ledger may already be B's. Cancel only our own A input,
+    // never a restored ticket, a human turn, or any part of B.
+    for (const [inputId, goalId] of ownedDispatches) {
+      if (goalId === goal?.ref.id) continue
+      ownedDispatches.delete(inputId)
+      if (cancelRequested.delete(inputId)) continue
+      try {
+        await host.cancel(inputId)
+      } catch (error) {
+        await halt(GOAL_V3_COORDINATOR_CODES.stopUnconfirmed,
+          `The prior goal round could not be stopped: ${errorText(error, 'cancel failed')}`, { goalId })
+        return false
+      }
+    }
     if (!goal) {
+      pendingRun = null
+      hint = lastError = null
       if (fence()) emit({ type: 'goal-v3/disarmed', reason: 'no-goal' })
       return false
     }
@@ -977,11 +1004,13 @@ export function createGoalV3Coordinator(options) {
       return false
     }
     if (ledgerNow.originInputId) {
-      const author = await turnOf(ledgerNow.originInputId)
+      const author = await turnOf(ledgerNow.originInputId, ledgerNow.originRequest)
       if (PENDING_TURN.has(author.status)) { hint = 'user-input'; return false }
       if (author.status !== 'completed' || author.redirected) {
         await halt(GOAL_V3_COORDINATOR_CODES.roundInterrupted,
-          'The originating turn did not complete. No automatic round was started.', { goalId: ref.id })
+          author.redirected
+            ? 'A newer instruction superseded the original goal request.'
+            : 'The originating turn did not complete. No automatic round was started.', { goalId: ref.id })
         return false
       }
     }
@@ -1208,6 +1237,9 @@ export function createGoalV3Coordinator(options) {
       const next = {
         goalId, revision, runId, anchor, activationCommandId: commandId,
         originInputId: control ? null : request.inputId,
+        // A steer already applied before this tool request can be the
+        // instruction that created the goal. Only later directions supersede it.
+        originRequest: control ? null : request.request,
         parkedThrough: request.action === 'resume' && isPositiveSafeInteger(captured.parkedThrough)
           ? captured.parkedThrough : 0,
       }
@@ -1322,8 +1354,8 @@ export function createGoalV3Coordinator(options) {
       usedTokens: goal?.usedTokens ?? null,
       budgetTokens: goal?.budgetTokens ?? null,
       budget: view?.budget ?? null,
-      hint,
-      ...(hint === 'retry-wait' && retryAt && { retryAt }),
+      hint: sameGoalLedger ? hint : null,
+      ...(sameGoalLedger && hint === 'retry-wait' && retryAt && { retryAt }),
       phase: sameGoalLedger ? (ticket?.phase ?? null) : null,
       round: sameGoalLedger ? (ticket?.round ?? null) : null,
       inputId: sameGoalLedger ? (ticket?.inputId ?? null) : null,

@@ -105,6 +105,7 @@ async function setup(options = {}) {
       return origins.has(inputId) ? origins.get(inputId) : defaultOrigin
     },
     ...(activation ? { activation: activation.port } : {}),
+    ...(options.canCreateGoal && { canCreateGoal: options.canCreateGoal }),
     ...(options.blockedAfterConsecutiveRounds !== undefined && {
       blockedAfterConsecutiveRounds: options.blockedAfterConsecutiveRounds,
     }),
@@ -140,6 +141,80 @@ async function createGoal(f, ctx, args = {}) {
 }
 
 describe('goal v3 model-facing tools', () => {
+  it('rejects a delayed first create after clear and keeps recorded commands idempotent', async () => {
+    const checks = []
+    const seen = new Map([['old-turn', 0], ['fresh', 2], ['other-turn', 2]])
+    const f = await setup({ canCreateGoal: (id, afterClearSeq) => {
+      checks.push([id, afterClearSeq])
+      return seen.get(id) === afterClearSeq
+    } })
+    const original = context('old-turn')
+    await createGoal(f, original)
+    expect(checks).toEqual([])
+    const clear = async commandId => f.store.apply({
+      type: 'clear', actor: 'user', commandId, expected: (await f.store.read()).ref,
+    })
+    await clear('remove-first')
+    const replay = await f.run('create_goal', { objective: 'Test goal' }, original)
+    expect(replay.result.errorCode).toBeUndefined()
+    expect(replay.value).toEqual({ goal: null })
+    expect(checks).toEqual([])
+    const late = await f.run('create_goal', { objective: 'Stale' }, context('old-turn', 'late-first-call'))
+    expect(late.result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+    expect(await f.store.lookup(expectedCommandId('create', 'old-turn', 'late-first-call'))).toBeNull()
+    expect(await f.store.state()).toMatchObject({ seq: 2, goal: null })
+    expect(f.activation.requests).toHaveLength(1)
+    const fresh = await createGoal(f, context('fresh'))
+    expect((await f.store.read()).ref.id).toBe(fresh.id)
+    await clear('remove-second')
+    const stale = await f.run('create_goal', { objective: 'Stale again' }, context('other-turn'))
+    expect(stale.result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+    expect(checks).toEqual([['old-turn', 2], ['fresh', 2], ['other-turn', 4]])
+    expect(await f.store.state()).toMatchObject({ seq: 4, goal: null })
+    expect(f.activation.requests).toHaveLength(2)
+  })
+
+  it('requires submission evidence for a first create after clear, even when the host hook is missing', async () => {
+    const f = await setup()
+    await createGoal(f, context('initial'))
+    await f.store.apply({ type: 'clear', actor: 'user', commandId: 'remove', expected: (await f.store.read()).ref })
+    const late = await f.run('create_goal', { objective: 'Stale' }, context('late'))
+    expect(late.result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+    expect(await f.store.state()).toMatchObject({ seq: 2, goal: null })
+    expect(f.activation.requests).toHaveLength(1)
+  })
+
+  it('requires the submitting turn to have seen the completed successor after clear', async () => {
+    const snapshots = new Map()
+    const checks = []
+    const f = await setup({ canCreateGoal: (id, seq, current) => {
+      checks.push([id, seq, current])
+      const ref = snapshots.get(id)
+      return !!ref && current?.id === ref.id && current?.revision === ref.revision
+    } })
+    const create = commandId => f.store.apply({
+      type: 'create', actor: 'user', commandId, objective: 'Test goal', expected: null,
+    })
+    const a = (await create('A')).goal.ref
+    snapshots.set('old-turn', a)
+    await f.store.apply({ type: 'clear', actor: 'user', commandId: 'remove-A', expected: a })
+    const b = (await create('B')).goal.ref
+    snapshots.set('before-finish', b)
+    const done = await f.store.apply({ type: 'complete', actor: 'user', commandId: 'done-B', expected: b })
+    snapshots.set('fresh', done.goal.ref)
+    for (const id of ['old-turn', 'before-finish']) {
+      const stale = await f.run('create_goal', { objective: 'Stale' }, context(id))
+      expect(stale.result.errorCode).toBe('GOAL_TOOL_STALE_REVISION')
+      expect(await f.store.lookup(expectedCommandId('create', id, 'call-1'))).toBeNull()
+      expect(await f.store.state()).toMatchObject({ seq: 4, goal: done.goal })
+    }
+    expect(f.activation.requests).toHaveLength(0)
+    const c = await createGoal(f, context('fresh'))
+    expect(checks).toEqual(['old-turn', 'before-finish', 'fresh'].map(id => [id, 2, done.goal.ref]))
+    expect(await f.store.state()).toMatchObject({ seq: 5, goal: { ref: { id: c.id } } })
+    expect(f.activation.requests).toHaveLength(1)
+  })
+
   it('publishes the three DSH-shaped ordinary non-deferred tools and validates the factory', () => {
     expect(publicGoalV3Tools).toBe(goalV3Tools)
     expect(GOAL_V3_TOOL_NAMES).toEqual(['get_goal', 'create_goal', 'update_goal'])

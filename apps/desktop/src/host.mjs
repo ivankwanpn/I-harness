@@ -23,6 +23,7 @@ import {
 } from '@ih-neo/core'
 import {
   commitLogJournal,
+  conversationTitle,
   readTextJournal,
   openTextEventHistory,
   findTextJournalInput,
@@ -66,6 +67,7 @@ import {
   localFailure,
   createOperatorQuestions,
   createGoalRunner,
+  goalVerificationDiagnostic,
   createTeammatesService,
   readTeammatesOperatorState,
   createTeammatesTools,
@@ -191,8 +193,8 @@ const summary = ({ inputId, status, start, text, admitted, code, binding, images
   status,
   start,
   admitted,
-  text,
-  ...(origin?.kind === 'host' && origin.purpose === 'teammate' && { origin }),
+  text: origin?.kind === 'goal' ? '' : text,
+  ...((origin?.kind === 'goal' || origin?.kind === 'host' && origin.purpose === 'teammate') && { origin }),
   ...(approval && { approval }),
   ...(images && { images }),
   ...(references && { references }),
@@ -523,6 +525,8 @@ async function hostForWorkspace(
   const post = (id, notice) => {
     const currentPane = paneFor(id)
     const hooks = actors.get(id)?.hooks
+    if (notice.item && (notice.type === 'question/pending' || notice.type === 'approval/pending'))
+      wakeGoalV3(id)
     if (hooks && (notice.type === 'question/pending' || notice.type === 'approval/pending'))
       void hooks.pending(notice.type, Boolean(notice.item))
     if (notice.type === 'goal-run/changed')
@@ -1564,7 +1568,7 @@ async function hostForWorkspace(
           if (input && unfinished(input)) await actor.session.cancel(inputId)
         })
       },
-      async turn(inputId) {
+      async turn(inputId, originRequest) {
         const actor = actors.get(id)
         let input = actor?.session.input(inputId)
         let snapshot = actor?.session.snapshot()
@@ -1583,11 +1587,15 @@ async function hostForWorkspace(
         }
         if (!input) return { status: 'absent' }
         if (!['completed', 'failed', 'cancelled', 'stopped', 'interrupted'].includes(input.status))
-          return { status: input.status }
+          return { status: input.status, waitingForOperator: !!(approvals.get(id) || questions.get(id)) }
         // A later human direction replaces the original automatic plan.
         // Never treat Team messages or unanswered side questions as steering.
+        // A completed creator may have been steered into creating this
+        // goal. Ignore only directives already consumed at that request.
+        const boundary = input.origin?.kind === 'human' && Number.isSafeInteger(originRequest) &&
+          originRequest > input.start ? originRequest : input.start
         const latest = snapshot?.steering?.findLast(s => s.inputId === inputId && s.start === input.start &&
-          s.origin?.kind === 'human' && s.status === 'applied')
+          s.origin?.kind === 'human' && s.status === 'applied' && s.resolved > boundary)
         const queued = snapshot?.inputs.findLast(i => i.admitted > input.start && i.status !== 'cancelled' &&
           i.origin?.kind === 'human' && (holdRequested(i.text) || continuationRequested(i.text)))
         const directive = queued && queued.admitted > (latest?.admitted ?? 0) ? queued : latest
@@ -1617,7 +1625,7 @@ async function hostForWorkspace(
         const loc = ws.location(id)
         return withResource(await loc.read(), log => loc.pendingGoalRetry(log, goalId))
       },
-      async pendingHuman(through) {
+      async pendingHuman(through, goalId) {
         const actor = actors.get(id)
         if (actor) {
           const snapshot = actor.session.snapshot()
@@ -1630,6 +1638,10 @@ async function hostForWorkspace(
         if (!reader) return false
         return withResource(reader, (log) => {
           const snapshot = openTextEventHistory(log)
+          // No local actor will notify this window when the previous owner
+          // finishes cancelling its cleared Goal. Wait for that receipt.
+          if (snapshot.inputs.some(i => unfinished(i) && i.origin?.kind === 'goal' && i.origin.goalId !== goalId))
+            return 'prior-goal'
           return (
             snapshot.inputs.some(i => aheadOfGoal(i, through)) ||
             snapshot.steering?.some((entry) => entry.status === 'pending') === true
@@ -1672,7 +1684,7 @@ async function hostForWorkspace(
     'blockedReason',
     'evidence',
   ])
-  const GOAL_V3_CONTROL_TYPES = new Set(['create', 'edit', 'pause', 'resume', 'complete', 'blocked'])
+  const GOAL_V3_CONTROL_TYPES = new Set(['create', 'edit', 'pause', 'resume', 'clear', 'complete', 'blocked'])
   function goalV3Ref(value) {
     if (value === null) return null
     if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -1741,6 +1753,10 @@ async function hostForWorkspace(
         if (!Object.keys(fields).length) reject('INVALID_GOAL_V3_CONTROL', '修改目標需要至少一項變更。')
         return { type: 'edit', ...base, ...fields }
       }
+      case 'clear':
+        if (Object.keys(raw).some(k => !['type','commandId','expected'].includes(k)))
+          reject('INVALID_GOAL_V3_CONTROL', '目標操作含有不支援的欄位。')
+        return { type: raw.type, ...base }
       case 'pause':
       case 'resume':
         return { type: raw.type, ...base }
@@ -1789,6 +1805,9 @@ async function hostForWorkspace(
   }
   async function goalV3ControlAnchorFor(id, header, birth, request) {
     if (!isWorkspaceSession(header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
+    return resolveGoalStart(id, birth, request)
+  }
+  async function resolveGoalStart(id, birth, request) {
     if (request.mode !== 'workspace') reject('INVALID_SESSION_MODE', '目標 v3 僅支援工作區模式。')
     const approval = request.approval ?? 'scoped'
     if (!isApprovalPolicy(approval)) reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準設定。')
@@ -1823,6 +1842,9 @@ async function hostForWorkspace(
   async function goalV3Read(id, query = {}) {
     if (paneFor(id).view?.id !== id) reject('VIEW_REPLACED', '請先開啟目標所屬會話。')
     const meta = await goalV3SessionMeta(id)
+    if (!meta?.birth && query.goalId === undefined && canPrepareChat(id))
+      return { supported: true, preparable: true, sessionId: id, birth: null, seq: 0,
+        goal: null, ref: null, activation: 'disarmed', coordinator: { present: false, state: 'no-goal', armed: false } }
     if (!meta?.birth)
       return {
         supported: false,
@@ -1853,8 +1875,16 @@ async function hostForWorkspace(
       entry && entry.birth === meta.birth ? await entry.coordinator.inspect().catch(() => null) : null
     const goal = state.goal
     const live = inspection?.activation === 'armed' && goal?.status === 'active'
+    // Keep the host's stop reason separate from the last failed verification.
+    // A passive view must never create an actor or synthesize missing evidence.
+    const lastVerification = goal?.status === 'blocked'
+      ? await withResource(await ws.location(id).read(), log =>
+        goalVerificationDiagnostic(log, { birth: meta.birth, goal })).catch(() => undefined)
+      : undefined
     return {
       supported: true,
+      seq: state.seq,
+      ...(lastVerification && { lastVerification }),
       sessionId: id,
       birth: meta.birth,
       goal: goal
@@ -1916,18 +1946,29 @@ async function hostForWorkspace(
       )
         reject('INVALID_GOAL_V3_CONTROL', '啟動設定無效。')
     }
-    const meta = await goalV3SessionMeta(id)
+    const wanted = goalV3CommandFromRaw(id, raw, expected)
+    const selected = paneFor(id).view
+    let meta = await goalV3SessionMeta(id)
+    const preparing = !meta && raw.type === 'create' && expected === null && payload.birth === null &&
+      payload.expectedSeq === 0 && canPrepareChat(id, selected)
+    let controlAnchor = null
+    if (preparing) {
+      // Validate the requested route before giving a blank conversation a
+      // durable identity. A bad selection must leave the original form intact.
+      if (payload.start) controlAnchor = await resolveGoalStart(id, null, payload.start)
+      meta = await prepareChatMode(id, selected)
+      if (controlAnchor) controlAnchor.birth = meta.birth
+    }
     if (!meta?.birth) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
-    if (paneFor(id).view?.birth !== meta.birth ||
-        (payload.birth !== undefined && payload.birth !== meta.birth))
+    if (paneFor(id).view !== selected || selected?.birth !== meta.birth ||
+        (!preparing && payload.birth !== undefined && payload.birth !== meta.birth))
       reject('VIEW_REPLACED', '原會話已變更。請先開啟目標所屬會話。')
     if (!isWorkspaceSession(meta.header)) reject('GOAL_V3_SESSION_UNSUPPORTED', '此會話不支援目標 v3。')
-    let controlAnchor = null
-    if (payload?.start) controlAnchor = await goalV3ControlAnchorFor(id, meta.header, meta.birth, payload.start)
+    if (payload?.start && !controlAnchor)
+      controlAnchor = await goalV3ControlAnchorFor(id, meta.header, meta.birth, payload.start)
     const store = await ws.goalV3(id, meta.birth)
     // Bind control and effect in the same durable command. A duplicate can
     // finish an interrupted activation, never exchange its route or grant.
-    const wanted = goalV3CommandFromRaw(id, raw, expected)
     if (payload.interrupted !== undefined && raw.type === 'resume' && controlAnchor &&
         payload.birth === meta.birth && !await store.lookup(raw.commandId)) {
       const { goal } = await store.state()
@@ -1950,7 +1991,8 @@ async function hostForWorkspace(
           if (goal && goal.status !== 'complete')
             reject('GOAL_V3_GOAL_EXISTS', '此會話已有未完成的目標；請先完成或移除目前目標。')
           if (!goal) {
-            if (expected !== null) reject('GOAL_V3_STALE_GOAL', '目標已不存在，請重新載入。')
+            if (expected !== null || (payload.expectedSeq ?? 0) !== current.seq)
+              reject('GOAL_V3_STALE_GOAL', '目標已不存在，請重新載入。')
           } else if (!sameGoalV3Ref(expected, goal.ref)) {
             reject('GOAL_V3_STALE_GOAL', `目標已被更新（目前修訂 ${goal.ref.revision}），已重新載入。`)
           }
@@ -1964,7 +2006,7 @@ async function hostForWorkspace(
         return wanted
       })
     } catch (cause) {
-      if (raw.type === 'pause' && !['GOAL_V3_STALE_GOAL', 'GOAL_V3_COMMAND_REJECTED', 'GOAL_V3_NOT_FOUND'].includes(cause?.code)) {
+      if (['pause', 'clear'].includes(raw.type) && !['GOAL_V3_STALE_GOAL', 'GOAL_V3_COMMAND_REJECTED', 'GOAL_V3_NOT_FOUND'].includes(cause?.code)) {
         const entry = goalV3Coordinators.get(id)
         if (entry?.birth === meta.birth) entry.coordinator.hold(expected)
         reject('GOAL_STOP_UNCONFIRMED', '無法確認暫停已儲存。此視窗已暫停後續派工。')
@@ -2011,7 +2053,7 @@ async function hostForWorkspace(
         } else activationFailed = true
       } else if (result.status !== 'duplicate') await wake()
     } else if (result.status !== 'duplicate') await wake()
-    if (result.status !== 'duplicate') post(id, { type: 'goal-v3/changed' })
+    if (result.status !== 'duplicate') post(id, { type: 'goal-v3/changed', birth: meta.birth })
     const viewAfter = await goalV3Read(id)
     return { ...viewAfter, ...(activationFailed && { activationFailed: true }) }
   }
@@ -2142,7 +2184,8 @@ async function hostForWorkspace(
           : undefined,
         actor.log.records()[0].digest,
       )
-      if (fact.type === 'input/admitted') displayed.title = localSessionTitle(fact.text || fact.references?.[0]?.name)
+      if (fact.type === 'input/admitted' && !['goal', 'host'].includes(fact.origin?.kind))
+        displayed.title = localSessionTitle(fact.text || fact.references?.[0]?.name)
       const approvalOrigin = approvalOrigins
         .get(actor.log)
         ?.take(fact, true, actor.session.approvalState()?.revision ?? fact.start)
@@ -2371,6 +2414,12 @@ async function hostForWorkspace(
       const goalV3Coordinator = await goalV3CoordinatorFor(id, log.header(), actorBirth)
       execution = await location.execute(log, client, {
         deferRestoredQueue: foreground,
+        canCreateGoal(inputId, afterClearSeq, currentRef) {
+          const input = operatorInputs.get(inputId)
+          return currentRef
+            ? sameGoalV3Ref(input?.seenGoal, currentRef)
+            : input?.emptyGoalSeq === afterClearSeq
+        },
         canResumeGoal(inputId, ref) {
           const input = operatorInputs.get(inputId)
           return !!input?.continueGoal && sameGoalV3Ref(input.continueGoal, ref)
@@ -2555,6 +2604,24 @@ async function hostForWorkspace(
           }
           const approvalOptions = { nested: original.nestedCall === true }
           context.signal.throwIfAborted()
+          // Reporting the terminal status of an already authorized automatic
+          // round is session bookkeeping. Keep the existing approval gate for
+          // creation, resume, edits, manual turns and every external effect.
+          if (source.policy === 'ask-changes' && !source.confirmEachCall && !source.reevaluated &&
+              !projectSource && !source.proposalRef && effect === 'write' && call.name === 'update_goal' &&
+              operatorInputs.get(context.inputId)?.goalV3) {
+            const origin = actors.get(id)?.session.input(context.inputId)?.origin
+            let args
+            try { args = JSON.parse(call.argumentsJson) } catch { /* Normal review below. */ }
+            if (origin?.kind === 'goal' && origin.goalId === args?.goal_id && origin.revision === args.revision &&
+                ['complete', 'blocked'].includes(args.action) && await authorizeEffect(context.inputId, 'tool')) {
+              context.signal.throwIfAborted()
+              await audit({ kind:'goal-control', decision:'allow', tool:call.name, birth:actorBirth,
+                inputId:context.inputId, start:context.start, request:context.request, callId:context.callId })
+              context.signal.throwIfAborted()
+              return 'allow'
+            }
+          }
           // Controlled computer-use actions always require explicit human
           // confirmation, including under full-access. They never receive a
           // host-attested automatic full-access allowance.
@@ -2764,6 +2831,7 @@ async function hostForWorkspace(
     references,
     recovery,
     goalAtSend,
+    emptyGoalSeq,
   ) {
     const internal = !!scheduled?.goalTicket || !!scheduled?.goalV3Ticket
     if ((isGoalInput(inputId) || isGoalV3RoundInput(inputId)) && !internal)
@@ -2786,6 +2854,7 @@ async function hostForWorkspace(
         references,
         recovery,
         goalAtSend,
+        emptyGoalSeq,
       )
     } finally {
       done?.()
@@ -2807,6 +2876,7 @@ async function hostForWorkspace(
     requestedReferences,
     recovery,
     goalAtSend,
+    emptyGoalSeq,
   ) {
     if (approval !== undefined && !isApprovalPolicy(approval))
       reject('INVALID_APPROVAL_POLICY', '請選擇有效的核準方式。')
@@ -2992,6 +3062,11 @@ async function hostForWorkspace(
                 ...(workspaceSession && { readTeam: () => teammateQuarantineStatus(id) }),
               }) : null
           actor.operatorInputs.set(inputId, {
+            // Never upgrade the sender's view of an empty or replaced goal on late delivery.
+            ...(human && attemptBirth === actor.log.records()[0].digest && goalAtSend && emptyGoalSeq === undefined &&
+              { seenGoal: goalV3Ref(goalAtSend) }),
+            ...(human && goalAtSend === undefined && attemptBirth === actor.log.records()[0].digest &&
+              Number.isSafeInteger(emptyGoalSeq) && emptyGoalSeq > 0 && { emptyGoalSeq }),
             ...(handoff && { handoff }),
             ...(human && (handoff || goalAtSend) && holdRequested(text) && { progressOnly: true }),
             ...(human && attemptBirth === actor.log.records()[0].digest && continuationRequested(text) && {
@@ -3276,7 +3351,7 @@ async function hostForWorkspace(
           title: ws.titles.label(
             labels,
             log.records()[0].digest,
-            snapshot.inputs[0]?.text ?? log.header().branchTitle,
+            conversationTitle(log) ?? log.header().branchTitle,
           ),
           preset: log.header().preset?.model,
           restrictedTools: !!log.header().preset,
@@ -4886,6 +4961,7 @@ async function hostForWorkspace(
             p.references,
             p.interrupted,
             p.goalAtSend,
+            p.emptyGoalSeq,
           )
         }
       // Only the native main process may send this operation, and only
