@@ -8,7 +8,13 @@ export const deliveryError = (code: string, message: string) =>
   Object.assign(new Error(message), { code, publicMessage: message })
 export const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 export type FileImage = { sha256: string; bytes: number; mode: string }
-export type DiskFile = { content: Buffer | null; image: FileImage | null; identity: string }
+export type DiskFile = {
+  content: Buffer | null
+  image: FileImage | null
+  identity: string
+  parents: Pick<BigIntStats, 'dev' | 'ino'>[]
+  info?: BigIntStats
+}
 const changed = () => deliveryError('DELIVERY_TARGET_CHANGED', '工作檔或所在資料夾已變更，請重新預覽。')
 const blocked = () =>
   deliveryError('DELIVERY_PATH_UNSUPPORTED', '這個位置需要一般檔案及工作區內的實體資料夾。')
@@ -144,7 +150,7 @@ export async function diskFile(
   signal?: AbortSignal,
 ): Promise<DiskFile> {
   const parts = file.split('/'),
-    parents: string[] = [],
+    parents: Pick<BigIntStats, 'dev' | 'ino'>[] = [],
     checked: { name: string; id: string }[] = []
   let name = root
   for (const [i, segment] of parts.entries()) {
@@ -153,7 +159,7 @@ export async function diskFile(
     if (!parent?.isDirectory() || parent.isSymbolicLink() || path.relative(name, await realpath(name)))
       throw blocked()
     const id = identity(parent)
-    parents.push(id)
+    parents.push({ dev: parent.dev, ino: parent.ino })
     checked.push({ name, id })
     if (i && (await inspect(path.join(name, '.git'))))
       throw deliveryError('DELIVERY_NESTED_REPOSITORY', '這個路徑位於另一個 Git 工作區。')
@@ -162,7 +168,7 @@ export async function diskFile(
       throw deliveryError('DELIVERY_PATH_COLLISION', '工作區已有大小寫或 Unicode 拼法相同的另一個名稱。')
     name = path.join(name, segment)
     const entry = await inspect(name)
-    if (!entry) return { content: null, image: null, identity: parents.join('/') + '/absent:' + i }
+    if (!entry) return { content: null, image: null, parents, identity: checked.map((p) => p.id).join('/') + '/absent:' + i }
     if (entry.isSymbolicLink() || path.relative(name, await realpath(name))) throw blocked()
     if (i !== parts.length - 1) {
       if (!entry.isDirectory()) throw blocked()
@@ -200,7 +206,10 @@ export async function diskFile(
       }
       const content = data.subarray(0, read)
       const mode = process.platform !== 'win32' && Number(entry.mode) & 0o111 ? '100755' : '100644'
-      return { content, image: imageOf(content, mode), identity: parents.join('/') + '/' + version(entry) }
+      return {
+        content, image: imageOf(content, mode), parents, info: entry,
+        identity: checked.map((p) => p.id).join('/') + '/' + version(entry),
+      }
     } finally {
       await handle.close()
     }

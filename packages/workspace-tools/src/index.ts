@@ -1,15 +1,15 @@
 import { constants, type BigIntStats } from 'node:fs'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
-import type { SessionTool } from '@ih-neo/contracts'
+import type { SessionTool, ToolContext } from '@ih-neo/contracts'
 import { runWithToolRetry } from '@ih-neo/tool-retry'
 import { workingFileNames } from './file-search.ts'
-import { changeWorkspaceFile, identity, nativeCode, version } from './workspace-file.ts'
+import { changeWorkspaceFile, identity, nativeCode, version, type WorkspaceWritePhase } from './workspace-file.ts'
 import type { ContentSink } from './content-search.ts'
 export { searchContent, searchTextTool, searchTextDefinition } from './content-search.ts'
 export { workingFileNames, indexFileNames, searchFileIndex, findFilesTool, findFilesDefinition } from './file-search.ts'
 export { indexSourceText } from './source-text.ts'
-export { prepareWorkspaceRestore, type WorkspaceEditStep } from './workspace-file.ts'
+export { prepareWorkspaceRestore, publishWorkspaceFile, workspaceConflictDiff, type WorkspaceEditStep } from './workspace-file.ts'
 export type { SourceRange, SourceTextIndex } from './source-text.ts'
 
 const MAX_PAGE = 64 * 1024
@@ -351,6 +351,8 @@ export async function workspaceReadTool(
 export function workspaceEditTools(
   workspace: string,
   original: Pick<BigIntStats, 'dev' | 'ino'>,
+  reviewedFile?: (path: string, version: string, ctx: ToolContext) => { content: string; totalBytes: number } | undefined,
+  authorizeWrite?: (ctx: ToolContext, phase: WorkspaceWritePhase, path: string) => boolean | Promise<boolean>,
 ): SessionTool[] {
   const root = path.resolve(workspace),
     bound = { dev: original.dev, ino: original.ino }
@@ -379,8 +381,10 @@ export function workspaceEditTools(
           additionalProperties: false,
         },
       },
-      execute(args, { signal }) {
-        return changeWorkspaceFile(root, bound, name === 'create_workspace_file', args, signal)
+      execute(args, ctx) {
+        return changeWorkspaceFile(root, bound, name === 'create_workspace_file', args, ctx.signal,
+          reviewedFile && ((file, version) => reviewedFile(file, version, ctx)),
+          authorizeWrite && ((phase, path) => authorizeWrite(ctx, phase, path)))
       },
     }
   }

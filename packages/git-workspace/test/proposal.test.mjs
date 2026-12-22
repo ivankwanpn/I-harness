@@ -3,8 +3,20 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { randomUUID, createHash } from 'node:crypto'
-import { beforeEach, afterEach, expect, it } from 'vitest'
+import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { newProposalBinding, openGitProposal, stagedWorkspaceDiff } from '@ih-neo/git-workspace'
+
+const race = vi.hoisted(() => ({}))
+vi.mock('node:fs/promises', async (get) => {
+  const native = await get()
+  return {
+    ...native,
+    async rename(from, to) {
+      await race.beforeRename?.(from)
+      return native.rename(from, to)
+    },
+  }
+})
 
 let root, proposal, binding, base
 const original = '\uFEFFexport function sum(a,b) {\r\n  return a - b\r\n}\r\n'
@@ -347,6 +359,47 @@ beforeEach(async () => {
   binding = await newProposalBinding(root)
   proposal = await openGitProposal(root, binding)
 })
+
+it('compares displaced bytes at publication even after Git verified the full patch', async () => {
+  const target = path.join(root, 'src', 'math.mjs')
+  const reviewed = original + '\r\n// external note\r\nconst amount = 100\r\n'
+  const current = reviewed.replace('100', '200')
+  await fs.writeFile(target, reviewed)
+  const file = await body('read_file', { path: 'src/math.mjs' })
+  await body('edit_file', {
+    path: file.path, revision: file.revision, version: file.version,
+    oldText: 'a - b', newText: 'a + b',
+  })
+  const { version } = await proposal.review({})
+  const plan = await proposal.prepareDelivery({ all: true, version })
+  const index = await fs.readFile(path.join(root, '.git/index'))
+  const issued = vi.fn(async (originals) => {
+    // Neither the returned preview nor the consumer's backup buffer may
+    // replace the closure's private copy of the selected files.
+    plan.summary.files[0].path = 'untracked'
+    originals[0].bytes.fill(0)
+    race.beforeRename = async (from) => {
+      if (from === target) await fs.writeFile(target, current)
+    }
+  })
+  try {
+    const result = await plan.publish(issued)
+    expect(issued).toHaveBeenCalledTimes(1)
+    expect(result).toMatchObject({
+      status: 'not-applied', code: 'DELIVERY_TARGET_CHANGED', contextPreserved: true,
+      conflict: { path: file.path, diff: expect.stringContaining('+const amount = 200') },
+    })
+    expect(result.conflict.diff).not.toContain('external note')
+    expect(await fs.readFile(target, 'utf8')).toBe(current)
+    expect(await fs.readFile(path.join(root, 'untracked'), 'utf8')).toBe('local')
+    expect(await fs.readdir(path.dirname(target))).toEqual(['math.mjs'])
+    expect(await fs.readFile(path.join(root, '.git/index'))).toEqual(index)
+    expect(git(['rev-parse', 'HEAD']).trim()).toBe(base)
+  } finally {
+    delete race.beforeRename
+    await plan.close()
+  }
+}, 30000)
 afterEach(async () => {
   if (
     path.dirname(root) !== path.resolve(os.tmpdir()) ||

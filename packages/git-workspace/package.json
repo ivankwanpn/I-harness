@@ -30,7 +30,8 @@
     "test": "vitest run test"
   },
   "dependencies": {
-    "@ih-neo/contracts": "workspace:*"
+    "@ih-neo/contracts": "workspace:*",
+    "@ih-neo/workspace-tools": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "24.13.3",

@@ -34,6 +34,8 @@ console.log((await proposal.status()).revision)
 
 模型寫入取得提案專屬的提交。實體工作區交付另有預覽與確認收據。補丁語法的上游授權隨套件放在 `src/patch/LICENSE`。
 
+實體工作檔的交付保留 Git 補丁預檢、原檔備存、提案版本與索引核對。確認後逐檔交由 `@ih-neo/workspace-tools` 固定父目錄、核對移出的原檔並獨佔發佈，防止預檢後的外部儲存被覆寫。遇到衝突會停止後續寫入，保留先前已發佈的檔案，按實測分列 `not-applied`、`partial` 或 `unconfirmed`。能重新核實文字時，收據的 `conflict` 提供相對路徑與首處差異。若復原遭第三方佔位阻擋，請同時檢查 `recoveryPath`。多檔交付不保證全部成功或全部回滾。
+
 ## 檢閱變更與統計
 
 ```js

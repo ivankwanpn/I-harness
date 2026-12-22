@@ -616,6 +616,9 @@ importers:
       '@ih-neo/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@ih-neo/workspace-tools':
+        specifier: workspace:*
+        version: link:../workspace-tools
     devDependencies:
       '@types/node':
         specifier: 24.13.3

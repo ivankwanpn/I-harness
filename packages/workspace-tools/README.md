@@ -46,6 +46,14 @@ const files = [
 
 同一個工具模組會拒絕同一路徑的並行寫入。這套流程無法鎖住其他程序持有的檔案控制代碼，也無法在單次系統呼叫中完成整個替換。它不保證斷電後的目錄持久性，或保留自訂 ACL、延伸屬性及額外資料流。
 
+若收到編輯要求時版本已過期，錯誤訊息會列出要求的版本與當前版本。主機可傳入 `workspaceEditTools(workspace, original, reviewedFile)` 的第三個參數。發生版本衝突時，`reviewedFile(path, version, context)` 只可回傳同一會話、檔名及版本已提交的 `read_file` 首頁 `{ content, totalBytes }`。缺乏可信紀錄時回傳 `undefined`。最多採用 64 KiB，截短時明示只比對先前讀過的前段。這份資料只供展示，不會放行寫入。
+
+主機可傳入第四個參數 `authorizeWrite(context, phase, path)`，用同一筆原始呼叫核對當前執行權。在新增父目錄（`mkdir`）、移出原檔（`capture`）及發佈新檔（`publish`）前會各自查驗。只有回傳或非同步解析為 `true` 才繼續。權限失效或無法核實時停止寫入，安全復原已移出的原檔。若復原也受阻，回報結果未知並保留復原位置。
+
+已有原始讀取或在準備編輯後才發生衝突時，`workspaceConflictDiff(reviewed, current)` 比對兩份已核實的 UTF-8 位元組，只列首處有差異的文字行，每邊節錄最多 240 個 UTF-16 單位。無法安全讀取現況時省略文字節錄。
+
+主機可使用 `publishWorkspaceFile(workspace, change, signal)` 交付已檢閱的單檔變更。此入口不會掛載為模型工具。呼叫方須先取得授權，並固定 `change.path`、從工作區根目錄開始的實體父目錄 `parents`（各自的 `dev` 和 `ino`）、原檔 `before: { info, bytes }` 和結果 `after`。其中 `info` 是對應原檔的 bigint stat，兩份內容均用 Buffer。新增檔案時 `before` 為 null，可選 `executable`。移除時 `after` 為 null。套用時重驗版本和原始位元組，使用上述復原目錄與獨佔發佈流程，回傳 ToolOutput。
+
 ## 來源文字座標
 
 `indexSourceText(text)` 在記憶體中為一份原始 UTF-8 文字建立索引。呼叫端保留該份文字對應的版本，並可重複使用索引查詢該版本的座標與預覽。解碼時須保留前置 BOM，例如用 `new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })`。

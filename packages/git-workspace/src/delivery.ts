@@ -1,6 +1,7 @@
 import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { publishWorkspaceFile, workspaceConflictDiff } from '@ih-neo/workspace-tools'
 import {
   deliveryError,
   diskFile,
@@ -57,8 +58,8 @@ export type DeliveryFile = {
 }
 type PreparedFile = { info: DeliveryFile; disk?: DiskFile; after?: Buffer | null }
 const exitCode = (e: unknown) => (e as { exitCode?: number })?.exitCode
-const changed = () =>
-  deliveryError('DELIVERY_TARGET_CHANGED', '檢閱後工作區、暫存內容或提案已變更，請重新預覽。')
+const changed = (diff?: string) =>
+  deliveryError('DELIVERY_TARGET_CHANGED', '檢閱後工作區、暫存內容或提案已變更，請重新預覽。' + (diff ? '\n' + diff : ''))
 const refuse = (code: string, message: string): never => {
   throw deliveryError(code, message)
 }
@@ -475,11 +476,13 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
       for (const f of files) {
         const actual = await diskFile(src.workspace, f.info.path, src.maximum, cancel)
         if (actual.identity !== f.disk?.identity || !sameImage(actual.image, f.info.before ?? null))
-          throw changed()
+          throw changed(workspaceConflictDiff(f.disk?.content ?? null, actual.content))
       }
     }
     return {
-      summary,
+      // Renderer data and the backup callback must never own the files that
+      // the publication closure has already verified and pinned.
+      summary: structuredClone(summary),
       close: temp.close,
       async diff(file: string, cancel?: AbortSignal) {
         const item = infos.find((f) => f.path === file)
@@ -498,7 +501,7 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
       ) {
         if (!summary.canApply) refuse('DELIVERY_NOT_READY', '這份預覽仍有衝突或已經相符。')
         await validate(cancel)
-        const batches: { cwd: string; strip: number; patch: Buffer; deleted?: PreparedFile }[] = []
+        const batches: { cwd: string; strip: number; patch: Buffer }[] = []
         const patchOptions = { maximum: maxPatch, signal: cancel }
         if (files.some((f) => f.info.state === 'ready' && f.info.action !== 'delete')) {
           const patch = await temp.git(
@@ -507,15 +510,14 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
           )
           batches.push({ cwd: src.workspace, strip: 1, patch })
         }
-        // Git prunes empty parents of deleted paths. Apply each deletion relative to its existing
-        // parent, so the only removable name has one component and user-owned directories survive.
+        // Check deletions relative to their physical parent. The publisher
+        // removes only the selected file and never prunes user-owned directories.
         for (const f of files.filter((f) => f.info.state === 'ready' && f.info.action === 'delete')) {
           const patch = await temp.git([...flags, '--binary', ...range, '--', f.info.path], patchOptions)
           batches.push({
             cwd: path.dirname(path.join(src.workspace, f.info.path)),
             strip: f.info.path.split('/').length,
             patch,
-            deleted: f,
           })
         }
         if (!batches.length || batches.some((b) => !b.patch.length))
@@ -529,6 +531,9 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
             })
         } catch (cause) {
           cancel?.throwIfAborted()
+          // If a concurrent save invalidated Git's preflight, report that
+          // version conflict instead of presenting it as a generic Git error.
+          await validate(cancel)
           throw Object.assign(
             deliveryError(
               'DELIVERY_WORKTREE_CHECK_FAILED',
@@ -540,26 +545,42 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
         await record(
           files
             .filter((f) => f.info.state === 'ready' && f.disk?.content)
-            .map((f) => ({ path: f.info.path, bytes: f.disk!.content! })),
+            .map((f) => ({ path: f.info.path, bytes: Buffer.from(f.disk!.content!) })),
         )
         let code: string | undefined,
           nativeExit: number | undefined,
           attempted = false,
+          uncertain = false,
+          recoveryPath: string | undefined,
           contextPreserved = true
         try {
           if ((await replacementMetadata(src.workspace, replacing, cancel)).size) throw changed()
           await validate(cancel)
-          for (const b of batches) {
-            if (b.deleted) {
-              const actual = await diskFile(src.workspace, b.deleted.info.path, src.maximum, cancel)
-              if (actual.identity !== b.deleted.disk?.identity) throw changed()
+          // Git's --check validates the entire patch. A second git apply would
+          // unlink later paths after checking them, losing a concurrent save.
+          // Capture and compare each reviewed file, then publish without replacement.
+          const active = cancel ?? new AbortController().signal
+          for (const f of files) {
+            if (f.info.state !== 'ready') continue
+            const disk = f.disk!
+            const receipt = await publishWorkspaceFile(src.workspace, {
+              path: f.info.path,
+              parents: disk.parents,
+              before: disk.content === null ? null : { info: disk.info!, bytes: disk.content },
+              after: f.after!,
+              executable: f.info.after?.mode === '100755',
+            }, active)
+            if (receipt.errorCode) {
+              uncertain = receipt.outcomeUnknown === true
+              if (uncertain) {
+                try {
+                  recoveryPath = JSON.parse(receipt.content).recoveryPath
+                } catch { /* No recoverable file location was established. */ }
+              }
+              if (['FILE_CHANGED', 'FILE_EXISTS', 'FILE_NOT_FOUND'].includes(receipt.errorCode)) throw changed()
+              throw deliveryError(receipt.errorCode, '工作檔未能安全套用。')
             }
             attempted = true
-            await temp.atWorktree(b.cwd, [...apply(b.strip), '-'], {
-              input: b.patch,
-              signal: cancel,
-              finishIssued: true,
-            })
           }
           nativeExit = 0
         } catch (e) {
@@ -567,6 +588,20 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
           nativeExit = exitCode(e)
         }
         const observations = await observeDelivery(src.workspace, infos, src.maximum, src.checkPath)
+        let conflict: { path: string; diff: string } | undefined
+        const different = observations.find((o) => o.state === 'different')
+        if (different) {
+          const before = files.find((f) => f.info.path === different.path)?.disk
+          try {
+            const current = await diskFile(src.workspace, different.path, src.maximum)
+            if (before && sameImage(current.image, different.current ?? null)) {
+              const diff = workspaceConflictDiff(before.content, current.content)
+              if (diff) conflict = { path: different.path, diff }
+            }
+          } catch {
+            // No excerpt is safer than attributing a newer change to this delivery.
+          }
+        }
         try {
           const current = await workspaceContext(src, paths)
           contextPreserved =
@@ -578,10 +613,10 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
         }
         if (!contextPreserved) code ??= 'DELIVERY_WORKSPACE_CHANGED_DURING_APPLY'
         const actual = observations.filter((row) => infos.find((f) => f.path === row.path)?.state === 'ready')
-        const status = !attempted
-          ? 'not-applied'
-          : !contextPreserved
-            ? 'unconfirmed'
+        const status = uncertain || (attempted && !contextPreserved)
+          ? 'unconfirmed'
+          : !attempted
+            ? 'not-applied'
             : !code && observations.every((r) => r.state === 'matches-result')
               ? 'applied'
               : actual.every((r) => r.state === 'original')
@@ -589,7 +624,10 @@ export async function prepareDelivery(src: Context, selection: DeliverySelection
                 : actual.some((r) => r.state === 'matches-result')
                   ? 'partial'
                   : 'unconfirmed'
-        return { status, nativeExit, code, observations, contextPreserved }
+        return {
+          status, nativeExit, code, observations, contextPreserved,
+          ...(conflict && { conflict }), ...(recoveryPath && { recoveryPath }),
+        }
       },
     }
   } catch (e) {

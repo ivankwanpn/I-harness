@@ -253,7 +253,9 @@ it('requires the current version and exactly one nonempty match, including overl
     expect(result.outcomeUnknown).toBeUndefined()
   }
   await fs.appendFile(file('a'), 'changed')
-  expect((await edit(args)).errorCode).toBe('FILE_CHANGED')
+  const stale = await edit(args)
+  expect(stale.errorCode).toBe('FILE_CHANGED')
+  expect(stale.content).toContain('-version ' + args.version + '\n+version ' + (await read('a')).version)
   expect(await fs.readFile(file('a'), 'utf8')).toBe(content + 'changed')
 })
 
@@ -382,6 +384,21 @@ it('preserves an external atomic replacement made inside the final rename call',
   expect(await fs.readdir(root)).toEqual(['a'])
 })
 
+it('rejects a second save at publication and shows just the changed invoice line', async () => {
+  const first = '// external note\namount = 100\nunrelated line\n'
+  await fs.writeFile(file('a'), first)
+  const { version } = await read('a')
+  const second = first.replace('100', '200')
+  hooks.beforeRename = () => fs.writeFile(file('a'), second)
+  const result = await edit({ path: 'a', version, oldText: '100', newText: '150' })
+  expect(result.errorCode).toBe('FILE_CHANGED')
+  expect(result.content).toContain('-amount = 100')
+  expect(result.content).toContain('+amount = 200')
+  expect(result.content).not.toMatch(/external note|unrelated line/)
+  expect(await fs.readFile(file('a'), 'utf8')).toBe(second)
+  expect(await fs.readdir(root)).toEqual(['a'])
+})
+
 it('checks displaced bytes even for an in-place edit with the same inode, size and mtime', async () => {
   const time = 1700000000
   await fs.writeFile(file('a'), 'old')
@@ -447,6 +464,83 @@ it('restores the original on cancellation after displacement and before publicat
   expect(result.outcomeUnknown).toBeUndefined()
   expect(await fs.stat(file('a'), { bigint: true })).toMatchObject({ ino: initial.ino, nlink: 1n })
   expect(await fs.readFile(file('a'), 'utf8')).toBe('old')
+  expect(await fs.readdir(root)).toEqual(['a'])
+})
+
+it.each(['staged', 'renamed'])('checks the original executor after the file was %s without publishing stale bytes', async point => {
+  await fs.writeFile(file('a'), 'old')
+  const args = input((await read('a')).version)
+  const before = await fs.stat(file('a'), { bigint: true })
+  const ctx = { ...context(), sessionId: 's', inputId: 'run-1', start: 2, request: 3, callId: 'write' }
+  let generation = 'run-1'
+  const authorize = vi.fn(async original => original.inputId === generation)
+  const tool = workspaceEditTools(root, bound, undefined, authorize)[1]
+  hooks[point] = () => { generation = 'run-2' }
+  hooks.beforeRename = vi.fn()
+  hooks.published = vi.fn()
+  const result = await tool.execute(args, ctx)
+  expect(result.errorCode).toBe('TOOL_CANCELLED_BEFORE_DISPATCH')
+  expect(result.outcomeUnknown).toBeUndefined()
+  expect(authorize.mock.calls.map(([, phase]) => phase)).toEqual(point === 'staged' ? ['capture'] : ['capture', 'publish'])
+  for (const [original, , path] of authorize.mock.calls) {
+    expect(original).toBe(ctx)
+    expect(path).toBe('a')
+  }
+  expect(hooks.beforeRename).toHaveBeenCalledTimes(point === 'staged' ? 0 : 1)
+  expect(hooks.published).not.toHaveBeenCalled()
+  expect(await fs.stat(file('a'), { bigint: true })).toMatchObject({ ino: before.ino, nlink: 1n })
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('old')
+  expect(await fs.readdir(root)).toEqual(['a'])
+})
+
+it.each(['mkdir', 'publish', 'error', 'unverified'])('refuses a new file when authority is lost at %s', async point => {
+  const authorize = vi.fn(async (_ctx, phase) => {
+    if (phase === 'mkdir') return point !== 'mkdir'
+    if (point === 'error') throw Error('private receipt failure')
+    return point === 'unverified' ? 'true' : false
+  })
+  const tool = workspaceEditTools(root, bound, undefined, authorize)[0]
+  hooks.beforeMkdir = vi.fn()
+  hooks.published = vi.fn()
+  const result = await tool.execute({ path: 'sub/a', content: 'new' }, context())
+  expect(result.errorCode).toBe('TOOL_CANCELLED_BEFORE_DISPATCH')
+  expect(result.content).not.toContain('private')
+  expect(hooks.beforeMkdir).toHaveBeenCalledTimes(point === 'mkdir' ? 0 : 1)
+  expect(hooks.published).not.toHaveBeenCalled()
+  expect(await fs.readdir(root)).toEqual([])
+})
+
+it('allows the original executor to publish once and still checks files changed during the final lookup', async () => {
+  let staged
+  hooks.staged = name => { staged = name }
+  hooks.published = vi.fn()
+  const authorize = vi.fn(async (_ctx, phase) => {
+    if (phase === 'publish' && hooks.published.mock.calls.length) await fs.appendFile(staged, 'changed')
+    return true
+  })
+  const [start, replace] = workspaceEditTools(root, bound, undefined, authorize)
+  const created = await start.execute({ path: 'a', content: 'old' }, context())
+  expect(created.errorCode).toBeUndefined()
+  const result = await replace.execute(input(JSON.parse(created.content).version), context())
+  expect(result.errorCode).toBe('FILE_CHANGED')
+  expect(authorize.mock.calls.map(([, phase]) => phase)).toEqual(['publish', 'capture', 'publish'])
+  expect(hooks.published).toHaveBeenCalledTimes(1)
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('old')
+  expect(await fs.readdir(root)).toEqual(['a'])
+})
+
+it('does not move an external save made while the owner lookup was awaiting confirmation', async () => {
+  await fs.writeFile(file('a'), 'old')
+  const args = input((await read('a')).version)
+  const authorize = vi.fn(async (_ctx, phase) => {
+    if (phase === 'capture') await fs.writeFile(file('a'), 'external')
+    return true
+  })
+  hooks.beforeRename = vi.fn()
+  const result = await workspaceEditTools(root, bound, undefined, authorize)[1].execute(args, context())
+  expect(result.errorCode).toBe('FILE_CHANGED')
+  expect(hooks.beforeRename).not.toHaveBeenCalled()
+  expect(await fs.readFile(file('a'), 'utf8')).toBe('external')
   expect(await fs.readdir(root)).toEqual(['a'])
 })
 

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { constants, type BigIntStats } from 'node:fs'
+import { constants, lstatSync, readdirSync, type BigIntStats } from 'node:fs'
 import { link, lstat, mkdir, mkdtemp, open, readdir, realpath, rename, rmdir, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import type { ToolOutput } from '@ih-neo/contracts'
@@ -55,9 +55,10 @@ function text(value: unknown): string {
   return value
 }
 
+type ReviewedFile = (path: string, version: string) => { content: string; totalBytes: number } | undefined
 type Request = { path: string } & (
   | { content: string }
-  | { version: string; oldText: string; newText: string }
+  | { version: string; oldText: string; newText: string; reviewedFile?: ReviewedFile }
 )
 function request(create: boolean, args: Readonly<Record<string, unknown>>): Request {
   const fields = create ? ['path', 'content'] : ['path', 'version', 'oldText', 'newText']
@@ -111,12 +112,36 @@ function replace(bytes: Buffer, oldText: string, newText: string) {
 }
 
 type CreatedDirectory = { path: string; info: BigIntStats; parentDepth: number }
+export type WorkspaceWritePhase = 'mkdir' | 'capture' | 'publish'
+type AuthorizeWrite = (phase: WorkspaceWritePhase, file: string) => boolean | Promise<boolean>
 
 // Pin every directory, including the supplied root. Re-check the chain before publishing or removing a name.
-function location(root: string, original: Identity, relative: string) {
+function location(
+  root: string, original: Identity, relative: string, pinned?: readonly Identity[], authorizeWrite?: AuthorizeWrite,
+) {
   const parts = relative.split('/'),
-    parents: Identity[] = [original]
+    parents: Identity[] = pinned ? [...pinned] : [original]
   const file = path.join(root, relative)
+  // A prior tool approval does not prove that this executor still owns the
+  // operation after staging. Restoration and cleanup must remain possible if
+  // the original execution generation is revoked during publication.
+  async function authorize(phase: WorkspaceWritePhase, signal: AbortSignal) {
+    signal.throwIfAborted()
+    try {
+      if (await authorizeWrite?.(phase, relative) === true) return
+    } catch { /* An unavailable host cannot authorize a new mutation. */ }
+    throw new Refusal('TOOL_CANCELLED_BEFORE_DISPATCH', 'Workspace write authority could not be confirmed.')
+  }
+  // The authorization lookup may have waited for a different process. Check
+  // the pinned chain once more without yielding between the answer and mutation.
+  function recheckParents() {
+    let dir = root
+    for (const [i, parent] of parents.entries()) {
+      const current = lstatSync(dir, { bigint: true })
+      if (!current.isDirectory() || current.isSymbolicLink() || !identity(current, parent)) throw denied()
+      dir = path.join(dir, parts[i]!)
+    }
+  }
   async function physical(dir: string, expected?: Identity) {
     const current = await lstat(dir, { bigint: true })
     if (
@@ -164,8 +189,14 @@ function location(root: string, original: Identity, relative: string) {
         if (nativeCode(cause) !== 'ENOENT') throw cause
       }
       if (!entry) {
+        if (parents[i + 1]) throw changed()
         signal.throwIfAborted()
         await physical(dir, parents[i])
+        if (authorizeWrite) {
+          await authorize('mkdir', signal)
+          recheckParents()
+        }
+        signal.throwIfAborted()
         let createdHere = false
         try {
           await mkdir(next)
@@ -231,7 +262,7 @@ function location(root: string, original: Identity, relative: string) {
       }
     }
   }
-  return { file, verify, ensureParents, cleanupParents }
+  return { root, file, verify, ensureParents, cleanupParents, recheckParents, authorize: authorizeWrite && authorize }
 }
 
 async function singleFile(file: string, dev: bigint) {
@@ -298,7 +329,12 @@ async function prepare(
     throw exists()
   }
   const before = await regular(file, dev)
-  if (version(before) !== input.version) throw changed()
+  if (version(before) !== input.version) {
+    // Supply version evidence even if the host has no earlier committed read.
+    const error = changed()
+    error.message += '\n-version ' + input.version + '\n+version ' + version(before)
+    throw error
+  }
   if ((before.mode & 0o7000n) || !(before.mode & 0o222n)) throw denied()
   // Require write access to the original even when the directory permits replacing a read-only file.
   const source = await contents(file, before, signal, constants.O_RDWR)
@@ -403,6 +439,13 @@ function recoverySlot(dir: string, target: ReturnType<typeof location>, before: 
     await verify()
     if ((await readdir(dir)).length) throw denied()
     if (!stable(await lstat(target.file, { bigint: true }), before.info)) throw changed()
+    if (target.authorize) {
+      await target.authorize('capture', signal)
+      target.recheckParents()
+      const slot = lstatSync(dir, { bigint: true })
+      if (!owner || !slot.isDirectory() || !identity(owner, slot) || readdirSync(dir).length) throw denied()
+      if (!stable(lstatSync(target.file, { bigint: true }), before.info)) throw changed()
+    }
     signal.throwIfAborted()
     state = 'moving'
     await rename(target.file, saved)
@@ -472,11 +515,20 @@ function recoverySlot(dir: string, target: ReturnType<typeof location>, before: 
     await rmdir(dir)
   }
 
-  return { prepare, pin, capture, discard, close, retained: () => (state === 'empty' ? dir : saved) }
+  function recheckCaptured() {
+    if (!captured || !stable(lstatSync(saved, { bigint: true }), captured)) throw changed()
+  }
+  return { prepare, pin, capture, discard, close, recheckCaptured, retained: () => (state === 'empty' ? dir : saved) }
 }
 
-async function publish(root: string, original: Identity, input: Request | Restoration, signal: AbortSignal) {
-  const target = location(root, original, input.path)
+async function publish(
+  root: string,
+  original: Identity,
+  input: Request | Restoration,
+  signal: AbortSignal,
+  target = location(root, original, input.path),
+  createMode = 0o600,
+) {
   const { file, verify } = target
   const created: CreatedDirectory[] = []
   const temporary = path.join(path.dirname(file), '.ih-' + randomUUID() + '.tmp')
@@ -484,14 +536,16 @@ async function publish(root: string, original: Identity, input: Request | Restor
     dispatched = false,
     unconfirmed = false,
     result: ToolOutput,
-    recovery: ReturnType<typeof recoverySlot> | undefined
+    recovery: ReturnType<typeof recoverySlot> | undefined,
+    reviewed: Buffer | undefined
   try {
     if ('content' in input) await target.ensureParents(signal, created)
     await verify(true, signal)
     const { before, data, line, proof } = await prepare(file, original.dev, input, signal)
+    reviewed = before?.bytes
     await verify(false, signal)
     signal.throwIfAborted()
-    const handle = await open(temporary, 'wx', 0o600)
+    const handle = await open(temporary, 'wx', before ? 0o600 : createMode)
     pending = true
     let own: BigIntStats | undefined
     try {
@@ -527,6 +581,13 @@ async function publish(root: string, original: Identity, input: Request | Restor
       await recovery?.capture(signal)
       if (recovery) await verify(true, signal)
       if (!stable(await lstat(temporary, { bigint: true }), staged)) throw changed()
+      if (target.authorize) {
+        await target.authorize('publish', signal)
+        signal.throwIfAborted()
+        target.recheckParents()
+        recovery?.recheckCaptured()
+        if (!stable(lstatSync(temporary, { bigint: true }), staged)) throw changed()
+      }
       signal.throwIfAborted()
       // Once dispatched, finish observing the result even if cancellation arrives. Never replay a write.
       dispatched = true
@@ -581,7 +642,125 @@ async function publish(root: string, original: Identity, input: Request | Restor
     }
   }
   if (created.length && result.errorCode && !result.outcomeUnknown) await target.cleanupParents(created)
+  if (result.errorCode === 'FILE_CHANGED' && 'oldText' in input) {
+    try {
+      let truncated = false
+      if (!reviewed) {
+        const page = input.reviewedFile?.(input.path, input.version)
+        if (!page || !Number.isSafeInteger(page.totalBytes) || Buffer.byteLength(page.content) > 65536) return result
+        reviewed = Buffer.from(text(page.content))
+        if (reviewed.length > page.totalBytes) return result
+        truncated = reviewed.length < page.totalBytes
+      }
+      // Only show a verified, bounded excerpt. Never follow a replacement link
+      // or turn failure to inspect the conflict into permission to retry.
+      await verify(true, signal)
+      const current = await contents(file, await regular(file, original.dev), signal)
+      await verify(true, signal)
+      const observed = truncated && current.length > reviewed.length
+        ? Buffer.from(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+          .decode(current.subarray(0, reviewed.length), { stream: true }))
+        : current
+      const diff = workspaceConflictDiff(reviewed, observed)
+      if (diff || truncated) return {
+        ...result,
+        content: [result.content, diff, truncated && 'Truncated view. Only the previously read prefix was compared.']
+          .filter(Boolean).join('\n'),
+      }
+    } catch {
+      // The version refusal still applies if the new occupant cannot be read.
+    }
+  }
   return result
+}
+
+/** First differing text line, without unchanged lines or unrelated file data. */
+export function workspaceConflictDiff(reviewed: Buffer | null, current: Buffer | null): string | undefined {
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  try {
+    const before = reviewed && text(decoder.decode(reviewed))
+    const after = current && text(decoder.decode(current))
+    if (before === after) return
+    const first = before ?? '', second = after ?? ''
+    let offset = 0, line = 1, start = 0
+    while (offset < first.length && first[offset] === second[offset]) {
+      if (first[offset++] === '\n') {
+        line++
+        start = offset
+      }
+    }
+    const excerpt = (s: string | null) => {
+      if (s === null) return '(absent)'
+      const newline = s.indexOf('\n', start)
+      const end = newline === -1 ? s.length : newline + 1
+      const from = Math.max(start, offset - 100)
+      const to = Math.min(end, from + 240)
+      const snippet = Buffer.from(s.slice(from, to)).toString('utf8')
+      const safe = snippet.replace(/[\x00-\x1f\x7f]/g, (ch) => JSON.stringify(ch).slice(1, -1))
+      return (from > start ? '…' : '') + safe + (to < end ? '…' : '')
+    }
+    return '@@ -' + line + ' +' + line + ' @@\n-' + excerpt(before) + '\n+' + excerpt(after)
+  } catch {
+    return
+  }
+}
+
+/** Host-only, byte-exact publication for an already reviewed text change. */
+export async function publishWorkspaceFile(
+  workspace: string,
+  change: {
+    path: string
+    /** Physical ancestors from the workspace root to the deepest existing parent. */
+    parents: readonly Identity[]
+    before: { info: BigIntStats; bytes: Buffer } | null
+    after: Buffer | null
+    executable?: boolean
+  },
+  signal: AbortSignal,
+): Promise<ToolOutput> {
+  try {
+    signal.throwIfAborted()
+    const root = path.resolve(workspace)
+    if (root.split(path.sep).some(protectedName)) throw denied()
+    const relative = request(true, { path: change.path, content: '' }).path
+    const parents = change.parents.map(({ dev, ino }) => ({ dev, ino }))
+    const original = parents[0]
+    if (!original || parents.length > relative.split('/').length) throw invalid()
+    const target = location(root, original, relative, parents)
+    const key = folded(target.file)
+    if (busy.has(key)) throw new Refusal('FILE_BUSY', 'Another workspace write is in progress for this file.')
+    busy.add(key)
+    try {
+      const decode = (bytes: Buffer) => {
+        if (!Buffer.isBuffer(bytes) || bytes.length > MAX_BYTES) throw invalid()
+        return text(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes))
+      }
+      const { before, after } = change
+      if (!before) {
+        if (!after) throw invalid()
+        return await publish(
+          root, original, { path: relative, content: decode(after) }, signal, target,
+          change.executable ? 0o777 : 0o666,
+        )
+      }
+      const reviewedBytes = Buffer.from(decode(before.bytes))
+      const tip = version(before.info)
+      if (after !== null) {
+        return await publish(root, original, {
+          path: relative, version: tip, reviewedBytes, restoredBytes: Buffer.from(decode(after)),
+        }, signal, target)
+      }
+      await target.verify(true, signal)
+      const info = await regular(target.file, original.dev)
+      if (version(info) !== tip || !(await contents(target.file, info, signal, constants.O_RDWR)).equals(reviewedBytes))
+        throw changed()
+      return await removeCreation(target, { info, bytes: reviewedBytes }, signal)
+    } finally {
+      busy.delete(key)
+    }
+  } catch (cause) {
+    return failure(cause, signal)
+  }
 }
 
 export async function changeWorkspaceFile(
@@ -590,16 +769,19 @@ export async function changeWorkspaceFile(
   create: boolean,
   args: Readonly<Record<string, unknown>>,
   signal: AbortSignal,
+  reviewedFile?: ReviewedFile,
+  authorizeWrite?: AuthorizeWrite,
 ): Promise<ToolOutput> {
   try {
     signal.throwIfAborted()
     if (root.split(path.sep).some(protectedName)) throw denied()
     const input = request(create, args),
       key = folded(path.join(root, input.path))
+    if (reviewedFile && 'oldText' in input) input.reviewedFile = reviewedFile
     if (busy.has(key)) throw new Refusal('FILE_BUSY', 'Another workspace write is in progress for this file.')
     busy.add(key)
     try {
-      return await publish(root, original, input, signal)
+      return await publish(root, original, input, signal, location(root, original, input.path, undefined, authorizeWrite))
     } finally {
       busy.delete(key)
     }
@@ -681,7 +863,7 @@ async function removeCreation(
   try {
     await slot.close()
   } catch (cause) {
-    return failure(cause, signal, true, path.relative(path.dirname(dir), slot.retained()).split(path.sep).join('/'))
+    return failure(cause, signal, true, path.relative(target.root, slot.retained()).split(path.sep).join('/'))
   }
   return result
 }
