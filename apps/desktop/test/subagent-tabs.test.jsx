@@ -276,34 +276,122 @@ it('uses a stable assignment tab across acceptance, result and host refresh and 
   expect(bridge.request).not.toHaveBeenCalled()
 })
 
+const todoRows = () => [...document.querySelectorAll('.neo-todo-progress li')].map(node => node.textContent)
+const todoPage = () => find('.neo-todo-pages [role="status"]').textContent
+
+it('keeps completed tasks in order as a short plan grows from five to six items and finishes', async () => {
+  const items = Array.from({ length: 6 }, (_, i) => ({
+    id: String(i), content: 'step-' + i, status: i < 2 ? 'completed' : i === 2 ? 'in_progress' : 'pending',
+  }))
+  const show = tasks => render(<SessionTodos compact view={view} snapshot={{ list: { sessionId, turn, items: tasks } }} />)
+  const firstPage = items.slice(0, 5).map(item => item.content)
+  await show(items.slice(0, 5))
+  expect(todoRows()).toEqual(firstPage)
+  expect(find('.neo-todo-pages')).toBeNull()
+  await show(items)
+  expect(todoRows()).toEqual(firstPage)
+  expect(todoPage()).toBe('1 / 2')
+  await click(find('.neo-todo-pages button:last-child'))
+  await show(items.map(item => ({ ...item, status: 'completed' })))
+  expect(todoPage()).toBe('2 / 2')
+  expect(todoRows()).toEqual(['step-5'])
+  expect(find('.neo-progress-running')).toBeNull()
+  await click(find('.neo-todo-pages button'))
+  expect(todoRows()).toEqual(firstPage)
+})
+
+it('keeps a legacy snapshot without turn metadata readable and collapsible', async () => {
+  const list = { sessionId, revision: 2, items: [{ id: 'old', status: 'in_progress', content: 'historic item' }] }
+  await render(<SessionTodos compact view={view} snapshot={{ list }} />)
+  expect(todoRows()).toEqual(['historic item'])
+  expect(find('.neo-progress-running')).toBeNull()
+  expect(find('[aria-label="尚未完成"]')).toBeTruthy()
+  const toggle = find('.neo-todo-progress [aria-expanded]')
+  await click(toggle)
+  expect(toggle.getAttribute('aria-expanded')).toBe('false')
+  await click(toggle)
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(todoRows()).toEqual(['historic item'])
+})
+
+it('resets the same session ID on a new birth and rejects stale events and late initial reads', async () => {
+  const replacement = 'b'.repeat(64)
+  const initial = Promise.withResolvers()
+  const plan = (label, revision) => ({
+    sessionId, revision, turn, items: Array.from({ length: 6 }, (_, i) => ({
+      id: String(i), content: label + i, status: 'pending',
+    })),
+  })
+  let notify
+  bridge.onEvent = fn => { notify = fn; return () => {} }
+  bridge.request.mockResolvedValueOnce(plan('old-', 12)).mockReturnValueOnce(initial.promise)
+  const show = birth => render(<SessionTodos compact view={{ ...view, birth }} bridge={bridge} />)
+  const publish = (birth, snapshot) => act(async () => notify({ type: 'todos/changed', sessionId, birth, snapshot }))
+  await show(birth)
+  await click(find('.neo-todo-pages button:last-child'))
+  expect(todoRows()).toEqual(['old-5'])
+  await click(find('.neo-todo-progress [aria-expanded]'))
+  expect(find('.neo-todo-progress [aria-expanded]').getAttribute('aria-expanded')).toBe('false')
+  await show(replacement)
+  expect(bridge.request.mock.calls).toEqual([['todos', { sessionId, birth }], ['todos', { sessionId, birth: replacement }]])
+  expect(todoRows()).toEqual([])
+  await publish(replacement, plan('new-', 2))
+  expect(todoRows()[0]).toBe('new-0')
+  await publish(birth, plan('wrong-birth-', 13))
+  await publish(replacement, plan('stale-', 1))
+  await act(async () => initial.resolve(plan('late-', 1)))
+  expect(todoPage()).toBe('1 / 2')
+  expect(find('.neo-todo-progress [aria-expanded]').getAttribute('aria-expanded')).toBe('true')
+  expect(todoRows()).toEqual(['new-0', 'new-1', 'new-2', 'new-3', 'new-4'])
+  await publish(undefined, plan('legacy-', 3))
+  expect(todoRows()[0]).toBe('legacy-0')
+})
+
+it('resets the page and expands a fresh plan after an explicit clear in the same turn', async () => {
+  const show = (items) => render(<SessionTodos compact view={view} snapshot={{ list: { sessionId, turn, items } }} />)
+  const plan = (prefix) => Array.from({ length: 6 }, (_, i) => ({
+    id: prefix + i, content: prefix + i, status: i === 0 ? 'in_progress' : 'pending',
+  }))
+  await show(plan('old-'))
+  await click(find('.neo-todo-pages button:last-child'))
+  await click(find('.neo-todo-progress [aria-expanded]'))
+  await show([])
+  expect(todoRows()).toEqual([])
+  await show(plan('new-'))
+  expect(todoPage()).toBe('1 / 2')
+  expect(find('.neo-todo-progress [aria-expanded]').getAttribute('aria-expanded')).toBe('true')
+  expect(todoRows()[0]).toBe('new-0')
+})
+
 it('pages long plans without reordering tasks and keeps manual choices until the next turn', async () => {
   const items = Array.from({ length: 13 }, (_, i) => ({ id: String(i), content: 'work-' + (i + 1),
     status: i === 6 ? 'in_progress' : i < 6 ? 'completed' : 'pending' }))
   const show = (tasks = items, current = turn) => render(
     <SessionTodos compact view={{ ...view, live: current }} snapshot={{ list: { sessionId, turn: current, items: tasks } }} />,
   )
-  const pageText = () => find('.neo-todo-pages [role="status"]').textContent
   await show()
-  expect(pageText()).toBe('2 / 3')
-  expect(find('li').textContent).toBe('work-6')
+  expect(todoPage()).toBe('2 / 3')
+  expect(todoRows()).toEqual(items.slice(5, 10).map(item => item.content))
   await click(find('.neo-todo-pages button:last-child'))
-  expect(pageText()).toBe('3 / 3')
+  expect(todoPage()).toBe('3 / 3')
   expect(find('.neo-todo-pages button:last-child').disabled).toBe(true)
-  expect(document.querySelectorAll('li')).toHaveLength(3)
+  expect(todoRows()).toEqual(items.slice(10).map(item => item.content))
   const moved = items.map((row, i) => ({ ...row, status: i === 0 ? 'in_progress' : 'pending' }))
   await show(moved)
-  expect(pageText()).toBe('3 / 3')
+  expect(todoPage()).toBe('3 / 3')
+  expect(todoRows()).toEqual(items.slice(10).map(item => item.content))
   await click(find('.neo-todo-pages button'))
   await click(find('.neo-todo-pages button'))
-  expect(pageText()).toBe('1 / 3')
+  expect(todoPage()).toBe('1 / 3')
+  expect(todoRows()).toEqual(items.slice(0, 5).map(item => item.content))
   expect(find('.neo-todo-pages button').disabled).toBe(true)
   await show(items, { start: 23, inputId: 'next' })
-  expect(pageText()).toBe('2 / 3')
+  expect(todoPage()).toBe('2 / 3')
   await show(items.slice(0, 4))
   expect(find('.neo-todo-pages')).toBeNull()
 })
 
-it('keeps every section on the progress and Team panels when there are no entries', async () => {
+it('keeps empty sections on both panels alongside the last saved plan', async () => {
   bridge.request.mockImplementation(async (kind) => {
     expect(kind).toBe('team-board/read')
     return { supported: true, enabled: false, reasonCode: 'team-mode-disabled', tasks: [] }
@@ -325,8 +413,29 @@ it('keeps every section on the progress and Team panels when there are no entrie
   const stale = { list: { sessionId, turn: { inputId: 'other', start: 1 },
     items: [{ id: 'old', status: 'pending', content: 'old plan' }] } }
   await render(<SessionProgress visible bridge={bridge} view={view} progress={{ snapshot: stale }} />)
-  expect(titleRows('.neo-progress-stack')).toEqual(empty)
-  expect(find('.neo-progress-stack').textContent).not.toContain('old plan')
+  expect(titleRows('.neo-progress-stack').slice(1)).toEqual(empty.slice(1))
+  expect(find('.neo-todo-progress').textContent).toContain('先前的待辦')
+  expect(todoRows()).toEqual(['old plan'])
+})
+
+it('keeps long activity lists in separate scroll regions without paging completed results away', async () => {
+  const many = Array.from({ length: 7 }, (_, i) => ({ ...members[0], id: 'agent-' + i }))
+  const roster = { ...data, members: many, teams: [] }
+  const jobs = many.map(({ id }) => ({ id: 'job-' + id, title: id, status: 'completed' }))
+  const tasks = jobs.map(job => ({ ...job, id: 'task-' + job.id }))
+  bridge.request.mockResolvedValue({ supported: true, enabled: true, tasks })
+  const progress = { snapshot: { list: { sessionId, turn, items: [] } } }
+  await render(<>
+    <SessionProgress visible bridge={bridge} view={{ ...view, jobs }} progress={progress} agents={listedAgents(view, roster)} />
+    <TeamPanel data={roster} bridge={bridge} view={view} close={() => {}} />
+  </>)
+  for (const selector of ['.neo-progress-agents .neo-agent-rows', '.neo-progress-jobs .neo-job-rows',
+    '.neo-team-float .neo-agent-rows', '.neo-team-board-list']) {
+    const region = find(selector)
+    expect(region.classList.contains('neo-activity-scroll'), selector).toBe(true)
+    expect(region.querySelectorAll('button'), selector).toHaveLength(7)
+  }
+  expect(find('.neo-todo-pages')).toBeNull()
 })
 
 it('keeps the empty subagent section between a paged plan and a job', async () => {

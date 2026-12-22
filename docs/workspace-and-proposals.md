@@ -37,7 +37,11 @@
 
 [DSH 的會話浮窗](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/client/ui-session-panel/README.zh.md)依空間選擇停靠或按需浮出，[子代理入口](https://github.com/deepseek-ai/deepseek-harness/blob/22a53e17f6b4c38096bfa655da76c46f2f9887b3/packages/client/ui-subagent/README.zh.md)支援打開子會話。ZCode v4 的[狀態摘要](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/v4/conversationStatusPanelModel.ts)保留原待辦順序，Git 摘要只在有行數變更時顯示，另有[子代理分頁](https://github.com/zai-org/ZCode/blob/a4b4445141eb7d3b3e99eada9292775383bfc44e/packages/ui/src/app-shell/SubagentSessionSidePane.tsx)。[OpenCode 的桌面待辦](https://github.com/anomalyco/opencode/blob/224ee6e2b793f63aec5e52a31f3a96ae7349a738/packages/desktop/features/timeline-extras/src/todos.rs)有收合入口及目前步驟。
 
-Neo 保留兩個右上小面板。標題列顯示待辦數量，寬度充足才會自動在正文旁顯示進行中的工作。窄視窗按需開啟，可用 Esc 或點外面收起。待辦、子代理、背景工作與共享任務各有捲動區。超過五項的待辦依原順序翻頁。點任一面板中的子代理，都會在右側打開對應分頁。不同成員各有分頁，同一人從不同入口開啟仍回到原頁。分頁只讀取已有回報、工作紀錄及當時模型，不啟動新的工作。共享任務的詳情也在獨立分頁查看。檔案來源可從原回合打開，暫存區回到 Git 檢閱，避免將整個儲存庫的變更誤算為代理工作量。
+右上角的「進度」和「團隊」面板浮在對話上方。各區有獨立的高度上限與捲動條，捲動清單時，主對話和其他區域會留在原位。窄視窗按需開啟，可用 Esc 或點外面收起。寬視窗自動開啟的進度面板在工作完成後仍可查看，也可隨時收起。
+
+待辦保留這個對話最後保存的清單，直到代理更新或清空它。完成項依原順序顯示，收到子代理回報後也能回看。每頁最多五項，預設跟隨進行中的步驟，手動翻頁後會留在所選頁面。先前回合的清單不會計入新回合的執行進度。
+
+點任一面板中的子代理，都會在右側打開對應分頁。不同成員各有分頁，同一人從不同入口開啟仍回到原頁。分頁只讀取已有回報、工作紀錄及當時模型，不啟動新的工作。共享任務的詳情也在獨立分頁查看。檔案來源可從原回合打開，暫存區回到 Git 檢閱，避免將整個儲存庫的變更誤算為代理工作量。
 
 ## 本輪複測界線
 

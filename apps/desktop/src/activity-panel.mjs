@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { runningCommand } from './command-activity.mjs'
+import { isTeammateNotice } from './team-results.mjs'
 import { belongsToLatestTurn, useTodoSnapshot } from './SessionTodos.jsx'
 
 // Both buttons share the same transient surface. Modal dialogs, menus and
@@ -38,7 +39,7 @@ export function useProgressDisplay(bridge, view, scope, blocked) {
   const [docked, dock] = useState(false)
   const [intent, choose] = useState(null)
   const current = Boolean(view?.live || view?.headRevision || view?.branch)
-  const snapshot = useTodoSnapshot(bridge, current && view?.sessionId)
+  const snapshot = useTodoSnapshot(bridge, current && view?.sessionId, view?.birth)
   useLayoutEffect(() => {
     const element = thread.current
     if (!element || typeof ResizeObserver !== 'function') return
@@ -65,7 +66,17 @@ export function useProgressDisplay(bridge, view, scope, blocked) {
   const shellCount = view?.localCommands?.filter(runningCommand).length ?? 0
   const running = shellCount > 0 || Boolean(view?.live && total > done) || view?.jobs?.some((job) =>
     job.owned && ['accepted', 'preparing', 'running', 'output', 'draining'].includes(job.status))
-  const opened = intent?.scope === scope ? intent.open : docked && Boolean(running)
+  // Keep an already visible wide panel available for review. Reopening
+  // history alone never opens it. A new human turn starts a fresh auto view.
+  const [shown, remember] = useState(null)
+  const notice = view?.live && view.pending?.find(i => i.inputId === view.live.inputId)
+  const retain = docked && current && shown === scope &&
+    (!view.live || total > 0 || isTeammateNotice(notice))
+  useEffect(() => {
+    if (docked && running && !blocked) remember(scope)
+    else if (!retain) remember(null)
+  }, [scope, running, docked, blocked, retain])
+  const opened = intent?.scope === scope ? intent.open : retain || (docked && Boolean(running))
   return {
     thread, trigger, snapshot, done, total, docked, close, running, shellCount,
     visible: !blocked && opened,

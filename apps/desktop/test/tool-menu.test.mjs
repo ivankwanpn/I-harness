@@ -149,7 +149,7 @@ test('ToolMenu only launches work: grouped launch items, no capability panels or
   expect(navigate).toHaveBeenCalledWith('files')
 }, 15000)
 
-test('progress floats over the thread, opens each new turn and rejects stale snapshots', async () => {
+test('floating progress retains the last saved plan through follow-ups until replaced or explicitly cleared', async () => {
   await reactRoot()
   const style = document.createElement('style')
   style.textContent = await readFile(path.join(app, 'src/workbench.css'), 'utf8')
@@ -208,21 +208,34 @@ test('progress floats over the thread, opens each new turn and rejects stale sna
   expect(toggle.textContent).toContain('尚未完成：修正免運')
   await render(second, [start(first), start(second)])
   await publish(shipping)
-  expect(todo().textContent).toContain('目前沒有待辦')
-  expect(todo().textContent).not.toContain('修正免運')
+  expect(todo().textContent).toContain('先前的待辦')
+  expect(todo().textContent).toContain('修正免運')
+  expect(todo().dataset.running).toBe('false')
+  expect(todo().querySelector('.neo-progress-running')).toBeNull()
   await render(null, [start(first), start(second)])
-  expect(todo().textContent).toContain('目前沒有待辦')
-  expect(todo().querySelector('li')).toBeNull()
+  expect(todo().querySelector('li').textContent).toContain('修正免運')
+  expect(todo().querySelector('[aria-label="尚未完成"]')).toBeTruthy()
   await render(second, [start(first), start(second)])
   await publish(returns)
   await publish(shipping)
   expect(todo().textContent).toContain('查退貨政策')
+  expect(todo().textContent).not.toContain('修正免運')
   expect(todo().querySelector('[aria-expanded]').getAttribute('aria-expanded')).toBe('true')
   expect(todo().dataset.running).toBe('true')
   await publish({ ...returns, revision: 3, items: [{ ...returns.items[0], status: 'completed' }] })
   await render(null, [start(second)])
   expect(todo().textContent).toContain('待辦已完成')
-  await render({ inputId: 'third', start: 20 }, [start(second)])
+  const report = { inputId: 'teammate:~tm-c-' + 'a'.repeat(24), start: 16,
+    origin: { kind: 'host', purpose: 'teammate' } }
+  await render(report, [start(second), start(report)])
+  expect(todo().querySelector('li[data-status=completed]').textContent).toContain('查退貨政策')
+  expect(todo().querySelector('.neo-progress-running')).toBeNull()
+  const third = { inputId: 'third', start: 20, origin: { kind: 'human' } }
+  await render(third, [start(second), start(report), start(third)])
+  expect(todo().textContent).toContain('先前的待辦')
+  expect(todo().textContent).toContain('查退貨政策')
+  await publish({ sessionId, revision: 4, turn: third, items: [] })
+  await publish(returns)
   expect(todo().textContent).toContain('目前沒有待辦')
   expect(todo().textContent).not.toContain('查退貨政策')
   // Sources are reviewed beside the corresponding turn. Opening or closing
@@ -232,7 +245,7 @@ test('progress floats over the thread, opens each new turn and rejects stale sna
   expect(openSource).not.toHaveBeenCalled()
   await render(null, [], false)
   expect(stack.hidden).toBe(true)
-  expect(bridge.request).toHaveBeenCalledTimes(1)
+  expect(bridge.request.mock.calls).toEqual([['todos', { sessionId }]])
 })
 
 test('short approvals keep floating progress inside the thread and the dock scrollable', async () => {
@@ -515,7 +528,7 @@ test('the Todo panel still renders only session todos, without model-work contro
     ),
   ).toHaveLength(0)
   expect(aside.querySelector('input,textarea,select')).toBeNull()
-  expect(calls).toEqual([['todos', { sessionId: 's1' }]])
+  expect(calls).toEqual([['todos', { sessionId: 's1', birth: view.birth }]])
 }, 15000)
 
 test('the title bar owns Team beside Tools and session settings own PTC', async () => {

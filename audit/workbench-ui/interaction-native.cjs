@@ -604,10 +604,10 @@ const server = http.createServer(async (req, res) => {
           await wait(
             () =>
               ui(
-                "document.querySelectorAll('.neo-progress-stack .neo-tasks li').length===3&&document.querySelector('.neo-progress-running')",
+                "document.querySelectorAll('.neo-progress-stack .neo-tasks li').length===5 && document.querySelectorAll('.neo-progress-stack .neo-tasks [data-status=completed]').length===2 && document.querySelector('.neo-progress-running')",
               ),
             9000,
-            'remaining work available without opening sidebar',
+            'complete plan including finished items available without opening sidebar',
           )
           const toggleProgress = async () => click("document.querySelector('.neo-progress-toggle')")
           await wait(() => ui("document.querySelector('.neo-progress-meter')?.textContent==='2/5'"), 4000, 'header todo count')
@@ -1042,6 +1042,19 @@ const server = http.createServer(async (req, res) => {
             15000,
             'reopen',
           )
+          // The last two turns did not update todos. Reopen the saved
+          // plan from the progress button without waking a model.
+          const finishedPlan = ".neo-progress-stack .neo-tasks li[data-status=completed]"
+          await wait(() => ui(`document.querySelectorAll('${finishedPlan}').length === 5`),
+            8000, 'previously completed todos after reload')
+          if (await ui("document.querySelector('.neo-progress-stack').hidden")) await toggleProgress()
+          await wait(() => ui(`document.querySelector('${finishedPlan}')?.offsetHeight > 0 &&
+            document.querySelector('.neo-progress-stack .neo-todo-progress').innerText.includes('待辦已完成') &&
+            !document.querySelector('.neo-progress-stack .neo-todo-progress .neo-progress-running')`),
+            4000, 'review the completed plan from the floating panel')
+          await capture('todo-restored')
+          proof.completedAfterReload = true
+          await toggleProgress()
           // The first paint can show only the three persisted tool rows.
           // Wait for the fourth, separately hydrated presentation entry before
           // opening the group. Keep this virtualized row inside the viewport.

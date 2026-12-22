@@ -111,6 +111,7 @@ it.skipIf(!runtime)('commits todo_write under full-access without a denial or ap
   expect(events.some((event) => event.type === 'approval/pending' && event.item)).toBe(false)
   expect(changed).toMatchObject({
     sessionId,
+    birth: opened.birth,
     snapshot: {
       sessionId,
       revision: 1,
@@ -122,6 +123,9 @@ it.skipIf(!runtime)('commits todo_write under full-access without a denial or ap
     },
   })
   expect(await host.request('todos', { sessionId })).toEqual(changed.snapshot)
+  const oldBirth = opened.birth.replace(/^./, c => c === 'a' ? 'b' : 'a')
+  await expect(host.request('todos', { sessionId, birth: oldBirth })).rejects.toMatchObject({ code: 'VIEW_REPLACED' })
+  expect(await host.request('todos', { sessionId, birth: opened.birth })).toEqual(changed.snapshot)
 }, 20000)
 
 it.skipIf(!runtime)('asks for human approval of todo_write under ask-all, like update_todos', async () => {

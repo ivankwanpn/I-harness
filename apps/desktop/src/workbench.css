@@ -87,6 +87,7 @@
 .neo-todo-progress .neo-tasks li>span:nth-child(2) {flex:1;min-width:0;}
 .neo-todo-progress .neo-tasks li[data-status=completed]>span:nth-child(2) {text-decoration:line-through;color:var(--ih-subtle);}
 .neo-todo-progress .neo-tasks li[data-status=completed] svg {color:var(--ih-success)}
+.neo-todo-progress[data-complete] .neo-tasks li[data-status=completed]>span:nth-child(2) {text-decoration:none;color:var(--ih-muted);}
 .neo-todo-progress .neo-tasks li[data-status=in_progress] {color:var(--ih-text);background:var(--ih-hover);}
 .neo-todo-progress[data-running=true] .neo-tasks li[data-status=in_progress] {background:var(--neo-tint);}
 .neo-todo-progress[data-running=true] li[data-status=in_progress] svg {color:var(--ih-accent);}

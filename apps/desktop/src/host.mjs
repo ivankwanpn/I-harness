@@ -2300,7 +2300,7 @@ async function hostForWorkspace(
           post(id, { type: 'project/instructions', report })
         },
         onPackageState: (state) => post(id, { type: 'package/state', state }),
-        onTodos: (snapshot) => post(id, { type: 'todos/changed', snapshot }),
+        onTodos: (snapshot) => post(id, { type: 'todos/changed', birth: actorBirth, snapshot }),
         backgroundJobs: jobs,
         requestApproval: async (
           call,
@@ -4338,7 +4338,12 @@ async function hostForWorkspace(
         if (pane.view?.id !== id) reject('VIEW_REPLACED', '請先開啟待辦清單所屬會話。')
         const loc = ws.location(id)
         const reader = await loc.read(true)
-        return reader ? withResource(reader, loc.todos) : { sessionId: id, revision: 0, items: [] }
+        if (!reader) return { sessionId: id, revision: 0, items: [] }
+        return withResource(reader, (log) => {
+          if (p.birth !== undefined && log.records()[0].digest !== p.birth)
+            reject('VIEW_REPLACED', '請先開啟待辦清單所屬會話。')
+          return loc.todos(log)
+        })
       }
       case 'goal-run/read':
       case 'goal-run/sources':
