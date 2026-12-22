@@ -13,7 +13,7 @@ import {
 } from './recorded-outputs-fixture.mjs'
 
 const help =
-  'node audit/check-recorded-outputs.mjs (--runtime GATEWAY | --portable DIR) --out QA_DIR --expect gap|green [--legacy-portable DIR] [--model-output] [--completed-wire [--baseline-report FILE]]'
+  'node audit/check-recorded-outputs.mjs (--runtime GATEWAY | --portable DIR) --out QA_DIR --expect gap|green|same-turn [--legacy-portable DIR] [--model-output] [--completed-wire [--baseline-report FILE]]'
 const { values } = parseArgs({
   options: {
     runtime: { type: 'string' },
@@ -32,7 +32,9 @@ if (values.help) {
   process.exit(0)
 }
 assert.ok(values.out && Boolean(values.runtime) !== Boolean(values.portable), help)
-assert.ok(['gap', 'green'].includes(values.expect), help)
+assert.ok(['gap', 'green', 'same-turn'].includes(values.expect), help)
+if (values.expect === 'same-turn')
+  assert.ok(!values['completed-wire'] && !values['legacy-portable'] && !values['baseline-report'], help)
 assert.ok(
   values.expect === 'green' || !values['model-output'],
   '--model-output requires the candidate feature',
@@ -231,6 +233,12 @@ async function expectedGap(graph) {
 
 async function modelRecall(graph, ref) {
   let hit, liveRef, sameTurn, historyCut
+  const beforeBatch = async (callId) => {
+    const log = await fixture.readNative(rootSession)
+    const request = recorded(log, callId).request
+    const previous = log.facts.find(({ revision }) => revision === request - 1)
+    return `${previous.revision}.${previous.digest}`
+  }
   const op = (tool, id, args) => ({ tool, id, args })
   await fixture.ask(
     'model-saved-output',
@@ -251,17 +259,8 @@ async function modelRecall(graph, ref) {
         assert.equal(result.id, 'model-output-find')
         const found = JSON.parse(result.content)
         assert.equal(found.kind, 'find')
-        const log = await fixture.readNative(rootSession)
-        const { revision: start } = log.facts.find(
-          ({ fact }) => fact.type === 'turn/start' && fact.inputId === 'model-saved-output',
-        )
-        const before = log.facts.find(({ revision }) => revision === start - 1)
-        historyCut = `${before.revision}.${before.digest}`
-        assert.equal(
-          found.headAnchor,
-          historyCut,
-          'model reads must stop just before the current turn starts',
-        )
+        historyCut = await beforeBatch(result.id)
+        assert.equal(found.headAnchor, historyCut, 'the current request batch must be excluded')
         checkHits(found.rows, new Map([[ref, graph.large.content]]))
         hit = found.rows[1]
         return op('read_saved_output', 'model-output-read', {
@@ -271,11 +270,12 @@ async function modelRecall(graph, ref) {
           limit: 64,
         })
       },
-      ({ result }) => {
+      async ({ result }) => {
         assert.equal(result.id, 'model-output-read')
         const read = JSON.parse(result.content)
         assert.equal(read.kind, 'read')
-        assert.equal(read.headAnchor, historyCut)
+        assert.equal(read.headAnchor, await beforeBatch(result.id))
+        assert.notEqual(read.headAnchor, historyCut)
         checkText(read, ref, graph.large.content, hit.offset, 64)
         assert.ok(read.text.startsWith(marker))
         return op('read_file', 'same-turn-live-origin', { path: 'other.txt' })
@@ -284,17 +284,18 @@ async function modelRecall(graph, ref) {
         assert.equal(result.id, 'same-turn-live-origin')
         const log = await fixture.readNative(rootSession)
         sameTurn = recorded(log, 'same-turn-live-origin')
-        // Give the model a real, correctly formed ref anyway. The tool must enforce the committed cut.
+        // Derive the same reference as the operator view from this committed result.
         liveRef = 'ro1.' + sha(JSON.stringify([log.birth, sameTurn.resultAnchor]))
         return op('read_saved_output', 'try-same-turn-ref', { kind: 'read', ref: liveRef })
       },
-      ({ result }) => {
+      async ({ result }) => {
         assert.equal(result.id, 'try-same-turn-ref')
-        assert.match(result.content, /unavailable|OUTPUT_NOT_FOUND/i)
-        assert.ok(!result.content.includes('Workspace-local, separate original.'))
-        return {
-          text: 'The previous original was recovered and the current turn was outside the saved-output cut.',
-        }
+        const read = JSON.parse(result.content)
+        assert.equal(read.headAnchor, await beforeBatch(result.id))
+        checkText(read, liveRef, sameTurn.content, 0, 2048)
+        assert.equal(read.record.resultAnchor, sameTurn.resultAnchor)
+        assert.ok(read.text.includes('Workspace-local, separate original.'))
+        return { text: 'Recovered both the previous turn and a committed batch from this turn.' }
       },
     ],
     { historyBytes: 2 },
@@ -309,7 +310,7 @@ async function modelRecall(graph, ref) {
     offset: hit.offset,
     historyCut,
     currentTurnRef: liveRef,
-    currentTurnExcludedByModel: true,
+    priorBatchReadableInSameTurn: true,
     readableAfterCommit: true,
   }
 }
@@ -710,7 +711,13 @@ try {
       duplicate: { ...graph.duplicate, content: undefined },
       error: { ...graph.error, content: undefined },
     }
-    report.qualification = await (values.expect === 'gap' ? expectedGap : expectedGreen)(graph)
+    if (values.expect === 'same-turn') {
+      // A focused model/CLI check does not require the historical fork comparator.
+      const listed = await page('prior-outputs', 'list', ['--limit', '100'])
+      const row = listed.rows.find(item => item.resultAnchor === graph.large.resultAnchor)
+      exactRecord(row, graph.large, graph.parentBirth, 'native')
+      report.qualification = await modelRecall(graph, row.ref)
+    } else report.qualification = await (values.expect === 'gap' ? expectedGap : expectedGreen)(graph)
   }
   report.passed = true
 } catch (error) {

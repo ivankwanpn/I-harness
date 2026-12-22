@@ -171,8 +171,18 @@ export function withRecordedOutputViews(log, bytes, selector) {
 const string = { type: 'string' },
   integer = { type: 'integer' }
 export function savedOutputTool(log, activeInput, owner, programLimits) {
-  const web = programWebResults(log, programLimits)
-  // Only one snapshot of the previous history can be live for this input. The turn signal owns it.
+  // A nested reader belongs to the outer run_code request in the journal.
+  function validCaller(ctx) {
+    if (!Number.isSafeInteger(ctx.request) || ctx.request <= ctx.start) return false
+    const request = trackTextRecords(log)(ctx.request)?.record.fact
+    const caller = ctx.nestedCall ? ctx.outerCallId : ctx.callId
+    const expected = ctx.nestedCall ? 'run_code' : tool.definition.name
+    return request?.type === 'tool/request' && request.inputId === ctx.inputId && request.start === ctx.start &&
+      request.calls.some(call => call.id === caller && call.name === expected)
+  }
+  const web = programWebResults(log, programLimits, validCaller)
+  // Share an immutable snapshot within a tool batch. A later request may see
+  // new commits from this same turn; a cursor still owns its original cut.
   let retained,
     grant,
     closed = false
@@ -188,6 +198,10 @@ export function savedOutputTool(log, activeInput, owner, programLimits) {
       )
     }
   }
+  const unavailable = () => ({
+    content: 'The recorded output is unavailable in this input.',
+    errorCode: 'RECORDED_OUTPUT_UNAVAILABLE',
+  })
   function usable(ctx) {
     const input = activeInput(ctx.inputId)
     return (
@@ -212,7 +226,7 @@ export function savedOutputTool(log, activeInput, owner, programLimits) {
     definition: {
       name: 'read_saved_output',
       description:
-        'Find or page the exact recorded text of an earlier tool result in this session or its inherited history. Use kind=find with a literal query, list to browse, or read with an output ref and a UTF-16 offset or 1-based line. Inherited model views are explicitly labelled. This never reruns the producer.',
+        'Find or page committed tool results from earlier batches, including this turn. Use kind=find with a literal query, list to browse, or read with a ref and UTF-16 offset or 1-based line. A cursor keeps its original snapshot. Search PTC batches under run_code. The current batch is excluded. Inherited model views are labelled. Reading never reruns a tool.',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -232,16 +246,13 @@ export function savedOutputTool(log, activeInput, owner, programLimits) {
     },
     async execute(args, ctx) {
       ctx.signal.throwIfAborted()
-      if (!usable(ctx))
-        return {
-          content: 'The recorded output is unavailable in this input.',
-          errorCode: 'RECORDED_OUTPUT_UNAVAILABLE',
-        }
+      if (!usable(ctx)) return unavailable()
       const page = web.read(args, ctx)
       if (page) return page
+      if (!validCaller(ctx)) return unavailable()
       const turnSignal = grant.signal
-      // Later commits in the foreground turn cannot change this view or turn a copied ref into authority.
-      const high = ctx.start - 1
+      // Exclude the entire caller batch, including already committed siblings.
+      const high = ctx.request - 1
       const hint = args?.cursor === undefined ? undefined : recordedOutputCursorScope(args.cursor)
       if (args?.cursor !== undefined && !hint)
         return { content: 'The output cursor is invalid.', errorCode: 'RECORDED_OUTPUT_CURSOR_INVALID' }
@@ -257,15 +268,14 @@ export function savedOutputTool(log, activeInput, owner, programLimits) {
           owner ? AbortSignal.any([owner, ctx.signal]) : ctx.signal,
         )
       else {
-        if (!retained || retained.signal !== turnSignal) {
+        if (!retained || retained.signal !== turnSignal || retained.head !== head) {
           clear()
           const controller = new AbortController(),
             signals = [turnSignal, controller.signal, ...(owner ? [owner] : [])]
           const state = {
             signal: turnSignal,
             controller,
-            inputId: ctx.inputId,
-            start: ctx.start,
+            head,
             snapshot: capture(log, { birth, throughRevision: high }, AbortSignal.any(signals)),
             clear: () => {
               if (retained === state) clear()
@@ -279,21 +289,13 @@ export function savedOutputTool(log, activeInput, owner, programLimits) {
       const snapshot = await promise
       let out
       try {
-        if (!usable(ctx))
-          return {
-            content: 'The recorded output is unavailable in this input.',
-            errorCode: 'RECORDED_OUTPUT_UNAVAILABLE',
-          }
+        if (!usable(ctx)) return unavailable()
         out = await snapshot.page(args, ctx.signal)
       } finally {
         if (temporary) snapshot.dispose()
       }
       ctx.signal.throwIfAborted()
-      if (!usable(ctx))
-        return {
-          content: 'The recorded output is unavailable in this input.',
-          errorCode: 'RECORDED_OUTPUT_UNAVAILABLE',
-        }
+      if (!usable(ctx)) return unavailable()
       if (out.kind === 'unavailable')
         return {
           content: JSON.stringify(out),

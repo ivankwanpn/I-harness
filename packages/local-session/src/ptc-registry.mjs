@@ -77,6 +77,8 @@ export function registryDescription(descriptors, config, rejected) {
     'The host returns selected output and call statuses. Uninspected intermediate data stays local. Earlier completed effects are not rolled back if the program later fails.',
     rejected.length && 'Unavailable program bindings due to unsupported schemas: ' + rejected.join(', '),
     'Active time ' + config.execution.timeoutMs + ' ms by default. Up to ' + config.limits.maxCalls + ' calls. Use small pages for large inputs.',
+    has('read_saved_output') &&
+      'To recover prior calls in this turn, search committed batches with tools.read_saved_output({kind:"find",tool:"run_code",query:"..."}) and read the matching ref. Check rows before using one. Do not repeat writes on a miss.',
     has('web_fetch') && has('read_saved_output') &&
       'For independent fetches prefer Promise.allSettled. A long web_fetch can return content, ref and nextOffset. Continue with tools.read_saved_output({kind:"read", ref, offset:nextOffset}) and append .text until nextOffset is null. sourceTruncated describes upstream truncation. After a failed batch read saved refs from offset 0 instead of repeating effects.',
     has('read_file') && 'Example: const file = await tools.read_file({path:"README.md"}); inspect(file.content)',

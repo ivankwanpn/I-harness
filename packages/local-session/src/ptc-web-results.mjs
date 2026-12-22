@@ -89,7 +89,7 @@ const unavailable = () => ({
 
 // The transient map exists only until the outer call settles. No separate
 // content files or background workers. After commit, read the native journal.
-export function programWebResults(log, programLimits) {
+export function programWebResults(log, programLimits, validCaller) {
   const pending = new Map()
   let last
   return {
@@ -153,6 +153,9 @@ export function programWebResults(log, programLimits) {
         if (row && ctx.nestedCall && ctx.outerCallId === row.ctx.callId && ctx.turnSignal &&
             ctx.turnSignal === row.ctx.turnSignal && ctx.inputId === row.ctx.inputId &&
             ctx.start === row.ctx.start && !row.ctx.signal.aborted) value = row.value
+      } else if (!validCaller(ctx)) {
+        // Committed and cached pages follow the same reader checks as ro1 refs.
+        return unavailable()
       } else if (last?.ref === ref) {
         value = last.value
       } else {

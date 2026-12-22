@@ -879,6 +879,99 @@ it('uses the live program entry for edits, commands and todos and recovers edits
   await f.next('turn/end')
 }, 45000)
 
+it('finds a committed failed program in the same turn and reads its exact ordinary output later without replaying effects', async () => {
+  const f = await hostFixture('neo-ptc-recorded-')
+  const { birth } = await f.request('ptc/mode', { enabled: true })
+  const left = 'ledger-left-a732fc'
+  const right = 'ledger-right-3bd5e1'
+  await writeFile(f.file('left.txt'), left)
+  await writeFile(f.file('right.txt'), right)
+  async function start(inputId) {
+    await f.submit(inputId, 'Check the recorded batch.')
+    const first = await f.next('model')
+    expect(first.offered).toEqual(['run_code'])
+    first.reply({ tool: 'run_code', id: inputId + '-select', args: {
+      code: "inspect(await tools.tool_search({names:['read_saved_output']}))",
+    } })
+    const bound = await f.next('model')
+    expect(bound.body.tools[0].function.description).toContain('read_saved_output')
+    return bound
+  }
+
+  const bound = await start('batch-turn')
+  bound.reply({ tool: 'run_code', id: 'ordinary-batch', args: { code: [
+    "await tools.create_workspace_file({path:'once.txt',content:'one approved write'})",
+    "const reads = await Promise.allSettled(['left.txt','missing.txt','right.txt'].map(path => tools.read_file({path})))",
+    "const own = await tools.read_saved_output({kind:'find',tool:'run_code',query:reads[0].value.content})",
+    "if (own.rows.length) throw Error('The uncommitted batch found itself')",
+    'throw reads[1].reason',
+  ].join('\n') } })
+  const { item } = await f.next('approval/pending')
+  expect(item).toMatchObject({ outerCallId: 'ordinary-batch', tool: 'create_workspace_file', repeatable: false })
+  await f.request('approval/decide', { token: item.token, decision: 'allow' })
+  const retry = await f.next('model')
+  expect(retry.result.content).toContain('PTC_RUN_FAILED')
+  const failed = JSON.parse(retry.result.content.slice(retry.result.content.indexOf('{')))
+  expect(failed).toMatchObject({ status: 'failed', memoryCleared: true })
+  expect(failed.calls.map(c => c.status)).toEqual(['success', 'success', 'error', 'success', 'success'])
+  expect(failed.calls[2].error.message).toContain('FILE_NOT_FOUND')
+  expect(JSON.stringify(retry.body)).not.toContain(left)
+  expect(JSON.stringify(retry.body)).not.toContain(right)
+
+  // Use the committed desktop event as an independent source of the ordinary ref and original bytes.
+  const record = f.notices.find(n => n.record?.fact.type === 'tool/result' && n.record.fact.callId === 'ordinary-batch').record
+  const ref = record.outputRef
+  expect(ref).toMatch(/^ro1\./)
+  let original = '', offset = 0
+  do {
+    const page = await f.request('outputs/page', { birth, readerId: 'batch-reader', query: { kind: 'read', ref, offset } })
+    expect(page).toMatchObject({ kind: 'read', fingerprintScope: 'original', offset,
+      record: { tool: 'run_code', callId: 'ordinary-batch', inputId: 'batch-turn', exact: true, errorCode: 'PTC_RUN_FAILED' } })
+    original += page.text
+    offset = page.nextOffset
+  } while (offset !== null)
+  await f.request('outputs/close', { readerId: 'batch-reader' })
+  const { calls } = JSON.parse(original)
+  expect(calls.map(c => c.outcome.kind)).toEqual(['success', 'success', 'error', 'success', 'success'])
+  expect(calls[1].outcome.value.content).toBe(left)
+  expect(calls[3].outcome.value.content).toBe(right)
+  expect(calls[4].outcome.value).toMatchObject({ kind: 'find', rows: [] })
+
+  // A live file read would now give different bytes. Only the saved result can supply both originals.
+  await writeFile(f.file('left.txt'), 'changed')
+  await writeFile(f.file('right.txt'), 'changed')
+  const readOriginal = [
+    'let text = "", offset = 0',
+    'do {',
+    `  const page = await tools.read_saved_output({kind:"read",ref:${JSON.stringify(ref)},offset,limit:1024})`,
+    '  text += page.text',
+    '  offset = page.nextOffset',
+    '} while (offset !== null)',
+  ]
+  retry.reply({ tool: 'run_code', id: 'recover-batch', args: { code: [
+    `const found = await tools.read_saved_output({kind:"find",tool:"run_code",inputId:"batch-turn",query:${JSON.stringify(left)},limit:1})`,
+    'try {',
+    ...readOriginal,
+    '  inspect({hit:found.rows[0],text})',
+    '} catch (err) { inspect({hits:found.rows,error:err.message}) }',
+  ].join('\n') } })
+  const recovered = await f.next('model')
+  const result = JSON.parse(recovered.result.content)
+  expect(result.value).toMatchObject({ hit: { ref, callId: 'ordinary-batch', tool: 'run_code', status: 'error' } })
+  expect(result.value.text).toBe(original)
+  recovered.reply({ text: 'Recovered the recorded output.' })
+  await f.next('turn/end')
+
+  const later = await start('next-turn')
+  later.reply({ tool: 'run_code', id: 'read-again', args: { code: [...readOriginal, 'inspect(text)'].join('\n') } })
+  const reread = await f.next('model')
+  expect(JSON.parse(reread.result.content).value).toBe(original)
+  reread.reply({ text: 'Read the same result.' })
+  await f.next('turn/end')
+  expect(await readFile(f.file('once.txt'), 'utf8')).toBe('one approved write')
+  expect(f.notices.filter(n => n.type === 'approval/pending' && n.item)).toHaveLength(1)
+}, 45000)
+
 it('regenerates program bindings for scoped permissions, Team and newly discovered tools', async () => {
   const f = await hostFixture('neo-ptc-available-')
   await f.request('ptc/mode', { enabled: true })
