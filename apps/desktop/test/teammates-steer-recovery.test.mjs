@@ -190,7 +190,11 @@ it.each([
     expect({ failed, errors: peer.errors }).toEqual({ failed: undefined, errors: [] })
     return value
   }
-  const checker = async () => (await rpc('teammates/quarantine/read')).agents.find(a => a.name === 'checker')
+  const checker = async () => {
+    const roster = await rpc('teammates/quarantine/read')
+    expect(roster.supported, roster.reasonCode).toBe(true)
+    return roster.agents.find(a => a.name === 'checker')
+  }
   const { birth } = await launch()
   await rpc('teammates/mode', { enabled: true })
   if (ptc) await rpc('ptc/mode', { enabled: true })

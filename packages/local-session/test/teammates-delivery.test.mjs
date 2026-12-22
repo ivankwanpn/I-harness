@@ -4,7 +4,9 @@ import { commitLogJournal, openTextEventHistory, turnOriginJournalHeader } from 
 import { acknowledgeInterruptedTurn, cancelQueuedInput, openTextSession } from '@ih-neo/core'
 import { makeCompletionMessageId } from '@ih-neo/teammates'
 import { programReceipts } from '../src/ptc-receipts.mjs'
-import { createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, settledTeamNoticeIds } from '../src/teammates-delivery.mjs'
+import {
+  createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, settledTeamNoticeIds,
+} from '../src/teammates-delivery.mjs'
 
 const root = 'lead'
 const teamId = 'desktop-team:' + root
@@ -72,7 +74,7 @@ async function observed({
     ? { type: 'turn/end', inputId, start, answer: 'Done.' }
     : { type: 'turn/interrupted', inputId, start })
   const log = journal(facts)()
-  const [turn, queued] = openTextEventHistory(log).inputs
+  const [turn, queued, other] = openTextEventHistory(log).inputs
   expect(turn).toMatchObject({ inputId, start, status: completed ? 'completed' : 'interrupted' })
   const outcome = completed && !followup ? 'end' : 'tools'
   const row = { inputId, start, step, status: 'completed', inputMeter: { outcome, attempts: 1 } }
@@ -87,6 +89,18 @@ async function observed({
     const readings = await presentations.read().catch(() => null)
     if (readings) for (const reading of readings) live.observe({ type: 'model/presentation', reading })
     else live.observe({ type: 'model/presentation-unconfirmed', inputId, start, step })
+    const tail = facts.map((fact, index) => ({ revision: index + 1, fact }))
+    const handled = (item, events = tail) => handledTeamNotice(log, root, teamId, item, 0, live, () => events)
+    expect(handled(queued)).toBe(ids.includes(queued.inputId))
+    expect(handled(other)).toBe(false)
+    expect(handled({ ...queued, admitted: other.admitted })).toBe(false)
+    if (ids.includes(queued.inputId)) {
+      const changed = (seq, patch) => tail.map(e => e.revision === seq ? { ...e, fact: { ...e.fact, ...patch } } : e)
+      expect(handled(queued, changed(start, { inputId: 'wrong' }))).toBe(false)
+      expect(handled(queued, changed(revision, { start: start + 1 }))).toBe(false)
+      expect(handled(queued, changed(revision, { inputId: 'wrong' }))).toBe(false)
+      expect(handled(queued, changed(queued.admitted, { origin: { kind: 'human' } }))).toBe(false)
+    }
     expect(handledTeamNotice(log, root, teamId, queued, 0, live)).toBe(ids.includes(queued.inputId))
     live.observe({ type: 'model/presentation-unconfirmed', inputId, start, step })
     expect(handledTeamNotice(log, root, teamId, queued, 0, live)).toBe(false)
@@ -136,7 +150,23 @@ it.each(['interrupted', 'completed'])('matches late admission after a newer turn
   facts.push({ type: 'turn/end', inputId: 'newer', start: later, answer: 'Other response.' })
   const unread = { ...notice, inputId: 'teammate:' + id('different') }
   const human = { type: 'input/admitted', inputId: 'queued-human', text, origin: { kind: 'human' } }
+  const prior = journal(facts)()
+  const known = createTeamPresentationIndex()
+  expect(await settledTeamNoticeIds(prior, root, teamId, presentations, known)).toEqual([])
+  const arrived = { ...notice, status: 'queued', admitted: facts.length + 1 }
+  const accepts = input => handledTeamNotice(prior, root, teamId, input, facts.length, known)
+  expect(accepts(arrived)).toBe(true)
+  expect(accepts(arrived)).toBe(true)
+  expect(accepts({ ...arrived, origin: human.origin })).toBe(false)
+  expect(accepts({ ...arrived, text: 'Other answer' })).toBe(false)
+  expect(accepts({ ...arrived, inputId: unread.inputId })).toBe(false)
+  const missing = createTeamPresentationIndex()
+  await settledTeamNoticeIds(prior, root, teamId, { read: async () => [] }, missing)
+  expect(handledTeamNotice(prior, root, teamId, arrived, facts.length, missing)).toBe(false)
   const open = journal([...facts, notice, unread, human])
+  const existing = createTeamPresentationIndex()
+  expect(await settledTeamNoticeIds(open(), root, teamId, presentations, existing)).toEqual([notice.inputId])
+  expect(existing.remembered(arrived)).toBe(false)
   if (status === 'completed') {
     const log = open()
     const live = createTeamPresentationIndex()
@@ -154,6 +184,57 @@ it.each(['interrupted', 'completed'])('matches late admission after a newer turn
       .toEqual([[unread.inputId, text], [human.inputId, text]])
     expect(history.inputs.find(input => input.inputId === notice.inputId)).toMatchObject({ status: 'cancelled', text })
   }
+})
+
+it('does not retain a late delivery if another submission won while validating its presentation', async () => {
+  const { inputId, start, facts, presentations } = readTwo()
+  const log = journal([...facts, { type: 'turn/interrupted', inputId, start }])()
+  const live = createTeamPresentationIndex()
+  const seen = await settledTeamNoticeIds(log, root, teamId, {
+    async read(ids) {
+      await log.append(() => ({ ops: [{ kind: 'meta', patch: { neoTextFact: notice } }] }))
+      return presentations.read(ids)
+    },
+  }, live)
+  expect(openTextEventHistory(log).inputs.at(-1)).toMatchObject({ inputId: notice.inputId, status: 'queued' })
+  expect(seen).toEqual([])
+  expect(live.remembered(notice)).toBe(false)
+})
+
+it('checks multiple late and new deliveries without replaying the opening prefix', async () => {
+  const { inputId, start, facts, queued, presentations } = readTwo()
+  const turns = []
+  for (let i = 0; i < 200; i++) {
+    const id = 'previous-' + i
+    turns.push({ type: 'input/admitted', inputId: id, text: 'Previous task' })
+    const seq = turns.push({ type: 'turn/start', inputId: id })
+    turns.push({ type: 'turn/end', inputId: id, start: seq, answer: 'Done' })
+  }
+  const lead = [...facts, { type: 'tool/result', inputId, start, request: 5, callId: 'next', content: 'ok' },
+    { type: 'turn/end', inputId, start, answer: 'Done.' }]
+  // Use 200 later turns so the earlier, already-read results are far from the head.
+  for (const turn of turns) if (turn.start) turn.start += lead.length
+  const through = lead.length + turns.length
+  const source = journal([...lead, ...turns])()
+  let scans = 0, loads = 0
+  const log = { ...source, records() { scans++; return source.records() } }
+  const store = { async read(ids) { loads++; return presentations.read(ids) } }
+  const live = createTeamPresentationIndex()
+  expect(await settledTeamNoticeIds(log, root, teamId, store, live)).toEqual([])
+  const initial = scans
+  const tail = []
+  const arrivals = [...queued, ...['new-a', 'new-b'].map(turn => ({ ...notice, inputId: 'teammate:' + id(turn) }))]
+  for (const incoming of arrivals) {
+    await log.append(() => ({ ops: [{ kind: 'meta', patch: { neoTextFact: incoming } }] }))
+    tail.push({ revision: through + tail.length + 1, fact: incoming })
+    const item = { ...incoming, admitted: through + tail.length, status: 'queued' }
+    for (let i = 0; i < 2; i++)
+      expect(handledTeamNotice(log, root, teamId, item, through, live, () => tail)).toBe(queued.includes(incoming))
+  }
+  console.info('team-capture ' + JSON.stringify({ through, arrivals: arrivals.length, initial, scans, loads }))
+  expect(initial).toBeLessThanOrEqual(2)
+  expect(loads).toBe(1)
+  expect(scans - initial).toBe(0)
 })
 
 it('does not suppress a notice without a verified target for a stopped wait', async () => {
@@ -319,6 +400,7 @@ it.each([false, true])('requires a successful nested observation and its complet
   const program = patch => observed({ name: 'run_code', args: { code }, output: { ...run, ...patch }, completed })
   expect(await program({})).toEqual([notice.inputId])
   expect(await program({ value: { count: 1 } })).toEqual([])
+  expect(await program({ value: { messages: [{ ...message, id: id('second') }] } })).toEqual([])
   expect(await program({ value: { ...message, body: 'only a preview' } })).toEqual([])
   expect(await program({ value: { padding: page, ...wait } })).toEqual([])
   expect(await program({ calls: [] })).toEqual([])

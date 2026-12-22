@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createDesktopHost } from '../src/host.mjs'
 import { startLocalModels } from '@ih-neo/test-support'
 import { createTeammatesLedger, localWorkspace, withResource } from '@ih-neo/local-session'
+import * as sessions from '@ih-neo/local-session'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -733,6 +734,69 @@ it('defaults Desktop child turns to the bounded 40-call budget when no root maxT
   expect(history.inputs[0]).toMatchObject({ status: 'failed', code: 'TOOL_CALL_LIMIT' })
   expect(f.notices.filter((notice) => notice.type === 'teammates/lifecycle-error')).toEqual([])
 }, 40000)
+
+// A committed wait can reach the lead before the mailbox dispatcher gets
+// to the host. Let the lead finish and release its writer in that interval.
+it.each([false, true, 'status-only'])('checks a late board completion after the lead finishes (program entry %s)', async program => {
+  const makeService = sessions.createTeammatesService
+  const held = Promise.withResolvers()
+  let pending
+  const spy = vi.spyOn(sessions, 'createTeammatesService').mockImplementation(options => makeService({
+    ...options,
+    rootSink: {
+      ...options.rootSink,
+      async deliverMessage(effect) {
+        pending = effect
+        await held.promise
+        return options.rootSink.deliverMessage(effect)
+      },
+    },
+  }))
+  onTestFinished(() => { held.resolve(); spy.mockRestore() })
+  const f = await fixture('board-review')
+  const { sessionId } = await f.host.request('create', { mode: 'workspace' })
+  const rpc = (kind, params = {}) => f.host.request(kind, { sessionId, ...params })
+  const opened = await rpc('open')
+  await rpc('approval/native-full', { birth: opened.birth, selectionVersion: opened.selectionVersion, policy: 'full-access' })
+  await rpc('teammates/mode', { enabled: true })
+  if (program) await rpc('ptc/mode', { enabled: true })
+  await rpc('submit', { inputId: 'late-board',
+    text: 'Have reviewer inspect the shared board.' + (program === 'status-only' ? ' Status only' : ''),
+    mode: 'workspace', approval: 'full-access' })
+  const facts = () => f.notices.map(n => n.record?.fact).filter(Boolean)
+  let before
+  try {
+    await vi.waitFor(() => {
+      expect(pending?.kind).toBe('completion')
+      expect(facts().some(f => f.type === 'turn/end' && f.inputId === 'late-board')).toBe(true)
+    }, { timeout: 10000 })
+    const transcript = await rootSession(f, sessionId)
+    expect(transcript.inputs.map(i => i.status)).toEqual(['completed'])
+    const delivered = f.packets.find(p => p.result?.id === (program ? 'board-program' : 'call-wait-boardchecker'))
+    const data = JSON.parse(delivered.result.content)
+    if (program === 'status-only') expect(delivered.result.content).not.toContain('BOARD_REVIEW_OK')
+    else expect((program ? data.value : data).agents[0].lastReceipt.summary).toBe(pending.body)
+    before = f.packets.length
+    expect(before).toBe(program ? 6 : 7)
+  } finally { held.resolve() }
+  const id = 'teammate:' + pending.messageId
+  await vi.waitFor(() => expect(facts().some(f => f.inputId === id &&
+    ['turn/end', 'input/cancelled'].includes(f.type))).toBe(true), { timeout: 10000 })
+  const after = await rootSession(f, sessionId)
+  const wakes = after.inputs.filter(i => i.origin?.purpose === 'teammate')
+  const extra = program === 'status-only' ? 1 : 0
+  console.info('board-late ' + JSON.stringify({ program, before, calls: f.packets.length, extra: f.packets.length - before,
+    status: wakes.map(i => i.status), facts: facts().map(f => f.type),
+    presentations: f.notices.filter(n => n.type === 'model/presentation').map(n => [
+      n.reading.step, n.reading.status, n.reading.inputMeter?.outcome, n.reading.inputMeter?.attempts,
+    ]) }))
+  expect(wakes).toMatchObject([{ inputId: id, text: pending.body, status: extra ? 'completed' : 'cancelled' }])
+  expect(f.packets).toHaveLength(before + extra)
+  expect(facts().filter(f => f.type === 'input/admitted' && f.inputId === id)).toHaveLength(1)
+  expect(facts().filter(f => f.type === 'input/cancelled' && f.inputId === id)).toHaveLength(1 - extra)
+  expect(facts().filter(f => f.type === 'turn/start' && f.inputId === id)).toHaveLength(extra)
+  expect(f.notices.filter(n => n.type === 'teammates/lifecycle-error')).toEqual([])
+}, 30000)
 
 it.each([false, true, 'status-only'])('a reviewer child can list, create and check shared tasks (program entry %s)', async (program) => {
   const f = await fixture('board-review')

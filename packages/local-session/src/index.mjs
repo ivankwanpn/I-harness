@@ -141,7 +141,9 @@ import {
 import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { programMemory } from './ptc-registry.mjs'
 import { teammateInstructions } from './teammates-service.mjs'
-import { createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, settledTeamNoticeIds, readTeamActivity } from './teammates-delivery.mjs'
+import {
+  createTeamPresentationIndex, handledTeamNotice, observedTeamNotices, readTeamActivity, settledTeamNoticeIds,
+} from './teammates-delivery.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
@@ -1780,7 +1782,7 @@ export async function localWorkspace(directory, options = {}) {
         }
         activeToolImages.set(sessionId, toolImageSession)
         const delivered = teamNoticeId
-          ? new Set(await settledTeamNoticeIds(log, sessionId, teamNoticeId, presentationStore(sessionId, log)))
+          ? new Set(await settledTeamNoticeIds(log, sessionId, teamNoticeId, presentationStore(sessionId, log), teamPresentations))
           : null
         session = await openTextSession(commitLogJournal(log), fallback, {
           completedContext,
@@ -1791,7 +1793,8 @@ export async function localWorkspace(directory, options = {}) {
           deferRestoredQueue,
           yieldToSteering: { waits: ['wait_agent'] },
           ...(teamNoticeId && { handledHostInput: (input) => delivered.has(input.inputId) ||
-            handledTeamNotice(log, sessionId, teamNoticeId, input, openedThrough, teamPresentations) }),
+            handledTeamNotice(log, sessionId, teamNoticeId, input, openedThrough, teamPresentations,
+              revision => session?.eventsAfter(revision)) }),
           queueSignal,
           openToolBatchPolicy: ({ inputId }) =>
             localToolBatchPolicy(sameGoalRound(goalRuns.local(sessionId, goalBirth), inputId)),
@@ -3146,7 +3149,9 @@ export async function localWorkspace(directory, options = {}) {
     async passiveSessionHeader(id) {
       safeSessionId(id)
       await assertWorkspace()
-      const snapshot = await diagnosticGeneration(id, undefined, undefined)
+      // A completion can land during a passive capture. Re-read only that
+      // transient case under the same workspace checks as activity details.
+      const snapshot = await activityGeneration(id, load.signal, undefined)
       if (!snapshot) return undefined
       return {
         birth: snapshot.records()[0]?.digest,
