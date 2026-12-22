@@ -20,6 +20,8 @@ const wait = async (fn, name, ms = 14000) => {
   let manual = 0,
     automatic = 0,
     summary = 0
+  let workspaceRequests = 0
+  const workspaceNotices = []
   const noticeIssued = [],
     goalNotices = []
   const peer = await startLocalModels({
@@ -34,6 +36,11 @@ const wait = async (fn, name, ms = 14000) => {
         isGoal = user.includes('I-Harness generated goal round'),
         raw = p.result?.content ? JSON.parse(p.result.content) : null,
         n = raw?.modelContext?.toolNotice
+      if (/^Goal round \d+ of /.test(user)) {
+        if (n) workspaceNotices.push(n.count)
+        if (++workspaceRequests > 5) throw Error('Extra workspace Goal request after five identical reads')
+        return { tool: 'read_file', id: 'workspace_read_' + workspaceRequests, args: { path: 'README.md' } }
+      }
       if (user.includes('還能繼續') && !isGoal) {
         summary++
         return { text: '可以，原先的重複回合已停止。' }
@@ -125,11 +132,15 @@ const wait = async (fn, name, ms = 14000) => {
             'Advisory missing from its original work activity',
           )
           await ph('repeat-advisory')
+          // Preserve the existing source/notice checks on the legacy runner.
+          await rpc('goal/edit', { command: {
+            type: 'create', actor: 'user', expected: null, commandId: 'legacy-repeat',
+            objective: '核對帳本變更與可驗證的來源。',
+          } })
+          await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=移除目標]')"), 'Earlier Goal')
           await tap('[aria-label="工作台工具"]')
           await tap('.neo-tools-menu [role=menuitem]', '會話目標')
-          await wait(() => ui("!!document.querySelector('.neo-goal-panel textarea')"), 'Missing goal form')
-          await fill('.neo-goal-panel textarea', '核對帳本變更與可驗證的來源。')
-          await tap('.neo-goal-panel button', '建立並開始')
+          await tap('.neo-goal-panel button', '開始持續工作')
           const result = await wait(
             () => rpc('goal-run/read').then((r) => (r?.phase === 'blocked' && !r.owned ? r : null)),
             'Goal did not stop',
@@ -175,6 +186,31 @@ const wait = async (fn, name, ms = 14000) => {
           )
           if (summary !== 1 || (await rpc('goal-run/read')).usage.knownTokens !== 645)
             throw Error('Human message changed goal spend')
+          // Exercise the current workspace entry as well. It must get the
+          // same stop policy without inheriting the old Goal or its usage.
+          await tap('button.neo-create-thread')
+          const current = await wait(() => ui(`(() => {
+            const next = document.querySelector('button[data-session-id][aria-current="page"]')?.dataset.sessionId
+            return next && next !== 'repeat-ui' && document.querySelector('.neo-empty-chat textarea.composer-input') && next
+          })()`), 'Fresh workspace chat')
+          await tap('[aria-label="工作台工具"]')
+          await tap('.neo-tools-menu [role=menuitem]', '會話目標')
+          await wait(() => ui("!!document.querySelector('.neo-goal-v3-form textarea')"), 'Missing workspace Goal editor')
+          await fill('.neo-goal-v3-form textarea', '核對帳本變更與可驗證的來源。')
+          await tap('.neo-goal-v3-form button', '建立並開始')
+          const stopped = await wait(() => rpc('goal-v3/read', { sessionId: current })
+            .then(v => v.goal?.roundsClosed && v.activation === 'disarmed' && v.goal), 'Repeated Goal did not stop')
+          const saved = await rpc('open', { sessionId: current })
+          const tagged = saved.events.filter(r => r.repeat).map(r => [r.repeat.count, r.repeat.level])
+          const end = saved.events.at(-1).fact
+          if (workspaceRequests !== 5 || workspaceNotices.join(',') !== '3' || stopped.usedTokens !== 645 ||
+              stopped.roundsStarted !== 1 || stopped.roundsClosed !== 1 || stopped.openRound !== null ||
+              end.type !== 'turn/failed' || end.component !== 'session' || end.code !== 'TOOL_REPEAT_NO_PROGRESS' ||
+              JSON.stringify(tagged) !== JSON.stringify([[3, 'remind'], [5, 'pause']]))
+            throw Error('Workspace Goal did not preserve the original repeat guard')
+          await wait(() => ui("document.body.innerText.includes('本回合因連續相同的唯讀結果停止')"),
+            'Missing workspace stop reason')
+          await ph('repeat-workspace')
           await fs.writeFile(
             path.join(dir, 'verified.json'),
             JSON.stringify(
@@ -183,6 +219,7 @@ const wait = async (fn, name, ms = 14000) => {
                 ordinaryModelCalls: manual,
                 goalCalls: automatic,
                 ordinaryAfterStop: summary,
+                workspace: { requests: workspaceRequests, tokens: stopped.usedTokens, code: end.code, marks: tagged },
                 goalTokens: run.usage.knownTokens,
                 goalRound: run.round,
                 code: run.code,

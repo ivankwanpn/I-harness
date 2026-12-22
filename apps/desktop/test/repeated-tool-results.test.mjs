@@ -211,6 +211,10 @@ it.skipIf(!runtime)(
     try {
       const started = await f.start(),
         end = await f.goal('blocked')
+      console.log('Legacy repeated reads', JSON.stringify({
+        requests: n, reminders: notices.map(notice => notice.count), attempts: end.usage.attempts,
+        used: end.usage.knownTokens, code: end.code,
+      }))
       expect(end).toMatchObject({
         code: pauseCode,
         round: 1,
@@ -235,6 +239,137 @@ it.skipIf(!runtime)(
     }
   },
   22000,
+)
+it.skipIf(!runtime)(
+  'stops an automatic v3 Goal after five identical reads, keeping metering and ordinary dialogue on reopen',
+  async () => {
+    const followUp = 'What is the closing date?'
+    const notices = []
+    let requests = 0
+    const f = await fixture(row => {
+      if (row.last === followUp) return { text: 'The closing date is April 30.' }
+      const notice = row.result?.modelContext?.toolNotice
+      if (notice) notices.push([notice.count, notice.level])
+      // If dispatch is not stopped, record the extra request without starting a loop.
+      if (++requests > 5) return { text: 'No more reads.' }
+      return read(requests)
+    })
+    try {
+      const created = await f.rpc('goal-v3/control', {
+        birth: null, expectedSeq: 0,
+        command: { type: 'create', commandId: 'repeat-v3', expected: null, maxGoalRounds: 2,
+          objective: 'Check the April ledger and return the recorded date.' },
+        start: { selection, mode: 'workspace', approval: 'scoped' },
+      })
+      const { birth, ref } = created
+      const summary = async () => (await f.rpc('goal-v3/read', { birth, goalId: ref.id })).usage
+      const ended = await vi.waitFor(async () => {
+        const state = await f.rpc('goal-v3/read')
+        expect(state.goal.roundsClosed).toBeGreaterThan(0)
+        expect(state.activation).toBe('disarmed')
+        return state
+      }, { timeout: 12000, interval: 30 })
+      const facts = (await f.native()).map(row => row.fact)
+      const rounds = facts.filter(fact => fact.type === 'input/admitted' && fact.origin?.kind === 'goal')
+      const results = facts.filter(fact => fact.type === 'tool/result')
+      const marked = results.map(fact => JSON.parse(fact.modelContext ?? '{}').toolNotice).filter(Boolean)
+      const usage = await summary()
+      console.log('V3 repeated reads', JSON.stringify({
+        requests, received: notices, stored: marked.map(n => [n.count, n.level]),
+        results: results.length, terminal: facts.at(-1).type, code: facts.at(-1).code,
+        rounds: [ended.goal.roundsStarted, ended.goal.roundsClosed], used: usage.knownTokens,
+      }))
+      expect(requests).toBe(5)
+      expect(f.packets).toHaveLength(5)
+      expect(notices).toEqual([[3, 'remind']])
+      expect(marked).toMatchObject([
+        { count: 3, level: 'remind', readOnly: true },
+        { count: 5, level: 'pause', readOnly: true },
+      ])
+      expect(rounds).toMatchObject([{ origin: { goalId: ref.id, revision: 1, round: 1 } }])
+      const inputId = rounds[0].inputId
+      expect(results.map(row => row.callId)).toEqual([1, 2, 3, 4, 5].map(n => read(n).id))
+      expect(results.every(row => row.inputId === inputId && !row.errorCode)).toBe(true)
+      expect(new Set(results.map(row => row.content)).size).toBe(1)
+      expect(JSON.parse(results[0].content).content).toBe('April 30')
+      expect(facts.at(-1)).toMatchObject({ type: 'turn/failed', component: 'session', code: pauseCode, inputId })
+      expect(ended.goal).toMatchObject({ roundsStarted: 1, roundsClosed: 1, openRound: null, usedTokens: 525 })
+      expect(usage).toMatchObject({ knownTokens: 525, complete: true, pending: 0 })
+      const cold = await f.reopen()
+      expect(cold).toMatchObject({ birth, live: null, pending: [], unconfirmed: null })
+      expect(cold.events.filter(row => row.repeat).map(row => [row.repeat.count, row.repeat.level]))
+        .toEqual([[3, 'remind'], [5, 'pause']])
+      const onReopen = await f.rpc('goal-v3/read')
+      expect(onReopen).toMatchObject({ activation: 'disarmed', ref: ended.ref, goal: ended.goal })
+      expect(await summary()).toEqual(usage)
+      expect(f.packets).toHaveLength(5)
+      const beforeFollowUp = f.packets.length
+      await f.submit('operator', followUp, { mode: 'workspace', attemptBirth: birth })
+      await f.finished('operator')
+      expect(f.packets).toHaveLength(6)
+      expect(f.packets.at(-1).last).toBe(followUp)
+      expect((await f.native()).at(-1).fact).toMatchObject({
+        type: 'turn/end', inputId: 'operator', answer: 'The closing date is April 30.',
+      })
+      expect(await summary()).toEqual(usage)
+      const rows = (await f.rpc('usage/requests', { purpose: 'turn' })).rows
+      expect(rows.filter(row => row.inputId === inputId)).toHaveLength(5)
+      expect(rows.filter(row => row.inputId === 'operator')).toHaveLength(1)
+      expect(requests).toBe(5)
+      console.log('V3 repeated read recovery', JSON.stringify({
+        beforeFollowUp, afterFollowUp: f.packets.length, goalTokens: onReopen.goal.usedTokens,
+        automaticReceipts: rows.filter(row => row.inputId === inputId).length,
+        operatorReceipts: rows.filter(row => row.inputId === 'operator').length,
+      }))
+    } finally {
+      await f.close()
+    }
+  },
+  30000,
+)
+it.skipIf(!runtime).each(['ordinary', 'changing Goal'])(
+  'keeps the v3 workspace usable beyond five reads for %s turns',
+  async mode => {
+    const automatic = mode === 'changing Goal'
+    let count = 0
+    const f = await fixture(async (_packet, workspace) => {
+      if (count === 6) return { text: 'Finished six reads.' }
+      count++
+      if (automatic) await fs.writeFile(path.join(workspace, 'ledger.txt'), 'Entry ' + count)
+      return read(count)
+    })
+    try {
+      const created = await f.rpc('goal-v3/control', {
+        birth: null, expectedSeq: 0,
+        command: { type: 'create', commandId: 'read-control', expected: null, maxGoalRounds: 1,
+          objective: 'Check the April ledger and return the recorded date.' },
+        ...(automatic && { start: { selection, mode: 'workspace', approval: 'scoped' } }),
+      })
+      if (!automatic)
+        await f.submit('human', 'Read the ledger.', { mode: 'workspace', attemptBirth: created.birth })
+      await vi.waitFor(() => {
+        const terminal = f.events.some(e => ['turn/end', 'turn/failed'].includes(e.record?.fact.type))
+        expect(terminal).toBe(true)
+      }, { timeout: 12000, interval: 30 })
+      const facts = (await f.native()).map(row => row.fact)
+      const results = facts.filter(fact => fact.type === 'tool/result')
+      const notices = results.map(row => JSON.parse(row.modelContext ?? '{}').toolNotice).filter(Boolean)
+      expect(facts.filter(row => row.type === 'input/admitted'))
+        .toMatchObject([{ origin: { kind: automatic ? 'goal' : 'human' } }])
+      expect(facts.at(-1)).toMatchObject({ type: 'turn/end', answer: 'Finished six reads.' })
+      expect(results).toHaveLength(6)
+      expect(results.map(row => JSON.parse(row.content).content)).toEqual(automatic
+        ? [1, 2, 3, 4, 5, 6].map(n => 'Entry ' + n)
+        : Array(6).fill('April 30'))
+      expect(notices.map(n => [n.count, n.level])).toEqual(automatic ? [] : [[3, 'remind'], [5, 'remind']])
+      expect(f.packets).toHaveLength(7)
+      console.log('V3 repeated read control', JSON.stringify({
+        mode, requests: f.packets.length, reads: results.length, reminders: notices.map(n => n.count),
+      }))
+    } finally {
+      await f.close()
+    }
+  }, 25000,
 )
 it.skipIf(!runtime)(
   'lets a changing read run beyond the repetition threshold and verifies the autonomous goal normally',

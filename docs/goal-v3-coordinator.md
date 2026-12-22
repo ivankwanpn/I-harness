@@ -85,6 +85,7 @@ const coordinator = createGoalV3Coordinator({
 
 - 生命週期以 `store` 為準。`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear` 都會推進修訂號。主機在等待核准後及實際派送前重查執行權。清除或更換目標時，協調器只要求取消自己持有的舊目標輸入，已獲外部接收的工作仍須追蹤原結果。
 - 使用者停止建立目標的前景回合或正在執行的目標輪次時，`stop(inputId)` 會核對身分並嘗試保存主機 `pause`。未能確認停止時以 `hold` 暫停本機派工並顯示 `GOAL_STOP_UNCONFIRMED`。外部暫停或使執行中回合過期的編輯會觸發 `host.cancel`。
+- 主機核實自動輪次身分後，使用[重複工具保護](../packages/local-session/src/tool-repetition.mjs)。同一批唯讀工具連續三次取得完全相同的結果時提醒模型，連續五次時停止此輪並解除自動接續，保留讀取紀錄和用量。普通對話只提醒。工具結果改變，或人類插話生效後，重新計數。參見[桌面回歸](../apps/desktop/test/repeated-tool-results.test.mjs)。
 - 目前自動輪次內的模型只能回報 `complete` 或 `blocked`，仍須符合[工具驗收條件](goal-v3-tools.md)。成功後停止開新輪，原輪可完成最後的模型回覆，不能藉此再執行工具。已排隊但尚未開始的終止目標回合會被取消。
 - 聊天建立或恢復時，帳本記下 `originInputId` 和工具請求的 `originRequest`。促成該請求的插話已經生效，不會再次攔截首輪。原回合正常結束後，Desktop 核對請求之後才套用的人類引導及較晚排入的暫緩或繼續指示。新的停止或改向優先。進度查詢可獲答覆，原計畫暫緩。Team 通知、旁問和一般檢視不授予接續權。
 - `paused` 目標只能由使用者透過控制列明確恢復。聊天中的明確接續指示只適用於仍相符的 `active` 或 `blocked` 目標。

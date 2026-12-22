@@ -1799,8 +1799,13 @@ export async function localWorkspace(directory, options = {}) {
             handledTeamNotice(log, sessionId, teamNoticeId, input, openedThrough, teamPresentations,
               revision => session?.eventsAfter(revision)) }),
           queueSignal,
-          openToolBatchPolicy: ({ inputId }) =>
-            localToolBatchPolicy(sameGoalRound(goalRuns.local(sessionId, goalBirth), inputId)),
+          openToolBatchPolicy: ({ inputId }) => {
+            // V3 records an attested origin on admission. Matching the
+            // input prefix alone must never turn a human reminder into a stop.
+            const automatic = goalV3Live && isGoalV3RoundInput(inputId) &&
+              session?.input(inputId)?.origin?.kind === 'goal'
+            return localToolBatchPolicy(automatic || sameGoalRound(goalRuns.local(sessionId, goalBirth), inputId))
+          },
           toolsForInput: (id, inputId, grant) => {
             if (isVideoInput(inputId)) {
               const entry = videos.get(inputId)
