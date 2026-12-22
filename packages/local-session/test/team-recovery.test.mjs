@@ -2,9 +2,11 @@ import { execFileSync } from 'node:child_process'
 import { mkdir, mkdtempDisposable, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { openGitProposal } from '@ih-neo/git-workspace'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
+import * as commitLog from '@ih-neo/session-commit-log'
 import { expect, it, onTestFinished, vi } from 'vitest'
-import { startLocalModels } from '@ih-neo/test-support'
+import { fixture as gitFixture, startLocalModels } from '@ih-neo/test-support'
 import { planTeam, teamDigest, teamLedger, teamOperation } from '../src/team-ledger.mjs'
 
 const sessionId = 'recovery'
@@ -27,14 +29,19 @@ const plan = {
   tasks: [first, second, review],
 }
 
-async function fixture() {
+const draftRate = { id: 'edit', role: 'editor', brief: 'Raise the rate to eight.', files: ['rate.mjs'], dependsOn: [] }
+const reviewRate = { ...review, brief: 'Verify the red count and the rate change.',
+  files: draftRate.files, dependsOn: [first.id, draftRate.id] }
+
+async function fixture({ proposal = false } = {}) {
   const root = await mkdtempDisposable(join(tmpdir(), 'neo-team-recovery-'))
   onTestFinished(() => root.remove())
   const config = join(root.path, 'config')
-  const project = join(root.path, 'project')
+  const repo = proposal ? await gitFixture(root.path) : undefined
+  const project = repo?.repo ?? join(root.path, 'project')
   const home = join(root.path, 'state')
   await mkdir(config)
-  await mkdir(project)
+  if (!repo) await mkdir(project)
 
   const red = Promise.withResolvers()
   const blue = Promise.withResolvers()
@@ -49,10 +56,13 @@ async function fixture() {
       const data = JSON.parse(body.messages.findLast((m) => m.role === 'user').content)
       const system = body.messages.filter((m) => ['system', 'developer'].includes(m.role)).map((m) => m.content)
       packets.push({ data, system: system.join('\n'), model: body.model })
-      if (data.brief === review.brief) {
+      if (data.brief === review.brief || data.brief === reviewRate.brief) {
         const evidence = data.handoff.dependencies.map((d) => d.evidence)
-        return { text: JSON.stringify({ verdict: 'approve', summary: 'Five tags.', evidence }) }
+        const summary = data.brief === review.brief ? 'Five tags.' : 'Two red tags and a rate of eight.'
+        return { text: JSON.stringify({ verdict: 'approve', summary, evidence }) }
       }
+      if (data.brief === draftRate.brief)
+        return { text: JSON.stringify({ edits: [{ file: 1, oldText: 'rate = 7', newText: 'rate = 8' }] }) }
       await (data.brief === first.brief ? red : blue).promise
       return { text: data.brief === first.brief ? 'Two red tags.' : 'Three blue tags.' }
     },
@@ -75,11 +85,11 @@ async function fixture() {
   vi.stubEnv('IH_NEO_MODEL', '')
   vi.stubEnv('IH_NEO_API_KEY', '')
 
-  async function open(run, onJob) {
-    const ws = await localWorkspace(project, { home, runtime: process.env.IH_AUDIT_GATEWAY })
+  async function open(run, { onJob, storage } = {}) {
+    const ws = await localWorkspace(project, { home, runtime: process.env.IH_AUDIT_GATEWAY, storage })
     return withResource(ws, () => withResource(ws.backgroundJobs(onJob), (jobs) => run(ws, jobs)))
   }
-  return { project, home, config, packets, open, release, finishRed: red.resolve }
+  return { project, home, config, packets, open, release, finishRed: red.resolve, repo }
 }
 
 async function duringDispatch(inspect, atReceipt) {
@@ -135,7 +145,7 @@ async function duringDispatch(inspect, atReceipt) {
       done.tasks.slice(0, 2).map((t) => t.receipt.evidence),
     )
     expect(await jobs.list(sessionId)).toHaveLength(3)
-  }, (job) => onJob?.(job))
+  }, { onJob: job => onJob?.(job) })
 }
 
 function expectPassiveReader({ project, home, config }, status, completed) {
@@ -192,6 +202,129 @@ it.each(['start', 'status', 'subscribe'])('isolates %s roles from the pending re
     Reflect.set(roles, 'reviewer', { ...roles.reviewer, promptPrefix: changedPrompt })
   })
 }, 20000)
+
+// Cut only the downstream claim. The completed jobs, their team receipts and
+// the Git suggestion all pass through the real writers before the interruption.
+function interruptClaim(cut) {
+  return {
+    ...commitLog,
+    async openCommitLog(options, mode, ...args) {
+      const log = await commitLog.openCommitLog(options, mode, ...args)
+      if (mode !== 'write' || log.header().kind !== 'ih-neo/agent-team') return log
+      return {
+        header: () => log.header(),
+        records: () => log.records(),
+        close: () => log.close(),
+        append: build => log.append(context => {
+          const entry = build(context)
+          const command = entry.ops[0].patch.value.event?.command
+          if (command?.type === 'claim' && command.operationId === cut.operationId) throw cut.error
+          return entry
+        }),
+      }
+    },
+  }
+}
+
+async function interruptBeforeReview(f) {
+  const { head } = f.repo
+  const batch = {
+    ...plan,
+    roles: { reader: plan.roles.reader, editor: { description: 'Propose a rate change.' },
+      reviewer: { description: 'Check the count and the proposed edit independently.' } },
+    accessByRole: { ...plan.accessByRole, editor: 'propose' },
+    tasks: [first, draftRate, reviewRate],
+  }
+  const cut = { error: new Error('Interrupted before the dependent claim') }
+  return f.open(async (ws, jobs) => {
+    const binding = await withResource(await ws.location(sessionId, { propose: true }).writer(false),
+      log => log.header().proposal)
+    const preview = await ws.teams.preview(sessionId, batch, ws.load.signal)
+    const started = await ws.teams.start(sessionId, batch, preview.digest, jobs, ws.load.signal)
+    cut.operationId = started.tasks[2].operationId
+    f.release()
+    await expect(ws.teams.join(sessionId, plan.id, jobs)).rejects.toBe(cut.error)
+    const state = await ws.teams.status(sessionId, plan.id, jobs)
+    expect(state).toMatchObject({
+      phase: 'active', running: false, sourceRevision: head,
+      tasks: [
+        { ...first, status: 'completed', attempt: 1 },
+        { ...draftRate, status: 'completed', attempt: 1 },
+        { ...reviewRate, status: 'pending', operationId: cut.operationId, receipt: null },
+      ],
+    })
+    const saved = await Promise.all(state.tasks.slice(0, 2).map(t => jobs.get(sessionId, t.jobId, true)))
+    saved.forEach((job, i) => {
+      expect(job.status).toBe('completed')
+      expect(state.tasks[i].receipt.evidence).toBe(teamDigest([job.id, job.receipt.sha256]))
+    })
+    const id = saved[1].id
+    const held = await ws.coding.preview(sessionId, { id }, jobs, ws.load.signal)
+    expect(held).toMatchObject({ teamReviewRequired: true, revision: head, target: saved[1].result.suggestion.revision })
+    return { binding, state, saved, proof: { id, digest: held.digest } }
+  }, { storage: interruptClaim(cut) })
+}
+
+it.each(['unchanged', 'advanced'])('resumes only the waiting review after its prerequisites finish, parent %s', async mode => {
+  const f = await fixture({ proposal: true })
+  const { git, head, localState } = f.repo
+  const local = await localState()
+  const [path] = draftRate.files
+  const before = await interruptBeforeReview(f)
+  const parent = await openGitProposal(f.project, before.binding)
+  if (mode === 'advanced') {
+    const edit = parent.tools(true).find(t => t.definition.name === 'edit_file')
+    const result = await edit.execute({
+      path, revision: head, version: git('rev-parse', head + ':' + path), oldText: 'rate = 7', newText: 'rate = 9',
+    }, { sessionId, inputId: 'other', callId: 'change', start: 1, request: 1, signal: new AbortController().signal })
+    expect(result.errorCode).toBeUndefined()
+  }
+  const revision = (await parent.status()).revision
+  expect(revision === head).toBe(mode === 'unchanged')
+  const done = await f.open(async (ws, jobs) => {
+    const { state, saved, proof } = before
+    expect(await ws.teams.list(sessionId, jobs)).toEqual([state])
+    expect(await ws.teams.join(sessionId, plan.id, jobs)).toEqual(state)
+    expect(await jobs.list(sessionId)).toHaveLength(2)
+    for (const job of saved) expect(await jobs.get(sessionId, job.id, true)).toEqual(job)
+    expect(f.packets.map(p => p.data.brief).sort()).toEqual([first.brief, draftRate.brief].sort())
+    await ws.teams.resume(sessionId, plan.id, { revision: state.revision }, jobs, ws.load.signal)
+    const result = await ws.teams.join(sessionId, plan.id, jobs)
+    expect(result).toMatchObject({ phase: 'completed', running: false, revision: state.revision + 2 })
+    expect(result.tasks.slice(0, 2)).toEqual(state.tasks.slice(0, 2))
+    expect(result.tasks[2]).toMatchObject({ ...reviewRate, status: 'completed', operationId: state.tasks[2].operationId,
+      attempt: 1, receipt: { approved: true } })
+    const { data } = f.packets[2]
+    expect(data).toMatchObject({ brief: reviewRate.brief, revision: head, files: [{ path, content: 'export const rate = 7\n' }] })
+    expect(data.handoff.dependencies).toEqual([
+      { id: first.id, evidence: state.tasks[0].receipt.evidence, text: saved[0].result.text },
+      { id: draftRate.id, evidence: state.tasks[1].receipt.evidence, text: expect.any(String) },
+    ])
+    expect(JSON.parse(data.handoff.dependencies[1].text)).toMatchObject({
+      revision: head, proposal: saved[1].result.suggestion.revision, edits: saved[1].result.codingRequest.edits,
+    })
+    expect((await parent.status()).revision).toBe(revision)
+    if (mode === 'advanced') {
+      expect(await ws.coding.preview(sessionId, { id: proof.id }, jobs, ws.load.signal)).toMatchObject({ stale: true })
+      await expect(ws.coding.apply(sessionId, proof, jobs, ws.load.signal))
+        .rejects.toMatchObject({ code: 'CODING_SUGGESTION_CHANGED' })
+      expect((await parent.status()).revision).toBe(revision)
+    } else {
+      await ws.coding.apply(sessionId, proof, jobs, ws.load.signal)
+    }
+    expect(git('show', before.binding.ref + ':' + path)).toBe('export const rate = ' + (mode === 'advanced' ? '9' : '8'))
+    return result
+  })
+  await f.open(async (ws, jobs) => {
+    expect(await ws.teams.resume(sessionId, plan.id, { revision: done.revision }, jobs, ws.load.signal)).toEqual(done)
+    expect(await jobs.list(sessionId)).toHaveLength(3)
+    const reviewJob = await jobs.get(sessionId, done.tasks[2].jobId, true)
+    expect(done.tasks[2].receipt.evidence).toBe(teamDigest([reviewJob.id, reviewJob.receipt.sha256]))
+    expect(JSON.parse(reviewJob.result.text).evidence).toEqual(before.state.tasks.slice(0, 2).map(t => t.receipt.evidence))
+  })
+  expect(f.packets).toHaveLength(3)
+  expect(await localState()).toEqual(local)
+}, 60000)
 
 // Seed only the durable boundaries. No supervisor is attached to this claim.
 const pinned = teamDigest('original proposal request')

@@ -3,7 +3,8 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProposalDecision } from '../src/ProposalDecision.jsx'
-import { adoptionText, completionText } from '../src/team-results.mjs'
+import { adoptionText, completionText, teammateReport } from '../src/team-results.mjs'
+import { timelineRows } from '../src/view.mjs'
 import { setLanguage } from '../src/ui-language.mjs'
 
 vi.mock('../build/retained.mjs', () => ({
@@ -92,6 +93,56 @@ describe('team suggestion display', () => {
       dom.window.close()
       vi.unstubAllGlobals()
     }
+  })
+
+  const unit = { tool: 'run_workspace_check', id: 'unit', status: 'failed', exitCode: 1 }
+  const interrupted = { status: 'interrupted', answer: null, verification: { scope: 'turn', checks: [unit], omitted: 0 } }
+
+  it.each([
+    ['zh-Hant', '已中斷', '失敗', '退出碼 1'],
+    ['zh-Hans', '已中断', '失败', '退出码 1'],
+    ['en', 'Interrupted', 'Failed', 'Exit code 1'],
+  ])('shows the check receipt after an interrupted lead in %s', (language, status, result, exit) => {
+    setLanguage(language)
+    const inputId = 'teammate:~tm-c-' + 'a'.repeat(24)
+    const text = JSON.stringify(interrupted)
+    const facts = [
+      { type: 'input/admitted', inputId, origin: { kind: 'host', purpose: 'teammate' }, text },
+      { type: 'turn/interrupted', inputId: 'lead', start: 2 },
+      { type: 'input/cancelled', inputId },
+    ]
+    const rows = timelineRows(facts.map((fact, i) => ({ revision: i + 3, fact })))
+    const report = rows.find(r => r.id === 'teammate-report:3')
+    expect(report).toMatchObject({ kind: 'message', role: 'assistant' })
+    for (const token of [status, 'unit', result, exit]) expect(report.text).toContain(token)
+    expect(facts[0].text).toBe(text)
+  })
+
+  it('keeps the original answer and only labels validated turn checks as passed', () => {
+    setLanguage('en')
+    const answer = 'Review **details**'
+    const passed = { tool: 'run_confined_snapshot_check', id: 'smoke', status: 'passed', exitCode: 0 }
+    const render = (checks, scope = 'turn') => teammateReport(JSON.stringify({
+      status: 'completed', answer, verification: { scope, checks, omitted: 0 },
+    }))
+    const report = render([unit, passed])
+    for (const token of [answer, 'unit', 'Failed', 'smoke', 'Passed', 'Exit code 0']) expect(report).toContain(token)
+    expect(render([passed], 'session')).toBe(answer)
+    const prose = JSON.stringify({ verification: { scope: 'turn', checks: [passed], omitted: 0 } })
+    expect(teammateReport(JSON.stringify({ status: 'completed', answer: prose }))).toBe(prose)
+    const invalid = render([
+      { ...passed, tool: 'read_file' }, { ...passed, id: 'bad\n# injected' },
+      { ...passed, exitCode: 1 }, { ...passed, exitCode: '0' }, { ...passed, outputTruncated: true },
+      { ...passed, status: 'failed' }, { ...passed, status: 'unknown' }, { ...passed, outcomeUnknown: true },
+    ])
+    expect(invalid).not.toContain('Passed')
+    expect(invalid).not.toContain('injected')
+    expect(invalid).toContain('Failed')
+    expect(invalid).toContain('Unknown')
+    expect(invalid).toContain('Recorded output truncated')
+    const unrun = render([{ tool: 'run_confined_snapshot_command', id: null, status: 'unrun', exitCode: null }])
+    expect(unrun).toContain('Isolated snapshot command · Not run')
+    expect(unrun).not.toContain('Exit code')
   })
 
   it('preserves the receipt and current revision when switching languages', () => {

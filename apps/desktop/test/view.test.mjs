@@ -212,7 +212,8 @@ it('shows the original late report inline after a stopped wait, without turning 
   const cancelled = { type: 'input/cancelled', inputId: id }
   const stopped = { type: 'turn/stopped', inputId: 'previous', start: 2 }
   const rows = (...list) => timelineRows(list.map((fact, i) => ({ revision: i + 3, fact })))
-  for (const view of [rows(stopped, late, cancelled), rows(late, stopped, cancelled)]) {
+  const interrupted = { ...stopped, type: 'turn/interrupted' }
+  for (const view of [rows(stopped, late, cancelled), rows(late, stopped, cancelled), rows(late, interrupted, cancelled)]) {
     const report = view.filter(r => r.id.startsWith('teammate-report:'))
     expect(report).toHaveLength(1)
     expect(report[0]).toMatchObject({ kind: 'message', role: 'assistant', text: '**子代理回報**\n\n' + raw })

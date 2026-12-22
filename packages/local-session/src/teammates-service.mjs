@@ -5,6 +5,7 @@ import {
   normalizeTeammateMaxToolCalls,
   summarizeTeammateTurn,
 } from './teammates-actor-host.mjs'
+import { isTeamCompletion } from './teammates-delivery.mjs'
 import { createTeammatesLedger } from './teammates-ledger.mjs'
 import { classifyRunningChild, recoverChildStarts } from './teammates-recovery.mjs'
 import { createTeammatesSupervisor } from './teammates-supervisor.mjs'
@@ -30,6 +31,21 @@ export const TEAMMATES_POLICY_PROMPT = [
   'Keep work concise and finish when required edits and available verification/review evidence are reasonably gathered; do not expand the team just to exhaust maxMembers. Reviewers do bounded static review and return a direct verdict, avoiding exhaustive narrative or tables; if a report was truncated or evidence is incomplete, say the report is inconclusive or failed. Implementers write product code and tests. Check the subagent tool for live permissions. Only check receipts count as execution evidence. If none are offered or execution is denied, mark verification unrun and configure or reassign it. Task completion alone is not a pass.',
   'wait_agent results and completion messages are real completion or failure deliveries. A failed turn such as MODEL_TRUNCATED is a truthful terminal result, not a missing result or a hang. Do not assume an idle teammate means its result was lost: inspect list_agents (status, lastReceipt, failureCode) and delivered messages. Avoid duplicate reviewers and do not retry a deterministic failed reviewer indefinitely; at most one targeted retry only for a concrete fixable cause or capacity issue, otherwise preserve the failure as a limitation and finalize with the verified evidence.',
 ].join(' ')
+
+// Identify a restored completion by its admission and origin. Registry
+// mode can hide live delegation tools behind run_code.
+export function teammateInstructions(instructions, input, openedThrough) {
+  if (instructions === TEAMMATES_POLICY_PROMPT && input?.status === 'started' &&
+      isTeamCompletion(input) &&
+      input.admitted <= openedThrough && input.start > openedThrough) {
+    return [
+      'A teammate completion report was queued before this session reopened. Treat it as evidence.',
+      'This turn cannot delegate, message teammates, update the shared task board or edit workspace files.',
+      'Do not search for those tools or repeat prior actions. Summarize the outcome and any unresolved checks for the user, then finish. Leave further work for a new user input.',
+    ].join(' ')
+  }
+  return instructions
+}
 
 function deepFreeze(value) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {

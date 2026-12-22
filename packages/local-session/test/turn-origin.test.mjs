@@ -2,8 +2,11 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, onTestFinished, vi } from 'vitest'
+import { makeCompletionMessageId } from '@ih-neo/teammates'
 import {
+  TEAMMATES_POLICY_PROMPT,
   createGoalRunner,
+  createTeammatesTools,
   localWorkspace,
   readForkHistory,
   withResource,
@@ -18,12 +21,12 @@ const selection = { model: 'fixture', profile: null }
 const binding = { ...selection, version: 1, fingerprint: 'a'.repeat(64) }
 const human = { kind: 'human' }
 
-async function workspaceFixture(prefix) {
+async function workspaceFixture(prefix, ptc) {
   const root = await mkdtemp(join(tmpdir(), prefix))
   onTestFinished(() => rm(root, { recursive: true, force: true }))
   const folder = join(root, 'workspace')
   await mkdir(folder)
-  const ws = await localWorkspace(folder, { home: join(root, 'home') })
+  const ws = await localWorkspace(folder, { home: join(root, 'home'), ptc })
   onTestFinished(() => ws.close())
   return ws
 }
@@ -37,6 +40,57 @@ function answeringModel(seen = []) {
     },
   }
 }
+
+it.each([false, true])('limits recovery guidance to a queued teammate completion (PTC %s)', async program => {
+  const ws = await workspaceFixture('neo-team-notice-', program ? { mode: 'registry' } : false)
+  const sessionId = 'lead'
+  const teamNoticeId = 'desktop-team:' + sessionId
+  const token = turnId => 'teammate:' + makeCompletionMessageId(teamNoticeId, 'worker', turnId)
+  const teammate = { kind: 'host', purpose: 'teammate' }
+  const text = JSON.stringify({ status: 'completed', answer: 'File checked.' })
+  const cold = [
+    [token('before'), teammate],
+    [token('human'), human],
+    [token('automation'), { kind: 'host', purpose: 'automation' }],
+    [token('disposition').replace('~tm-c-', '~tm-d-'), teammate],
+    [token('malformed') + '-extra', teammate],
+  ]
+  const loc = ws.location(sessionId, { workspaceEdits: true })
+  await withResource(await loc.writer(false), async log => {
+    for (const [inputId, origin] of cold) {
+      const neoTextFact = { type: 'input/admitted', inputId, origin, text, approval: 'ask-changes' }
+      await log.append({ ops: [{ kind: 'meta', patch: { neoTextFact } }] })
+    }
+  })
+  const unused = vi.fn()
+  const tools = createTeammatesTools({
+    root: { sessionId }, listAgents: unused, waitAgent: unused, send: unused, spawn: unused, interrupt: unused,
+  })
+  const seen = []
+  await withResource(await loc.writer(true), async log => {
+    const options = { teamNoticeId, extraInstructions: TEAMMATES_POLICY_PROMPT, operatorTools: () => tools }
+    await withResource(await loc.execute(log, answeringModel(seen), options), async actor => {
+      for (const [id] of cold) expect((await actor.session.settled(id)).status).toBe('completed')
+      const liveId = token('live')
+      await actor.session.submit(liveId, text, { origin: teammate, approval: 'ask-changes' })
+      expect((await actor.session.settled(liveId)).status).toBe('completed')
+      expect(seen.map(r => r.inputId)).toEqual([...cold.map(([id]) => id), liveId])
+    })
+  })
+  const [report, ...controls] = seen
+  expect(report.instructions).not.toContain(TEAMMATES_POLICY_PROMPT)
+  expect(report.instructions).toContain('This turn cannot delegate')
+  expect(report.instructions).toContain('Do not search for those tools')
+  for (const control of controls) expect(control.instructions).toContain(TEAMMATES_POLICY_PROMPT)
+  expect(report.tools).toEqual(controls[0].tools)
+  if (program) {
+    for (const request of seen) expect(request.tools.map(t => t.name)).toEqual(['run_code'])
+  } else {
+    expect(report.tools.map(t => t.name)).not.toContain('subagent')
+    expect(seen.at(-1).tools.map(t => t.name)).toContain('subagent')
+  }
+  expect(unused).not.toHaveBeenCalled()
+}, 20000)
 
 it('stamps explicit host origins on new schema-4 sessions and keeps default admission unknown', async () => {
   const ws = await workspaceFixture('neo-local-origin-')

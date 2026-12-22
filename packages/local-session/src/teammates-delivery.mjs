@@ -67,11 +67,70 @@ function stoppedDuringWait(history, end, revision) {
   return false
 }
 
-export function handledTeamNotice(log, root, teamId, input) {
-  if (input.status !== 'queued' || input.origin?.kind !== 'host' || input.origin.purpose !== 'teammate' ||
-      !input.inputId.startsWith('teammate:~tm-c-') || !input.text) return false
+export function isTeamCompletion(input) {
+  return input.origin?.kind === 'host' && input.origin.purpose === 'teammate' &&
+    /^teammate:~tm-c-[a-f0-9]{24}$/.test(input.inputId)
+}
+
+function queuedCompletion(input) {
+  return input.status === 'queued' && isTeamCompletion(input) && !!input.text
+}
+
+function matchesNotice(root, teamId, input) {
   const messageId = input.inputId.slice('teammate:'.length)
-  const match = (v) => exactReport(v, root, teamId, messageId, input.text)
+  return (v) => exactReport(v, root, teamId, messageId, input.text)
+}
+
+// A crash can occur just after a result commits, before the model sees it.
+// Retire only notices proved by a full, completed dispatch AND its next
+// committed request. A truncated context or missing reading keeps the wake.
+export async function observedTeamNotices(log, root, teamId, turn, presentations) {
+  if (turn.status !== 'interrupted') return []
+  try {
+    const history = openTextEventHistory(log)
+    const queued = history.inputs.filter(queuedCompletion)
+    if (!queued.length) return []
+    const full = new Map()
+    for (const row of await presentations.read([turn.inputId])) {
+      if (row.inputId !== turn.inputId || row.start !== turn.start) continue
+      full.set(row.step, !full.has(row.step) && row.status === 'completed' &&
+        row.inputMeter?.outcome === 'tools' && row.inputMeter.attempts === 1 && !row.inputMeter.unconfirmed &&
+        !row.contextRetry && !row.activeContext)
+    }
+    const seen = new Set()
+    let step, results = []
+    for (let i = turn.start + 1; i <= history.headRevision; i++) {
+      const f = history.entryAt(i).record.fact
+      if (f.inputId !== turn.inputId || f.start !== turn.start) continue
+      if (f.type === 'turn/interrupted') return [...seen]
+      if (f.type === 'tool/result') {
+        step = i
+        const call = history.entryAt(f.request).record.fact.calls.find(c => c.id === f.callId)
+        // Core can page the raw run before its inspected value reaches the model.
+        if (call?.name === 'wait_agent' || call?.name === 'list_agents' ||
+            (call?.name === 'run_code' && !isPageableToolOutput(f.content)))
+          results.push({ call, result: f })
+      } else if (f.type === 'steer/applied') {
+        step = i
+      } else if (f.type === 'tool/request') {
+        if (full.get(step) && results.length) {
+          for (const input of queued) {
+            const match = matchesNotice(root, teamId, input)
+            if (results.some(({ call, result }) => readByModel(call, result, match))) seen.add(input.inputId)
+          }
+        }
+        results = []
+      }
+    }
+  } catch {
+    // A missing or unverifiable side receipt must not prevent recovery.
+  }
+  return []
+}
+
+export function handledTeamNotice(log, root, teamId, input) {
+  if (!queuedCompletion(input)) return false
+  const match = matchesNotice(root, teamId, input)
   try {
     const history = openTextEventHistory(log)
     // Look at completed turns while this notice was queued, plus the last

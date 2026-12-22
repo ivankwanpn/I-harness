@@ -306,15 +306,15 @@ export function timelineRows(records, steering = [], historical = false, pending
   const lateReports = new Set()
   const backgroundStarts = new Map()
   const finished = new Set(localCommands.filter(job => !runningCommand(job) && job.status !== 'unconfirmed').map(job => job.id))
-  let stopped = false
+  let noLeadReply = false
   for (const { fact } of records) {
     if (fact.type === 'input/cancelled') {
       terminal.add(fact.inputId)
-      if (stopped && fact.inputId.startsWith('teammate:~tm-c-')) lateReports.add(fact.inputId)
+      if (noLeadReply && fact.inputId.startsWith('teammate:~tm-c-')) lateReports.add(fact.inputId)
     } else if (['turn/end', 'turn/failed', 'turn/stopped', 'turn/interrupted'].includes(fact.type)) {
       terminal.add(fact.inputId)
-      stopped = fact.type === 'turn/stopped'
-    } else if (fact.type === 'turn/start') stopped = false
+      noLeadReply = fact.type === 'turn/stopped' || fact.type === 'turn/interrupted'
+    } else if (fact.type === 'turn/start') noLeadReply = false
   }
   const statuses = new Map(steering.map((s) => [s.steerId, s.status]))
   const inputs = new Map(
@@ -371,7 +371,7 @@ export function timelineRows(records, steering = [], historical = false, pending
       continue
     }
     if (f.type === 'input/admitted' && isTeammateNotice(f)) {
-      // A stopped lead produces no follow-up answer. Show the original
+      // A stopped or interrupted lead has no reply. Show the original
       // report in full using the transcript's Markdown renderer.
       if (lateReports.has(f.inputId)) {
         rows.push({

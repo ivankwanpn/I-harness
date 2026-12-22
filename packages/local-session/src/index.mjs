@@ -139,7 +139,8 @@ import {
 } from './ptc-host.mjs'
 import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { programMemory } from './ptc-registry.mjs'
-import { handledTeamNotice, readTeamActivity } from './teammates-delivery.mjs'
+import { teammateInstructions } from './teammates-service.mjs'
+import { handledTeamNotice, observedTeamNotices, readTeamActivity } from './teammates-delivery.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
 import { toolDiscoveryNames } from '@ih-neo/tool-discovery'
 import { readPlanTool } from './read-plan.mjs'
@@ -1367,13 +1368,17 @@ export async function localWorkspace(directory, options = {}) {
         },
       ]
       // New deferred tools document their use at discovery; keep the shared prompt prefix stable.
-      const systemPrompt = (available) => {
+      const openedThrough = teamNoticeId ? log.records().length - 1 : 0
+      const systemPrompt = (available, inputId) => {
         const base = foregroundPrompt(
           { version: log.header().promptVersion, nativeVerificationName, proposal, preset },
           available,
         )
-        return typeof extraInstructions === 'string' && extraInstructions.length
-          ? base + '\n\n' + extraInstructions
+        const instructions = teamNoticeId && inputId
+          ? teammateInstructions(extraInstructions, session?.input(inputId), openedThrough)
+          : extraInstructions
+        return typeof instructions === 'string' && instructions.length
+          ? base + '\n\n' + instructions
           : base
       }
       const imageStore = images(sessionId)
@@ -2121,6 +2126,8 @@ export async function localWorkspace(directory, options = {}) {
           }),
         ),
       display: (log, ids) => presentationStore(sessionId, log).read(ids),
+      observedTeamNotices: (log, teamId, turn) =>
+        observedTeamNotices(log, sessionId, teamId, turn, presentationStore(sessionId, log)),
       async todos(log) {
         const service = tasks(log)
         return service.forDisplay(await service.read(sessionId))

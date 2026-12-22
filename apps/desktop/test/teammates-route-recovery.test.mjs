@@ -7,7 +7,10 @@ import { openTextEventHistory } from '@ih-neo/commit-log-journal'
 import { TEAMMATE_ACTOR_CAPABILITIES, createTeammatesLedger, localWorkspace, withResource } from '@ih-neo/local-session'
 import { createDesktopHost } from '../src/host.mjs'
 
-it('keeps the lead usable after a queued child route changes across Desktop restarts', async () => {
+it.each([
+  ['changes', 'worker', 'MODEL_BINDING_CHANGED'],
+  ['is removed', 'other-worker', 'PROFILE_MODEL_UNAVAILABLE'],
+])('keeps the lead usable when a queued child profile %s across Desktop restarts', async (_, profile, failureCode) => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-team-route-'))
   const workspace = path.join(root, 'workspace')
   const home = path.join(root, 'home')
@@ -19,8 +22,10 @@ it('keeps the lead usable after a queued child route changes across Desktop rest
     async handleTool() { await gate.promise; return { text: 'Late answer' } },
   })
   const replacement = await startLocalModels()
+  const leadInputs = []
   const lead = await startLocalModels({
     handleTool({ result, body }) {
+      if (!result) leadInputs.push(body.messages.at(-1).content)
       if (result?.id === 'start')
         return { tool: 'send_message', id: 'followup', args: { target: 'alpha', message: 'Private second input' } }
       if (!result && body.messages.at(-1).content.includes('Start worker'))
@@ -36,8 +41,8 @@ it('keeps the lead usable after a queued child route changes across Desktop rest
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
   vi.stubEnv('IH_NEO_API_KEY', 'synthetic')
   vi.stubEnv('NEO_ROUTE_TEST', 'synthetic')
-  const configure = peer => writeFile(path.join(config, 'settings.json'), JSON.stringify({
-    llm: { providers: { worker: {
+  const configure = (peer, name = 'worker') => writeFile(path.join(config, 'settings.json'), JSON.stringify({
+    llm: { providers: { [name]: {
       protocol: 'openai-completions', apiKeyEnv: 'NEO_ROUTE_TEST', baseURL: peer.baseUrl,
       models: [{ id: 'review', name: 'review' }],
     } } },
@@ -81,9 +86,20 @@ it('keeps the lead usable after a queued child route changes across Desktop rest
     expect(child.calls).toHaveLength(1)
     expect(lead.calls).toHaveLength(3)
   }, { timeout: 8000 })
+  const before = (await ledger.read()).state
+  const worker = before.members.find(member => member.name === 'alpha')
+  const assignments = before.messages.filter(message => message.to === worker.id)
+  expect(assignments).toMatchObject([
+    { kind: 'initial', body: 'Private first input', status: 'acknowledged' },
+    { kind: 'message', body: 'Private second input', status: 'acknowledged' },
+  ])
+  const [first, queued] = assignments.map(message => message.delivery.turnId)
+  expect(first).toBe(worker.activeTurnId)
+  expect(queued).not.toBe(first)
+  expect([first, queued]).toEqual(assignments.map(message => message.id))
   await host.close()
   gate.resolve()
-  await configure(replacement)
+  await configure(replacement, profile)
   host = await open()
   expect((await rpc('open')).birth).toBe(birth)
   await rpc('submit', { inputId: 'after', text: 'Continue independently', mode: 'workspace' })
@@ -93,15 +109,37 @@ it('keeps the lead usable after a queued child route changes across Desktop rest
       status: 'completed', answer: 'Lead available',
     })
     const reports = history.filter(input => input.origin?.purpose === 'teammate')
-    expect(reports).toHaveLength(2)
-    expect(reports.map(input => JSON.parse(input.text).code)).toContain('MODEL_BINDING_CHANGED')
+    expect(reports.map(input => JSON.parse(input.text))).toMatchObject([
+      { status: 'stopped', answer: null },
+      { status: 'failed', answer: null, code: failureCode },
+    ])
     expect(reports.every(input => input.status === 'completed')).toBe(true)
   }, { timeout: 8000 })
-  const delivered = (await inputs()).map(input => input.inputId)
+  const history = await inputs()
+  const delivered = history.map(input => input.inputId)
   await host.close()
   const { state } = await ledger.read()
   expect(state.receipts.filter(r => r.memberId === sessionId).map(r => r.turnId)).toEqual(delivered)
-  expect(state.messages.filter(m => m.kind === 'completion').map(m => m.status)).toEqual(['acknowledged', 'acknowledged'])
+  const receipts = state.receipts.filter(r => r.memberId === worker.id)
+  expect(receipts).toMatchObject([
+    { turnId: first, status: 'stopped' },
+    { turnId: queued, status: 'failed' },
+  ])
+  const messages = state.messages.filter(m => m.kind === 'completion')
+  expect(messages).toHaveLength(2)
+  expect(messages[0].id).not.toBe(messages[1].id)
+  for (const [i, message] of messages.entries()) {
+    const { status, summary } = receipts[i]
+    const token = 'teammate:' + message.id
+    expect(message).toMatchObject({
+      from: worker.id, to: sessionId, status: 'acknowledged', body: summary,
+      completion: { outcome: status, summary }, delivery: { inputId: token },
+    })
+    expect(history.filter(input => input.inputId === token)).toMatchObject([
+      { origin: { kind: 'host', purpose: 'teammate' }, text: summary, status: 'completed' },
+    ])
+    expect(JSON.parse(summary).usage).toMatchObject({ knownInputTokens: null, outputTokens: null, totalTokens: null })
+  }
   host = await open()
   expect((await rpc('open')).birth).toBe(birth)
   await rpc('submit', { inputId: 'again', text: 'Check for duplicate reports', mode: 'workspace' })
@@ -112,8 +150,11 @@ it('keeps the lead usable after a queued child route changes across Desktop rest
   }, { timeout: 8000 })
   expect(child.calls).toHaveLength(1)
   expect(replacement.calls).toEqual([])
+  expect(JSON.stringify(leadInputs)).not.toContain('Private ')
   await host.close()
-  expect((await ledger.read()).state.receipts.filter(r => r.memberId === sessionId).map(r => r.turnId))
-    .toEqual([...delivered, 'again'])
+  const reopened = (await ledger.read()).state
+  expect(reopened.receipts.filter(r => r.memberId === sessionId).map(r => r.turnId)).toEqual([...delivered, 'again'])
+  expect(reopened.receipts.filter(r => r.memberId === worker.id)).toEqual(receipts)
+  expect(reopened.messages.filter(m => m.kind === 'completion')).toEqual(messages)
   expect(notices.filter(n => n.type === 'teammates/lifecycle-error')).toEqual([])
 }, 30000)

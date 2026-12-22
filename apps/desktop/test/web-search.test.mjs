@@ -9,7 +9,7 @@ import { Readable } from 'node:stream'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { startLocalModels } from '@ih-neo/test-support'
-import { createDesktopHost } from '../src/host.mjs'
+import { createDesktopHost, desktopPtcOption } from '../src/host.mjs'
 
 const wire = { send: vi.fn(), page: vi.fn() }
 const runtime = process.env.IH_AUDIT_GATEWAY
@@ -628,6 +628,113 @@ test('pages a long web response in the original program and after a restart with
   await f.next('turn/end')
   expect(wire.send).toHaveBeenCalledTimes(3)
   expect(wire.page).not.toHaveBeenCalled()
+}, 65000)
+
+test('crosses the desktop fetch paging boundary without losing a character or repeating a confirmed write', async () => {
+  const limit = desktopPtcOption({}).limits.maxStructuredStringLength
+  const pageSize = 16 * 1024
+  // Keep the encoded payload below the separate byte limit. Put a surrogate pair
+  // across the first page boundary and distinguish every subsequent block.
+  const numbered = Array.from({ length: Math.ceil((limit + 1) / 16) },
+    (_, i) => 'entry-' + String(i).padStart(9, '0') + '|').join('')
+  const source = numbered.slice(0, pageSize - 1) + '🚀' + numbered.slice(pageSize + 1)
+  const sizes = [limit - 1, limit, limit + 1]
+  const content = { a: 'first result', b: '第二筆結果', c: '' }
+  const f = await webProgram(content)
+  const inputId = 'page-boundary'
+  const bound = await f.start(inputId, ['web_fetch'])
+  bound.reply(program('write-once', "await tools.write({path:'once.txt',content:'one confirmed write'})"))
+  await f.allow('create_workspace_file')
+  let next = await f.next('model')
+  expect(JSON.parse(next.result.content).calls).toEqual([{ tool: 'create_workspace_file', status: 'success' }])
+
+  // The URLs, input, host and collection program stay fixed. Only the mock's third response changes.
+  const readPages = [
+    'for (let offset = nextOffset; offset != null;) {',
+    '  const page = await tools.read_saved_output({kind:"read",ref,offset})',
+    '  if (page.offset !== offset || !page.text || page.offsetUnit !== "utf16" ||',
+    '      page.ref !== ref || page.sourceTruncated !== false) throw Error("Bad page")',
+    '  const end = offset + page.text.length',
+    '  if (page.nextOffset !== (end === page.totalUnits ? null : end)) throw Error("Bad cursor")',
+    '  parts.push(page.text)',
+    '  offset = page.nextOffset',
+    '}',
+  ]
+  const collect = [
+    'const batch = await Promise.all(["a","b","c"].map(k => tools.web_fetch({url:"https://atlas.example.test/"+k})))',
+    'const third = batch[2]',
+    'const {ref,nextOffset} = third',
+    'const parts = [third.content]',
+    ...readPages,
+    'inspect({others:batch.slice(0,2).map(p=>p.content),parts,truncated:third.truncated,sourceTruncated:third.sourceTruncated ?? third.truncated})',
+  ].join('\n')
+  let ref
+  for (const size of sizes) {
+    content.c = source.slice(0, size)
+    expect(content.c).toHaveLength(size)
+    next.reply(program('collect-' + size, collect))
+    for (let i = 0; i < 3; i++) await f.allow('web_fetch')
+    next = await f.next('model')
+    const { status, value, calls } = JSON.parse(next.result.content)
+    expect(status).toBe('completed')
+    expect(value.others).toEqual([content.a, content.b])
+    expect(value.sourceTruncated).toBe(false)
+    expect(value.truncated).toBe(size > limit)
+    expect(value.parts.join('')).toBe(content.c)
+    expect(calls.slice(0, 3).map(c => [c.tool, c.status])).toEqual(Array(3).fill(['web_fetch', 'success']))
+    if (size <= limit) {
+      expect(value.parts).toEqual([content.c])
+      expect(calls).toHaveLength(3)
+      expect(calls[2]).not.toHaveProperty('ref')
+    } else {
+      expect(calls[2]).toMatchObject({
+        reader: 'read_saved_output', sourceTruncated: false, totalUnits: size, nextOffset: pageSize - 1,
+      })
+      ref = calls[2].ref
+      expect(ref).toMatch(/^ptc-web\./)
+      expect(value.parts[0]).toBe(content.c.slice(0, pageSize - 1))
+    }
+  }
+  next.reply({ text: 'Checked the three batches.' })
+  await f.next('turn/end')
+  const count = f.peer.calls.length
+  const retry = () => f.request('submit', { ...f.submission, inputId })
+  expect(await retry()).toMatchObject({ status: 'completed' })
+  const saved = await f.open()
+  expect(await retry()).toMatchObject({ status: 'completed' })
+  expect(f.peer.calls).toHaveLength(count)
+
+  const reopened = await f.start('reread-pages', ['read_saved_output'])
+  reopened.reply(program('read-from-zero', [
+    `const ref = ${JSON.stringify(ref)}, nextOffset = 0, parts = []`,
+    ...readPages,
+    'inspect(parts)',
+  ].join('\n')))
+  const restored = await f.next('model')
+  expect(JSON.parse(restored.result.content).value.join('')).toBe(content.c)
+  restored.reply({ text: 'Read the saved pages.' })
+  await f.next('turn/end')
+
+  // Count actual dispatches in the durable journal, independently of model text or file existence.
+  const runs = await withResource(await localWorkspace(f.workspace, { home: f.home }),
+    ws => ws.ptcRuns('main', saved.birth).list())
+  const calls = runs.flatMap(run => run.result.calls)
+  const runFor = id => runs.find(row => row.binding.callId === id).result
+  expect(calls.filter(c => c.tool === 'create_workspace_file')).toMatchObject([{
+    started: true, handlerInvoked: true, outcome: { kind: 'success' }, args: { path: 'once.txt' },
+  }])
+  expect(await readFile(path.join(f.workspace, 'once.txt'), 'utf8')).toBe('one confirmed write')
+  expect(wire.send).toHaveBeenCalledTimes(9)
+  expect(wire.page).not.toHaveBeenCalled()
+  for (const size of sizes) {
+    const run = runFor('collect-' + size)
+    expect(run.calls.slice(0, 3).map(c => c.outcome.value.content)).toEqual([content.a, content.b, source.slice(0, size)])
+    expect(run.calls.slice(0, 3).every(c => c.outcome.value.truncated === false)).toBe(true)
+  }
+  const pages = runFor('read-from-zero').calls.map(c => c.outcome.value)
+  expect(pages.at(-1).nextOffset).toBeNull()
+  expect(pages.map(page => page.text)).toEqual(runFor('collect-' + (limit + 1)).value.parts)
+  expect(pages.map(page => page.text).join('')).toBe(content.c)
 }, 65000)
 
 test('Promise.all rejects on the first error but a delayed successful fetch still has a recoverable receipt', async () => {

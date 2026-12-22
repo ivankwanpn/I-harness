@@ -302,7 +302,7 @@ export function projectGuidance({
             historyMessageOffset: (req.historyMessageOffset ?? 0) + 1,
           }),
         instructions: [
-          typeof systemPrompt === 'function' ? systemPrompt(req.tools) : systemPrompt,
+          typeof systemPrompt === 'function' ? systemPrompt(req.tools, req.inputId) : systemPrompt,
           req.approval === 'ask-all' &&
           limit &&
           req.purpose !== 'aside' &&

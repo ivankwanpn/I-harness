@@ -693,8 +693,9 @@ export function createTeammateActorHost(options) {
     try {
       return await modelFactory(selection)
     } catch (cause) {
-      if (!selection.previousBinding || cause?.code !== 'MODEL_BINDING_CHANGED') throw cause
-      // A changed child route must not prevent the lead from opening. Core
+      const missingProfile = selection.previousBinding?.profile && cause?.code === 'PROFILE_MODEL_UNAVAILABLE'
+      if (!selection.previousBinding || (cause?.code !== 'MODEL_BINDING_CHANGED' && !missingProfile)) throw cause
+      // A changed or missing child route must not prevent the lead from opening. Core
       // restores each queued input from its own binding and records its outcome.
       // Keep new work on this child closed to any replacement route as well.
       return {

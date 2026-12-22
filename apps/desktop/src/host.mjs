@@ -4918,21 +4918,29 @@ async function hostForWorkspace(
         })
       case 'acknowledge':
         return serial(id, async () => {
+          // Acknowledgement never resumes a queue. Preserve unread reports
+          // and every user input, even if another notice was already seen.
+          const settle = async (loc, log, turn, cancel) => {
+            for (const key of await loc.observedTeamNotices(log, teammateConfig(id).teamId, turn))
+              await cancel(key)
+            return summary(turn)
+          }
           const actor = actors.get(id)
           if (actor) {
             const prior = actor.session.input(p.inputId)
             if (prior?.status === 'interrupted' && prior.start === p.start) return summary(prior)
             if (actor.session.unconfirmedTurn !== p.inputId)
               reject('LIVE_OWNER', 'This window owns a live session.')
-            return summary(
-              await actor.session.acknowledgeInterruption(p.inputId, p.start, { deferQueue: true }),
-            )
+            const turn = await actor.session.acknowledgeInterruption(p.inputId, p.start, { deferQueue: true })
+            return settle(actor.loc, actor.log, turn, key => actor.session.cancel(key))
           }
           const loc = ws.location(id)
           await withResource(await loc.read(), () => {})
           return withResource(await loc.writer(true), async (log) => {
             loc.check(log.header())
-            return summary(await acknowledgeInterruptedTurn(commitLogJournal(log), p.inputId, p.start))
+            const journal = commitLogJournal(log)
+            const turn = await acknowledgeInterruptedTurn(journal, p.inputId, p.start)
+            return settle(loc, log, turn, key => cancelQueuedInput(journal, key))
           })
         })
       case 'diff': {
