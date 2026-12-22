@@ -2189,6 +2189,11 @@ async function hostForWorkspace(
           'turn/failed',
           'turn/stopped',
           'turn/interrupted',
+          // A parked message keeps the actor open. The last aside can still
+          // be the only reason an authorized Goal was waiting for idle.
+          'aside/end',
+          'aside/stopped',
+          'aside/failed',
           'turn/start',
           'turn/approval-policy',
           'input/admitted',
@@ -2645,7 +2650,7 @@ async function hostForWorkspace(
       const input = selected(inputs)
       if (input.status !== 'queued') return input
       if (inputs.some((i) => i.status === 'started'))
-        reject('TURN_OUTCOME_UNKNOWN', '前一回合仍在執行或結果待確認。')
+        reject('TURN_OUTCOME_UNKNOWN', '前一回合尚未結束，已保留排隊訊息。')
       const first = inputs.find(i => i.status === 'queued')
       if (first !== input && inputs.find(i => i.status === 'queued' &&
           !selection.settledNotices?.has(i.inputId)) !== input)
@@ -3137,6 +3142,9 @@ async function hostForWorkspace(
       }
     return reference ? { ...row, source: reference } : row
   }
+  function pageAsides(asides, retries) {
+    return asides.map(item => withAsideRetry(item, retries.get(item.asideId)))
+  }
   function pageResult(snapshot, before) {
     if (!snapshot) return { headRevision: 0, events: [], nextBefore: null }
     const page = snapshot.page({ limit: 64, before })
@@ -3325,6 +3333,11 @@ async function hostForWorkspace(
       restrictedTools: !!(opened?.priorReadOnly || opened?.restrictedTools),
       fileReads: new AbortController(),
       snapshot: opened?.snapshot,
+      // Keep the same retry snapshot for the latest and all earlier pages.
+      asideRetries: new Map([
+        ...(opened?.asideRetries ?? []).map(r => [r.inputId, r]),
+        ...(capture.asideRetries ?? []),
+      ]),
       settledNotices: opened?.settledNotices,
       birth: opened?.birth,
       sourceHead: Math.max(opened?.snapshot.headRevision ?? 0, capture.commits.at(-1)?.revision ?? 0),
@@ -3419,11 +3432,7 @@ async function hostForWorkspace(
         const q = actor.session.asideState(live.asideId)
         if (q) observed.set(q.asideId, { ...q, ...live, listening: true })
       }
-      for (const retry of [...(opened?.asideRetries ?? []), ...(capture.asideRetries?.values() ?? [])]) {
-        const item = observed.get(retry.inputId)
-        if (item) observed.set(retry.inputId, withAsideRetry(item, retry))
-      }
-      page.asides = [...observed.values()]
+      page.asides = pageAsides([...observed.values()], pane.view.asideRetries)
     }
     if (draft?.attemptBirth !== undefined && draft.attemptBirth !== opened?.birth) {
       const key = ['inputId', 'steerId', 'asideId'].find((k) => typeof draft[k] === 'string')
@@ -4155,12 +4164,17 @@ async function hostForWorkspace(
           passage(await goalSnapshot(id, log), p.anchor, p.direction),
         )
       }
-      case 'older':
+      case 'older': {
         if (pane.view?.id !== id || !pane.view.snapshot)
           reject('VIEW_REPLACED', 'Reopen this conversation before paging.')
         if (typeof p.before !== 'string')
           reject('INVALID_HISTORY_CURSOR', 'An earlier-page cursor is required.')
-        return pageResult(pane.view.snapshot, p.before)
+        const page = pageResult(pane.view.snapshot, p.before)
+        if (page.asides) page.asides = pageAsides(
+          page.asides.map(q => ({ ...q, listening: false, preview: '' })), pane.view.asideRetries,
+        )
+        return page
+      }
       case 'resumeQueue':
         return resumeQueue(id, p.inputId, p.admitted)
       case 'outputs/close': {
@@ -5074,7 +5088,7 @@ async function hostForWorkspace(
         if (kind === 'cancelSteer' && known.status === 'applied')
           reject('STEER_ALREADY_APPLIED', '這筆引導已納入上下文。')
         if (kind === 'cancelSteer' && known.status === 'pending')
-          reject('STEER_NO_LIVE_OWNER', '原回合需先確認中斷狀態。')
+          reject('STEER_NO_LIVE_OWNER', '目前無法連上原回合，未取消這筆引導。')
         return known
       }
       case 'aside':
@@ -5140,7 +5154,7 @@ async function hostForWorkspace(
             (p.ifStartedAt !== undefined && p.ifStartedAt !== known.start)))
           reject('ASIDE_ID_CONFLICT', '原旁問收據不同。')
         if (kind === 'cancelAside' && known.status === 'asking')
-          reject('ASIDE_NO_LIVE_OWNER', '這筆旁問的結果待確認。')
+          reject('ASIDE_NO_LIVE_OWNER', '找不到仍在處理這筆旁問的回合。')
         return known
       }
       case 'mode':

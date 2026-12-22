@@ -1406,6 +1406,12 @@ export async function localWorkspace(directory, options = {}) {
       toolImageSession = { log, store: imageStore }
       const ledger = usageStore(log)
       const stillAuthorized = async inputId => !authorizeEffect || await authorizeEffect(inputId, 'model')
+      const sameAside = request => {
+        const aside = session?.asideState(request.inputId)
+        return request.sessionId === sessionId && aside?.status === 'asking' &&
+          aside.asideId === request.inputId && aside.admitted === request.start &&
+          request.step === request.start && request.contextRetry === undefined
+      }
       const goalBirth = log.records()[0].digest,
         goalDomain = goalFor(sessionId, log)
       const retries = retryStore(log).owner(id => session?.input(id), onModelUsage, {
@@ -1430,6 +1436,7 @@ export async function localWorkspace(directory, options = {}) {
         notify: onModelUsage,
         async permitRetry(pending) {
           if (!pending || pending.outcome !== 'retry-pending') return false
+          if (pending.purpose === 'aside') return sameAside(pending)
           if (pending.purpose === 'turn' && !await stillAuthorized(pending.inputId)) return false
           if (pending.purpose !== 'turn' || !isGoalInput(pending.inputId)) return true
           const current = await goalDomain.state()
@@ -1467,9 +1474,10 @@ export async function localWorkspace(directory, options = {}) {
               })
         const metered = meteredModel(model, {
               async reserveAttempt(request, signal) {
-                if (request.purpose !== 'turn') return
+                const aside = request.purpose === 'aside'
+                if (request.purpose !== 'turn' && !(aside && request.attempt > 1)) return
                 const binding = selected.binding
-                const resume = await retries.reserve(request,
+                const resume = !aside && await retries.reserve(request,
                   typeof selected.prepare === 'function' && typeof selected.generate !== 'function' ? binding : null)
                 if ((resume || request.attempt > 1) && binding?.profile) {
                   // A captured, already prepared stream must not bypass removal
@@ -1481,6 +1489,12 @@ export async function localWorkspace(directory, options = {}) {
                   if (verified !== selected) await verified.dispose?.()
                 }
                 signal.throwIfAborted()
+                // The model route is shared. The question has its own
+                // admission and must never borrow a same-ID Goal's grant.
+                if (aside) {
+                  if (!sameAside(request)) throw localFailure('MODEL_RETRY_DECLINED', '原旁問已停止。')
+                  return
+                }
                 const release = goalV3Coordinator ? await reserveGoalAttempt(request) : undefined
                 let releaseRetry
                 const unsent = async () => {

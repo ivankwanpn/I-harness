@@ -88,16 +88,21 @@ async function fixture(retryURL) {
     return event
   }, { interval: 40, timeout: 12000 })
   await launch()
-  return { workspace, packets, launch, stop, wait, hold, follow, rpc: (kind, p) => send(kind, p) }
+  async function removeDelayedProfile() {
+    delete llm.providers.delayed
+    await writeFile(join(config, 'settings.json'), JSON.stringify({ llm }))
+  }
+  return { workspace, packets, launch, stop, wait, hold, follow, removeDelayedProfile,
+    rpc: (kind, p) => send(kind, p) }
 }
 
-it.skipIf(!process.env.IH_AUDIT_GATEWAY)('binds attached retry progress to the aside across reload, cancellation and process loss', async () => {
+async function delayedAside(seconds) {
   const requests = []
   const peer = createServer(async (req, res) => {
     let data = ''
     for await (const part of req) data += part
     requests.push(JSON.parse(data))
-    res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '20' })
+    res.writeHead(503, { 'content-type': 'application/json', 'retry-after': String(seconds) })
     res.end(JSON.stringify({ error: { message: 'service unavailable' } }))
   })
   await new Promise(resolve => peer.listen(0, '127.0.0.1', resolve))
@@ -108,6 +113,26 @@ it.skipIf(!process.env.IH_AUDIT_GATEWAY)('binds attached retry progress to the a
   await f.rpc('submit', submit(sessionId, 'shared', 'MAIN-progress', main))
   await vi.waitFor(() => expect(f.packets).toHaveLength(1), { timeout: 10000 })
   const active = await open()
+  return { f, sessionId, active, open, requests }
+}
+
+it.skipIf(!process.env.IH_AUDIT_GATEWAY)('does not retry an attached question after its named model is removed', async () => {
+  const { f, sessionId, active, open, requests } = await delayedAside(2)
+  await f.rpc('aside', { sessionId, asideId: 'shared', attemptBirth: active.birth, ifStartedAt: active.live.start,
+    text: 'Status', selection: { ...aside, profile: 'delayed' } })
+  await f.wait(sessionId, e => e.type === 'model/aside-retry-progress' && e.retry.phase === 'waiting')
+  await f.removeDelayedProfile()
+  await f.wait(sessionId, e => e.record?.fact.type === 'aside/failed')
+  expect(requests.map(r => r.model)).toEqual([aside.model])
+  expect((await open()).live).toMatchObject({ inputId: 'shared', selection: main })
+  f.hold.resolve()
+  await f.wait(sessionId, e => e.record?.fact.type === 'turn/end')
+  expect(f.packets).toHaveLength(1)
+  expect(await readdir(f.workspace)).toEqual([])
+}, 30000)
+
+it.skipIf(!process.env.IH_AUDIT_GATEWAY).each([0, 65])('restores only the matching aside retry across reload and process loss with %i later events', async count => {
+  const { f, sessionId, active, open, requests } = await delayedAside(50)
   for (const id of ['shared', 'later']) {
     await f.rpc('aside', { sessionId, asideId: id, attemptBirth: active.birth, ifStartedAt: active.live.start,
       text: 'Status ' + id, selection: { ...aside, profile: 'delayed' } })
@@ -124,14 +149,23 @@ it.skipIf(!process.env.IH_AUDIT_GATEWAY)('binds attached retry progress to the a
       await f.wait(sessionId, e => e.record?.fact.type === 'aside/stopped')
     }
   }
+  // Older pages share the same passive retry snapshot as the latest page.
+  // Keep the main reply pending so none of these messages reaches the model.
+  for (let n = 0; n < count; n++) await f.rpc('submit', submit(sessionId, 'q' + n, 'parked-' + n, main))
   await f.stop(true)
   await f.launch()
   for (let i = 0; i < 2; i++) {
     const cold = await open()
-    expect(cold.asides).toMatchObject([
-      { asideId: 'shared', listening: false, status: 'stopped', retry: { phase: 'stopped' } },
-      { asideId: 'later', listening: false, retry: { phase: 'waiting' } },
+    if (count) {
+      expect(cold.asides ?? []).toEqual([])
+      expect(cold.nextBefore).toBeTruthy()
+    }
+    const page = count ? await f.rpc('older', { sessionId, before: cold.nextBefore }) : cold
+    expect(page.asides).toMatchObject([
+      { asideId: 'shared', status: 'stopped', retry: { phase: 'stopped' } },
+      { asideId: 'later', retry: { phase: 'waiting' } },
     ])
+    expect(page.asides.every(q => q.listening === false)).toBe(true)
     expect(cold.retry).toBeFalsy()
   }
   expect(requests.map(r => r.model)).toEqual([aside.model, aside.model])

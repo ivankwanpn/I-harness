@@ -292,23 +292,29 @@ it('recovers a disconnect before first output with one request per physical atte
   expect(f.progress().map(row => row.phase)).toEqual(['waiting', 'attempting', 'recovered'])
 }, 15000)
 
-it.each(['removed', 'changed', 'unchanged'])('rechecks the named model after waiting (%s)', async change => {
-  const f = await fixture(n => n === 1 ? http(503) : success())
-  let waiting = false
+function namedRoute(client, change, waiting) {
   const selection = { profile: 'local', model: 'mock' }
+  const directory = vi.fn(async () => [{
+    id: 'local', configured: true, models: [{ id: waiting() && change === 'removed' ? 'other' : 'mock' }],
+  }])
   const restore = setModelRuntimeFactoryForTest(async () => ({
-    directory: async () => [{
-      id: 'local', configured: true, models: [{ id: waiting && change === 'removed' ? 'other' : 'mock' }],
-    }],
+    directory,
     resolveModel: async () => ({ status: 'ready', binding: {
-      providerId: 'local', modelId: 'mock', protocol: 'openai-compatible', client: f.client,
+      providerId: 'local', modelId: 'mock', protocol: 'openai-compatible', client,
       contextMetadata: {
         identityCoverage: 'complete',
-        bindingConfigFingerprint: (waiting && change === 'changed' ? 'b' : 'a').repeat(64),
+        bindingConfigFingerprint: (waiting() && change === 'changed' ? 'b' : 'a').repeat(64),
       },
     } }),
   }))
   onTestFinished(restore)
+  return { selection, directory }
+}
+
+it.each(['removed', 'changed', 'unchanged'])('rechecks the named model after waiting (%s)', async change => {
+  const f = await fixture(n => n === 1 ? http(503) : success())
+  let waiting = false
+  const { selection } = namedRoute(f.client, change, () => waiting)
   const result = await f.execute({
     selection,
     listen(event) {
@@ -321,6 +327,50 @@ it.each(['removed', 'changed', 'unchanged'])('rechecks the named model after wai
   expect(f.calls).toHaveLength(same ? 2 : 1)
   expect(await f.read()).toMatchObject({ phase: same ? 'recovered' : 'stopped', retriesUsed: same ? 1 : 0 })
 }, 15000)
+
+it.each(['removed', 'changed', 'unchanged', 'no retry'])(
+  'rechecks only the named aside after waiting, even with a matching main input ID (%s)',
+  async change => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const retried = change === 'unchanged'
+    const f = await fixture(async n => {
+      if (n === 1) { entered.resolve(); await release.promise }
+      if (n === 2 && change !== 'no retry') return http(503)
+      return success()
+    })
+    let waiting = false
+    const { selection, directory } = namedRoute(f.client, change, () => waiting)
+    const authorizeEffect = vi.fn(() => true)
+    await f.open(async (loc, ws) => withResource(await loc.writer(false), async log =>
+      withResource(await loc.execute(log, f.client, { authorizeEffect }), async actor => {
+        actor.session.subscribe(event => {
+          if (event.type === 'aside/preview' && event.phase === 'retry-wait') waiting = true
+        })
+        await actor.submit(inputId, task)
+        try {
+          await entered.promise
+          // The main input's grant and progress are unrelated to this question.
+          authorizeEffect.mockClear().mockReturnValue(false)
+          const selected = await selectModel(ws.load, selection)
+          directory.mockClear()
+          const aside = await actor.aside(inputId, 'Side question', selected)
+          await vi.waitFor(() => expect(actor.session.asideState(inputId).status).not.toBe('asking'), { timeout: 3000 })
+          expect(waiting).toBe(change !== 'no retry')
+          expect(f.calls).toHaveLength(retried ? 3 : 2)
+          expect(directory).toHaveBeenCalledTimes(waiting ? 1 : 0)
+          expect(authorizeEffect).not.toHaveBeenCalled()
+          expect(actor.session.input(inputId).status).toBe('started')
+          expect(await loc.retryProgress(log, inputId)).toBeNull()
+          expect(actor.session.asideState(inputId).status).toBe(retried || !waiting ? 'completed' : 'failed')
+          expect(await loc.asideRetries(log)).toMatchObject(waiting ? [{
+            inputId, start: aside.admitted, step: aside.admitted, phase: retried ? 'recovered' : 'stopped',
+            retriesUsed: retried ? 1 : 0,
+          }] : [])
+        } finally { release.resolve() }
+        expect((await actor.session.settled(inputId)).status).toBe('completed')
+      })))
+  }, 20000,
+)
 
 it.each(['cancel', 'revoke', 'revoke-at-reserve'])(
   'persists %s at the retry boundary without dispatching again',

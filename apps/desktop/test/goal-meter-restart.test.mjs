@@ -70,7 +70,7 @@ async function instrumentedWorker(root, point) {
 const start = { selection: { profile: null, model: 'fixture' }, mode: 'workspace', approval: 'ask-changes' }
 const tokens = 27
 
-async function fixture(point, { queue = false, progressGate, team } = {}) {
+async function fixture(point, { queue = false, progressGate, team, delayed } = {}) {
   const temp = await mkdtempDisposable(join(tmpdir(), 'neo-meter-restart-'))
   const workspace = join(temp.path, 'project')
   await mkdir(workspace)
@@ -78,10 +78,12 @@ async function fixture(point, { queue = false, progressGate, team } = {}) {
   const peer = await startLocalModels({
     usage: () => ({ prompt_tokens: 20, completion_tokens: 7, total_tokens: tokens }),
     async handleTool({ body, result, offered }) {
-      packets.push(body)
+      const arrival = packets.push(body)
       if (progressGate && packets.length === 2) await progressGate.promise
       if (point === 'approval' && packets.length === 1)
         return { tool: 'create_workspace_file', id: 'pending-write', args: { path: 'never.txt', content: 'held' } }
+      if (delayed && arrival === 3) await delayed.turn.promise
+      if (delayed && arrival === 4) return delayed.aside.promise
       if (team && packets.length > 2) return team(body.messages.at(-1).content, result, offered)
       return { text: packets.length === 1 ? 'First receipt.' : 'Second receipt.' }
     },
@@ -93,6 +95,8 @@ async function fixture(point, { queue = false, progressGate, team } = {}) {
   let worker, rpc, sessionId, birth
   onTestFinished(async () => {
     progressGate?.resolve()
+    delayed?.turn.resolve()
+    delayed?.aside.resolve({ text: 'Cleanup' })
     for (const { child, exited } of workers) {
       if (child.exitCode === null && child.signalCode === null) child.kill()
       await exited
@@ -137,7 +141,7 @@ async function fixture(point, { queue = false, progressGate, team } = {}) {
   if (team) expect(await rpc('teammates/mode', { enabled: true })).toMatchObject({ enabled: true, birth })
   const creating = rpc('goal-v3/control', {
     birth, start,
-    command: { type: 'create', commandId: 'A', expected: null, objective: 'Review both receipts.', maxGoalRounds: team ? 3 : 2 },
+    command: { type: 'create', commandId: 'A', expected: null, objective: 'Review both receipts.', maxGoalRounds: team || delayed ? 3 : 2 },
   })
   // Dispatch intent precedes even the create reply. This request is expected
   // to lose the worker in that case, so attach its rejection handler now.
@@ -173,8 +177,8 @@ async function fixture(point, { queue = false, progressGate, team } = {}) {
   }
 }
 
-async function parkedProgress({ progressGate, team } = {}) {
-  const f = await fixture('approval', { queue: true, progressGate, team })
+async function parkedProgress({ progressGate, team, delayed } = {}) {
+  const f = await fixture('approval', { queue: true, progressGate, team, delayed })
   const { birth, packets, queued, rpc } = f
   const cold = await f.launch()
   expect(cold.unconfirmed).toMatchObject({ status: 'started' })
@@ -297,6 +301,89 @@ it.skipIf(!process.env.IH_AUDIT_GATEWAY)('prioritizes a newer human hold over a 
   expect(state.page.pending).toEqual([queued])
   await checkWindow(f, 3)
 }, 40000)
+
+it.skipIf(!process.env.IH_AUDIT_GATEWAY).each(['end', 'stopped', 'failed'])(
+  'rechecks a parked Goal after a late aside/%s without another user action', async outcome => {
+    const delayed = { turn: Promise.withResolvers(), aside: Promise.withResolvers() }
+    const f = await parkedProgress({ delayed })
+    const { birth, packets, queued, rpc } = f
+    const read = () => rpc('goal-v3/read')
+    await vi.waitFor(async () => {
+      expect(await rpc('open')).toMatchObject({ dormantQueue: true, live: null, pending: [queued] })
+    }, { timeout: 8000 })
+    const goal = await read()
+    await rpc('goal-v3/control', {
+      birth, start, command: { type: 'resume', commandId: 'resume-before-aside', expected: goal.ref },
+    })
+    await vi.waitFor(() => expect(packets).toHaveLength(3), { timeout: 8000 })
+    expect(packets[2].messages.at(-1).content).toContain('Goal round 2 of 3')
+    const { live } = await rpc('open')
+    const asideId = 'background-question'
+    const text = 'BTW-private-4837'
+    await rpc('aside', { asideId, text, attemptBirth: birth, ifStartedAt: live.start, selection: start.selection })
+    await vi.waitFor(() => expect(packets).toHaveLength(4), { timeout: 8000 })
+    expect(JSON.parse(packets[3].messages.at(-1).content).question).toBe(text)
+    delayed.turn.resolve()
+    const before = await vi.waitFor(async () => {
+      const state = await read()
+      expect(state).toMatchObject({
+        activation: 'armed', coordinator: { phase: null },
+        goal: { roundsStarted: 2, roundsClosed: 2, openRound: null },
+      })
+      return state.goal
+    }, { timeout: 8000 })
+    const waiting = await rpc('open')
+    expect(waiting).toMatchObject({
+      pending: [queued], live: null, dormantQueue: true,
+      asides: [{ asideId, status: 'asking', inputId: live.inputId, start: live.start, listening: true }],
+    })
+    expect(packets).toHaveLength(4)
+    if (outcome === 'stopped') await rpc('cancelAside', { asideId })
+    // A tool call is not a legal text-only aside answer and cannot dispatch a tool.
+    delayed.aside.resolve(outcome === 'failed'
+      ? { tool: 'read_file', id: 'invalid-aside-call', args: { path: 'never.txt' } }
+      : { text: 'Private answer.' })
+    const saved = await vi.waitFor(async () => {
+      const receipt = await rpc('controlReceipt', { kind: 'aside', id: asideId })
+      expect(receipt).toMatchObject({ inputId: live.inputId, start: live.start,
+        status: outcome === 'end' ? 'completed' : outcome })
+      return receipt
+    }, { timeout: 8000 })
+    if (outcome === 'end') expect(saved.answer).toBe('Private answer.')
+    try {
+      // Only passive reads after the aside settles. No extra resume or wake.
+      await vi.waitFor(async () => {
+        const state = await read()
+        expect(state.goal, JSON.stringify(state.coordinator)).toMatchObject({
+          roundsStarted: 3, roundsClosed: 3, openRound: null, status: 'blocked',
+        })
+      }, { timeout: 8000, interval: 150 })
+    } finally {
+      const after = await read()
+      const page = await rpc('open')
+      const parentEnd = page.events.find(row => row.fact.inputId === live.inputId && row.fact.type === 'turn/end')
+      const starts = page.events.filter(row => row.fact.type === 'turn/start')
+      console.log('R11 parked aside', JSON.stringify({
+        outcome, before: [before.roundsStarted, before.roundsClosed], parentEnd: parentEnd?.revision, asideEnd: saved.resolved,
+        nextStart: starts[3]?.revision, requests: packets.length, activation: after.activation,
+        hint: after.coordinator.hint, rounds: [after.goal.roundsStarted, after.goal.roundsClosed],
+        pending: page.pending.map(input => input.inputId),
+      }))
+      expect(parentEnd.revision).toBeLessThan(saved.resolved)
+      expect(page.events.find(row => row.revision === saved.resolved)?.fact)
+        .toMatchObject({ type: 'aside/' + outcome, asideId, inputId: live.inputId })
+      if (starts[3]) expect(starts[3].revision).toBeGreaterThan(saved.resolved)
+      expect(starts.some(row => row.fact.inputId === queued.inputId)).toBe(false)
+      expect(page.pending).toEqual([queued])
+      expect(page.events.some(row => row.fact.callId === 'invalid-aside-call')).toBe(false)
+    }
+    expect(packets).toHaveLength(5)
+    expect(packets[4].messages.at(-1).content).toContain('Goal round 3 of 3')
+    expect(JSON.stringify(packets[4])).not.toContain(text)
+    expect(JSON.stringify(packets[4])).not.toContain('Private answer.')
+    await checkWindow(f, 5)
+  }, 40000,
+)
 
 it.skipIf(!process.env.IH_AUDIT_GATEWAY)('retires a fully read Team completion behind a parked user before the next Goal round', async () => {
   const task = 'Read for checker'
