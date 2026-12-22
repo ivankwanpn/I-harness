@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
-const releaseVersion = '0.2.2-neo-rc.1'
+const publishedVersion = '0.2.2-neo-rc.1'
+const releaseVersion = publishedVersion + '.local.1'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
@@ -446,7 +447,7 @@ it('requires the staged Windows computer-use worker in the portable receipt and 
   }
 })
 
-it('keeps current release candidate docs on the unrestricted overlay policy and removes baseline references', async () => {
+it('keeps published release candidate docs on the unrestricted overlay policy and removes baseline references', async () => {
   const files = [
     ['../installer/README.md', 'installer README'],
     ['../../../docs/build.md', 'build docs'],
@@ -454,7 +455,7 @@ it('keeps current release candidate docs on the unrestricted overlay policy and 
   ]
   for (const [relative, label] of files) {
     const text = await readFile(new URL(relative, import.meta.url), 'utf8')
-    expect(text, label).toContain(releaseVersion)
+    expect(text, label).toContain(publishedVersion)
     expect(text, label).not.toContain('upgradeBaselines')
     expect(text, label).not.toContain('baselines/')
   }
@@ -463,7 +464,7 @@ it('keeps current release candidate docs on the unrestricted overlay policy and 
   expect(readme).toContain('obsolete')
   // The archive hashes depend on the build's commit. The tagged source
   // links to its checksum file so the tag and the packaged tree can match.
-  const notesPath = 'releases/v' + releaseVersion + '.md'
+  const notesPath = 'releases/v' + publishedVersion + '.md'
   const build = await readFile(new URL('../../../docs/build.md', import.meta.url), 'utf8')
   const portable = await readFile(new URL('../../../docs/portable.md', import.meta.url), 'utf8')
   expect(build).toContain('docs/' + notesPath)
@@ -476,17 +477,17 @@ it('keeps current release candidate docs on the unrestricted overlay policy and 
   }
 
   const current = await readFile(new URL('../../../docs/' + notesPath, import.meta.url), 'utf8')
-  expect(current).toContain('# I-Harness v' + releaseVersion + '（Windows x64 預先發佈版）')
+  expect(current).toContain('# I-Harness v' + publishedVersion + '（Windows x64 預先發佈版）')
   const stable = await readFile(new URL('../../../docs/releases/v0.2.1.md', import.meta.url), 'utf8')
   expect(sha(stable.replace(/\r\n/g, '\n'))).toBe('f8db802901e3a46af2edc85f854148b6050d7b1824c7e192f5aec08f8a7f3eee')
   expect(current).toContain('/releases/tag/v0.2.1')
   for (const name of [
-    'I-Harness-Setup-' + releaseVersion + '.exe',
-    'I-Harness-' + releaseVersion + '-windows-x64-portable.zip',
+    'I-Harness-Setup-' + publishedVersion + '.exe',
+    'I-Harness-' + publishedVersion + '-windows-x64-portable.zip',
     'release-manifest.json',
     'SHA256SUMS.txt',
   ]) {
-    const link = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + releaseVersion + '/' + name
+    const link = 'https://github.com/ivankwanpn/I-harness/releases/download/v' + publishedVersion + '/' + name
     expect(current.split('](' + link + ')')).toHaveLength(3)
   }
   for (const item of ['未簽章', '## English', 'unsigned', 'unrestricted', 'obsolete', 'upgradeBaselines', 'PTC', 'Team'])
