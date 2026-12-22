@@ -45,6 +45,7 @@ import {
   conversationDrafts,
 } from './composer-recovery.mjs'
 import { FileComposer } from './FileComposer.jsx'
+import { goalCommand } from './SlashMenu.jsx'
 import { ComposerAdd, ReferenceStrip } from './ComposerAdd.jsx'
 import { useComposerReferences } from './use-composer-references.mjs'
 import { ComposerDrag } from './reference-gesture.mjs'
@@ -97,7 +98,7 @@ import { WorkspaceStart } from './WorkspaceStart.jsx'
 import { SessionDiagnostics, rendererDiagnosticInput } from './SessionDiagnostics.jsx'
 import { initializeAppearance } from './Appearance.jsx'
 import { initializeLanguage, ui, uiText, useLanguage } from './ui-language.mjs'
-import { GoalBar, GoalProvider } from './GoalDock.jsx'
+import { GoalBar, GoalProvider, useGoal } from './GoalDock.jsx'
 import { RetryProgress } from './RetryProgress.jsx'
 import { GoalV3Dock } from './GoalV3Dock.jsx'
 import { displayBridge } from './display-bridge.mjs'
@@ -260,6 +261,13 @@ function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
   )
 }
 
+function ComposerGoalControls({ workspace, entryRef, ...props }) {
+  const { ready, active, goal } = useGoal()
+  // Keep the existing goal panel in charge of any unfinished legacy goal.
+  const eligible = workspace && ready && !active && (!goal || goal.status === 'complete')
+  return <GoalV3Dock {...props} entryRef={eligible ? entryRef : undefined} />
+}
+
 function Workbench({ location, tree, videoFor, images, side }) {
   // Embed the same timeline, approvals and composer for a side session. Only
   // the outer workbench owns window navigation, shortcuts and draft recovery.
@@ -300,6 +308,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
     [compactionDone, setCompactionDone] = useState(''),
     [paging, setPaging] = useState(false)
   const goalView = useRef(null)
+  const goalEntry = useRef(null)
   const view = openedView?.sessionId === id ? openedView : null
   const diagnosticScope = JSON.stringify([info?.sessionScope ?? null, id ?? null, view?.birth ?? null])
   const teamOpen = teamFor?.scope === diagnosticScope
@@ -458,7 +467,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
         { id, birth: result.birth, updatedAt: Date.now() },
         ...items.filter((item) => item.id !== id),
       ])
-    return true
+    return result.birth
   }
   // Ordinary messages and Goal rounds share the same guarded reactivation.
   const ensureFullAccess = async () => {
@@ -732,6 +741,18 @@ function Workbench({ location, tree, videoFor, images, side }) {
       if (embedded && event.type?.startsWith('navigation/')) return
       if (event.type === 'navigation/reveal') showReveal(event.target)
       if (event.type === 'navigation/launch-error') setIssue(ui(event.message))
+      // Saving a Goal can be the first durable action in a virtual chat.
+      // There may be no input/admitted to add it before the user switches.
+      if (event.type === 'goal-v3/changed' && event.sessionId && event.birth) {
+        const { sessionId, birth } = event
+        const updatedAt = Date.now()
+        setCatalog(items => {
+          const current = items.find(item => item.id === sessionId)
+          if (current?.birth) return items
+          if (!current) return [{ id: sessionId, birth, updatedAt }, ...items]
+          return items.map(item => item === current ? { ...item, birth } : item)
+        })
+      }
       if (
         event.type === 'committed' &&
         (['input/admitted', 'turn/end', 'turn/stopped', 'turn/failed'].includes(event.record.fact.type) ||
@@ -830,7 +851,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
         notice.type === 'workspace/file-hint'
       )
         return
-      if (notice.type === 'committed' && notice.record.fact.type === 'input/admitted' && !isTeammateNotice(notice.record.fact)) {
+      if (notice.type === 'committed' && notice.record.fact.type === 'input/admitted' &&
+          notice.record.fact.origin?.kind !== 'goal' && !isTeammateNotice(notice.record.fact)) {
         rememberTitle(
           id,
           notice.record.origin?.objective ||
@@ -1174,8 +1196,9 @@ function Workbench({ location, tree, videoFor, images, side }) {
       return
     const refs = attachments.map((i) => i.ref)
     const snapshot = goalView.current
-    const goalAtSend = snapshot && snapshot.birth === view.birth && snapshot.ref.sessionId === id
-      ? snapshot.ref : undefined
+    const seenGoal = snapshot?.sessionId === id && snapshot.birth === view.birth ? snapshot : null
+    const goalAtSend = seenGoal?.ref?.sessionId === id ? seenGoal.ref : undefined
+    const emptyGoalSeq = !seenGoal?.ref && seenGoal?.seq > 0 ? seenGoal.seq : undefined
     const approval = approvalPolicy
     // Acquire an active host grant before using the remembered mode.
     if (approval === 'full-access' && !fullAccessActive && !(await ensureFullAccess())) return
@@ -1192,6 +1215,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
         mode: fileAccess.writeTarget,
         approval,
         ...(goalAtSend && { goalAtSend }),
+        ...(emptyGoalSeq !== undefined && { emptyGoalSeq }),
         ...(view.unconfirmed && { interrupted: recoveryTarget(view)?.interrupted }),
         ...(view.birth && { attemptBirth: view.birth }),
       },
@@ -1400,6 +1424,16 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setPanel(panel === 'tools' && same ? null : 'tools')
   }
   function showTool(key) {
+    if (key === 'goal' && goalEntry.current?.sessionId === id) {
+      // Opening a menu must never consume the text or attachments already in the composer.
+      setPanel(null)
+      navDrawer.close()
+      goalEntry.current.open()
+      return
+    }
+    showTab(key)
+  }
+  function showTab(key) {
     if (key === 'outputs') setOutputFocus(null)
     setPanel(null)
     navDrawer.close()
@@ -1423,8 +1457,29 @@ function Workbench({ location, tree, videoFor, images, side }) {
   }
   const [workShortcut, setWorkShortcut] = useState(null)
   const [sandboxFocus, setSandboxFocus] = useState(null)
+  function openGoal(objective) {
+    if (!canOpenGoal || scope.current?.id !== id || references.busy()) return
+    const entry = goalEntry.current
+    if (entry && entry.sessionId !== id) return
+    const original = draftRef.current
+    setIssue('')
+    if (entry) {
+      setPanel(null)
+      navDrawer.close()
+      const accepted = objective ? entry.open(objective) : entry.open()
+      if (!accepted) return
+    } else {
+      showTool('goal')
+      if (objective) return
+    }
+    // The goal editor takes plain text only. Keep attachments together with
+    // their original draft, including when the command came from the menu.
+    if (!attachments.length && !recording && !original.references?.length)
+      changeDraft({ ...original, text: '' })
+  }
   function runSlash(key) {
     if (sendingLock.current || attemptRef.current) return
+    if (key === 'goal') return openGoal()
     if (key === 'btw' && embedded) {
       setIssue('請從主對話新增側邊對話。')
       return
@@ -1573,20 +1628,22 @@ function Workbench({ location, tree, videoFor, images, side }) {
     setIssue('')
     editor.current?.focus()
   }
-  const canSend = Boolean(
+  const canUseComposer = Boolean(
     view &&
       !pendingAttempt &&
       !offline &&
       !sending &&
       !modeBusy &&
       !applyingPolicy &&
-      !imageProblem &&
       !imageBusy &&
-      !references.pending &&
-      available,
+      !references.pending,
   )
+  const canOpenGoal = canUseComposer && !compacting
+  const canSend = canUseComposer && !imageProblem && available
   const routeDraft = async () => {
     if (sendingLock.current || attemptRef.current || references.busy()) return
+    const objective = goalCommand(draftRef.current.text)
+    if (objective !== null) return openGoal(objective)
     const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/u.exec(draftRef.current.text.trim())
     if (compactCommand) {
       changeDraft({ ...draftRef.current, text: '' })
@@ -1639,7 +1696,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
     sideOwner.seed.deliver = false
     void send()
   }, [canSend, draft, view, sideOwner])
-  const mainLabel = routing.label
+  const goalRequested = goalCommand(draft.text) !== null
+  const mainLabel = goalRequested ? ui('查看或編輯會話目標') : routing.label
   const serviceStatus = useServiceStatus(bridge, view?.sessionId)
   const hasReadyDraft = Boolean(draft.text.trim() || attachments.length ||
     (draft.references?.length && !(embedded && draft.references.length === 1 &&
@@ -1848,7 +1906,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
         fullAccessActive={fullAccessActive}
         ensureFullAccess={ensureFullAccess}
         offline={offline}
-        openPanel={() => showTool('goal')}
+        openPanel={() => showTab('goal')}
       >
         <div className="neo-workspace">
           {page && withoutWorkspace && navigation.openError && (
@@ -2304,6 +2362,25 @@ function Workbench({ location, tree, videoFor, images, side }) {
                     </button>
                   </div>
                 )}
+                {view && <GoalBar key={id} />}
+                {view && (
+                  <ComposerGoalControls
+                    key={'v3:' + id + ':' + view.selectionVersion}
+                    entryRef={goalEntry}
+                    workspace={fileAccess.editDirectory}
+                    controlRef={goalView}
+                    sessionBirth={view.birth}
+                    onCreated={rememberTitle}
+                    interruption={recoveryTarget(view)}
+                    bridge={bridge}
+                    sessionId={id}
+                    choice={available ? selectedModel : null}
+                    approval={approvalPolicy}
+                    fullAccessActive={fullAccessActive}
+                    ensureFullAccess={ensureFullAccess}
+                    offline={offline}
+                  />
+                )}
                 <section className="session-composer" {...references.area}
                   data-reference-drop={references.hover || undefined}>
                   {view?.question && (
@@ -2317,21 +2394,6 @@ function Workbench({ location, tree, videoFor, images, side }) {
                       reply={(token, response) =>
                         bridge.request('question/answer', { sessionId: id, token, response })
                       }
-                    />
-                  )}
-                  {view && <GoalBar key={id} />}
-                  {view && (
-                    <GoalV3Dock
-                      key={'v3:' + id + ':' + (view.birth ?? '')}
-                      controlRef={goalView}
-                      interruption={recoveryTarget(view)}
-                      bridge={bridge}
-                      sessionId={id}
-                      choice={available ? selectedModel : null}
-                      approval={approvalPolicy}
-                      fullAccessActive={fullAccessActive}
-                      ensureFullAccess={ensureFullAccess}
-                      offline={offline}
                     />
                   )}
                   <ComposerSurface
@@ -2447,14 +2509,14 @@ function Workbench({ location, tree, videoFor, images, side }) {
                           title={
                             primaryStops
                               ? '停止目前回合'
-                              : routing.needsTurn
+                              : !goalRequested && routing.needsTurn
                                 ? '目前沒有進行中的回合'
                                 : mainLabel
                           }
                           disabled={
                             primaryStops
                               ? stopping || offline
-                              : !canSend || !hasReadyDraft || routing.needsTurn
+                              : goalRequested ? !canOpenGoal : !canSend || !hasReadyDraft || routing.needsTurn
                           }
                           onClick={(e) => {
                             if (primaryStops) {

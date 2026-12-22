@@ -51,6 +51,13 @@ export const slashCommands = [
   ['usage', '用量統計', '開啟設定中的用量統計'],
   ['settings', '設定', '開啟工作台設定'],
 ]
+// A bare command opens the current goal. Only whitespace can introduce an
+// objective, so paths and messages mentioning /goal stay ordinary text.
+export function goalCommand(text) {
+  const match = /^\/(?:goal|目標|目标)(?:\s+([\s\S]*))?$/iu.exec(text.trim())
+  return match ? match[1] ?? '' : null
+}
+
 export function matchingSlash(text, from, to) {
   if (from !== to || from !== text.length || !/^\/[\p{L}\p{N}_-]*$/u.test(text)) return null
   const q = text.slice(1).normalize('NFKC').toLowerCase()

@@ -301,7 +301,7 @@ export function GoalBar() {
     requestAnimationFrame(() => remove.current?.focus())
   }
   return (
-    <div className="neo-goal-dock">
+    <div className="neo-goal-dock" data-completed={finished || undefined}>
       {error && (
         <button className="neo-goal-error" type="button" onClick={openPanel} role="alert">
           {error}

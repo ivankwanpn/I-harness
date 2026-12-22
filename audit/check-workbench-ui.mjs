@@ -68,6 +68,7 @@ const available = [
     'locale-native.cjs',
     'settings-native.cjs',
     'goal-native.cjs',
+    'goal-strip-native.cjs',
     'ptc-native.cjs',
     'usage-native.cjs',
     'usage-profiles-native.cjs',
@@ -125,6 +126,7 @@ for (const mode of portable ? ['dev', 'portable'] : ['dev'])
         'cache-continuity-native.cjs': 'cache-book',
         'settings-native.cjs': 'settings-ui',
         'goal-native.cjs': 'goal-ui',
+        'goal-strip-native.cjs': 'strip-ui',
         'ptc-native.cjs': 'ptc-ui',
         'usage-native.cjs': 'usage-ui',
         'usage-profiles-native.cjs': 'routes-ui',
@@ -214,6 +216,12 @@ if (portable) {
     assert.deepEqual(dev.map((x) => x.phase), packaged.map((x) => x.phase))
     if (file === 'ptc-native.cjs' || file === 'images-native.cjs')
       assert.deepEqual(dev[0].proof, packaged[0].proof)
+    if (file === 'goal-strip-native.cjs') {
+      const { mode: a, ...before } = dev[0].proof
+      const { mode: b, ...after } = packaged[0].proof
+      assert.deepEqual([a, b], ['dev', 'portable'])
+      assert.deepEqual(before, after)
+    }
     if (file === 'delegate-native.cjs') {
       const { mode: a, packaged: b, ...before } = dev[0].proof.build
       const { mode: c, packaged: d, ...after } = packaged[0].proof.build

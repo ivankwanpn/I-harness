@@ -201,6 +201,10 @@ function questionReply(text) {
   return {}
 }
 export function displayRecord({ revision, fact }) {
+  // The goal trigger belongs to the model's context. Its committed origin
+  // supplies the timeline label without sending the instruction to the UI.
+  if (fact.type === 'input/admitted' && fact.origin?.kind === 'goal')
+    return { revision, fact: { ...fact, text: '' } }
   if (fact.type === 'tool/request')
     return {
       revision,

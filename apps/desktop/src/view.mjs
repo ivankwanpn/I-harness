@@ -43,6 +43,26 @@ export function composerModel({
 export function initialView(data) {
   return { ...data, records: data.events, issue: null }
 }
+
+// V3 records the origin on the admission itself. Older goal runs can
+// supply a host-verified description alongside the committed fact.
+function goalOrigin(fact, verified) {
+  if (fact.type !== 'input/admitted' || (fact.origin && fact.origin.kind !== 'goal')) return
+  return verified?.kind === 'goal' ? verified : fact.origin
+}
+
+function goalTitle({ round, description }) {
+  return description
+    ? uiText('目標工作 · 第 {round} 輪', { round })
+    : uiText('繼續執行目標 · 第 {round} 輪', { round })
+}
+
+function inputLabel(record) {
+  if (!record) return
+  const goal = goalOrigin(record.fact, record.origin)
+  return goal ? goalTitle(goal) : record.fact.text
+}
+
 export function applyNotice(view, notice) {
   if (
     notice.sessionId !== view.sessionId ||
@@ -52,7 +72,7 @@ export function applyNotice(view, notice) {
     return view
   const next = { ...view, sequence: notice.sequence }
   if (
-    ['committed', 'ptc/mode/changed', 'teammates/mode/changed'].includes(notice.type) &&
+    ['committed', 'ptc/mode/changed', 'teammates/mode/changed', 'goal-v3/changed'].includes(notice.type) &&
     !next.birth &&
     typeof notice.birth === 'string' &&
     /^[0-9a-f]{64}$/.test(notice.birth)
@@ -207,7 +227,7 @@ export function applyNotice(view, notice) {
         ...view.pending,
         {
           inputId: f.inputId,
-          text: f.text,
+          text: inputLabel(r),
           status: 'queued',
           ...(isTeammateNotice(f) && { origin: f.origin }),
           ...(f.images && { images: f.images }),
@@ -367,6 +387,7 @@ export function timelineRows(records, steering = [], historical = false, pending
     commandReceipt,
   } of records) {
     const turn = { id: f.inputId, complete: terminal.has(f.inputId) }
+    const goal = goalOrigin(f, origin)
     const message = (role, text) => ({
       kind: 'message',
       id: 'message:' + revision,
@@ -409,13 +430,13 @@ export function timelineRows(records, steering = [], historical = false, pending
         seqs: [revision],
         turn,
       })
-    } else if (f.type === 'input/admitted' && origin?.kind === 'goal') {
+    } else if (goal) {
       rows.push({
         id: 'goal-input:' + revision,
         kind: 'other',
         label: 'goal',
-        title: uiText('目標工作 · 第 {round} 輪', { round: origin.round }),
-        detail: origin.description,
+        title: goalTitle(goal),
+        ...(goal.description && { detail: goal.description }),
         seqs: [revision],
         turn,
       })
@@ -736,7 +757,7 @@ export function timelineRows(records, steering = [], historical = false, pending
           seqs: [revision],
           code: f.code,
           inputRevision: inputs.get(f.inputId)?.revision,
-          inputLabel: inputs.get(f.inputId)?.fact.text?.trim().slice(0, 90),
+          inputLabel: inputLabel(inputs.get(f.inputId))?.trim().slice(0, 90),
           blockedBeforeModel:
             f.component !== 'tool' &&
             [

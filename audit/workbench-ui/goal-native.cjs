@@ -149,7 +149,15 @@ const wait = async (fn, ms, label) => {
             20000,
             'composer',
           )
+          // Open an ordinary conversation with a pre-existing legacy goal.
+          // Its advanced controls must stay available even on a V3-capable host.
+          await rpc('goal/edit', { command: {
+            type: 'create', expected: null, objective: '核對上次的目標。', actor: 'user', commandId: 'earlier-goal',
+          } })
+          await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=移除目標]')"), 8000, 'legacy goal')
           await panel()
+          await tap("document.querySelector('.neo-goal-strip [aria-label=移除目標]')")
+          await tap(el('.neo-goal-confirm button','移除'))
           await wait(() => ui("!!document.querySelector('.neo-goal-panel textarea')"), 8000, 'goal form')
           await set('.neo-goal-panel textarea', '讀取月結帳本說明，以可核對的來源回報。')
           await tap(el('.neo-goal-panel button', '僅儲存目標'))
@@ -183,7 +191,7 @@ const wait = async (fn, ms, label) => {
           await wait(() => ui("document.querySelector('.neo-goal-strip time')?.textContent!=='0s' && !!document.querySelector('.neo-goal-strip [aria-label=暫停持續工作]')"), 5000, 'clock is moving')
           await cap('goal-dock')
           const gap = await ui(`document.querySelector('.session-composer .composer-surface').getBoundingClientRect().top -
-            document.querySelector('.session-composer .neo-goal-dock').getBoundingClientRect().bottom`)
+            document.querySelector('.neo-dock > .neo-goal-dock').getBoundingClientRect().bottom`)
           if (!(gap >= 6 && gap <= 12)) throw Error('Unexpected goal to composer spacing ' + gap)
           await fs.writeFile(path.join(folder, 'goal-spacing.json'), JSON.stringify({ gap }))
           await tap("document.querySelector('.neo-goal-overview')")

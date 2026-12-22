@@ -18,7 +18,7 @@ export function conversationPage(history, { cursor, limit = 8, signal } = {}, bu
   for (let revision = first; revision > 0; revision--) {
     signal?.throwIfAborted()
     const { fact } = history.entryAt(revision).record
-    if (hidden.has(fact.inputId)) continue
+    if (hidden.has(fact.inputId) || (fact.type === 'input/admitted' && fact.origin?.kind === 'goal')) continue
     const value =
       fact.type === 'input/admitted' || fact.type === 'steer/admitted'
         ? fact.text

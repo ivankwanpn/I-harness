@@ -1,4 +1,5 @@
 {
+  "繼續執行目標 · 第 {round} 輪": ["继续执行目标 · 第 {round} 轮", "Continuing goal · Round {round}"],
   "查看應用程式": ["查看应用程序","Observe application"],
   "操作應用程式": ["操作应用程序","Control application"],
   "操作後會在同一個視窗查找控制項，並將相符的名稱與角色傳給模型。": ["操作后会在同一窗口查找控件，并把匹配的名称和角色传给模型。","After this action, the model will receive the names and roles of matching controls in this window."],

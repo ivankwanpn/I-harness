@@ -7,6 +7,7 @@ import * as storage from '@ih-neo/session-commit-log'
 import {
   assertTextJournalHeader,
   commitLogJournal,
+  conversationTitle,
   findTextJournalInput,
   openTextEventHistory,
   readTextJournal,
@@ -109,6 +110,25 @@ it('rejects origin on schemas 1-3 before native append and on read, without chan
 function replayWith(log) {
   return openTextEventHistory(log)
 }
+
+it('omits automatic goal instructions from search and titles without changing source anchors or human text', () => {
+  const header = turnOriginJournalHeader(sessionId)
+  const automatic = admitted(goal)
+  const first = snapshot(header, [automatic, started, end])
+  expect(conversationTitle(first)).toBeUndefined()
+  const history = openTextEventHistory(first)
+  expect([...history.passages()]).toMatchObject([{ role: 'assistant', text: 'Answer', revision: 3 }])
+  const answer = history.entryAt(3)
+  const prompt = history.entryAt(1)
+  expect(history.window(answer.anchor, 'around').events[0]).toEqual(prompt.record)
+  expect(prompt.record.fact).toEqual(automatic)
+  const mixed = snapshot(header, [automatic, started, end, { ...admitted(human), inputId: 'b' }])
+  expect(conversationTitle(mixed)).toBe(automatic.text)
+  expect([...openTextEventHistory(mixed).passages()]).toMatchObject([
+    { role: 'user', text: automatic.text, revision: 4 },
+    { role: 'assistant', text: 'Answer', revision: 3, anchor: answer.anchor },
+  ])
+})
 
 it('round-trips durable human, goal and host origins through native persistence and replay', async () => {
   const root = await mkdtemp(join(tmpdir(), 'neo-turn-origin-'))

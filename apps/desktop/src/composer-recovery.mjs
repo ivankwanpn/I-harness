@@ -77,6 +77,11 @@ export function storedAttempt(attempt) {
           !Number.isSafeInteger(start) || start < 1) return null
       saved.interrupted = { inputId, start }
     }
+    if (payload.emptyGoalSeq !== undefined) {
+      if (!payload.attemptBirth || payload.goalAtSend !== undefined ||
+          !Number.isSafeInteger(payload.emptyGoalSeq) || payload.emptyGoalSeq < 1) return null
+      saved.emptyGoalSeq = payload.emptyGoalSeq
+    }
     if (payload.goalAtSend !== undefined) {
       const { sessionId, id, revision } = payload.goalAtSend ?? {}
       if (!payload.attemptBirth || typeof sessionId !== 'string' || !sessionId || sessionId.length > 200 ||
