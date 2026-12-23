@@ -10,7 +10,7 @@ import * as installer from '../scripts/build-installer.mjs'
 
 const { includeLists, inspectApplication, parseReleaseVersion } = installer
 const publishedVersion = '0.2.2-neo-rc.1'
-const releaseVersion = publishedVersion + '.local.3'
+const releaseVersion = publishedVersion + '.local.4'
 const workerAsset = 'resources/app/src/worker.ps1'
 const sha = (value) => createHash('sha256').update(value).digest('hex')
 const count = (text, pattern) => (text.match(pattern) ?? []).length
