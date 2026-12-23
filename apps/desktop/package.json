@@ -1,6 +1,6 @@
 {
   "name": "@ih-neo/desktop",
-  "version": "0.2.2-neo-rc.1.local.4",
+  "version": "0.2.2-neo-rc.1.local.5",
   "private": true,
   "type": "module",
   "main": "src/main.cjs",
