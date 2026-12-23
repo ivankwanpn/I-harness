@@ -1262,6 +1262,15 @@ textarea:focus-visible {
 .neo-goal-dock .neo-goal-error, .neo-goal-confirm button:last-child { color: var(--ih-danger); }
 .neo-goal-dock .neo-goal-error { padding: 7px 12px; overflow-wrap: anywhere; text-align: start; }
 .neo-goal-v3 .neo-goal-strip { height: 36px; }
+.neo-goal-limit-alert {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 36%;
+  color: var(--ih-danger);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .neo-goal-v3-actions { display: flex; flex: none; align-items: center; gap: 8px; }
 .neo-goal-dock .neo-goal-icon { width: 28px; height: 28px; padding: 0; border-radius: 50%; }
 .neo-goal-details,

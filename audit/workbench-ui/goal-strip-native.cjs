@@ -14,6 +14,8 @@ const config = process.env.IH_CONFIG_DIR
 const sessionId = 'strip-ui'
 const subject = '核對發票規則。讀取 README.md 和 timeline.test.mjs，核對兩份檔案的版本。' +
   '確認已交付的內容，避免重複派送，並檢查長目標在窄視窗的顯示。'.repeat(9)
+const resumeSubject = '等候月結資料，核對後交付說明。'
+const resumeRequests = []
 const seen = []
 const issues = []
 const hold = Promise.withResolvers()
@@ -182,16 +184,23 @@ async function exercise(win) {
   assert.equal(blocked.lastVerification?.path,'timeline.test.mjs')
   await wait('visible blocked bar', async () => (await strip()) === '受阻的目標')
   const blockedStrip = await checkControls()
-  assert.deepEqual(blockedStrip.actions, ['修改目標','清除目標'])
+  assert.deepEqual(blockedStrip.actions, ['修改目標','清除目標','恢復目標'])
   assert.equal(await ui(() => document.querySelector('.neo-goal-v3 .neo-goal-overview').title), '已達輪數上限')
   await click('.neo-goal-v3 .neo-goal-overview')
   assert(!await ui(() => !!document.querySelector('.neo-goal-details')))
   await capture('blocked')
+  await action('恢復目標')
+  await wait('show the unchanged cap after a resume attempt', () => ui(() =>
+    document.querySelector('.neo-goal-strip [role=alert]')?.textContent === '已達輪數上限'))
+  assert.deepEqual((await goal()).goal, blocked.goal)
+  assert.equal(seen.length, 5)
+  assert.equal(await ui(() => document.querySelector('.neo-goal-strip').offsetHeight), 36)
+  await capture('still-at-limit')
   await write(composer, '/goal')
   await click('[data-action="composer-primary"][type="submit"]')
   await wait('read-only status', () => ui(() => !!document.querySelector('.neo-goal-details')))
   const status = await checkControls()
-  assert.deepEqual(status.actions, ['關閉', '修改目標', '清除目標'])
+  assert.deepEqual(status.actions, ['關閉', '修改目標', '清除目標', '恢復目標'])
   assert.match(status.body,/已達輪數上限/)
   assert.match(status.body,/已啟動 2 輪，上限 2 輪/)
   assert.doesNotMatch(status.body,/Goal reached its configured limit/)
@@ -206,6 +215,7 @@ async function exercise(win) {
   assert.doesNotMatch(await text(), /Goal round [12] of|automatic continuation round/)
   assert.match(await text(), /繼續執行目標/)
   await capture('reopened')
+  assert.deepEqual((await checkControls()).actions, ['修改目標', '清除目標', '恢復目標'])
   await action('清除目標')
   await wait('cleared goal', async () => !(await strip()) && (await goal()).goal === null)
   assert.equal(seen.length,prior)
@@ -230,6 +240,29 @@ async function exercise(win) {
   await wait('Escape returns to original composer', () => ui(s => !document.querySelector('.neo-goal-details') &&
     document.activeElement === document.querySelector(s), composer))
   assert.deepEqual(seen.map(r=>r.round), [1,2,2,2,2,1,1,1])
+  // A real model-originated block with capacity left must keep the same
+  // goal and use exactly one more round after the explicit Resume.
+  await create(resumeSubject)
+  const stopped = await wait('model reports a blocker', async () => {
+    const { goal:g } = await goal()
+    return g?.status === 'blocked' && g.roundsClosed === 3 && (await strip()) === '受阻的目標' && g
+  })
+  assert.equal(stopped.blockedReason.code,'model-reported')
+  assert.equal(await ui(() => document.querySelector('.neo-goal-overview').title),'月結資料尚未到齊')
+  assert.deepEqual((await checkControls()).actions,['修改目標','清除目標','恢復目標'])
+  assert.deepEqual(resumeRequests,[1,2,3,3,3])
+  await capture('blocked-resumable')
+  await action('恢復目標')
+  const resumed = await wait('same Goal completes on the next automatic round', async () => {
+    const {goal:g} = await goal()
+    return g?.status === 'complete' && g.roundsClosed === 4 && !(await strip()) && g
+  })
+  assert.equal(resumed.id,stopped.id)
+  assert.equal(resumed.maxGoalRounds, stopped.maxGoalRounds)
+  assert.equal(resumed.budgetTokens, stopped.budgetTokens)
+  assert.equal(resumed.completion.actor,'model')
+  assert.deepEqual(resumeRequests,[1,2,3,3,3,4,4,4])
+  await capture('resumed-complete')
   await click('button.neo-create-thread')
   await wait('empty secondary conversation', () => ui(() => !!document.querySelector('.neo-empty-chat textarea.composer-input:not(:disabled)')))
   await write(composer, priorMessage)
@@ -245,13 +278,14 @@ async function exercise(win) {
   await capture('after-message')
   return { mode, dimensions, seen, lastVerification:blocked.lastVerification, passiveRequests:0, completeHidden:true,
     preservedDraft:true, savedOnlyReturn:true, ordinaryRequests, afterMessage:true,
-    textOnly:true, blockedActions:blockedStrip.actions, automatedCompletion:completed.goal.completion.actor }
+    textOnly:true, blockedActions:blockedStrip.actions, automatedCompletion:completed.goal.completion.actor,
+    resumeRequests, extraAtLimit:0, preservedLimit:true, resumedSameGoal:true }
 }
 
 async function run() {
   assert.equal(path.join(dir,'settings'), config)
   const { startLocalModels } = await import(pathToFileURL(path.join(source,'audit/local-model-server.mjs')))
-  let round
+  let round, resuming
   peer = await startLocalModels({
     onError: e => issues.push(e.message),
     usage: () => ({ prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 }),
@@ -261,6 +295,18 @@ async function run() {
         return { text: '可以開始核對。' }
       }
       if (!result) round = Number(/Goal round (\d+) of/.exec(body.messages.at(-1).content)?.[1])
+      if (!result) resuming = body.messages.at(-1).content.includes(resumeSubject)
+      if (resuming) {
+        resumeRequests.push(round)
+        if (round < 3) return { text: '本輪已核對可用資料。' }
+        if (!result) return { tool:'get_goal', id:'state', args:{} }
+        if (result.id === 'state') {
+          const {goal:g} = JSON.parse(result.content)
+          return { tool:'update_goal', id:'status', args:{ goal_id:g.id, revision:g.revision,
+            ...(round === 3 ? {action:'blocked', blocked_reason:'月結資料尚未到齊'} : {action:'complete'}) } }
+        }
+        return { text: round === 3 ? '月結資料尚未到齊。' : '月結資料已核對。' }
+      }
       seen.push({ round, result: result?.id })
       if (seen.length === 1) { await hold.promise; return { text:'已暫停。' } }
       if (!result && round === 2) return { tool:'read_file', id:'first-file', args:{path:'README.md'} }

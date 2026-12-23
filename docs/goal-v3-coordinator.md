@@ -110,7 +110,7 @@ const coordinator = createGoalV3Coordinator({
 - `goal-v3/control` 接受 `command`、會話 `birth` 和選填的 `start`。命令含 `type`、`commandId` 和 `expected`，支援 `create`、`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear`。主機指定 `actor:'user'`。空白對話以 `birth: null`、`command.expected: null`、`expectedSeq: 0` 提交首次建立。清除後重新建立時，控制列帶入目前的 `birth` 和 `expectedSeq`。過期引用或序號回 `GOAL_V3_STALE_GOAL`。相同命令 ID 與規範化內容只記一次，改動內容回 `GOAL_V3_COMMAND_CONFLICT`。
 - `create` 和 `edit` 可設定 `objective`、`maxGoalRounds`、`budgetTokens`。編輯時以 `null` 移除停止門檻。`blocked` 需要 `blockedReason`，記為 `user-reported`。`complete` 可附 `evidence` 字串陣列。控制列在中斷後送出繼續指示時，會一併傳入對應的中斷紀錄供主機核對。
 - 只有建立或恢復可帶 `start: {selection, mode:'workspace', approval}`。啟用摘要綁定會話出生摘要、命令 ID、模型設定、推理強度、路由指紋、模式和核准政策。`full-access` 還須核對目前視窗的授權。提交前驗證失敗不寫命令，提交後啟用失敗則保留原命令並回報 `activationFailed:true`。
-- [控制列](../apps/desktop/src/GoalV3Dock.jsx)位於輸入框上方，可修改目標、清除、暫停或繼續。目標列的狀態和文字不接受點擊。執行者回報完成或受阻，主機核對並執行已設定的限制。達額時不提供無法執行的繼續動作。若另一個視窗正在清除舊目標，新的執行者會等候原輪停止，重新確認啟用身分和版本後才派送。等待時仍能暫停或清除新目標。表單保留開啟時的版本，回應遺失時可重用原命令 ID，收到 `goal-v3/changed` 後重讀。
+- [控制列](../apps/desktop/src/GoalV3Dock.jsx)位於輸入框上方，可修改目標、清除、暫停或繼續。目標列的狀態和文字不接受點擊。執行者回報完成或受阻，主機核對並執行已設定的限制。受阻時保留恢復鍵。按下後重讀同一目標和修訂號，達限只提示原因，不會重設上限、取得新權限或派送工作。若另一個視窗正在清除舊目標，新的執行者會等候原輪停止，重新確認啟用身分和版本後才派送。等待時仍能暫停或清除新目標。表單保留開啟時的版本，回應遺失時可重用原命令 ID，收到 `goal-v3/changed` 後重讀。
 - 完成後控制列自動隱藏。用 `/goal` 仍可查看完成詳情或建立新目標。`clear` 移除目前目標並停止後續派工，保留日誌、命令收據及原目標的用量紀錄。
 - 受阻時，滑鼠移到目標文字可查看原因。`/goal` 顯示狀態、目標、輪數和受阻原因。用量留在用量紀錄，額外[診斷](../packages/local-session/src/goal-verification-diagnostic.mjs)留在主機收據與 `goal-v3/read`，控制列不顯示驗收表單。
 

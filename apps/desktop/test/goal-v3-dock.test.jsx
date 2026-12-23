@@ -566,9 +566,12 @@ describe('GoalV3Dock compact human controls', () => {
     const bridge = bridgeFor({ 'goal-v3/read': () => current })
     const entryRef = { current: null }
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model: 'fixture' }} />)
-    compact('受阻的目標')
+    compact('受阻的目標', '恢復目標')
     expect(overview().title).toBe('已達輪數上限')
-    expect(button('繼續目標')).toBeUndefined()
+    await click('恢復目標')
+    expect(strip().querySelector('[role="alert"]').textContent).toBe('已達輪數上限')
+    expect(bridge.request.mock.calls.filter(([k]) => k === 'goal-v3/read')).toHaveLength(2)
+    expect(commands(bridge)).toHaveLength(0)
     await enterGoal(entryRef)
     const details = readOnlyDetails()
     expect(details.textContent).toContain('已受阻')
@@ -592,9 +595,12 @@ describe('GoalV3Dock compact human controls', () => {
     const bridge = bridgeFor({ 'goal-v3/read': () => current })
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
       choice={{ model: 'fixture' }} approval="full-access" ensureFullAccess={confirm} />)
-    compact('受阻的目標')
+    compact('受阻的目標', '恢復目標')
     expect(overview().title).toBe('已達 Token 停止門檻')
-    expect(button('繼續目標')).toBeUndefined()
+    await click('恢復目標')
+    expect(strip().querySelector('[role="alert"]').textContent).toBe('已達 Token 停止門檻')
+    expect(commands(bridge)).toHaveLength(0)
+    expect(confirm).not.toHaveBeenCalled()
     expect(button('調整限制')).toBeUndefined()
     expect(button('修改目標')).toBeTruthy()
     expect(button('清除目標')).toBeTruthy()
@@ -640,7 +646,7 @@ describe('GoalV3Dock compact human controls', () => {
       goal: { revision: 2, status: 'blocked', blockedReason: { code: 'model-reported', message: '等待核准' } },
     })
     await changed(bridge)
-    compact('受阻的目標', '繼續目標')
+    compact('受阻的目標', '恢復目標')
     expect(document.body.textContent).not.toContain('等待核准')
     expect(overview().title).toBe('等待核准')
     await enterGoal(entryRef)
@@ -648,6 +654,60 @@ describe('GoalV3Dock compact human controls', () => {
     expect(readOnlyDetails().textContent).toContain('等待核准')
     expect(commands(bridge)).toEqual([])
   })
+
+  it('resumes the displayed revision if a live Goal becomes blocked with its status open', async () => {
+    let current = viewOf({ activation: 'armed' })
+    const entryRef = { current: null }
+    const bridge = bridgeFor({
+      'goal-v3/read': () => current,
+      'goal-v3/control': () => viewOf({ activation: 'armed', goal: { revision: 3 } }),
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model:'fixture' }} />)
+    await enterGoal(entryRef)
+    current = viewOf({ goal: { revision:2, status:'blocked', blockedReason:{ code:'model-reported', message:'Waiting' } } })
+    await changed(bridge)
+    expect(readOnlyDetails().textContent).toContain('Waiting')
+    await click('恢復目標')
+    expect(commands(bridge).map(p => p.command)).toEqual([
+      { type:'resume', commandId:expect.any(String), expected:ref(2) },
+    ])
+    compact('進行中的目標', '暫停持續工作')
+  })
+
+  it.each(['current', 'edited', 'replaced', 'cleared', 'armed', 'late-threshold'])(
+    'rechecks a blocked goal before resuming only its original authorization (%s)', async state => {
+      const old = viewOf({ goal: { revision: 2, status: 'blocked',
+        blockedReason: { code: 'model-reported', message: 'Waiting for a file' } } })
+      let snapshot = old
+      const bridge = bridgeFor({
+        'goal-v3/read': () => snapshot,
+        'goal-v3/control': () => viewOf({ activation: 'armed', goal: { revision: 3 } }),
+      })
+      const grant = vi.fn(async () => true)
+      const choice = { profile: 'subscription', model: 'fixture', reasoningEffort: 'max' }
+      await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} choice={choice}
+        approval="full-access" ensureFullAccess={grant} />)
+      compact('受阻的目標', '恢復目標')
+      if (state === 'edited') snapshot = viewOf({ goal: { revision: 3, status: 'blocked' } })
+      if (state === 'replaced') snapshot = viewOf({ goal: { id: 'goal-2', revision: 2, status: 'blocked' } })
+      if (state === 'cleared') snapshot = { ...old, goal: null, ref: null, seq: 3 }
+      if (state === 'armed') snapshot = viewOf({ activation: 'armed', goal: { revision: 2 } })
+      if (state === 'late-threshold') snapshot = { ...old, budget: { exhausted: true } }
+      await click('恢復目標')
+      if (state === 'current') {
+        expect(grant).toHaveBeenCalledOnce()
+        expect(commands(bridge)).toEqual([{
+          sessionId, birth, command: { type: 'resume', expected: ref(2), commandId: expect.any(String) },
+          start: { mode: 'workspace', approval: 'full-access', selection: choice },
+        }])
+        compact('進行中的目標', '暫停持續工作')
+      } else {
+        expect(grant).not.toHaveBeenCalled()
+        expect(commands(bridge)).toEqual([])
+        if (state === 'late-threshold') expect(strip().querySelector('[role="alert"]').textContent).toBe('已達 Token 停止門檻')
+      }
+    },
+  )
 
   it('rejects empty text before authorization and retains a cancelled full-access draft for explicit retry', async () => {
     const entryRef = { current: null }

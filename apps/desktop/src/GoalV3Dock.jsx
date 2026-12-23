@@ -126,6 +126,7 @@ export function GoalV3Dock({
         if (tag !== revision) return
         setView(next)
         if (clearError) setError('')
+        return next
       } catch (e) {
         if (tag === revision) setError(e?.message ?? uiText('目標讀取失敗。'))
       }
@@ -178,12 +179,24 @@ export function GoalV3Dock({
     pending.current = lock
     setBusy(true)
     setError('')
-    const sent = form ? formVersion.current : view
+    // Text edits are tied to the version the user started editing.
+    // Read-only status follows live updates, including a newly blocked round.
+    const sent = form === 'edit' || form === 'create' ? formVersion.current : view
     const command = { ...body, expected: sent.ref ?? null }
     const generationAtSend = generation.current
     try {
       let spec
       let birth = sent.birth
+      if (body.type === 'resume' && (goal?.status === 'blocked' || limit)) {
+        // A second window may have changed the obstacle. Never adopt a
+        // replacement Goal, renew a grant or change a limit on this click.
+        const next = await refresh.current?.()
+        if (pending.current !== lock || !next?.goal || next.sessionId !== sessionId ||
+            next.birth !== sent.birth || !next.ref || !sent.ref || next.ref.sessionId !== sessionId ||
+            next.ref.id !== sent.ref.id || next.ref.revision !== sent.ref.revision || next.activation === 'armed') return
+        const stop = reachedLimit(next)
+        if (stop) return setError(stop)
+      }
       if (start) {
         if (!choice?.model) return setError(uiText('請選擇這次持續工作使用的模型。'))
         const mode = approval ?? 'scoped'
@@ -240,8 +253,10 @@ export function GoalV3Dock({
   // The current round may still be active at the limit. Allow a pause
   // but never turn Resume into authority to raise or reset a threshold.
   const limit = !running && !finished && goal ? reachedLimit(view) : ''
+  const blocked = goal?.status === 'blocked' || !!limit
+  const limitAlert = !!limit && error === limit
   const phase = goal?.status === 'paused' ? uiText('已暫停的目標')
-    : goal?.status === 'blocked' || limit ? uiText('受阻的目標')
+    : blocked ? uiText('受阻的目標')
       : running ? uiText('進行中的目標') : uiText('待繼續的目標')
   const reason = goal?.status === 'blocked' && goal.blockedReason?.code !== 'round-limit'
     ? goal.blockedReason?.message || limit : limit
@@ -256,7 +271,7 @@ export function GoalV3Dock({
           if (!busy) dismiss()
         }
       }}>
-      {(error || warning) && <div className="neo-goal-error" role="alert">{error || warning}</div>}
+      {((error && !limitAlert) || warning) && <div className="neo-goal-error" role="alert">{warning || error}</div>}
       {current === 'details' && goal && (
         <GoalDetails goal={goal} running={running} reason={reason} onClose={dismiss} disabled={disabled} onCreate={() => createForm()} />
       )}
@@ -267,17 +282,16 @@ export function GoalV3Dock({
             <strong className="neo-goal-v3-status">{phase}</strong>
             <span className="neo-goal-v3-objective" dir="auto">{goal.objective}</span>
           </div>
+          {limitAlert && <span className="neo-goal-limit-alert" role="alert">{limit}</span>}
           <div className="neo-goal-v3-actions">
             <GoalIcon icon={SquarePen} label={uiText('修改目標')} disabled={disabled}
               onClick={() => { setObjective(goal.objective); openForm('edit') }} />
             <GoalIcon icon={Trash2} label={uiText('清除目標')} disabled={disabled}
               onClick={() => void send({ type: 'clear' })} />
-            {!limit && (
-              <GoalIcon icon={running ? CirclePause : CirclePlay}
-                label={running ? uiText('暫停持續工作') : uiText('繼續目標')}
-                disabled={disabled || (!running && goal.status === 'active' && view.activation == null)}
-                onClick={() => running ? void send({ type: 'pause' }) : void send({ type: 'resume' }, true)} />
-            )}
+            <GoalIcon icon={running ? CirclePause : CirclePlay}
+              label={running ? uiText('暫停持續工作') : uiText(blocked ? '恢復目標' : '繼續目標')}
+              disabled={disabled || (!running && goal.status === 'active' && view.activation == null)}
+              onClick={() => running ? void send({ type: 'pause' }) : void send({ type: 'resume' }, true)} />
           </div>
         </div>
       )}

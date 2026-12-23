@@ -1645,7 +1645,9 @@ describe('goal v3 model-facing tools', () => {
       context('input-budget-resume', 'call-budget-resume'),
     )
     expect(refused.result.errorCode).toBe('GOAL_TOOL_BUDGET_EXHAUSTED')
-    expect(refused.result.content).toMatch(/user must raise or remove the budget/i)
+    expect(refused.result.content).toMatch(/token threshold was reached/i)
+    expect(refused.result.content).toMatch(/do not retry or replace the goal/i)
+    expect(refused.result.content).not.toMatch(/user must raise|adjust limits/i)
     expect((await f.store.state()).seq).toBe(4)
     expect((await f.store.state()).goal).toMatchObject({
       status: 'blocked',
@@ -1715,7 +1717,8 @@ describe('goal v3 model-facing tools', () => {
       context('input-limit-resume', 'call-limit-resume'),
     )
     expect(refused.result.errorCode).toBe('GOAL_TOOL_ROUND_LIMIT')
-    expect(refused.result.content).toMatch(/raise max_goal_rounds/i)
+    expect(refused.result.content).toMatch(/reached its configured round limit/i)
+    expect(refused.result.content).toMatch(/do not retry.*without explicit user instructions/i)
     expect((await f.store.state()).seq).toBe(3)
     expect((await f.store.state()).goal).toMatchObject({
       status: 'active',

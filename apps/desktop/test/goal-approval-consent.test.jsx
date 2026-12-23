@@ -210,6 +210,7 @@ it('keeps only status and objective in the strip and shows the blocking reason a
   expect(strip.querySelector('time')).toBeNull()
   expect(strip.textContent).toBe('受阻的目標' + goal.objective)
   expect(strip.querySelector('.neo-goal-overview').title).toBe(run.reason)
+  expect(strip.querySelector('[aria-label="恢復持續工作"]')?.disabled).toBe(false)
   expect(strip.querySelector('button.neo-goal-overview')).toBeNull()
   expect(panel().textContent).toContain('第 2 輪')
   expect(panel().textContent).toContain(run.reason)

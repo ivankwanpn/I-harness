@@ -165,6 +165,8 @@ const wait = async (fn, name, ms = 14000) => {
               ui("document.querySelector('.neo-goal-panel')?.textContent.includes('同一批唯讀工具連續五次')"),
             'No operator explanation',
           )
+          await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=恢復持續工作]:enabled')"),
+            'No recovery control for a blocked legacy Goal')
           await ph('repeat-goal')
           const calls = peer.calls.length
           win.webContents.reload()
