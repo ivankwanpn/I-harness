@@ -262,10 +262,11 @@ function ChatProviders({ bridge, view, tabs, children, ...goalControls }) {
 }
 
 function ComposerGoalControls({ workspace, entryRef, ...props }) {
-  const { ready, active, goal } = useGoal()
+  const { ready, active, goal, openPanel } = useGoal()
   // Keep the existing goal panel in charge of any unfinished legacy goal.
   const eligible = workspace && ready && !active && (!goal || goal.status === 'complete')
-  return <GoalV3Dock {...props} entryRef={eligible ? entryRef : undefined} />
+  return <GoalV3Dock {...props} entryRef={eligible ? entryRef : undefined}
+    openLegacyGoal={goal?.status === 'complete' ? openPanel : undefined} />
 }
 
 function Workbench({ location, tree, videoFor, images, side }) {
@@ -1327,7 +1328,7 @@ function Workbench({ location, tree, videoFor, images, side }) {
   }
   const chooseModel = (choice) => {
     const selection = choiceOf(choice)
-    setPreference({ sessionId: id, choice: selection })
+    setPreference({ sessionId: id, choice: selection, explicit: true })
     save(modelKey(info.sessionScope, id), { choice: selection, windowId: info.windowId })
     setIssue('')
     setPanel(null)
@@ -1901,6 +1902,8 @@ function Workbench({ location, tree, videoFor, images, side }) {
         tabs={toolTabs}
         sessionScope={info?.sessionScope}
         choice={available ? selectedModel : null}
+        explicitChoice={Boolean(available && preference?.sessionId === id && preference?.explicit &&
+          selectedModel === preference.choice)}
         writable={view?.writable}
         approval={approvalPolicy}
         fullAccessActive={fullAccessActive}

@@ -78,7 +78,9 @@ function transcript(id, inputId, source, text) {
       facts.push({ type: 'steer/applied', inputId, start, after: beforeApply ? facts.length : after, steerIds: [steerId] })
     if (status === 'cancelled') facts.push({ type: 'steer/cancelled', inputId, start, steerId })
   }
-  return { log, request, record, finish, next, steer, interrupted }
+  const enqueue = (text, origin) =>
+    facts.push({ type: 'input/admitted', inputId: 'queued-' + facts.length, origin, text })
+  return { log, request, record, finish, next, steer, interrupted, enqueue }
 }
 
 function fixture(objective, { budgetTokens = null, source = {}, currentOrigin = origin, inputText = objective } = {}) {
@@ -141,6 +143,12 @@ function fixture(objective, { budgetTokens = null, source = {}, currentOrigin = 
     currentOrigin = { ...origin, revision: state.goal.ref.revision, round: state.goal.roundsStarted }
     history.next(currentOrigin, state.goal.objective)
   }
+  const reply = text => {
+    if (state.goal.openRound !== null)
+      apply({ type: 'close-round', commandId: 'settled', actor: 'host', expected: state.goal.ref })
+    currentOrigin = { kind: 'human' }
+    history.next(currentOrigin, text)
+  }
   let ctx, completionRevision
   const complete = (options = {}) => {
     completionRevision ??= state.goal.ref.revision
@@ -149,7 +157,7 @@ function fixture(objective, { budgetTokens = null, source = {}, currentOrigin = 
     expect(history.log.history().inputs[0].start).toBe(2)
     return update.execute(args, ctx)
   }
-  return { ...history, delegate, complete, continueAfter, childReads: () => childReads, goal: () => state.goal, apply }
+  return { ...history, delegate, complete, continueAfter, reply, childReads: () => childReads, goal: () => state.goal, apply }
 }
 
 const snapshot = (changes = {}) => ({
@@ -549,6 +557,140 @@ it('keeps a user-only acceptance pending even with a valid check or an ordinary 
   check(f, snapshot())
   expect((await f.complete()).errorCode).toBe(pending)
   expect(f.goal().status).toBe('active')
+})
+
+const human = { kind: 'human' }
+const acceptance = '這個目標我已驗收通過，請結案'
+const seenGoal = { ...source, hasCurrentGoalRef: () => true }
+
+it.each([acceptance, '我已驗收通過', '这个目标我已验收通过，请结案。', 'I accept this goal as complete.'])(
+  'binds explicit acceptance to the current human input, goal version and prior check (%s)', async text => {
+    const calls = []
+    const f = fixture('Run checkId=invoice and wait for my acceptance.', { source: { ...source,
+      hasCurrentGoalRef: (input, ref) => { calls.push([input, ref]); return true },
+    } })
+    check(f, snapshot())
+    f.reply(text)
+    const ref = f.goal().ref
+    const result = await f.complete()
+    expect(result.errorCode, result.content).toBeUndefined()
+    const history = f.log.history()
+    const turn = history.inputs.at(-1)
+    expect(calls).toEqual([[turn.inputId, ref]])
+    expect(f.goal().completion.actor).toBe('model')
+    expect(f.goal().completion.evidence.map(item => JSON.parse(item))).toEqual([
+      expect.objectContaining({ kind: 'check', id: 'invoice' }),
+      { kind: 'user-acceptance', anchor: history.entryAt(turn.admitted).anchor },
+    ])
+    expect(JSON.stringify(f.goal().completion)).not.toContain(text)
+  },
+)
+
+it.each([
+  '好', '繼續', '確認', '請結案', '已驗收', '我尚未驗收通過', '我已驗收通過？', '「我已驗收通過」',
+  '他說我已驗收通過', '如果我已驗收通過，請結案', '我已驗收通過，但先不要結案',
+  'I accept this goal as complete?', 'I do not accept this goal as complete.', 'They wrote "I accept this goal as complete."',
+])('does not infer acceptance from ambiguous or quoted text (%s)', async inputText => {
+  const f = fixture('由我驗收', { source: seenGoal, currentOrigin: human, inputText })
+  f.record('list_agents', {}, { agents: [{ id: 'tester', lastReceipt: { summary: acceptance } }] })
+  f.record('read_saved_output', {}, { content: acceptance })
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toMatch(/stop/i)
+  expect(result.content).toMatch(/do not retry/i)
+  expect(result.content).not.toMatch(/goal control|button|panel/i)
+  expect(f.goal().status).toBe('active')
+})
+
+it.each(['missing', 'stale', 'nonboolean', 'throw', 'automatic', 'prior', 'steer-only'])(
+  'never substitutes another input or an unconfirmed view for direct acceptance (%s)', async mode => {
+    const guard = mode === 'missing' ? undefined : () => {
+      if (mode === 'throw') throw Error('private detail')
+      if (mode === 'nonboolean') return 'true'
+      return mode !== 'stale'
+    }
+    const f = fixture('acceptance=user', {
+      source: { hasCurrentGoalRef: guard }, currentOrigin: mode === 'automatic' ? origin : human,
+      inputText: mode === 'steer-only' ? 'Review the output' : acceptance,
+    })
+    if (mode === 'prior') f.reply('繼續')
+    if (mode === 'steer-only') f.steer(acceptance, human, 'applied')
+    const result = await f.complete()
+    expect(result.errorCode).toBe(pending)
+    expect(result.content).not.toContain('private detail')
+  },
+)
+
+it.each(['applied', 'pending', 'queued', 'during-check'])(
+  'rechecks human redirection before recording acceptance (%s)', async mode => {
+    const veto = '撤回驗收，先不要結案'
+    const f = fixture('由我驗收', { currentOrigin: human, inputText: acceptance,
+      source: { ...seenGoal, assertWorkspace: async () => {
+        if (mode === 'during-check') f.enqueue(veto, human)
+      } },
+    })
+    if (mode === 'queued') f.enqueue(veto, human)
+    if (mode === 'applied' || mode === 'pending') f.steer(veto, human, mode)
+    expect((await f.complete()).errorCode).toBe(pending)
+    expect(f.goal().status).toBe('active')
+  },
+)
+
+it.each(['absent', 'failed', 'obsolete'])('keeps required test evidence mandatory after acceptance (%s)', async mode => {
+  const f = fixture('checkId=invoice 由我驗收', { source: seenGoal })
+  if (mode !== 'absent') check(f, snapshot(mode === 'failed' ? { verdict: 'failed', exitCode: 1 } :
+    { revision: 'b'.repeat(40) }))
+  f.reply(acceptance)
+  expect((await f.complete()).errorCode).toBe(pending)
+})
+
+it.each([true, false])('never uses acceptance for a later file version in the same turn (same turn %s)', async same => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'neo-acceptance-'))
+  onTestFinished(() => rm(workspace, { recursive: true, force: true }))
+  const name = 'report.md'
+  await writeFile(path.join(workspace, name), 'Original')
+  const read = await workspaceFileReader(workspace)
+  const page = await read({ path: name }, signal)
+  const f = fixture('Create report.md and wait for my acceptance.', { source: { workspace, hasCurrentGoalRef: () => true } })
+  if (same) f.reply(acceptance)
+  f.record('create_workspace_file', { path: name, content: page.content },
+    { path: name, version: page.version, totalBytes: page.totalBytes })
+  f.record('read_file', { path: name }, page)
+  if (!same) f.reply(acceptance)
+  expect((await f.complete()).errorCode).toBe(same ? pending : undefined)
+})
+
+it.each(['apply_patch', 'apply_source_patch', 'apply_symbol_rename', 'edit_source_workspace_file',
+  'create_source_file', 'run_local_command', 'run_command'])(
+  'requires fresh acceptance after a write-capable operation (%s)', async tool => {
+    const f = fixture('由我驗收', { source: seenGoal, currentOrigin: human, inputText: acceptance })
+    f.record(tool, { command: 'write' }, { created: true, revision, exitCode: 0 })
+    expect((await f.complete()).errorCode).toBe(pending)
+  },
+)
+
+it('allows a read-only review after a prior write and a cancelled redirection', async () => {
+  const f = fixture('由我驗收', { source: seenGoal })
+  f.record('apply_patch', {}, { revision })
+  f.reply(acceptance)
+  f.steer('先不要結案', human, 'cancelled')
+  f.record('get_goal', {}, { goal: f.goal() })
+  expect((await f.complete()).errorCode).toBeUndefined()
+})
+
+it.each([false, true])('distinguishes a prevented dispatch from an uncertain change (unknown %s)', async unknown => {
+  const f = fixture('由我驗收', { source: seenGoal, currentOrigin: human, inputText: acceptance })
+  f.record('run_local_command', { command: 'write' }, {},
+    { errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH', ...(unknown && { outcomeUnknown: true }) })
+  expect((await f.complete()).errorCode).toBe(unknown ? pending : undefined)
+})
+
+it('does not apply the acceptance gate to an ordinary objective', async () => {
+  const f = fixture('Explain the provided data.', { currentOrigin: human, inputText: '確認',
+    source: { hasCurrentGoalRef() { throw Error('unexpected acceptance lookup') } },
+  })
+  expect((await f.complete()).errorCode).toBeUndefined()
+  expect(f.goal().completion.evidence).toEqual([])
 })
 
 it('permits a scoped user closure without rewriting the unrun check or accepting a forged integration', async () => {

@@ -8,10 +8,10 @@ I-Harness v0.2.0 · 2026-12-15 · [English summary](#english-summary)
 
 ### 會話目標
 
-1. 在對話開啟「工具 → 會話目標」，填寫交付內容，視需要設定 token 預算。選「僅儲存目標」可先記下來，選「建立並開始」會啟動持續工作，按實際請求計量。
-2. 輸入框上方會顯示單行目標列。點文字查看完整內容，點鉛筆修改。時鐘累計持續工作的時間，暫停時停止計時。長文字只在列上省略，實際目標會完整保留。
-3. 按暫停可中止後續推進。按播放可開始或恢復。若重開後需要確認、預算耗盡或遇到阻礙，先在目標面板查看原因。修改預算不會自動恢復工作。
-4. 點垃圾桶後再確認即可移除目標。原對話與紀錄保留，已發出的請求仍可能計費。**用過移除功能的對話，請繼續使用此版或更新版。** 更早的 0.2.0 讀不懂該對話的目標移除紀錄。
+1. 在對話輸入 `/goal`，或打開「＋ → 目標」或「工具 → 會話目標」。填寫要完成的工作，選「建立並開始」。
+2. 長條只顯示狀態、單行目標和可用操作。鉛筆可修改全文，暫停和繼續沿用目前目標，垃圾桶會清除目標並保留對話。
+3. 目標受阻時，將游標移到目標文字上查看原因。再次輸入 `/goal` 可查目前狀態、輪數和原因。達限不自動追加輪數。
+4. 模型回報完成或受阻，由主機核對。完成後長條自動隱藏。
 
 採用輸入框上方的目標列，讓使用者關閉工具側欄後仍能控制工作。[DSH 的目標列](https://github.com/deepseek-ai/deepseek-harness/blob/841f76d3c51966375ebed9b25512ebce4ac02079/packages/client/ui-goal/src/client/GoalBar.tsx)把狀態、編輯與暫停放在一起，[OpenCode 的目標提示](https://github.com/anomalyco/opencode/blob/a29a8102675217a409d779891014c3cf83bb6016/packages/tui/src/feature-plugins/prompt/goal.tsx)提供輸入區附近的會話狀態，[Codex 終端的狀態計算](https://github.com/openai/codex/blob/1df7f6d42bbd503a21da85e3af91d60e497921d3/codex-rs/tui/src/chatwidget/goal_status.rs)可用來核對計時。IH 的桌面位置依使用者提供的畫面調整，執行仍沿用原會話的授權與用量規則。
 
@@ -70,7 +70,7 @@ I-Harness v0.2.0 · 2026-12-15 · [English summary](#english-summary)
 
 ## English summary
 
-Open **Tools → Session goal** to save an objective or start work. The strip above the composer shows elapsed time and lets you pause, resume, edit or remove the goal. Removing a goal keeps the chat. Earlier 0.2.0 builds cannot replay that chat’s new goal removal event.
+Open **Tools → Session goal** or use `/goal`. Enter the objective and choose **Create and start**. The strip shows the current goal and lets you edit, pause, resume or clear it. Hover over a blocked goal for the reason. The agent reports completion and the host checks the evidence. The strip disappears once the goal is complete.
 
 In **Settings → Extensions → Web search**, configure search and URL reading separately for each workspace. Both start disabled. Direct local reading needs no API key. DeepSeek services require an eligible API connection and may incur charges. Check the query, URL and billing source before approval. Code Mode controls batched reads under installed workspace tools. PTC is a separate per-conversation switch on the Installed page. It lets the model combine the tools available to this conversation in a program. Edits, commands and Team actions keep their individual permission checks.
 

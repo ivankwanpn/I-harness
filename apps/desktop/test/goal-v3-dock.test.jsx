@@ -68,22 +68,46 @@ const render = (element) => act(async () => root.render(element))
 const flush = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
 const strip = () => document.querySelector('.neo-goal-strip')
 const form = () => document.querySelector('.neo-goal-v3-form')
-const overview = () => document.querySelector('button.neo-goal-overview')
+const overview = () => document.querySelector('.neo-goal-strip .neo-goal-overview')
 const commands = bridge => bridge.request.mock.calls.filter(([name]) => name === 'goal-v3/control').map(([, p]) => p)
 function compact(label, action) {
-  expect(overview()?.textContent).toContain(label)
+  const title = overview()
+  expect(title?.tagName).toBe('DIV')
+  expect(title.closest('button, a, [role="button"], [tabindex]')).toBeNull()
+  expect(title.hasAttribute('aria-expanded')).toBe(false)
+  expect(title.querySelector('.neo-goal-v3-status').textContent).toBe(label)
+  const text = title.querySelector('.neo-goal-v3-objective').textContent
+  expect(strip().textContent).toBe(label + text)
+  if (label !== '受阻的目標') expect(title.hasAttribute('title')).toBe(false)
   const buttons = [...strip().querySelectorAll('button')]
-  expect(buttons[0]).toBe(overview())
-  expect(buttons.slice(1).map(el => el.getAttribute('aria-label'))).toEqual(['修改目標', '清除目標', action])
-  for (const el of buttons.slice(1)) {
+  expect(buttons.map(el => el.getAttribute('aria-label'))).toEqual(
+    action ? ['修改目標', '清除目標', action] : ['修改目標', '清除目標'],
+  )
+  for (const el of buttons) {
     expect(el.querySelector('svg')).toBeTruthy()
     expect(el.textContent.trim()).toBe('')
   }
-  expect(strip().textContent).not.toMatch(/tokens|輪數上限|標記完成|標記受阻/i)
 }
-async function toggleDetails() {
-  expect(overview()).toBeTruthy()
-  await act(async () => overview().click())
+function textOnlyForm() {
+  const node = form()
+  expect(node.querySelectorAll('textarea')).toHaveLength(1)
+  expect(node.querySelector('input, select, details')).toBeNull()
+  expect(node.textContent).not.toMatch(/輪數上限|Token 停止門檻|僅儲存目標|調整限制/)
+  expect(button('僅儲存目標')).toBeUndefined()
+  return node.querySelector('textarea')
+}
+function readOnlyDetails() {
+  const details = document.querySelector('.neo-goal-details')
+  expect(details).toBeTruthy()
+  expect(details.querySelector('input, textarea, select, form, [contenteditable]')).toBeNull()
+  expect(details.textContent).not.toMatch(/tokens|部分用量|已超出|自動續輪已計|上次未能結案|優先處理你的訊息|最早可重試時間/i)
+  for (const name of ['標記完成', '標記受阻', '調整限制', 'Mark complete', 'Mark blocked', 'Adjust limits'])
+    expect(button(name)).toBeUndefined()
+  return details
+}
+function expectCreate(payload, objective, expected = null) {
+  expect(payload.command).toEqual({ type: 'create', commandId: expect.any(String), expected, objective })
+  expect(payload.start).toMatchObject({ mode: 'workspace' })
 }
 async function enterGoal(entryRef, text) {
   let accepted
@@ -150,19 +174,18 @@ describe('GoalV3Dock compact human controls', () => {
     expect(bridge.request.mock.calls.map(([method]) => method)).toEqual(['goal-v3/read'])
   })
 
-  it('keeps the default strip compact and edits the objective separately from limits and completion', async () => {
+  it('edits only the objective, preserves existing limits and hides the strip on model completion', async () => {
     const entryRef = { current: null }
     let current = viewOf({ goal: { usedTokens: 12, budgetTokens: 100 } })
     const bridge = bridgeFor({
       'goal-v3/read': async () => current,
       'goal-v3/control': async ({ command }) => {
         const revision = current.ref.revision + 1
-        const { type, expected, commandId, ...args } = command
+        const { type } = command
         const patch = {
-          resume: { status: 'active', roundsStarted: 1, openRound: 1 },
+          resume: { status: 'active', roundsStarted: current.goal.roundsStarted + 1, openRound: current.goal.roundsStarted + 1 },
           pause: { status: 'paused', roundsClosed: 1, openRound: null, usedTokens: 42 },
-          edit: args,
-          complete: { status: 'complete', completion: { actor: 'user', evidence: args.evidence, revision } },
+          edit: { objective: command.objective },
         }[type]
         current = viewOf({ activation: type === 'resume' ? 'armed' : 'disarmed', goal: { ...current.goal, ...patch, revision } })
         return current
@@ -176,32 +199,29 @@ describe('GoalV3Dock compact human controls', () => {
     expect(overview().textContent).toContain(current.goal.objective)
     expect(document.body.textContent).not.toContain('tokens')
     for (const name of ['標記完成', '標記受阻', '調整限制', '暫停持續工作']) expect(button(name)).toBeUndefined()
-    await toggleDetails()
-    expect(document.body.textContent).toContain('等待你繼續')
-    expect(document.body.textContent).toContain('自動續輪已計 12 tokens')
-    expect(document.body.textContent).not.toContain('已用 12 tokens')
-    expect(document.body.textContent).toContain('/ 100')
-    for (const name of ['標記完成', '標記受阻', '調整限制']) expect(button(name)).toBeTruthy()
-    await toggleDetails()
+    await act(async () => overview().click())
+    expect(document.querySelector('.neo-goal-details')).toBeNull()
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain(current.goal.objective)
+    expect(document.body.textContent).not.toContain('/ 100')
+    await click('關閉')
     await click('繼續目標')
     expect(commands(bridge).at(-1)).toMatchObject({
       sessionId, birth, command: { type: 'resume', expected: ref(1), commandId: expect.any(String) },
       start: { selection: choice, mode: 'workspace', approval: 'scoped' },
     })
     compact('進行中的目標', '暫停持續工作')
-    await toggleDetails()
-    expect(document.body.textContent).toContain('目標進行中')
-    await toggleDetails()
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('目標進行中')
+    await click('關閉')
     await click('暫停持續工作')
     expect(commands(bridge).at(-1).command).toMatchObject({ type: 'pause', expected: ref(2) })
     compact('已暫停的目標', '繼續目標')
-    await toggleDetails()
-    expect(document.body.textContent).toContain('目標已暫停')
-    await toggleDetails()
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('目標已暫停')
+    await click('關閉')
     await click('修改目標')
-    expect(form().querySelectorAll('textarea')).toHaveLength(1)
-    expect(form().querySelectorAll('input')).toHaveLength(0)
-    const field = form().querySelector('textarea')
+    const field = textOnlyForm()
     expect(field.value).toBe(current.goal.objective)
     setValue(field, '修改後的目標內容')
     await click('儲存修改')
@@ -210,34 +230,25 @@ describe('GoalV3Dock compact human controls', () => {
     })
     expect(overview().textContent).toContain('修改後的目標內容')
     expect(form()).toBeNull()
-    await toggleDetails()
-    await click('調整限制')
-    const inputs = form().querySelectorAll('input')
-    expect(form().textContent).toContain('輪數上限')
-    expect(form().textContent).toContain('Token 停止門檻（選填）')
-    expect(form().textContent).toContain('當前輪次可能超額')
-    expect(form().querySelector('textarea')).toBeNull()
-    expect([...inputs].map(el => el.value)).toEqual(['4', '100'])
-    setValue(inputs[0], '6')
-    setValue(inputs[1], '250')
-    await act(async () => form().dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
-    expect(commands(bridge).at(-1).command).toEqual({
-      type: 'edit', commandId: expect.any(String), expected: ref(4), maxGoalRounds: 6, budgetTokens: 250,
-    })
-    expect(form()).toBeNull()
-    if (!button('標記完成')) await toggleDetails()
-    await click('標記完成')
-    expect(form().textContent).toContain('完成依據（選填）')
-    setValue(form().querySelector('textarea'), '已核對\n第二行')
-    await act(async () => form().dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
-    expect(commands(bridge).at(-1).command).toMatchObject({
-      type: 'complete', expected: ref(5), evidence: ['已核對', '第二行'],
-    })
-    expect(new Set(commands(bridge).map(call => call.command.commandId)).size).toBe(5)
-    expect(strip()).toBeNull()
     await enterGoal(entryRef)
-    expect(document.body.textContent).toContain('依使用者決定結案')
+    const details = readOnlyDetails()
+    expect(details.textContent).toContain('已啟動 1 輪，上限 4 輪')
+    expect(current.goal).toMatchObject({ usedTokens: 42, budgetTokens: 100, maxGoalRounds: 4 })
+    await click('關閉')
+    await click('繼續目標')
+    expect(commands(bridge).map(({ command }) => command.type)).toEqual(['resume', 'pause', 'edit', 'resume'])
+    expect(new Set(commands(bridge).map(call => call.command.commandId)).size).toBe(4)
+    current = viewOf({ goal: {
+      ...current.goal, status: 'complete', revision: 6, roundsClosed: 2, openRound: null,
+      completion: { actor: 'model', revision: 6 },
+    } })
+    await changed(bridge)
+    expect(strip()).toBeNull()
+    expect(button('建立新目標')).toBeUndefined()
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('目標已完成')
     expect(button('建立新目標')).toBeTruthy()
+    expect(commands(bridge)).toHaveLength(4)
   })
 
   it('refreshes safely after a stale revision conflict, shows an alert and reacts to goal-v3/changed events', async () => {
@@ -276,39 +287,32 @@ describe('GoalV3Dock compact human controls', () => {
     expect(document.body.textContent).toContain('目標已完成')
   })
 
-  it('distinguishes delayed usage, missing totals, a selected threshold and a manual close', async () => {
+  it('omits metering, wait details and diagnostics while retaining a historical completion', async () => {
     const controlRef = { current: null }
     const entryRef = { current: null }
-    let current = { ...viewOf({activation:'armed', hint:'usage-pending',
-      goal:{budgetTokens:100000, roundsStarted:1}}), birth:'a'.repeat(64),
-      usagePending:true, usage:{goalId:'goal-1', complete:false, knownTokens:null} }
-    const bridge = bridgeFor({ 'goal-v3/read': async () => current })
-    const notify = () => act(async () => {
-      for (const listener of bridge.listeners) listener({ sessionId, type: 'goal-v3/changed' })
-    })
+    let current = {
+      ...viewOf({ activation: 'armed', hint: 'usage-pending', goal: { budgetTokens: 100000, roundsStarted: 1 } }),
+      usagePending: true, usage: { goalId: 'goal-1', complete: false, knownTokens: null },
+    }
+    const bridge = bridgeFor({ 'goal-v3/read': () => current })
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} controlRef={controlRef} entryRef={entryRef} />)
-    await flush()
-    expect(controlRef.current).toEqual({ sessionId, birth: current.birth, ref: current.ref, seq: current.seq })
-    expect(document.body.textContent).not.toContain('用量待核對')
-    await toggleDetails()
-    expect(document.body.textContent).toContain('用量待核對，暫不開新輪')
+    expect(controlRef.current).toEqual({ sessionId, birth, ref: current.ref, seq: current.seq })
+    expect(strip().textContent).not.toContain('用量待核對')
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('已啟動 1 輪，上限 4 輪')
     expect(document.body.textContent).not.toContain('已計 0')
-    current = {...current, goal:{...current.goal, budgetTokens:null},
-      usage:{...current.usage,knownTokens:75000}}
-    await notify()
-    expect(document.body.textContent).toContain('目標進行中')
-    expect(document.body.textContent).toContain('部分用量待核對')
-    current = {...current,goal:{...current.goal,status:'complete',completion:{actor:'user'},budgetTokens:100000}}
-    await notify()
+    current = { ...current, coordinator: { hint: 'user-input' }, usage: { ...current.usage, knownTokens: 75000 } }
+    await changed(bridge)
+    expect(readOnlyDetails().textContent).not.toMatch(/75,?000|100,?000|用量待核對/)
+    current = { ...current, activation: 'disarmed', usagePending: false,
+      goal: { ...current.goal, status: 'complete', completion: { actor: 'user' }, usedTokens: 105000 } }
+    await changed(bridge)
     expect(strip()).toBeNull()
     await enterGoal(entryRef)
-    expect(document.body.textContent).toContain('依使用者決定結案')
-    expect(document.body.textContent).not.toContain('暫不開新輪')
-    current = {...current,usagePending:false,goal:{...current.goal,usedTokens:105000}}
-    await notify()
-    expect(document.body.textContent).toContain('已超出 ' + (5000).toLocaleString() + ' tokens')
-    expect(document.body.textContent).not.toContain('用量待核對')
-    expect(bridge.request.mock.calls.every(([kind]) => kind === 'goal-v3/read')).toBe(true)
+    expect(readOnlyDetails().textContent).toContain('目標已完成')
+    expect(document.body.textContent).not.toContain('依使用者決定結案')
+    expect(document.body.textContent).not.toMatch(/暫不開新輪|105,?000|100,?000|5,?000/)
+    expect(commands(bridge)).toEqual([])
   })
 
   it('retains the resume identity on a lost response and offers pause while waiting for the earlier receipt', async () => {
@@ -332,8 +336,7 @@ describe('GoalV3Dock compact human controls', () => {
     expect(sent).toHaveLength(2)
     expect(sent[1]).toEqual(sent[0])
     expect(sent[1]).toMatchObject({birth:current.birth,start:{selection:{reasoningEffort:'max'}}})
-    await toggleDetails()
-    expect(document.body.textContent).toContain('等待上一輪結果')
+    expect(strip().textContent).not.toContain('等待上一輪結果')
     expect(button('暫停持續工作')).toBeTruthy()
     expect(button('繼續目標')).toBeUndefined()
   })
@@ -365,7 +368,10 @@ describe('GoalV3Dock compact human controls', () => {
     expect(form()).toBeNull()
     expect(commands(bridge)).toEqual([])
     await click('修改目標')
-    const changedField = form().querySelector('textarea')
+    const changedField = textOnlyForm()
+    setValue(changedField, '   ')
+    await keydown(changedField, 'Enter')
+    expect(commands(bridge)).toHaveLength(0)
     setValue(changedField, '只儲存文字')
     await keydown(changedField, 'Enter')
     expect(commands(bridge)).toHaveLength(1)
@@ -377,27 +383,34 @@ describe('GoalV3Dock compact human controls', () => {
 
   it('opens /goal in a blank chat and binds creation to the displayed sequence and active model', async () => {
     const entryRef = { current: null }
+    const onCreated = vi.fn()
     const choice = { profile: 'native', model: 'model-a', reasoningEffort: 'max' }
     const bridge = bridgeFor({
       'goal-v3/read': () => ({
         sessionId, supported: true, preparable: true, birth: null, ref: null, goal: null, seq: 0, activation: 'disarmed',
       }),
-      'goal-v3/control': ({ command }) => viewOf({ activation: 'armed', goal: { objective: command.objective } }),
+      'goal-v3/control': ({ command }) => viewOf({
+        activation: 'armed', goal: { id: command.commandId, objective: command.objective },
+      }),
     })
-    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={choice} approval="ask-changes" />)
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={choice} approval="ask-changes" onCreated={onCreated} />)
     expect(strip()).toBeNull()
     expect(await enterGoal(entryRef, '整理發票')).toBe(true)
-    expect(form().querySelector('textarea').value).toBe('整理發票')
+    expect(textOnlyForm().value).toBe('整理發票')
     expect(commands(bridge)).toHaveLength(0)
+    expect(onCreated).not.toHaveBeenCalled()
     await click('建立並開始')
     expect(commands(bridge)).toHaveLength(1)
+    expectCreate(commands(bridge)[0], '整理發票')
+    expect(onCreated.mock.calls).toEqual([[sessionId, '整理發票']])
     expect(commands(bridge)[0]).toMatchObject({
-      sessionId, birth: null, expectedSeq: 0, command: { type: 'create', objective: '整理發票', expected: null },
+      sessionId, birth: null, expectedSeq: 0,
       start: { selection: choice, mode: 'workspace', approval: 'ask-changes' },
     })
     compact('進行中的目標', '暫停持續工作')
     expect(await enterGoal(entryRef, '不要覆蓋這筆草稿')).toBe(false)
-    expect(button('調整限制')).toBeTruthy()
+    readOnlyDetails()
     expect(form()).toBeNull()
     expect(commands(bridge)).toHaveLength(1)
   })
@@ -409,20 +422,19 @@ describe('GoalV3Dock compact human controls', () => {
       'goal-v3/read': () => done,
       'goal-v3/control': ({ command }) => viewOf({ goal: { id: 'second', objective: command.objective } }),
     })
-    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} />)
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model: 'fixture' }} />)
     expect(strip()).toBeNull()
     expect(button('建立新目標')).toBeUndefined()
     await enterGoal(entryRef)
     expect(document.body.textContent).toContain('目標已完成')
     await click('建立新目標')
-    expect(form().querySelector('textarea').value).toBe('')
+    expect(textOnlyForm().value).toBe('')
     await click('取消')
     expect(await enterGoal(entryRef, '追查下一筆')).toBe(true)
     expect(form().querySelector('textarea').value).toBe('追查下一筆')
-    await click('僅儲存目標')
+    await click('建立並開始')
     expect(commands(bridge)).toHaveLength(1)
-    expect(commands(bridge)[0].command).toMatchObject({ type: 'create', objective: '追查下一筆', expected: done.ref })
-    expect(commands(bridge)[0].start).toBeUndefined()
+    expectCreate(commands(bridge)[0], '追查下一筆', done.ref)
   })
 
   it('clears directly once, disables pending controls and fences the next empty-state creation', async () => {
@@ -433,7 +445,7 @@ describe('GoalV3Dock compact human controls', () => {
       'goal-v3/read': () => viewOf({ activation: 'armed', seq: 8 }),
       'goal-v3/control': ({ command }) => command.type === 'clear' ? pending.promise : viewOf({ goal: { id: 'next' } }),
     })
-    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} controlRef={controlRef} />)
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} controlRef={controlRef} choice={{ model: 'fixture' }} />)
     const remove = button('清除目標')
     expect(remove).toBeTruthy()
     await act(async () => { remove.click(); remove.click() })
@@ -447,10 +459,9 @@ describe('GoalV3Dock compact human controls', () => {
     expect(strip()).toBeNull()
     expect(controlRef.current).toEqual({ sessionId, birth, ref: null, seq: 9 })
     await enterGoal(entryRef, '新的目標')
-    await click('僅儲存目標')
-    expect(commands(bridge)[1]).toMatchObject({
-      birth, expectedSeq: 9, command: { type: 'create', expected: null, objective: '新的目標' },
-    })
+    await click('建立並開始')
+    expectCreate(commands(bridge)[1], '新的目標')
+    expect(commands(bridge)[1]).toMatchObject({ birth, expectedSeq: 9 })
   })
 
   it('preserves a newer goal while an old edit or control reply is outstanding', async () => {
@@ -531,83 +542,140 @@ describe('GoalV3Dock compact human controls', () => {
     expect(commands(bridge)[0]).not.toHaveProperty('interrupted')
   })
 
-  it('disables command buttons and /goal editing offline while allowing details to be read', async () => {
+  it('disables command buttons and /goal editing offline', async () => {
     const entryRef = { current: null }
     const bridge = bridgeFor({ 'goal-v3/read': () => viewOf({ activation: 'armed' }) })
     await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} offline />)
     compact('進行中的目標', '暫停持續工作')
     expect(await enterGoal(entryRef, '留下草稿')).toBe(false)
-    await toggleDetails()
-    for (const name of ['修改目標', '清除目標', '暫停持續工作', '標記完成', '標記受阻', '調整限制']) {
+    expect(form()).toBeNull()
+    for (const name of ['修改目標', '清除目標', '暫停持續工作']) {
       expect(button(name)?.disabled, name).toBe(true)
       await act(async () => button(name).click())
     }
     expect(commands(bridge)).toHaveLength(0)
   })
 
-  it('shows a localized round-limit explanation and the last verified missing path only in details', async () => {
+  it('shows only a localized round-limit explanation without revealing diagnostics', async () => {
     const server = 'Goal reached its configured limit of 2 rounds; no further round will be dispatched.'
     const current = {
       ...viewOf({ goal: { status: 'blocked', blockedReason: { code: 'round-limit', message: server },
         roundsStarted: 2, roundsClosed: 2, maxGoalRounds: 2, budgetTokens: 800, usedTokens: 543 } }),
       lastVerification: { reason: 'missing-read', path: 'timeline.test.mjs' },
     }
-    const bridge = bridgeFor({
-      'goal-v3/read': () => current,
-      'goal-v3/control': () => viewOf({ goal: { revision: 2, maxGoalRounds: 3 } }),
-    })
-    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} />)
-    compact('受阻的目標', '調整限制')
-    expect(document.body.textContent).not.toContain('timeline.test.mjs')
-    expect(overview().getAttribute('aria-expanded')).toBe('false')
-    await toggleDetails()
-    expect(overview().getAttribute('aria-expanded')).toBe('true')
-    const details = document.querySelector('.neo-goal-details')
+    const bridge = bridgeFor({ 'goal-v3/read': () => current })
+    const entryRef = { current: null }
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ model: 'fixture' }} />)
+    compact('受阻的目標')
+    expect(overview().title).toBe('已達輪數上限')
+    expect(button('繼續目標')).toBeUndefined()
+    await enterGoal(entryRef)
+    const details = readOnlyDetails()
+    expect(details.textContent).toContain('已受阻')
     expect(details.textContent).toContain('已達輪數上限')
-    expect(details.textContent).toContain('已用完 2 輪')
     expect(details.textContent).toContain('已啟動 2 輪，上限 2 輪')
-    expect(details.textContent).toContain('自動續輪已計 543 tokens / 800')
-    expect(details.textContent).toContain('缺少可核對的讀取紀錄')
-    expect(details.textContent).toContain('timeline.test.mjs')
+    expect(document.body.innerHTML).not.toMatch(/timeline\.test\.mjs|missing-read|缺少可核對的讀取紀錄|543|800/)
     expect(document.body.innerHTML).not.toContain(server)
     expect(document.body.textContent).not.toContain('missing-read')
+    expect(details.textContent).not.toContain('調高上限')
     await click('關閉')
-    await click('調整限制')
-    const [cap, budget] = form().querySelectorAll('input')
-    setValue(cap, '1')
-    await click('儲存修改')
-    expect(document.querySelector('[role="alert"]').textContent).toContain('輪數上限不能低於已開始的輪數')
     expect(commands(bridge)).toHaveLength(0)
-    setValue(cap, '3')
-    setValue(budget, '')
-    await click('儲存修改')
-    expect(commands(bridge)[0].command).toMatchObject({ type: 'edit', expected: ref(1), maxGoalRounds: 3, budgetTokens: null })
-    expect(commands(bridge)[0].start).toBeUndefined()
   })
 
-  it('keeps the reason for manual blocking in details and avoids sending a cancelled form', async () => {
-    const bridge = bridgeFor({
-      'goal-v3/read': () => viewOf({ activation: 'armed' }),
-      'goal-v3/control': ({ command }) => viewOf({
-        goal: { revision: 2, status: 'blocked', blockedReason: { code: 'user-reported', message: command.blockedReason } },
-      }),
-    })
-    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} />)
-    await toggleDetails()
-    await click('標記受阻')
-    setValue(form().querySelector('textarea'), '未提交的說明')
+  it('cannot expand access or restart an exhausted Goal through its strip, details or /goal', async () => {
+    const entryRef = { current: null }
+    const confirm = vi.fn(async () => true)
+    const current = {
+      ...viewOf({ goal: { status: 'active', roundsStarted: 1, roundsClosed: 1, budgetTokens: 250, usedTokens: 275 } }),
+      budget: { budgetTokens: 250, usedTokens: 275, exhausted: true, overBy: 25 },
+    }
+    const bridge = bridgeFor({ 'goal-v3/read': () => current })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} approval="full-access" ensureFullAccess={confirm} />)
+    compact('受阻的目標')
+    expect(overview().title).toBe('已達 Token 停止門檻')
+    expect(button('繼續目標')).toBeUndefined()
+    expect(button('調整限制')).toBeUndefined()
+    expect(button('修改目標')).toBeTruthy()
+    expect(button('清除目標')).toBeTruthy()
+    expect(await enterGoal(entryRef, '不能變更新的上限')).toBe(false)
+    const details = readOnlyDetails()
+    expect(details.textContent).toContain('已受阻')
+    expect(details.textContent).toContain('已達 Token 停止門檻')
+    expect(details.textContent).not.toMatch(/250|275|已超出/)
+    await click('關閉')
+    await click('修改目標')
+    expect(textOnlyForm().value).toBe(current.goal.objective)
     await click('取消')
     expect(commands(bridge)).toHaveLength(0)
-    await toggleDetails()
-    await click('標記受阻')
-    expect(form().querySelector('textarea').value).toBe('')
-    setValue(form().querySelector('textarea'), ' 等待核准 ')
-    await click('確認受阻')
-    expect(commands(bridge)[0].command).toMatchObject({ type: 'blocked', blockedReason: '等待核准', expected: ref(1) })
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('keeps Pause active during the last running round without granting full access', async () => {
+    const confirm = vi.fn(async () => true)
+    const current = viewOf({
+      activation: 'armed', goal: { maxGoalRounds: 2, roundsStarted: 2, roundsClosed: 1, openRound: 2 },
+    })
+    const bridge = bridgeFor({
+      'goal-v3/read': () => current,
+      'goal-v3/control': () => viewOf({ goal: { ...current.goal, status: 'paused', revision: 2 } }),
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} choice={{ model: 'fixture' }}
+      approval="full-access" ensureFullAccess={confirm} />)
+    compact('進行中的目標', '暫停持續工作')
+    await click('暫停持續工作')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(commands(bridge)).toEqual([{
+      birth, sessionId, command: { type: 'pause', commandId: expect.any(String), expected: ref(1) },
+    }])
+  })
+
+  it('accepts a model block from the bridge while never offering human termination buttons', async () => {
+    let current = viewOf({ activation: 'armed' })
+    const entryRef = { current: null }
+    const bridge = bridgeFor({ 'goal-v3/read': () => current })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} />)
+    compact('進行中的目標', '暫停持續工作')
+    current = viewOf({
+      goal: { revision: 2, status: 'blocked', blockedReason: { code: 'model-reported', message: '等待核准' } },
+    })
+    await changed(bridge)
     compact('受阻的目標', '繼續目標')
     expect(document.body.textContent).not.toContain('等待核准')
-    await toggleDetails()
-    expect(document.body.textContent).toContain('等待核准')
+    expect(overview().title).toBe('等待核准')
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('已受阻')
+    expect(readOnlyDetails().textContent).toContain('等待核准')
+    expect(commands(bridge)).toEqual([])
+  })
+
+  it('rejects empty text before authorization and retains a cancelled full-access draft for explicit retry', async () => {
+    const entryRef = { current: null }
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(birth)
+    const bridge = bridgeFor({
+      'goal-v3/read': () => ({
+        sessionId, supported: true, preparable: true, birth: null, ref: null, goal: null, seq: 0, activation: 'disarmed',
+      }),
+      'goal-v3/control': ({ command }) => viewOf({ activation: 'armed', goal: { objective: command.objective } }),
+    })
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef}
+      choice={{ model: 'fixture' }} approval="full-access" ensureFullAccess={confirm} />)
+    expect(await enterGoal(entryRef)).toBe(true)
+    const field = textOnlyForm()
+    setValue(field, '   ')
+    await act(async () => form().dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })))
+    expect(commands(bridge)).toEqual([])
+    expect(confirm).not.toHaveBeenCalled()
+    setValue(field, '核對版本')
+    await click('建立並開始')
+    expect(commands(bridge)).toEqual([])
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(textOnlyForm().value).toBe('核對版本')
+    await click('建立並開始')
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(commands(bridge)).toHaveLength(1)
+    expectCreate(commands(bridge)[0], '核對版本')
+    expect(commands(bridge)[0]).toMatchObject({ birth, expectedSeq: 0, start: { approval: 'full-access' } })
   })
 
   it.skipIf(!process.env.IH_AUDIT_GATEWAY)('keeps a first /goal draft after a real model-selection error and retries once with a valid route', async () => {
@@ -620,11 +688,12 @@ describe('GoalV3Dock compact human controls', () => {
     const workspace = join(temp.path, 'project')
     await mkdir(workspace)
     const received = []
+    const reply = Promise.withResolvers()
     const peer = await startLocalModels({
       usage: () => ({ prompt_tokens: 20, completion_tokens: 7, total_tokens: 27 }),
       handleTool({ body }) {
         received.push(body.model)
-        return { text: 'Reviewed.' }
+        return reply.promise
       },
     })
     const worker = startWorkspaceWorker(temp.path, {
@@ -633,6 +702,7 @@ describe('GoalV3Dock compact human controls', () => {
     onTestFinished(async () => {
       if (worker.child.exitCode === null && worker.child.signalCode === null) worker.child.kill()
       await worker.exited
+      reply.resolve({ text: 'Closed.' })
       await peer.close()
       await temp.remove()
     })
@@ -668,10 +738,7 @@ describe('GoalV3Dock compact human controls', () => {
     await act(async () => { await initial.promise })
     const objective = '核對這份草稿'
     await enterGoal(entryRef, objective)
-    await act(async () => form().querySelector('summary').click())
-    const [cap, budget] = form().querySelectorAll('input')
-    setValue(cap, '1')
-    setValue(budget, '210')
+    expect(textOnlyForm().value).toBe(objective)
     await act(async () => {
       button('建立並開始').click()
       await refreshed.promise
@@ -686,22 +753,27 @@ describe('GoalV3Dock compact human controls', () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toBeTruthy()
     expect(form()?.querySelector('textarea')?.value).toBe(objective)
     await show({ profile: null, model: 'fixture' })
-    expect(form().querySelector('textarea').value).toBe(objective)
-    expect([...form().querySelectorAll('input')].map(item => item.value)).toEqual(['1', '210'])
+    expect(textOnlyForm().value).toBe(objective)
     await act(async () => {
       button('建立並開始').click()
       await retried.promise
     })
     expect(commands(bridge)).toHaveLength(2)
     expect(commands(bridge)[1]).toMatchObject({
-      birth: empty.birth, expectedSeq: 0, command: { objective, maxGoalRounds: 1, budgetTokens: 210 },
+      birth: empty.birth, expectedSeq: 0,
       start: { mode: 'workspace', approval: 'scoped', selection: { profile: null, model: 'fixture' } },
     })
+    expectCreate(commands(bridge)[0], objective)
+    expectCreate(commands(bridge)[1], objective)
     expect(commands(bridge)[1].command.commandId).not.toBe(commands(bridge)[0].command.commandId)
-    await vi.waitFor(async () => {
-      const state = await client('goal-v3/read', { sessionId })
-      expect(state.goal).toMatchObject({ objective, roundsStarted: 1, roundsClosed: 1, status: 'blocked' })
-    }, { timeout: 9000 })
+    // The text-only form leaves the normal round limit unchanged. Stop the test
+    // at its first actual delivery, before the model can request a continuation.
+    await vi.waitFor(() => expect(received).toEqual(['fixture']), { timeout: 9000 })
+    const state = await client('goal-v3/read', { sessionId })
+    expect(state.goal).toMatchObject({ objective, roundsStarted: 1, openRound: 1 })
+    await client('goal-v3/control', { sessionId, birth: state.birth,
+      command: { type: 'pause', expected: state.ref, commandId: 'stop-fixture' } })
+    reply.resolve({ text: 'Closed.' })
     expect(received).toEqual(['fixture'])
     console.log('Blank Goal route correction', { error: failure.code, requests: received.length })
   }, 30000)
@@ -724,9 +796,7 @@ describe('GoalV3Dock compact human controls', () => {
       expect(controlRef.current).toBeNull()
       if (source !== 'first message') {
         expect(await enterGoal(entryRef, '最初內容')).toBe(true)
-        setValue(form().querySelector('textarea'), draft)
-        setValue(form().querySelectorAll('input')[0], '7')
-        setValue(form().querySelectorAll('input')[1], '125')
+        setValue(textOnlyForm(), draft)
       }
       // A normal admission or mode switch materializes the text journal. No Goal event was emitted.
       current = { ...current, birth, preparable: false }
@@ -738,11 +808,9 @@ describe('GoalV3Dock compact human controls', () => {
       expect(form()?.querySelector('textarea')?.value).toBe(draft)
       await click('建立並開始')
       expect(commands(bridge)).toHaveLength(1)
+      expectCreate(commands(bridge)[0], draft)
       expect(commands(bridge)[0]).toMatchObject({
-        sessionId, birth, expectedSeq: 0, command: {
-          type: 'create', expected: null, objective: draft,
-          ...(source !== 'first message' && { maxGoalRounds: 7, budgetTokens: 125 }),
-        },
+        sessionId, birth, expectedSeq: 0,
         start: { selection: { profile: null, model: 'fixture' }, mode: 'workspace', approval: 'scoped' },
       })
     },
@@ -761,7 +829,7 @@ describe('GoalV3Dock compact human controls', () => {
         sessionId={id} sessionBirth={sessionBirth} choice={{ model: 'fixture' }} />)
       await show(sessionId, current.birth ?? undefined)
       expect(await enterGoal(entryRef, '舊聊天的草稿')).toBe(true)
-      const oldSave = button('僅儲存目標')
+      const oldSave = button('建立並開始')
       current = change === 'other goal'
         ? { ...viewOf({ goal: { id: 'replacement', objective: '另一個目標' } }), birth: otherBirth }
         : { ...current, sessionId: target, birth: otherBirth }
@@ -784,21 +852,21 @@ describe('GoalV3Dock compact human controls', () => {
     const bridge = bridgeFor({
       'goal-v3/read': async () => viewOf({ activation: 'disarmed', goal: { roundsStarted: 1, usedTokens: 20 } }),
     })
-    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} choice={{ profile: null, model: 'model-a' }} approval="scoped" />)
+    const entryRef = { current: null }
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} choice={{ profile: null, model: 'model-a' }} approval="scoped" />)
     await flush()
     expect(overview().textContent).toContain('Goal on hold')
-    expect(overview().getAttribute('aria-label')).toBe('Goal details')
+    expect(overview().tagName).toBe('DIV')
+    expect(overview().hasAttribute('title')).toBe(false)
     expect(button('Clear goal')).toBeTruthy()
     expect(document.body.textContent).not.toContain('Auto-continuations charged')
-    await toggleDetails()
-    expect(document.body.textContent).toContain('Waiting for you to continue')
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('Waiting for you to continue')
     expect(document.body.textContent).toContain('1 of 4 rounds started')
-    expect(document.body.textContent).toContain('Auto-continuations charged 20 tokens')
+    expect(document.body.textContent).not.toContain('Auto-continuations charged 20 tokens')
     expect(document.body.textContent).not.toContain('20 tokens used')
     expect(button('Continue goal')).toBeTruthy()
     expect(button('Edit goal')).toBeTruthy()
-    expect(button('Mark complete')).toBeTruthy()
-    expect(button('Mark blocked')).toBeTruthy()
-    expect(button('Adjust limits')).toBeTruthy()
+    readOnlyDetails()
   })
 })

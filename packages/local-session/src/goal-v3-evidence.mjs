@@ -15,8 +15,14 @@ const background = new Map([
 ])
 const verificationTools = new Set([...background.keys(), ...background.values()])
 const shellTools = new Set(['run_command', 'run_local_command'])
+// These calls can invalidate prior acceptance, even when their results
+// cannot serve as a versioned file receipt (for example, a shell exit).
+const canChangeFiles = new Set([
+  ...writes, ...shellTools, 'apply_patch', 'apply_symbol_rename', 'apply_source_patch',
+  'create_source_file', 'edit_source_file', 'create_source_workspace_file', 'edit_source_workspace_file',
+])
 const supported = new Set([
-  ...writes, ...shellTools, ...background.keys(), 'verify_tests', 'verify_types',
+  ...canChangeFiles, ...background.keys(), 'verify_tests', 'verify_types',
   'run_workspace_check', 'run_confined_snapshot_check', 'run_confined_snapshot_command',
   'read_file', 'subagent', 'send_message', 'wait_agent', 'list_agents', 'check_local_command',
   'create_goal', 'update_goal',
@@ -232,6 +238,9 @@ const discussion = /\b(?:explain|describe|discuss|compare|document|example|how|w
 const execute = /\b(?:run|rerun|invoke|execute|call|launch|start|use|pass)\b|執行|执行|運行|运行|呼叫|調用|调用|啟動|启动|使用|跑|通過|通过/iu
 const mustPass = /\b(?:must|should|needs? to|has to)\s+(?:run|pass|succeed|be executed)\b|(?:須|需|必须|必須)(?:要)?(?:通過|通过|執行|执行)/iu
 const userAcceptance = /\b(?:acceptance\s*[:=]\s*user|(?:wait for|await|get|obtain|require|need)\s+(?:the\s+)?(?:my|our|user(?:['’]s)?|operator(?:['’]s)?)\s+(?:final\s+)?(?:acceptance|sign[- ]?off|approval))\b|(?:由|等(?:待)?|待|交給|交给|需要?)\s*(?:我|本人|使用者|用戶|用户)\s*(?:親自|亲自)?(?:驗收|验收|確認|确认)/iu
+const acceptanceReply = /^(?:(?:這個目標|这个目标)?我已(?:經|经)?[驗验]收通[過过](?:[，,]\s*[請请][結结]案)?[。！!]?|I accept this goal as complete[.!]?)$/iu
+const waitForAcceptance = 'Stop here and ask the user to explicitly accept the current goal and results in a new message, ' +
+  'for example “我已驗收通過” or “I accept this goal as complete.” Do not retry completion or continue automatically while waiting.'
 const testSuite = /\b(?:tests|test suite|(?:regression|unit|integration) tests?)\b|測試|测试/iu
 const packageTest = /\b(npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/iu
 const fileAction = /(?<write>\b(?:create|write|save|generate|produce|deliver|export|edit|modify|update)\b|建立|創建|创建|新建|新增|交付|產生|生成|撰寫|撰写|寫入|写入|儲存|保存|輸出|输出|編輯|编辑|修改|更新)|\b(?:re-?)?read(?:ing)?\b|讀取|读取|重讀|重读|讀回|读回|核對|核对/iu
@@ -504,6 +513,28 @@ async function deliveredDigest(pin, write) {
   return sha256
 }
 
+// Only the current human admission can grant acceptance. Recheck the
+// journal after asynchronous verification so a new direction wins.
+function acceptedByUser(source, history, ctx, ref, items) {
+  if (source.log.records().length !== history.headRevision + 1) history = openTextEventHistory(source.log)
+  const turn = history.inputs.find(input => input.inputId === ctx.inputId && input.start === ctx.start)
+  if (turn?.origin?.kind !== 'human' || turn.status !== 'started' || !acceptanceReply.test(turn.text.trim())) return
+  const later = item => item.admitted > turn.admitted && item.origin?.kind === 'human' && item.status !== 'cancelled'
+  if (history.inputs.some(later) || history.steering?.some(later)) return
+  const admission = history.entryAt(turn.admitted)
+  for (const row of items) {
+    if (!canChangeFiles.has(row.name)) continue
+    if (!row.result.outcomeUnknown &&
+        ['TOOL_CANCELLED_BEFORE_DISPATCH', 'TOOL_APPROVAL_DENIED'].includes(row.result.errorCode)) continue
+    const before = row.ref.memberId ? Date.parse(row.at) < Date.parse(admission.at) : row.sequence < turn.admitted
+    if (!before) return
+  }
+  try {
+    if (source.hasCurrentGoalRef?.(ctx.inputId, ref) === true)
+      return { kind: 'user-acceptance', anchor: admission.anchor }
+  } catch { /* An unavailable view cannot authorize completion. */ }
+}
+
 async function inspect(source, goal, ctx, events) {
   const root = { sessionId: goal.ref.sessionId, birth: source.log.records()[0].digest }
   if (source.log.sessionId !== root.sessionId) return missing('Session identity is unconfirmed.')
@@ -653,14 +684,19 @@ async function inspect(source, goal, ctx, events) {
   }
   await source.assertWorkspace()
   ctx.signal.throwIfAborted()
-  if (required.user) return missing('The user must accept this goal from the goal control.')
+  if (required.user) {
+    const acceptance = acceptedByUser(source, history, ctx, goal.ref, items)
+    if (!acceptance) return { reason: waitForAcceptance, waitingForAcceptance: true }
+    proof.push(acceptance)
+  }
   return { evidence: proof.map(row => JSON.stringify(row)) }
 }
 
 export async function completionEvidence(source, goal, ctx, events) {
   if (!source) {
     const required = requirements([goal.objective])
-    return required.ids.size || required.tools.size || required.targets.size || required.runners.size || required.tests || required.user
+    if (required.user) return missing(waitForAcceptance)
+    return required.ids.size || required.tools.size || required.targets.size || required.runners.size || required.tests
       ? missing('The host cannot verify the required evidence.') : { evidence: [] }
   }
   try {

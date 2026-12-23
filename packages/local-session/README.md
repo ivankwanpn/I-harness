@@ -224,7 +224,7 @@ const tools = goalV3Tools({
 [協調器](src/goal-v3-coordinator.mjs)公開匯出 `createGoalV3Coordinator`、`goalV3RunJournal`、`goalV3RoundInputId`、`goalV3RoundPrompt`、`isGoalV3RoundInput` 及常數 `GOAL_V3_RUN_JOURNAL_KIND`、`GOAL_V3_ROUND_INPUT_PREFIX`、`GOAL_V3_COORDINATOR_CODES`。主機可用 `await ws.goalV3Coordinator(sessionId, birth, { host, now, prompt })` 建立，`now` 和 `prompt` 選填。只接受經核實的 schema 4 會話。
 
 - 協調器提供 `activation()`、`canArm()`、`arm(request)`，以及面板用的 `armFromControl(request)`。主機提供 `captureAnchor`、`submit`、`cancel`、`turn`、`pendingHuman` 與 `idle`，並在狀態變更後呼叫 `wake()`。`inspect()` 只讀取目前狀態。`stop`、`hold` 和 `close` 的適用範圍見[協調器文件](../../docs/goal-v3-coordinator.md)。
-- [Desktop 控制列](../../apps/desktop/src/GoalV3Dock.jsx)可從空白工作區對話用 `/goal` 開啟，支援僅儲存或建立並開始。完成後控制列隱藏，仍可用 `/goal` 查看詳情。清除會中止後續派工並保留歷史。清除後建立新目標時，[主機](../../apps/desktop/src/host.mjs)核對送出時所見的空目標序號或已完成目標的引用。
+- [Desktop 控制列](../../apps/desktop/src/GoalV3Dock.jsx)可從空白工作區對話用 `/goal` 開啟，只需填寫目標文字並選「建立並開始」。完成或受阻由模型回報，主機核對收據及限制。完成後控制列隱藏，仍可用 `/goal` 查看詳情。清除會中止後續派工並保留歷史。清除後建立新目標時，[主機](../../apps/desktop/src/host.mjs)核對送出時所見的空目標序號或已完成目標的引用。
 - 有效的[完整存取授權](../../apps/desktop/src/window-approvals.mjs)按一般工作區的讀寫政策處理這三個工具。`ask-changes` 下，只有已授權的自動輪次回報同一目標和版本的 `complete` 或 `blocked`，才適用[主機終態回報核准](../../docs/goal-v3-tools.md#執行時授權與-actor-映射)。此流程不授予外部操作權限。
 - `goal-v3-runs` 另存派送意圖、執行身分和舊輪結算。聊天建立或恢復時記錄 `originRequest`，已用來建立目標的插話不會再次攔截首輪。較新的停止或改向優先。派送不明時先核實原結果，不重送舊輪。[重試紀錄](src/retry-progress.mjs)保留已用次數與最早重試時間。
 - `goal-v3/read` 可在受阻時回傳 `lastVerification`，分列最後一輪的驗收拒絕與實際停派原因。即使自動回合尚未達模型回報受阻的三輪預設門檻，主機仍可按較短的輪數上限停派。

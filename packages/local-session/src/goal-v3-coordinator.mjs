@@ -219,6 +219,7 @@ export function createGoalV3Coordinator(options) {
   let ledgerCache = null
   let pendingRun = null
   let localRun = null
+  let acceptanceInput = null
   let checkTimer, retryAt
   let meterPoll = 1500
   let dirty = false
@@ -243,6 +244,7 @@ export function createGoalV3Coordinator(options) {
     clearTimeout(checkTimer)
     checkTimer = retryAt = undefined
     meterPoll = 1500
+    acceptanceInput = null
     const was = armed || armedRef !== null
     armed = false
     armedRef = null
@@ -279,6 +281,15 @@ export function createGoalV3Coordinator(options) {
     lastError = { code: GOAL_V3_COORDINATOR_CODES.stopUnconfirmed, goalId: local.goalId,
       reason: 'Dispatch is suspended locally. The durable stop could not be confirmed.' }
     emit({ type: 'goal-v3/halted', ...lastError })
+  }
+
+  // Only an explicit sign-off requirement in this exact automatic turn
+  // can park its successor. Let the current turn finish its answer first.
+  function waitForAcceptance(inputId, ref) {
+    const ticket = ledgerCache?.current
+    if (owns(ledgerCache) && ticket?.inputId === inputId && ref.sessionId === sessionId &&
+        ticket.goalId === ref.id && ticket.revision === ref.revision)
+      acceptanceInput = inputId
   }
 
   async function stop(inputId, direction) {
@@ -590,6 +601,10 @@ export function createGoalV3Coordinator(options) {
       ...(usagePending && { usagePending: true }),
     })
     if (interrupted) fence()
+    else if (acceptanceInput === ticket.inputId && owns(ledgerCache) && armedRef.revision === ticket.revision) {
+      fence()
+      emit({ type: 'goal-v3/disarmed', reason: 'awaiting-acceptance', goalId })
+    }
     if (usagePending && !store.accountUsage && (await store.state()).goal?.budgetTokens != null) {
       await halt(GOAL_V3_COORDINATOR_CODES.usageUnconfirmed, 'Goal usage is incomplete.', { goalId, round: ticket.round })
       return false
@@ -1394,6 +1409,7 @@ export function createGoalV3Coordinator(options) {
     canArm,
     arm,
     armFromControl,
+    waitForAcceptance,
     hold,
     stop,
     wake,

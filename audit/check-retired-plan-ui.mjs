@@ -65,8 +65,9 @@ const fixture = {
   model: 'fixture',
   planPrompt: '幫我規劃整理月結筆記的步驟。',
   planAnswer: '本機規劃驗收：先列出資料，再核對差異，最後整理筆記。',
-  todoPrompt: '請讀取這個會話的待辦清單。',
-  todoAnswer: '本機待辦驗收：已讀取這個會話的空清單。',
+  todoPrompt: '請核對這個會話的待辦工具，加入核對月結筆記的待辦。',
+  todoAnswer: '已加入核對月結筆記的待辦。',
+  item: '核對月結筆記',
   goal: '儲存這個月結驗收目標。',
 }
 const writeJson = (file, value) =>
@@ -127,11 +128,14 @@ try {
         return { tool: 'tool_search', id: 'discover-todos', args: { names: ['read_todos'] } }
       }
       if (result.id === 'discover-todos') {
-        assert.ok(offered.includes('read_todos'), 'Todo tool must remain discoverable')
-        return { tool: 'read_todos', id: 'qa-read-todos', args: {} }
+        // Current writable chats use the whole-list tool. An old discovery
+        // request must not reintroduce the legacy task catalog.
+        assert.equal(JSON.parse(result.content).total, 0)
+        assert.ok(!offered.includes('read_todos') && offered.includes('todo_write'))
+        return { tool: 'todo_write', id: 'qa-write-todos', args: { todos: [{content:fixture.item, status:'pending'}] } }
       }
-      assert.equal(result.id, 'qa-read-todos')
-      assert.deepEqual(JSON.parse(result.content), { sessionId: fixture.sessionId, revision: 0, items: [] })
+      assert.equal(result.id, 'qa-write-todos')
+      assert.equal(result.content, 'Updated todo list: 1 pending, 0 in progress, 0 completed.')
       return { text: fixture.todoAnswer }
     },
   })
@@ -223,7 +227,7 @@ try {
   assert.deepEqual(peerErrors, [])
   assert.deepEqual(
     calls.map((call) => call.step),
-    ['plain-message', 'find-todos', 'discover-todos', 'qa-read-todos'],
+    ['plain-message', 'find-todos', 'discover-todos', 'qa-write-todos'],
   )
   assert.deepEqual(renderer.failures, [], 'Retired Plan Mode still has a renderer entry point')
   const proof = { ...renderer, mode, folder, loopbackModelRequests: calls.length }

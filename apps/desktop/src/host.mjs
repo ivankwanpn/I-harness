@@ -2016,8 +2016,8 @@ async function hostForWorkspace(
           reject('GOAL_V3_COMMAND_CONFLICT', '此命令的目標、模型或授權設定與原紀錄不同。')
         const messages = {
           'stale-ref': '目標已被更新，已重新載入。',
-          'round-limit': '目標已達輪數上限；請先提高上限再恢復。',
-          'budget-exhausted': '目標的 token 預算已用完；請先提高或移除預算再恢復。',
+          'round-limit': '已達輪數上限',
+          'budget-exhausted': '已達 Token 停止門檻',
           'goal-complete': '目標已完成。',
           'unfinished-goal': '此會話已有未完成的目標。',
           'invalid-transition': '目前狀態不允許這個操作。',
@@ -2419,6 +2419,11 @@ async function hostForWorkspace(
           return currentRef
             ? sameGoalV3Ref(input?.seenGoal, currentRef)
             : input?.emptyGoalSeq === afterClearSeq
+        },
+        // A model cannot supply its own acceptance. Bind a human reply
+        // to the Goal revision that was visible when it was submitted.
+        hasCurrentGoalRef(inputId, ref) {
+          return sameGoalV3Ref(operatorInputs.get(inputId)?.seenGoal, ref)
         },
         canResumeGoal(inputId, ref) {
           const input = operatorInputs.get(inputId)

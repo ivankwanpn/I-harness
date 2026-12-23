@@ -56,16 +56,29 @@ async function exercise(win) {
   const goal = () => ui(id => window.neo.request('goal-v3/read', { sessionId: id }), sessionId)
   const text = () => ui(() => document.body.innerText)
   const strip = () => ui(() => document.querySelector('.neo-goal-v3-status')?.textContent)
-  async function create(objective, launch, cap) {
+  const checkControls = async () => {
+    const info = await ui(() => {
+      const dock = document.querySelector('.neo-goal-v3')
+      return {
+        actions: [...dock.querySelectorAll('button')].map(el => el.ariaLabel || el.textContent.trim()),
+        titleIsControl: !!dock.querySelector('button.neo-goal-overview, .neo-goal-overview[role="button"]'),
+        fields: dock.querySelectorAll('input, select, details, summary').length,
+        body: dock.innerText,
+      }
+    })
+    assert.equal(info.titleIsControl, false)
+    assert.equal(info.fields, 0)
+    assert.doesNotMatch(info.body, /調整限制|標記完成|標記受阻|確認完成|確認受阻|完成依據|僅儲存目標|上次未能結案|tokens|用量待核對/i)
+    return info
+  }
+  async function create(objective) {
     await wait('empty prompt', () => ui(() => document.querySelector('textarea.composer-input')?.value === ''))
     await write('textarea.composer-input', '/goal ' + objective)
     await click('[data-action="composer-primary"]')
     await wait('pre-filled goal', () => ui(t => document.querySelector('.neo-goal-v3-form textarea')?.value === t, objective))
-    if (cap) {
-      await click('.neo-goal-v3-form summary')
-      await write('.neo-goal-v3-form input', String(cap))
-    }
-    await action(launch ? '建立並開始' : '僅儲存目標')
+    assert.deepEqual((await checkControls()).actions, ['取消', '建立並開始'])
+    await capture('create')
+    await action('建立並開始')
   }
   const dimensions = []
   async function measure(width) {
@@ -111,12 +124,20 @@ async function exercise(win) {
     }
     await wait('same inline Goal editor via ' + entry, () => ui(() =>
       !!document.querySelector('.neo-goal-v3-form textarea') && !document.querySelector('.neo-goal-panel')))
+    assert.deepEqual((await checkControls()).actions, ['取消', '建立並開始'])
+    assert(await ui(() => document.querySelector('.neo-goal-v3-form button[type=submit]').disabled))
     await action('取消')
     assert.equal(await ui(s => document.querySelector(s).value, composer), draft)
     assert.equal(seen.length + ordinaryRequests, 0)
   }
   await write(composer, '')
-  await create(subject,false,2)
+  // Simulate a previously saved two-round Goal. Limits are part of the
+  // host record, never an input supplied by the user in the editor.
+  const initial = await goal()
+  await ui((sessionId, birth, expectedSeq, objective) => window.neo.request('goal-v3/control', {
+    sessionId, birth, expectedSeq, command: { type: 'create', commandId: 'carried', expected: null,
+      objective, maxGoalRounds: 2 },
+  }), sessionId, initial.birth, initial.seq, subject)
   await wait('saved inactive goal', async () => (await strip()) === '待繼續的目標')
   assert.equal(seen.length,0)
   await click('[aria-label="工作台工具"]')
@@ -131,7 +152,7 @@ async function exercise(win) {
     return selected && selected.dataset.sessionId !== id && !!document.querySelector('.neo-empty-chat textarea.composer-input')
   }, sessionId))
   const original = 'button[data-session-id="' + sessionId + '"]'
-  assert.match(await ui(s => document.querySelector(s)?.title || '', original), /核對發票規則/)
+  assert(await ui(s => !!document.querySelector(s), original))
   await click(original)
   await wait('return to saved goal from sidebar', async () => (await strip()) === '待繼續的目標')
   assert.equal((await goal()).goal.objective, subject)
@@ -143,6 +164,8 @@ async function exercise(win) {
   await action('取消')
   await action('繼續目標')
   await wait('first request', () => seen.length === 1)
+  assert.deepEqual((await checkControls()).actions, ['修改目標','清除目標','暫停持續工作'])
+  assert.equal(await ui(() => document.querySelector('.neo-goal-v3 .neo-goal-overview').title), '')
   await capture('active')
   await action('暫停持續工作')
   await wait('paused', async () => (await strip()) === '已暫停的目標')
@@ -158,12 +181,22 @@ async function exercise(win) {
   assert.equal(blocked.goal.blockedReason.code,'round-limit')
   assert.equal(blocked.lastVerification?.path,'timeline.test.mjs')
   await wait('visible blocked bar', async () => (await strip()) === '受阻的目標')
+  const blockedStrip = await checkControls()
+  assert.deepEqual(blockedStrip.actions, ['修改目標','清除目標'])
+  assert.equal(await ui(() => document.querySelector('.neo-goal-v3 .neo-goal-overview').title), '已達輪數上限')
   await click('.neo-goal-v3 .neo-goal-overview')
+  assert(!await ui(() => !!document.querySelector('.neo-goal-details')))
   await capture('blocked')
-  const details = await ui(() => document.querySelector('.neo-goal-details').textContent)
-  assert.match(details,/timeline\.test\.mjs/)
-  assert.match(details,/上次未能結案/)
-  assert.doesNotMatch(details,/Goal reached its configured limit/)
+  await write(composer, '/goal')
+  await click('[data-action="composer-primary"][type="submit"]')
+  await wait('read-only status', () => ui(() => !!document.querySelector('.neo-goal-details')))
+  const status = await checkControls()
+  assert.deepEqual(status.actions, ['關閉', '修改目標', '清除目標'])
+  assert.match(status.body,/已達輪數上限/)
+  assert.match(status.body,/已啟動 2 輪，上限 2 輪/)
+  assert.doesNotMatch(status.body,/Goal reached its configured limit/)
+  await capture('status')
+  await action('關閉')
   const prior = seen.length
   const load = once(win.webContents, 'did-finish-load')
   win.webContents.reload()
@@ -176,16 +209,22 @@ async function exercise(win) {
   await action('清除目標')
   await wait('cleared goal', async () => !(await strip()) && (await goal()).goal === null)
   assert.equal(seen.length,prior)
-  await create('請回覆已完成核對。',true,1)
+  await create('請回覆已完成核對。')
   await wait('completed without permanent strip', async () => {
     const { goal: g } = await goal()
     return g?.status === 'complete' && g.roundsClosed === 1 && !(await strip())
   })
+  const completed = await goal()
+  assert.equal(completed.goal.maxGoalRounds, 256)
+  assert.equal(completed.goal.budgetTokens, null)
+  assert.equal(completed.goal.completion.actor, 'model')
   await capture('complete')
   await write(composer, '/goal')
   await click('[data-action="composer-primary"][type="submit"]')
   await wait('completed Goal keyboard focus', () => ui(() =>
-    document.activeElement?.closest('.neo-goal-details')?.textContent.includes('已啟動 1 輪，上限 1 輪')))
+    document.activeElement?.closest('.neo-goal-details')?.textContent.includes('已啟動 1 輪，上限 256 輪')))
+  assert.deepEqual((await checkControls()).actions,['關閉','建立新目標'])
+  await capture('completed-status')
   win.webContents.sendInputEvent({ type:'keyDown', keyCode:'Escape' })
   win.webContents.sendInputEvent({ type:'keyUp', keyCode:'Escape' })
   await wait('Escape returns to original composer', () => ui(s => !document.querySelector('.neo-goal-details') &&
@@ -197,15 +236,16 @@ async function exercise(win) {
   await click('[data-action="composer-primary"][type="submit"]')
   await wait('ordinary turn ended', async () => ordinaryRequests === 1 && (await text()).includes('可以開始核對。') &&
     await ui(() => !!document.querySelector('[data-action="composer-primary"][type="submit"]')))
-  await create('在原會話核對發票。',false,2)
-  await wait('goal created after first chat message', async () => (await strip()) === '待繼續的目標')
-  assert.equal(await ui(() => document.querySelector('.neo-goal-v3-objective').innerText), '在原會話核對發票。')
+  await create('在原會話核對發票。')
+  await wait('completed Goal after first chat message', async () =>
+    seen.length === 11 && (await text()).includes('已完成核對。') && !(await strip()))
   assert.match(await ui(() => document.querySelector('.neo-title-button span').innerText), /先建立發票/)
-  assert.equal(seen.length,8)
+  assert.deepEqual(seen.map(r=>r.round), [1,2,2,2,2,1,1,1,1,1,1])
   assert.equal(ordinaryRequests,1)
   await capture('after-message')
   return { mode, dimensions, seen, lastVerification:blocked.lastVerification, passiveRequests:0, completeHidden:true,
-    preservedDraft:true, savedOnlyReturn:true, ordinaryRequests, afterMessage:true }
+    preservedDraft:true, savedOnlyReturn:true, ordinaryRequests, afterMessage:true,
+    textOnly:true, blockedActions:blockedStrip.actions, automatedCompletion:completed.goal.completion.actor }
 }
 
 async function run() {

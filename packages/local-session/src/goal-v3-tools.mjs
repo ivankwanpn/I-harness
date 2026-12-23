@@ -21,6 +21,9 @@ export const CREATE_GOAL_DESCRIPTION =
   'not for single-turn work.'
 export const UPDATE_GOAL_DESCRIPTION = 'Update the current goal.'
 
+const roundLimitMessage = 'The goal has reached its configured round limit. Do not retry, replace the goal, or raise the limit without explicit user instructions.'
+const tokenLimitMessage = 'The configured token threshold was reached. Automatic rounds have stopped. Do not retry or replace the goal to bypass the threshold.'
+
 export const GOAL_V3_TOOL_ERROR_CODES = Object.freeze({
   authorityRequired: 'GOAL_TOOL_AUTHORITY_REQUIRED',
   blockThreshold: 'GOAL_TOOL_BLOCK_THRESHOLD',
@@ -477,12 +480,12 @@ function rejectionResult(reason, action) {
     case 'round-limit':
       return toolError(
         'GOAL_TOOL_ROUND_LIMIT',
-        'The goal has reached its configured round limit. Raise max_goal_rounds with a direct-human edit before resuming. No changes were recorded.',
+        roundLimitMessage,
       )
     case 'budget-exhausted':
       return toolError(
         'GOAL_TOOL_BUDGET_EXHAUSTED',
-        "The goal's user-configured token budget is exhausted. The user must raise or remove the budget before the goal can resume. No changes were recorded.",
+        tokenLimitMessage,
       )
     case 'command-conflict':
       return toolError(
@@ -523,7 +526,7 @@ function failureFrom(cause, action) {
  *   Session-goal v3 adapter (or equivalent) with serialized read-decide-append.
  * @param {(inputId: string) => ({kind: 'human'} | {kind: 'goal', goalId: string, revision: number, round: number} | {kind: 'host', purpose: string} | undefined)} options.originFor
  *   Execution-time lookup of the committed origin for the live input.
- * @param {{activation(): 'armed'|'disarmed', canArm(): boolean, arm(request: object): Promise<boolean>}} [options.activation]
+ * @param {{activation(): 'armed'|'disarmed', canArm(): boolean, arm(request: object): Promise<boolean>, waitForAcceptance?(inputId: string, ref: object): void}} [options.activation]
  *   Host-owned continuation activation port. Omitted ports report disarmed and reject create/resume before writing.
  * @param {number} [options.blockedAfterConsecutiveRounds=3]
  *   Positive safe-integer lower bound on verified rounds before a goal turn may self-report blocked.
@@ -618,12 +621,12 @@ export function goalV3Tools(options) {
     if (state.budget?.exhausted)
       return toolError(
         'GOAL_TOOL_BUDGET_EXHAUSTED',
-        "The goal's user-configured token budget is exhausted. The user must raise or remove the budget before the goal can resume. No changes were recorded.",
+        tokenLimitMessage,
       )
     if (goal.roundsStarted >= goal.maxGoalRounds)
       return toolError(
         'GOAL_TOOL_ROUND_LIMIT',
-        'The goal has reached its configured round limit. Raise max_goal_rounds with a direct-human edit before resuming. No changes were recorded.',
+        roundLimitMessage,
       )
     return toolError(
       'GOAL_ACTIVATION_UNAVAILABLE',
@@ -862,12 +865,12 @@ export function goalV3Tools(options) {
             if (view.budget?.exhausted)
               throw new GoalToolFailure(
                 'GOAL_TOOL_BUDGET_EXHAUSTED',
-                "The goal's user-configured token budget is exhausted. The user must raise or remove the budget before the goal can resume. No changes were recorded.",
+                tokenLimitMessage,
               )
             if (goal.roundsStarted >= goal.maxGoalRounds)
               throw new GoalToolFailure(
                 'GOAL_TOOL_ROUND_LIMIT',
-                'The goal has reached its configured round limit. Raise max_goal_rounds with a direct-human edit before resuming. No changes were recorded.',
+                roundLimitMessage,
               )
             if (!canArmNow(activation))
               throw new GoalToolFailure(
@@ -889,7 +892,8 @@ export function goalV3Tools(options) {
             case 'resume':
               return { type: 'resume', commandId, actor: 'user', expected }
             case 'complete':
-              return completionEvidence(options.evidenceSource, goal, ctx, events).then(({ reason, evidence }) => {
+              return completionEvidence(options.evidenceSource, goal, ctx, events).then(({ reason, evidence, waitingForAcceptance }) => {
+                if (waitingForAcceptance && !human) activation?.waitForAcceptance?.(ctx.inputId, expected)
                 if (reason) throw new GoalToolFailure(
                   GOAL_V3_TOOL_ERROR_CODES.verificationRequired,
                   reason + ' The goal remains open. Inspect the original evidence before taking further action.',

@@ -353,6 +353,47 @@ integration.each(['pause', 'clear'])('respects %s of replacement B even after A 
   }))
 }, 35000)
 
+integration('a required personal sign-off waits once and can be satisfied in the bound conversation', async () => {
+  const f = await fixture('terminal', { action:'complete', goal_id:'A', revision:1 })
+  const first = await f.control({
+    birth:null, expectedSeq:0, start,
+    command:{ ...create('A'), objective:'核對現況，完成後由我驗收。' },
+  })
+  await vi.waitFor(async () => {
+    const state = await f.read()
+    expect(state.activation).toBe('disarmed')
+    expect(state.goal.roundsClosed).toBeGreaterThan(0)
+  }, { timeout:12000 })
+  const held = await f.read()
+  console.log('Awaiting explicit acceptance', { requests:f.requests.length, rounds:held.goal.roundsClosed })
+  expect(held.goal).toMatchObject({ status:'active', roundsClosed:1, roundsStarted:1, openRound:null })
+  expect(f.requests).toHaveLength(2)
+  await f.close()
+  await f.open()
+  expect((await f.read()).activation).toBe('disarmed')
+  expect(f.requests).toHaveLength(2)
+  for (const [index, text, ref, accepted] of [
+    [1, '確認', first.ref, false],
+    [2, '我已驗收通過', { ...first.ref, revision:2 }, false],
+    [3, '我已驗收通過', first.ref, true],
+  ]) {
+    const inputId = 'answer-' + index
+    await f.rpc('submit', { inputId, text, selection, mode:'workspace', approval:'scoped',
+      goalAtSend:ref, attemptBirth:first.birth })
+    await f.wait(e => e.record?.fact.type === 'turn/end' && e.record.fact.inputId === inputId)
+    const current = await f.read()
+    expect(current.goal.status).toBe(accepted ? 'complete' : 'active')
+    expect(current.goal.roundsStarted).toBe(1)
+    expect(current.activation).toBe('disarmed')
+    expect(f.requests).toHaveLength(2 + 2 * index)
+  }
+  const final = await f.read()
+  expect(final.goal.completion.actor).toBe('model')
+  expect(final.goal.completion.evidence.map(s => JSON.parse(s).kind)).toEqual(['user-acceptance'])
+  expect(await readdir(f.workspace)).toEqual([])
+  await f.close()
+}, 35000)
+
 integration.each([
   ['own completion', 'ask-changes', {}],
   ['ask-all', 'ask-all', {}],

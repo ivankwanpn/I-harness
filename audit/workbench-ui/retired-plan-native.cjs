@@ -19,7 +19,7 @@ const tools = 'button[aria-label="工作台工具"]'
 const toolItems = '.neo-tools-menu [role="menuitem"]'
 const sidebar = '[role="tablist"][aria-label="工作台工具標籤"]'
 const panel = '.neo-tool-sidebar [role="tabpanel"]'
-const addTab = sidebar + ' button[aria-label="新增分頁"]'
+const addTab = '.neo-side-header button[aria-label="新增分頁"]'
 const recentRows = '.neo-launch-page .neo-recent-tab > span'
 const approval = composer + ' button[aria-label^="核準模式"]'
 const approvalCard = '.neo-approval-request'
@@ -213,13 +213,12 @@ async function acceptance(win, fixture, phase) {
   await fill(input, '/todo')
   await tap(
     slash,
-    await seen(async () => {
-      const rows = await labels(slash)
-      return rows.find((row) => row.startsWith('/todo'))
-    }, '/todo option'),
+    await seen(() => ui(selector => [...document.querySelectorAll(selector)]
+      .find(row => row.querySelector('code')?.textContent.trim() === '/todo')?.textContent.trim(), slash),
+    '/todo option'),
   )
   await readyTab('todos')
-  await contains(panel, '沒有待辦事項')
+  await contains(panel, '目前沒有待辦')
 
   await tap(tools)
   const toolLabels = await seen(async () => {
@@ -351,10 +350,11 @@ async function acceptance(win, fixture, phase) {
   )
   await tap(approval)
   await send(fixture.todoPrompt)
-  await contains(approvalCard, 'find_tools')
+  await contains(approvalCard, 'tool_search')
   await tap(approvalCard + ' button', '允許一次')
-  await contains(approvalCard, 'read_todos')
-  await contains(panel, '沒有待辦事項')
+  await contains(approvalCard, '允許更新此會話的待辦清單嗎？')
+  await contains(approvalCard, fixture.item)
+  await contains(panel, '目前沒有待辦')
   const decisionButtons = await ui(
     (card) =>
       [...document.querySelectorAll(card + ' button')]
@@ -370,17 +370,19 @@ async function acceptance(win, fixture, phase) {
   await tap(approvalCard + ' button', '允許一次')
   await reply(fixture.todoAnswer)
   await finished()
-  await contains(panel, '沒有待辦事項')
-  await capture('todo-read')
+  await contains(panel, fixture.item)
+  await capture('todo-write')
 
-  phase('Goal saved and reopened without starting a run')
+  phase('Existing Goal can be viewed without starting a run')
+  await ui((sessionId, objective) => window.neo.request('goal/edit', {
+    sessionId, command: { type: 'create', expected: null, actor: 'user', commandId: 'previous-goal', objective },
+  }), fixture.sessionId, fixture.goal)
+  await seen(() => ui(() => !!document.querySelector('.neo-goal-strip [aria-label=移除目標]')), 'Existing Goal')
   await openTool('會話目標')
   await readyTab('goal')
   const goal = '.neo-goal-panel'
-  await seen(() => ui((goal) => Boolean(document.querySelector(goal + ' textarea')), goal), 'Goal editor')
-  await fill(goal + ' textarea', fixture.goal)
-  await tap(goal + ' button', '僅儲存目標')
   await contains(goal, fixture.goal)
+  assert.equal(await ui(() => document.querySelectorAll('.neo-goal-panel input[type=number]').length), 0)
   await openTool('待辦清單')
   await openTool('會話目標')
   await contains(goal, fixture.goal)
@@ -411,7 +413,7 @@ async function acceptance(win, fixture, phase) {
     recent,
     reopened,
     ordinaryPlanning: { prompt: fixture.planPrompt, reply: fixture.planAnswer },
-    todo: { tool: 'read_todos', items: [], approvedWith: '允許一次' },
+    todo: { tool: 'todo_write', items: [{content: fixture.item, status: 'pending'}], approvedWith: '允許一次' },
     approval: { selected: askAll, decisionButtons },
     goal: fixture.goal,
     subscription: 'Coding Plan 訂閱 · 未連接',

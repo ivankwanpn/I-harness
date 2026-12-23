@@ -17,7 +17,7 @@ const inputId = 'goal-v3-round:' + 'a'.repeat(64)
 const origin = { kind: 'goal', goalId: 'goal', revision: 2, round: 1 }
 const text = goalV3RoundPrompt({ objective: 'Verify both files', round: 1, maxGoalRounds: 2 })
 const admission = { type: 'input/admitted', inputId, origin, text }
-const title = '繼續執行目標 · 第 1 輪'
+const title = '繼續執行目標'
 const entries = [
   admission,
   { type: 'turn/start', inputId },

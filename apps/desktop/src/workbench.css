@@ -1183,9 +1183,8 @@ textarea:focus-visible {
 .neo-stop-link:hover {color:var(--ih-text);}
 .neo-goal-panel header {display:flex;gap:7px;align-items:center;}
 .neo-goal-panel header small {margin-inline-start:auto;color:var(--ih-muted);}
-.neo-goal-summary {display:grid;gap:4px;padding:9px 11px;border:1px solid var(--ih-divider);border-radius:var(--ih-radius-control);background:var(--ih-field);}
-.neo-goal-summary p,.neo-goal-panel>p {margin:1px 0;overflow-wrap:anywhere;}
-.neo-goal-summary small,.neo-goal-panel form small {color:var(--ih-muted);}
+.neo-goal-panel>p {margin:1px 0;overflow-wrap:anywhere;}
+.neo-goal-panel form small {color:var(--ih-muted);}
 .neo-goal-dock {
   position: relative;
   box-sizing: border-box;
@@ -1225,6 +1224,8 @@ textarea:focus-visible {
 .neo-goal-dock button:disabled { opacity: .45; cursor: default; }
 .neo-goal-dock button:focus-visible { outline: 2px solid var(--ih-accent); outline-offset: -2px; }
 .neo-goal-dock .neo-goal-overview {
+  display: flex;
+  align-items: center;
   flex: 1 1 0;
   min-width: 0;
   gap: 10px;
@@ -1254,13 +1255,12 @@ textarea:focus-visible {
   text-overflow: ellipsis;
   color: color-mix(in srgb, var(--ih-text) 74%, var(--ih-muted));
 }
-.neo-goal-strip time { font-variant-numeric: tabular-nums; margin: 0 4px; white-space: nowrap; }
+
 .neo-goal-confirm { flex-wrap: wrap; }
 .neo-goal-confirm span { flex: 1 1 150px; }
 .neo-goal-confirm button { padding-inline: 9px; }
 .neo-goal-dock .neo-goal-error, .neo-goal-confirm button:last-child { color: var(--ih-danger); }
 .neo-goal-dock .neo-goal-error { padding: 7px 12px; overflow-wrap: anywhere; text-align: start; }
-.neo-goal-dock[data-completed]:has(+ .neo-goal-v3) { display: none; }
 .neo-goal-v3 .neo-goal-strip { height: 36px; }
 .neo-goal-v3-actions { display: flex; flex: none; align-items: center; gap: 8px; }
 .neo-goal-dock .neo-goal-icon { width: 28px; height: 28px; padding: 0; border-radius: 50%; }
@@ -1279,20 +1279,14 @@ textarea:focus-visible {
 .neo-goal-details header, .neo-goal-dock footer { display: flex; align-items: center; gap: 6px; }
 .neo-goal-details header { justify-content: space-between; }
 .neo-goal-details strong, .neo-goal-dock label, .neo-goal-dock p { color: var(--ih-text); }
-.neo-goal-details p, .neo-goal-v3-form p { margin: 0; line-height: 1.55; white-space: pre-wrap; }
-.neo-goal-v3-progress { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.neo-goal-v3-reason { color: var(--ih-muted); font-size: 12px; line-height: 1.6; }
-.neo-goal-v3-reason p { margin-top: 4px; }
+.neo-goal-details p { margin: 0; line-height: 1.55; white-space: pre-wrap; }
+.neo-goal-v3-progress { font-size: 12px; font-variant-numeric: tabular-nums; }
+.neo-goal-details .neo-goal-v3-reason { color: var(--ih-muted); }
 .neo-goal-dock footer { border-top: 1px solid var(--ih-divider); padding-top: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .neo-goal-dock footer button { padding-inline: 8px; gap: 5px; }
 .neo-goal-dock footer .neo-goal-primary { color: var(--ih-text); background: var(--ih-hover); font-weight: 500; }
-.neo-goal-v3-form label, .neo-goal-limits { display: grid; min-width: 0; gap: 6px; }
-.neo-goal-limits { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 8px 12px; }
-.neo-goal-limits > small { grid-column: 1 / -1; }
-.neo-goal-v3-form small { color: var(--ih-muted); font-weight: 400; line-height: 1.45; }
-.neo-goal-v3-form summary { width: fit-content; cursor: pointer; }
-.neo-goal-v3-form details[open] summary { margin-bottom: 8px; }
-.neo-goal-v3-form textarea, .neo-goal-v3-form input {
+.neo-goal-v3-form label { display: grid; min-width: 0; gap: 6px; }
+.neo-goal-v3-form textarea {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
@@ -1303,8 +1297,6 @@ textarea:focus-visible {
   font: inherit;
   line-height: 20px;
   padding: 5px 8px;
-}
-.neo-goal-v3-form textarea {
   field-sizing: content;
   min-height: 50px;
   max-height: min(28vh, 164px);
@@ -1312,7 +1304,7 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
   resize: none;
 }
-.neo-goal-v3-form input:focus, .neo-goal-v3-form textarea:focus { outline: 1px solid var(--ih-accent); outline-offset: -1px; }
+.neo-goal-v3-form textarea:focus { outline: 1px solid var(--ih-accent); outline-offset: -1px; }
 .neo-goal-editor {
   box-sizing: border-box;
   display: flex;
@@ -1333,10 +1325,9 @@ textarea:focus-visible {
   .neo-goal-strip, .neo-goal-editor { padding-inline: 7px 4px; gap: 4px; }
   .neo-goal-dock .neo-goal-overview { gap: 6px; }
   .neo-goal-v3-actions { gap: 2px; }
-  .neo-goal-strip time { font-size: 11px; }
 }
 @container neo-chat (max-width: 310px) {
-  .neo-goal-overview svg, .neo-goal-strip time { display: none; }
+  .neo-goal-overview svg { display: none; }
   .neo-goal-overview strong { max-width: 68%; }
 }
 .neo-goal-proof>small,.neo-goal-proof small {display:block;color:var(--ih-muted);margin:5px 0;}

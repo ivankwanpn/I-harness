@@ -74,10 +74,10 @@ const coordinator = createGoalV3Coordinator({
 
 1. **准入**　`active` 且執行權有效、沒有未結輪次、未達輪數或用量門檻、主機閒置且沒有優先輸入時，先保存 `admitting`，再由主機以固定命令 ID 提交 `admit-round`。成功後轉為 `reserved`。
 2. **派送**　重新核對版本、目前輪次、用量、人類輸入及執行權。先保存 `dispatching`，核對 `authorize('admit')` 後才呼叫 `host.submit`。成功轉為 `dispatched`，呼叫拋錯則標為 `ambiguous`。同一張票不會重新送出。
-3. **輸入**　`goalV3RoundInputId({sessionId, birth, goalId, revision, round})` 產生 `goal-v3-round:<sha256>`，與舊版 `goal-round:` 分開。主機從已核對的輪次推導 `{kind:'goal', goalId, revision, round}`。`goalV3RoundPrompt` 要求先讀取目標、核實成果，達標才用 `update_goal` 結案。[時間線](../apps/desktop/src/view.mjs)依已提交的來源顯示「繼續執行目標 · 第 N 輪」。內部提示保留在原始日誌和模型上下文，畫面不會把它列為使用者訊息。
+3. **輸入**　`goalV3RoundInputId({sessionId, birth, goalId, revision, round})` 產生 `goal-v3-round:<sha256>`，與舊版 `goal-round:` 分開。主機從已核對的輪次推導 `{kind:'goal', goalId, revision, round}`。`goalV3RoundPrompt` 要求先讀取目標、核實成果，達標才用 `update_goal` 結案。[時間線](../apps/desktop/src/view.mjs)依已提交的來源顯示「繼續執行目標」。內部提示保留在原始日誌和模型上下文，畫面不會把它列為使用者訊息。
 4. **結算**　已派送的回合須取得 `completed`、`cancelled`、`failed`、`interrupted` 或 `stopped` 的終態。主機核對原輪的已知用量，再以 `close-round` 關閉該輪。兩種記帳操作都不提升生命週期修訂號。用量全缺或部分缺漏可標記 `usagePending`，不把未知數值填成零。失敗、中斷或改向會停止原計畫，已核實的新接續指示仍可在舊輪結清後生效。
 5. **輪數上限**　最後一輪關閉後，仍為 `active` 且已達 `maxGoalRounds` 時，`store.finalizeRoundLimit` 可寫入主機專用的 `blocked`、原因 `round-limit`，修訂號加一。即使上限只有一或兩輪，模型尚未達到自行回報受阻的預設三輪門檻，主機仍可按上限停派。
-6. **Token 停止門檻**　`budgetTokens` 預設為 `null`。未設門檻時，單純缺少用量不阻止成功回合後的正常續輪。已設門檻且缺漏使達額與否無法判定時，保留有效授權並以 `usage-pending` 等待重查。已達門檻時解除啟用，回報 `GOAL_BUDGET_EXHAUSTED`，目標仍可保持 `active`。使用者可提高或移除門檻後再繼續。進行中的回合仍可能超額。
+6. **Token 停止門檻**　`budgetTokens` 預設為 `null`。未設門檻時，單純缺少用量不阻止成功回合後的正常續輪。已設門檻且缺漏使達額與否無法判定時，保留有效授權並以 `usage-pending` 等待重查。已達門檻時解除啟用，回報 `GOAL_BUDGET_EXHAUSTED`，目標仍可保持 `active`。修改目標文字不會重設門檻。進行中的回合仍可能超額。
 
 [原輪用量](../packages/local-session/src/goal-v3-usage.mjs)按會話出生摘要、目標、輪次、輸入、步驟和嘗試核對，涵蓋主代理的自動續輪。只有確定未送出的預留可解除。已驗收的目標可先結案。原目標 A 仍在時只補記已確認的正差額，重複收據不加帳，衝突保留待核。B 取代 A 後，可用 `store.usage(A)` 查 A 的歷史用量和超額，B 的數值、修訂號、狀態及派工均不變。補帳不重關舊輪，也不重新啟用目標。
 
@@ -102,7 +102,7 @@ const coordinator = createGoalV3Coordinator({
 
 ## Desktop 人類 v3 目標控制
 
-在符合條件的一般工作區，[輸入區](../apps/desktop/src/renderer.jsx)的 `/goal`、「＋」選單的「目標」及「工具」中的「會話目標」會開啟同一個建立表單或目前目標詳情。`/goal 目標文字` 可預填新目標，已有未完成目標時保留原草稿。使用者可選「僅儲存目標」或「建立並開始」。開啟表單不送出聊天訊息，也不要求已選模型。只儲存目標的對話仍可從側欄重新開啟。未完成的舊版目標仍由原面板處理。
+在符合條件的一般工作區，[輸入區](../apps/desktop/src/renderer.jsx)的 `/goal`、「＋」選單的「目標」及「工具」中的「會話目標」會開啟同一個建立表單或目前目標詳情。`/goal 目標文字` 可預填新目標，已有未完成目標時保留原草稿。填寫目標文字後，用「建立並開始」依本次模型和核准設定啟動。開啟表單本身不送出訊息。原本只儲存目標的對話仍可從側欄開啟。未完成的舊版目標仍由原面板處理。
 
 [Desktop 主機](../apps/desktop/src/host.mjs)的兩個 RPC 均限目前開啟的會話。
 
@@ -110,9 +110,9 @@ const coordinator = createGoalV3Coordinator({
 - `goal-v3/control` 接受 `command`、會話 `birth` 和選填的 `start`。命令含 `type`、`commandId` 和 `expected`，支援 `create`、`edit`、`pause`、`resume`、`complete`、`blocked` 和 `clear`。主機指定 `actor:'user'`。空白對話以 `birth: null`、`command.expected: null`、`expectedSeq: 0` 提交首次建立。清除後重新建立時，控制列帶入目前的 `birth` 和 `expectedSeq`。過期引用或序號回 `GOAL_V3_STALE_GOAL`。相同命令 ID 與規範化內容只記一次，改動內容回 `GOAL_V3_COMMAND_CONFLICT`。
 - `create` 和 `edit` 可設定 `objective`、`maxGoalRounds`、`budgetTokens`。編輯時以 `null` 移除停止門檻。`blocked` 需要 `blockedReason`，記為 `user-reported`。`complete` 可附 `evidence` 字串陣列。控制列在中斷後送出繼續指示時，會一併傳入對應的中斷紀錄供主機核對。
 - 只有建立或恢復可帶 `start: {selection, mode:'workspace', approval}`。啟用摘要綁定會話出生摘要、命令 ID、模型設定、推理強度、路由指紋、模式和核准政策。`full-access` 還須核對目前視窗的授權。提交前驗證失敗不寫命令，提交後啟用失敗則保留原命令並回報 `activationFailed:true`。
-- [控制列](../apps/desktop/src/GoalV3Dock.jsx)位於輸入框上方，可修改目標、清除、暫停或繼續。點開詳情可調整限制、標記完成或受阻。若另一個視窗正在清除舊目標，新的執行者會等候原輪停止，重新確認啟用身分和版本後才派送。等待時仍能暫停或清除新目標。表單保留開啟時的版本，回應遺失時可重用原命令 ID，收到 `goal-v3/changed` 後重讀。
-- 完成後控制列自動隱藏。用 `/goal` 仍可查看完成詳情或建立新目標。使用者手動完成會顯示「依使用者決定結案」，原檢查狀態不變。`clear` 移除目前目標並停止後續派工，保留日誌、命令收據及原目標的用量紀錄。
-- 目標受阻時，詳情分列停止原因和「上次未能結案」。`lastVerification` 只從同一目標最後一輪可核實的 `complete` 拒絕紀錄取得。可顯示缺少基線、缺本輪完整讀取或版本不符等[診斷](../packages/local-session/src/goal-verification-diagnostic.mjs)，僅附安全的相對路徑。後來的 `blocked` 門檻錯誤不會蓋過驗收原因。
+- [控制列](../apps/desktop/src/GoalV3Dock.jsx)位於輸入框上方，可修改目標、清除、暫停或繼續。目標列的狀態和文字不接受點擊。執行者回報完成或受阻，主機核對並執行已設定的限制。達額時不提供無法執行的繼續動作。若另一個視窗正在清除舊目標，新的執行者會等候原輪停止，重新確認啟用身分和版本後才派送。等待時仍能暫停或清除新目標。表單保留開啟時的版本，回應遺失時可重用原命令 ID，收到 `goal-v3/changed` 後重讀。
+- 完成後控制列自動隱藏。用 `/goal` 仍可查看完成詳情或建立新目標。`clear` 移除目前目標並停止後續派工，保留日誌、命令收據及原目標的用量紀錄。
+- 受阻時，滑鼠移到目標文字可查看原因。`/goal` 顯示狀態、目標、輪數和受阻原因。用量留在用量紀錄，額外[診斷](../packages/local-session/src/goal-verification-diagnostic.mjs)留在主機收據與 `goal-v3/read`，控制列不顯示驗收表單。
 
 ## 已知限制
 

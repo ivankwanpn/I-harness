@@ -51,16 +51,10 @@ function goalOrigin(fact, verified) {
   return verified?.kind === 'goal' ? verified : fact.origin
 }
 
-function goalTitle({ round, description }) {
-  return description
-    ? uiText('目標工作 · 第 {round} 輪', { round })
-    : uiText('繼續執行目標 · 第 {round} 輪', { round })
-}
-
 function inputLabel(record) {
   if (!record) return
   const goal = goalOrigin(record.fact, record.origin)
-  return goal ? goalTitle(goal) : record.fact.text
+  return goal ? uiText('繼續執行目標') : record.fact.text
 }
 
 export function applyNotice(view, notice) {
@@ -435,7 +429,7 @@ export function timelineRows(records, steering = [], historical = false, pending
         id: 'goal-input:' + revision,
         kind: 'other',
         label: 'goal',
-        title: goalTitle(goal),
+        title: uiText('繼續執行目標'),
         ...(goal.description && { detail: goal.description }),
         seqs: [revision],
         turn,

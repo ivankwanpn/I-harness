@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react'
-import { CircleCheck, CirclePause, CirclePlay, Pencil, Target, Trash2 } from 'lucide-react'
+import { CirclePause, CirclePlay, Pencil, Target, Trash2 } from 'lucide-react'
 import { ui } from './ui-language.mjs'
 
 const GoalContext = createContext(null)
@@ -13,6 +13,7 @@ export function GoalProvider({
   sourceRun,
   interruption,
   choice,
+  explicitChoice = false,
   writable,
   approval,
   fullAccessActive = false,
@@ -32,13 +33,17 @@ export function GoalProvider({
     refresh = useRef(null)
   const key = JSON.stringify(['goal-run-intent', sessionScope, sessionId])
   const current = goal?.ref.sessionId === sessionId ? goal : null
-  const matching = current && latest?.goalId === current.ref.id ? latest : null
-  // Editing an exhausted budget reopens the objective in a paused state.
-  // Its previous run is still the one to resume, but its stop reason is stale.
-  const run =
-    matching?.phase === 'budget-exhausted' && current.status !== 'budget-exhausted'
-      ? { ...matching, phase: 'paused', reason: null }
-      : matching
+  const run = current && latest?.goalId === current.ref.id ? latest : null
+  // An outstanding round must be reconciled on its original route. A
+  // restored composer preference is never a request to switch models.
+  const selection = !run?.current && explicitChoice && choice?.model
+    ? choice
+    : run?.anchor?.selection ?? choice
+  const finished = current?.status === 'complete' || run?.phase === 'complete'
+  // Late usage can consume a paused goal's remaining budget without changing
+  // its phase. Neither surface should offer to resume that run.
+  const exhausted = current?.status === 'budget-exhausted' || run?.phase === 'budget-exhausted' ||
+    (current?.budgetTokens != null && Math.max(current.usedTokens ?? 0, run?.usage?.knownTokens ?? 0) >= current.budgetTokens)
   const active = Boolean(liveRun(run))
 
   useEffect(() => {
@@ -134,25 +139,25 @@ export function GoalProvider({
     })
   }
 
-  async function arm(g, selection, previous = run) {
-    if (!selection?.model) throw Error('請選擇這次持續工作使用的模型。')
+  async function arm(g, route, live) {
+    if (!route?.model) throw Error('請選擇這次持續工作使用的模型。')
     const mode = approval ?? 'scoped'
     if (mode === 'full-access' && !fullAccessActive) {
       // A remembered full-access preference is not an active host grant after
       // a restart. Confirm it natively first; cancelling leaves the Goal saved
       // but does not send a start request the host would reject.
-      if (typeof ensureFullAccess !== 'function' || !(await ensureFullAccess())) return null
+      if (typeof ensureFullAccess !== 'function' || !(await ensureFullAccess()) || !live()) return null
     }
     const request = {
       expected: g.ref,
       selection: {
-        profile: selection.profile ?? null,
-        model: selection.model,
-        ...(selection.reasoningEffort && { reasoningEffort: selection.reasoningEffort }),
+        profile: route.profile ?? null,
+        model: route.model,
+        ...(route.reasoningEffort && { reasoningEffort: route.reasoningEffort }),
       },
       mode: writable ? 'proposal' : 'read',
       approval: mode,
-      ...(previous?.goalId === g.ref.id && { resume: { runId: previous.runId, version: previous.version } }),
+      ...(run?.goalId === g.ref.id && { resume: { runId: run.runId, version: run.version } }),
     }
     const signature = JSON.stringify(request)
     let prior
@@ -169,32 +174,15 @@ export function GoalProvider({
     })
   }
 
-  const update = (type, extra, selection) =>
+  const update = (type, extra) =>
     act(async (live) => {
-      let g = await edit(type, extra)
+      const g = await edit(type, extra)
       if (!live()) return
       operation.current = null
       setGoal(g)
-      if (!selection || !g) return
-      // A goal edited during a run has a new stopped-run receipt. Use that
-      // receipt only after the user explicitly asks to start again.
-      if (g.status === 'paused') {
-        const resumed = await bridge.request('goal/edit', {
-          sessionId,
-          command: {
-            type: 'resume',
-            expected: g.ref,
-            actor: 'user',
-            commandId: crypto.randomUUID(),
-          },
-        })
-        if (!live()) return
-        g = resumed
-        setGoal(g)
-      }
-      const previous = active ? await bridge.request('goal-run/read', { sessionId }) : run
-      if (!live()) return
-      const started = await arm(g, selection, previous)
+      if (g?.status !== 'active' || (type !== 'create' && type !== 'resume')) return
+      // A newly created goal never inherits the preceding goal's route.
+      const started = await arm(g, type === 'create' ? choice : selection, live)
       if (live() && started) setRun(started)
     })
   const pause = () =>
@@ -202,13 +190,14 @@ export function GoalProvider({
       const stopped = await bridge.request('goal-run/pause', { sessionId, runId: run.runId })
       if (live()) setRun(stopped)
     })
-  const start = (selection) =>
-    current.status === 'paused'
-      ? update('resume', {}, selection)
-      : act(async (live) => {
-          const started = await arm(current, selection)
-          if (live() && started) setRun(started)
-        })
+  const start = () => {
+    if (!current || active || finished || exhausted) return
+    if (current.status === 'paused') return update('resume')
+    return act(async (live) => {
+      const started = await arm(current, selection, live)
+      if (live() && started) setRun(started)
+    })
+  }
   return (
     <GoalContext.Provider
       value={{
@@ -216,6 +205,10 @@ export function GoalProvider({
         run,
         active,
         choice,
+        selection,
+        finished,
+        exhausted,
+        label: current && statusOf(current, run, active, finished, exhausted),
         ready,
         busy: busy || offline,
         error,
@@ -237,107 +230,81 @@ export function GoalProvider({
   )
 }
 
-export function goalElapsed(run, now) {
-  const extra = liveRun(run) && Number.isFinite(run.activeSince) ? Math.max(0, now - run.activeSince) : 0
-  const s = Math.floor(((run?.elapsedMs ?? 0) + extra) / 1000)
-  return [
-    s >= 86400 && Math.floor(s / 86400) + 'd',
-    s >= 3600 && (Math.floor(s / 3600) % 24) + 'h',
-    s >= 60 && (Math.floor(s / 60) % 60) + 'm',
-    (s % 60) + 's',
-  ]
-    .filter(Boolean)
-    .join(' ')
+function statusOf(goal, run, active, finished, exhausted) {
+  if (finished) return '目標已完成'
+  if (active) return '進行中的目標'
+  if (exhausted) return '預算已用完'
+  if (run?.phase === 'blocked') return '受阻的目標'
+  if (goal.status === 'paused' || run?.phase === 'paused') return '已暫停的目標'
+  return '待繼續的目標'
 }
 
-function Elapsed({ run }) {
-  const [, tick] = useState(0)
-  const live = Boolean(liveRun(run))
-  useEffect(() => {
-    if (!live) return
-    const id = setInterval(() => tick((n) => n + 1), 1000)
-    return () => clearInterval(id)
-  }, [live])
-  return <time title="累計執行時間">{goalElapsed(run, Date.now())}</time>
-}
-
-function statusOf(goal, run, active) {
-  if (goal.status === 'complete' || run?.phase === 'complete') return '目標已完成'
-  if (goal.status === 'budget-exhausted' || run?.phase === 'budget-exhausted') return '預算已用完'
-  if (run?.requiresResume || run?.phase === 'blocked') return '目標待處理'
-  if (goal.status === 'paused' || run?.phase === 'paused') return '目標已暫停'
-  if (!active) return '目標已儲存'
-  if (run.waitingFor === 'user-input') return '優先處理你的訊息'
-  if (run.phase === 'waiting') return '等待背景工作'
-  if (run.phase === 'verifying') return '核對本輪結果'
-  return '進行中的目標'
+export function GoalRemoval({ dismiss }) {
+  const { busy, ready, update } = useGoal()
+  return (
+    <div
+      role="group"
+      aria-label="移除目標"
+      className="neo-goal-strip neo-goal-confirm"
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          dismiss()
+        }
+      }}
+    >
+      <span>移除目標並停止後續工作？對話會保留。</span>
+      <button type="button" autoFocus onClick={dismiss}>取消</button>
+      <button type="button" disabled={busy || !ready} onClick={() => update('clear')}>移除</button>
+    </div>
+  )
 }
 
 export function GoalBar() {
-  const { goal, run, active, choice, ready, busy, error, pause, start, update, openPanel, requestEdit } =
-    useGoal()
+  const { goal, run, active, selection, finished, exhausted, label, ready, busy, error, pause, start, openPanel, requestEdit } = useGoal()
   const [confirm, setConfirm] = useState(null)
   const remove = useRef(null)
-  const cancel = useRef(null)
-  useEffect(() => {
-    if (confirm) cancel.current?.focus()
-  }, [confirm])
-  if (!goal) return null
-  const label = statusOf(goal, run, active)
-  const finished = label === '目標已完成'
-  const selection = run?.anchor?.selection ?? choice
-  const review =
-    !selection || run?.requiresResume || run?.phase === 'blocked' || goal.status === 'budget-exhausted'
-  const toggle = active
-    ? '暫停持續工作'
-    : review
-      ? '查看會話目標'
-      : run || goal.status === 'paused'
-        ? '恢復持續工作'
-        : '開始持續工作'
+  if (!goal || finished) return null
+  const reason = run?.phase === 'blocked' && !exhausted ? run.reason : null
+  const toggle = active ? '暫停持續工作' : run || goal.status === 'paused' ? '恢復持續工作' : '開始持續工作'
   const disabled = busy || !ready
   const dismiss = () => {
     setConfirm(null)
     requestAnimationFrame(() => remove.current?.focus())
   }
   return (
-    <div className="neo-goal-dock" data-completed={finished || undefined}>
+    <div className="neo-goal-dock">
       {error && (
         <button className="neo-goal-error" type="button" onClick={openPanel} role="alert">
           {error}
         </button>
       )}
       {confirm === goal.ref.id ? (
-        <div
-          role="group"
-          aria-label="移除目標"
-          className="neo-goal-strip neo-goal-confirm"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault()
-              e.stopPropagation()
-              dismiss()
-            }
-          }}
-        >
-          <span>移除目標並停止後續工作？對話會保留。</span>
-          <button type="button" ref={cancel} onClick={dismiss}>
-            取消
-          </button>
-          <button type="button" disabled={disabled} onClick={() => update('clear')}>
-            移除
-          </button>
-        </div>
+        <GoalRemoval dismiss={dismiss} />
       ) : (
         <div className="neo-goal-strip" role="group" aria-label="會話目標">
-          <button type="button" className="neo-goal-overview" title={goal.objective} onClick={openPanel}>
-            {finished ? <CircleCheck size={15} /> : <Target size={15} />}
+          <div className="neo-goal-overview" title={reason || undefined}>
+            <Target size={14} aria-hidden="true" />
             <strong>{ui(label)}</strong>
             <span dir="auto">{goal.objective}</span>
+          </div>
+          <button
+            className="neo-goal-icon"
+            type="button"
+            aria-label="修改目標"
+            title="修改目標"
+            disabled={disabled}
+            onClick={() => {
+              requestEdit(goal.ref.id)
+              openPanel()
+            }}
+          >
+            <Pencil size={14} />
           </button>
-          <Elapsed run={run} />
           <button
             ref={remove}
+            className="neo-goal-icon"
             type="button"
             aria-label="移除目標"
             title="移除目標"
@@ -346,30 +313,17 @@ export function GoalBar() {
           >
             <Trash2 size={14} />
           </button>
-          {!finished && (
-            <>
-              <button
-                type="button"
-                aria-label={ui(toggle)}
-                title={ui(toggle)}
-                disabled={disabled}
-                onClick={() => (active ? pause() : review ? openPanel() : start(selection))}
-              >
-                {active ? <CirclePause size={15} /> : <CirclePlay size={15} />}
-              </button>
-              <button
-                type="button"
-                aria-label="修改目標"
-                title="修改目標"
-                disabled={disabled}
-                onClick={() => {
-                  requestEdit(goal.ref.id)
-                  openPanel()
-                }}
-              >
-                <Pencil size={14} />
-              </button>
-            </>
+          {(active || !exhausted) && (
+            <button
+              className="neo-goal-icon"
+              type="button"
+              aria-label={ui(toggle)}
+              title={ui(toggle)}
+              disabled={disabled || (!active && !selection?.model)}
+              onClick={active ? pause : start}
+            >
+              {active ? <CirclePause size={15} /> : <CirclePlay size={15} />}
+            </button>
           )}
         </div>
       )}

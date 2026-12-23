@@ -256,7 +256,7 @@ Neo 編譯保留下來的 IH 標題列、虛擬時間線、Markdown、工具活�
 
 請參閱[工作台互動](workbench-interactions.md)、[沙箱與核準範圍](sandbox-and-approval.md)和[35 項原始介面盤點](workbench-ui-inventory.md)。
 
-在「工具 → 會話目標」可選擇僅儲存或開始持續工作。輸入框上方的目標列可查看時間、暫停、恢復、修改或移除目標。執行期間仍可送出一般訊息。[工作優先順序、用量與重開行為](goal-continuation.md)
+在輸入框鍵入 `/goal`，或從「＋ → 目標」和「工具 → 會話目標」建立或查看目標。填寫目標後選「建立並開始」。輸入框上方只顯示狀態和目標，可修改文字、暫停、繼續或清除。模型回報成果或受阻，主機核對後停止自動續輪。完成後長條收起。[工作優先順序、用量與重開行為](goal-continuation.md)
 
 ## 操作者啟用的 confined snapshot checks（R1）
 

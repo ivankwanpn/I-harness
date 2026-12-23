@@ -140,7 +140,12 @@ const wait = async (fn, name, ms = 14000) => {
           await wait(() => ui("!!document.querySelector('.neo-goal-strip [aria-label=移除目標]')"), 'Earlier Goal')
           await tap('[aria-label="工作台工具"]')
           await tap('.neo-tools-menu [role=menuitem]', '會話目標')
-          await tap('.neo-goal-panel button', '開始持續工作')
+          await wait(() => ui("!!document.querySelector('.neo-goal-panel')"), 'Legacy Goal panel')
+          await tap('.neo-goal-strip [aria-label=移除目標]')
+          await tap('.neo-goal-confirm button', '移除')
+          await wait(() => ui("!!document.querySelector('.neo-goal-panel textarea')"), 'Legacy Goal editor')
+          await fill('.neo-goal-panel textarea', '核對帳本變更與可驗證的來源。')
+          await tap('.neo-goal-panel button', '建立並開始')
           const result = await wait(
             () => rpc('goal-run/read').then((r) => (r?.phase === 'blocked' && !r.owned ? r : null)),
             'Goal did not stop',

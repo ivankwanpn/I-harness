@@ -62,7 +62,7 @@ const tools = goalV3Tools({
 - 逐檔核對已授權操作的路徑、版本與內容摘要。目標文字本身不授予讀檔權。明示跨輪版本未變時，每個指定檔案都須在同一目標範圍的較早主回合和本回合分別讀取完整內容，且版本與摘要相符。建立目標的人類回合可提供基線。同輪重複、跨輪拼頁或寫入後只讀新版均不足以證明版本未變。一般讀檔不要求跨輪基線。
 - 工作區檢查須覆蓋最終異動，時序與版本均須相符。只要求執行明確的測試命令並回報結果時，可核對該次執行的成功終態。背景工作要比對原呼叫及工作 ID，不能憑啟動回覆或 PID 驗收。未啟動、失敗、結果不明或舊版檢查均不能當成通過。
 - 子代理結果按原指派、成員和子回合讀取。交付報告、納入目前目標和檢查結果分開顯示。程式化工具呼叫依主機內層收據核對，同一程式內有寫入或執行時，須等外層提交後再另行結案。
-- 明訂由使用者驗收時，模型不能代為接受。使用者可從 [Desktop 控制列](../apps/desktop/src/GoalV3Dock.jsx)直接結案並附註未驗項，記為 `actor:'user'`，原檢查狀態不變。用量是否齊全另行核對。
+- 只有明訂由使用者驗收的目標才要求本人回覆。工作證據齊全後，原自動輪可回覆，協調器停止開新輪。使用者在同一對話明確表示「我已驗收通過」後，模型可提交完成。主機以 `evidenceSource.hasCurrentGoalRef` 核對送出時的目標和修訂號，只保留原始人類訊息的位置。「好」、「繼續」、引文或舊版本訊息均不視為驗收。後續指示或當輪可能修改成果的操作會使該次同意失效。
 
 ### 結果
 
@@ -79,7 +79,7 @@ const tools = goalV3Tools({
 | `edit` 動作 | 僅 `{kind:'human'}` | `user` | 含 `objective`／`maxGoalRounds` 替換 |
 | `pause` | 僅 `{kind:'human'}` | `user` | 不需中止自己的回合 |
 | `resume` | 僅 `{kind:'human'}` | `user` | 可重新啟用 `active` 或恢復 `blocked`。Desktop 另核對明確的接續指示和送出時的版本。`paused` 須由使用者操作控制列。 |
-| `complete` | `human` 或目前已准入的 `goal` 回合 | `model` | 兩種來源都要核對完成證據。使用者直接按控制列結案走另一個入口。 |
+| `complete` | `human` 或目前已准入的 `goal` 回合 | `model` | 兩種來源都要核對完成證據。桌面不提供手動結案按鈕。 |
 | `blocked` | `human`，或 exact 目前 admitted goal round | `model` | 直接人類可立即回報；goal 來源需達輪數門檻 |
 
 Goal 來源只授權 `complete`／`blocked` 這兩個終止報告，且必須在執行當下（序列化 builder 內）符合目前 v3 狀態：`status === 'active'`、`openRound !== null`、`openRound === roundsStarted`、`origin.goalId === goal.ref.id`、`origin.revision === goal.ref.revision`、`origin.round === goal.openRound`。舊回合、已關閉回合、錯誤 revision／round／goal id、非 active 目標全部以 `GOAL_TOOL_AUTHORITY_REQUIRED` 拒絕。指令參數中的 `goal_id`／`revision` 仍需與目前 ref 完全一致，否則 `GOAL_TOOL_STALE_REVISION`。
