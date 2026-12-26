@@ -51,6 +51,24 @@ function live() {
   }
 }
 
+it('keeps the reason for an interrupted batch when the last two calls never started', () => {
+  const entries = [
+    user(2, 'continue'),
+    request(10, [call('first'), call('second'), call('third')]),
+    result(11, 'first', 'Verify the earlier command. ' + long, 'TOOL_EXECUTION_OUTCOME_UNKNOWN'),
+    result(12, 'second', 'Skipped', 'TOOL_CANCELLED_BEFORE_DISPATCH'),
+    result(13, 'third', 'Skipped', 'TOOL_CANCELLED_BEFORE_DISPATCH'),
+  ]
+  const prepared = live().prepare({ step: 14, entries })
+  for (const mode of ['exchanges', 'detached']) {
+    const marker = prepared.project(1, mode).messages.find(m => m.content.includes('recentRecorded'))
+    expect(JSON.parse(marker.content).recentRecorded.results).toMatchObject([
+      { resultRevision: 11, errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN', displayExcerpt: expect.stringContaining('Verify the earlier command.') },
+      { resultRevision: 13, errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' },
+    ])
+  }
+})
+
 it('projects complete batches in dialogue order and keeps operator material and source records intact', async () => {
   const service = live()
   const picture = { sha256: 'a'.repeat(64), mediaType: 'image/png', bytes: 42, width: 2, height: 2 }

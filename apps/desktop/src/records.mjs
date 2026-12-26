@@ -153,7 +153,7 @@ export function programActivity(content) {
       : call.notStarted === true ? 'disabled'
       : stoppedWait ? run.reason === 'timeout' ? 'timed-out' : 'cancelled'
       : outcome.kind === 'abandoned' ? call.started ? 'unknown' : 'disabled'
-      : outcome.kind === 'cancelled' || process?.cancelled ? 'cancelled'
+      : outcome.kind === 'cancelled' || process?.cancelled || process?.status === 'cancelled' ? 'cancelled'
       : outcome.kind !== 'success' || (exit !== undefined && exit !== 0) || process?.timedOut || process?.signal ? 'failed'
       : process?.status === 'running' ? 'running' : 'success'
     if (state !== 'success' && state !== 'running') issues++

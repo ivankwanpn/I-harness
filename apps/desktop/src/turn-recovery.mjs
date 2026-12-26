@@ -1,5 +1,5 @@
 import {
-  commandSucceeded, recoverCommittedProgram, recoveryArgsDigest, recoveryOperationKey, recoveryFileKey,
+  commandSucceeded, programReceipts, recoverCommittedProgram, recoveryArgsDigest, recoveryOperationKey, recoveryFileKey,
   requiresRecordedApproval, toolNotStarted,
 } from '@ih-neo/local-session'
 import { openTextEventHistory } from '@ih-neo/commit-log-journal'
@@ -150,6 +150,7 @@ export function recoveryPolicy(inputs) {
     return live.get(owner)
   }
   return {
+    notice: liveGuidance,
     check(inputId, name, args, effect) {
       // An opaque program entry may be classified as a read even though
       // each nested operation has its own effective permission.
@@ -185,25 +186,40 @@ export function recoveryPolicy(inputs) {
       if (!owner) return false
       const verified = forOwner(owner)
       const sequence = ctx.nestedCall ? ++verified.sequence : undefined
-      if (!uncertain(output)) {
+      // A stopped shell may already have changed files. Do not start the same
+      // command again just because the enclosing program reached its deadline.
+      const stopped = ctx.nestedCall && ctx.signal?.aborted && shell.has(tool) &&
+        (output.errorCode === 'TOOL_CANCELLED' || output.errorCode === 'COMMAND_CANCELLED') &&
+        !toolNotStarted(tool, output.errorCode, parse(output.content))
+      if (!uncertain(output) && !stopped) {
         if (!output.errorCode && (fileWrites.has(tool) || tool === 'read_file' || tool === 'read_source_file' ||
             tool === 'check_local_command' || tool === 'team_task_get' || tool === 'team_task_list') &&
             output.content.length <= 512 * 1024)
           observeReceipt(verified, ctx.request, tool, args, parse(output.content), sequence)
         return false
       }
-      if (effect !== 'read') {
+      // A timed-out program can return before an in-flight target settles.
+      // Use only the host's matching call records, never the guest's value.
+      if (tool === 'run_code' && ctx.toolEntry && !ctx.nestedCall) {
+        const calls = programReceipts({ name: tool, id: ctx.callId, argumentsJson: JSON.stringify(args) },
+          { ...output, callId: ctx.callId })
+        for (const inner of calls ?? []) {
+          if (inner.effect === 'read' || !inner.result.outcomeUnknown ||
+              verified.pending.some(row => row.request === ctx.request && row.callId === inner.call.id)) continue
+          verified.pending.push({ tool: inner.call.name, ...identity(inner.call.name, parse(inner.call.argumentsJson)),
+            inputId: ctx.inputId, request: ctx.request, callId: inner.call.id, sequence: ++verified.sequence })
+        }
+      } else if (effect !== 'read') {
         const job = tool === 'run_local_command' ? parse(output.content) : undefined
         const jobId = job?.jobId ?? job?.id
-        verified.pending.push({ tool, ...identity(tool, args), inputId: ctx.inputId, request: ctx.request, sequence,
+        verified.pending.push({ tool, ...identity(tool, args), inputId: ctx.inputId, request: ctx.request, callId: ctx.callId, sequence,
           ...(validJobId(jobId) && { jobId }) })
       }
-      owner.uncertain = true
       return true
     },
     context(inputId) {
-      const input = inputs.get(inputId)
-      return [input?.handoff?.message, input?.uncertain && liveGuidance].filter(Boolean).join('\n') || undefined
+      // This handoff precedes the human input. It must not change mid-turn.
+      return inputs.get(inputId)?.handoff?.message
     },
   }
 }
@@ -267,7 +283,7 @@ async function savedProgram(ws, log, birth, key, hasResult) {
   return saved
 }
 
-async function traceOperations(ws, log, history, birth, turn, localReceipt) {
+async function traceOperations(ws, log, history, birth, turn, localReceipt, timeoutOnly) {
   const { inputId, start } = turn
   const calls = new Map(), hazards = []
   let switched = false
@@ -332,6 +348,7 @@ async function traceOperations(ws, log, history, birth, turn, localReceipt) {
   }
   const list = [...calls.values()]
   for (const row of list) {
+    if (timeoutOnly && row.error !== 'PTC_RUN_TIMEOUT') continue
     if (row.state === 'not-started' || row.program) continue
     const key = { inputId, start, request: row.request, callId: row.callId }
     if (row.tool === 'run_local_command' && (row.state === 'unknown' || row.jobId) && localReceipt) {
@@ -397,12 +414,13 @@ function recoveryWindow(history, options) {
   for (const turn of turns) {
     if (closed && !options.automatic && !options.goalId) break
     const sameGoal = options.goalId && (options.goalId === turn.origin?.goalId || options.humanInputId === turn.inputId)
-    let unknown = false, withheld = false, requested = false
+    let unknown = false, withheld = false, requested = false, timedOut = false
     for (let r = boundary; r > turn.start; r--) {
       const fact = history.entryAt(r).record.fact
       if (fact.type === 'tool/request' && fact.start === turn.start) requested = true
       if (fact.type !== 'tool/result' || fact.start !== turn.start) continue
       if (uncertain(fact)) { unknown = true; continue }
+      if (fact.errorCode === 'PTC_RUN_TIMEOUT') timedOut = true
       if (fact.errorCode === 'TOOL_EFFECT_UNRESOLVED') withheld = true
       if (fact.errorCode || fact.content.length > 512 * 1024) continue
       const call = history.entryAt(fact.request)?.record.fact.calls?.find(c => c.id === fact.callId)
@@ -412,10 +430,13 @@ function recoveryWindow(history, options) {
     boundary = turn.start - 1
     // Stopping a turn can terminate a process after it has changed state.
     // The cancellation receipt alone does not make the command replayable.
-    const cutShort = requested && (turn.status === 'stopped' || turn.status === 'failed')
+    // A normal answer after a program timeout does not undo a cancelled
+    // command. Carry only its effects into the same goal's automatic round.
+    const timeoutOnly = timedOut && !unknown && turn.status === 'completed' && sameGoal && options.automatic
+    const cutShort = timeoutOnly || (requested && (turn.status === 'stopped' || turn.status === 'failed'))
     if (turn.status === 'interrupted' || (unknown && turn.status !== 'started') || cutShort) {
       if (!closed || sameGoal || (options.automatic && !options.goalId))
-        interrupted.push({ turn, followUp: !closed || !!sameGoal, cutShort })
+        interrupted.push({ turn, followUp: !closed || !!sameGoal, cutShort, timeoutOnly })
       continue
     }
     if (closed || turn.origin?.kind !== 'human' || turn.status !== 'completed' || withheld) continue
@@ -436,7 +457,7 @@ export async function recoveryEvidence(ws, loc, log, options = {}) {
   const hazards = []
   let latest
   for (const entry of interrupted.reverse()) {
-    const trace = await traceOperations(ws, log, history, birth, entry.turn, options.localReceipt)
+    const trace = await traceOperations(ws, log, history, birth, entry.turn, options.localReceipt, entry.timeoutOnly)
     const pending = trace.hazards.filter(row => unresolved(row, verified))
     if (entry.cutShort && !pending.length) continue
     latest = { ...entry, ...trace }

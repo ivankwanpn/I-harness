@@ -51,7 +51,7 @@ export interface QuickJsExecutionLimits {
   readonly workerMaxYoungGenerationSizeMb: number
   /** Node worker native stack limit in MiB. */
   readonly workerStackSizeMb: number
-  /** Upper bound on waiting for worker termination/exit when a run settles. */
+  /** Grace for worker termination and for already dispatched calls to report a timeout cleanup. */
   readonly terminateGraceMs: number
 }
 
@@ -472,7 +472,12 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         if (stopping || finalized) return
         stopping = true
         try {
-          broker.revoke(reason, { abandonInFlight: true })
+          // Stop the guest immediately. During timeout cleanup, keep receipts
+          // from cooperative handlers without letting a stuck tool block the turn.
+          broker.revoke(reason, { abandonInFlight: reason !== 'timeout' })
+          if (reason === 'timeout' && broker.state !== 'closed') {
+            timeoutTimer = setTimeout(() => broker.revoke(reason, { abandonInFlight: true }), execution.terminateGraceMs)
+          }
         } catch {
           // Broker is already closed; result() still settles.
         }

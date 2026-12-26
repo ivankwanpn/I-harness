@@ -3,6 +3,7 @@ import { TextHistory, copyFact, sameFact, toolMessage } from './history.ts'
 import {
   copyTurnOrigin,
   modelFormat,
+  readToolContext,
   sameTurnOrigin,
   type ActiveContextReading,
   type ActiveTurnCandidate,
@@ -1185,6 +1186,28 @@ class Session implements TextSession {
     return flight.controller.signal.aborted ? this.recordEffect(flight) : this.generate(flight)
   }
 
+  private presentToolResult(
+    flight: Flight, receipt: Committed | undefined, call: ToolCall, inline: boolean,
+    liveContext: string | undefined, recovered: boolean | undefined,
+  ) {
+    if (receipt?.fact.type !== 'tool/result' || flight.controller.signal.aborted || this.flight !== flight) return
+    const { revision, fact } = receipt
+    // Attach live guidance to this result only. Preserve the journal, old
+    // message identities and provider call pairing on subsequent requests.
+    const notice = recovered ? this.effectRecovery?.notice : undefined
+    if (notice) {
+      liveContext = JSON.stringify({ ...readToolContext(liveContext ?? fact.modelContext), recovery: notice })
+    }
+    if (liveContext) {
+      const message = this.history.projectToolResult(call, fact, liveContext)
+      ;(flight.toolViews ??= new Map()).set(revision, message)
+    }
+    if (!inline && this.openToolResultPages) {
+      const results = (flight.newResults ??= [])
+      results.push({ revision, tool: call.name, fact, ...(liveContext && { liveContext }) })
+    }
+  }
+
   private prepareToolResults(flight: Flight) {
     if (!flight.newResults?.length || !this.openToolResultPages) return
     const { id, start, controller } = flight
@@ -1836,6 +1859,8 @@ class Session implements TextSession {
     const policy = this.effectRecovery
     return { ...prepared, execute: async (ctx: ToolContext) => {
       const result = await prepared.execute(ctx)
+      // A revoked program's late callback cannot change a later batch or its queue.
+      if (this.flight !== flight || this.history.nextTool()?.request !== ctx.request) return result
       try {
         if (policy.observe(ctx, call.name, prepared.args, prepared.effect, result) && result.outcomeUnknown) {
           // Keep the exact receipt and let the current owner verify it. An
@@ -2129,7 +2154,9 @@ class Session implements TextSession {
         callId: call.id,
         content:
           settlement.kind === 'skipped'
-            ? 'Skipped before dispatch because the turn stopped.'
+            ? flight.interruptedBatch === request
+              ? 'Skipped before dispatch after an uncertain tool result. Verify the earlier operation first.'
+              : 'Skipped before dispatch because the turn stopped.'
             : 'Cancelled after dispatch; the tool returned no result.',
         errorCode: settlement.kind === 'skipped' ? 'TOOL_CANCELLED_BEFORE_DISPATCH' : 'TOOL_CANCELLED',
       }
@@ -2207,30 +2234,7 @@ class Session implements TextSession {
         flight.policyStop = 'TOOL_BATCH_POLICY_FAILED'
       }
     }
-    if (
-      liveContext &&
-      receipt?.fact.type === 'tool/result' &&
-      !controller.signal.aborted &&
-      this.flight === flight
-    )
-      (flight.toolViews ??= new Map()).set(
-        receipt.revision,
-        toolMessage({ ...receipt.fact, modelContext: liveContext }),
-      )
-    if (
-      !inline &&
-      this.openToolResultPages &&
-      receipt?.fact.type === 'tool/result' &&
-      !controller.signal.aborted
-    ) {
-      const newResults = (flight.newResults ??= [])
-      newResults.push({
-        revision: receipt.revision,
-        tool: call.name,
-        fact: receipt.fact,
-        ...(liveContext && { liveContext }),
-      })
-    }
+    this.presentToolResult(flight, receipt, call, inline, liveContext, recovered)
     return {
       receipt,
       ...(outcomeUnknown && !recovered && !failure && { unknownHold: true }),
@@ -2931,31 +2935,7 @@ class Session implements TextSession {
         flight.policyStop = 'TOOL_BATCH_POLICY_FAILED'
       }
     }
-    // Older journals keep their original bytes. Only this attached turn can see the supplement.
-    if (
-      liveContext &&
-      receipt?.fact.type === 'tool/result' &&
-      !controller.signal.aborted &&
-      this.flight === flight
-    )
-      (flight.toolViews ??= new Map()).set(
-        receipt.revision,
-        toolMessage({ ...receipt.fact, modelContext: liveContext }),
-      )
-    if (
-      !inline &&
-      this.openToolResultPages &&
-      receipt?.fact.type === 'tool/result' &&
-      !controller.signal.aborted
-    ) {
-      const newResults = (flight.newResults ??= [])
-      newResults.push({
-        revision: receipt.revision,
-        tool: call.name,
-        fact: receipt.fact,
-        ...(liveContext && { liveContext }),
-      })
-    }
+    this.presentToolResult(flight, receipt, call, inline, liveContext, recovered)
     return receipt
   }
 

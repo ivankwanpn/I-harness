@@ -128,7 +128,7 @@ return { sum: reply.sum, x: x.text, y: y.text };
 | Situation | `result.status` | Details |
 | --- | --- | --- |
 | Guest async function fulfills with JSON value | `completed` | `value` is strict validated JSON. Calls contain per-call records. |
-| Host wall deadline expires | `cancelled` | `reason: 'timeout'`. Pending calls were never dispatched; in-flight calls are `abandoned` with `partial: true` if any had been dispatched. |
+| Host wall deadline expires | `cancelled` | `reason: 'timeout'`. The guest stops immediately. In-flight calls can report their results during cleanup. Any dispatched call still unresolved after the grace period makes the run partial. |
 | `signal` aborted | `cancelled` | `reason: 'cancelled'` (or `'runtime-closed'` from `runtime.dispose()`). |
 | Guest syntax/compile error | `failed` | `error.code: 'compile-error'`. |
 | Guest throws / rejects / promise job fails | `failed` | `error.code: 'guest-error'` (or `'memory-limit'`, `'timeout'` from the soft interrupt backup). |
@@ -227,13 +227,12 @@ Protected boundaries:
   `maxStructuredKeys`, `maxStructuredStringLength` bound calls, frames and
   payloads; the worker also caps concurrently pending guest calls at
   `maxCalls` so a tight loop cannot queue unbounded host messages.
-- **Settlement truthfulness.** Every run settles once. On timeout/cancel the
-  parent calls `broker.revoke(reason, { abandonInFlight: true })`, terminates
-  the worker, and ignores later handler settlements. Call records distinguish
-  `denied`, handler `error`, `success`, and `abandoned` (with `dispatched` and
-  `reason`); `partial` is true when a dispatched call was abandoned. Late
-  replies from the terminated worker are never admitted because the broker is
-  closing and the worker is gone.
+- **Settlement truthfulness.** Every run settles once. At the deadline the
+  parent closes admission, aborts handlers and terminates the guest. The broker
+  waits up to `terminateGraceMs` for handler results. A returned value can
+  describe a failed command, so inspect the command status and exit code.
+  Explicit cancellation and disposal abandon outstanding calls immediately.
+  The broker marks the run partial if it abandoned a dispatched call.
 - **Lifecycle.** A one-shot run releases its context and worker when the broker settles. A scope keeps the VM only after a completed program with no pending guest jobs or calls. Per-run handlers are detached before the worker can be reused. Disposing the scope terminates the idle worker. A hard timeout terminates the worker even if guest cleanup cannot run.
 
 ### Limits and defaults
@@ -249,7 +248,7 @@ Protected boundaries:
 | `workerMaxOldGenerationSizeMb` | 64 | Node worker `resourceLimits.maxOldGenerationSizeMb` |
 | `workerMaxYoungGenerationSizeMb` | 16 | Node worker `resourceLimits.maxYoungGenerationSizeMb` |
 | `workerStackSizeMb` | 4 | Node worker `resourceLimits.stackSizeMb` |
-| `terminateGraceMs` | 1000 | Upper bound on parent wait for worker termination/exit |
+| `terminateGraceMs` | 1000 | Grace period for worker shutdown and for handler results on timeout |
 
 Protocol limits (`limits`, merged with `DEFAULT_PTC_LIMITS`): `maxCalls: 32`,
 `maxFrameBytes: 262144`, `maxOutputBytes: 131072`, `maxStructuredDepth: 32`,
@@ -279,9 +278,9 @@ Error codes in fail frames are canonical protocol codes: `compile-error`,
   protocol `cancel`/`revoke` frames but the public API does not expose
   `cancelCall`. There is no separate CPU-time or instruction-count limit beyond
   wall timeout and QuickJS interrupt checks.
-- **Cancellation/timeout does not roll back side effects.** A submitted host
-  handler receives an aborted `AbortSignal`, is recorded as `abandoned` with
-  `dispatched: true`, and may finish later; its late settlement is ignored.
+- **Cancellation and timeouts do not roll back side effects.** A handler
+  may finish after the broker abandons it. A late result cannot change a
+  settled record. Check the original operation before repeating it.
 - **Guest APIs.** The guest has no module loader, host network, process APIs, timers or shared-memory bridge. The optional TypeScript console captures values inside QuickJS.
   (QuickJS's `SharedArrayBuffer`/`Atomics` intrinsics can only share memory
   within the guest's own wasm realm and cannot block the parent thread.)

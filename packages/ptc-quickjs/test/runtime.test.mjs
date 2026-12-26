@@ -920,6 +920,29 @@ describe('limits, failures and lifecycle', () => {
     expect(next.value).toBe('still-here')
   })
 
+  test('wall timeout closes the guest and records a cooperative handler before the cleanup deadline', async () => {
+    let starts = 0
+    const runtime = makeRuntime({
+      execution: { timeoutMs: 900 },
+      handlers: {
+        hold: async (_request, signal) => {
+          starts++
+          await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+          await delay(10)
+          return { status: 'cancelled', exitCode: 1 }
+        },
+      },
+    })
+    const result = await runtime.run({
+      code: 'await tools.hold({label:"first"}); await tools.hold({label:"must not run"})',
+    })
+    expect(starts).toBe(1)
+    expect(result).toMatchObject({
+      status: 'cancelled', reason: 'timeout', partial: false,
+      calls: [{ status: 'settled', outcome: { kind: 'success', value: { status: 'cancelled', exitCode: 1 } } }],
+    })
+  })
+
   test('late handler settlement after wall timeout is ignored and the run settles exactly once', async () => {
     const handled = deferred()
     let signalSeen = null

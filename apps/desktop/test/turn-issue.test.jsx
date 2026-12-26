@@ -58,6 +58,17 @@ it('shows what a provider failure means instead of only its code', async () => {
   expect(issue.querySelector('details').textContent).toContain('輸入 #4 · 紀錄 #6')
 })
 
+it('keeps the continuation diagnostic and receipt location inside the collapsed details', async () => {
+  const code = 'MODEL_CONTINUATION_MISMATCH'
+  const issue = await render({ ...row, code, title: '回合失敗 · ' + code })
+  expect(issue.querySelector('p').textContent).toBe('模型無法接續這個回合。已保留先前的工作紀錄。')
+  expect(issue.querySelector('details').open).toBe(false)
+  expect(issue.querySelector('details code').textContent).toBe(code)
+  expect(issue.querySelector('details').textContent).toContain('輸入 #4 · 紀錄 #6')
+  expect(issue.querySelector('button')).toBeNull()
+  expect(issue.textContent.split(code)).toHaveLength(2)
+})
+
 it('keeps the specific messages for local stops and unknown codes', async () => {
   expect((await render({ ...row, code: 'REQUEST_BYTES_EXCEEDED' })).querySelector('p').textContent).toBe(
     '請縮短輸入或減少附件，再提出新的請求。',

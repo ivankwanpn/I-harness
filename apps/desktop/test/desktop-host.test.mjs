@@ -44,6 +44,25 @@ async function fixture(modelOptions, hostOptions = {}) {
 const ask = { sessionId: 'main', inputId: 'turn-1', text: 'Inspect the workspace.' }
 const is = (type, inputId) => (n) =>
   n.type === 'committed' && n.record.fact.type === type && n.record.fact.inputId === inputId
+
+it.skipIf(!runtime)('links a live model fault to the exact turn that records the failure', async () => {
+  const f = await fixture({
+    handleTool() { throw Error('Synthetic request refusal') },
+  })
+  try {
+    await f.host.request('submit', ask)
+    const failed = await f.wait(is('turn/failed', ask.inputId))
+    const { inputId, start, code } = failed.record.fact
+    expect(start).toBe(f.notices.find(is('turn/start', ask.inputId)).record.revision)
+    const fault = f.notices.find(n => n.type === 'fault' && n.component === 'model')
+    expect(fault).toMatchObject({ sessionId: ask.sessionId, inputId, start, code, message: code })
+    expect(fault.sequence).toBeLessThan(failed.sequence)
+  } finally {
+    await f.host.close()
+    await f.peer.close()
+  }
+}, 30000)
+
 async function journalHash(home) {
   const base = path.join(home, 'sessions'),
     files = await readdir(base, { recursive: true }),

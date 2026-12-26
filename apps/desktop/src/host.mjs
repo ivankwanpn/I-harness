@@ -2293,7 +2293,11 @@ async function hostForWorkspace(
         wakeGoalV3(id)
         return
       }
-      post(id, { type: 'fault', component: notice.error.component, ...publicFailure(notice.error) })
+      const { component, inputId } = notice.error
+      post(id, {
+        type: 'fault', component, ...publicFailure(notice.error),
+        ...(component === 'model' && actor.live && actor.live.inputId === inputId && { inputId, start: actor.live.start }),
+      })
       if (notice.error.component === 'journal' && !actor.fenced) {
         actor.fenced = true
         actor.live = undefined

@@ -107,6 +107,7 @@
   "供應商服務暫時出錯。請稍後重試。": ["提供商的服务暂时出现故障。请稍后重试。", "The provider is experiencing a temporary service issue. Try again later."],
   "模型回傳了無法讀取的內容。請查看診斷資料。": ["模型返回的内容无法读取。请查看诊断信息。", "The model returned unreadable content. Check the diagnostics."],
   "模型沒有回傳可顯示的回覆。": ["模型未返回可显示的回复。", "The model returned no response to display."],
+  "模型無法接續這個回合。已保留先前的工作紀錄。": ["模型无法继续本轮对话。已保留此前的工作记录。", "The model couldn’t continue this turn. The record of earlier work has been preserved."],
   "本次生成已停止。": ["本次生成已停止。", "Generation stopped."],
   "操作逾時。服務仍可能在處理，請先查看工作狀態。": ["操作超时。服务可能仍在处理，请先查看任务状态。", "The operation timed out. The service may still be processing it. Check the job status first."],
   "桌面服務連線已中斷。請重試或查看診斷記錄。": ["与桌面服务的连接已中断。请重试或查看诊断日志。", "Lost connection to the desktop service. Try again or check the diagnostic logs."],

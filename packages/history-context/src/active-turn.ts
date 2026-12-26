@@ -58,7 +58,14 @@ function progressExcerpt(text: string, limit: number) {
 }
 
 function recentProgress(batch: EvidenceBatch) {
-  const latest = [...batch.calls.values()].slice(-2)
+  const calls = [...batch.calls.values()]
+  const latest = calls.slice(-2)
+  // A tail of skipped calls must not displace the error that stopped the batch.
+  const skipped = (c: EvidenceCall) => c.record.errorCode === 'TOOL_CANCELLED_BEFORE_DISPATCH'
+  if (calls.length > 2 && latest.every(skipped)) {
+    const cause = calls.findLast(c => c.record.isError && !skipped(c))
+    if (cause) latest[0] = cause
+  }
   return {
     request: batch.request,
     assistantExcerpt: progressExcerpt(batch.assistant.content, 384),

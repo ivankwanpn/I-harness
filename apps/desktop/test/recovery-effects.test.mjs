@@ -360,6 +360,31 @@ it.each(['stop','fail'])('distinguishes a cancelled process from a pre-launch re
   }
 })
 
+it.each(['run_local_command', 'run_command'])('preserves a stopped %s only for an automatic follow-up to its goal', async tool => {
+  const args = {command:'post invoice'}
+  const code = 'await tools.' + tool + '({command:"post invoice"})'
+  const receipt = {type:'ptc/run',version:1,status:'cancelled',reason:'timeout',partial:false,runId:'sample',
+    scriptBytes:Buffer.byteLength(code),scriptDigest:'sha256:' + createHash('sha256').update(code).digest('hex'),
+    calls:[{ tool,callId:'one',effect:'execute',args,status:'settled',dispatched:true,started:true,
+      handlerInvoked:true,concurrencySafe:false,ignoredSettlement:false,
+      outcome:{kind:'success',value:{status:'cancelled',cleanup:'terminated',exitCode:1}} }]}
+  for (const origin of [undefined, {kind:'goal',goalId:'invoice',revision:1,round:1}]) {
+    const {begin,recover} = conversation()
+    const turn = begin('Post invoice',origin)
+    turn.call('run_command',{command:'independent'},'allow',{receipt:{exitCode:2}})
+    turn.call('run_code',{code},undefined,{receipt,errorCode:'PTC_RUN_TIMEOUT'})
+    turn.end()
+    const options = {automatic:true,goalId:'invoice', ...(!origin && {humanInputId:'input-1'})}
+    const handoff = await recover(options)
+    expect(handoff?.hazards).toMatchObject([{tool,state:'failed'}])
+    const policy = recoveryPolicy(new Map([['next',{handoff}]]))
+    expect(policy.check('next','run_command',args,'execute')).toBeTruthy()
+    expect(policy.check('next','run_command',{command:'independent'},'execute')).toBeUndefined()
+    expect(await recover({automatic:true,goalId:'other'})).toBeNull()
+    expect(await recover()).toBeNull()
+  }
+})
+
 it('uses the verified native PTC result when the side journal fails without trusting guest values', async () => {
   const code = 'await tools.run_command({command:"post invoice"})'
   const args = {command:'post invoice'}

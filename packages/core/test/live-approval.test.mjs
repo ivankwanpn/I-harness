@@ -1126,3 +1126,97 @@ it('does not restart a switched tool after it reports an unknown external outcom
   expect(cold.generate).not.toHaveBeenCalled()
   expect(cold.execute).not.toHaveBeenCalled()
 })
+
+it.each([1, 2])('adds live recovery guidance to the projected inline result only (cap %i)', async maxParallelToolCalls => {
+  const raw = 'PRIVATE_RECEIPT_SENTINEL'
+  const projected = '{"result":"projected"}'
+  const notice = 'Check before retrying.'
+  const generate = vi.fn()
+    .mockResolvedValueOnce(batch(call('write', 'program'), call('stale')))
+    .mockResolvedValueOnce(batch(call('verify')))
+    .mockResolvedValue(end)
+  const { session, records } = await open({
+    maxParallelToolCalls, generate,
+    journal: { ...memory(), supportsResultContext: true },
+    tools: [
+      tool('program', async () => ({
+        content: raw, inline: true, outcomeUnknown: true, errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN',
+      }), { effect: 'write' }),
+      tool('inspect', async () => done),
+    ],
+    completedContext: {
+      inputText: () => undefined,
+      toolResultText: (_, fact) => fact.content === raw ? projected : undefined,
+    },
+    effectRecovery: { check: () => undefined, observe: () => true, notice },
+  })
+  await session.submit('a', 'run')
+  expect((await session.settled('a')).status).toBe('completed')
+  expect(generate).toHaveBeenCalledTimes(3)
+  for (const [{ messages }] of generate.mock.calls.slice(1)) {
+    expect(JSON.stringify(messages)).not.toContain(raw)
+    const result = messages.find(m => m.callId === 'write')
+    expect(JSON.parse(result.content)).toEqual({ result: 'projected', modelContext: { recovery: notice } })
+  }
+  const [original] = events(records, 'tool/result')
+  expect(original).toMatchObject({ callId: 'write', content: raw, errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN' })
+  expect(original).not.toHaveProperty('modelContext')
+  await session.submit('b', 'next')
+  await session.settled('b')
+  expect(generate.mock.calls.at(-1)[0].messages.find(m => m.callId === 'write').content).toBe(projected)
+  expect(JSON.stringify(records)).not.toContain(notice)
+})
+
+it.each([1, 2])('a late nested result cannot release the interrupted tail of a newer batch (cap %i)', async maxParallelToolCalls => {
+  const journal = memory()
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  const unknown = { content: 'unconfirmed', errorCode: 'TOOL_EXECUTION_OUTCOME_UNKNOWN', outcomeUnknown: true }
+  const run = vi.fn(async (_, ctx) => {
+    if (ctx.outerCallId === 'A') {
+      started.resolve()
+      await release.promise
+    }
+    return unknown
+  })
+  let late
+  const entry = tool('run_code', async (_, ctx) => {
+    const nested = {
+      ...call('inner-' + ctx.callId, 'run_command'), argumentsJson: JSON.stringify({ command: ctx.callId }),
+    }
+    if (ctx.callId !== 'A') return ctx.invokeNestedTool(nested)
+    const controller = new AbortController()
+    late = ctx.invokeNestedTool(nested, { signal: controller.signal })
+    await started.promise
+    controller.abort()
+    return unknown
+  }, { effect: 'write' })
+  const append = journal.append
+  journal.append = async (after, fact) => {
+    if (fact.type === 'tool/result' && fact.callId === 'B') {
+      // B has already interrupted [B, C]. Let the older A finish before C is considered.
+      release.resolve()
+      await late
+    }
+    return append(after, fact)
+  }
+  const generate = vi.fn()
+    .mockResolvedValueOnce(batch(call('A', 'run_code')))
+    .mockResolvedValueOnce(batch(call('B', 'run_code'), call('C', 'run_code')))
+    .mockResolvedValue(end)
+  const observe = vi.fn(() => true)
+  const { session, records } = await open({
+    journal, generate, maxParallelToolCalls, nestedToolCalls: true, toolEntry: () => entry,
+    tools: [tool('run_command', run, { effect: 'execute' })],
+    effectRecovery: { check: () => undefined, observe },
+  })
+  await session.submit('a', 'run')
+  expect((await session.settled('a')).status).toBe('completed')
+  expect(await late).toMatchObject(unknown)
+  expect(run.mock.calls.map(([, ctx]) => ctx.outerCallId)).toEqual(['A', 'B'])
+  expect(observe.mock.calls.map(([ctx]) => ctx.callId)).toEqual(['A', 'inner-B', 'B'])
+  expect(events(records, 'tool/result').map(f => [f.callId, f.errorCode])).toEqual([
+    ['A', unknown.errorCode], ['B', unknown.errorCode], ['C', 'TOOL_CANCELLED_BEFORE_DISPATCH'],
+  ])
+  expect(generate).toHaveBeenCalledTimes(3)
+  expect(generate.mock.calls[2][0].messages.at(-1)).toMatchObject({ callId: 'C', isError: true })
+})

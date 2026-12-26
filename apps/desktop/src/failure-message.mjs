@@ -24,6 +24,7 @@ const explanations = {
   MODEL_TRUNCATED: '模型輸出遭截斷，這次回答未完成',
   MODEL_RETRY_DECLINED: '重試已停止，先前請求仍可能產生費用。',
   MODEL_RETRY_UNCONFIRMED: '無法核對重試用量，已停止後續請求。',
+  MODEL_CONTINUATION_MISMATCH: '模型無法接續這個回合。已保留先前的工作紀錄。',
   MODEL_FAILED: '模型請求未完成。請核對連線與已收到的內容。',
   TOOL_FAILED: '工具沒有傳回完整結果，請先核對原操作。',
 }

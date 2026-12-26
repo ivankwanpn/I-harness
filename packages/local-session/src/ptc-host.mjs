@@ -454,12 +454,21 @@ function boundedMessage(error, fallback) {
   return message.length > 0 && message.length <= 512 ? message : fallback
 }
 
-// A known process exit is data for the program. Launch failures, denials,
-// cancellation and unconfirmed effects still go through the error path.
-function localExitReceipt(output) {
-  if (output?.errorCode !== 'COMMAND_FAILED' || output.outcomeUnknown) return
+// The broker can record a verified exit even after the guest timed out.
+// Never infer process termination from an abort signal alone.
+function commandExitReceipt(tool, output, signal) {
+  const local = tool === 'run_local_command'
+  if ((!local && tool !== 'run_command') || !output || output.outcomeUnknown) return
+  const stopped = signal.aborted && output.errorCode === (local ? 'TOOL_CANCELLED' : 'COMMAND_CANCELLED')
+  if (!stopped && (!local || output.errorCode !== 'COMMAND_FAILED')) return
   let r
   try { r = JSON.parse(output.content) } catch { return }
+  if (stopped) {
+    if (r?.status === 'cancelled' && (local ? r.cleanup === 'terminated' : r.cleanupConfirmed === true) &&
+        (r.exitCode === null || Number.isSafeInteger(r.exitCode)))
+      return { status: r.status, cleanup: 'terminated', exitCode: r.exitCode }
+    return
+  }
   if (Number.isSafeInteger(r?.exitCode) && r.exitCode !== 0 &&
       typeof r.stdout === 'string' && typeof r.stderr === 'string' &&
       typeof r.truncated === 'boolean' && Object.keys(r).length === 4) return r
@@ -778,7 +787,9 @@ export function createPtcRunCodeTool({
           } finally {
             unregisterWait()
           }
-          const receipt = callReceipt({ tool: request.tool, effect: descriptor.effect, args: request.args }, output)
+          const exit = registry && commandExitReceipt(request.tool, output, signal)
+          const receipt = callReceipt({ tool: request.tool, effect: descriptor.effect, args: request.args },
+            exit?.status === 'cancelled' ? { content: JSON.stringify(exit) } : output)
           attempt.receipt = receipt
           if (operation && (operation.effect !== 'read' || !(signal.aborted || ctx.signal.aborted)))
             await persist(operation, receipt)
@@ -800,10 +811,7 @@ export function createPtcRunCodeTool({
               images.push(image)
             }
           }
-          if (registry && request.tool === 'run_local_command') {
-            const receipt = localExitReceipt(output)
-            if (receipt) return receipt
-          }
+          if (exit) return exit
           if (output?.errorCode) {
             // The broker deliberately normalizes tool failures. Preserve the
             // core's typed wait result independently of any error message.

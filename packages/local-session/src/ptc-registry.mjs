@@ -122,6 +122,7 @@ export function programResultText(call, fact) {
     const outcome = c?.outcome
     const command = outcome?.kind === 'success' && (c.tool === 'run_local_command' || c.tool === 'run_command')
     const running = command && runningJobId(c.tool, outcome.value)
+    const cancelled = command && outcome.value?.status === 'cancelled' && outcome.value.cleanup === 'terminated'
     const failedExit = command && !running && !commandSucceeded(outcome.value)
     const exitCode = command ? outcome.value?.exitCode : undefined
     // Only offer a recovery route that was mounted for this program.
@@ -132,7 +133,8 @@ export function programResultText(call, fact) {
       ...(c?.errorCode && { errorCode: c.errorCode }),
       ...(c?.notStarted && { notStarted: true }),
       ...(c?.outcomeUnknown && { outcomeUnknown: true }),
-      status: running ? 'running' : failedExit || (check && check.status !== 'passed' && outcome?.kind === 'success')
+      ...(cancelled && { cleanup: 'terminated' }),
+      status: running ? 'running' : cancelled ? 'cancelled' : failedExit || (check && check.status !== 'passed' && outcome?.kind === 'success')
         ? 'error' : outcome?.kind ?? c?.status,
       ...(check && { check }),
       ...(failedExit && Number.isSafeInteger(exitCode) && { exitCode }),

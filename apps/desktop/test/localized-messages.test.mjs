@@ -368,6 +368,19 @@ test('projects localized approval origins without exposing grant or reviewer met
   }
 })
 
+test('localizes the continuation explanation and keeps the original diagnostic on replay', () => {
+  const code = 'MODEL_CONTINUATION_MISMATCH'
+  const records = [{ revision: 6, fact: { type: 'turn/failed', inputId: 'failure', start: 2, code } }]
+  for (const [lang, text] of [
+    ['en', 'The model couldn’t continue this turn. The record of earlier work has been preserved.'],
+    ['zh-Hans', '模型无法继续本轮对话。已保留此前的工作记录。'],
+    ['zh-Hant', '模型無法接續這個回合。已保留先前的工作紀錄。'],
+  ]) {
+    ui.setLanguage(lang)
+    expect(ui.timelineRows(records, [], true)).toMatchObject([{ code, title: text + ' · ' + code }])
+  }
+})
+
 test('explains a model binding change without rewriting the queued message', () => {
   const code = 'MODEL_BINDING_CHANGED'
   const inputId = 'queued'

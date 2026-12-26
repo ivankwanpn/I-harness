@@ -85,6 +85,13 @@ export function applyNotice(view, notice) {
   // This expected stop is shown from the committed turn outcome. A separate journal error remains visible.
   if (notice.type === 'fault' && notice.component === 'session' && notice.code === 'TOOL_REPEAT_NO_PROGRESS')
     return next
+  // The core reports this model fault immediately before committing turn/failed.
+  // Leave the explanation and code on that turn, preserving unrelated issues.
+  if (notice.type === 'fault' && notice.component === 'model' &&
+      notice.code === 'MODEL_CONTINUATION_MISMATCH' && notice.message === notice.code && !notice.cleanupCode &&
+      typeof notice.inputId === 'string' && Number.isSafeInteger(notice.start) &&
+      view.live && notice.inputId === view.live.inputId && notice.start === view.live.start)
+    return next
   if (notice.type === 'fault')
     return {
       ...next,

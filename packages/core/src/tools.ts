@@ -75,6 +75,8 @@ export interface SessionOptions {
   /** Desktop owners may reconcile a failed effect in the current flight.
    * A check can only decline an operation. It cannot skip an approval. */
   readonly effectRecovery?: {
+    /** Model-only guidance carried by the new, uncertain result, never a prior message. */
+    readonly notice?: string
     readonly check: (inputId: string, tool: string, args: Readonly<Record<string, unknown>>, effect: string) => string | undefined
     readonly observe: (context: ToolContext, tool: string, args: Readonly<Record<string, unknown>>, effect: string, output: ToolOutput) => boolean
   }

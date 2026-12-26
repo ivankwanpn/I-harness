@@ -1441,7 +1441,7 @@ it('records queued-behind-barrier timeout truthfully without invoking the write 
       expect(record.calls.map((entry) => [entry.tool, entry.status, entry.dispatched, entry.handlerInvoked, entry.started, entry.outcome.kind, entry.outcome.dispatched, entry.outcome.reason])).toEqual([
         ['fixture_read', 'settled', true, true, true, 'success', undefined, undefined],
         ['fixture_read', 'abandoned', true, true, true, 'abandoned', true, 'timeout'],
-        ['edit_workspace_file', 'abandoned', true, false, false, 'abandoned', true, 'timeout'],
+        ['edit_workspace_file', 'settled', true, false, false, 'cancelled', undefined, 'timeout'],
       ])
       // No approval question was ever asked for the barrier-blocked write.
       expect(approvals).toEqual([{ name: 'run_code', effect: 'write' }])
@@ -1453,7 +1453,9 @@ it('records queued-behind-barrier timeout truthfully without invoking the write 
       expect(run.session.eventsAfter(0)).toHaveLength(settledCount)
       const durable = readRecordedPtcRun(toolFacts(run).find((fact) => fact.type === 'tool/result').content)
       expect(durable).toEqual(record)
-      expect(durable.calls[2]).toMatchObject({ tool: 'edit_workspace_file', status: 'abandoned', dispatched: true, handlerInvoked: false, started: false })
+      // The scheduler acknowledged the cancellation before invoking the handler.
+      expect(durable.calls[2]).toMatchObject({ tool: 'edit_workspace_file', status: 'settled', dispatched: true,
+        handlerInvoked: false, started: false, notStarted: true, errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' })
       expect(await readFile(path.join(folder, 'target.txt'), 'utf8')).toBe('base\n')
       expect(editExecute).not.toHaveBeenCalled()
       // A later run is not blocked by the abandoned run's late handler.
@@ -1958,8 +1960,9 @@ it('journals timeout, cancel and approval-denied outcomes truthfully without rol
       expect(record.calls.map((call) => [call.tool, call.status, call.dispatched, call.handlerInvoked, call.started, call.outcome.kind])).toEqual([
         ['fixture_read', 'settled', true, true, true, 'success'],
         ['fixture_read', 'abandoned', true, true, true, 'abandoned'],
-        ['edit_workspace_file', 'abandoned', true, false, false, 'abandoned'],
+        ['edit_workspace_file', 'settled', true, false, false, 'cancelled'],
       ])
+      expect(record.calls[2]).toMatchObject({ notStarted: true, errorCode: 'TOOL_CANCELLED_BEFORE_DISPATCH' })
       const journal = ws.ptcRuns('f3-timeout', birth)
       const entry = await journal.read(record.runId)
       expect(entry.result).toEqual(record)

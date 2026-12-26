@@ -665,6 +665,10 @@ export class TextHistory {
     if (!batch) return
     return { request: batch.request, call: batch.calls[batch.next]!, reevaluated: batch.reevaluated === true }
   }
+  projectToolResult(call: ToolCall, fact: Extract<TurnFact, { type: 'tool/result' }>, context?: string) {
+    const projected = this.completedContext?.toolResultText?.(call, fact)
+    return toolMessage(context ? { ...fact, modelContext: context } : fact, projected)
+  }
   /** Whether an admitted but not yet committed call still belongs to the pending native batch. */
   pendingTool(request: number, call: ToolCall): boolean {
     const batch = this.tools
@@ -969,8 +973,7 @@ export class TextHistory {
           delete batch.decision
           delete batch.reevaluated
           this.activeRevisions?.push(revision)
-          const projected = this.completedContext?.toolResultText?.(batch.calls[batch.next]!, fact)
-          this.activeMessages.push(toolMessage(fact, projected))
+          this.activeMessages.push(this.projectToolResult(batch.calls[batch.next]!, fact))
           if (++batch.next === batch.calls.length) this.tools = undefined
           this.effectRevision = revision
           updated = input
