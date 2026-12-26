@@ -128,8 +128,9 @@ it('requires a complete matching presentation for the final step of an ordinary 
   expect(await observed({ ...end, output: { ...wait, padding: page } })).toEqual([])
 })
 
-it.each(['PTC wait', 'PTC roster', 'native roster'])('only retires a late report actually shown in full (%s)', async mode => {
+it.each(['PTC wait', 'PTC first member', 'PTC full roster', 'native roster'])('only retires a late report actually shown in full (%s)', async mode => {
   const registry = mode !== 'native roster', roster = mode !== 'PTC wait'
+  const full = mode === 'PTC full roster'
   const log = journal([])(), live = createTeamPresentationIndex(), readings = [], requests = [], executed = []
   const read = (name, value) => ({
     definition: { name, description: name, inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
@@ -141,15 +142,17 @@ it.each(['PTC wait', 'PTC roster', 'native roster'])('only retires a late report
   })
   // The second member has the same summary and turn ID as the first. Only
   // the member identity distinguishes the two notices.
-  const other = { ...notice, inputId: 'teammate:' + makeCompletionMessageId(teamId, 'peer', 'first') }
+  const agents = [agent, { ...agent, id: 'peer' }, ...Array.from({ length: 4 }, (_, i) => ({
+    ...agent, id: 'member-' + i, lastReceipt: { ...agent.lastReceipt, summary: '查'.repeat(3000) },
+  }))]
+  const arrivals = roster ? agents.map(a => ({
+    ...notice, inputId: 'teammate:' + makeCompletionMessageId(teamId, a.id, a.lastReceipt.turnId), text: a.lastReceipt.summary,
+  })) : [notice]
   const list = createTeammatesTools({
     root: { sessionId: root }, spawn() {}, send() {}, interrupt() {}, waitAgent() {},
     async listAgents() {
       executed.push('list_agents')
-      const rest = Array.from({ length: 4 }, (_, i) => ({
-        ...agent, id: 'member-' + i, lastReceipt: { ...agent.lastReceipt, summary: '查'.repeat(3000) },
-      }))
-      return { agents: [agent, { ...agent, id: 'peer' }, ...rest], revision: 6 }
+      return { agents, revision: 6 }
     },
   }).find(t => t.definition.name === 'list_agents')
   const tools = roster ? [list] : [read('read_file', { text: page }), read('wait_agent', wait)]
@@ -158,7 +161,8 @@ it.each(['PTC wait', 'PTC roster', 'native roster'])('only retires a late report
     mode: 'registry', execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000,
     limits: { maxFrameBytes: 65536, maxOutputBytes: 65536, maxStructuredStringLength: 49152 },
   })
-  const code = roster ? 'inspect((await tools.list_agents({})).agents[0])' :
+  const code = full ? 'inspect(await tools.list_agents({}))' :
+    roster ? 'inspect((await tools.list_agents({})).agents[0])' :
     'await tools.read_file({}); inspect(await tools.wait_agent({}))'
   const call = registry
     ? { id: 'observe', name: 'run_code', argumentsJson: JSON.stringify({ code }) }
@@ -190,19 +194,26 @@ it.each(['PTC wait', 'PTC roster', 'native roster'])('only retires a late report
     const observation = registry ? programReceipts(call, raw).at(-1).result : raw
     expect(isPageableToolOutput(observation.content)).toBe(roster)
     const shown = requests[1].messages.at(-1).content
-    expect(isPageableToolOutput(shown)).toBe(false)
-    if (registry) expect(JSON.parse(shown).value).toEqual(roster ? agent : wait)
+    expect(isPageableToolOutput(shown)).toBe(full)
+    if (registry) expect(JSON.parse(shown).value).toEqual(full ? { agents, revision: 6 } : roster ? agent : wait)
     else expect(JSON.parse(shown)).toMatchObject({ excerpt: true, reader: 'read_tool_result' })
-    const cold = journal([...facts, notice, ...(roster ? [other] : [])])()
+    const cold = journal([...facts, ...arrivals])()
     const retired = await settledTeamNoticeIds(cold, root, teamId, { read: () => readings })
-    expect(retired).toEqual(registry ? [notice.inputId] : [])
+    expect(retired).toEqual(full ? arrivals.map(n => n.inputId) : registry ? [notice.inputId] : [])
+    if (full) {
+      for (const patch of [{ activeContext: { coveredBatches: 1 } }, { inputMeter: { outcome: 'end', attempts: 1, unconfirmed: true } }]) {
+        const read = () => readings.map(row => ({ ...row, ...patch }))
+        expect(await settledTeamNoticeIds(cold, root, teamId, { read })).toEqual([])
+      }
+    }
     await session.submit(notice.inputId, notice.text, { origin: notice.origin })
     expect((await session.settled(notice.inputId)).status).toBe(registry ? 'cancelled' : 'completed')
     expect(requests).toHaveLength(registry ? 2 : 3)
     if (registry && roster) {
+      const other = full ? arrivals.at(-1) : arrivals[1]
       await session.submit(other.inputId, other.text, { origin: other.origin })
-      expect((await session.settled(other.inputId)).status).toBe('completed')
-      expect(requests).toHaveLength(3)
+      expect((await session.settled(other.inputId)).status).toBe(full ? 'cancelled' : 'completed')
+      expect(requests).toHaveLength(full ? 2 : 3)
     }
   } finally {
     await session.close()
@@ -682,7 +693,8 @@ it.each([false, true])('requires a successful nested observation and its complet
   expect(await program({ value: { count: 1 } })).toEqual([])
   expect(await program({ value: { messages: [{ ...message, id: id('second') }] } })).toEqual([])
   expect(await program({ value: { ...message, body: 'only a preview' } })).toEqual([])
-  expect(await program({ value: { padding: page, ...wait } })).toEqual([])
+  expect(await program({ value: { padding: page, ...wait } })).toEqual([notice.inputId])
+  expect(await program({ value: { padding: page, count: 1 } })).toEqual([])
   expect(await program({ calls: [] })).toEqual([])
   const receipt = value => ({ ...step, outcome: { kind: 'success', value } })
   expect(await program({ calls: [receipt({ messages: [{ ...message, id: id('other') }] })] })).toEqual([])

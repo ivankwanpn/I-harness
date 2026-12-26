@@ -318,7 +318,7 @@ it('persists a stopped turn when the host closes during a read without an explic
   })
 }, 30000)
 
-it('applies a steer received while the final video answer is in flight to the same turn', async () => {
+it('applies a steer to the same video turn without waiting for or replaying an unseen answer', async () => {
   const entered = Promise.withResolvers()
   const resume = Promise.withResolvers()
   const steer = { steerId: 'timing', text: 'Report the timestamp in milliseconds.' }
@@ -328,7 +328,7 @@ it('applies a steer received while the final video answer is in flight to the sa
     async (res) => {
       entered.resolve()
       await resume.promise
-      complete(res, message(answer), usage[1])
+      if (!res.destroyed) complete(res, message(answer), usage[1])
     },
     message(revised),
   ])
@@ -338,19 +338,30 @@ it('applies a steer received while the final video answer is in flight to the sa
     await f.request('video/return', { inputId, token, data: media })
     await entered.promise
     expect(f.requests[1].input.at(-1)).toMatchObject({ type: 'video_read_call_output', call_id: read.call_id })
-    await expect(f.request('steer', steer)).resolves.toMatchObject({ inputId, status: 'pending' })
     expect(f.requests).toHaveLength(2)
+    await expect(f.request('steer', steer)).resolves.toMatchObject({ inputId, status: 'pending' })
+    // The second response has not emitted any text. The redirected request
+    // must finish while the original answer is still held by the server.
+    expect(await f.next('turn/end')).toMatchObject({ inputId, answer: revised })
   } finally {
     resume.resolve()
   }
-  expect(await f.next('turn/end')).toMatchObject({ inputId, answer: revised })
   expect(f.requests).toHaveLength(3)
   const original = f.requests[1].input
   const next = f.requests[2].input
   expect(next.slice(0, original.length)).toEqual(original)
   expect(next.slice(original.length).map(({ role, content }) => [
     role, typeof content === 'string' ? content : content.map((part) => part.text).join(''),
-  ])).toEqual([['assistant', answer], ['user', steer.text]])
+  ])).toEqual([['user', steer.text]])
+  expect(f.events.filter(e => e.type === 'video/read')).toHaveLength(1)
+  const saved = await f.open()
+  expect(saved).toMatchObject({
+    live: null, pending: [], completedCount: 1, steering: [{ ...steer, inputId, status: 'applied' }],
+    usage: { attempts: 3, reportedAttempts: 2, knownInputTokens: 3072, outputTokens: 20 },
+  })
+  expect(saved.events.at(-1).fact).toMatchObject({ type: 'turn/end', inputId, answer: revised })
+  expect(JSON.stringify(saved.events)).not.toContain(answer)
+  expect(f.requests).toHaveLength(3)
 }, 30000)
 
 it.each(['SSE', 'JSON'])('keeps usage for an incomplete %s video response without retrying', async (format) => {

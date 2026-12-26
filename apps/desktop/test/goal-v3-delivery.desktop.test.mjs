@@ -12,12 +12,19 @@ import { startWorkspaceWorker } from './fixtures/workspace-worker.mjs'
 const task = '跨輪讀取 timeline.mjs 和 timeline.test.mjs，確認版本未變。第一輪保存基線，下一輪核對後結案並回讀狀態。'
 const finalAnswer = '兩個檔案的版本與內容都未變，目標已完成。'
 const run = (id, code) => ({ id, tool: 'run_code', args: { code } })
+const finish = ({ id, revision }) => 'await tools.update_goal(' +
+  JSON.stringify({ action: 'complete', goal_id: id, revision }) + '); return await tools.get_goal({})'
+// The chat adapter prefixes failed calls with their status and error code.
+const programResult = ({ content }) => JSON.parse(content.slice(content.indexOf('{')))
 const until = check => vi.waitFor(check, { timeout: 20000 })
 const terminal = record => record?.fact.inputId?.startsWith('goal-v3-round:') &&
   ['turn/end', 'turn/failed', 'turn/interrupted', 'turn/stopped'].includes(record.fact.type)
 
-it.each(['B', 'F', 'G', 'G-worker-exit'])('R13-%s keeps the verified goal and the actual Desktop reply outcome across reopen', async scenario => {
+const scenarios = ['B', 'F', 'G', 'G-worker-exit', 'B-same-reads', 'B-same-missing']
+it.each(scenarios)('R13-%s checks the actual Desktop goal and reply outcome', async scenario => {
   const crash = scenario === 'G-worker-exit'
+  const sameBatch = scenario.startsWith('B-same-')
+  const missing = scenario === 'B-same-missing'
   const temp = await mkdtempDisposable(join(tmpdir(), 'neo-delivery-desktop-'))
   const workspace = join(temp.path, 'project'), home = join(temp.path, 'state'), settings = join(temp.path, 'config')
   await mkdir(workspace)
@@ -44,17 +51,28 @@ it.each(['B', 'F', 'G', 'G-worker-exit'])('R13-%s keeps the verified goal and th
         baseline = JSON.parse(result.content).value
         return { text: '已保存基線。' }
       }
-      if (!result && user.includes('Goal round 1') && requests.length === 3)
-        return run('compare', 'return ' + pages)
+      if (!result && user.includes('Goal round 1') && requests.length === 3) {
+        if (!sameBatch) return run('compare', 'return ' + pages)
+        // Identical guest values in both cases. Only one program actually
+        // re-reads the second file in this round.
+        const reads = missing ? '[await tools.read_file({path:original[0].path,inline:true}), original[1]]' : pages
+        return run('finish', [
+          'const original = ' + JSON.stringify(baseline.pages),
+          'const current = ' + reads,
+          'if (current.some((p,i) => p.version !== original[i].version || p.content !== original[i].content)) throw Error("Changed")',
+          ...(missing ? ['inspect({verified:true, pages:current})'] : []),
+          finish(baseline.goal),
+        ].join('\n'))
+      }
       if (result?.id === 'compare') {
         const current = JSON.parse(result.content).value
         if (current.some((page, i) => page.version !== baseline.pages[i].version || page.content !== baseline.pages[i].content))
           throw Error('The recorded versions changed')
-        const args = { action: 'complete', goal_id: baseline.goal.id, revision: baseline.goal.revision }
-        return run('finish', 'await tools.update_goal(' + JSON.stringify(args) + '); return await tools.get_goal({})')
+        return run('finish', finish(baseline.goal))
       }
       if (result?.id !== 'finish') throw Error('Unexpected model request')
-      if (scenario === 'F' || crash) return gate.promise
+      if (scenario === 'F' || crash || missing || (sameBatch && result.content.includes('PTC_RUN_FAILED')))
+        return gate.promise
       if (scenario === 'G') throw failure
       return { text: finalAnswer }
     },
@@ -96,14 +114,30 @@ it.each(['B', 'F', 'G', 'G-worker-exit'])('R13-%s keeps the verified goal and th
   const { birth } = await rpc('open')
   await rpc('ptc/mode', { enabled: true })
   await rpc('submit', { inputId: 'human', text: task, mode: 'workspace', approval: 'ask-changes' })
-  await until(() => expect(requests.length >= 5 || records.some(terminal), errors.join(' ')).toBe(true))
-  expect(requests.map(r => r.result?.id)).toEqual([undefined, 'baseline', undefined, 'compare', 'finish'])
+  const expectedRequests = [undefined, 'baseline', undefined, ...(sameBatch ? [] : ['compare']), 'finish']
+  await until(() => expect(requests.length >= expectedRequests.length || records.some(terminal), errors.join(' ')).toBe(true))
+  expect(requests.map(r => r.result?.id)).toEqual(expectedRequests)
   expect(requests[2].offered).toEqual(['run_code'])
   expect(baseline.pages.map(p => [p.path, p.totalBytes])).toEqual([['timeline.mjs', 1320], ['timeline.test.mjs', 1403]])
   const round = records.find(r => r.fact.type === 'turn/start' && r.fact.inputId.startsWith('goal-v3-round:')).fact.inputId
-  const delivered = JSON.parse(requests[4].result.content)
+  const delivered = programResult(requests.at(-1).result)
+  if (missing) {
+    expect(delivered.calls).toMatchObject([
+      { tool: 'read_file', status: 'success' }, { tool: 'update_goal', errorCode: 'GOAL_TOOL_VERIFICATION_REQUIRED' },
+    ])
+    expect(delivered.calls[1].error.message).toContain(names[1])
+    const { goal } = await rpc('goal-v3/read')
+    expect(goal).toMatchObject({ status: 'active', revision: 1, openRound: 1 })
+    expect(goal.completion).toBeUndefined()
+    await rpc('cancel', { inputId: round })
+    expect(requests).toHaveLength(expectedRequests.length)
+    expect(errors).toEqual([])
+    return
+  }
   const goal = { id: baseline.goal.id, phase: 'complete', revision: 2, roundsStarted: 1 }
-  expect(delivered.calls).toMatchObject([
+  const reads = sameBatch ? names.map(() => ({ tool: 'read_file', status: 'success' })) : []
+  expect(delivered.calls, delivered.error?.message).toMatchObject([
+    ...reads,
     { tool: 'update_goal', status: 'success', goal }, { tool: 'get_goal', status: 'success' },
   ])
   expect(delivered.value).toMatchObject({ activation: 'disarmed', goal })
@@ -149,24 +183,35 @@ it.each(['B', 'F', 'G', 'G-worker-exit'])('R13-%s keeps the verified goal and th
     withResource(await ws.location(sessionId).read(), log => openTextEventHistory(log)))
   expect(history.inputs.map(i => i.inputId)).toEqual(['human', round])
   expect(history.inputs[1].origin).toEqual({ kind: 'goal', goalId: goal.id, revision: 1, round: 1 })
-  expect(history.inputs[1].answer).toBe(scenario === 'B' ? finalAnswer : undefined)
+  expect(history.inputs[1].answer).toBe(scenario.startsWith('B') ? finalAnswer : undefined)
   const results = history.page().events.filter(({ fact }) => fact.type === 'tool/result' && fact.callId === 'finish')
   expect(results).toHaveLength(1)
   const batch = JSON.parse(results[0].fact.content)
   expect(batch).toMatchObject({ status: 'completed', partial: false, calls: [
+    ...(sameBatch ? names.map((name, i) => ({ tool: 'read_file', args: { path: name, inline: true },
+      outcome: { kind: 'success', value: { version: proof[i].version, content: files[i] } } })) : []),
     { tool: 'update_goal', outcome: { kind: 'success', value: delivered.value } },
     { tool: 'get_goal', outcome: { kind: 'success', value: delivered.value } },
   ] })
   const owner = ref => history.entryAt(Number(ref.anchor.split('.')[0])).record.fact.inputId
-  for (const item of proof) expect([owner(item.baseline), owner(item.read)]).toEqual(['human', round])
-  expect(requests).toHaveLength(5)
+  const original = history.entryAt(results[0].fact.request)
+  expect(original.record.fact).toMatchObject({ type: 'tool/request', inputId: round, calls: [{ id: 'finish', name: 'run_code' }] })
+  for (const [i, item] of proof.entries()) {
+    expect([owner(item.baseline), owner(item.read)]).toEqual(['human', round])
+    if (sameBatch) {
+      const inner = batch.calls.find(call => call.tool === 'read_file' && call.args.path === names[i])
+      expect(inner.callId).toEqual(expect.any(String))
+      expect(item.read).toMatchObject({ anchor: original.anchor, callIndex: 0, innerCallId: inner.callId })
+    }
+  }
+  expect(requests).toHaveLength(expectedRequests.length)
   expect(errors).toEqual([])
   if (crash) {
     expect(history.inputs[1].status).toBe('started')
     expect(history.headRevision).toBe(reopened.headRevision)
     return
   }
-  const expected = { B: 'turn/end', F: 'turn/stopped', G: 'turn/failed' }[scenario]
+  const expected = scenario.startsWith('B') ? 'turn/end' : scenario === 'F' ? 'turn/stopped' : 'turn/failed'
   const replay = reopened.events.find(terminal)
   for (const record of [live, replay]) {
     expect(record.fact).toMatchObject({ type: expected, inputId: round })

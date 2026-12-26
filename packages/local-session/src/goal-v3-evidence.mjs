@@ -45,12 +45,33 @@ function settledTodo(call, sessionLocalWrite) {
     call.outcome === 'success' && !call.errorCode && !call.outcomeUnknown && !call.fileVersion && call.change !== 'confirmed'
 }
 
-async function separateCompletion(history, source, ctx) {
-  const batch = history.entryAt(ctx.request)?.record.fact
+// The host journals a successful PTC read before the guest receives it. The
+// outer result cannot commit until update_goal returns. Use the original
+// request, outer slot and inner ID to locate that receipt. IDs can skip and
+// reads can settle out of order. Never use guest output as evidence.
+function programRead(call, runId, ctx, { anchor, at, callIndex, sequence, sentRead }) {
+  if (call.tool !== 'read_file' || call.status !== 'settled' || call.outcome !== 'success' ||
+      call.change !== 'none' || !call.ref || !call.fileKey) return
+  const args = sentRead?.(call.callId)
+  if (!args || args.sourceId != null || recoveryArgsDigest(args) !== call.argsDigest ||
+      recoveryFileKey(call.tool, args) !== call.fileKey) return
+  const value = json(call.content)
+  if (value?.path !== args.path || !version(value?.version)) return
+  const { inputId, start, request, outerCallId } = ctx
+  return {
+    name: call.tool, args, value, outerCallId,
+    result: { inputId, start, request, callId: 'ptc:' + runId + ':' + call.callId },
+    at, sequence, ref: { anchor, callIndex, innerCallId: call.callId },
+  }
+}
+
+async function completionReads(history, source, ctx) {
+  const entry = history.entryAt(ctx.request)
+  const batch = entry?.record.fact
   if (batch?.type !== 'tool/request' || batch.inputId !== ctx.inputId || batch.start !== ctx.start) return false
   if (!ctx.nestedCall) {
     const index = batch.calls.findIndex(c => c.name === 'update_goal' && c.id === ctx.callId)
-    return index >= 0 && batch.calls.slice(index + 1).every(c => c.name === 'get_goal')
+    return index >= 0 && batch.calls.slice(index + 1).every(c => c.name === 'get_goal') ? [] : false
   }
   // During a program its outer result has not committed. Do not overlook
   // a check, an assignment or a write already attempted in that program.
@@ -62,10 +83,21 @@ async function separateCompletion(history, source, ctx) {
   const current = program.calls.at(-1)
   if (current?.tool !== 'update_goal' || current.effect !== 'write' ||
       ctx.callId !== 'ptc:' + program.runId + ':' + current.callId) return false
-  return program.calls.slice(0, -1).every(call => {
-    if (todoTools.has(call.tool)) return settledTodo(call, source.isSessionLocalWrite?.(call.tool))
-    return call.effect === 'read' && !canChangeFiles.has(call.tool) && !progressTools.has(call.tool)
-  })
+  // run_code is exclusive. Earlier calls of this same model batch have
+  // already committed. The request is a locator, not the read's position.
+  const position = { anchor: entry.anchor, at: entry.at, callIndex: batch.calls.length - 1,
+    sequence: history.headRevision + 1, sentRead: source.programReads?.get(ctx.callId) }
+  const reads = []
+  for (const call of program.calls.slice(0, -1)) {
+    if (todoTools.has(call.tool)) {
+      if (!settledTodo(call, source.isSessionLocalWrite?.(call.tool))) return false
+      continue
+    }
+    if (call.effect !== 'read' || canChangeFiles.has(call.tool) || progressTools.has(call.tool)) return false
+    const read = programRead(call, program.runId, ctx, position)
+    if (read) reads.push(read)
+  }
+  return reads
 }
 
 // Only tool requests and their own native results have standing. Inspected
@@ -145,7 +177,7 @@ function precedes(write, receipt) {
 async function pendingProgram(source, ctx, outer) {
   if (outer.ref.memberId) return
   const key = outer.result
-  // separateCompletion already verified this live call and its siblings.
+  // completionReads already verified this live call and its siblings.
   if (ctx.nestedCall && key.inputId === ctx.inputId && key.start === ctx.start &&
       key.request === ctx.request && key.callId === ctx.outerCallId) return []
   const saved = await source.readProgram?.(source.log, key)
@@ -729,10 +761,12 @@ async function inspect(source, goal, ctx, events) {
   const root = { sessionId: goal.ref.sessionId, birth: source.log.records()[0].digest }
   if (source.log.sessionId !== root.sessionId) return missing('Session identity is unconfirmed.')
   const history = openTextEventHistory(source.log)
-  if (!await separateCompletion(history, source, ctx))
+  const liveReads = await completionReads(history, source, ctx)
+  if (!liveReads)
     return missing('Wait for the current tool batch to commit. Complete the goal in a separate call.')
   const { inputs, items, objectives, instructions } = sources(history, goal, ctx, events)
   if (!inputs.has(ctx.inputId)) return missing('This turn is not linked to the current objective.')
+  items.push(...liveReads)
   const children = await childOperations(source, root, items, ctx.signal)
   if (!children) return missing('Check the original teammate assignment and turn receipt.')
   items.push(...children)

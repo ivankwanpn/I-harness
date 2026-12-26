@@ -45,10 +45,10 @@ function* readByModel(call, result, root, teamId) {
   const observations = programReceipts(call, result)?.filter(entry =>
     observer(entry.call.name) && entry.effect === 'read' && !entry.result.errorCode)
   if (!observations?.length) return
-  // Only this registry projection goes to the model. Even a large private
-  // roster can contribute one complete, individually inspected report.
+  // The host sends registry projections inline regardless of size. Only
+  // reports included in the inspected value can count as delivered.
   const projected = programResultText(call, result)
-  if (!projected || isPageableToolOutput(projected)) return
+  if (!projected) return
   const run = JSON.parse(projected)
   if (run.status !== 'completed' || run.partial !== false || run.recording) return
   let value = run.value

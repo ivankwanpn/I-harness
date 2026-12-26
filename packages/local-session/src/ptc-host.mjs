@@ -508,6 +508,7 @@ function baseRecord(code, fields) {
  *   trustedWriteTools?: readonly any[],
  *   bindings?: readonly any[],
  *   goalGuidance?: boolean,
+ *   programReads?: Map<string, (callId: string) => object | undefined>,
  *   memory?: { acquire(ctx: any): Promise<import('@ih-neo/ptc-quickjs').QuickJsPtcScope> },
  *   webResults?: ReturnType<typeof import('./ptc-web-results.mjs').programWebResults>,
  *   recordRun?: (record: object, metadata: object) => Promise<unknown> | unknown,
@@ -522,6 +523,7 @@ export function createPtcRunCodeTool({
   trustedWriteTools = [],
   bindings,
   goalGuidance = false,
+  programReads,
   memory,
   webResults,
   recordRun,
@@ -718,7 +720,7 @@ export function createPtcRunCodeTool({
         }
       }
       for (const descriptor of descriptors) {
-        handlers[descriptor.name] = async (request, signal) => {
+        handlers[descriptor.name] = async (request, signal, sentResult) => {
           const attempt = { phase: 'preparing' }
           attempts.set(request.callId, attempt)
           const expected = descriptorByName.get(request?.tool)
@@ -755,6 +757,12 @@ export function createPtcRunCodeTool({
           if (guardEffects && descriptor.effect !== 'read')
             return skip('TOOL_EFFECT_UNRESOLVED', 'A previous operation needs verification. This call was not started.')
           const unregisterWait = registerPtcApprovalWait(nestedCallId, () => runtime.pauseTimeout())
+          // Native success precedes broker validation and delivery. Only a
+          // nested completion needs to look up earlier reads in this run.
+          if (programReads && request.tool === 'read_file') attempt.readArgs = request.args
+          const completing = programReads && request.tool === 'update_goal' && request.args.action === 'complete' && sentResult
+          if (completing)
+            programReads.set(nestedCallId, id => sentResult(id) ? attempts.get(id)?.readArgs : undefined)
           let output
           try {
             attempt.phase = undefined
@@ -785,6 +793,7 @@ export function createPtcRunCodeTool({
             }
             throw error
           } finally {
+            if (completing) programReads.delete(nestedCallId)
             unregisterWait()
           }
           const exit = registry && commandExitReceipt(request.tool, output, signal)

@@ -66,7 +66,12 @@ export const DEFAULT_QUICKJS_EXECUTION_LIMITS: QuickJsExecutionLimits = Object.f
   terminateGraceMs: 1000,
 })
 
-export type QuickJsPtcToolHandler = (request: PtcCallRequest, signal: AbortSignal) => MaybePromise<PtcJsonValue>
+export type QuickJsPtcToolHandler = (
+  request: PtcCallRequest,
+  signal: AbortSignal,
+  /** Successful results posted to this guest, excluding rejected and pending calls. */
+  sentResult: (callId: string) => boolean,
+) => MaybePromise<PtcJsonValue>
 
 /**
  * Optional host concurrency policy. The broker already dispatches calls
@@ -294,6 +299,8 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
       let cancelSelf: ((reason: 'cancelled' | 'runtime-closed') => void) | null = null
       let runRecord: ActiveRun | null = null
 
+      const posted = new Set<string>()
+      const sentResult = (callId: string) => posted.has(callId)
       const broker = createRunBroker({
         runId,
         tools: descriptors,
@@ -303,7 +310,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
           if (stopping) throw new Error('Run is closed.')
           const handler = handlerMap.get(request.tool)
           if (handler === undefined) throw new Error(`No handler is registered for tool: ${request.tool}`)
-          const invoke = (): Promise<PtcJsonValue> => Promise.resolve().then(() => handler(request, callSignal))
+          const invoke = (): Promise<PtcJsonValue> => Promise.resolve().then(() => handler(request, callSignal, sentResult))
           if (scheduler !== undefined) return await scheduler.schedule(request, callSignal, invoke)
           return await invoke()
         },
@@ -365,6 +372,7 @@ export function createQuickJsPtcRuntime(options: QuickJsPtcRuntimeOptions): Quic
         try {
           if (!acceptFrame(wire)) return
           worker.postMessage({ kind: 'frame', runId, frame: wire })
+          if (frame.status === 'success') posted.add(frame.callId)
         } catch {
           fatalRuntime('runtime-error', 'The guest worker could not receive a call result.')
         }

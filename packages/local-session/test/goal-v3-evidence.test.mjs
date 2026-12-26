@@ -8,7 +8,7 @@ import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { replaySessionGoalV3, transitionSessionGoalV3 } from '@ih-neo/session-goal'
 import * as workspaceTools from '@ih-neo/workspace-tools'
 import { goalV3Tools } from '../src/goal-v3-tools.mjs'
-import { recoveryFileKey, recoveryOperationKey } from '../src/tool-recovery.mjs'
+import { recoveryArgsDigest, recoveryFileKey, recoveryOperationKey } from '../src/tool-recovery.mjs'
 import { todoWriteTool } from '../src/session-todos.mjs'
 import { checkedWorkspaceFiles, goalTurnIntegration, turnVerification } from '../src/teammate-verification.mjs'
 import { teammateChildSessionId } from '../src/teammates-actor-host.mjs'
@@ -1130,6 +1130,52 @@ it.each(['matched', 'stale', 'missing', 'cross-session', 'cross-input', 'pending
   },
 )
 
+it.each(['reversed', 'missing page', 'unsettled', 'failed', 'wrong file', 'different source', 'unconfirmed', 'different args',
+  'tampered', 'changed on disk', 'wrong run'])('uses only confirmed native pages during a PTC completion (%s)', async scenario => {
+  const workspace = await mkdtemp(path.join(tmpdir(), 'neo-live-pages-'))
+  onTestFinished(() => rm(workspace, { recursive: true, force: true }))
+  const filename = 'report.md'
+  await writeFile(path.join(workspace, filename), 'first part\nsecond part\n')
+  const read = await workspaceFileReader(workspace)
+  const first = await read({ path: filename, maxBytes: 11 }, signal)
+  const last = await read({ path: filename, version: first.version, offset: first.nextOffset }, signal)
+  const args = {
+    c1: { path: filename, maxBytes: 11 },
+    ca: { path: filename, version: first.version, offset: first.nextOffset },
+  }
+  if (scenario === 'different source') args.ca.sourceId = 'elsewhere'
+  const receipt = (callId, page) => ({
+    tool: 'read_file', callId, effect: 'read', status: 'settled', outcome: 'success', change: 'none',
+    argsDigest: recoveryArgsDigest(args[callId]), fileKey: recoveryFileKey('read_file', args[callId]),
+    ref: 'ptc-call.' + callId, content: JSON.stringify(page),
+  })
+  const tail = receipt('ca', last)
+  if (scenario === 'unsettled') Object.assign(tail, { status: 'unknown', outcome: 'unknown' })
+  if (scenario === 'failed') Object.assign(tail, { outcome: 'failed' })
+  if (scenario === 'unconfirmed') delete tail.ref
+  if (scenario === 'wrong file') tail.fileKey = recoveryFileKey('read_file', { path: 'other.md' })
+  if (scenario === 'different args') tail.argsDigest = recoveryArgsDigest(args.c1)
+  if (scenario === 'tampered') tail.content = JSON.stringify({ ...last, content: last.content.replace('second', 'broken') })
+  if (scenario === 'changed on disk') await writeFile(path.join(workspace, filename), 'new')
+  const calls = [tail, receipt('c1', first), { tool: 'update_goal', callId: 'cb', effect: 'write' }]
+  if (scenario === 'missing page') calls.shift()
+  const f = fixture('Read the complete report.md.', { source: {
+    workspace, readProgram: async () => ({ status: 'partial', runId: 'r', calls }),
+    programReads: new Map([['ptc:r:cb', id => args[id]]]),
+  } })
+  const outer = f.request('run_code', { code: 'await tools.update_goal(args)' })
+  const context = { ...outer, nestedCall: true, outerCallId: outer.callId,
+    callId: scenario === 'wrong run' ? 'ptc:other:cb' : 'ptc:r:cb' }
+  const result = await f.complete({ context })
+  expect(result.errorCode, result.content).toBe(scenario === 'reversed' ? undefined : pending)
+  if (scenario === 'reversed') {
+    const [proof] = f.goal().completion.evidence
+    expect(JSON.parse(proof)).toMatchObject({ kind: 'file', version: first.version,
+      read: { anchor: f.log.history().entryAt(outer.request).anchor, callIndex: 0, innerCallId: 'ca' } })
+    expect(proof).not.toContain('second part')
+  }
+})
+
 it.each(['read', 'write', 'execute', 'unknown'])('checks same-program effects before a nested completion (%s)', async effect => {
   const f = fixture('Review the findings.', { source: { async readProgram(log, key) {
     expect(key.callId).toBe('c-2')
@@ -1177,6 +1223,64 @@ it.each([
   expect(result.errorCode, result.content).toBe(accepted ? undefined : pending)
   if (accepted) expect(f.goal().completion.evidence).toEqual([])
 })
+
+it.each(['delivered', 'rejected'])('orders a %s live read after the preceding committed program in one model batch', async kind => {
+  const base = await mkdtemp(path.join(tmpdir(), 'neo-goal-batch-'))
+  onTestFinished(() => rm(base, { recursive: true, force: true }))
+  const workspace = path.join(base, 'work')
+  await mkdir(workspace)
+  const ws = await localWorkspace(workspace, {
+    home: path.join(base, 'home'), ptc: { mode: 'registry', execution: { timeoutMs: 10000 }, maxTimeoutMs: 10000,
+      limits: { maxStructuredStringLength: kind === 'delivered' ? 4096 : 2048 } },
+  })
+  onTestFinished(() => ws.close())
+  const location = ws.location(sessionId, { workspaceEdits: true })
+  await withResource(await location.writer(false), async log => {
+    const birth = log.records()[0].digest
+    const store = await ws.goalV3(sessionId, birth)
+    const objective = 'Create labels.mjs and read it back.'
+    await store.apply({ actor: 'user', type: 'create', commandId: 'A', expected: null, objective })
+    const calls = [
+      'const path="labels.mjs"; const {version}=await tools.create_workspace_file({path,content:"x".repeat(1500)+"!"});' +
+        'return await tools.edit_workspace_file({path,version,oldText:"!",newText:"y".repeat(1500)})',
+      'try { await tools.read_file({path:"labels.mjs"}) } catch {} return await tools.update_goal({goal_id:"A",revision:1,action:"complete"})',
+    ].map((code, i) => ({ id: 'run-' + i, name: 'run_code', argumentsJson: JSON.stringify({ code }) }))
+    let requests = 0
+    const model = {
+      binding: { version: 1, model: 'fixture', profile: null, fingerprint: 'f'.repeat(64) },
+      async generate(_request, emit) {
+        if (++requests === 1) return { type: 'tools', calls }
+        emit('Done')
+        return { type: 'end' }
+      },
+    }
+    await withResource(await location.execute(log, model, {
+      goalV3Coordinator: { sessionId, birth, activation: () => 'disarmed', canArm: () => true, arm: async () => true, wake: async () => {} },
+      operatorTools: () => ws.workspaceChatTools(), requestApproval: async () => 'allow',
+    }), async actor => {
+      await actor.session.submit('work', objective, { origin: human, approval: 'ask-all', allowLiveTools: true })
+      expect((await actor.session.settled('work')).status).toBe('completed')
+    })
+    const history = openTextEventHistory(log)
+    const results = history.page().events.filter(({ fact }) => fact.type === 'tool/result')
+    expect(requests).toBe(2)
+    expect(results.map(e => e.fact.callId)).toEqual(['run-0', 'run-1'])
+    expect(results[0].fact.request).toBe(results[1].fact.request)
+    expect(JSON.parse(results[0].fact.content).calls.map(c => c.outcome.kind)).toEqual(['success', 'success'])
+    const last = JSON.parse(results[1].fact.content)
+    const goal = await store.read()
+    if (kind === 'rejected') {
+      expect(last.calls[0].outcome).toMatchObject({ kind: 'error', error: { code: 'invalid-result' } })
+      expect(results[1].fact.content).toContain(pending)
+      expect(goal.status).toBe('active')
+      return
+    }
+    expect(last.calls.map(c => c.outcome.kind), results[1].fact.content).toEqual(['success', 'success'])
+    expect(goal.status).toBe('complete')
+    expect(JSON.parse(goal.completion.evidence[0])).toMatchObject({ kind: 'file',
+      read: { anchor: history.entryAt(results[1].fact.request).anchor, callIndex: 1, innerCallId: last.calls[0].callId } })
+  })
+}, 30000)
 
 it.each(['builtin', 'replacement'])('uses a single PTC completion after %s todo_write with earlier committed delivery checks', async kind => {
   const base = await mkdtemp(path.join(tmpdir(), 'neo-goal-progress-'))

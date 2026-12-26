@@ -128,6 +128,27 @@ async function waitFor(predicate, label, timeoutMs = 4000) {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 describe('real QuickJS guest execution through generated SDK', () => {
+  test('only successful results posted in this run count as delivered', async () => {
+    const observed = []
+    const runtime = makeRuntime({ handlers: {
+      echo: ({ callId, args }, _signal, sentResult) => {
+        observed.push([sentResult('c1'), sentResult('c2'), sentResult(callId)])
+        return args.text === 'reject' ? { text: 42 } : args
+      },
+    } })
+    const result = await runtime.run({ code: `
+      await tools.echo({ text: "first" })
+      try { await tools.echo({ text: "reject" }) } catch {}
+      return await tools.echo({ text: "last" })
+    ` })
+    expect(result.status).toBe('completed')
+    expect(result.calls[1].outcome).toMatchObject({ kind: 'error', error: { code: 'invalid-result' } })
+    expect((await runtime.run({ code: 'return await tools.echo({ text: "fresh" })' })).status).toBe('completed')
+    expect(observed).toEqual([
+      [false, false, false], [true, false, false], [true, false, false], [false, false, false],
+    ])
+  })
+
   test('erases types in the worker, captures snapshots and never revisits a tool on a syntax error', async () => {
     const seen = []
     const runtime = makeRuntime({ execution: { timeoutMs: 5000 }, authorize: (r) => {

@@ -1746,6 +1746,7 @@ export async function localWorkspace(directory, options = {}) {
         const isSessionLocalWrite = name => (name === 'todo_write' || name === 'update_todos') &&
           mounted.some(t => t.definition.name === name && t.sessionLocalWrite === true)
         const goalStore = goalV3Live ? goalV3For(sessionId, goalBirth) : undefined
+        const programReads = goalV3Live ? new Map() : undefined
         const control = goalStore && goalV3TurnControl({
           store: goalStore, legacy: goalDomain, activation: goalV3Coordinator, inputFor: id => session?.input(id),
           allowGoalSuggestion, canCreateGoal,
@@ -1761,7 +1762,7 @@ export async function localWorkspace(directory, options = {}) {
               activation: goalV3Coordinator,
               evidenceSource: { log, workspace, proposal, assertWorkspace, jobs: backgroundJobs, localReceipt, hasCurrentGoalRef,
                 info, activityGeneration, isTeammateTranscript,
-                isSessionLocalWrite,
+                isSessionLocalWrite, programReads,
                 readProgram: (log, key) => programEvidence.recover(log, key) },
             }).map((tool) => ({
               ...tool,
@@ -1830,6 +1831,7 @@ export async function localWorkspace(directory, options = {}) {
               trustedWriteTools,
               bindings,
               goalGuidance: !!goalSuggestion,
+              programReads,
               memory: ptcMemory,
               webResults: web.fetch && savedOutputs.web,
               recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),

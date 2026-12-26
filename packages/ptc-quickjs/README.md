@@ -89,8 +89,13 @@ Everything is exported from the package root (`@ih-neo/ptc-quickjs`):
 | `QuickJsPtcRuntimeOptions` | `{ tools, handlers, authorize, limits?, execution?, scheduler? }` |
 | `QuickJsPtcRunOptions` | `{ code, description?, signal?, language?, scope? }` |
 | `QuickJsExecutionLimits` / `DEFAULT_QUICKJS_EXECUTION_LIMITS` | Wall, script, QuickJS memory/stack and worker resource limits |
-| `QuickJsPtcToolHandler` | `(request: PtcCallRequest, signal: AbortSignal) => MaybePromise<PtcJsonValue>` |
+| `QuickJsPtcToolHandler` | `(request: PtcCallRequest, signal: AbortSignal, sentResult: (callId: string) => boolean) => MaybePromise<PtcJsonValue>` |
 | `QuickJsPtcScheduler` | Optional `{ schedule(request, signal, task) }` host concurrency policy |
+
+The host can use `sentResult(id)` to check whether a successful result for
+that call passed validation and was posted to this run's worker. It returns
+false for pending and rejected results. This check is local to one run and
+does not establish that the model inspected the value.
 
 `run()` resolves to the protocol's `PtcRunResult` (`@ih-neo/ptc-protocol`):
 `{ protocol: 1, runId, calls, partial, status, ... }`. Configuration mistakes
