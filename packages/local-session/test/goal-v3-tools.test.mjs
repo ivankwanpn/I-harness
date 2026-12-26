@@ -302,7 +302,8 @@ describe('goal v3 model-facing tools', () => {
     expect(createGoalTool.definition.description).toBe(CREATE_GOAL_DESCRIPTION)
     expect(updateGoal.definition.description).toBe(UPDATE_GOAL_DESCRIPTION)
     expect(GET_GOAL_DESCRIPTION).toBe(
-      'Read the current session goal, including the id and revision that update_goal requires.',
+      'Read the current session goal. Returns {goal: null} if absent. Otherwise read goal.phase for status. ' +
+      'For update_goal pass goal_id: goal.id and revision: goal.revision.',
     )
     expect(CREATE_GOAL_DESCRIPTION).toBe(
       'Create a persisted goal that keeps this session working across automatic continuation rounds. ' +
@@ -330,8 +331,8 @@ describe('goal v3 model-facing tools', () => {
     expect(updateGoal.definition.inputSchema).toEqual({
       type: 'object',
       properties: {
-        goal_id: { type: 'string', description: 'Exact id returned by get_goal.' },
-        revision: { type: 'number', description: 'Exact positive revision returned by get_goal.' },
+        goal_id: { type: 'string', description: 'Exact goal.id returned by get_goal.' },
+        revision: { type: 'number', description: 'Exact goal.revision returned by get_goal.' },
         action: {
           type: 'string',
           enum: ['edit', 'pause', 'resume', 'complete', 'blocked'],

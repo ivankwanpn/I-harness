@@ -308,7 +308,7 @@ describe('goal v3 host activation and auto-continuation coordinator', () => {
     expect(dispatch.anchor).toEqual(DEFAULT_ANCHOR)
     expect(dispatch.text).toContain('Goal round 1 of 3')
     expect(dispatch.text).toContain('Objective: Ship the verified feature')
-    expect(dispatch.text).toContain(JSON.stringify({ goal_id: goal.id, revision: 1 }))
+    expect(dispatch.text).toContain('Arguments for update_goal at admission: ' + JSON.stringify({ goal_id: goal.id, revision: 1 }))
     expect(dispatch.text).toContain('Use get_goal only if')
     expect(dispatch.text).not.toContain('Call get_goal')
     expect(dispatch.text).toContain('update_goal')

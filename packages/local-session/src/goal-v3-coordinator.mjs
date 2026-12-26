@@ -126,7 +126,7 @@ export function goalV3RoundPrompt({ objective, round, maxGoalRounds, goal }) {
     '',
     'This is an automatic continuation round.',
     current
-      ? `Active goal at admission: ${JSON.stringify({ goal_id: goal.ref.id, revision: goal.ref.revision })}. ` +
+      ? `Arguments for update_goal at admission: ${JSON.stringify({ goal_id: goal.ref.id, revision: goal.ref.revision })}. ` +
         'Use get_goal only if context is missing or the goal may have changed.'
       : 'Call get_goal for the current objective, id, revision and phase.',
     'Check each original requirement and applicable user correction against the current result. Keep the full scope.',

@@ -31,6 +31,8 @@ const tools = goalV3Tools({
 
 ### `get_goal()`
 
+模型讀取 `result.goal.phase` 取得狀態。更新時，將 `result.goal.id` 傳給 `goal_id`，將 `result.goal.revision` 傳給 `revision`。自動輪給出的 ID 與修訂號採用更新工具的參數名稱。
+
 無參數（`{}`）；任何欄位都會回 `GOAL_TOOL_INVALID_GET`。不查 `originFor`、不建立命令、不呼叫 port 的 arm/disarm。
 
 - 沒有目標：`{goal:null}`（沒有 `activation` 欄位）。

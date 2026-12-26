@@ -14,7 +14,8 @@ export const GOAL_TOOL_DEFAULT_BLOCKED_AFTER_ROUNDS = 3
 export const GOAL_TOOL_COMMAND_DOMAIN = 'ih-neo/goal-v3-tool/v1'
 
 export const GET_GOAL_DESCRIPTION =
-  'Read the current session goal, including the id and revision that update_goal requires.'
+  'Read the current session goal. Returns {goal: null} if absent. Otherwise read goal.phase for status. ' +
+  'For update_goal pass goal_id: goal.id and revision: goal.revision.'
 export const CREATE_GOAL_DESCRIPTION =
   'Create a persisted goal that keeps this session working across automatic continuation rounds. ' +
   'Use for new, sustained work requested directly by the user. Skip single steps and existing or resumed work. ' +
@@ -77,8 +78,8 @@ const CREATE_GOAL_INPUT_SCHEMA = Object.freeze({
 const UPDATE_GOAL_INPUT_SCHEMA = Object.freeze({
   type: 'object',
   properties: {
-    goal_id: { type: 'string', description: 'Exact id returned by get_goal.' },
-    revision: { type: 'number', description: 'Exact positive revision returned by get_goal.' },
+    goal_id: { type: 'string', description: 'Exact goal.id returned by get_goal.' },
+    revision: { type: 'number', description: 'Exact goal.revision returned by get_goal.' },
     action: {
       type: 'string',
       enum: [...UPDATE_ACTIONS],
