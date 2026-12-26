@@ -35,7 +35,7 @@ import { sourceLink, sourceRevision, listRecordedSources, openRecordedSource } f
 import { choiceOf, sameSelection } from './model-choice.mjs'
 import { manualTerminals } from './manual-terminals.mjs'
 import { verifyFork, readForkOperation } from '@ih-neo/session-fork'
-import { isWorkspaceSession, readForkHistory, restoreInputModel } from '@ih-neo/local-session'
+import { isWorkspaceSession, latestLead, readForkHistory, restoreInputModel } from '@ih-neo/local-session'
 import { closeSystemFetch } from '@ih-neo/http-transport'
 import { deliveryReview } from './delivery-review.mjs'
 import { projectNavigation, projectCatalog, conversationSources } from './project-navigation.mjs'
@@ -1157,6 +1157,22 @@ async function hostForWorkspace(
     if (effect === 'write' && TEAMMATE_BOARD_MUTATE_TOOLS.has(call.name)) return 'allow'
     return 'deny'
   }
+  function readOnlyLead(snapshot, input) {
+    return input?.origin?.kind === 'human' && (readOnlyAssignment(input.text) ||
+      snapshot.steering?.some(s => s.inputId === input.inputId && s.start === input.start &&
+        s.origin?.kind === 'human' && s.status === 'applied' && readOnlyAssignment(s.text)))
+  }
+
+  function readOnlyReport(actor, snapshot, id, inputId) {
+    if (readOnlyLead(snapshot, latestLead(snapshot.inputs, true))) return true
+    // A subsequent status question cannot grant write access to earlier
+    // work. Match the accepted child turn, never text in its report.
+    const restricted = snapshot.inputs.filter(i => i.start && readOnlyLead(snapshot, i))
+    if (!restricted.length) return false
+    const owner = actor.loc.teamAssignmentStart(snapshot, actor.entryAt, teammateConfig(id).teamId, inputId)
+    return restricted.some(i => i.start === owner)
+  }
+
   async function teammateServiceFor(id, birth, client) {
     const existing = teamServices.get(id)
     if (existing?.birth === birth && !existing.closed) return existing
@@ -1165,11 +1181,6 @@ async function hostForWorkspace(
       teamServices.delete(id)
       await existing.service.close().catch(() => {})
     }
-    // Operator recovery must not require a configured model just to record a durable disposition.
-    // Derive the same real session binding lazily; selectedClient is only invoked when an actor
-    // actually needs a model (for example the optional one-shot operator notice turn).
-    const initialBinding = client?.binding ??
-      (actors.get(id)?.session.snapshot().inputs.at(-1) ?? paneFor(id).view?.snapshot?.inputs?.at(-1))?.binding
     const rootQueue = []
     const rootObservedTurns = new Set()
     let resumeRecovery
@@ -1180,20 +1191,16 @@ async function hostForWorkspace(
         const owner = teamServices.get(id)
         if (owner?.rootQueue !== rootQueue || owner.disabled)
           throw localFailure('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
-        const route = owner.leadBinding
-        const grant = policies.current(id, birth)
-        const approval = grant?.policy ?? actors.get(id)?.session.snapshot().inputs
-          .findLast(i => i.origin?.kind === 'human')?.approval ?? 'scoped'
         const admitted = await submit(
           id,
           rootInputId,
           effect.body,
-          choiceOf(route),
+          undefined,
           'workspace',
           undefined,
           undefined,
-          approval,
-          { teamNotice: owner, birth, fingerprint: route?.fingerprint },
+          undefined,
+          { teamNotice: owner, birth, disposition: effect.kind === 'operator-disposition' },
           undefined,
           undefined,
           { kind: 'host', purpose: 'teammate' },
@@ -1257,7 +1264,7 @@ async function hostForWorkspace(
           return restoreInputModel(ws.load, previousBinding, ws.load.signal)
         }
         const active = actors.get(id)?.session.snapshot().inputs.findLast((input) => input.status === 'started')
-        const parent = choiceOf(active?.binding ?? teamServices.get(id)?.leadBinding ?? initialBinding)
+        const parent = choiceOf(active?.binding ?? teamServices.get(id)?.leadBinding)
         return ws.teams.models.openMember(role, parent, (choice) => selectedClient(choice, false))
       },
       maxToolCalls: config.maxToolCalls ?? TEAMMATE_DEFAULT_MAX_TOOL_CALLS,
@@ -1285,7 +1292,7 @@ async function hostForWorkspace(
       birth,
       service,
       tools: [...createTeammatesTools(service), ...service.boardTools],
-      leadBinding: initialBinding,
+      leadBinding: client?.binding,
       rootQueue,
       rootObservedTurns,
       resumeRecovery,
@@ -1348,7 +1355,7 @@ async function hostForWorkspace(
       // A service can outlive several root actors and model selections.
       // A notification never chooses a new model on its own.
       const input = actor.session.input(turnId)
-      if (input?.binding && input.origin?.kind !== 'host') entry.leadBinding = input.binding
+      if (input?.binding && (input.origin?.kind !== 'host' || !entry.leadBinding)) entry.leadBinding = input.binding
       entry.rootObservedTurns.add(turnId)
       enqueueTeamRootLifecycle(id, entry, async () => {
         if (entry.disabled) return
@@ -2241,7 +2248,7 @@ async function hostForWorkspace(
         actor.log.records()[0].digest,
       )
       if (fact.type === 'input/cancelled' && fact.inputId.startsWith('teammate:'))
-        attachRetiredReport(displayed, id, openTextEventHistory(actor.log))
+        attachRetiredReport(displayed, actor.execution.retiredTeamReports(openTextEventHistory(actor.log)))
       if (fact.type === 'input/admitted' && !['goal', 'host'].includes(fact.origin?.kind))
         displayed.title = localSessionTitle(fact.text || fact.references?.[0]?.name)
       const approvalOrigin = approvalOrigins
@@ -2439,10 +2446,11 @@ async function hostForWorkspace(
         // The live session subscribes only after reconciliation. Publish that
         // exact intervening prefix so the composer sees a continuous timeline.
         const snapshot = openTextEventHistory(log)
+        const reports = await location.retiredTeamReports(log, snapshot, teammateConfig(id).teamId)
         for (let r = priorHead + 1; r <= snapshot.headRevision; r++) {
           const { record } = snapshot.entryAt(r)
           if (record.fact.type === 'turn/interrupted' || record.fact.type === 'input/cancelled')
-            post(id, { type: 'committed', record: attachRetiredReport(displayRecord(record), id, snapshot) })
+            post(id, { type: 'committed', record: attachRetiredReport(displayRecord(record), reports) })
         }
       }
       if (receipt) {
@@ -3014,16 +3022,34 @@ async function hostForWorkspace(
       if (closed) reject('HOST_CLOSED', 'The desktop host closed.')
       const goalTicket = scheduled?.goalTicket
       const goalV3Ticket = scheduled?.goalV3Ticket
-      if (scheduled?.teamNotice && (scheduled.teamNotice !== teamServices.get(id) || scheduled.teamNotice.disabled))
+      const teamNotice = scheduled?.teamNotice
+      if (teamNotice && (teamNotice !== teamServices.get(id) || teamNotice.disabled))
         reject('TEAMMATE_SERVICE_SHUTTING_DOWN', '隊友服務正在關閉。')
       if (goalV3Ticket && !await goalV3Ticket.authorize('admit'))
         reject('GOAL_AUTHORITY_REQUIRED', '目標已停止或執行權已變更。')
       goalTicket?.check()
       let actor = actors.get(id)
+      let noticeRoute
       const assertBirth = (log) => {
         checkDraftBirth(log, attemptBirth)
         if (scheduled && log.records()[0].digest !== scheduled.birth)
           reject('SCHEDULE_SESSION_CHANGED', '原排程會話已變更。')
+        if (teamNotice) {
+          // Choose inside the admission queue. A human submission ahead of
+          // this report can be committed before its turn/start is visible.
+          const { inputs } = actor?.session.snapshot() ?? openTextEventHistory(log)
+          const next = actor && inputs.find(i => i.status === 'queued' &&
+            i.admitted > actor.openedThrough && i.origin?.kind === 'human')
+          const lead = next ?? latestLead(inputs) ?? inputs.findLast(i => i.start)
+          const initial = scheduled.disposition && !inputs.length
+          if ((!initial && !lead?.binding?.fingerprint) ||
+              (noticeRoute && noticeRoute.fingerprint !== lead?.binding?.fingerprint))
+            reject('TEAM_LEADER_CHANGED', '原主代理連線已變更。')
+          noticeRoute = { fingerprint: lead?.binding?.fingerprint, initial }
+          selection = choiceOf(lead?.binding)
+          approval = policies.current(id, scheduled.birth)?.policy ??
+            (next ?? latestLead(inputs, true))?.approval ?? 'scoped'
+        }
         if (scheduled?.teamReview) {
           // The picker can point back at an older route. Check the last actual
           // admission under the writer as well as the team's original leader.
@@ -3117,7 +3143,10 @@ async function hostForWorkspace(
       )
       let handed = false
       try {
-      if (scheduled && client.binding?.fingerprint !== scheduled.fingerprint)
+        // An operator can dispose of an orphan before the first lead input.
+        // Only this explicit action can select a default in an unbound team.
+        if (scheduled && !noticeRoute?.initial &&
+            client.binding?.fingerprint !== (noticeRoute ?? scheduled).fingerprint)
         reject('SCHEDULE_MODEL_CHANGED', '原排程模型連線已變更。')
       let checked
       if (refs) {
@@ -3185,13 +3214,9 @@ async function hostForWorkspace(
                 ...(workspaceSession && { readTeam: () => teammateQuarantineStatus(id) }),
               }) : null
           const ownerId = goalV3Ticket?.anchor.humanInputId
-          const prior = (scheduled?.teamNotice || ownerId) && actor.session.snapshot()
-          const parent = ownerId ? actor.session.input(ownerId) : scheduled?.teamNotice
-            ? prior.inputs.findLast(i => i.origin?.kind === 'human' && i.start) : undefined
-          const instruction = human ? text : parent?.origin?.kind === 'human' ? parent.text : undefined
-          const readOnly = readOnlyAssignment(instruction) || (parent?.origin?.kind === 'human' &&
-            prior.steering?.some(s => s.inputId === parent.inputId && s.start === parent.start &&
-              s.origin?.kind === 'human' && s.status === 'applied' && readOnlyAssignment(s.text)))
+          const readOnly = human ? readOnlyAssignment(text)
+            : ownerId ? readOnlyLead(actor.session.snapshot(), actor.session.input(ownerId))
+            : teamNotice && readOnlyReport(actor, actor.session.snapshot(), id, inputId)
           actor.operatorInputs.set(inputId, {
             ...(human && workspaceEdits && !sideParent(id) && !recovery &&
               !continuationRequested(text) && { goalCandidate: true }),
@@ -3260,23 +3285,21 @@ async function hostForWorkspace(
   }
   // A cancellation retires a wake, not the report. Attach the actual trusted
   // admission so paging and intervening replies cannot change how it renders.
-  function attachRetiredReport(row, id, snapshot) {
+  function attachRetiredReport(row, reports) {
     const f = row.fact
     if (f.type !== 'input/cancelled' || !f.inputId.startsWith('teammate:')) return row
-    let reports = reportsBySnapshot.get(snapshot)
-    if (!reports) {
-      const held = ws.location(id).reportOnlyTeamWakes(snapshot, teammateConfig(id).teamId)
-      reports = new Map()
-      for (const input of snapshot.inputs) {
-        if (input.status !== 'cancelled' || input.origin?.kind !== 'host' || input.origin.purpose !== 'teammate') continue
-        reports.set(input.inputId, { teammateReportText: input.text, ...(held.has(input.inputId) && { teammateReportOnly: true }) })
-      }
-      reportsBySnapshot.set(snapshot, reports)
+    const report = reports?.get(f.inputId)
+    if (report) {
+      row.teammateReportText = report.text
+      if (report.only) row.teammateReportOnly = true
+      if (report.parent) row.teammateReportParent = report.parent
     }
-    return Object.assign(row, reports.get(f.inputId))
+    return row
   }
   async function goalSnapshot(id, log) {
     const snapshot = Object.freeze({ ...openTextEventHistory(log), sessionId: id })
+    if (snapshot.inputs.some(i => i.status === 'cancelled' && i.origin?.purpose === 'teammate'))
+      reportsBySnapshot.set(snapshot, await ws.location(id).retiredTeamReports(log, snapshot, teammateConfig(id).teamId))
     if (snapshot.hasToolApprovals) {
       try {
         const index = approvalHistory()
@@ -3299,7 +3322,7 @@ async function hostForWorkspace(
   function timelineRecord(record, lookup, knownTurn, origins, birth, approvalIndex, approvalRevision, snapshot) {
     const row = displayRecord(record),
       reference = sourceLink(record, lookup, knownTurn)
-    if (snapshot) attachRetiredReport(row, snapshot.sessionId, snapshot)
+    if (snapshot) attachRetiredReport(row, reportsBySnapshot.get(snapshot))
     const write = changeRevision(record, lookup, hasWorkspaceProgramEdits)
     const approvalOrigin = approvalIndex?.take(record.fact, false, approvalRevision)
     if (approvalOrigin) row.approvalOrigin = approvalOrigin

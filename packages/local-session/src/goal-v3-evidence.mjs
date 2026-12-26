@@ -426,8 +426,8 @@ function fileRequirements(clause, targets, suffix, texts) {
       } else {
         const limit = action && prefixBytes(gap, tail)
         if (limit && (/^(?:only )/iu.test(gap) || /(?:只|僅|仅|\bonly\s*)$/iu.test(part.slice(0, action.index))))
-          need.prefixOnly = true
-        // Any full read of the same target takes precedence over a prefix.
+          need.readCeiling = Math.min(need.readCeiling ?? limit, limit)
+        // Required coverage can grow, but never raise an explicit ceiling.
         if (!need.read) need.limit = limit
         else if (need.limit && limit) need.limit = Math.max(need.limit, limit)
         else delete need.limit
@@ -686,7 +686,11 @@ async function deliveredDigest(pin, write, limit) {
     if (offset > wanted || !page.content || offset !== page.nextOffset) return
   }
   const sha256 = hash.digest('hex')
-  if (write.name.startsWith('create_') && digest(write.args.content) !== sha256) return
+  if (write.name.startsWith('create_')) {
+    if (typeof write.args.content !== 'string') return
+    const created = Buffer.from(write.args.content)
+    if (created.length !== (totalBytes ?? bytes) || digest(created.subarray(0, wanted)) !== sha256) return
+  }
   return sha256
 }
 
@@ -803,6 +807,13 @@ async function inspect(source, goal, ctx, events) {
   const comparisons = new Map()
   for (const [target, need] of required.targets) {
     const write = [...files.values()].find(row => fileKey(row.value.path) === target)
+    if (need.readCeiling && (!need.limit || need.limit > need.readCeiling || need.stable))
+      return fileFailure(target, 'has conflicting read requirements. Do not read beyond the requested prefix.')
+    if (need.readCeiling && items.some(row =>
+      row.name === 'read_file' && !row.result.errorCode && typeof row.value?.path === 'string' &&
+      row.args?.path === row.value.path && fileKey(row.value.path) === target &&
+      typeof row.value.content === 'string' && row.value.offset + Buffer.byteLength(row.value.content) > need.readCeiling))
+      return fileFailure(target, 'was read beyond the requested prefix. Report the over-read and do not repeat it.')
     if (write && !need.stable) continue
     if (need.write && !write) return fileFailure(target, 'has no confirmed write receipt in this objective.')
     const reads = items.filter(row => row.name === 'read_file' && !row.result.errorCode &&
@@ -851,6 +862,16 @@ async function inspect(source, goal, ctx, events) {
     }
     for (const { path, version } of pins ?? []) {
       if (!/^[a-f0-9]{64}$/.test(version) || source.proposal) return missing('Invalid workspace evidence.')
+      const target = fileKey(path)
+      const ceiling = required.targets.get(target)?.readCeiling
+      if (ceiling && ceiling < 4) {
+        // The smallest native page is safe only for a pinned file known to fit.
+        const file = [...files.values(), ...requestedReads.values()].find(row =>
+          fileKey(row.value.path) === target && row.value.version === version)?.value
+        const size = file?.totalBytes ?? file?.bytes
+        if (!Number.isSafeInteger(size) || size < 0 || size > ceiling)
+          return fileFailure(path, 'cannot be verified within the requested prefix.')
+      }
       await pin(path, version)
       tested.add(path)
       versions.push(version)
@@ -862,19 +883,16 @@ async function inspect(source, goal, ctx, events) {
     return missing('Required check not verified: ' + [...required.ids, ...required.tools].join(', '))
   if (required.tests || required.runners.size) return missing('The requested test run has no matching verified receipt.')
   for (const [path, write] of [...files, ...requestedReads]) {
-    const { version } = write.value
+    const { version, totalBytes = write.value.bytes } = write.value
     const need = required.targets.get(fileKey(path))
-    const limit = write.name === 'read_file' && !need?.stable ? need?.limit : undefined
-    if (limit && need.prefixOnly && items.some(row =>
-      row.name === 'read_file' && !row.result.errorCode && row.args?.path === path && row.value?.path === path &&
-      typeof row.value.content === 'string' && row.value.offset + Buffer.byteLength(row.value.content) > limit))
-      return fileFailure(path, 'was read beyond the requested prefix. Report the over-read and do not repeat it.')
+    // An explicit read ceiling also governs verification after a write.
+    const limit = need?.readCeiling ?? (write.name === 'read_file' && !need?.stable ? need?.limit : undefined)
     const report = comparisons.get(fileKey(path)) ?? reportRead(items, write, limit)
     const covered = tested.has(path) || (revision && checks.size)
     const named = need || objectives.some(text => text.includes(path))
     const label = named ? path : ''
     if (named && write.name !== 'read_file') {
-      const empty = (write.value.totalBytes ?? write.value.bytes) === 0
+      const empty = totalBytes === 0
       if (empty !== !!need?.empty) return fileFailure(label, empty ? 'is empty.' : 'was requested empty.')
     }
     if (!report && limit)
@@ -892,7 +910,7 @@ async function inspect(source, goal, ctx, events) {
     if (!sha256 || (report && report.sha256 !== sha256))
       return fileFailure(label, 'does not match the recorded contents at that version.')
     proof.push({ kind: 'file', ...write.ref, version, sha256, ...(report && { read: report.read }),
-      ...(limit && limit < write.value.totalBytes && { readBytes: limit, totalBytes: write.value.totalBytes }),
+      ...(limit && limit < totalBytes && { readBytes: limit, totalBytes }),
       ...(report?.baseline && { baseline: report.baseline }) })
   }
   if (interrupted.length) {

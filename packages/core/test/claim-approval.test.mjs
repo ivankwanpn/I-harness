@@ -48,6 +48,11 @@ async function open({ journal = memory(), generate = vi.fn(async () => end), ...
   return { session, journal, generate }
 }
 
+function discoveryClaims(openToolDiscovery) {
+  return openToolDiscovery.mock.calls.map(([live, policy, restrictConfirmedTools]) =>
+    [live, policy, restrictConfirmedTools()])
+}
+
 it('reads the host policy at queue claim and keeps the original admission and first step', async () => {
   const started = Promise.withResolvers()
   const finish = Promise.withResolvers()
@@ -101,9 +106,9 @@ it('reads the host policy at queue claim and keeps the original admission and fi
   expect(journal.facts('turn/approval-policy')).toEqual([
     { type: 'turn/approval-policy', inputId: 'next', start, previousRevision: start, policy },
   ])
-  expect(openToolDiscovery.mock.calls).toEqual([
-    [true, 'scoped'],
-    [false, policy],
+  expect(discoveryClaims(openToolDiscovery)).toEqual([
+    [true, 'scoped', false],
+    [false, policy, false],
   ])
   const first = generate.mock.calls[1][0]
   expect(first).toMatchObject({ start, step: start, approval: policy })
@@ -149,7 +154,7 @@ it('checks a cold queue before restoring its model without granting live or per-
   expect(claimApproval.mock.calls).toEqual([
     [{ sessionId: 'fixture', inputId: 'cold', start: 2, policy: 'scoped', fresh: false }],
   ])
-  expect(openToolDiscovery.mock.calls).toEqual([[false, 'full-access']])
+  expect(discoveryClaims(openToolDiscovery)).toEqual([[false, 'full-access', true]])
   expect(restoreModel.mock.calls[0][0]).toEqual(binding)
   expect(generate).not.toHaveBeenCalled()
   expect(restored.mock.calls[0][0]).toMatchObject({ step: 2, start: 2, approval: 'full-access' })
@@ -385,7 +390,7 @@ it.each([
   ])
   expect(await session.settled('bad')).toMatchObject({ status: 'failed', component: 'session', code })
   expect((await session.settled('ok')).status).toBe('completed')
-  expect(openToolDiscovery.mock.calls).toEqual([[true, 'ask-all']])
+  expect(discoveryClaims(openToolDiscovery)).toEqual([[true, 'ask-all', false]])
   expect(generate.mock.calls.map(([req]) => req.inputId)).toEqual(['ok'])
   expect(journal.facts('turn/approval-policy')).toEqual([])
   expect(replayTextHistory(journal.records)).toEqual(session.snapshot())
@@ -465,7 +470,7 @@ it.each(['continue', 'cancel', 'drain', 'close', 'lost receipt', 'close with los
         expect(replayTextHistory(journal.records)).toEqual(session.snapshot())
       }
       if (action === 'continue') {
-        expect(openToolDiscovery.mock.calls).toEqual([[true, 'scoped']])
+        expect(discoveryClaims(openToolDiscovery)).toEqual([[true, 'scoped', true]])
         expect(generate).toHaveBeenCalledOnce()
         expect(generate.mock.calls[0][0]).toMatchObject({ step: 2, start: 2, approval: 'scoped' })
       } else {

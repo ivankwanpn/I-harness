@@ -166,8 +166,23 @@ it.each(['complete', 'shutdown', 'changed route', 'timeout'])('tracks follow-ups
       expect(calls).toEqual(ids.slice(0, 1))
       await service.close()
       const unexpected = Object.assign(new Error('Unrelated restore failure'), { code: 'RESTORE_IO_ERROR' })
-      await expect(createTeammatesService({ ...options, modelFactory: () => { throw unexpected } }))
-        .rejects.toBe(unexpected)
+    const factory = vi.fn(() => { throw unexpected })
+    // Reopening settled history does not create a client. Once an actual
+    // follow-up is durable, its restoration must still surface I/O failures.
+    service = await createTeammatesService({ ...options, modelFactory: factory })
+    expect(factory).not.toHaveBeenCalled()
+    await service.close()
+    const ledger = createTeammatesLedger(workspace.storage, options.ledgerRoot, {
+      ...options.root, config: options.config,
+    })
+    const pending = await ledger.apply(ROOT_ACTOR, {
+      type: 'send', target: { kind: 'id', id: member.id }, messageId: 'fifth', body: 'Check fifth',
+      expectedRevision: (await ledger.read()).state.revision,
+    })
+    expect(pending.status).toBe('applied')
+    await expect(createTeammatesService({ ...options, modelFactory: factory })).rejects.toBe(unexpected)
+    expect(factory).toHaveBeenCalledTimes(1)
+    expect(replacement.calls).toEqual([])
     }
   } finally {
     first.resolve()

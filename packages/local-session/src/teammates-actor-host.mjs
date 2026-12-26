@@ -1188,6 +1188,16 @@ export function createTeammateActorHost(options) {
     waitForTurns,
     terminalFacts: () => Object.freeze([...terminalRecords]),
     sessionIdFor: (memberId) => actors.get(memberId)?.sessionId,
+    // The child can claim its next input while the previous terminal fact
+    // is still collecting usage. Only the live child owns this tool call.
+    ownsProgressTurn(memberId, ctx) {
+      const actor = actors.get(memberId)
+      if (!actor || actor.sessionId !== ctx.sessionId || !actor.log.open ||
+          actor.queueController.signal.aborted || ctx.liveAdmission !== true) return false
+      const input = actor.run.session.input(ctx.inputId)
+      return input?.status === 'started' && input.start === ctx.start &&
+        input.origin?.kind === HOST_ORIGIN.kind && input.origin.purpose === HOST_ORIGIN.purpose
+    },
     readBinding,
     roleCapabilities: describeRole,
     errors: () => Object.freeze([...actors.values()].flatMap((actor) => actor.errors)),

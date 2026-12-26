@@ -43,6 +43,8 @@ it('retains a distinct progress report for each queued child turn even if the fo
   await mkdir(directory)
   const delivery = [], actions = new Map(), replies = []
   const release = Promise.withResolvers()
+  const firstTerminal = Promise.withResolvers(), publish = Promise.withResolvers()
+  const followUp = Promise.withResolvers()
   const rootSink = {
     async deliverMessage(effect) {
       delivery.push(effect)
@@ -58,8 +60,10 @@ it('retains a distinct progress report for each queued child turn even if the fo
         return {type:'tools',calls:[call(args)]}
       }
       replies.push(request.messages.at(-1))
-      if (actions.get(request.inputId) > 0)
+      if (actions.get(request.inputId) > 0) {
+        followUp.resolve(request.inputId)
         throw Object.assign(new Error('failed after reporting'),{code:'MODEL_TRUNCATED'})
+      }
       await release.promise
       emit('First result')
       return {type:'end'}
@@ -67,13 +71,29 @@ it('retains a distinct progress report for each queued child turn even if the fo
   })
   try {
     await withResource(await localWorkspace(directory,{home:path.join(scratch.path,'home')}), async workspace => {
-      const service = await createTeammatesService({workspace,root,rootSink,modelFactory,config:teammatesConfig(),
+      // Hold the first terminal fact before publication, while the real
+      // child session is free to start and report on its queued input.
+      const gated = { ...workspace, location(...args) {
+        const loc = workspace.location(...args)
+        return { ...loc, async turnUsage(log, inputId, start) {
+          if (actions.get(inputId) === 0) {
+            firstTerminal.resolve(inputId)
+            await publish.promise
+          }
+          return loc.turnUsage(log, inputId, start)
+        } }
+      } }
+      const service = await createTeammatesService({workspace:gated,root,rootSink,modelFactory,config:teammatesConfig(),
         ledgerRoot:path.join(scratch.path,'mail')})
       try {
         await service.spawn({role:'architect',name:'design',description:'Design review',prompt:'First',operationId:'start'})
         await vi.waitFor(() => expect(replies.length).toBe(1),{timeout:10000})
         await service.send({target:'design',message:'Second',messageId:'follow-up'})
         release.resolve()
+        const [first, second] = await Promise.all([firstTerminal.promise, followUp.promise])
+        expect(second).toBe('follow-up')
+        expect((await service.listAgents()).agents.find(m => m.name === 'design').activeTurnId).toBe(first)
+        publish.resolve()
         await vi.waitFor(() => expect(delivery.filter(item => item.kind === 'completion')).toHaveLength(2),
           {timeout:15000})
         expect(replies.map(r => r.errorCode)).toEqual([undefined,undefined])
@@ -85,6 +105,7 @@ it('retains a distinct progress report for each queued child turn even if the fo
         expect(rootSink.startTurn).not.toHaveBeenCalled()
       } finally {
         release.resolve()
+        publish.resolve()
         await service.close()
       }
     })

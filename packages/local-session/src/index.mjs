@@ -109,6 +109,7 @@ export {
   readTeammatesOperatorState,
 } from './teammates-service.mjs'
 export { TEAMMATE_TOOL_NAMES, createTeammatesTools } from './teammates-tools.mjs'
+export { latestLead } from './teammates-delivery.mjs'
 export { TEAM_BOARD_JOURNAL_KIND, createTeamBoardService, readTeamBoardPassive, teamBoardJournalId } from './team-board.mjs'
 export { TEAM_BOARD_DEFAULT_MAX_TASKS } from '@ih-neo/agent-team'
 export {
@@ -146,8 +147,8 @@ import { withPtcApprovalWait } from './ptc-approval-wait.mjs'
 import { programMemory } from './ptc-registry.mjs'
 import { teammateInstructions } from './teammates-service.mjs'
 import {
-  createTeamPresentationIndex, handledTeamNotice, reportOnlyTeamWakes, inlineTeamInputs,
-  observedTeamNotices, readTeamActivity, settledTeamNoticeIds,
+  createTeamPresentationIndex, handledTeamNotice, retiredTeamReports, teamAssignmentStart, inlineTeamInputs,
+  observedTeamNotices, readTeamActivity, settledTeamNoticeIds, supersededTeamNotice,
 } from './teammates-delivery.mjs'
 import { createPtcRunJournal } from './ptc-runs.mjs'
 import { readPlanTool } from './read-plan.mjs'
@@ -1922,6 +1923,7 @@ export async function localWorkspace(directory, options = {}) {
           yieldToSteering: { waits: ['wait_agent'] },
           ...(teamNoticeId && {
             handledHostInput: (input) => delivered.has(input.inputId) ||
+              supersededTeamNotice(input, session?.snapshot().inputs) ||
               handledTeamNotice(log, sessionId, teamNoticeId, input, openedThrough, teamPresentations,
                 revision => session?.eventsAfter(revision)),
             inlineHostInputs: (active, notices) =>
@@ -2281,6 +2283,8 @@ export async function localWorkspace(directory, options = {}) {
       return {
         session,
         submit,
+        retiredTeamReports: history =>
+          retiredTeamReports(history, sessionId, teamNoticeId).resolve(teamPresentations),
         // The caller selects a route for this question only. Apply the same
         // metering, presentation and disposal lifecycle as a selected turn.
         async aside(id, text, selected) {
@@ -2392,7 +2396,10 @@ export async function localWorkspace(directory, options = {}) {
       display: (log, ids) => presentationStore(sessionId, log).read(ids),
       settledTeamNoticeIds: (log, teamId) =>
         settledTeamNoticeIds(log, sessionId, teamId, presentationStore(sessionId, log)),
-      reportOnlyTeamWakes: (history, teamId) => reportOnlyTeamWakes(history, sessionId, teamId),
+      retiredTeamReports: (log, history, teamId) =>
+        retiredTeamReports(history, sessionId, teamId).read(presentationStore(sessionId, log)),
+      teamAssignmentStart: (snapshot, entryAt, teamId, inputId) =>
+        teamAssignmentStart(snapshot, entryAt, sessionId, teamId, inputId),
       observedTeamNotices: (log, teamId, turn) =>
         observedTeamNotices(log, sessionId, teamId, turn, presentationStore(sessionId, log)),
       async todos(log) {

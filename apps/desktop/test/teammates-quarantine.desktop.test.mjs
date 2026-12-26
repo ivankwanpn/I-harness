@@ -27,23 +27,38 @@ const lastUserText = (body) => {
       : ''
 }
 
-it('Desktop valid abandon RPC audits a real orphan without model calls on restart, delivers one host notice, and persists abandoned-unknown through real read/UI data', async () => {
+it.each([false, true])('Desktop valid abandon RPC audits a real orphan, delivers one notice to the last lead and stays quiet on restart (named lead %s)', async named => {
   const root = await mkdtemp(path.join(tmpdir(), 'neo-team-desktop-quarantine-'))
   const workspace = path.join(root, 'workspace')
   const home = path.join(root, 'state')
   await mkdir(workspace)
   await writeFile(path.join(workspace, 'task.txt'), 'hello\n')
   const packets = []
-  const peer = await startLocalModels({
+  const startPeer = route => startLocalModels({
     usage: () => usage,
     async handleTool(packet) {
       const names = new Set(packet.offered ?? [])
-      packets.push({ names: [...names], user: lastUserText(packet.body), result: packet.result })
+      packets.push({ route, model: packet.body.model, names: [...names], user: lastUserText(packet.body), result: packet.result })
       if (packet.result) return { text: 'Tool observed.' }
       if (names.has('subagent')) return { text: 'Root awake for operator notice.' }
       return { text: 'Root observed operator notice.' }
     },
   })
+  const peer = await startPeer('default')
+  const secondary = named ? await startPeer('secondary') : undefined
+  const selection = { profile: 'secondary', model: 'lead-b' }
+  if (secondary) {
+    const settings = path.join(root, 'config')
+    await mkdir(settings)
+    vi.stubEnv('IH_CONFIG_DIR', settings)
+    vi.stubEnv('NEO_TEST_QUARANTINE_KEY', 'synthetic')
+    await writeFile(path.join(settings, 'settings.json'), JSON.stringify({
+      llm: { providers: { secondary: {
+        protocol: 'openai-completions', apiKeyEnv: 'NEO_TEST_QUARANTINE_KEY', baseURL: secondary.baseUrl,
+        models: [{ id: selection.model, name: selection.model }],
+      } } },
+    }))
+  }
   vi.stubEnv('IH_NEO_BASE_URL', peer.baseUrl)
   vi.stubEnv('IH_NEO_MODEL', 'fixture')
   vi.stubEnv('IH_NEO_PROTOCOL', 'chat')
@@ -57,6 +72,7 @@ it('Desktop valid abandon RPC audits a real orphan without model calls on restar
     await oldActorHost?.close().catch(() => {})
     await oldWs?.close().catch(() => {})
     await peer.close()
+    await secondary?.close()
     await rm(root, { recursive: true, force: true })
     vi.unstubAllEnvs()
   })
@@ -197,6 +213,22 @@ it('Desktop valid abandon RPC audits a real orphan without model calls on restar
     }),
   ])
   expect(packets).toHaveLength(0)
+  if (named) {
+    // Keep the empty open-view snapshot. A lead can finish and release its
+    // writer before Team has ever created a service for this session.
+    expect((await readRootHistory()).inputs).toHaveLength(0)
+    expect(await host.request('teammates/mode/read', { sessionId })).toMatchObject({ enabled: false })
+    const inputId = 'named-lead'
+    await host.request('submit', {
+      sessionId, inputId, text: 'Acknowledge the assignment.', mode: 'workspace', approval: 'full-access', selection,
+    })
+    await vi.waitFor(() => expect(notices.some(n => n.record?.fact.type === 'turn/end' &&
+      n.record.fact.inputId === inputId)).toBe(true), { timeout: 12000 })
+    expect(await host.request('teammates/mode/read', { sessionId })).toMatchObject({ enabled: false, busy: false })
+    expect(packets).toMatchObject([{ route: 'secondary', model: selection.model }])
+    expect(packets[0].names).not.toContain('subagent')
+  }
+  const beforeNotice = packets.length
   const enabled = await host.request('teammates/mode', { sessionId, enabled: true })
   expect(enabled).toMatchObject({ enabled: true, birth })
   const readOn = await host.request('teammates/quarantine/read', { sessionId })
@@ -229,11 +261,13 @@ it('Desktop valid abandon RPC audits a real orphan without model calls on restar
     lateTerminalFact: null,
   })
   // Host notice wakes the idle root once through the real Desktop model route.
-  await vi.waitFor(() => expect(packets).toHaveLength(1), { timeout: 12000 })
-  expect(packets[0].user).toContain('Operator disposition recorded')
-  expect(packets[0].user).toContain('abandoned-unknown')
-  expect(packets[0].user).toContain('side effects are unknown')
-  expect(packets[0].user).toContain('Do not retry as if no side effects occurred')
+  await vi.waitFor(() => expect(packets).toHaveLength(beforeNotice + 1), { timeout: 12000 })
+  const notice = packets[beforeNotice]
+  expect(notice).toMatchObject(named ? { route: 'secondary', model: selection.model } : { route: 'default', model: 'fixture' })
+  expect(notice.user).toContain('Operator disposition recorded')
+  expect(notice.user).toContain('abandoned-unknown')
+  expect(notice.user).toContain('side effects are unknown')
+  expect(notice.user).toContain('Do not retry as if no side effects occurred')
   await vi.waitFor(async () => {
     const history = await readRootHistory()
     const noticeInputs = history.inputs.filter(
@@ -242,6 +276,11 @@ it('Desktop valid abandon RPC audits a real orphan without model calls on restar
     expect(noticeInputs).toHaveLength(1)
     expect(noticeInputs[0]).toMatchObject({ status: 'completed' })
     expect(noticeInputs[0].text).toContain('Operator disposition recorded')
+    if (named) {
+      const lead = history.inputs.find(i => i.inputId === 'named-lead')
+      expect(lead).toMatchObject({ status: 'completed', binding: selection })
+      expect(noticeInputs[0].binding).toEqual(lead.binding)
+    }
   }, { timeout: 12000 })
 
   const afterAction = await host.request('teammates/quarantine/read', { sessionId })

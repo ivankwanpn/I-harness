@@ -2,17 +2,18 @@ import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { openTextEventHistory, turnOriginJournalHeader } from '@ih-neo/commit-log-journal'
 import { localWorkspace, withResource } from '@ih-neo/local-session'
 import { replaySessionGoalV3, transitionSessionGoalV3 } from '@ih-neo/session-goal'
-import { workspaceFileReader } from '@ih-neo/workspace-tools'
+import * as workspaceTools from '@ih-neo/workspace-tools'
 import { goalV3Tools } from '../src/goal-v3-tools.mjs'
 import { recoveryFileKey, recoveryOperationKey } from '../src/tool-recovery.mjs'
 import { todoWriteTool } from '../src/session-todos.mjs'
 import { checkedWorkspaceFiles, goalTurnIntegration, turnVerification } from '../src/teammate-verification.mjs'
 import { teammateChildSessionId } from '../src/teammates-actor-host.mjs'
 
+const { workspaceFileReader } = workspaceTools
 const sessionId = 'proof'
 const signal = new AbortController().signal
 const revision = 'a'.repeat(40)
@@ -1558,7 +1559,11 @@ it.each([
 it('can verify a complete short file within a prefix smaller than the minimum page', async () => {
   const f = await filePair('Read only the first 3 bytes of prefix.md.', ['prefix.md'])
   await writeFile(path.join(f.workspace, 'prefix.md'), 'abc')
-  await f.recordRead(0, { maxBytes: 4 })
+  const page = await f.recordRead(0, { maxBytes: 4 })
+  f.record('run_workspace_check', { checkId: 'prefix' }, {
+    kind: 'workspace-check-receipt', checkId: 'prefix', status: 'passed', exitCode: 0,
+    closeObserved: true, truncated: false, checkedFiles: [{ path: './prefix.md', version: page.version }],
+  })
   expect((await f.complete()).errorCode).toBeUndefined()
 })
 
@@ -1583,6 +1588,107 @@ it('limits the verifier itself to the requested prefix', async () => {
   expect(result.errorCode, result.content).toBeUndefined()
   expect(queries).toEqual([{ path: name, revision, version: page.version, offset: 0, maxBytes: 8 }])
 })
+
+it.each([
+  'Read only the first 4 bytes of prefix.md. Read the first 8 bytes of prefix.md.',
+  'Read the first 8 bytes of prefix.md. Read only the first 4 bytes of prefix.md.',
+  'Read only the first 4 bytes of prefix.md. Read only the first 8 bytes of prefix.md.',
+])('rejects conflicting read bounds without asking for more bytes (%s)', async objective => {
+  const f = await filePair(objective, ['prefix.md'])
+  await f.recordRead(0, { maxBytes: 8 })
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain('conflicting read requirements')
+})
+
+it('detects an over-read under a different spelling of the same path', async () => {
+  const f = await filePair('Read only the first 4 bytes of prefix.md.', ['prefix.md'])
+  await f.recordRead(0, { path: './prefix.md', maxBytes: 8 })
+  await f.recordRead(0, { maxBytes: 4 })
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain('beyond the requested prefix')
+})
+
+it('allows compatible read sizes within the explicit ceiling', async () => {
+  const f = await filePair('Read only the first 8 bytes of prefix.md. Read the first 4 bytes of prefix.md.', ['prefix.md'])
+  await f.recordRead(0, { maxBytes: 8 })
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({ readBytes: 8 })
+})
+
+it.each([1, 2, 3])('keeps workspace check pins within a %i-byte read ceiling', async limit => {
+  const name = 'prefix.md'
+  const f = await filePair('Read only the first ' + limit + ' bytes of prefix.md.', [name])
+  const read = await workspaceFileReader(f.workspace)
+  const page = await read({ path: name, maxBytes: 4 }, signal)
+  f.record('read_file', { path: name, maxBytes: limit }, {
+    ...page, content: page.content.slice(0, limit), nextOffset: limit,
+  })
+  f.record('run_workspace_check', { checkId: 'prefix' }, {
+    kind: 'workspace-check-receipt', checkId: 'prefix', status: 'passed', exitCode: 0,
+    closeObserved: true, truncated: false, checkedFiles: [{ path: name, version: page.version }],
+  })
+  const probe = vi.fn(read)
+  const reader = vi.spyOn(workspaceTools, 'workspaceFileReader').mockResolvedValue(probe)
+  onTestFinished(() => reader.mockRestore())
+  expect((await f.complete()).errorCode).toBe(pending)
+  expect(probe).not.toHaveBeenCalled()
+})
+
+it.each([4, 12])('honors an explicit read limit after creating the same file (%i bytes read)', async maxBytes => {
+  const name = 'prefix.md'
+  const content = '123456789abc'
+  const file = { path: name, version: revision, totalBytes: 12 }
+  const page = size => ({ ...file, offset: 0, content: content.slice(0, size), ...(size < 12 && { nextOffset: size }) })
+  const queries = []
+  const f = fixture('Create prefix.md. Read only the first 4 bytes of prefix.md.', { source: { proposal: {
+    ...source.proposal, readFilePage: async args => { queries.push(args); return page(args.maxBytes) },
+  } } })
+  f.record('create_workspace_file', { path: name, content }, file)
+  f.record('read_file', { path: name, maxBytes }, page(maxBytes))
+  const result = await f.complete()
+  if (maxBytes > 4) {
+    expect(result.errorCode, result.content).toBe(pending)
+    expect(result.content).toContain('beyond the requested prefix')
+    expect(queries).toEqual([])
+    return
+  }
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(queries).toEqual([{ path: name, version: revision, revision, offset: 0, maxBytes: 4 }])
+  expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({
+    kind: 'file', version: revision, readBytes: 4, totalBytes: 12, read: { anchor: expect.any(String) },
+    sha256: createHash('sha256').update('1234').digest('hex'),
+  })
+})
+
+it.each(['valid', 'missing', 'before write', 'wrong version', 'wrong prefix', 'wrong length', 'unrestricted'])(
+  'keeps the versioned write and UTF-8 readback checks for a restricted delivery (%s)', async scenario => {
+    const name = 'prefix.md'
+    const content = '文!12345678'
+    const objective = scenario === 'unrestricted'
+      ? 'Create prefix.md. Read the first 4 bytes of prefix.md.'
+      : '建立 prefix.md。只讀取 prefix.md 前 4 個位元組。'
+    const f = await filePair(objective, [name])
+    await writeFile(path.join(f.workspace, name), content)
+    const args = { path: name, maxBytes: 4 }
+    const page = await (await workspaceFileReader(f.workspace))(args, signal)
+    expect(page).toMatchObject({ content: '文!', nextOffset: 4, totalBytes: 12 })
+    if (scenario === 'before write') f.record('read_file', args, page)
+    const created = scenario === 'wrong prefix' ? '文?12345678' : scenario === 'wrong length' ? content + 'x' : content
+    f.record('create_workspace_file', { path: name, content: created },
+      { path: name, version: page.version, totalBytes: page.totalBytes })
+    if (scenario !== 'missing' && scenario !== 'before write')
+      f.record('read_file', args, scenario === 'wrong version' ? { ...page, version: '0'.repeat(64) } : page)
+    const result = await f.complete()
+    expect(result.errorCode, result.content).toBe(scenario === 'valid' ? undefined : pending)
+    if (scenario === 'valid') {
+      expect(JSON.parse(f.goal().completion.evidence[0])).toMatchObject({
+        version: page.version, readBytes: 4, totalBytes: 12, sha256: createHash('sha256').update('文!').digest('hex'),
+      })
+    } else if (scenario !== 'unrestricted') expect(result.content).not.toMatch(/read all pages|needs a complete read/i)
+  })
 
 it('can verify an exact prefix just beyond the maximum native read size', async () => {
   const f = await filePair('Read only the first 65537 bytes of prefix.md.', ['prefix.md'])

@@ -17,12 +17,13 @@ const delegate = 'Delegate a review, then finish your turn.'
 const review = 'Review this synthetic assignment.'
 const finding = 'Reviewer-only result: the second route owns this report.'
 const fresh = 'Confirm the new lead is available.'
+const privateB = 'Private instruction for lead B only. Read check.txt if the review has not arrived.'
 const route = profile => ({ profile, model: 'lead-' + profile })
 const until = assertion => vi.waitFor(assertion, { timeout: 15000 })
 
 // The peers have distinct loopback endpoints as well as distinct model IDs.
 // A stale selection must fail the test even if the answer text looks right.
-async function fixture(busy = false) {
+async function fixture(busy = false, firstDelegates = false) {
   const temp = await mkdtempDisposable(path.join(tmpdir(), 'neo-team-binding-'))
   const workspace = path.join(temp.path, 'workspace'), home = path.join(temp.path, 'home')
   const config = path.join(temp.path, 'config')
@@ -58,8 +59,8 @@ async function fixture(busy = false) {
           await child.promise
           return { text: finding }
         }
-        if (result?.id === 'dispatch') {
-          if (!busy) return { text: 'Reviewer dispatched.' }
+        if (text === privateB || result?.id === 'dispatch') {
+          if (!busy && text !== privateB) return { text: 'Reviewer dispatched.' }
           paused = true
           await lead.promise
           return { tool: 'read_file', id: 'lead-read', args: { path: 'check.txt' } }
@@ -99,12 +100,12 @@ async function fixture(busy = false) {
     await until(() => expect(notices.some(n => n.record?.fact.type === 'turn/end' &&
       n.record.fact.inputId === inputId)).toBe(true))
   }
-  await submit('first', ready, 'a')
-  await submit('second', delegate, 'b')
+  await submit('first', firstDelegates ? delegate : ready, 'a')
+  if (!firstDelegates) await submit('second', delegate, 'b')
   await until(() => expect(requests.filter(r => r.text === review)).toHaveLength(1))
   expect(await rpc('teammates/mode/read')).toMatchObject({ enabled: true, busy })
-  expect(requests.filter(r => r.text === review)[0]).toMatchObject(route('b'))
-  expect(requests.filter(r => r.profile === 'a').map(r => r.text)).toEqual([ready])
+  expect(requests.find(r => r.text === review)).toMatchObject(route(firstDelegates ? 'a' : 'b'))
+  if (!firstDelegates) expect(requests.filter(r => r.profile === 'a').map(r => r.text)).toEqual([ready])
   return {
     rpc, history, submit, birth, requests, notices, errors,
     release: () => child.resolve(),
@@ -144,8 +145,14 @@ it.each([false, true])('routes reports from A’s Team to the selected named lea
       steerId: report.inputId, inputId: 'second', start: second.start, status: 'applied', text: report.text,
     }])
     expect(f.requests[before].messages.at(-2)).toMatchObject({ role: 'tool', tool_call_id: 'lead-read' })
+    expect(f.notices.find(n => n.record?.fact.type === 'input/cancelled')?.record)
+      .toMatchObject({ teammateReportParent: 'second', teammateReportText: report.text })
   }
   await f.reopen()
+  if (busy) {
+    const replay = (await f.rpc('open')).events.find(e => e.fact.type === 'input/cancelled')
+    expect(replay).toMatchObject({ teammateReportParent: 'second', teammateReportText: report.text })
+  }
   expect((await f.history()).headRevision).toBe(prior.headRevision)
   expect(f.requests).toHaveLength(before + 1)
   await f.submit('fresh', fresh, 'b', 'ask-changes')
@@ -156,6 +163,67 @@ it.each([false, true])('routes reports from A’s Team to the selected named lea
   expect(f.requests).toHaveLength(before + 2)
   expect(f.requests.filter(r => r.profile === 'a').map(r => r.text)).toEqual([ready])
   expect(f.requests.filter(r => r.text.includes(finding))).toHaveLength(1)
+  expect(f.errors).toEqual([])
+}, 45000)
+
+it('routes a report queued behind a pending switch to B without exposing B’s input to A', async () => {
+  const select = sessions.selectModel, create = sessions.createTeammatesService
+  const releaseSelection = Promise.withResolvers()
+  onTestFinished(() => releaseSelection.resolve())
+  let selecting = false, queued = false
+  // B already holds the session queue, but has not committed its input.
+  // The real child delivery enters that same queue before B is allowed to start.
+  vi.spyOn(sessions, 'selectModel').mockImplementation(async (load, choice) => {
+    if (choice?.profile === 'b') {
+      selecting = true
+      await releaseSelection.promise
+    }
+    return select(load, choice)
+  })
+  vi.spyOn(sessions, 'createTeammatesService').mockImplementation(options => create({
+    ...options, rootSink: {
+      ...options.rootSink,
+      deliverMessage(effect) {
+        const pending = options.rootSink.deliverMessage(effect)
+        queued = true
+        return pending
+      },
+    },
+  }))
+  const f = await fixture(false, true)
+  const admission = f.rpc('submit', {
+    inputId: 'second', text: privateB, selection: route('b'), mode: 'workspace', approval: 'full-access',
+  })
+  try {
+    await until(() => expect(selecting).toBe(true))
+    f.release()
+    await until(() => expect(queued).toBe(true))
+    expect((await f.history()).inputs.map(i => i.inputId)).toEqual(['first'])
+  } finally {
+    releaseSelection.resolve()
+  }
+  await admission
+  const notice = (...types) => f.notices.some(n => types.includes(n.record?.fact.type) &&
+    n.record.fact.inputId.startsWith('teammate:'))
+  await until(() => expect(notice('input/admitted')).toBe(true))
+  f.proceed()
+  await until(() => expect(notice('turn/end', 'input/cancelled')).toBe(true))
+  const prior = await f.history()
+  const [, second, report] = prior.inputs
+  expect(second.binding).toMatchObject(route('b'))
+  expect(f.requests.filter(r => r.profile === 'a' && JSON.stringify(r.messages).includes(privateB))).toHaveLength(0)
+  expect(report).toMatchObject({ binding: second.binding, status: 'cancelled' })
+  expect(JSON.parse(report.text).answer).toBe(finding)
+  expect(second.answer).toBe('Report integrated.')
+  const packets = f.requests.filter(r => r.profile === 'b')
+  // The notice may join B's first request or the request just after the read.
+  // In either order it appears once, following the human input in the same turn.
+  expect(packets[0].messages.some(m => m.role === 'user' && m.content === privateB)).toBe(true)
+  expect(packets.map(r => r.text)).toEqual(packets[0].text === privateB ? [privateB, report.text] : [report.text])
+  expect(packets.at(-1).messages.filter(m => m.role === 'user' && [privateB, report.text].includes(m.content))
+    .map(m => m.content)).toEqual([privateB, report.text])
+  expect(f.notices.find(n => n.record?.fact.type === 'input/cancelled')?.record)
+    .toMatchObject({ teammateReportParent: 'second', teammateReportText: report.text })
   expect(f.errors).toEqual([])
 }, 45000)
 

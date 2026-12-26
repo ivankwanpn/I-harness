@@ -5,7 +5,8 @@ import { acknowledgeInterruptedTurn, cancelQueuedInput, openTextSession } from '
 import { makeCompletionMessageId } from '@ih-neo/teammates'
 import { programReceipts } from '../src/ptc-receipts.mjs'
 import {
-  createTeamPresentationIndex, handledTeamNotice, inlineTeamInputs, observedTeamNotices, settledTeamNoticeIds,
+  createTeamPresentationIndex, handledTeamNotice, inlineTeamInputs, latestLead, observedTeamNotices,
+  retiredTeamReports, settledTeamNoticeIds, supersededTeamNotice,
 } from '../src/teammates-delivery.mjs'
 
 const root = 'lead'
@@ -183,7 +184,59 @@ it.each(['interrupted', 'completed'])('matches late admission after a newer turn
     expect(history.inputs.filter(input => input.status === 'queued').map(input => [input.inputId, input.text]))
       .toEqual([[unread.inputId, text], [human.inputId, text]])
     expect(history.inputs.find(input => input.inputId === notice.inputId)).toMatchObject({ status: 'cancelled', text })
+    expect((await retiredTeamReports(history, root, teamId).read(presentations)).get(notice.inputId)).toEqual(
+      status === 'completed' ? { text, parent: inputId } : { text, only: true },
+    )
   }
+})
+
+it('groups only consumed reports with the original work even after another turn lists the whole roster', async () => {
+  const { inputId, start, facts, queued, presentations } = readTwo()
+  const unrelated = { ...notice, inputId: 'teammate:' + id('older') }
+  const all = [...queued, unrelated]
+  facts.push(...all,
+    { type: 'tool/result', inputId, start, request: 5, callId: 'next', content: 'ok' },
+    { type: 'turn/end', inputId, start, answer: 'Both received.' },
+    ...all.map(row => ({ type: 'input/cancelled', inputId: row.inputId })),
+    { type: 'input/admitted', inputId: 'next', text: 'Roster?', origin: { kind: 'human' } },
+  )
+  const later = facts.push({ type: 'turn/start', inputId: 'next' })
+  const request = facts.push({ type: 'tool/request', inputId: 'next', start: later, text: '',
+    calls: [{ id: 'list', name: 'list_agents', argumentsJson: '{}' }] })
+  facts.push({ type: 'tool/result', inputId: 'next', start: later, request, callId: 'list',
+    content: JSON.stringify({ agents: ['first', 'second', 'older'].map(turnId => ({
+      ...agent, lastReceipt: { ...agent.lastReceipt, turnId },
+    })) }) },
+    { type: 'turn/end', inputId: 'next', start: later, answer: 'Listed.' })
+  const rows = await retiredTeamReports(openTextEventHistory(journal(facts)()), root, teamId).read(presentations)
+  expect(rows.size).toBe(3)
+  for (const row of queued) expect(rows.get(row.inputId)).toEqual({ text, parent: inputId })
+  expect(rows.get(unrelated.inputId)).toEqual({ text, only: true })
+})
+
+it('uses the confirmed consumer instead of an earlier unverified roster read on both live and cold display', async () => {
+  const { inputId, start, facts, presentations } = readTwo()
+  facts.push({ type: 'tool/result', inputId, start, request: 5, callId: 'next', content: 'ok' },
+    { type: 'turn/end', inputId, start, answer: 'Initial.' },
+    { type: 'input/admitted', inputId: 'b', text: 'Integrate.', origin: { kind: 'human' } })
+  const later = facts.push({ type: 'turn/start', inputId: 'b' })
+  const request = facts.push({ type: 'tool/request', inputId: 'b', start: later, text: '',
+    calls: [{ id: 'wait', name: 'wait_agent', argumentsJson: '{}' }] }, notice) - 1
+  const step = facts.push({ type: 'tool/result', inputId: 'b', start: later, request, callId: 'wait',
+    content: JSON.stringify(wait) })
+  facts.push({ type: 'turn/end', inputId: 'b', start: later, answer: 'Integrated.' },
+    { type: 'input/cancelled', inputId: notice.inputId })
+  const history = openTextEventHistory(journal(facts)())
+  const readings = [
+    { ...(await presentations.read())[0], activeContext: true },
+    { inputId: 'b', start: later, step, status: 'completed', inputMeter: { outcome: 'end', attempts: 1 } },
+  ]
+  const view = () => retiredTeamReports(history, root, teamId)
+  const live = createTeamPresentationIndex()
+  for (const reading of readings) live.observe({ type: 'model/presentation', reading })
+  expect(view().resolve(live).get(notice.inputId)).toEqual({ text, parent: 'b' })
+  expect((await view().read({ read: async () => readings })).get(notice.inputId)).toEqual({ text, parent: 'b' })
+  expect((await view().read({ read: async () => [] })).get(notice.inputId)).toEqual({ text, only: true })
 })
 
 it('does not retain a late delivery if another submission won while validating its presentation', async () => {
@@ -219,6 +272,62 @@ it('does not inject an already presented completion when a new human turn overta
   const [, queued, current] = openTextEventHistory(log).inputs
   expect(inlineTeamInputs(log, root, teamId, current, [queued], live).size).toBe(0)
   expect(handledTeamNotice(log, root, teamId, queued, 0, live)).toBe(true)
+})
+
+it('never restarts an older model when a different human route overtook a queued notice', async () => {
+  const a = { version: 1, profile: 'a', model: 'lead-a', fingerprint: 'a'.repeat(64) }
+  const b = { version: 1, profile: 'b', model: 'lead-b', fingerprint: 'b'.repeat(64) }
+  const facts = [
+    { type: 'input/admitted', inputId: 'a', text: 'Review.', binding: a, origin: { kind: 'human' } },
+    { type: 'turn/start', inputId: 'a' }, { ...notice, binding: a },
+    { type: 'input/admitted', inputId: 'b', text: 'New work.', binding: b, origin: { kind: 'human' } },
+    { type: 'turn/end', inputId: 'a', start: 2, answer: 'Delegated.' },
+    { type: 'turn/start', inputId: 'b', beforeQueued: 3 },
+    { type: 'turn/end', inputId: 'b', start: 6, answer: 'New response.' },
+  ]
+  const log = journal(facts)()
+  const { inputs } = openTextEventHistory(log)
+  const neverSeen = { read: async () => [] }
+  expect(supersededTeamNotice(inputs[1], inputs)).toBe(true)
+  expect(supersededTeamNotice({ ...inputs[1], binding: b }, inputs)).toBe(false)
+  expect(await settledTeamNoticeIds(log, root, teamId, neverSeen)).toEqual([notice.inputId])
+  await cancelQueuedInput(commitLogJournal(log), notice.inputId)
+  const reports = await retiredTeamReports(openTextEventHistory(log), root, teamId).read(neverSeen)
+  expect(reports.get(notice.inputId)).toEqual({ text, only: true })
+})
+
+it('chooses the last actual lead start even when a parked input resumed out of order', () => {
+  const human = { kind: 'human' }
+  const history = openTextEventHistory(journal([
+    { type: 'input/admitted', inputId: 'a', text: 'Parked', origin: human },
+    { type: 'input/admitted', inputId: 'b', text: 'First', origin: human },
+    { type: 'turn/start', inputId: 'b', beforeQueued: 1 },
+    { type: 'turn/end', inputId: 'b', start: 3, answer: 'B' },
+    { type: 'turn/start', inputId: 'a' },
+    { type: 'turn/end', inputId: 'a', start: 5, answer: 'A' },
+    { type: 'input/admitted', inputId: 'c', text: 'Not started', origin: human },
+  ])())
+  expect(latestLead(history.inputs)?.inputId).toBe('a')
+  expect(latestLead(history.inputs, true)?.inputId).toBe('a')
+})
+
+it('keeps mail for a queued new lead through cold open until that input actually settles', async () => {
+  const a = { version: 1, profile: 'a', model: 'lead-a', fingerprint: 'a'.repeat(64) }
+  const b = { version: 1, profile: 'b', model: 'lead-b', fingerprint: 'b'.repeat(64) }
+  const facts = [
+    { type: 'input/admitted', inputId: 'a', text: 'First', binding: a, origin: { kind: 'human' } },
+    { type: 'turn/start', inputId: 'a' },
+    { type: 'input/admitted', inputId: 'b', text: 'Second', binding: b, origin: { kind: 'human' } },
+    { ...notice, binding: b },
+    { type: 'turn/end', inputId: 'a', start: 2, answer: 'A' },
+  ]
+  const unread = { read: async () => [] }
+  const log = journal(facts)()
+  const { inputs } = openTextEventHistory(log)
+  expect(supersededTeamNotice(inputs[2], inputs)).toBe(false)
+  expect(await settledTeamNoticeIds(log, root, teamId, unread)).toEqual([])
+  await cancelQueuedInput(commitLogJournal(log), 'b')
+  expect(await settledTeamNoticeIds(log, root, teamId, unread)).toEqual([notice.inputId])
 })
 
 it('does not deliver a child progress message twice when wait already carries it', () => {

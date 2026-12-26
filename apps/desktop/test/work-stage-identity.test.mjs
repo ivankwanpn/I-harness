@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { groupActivities } from '../../../baseline/packages/desktop/src/renderer/session/activity-groups.ts'
 import { workStageIdOf, workStages } from '../../../baseline/packages/desktop/src/renderer/session/work-stages.ts'
 import { reasoningRows } from '../src/ModelPresentation.jsx'
+import { applyNotice, earlierPage, initialView, timelineRows } from '../src/view.mjs'
 
 // A completed Turn folds its whole work into one 「工作過程」 group, like DSH's
 // turn process and ZCode's 已工作 group. Rows that stand outside the group — an
@@ -55,6 +56,145 @@ it('leaves the running turn flat and keeps a later completed turn foldable', () 
   const items = workStages([...rows, ...live], new Map())
   expect(items.filter((row) => row.kind === 'work-stage')).toHaveLength(1)
   expect(items.slice(-2).map((row) => row.id)).toEqual(['message:9', 'tool:10:call_9'])
+})
+
+const teammate = (key, answer) => ({
+  origin: { kind: 'host', purpose: 'teammate' },
+  inputId: 'teammate:~tm-c-' + key.repeat(24),
+  text: JSON.stringify({ status: 'completed', answer }),
+})
+const retire = (revision, report, parent) => ({
+  revision, fact: { type: 'input/cancelled', inputId: report.inputId },
+  teammateReportText: report.text, teammateReportParent: parent,
+})
+
+it('folds both confirmed wait results into the lead work, in admission order, live and on reopening', () => {
+  const lead = { inputId: 'lead', start: 2 }
+  const alpha = teammate('a', 'Alpha findings')
+  const gamma = teammate('b', 'Gamma findings')
+  const request = (id, name) => ({
+    ...lead, type: 'tool/request', text: id, calls: [{ id, name, argumentsPreview: '{}' }],
+  })
+  const result = (request, callId) => ({ ...lead, type: 'tool/result', request, callId, outputPreview: '{}' })
+  const events = [
+    { type: 'input/admitted', inputId: 'lead', text: 'Check both' },
+    { type: 'turn/start', inputId: 'lead' },
+    request('alpha', 'subagent'), result(3, 'alpha'),
+    request('gamma', 'subagent'), result(5, 'gamma'),
+    request('wait', 'wait_agent'),
+    { type: 'input/admitted', ...alpha },
+    { type: 'input/admitted', ...gamma },
+    result(7, 'wait'),
+    { ...lead, type: 'turn/end', answer: 'Combined result' },
+  ].map((fact, i) => ({ revision: i + 1, fact }))
+  events.push(retire(12, gamma, 'lead'), retire(13, alpha, 'lead'))
+  const blocks = new Map([[2, { ...lead, step: 2, status: 'completed', text: 'Plan' }]])
+  const counts = new Map([[11, 7], [12, 8], [13, 9]])
+  const project = view => groupActivities(reasoningRows(timelineRows(view.records), blocks))
+  let live = initialView({ events: [], pending: [], sessionId: 's', headRevision: 0, sequence: 0 })
+  for (const record of events) {
+    live = applyNotice(live, { sessionId: 's', sequence: record.revision, type: 'committed', record })
+    const collapsed = workStages(project(live), new Map())
+    const groups = collapsed.filter(row => row.kind === 'work-stage')
+    if (counts.has(record.revision)) expect(groups).toMatchObject([{ id: 'work:lead', count: counts.get(record.revision) }])
+    else expect(groups).toEqual([])
+    if (record.revision === 10) expect(collapsed.filter(r => r.label === 'team').map(r => r.detail))
+      .toEqual(['Alpha findings', 'Gamma findings'])
+  }
+  const tail = initialView({ events: events.slice(9) })
+  expect(workStageIdOf(project(tail), 'teammate-report:12')).toBe('work:lead')
+  for (const view of [live, initialView({ events }), earlierPage(tail, { events: events.slice(0, 9) })]) {
+    const items = project(view)
+    expect(workStages(items, new Map()).map(r => r.id)).toEqual(['message:1', 'work:lead', 'message:11'])
+    const open = workStages(items, new Map([['work:lead', true]]))
+    expect(open.map(r => r.id)).toEqual([
+      'message:1', 'work:lead', 'reasoning:2:2', 'message:3', 'tool:3:alpha', 'message:5', 'tool:5:gamma',
+      'message:7', 'tool:7:wait', 'teammate-report:8', 'teammate-report:9', 'message:11',
+    ])
+    expect(open.filter(r => r.label === 'team')).toMatchObject([
+      { inputId: alpha.inputId, seqs: [8], detail: 'Alpha findings' },
+      { inputId: gamma.inputId, seqs: [9], detail: 'Gamma findings' },
+    ])
+    for (const id of ['teammate-report:8', 'teammate-report:9']) expect(workStageIdOf(items, id)).toBe('work:lead')
+  }
+})
+
+it('keeps the original notice identity on a page starting at steering, even if the lead is still running', () => {
+  const report = teammate('a', 'Report')
+  const { inputId: steerId, origin, text } = report
+  const lead = { inputId: 'lead', start: 2 }
+  const page = [
+    { revision: 4, fact: { ...lead, type: 'steer/admitted', steerId, origin, text } },
+    { revision: 5, fact: { ...lead, type: 'steer/applied', steerIds: [steerId] } },
+  ]
+  const end = { revision: 7, fact: { ...lead, type: 'turn/end', answer: 'Done' } }
+  const receipt = retire(6, report, 'lead')
+  const activity = { id: 'teammate-report:4', inputId: steerId, detail: 'Report' }
+  expect(workStages(timelineRows([...page, receipt]), new Map()))
+    .toMatchObject([{ ...activity, turn: { id: 'lead', complete: false } }])
+  expect(workStages(timelineRows([...page, receipt, end]), new Map()))
+    .toMatchObject([{ id: 'work:lead', count: 1 }, { text: 'Done' }])
+  expect(workStages(timelineRows([...page, { ...end, revision: 6 }]), new Map()))
+    .toMatchObject([{ ...activity, turn: { id: steerId } }, { text: 'Done' }])
+})
+
+it.each(['steer', 'wait_agent', 'list_agents'])('never puts the consuming turn before its input via %s', via => {
+  const report = teammate('a', 'Review')
+  const b = { inputId: 'B', start: 6 }
+  const events = [
+    { type: 'input/admitted', inputId: 'A', text: 'One' },
+    { type: 'turn/start', inputId: 'A' },
+    { type: 'input/admitted', ...report },
+    { type: 'input/admitted', inputId: 'B', text: 'Two' },
+    { type: 'turn/end', inputId: 'A', start: 2, answer: 'First' },
+    { type: 'turn/start', inputId: 'B', beforeQueued: 3 },
+    ...(via === 'steer' ? [
+      { type: 'steer/admitted', ...b, steerId: report.inputId, text: report.text, origin: report.origin },
+      { type: 'steer/applied', ...b, steerIds: [report.inputId] },
+    ] : [
+      { type: 'tool/request', ...b, calls: [{ id: 'read', name: via }] },
+      { type: 'tool/result', ...b, request: 7, callId: 'read', outputPreview: '{}' },
+    ]),
+    { type: 'turn/end', ...b, answer: 'Second' },
+  ].map((fact, i) => ({ revision: i + 1, fact }))
+  events.push(retire(10, report, 'B'))
+  const items = groupActivities(reasoningRows(timelineRows(events), new Map()))
+  const separate = via === 'steer' ? [] : ['teammate-report:3']
+  expect(workStages(items, new Map()).map(r => r.id)).toEqual([
+    'message:1', ...separate, 'message:4', 'message:5', 'work:B', 'message:9',
+  ])
+  const open = workStages(items, new Map([['work:B', true]]))
+  expect(open.filter(r => r.label === 'team')).toMatchObject([
+    { id: 'teammate-report:3', inputId: report.inputId, detail: 'Review' },
+  ])
+  expect(open.find(r => r.label === 'team').seqs).toEqual(via === 'steer' ? [7, 3] : [3])
+  expect(workStageIdOf(items, 'teammate-report:3')).toBe(via === 'steer' ? 'work:B' : undefined)
+})
+
+it('never borrows a neighbouring human turn for an unconfirmed or late report with the same text', () => {
+  const accepted = teammate('a', 'Same')
+  const pending = teammate('b', 'Same')
+  const late = teammate('c', 'Same')
+  const events = [
+    { type: 'input/admitted', inputId: 'first', text: 'One' },
+    { type: 'turn/start', inputId: 'first' },
+    { type: 'input/admitted', ...accepted },
+    { type: 'turn/end', inputId: 'first', start: 2, answer: 'Done' },
+    { type: 'input/admitted', inputId: 'second', text: 'Two' },
+    { type: 'turn/start', inputId: 'second' },
+    { type: 'input/admitted', ...pending },
+    { type: 'input/admitted', ...late },
+    { type: 'tool/request', inputId: 'second', start: 6, calls: [{ id: 'read', name: 'read_file' }] },
+    { type: 'turn/end', inputId: 'second', start: 6, answer: 'Done again' },
+  ].map((fact, i) => ({ revision: i + 1, fact }))
+  events.push(retire(11, accepted, 'first'), { ...retire(12, late), teammateReportOnly: true })
+  const items = groupActivities(reasoningRows(timelineRows(events), new Map()))
+  expect(workStages(items, new Map()).map(r => r.id)).toEqual([
+    'message:1', 'work:first', 'message:4', 'message:5', 'teammate-report:7', 'teammate-report:8',
+    'work:second', 'message:10',
+  ])
+  expect(items.find(r => r.id === 'teammate-report:7')).toMatchObject({ detail: 'Same', turn: { id: pending.inputId } })
+  expect(items.find(r => r.id === 'teammate-report:8')).toMatchObject({ role: 'assistant', turn: { id: late.inputId } })
 })
 
 it('resolves the stage that folds a row and leaves visible rows outside', () => {
@@ -185,8 +325,7 @@ it('folds finished PTC and command failures once and keeps errors inspectable in
   expect(workStages(reasoningRows(live, new Map()), new Map())).toEqual(live)
 })
 
-it('folds a background promotion only when a later matching terminal receipt was confirmed', async () => {
-  const { timelineRows } = await import('../src/view.mjs')
+it('folds a background promotion only when a later matching terminal receipt was confirmed', () => {
   const facts = [
     { type: 'tool/request', calls: [{ id:'bg', name:'run_local_command', argumentsPreview:'{}' }] },
     { type: 'tool/result', request:2, callId:'bg', outputPreview:'{"status":"running","jobId":"j1"}' },

@@ -73,6 +73,28 @@ function queuedCompletion(input) {
   return input.status === 'queued' && isTeamCompletion(input) && !!input.text
 }
 
+// Admission order can differ from execution order after a queue resume.
+export function latestLead(inputs, humanOnly = false) {
+  let last
+  for (const input of inputs) {
+    if (input.start > (last?.start ?? 0) &&
+        (humanOnly ? input.origin?.kind === 'human' : input.origin?.kind !== 'host')) last = input
+  }
+  return last
+}
+
+// A human turn can overtake a notification after it was bound. Keep the
+// report visible, but never send the newer transcript to its old route.
+export function supersededTeamNotice(input, inputs) {
+  if (!inputs || input.status !== 'queued' || input.origin?.kind !== 'host' ||
+      input.origin.purpose !== 'teammate' || !input.binding) return false
+  const lead = latestLead(inputs)
+  if (!lead || lead.binding?.fingerprint === input.binding.fingerprint) return false
+  // A cold reopen can still have the intended human turn ahead in the queue.
+  return !inputs.some(i => i.status === 'queued' && i.origin?.kind === 'human' &&
+    lead.start < i.admitted && i.admitted < input.admitted && i.binding?.fingerprint === input.binding.fingerprint)
+}
+
 // Associate each observation with the next model step and its committed
 // outcome. A crash immediately after the result leaves no such pair.
 function observationSteps(history, turn, root, teamId, wanted, pending) {
@@ -144,30 +166,68 @@ export function inlineTeamInputs(log, root, teamId, active, notices, live, opene
   return new Set(pending.keys())
 }
 
-// Presentation only. A report already read by a subsequently interrupted
-// parent has no final reply to summarize it. Keep the original text visible.
-export function reportOnlyTeamWakes(history, root, teamId) {
-  const ids = heldTeamWakes(history, root, teamId)
-  const retired = new Map(history.inputs
-    .filter(i => i.status === 'cancelled' && isTeamCompletion(i)).map(i => [i.inputId, i.text]))
-  if (retired.size) for (const turn of history.inputs) {
-    if (!['interrupted', 'failed', 'stopped'].includes(turn.status)) continue
-    const seen = observationSteps(history, turn, root, teamId, item => retired.get(item.inputId) === item.text)
-    for (const step of seen.values()) for (const id of step.ids.keys()) ids.add(id)
+// Display only. Resolve ownership from the same presentation evidence used
+// for delivery. Reopening reads only turns which could have seen a report.
+export function retiredTeamReports(history, root, teamId) {
+  const held = heldTeamWakes(history, root, teamId)
+  const reports = new Map()
+  const pending = new Map()
+  for (const input of history.inputs) {
+    if (input.status !== 'cancelled' || input.origin?.kind !== 'host' || input.origin.purpose !== 'teammate') continue
+    const row = { text: input.text, ...(isTeamCompletion(input) && { only: true }) }
+    reports.set(input.inputId, row)
+    if (!held.has(input.inputId) && (isTeamCompletion(input) || isProgress(input))) pending.set(input.inputId, input.text)
   }
-  return ids
+  const retiredAt = new Map()
+  for (let i = history.headRevision; i > 0 && retiredAt.size < pending.size; i--) {
+    const fact = history.entryAt(i).record.fact
+    if (fact.type === 'input/cancelled' && pending.has(fact.inputId)) retiredAt.set(fact.inputId, i)
+  }
+  const candidates = []
+  const last = retiredAt.values().next().value
+  for (const turn of history.inputs) {
+    if (!(turn.start < last) || turn.status === 'started') continue
+    const seen = observationSteps(history, turn, root, teamId, item => pending.get(item.inputId) === item.text)
+    for (const [step, { ids, outcome }] of seen) for (const id of ids.keys()) {
+      if (step < retiredAt.get(id)) candidates.push({ id, turn, step, outcome })
+    }
+  }
+  function resolve(index) {
+    for (const { id, turn, step, outcome } of candidates.sort((a, b) => a.step - b.step)) {
+      if (!pending.has(id) || !index?.confirms(turn, step, outcome)) continue
+      pending.delete(id)
+      if (turn.status === 'completed') reports.set(id, { text: reports.get(id).text, parent: turn.inputId })
+    }
+    return reports
+  }
+  return {
+    resolve,
+    async read(store) {
+      if (!candidates.length) return reports
+      const index = createTeamPresentationIndex()
+      const rows = await store.read(candidates.map(c => c.turn.inputId)).catch(() => [])
+      for (const reading of rows) index.observe({ type: 'model/presentation', reading })
+      return resolve(index)
+    },
+  }
 }
 
-// A stopped or redirected wait must not let the previous assignment start a new
-// foreground turn. Keep the child's report, cancel only its automatic wake.
-// Bind this to the exact accepted child turn, never to a name or report text.
-function heldTeamWakes(history, root, teamId) {
+// Bind to the exact accepted child turn, never to a name or report text.
+export function teamAssignmentStart(snapshot, entryAt, root, teamId, inputId) {
+  if (!inputId.startsWith('teammate:~tm-c-')) return
+  const assignments = new Map()
+  heldTeamWakes({ ...snapshot, headRevision: snapshot.revision, entryAt }, root, teamId, assignments)
+  for (const [start, ids] of assignments) if (ids.has(inputId)) return start
+}
+
+// A stopped or redirected wait must not start a new foreground turn.
+function heldTeamWakes(history, root, teamId, tracked) {
   const held = new Set()
   const applied = new Map(history.steering?.filter(s => s.status === 'applied' &&
     s.origin?.kind === 'human').map(s => [s.steerId, s]))
-  if (!applied.size && !history.inputs.some(i => i.status === 'stopped')) return held
+  if (!tracked && !applied.size && !history.inputs.some(i => i.status === 'stopped')) return held
   const active = new Map()
-  const redirected = new Map(), stopped = new Map(), assignments = new Map()
+  const redirected = new Map(), stopped = new Map(), assignments = tracked ?? new Map()
   function observe(call, result, revision) {
     if (!call) return
     if (call.name === 'run_code') {
@@ -266,7 +326,7 @@ async function confirmedNotices(log, root, teamId, presentations, onlyTurn, live
   if (log.sessionId !== root || !teamId) return []
   const history = openTextEventHistory(log)
   const candidate = input => queuedCompletion(input) ||
-    (!onlyTurn && input.status === 'queued' && isProgress(input))
+    (!onlyTurn && input.status === 'queued' && (isProgress(input) || supersededTeamNotice(input, history.inputs)))
   const queued = history.inputs.filter(candidate)
   // Progress alone must never start a model on reopen.
   const pending = new Map(queued.filter(queuedCompletion).map(input => [input.inputId, input.text]))
@@ -274,6 +334,7 @@ async function confirmedNotices(log, root, teamId, presentations, onlyTurn, live
   // host notifications have not arrived yet. No history snapshot escapes.
   const admitted = live && new Set(history.inputs.map(input => input.inputId))
   const held = !onlyTurn && (pending.size || live) ? heldTeamWakes(history, root, teamId) : new Set()
+  if (!onlyTurn) for (const input of queued) if (supersededTeamNotice(input, history.inputs)) held.add(input.inputId)
   for (const id of held) pending.delete(id)
   const late = new Map()
   const wanted = item => pending.get(item.inputId) === item.text || (live && !admitted.has(item.inputId))

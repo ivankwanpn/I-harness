@@ -745,7 +745,7 @@ export async function createTeammatesService(options) {
           throw localFailure('TEAMMATE_REQUEST_INVALID', 'The teammate stopped before sending its progress report.')
         const member = state.members.find(item => item.id === memberId)
         if (member?.parentId !== rootId || member.sessionId !== ctx.sessionId ||
-            actorHost.sessionIdFor(memberId) !== ctx.sessionId || member.activeTurnId !== ctx.inputId)
+            !actorHost.ownsProgressTurn(memberId, ctx))
           throw localFailure('TEAMMATE_REQUEST_INVALID', 'This report requires its original active child turn.')
         const body = JSON.stringify({
           kind: 'progress', memberId, name: member.name, role: member.role, turnId: ctx.inputId, message,
