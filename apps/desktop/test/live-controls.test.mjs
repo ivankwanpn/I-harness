@@ -15,6 +15,8 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
     await mkdir(workspace)
     const arrivals = [],
       hold = Promise.withResolvers(),
+      redirected = Promise.withResolvers(),
+      deliver = Promise.withResolvers(),
       entered = Promise.withResolvers()
     let transportCalls = 0
     const peer = await startLocalModels({
@@ -34,7 +36,8 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
         }
         if (txt.includes('new requirement')) {
           arrivals.push('steered')
-          expect(txt).toContain('earlier reply')
+          redirected.resolve(txt)
+          await deliver.promise
           return { text: 'addressed the correction' }
         }
         arrivals.push('original')
@@ -96,6 +99,12 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       const accepted = await req('steer', { steerId: 's', text: 'new requirement' })
       expect(accepted).toMatchObject({ inputId: 'main', status: 'pending' })
       expect(await req('steer', { steerId: 's', text: 'new requirement' })).toEqual(accepted)
+      // The first request has emitted no answer. Its replacement must run
+      // immediately, while the read-only aside stays on the same turn.
+      const text = await redirected.promise
+      expect(text).toContain('original task')
+      expect(text).not.toContain('earlier reply')
+      expect(text).not.toContain('isolated queued prompt')
       await req('aside', { asideId: 'q', text: 'public status question' })
       await wait('aside/end', 'main')
       const snap = await req('open', { draft: { steerId: 's', text: 'new requirement' } })
@@ -103,7 +112,8 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       expect(snap.live.inputId).toBe('main')
       expect(snap.asides.at(-1)).toMatchObject({ status: 'completed', answer: 'separate snapshot answer' })
       await host.request('open',{sessionId:'elsewhere'})
-      hold.resolve()
+      deliver.resolve()
+      expect((await wait('turn/end', 'main')).record.fact.answer).toBe('addressed the correction')
       await wait('turn/end', 'next')
       await new Promise(resolve=>setImmediate(resolve))
       const attention=events.filter(e=>e.type==='session/attention'&&e.event==='turn/end')
@@ -131,6 +141,7 @@ it.skipIf(!runtime).each(['chat', 'responses', 'messages'])(
       ).rejects.toMatchObject({ code: 'STEER_TARGET_CLOSED' })
       expect(transportCalls).toBe(4)
     } finally {
+      deliver.resolve()
       hold.resolve()
       await host.close()
       await reopened?.close()

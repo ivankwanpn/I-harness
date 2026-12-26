@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
+import { mkdirSync, rmSync } from 'node:fs'
 import { lstat, mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -242,13 +243,24 @@ test(
       assert.equal(hint.terminal, true)
       assert.ok(['root-changed', 'watcher-error'].includes(hint.reason))
     }
-    const fileResult = nativeEvent(view, view.cursor, expectInvalidation)
-    const directoryResult = nativeEvent(dir, dir.cursor, expectInvalidation)
-    if (windows) await rm(f.root, { recursive: true })
-    else await rename(f.root, path.join(f.scratch, 'moved'))
-    await mkdir(f.root)
-    assert.equal(await view.next((await fileResult).cursor), null)
-    assert.equal(await dir.next((await directoryResult).cursor), null)
+    const replaceRoot = async () => {
+      if (windows) {
+        // Open handles can block rename. Finish the replacement before watch
+        // callbacks can observe just the removal of src under the old root.
+        rmSync(f.root, { recursive: true })
+        mkdirSync(f.root)
+      } else {
+        await rename(f.root, path.join(f.scratch, 'moved'))
+        await mkdir(f.root)
+      }
+    }
+    const [fileResult, directoryResult] = await Promise.all([
+      nativeEvent(view, view.cursor, expectInvalidation),
+      nativeEvent(dir, dir.cursor, expectInvalidation),
+      replaceRoot(),
+    ])
+    assert.equal(await view.next(fileResult.cursor), null)
+    assert.equal(await dir.next(directoryResult.cursor), null)
     await assert.rejects(watcher.subscribe(listing('.')), /root-changed|no longer available/)
   },
 )

@@ -25,6 +25,8 @@ const runtimeDigest = 'a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ce
 const trustedNode = process.env.IH_NEO_TRUSTED_LINUX_NODE
 const distribution = process.platform === 'win32' ? process.env.IH_NEO_TRUSTED_LINUX_DISTRO : undefined
 const realEnvironment = Boolean(trustedNode) && (process.platform !== 'win32' || Boolean(distribution))
+const snapshotWaitMs = 30_000
+const reportWaitMs = 15_000
 const ENV_FILE = 'IH_NEO_DESKTOP_CONFINED_SNAPSHOT_CHECKS_FILE'
 const checks = [{ id: 'confined-fixture', title: 'Confined snapshot fixture', entry: 'checks/confined-fixture.mjs' }]
 const fixtureScript = [
@@ -106,7 +108,10 @@ async function fixture({ envFile, extraConfig = {}, team = true }) {
           }
         if (result.id === 'root-spawn') {
           rootSpawned = true
-          return { tool: 'wait_agent', args: { targets: ['checker'], timeoutMs: 15000 }, id: 'root-wait' }
+          // Keep the lead in this turn throughout the two existing assertions.
+          // Ending it while the snapshot is still running triggers a late notice.
+          const timeoutMs = envFile === 'configFile' ? snapshotWaitMs + reportWaitMs : reportWaitMs
+          return { tool: 'wait_agent', args: { targets: ['checker'], timeoutMs }, id: 'root-wait' }
         }
         if (result.id === 'root-wait') {
           const report = waitedReport(result)
@@ -235,7 +240,7 @@ it.runIf(realEnvironment)(
     const f = await fixture({ envFile: 'configFile' })
     await runTeam(f)
     await vi.waitFor(() => expect(f.childPackets.some((p) => p.result?.id === 'child-confined-1')).toBe(true), {
-      timeout: 30000,
+      timeout: snapshotWaitMs,
     })
     const firstChildFrame = f.childPackets.find((p) => !p.result)
     expect(firstChildFrame.offered).toContain(CONFINED_SNAPSHOT_CHECK_TOOL_NAME)
@@ -274,7 +279,7 @@ it.runIf(realEnvironment)(
       expectCheckerReport(f.packets, 'confined check completed', 2, [
         { tool: CONFINED_SNAPSHOT_CHECK_TOOL_NAME, id: 'confined-fixture', status: 'passed', exitCode: 0 },
       ])
-    }, { timeout: 15000 })
+    }, { timeout: reportWaitMs })
   },
   120000,
 )

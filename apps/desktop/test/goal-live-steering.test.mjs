@@ -143,6 +143,12 @@ it.each([
       await until(() => calls.includes('previous'))
     }
     await steer('request', instruction)
+    if (scenario === 'obsolete-write') {
+      // The old server response has emitted nothing. Keep it blocked until
+      // the same turn commits the tool request following the new instruction.
+      await until(() => records().some(({ fact }) => fact.type === 'tool/request' &&
+        fact.inputId === inputId && fact.calls.some(call => call.id === 'create' && call.name === 'create_goal')))
+    }
     gates.initial.resolve()
     gates.previous.resolve()
   }
@@ -176,8 +182,10 @@ it.each([
   expect(settled.originRequest).toBe(creatingRequest)
   expect(current.ref).toEqual(created.ref)
   if (scenario === 'obsolete-write') {
-    const obsolete = journal.find(row => row.fact.callId === 'obsolete')
-    expect(obsolete.fact.errorCode).toBe('TOOL_CANCELLED_BEFORE_DISPATCH')
+    const ordinary = journal.map(row => row.fact).filter(fact => fact.inputId === inputId)
+    expect(ordinary.filter(fact => fact.type === 'tool/request').flatMap(fact => fact.calls))
+      .toMatchObject([{ id: 'create', name: 'create_goal' }])
+    expect(ordinary.filter(fact => fact.type === 'tool/result').map(fact => fact.callId)).toEqual(['create'])
     expect(await readdir(workspace)).toEqual([])
   }
   expect(journal.filter(row => row.fact.type === 'turn/end' && row.fact.inputId === inputId)).toHaveLength(1)
@@ -195,7 +203,7 @@ it.each([
     gates.round.resolve()
     await until(() => calls.includes('completion-receipt'))
     const result = records().find(row => row.fact.callId === 'finish').fact
-    console.log('Goal after cancelled write', JSON.stringify({ calls, error: result.errorCode ?? null }))
+    console.log('Goal after steering before tool request', JSON.stringify({ calls, error: result.errorCode ?? null }))
     expect(result.errorCode, gates.completion).toBeUndefined()
     await vi.waitFor(async () => {
       const done = await rpc('goal-v3/read')
