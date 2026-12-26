@@ -78,9 +78,11 @@ function GoalDetails({ goal, running, reason, conflict, onCreate, onClose, disab
           {reason && <p className="neo-goal-v3-reason" dir="auto">{reason}</p>}
           <p dir="auto">{goal.objective}</p>
           <span className="neo-goal-v3-progress">
-            {goal.maxGoalRounds == null
-              ? uiText('已啟動 {round} 輪', { round: goal.roundsStarted })
-              : uiText('已啟動 {round} 輪，上限 {max} 輪', { round: goal.roundsStarted, max: goal.maxGoalRounds })}
+            {goal.status === 'complete' && goal.roundsStarted === 0
+              ? uiText('未另開自動回合')
+              : goal.maxGoalRounds == null
+                ? uiText('已啟動 {round} 個自動回合', { round: goal.roundsStarted })
+                : uiText('已啟動 {round} 個自動回合，上限 {max} 個', { round: goal.roundsStarted, max: goal.maxGoalRounds })}
           </span>
         </>
       ) : <p className="neo-goal-v3-reason">{uiText('在輸入框輸入 /goal 和目標內容，送出後就會開始。')}</p>}

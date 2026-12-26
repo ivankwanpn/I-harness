@@ -68,12 +68,14 @@ export function registryDescriptors(bindings, convert, rejected) {
   return descriptors
 }
 
-export function registryDescription(descriptors, config, rejected) {
+export function registryDescription(descriptors, config, rejected, goalGuidance = false) {
   const sdk = generateGuestSdk(descriptors).typescript
   const declarations = sdk.slice(sdk.indexOf('export interface PtcTools'), sdk.indexOf('export declare function'))
   const has = (name) => descriptors.some((d) => d.name === name)
   return [
     'Use run_code for tool calls. Only run_code is directly callable. The following tools are bindings inside the program.',
+    goalGuidance && has('create_goal') && has('get_goal') && has('update_goal') &&
+      'A run_code call is one step in the current turn. For a new task requiring unattended follow-up, use await tools.create_goal({objective: "..."}) with the user’s actual scope. When the user asks for separate replies, end each interim turn with that stage’s answer. Leave the goal active so the host starts the next turn for the next stage. Respect pauses and newer instructions.',
     'Write the body of an async TypeScript function (JavaScript or erasable types). Await each call. Call inspect(...values) to show selected results. Without inspect, return a JSON value. Top-level declarations and functions persist in memory within this turn. Reuse or redeclare names. The SDK is rebound each step. Errors, cancellation, permission changes and new turns can clear memory. Re-read only missing data.',
     'Group independent reads with Promise.all. Check actual results, especially after changes. Calls follow current permissions, including individual approvals. The guest has no direct host, filesystem, network or process access.',
     'The host returns selected output and call statuses. Uninspected intermediate data stays local. Earlier completed effects are not rolled back if the program later fails.',

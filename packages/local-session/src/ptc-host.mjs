@@ -498,6 +498,7 @@ function baseRecord(code, fields) {
  *   hasDeferred: boolean,
  *   trustedWriteTools?: readonly any[],
  *   bindings?: readonly any[],
+ *   goalGuidance?: boolean,
  *   memory?: { acquire(ctx: any): Promise<import('@ih-neo/ptc-quickjs').QuickJsPtcScope> },
  *   webResults?: ReturnType<typeof import('./ptc-web-results.mjs').programWebResults>,
  *   recordRun?: (record: object, metadata: object) => Promise<unknown> | unknown,
@@ -511,6 +512,7 @@ export function createPtcRunCodeTool({
   hasDeferred,
   trustedWriteTools = [],
   bindings,
+  goalGuidance = false,
   memory,
   webResults,
   recordRun,
@@ -594,7 +596,7 @@ export function createPtcRunCodeTool({
   const descriptorTools = Object.freeze(descriptors.map((descriptor) => descriptor.name))
   const readAllowlistText = readNames.join(', ')
   const writeAllowlistText = writeNames.join(', ')
-  const description = registry ? registryDescription(descriptors, config, rejectedBindings) :
+  const description = registry ? registryDescription(descriptors, config, rejectedBindings, goalGuidance) :
     (writeNames.length ? 'Run a short JavaScript program' : 'Run a short read-only JavaScript program') +
     ' in a confined QuickJS guest. The code is the body of an async function; `tools` is in scope and every call returns a Promise. Use `return` for a JSON result. Available tools: ' +
     readAllowlistText +

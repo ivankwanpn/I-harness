@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtempDisposable, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtempDisposable, readFile, realpath, rename, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -43,6 +43,27 @@ const check = `
   assert.equal(readFileSync('release', 'utf8'), '42')
   appendFileSync('executions', 'finished\\n')
 `
+
+// The child reads the marker as soon as it exists. A direct write can make
+// an empty file visible between open and write, failing the check spuriously.
+async function publishRelease(workspace, write = writeFile) {
+  const staged = path.join(workspace, 'release.tmp')
+  await write(staged, '42')
+  await rename(staged, path.join(workspace, 'release'))
+}
+
+it('keeps the release marker invisible until its contents are complete', async () => {
+  const scratch = await mkdtempDisposable(path.join(tmpdir(), 'neo-steer-marker-'))
+  onTestFinished(() => scratch.remove())
+  const marker = path.join(scratch.path, 'release')
+  await publishRelease(scratch.path, async (file, content) => {
+    await writeFile(file, '')
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    await writeFile(file, content)
+  })
+  expect(await readFile(marker, 'utf8')).toBe('42')
+})
+
 const initial = 'Run the check, then add a task and ask the checker to start it.'
 const redirect = 'Leave the check running. Do not add a task or send more work. Report progress once, then wait for me.'
 const progress = 'The existing check is still running. No follow-up was assigned.'
@@ -144,7 +165,7 @@ it.each([
   const workspace = path.join(scratch.path, 'project')
   await mkdir(workspace)
   await writeFile(path.join(workspace, 'unit.mjs'), check)
-  const release = () => writeFile(path.join(workspace, 'release'), '42')
+  const release = () => publishRelease(workspace)
   const runs = () => readFile(path.join(workspace, 'executions'), 'utf8')
   const peer = await model(targets)
   const workers = []

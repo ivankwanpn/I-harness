@@ -948,6 +948,10 @@ it.each([
   '請說明如何修復 config.json 的格式錯誤。',
   '不要把 config.json 改成新版，也不要把結果存到 report.md。',
   '只討論如何讀取 a.js，b.js 和 c.js。',
+  '請勿閱讀 invoices.mjs 或 invoices.test.mjs。',
+  '只討論如何閱讀 invoices.mjs。',
+  '不要阅读 invoices.mjs 和 invoices.test.mjs。',
+  '仅讨论如何阅读 invoices.mjs。',
   'Describe the tool with checkId=invoice.',
 ])('keeps discussion and negative directives conversational (%s)', async objective => {
   const f = fixture(objective)
@@ -1357,12 +1361,16 @@ it('pins only observed files, detects a change during the check and refuses obso
 const timelineNames = ['timeline.mjs', 'timeline.test.mjs']
 const pairedRead = '核對同一 Goal、不同回合、timeline.mjs 和 timeline.test.mjs 版本未變'
 
-async function filePair(objective, names = timelineNames) {
+async function filePair(objective, names = timelineNames, options = {}) {
   const workspace = await mkdtemp(path.join(tmpdir(), 'neo-goal-files-'))
   onTestFinished(() => rm(workspace, { recursive: true, force: true }))
   const read = await workspaceFileReader(workspace)
-  const f = fixture(objective, { source: { workspace } })
-  for (const name of names) await writeFile(path.join(workspace, name), 'Private fixture contents ' + name)
+  const f = fixture(objective, { ...options, source: { workspace } })
+  for (const name of names) {
+    const filename = path.join(workspace, name)
+    if (path.dirname(filename) !== workspace) await mkdir(path.dirname(filename), { recursive: true })
+    await writeFile(filename, 'Private fixture contents ' + name)
+  }
   return {
     ...f, workspace,
     async recordRead(index, options = {}) {
@@ -1374,6 +1382,97 @@ async function filePair(objective, names = timelineNames) {
   }
 }
 
+const invoiceFiles = ['invoices.mjs', 'invoices.test.mjs']
+it.each([
+  ['先閱讀再修改 invoices.mjs。', 'invoices.mjs'],
+  ['阅读后修复 invoices.mjs。', 'invoices.mjs'],
+  ['閱讀 invoices.mjs 後修改 invoices.test.mjs。', 'invoices.test.mjs'],
+  ['读取 invoices.mjs 之后再修复 invoices.test.mjs。', 'invoices.test.mjs'],
+  ['讀取 invoices.mjs 後再修改 invoices.mjs。', 'invoices.mjs'],
+  ['請閱讀及修改 invoices.mjs。', 'invoices.mjs'],
+  ['閱讀 "invoices.mjs" 後請修改 "invoices.test.mjs"。', 'invoices.test.mjs'],
+  ['先閱讀再逐項修改 invoices.mjs。', 'invoices.mjs'],
+  ['阅读后务必修复 invoices.mjs。', 'invoices.mjs'],
+  ['請閱讀、修改 invoices.mjs。', 'invoices.mjs'],
+  ['參考「閱讀.md」修改 invoices.mjs。', 'invoices.mjs'],
+  ['依照 `閱讀.md` 修正 invoices.mjs。', 'invoices.mjs'],
+  ['參考 `read.md` 修改 invoices.mjs。', 'invoices.mjs'],
+])('keeps the required write after a read in the same clause (%s)', async (objective, target) => {
+  const f = await filePair(objective, invoiceFiles)
+  await f.recordRead(0)
+  await f.recordRead(1)
+  const result = await f.complete()
+  expect(result.errorCode).toBe(pending)
+  expect(result.content).toContain(target)
+  expect(result.content).toContain('write receipt')
+  expect(f.goal().status).toBe('active')
+})
+
+it.each([
+  ['閱讀 `稍後修改 notes.md`。', '稍後修改 notes.md'],
+  ['閱讀「稍後修改.md」。', '稍後修改.md'],
+  ['閱讀 invoices.mjs 後不要修改 invoices.test.mjs。', 'invoices.mjs'],
+  ['閱讀 invoices.mjs 後說明如何修復 invoices.test.mjs。', 'invoices.mjs'],
+  ['閱讀 invoices.mjs 後不要再修改 invoices.test.mjs。', 'invoices.mjs'],
+  ['閱讀 invoices.mjs 後說明如何再修改 invoices.test.mjs。', 'invoices.mjs'],
+  ['請閱讀「閱讀並修改 invoices.txt」。', '閱讀並修改 invoices.txt'],
+  ['Read "notes and edits.md".', 'notes and edits.md'],
+])('preserves a read-only request with quoted or incidental actions (%s)', async (objective, name) => {
+  const f = await filePair(objective, [name])
+  await f.recordRead(0)
+  const result = await f.complete()
+  expect(result.errorCode, result.content).toBeUndefined()
+  expect(f.goal().completion.evidence).toHaveLength(1)
+})
+
+const invoiceRequests = {
+  '繁體': '第一個回合只閱讀 invoices.mjs，回覆第一份簡短的規則摘要就結束該回合。然後由你自行接續下一個回合，讀取 invoices.test.mjs，引用剛才整理的規則逐項核對並交付遺漏案例清單。',
+  '简体': '第一个回合只阅读 invoices.mjs，回复第一份简短的规则摘要就结束该回合。然后由你自行接续下一个回合，读取 invoices.test.mjs，引用刚才整理的规则逐项核对并交付遗漏案例清单。',
+}
+
+it.each(Object.keys(invoiceRequests).flatMap(script =>
+  ['direct', 'ptc'].flatMap(mode => ['both', 'missing first', 'changed first', 'missing second']
+    .map(scenario => [script, mode, scenario]))))(
+  'checks both invoice reads across turns (%s, %s, %s)', async (script, mode, scenario) => {
+    const objective = invoiceRequests[script]
+    const f = await filePair(objective, invoiceFiles, { currentOrigin: human })
+    const read = await workspaceFileReader(f.workspace)
+    function record(tool, args, value) {
+      if (mode === 'direct') return f.record(tool, args, value)
+      const code = 'return await tools.' + tool + '(' + JSON.stringify(args) + ')'
+      f.record('run_code', { code }, {
+        type: 'ptc/run', version: 1, registry: true, status: 'completed', partial: false,
+        runId: 'r-' + f.log.records().length, scriptBytes: Buffer.byteLength(code),
+        scriptDigest: 'sha256:' + createHash('sha256').update(code).digest('hex'),
+        calls: [{
+          callId: 'c1', tool, args, effect: tool === 'read_file' ? 'read' : 'write', status: 'settled',
+          dispatched: true, handlerInvoked: true, started: true, ignoredSettlement: false,
+          outcome: { kind: 'success', value },
+        }],
+      })
+    }
+    record('create_goal', { objective }, { goal: { id: 'A', revision: 1 } })
+    const first = await read({ path: invoiceFiles[0] }, signal)
+    if (scenario !== 'missing first') record('read_file', { path: first.path }, first)
+    f.continueAfter()
+    if (scenario === 'changed first') await writeFile(path.join(f.workspace, first.path), 'changed after reading')
+    const second = await read({ path: invoiceFiles[1] }, signal)
+    if (scenario !== 'missing second') record('read_file', { path: second.path }, second)
+    const result = await f.complete()
+    if (scenario !== 'both') {
+      expect(result.errorCode).toBe(pending)
+      expect(result.content).toContain(scenario === 'missing second' ? second.path : first.path)
+      expect(f.goal().status).toBe('active')
+      return
+    }
+    expect(result.errorCode, result.content).toBeUndefined()
+    const proof = f.goal().completion.evidence.map(s => JSON.parse(s))
+    expect(proof.map(item => item.version)).toEqual([first.version, second.version])
+    const history = f.log.history()
+    expect(proof.map(item => history.entryAt(Number(item.read.anchor.split('.')[0])).record.fact.inputId))
+      .toEqual(history.inputs.map(input => input.inputId))
+  })
+
 it.each([
   ['讀取 a.js，b.js', ['a.js', 'b.js']],
   ['讀取 a.js,b.js', ['a.js', 'b.js']],
@@ -1382,10 +1481,21 @@ it.each([
   ['Read a.js, b.js, and c.js.', ['a.js', 'b.js', 'c.js']],
   ['Read a.js, example.js and read.js.', ['a.js', 'example.js', 'read.js']],
   ['讀取 a.js，b.js，不要讀取 c.js。', ['a.js', 'b.js']],
+  ['閱讀 invoices.mjs，請勿閱讀 invoices.test.mjs。', ['invoices.mjs']],
+  ['只讨论是否阅读 invoices.mjs，阅读 invoices.test.mjs。', ['invoices.test.mjs']],
   ['Read `a.js`, "b.js" and `c.js`.', ['a.js', 'b.js', 'c.js']],
   ['讀取檔案a.js', ['a.js']],
   ['讀取「檔案a.js」', ['檔案a.js']],
+  ['讀取 產品更新記錄.md。', ['產品更新記錄.md']],
+  ['讀取 修改記錄.md。', ['修改記錄.md']],
+  ['讀取 更新.md。', ['更新.md']],
+  ['讀取 資料/更新.json。', ['資料/更新.json']],
+  ['閱讀 產品更新記錄.md 及 修改記錄.md。', ['產品更新記錄.md', '修改記錄.md']],
+  ['閱讀 產品更新記錄.md，更新.md。', ['產品更新記錄.md', '更新.md']],
+  ['閱讀invoices.mjs。', ['invoices.mjs']],
 ])('requires a current native read for each named file (%s)', async (objective, names) => {
+  const missing = await filePair(objective, names)
+  expect((await missing.complete()).errorCode).toBe(pending)
   for (let count = 1; count <= names.length; count++) {
     const f = await filePair(objective, names)
     for (let i = 0; i < count; i++) await f.recordRead(i)

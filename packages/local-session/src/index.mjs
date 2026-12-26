@@ -1822,6 +1822,7 @@ export async function localWorkspace(directory, options = {}) {
               hasDeferred: baseTools.some((tool) => tool.deferred === true),
               trustedWriteTools,
               bindings,
+              goalGuidance: !!goalSuggestion,
               memory: ptcMemory,
               webResults: web.fetch && savedOutputs.web,
               recordRun: (record, metadata) => ptcRunRecorder.append(record, metadata),

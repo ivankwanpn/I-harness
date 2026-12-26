@@ -298,7 +298,7 @@ const packageTest = /\b(npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b/iu
 const nodeTest = /\bnode[ \t]+--test(?:[ \t]+(?:\.\/)?(?:\w[\w.-]*\/)*\w[\w.-]*\.[cm]?js)*(?=$|[\s"'`])/u
 const nodeFiles = command => command.split(/[ \t]+/u).slice(2).map(fileKey)
 const nodeKey = (files, tool) => JSON.stringify(['node', tool, files])
-const fileAction = /(?<write>\b(?:create|write|save|generate|produce|deliver|export|edit|modify|update|repair)\b|建立|[創创]建|新[建增]|交付|[產产]生|生成|撰[寫写]|[寫写]入|[儲储保]存[到至]?|存[到入至成]|[輸输]出|編輯|编辑|修改|更新|修[復复正]|[把將将](?=.{1,512}改[成為为]))|\b(?:re-?)?read(?:ing)?\b|[讀读]取|重[讀读]|[讀读]回|核[對对]/iu
+const fileAction = /(?<write>\b(?:create|write|save|generate|produce|deliver|export|edit|modify|update|repair)\b|建立|[創创]建|新[建增]|交付|[產产]生|生成|撰[寫写]|[寫写]入|[儲储保]存[到至]?|存[到入至成]|[輸输]出|編輯|编辑|修改|更新|修[復复正]|[把將将](?=.{1,512}改[成為为]))|\b(?:re-?)?read(?:ing)?\b|[讀读]取|[閱阅][讀读]|重[讀读]|[讀读]回|核[對对]/iu
 // Keep quoted paths intact. Bare names end at a list boundary, not at
 // the first dot of a compound extension or a directory component.
 const fileName = /[`"「']([^`"」'\n]{1,512}\.[\w-]+)[`"」']|([^\s"'「」`、,，。；:：()（）]{1,512}?(?:\.[a-z][\w-]*)+)(?=$|[^\w.\\/-])/giu
@@ -320,7 +320,44 @@ function startsWithFile(text) {
   if (first?.index !== 0) return false
   if (first[1] || !/^\p{Script=Han}/u.test(first[2])) return true
   const action = fileAction.exec(text)
-  return !discussion.test(first[2]) && (!action || action.index >= first[0].length)
+  return !discussion.test(first[2]) && (!action || action.index >= first[0].length ||
+    first[2][action.index + action[0].length] === '.')
+}
+
+// A second verb may introduce a new target, even without a conjunction.
+// Keep offsets into the original text but ignore verbs and qualifiers in
+// filenames. An unquoted Chinese verb may touch its filename (“修改a.js”).
+const fileStepToken = new RegExp(String.raw`(?<join>\s+and\s+|[並并]且?)|${fileAction.source}`, 'giu')
+const excludedAction = prefix => discussion.test(prefix) || /不\s*$/u.test(prefix)
+function* fileSteps(clause) {
+  let previousEnd = 0
+  const visible = clause.replace(fileName, (name, quoted, bare, offset) => {
+    const before = clause.slice(previousEnd, offset)
+    const listed = previousEnd && /^\s*(?:、|&|和|及|與|与|以及|and)?\s*$/iu.test(before)
+    previousEnd = offset + name.length
+    if (!quoted && !listed && /^\p{Script=Han}/u.test(bare) && !fileAction.test(before) &&
+        !startsWithFile(bare)) return name
+    return '·'.repeat(name.length)
+  })
+  let start = 0, action
+  for (const token of visible.matchAll(fileStepToken)) {
+    if (!token.groups.join) {
+      if (!action) { action = token; continue }
+      const between = visible.slice(action.index + action[0].length, token.index)
+      // A read qualifier in “create a read-only file” cannot cancel a write.
+      if (action.groups.write && !token.groups.write &&
+          !clause.slice(action.index + action[0].length, token.index).match(fileName)) continue
+      yield [clause.slice(start, token.index), visible.slice(start, token.index)]
+      if (excludedAction(between)) return
+      start = token.index
+      action = token
+    } else {
+      yield [clause.slice(start, token.index), visible.slice(start, token.index)]
+      start = token.index + token[0].length
+      action = null
+    }
+  }
+  yield [clause.slice(start), visible.slice(start)]
 }
 
 function fileRequirements(clause, targets, suffix) {
@@ -332,13 +369,12 @@ function fileRequirements(clause, targets, suffix) {
     !discussion.test(suffix) && !suffix.match(fileName)
   const stable = stableVersion.test(clause) || paired
   let previous = [], write = false, pendingRead = false
-  for (const part of clause.split(/\s+and\s+|[並并]且?/iu)) {
+  for (const [part, visible] of fileSteps(clause)) {
     // “Read and compare A and B” shares the read verb across the first
     // conjunction. A standalone discussion of a comparison is not a read.
     const comparison = pendingRead && /^\s*(?:比[對对較较]|確認|确认|驗證|验证|檢查|检查|(?:compare|verify|check|confirm)\b)/iu.exec(part)
-    const action = comparison || (previous.length && startsWithFile(part.trimStart()) ? null : fileAction.exec(part))
-    const prefix = part.slice(0, action?.index)
-    if ((action || !previous.length) && (discussion.test(prefix) || /不\s*$/u.test(prefix))) return
+    const action = comparison || (previous.length && startsWithFile(part.trimStart()) ? null : fileAction.exec(visible))
+    if ((action || !previous.length) && excludedAction(visible.slice(0, action?.index))) return
     if (!action && !previous.length) continue
     if (action) write = !!action.groups?.write
     // In "讀取檔案a.js" the noun belongs to the verb. Quoted names stay literal.

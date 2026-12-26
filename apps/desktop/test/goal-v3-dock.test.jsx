@@ -238,7 +238,7 @@ describe('GoalV3Dock compact human controls', () => {
     expect(form()).toBeNull()
     await enterGoal(entryRef)
     const details = readOnlyDetails()
-    expect(details.textContent).toContain('已啟動 1 輪，上限 4 輪')
+    expect(details.textContent).toContain('已啟動 1 個自動回合，上限 4 個')
     expect(current.goal).toMatchObject({ usedTokens: 42, budgetTokens: 100, maxGoalRounds: 4 })
     await click('關閉')
     await click('繼續目標')
@@ -305,7 +305,7 @@ describe('GoalV3Dock compact human controls', () => {
     expect(controlRef.current).toEqual({ sessionId, birth, ref: current.ref, seq: current.seq })
     expect(strip().textContent).not.toContain('用量待核對')
     await enterGoal(entryRef)
-    expect(readOnlyDetails().textContent).toContain('已啟動 1 輪，上限 4 輪')
+    expect(readOnlyDetails().textContent).toContain('已啟動 1 個自動回合，上限 4 個')
     expect(document.body.textContent).not.toContain('已計 0')
     current = { ...current, coordinator: { hint: 'user-input' }, usage: { ...current.usage, knownTokens: 75000 } }
     await changed(bridge)
@@ -1044,7 +1044,7 @@ describe('GoalV3Dock compact human controls', () => {
     const details = readOnlyDetails()
     expect(details.textContent).toContain('已受阻')
     expect(details.textContent).toContain('已達輪數上限')
-    expect(details.textContent).toContain('已啟動 2 輪，上限 2 輪')
+    expect(details.textContent).toContain('已啟動 2 個自動回合，上限 2 個')
     expect(document.body.innerHTML).not.toMatch(/timeline\.test\.mjs|missing-read|缺少可核對的讀取紀錄|543|800/)
     expect(document.body.innerHTML).not.toContain(server)
     expect(document.body.textContent).not.toContain('missing-read')
@@ -1358,6 +1358,19 @@ describe('GoalV3Dock compact human controls', () => {
     },
   )
 
+  it('distinguishes completion within the initial human turn from a missing response', async () => {
+    const bridge = bridgeFor({
+      'goal-v3/read': async () => viewOf({ activation: 'disarmed',
+        goal: { status: 'complete', roundsStarted: 0, roundsClosed: 0, maxGoalRounds: null } }),
+    })
+    const entryRef = { current: null }
+    await render(<GoalV3Dock bridge={bridge} sessionId={sessionId} entryRef={entryRef} />)
+    await flush()
+    await enterGoal(entryRef)
+    expect(readOnlyDetails().textContent).toContain('未另開自動回合')
+    expect(commands(bridge)).toHaveLength(0)
+  })
+
   it('keeps an uncapped goal resumable beyond 256 rounds and never prints an artificial cap', async () => {
     const bridge = bridgeFor({
       'goal-v3/read': async () => viewOf({ activation: 'disarmed',
@@ -1370,7 +1383,7 @@ describe('GoalV3Dock compact human controls', () => {
     expect(overview().textContent).not.toContain('已達輪數上限')
     expect(button('繼續目標').disabled).toBe(false)
     await enterGoal(entryRef)
-    expect(readOnlyDetails().textContent).toContain('已啟動 257 輪')
+    expect(readOnlyDetails().textContent).toContain('已啟動 257 個自動回合')
     expect(readOnlyDetails().textContent).not.toMatch(/上限|null|256/)
   })
 
@@ -1389,7 +1402,7 @@ describe('GoalV3Dock compact human controls', () => {
     expect(document.body.textContent).not.toContain('Auto-continuations charged')
     await enterGoal(entryRef)
     expect(readOnlyDetails().textContent).toContain('Waiting for you to continue')
-    expect(document.body.textContent).toContain('1 of 4 rounds started')
+    expect(document.body.textContent).toContain('1 of 4 automatic turns started')
     expect(document.body.textContent).not.toContain('Auto-continuations charged 20 tokens')
     expect(document.body.textContent).not.toContain('20 tokens used')
     expect(button('Continue goal')).toBeTruthy()

@@ -215,7 +215,7 @@ export async function goalV3Suggestion({
     if (!canStart(view, activation, canCreateGoal, inputId)) return ''
     control?.offered(inputId, start, view.seq)
     const call = ptc ? 'tools.' : ''
-    return (ptc ? 'In run_code, await each tools.* call. ' : '') +
+    return (ptc ? 'In run_code, await each tools.* call. For a new task requiring separate replies, create the goal in your first program. End the turn after the first deliverable, with the goal still active. ' : '') +
       'If the user asks for new work that needs sustained effort, such as diagnosing and fixing a problem, ' +
       `proactively call ${call}create_goal early, even without /goal. Preserve the full objective and constraints. ` +
       'Omit max_goal_rounds unless the user explicitly sets a limit. ' +
